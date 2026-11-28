@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { scanWaiverRequests, withdrawnRevocations, waiverRequestPath, storePath } from '../ruled-weakened-store.mjs';
 import { loadRuledWeakened } from '../prototype-load-io.mjs';
 import { runPlan } from '../rewaive-plan.mjs';
-import { resolveOperation } from '../run.mjs';
+import * as waiverLogRepair from '../waiver-log-repair.mjs';
 import { QUESTION_HASH } from '../codex-audit.mjs';
 import { AUDIT_SETTINGS_PATH } from '../codex-audit-io.mjs';
 
@@ -54,6 +54,9 @@ function fixture(body = '') {
 const json = value => JSON.stringify(value);
 
 describe('narrowed waiver-log reader', () => {
+  it('deferred-waiver-log-repair-exposes-no-writer-or-operation', () => {
+    expect(Object.keys(waiverLogRepair)).toEqual([]);
+  });
   it('damaged-withdrawal-null-sha-null-ruling-blocks-its-ref', () => {
     const body = json({ ref: REF, sha: null, ruling: null });
     expect(scanWaiverRequests(body)[0]).toMatchObject({ class: 'C', ref: REF });
@@ -111,6 +114,27 @@ describe('narrowed waiver-log reader', () => {
     expect(scanWaiverRequests(body)[0]).toMatchObject({ class: 'D', line: 1, endLine: 3 });
     expect(fixture(body).plan()).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/lines 1-3.*class D/) });
   });
+  it.each(['[]', '[1, true, null]', '0', '-12.5', '1e3', 'true', 'false', 'null'])(
+    'rejoin-never-swallows-any-standalone-JSON-value: %s', value => {
+      // Exercise both interior positions within the four-physical-line bound.
+      for (const prefix of ['a', 'a\nfragment']) {
+        const body = `{"ref":"${OTHER}","reason":"${prefix}\n ${value} \r\nb"}`;
+        const endLine = body.split('\n').length;
+        expect(scanWaiverRequests(body)).toMatchObject([{ class: 'D', line: 1, endLine }]);
+        const f = fixture(body), revoked = f.reader({ scopeRef: REF });
+        expect(revoked(entry({ at: FUTURE }))).toBe(true);
+        expect(revoked(entry({ ref: OTHER, sha: TIP, at: FUTURE }))).toBe(true);
+        expect(f.unrelated).toEqual([]);
+        expect(f.warnings).toEqual([expect.stringMatching(/class D/)]);
+        expect(f.plan()).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/class D/) });
+      }
+    });
+  it.each(['"string"', '""'])(
+    'standalone-JSON-string-between-fragments-remains-blocking: %s', value => {
+      const body = `{"ref":"${OTHER}","reason":"a\n${value}\nb"}`;
+      expect(scanWaiverRequests(body).every(record => record.class === 'D')).toBe(true);
+      expect(fixture(body).plan()).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/class D/) });
+    });
   it('framing-skips-blanks-and-counts-rejoined-records-once', () => {
     const body = '\r\n' + json(entry()) + '\r\n\n{"ref":"lane/other","reason":"a\r\nb"}\r\n';
     expect(scanWaiverRequests(body)).toMatchObject([
@@ -149,8 +173,5 @@ describe('narrowed waiver-log reader', () => {
       const f = fixture([damage, json({ ref: REF, sha: SHA, withdrawn: true, at: AT }), json(entry({ at: FUTURE }))].join('\n'));
       expect(f.reader()(entry({ at: FUTURE }))).toBe(true);
     }
-  });
-  it('revoke-only-writer-is-deferred', () => {
-    expect(() => resolveOperation('waiver-log-repair', { cli: true })).toThrow(/no operation named/);
   });
 });

@@ -34,8 +34,9 @@ logical record. Physical-line, skipped-blank and logical-record counts are disti
 1. **D — block all:** parsing with unique decoded keys fails after bounded
    reconstruction, including duplicate keys at any depth, or the result is not
    a plain object. Never guess attribution from raw text.
-2. **Rejoined:** if any consumed physical line parses independently as a plain
-   object, classify D so reconstruction cannot swallow an intact record.
+2. **Rejoined:** if any consumed physical line parses independently as any JSON
+   value (object, array, string, number, boolean or null), classify D so
+   reconstruction cannot swallow an intact record.
    Otherwise classify **C** with a strict ref, **D** without one. Reconstructed
    records supply attribution only; they never become A or B.
 3. **Direct with marker:** **A — revoke (ref, SHA)** only with a strict ref,

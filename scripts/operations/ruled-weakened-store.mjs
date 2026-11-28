@@ -96,9 +96,9 @@ export function scanWaiverRequests(body) {
     if (!object) {
       record.class = 'D';
     } else if (rejoined) {
-      // (b) Damage is attribution only. Never swallow an independently intact object.
+      // (b) Damage is attribution only. Never swallow an independently valid JSON value.
       const swallowed = lines.slice(i, i + count).some(physical => {
-        try { return plainObject(JSON.parse(physical)); } catch { return false; }
+        try { JSON.parse(physical); return true; } catch { return false; }
       });
       record.class = !swallowed && ref !== null ? 'C' : 'D';
     } else if (withdrawalClaim(parsed)) {
