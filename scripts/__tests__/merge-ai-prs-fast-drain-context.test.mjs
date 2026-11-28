@@ -12,6 +12,7 @@ import { snapshotPath, PR_SNAPSHOT_VERSION, markPrSnapshotDirty } from '../lib/p
 import { resolveFastDrainListingSetting } from '../lib/fast-drain-scope.mjs';
 import { OPEN_PR_LIST_LIMIT } from '../lib/no-search-backed-pr-list.mjs';
 import { runFastDrainContextCli } from './fixtures/fast-drain-context-cli.mjs';
+import { buildManifest, embedManifestInBody } from '../readiness/lane-manifest.mjs';
 
 process.env.WE_UNDER_TEST = '1';
 const { planLabelDrain, revalidateForMerge, classifyPr, buildDrainVerdicts, prepareDrainVerdicts, planDrainPass,
@@ -493,6 +494,39 @@ for (const cacheWriteFailure of [true,'frontierui']) test(`cache persistence fai
   assert.equal(JSON.parse(result.stdout).considered,1);
   assert.match(result.stderr,/heavy-cache .*persistence failed/);
   assert.ok(result.fullListings > 0);
+});
+
+for (const blockerState of ['readable', 'moved', 'absent']) test(`full label drain respects a ${blockerState} non-candidate hash blocker`, () => {
+  const body = (item, blockedBy = []) => embedManifestInBody('fixture', buildManifest({
+    item, blockedBy, repos: [{ repo: 'we', ref: 'lane/7' }],
+  }));
+  const result = runFastDrainContextCli({ fullDrain: true, workflowEditSetting: 'off', rowCount: blockerState === 'absent' ? 1 : 2,
+    livePatches: {
+      7: { body: body('xaaaaaa', ['xbbbbbb']) },
+      8: { body: body('xbbbbbb'), labels: [] },
+    },
+    pinnedPatches: blockerState === 'moved' ? { 8: { headRefOid: 'f'.repeat(40) } } : {},
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.ok, true);
+  assert.equal(output.considered, 1, 'the unlabelled blocker is context, not a candidate');
+  assert.deepEqual(output.skipped, [], result.stdout);
+  // toMerge reports classification before dependency ordering; deferred is the admission result.
+  assert.equal(output.toMerge.length, 1, result.stdout);
+  assert.equal(output.toMerge[0].num, 7);
+  if (blockerState === 'absent') {
+    assert.deepEqual(output.deferred, [], result.stdout);
+  } else {
+    assert.ok(output.deferred.some(p => p.num === 7 && p.waitOn.includes('xbbbbbb')), result.stdout);
+  }
+  if (blockerState === 'moved') {
+    const reads = result.prViews.filter(({ fields, view }) => fields.includes('baseRefOid') && view.number === 8);
+    assert.equal(reads.length, 2, 'both pinned reads see the moved blocker head');
+    assert.ok(reads.every(({ view }) => view.headRefOid === 'f'.repeat(40)));
+  }
+  assert.equal(result.calls.some(a => a[0] === 'pr' && a[1] === 'merge'
+    || a.some(v => v.includes('enqueuePullRequest'))), false);
 });
 
 test('moved heavy evidence cannot authorize merge or complete dependency context', () => {

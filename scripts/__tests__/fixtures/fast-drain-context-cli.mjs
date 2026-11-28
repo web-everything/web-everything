@@ -12,7 +12,7 @@ import { fastDrainArgs } from '../../lib/enqueue-on-event.mjs';
 import { daemonAppEnv } from './daemon-app-env.mjs';
 
 export function runFastDrainContextCli({ root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), killSwitch = false,
-  cacheWriteFailure = false, watchDirty = false, pinnedPatches = {}, rebaseDrop = true,
+  cacheWriteFailure = false, watchDirty = false, pinnedPatches = {}, rebaseDrop = true, fullDrain = false,
   catchUp = false, scope = 'target', livePatches = {}, targetLabels = null, failDefaultBranch = false, outputAsJson = true, cachedBranch = null, liveDefaultBranch = 'main', branchAfterMembership = null, roundBranch = null, rowCount = 48, leanIncomplete = false, fullIncomplete = false, leanPageError = false, targetBaseRefName = 'main', workflowEditSetting = null, extraContextRows = false } = {}) {
   const dir = mkdtempSync(join(process.env.TMPDIR, 'fast-context-cli-'));
   try {
@@ -139,7 +139,7 @@ if (a[0] === 'api' && a[1] === 'graphql' && a.some(v => v.includes('pullRequests
 out({});
 `, { mode: 0o755 });
     const args = catchUp ? fastDrainArgs({ scriptRoot: root, num: 7, listingSnapshot: roundPath })
-      : [join(root, 'scripts/merge-ai-prs.mjs'), '--this-repo', '--only=7', '--from-green-event', '--label=ready-to-merge',
+      : [join(root, 'scripts/merge-ai-prs.mjs'), '--this-repo', ...(fullDrain ? [] : ['--only=7', '--from-green-event']), '--label=ready-to-merge',
         ...(outputAsJson ? ['--json'] : []), ...(roundBranch ? [`--listing-snapshot=${roundPath}`] : [])];
     const result = spawnSync(process.execPath, [...args, '--dry-run', '--no-drain-lease',
       ...(!rebaseDrop ? ['--no-rebase-drop'] : []),

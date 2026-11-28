@@ -397,9 +397,10 @@ output({});
     expect(plan.ready).toHaveLength(1);
   });
 
-  it('full pass: an absent hash blockedBy keeps its pre-existing clear on incomplete context', () => {
+  it('full pass: an absent hash blockedBy defers on incomplete context', () => {
     const { plan } = planDrainPass({ openPrContext: incomplete, verdicts: [absentDep('blockedBy', 'xaaaaaa')] });
-    expect(plan.ready).toHaveLength(1);
+    expect(plan.ready).toEqual([]);
+    expect(plan.deferred[0].waitOn).toContain('xaaaaaa');
   });
 
   it.each(['blockedBy', 'stackParents'])('fast drain: an absent hash %s needs positive proof on incomplete context', (edge) => {
