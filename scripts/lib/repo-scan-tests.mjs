@@ -45,14 +45,6 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
-    test: 'scripts/lib/__tests__/daemon-io-default-scope.test.mjs',
-    scope: 'files',
-    why: 'discovers daemon execution roots independently; checks changed IO-default candidates against the scope union',
-    matches: (f) => SOURCE_EXT.test(f) || /\.(json|sh|plist)$/.test(f),
-    inputs: ['scripts/conveyor/soak/soak-scope.mjs', 'scripts/lib/daemon-soak-scope.mjs', '.github/workflows/ci.yml',
-      'docs/agent/testing/daemon-soak-io-defaults.md', 'scripts/lib/__tests__/daemon-io-default-scope.test.mjs'],
-  },
-  {
     test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
     scope: 'full',
     why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',

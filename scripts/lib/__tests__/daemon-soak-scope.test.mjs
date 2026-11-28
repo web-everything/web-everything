@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * @file daemon-soak-scope.test.mjs — proves `daemon-soak-scope.mjs`'s exported pattern (a) behaves the way
  * `.github/workflows/ci.yml`'s "Does this PR touch daemon code?" grep step intends, and (b) is byte-identical
@@ -10,6 +11,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { fixture, raw, write, isolatedEnv, selectorSource } from '../../conveyor/soak/__tests__/scope-fixtures.mjs';
 import { describe, it, expect } from 'vitest';
 import yaml from 'js-yaml';
 import { DAEMON_SOAK_SCOPE_SOURCE, DAEMON_SOAK_SCOPE_PATTERN, isDaemonSoakScopePath, touchesDaemonSoakScope } from '../daemon-soak-scope.mjs';
@@ -68,155 +70,101 @@ describe('daemon-soak-scope', () => {
   });
 });
 
-// Execute the actual workflow shell with stubbed git output: the PR adds a card while main
-// advances daemon code, and checkout's synthetic merge is distinct from the event's PR head.
+// Execute the real workflow shell; all command output, config and checkout state are fixtures.
 const scopeJob = yaml.load(readFileSync(CI_YML, 'utf8')).jobs['daemon-soak-scope'];
-const scopeStep = scopeJob.steps.find((step) => step.id === 'scope');
-const baseSha = 'a'.repeat(40);
-const headSha = 'b'.repeat(40);
-const mqBaseSha = 'c'.repeat(40);
-const mqHeadSha = 'd'.repeat(40);
-const ALL_SHARDS = 'run=true\nshards=[1,2,3,4,5,6,7,8]';
-const BASELINE_ONLY = 'run=false\nshards=[1]';
-
-it('real commit workflow keeps shard 1 with an unrelated base blob larger than the archive output bound', () => {
-  const root = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'scope-large-base-'));
-  const env = {
-    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, TMPDIR: root,
-    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
-    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
-    GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
-  };
-  const write = (path, content) => {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  };
-  const git = args => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024 }).trim();
-  try {
-    write('package.json', '{"type":"module"}');
-    write('vitest.soak.config.ts', 'export default {};');
-    write('scripts/conveyor/soak/red-green.mjs', "export const RUNTIME_PATHS = Object.freeze(['runtime/neutral.json']);");
-    write('docs/large-unrelated.md', Buffer.alloc(129 * 1024 * 1024, 120));
-    git(['init', '-q']); git(['add', '-A']); git(['commit', '-qm', 'large base']);
-    const base = git(['rev-parse', 'HEAD']);
-    write('docs/change.md', 'documentation only');
-    git(['add', '-A']); git(['commit', '-qm', 'documentation']);
-    const head = git(['rev-parse', 'HEAD']);
-    // The workflow and CLI are the code under test; all state and Git objects are fixtures.
-    write('scripts/conveyor/soak/soak-scope.mjs', readFileSync(join(HERE, '../../conveyor/soak/soak-scope.mjs')));
-    const output = join(root, 'output');
-    const shell = scopeStep.run.replace(/\$\{\{\s*github.event_name\s*\}\}/g, 'merge_group');
-    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', shell], {
-      cwd: root, env: { ...env, BASE_SHA: '', HEAD_SHA: '', MQ_BASE_SHA: base, MQ_HEAD_SHA: head, GITHUB_OUTPUT: output },
-      encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 * 1024,
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    expect(readFileSync(output, 'utf8').trim(), result.stderr).toBe(BASELINE_ONLY);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}, 40_000);
-
-function diffArgs(event) {
-  const range = event === 'merge_group' ? `${mqBaseSha}...${mqHeadSha}` : `${baseSha}...${headSha}`;
-  return ['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', range, '--'];
-}
-
-function runScope({ event = 'pull_request', files = 'backlog/new-card.md', endpointFiles = 'scripts/conveyor/main-only.mjs', renamed = false, gitFails = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'we-daemon-scope-'));
-  const output = join(root, 'output');
-  const gitCalls = join(root, 'git-calls');
-  const values = {
-    'github.event_name': event,
-    'github.event.pull_request.base.sha': event === 'pull_request' ? baseSha : '',
-    'github.event.pull_request.head.sha': event === 'pull_request' ? headSha : '',
-    'github.event.merge_group.base_sha': event === 'merge_group' ? mqBaseSha : '',
-    'github.event.merge_group.head_sha': event === 'merge_group' ? mqHeadSha : '',
-  };
-  const substitute = (value) => String(value).replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_, key) => {
-    if (!(key in values)) throw new Error(`unmodelled workflow expression: ${key}`);
-    return values[key];
+const scopeStep = scopeJob.steps.find(step => step.id === 'scope');
+const base = 'a'.repeat(40), head = 'b'.repeat(40), mb = 'c'.repeat(40);
+const ALL = 'run=true\nshards=[1,2,3,4,5,6,7,8]';
+const ONE = 'run=false\nshards=[1]';
+function runScope({ event = 'merge_group', input = raw('docs/a.md'), activeBase = base, activeHead = head,
+  mergeBase = mb + '\n', fail = '', selector = 'real', prefixes = ['docs/'], stepText = scopeStep.run } = {}) {
+  const root = fixture(); write(root, 'docs/a.md');
+  write(root, 'scripts/conveyor/soak/soak-scope.mjs', selectorSource);
+  write(root, 'scripts/conveyor/soak/inert-docs.json', JSON.stringify({ prefixes }));
+  write(root, 'diff-input', input); write(root, 'mb-input', mergeBase);
+  const executable = (name, source) => writeFileSync(join(root, 'bin', name), `#!${process.execPath}\n${source}`, { mode: 0o755 });
+  mkdirSync(join(root, 'bin'));
+  executable('git', `const fs = require('node:fs'); const args = process.argv.slice(2);
+fs.appendFileSync('git-calls', JSON.stringify(args) + '\\n');
+if (args[0] === 'merge-base') { if (process.env.FAIL === 'merge-base') process.exit(1); process.stdout.write(fs.readFileSync('mb-input')); }
+else if (args.includes('diff')) { if (process.env.FAIL === 'diff') process.exit(1); process.stdout.write(fs.readFileSync('diff-input')); }
+else process.exit(92);`);
+  executable('timeout', `const fs = require('node:fs'); const cp = require('node:child_process'); const args = process.argv.slice(2);
+fs.appendFileSync('timeout-calls', JSON.stringify(args) + '\\n');
+if (process.env.FAIL === 'timeout') process.exit(124);
+const result = cp.spawnSync(args[1], args.slice(2), { stdio: 'inherit', timeout: 2000 });
+if (result.error || result.signal) process.exit(93); process.exit(result.status);`);
+  const substitutions = [];
+  if (fail === 'grep') substitutions.push('grep() { return 2; }');
+  if (fail === 'extract') substitutions.push('node() { return 1; }');
+  if (selector !== 'real') substitutions.push(`node() {
+    if [ "\u0024{2:-}" = '--paths' ]; then command node "\u0024@"; return; fi
+    ${selector === 'crash' ? 'return 1' : `printf '%s\\n' '${selector}'`}
+  }`);
+  const shell = substitutions.join('\n') + '\n' + stepText.replace(/\$\{\{\s*github.event_name\s*\}\}/g, event);
+  const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', shell], {
+    cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024,
+    env: { ...isolatedEnv(root), PATH: `${join(root, 'bin')}:${isolatedEnv(root).PATH}`, FAIL: fail,
+      BASE_SHA: event === 'pull_request' ? activeBase : '', HEAD_SHA: event === 'pull_request' ? activeHead : '',
+      MQ_BASE_SHA: event === 'merge_group' ? activeBase : '', MQ_HEAD_SHA: event === 'merge_group' ? activeHead : '',
+      GITHUB_OUTPUT: join(root, 'output') },
   });
-  const script = `
-    # This fixture injects the contribution diff; base-tree reconstruction is covered with real
-    # commits in soak-scope.test.mjs. The child here exercises the current-tree closure only.
-    node() { command node "$1"; }
-    git() {
-      printf '%s\\n' "$@" >> "$SCOPE_GIT_CALLS"
-      if [ "$SCOPE_GIT_FAILS" = true ]; then return 128; fi
-      case " $* " in
-        *" $SCOPE_RANGE "*)
-          case " $* " in
-            *" --no-renames "*) printf '%s\\n' "$SCOPE_FILES" ;;
-            *) printf '%s\\n' "$SCOPE_RENAME_FILES" ;;
-          esac ;;
-        *) printf '%s\\n' "$SCOPE_ENDPOINT_FILES" ;;
-      esac
-    }
-    ${substitute(scopeStep.run)}
-  `;
-  try {
-    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
-      cwd: join(HERE, '..', '..', '..'),
-      encoding: 'utf8',
-      timeout: 25_000,
-      maxBuffer: 1024 * 1024,
-      env: {
-        ...process.env,
-        ...Object.fromEntries(Object.entries(scopeStep.env ?? {}).map(([key, value]) => [key, substitute(value)])),
-        GITHUB_OUTPUT: output,
-        SCOPE_GIT_CALLS: gitCalls,
-        SCOPE_RANGE: diffArgs(event)[5],
-        SCOPE_FILES: files,
-        SCOPE_RENAME_FILES: renamed ? 'backlog/moved-code.md' : files,
-        SCOPE_ENDPOINT_FILES: endpointFiles,
-        SCOPE_GIT_FAILS: String(gitFails),
-      },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    // These events must bypass Git entirely, even when resolving a diff would fail.
-    if (event === 'push' || event === 'workflow_dispatch') {
-      expect(() => readFileSync(gitCalls)).toThrow(/ENOENT/);
-    } else {
-      expect(readFileSync(gitCalls, 'utf8')).toBe(`${diffArgs(event).join('\n')}\n`);
-    }
-    return { ...result, output: readFileSync(output, 'utf8').trim() };
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  expect(result.error).toBeUndefined(); expect(result.status, result.stderr).toBe(0);
+  const log = file => { try { return readFileSync(join(root, file), 'utf8').trim().split('\n').map(JSON.parse); }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; } };
+  return { ...result, output: readFileSync(join(root, 'output'), 'utf8').trim(), git: log('git-calls'), timeout: log('timeout-calls') };
 }
-
-describe.each(['pull_request', 'merge_group'])('daemon-soak scope workflow uses the %s contribution', (event) => {
-  it('skips a card-only PR despite daemon changes on its divergent base', () => {
+describe('bounded contribution workflow', () => {
+  it.each(['merge_group', 'pull_request'])('%s validates only the active SHA pair and uses the exact raw diff argv', event => {
     const result = runScope({ event });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.output).toBe(BASELINE_ONLY);
+    expect(result.output).toBe(ONE);
+    expect(result.git).toEqual([['merge-base', '--all', base, head],
+      ['-c', 'core.quotePath=false', 'diff', '--raw', '-z', '--no-renames', '--no-abbrev', mb, head, '--']]);
+    expect(result.timeout[0]).toEqual(['10', 'git', 'merge-base', '--all', base, head]);
   });
-
-  it('runs for daemon edits at the PR head even if the synthetic merge has no endpoint change', () => {
-    const result = runScope({ event, files: 'scripts/conveyor/pr-edit.mjs', endpointFiles: '' });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.output).toBe(ALL_SHARDS);
+  it.each(['', 'x'.repeat(40), 'a'.repeat(39), 'A'.repeat(40), base + '\n'])('invalid active SHA %j refuses before git with the inactive pair empty', sha => {
+    for (const event of ['merge_group', 'pull_request']) {
+      for (const pair of [{ activeBase: sha }, { activeHead: sha }]) {
+        const result = runScope({ event, ...pair }); expect(result.output).toBe(ALL); expect(result.git).toEqual([]);
+      }
+    }
   });
-
-  it('runs when daemon code is moved outside daemon scope', () => {
-    const result = runScope({ event, files: 'scripts/conveyor/moved.mjs\nbacklog/moved-code.md', endpointFiles: '', renamed: true });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.output).toBe(ALL_SHARDS);
+  it.each(['', mb + '\n' + head + '\n', 'invalid\n', 'a'.repeat(1025), mb, mb + '\n\n'])('zero/multiple/malformed/overflow merge-base refuses: %#', mergeBase => {
+    const result = runScope({ mergeBase }); expect(result.output).toBe(ALL); expect(result.git).toHaveLength(1);
   });
-
-  it('requires all eight shards when the contribution diff cannot be resolved', () => {
-    const result = runScope({ event, gitFails: true });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.output).toBe(ALL_SHARDS);
+  it.each(['merge-base', 'timeout', 'diff', 'grep', 'extract'])('%s failure selects all shards', fail => {
+    const result = runScope({ fail }); expect(result.output).toBe(ALL); expect(result.stderr).toMatch(/soak-scope:/);
   });
-});
-
-describe('daemon-soak scope workflow outside scoped events', () => {
-  it.each(['push', 'workflow_dispatch'])('always runs on %s without resolving a diff', (event) => {
-    const result = runScope({ event, gitFails: true });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.output).toBe(ALL_SHARDS);
+  it('diff overflow refuses before either selector invocation', () => {
+    const result = runScope({ input: Buffer.alloc(262145, 120), selector: 'run=false' });
+    expect(result.output).toBe(ALL); expect(result.stderr).toMatch(/diff-size/);
+  });
+  it.each(['crash', '', 'run=maybe', 'run=false\nrun=false', 'run=false\n', 'run=true\n'])('selector failure or ambiguous output %j selects all shards', selector => {
+    expect(runScope({ selector }).output).toBe(ALL);
+  });
+  it('review-job-pattern-red-green: legacy OR overrides an explicitly false selector', () => {
+    const result = runScope({ input: raw('scripts/operations/review-job.mjs'), selector: 'run=false' });
+    expect(result.output).toBe(ALL); expect(result.stdout).toContain('scripts/operations/review-job.mjs');
+    expect(runScope({ input: raw('scripts/operations/review-job.mjs.backup'), selector: 'run=false' }).output).toBe(ONE);
+  });
+  it('mutation control: removing the legacy OR makes its all-shards assertion red', () => {
+    const weakened = scopeStep.run.replace('[ -n "$hits" ] || ', '');
+    expect(weakened).not.toBe(scopeStep.run);
+    const result = runScope({ input: raw('scripts/operations/review-job.mjs'), selector: 'run=false', stepText: weakened });
+    expect(() => expect(result.output).toBe(ALL)).toThrow(/expected/);
+    expect(result.output).toBe(ONE);
+    console.info('mutation legacy OR: all-shards assertion FAILS as required');
+  });
+  it('selector false with no legacy hit runs shard 1', () => { expect(runScope({ selector: 'run=false' }).output).toBe(ONE); });
+  it('empty shipped set and unrelated source both select all', () => {
+    expect(runScope({ prefixes: [] }).output).toBe(ALL);
+    expect(runScope({ input: raw('scripts/codemap.mjs') }).output).toBe(ALL);
+  });
+  it.each(['push', 'workflow_dispatch'])('%s selects all without git', event => {
+    const result = runScope({ event, fail: 'diff' }); expect(result.output).toBe(ALL); expect(result.git).toEqual([]);
+  });
+  it('runs the dependency-free selector self-test before scope', () => {
+    const index = scopeJob.steps.findIndex(step => step.run === 'node scripts/conveyor/soak/soak-scope.mjs --self-test');
+    expect(index).toBeGreaterThan(-1); expect(index).toBeLessThan(scopeJob.steps.indexOf(scopeStep));
   });
 });
