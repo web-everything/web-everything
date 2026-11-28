@@ -4,6 +4,7 @@
  *   the drain daemon's latest skip reasons, and the live review/fix processes from `ps`. Nothing here writes.
  *   A repo or PR that cannot be read lands in `unreadable` (shown by the table) instead of silently vanishing.
  */
+import { readHeadCommitDate } from '../conveyor/head-commit-date.mjs';
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -128,9 +129,8 @@ export function createPrSweepReader({ run = ghSync, now = () => Date.now(), read
             .map((c) => ({ id: c.node_id ?? c.id, databaseId: c.id, url: c.html_url, author: { login: c.user?.login ?? '' }, user: c.user, body: c.body ?? '', createdAt: c.created_at }));
           const labelEvents = paged(`repos/${repo}/issues/${p.number}/events`).filter((e) => e.event === 'labeled' && e.label?.name)
             .map((e) => ({ label: e.label.name, at: e.created_at }));
-          const view = jsonGh(run, ['pr', 'view', String(p.number), '-R', repo, '--json', 'commits']);
-          const commit = (view.commits ?? []).filter((c) => c.oid === p.headRefOid).pop();
-          prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt: commit?.committedDate ?? null }));
+          const headCommittedAt = readHeadCommitDate({ repo, number: p.number, headRefOid: p.headRefOid, exec: run, now });
+          prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt }));
         } catch (e) { unreadable.push(`${repo}#${p.number}: ${String(e?.message ?? e).split('\n')[0]}`); }
       }
     }

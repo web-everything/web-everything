@@ -67,9 +67,10 @@ fs.readSync = (fd, buf, offset, length, position) => {
 };
 cp.execFileSync = (file, args) => {
   if (file === 'gh') {
+    if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({ sha: 'a'.repeat(40), committer: { date: '2026-10-21T00:00:00Z' } });
     if (args[0] === 'api') return '[[]]';
     if (args.includes('commits')) return '{"commits":[]}';
-    const pr = { number: 9, state: 'OPEN', title: 'fixture', labels: [], updatedAt: '2026-10-21T00:00:00Z' };
+    const pr = { number: 9, state: 'OPEN', title: 'fixture', headRefOid: 'a'.repeat(40), labels: [], updatedAt: '2026-10-21T00:00:00Z' };
     return JSON.stringify(args[1] === 'list' ? [pr] : pr);
   }
   if (file === 'ps') return '';
@@ -179,6 +180,8 @@ describe('stand-down lapse enrichment in the reader', async () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
   const gh = (thread) => (_b, args) => {
     if (args[1] === 'list') return JSON.stringify([{ number: 7, state: 'OPEN', headRefOid: head, updatedAt: '2026-10-21T10:00:00Z', labels: [{ name: 'review:changes' }] }]);
+    if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({ sha: head, committer: { date: '2026-10-21T12:00:00Z' } });
+    if (args.includes('headRefOid')) return JSON.stringify({ headRefOid: head });
     if (args.includes('commits')) return JSON.stringify({ commits: [{ oid: head, committedDate: '2026-10-21T12:00:00Z' }] });
     if (String(args.at(-1)).includes('/comments')) return JSON.stringify([thread]);
     return JSON.stringify([[]]);

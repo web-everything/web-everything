@@ -32,6 +32,68 @@ export { resolveStallSweepSettings, STALL_SWEEP_MODES, STALL_SWEEP_MODE_ENV, STA
 const STALE_RUN_MS = 120 * 60_000;
 const msg = (e) => String(e?.message ?? e).split('\n')[0].slice(0, 200);
 
+/** Stall-sweep diagnostic invariant: each fetched unreadable PR contributes exactly one named error
+ * listing every failing field (missing/invalid). It still makes the whole pass incomplete: empty plan,
+ * operator records suppressed. Classifier-error readFailed paths remain separate and add no new errors.
+ * Diagnostic acceptance matches the historical readable predicate, including Date.parse coercion and sparse arrays.
+ */
+const objectRow = p => p !== null && typeof p === 'object' && !Array.isArray(p);
+const safeText = value => { try { return String(value).slice(0, 40); } catch { return '?'; } };
+const finiteDate = value => { try { return Number.isFinite(Date.parse(value)); } catch { return false; } };
+export function describeUnreadablePr(p) {
+  const failures = new Map();
+  const check = (field, value, valid) => {
+    if (!valid && !failures.has(field)) failures.set(field, value == null ? 'missing' : 'invalid');
+  };
+  check('repo', p?.repo, typeof p?.repo === 'string');
+  check('number', p?.number, Number.isSafeInteger(p?.number) && p.number > 0);
+  check('headRefOid', p?.headRefOid, typeof p?.headRefOid === 'string' && /^[0-9a-f]{40}$/i.test(p.headRefOid));
+  for (const field of ['updatedAt', 'createdAt', 'headCommittedAt']) check(field, p?.[field], finiteDate(p?.[field]));
+  check('body', p?.body, typeof p?.body === 'string');
+  check('isDraft', p?.isDraft, typeof p?.isDraft === 'boolean');
+  check('statusCheckRollup', p?.statusCheckRollup, Array.isArray(p?.statusCheckRollup));
+  if (Array.isArray(p?.statusCheckRollup)) p.statusCheckRollup.forEach((c, i) => {
+    const field = `statusCheckRollup[${i}]`;
+    check(field, c?.name ?? c?.context, typeof (c?.name ?? c?.context) === 'string');
+    const states = [c?.status, c?.conclusion, c?.state];
+    check(field, states.find(v => v != null), states.some(v => typeof v === 'string' && v));
+    if (String(c?.status).toUpperCase() === 'COMPLETED') check(`${field}.conclusion`, c?.conclusion, typeof c?.conclusion === 'string');
+  });
+  check('labels', p?.labels, Array.isArray(p?.labels));
+  if (Array.isArray(p?.labels)) p.labels.forEach((l, i) => {
+    const value = typeof l === 'string' ? l : l?.name;
+    check(`labels[${i}]`, objectRow(l) ? value : l, typeof value === 'string');
+  });
+  check('labelEvents', p?.labelEvents, Array.isArray(p?.labelEvents));
+  if (Array.isArray(p?.labelEvents)) p.labelEvents.forEach((e, i) => {
+    const field = `labelEvents[${i}]`;
+    if (e == null) { check(field, e, false); return; }
+    check(`${field}.label`, e.label, typeof e.label === 'string');
+    check(`${field}.at`, e.at, finiteDate(e.at));
+  });
+  check('comments', p?.comments, Array.isArray(p?.comments));
+  if (Array.isArray(p?.comments)) p.comments.forEach((c, i) => {
+    const field = `comments[${i}]`;
+    if (c == null) { check(field, c, false); return; }
+    check(`${field}.author.login`, c.author?.login, typeof c.author?.login === 'string');
+    check(`${field}.body`, c.body, typeof c.body === 'string');
+    check(`${field}.createdAt`, c.createdAt, finiteDate(c.createdAt));
+  });
+  return [...failures].map(([field, reason]) => ({ field, reason }));
+}
+const readable = p => describeUnreadablePr(p).length === 0;
+
+/** Validate before any assessment or map dereferences a row. Returned bad snapshots never reach a writer. */
+export function validateSweepShape(raw) {
+  if (!objectRow(raw) || !Array.isArray(raw.unreadable)) return { fatal: true, rows: [], errors: [] };
+  const rows = [], errors = [];
+  if (!Array.isArray(raw.prs)) errors.push('sweep: pr list unreadable');
+  else raw.prs.forEach((p, index) => {
+    if (objectRow(p)) rows.push(p); else errors.push(`sweep row ${index}: not an object`);
+  });
+  return { fatal: false, rows, errors };
+}
+
 /** Only ESRCH proves absence; unexpected probe failures leave ownership unknown. */
 export function pendingOwnerPidAlive(pid, kill = (p, s) => process.kill(p, s)) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
@@ -232,26 +294,28 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
   const failed = (e, context = 'audit log') => {
     // Preflight failures must not write outside the lock or retry an unwritable audit.
     base.errors.push(`${context}: ${msg(e)}`);
-    return { ...base, state: { lastRunAt: now }, items, act: [], held: [], incomplete: true, records: [] };
+    return { ...base, errorsTotal: base.errors.length, state: { lastRunAt: now }, items, act: [], held: [], incomplete: true, records: [] };
   };
   let raw;
   try { raw = await (read ?? createPrSweepReader({ run: strictGh(gh), readText: strictDrainText() }))({}); }
   catch (e) { return failed(e, 'sweep'); }
+  const shape = validateSweepShape(raw);
+  if (shape.fatal) return failed(new Error('snapshot unreadable'), 'sweep');
+  base.errors.push(...shape.errors);
+  let readFailed = shape.errors.length > 0;
+  for (const p of shape.rows) {
+    const issues = describeUnreadablePr(p);
+    if (!issues.length) continue;
+    readFailed = true;
+    base.errors.push(`sweep ${safeText(p.repo)}#${safeText(p.number)}: unreadable PR evidence (${issues.map(({ field, reason }) => `${field}: ${reason}`).join('; ')})`);
+  }
+  // Decide readFailed BEFORE filtering: an empty filtered list is never proof of a complete read.
+  raw = { ...raw, prs: shape.rows.filter(readable) };
   const report = assessPrSweep(raw);
   const prs = new Map(raw.prs.map((p) => [`${p.repo}#${p.number}`, p]));
   const files = readFiles ?? ghFiles(gh);
   const breaks = readConfirmedBreaks({ env }); // {value, source}: the red-team break-class mapping the judge uses
   const judgeCfg = resolveRoundJudgeMode({ env, log: () => {} }); // `rounds.judge.maxGrants`, the judge's own ceiling
-  // Every fetched PR, stalled or not, must carry the evidence the assessment reads: one that does not = incomplete read.
-  const readable = (p) => !!p && typeof p.repo === 'string' && Number.isSafeInteger(p.number) && p.number > 0 && typeof p.headRefOid === 'string'
-    && /^[0-9a-f]{40}$/i.test(p.headRefOid) && Number.isFinite(Date.parse(p.updatedAt)) && Number.isFinite(Date.parse(p.createdAt)) && Number.isFinite(Date.parse(p.headCommittedAt)) && typeof p.body === 'string' && typeof p.isDraft === 'boolean'
-    // A check needs a name and a status or conclusion (CheckRun) / state (StatusContext), as pr-sweep-core reads them.
-    && Array.isArray(p.statusCheckRollup) && p.statusCheckRollup.every((c) => typeof (c?.name ?? c?.context) === 'string' && [c?.status, c?.conclusion, c?.state].some((x) => typeof x === 'string' && x) && (String(c?.status).toUpperCase() !== 'COMPLETED' || typeof c.conclusion === 'string'))
-    && Array.isArray(p.labels) && p.labels.every((l) => typeof (typeof l === 'string' ? l : l?.name) === 'string')
-    && Array.isArray(p.labelEvents) && p.labelEvents.every((e) => typeof e?.label === 'string' && Number.isFinite(Date.parse(e.at)))
-    // Each comment as the reader normalises it (a missing GitHub body becomes '' there, in pr-sweep-io).
-    && Array.isArray(p.comments) && p.comments.every((c) => typeof c?.author?.login === 'string' && typeof c.body === 'string' && Number.isFinite(Date.parse(c.createdAt)));
-  let readFailed = !Array.isArray(raw.prs) || !raw.prs.every(readable);
   const pending = [];
   async function pendingEvidence(row, head) {
     let status; let ownerAlive = null;
@@ -407,7 +471,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
   const records = [
     { ts, phase: 'pass', mode: cfg.mode, stalled: items.length, incomplete, historyOk, readFailed, settings: { value: cfg, sources: s.sources },
       // Policies owned by other features' readers, logged with value and source on every pass.
-      inputs: { stalledAfterMinutes: { value: report.stalledAfterMinutes, source: raw.stalledAfterSource ?? stalledAfterSource(env) }, confirmedBreaks: breaks, judgeMaxGrants: { value: judgeCfg.maxGrants, line: judgeCfg.line } }, unreadable: raw.unreadable.slice(0, 5), errors: base.errors.slice(0, 5),
+      inputs: { stalledAfterMinutes: { value: report.stalledAfterMinutes, source: raw.stalledAfterSource ?? stalledAfterSource(env) }, confirmedBreaks: breaks, judgeMaxGrants: { value: judgeCfg.maxGrants, line: judgeCfg.line } }, unreadable: raw.unreadable.slice(0, 5), errorsTotal: base.errors.length, errors: base.errors.slice(0, 5),
       lanes: Object.fromEntries(['system', 'policy', 'operator'].map((l) => [l, items.filter((i) => i.lane === l).length])) },
     ...plan.act.filter(i => !live(i)).map((i) => ({ ts, phase: 'would-do', mode: cfg.mode, ...note, ...i })),
     ...plan.held.map((i) => ({ ts, phase: 'would-skip', mode: cfg.mode, ...i })).filter(fresh),
@@ -436,7 +500,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
       if (readFailed || base.errors.length) {
         incomplete = true;
         record({ ...i, ts, phase: 'would-skip', held: 'red-team status changed or liveness unreadable; operator must inspect' });
-        record({ ...records[0], incomplete: true, readFailed: true, errors: base.errors.slice(0, 5) });
+        record({ ...records[0], incomplete: true, readFailed: true, errorsTotal: base.errors.length, errors: base.errors.slice(0, 5) });
         break;
       }
       if (JSON.stringify(entry?.status) !== assessed?.statusSnapshot) {
@@ -454,7 +518,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
         incomplete = true;
         if (!base.errors.length) base.errors.push(`head ${i.repo}#${i.pr}: unreadable`);
         record({ ...i, ts, phase: 'would-skip', held: 'PR head unreadable; operator must inspect' });
-        record({ ...records[0], incomplete: true, readFailed: true, errors: base.errors.slice(0, 5) });
+        record({ ...records[0], incomplete: true, readFailed: true, errorsTotal: base.errors.length, errors: base.errors.slice(0, 5) });
         break; // An unreadable head stops the pass.
       }
       if (head !== i.head) {

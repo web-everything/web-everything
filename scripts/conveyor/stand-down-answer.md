@@ -17,6 +17,33 @@ refuses unless a different unresolved escalation exists. A failed or ambiguous w
 automatically: inspect the thread before retrying. Concurrent invocations are not serialized by GitHub;
 the orchestrator must run this ceremony once per explicit instruction.
 
+## Head-commit evidence
+
+Whenever a legacy (unnamed-head) stand-down needs head-change or re-arm evidence, read the head
+commit's committer date directly for the exact live 40-hex SHA, never from a commit list truncated
+at 100. A lapse still requires a trusted author, a non-superseded hold, lapse-on-new-head enabled,
+holds-across-heads disabled, and a date strictly later than the stand-down; no recognized reason
+is required. A superseding ordinary `rearm-review` answer requires an already-answered legacy
+hold at `status:answered-waiting-fixer` and a readable head date at or before its timestamp
+(equality allowed). Answering an unresolved hold needs no date. `--no-code-owed` continues to
+refuse headless targets. Named-head holds keep SHA identity and need no date lookup.
+
+The shared `head-commit-date.mjs` reader requires injected execution and clock functions, a
+positive integer PR number, and either a validated owner/name or gh's implicit repository
+placeholders. It reads `git/commits/{sha}`, verifies the response SHA, then re-reads the PR's live
+head through the same executor. Both calls have a 60-second timeout and a 4 MiB output cap.
+Unreadable, malformed, mismatched or moved-head evidence means no lapse and no re-arm. A missing
+head date keeps the sweep PR with `headCommittedAt: null`; the stall sweep records the missing
+evidence and makes the whole pass incomplete, with no actions. Operators must inspect unreadable
+evidence and rerun after it is restored.
+
+Committer dates are author-controlled. Dates beyond the injected clock plus five minutes are
+refused, including invalid clocks or tolerances. Back-dated commits can still satisfy legacy
+re-arm eligibility, as already possible for shorter PRs; strong ordinary-answer head binding
+remains the LEGACY-ANSWER-HEAD-BINDING follow-up. Immediately before posting a legacy superseding
+answer (and before returning a preview), re-read the live head again and refuse a changed or
+unreadable head. The unbound comment still has a residual gap between that final read and post.
+
 Optional `--disposition=rearm-review` clears earlier fix claims and the reviewed-head baseline when a trusted
 answer names the latest terminal stand-down in the fix window. A trusted `--no-code-owed` answer records the
 live head H; the first trusted fix-begin after it consumes eligibility and, only if its sha prefixes H, is the

@@ -48,6 +48,7 @@
  *       `repos/{o}/{r}/issues/{n}/comments`, `repos/{o}/{r}/compare/{a}...{b}`,
  *       `repos/{o}/{r}/contents/{path}?ref={sha}`,
  *       `repos/{o}/{r}/branches/{name}` (URL-encoded branch, head SHA and committer date),
+ *       `repos/{o}/{r}/git/commits/{sha}` (exact commit date, independent of the capped list),
  *       `repos/{o}/{r}/commits/{sha}/check-runs` and `…/status` (only for an open PR's current head sha;
  *       `…/status` always lists no legacy statuses)
  *   - `api graphql -f query=…` for pr-list-paged.mjs's light open-PR query (paged, CREATED_AT DESC)
@@ -508,6 +509,22 @@ function handleApi(store, rest) {
     if (path === 'graphql') return handleOpenPrPage(store, rest);
 
     let m;
+    if ((m = path.match(/^repos\/([^/]+)\/([^/]+)\/git\/commits\/([0-9a-f]{40})$/i))) {
+      const repoState = requireRepo(store, `${m[1]}/${m[2]}`);
+      const sha = m[3];
+      // A supplied per-sha table is authoritative, including an unknown-sha 404. Otherwise read the exact
+      // Git object, never listCommits, so truncation and commit evidence are independent.
+      const dates = repoState.headCommitDates ?? {};
+      const key = Object.keys(dates).find(key => key.toLowerCase() === sha.toLowerCase());
+      if (key !== undefined) return jsonResult({ sha, committer: { date: dates[key] } }, jq);
+      if (Object.keys(dates).length) return { stderr: 'fake-gh: commit not found (404)\n', exitCode: 1 };
+      try {
+        const [oid, date] = execFileSync('git', ['show', '-s', '--format=%H%n%cI', sha], {
+          cwd: repoState.originPath, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
+        }).trim().split('\n');
+        return jsonResult({ sha: oid, committer: { date } }, jq);
+      } catch { return { stderr: 'fake-gh: commit not found (404)\n', exitCode: 1 }; }
+    }
     if ((m = path.match(/^repos\/([^/]+)\/([^/]+)\/pulls(?:\?(.*))?$/))) {
       const repoState = requireRepo(store, `${m[1]}/${m[2]}`);
       const params = new URLSearchParams(m[3]);
