@@ -119,7 +119,7 @@ import {
 } from 'node:fs';
 import jobAsyncFs from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -1061,16 +1061,17 @@ export async function runCodexDirectExec({
   review = false,
   policy, resumeThreadId,
   closeGraceMs = GATE_CLOSE_GRACE_MS,
+  preflight = false,
 } = {}) {
   // Inside `.git/` — NEVER inside the working tree. A real live run against this very script found the bug
   // this avoids: a last-message/log file written into `dir` shows up as an untracked `??` file and pollutes
   // `captureDiff`'s output with the SCRIPT's own bookkeeping instead of only the task's real changes. Mirrors
   // `we:scripts/lane-pool.mjs`'s own `DEPS_MARKER`/`LEASE_MARKER` convention — inside `.git/` is "never
   // tracked or git-cleaned... never seen by `git status --porcelain`" for exactly this reason.
-  const outputLastMessageFile = join(gitDir, review ? `codex-self-review-${randomUUID()}-last-message.txt` : 'codex-direct-task-last-message.txt');
+  const outputLastMessageFile = join(gitDir, preflight ? `codex-sandbox-preflight-${randomUUID()}-last-message.txt` : review ? `codex-self-review-${randomUUID()}-last-message.txt` : 'codex-direct-task-last-message.txt');
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens, model, effort, env, log });
   const argv = buildCodexDirectTaskArgv({ env, route, cwd: dir, outputLastMessageFile, outputSchemaFile, model, effort, ephemeral, review, writableRoots, tempRoot, resumeThreadId });
-  const prompt = buildCodexPrompt(task, { review, policy });
+  const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy });
   writeFileSync(logFile, '', { flag: resumeThreadId ? 'a' : 'w' });
   // A resumed turn that emits no final file must not reuse an earlier completion report.
   rmSync(outputLastMessageFile, { force: true });
@@ -1165,6 +1166,41 @@ export async function runCodexDirectExec({
     child.stdin?.on('error', () => { /* the child may exit before we finish writing; `close` reports it */ });
     child.stdin?.end(prompt);
   });
+}
+
+export const SANDBOX_PREFLIGHT_COMMAND = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
+
+/** Strict command transport: an agent's prose cannot establish sandbox authority. */
+export function validateSandboxPreflight(run, root) {
+  const fail = (operation = 'evidence', code = null) => {
+    throw new Error(`heavy-queue-sandbox-unwritable: operation=${operation} code=${code ?? 'unknown'}; inspect the preflight log and sandbox grants before retrying`);
+  };
+  if (run.timedOut || run.stderr?.trim()) fail();
+  let events;
+  try { events = run.stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); } catch { fail(); }
+  if (events.some(e => !e || typeof e !== 'object' || typeof e.type !== 'string' || ['turn.failed', 'turn.interrupted', 'error'].includes(e.type))) fail();
+  const allowedCommands = [SANDBOX_PREFLIGHT_COMMAND, `/bin/zsh -lc '${SANDBOX_PREFLIGHT_COMMAND}'`];
+  if (events.some(e => e.item?.type === 'command_execution' && !allowedCommands.includes(e.item.command))) fail();
+  const commands = events.filter(e => e.item?.type === 'command_execution' && e.type !== 'item.started');
+  if (commands.length !== 1) fail();
+  const event = commands[0];
+  const item = event.item;
+  if (event.type !== 'item.completed' || item.status !== 'completed' || !Number.isInteger(item.exit_code) ||
+      ![SANDBOX_PREFLIGHT_COMMAND, `/bin/zsh -lc '${SANDBOX_PREFLIGHT_COMMAND}'`].includes(item.command)) fail();
+  let value;
+  try { value = JSON.parse(item.aggregated_output); } catch { fail(); }
+  const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === keys.sort().join(',');
+  const nullableCode = code => code === null || typeof code === 'string';
+  if (!exact(value, ['version', 'root', 'success', 'operation', 'code', 'cleanupError']) ||
+      value.version !== 1 || typeof value.root !== 'string' || !isAbsolute(value.root) || value.root !== root ||
+      typeof value.success !== 'boolean' || !nullableCode(value.code) ||
+      !['complete', 'create-root', 'create-source', 'reserve-destination', 'rename', 'remove'].includes(value.operation) ||
+      (value.cleanupError !== null && (!exact(value.cleanupError, ['operation', 'code']) ||
+        !['remove-source', 'remove-destination'].includes(value.cleanupError.operation) || !nullableCode(value.cleanupError.code)))) fail();
+  if (value.success ? value.operation !== 'complete' || value.code !== null || value.cleanupError !== null : value.operation === 'complete') fail();
+  if (!value.success) fail(value.operation, value.code);
+  if (item.exit_code !== 0 || run.code !== 0) fail();
+  return value;
 }
 
 // ── the orchestrator ──────────────────────────────────────────────────────────────────────────────
@@ -1343,6 +1379,17 @@ async function runCodexDirectTask({
   // remote slot, so every Codex-run gate silently fell back to local admission on this host.
   const heavyLockRoot = review ? undefined : resolve(admissionLockRoot(resolve(targetDir), env));
   const writableRoots = review ? [] : [gitDir, heavyLockRoot, join(dirname(heavyLockRoot), 'remote'), tempRoot];
+  const preflight = async () => {
+    if (review) return;
+    let probe;
+    try { probe = await runCodexDirectExec({ dir: targetDir, route, model, effort, ephemeral: true,
+      timeoutMs: timeoutMs > 0 ? Math.min(timeoutMs, 30_000) : 30_000,
+      logFile: join(gitDir, `codex-sandbox-preflight-${randomUUID()}.jsonl`),
+      stream, spawnFn, gitDir, writableRoots, tempRoot, env, preflight: true, closeGraceMs: 0 }); }
+    catch (error) { throw new Error(`heavy-queue-sandbox-unwritable: operation=worker code=${error.code ?? 'unknown'}; ${error.message}`); }
+    validateSandboxPreflight(probe, heavyLockRoot);
+  };
+  await preflight();
   const run = await withCodexUsage({ model, effort, taskKind: usageTaskKind ?? taskKind ?? (review ? 'review' : 'worker'), caller, repo, pr, card, cwd: targetDir }, () => runCodexDirectExec({
     dir: targetDir, task, outputSchemaFile, route, model, effort, ephemeral, timeoutMs, logFile: resolvedLogFile, stream, spawnFn, review,
     gitDir, writableRoots, tempRoot, env, policy: briefPolicy, resumeThreadId,
@@ -1359,6 +1406,7 @@ async function runCodexDirectTask({
     readDiff: () => boundedSelfReviewDiff(() => captureDiff({ dir: targetDir, startSha, execFn }).diff),
     fix: async prompt => {
       if (!summary.threadId) throw new Error('self-review requires the original builder session');
+      await preflight();
       const fixed = await withCodexUsage({ model, effort, taskKind: 'fix', caller, repo, pr, card, cwd: targetDir },
         () => runCodexDirectExec({ dir: targetDir, task: prompt, route, model, effort,
           timeoutMs, logFile: resolvedLogFile, stream, spawnFn, gitDir, writableRoots, tempRoot, env,

@@ -67,6 +67,19 @@ function flagValue(argv, flag) {
   return i === -1 ? undefined : argv[i + 1];
 }
 
+// A separate worker invocation supplies command evidence; builder fixtures keep their own streams.
+function preflightChild(argv) {
+  if (!argv[argv.indexOf('-o') + 1]?.includes('codex-sandbox-preflight-')) return null;
+  const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
+  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  child.stdin = { on() {}, end() { queueMicrotask(() => {
+    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupError: null };
+    child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } }) + '\n'));
+    child.emit('close', 0);
+  }); } }; child.kill = () => {};
+  return child;
+}
+
 describe('defaultExecFn — real child-process output buffering', () => {
   it('returns the full stdout when output exceeds Node’s default 1 MiB buffer', () => {
     const outputSize = 2 * 1024 * 1024;
@@ -953,6 +966,7 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
   function fakeSpawn(stdout, { code = 0, chunks } = {}) {
     const seen = { cli: null, argv: null, opts: null, stdin: '' };
     const fn = (cli, argv, opts) => {
+      const probe = preflightChild(argv); if (probe) return probe;
       seen.cli = cli; seen.argv = argv; seen.opts = opts;
       const child = new EventEmitter();
       child.stdout = new EventEmitter();
@@ -986,8 +1000,8 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
       expect(gateExecFn).toHaveBeenCalledTimes(2);
       expect(report.selfReview.rounds).toBe(1);
       expect(report.gate).toMatchObject({ pass: true, steps: [{ output: 'gate output' }] });
-      expect(spawnFn).toHaveBeenCalledTimes(2);
-      const [initial, resumed] = spawnFn.mock.calls.map(([, argv]) => argv);
+      expect(spawnFn).toHaveBeenCalledTimes(4);
+      const [initial, resumed] = spawnFn.mock.calls.map(([, argv]) => argv).filter(argv => !argv[argv.indexOf('-o') + 1].includes('codex-sandbox-preflight-'));
       expect(initial.slice(initial.indexOf('--output-schema'), initial.indexOf('--output-schema') + 2)).toEqual(['--output-schema', outputSchemaFile]);
       expect(resumed).toContain('resume');
       expect(resumed).toContain('builder');
@@ -1588,7 +1602,9 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       import { syncBuiltinESMExports } from 'node:module';
       import { EventEmitter } from 'node:events';
       cp.execFileSync = (_bin, args) => args.includes('--absolute-git-dir') ? ${JSON.stringify(join(dir, 'metadata'))} : args.includes('rev-parse') ? 'sha' : '';
+      ${preflightChild.toString()}
       cp.spawn = (_bin, argv) => {
+        const probe = preflightChild(argv); if (probe) return probe;
         writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(argv));
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
@@ -1628,7 +1644,9 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       import { syncBuiltinESMExports } from 'node:module';
       import { EventEmitter } from 'node:events';
       cp.execFileSync = (_bin, args) => args.includes('--absolute-git-dir') ? ${JSON.stringify(join(dir, 'metadata'))} : args.includes('rev-parse') ? 'sha' : '';
+      ${preflightChild.toString()}
       cp.spawn = (_bin, argv) => {
+        const probe = preflightChild(argv); if (probe) return probe;
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
         child.stdin = { on() {}, end() { setTimeout(() => {
@@ -1667,7 +1685,9 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
         if (bin === 'npm' && args.includes('check:standards') && !${gateGreen}) throw Object.assign(new Error('standards red'), { status: 1 });
         return args.includes('--absolute-git-dir') ? ${JSON.stringify(join(dir, 'metadata'))} : args.includes('rev-parse') ? 'sha' : '';
       };
-      cp.spawn = () => {
+      ${preflightChild.toString()}
+      cp.spawn = (_bin, argv) => {
+        const probe = preflightChild(argv); if (probe) return probe;
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
         child.stdin = { on() {}, end() { setTimeout(() => {
@@ -2871,7 +2891,9 @@ describe('detached jobs', () => {
         return args.includes('--absolute-git-dir')
           ? join(process.env.CODEX_JOBS_DIR, 'metadata') : args.includes('rev-parse') ? 'sha' : '';
       };
+      ${preflightChild.toString()}
       cp.spawn = (bin, args, options) => {
+        const probe = preflightChild(args); if (probe) return probe;
         if (bin === process.execPath) return spawn(bin, args, options);
         if (bin === 'git' && args[0] === 'clone') {
           seedClone(args.at(-1));
@@ -2974,7 +2996,9 @@ describe('detached jobs', () => {
           return args.includes('--absolute-git-dir') ? join(process.env.CODEX_JOBS_DIR, 'metadata')
             : args.includes('rev-parse') ? 'sha' : '';
         };
-        cp.spawn = (bin, args, options) => {
+        ${preflightChild.toString()}
+      cp.spawn = (bin, args, options) => {
+        const probe = preflightChild(args); if (probe) return probe;
           if (bin === process.execPath) return spawn(bin, args, options);
           if (bin === 'git' && args[0] === 'clone') {
             seedClone(args.at(-1));
@@ -3055,7 +3079,9 @@ describe('detached jobs', () => {
           ? execFileSync(process.execPath, [${JSON.stringify(worker)}], options)
           : args.includes('--absolute-git-dir') ? join(process.env.CODEX_JOBS_DIR, 'metadata')
             : args.includes('rev-parse') ? 'sha' : '';
-        cp.spawn = (bin, args, options) => {
+        ${preflightChild.toString()}
+      cp.spawn = (bin, args, options) => {
+        const probe = preflightChild(args); if (probe) return probe;
           if (bin === process.execPath) return spawn(bin, args, options);
           if (isGate(bin)) return spawn(process.execPath, [${JSON.stringify(worker)}], options);
           const child = new EventEmitter();
@@ -3329,7 +3355,9 @@ describe('detached jobs', () => {
         return args.includes('--absolute-git-dir')
           ? join(process.env.CODEX_JOBS_DIR, 'metadata') : args.includes('rev-parse') ? 'sha' : '';
       };
-      cp.spawn = (bin) => {
+      ${preflightChild.toString()}
+      cp.spawn = (bin, argv) => {
+        const probe = preflightChild(argv); if (probe) return probe;
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
         if (bin === 'npm' || bin === 'node') {
@@ -3880,6 +3908,7 @@ describe('R731 slice 1 — a scratch clone is deleted only when it is clean', ()
     function stubSpawn({ mutate, throwInstead } = {}) {
       const seen = { cwd: null };
       const fn = (cli, argv, opts) => {
+      const probe = preflightChild(argv); if (probe) return probe;
         seen.cwd = opts.cwd;
         mutate?.(opts.cwd);
         if (throwInstead) throw throwInstead;
@@ -3957,5 +3986,44 @@ describe('R731 slice 1 — a scratch clone is deleted only when it is clean', ()
         expect(readFileSync(join(cwd, 'half.txt'), 'utf8')).toBe('x');
       } finally { if (cwd) rmSync(cwd, { recursive: true, force: true }); }
     });
+  });
+});
+
+
+describe('sandbox preflight evidence protocol', () => {
+  const root = '/fixture/pool/.admission/heavy';
+  const command = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
+  const result = () => ({ version: 1, root, success: true, operation: 'complete', code: null, cleanupError: null });
+  const event = (value = result(), invocation = command) => ({ type: 'item.completed', item: { type: 'command_execution', command: invocation, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(value) + '\n' } });
+  const transport = events => ({ code: 0, timedOut: false, stderr: '', stdout: events.map(e => JSON.stringify(e)).join('\n') });
+  async function validate(run) {
+    const module = await import('../codex-direct-task.mjs');
+    expect(module.validateSandboxPreflight).toBeTypeOf('function');
+    return module.validateSandboxPreflight(run, root);
+  }
+  it('shell wrapping accepts exact invocation', async () => {
+    for (const invocation of [command, `/bin/zsh -lc '${command}'`]) expect(await validate(transport([event(result(), invocation)]))).toEqual(result());
+  });
+  it.each([
+    ['reject wrong root', () => event({ ...result(), root: '/wrong' })],
+    ['reject unsupported version', () => event({ ...result(), version: 2 })],
+    ['reject unknown protocol fields', () => event({ ...result(), surprise: true })],
+    ['reject wrong field types', () => event({ ...result(), success: 'true' })],
+    ['reject inconsistent success and error combinations', () => event({ ...result(), code: 'EPERM' })],
+    ['reject extra captured output', () => { const e = event(); e.item.aggregated_output += 'extra'; return e; }],
+  ])('%s', async (_name, make) => {
+    await expect(validate(transport([make()]))).rejects.toThrow(/heavy-queue-sandbox-unwritable/);
+  });
+  it('reject duplicate results', async () => { await expect(validate(transport([event(), event()]))).rejects.toThrow(/heavy-queue-sandbox-unwritable/); });
+  it('reject successful command followed by worker failure', async () => { await expect(validate({ ...transport([event()]), code: 1 })).rejects.toThrow(/heavy-queue-sandbox-unwritable/); });
+  it('reject malformed missing and interrupted results', async () => {
+    for (const run of [transport([]), { ...transport([event()]), timedOut: true }, { ...transport([event()]), stdout: '{' }, transport([{ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result()) } }]), transport([{ ...event(), item: { ...event().item, status: 'interrupted' } }])]) {
+      await expect(validate(run)).rejects.toThrow(/heavy-queue-sandbox-unwritable/);
+    }
+  });
+  it('shell wrapping rejects appended commands and environment overrides', async () => {
+    for (const invocation of [command + '; true', 'X=1 ' + command, command + ' extra', `/bin/zsh -lc '${command}; true'`, `/bin/zsh -lc '${command} $(id)'`, `/bin/bash -lc '${command}'`]) {
+      await expect(validate(transport([event(result(), invocation)]))).rejects.toThrow(/heavy-queue-sandbox-unwritable/);
+    }
   });
 });

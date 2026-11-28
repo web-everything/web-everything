@@ -17,6 +17,19 @@ import { renderWorkerBrief } from '../../worker-brief.mjs';
 
 const resolve = options => resolveBuildPolicy({ env: {}, tool: {}, platform: {}, ...options });
 
+// A separate worker invocation supplies command evidence; builder fixtures keep their own streams.
+function preflightChild(argv) {
+  if (!argv[argv.indexOf('-o') + 1]?.includes('codex-sandbox-preflight-')) return null;
+  const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
+  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  child.stdin = { on() {}, end() { queueMicrotask(() => {
+    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupError: null };
+    child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } }) + '\n'));
+    child.emit('close', 0);
+  }); } }; child.kill = () => {};
+  return child;
+}
+
 describe('build safeguards policy and briefs', () => {
   it('defaults ON with provenance and embeds the living checklist in both composers', () => {
     const log = vi.fn();
@@ -381,6 +394,7 @@ describe('Codex completion wiring', () => {
       return '';
     });
     const spawnFn = (cli, argv) => {
+      const probe = preflightChild(argv); if (probe) return probe;
       spawns.push(argv);
       const turn = spawns.length;
       const child = new EventEmitter();
@@ -441,6 +455,7 @@ describe('Codex completion wiring', () => {
     });
     const spawns = [];
     const spawnFn = (cli, argv) => {
+      const probe = preflightChild(argv); if (probe) return probe;
       spawns.push(argv);
       const repair = spawns.length > 1;
       const child = new EventEmitter();
@@ -470,6 +485,7 @@ describe('Codex completion wiring', () => {
 
   // A fake `codex exec`: every turn writes its final message and one thread id, then exits 0.
   const fakeCodex = spawns => (cli, argv) => {
+    const probe = preflightChild(argv); if (probe) return probe;
     spawns.push(argv);
     const child = new EventEmitter();
     child.stdout = new EventEmitter(); child.stderr = new EventEmitter();

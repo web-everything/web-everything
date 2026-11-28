@@ -148,7 +148,7 @@ import '../lib/tools-root-guard.mjs';
 import { DEFAULT_REMOTE_HOSTS, validRemoteHosts, pickRemoteTarget } from './remote-target.mjs';
 import { pinDeveloperDir } from '../lib/lane-git-hardening.mjs';
 pinDeveloperDir();
-import { constants, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
+import { constants, rmSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { execSync, execFile, spawn } from 'node:child_process';
 import { hostname, homedir, userInfo, loadavg, cpus, constants as osConstants } from 'node:os';
@@ -2153,6 +2153,41 @@ export function admissionLockRoot(checkoutRoot = process.cwd(), env = process.en
   return join(derived, SUBDIR);
 }
 
+/** Point-in-time sandbox authority diagnosis. Only exclusively owned disposable entries are removed. */
+export function sandboxPreflight({ root, mkdir = mkdirSync, rename = renameSync, remove = rmSync, random = randomUUID } = {}) {
+  const result = { version: 1, root, success: false, operation: 'create-root', code: null, cleanupError: null };
+  let source = null;
+  let destination = null;
+  const reservePrivate = (parent, kind) => {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const path = join(parent, `.sandbox-preflight-${kind}-${random()}`);
+      try { mkdir(path); return path; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    throw Object.assign(new Error('Disposable namespace exhausted; retry preflight with fresh reservations'), { code: 'EEXIST' });
+  };
+  try {
+    mkdir(root, { recursive: true });
+    result.operation = 'create-source';
+    source = reservePrivate(root, 'source');
+    result.operation = 'reserve-destination';
+    destination = reservePrivate(dirname(root), 'destination');
+    result.operation = 'rename';
+    rename(source, join(destination, 'probe'));
+    source = null;
+    result.operation = 'remove';
+    remove(destination, { recursive: true, force: true });
+    destination = null;
+    result.operation = 'complete';
+    result.success = true;
+  } catch (error) { result.code = typeof error.code === 'string' ? error.code : null; }
+  for (const [path, operation] of [[source, 'remove-source'], [destination, 'remove-destination']]) {
+    if (!path) continue;
+    try { remove(path, { recursive: true, force: true }); }
+    catch (error) { result.cleanupError ??= { operation, code: typeof error.code === 'string' ? error.code : null }; }
+  }
+  return result;
+}
+
 /** The synthetic per-slot "path" `file-locks.mjs` locks — slot identity is just its index. */
 export function slotPath(i) {
   return `slot-${i}`;
@@ -3286,6 +3321,12 @@ function parseFlags(argv) {
 
 // @test-only-export-ok: exercise CLI routing through the real decision before slot acquisition.
 export async function main(argv, { remoteExec, readTelemetry, hostAdmission, home } = {}) {
+  if (argv.length === 1 && argv[0] === 'sandbox-preflight') {
+    const result = sandboxPreflight({ root: resolve(admissionLockRoot(process.cwd(), process.env)) });
+    writeAllSync(1, JSON.stringify(result) + '\n');
+    if (!result.success) process.exitCode = 1;
+    return;
+  }
   // `run`'s command tail lives after a literal `--` and must never be parsed as this CLI's OWN flags (a
   // `--coverage` meant for the wrapped command would otherwise be read as a flag of THIS script).
   const dashDashIdx = argv.indexOf('--');

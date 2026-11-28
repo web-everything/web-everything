@@ -20,6 +20,7 @@ afterEach(() => vi.unstubAllEnvs());
 function fakeSpawn(stdout) {
   const seen = { argv: null, calls: 0 };
   const fn = (_cli, argv) => {
+    const probe = preflightChild(argv); if (probe) return probe;
     seen.argv = argv; seen.calls += 1;
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -37,6 +38,19 @@ const execFnFor = dir => (_bin, args) => {
   if (args.includes('rev-parse')) return 'startsha\n';
   return '';
 };
+
+// A separate worker invocation supplies command evidence; builder fixtures keep their own streams.
+function preflightChild(argv) {
+  if (!argv[argv.indexOf('-o') + 1]?.includes('codex-sandbox-preflight-')) return null;
+  const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
+  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  child.stdin = { on() {}, end() { queueMicrotask(() => {
+    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupError: null };
+    child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } }) + '\n'));
+    child.emit('close', 0);
+  }); } }; child.kill = () => {};
+  return child;
+}
 
 describe('assertResumeThreadId', () => {
   it('accepts a session id and refuses empty, non-string, shell-shaped and ephemeral resumes', () => {
