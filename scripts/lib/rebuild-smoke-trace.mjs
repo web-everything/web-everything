@@ -21,8 +21,10 @@ const kinds = new Set(['producer-start', 'step-start', 'step-end', 'step-interru
 const ghCounters = ['logical', 'attempts', 'elapsedMs', 'attemptElapsedMs', 'proofLogical', 'proofAttempts',
   'proofElapsedMs', 'queueMs', 'backoffMs', 'finishedCiHits', 'memoHits', 'inFlight', 'attemptInFlight', 'wrapperLaunches'];
 const coverageGaps = ['direct-exec', 'worker-pool', 'shim-without-pipe', 'routing-probes'];
+// Command vocabulary, not executable gh argv. Share it with classification and record projection.
+const ghCommands = new Set(['auth', 'pr', 'repo', 'run']);
 const operations = new Set(['api.graphql', 'api.other', 'api.ci-logs', 'api.ci', 'api.pulls', 'api.commits', 'api.repo',
-  ...['pr', 'run', 'repo', 'auth'].flatMap(cmd => ['list', 'view', 'status', 'checks'].map(sub => `${cmd}.${sub}`)), 'other', 'unknown']);
+  ...[...ghCommands].flatMap(cmd => ['list', 'view', 'status', 'checks'].map(sub => `${cmd}.${sub}`)), 'other', 'unknown']);
 const numericFields = ['stepId', 'parentStepId', 'startMs', 'endMs', 'elapsedMs', 'lowerBoundMs', 'observedRecords',
   'invalid', 'activeSteps', 'jobElapsedMs', 'checkUnionMs', 'unattributedMs', 'dropped', 'truncated'];
 const reasons = new Set(['malformed-record', 'identity-or-schema-mismatch', 'producer-limit', 'unaligned-monotonic-clock',
@@ -68,7 +70,7 @@ function operation(args) {
     if (/\/commits\//.test(path)) return 'api.commits';
     return 'api.repo';
   }
-  return ['pr', 'run', 'repo', 'auth'].includes(args[0]) && ['list', 'view', 'status', 'checks'].includes(args[1])
+  return ghCommands.has(args[0]) && ['list', 'view', 'status', 'checks'].includes(args[1])
     ? `${args[0]}.${args[1]}` : 'other';
 }
 

@@ -20,6 +20,18 @@ async function fixture(sink) {
 }
 
 describe('bounded correlated rebuild smoke records', () => {
+  it('command vocabulary preserves every telemetry operation and rejects unknown commands', async () => {
+    for (const command of ['pr', 'run', 'repo', 'auth', 'unknown-command']) {
+      for (const subcommand of ['list', 'view', 'status', 'checks', 'unknown-subcommand']) {
+        const { trace, records } = await fixture();
+        trace.gh.invoke([command, subcommand], 'requested', () => {});
+        trace.finish('success');
+        expect(records.at(-1).gh.slowest[0].operation).toBe(
+          command === 'unknown-command' || subcommand === 'unknown-subcommand' ? 'other' : `${command}.${subcommand}`);
+      }
+    }
+  });
+
   it('successful_pass_correlation: versioned identities and producer-local sequence', async () => {
     const { trace, records, advance } = await fixture();
     const step = trace.startStep('read-prs'); advance(23); trace.finishStep(step, 'success'); trace.finish('success');
