@@ -704,7 +704,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8]' >> "$GITHUB_OUTPUT"; exit 0
           fi
           # Any error below (unknown shas, failed diff) must run everything: fail toward the full soak.
-          trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "shards=[1,2,3,4,5,6,7,8]" >> "$GITHUB_OUTPUT"; exit 0; fi' EXIT
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "soak-scope: contribution-or-scope-failed; selecting all shards" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; echo "shards=[1,2,3,4,5,6,7,8]" >> "$GITHUB_OUTPUT"; exit 0; fi' EXIT
           if [ "${{ github.event_name }}" = "merge_group" ]; then
             BASE_SHA="$MQ_BASE_SHA"; HEAD_SHA="$MQ_HEAD_SHA"
           fi
@@ -712,8 +712,21 @@ jobs:
           # --no-renames preserves the source path when daemon code is moved outside the scope.
           # core.quotePath=false keeps non-ASCII paths unquoted, so they compare equal to the scope keys.
           changed="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" --)"
-          hits="$(printf '%s\n' "$changed" | grep -E '^(skills-src/conveyor/|scripts/conveyor/|scripts/lib/daemon-|scripts/lib/gh-app-shim|scripts/lib/main-staleness|scripts/lane-pool|scripts/review-set-label\.mjs$|scripts/operations/[^/]*dispatch[^/]*$|vitest\.soak\.config\.ts$)' || true)"
-          derived="$(printf '%s\n' "$changed" | node scripts/conveyor/soak/soak-scope.mjs)" || derived="run=true"
+          hits="$(printf '%s\n' "$changed" | grep -E '^(skills-src/conveyor/|scripts/conveyor/|scripts/lib/daemon-|scripts/lib/gh-app-shim|scripts/lib/main-staleness|scripts/lane-pool|scripts/review-set-label\.mjs$|scripts/operations/[^/]*dispatch[^/]*$|scripts/operations/review-job\.mjs$|vitest\.soak\.config\.ts$)')" || {
+            scope_rc=$?
+            if [ "$scope_rc" -ne 1 ]; then
+              echo "soak-scope: legacy-grep-failed; selecting all shards" >&2
+              exit "$scope_rc"
+            fi
+          }
+          derived="$(printf '%s\n' "$changed" | node scripts/conveyor/soak/soak-scope.mjs --base="$BASE_SHA" --head="$HEAD_SHA")" || {
+            echo "soak-scope: derived-command-failed; selecting all shards" >&2
+            derived="run=true"
+          }
+          case "$derived" in
+            run=true|run=false) ;;
+            *) echo "soak-scope: derived-output-ambiguous; selecting all shards" >&2 ;;
+          esac
           if [ -n "$hits" ] || [ "$derived" != "run=false" ]; then
             echo "Daemon code touched — running the soak:"; printf '  %s\n' $hits
             echo "run=true" >> "$GITHUB_OUTPUT"

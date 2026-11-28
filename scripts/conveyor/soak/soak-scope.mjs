@@ -4,14 +4,75 @@
  * This is a conservative source scan, never an execution of PR code. Unreadable
  * evidence makes the CLI request the soak rather than silently skipping it.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const SOURCE = /\.(?:[cm]?[jt]sx?)$/;
 // Code folders: a named path here is followed even when missing (a deleted dependency).
 const CODE_ROOT = /^(?:scripts|src|tools|skills-src)\//;
+
+// Discover launch evidence rather than pinning a daemon-module roster. Executables are
+// conservative roots (a one-shot exclusion needs evidence); package/service/install wrappers
+// also name roots. This runs before npm ci, so no parser dependency is available here.
+function daemonEvidence(root, limits = {}) {
+  const maxFiles = limits.files ?? 30_000, maxBytes = limits.bytes ?? 128 * 1024 * 1024;
+  if (!Number.isSafeInteger(maxFiles) || maxFiles < 1 || maxFiles > 30_000
+    || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 128 * 1024 * 1024) {
+    throw Error('daemon-analysis-invalid-bound: run all shards; inspect launch evidence manually');
+  }
+  const paths = [];
+  let gitTree = false;
+  try { lstatSync(join(root, '.git')); gitTree = true; }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (gitTree) {
+    paths.push(...execFileSync('git', ['ls-files', '-z'], {
+      cwd: root, encoding: 'utf8', timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
+    }).split('\0').filter(Boolean));
+  } else {
+    const walk = dir => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (['.git', 'node_modules', '_site', 'coverage'].includes(entry.name)) continue;
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.isFile() || entry.isSymbolicLink()) paths.push(relative(root, path).split(sep).join('/'));
+        else throw Error(`daemon-analysis-unsupported-entry: ${relative(root, path)}; run all shards and inspect launch evidence`);
+        if (paths.length > maxFiles) throw Error('daemon-analysis-file-bound: run all shards; inspect launch evidence manually');
+      }
+    };
+    walk(root);
+  }
+  if (paths.length > maxFiles) throw Error('daemon-analysis-file-bound: run all shards; inspect launch evidence manually');
+  const sources = paths.filter(path => SOURCE.test(path));
+  const roots = new Set(), configs = new Set();
+  let bytes = 0;
+  for (const path of paths) {
+    if (/(?:^|\/)(?:__tests__|__fixtures__|fixtures|soak)(?:\/|$)|\.(?:test|spec)\./.test(path)) continue;
+    if (!SOURCE.test(path) && !/\.(?:sh|plist)$|(?:^|\/)package\.json$/.test(path) && !path.startsWith('scripts/')) continue;
+    const target = join(root, path);
+    if (lstatSync(target).isSymbolicLink()) throw Error(`daemon-analysis-source-link: ${path}; run all shards and inspect launch evidence`);
+    const physical = relative(realpathSync(root), realpathSync(target));
+    if (physical === '..' || physical.startsWith(`..${sep}`) || isAbsolute(physical)) throw Error(`daemon-analysis-outside-source: ${path}`);
+    bytes += statSync(target).size;
+    if (bytes > maxBytes) throw Error('daemon-analysis-byte-bound: run all shards; inspect launch evidence manually');
+    const source = readFileSync(target, 'utf8');
+    if (path === 'package.json') {
+      try { JSON.parse(source); }
+      catch { throw Error('daemon-analysis-package-malformed: package.json; run all shards and inspect launch evidence'); }
+    }
+    if (path.startsWith('scripts/') && source.startsWith('#!')) roots.add(path);
+    if (path === 'package.json' || /\.(?:sh|plist)$|install|service|daemon/.test(path)) {
+      configs.add(path);
+      for (const match of source.matchAll(/\b(?:[\w.-]+\/)*[\w-]+\.(?:mjs|cjs|js|ts|sh)\b/g)) {
+        if (paths.includes(match[0]) && !match[0].includes('/soak/')) roots.add(match[0]);
+      }
+    }
+  }
+  return { sources, roots, configs };
+}
 
 // Decode JavaScript string escapes in one left-to-right pass, so an escaped backslash before
 // `u0064` is never read as a Unicode escape: `\u{…}`, `\uXXXX`, `\xXX`, legacy octal (CommonJS
@@ -64,10 +125,13 @@ function urlTrim(text) {
   return text.slice(start, end);
 }
 
-export function computeSoakClosure({ root = DEFAULT_ROOT } = {}) {
+export function computeSoakClosure({ root = DEFAULT_ROOT, limits } = {}) {
   root = resolve(root);
   const closure = new Set();
   const scanned = new Set();
+  const daemonFiles = new Set();
+  const daemonScanned = new Set();
+  let daemonScan = false, conservativeReason = null;
   const pending = [];
   const inside = (path) => {
     const rel = relative(root, path);
@@ -78,7 +142,9 @@ export function computeSoakClosure({ root = DEFAULT_ROOT } = {}) {
     const key = relative(root, path).split(sep).join('/');
     closure.add(key);
     // A file first seen unscanned (a soak unit test) is still scanned once a soak file imports it.
-    if (scan && !scanned.has(key)) { scanned.add(key); pending.push(path); }
+    const newlyDaemon = scan && daemonScan && !daemonFiles.has(key);
+    if (newlyDaemon) daemonFiles.add(key);
+    if (scan && (!scanned.has(key) || newlyDaemon)) { scanned.add(key); pending.push(path); }
   };
   // The soak tooling's own unit tests are in scope as files, but the soak never runs them, so
   // their fixture literals are not soak dependencies (and would make their own assertions vacuous).
@@ -128,10 +194,12 @@ export function computeSoakClosure({ root = DEFAULT_ROOT } = {}) {
     }
   };
   // Several literal shapes name most literals more than once; the outcome depends only on `base`.
-  const followed = new Set();
+  const followed = new Map();
   const follow = (base) => {
-    if (followed.has(base)) return;
-    followed.add(base);
+    if (followed.has(base)) {
+      for (const [path, scan] of followed.get(base)) add(path, scan);
+      return;
+    }
     // Always try the suffixes: a dotted basename (`./vitest.shared`) has an extname but is
     // still extensionless to the resolver. Each candidate is checked: `<root>.mjs` (from a
     // literal naming the root itself) lies outside the repository and is never touched.
@@ -141,14 +209,19 @@ export function computeSoakClosure({ root = DEFAULT_ROOT } = {}) {
     }
     candidates.splice(0, candidates.length, ...candidates.filter(inside));
     for (const candidate of candidates) {
-      if (isFile(candidate)) { add(candidate); return; }
+      if (isFile(candidate)) { followed.set(base, [[candidate, true]]); add(candidate); return; }
     }
     // A deleted dependency is still in scope. Preserve every resolution candidate
     // without trying to read it; this also covers extensionless deleted imports.
+    followed.set(base, candidates.map(candidate => [candidate, false]));
     for (const candidate of candidates) add(candidate, false);
   };
 
   seed(resolve(root, 'scripts/conveyor/soak'));
+  const daemon = daemonEvidence(root, limits);
+  daemonScan = true;
+  for (const path of [...daemon.roots, ...daemon.configs]) add(resolve(root, path));
+  daemonScan = false;
   const config = resolve(root, 'vitest.soak.config.ts');
   if (!isFile(config)) throw new Error('Missing soak configuration');
   add(config);
@@ -176,7 +249,22 @@ export function computeSoakClosure({ root = DEFAULT_ROOT } = {}) {
   while (pending.length) {
     const file = pending.pop();
     if (!SOURCE.test(file)) continue;
+    const key = relative(root, file).split(sep).join('/');
+    daemonScan = daemonFiles.has(key);
+    if (daemonScan && daemonScanned.has(key)) continue;
+    if (daemonScan) daemonScanned.add(key);
     const source = readFileSync(file, 'utf8');
+    if (daemonScan) {
+      // Computed imports/requires, reflection and unresolved repository aliases cannot be
+      // silently pruned. Include EVERY possible repository source target. This is an explicit
+      // conservative fallback, not a claim to have resolved an indirect call precisely.
+      const uncertain = /\b(?:import|require)\s*\(\s*(?!['"`\s])|\b(?:import|require)\s*\(\s*`[^`]*\$\{|\b(?:eval|Function|Reflect|Proxy|globalThis|createRequire|child_process)\b|(?:\bfrom\s*|\bimport\s*)['"]#/.exec(source);
+      if (uncertain && !conservativeReason) {
+        for (const path of daemon.sources) add(resolve(root, path), false);
+        conservativeReason = `${key}:${source.slice(0, uncertain.index).split('\n').length} ${uncertain[0]}`;
+        process.stderr.write(`soak-scope: daemon-analysis-conservative: ${conservativeReason}; including every repository source target; inspect loader evidence before narrowing\n`);
+      }
+    }
     // Over-approximate: literals in comments/fixtures may widen scope too.
     // `require('.')` and `require('..')` load that folder's index file.
     const isRelative = (specifier) => specifier.startsWith('./') || specifier.startsWith('../')
@@ -214,17 +302,37 @@ export function computeSoakClosure({ root = DEFAULT_ROOT } = {}) {
   return closure;
 }
 
-export function soakScopeRun({ root = DEFAULT_ROOT, changed } = {}) {
+export function soakScopeRun({ root = DEFAULT_ROOT, changed, baseRoot, limits } = {}) {
   try {
     if (!Array.isArray(changed) || changed.some((path) => typeof path !== 'string')) return true;
     // Even with core.quotePath=false, git C-quotes a path holding `"`, `\` or a control
     // character (`"fixture/dep\"s.mjs"`). Such a line never equals a scope key: run the soak.
     if (changed.some((path) => path.startsWith('"'))) return true;
-    const closure = computeSoakClosure({ root });
+    const closure = computeSoakClosure({ root, limits });
+    if (baseRoot) for (const path of computeSoakClosure({ root: baseRoot, limits })) closure.add(path);
     return changed.some((path) => closure.has(path));
-  } catch {
+  } catch (error) {
+    process.stderr.write(`soak-scope: incomplete-evidence: ${error.message}; running all shards; inspect scope evidence before narrowing\n`);
     return true;
   }
+}
+
+// Reconstruct the contribution's BASE tree, including a removed final import. Nothing from
+// that tree executes. Bounded local Git/tar failures request the full soak at the CLI boundary.
+function withBaseTree(root, base, head, action) {
+  if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head)) throw Error('invalid-base-or-head');
+  const options = { cwd: root, encoding: 'utf8', timeout: 20_000, maxBuffer: 128 * 1024 * 1024 };
+  const mergeBase = execFileSync('git', ['merge-base', '--all', base, head], options).trim();
+  if (!/^[a-f0-9]{40}$/i.test(mergeBase)) throw Error('ambiguous-merge-base');
+  const archive = execFileSync('git', ['archive', '--format=tar', mergeBase], { ...options, encoding: 'buffer' });
+  const directory = mkdtempSync(join(tmpdir(), 'soak-scope-base-'));
+  try {
+    const extracted = spawnSync('tar', ['-xf', '-', '-C', directory], {
+      input: archive, encoding: 'utf8', timeout: 20_000, maxBuffer: 1024 * 1024,
+    });
+    if (extracted.error || extracted.signal || extracted.status !== 0) throw Error(`base-tree-extraction-failed: ${extracted.error?.message || extracted.stderr}`);
+    return action(directory);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
 // Keep the pre-install safeguards executable in CI without npm dependencies.
@@ -313,8 +421,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     let run = true;
     try {
       const changed = readFileSync(0, 'utf8').split('\n').filter(Boolean);
-      run = soakScopeRun({ root: process.env.SOAK_SCOPE_ROOT || DEFAULT_ROOT, changed });
-    } catch { /* Missing stdin is incomplete evidence: run the soak. */ }
+      const root = process.env.SOAK_SCOPE_ROOT || DEFAULT_ROOT;
+      const value = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+      const base = value('base'), head = value('head');
+      run = base !== undefined || head !== undefined
+        ? withBaseTree(root, base, head, baseRoot => soakScopeRun({ root, changed, baseRoot }))
+        : soakScopeRun({ root, changed });
+    } catch (error) {
+      process.stderr.write(`soak-scope: base-or-input-unavailable: ${error.message}; running all shards; inspect scope evidence before narrowing\n`);
+    }
     process.stdout.write(`run=${run}\n`);
   }
 }

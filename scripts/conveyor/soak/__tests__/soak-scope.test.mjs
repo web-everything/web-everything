@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -26,6 +26,73 @@ const RUNTIME_FILES = [
   ['src', '_data', 'backlog.js'].join('/'),
 ];
 const temporaryRoots = [];
+
+describe('real contribution diff and base-tree coverage', () => {
+  function realDiff(change) {
+    const root = fixtureRoot();
+    soakFixture(root);
+    writeFixture(root, ['package', 'json'].join('.'), '{"type":"module"}');
+    writeFixture(root, 'scripts/worker.mjs', "#!/usr/bin/env node\nimport '../outside/io.mjs';");
+    writeFixture(root, 'outside/io.mjs', "import { readFileSync } from 'node:fs'; export const io = () => ({ read: () => readFileSync('fixture') });");
+    const env = {
+      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, TMPDIR: root,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+      GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
+      GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+    };
+    const git = args => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 }).trim();
+    git(['init', '-q']); git(['add', '-A']); git(['commit', '-qm', 'base']);
+    const base = git(['rev-parse', 'HEAD']);
+    if (change === 'review-job') {
+      writeFixture(root, 'scripts/operations/review-job.mjs', '// audited IO default contribution');
+    } else if (change === 'unrelated') writeFixture(root, 'docs/unrelated.md', 'text');
+    else {
+      // Remove the final importer as well as the module: head-only closure cannot catch it.
+      writeFixture(root, 'scripts/worker.mjs', '#!/usr/bin/env node\nexport const stopped = true;');
+      if (change === 'moved') writeFixture(root, 'elsewhere/io.mjs', readFileSync(join(root, 'outside/io.mjs'), 'utf8'));
+      rmSync(join(root, 'outside/io.mjs'));
+    }
+    git(['add', '-A']); git(['commit', '-qm', change]);
+    const head = git(['rev-parse', 'HEAD']);
+    // Use the real CLI source and real workflow text; copy after committing so it is not
+    // part of the contribution. Every Git operation stays inside this isolated fixture.
+    writeFixture(root, 'scripts/conveyor/soak/soak-scope.mjs', readFileSync(CLI, 'utf8'));
+    if (change === 'deleted' || change === 'moved') {
+      expect(computeSoakClosure({ root }).has('outside/io.mjs')).toBe(false);
+      const baseOnly = spawnSync(process.execPath, ['scripts/conveyor/soak/soak-scope.mjs', `--base=${base}`, `--head=${head}`], {
+        cwd: root, env, input: 'outside/io.mjs\n', encoding: 'utf8', timeout: 25_000, maxBuffer: 1024 * 1024,
+      });
+      expect(baseOnly.error).toBeUndefined();
+      expect(baseOnly.status, baseOnly.stderr).toBe(0);
+      expect(baseOnly.stdout.trim()).toBe('run=true');
+    }
+    const step = yaml.load(readFileSync(CI_YML, 'utf8')).jobs['daemon-soak-scope'].steps.find(step => step.id === 'scope');
+    const output = join(root, 'output');
+    const shell = step.run.replace(/\$\{\{\s*github.event_name\s*\}\}/g, 'merge_group');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', shell], {
+      cwd: root, env: { ...env, BASE_SHA: '', HEAD_SHA: '', MQ_BASE_SHA: base, MQ_HEAD_SHA: head, GITHUB_OUTPUT: output },
+      encoding: 'utf8', timeout: 25_000, maxBuffer: 2 * 1024 * 1024,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const selected = readFileSync(output, 'utf8').trim();
+    console.info(`real-diff ${change}: exit=${result.status} ${selected.replaceAll('\n', ' ')}`);
+    return selected;
+  }
+  it('review-job-pattern-red-green: actual workflow selects all shards for a review-job-only diff', () => {
+    expect(realDiff('review-job')).toBe('run=true\nshards=[1,2,3,4,5,6,7,8]');
+  });
+  it('deleted-last-import-selects-all', () => {
+    expect(realDiff('deleted')).toBe('run=true\nshards=[1,2,3,4,5,6,7,8]');
+  });
+  it('moved-last-import-selects-all', () => {
+    expect(realDiff('moved')).toBe('run=true\nshards=[1,2,3,4,5,6,7,8]');
+  });
+  it('unrelated modules keep merge-group shard 1 only', () => {
+    expect(realDiff('unrelated')).toBe('run=false\nshards=[1]');
+  });
+});
 
 function fixtureRoot() {
   const root = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'soak-scope-'));
@@ -71,6 +138,13 @@ afterEach(() => {
 });
 
 describe('soak scope', () => {
+  it('reports the actual review-job legacy and derived selection mechanisms', () => {
+    const path = ['scripts', 'operations', 'review-job.mjs'].join('/');
+    const closure = computeSoakClosure({ root: ROOT });
+    const pattern = /grep -E '([^']+)'/.exec(yaml.load(readFileSync(CI_YML, 'utf8')).jobs['daemon-soak-scope'].steps.find(step => step.id === 'scope').run)[1];
+    console.info(`review-job-only: legacy=${new RegExp(pattern).test(path)} derived=${closure.has(path)}`);
+    expect(closure.has(path)).toBe(true);
+  });
   it('does not name the red-team helper as one literal, so the real-repo cases test import following', () => {
     const source = readFileSync(THIS_FILE, 'utf8');
     for (const path of [RED_TEAM, ...RUNTIME_FILES]) {
@@ -517,7 +591,8 @@ describe('ci.yml daemon-soak scope step wiring', () => {
       if (!(key in values)) throw new Error(`unmodelled workflow expression: ${key}`);
       return values[key];
     });
-    const script = `${git ?? `git() { printf '%s\\n' "$SCOPE_FILES"; }`}\n${node}\n${substitute(scopeStep.run)}`;
+    // Fake event SHAs have no base tree. Real Git/base reconstruction is exercised above.
+    const script = `${git ?? `git() { printf '%s\\n' "$SCOPE_FILES"; }`}\n${node || 'node() { command node "$1"; }'}\n${substitute(scopeStep.run)}`;
     // GitHub runs `run:` steps as `bash --noprofile --norc -eo pipefail {0}`.
     const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
       cwd: ROOT,
@@ -602,6 +677,11 @@ describe('ci.yml daemon-soak scope step wiring', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
   }, 70_000);
+
+  it('a failed legacy grep selects all shards even when the derived scope says run=false', () => {
+    expect(runStep({ files: 'docs/unrelated.md', node: 'grep() { return 2; }\nnode() { cat >/dev/null; echo run=false; }' })).toBe('run=true');
+    expect(lastShards).toBe(ALL);
+  });
 
   it('skips the soak when neither the legacy grep nor the derived scope selects it', () => {
     expect(runStep({ files: 'backlog/1-x.md' })).toBe('run=false');

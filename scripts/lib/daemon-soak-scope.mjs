@@ -24,7 +24,7 @@
 // (search that file for `daemon-soak-scope.mjs` to find the paired comment). Kept as a plain string (not a
 // template literal) so a diff of this file reads as plainly as the ci.yml grep line does.
 export const DAEMON_SOAK_SCOPE_SOURCE =
-  '^(skills-src/conveyor/|scripts/conveyor/|scripts/lib/daemon-|scripts/lib/gh-app-shim|scripts/lib/main-staleness|scripts/lane-pool|scripts/review-set-label\\.mjs$|scripts/operations/[^/]*dispatch[^/]*$|vitest\\.soak\\.config\\.ts$)';
+  '^(skills-src/conveyor/|scripts/conveyor/|scripts/lib/daemon-|scripts/lib/gh-app-shim|scripts/lib/main-staleness|scripts/lane-pool|scripts/review-set-label\\.mjs$|scripts/operations/[^/]*dispatch[^/]*$|scripts/operations/review-job\\.mjs$|vitest\\.soak\\.config\\.ts$)';
 
 export const DAEMON_SOAK_SCOPE_PATTERN = new RegExp(DAEMON_SOAK_SCOPE_SOURCE);
 

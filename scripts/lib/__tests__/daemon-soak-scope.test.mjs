@@ -18,6 +18,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CI_YML = join(HERE, '..', '..', '..', '.github', 'workflows', 'ci.yml');
 
 describe('daemon-soak-scope', () => {
+  it('review-job-pattern-red-green: includes the IO factory, with an anchored suffix', () => {
+    expect(isDaemonSoakScopePath('scripts/operations/review-job.mjs')).toBe(true);
+    expect(isDaemonSoakScopePath('scripts/operations/review-job.mjs.backup')).toBe(false);
+  });
   it('matches paths the daemon-soak job is meant to catch', () => {
     expect(isDaemonSoakScopePath('scripts/conveyor/soak/breaks/index.mjs')).toBe(true);
     expect(isDaemonSoakScopePath('skills-src/conveyor/SKILL.md')).toBe(true);
@@ -96,6 +100,9 @@ function runScope({ event = 'pull_request', files = 'backlog/new-card.md', endpo
     return values[key];
   });
   const script = `
+    # This fixture injects the contribution diff; base-tree reconstruction is covered with real
+    # commits in soak-scope.test.mjs. The child here exercises the current-tree closure only.
+    node() { command node "$1"; }
     git() {
       printf '%s\\n' "$@" >> "$SCOPE_GIT_CALLS"
       if [ "$SCOPE_GIT_FAILS" = true ]; then return 128; fi

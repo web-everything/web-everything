@@ -17,6 +17,17 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { dispatchReviewJob, runReviewJob, runReviewJobCli, createReviewJobIo } from '../review-job.mjs';
+it('review-job-injected-reader-preserved: dispatch IO invokes the supplied reader exactly once', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-injected-'));
+  try {
+    const reader = vi.fn(() => true);
+    const io = createReviewJobIo({ root, dir: root, env: { WE_UNDER_TEST: '1' }, redTeamResultVisible: reader,
+      exec: () => { throw Error('unexpected comment command (fixture)'); } });
+    expect(io.redTeamResultVisible).toBe(reader);
+    expect(io.redTeamResultVisible({ repo: 'fixture/repo', pr: 1, head: 'a'.repeat(40) })).toBe(true);
+    expect(reader).toHaveBeenCalledTimes(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 it('job CLI forwards its high-care model and the loop spawns with that model', () => {
   const runJob = vi.fn(() => ({ refused: true }));
   const previousExit = process.exitCode;
