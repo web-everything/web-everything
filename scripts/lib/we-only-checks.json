@@ -1,7 +1,7 @@
 [
   {
     "file": "scripts/conveyor/head-commit-date.mjs",
-    "reason": "implicit-repo placeholder, prep Spec 1"
+    "reason": "Exact head-commit evidence preserves checkout-local reads when repo is omitted: the injected executor resolves gh API owner/repo placeholders and the PR head reread from the same checkout; supplied repositories remain explicit on both reads."
   },
   {
     "file": "scripts/operations/urgent-verify-marker.mjs",

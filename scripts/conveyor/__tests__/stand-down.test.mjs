@@ -1076,7 +1076,7 @@ describe('exact head commit date (bounded, injected reads)', () => {
 
 it('head-date-implicit-repo-exemption-is-narrow', () => {
   const file = 'scripts/conveyor/head-commit-date.mjs';
-  expect(weOnlyChecks.filter(e => e.file === file)).toEqual([{ file, reason: 'implicit-repo placeholder, prep Spec 1' }]);
+  expect(weOnlyChecks.filter(e => e.file === file)).toEqual([{ file, reason: 'Exact head-commit evidence preserves checkout-local reads when repo is omitted: the injected executor resolves gh API owner/repo placeholders and the PR head reread from the same checkout; supplied repositories remain explicit on both reads.' }]);
   for (const other of ['scripts/conveyor/stand-down.mjs', 'scripts/conveyor/pr-comments-complete.mjs', 'scripts/operations/pr-sweep-io.mjs',
     'scripts/conveyor/stand-down-answer.mjs', 'scripts/conveyor/pr-stall-sweep.mjs']) expect(weOnlyChecks.some(e => e.file === other)).toBe(false);
 });
