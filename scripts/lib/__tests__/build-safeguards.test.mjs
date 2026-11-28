@@ -24,7 +24,13 @@ function preflightChild(argv) {
   const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   child.stdin = { on() {}, end() { queueMicrotask(() => {
     const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupErrors: [] };
-    child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } }) + '\n'));
+    const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight' };
+    const events = [{ type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' },
+      { type: 'item.started', item: { ...item, status: 'in_progress' } },
+      { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } },
+      { type: 'turn.completed' }];
+    child.stderr.emit('data', Buffer.from('Reading prompt from stdin...\n'));
+    child.stdout.emit('data', Buffer.from(events.map(event => JSON.stringify(event)).join('\n') + '\n'));
     child.emit('close', 0);
   }); } }; child.kill = () => {};
   return child;

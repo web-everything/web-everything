@@ -1172,24 +1172,39 @@ export const SANDBOX_PREFLIGHT_COMMAND = 'node scripts/readiness/heavy-admission
 
 /** Strict command transport: an agent's prose cannot establish sandbox authority. */
 export function validateSandboxPreflight(run, root) {
-  const fail = (operation = 'evidence', code = 'unclassified', message = run.stderr?.trim() || run.stdout?.slice(0, 2000) || 'Missing, malformed or inconsistent preflight evidence') => {
+  const fail = (operation = 'evidence', code = 'unclassified', message = 'Preflight evidence check failed') => {
     if (!code || code === 'unknown') code = 'unclassified';
     throw Object.assign(new Error(`heavy-queue-sandbox-unwritable: operation=${operation} code=${code}; ${message}; inspect the preflight log and sandbox grants before retrying`), { operation, code });
   };
-  if (run.timedOut) fail('worker', 'ETIMEDOUT', 'Preflight timed out');
+  const evidence = check => fail('evidence', 'unclassified', `Preflight ${check} check failed`);
+  if (run.timedOut) fail('worker', 'ETIMEDOUT', 'Preflight timeout check failed');
   let events;
-  try { events = run.stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); } catch { fail(); }
-  if (events.some(e => !e || typeof e !== 'object' || typeof e.type !== 'string' || ['turn.failed', 'turn.interrupted', 'error'].includes(e.type))) fail();
+  try { events = run.stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); } catch { evidence('JSONL'); }
+  if (events.some(e => !e || typeof e !== 'object' || typeof e.type !== 'string' || ['turn.failed', 'turn.interrupted', 'error'].includes(e.type))) evidence('event envelope');
+  if (events.filter(e => e.type === 'turn.completed').length !== 1 || events.at(-1)?.type !== 'turn.completed') evidence('turn completion');
   const allowedCommands = [SANDBOX_PREFLIGHT_COMMAND, `/bin/zsh -lc '${SANDBOX_PREFLIGHT_COMMAND}'`];
-  if (events.some(e => e.item?.type === 'command_execution' && !allowedCommands.includes(e.item.command))) fail();
-  const commands = events.filter(e => e.item?.type === 'command_execution' && e.type !== 'item.started');
-  if (commands.length !== 1) fail();
-  const event = commands[0];
-  const item = event.item;
-  if (event.type !== 'item.completed' || item.status !== 'completed' || !Number.isInteger(item.exit_code) ||
-      ![SANDBOX_PREFLIGHT_COMMAND, `/bin/zsh -lc '${SANDBOX_PREFLIGHT_COMMAND}'`].includes(item.command)) fail();
+  const commands = new Map();
+  for (const event of events) {
+    if (event.type.startsWith('item.') || event.item != null) {
+      if (!['command_execution', 'agent_message', 'reasoning'].includes(event.item?.type)) evidence('item type');
+      if (event.item.type !== 'command_execution') continue;
+      const item = event.item;
+      if (typeof item.id !== 'string') evidence('command id');
+      if (!allowedCommands.includes(item.command)) evidence('allowed command');
+      const group = commands.get(item.id) ?? [];
+      group.push(event);
+      commands.set(item.id, group);
+    }
+  }
+  if (commands.size !== 1) evidence('command invocation count');
+  const invocation = [...commands.values()][0];
+  const starts = invocation.filter(e => e.type === 'item.started');
+  const completions = invocation.filter(e => e.type === 'item.completed');
+  if (starts.length > 1 || (starts.length === 1 && invocation[0] !== starts[0]) || completions.length !== 1 ||
+      invocation.length !== starts.length + completions.length) evidence('command lifecycle');
+  const item = completions[0].item;
   let value;
-  try { value = JSON.parse(item.aggregated_output); } catch { fail(); }
+  try { value = JSON.parse(item.aggregated_output); } catch { evidence('result JSON'); }
   const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === keys.sort().join(',');
   const nullableCode = code => code === null || typeof code === 'string';
   if (!exact(value, ['version', 'root', 'success', 'operation', 'code', 'cleanupErrors']) ||
@@ -1199,13 +1214,16 @@ export function validateSandboxPreflight(run, root) {
       !Array.isArray(value.cleanupErrors) || value.cleanupErrors.length > 2 ||
       value.cleanupErrors.some((entry, index) => !exact(entry, ['operation', 'code']) ||
         !['remove-source', 'remove-destination'].includes(entry.operation) || !nullableCode(entry.code) ||
-        (index > 0 && (value.cleanupErrors[index - 1].operation !== 'remove-source' || entry.operation !== 'remove-destination')))) fail();
+        (index > 0 && (value.cleanupErrors[index - 1].operation !== 'remove-source' || entry.operation !== 'remove-destination')))) evidence('protocol fields');
   if (value.success ? value.operation !== 'complete' || value.code !== null || value.cleanupErrors.length !== 0 :
       value.operation === 'complete' || (value.operation === 'remove' &&
-        (value.cleanupErrors.length === 0 || value.code !== value.cleanupErrors[0].code))) fail();
-  if (!value.success) fail(value.operation, value.code, item.aggregated_output);
-  if (run.stderr?.trim()) fail('worker', 'unclassified', run.stderr.trim());
-  if (item.exit_code !== 0 || run.code !== 0) fail();
+        (value.cleanupErrors.length === 0 || value.code !== value.cleanupErrors[0].code))) evidence('protocol consistency');
+  if (run.stderr && run.stderr.split(/\r?\n/).some(line => line !== '' && line !== 'Reading prompt from stdin...')) {
+    fail('worker', 'unclassified', 'Preflight stderr check failed');
+  }
+  if (run.code !== 0) fail('worker', 'unclassified', 'Preflight worker exit check failed');
+  if (value.success ? item.status !== 'completed' || item.exit_code !== 0 : item.status !== 'failed' || item.exit_code !== 1) evidence('command outcome');
+  if (!value.success) fail(value.operation, value.code, 'Preflight probe result check failed');
   return value;
 }
 

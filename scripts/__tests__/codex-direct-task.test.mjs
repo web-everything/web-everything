@@ -77,7 +77,13 @@ function preflightChild(argv) {
   const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   child.stdin = { on() {}, end() { queueMicrotask(() => {
     const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupErrors: [] };
-    child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } }) + '\n'));
+    const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight' };
+    const events = [{ type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' },
+      { type: 'item.started', item: { ...item, status: 'in_progress' } },
+      { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } },
+      { type: 'turn.completed' }];
+    child.stderr.emit('data', Buffer.from('Reading prompt from stdin...\n'));
+    child.stdout.emit('data', Buffer.from(events.map(event => JSON.stringify(event)).join('\n') + '\n'));
     child.emit('close', 0);
   }); } }; child.kill = () => {};
   return child;
@@ -2938,9 +2944,9 @@ describe('detached jobs', () => {
     try {
       // The launcher never reads a --task-file; the worker fills sha/head in once it starts.
       expect(job).toMatchObject(taskFromFile ? { taskFile: metadata.taskFile } : metadata);
+      expect(job.pidStart).toEqual(expect.any(String));
+      expect(job.pidStart.length).toBeGreaterThan(0);
       const outcome = await waitForJob({ jobId: job.id, jobsDir, maxMs: 10000,
-        // Use the liveness seam here; separate PID-probe tests exercise ps and start-time evidence.
-        isAlive: ({ pid }) => { try { process.kill(pid, 0); return true; } catch (e) { if (e.code === 'ESRCH') return false; throw e; } },
       });
       expect(outcome, JSON.stringify(outcome) + readFileSync(join(jobsDir, `${job.id}.stderr.log`), 'utf8')).toMatchObject({
         status: runCode === 0 ? 'done' : 'failed', exitCode: runCode, code: runCode,
@@ -4013,13 +4019,71 @@ describe('sandbox preflight evidence protocol', () => {
   const root = '/fixture/pool/.admission/heavy';
   const command = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
   const result = () => ({ version: 1, root, success: true, operation: 'complete', code: null, cleanupErrors: [] });
-  const event = (value = result(), invocation = command) => ({ type: 'item.completed', item: { type: 'command_execution', command: invocation, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(value) + '\n' } });
-  const transport = events => ({ code: 0, timedOut: false, stderr: '', stdout: events.map(e => JSON.stringify(e)).join('\n') });
+  const event = (value = result(), invocation = command) => ({ type: 'item.completed', item: { id: 'probe-command', type: 'command_execution', command: invocation, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(value) + '\n' } });
+  const transport = items => ({ code: 0, timedOut: false, stderr: 'Reading prompt from stdin...\n', stdout: [
+    { type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' },
+    { type: 'item.started', item: { id: 'probe-command', type: 'command_execution', command, status: 'in_progress' } },
+    ...items, { type: 'turn.completed' },
+  ].map(e => JSON.stringify(e)).join('\n') });
+  const editEvents = (run, edit) => ({ ...run, stdout: edit(run.stdout.split('\n').map(line => JSON.parse(line))).map(e => JSON.stringify(e)).join('\n') });
   async function validate(run) {
     const module = await import('../codex-direct-task.mjs');
     expect(module.validateSandboxPreflight).toBeTypeOf('function');
     return module.validateSandboxPreflight(run, root);
   }
+  it('reject unfinished extra invocation', async () => {
+    const run = editEvents(transport([event()]), events => [
+      ...events.slice(0, -1), { type: 'item.started', item: { id: 'extra', type: 'command_execution', command } }, events.at(-1),
+    ]);
+    await expect(validate(run)).rejects.toThrow(/command invocation count/);
+  });
+  it.each(['file_change', 'mcp_tool_call', 'web_search', 'unknown'])('reject file change during preflight: %s', async type => {
+    await expect(validate(transport([{ type: 'item.completed', item: { id: 'side-effect', type } }, event()]))).rejects.toThrow(/item type/);
+  });
+  it('reject missing turn completed', async () => {
+    await expect(validate(editEvents(transport([event()]), events => events.slice(0, -1)))).rejects.toThrow(/turn completion/);
+  });
+  it('accept codex stdin banner on stderr', async () => {
+    for (const stderr of ['', 'Reading prompt from stdin...\n', 'Reading prompt from stdin...\nReading prompt from stdin...\n']) {
+      expect(await validate({ ...transport([event()]), stderr })).toEqual(result());
+    }
+  });
+  it('reject other stderr', async () => {
+    for (const stderr of ['private diagnostic', ' Reading prompt from stdin...\n', 'Reading prompt from stdin...\nprivate diagnostic']) {
+      await expect(validate({ ...transport([event()]), stderr })).rejects.toMatchObject({ operation: 'worker', message: expect.stringContaining('stderr check') });
+      await expect(validate({ ...transport([event()]), stderr })).rejects.not.toThrow(/private diagnostic/);
+    }
+  });
+  it('failed probe reports its operation and code', async () => {
+    const failed = event({ ...result(), success: false, operation: 'reserve-destination', code: 'EPERM' });
+    Object.assign(failed.item, { status: 'failed', exit_code: 1 });
+    await expect(validate(transport([failed]))).rejects.toMatchObject({ operation: 'reserve-destination', code: 'EPERM' });
+  });
+  it('real transcript shape accepts success', async () => {
+    expect(await validate(transport([{ type: 'item.completed', item: { id: 'thought', type: 'reasoning', text: 'Run probe' } }, event()]))).toEqual(result());
+  });
+  it.each([undefined, 42])('reject missing or non-string command id: %s', async id => {
+    const completed = event(); completed.item.id = id;
+    await expect(validate(transport([completed]))).rejects.toThrow(/command id/);
+  });
+  it.each(['duplicate start', 'late start', 'duplicate turn', 'event after turn'])('reject invalid event ordering: %s', async kind => {
+    const run = editEvents(transport([event()]), events => {
+      if (kind === 'duplicate start') events.splice(3, 0, events[2]);
+      if (kind === 'late start') [events[2], events[3]] = [events[3], events[2]];
+      if (kind === 'duplicate turn') events.push({ type: 'turn.completed' });
+      if (kind === 'event after turn') events.push({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } });
+      return events;
+    });
+    await expect(validate(run)).rejects.toThrow(/command lifecycle|turn completion/);
+  });
+  it.each([
+    ['completed', 1, true], ['failed', 0, true], ['failed', 1, true],
+    ['completed', 0, false], ['completed', 1, false], ['failed', 0, false],
+  ])('reject inconsistent command outcome: %s/%s/%s', async (status, exit_code, success) => {
+    const completed = event(success ? result() : { ...result(), success: false, operation: 'rename', code: 'EPERM' });
+    Object.assign(completed.item, { status, exit_code });
+    await expect(validate(transport([completed]))).rejects.toThrow(/command outcome/);
+  });
   it('shell wrapping accepts exact invocation', async () => {
     for (const invocation of [command, `/bin/zsh -lc '${command}'`]) expect(await validate(transport([event(result(), invocation)]))).toEqual(result());
   });
