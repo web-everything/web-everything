@@ -3804,6 +3804,9 @@ sibling pins no `ref`, so WE-`main` drift can turn the check red for unrelated r
 GitHub-*required* via branch protection is a separate credentialed step (#2246); this rule governs only the
 name+conclusion contract the drain matches — **not** the CI job shape, which stays repo-private.
 
+Within WE's shard jobs, [CI shard failure diagnostics](#ci-shard-failure-diagnostics) defines listener
+cleanup, pipeline exit propagation and signature-based annotations.
+
 **Lineage:** #2315 (ratified 2026-07-28, operator; prepared 2026-07-09). A one-off CI-transport ratify,
 reframed at the fresh-context screen from FUI's *job shape* to the repo↔drain **boundary contract** (the job
 shape is FUI-private impl the drain can't see). Ratifies shipped, proven code (green on FUI PR #24). Composes
@@ -6761,6 +6764,13 @@ plus its tested guards. It composes with [#deterministic-core-thin-judgment](#de
 writers to `main` keep no unlocked fallback.
 
 **Lineage:** `#4219`.
+
+### CI shard failure diagnostics {#ci-shard-failure-diagnostics}
+
+- **Listener ownership:** a test helper constructing an object that registers process listeners removes exactly its own registrations and awaits every supplied closer, isolating closer failures, on success, throw and constructor failure.
+- **Shard failure propagation:** a shard step uses `pipefail`, captures the pipeline status (the rightmost failing command), runs the advisory summary with `|| true`, and exits with that captured status.
+- **Diagnostic classification:** only matching full-log signatures justify a cause annotation — `ERR_WORKER_OUT_OF_MEMORY` or "Worker terminated due to reaching memory limit" means **worker OOM**, "lost communication with the server" or "runner has received a shutdown signal" means **runner lost**, both use the OOM title and list runner loss as secondary, and neither match or unreadable evidence stays silent.
+- **Untrusted origins:** only a complete `This error originated in … test file.` diagnostic selects the first origin; before annotations or summaries, strip terminal/control/format characters, replace characters outside `[A-Za-z0-9._/@+-]` with `_`, cap at 256 characters and use `unknown` when empty or absent, while both retained-prefix and overlap options are capped at 1 MiB.
 
 ### Delegated clear-human: required checks present (ADM-REVIEW-GATE-PIN slice 1)
 
