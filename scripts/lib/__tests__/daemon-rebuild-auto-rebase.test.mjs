@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BasicReporter, TapReporter } from 'vitest/reporters';
+import { getHooks } from 'vitest/suite';
 import * as fs from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -120,10 +121,17 @@ describe('scratch reporter listener ownership', () => {
   let before;
   beforeEach(() => { before = process.listeners('unhandledRejection'); });
   afterEach(() => {
+    vi.restoreAllMocks();
     // Contain the deliberately red regression without leaving listeners in Vitest.
     for (const listener of process.listeners('unhandledRejection')) {
       if (!before.includes(listener)) process.off('unhandledRejection', listener);
     }
+  });
+  it('restores reporter spies in the ownership suite cleanup hook', async ({ task }) => {
+    const original = TapReporter.prototype.onFinished;
+    vi.spyOn(TapReporter.prototype, 'onFinished').mockResolvedValue(undefined);
+    for (const cleanup of getHooks(task.suite).afterEach) await cleanup();
+    expect(TapReporter.prototype.onFinished).toBe(original);
   });
   it.each([true, false])('restores listener identities after three calls (summary=%s)', async summary => {
     const existing = () => {};
@@ -348,8 +356,9 @@ describe('auto-rebase executed-test inventory', () => {
   }, 40_000);
   it('rejects the real Vitest zero exit when a failing selected integration file is excluded', async () => {
     const integration = 'scripts/operations/__tests__/dispatch-spawn-live.test.mjs';
-    expect(fs.readFileSync('vitest.config.ts', 'utf8')).toContain(integration);
-    expect(fs.readFileSync('vitest.integration.config.ts', 'utf8')).toContain(integration);
+    const configRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    expect(fs.readFileSync(join(configRoot, 'vitest.config.ts'), 'utf8')).toContain(integration);
+    expect(fs.readFileSync(join(configRoot, 'vitest.integration.config.ts'), 'utf8')).toContain(integration);
     const result = await runTestInventoryCase({ realRunner: true });
     expect(result.runnerResult.status, result.runnerResult.stderr).toBe(0);
     expect(result.runnerResult.stdout).toContain('TAP version 13');

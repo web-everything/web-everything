@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,13 +30,19 @@ describe('streamed shard failure classification', () => {
     expect(OOM_SIGNATURES.test('ERR_WORKER_OUT_OF_MEMORY')).toBe(true);
     expect(RUNNER_LOSS_SIGNATURES.test('lost communication with the server')).toBe(true);
   });
-  it.each(['ERR_WORKER_OUT_OF_MEMORY', 'Worker terminated due to reaching memory limit'])(
-    'finds the OOM signature %s at EOF without a newline', async signature => {
+  it.each([
+    ['worker code', 'ERR_WORKER_OUT_OF_MEMORY'],
+    ['memory limit', 'Worker terminated due to reaching memory limit'],
+  ])(
+    'finds the OOM signature %s at EOF without a newline', async (_label, signature) => {
       expect(await classify(signature)).toMatchObject({ cause: 'worker OOM', also: null });
     },
   );
-  it.each(['lost communication with the server', 'runner has received a shutdown signal'])(
-    'distinguishes runner loss %s', async signature => {
+  it.each([
+    ['communication loss', 'lost communication with the server'],
+    ['shutdown signal', 'runner has received a shutdown signal'],
+  ])(
+    'distinguishes runner loss %s', async (_label, signature) => {
       expect(await classify(signature)).toMatchObject({ cause: 'runner lost', also: null });
     },
   );
@@ -49,6 +55,28 @@ describe('streamed shard failure classification', () => {
   });
   it('strips ANSI escapes split across chunk boundaries', async () => {
     expect(await classify('\x1b[3', '1m FAIL a\x1b[', '0m\nERR_WORKER_OUT_OF_MEMORY')).toMatchObject({ failLines: 1, cause: 'worker OOM' });
+  });
+  it.each([
+    ['incidental prose', 'An assertion originated in "spoof.test.mjs" test file.'],
+    ['missing filename', 'This error originated in test file.'],
+    ['missing suffix', 'This error originated in "spoof.test.mjs"'],
+    ['wrong suffix', 'This error originated in "spoof.test.mjs" some other file.'],
+  ])('ignores an invalid origin candidate (%s) and keeps looking for the first complete diagnostic', async (_label, candidate) => {
+    expect(await classify(`${candidate}\nThis error originated in 'valid.test.mjs' test file.\n`))
+      .toMatchObject({ origin: 'valid.test.mjs' });
+  });
+  it('keeps origin unknown when the only candidate is incidental prose', async () => {
+    expect(await classify('An assertion originated in "spoof.test.mjs" test file.\n'))
+      .toMatchObject({ origin: null });
+  });
+  it('never places a diagnostic signature in a test title', ({ task }) => {
+    const visit = suite => {
+      for (const entry of suite.tasks) {
+        expect(OOM_SIGNATURES.test(entry.name) || RUNNER_LOSS_SIGNATURES.test(entry.name)).toBe(false);
+        if (entry.type === 'suite') visit(entry);
+      }
+    };
+    visit(task.file);
   });
   it('parses CR-only logs and treats CRLF as one line ending', async () => {
     expect(await classify('FAIL a\r❯ b\r\n× c\rErrors 4 errors\rERR_WORKER_OUT_OF_MEMORY')).toMatchObject({ failLines: 3, errors: 4, truncatedLines: 0 });
@@ -102,9 +130,39 @@ describe('streamed shard failure classification', () => {
     expect(reports).toBe(21);
     expect(result.cause).toBe('runner lost');
   });
+  it('caps huge line prefixes at 1 MiB, reports truncation and resumes parsing', async () => {
+    const cap = 1024 * 1024;
+    let reports = 0, peak = 0;
+    async function* large() {
+      for (let i = 0; i < 17; i++) yield 'x'.repeat(65536);
+      yield '\nFAIL recovered\nThis error originated in "recovered.test.mjs" test file.\nERR_WORKER_OUT_OF_MEMORY';
+    }
+    const result = await classifyShardLog(large(), { maxLinePrefix: 2 * cap, onRetainedBytes: bytes => {
+      reports++;
+      peak = Math.max(peak, bytes);
+    } });
+    expect(reports).toBe(18);
+    expect(peak).toBeLessThanOrEqual(cap + 256);
+    expect(result).toMatchObject({ cause: 'worker OOM', failLines: 1, origin: 'recovered.test.mjs', truncatedLines: 1 });
+  });
 });
 
 describe('shard diagnostic CLI (temporary log and summary fixtures)', () => {
+  it.each([
+    ['Markdown and HTML', '![t](https://x) <a href=..> <!--', '__t__https_//x___a_href_..____--'],
+    ['OSC hyperlinks', '\x1b]8;;https://evil.invalid\x07safe.test.mjs\x1b]8;;\x07', 'safe.test.mjs'],
+    ['terminal and directional controls', '\x00\x1b[31msafe\x1b[0m\u202e\u2066.test.mjs\u2069\x7f', 'safe.test.mjs'],
+    ['field spoofing', 'safe.test.mjs errors=0 origin=trusted also=runner lost', 'safe.test.mjs_errors_0_origin_trusted_also_runner_lost'],
+    ['long filename', 'x'.repeat(1024), 'x'.repeat(256)],
+    ['control-only filename', '\x00\u202e\u2066\x7f', 'unknown'],
+    ['allowed filename characters', '@scope/a-Z_9.test+mjs', '@scope/a-Z_9.test+mjs'],
+    ['70 KiB filename', 'x'.repeat(70 * 1024), 'unknown'],
+  ])('sanitizes origin before both outputs (%s)', (_label, origin, expected) => {
+    const result = cli(`This error originated in "${origin}" test file.\nERR_WORKER_OUT_OF_MEMORY`);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(`::error title=Shard 9 worker OOM::fail-lines=0 errors=unknown origin=${expected}\n`);
+    expect(result.summary).toBe(`Shard 9: worker OOM; fail-lines=0; errors=unknown; origin=${expected}\n`);
+  });
   it('emits exactly one OOM annotation and one step-summary line with parsed fields', () => {
     const result = cli('FAIL example\nErrors 9725 errors\nThis error originated in "x.test.mjs" test file.\nERR_WORKER_OUT_OF_MEMORY\n');
     expect(result.status, result.stderr).toBe(0);
@@ -124,7 +182,8 @@ describe('shard diagnostic CLI (temporary log and summary fixtures)', () => {
   });
   it('escapes workflow-command data and strips CSI sequences from origin filenames', () => {
     const result = cli('This error originated in "\x1b[31mfile%:,.test.mjs\x1b[0m" test file.\nERR_WORKER_OUT_OF_MEMORY');
-    expect(result.stdout).toBe('::error title=Shard 9 worker OOM::fail-lines=0 errors=unknown origin=file%25:,.test.mjs\n');
+    expect(result.stdout).toBe('::error title=Shard 9 worker OOM::fail-lines=0 errors=unknown origin=file___.test.mjs\n');
+    expect(result.summary).toBe('Shard 9: worker OOM; fail-lines=0; errors=unknown; origin=file___.test.mjs\n');
   });
   it.each([{ missing: true }, { unreadable: true }, {}])('exits zero and stays silent with no readable matching evidence: %j', options => {
     const result = cli('FAIL ordinary assertion\n', options);
@@ -136,5 +195,29 @@ describe('shard diagnostic CLI (temporary log and summary fixtures)', () => {
     const result = cli('ERR_WORKER_OUT_OF_MEMORY', { summary });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('::error title=Shard 9 worker OOM::');
+  });
+});
+
+describe('shard-step test collection refuses incomplete workflow fixtures', () => {
+  afterEach(() => {
+    vi.doUnmock('node:fs');
+    vi.doUnmock('vitest');
+    vi.resetModules();
+  });
+  it.each([0, 1, 3])('rejects %s selected steps before parameterized test collection', async count => {
+    const fixture = join(temp(), 'ci.json');
+    writeFileSync(fixture, JSON.stringify({ jobs: { 'test-shard': {
+      steps: Array.from({ length: count }, (_, i) => ({ name: `Unit suite shard ${i}`, run: 'exit 0' })),
+    } } }));
+    // Import the collection code with its workflow read redirected to a private fixture.
+    // No workflow or other host file is read, and no nested tests are registered.
+    vi.doMock('node:fs', async importOriginal => ({
+      ...await importOriginal(), readFileSync: (_path, ...args) => readFileSync(fixture, ...args),
+    }));
+    vi.doMock('vitest', () => ({
+      afterEach: () => {}, beforeEach: () => {}, expect, it: () => {},
+      describe: { each: () => { throw new Error('collection continued without verifying step count'); } },
+    }));
+    await expect(import('./ci-unit-shard-step.test.mjs')).rejects.toThrow(/expected .* to be 2/);
   });
 });

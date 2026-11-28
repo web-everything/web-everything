@@ -57,6 +57,7 @@ function runStep(assign, { npm = 0, tee = 0, summary = 0, probePipefail = false 
     npmCalled: existsSync(join(dir, 'npm-args')), npmArgs: existsSync(join(dir, 'npm-args')) ? readFileSync(join(dir, 'npm-args'), 'utf8').split('\n').filter(Boolean) : [] };
 }
 
+expect(steps.length).toBe(2);
 describe.each(steps)('ci.yml $name — assignment failure prevents vitest invocation', step => {
   beforeEach(() => { script = step.run.replaceAll('${{ matrix.shard }}', '1').replaceAll('${{ strategy.job-total }}', '10'); });
   it('fails the step and never launches vitest when shard-assign exits non-zero', () => {
