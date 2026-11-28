@@ -193,6 +193,9 @@ it('historical-scan-complete-matches', () => {
 it('historical-scan-body-outside-trailer-block', () => {
   const f = fixture(); f.ref(f.commit({ message: `Co-authored-by: Body <${secret}>\n\nJust body text` }));
   expect(result(f, f.scan()).counts.coauthor).toBe(0);
+  const oid = f.commit({ message: `Co-authored-by: Body <${secret}>\n\nJust body text\nCo-authored-by: Body <${secret}>\n\nLater prose` });
+  f.ref(oid);
+  expect(result(f, f.scan()).matches).toEqual([{ oid, fields: ['coauthor'] }]);
 });
 it('historical-scan-trailers-before-patch-divider-and-with-crlf', () => {
   const f = fixture();

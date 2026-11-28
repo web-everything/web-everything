@@ -78,8 +78,9 @@ function parseCommit(buffer, oidLength) {
   }
   if (trees !== 1 || !values.author || !values.committer) refuse('invalid-commit');
   values.coauthor = [];
-  const lines = text.slice(separator + 2).replace(/\r\n/g, '\n').split('\n');
-  // Inspect every raw-message line, including comments and scissors/patch sections.
+  const lines = text.slice(separator + 2).replace(/\r\n/g, '\n').split('\n').slice(1);
+  // The subject is prose, not a coauthor declaration. Inspect every subsequent
+  // raw-message line, including comments and scissors/patch sections.
   // Recognize indented keys before continuations so layout cannot hide an identity.
   let coauthor = false;
   for (const line of lines) {
