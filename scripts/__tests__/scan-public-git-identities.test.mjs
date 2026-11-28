@@ -1,0 +1,276 @@
+// @vitest-environment node
+import { afterEach, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findRawPushes } from '../lib/push-gate-lint.mjs';
+import allowlist from '../push-gate-allowlist.json';
+
+const scanner = fileURLToPath(new URL('../scan-public-git-identities.mjs', import.meta.url));
+const secret = 'fixture@example.invalid', clean = 'clean@example.invalid';
+const roots = [];
+afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'identity-scan-'));
+  roots.push(dir);
+  const repo = join(dir, 'repo'), policy = join(dir, 'private-policy.json');
+  mkdirSync(repo); mkdirSync(join(dir, 'home')); mkdirSync(join(dir, 'hooks'));
+  const env = { PATH: process.env.PATH, HOME: join(dir, 'home'), TMPDIR: dir, LC_ALL: 'C',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'absent-global'),
+    GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: clean, GIT_COMMITTER_NAME: 'Clean',
+    GIT_COMMITTER_EMAIL: clean, GIT_AUTHOR_DATE: '2026-11-28T12:00:00Z', GIT_COMMITTER_DATE: '2026-11-28T12:00:00Z' };
+  const git = (args, input) => {
+    const r = spawnSync('git', args, { cwd: repo, env, input, encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
+    expect(r.error).toBeUndefined(); expect(r.status, r.stderr).toBe(0);
+    return r.stdout.trim();
+  };
+  git(['init', '-q', '-b', 'main']); git(['config', 'core.hooksPath', join(dir, 'hooks')]);
+  writeFileSync(policy, JSON.stringify([secret]));
+  const tree = git(['mktree'], '');
+  const identity = email => `Fixture <${email}> 1795867200 +0000`;
+  const commit = ({ author = clean, committer = clean, parents = [], message = 'fixture', headers } = {}) =>
+    git(['hash-object', '-t', 'commit', '--literally', '-w', '--stdin'],
+      `tree ${tree}\n${parents.map(p => `parent ${p}\n`).join('')}${headers ?? `author ${identity(author)}\ncommitter ${identity(committer)}`}\n\n${message}\n`);
+  const ref = (oid, name = 'refs/heads/main') => git(['update-ref', name, oid]);
+  const scan = (args = ['--ref', 'refs/heads/main']) => spawnSync(process.execPath,
+    [scanner, '--repo', repo, '--policy-file', policy, ...args],
+    { cwd: dir, env, encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
+  return { dir, repo, policy, env, git, commit, ref, scan, tree, identity };
+}
+function result(f, r, status = 0, error) {
+  expect(r.error).toBeUndefined(); expect(r.status).toBe(status);
+  for (const stream of [r.stdout, r.stderr]) {
+    for (const value of [secret, clean, f.policy, readFileSync(f.policy, 'utf8')]) if (value) expect(stream).not.toContain(value);
+  }
+  const data = JSON.parse(r.stdout);
+  if (error) expect(data).toEqual({ version: 1, complete: false, error });
+  else expect(data.complete).toBe(true);
+  expect(r.stderr).toBe('');
+  return data;
+}
+function snapshot(f) {
+  const files = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory()
+    ? files(join(dir, e.name)) : [[join(dir, e.name), readFileSync(join(dir, e.name)).toString('hex')]]);
+  return { refs: f.git(['for-each-ref', '--format=%(refname) %(objectname)']),
+    objects: f.git(['cat-file', '--batch-all-objects', '--batch-check=%(objectname)']).split('\n').sort(),
+    config: f.git(['config', '--local', '--list']).split('\n').sort(), files: files(join(f.repo, '.git')).sort() };
+}
+
+it('historical-scan-complete-no-match', () => {
+  const f = fixture(); f.ref(f.commit());
+  const data = result(f, f.scan());
+  expect(data.matches).toEqual([]);
+  expect(data.counts).toEqual({ commits: 1, matchingCommits: 0, author: 0, committer: 0, coauthor: 0 });
+});
+it('historical-scan-complete-matches', () => {
+  const f = fixture(); const root = f.commit({ author: secret });
+  const tip = f.commit({ parents: [root], committer: secret,
+    message: `Co-authored-by: Body <${secret}>\n\nBody paragraph\n\nco-AUTHORED-by: One <${secret}>\nCo-authored-by:Two <${secret}>\nOther: value\n continuation` });
+  f.ref(tip);
+  const r = f.scan(), data = result(f, r);
+  expect(f.scan().stdout).toBe(r.stdout);
+  expect(data.refs).toEqual([{ ref: '[redacted]', oid: tip }]);
+  expect(data.matches).toEqual([{ oid: root, fields: ['author'] }, { oid: tip, fields: ['committer', 'coauthor'] }].sort((a, b) => a.oid.localeCompare(b.oid)));
+  expect(data.counts).toEqual({ commits: 2, matchingCommits: 2, author: 1, committer: 1, coauthor: 1 });
+});
+it('historical-scan-body-outside-trailer-block', () => {
+  const f = fixture(); f.ref(f.commit({ message: `Co-authored-by: Body <${secret}>\n\nJust body text` }));
+  expect(result(f, f.scan()).counts.coauthor).toBe(0);
+});
+it('historical-scan-email-bearing-ref-redacted', () => {
+  const f = fixture(), oid = f.commit(), name = `refs/heads/${secret}`; f.ref(oid, name);
+  const r = f.scan(['--ref', name]); const data = result(f, r);
+  expect(r.stdout + r.stderr).not.toContain(name);
+  expect(data.refs).toEqual([{ ref: '[redacted]', oid }]);
+});
+it('historical-scan-merge-parents', () => {
+  const f = fixture(), a = f.commit(), b = f.commit({ author: secret, message: 'second root' });
+  f.ref(f.commit({ parents: [a, b] }));
+  expect(result(f, f.scan()).counts).toEqual({ commits: 3, matchingCommits: 1, author: 1, committer: 0, coauthor: 0 });
+});
+it('historical-scan-overlapping-refs', () => {
+  const f = fixture(), root = f.commit({ author: secret }), tip = f.commit({ parents: [root] });
+  f.ref(root, 'refs/heads/root'); f.ref(tip);
+  const data = result(f, f.scan(['--ref', 'refs/heads/main', '--ref', 'refs/heads/root', '--ref', 'refs/heads/main']));
+  expect(data.counts.commits).toBe(2); expect(data.counts.author).toBe(1);
+  expect(data.refs.map(r => r.oid)).toEqual([root, tip, tip].sort());
+});
+it('historical-scan-annotated-tag', () => {
+  const f = fixture(), oid = f.commit(); f.ref(oid);
+  f.git(['tag', '-a', 'fixture', '-m', 'tag', oid]);
+  expect(result(f, f.scan(['--ref', 'refs/tags/fixture'])).refs).toEqual([{ ref: '[redacted]', oid }]);
+});
+it('historical-scan-non-commit-tag', () => {
+  const f = fixture(); f.git(['tag', '-a', 'tree', '-m', 'tree', f.tree]);
+  result(f, f.scan(['--ref', 'refs/tags/tree']), 3, 'non-commit-ref');
+});
+it('historical-scan-missing-ref', () => { const f = fixture(); result(f, f.scan(), 3, 'missing-ref'); });
+it('historical-scan-missing-object', () => {
+  const f = fixture(), root = f.commit({ author: secret }); f.ref(f.commit({ parents: [root] }));
+  rmSync(join(f.repo, '.git', 'objects', root.slice(0, 2), root.slice(2)));
+  result(f, f.scan(), 3, 'incomplete-graph');
+});
+it('historical-scan-shallow', () => {
+  const f = fixture(), root = f.commit(); f.ref(f.commit({ parents: [root], author: secret }));
+  writeFileSync(join(f.repo, '.git', 'shallow'), `${root}\n`);
+  result(f, f.scan(), 3, 'incomplete-graph');
+});
+it('historical-scan-missing-selected-object', () => {
+  const f = fixture(), tip = f.commit({ author: secret }); f.ref(tip);
+  rmSync(join(f.repo, '.git', 'objects', tip.slice(0, 2), tip.slice(2)));
+  result(f, f.scan(), 3, 'incomplete-graph');
+});
+it.each([
+  'Name fixture@example.invalid', '<fixture@example.invalid>', 'Name <>',
+  'Name <fixture @example.invalid>', 'Name <fixture@example.invalid> extra',
+  'Name <fixture@example.invalid>\n continued', 'Name <one@two@three.invalid>',
+])('historical-scan-malformed-commits: coauthor %s', value => {
+  const f = fixture(); f.ref(f.commit({ message: `subject\n\nCo-authored-by: ${value}` }));
+  result(f, f.scan(), 3, 'invalid-commit');
+});
+it.each(['author', 'committer'])('historical-scan-malformed-commits: required %s', key => {
+  const f = fixture(); f.ref(f.commit({ headers: `author ${f.identity(clean)}\ncommitter ${f.identity(clean)}`.replace(`${key} Fixture`, `${key} `) }));
+  result(f, f.scan(), 3, 'invalid-commit');
+});
+it.each(['author', 'committer'])('historical-scan-duplicate-required-headers: %s', key => {
+  const f = fixture(); f.ref(f.commit({ headers: `author ${f.identity(clean)}\ncommitter ${f.identity(clean)}\n${key} ${f.identity(secret)}` }));
+  result(f, f.scan(), 3, 'invalid-commit');
+});
+it.each(['oops +0000', '1234 +2400', '1234 +0060', '1234 0000', '1234 +00:00', '99999999999999999999999999 +0000'])('historical-scan-invalid-timestamp-timezone: %s', date => {
+  const f = fixture(); f.ref(f.commit({ headers: `author Fixture <${secret}> ${date}\ncommitter ${f.identity(clean)}` }));
+  result(f, f.scan(), 3, 'invalid-commit');
+});
+it('historical-scan-policy-normalization', () => {
+  const f = fixture(); writeFileSync(f.policy, JSON.stringify(['  FIXTURE@EXAMPLE.INVALID  ']));
+  f.ref(f.commit({ author: 'FiXtUrE@Example.Invalid' }));
+  expect(result(f, f.scan()).counts.author).toBe(1);
+});
+it('historical-scan-unreadable-policy', () => {
+  const f = fixture(); f.ref(f.commit()); rmSync(f.policy); mkdirSync(f.policy);
+  const r = f.scan(); expect(r.status).toBe(2); expect(r.stderr).toBe('');
+  expect(JSON.parse(r.stdout)).toEqual({ version: 1, complete: false, error: 'invalid-policy' });
+  rmSync(f.policy, { recursive: true });
+  const missing = f.scan(); expect(missing.status).toBe(2); expect(missing.stdout).toBe(r.stdout); expect(missing.stderr).toBe('');
+});
+it.each(['', '{}', '[]', '[null]', 'not json', '["x@y.invalid",]'])('historical-scan-invalid-policy: %j', policy => {
+  const f = fixture(); writeFileSync(f.policy, policy); result(f, f.scan(), 2, 'invalid-policy');
+});
+it.each(['no-at', 'a@@b', 'a b@c', '<a@b>', 'a@', '@b', 'a@b\nextra'])('historical-scan-malformed-policy-email: %j', email => {
+  const f = fixture(); writeFileSync(f.policy, JSON.stringify([email])); result(f, f.scan(), 2, 'invalid-policy');
+});
+it.each([[], ['--unknown'], ['--ref'], ['--ref', 'main'], ['--repo', 'relative', '--ref', 'refs/heads/main'],
+  ['--policy-file', 'relative', '--ref', 'refs/heads/main'], ['--ref', 'refs/heads/a\n'], ['--ref', 'refs/heads/a..b'],
+].map(args => [args]))('historical-scan-invalid-arguments: %j', args => {
+  const f = fixture(); result(f, f.scan(args), 2, 'invalid-arguments');
+});
+it.each(['^', '~1', ':path', '@{0}', '^{commit}'])('historical-scan-revision-expression-rejected: %s', suffix => {
+  const f = fixture(); f.ref(f.commit()); result(f, f.scan(['--ref', `refs/heads/main${suffix}`]), 2, 'invalid-arguments');
+});
+it('historical-scan-mailmap-original-identities', () => {
+  const f = fixture(), root = f.commit({ author: secret }); f.ref(f.commit({ parents: [root], author: clean }));
+  writeFileSync(join(f.repo, '.mailmap'), `Mapped <${clean}> <${secret}>\nMapped <${secret}> <${clean}>\n`);
+  expect(result(f, f.scan()).matches).toEqual([{ oid: root, fields: ['author'] }]);
+});
+it('historical-scan-output-limit-fails-closed', async () => {
+  const { MAX_CAPTURE_BYTES } = await import('../scan-public-git-identities.mjs');
+  const f = fixture(), root = f.commit({ message: 'x'.repeat(MAX_CAPTURE_BYTES + 1024) });
+  f.ref(f.commit({ author: secret, parents: [root] }));
+  result(f, f.scan(), 3, 'operational-error');
+});
+it('historical-scan-read-only', () => {
+  const f = fixture(), root = f.commit({ author: secret }); f.ref(f.commit({ parents: [root] }));
+  const before = snapshot(f); result(f, f.scan()); expect(snapshot(f)).toEqual(before);
+  result(f, f.scan(['--ref', 'refs/heads/missing']), 3, 'missing-ref'); expect(snapshot(f)).toEqual(before);
+  // An executable remote helper records any attempted implicit transport. It cannot reach a network.
+  const bin = join(f.dir, 'bin'), marker = join(f.dir, 'transport-attempted'); mkdirSync(bin);
+  const helper = join(bin, 'git-remote-fixture');
+  writeFileSync(helper, `#!/bin/sh\nprintf attempted > '${marker.replaceAll("'", "'\\''")}'\nexit 1\n`, { mode: 0o755 });
+  const probe = spawnSync(helper, [], { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 1000, maxBuffer: 1024 });
+  expect(probe.error).toBeUndefined(); expect(probe.status).toBe(1); expect(readFileSync(marker, 'utf8')).toBe('attempted');
+  rmSync(marker);
+  f.env.PATH = `${bin}:${f.env.PATH}`;
+  f.git(['config', 'remote.origin.url', 'fixture::disposable']); f.git(['config', 'remote.origin.promisor', 'true']);
+  f.git(['config', 'remote.origin.partialclonefilter', 'blob:none']);
+  rmSync(join(f.repo, '.git', 'objects', root.slice(0, 2), root.slice(2)));
+  const missing = snapshot(f); result(f, f.scan(), 3, 'incomplete-graph'); expect(snapshot(f)).toEqual(missing);
+  expect(readdirSync(f.dir)).not.toContain(marker.split('/').at(-1));
+});
+it('historical-scan-graft-rejection', () => {
+  const f = fixture(), root = f.commit(); f.ref(f.commit({ parents: [root] }));
+  writeFileSync(join(f.repo, '.git', 'info', 'grafts'), `${root}\n`);
+  const before = snapshot(f); result(f, f.scan(), 3, 'grafts-present'); expect(snapshot(f)).toEqual(before);
+});
+it('historical-scan-replacement-objects', () => {
+  const f = fixture(), root = f.commit({ author: secret }), replacement = f.commit(); f.ref(root);
+  f.git(['replace', root, replacement]); const before = snapshot(f);
+  expect(result(f, f.scan()).matches).toEqual([{ oid: root, fields: ['author'] }]); expect(snapshot(f)).toEqual(before);
+});
+it('historical-scan-admission-rejects-push', async () => {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  // Inspect the imported function, not checkout files; the same lint judges this unit and the inventory.
+  const source = scanPublicGitIdentities.toString(), file = 'scripts/scan-public-git-identities.mjs';
+  const entry = allowlist.entries[file]; expect(entry).toBeDefined();
+  expect(findRawPushes(source, file, entry.commands)).toHaveLength(entry.sites);
+  const mutated = source.replace("'cat-file'", "'push'"); expect(mutated).not.toBe(source);
+  expect(findRawPushes(mutated, file)).toHaveLength(entry.sites);
+  expect(() => findRawPushes(mutated, file, entry.commands)).toThrow(/not pinned/);
+});
+it.each(['timeout', 'throw', 'nonzero', 'malformed'])('historical-scan-operational-failure: %s', async kind => {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  const f = fixture(); f.ref(f.commit());
+  const calls = [];
+  const data = scanPublicGitIdentities(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'], {
+    now: () => 0, env: f.env, spawnSync: (command, args, options) => {
+      calls.push(args); expect(command).toBe('git'); expect(options.timeout).toBeGreaterThan(0); expect(options.maxBuffer).toBeGreaterThan(0);
+      if (kind === 'throw') throw new Error(secret);
+      if (kind === 'timeout') return { status: null, error: new Error(secret) };
+      if (kind === 'nonzero') return { status: 128, stderr: Buffer.from(secret) };
+      return { status: 0, stdout: Buffer.from(secret) };
+    },
+  });
+  expect(data).toEqual({ status: 3, output: { version: 1, complete: false, error: 'operational-error' } });
+  expect(calls).toHaveLength(1);
+});
+
+it('historical-scan-policy-size-bound', () => {
+  const f = fixture(); writeFileSync(f.policy, JSON.stringify([`${'a'.repeat(64 * 1024)}@example.invalid`]));
+  result(f, f.scan(), 2, 'invalid-policy');
+});
+it('historical-scan-ref-count-bound', () => {
+  const f = fixture(); result(f, f.scan(Array.from({ length: 1025 }, () => ['--ref', 'refs/heads/main']).flat()), 2, 'invalid-arguments');
+});
+it('historical-scan-total-time-bound', async () => {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  const f = fixture(); let calls = 0, ticks = 0;
+  const data = scanPublicGitIdentities(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'], {
+    env: f.env, now: () => ticks++ ? 60_001 : 0, spawnSync: () => { calls++; throw new Error('must not run'); },
+  });
+  expect(calls).toBe(0);
+  expect(data).toEqual({ status: 3, output: { version: 1, complete: false, error: 'operational-error' } });
+});
+it('historical-scan-commit-count-bound-discards-matches', async () => {
+  const { scanPublicGitIdentities, MAX_COMMITS } = await import('../scan-public-git-identities.mjs');
+  const f = fixture(); let commits = 0;
+  const oid = n => n.toString(16).padStart(40, '0');
+  const data = scanPublicGitIdentities(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'], {
+    env: f.env, now: () => 0,
+    spawnSync: (_command, args, options) => {
+      let output = '';
+      if (args[3] === '--is-shallow-repository') output = 'false\n';
+      else if (args[3] === '--path-format=absolute') output = `${join(f.repo, '.git', 'info', 'grafts')}\n`;
+      else if (args[2] === 'rev-parse') output = `${oid(1)}\n`;
+      else if (args[2] === 'cat-file') {
+        commits++;
+        const current = options.input.trim(), next = oid(Number.parseInt(current, 16) + 1);
+        const raw = `tree ${f.tree}\nparent ${next}\nauthor ${f.identity(secret)}\ncommitter ${f.identity(clean)}\n\nfixture\n`;
+        output = `${current} commit ${Buffer.byteLength(raw)}\n${raw}\n`;
+      }
+      return { status: 0, stdout: Buffer.from(output) };
+    },
+  });
+  expect(commits).toBe(MAX_COMMITS);
+  expect(data).toEqual({ status: 3, output: { version: 1, complete: false, error: 'operational-error' } });
+}, 15_000);

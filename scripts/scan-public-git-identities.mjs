@@ -1,0 +1,211 @@
+/** Read-only, informational original-identity report. A complete report grants no publication authority. */
+import { spawnSync as nativeSpawnSync } from 'node:child_process';
+import { constants, openSync, fstatSync, readSync, closeSync, lstatSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+import { devNull } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { performance } from 'node:perf_hooks';
+
+// Oversized evidence refuses the entire scan. Operators must select smaller explicit ref graphs
+// or arrange a separately reviewed offline scan; an incomplete report is never clearance.
+export const MAX_CAPTURE_BYTES = 1024 * 1024;
+export const MAX_COMMITS = 100_000;
+const MAX_REFS = 1024, MAX_POLICY_BYTES = 64 * 1024;
+const SCAN_MS = 60_000, CALL_MS = 5000;
+const end = '(?![\\s\\S])';
+const emailPattern = new RegExp(`^[^<>@\\s\\x00-\\x1f\\x7f]+@[^<>@\\s\\x00-\\x1f\\x7f]+${end}`, 'u');
+const oidPattern = new RegExp(`^(?:[a-f0-9]{40}|[a-f0-9]{64})${end}`);
+const identityPattern = new RegExp(`^([^<>\\r\\n\\x00]+?)\\s+<([^<>]+)>${end}`, 'u');
+const headerPattern = new RegExp(`^(.*) (-?[0-9]+) ([+-])([0-9]{2})([0-9]{2})${end}`);
+class Refusal extends Error {
+  constructor(category, status = 3) { super(category); this.category = category; this.status = status; }
+}
+const refuse = (category, status) => { throw new Refusal(category, status); };
+const normalizeEmail = value => value.trim().toLowerCase();
+function boundedFile(path, limit, category) {
+  let fd;
+  try {
+    // Nonblocking open also refuses FIFOs/devices without waiting on private input.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > limit) refuse(category, 2);
+    const buffer = Buffer.alloc(limit + 1);
+    let size = 0, n;
+    while (size <= limit && (n = readSync(fd, buffer, size, buffer.length - size, null)) > 0) size += n;
+    if (size > limit) refuse(category, 2);
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size));
+  } catch { refuse(category, 2); }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+function parseIdentity(value) {
+  const match = identityPattern.exec(value);
+  if (!match || !match[1].trim() || !emailPattern.test(match[2])) refuse('invalid-commit');
+  return normalizeEmail(match[2]);
+}
+function parseHeader(value) {
+  const match = headerPattern.exec(value);
+  if (!match || Number(match[4]) > 23 || Number(match[5]) > 59
+    || match[2].length > 20) refuse('invalid-commit');
+  const seconds = BigInt(match[2]);
+  if (seconds < -(2n ** 63n) || seconds > 2n ** 63n - 1n) refuse('invalid-commit');
+  return parseIdentity(match[1]);
+}
+function parseCommit(buffer, oidLength) {
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer); }
+  catch { refuse('invalid-commit'); }
+  const separator = text.indexOf('\n\n');
+  if (separator < 0 || text.includes('\0')) refuse('invalid-commit');
+  const values = {}, parents = [];
+  let trees = 0, previous;
+  for (const line of text.slice(0, separator).split('\n')) {
+    if (line.startsWith(' ')) {
+      if (!previous || ['author', 'committer', 'tree', 'parent'].includes(previous)) refuse('invalid-commit');
+      continue;
+    }
+    const header = /^([a-zA-Z0-9-]+) (.+)$/.exec(line);
+    if (!header) refuse('invalid-commit');
+    const [, key, value] = header;
+    previous = key;
+    if (key === 'tree' || key === 'parent') {
+      if (!oidPattern.test(value) || value.length !== oidLength) refuse('invalid-commit');
+      if (key === 'tree') trees++; else parents.push(value);
+    }
+    if (key === 'author' || key === 'committer') {
+      if (Object.hasOwn(values, key)) refuse('invalid-commit');
+      values[key] = [parseHeader(value)];
+    }
+  }
+  if (trees !== 1 || !values.author || !values.committer) refuse('invalid-commit');
+  values.coauthor = [];
+  const message = text.slice(separator + 2).replace(/(?:\n[ \t]*)+$/, '');
+  const paragraph = message.split(/\n[ \t]*\n/).at(-1);
+  const lines = paragraph.split('\n');
+  // A final paragraph containing body prose is not a trailer block.
+  if (lines.length && /^[A-Za-z0-9-]+:/.test(lines[0])
+    && lines.every(line => /^[A-Za-z0-9-]+:/.test(line) || /^[ \t]/.test(line))) {
+    let coauthor = false;
+    for (const line of lines) {
+      if (/^[ \t]/.test(line)) {
+        if (coauthor) refuse('invalid-commit');
+      } else {
+        const [, key, value] = /^([A-Za-z0-9-]+):[ \t]*(.*)$/.exec(line);
+        coauthor = key.toLowerCase() === 'co-authored-by';
+        if (coauthor) values.coauthor.push(parseIdentity(value));
+      }
+    }
+  }
+  return { values, parents };
+}
+
+/** All subprocess sites stay literal and visible to push-gate-lint; IO/clock ports allow hermetic probes. */
+export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now = () => performance.now(), env = process.env } = {}) {
+  try {
+    let repo, policyFile;
+    const refs = [];
+    if (!Array.isArray(argv) || argv.length > 2 * MAX_REFS + 4) refuse('invalid-arguments', 2);
+    for (let i = 0; i < argv.length; i += 2) {
+      const flag = argv[i], value = argv[i + 1];
+      if (typeof value !== 'string' || !value || value.includes('\0')) refuse('invalid-arguments', 2);
+      if (flag === '--repo' && repo === undefined) repo = value;
+      else if (flag === '--policy-file' && policyFile === undefined) policyFile = value;
+      else if (flag === '--ref') refs.push(value);
+      else refuse('invalid-arguments', 2);
+    }
+    if (!repo || !isAbsolute(repo) || !policyFile || !isAbsolute(policyFile) || !refs.length
+      || refs.some(ref => !ref.startsWith('refs/') || /[\s\x00-\x1f\x7f^~:?*\[\\]/u.test(ref) || ref.includes('@{')
+        || ref.includes('..') || ref.includes('//') || ref.endsWith('/') || ref.endsWith('.')
+        || ref.split('/').some(part => part.startsWith('.') || part.endsWith('.lock')))) refuse('invalid-arguments', 2);
+    let policy;
+    try { policy = JSON.parse(boundedFile(policyFile, MAX_POLICY_BYTES, 'invalid-policy')); }
+    catch { refuse('invalid-policy', 2); }
+    if (!Array.isArray(policy) || !policy.length || policy.some(value => typeof value !== 'string'
+      || !emailPattern.test(value.trim()))) refuse('invalid-policy', 2);
+    const forbidden = new Set(policy.map(normalizeEmail));
+    // No ambient Git selectors/configuration, replacements, prompts, hooks or transports.
+    const gitEnv = { PATH: env.PATH, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull, GIT_NO_REPLACE_OBJECTS: '1',
+      GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0',
+      GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'protocol.allow', GIT_CONFIG_VALUE_0: 'never',
+      GIT_CONFIG_KEY_1: 'core.commitGraph', GIT_CONFIG_VALUE_1: 'false',
+      GIT_CONFIG_KEY_2: 'gc.auto', GIT_CONFIG_VALUE_2: '0' };
+    const started = now();
+    const timeout = () => {
+      const remaining = SCAN_MS - (now() - started);
+      if (!Number.isFinite(remaining) || remaining <= 0 || remaining > SCAN_MS) refuse('operational-error');
+      return Math.min(CALL_MS, Math.ceil(remaining));
+    };
+    const checked = (result, category = 'operational-error', allowed = [0]) => {
+      if (!result || result.error || result.signal || !Number.isInteger(result.status)) refuse('operational-error');
+      if (!allowed.includes(result.status)) refuse(category);
+      if (!Buffer.isBuffer(result.stdout) || result.stdout.length > MAX_CAPTURE_BYTES) refuse('operational-error');
+      return result.stdout;
+    };
+    const shallow = checked(spawnSync('git', ['-C', repo, 'rev-parse', '--is-shallow-repository'],
+      { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES })).toString();
+    if (shallow === 'true\n') refuse('incomplete-graph');
+    if (shallow !== 'false\n') refuse('operational-error');
+    const graftPath = checked(spawnSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-path', 'info/grafts'],
+      { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES })).toString();
+    if (!graftPath.endsWith('\n') || !isAbsolute(graftPath.slice(0, -1))) refuse('operational-error');
+    try { lstatSync(graftPath.slice(0, -1)); refuse('grafts-present'); }
+    catch (error) { if (error instanceof Refusal) throw error; if (error.code !== 'ENOENT') refuse('operational-error'); }
+    const resolved = [];
+    for (const ref of refs) {
+      const format = spawnSync('git', ['-C', repo, 'check-ref-format', ref],
+        { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES });
+      checked(format, 'operational-error', [0, 1]);
+      if (format.status === 1) refuse('invalid-arguments', 2);
+      const resolution = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', '--end-of-options', ref],
+        { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES });
+      const resolvedBytes = checked(resolution, 'operational-error', [0, 1]);
+      if (resolution.status === 1) refuse('missing-ref');
+      const oid = resolvedBytes.toString().replace(/\n$/, '');
+      if (!oidPattern.test(oid)) refuse('operational-error');
+      const peeled = checked(spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${oid}^{}`],
+        { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES }), 'incomplete-graph').toString().replace(/\n$/, '');
+      if (!oidPattern.test(peeled) || peeled.length !== oid.length) refuse('operational-error');
+      resolved.push({ ref: '[redacted]', oid: peeled });
+    }
+    const readObject = oid => {
+      const output = checked(spawnSync('git', ['-C', repo, 'cat-file', '--batch'],
+        { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES, input: `${oid}\n` }), 'incomplete-graph');
+      const lineEnd = output.indexOf(10), line = output.subarray(0, lineEnd).toString();
+      if (line === `${oid} missing`) refuse('incomplete-graph');
+      const header = /^([a-f0-9]+) (commit|tag|tree|blob) ([0-9]+)$/.exec(line);
+      if (!header || header[1] !== oid || Number(header[3]) !== output.length - lineEnd - 2
+        || output.at(-1) !== 10) refuse('incomplete-graph');
+      return { type: header[2], data: output.subarray(lineEnd + 1, -1) };
+    };
+    const stack = resolved.map(ref => ({ oid: ref.oid, selected: true }));
+    const seen = new Set(), matches = [], counts = { commits: 0, matchingCommits: 0, author: 0, committer: 0, coauthor: 0 };
+    while (stack.length) {
+      const { oid, selected } = stack.pop();
+      if (seen.has(oid)) continue;
+      if (seen.size >= MAX_COMMITS || stack.length > MAX_COMMITS) refuse('operational-error');
+      const object = readObject(oid);
+      if (object.type !== 'commit') refuse(selected ? 'non-commit-ref' : 'invalid-commit');
+      const { values, parents } = parseCommit(object.data, oid.length);
+      seen.add(oid); counts.commits++;
+      const fields = ['author', 'committer', 'coauthor'].filter(field => values[field].some(email => forbidden.has(email)));
+      if (fields.length) {
+        matches.push({ oid, fields }); counts.matchingCommits++;
+        for (const field of fields) counts[field]++;
+      }
+      for (const parent of parents) stack.push({ oid: parent, selected: false });
+    }
+    timeout();
+    return { status: 0, output: { version: 1, complete: true,
+      refs: resolved.sort((a, b) => a.oid.localeCompare(b.oid)),
+      matches: matches.sort((a, b) => a.oid.localeCompare(b.oid)), counts } };
+  } catch (error) {
+    return { status: error instanceof Refusal ? error.status : 3,
+      output: { version: 1, complete: false, error: error instanceof Refusal ? error.category : 'operational-error' } };
+  }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const { status, output } = scanPublicGitIdentities(process.argv.slice(2));
+  process.stdout.write(`${JSON.stringify(output)}\n`);
+  process.exitCode = status;
+}
