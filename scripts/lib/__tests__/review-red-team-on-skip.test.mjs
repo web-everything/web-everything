@@ -25,6 +25,63 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import { createRedTeamDispatchQueue, runWithRedTeamQueue } from '../red-team-dispatch-queue.mjs';
+import { A as chainA, C as chainC, D as chainD, accepted as chainAccept, trusted as chainTrusted,
+  note as machineNote, recovered as retryRecovered, chain } from './fixtures/accepted-never-started.mjs';
+
+describe('accepted never started queue-to-planner settlement', () => {
+  const outcomes = [
+    { name: 'shape A same head', shape: 'A', action: 'clear', reason: 'not owed (stored review)', head: chainC, labels: ['review:accepted'] },
+    { name: 'shape C same head', shape: 'C', action: 'clear', reason: 'not owed (stored review)', head: chainC, labels: ['review:accepted'] },
+    { name: 'shape A moved head with policy-clear restamp', shape: 'A', action: 'carry', reason: 'prior policy-clear across acceptance re-stamp', head: chainC, labels: ['review:accepted'] },
+    { name: 'shape C moved head with policy-clear restamp', shape: 'C', action: 'carry', reason: 'prior policy-clear across acceptance re-stamp', head: chainC, labels: ['review:accepted'] },
+    { name: 'shape B unprovable moved head', shape: 'B', action: 'review', reason: 'unprovable head move needs a full review', head: chainD, labels: ['review:accepted', 'red-team:pending'] },
+    { name: 'genuine human hold', shape: 'hold', action: 'skip', reason: 'later verdict or hold supersedes acceptance', head: chainC, labels: ['review:accepted', 'red-team:pending'] },
+  ];
+  it.each(outcomes)('$name has the declared action, reason, head and labels', expected => {
+    const cwd = mkdtempSync(join(tmpdir(), 'accepted-queue-'));
+    try {
+      const note = expected.shape === 'A' ? machineNote(undefined, expected.action === 'carry' ? undefined
+        : `referral hold auto-resolved — no referral finding exists on head ${chainC.slice(0, 9)}; no ruling is owed; the head's one finished review is resumed once`, 9) : retryRecovered();
+      const comments = expected.action === 'carry' ? [chainAccept(),
+        chainTrusted(`${redTeamMarker(9, chainA)}\nRed team not required on this head: card-only diff`), chainTrusted(note),
+        chainTrusted(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${chainC} -->\n<!-- numbering-restamp: from=${chainA} to=${chainC} -->`)]
+        : expected.shape === 'B' ? chain() : [chainAccept(chainC),
+          expected.shape === 'hold' ? { body: 'Do not merge', author: { login: 'human' } } : chainTrusted(note)];
+      const raw = { number: 9, headRefOid: expected.head, state: 'OPEN', isDraft: false, comments, reviews: [],
+        labels: expected.action === 'carry' ? ['review:accepted'] : ['review:accepted', 'red-team:pending'] };
+      const env = { WE_SHARED_RUNS_DIR: join(cwd, 'runs') }, now = () => 2_000_000;
+      const queue = createRedTeamDispatchQueue({ file: join(cwd, 'queue.json'), now, reprobeDir: null,
+        readLivePr: () => raw, readStatus: () => null, readCarry: () => null,
+        readCarriedCheck: () => false, readCheckFact: () => ({ ok: false, reason: 'no check' }), env });
+      queue.sync(repo, [{ pr: 9, head: expected.head }]); queue.admit(repo, 1);
+      queue.settle(repo, { rows: [{ prNumber: 9, action: 'skip', why: 'later verdict or hold supersedes acceptance' }] });
+      expect(queue.entries()[0].blocked).toBe('planner-skip');
+      const stored = { status: 'finished', result: 'not-owed' };
+      const o = runFixture({ env, cwd, rawPrs: [raw], readComments: () => comments, readReviews: () => [],
+        readEvidence: () => expected.action === 'carry' || expected.action === 'review'
+          ? { inFlight: false, recorded: false, seatRecorded: false }
+          : { loopPayload: { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: expected.head } } } },
+            inFlight: false, recorded: false, seatRecorded: false, status: stored },
+        readStatus: () => expected.action === 'carry' || expected.action === 'review' ? null : stored,
+        readCarry: () => null, readSeal: () => null, readCarriedCheck: () => false, readReviewRuns: () => [],
+        headNeverReviewed: () => false, proveMove: () => ({ ok: false }), now, log: vi.fn(),
+        readHeadFiles: () => ({ ok: false }), provider: { readPrState: () => raw },
+        publishCheck: vi.fn(() => ({ ok: true })), settle: vi.fn(() => ({ outcome: 'policy-clear' })),
+        syncLabels: vi.fn(() => { raw.labels = raw.labels.filter(label => label !== 'red-team:pending'); }),
+        escalate: vi.fn(), dispatch: vi.fn(() => ({ jobPid: 42 })) });
+      runGhSync.mockImplementation(() => '');
+      const out = runWithRedTeamQueue({ ...o, queue, repo, plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: 9, headSha: expected.head }] },
+        floor: { minConcurrent: 0, maxProbesPerTick: 1 }, readLivePr: () => raw,
+        readSkipCardOnly: () => false, readNetFiles: () => ({ ok: false }), run: runRedTeamOnSkip });
+      expect(out.rows[0]).toMatchObject({ action: expected.action, why: expected.reason, head: expected.head });
+      expect(raw.labels).toEqual(expected.labels);
+      if (expected.action === 'skip') expect(queue.entries()[0].blocked).toBe('planner-skip');
+      else { expect(queue.entries()).toEqual([]); expect(o.escalate).not.toHaveBeenCalled(); }
+    } finally { runGhSync.mockReset(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+});
+
 vi.mock('../gh-throttle.mjs', async importOriginal => ({
   ...await importOriginal(), runGhSync: vi.fn(),
 }));
@@ -48,6 +105,18 @@ function fixture(over = {}) {
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
 
+describe('accepted never started later-hold escalation', () => {
+  it.each([true, false])('guardedSkip preserves skip and escalates only with review:accepted=%s', labelled => {
+    const row = decide({ rawPrs: [{ number: pr, headRefOid: head, labels: labelled ? ['review:accepted'] : [],
+      reviews: [], comments: [chainAccept(head), { body: 'Do not merge', author: { login: 'human' } }] }],
+      readEvidence: () => ({ ok: false, reason: 'review-unfinished' }), headNeverReviewed: () => true,
+      readStatus: () => null, readReviewRuns: () => [], readCarry: () => null, readSeal: () => null,
+      readCarriedCheck: () => false, readHeadFiles: () => ({ ok: false }) });
+    expect(row).toMatchObject({ action: 'skip', why: 'later verdict or hold supersedes acceptance' });
+    expect(row.escalate === true).toBe(labelled);
+  });
+});
+
 describe('unfinished CI-held record retry', () => {
   const saved = (attempts = 1, error = 'review held: CI still pending on reviewed head', counters = {}) => reviewRunEvidence({
     id: 'review-pr-ci-held', op: 'review-pr', pending: { kind: 'effect', step: 'record' },
@@ -64,7 +133,7 @@ describe('unfinished CI-held record retry', () => {
     const o = runFixture(options(saved(attempts)));
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'review',
       why: 'unfinished review is held only on pending CI at record; resume it (bounded)' });
-    expect(o.dispatch).toHaveBeenCalledWith({ repo, pr });
+    expect(o.dispatch).toHaveBeenCalledWith({ repo, pr, expectedHead: head });
   });
   it.each([
     ['off at zero', () => options(saved(), 0)],
@@ -109,7 +178,7 @@ describe('unfinished retryable record effect', () => {
     const o = runFixture(options([row]));
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'review',
       why: 'unfinished review has only a retryable pre-write effect; resume it' });
-    expect(o.dispatch).toHaveBeenCalledWith({ repo, pr });
+    expect(o.dispatch).toHaveBeenCalledWith({ repo, pr, expectedHead: head });
   });
   it.each([
     ['not retryable', [{ ...row, retryableRecordEffect: false }]],
@@ -412,7 +481,7 @@ describe('#6345 — resume a stored needs-human review after its refused referra
       why: 'stored review needs-human only on referrals now ruled; resume the parked run' });
     expect(o.readReviewRuns).toHaveBeenCalled();
     expect(o.dispatch).toHaveBeenCalledTimes(1);
-    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo });
+    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, expectedHead: head });
   });
 
   it.each([
@@ -1537,7 +1606,7 @@ describe('runRedTeamOnSkip', () => {
   });
   it('dispatches the existing job, spends capacity and records cooldown only for starts', () => {
     const log = vi.fn(), o = runFixture({ log, preferLane: 7 }); const out = runRedTeamOnSkip(o);
-    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, redTeamOnly: true, redTeamMode: 'fresh', preferLane: 7 });
+    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh', preferLane: 7 });
     expect(out.dispatched).toEqual([{ prNumber: pr, jobPid: 42, mode: 'fresh' }]);
     expect(o.capacity).toEqual({ lanes: 0, budget: { left: 0 } }); expect(o.lastDispatch.size).toBe(1);
     expect(log).toHaveBeenCalledTimes(1); expect(log.mock.calls[0][0]).toContain('dispatched (fresh)');
@@ -1723,7 +1792,7 @@ describe('card-only head move recovery', () => {
       now: () => 2_000_000, readEvidence: oldEvidence, proveMove: () => ({ ok: true }),
       capacity: { lanes: 1 }, dispatch });
     expect(out.dispatched).toHaveLength(1);
-    expect(dispatch).toHaveBeenCalledWith({ repo, pr, redTeamOnly: true, redTeamMode: 'fresh' });
+    expect(dispatch).toHaveBeenCalledWith({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' });
   });
   it('runner default move proof forwards exec, cwd and mainRef to the numbering proof', () => {
     const exec = vi.fn(), cwd = '/fixture/checkout', mainRef = 'fixture/main';
@@ -1735,7 +1804,7 @@ describe('card-only head move recovery', () => {
         capacity: { lanes: 1 }, dispatch, lastDispatch: new Map() });
       expect(out.dispatched).toHaveLength(1);
       expect(detector).toHaveBeenCalledWith({ exec, cwd, mainRef, fromSha, toSha: head });
-      expect(dispatch).toHaveBeenCalledWith({ repo, pr, redTeamOnly: true, redTeamMode: 'fresh' });
+      expect(dispatch).toHaveBeenCalledWith({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' });
     } finally { detector.mockRestore(); }
   });
   it('runner default move proof executes the card-path proof with its supplied cwd', () => {
@@ -2405,14 +2474,14 @@ describe('unprovable accepted head move — fresh full review', () => {
     o.rawPrs[0].title = 'ci: recover missing PR checks';
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'review',
       why: 'unprovable head move needs a full review' });
-    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo });
+    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, expectedHead: head });
   });
   it.each(['old', 'absent', 'no-prior-clear'])('dispatches one full review with %s payload, then observes per-head cooldown', kind => {
     const o = moved();
     if (kind === 'no-prior-clear') o.rawPrs[0].comments.pop();
     if (kind === 'absent') o.readEvidence = () => ({ inFlight: false, recorded: false, seatRecorded: false });
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'review', head });
-    expect(o.dispatch).toHaveBeenCalledTimes(1); expect(o.dispatch).toHaveBeenCalledWith({ pr, repo });
+    expect(o.dispatch).toHaveBeenCalledTimes(1); expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, expectedHead: head });
     expect(o.settle).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
     expect(o.log).toHaveBeenCalledWith(`review-daemon: ${repo}#${pr} already-reviewed-head — fresh review dispatched for unprovable head move ${head.slice(0, 12)}`);
     o.capacity = { lanes: 1, budget: { left: 1 } };
@@ -2444,7 +2513,7 @@ describe('unprovable accepted head move — fresh full review', () => {
     const o = moved({ readEvidence: () => ({ inFlight: false, recorded: false, seatRecorded: false }) });
     o.rawPrs[0].comments = [];
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'review', head });
-    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo });
+    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, expectedHead: head });
   });
   it.each([
     '🔁 review — changes requested\n\nFix the guard.',
@@ -2469,7 +2538,7 @@ describe('unprovable accepted head move — fresh full review', () => {
   it('R640 (operator ruling): a lone red-team:pending does not block the full review', () => {
     const o = moved(); o.rawPrs[0].labels.push('red-team:pending');
     expect(runRedTeamOnSkip(o).rows[0].action).toBe('review');
-    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo });
+    expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, expectedHead: head });
     expect(o.rawPrs[0].labels).toContain('red-team:pending');
   });
   it.each(['inFlight', 'queued', 'recorded', 'seatRecorded', 'completedRecorded', 'status', 'unknown'])(
@@ -2511,7 +2580,7 @@ describe('unprovable accepted head move — fresh full review', () => {
   it('keeps the red-team-only dispatch for an owed stored payload at the live head', () => {
     const o = moved({ readEvidence: () => ({ loopPayload: payload(), inFlight: false, recorded: false, seatRecorded: false }) });
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'dispatch', mode: 'fresh' });
-    expect(o.dispatch).toHaveBeenCalledTimes(1); expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, redTeamOnly: true, redTeamMode: 'fresh' });
+    expect(o.dispatch).toHaveBeenCalledTimes(1); expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' });
   });
 });
 

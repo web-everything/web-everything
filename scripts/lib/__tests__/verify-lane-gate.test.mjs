@@ -13,13 +13,14 @@
 import { describe, it, expect } from 'vitest';
 import { execSync, spawnSync } from 'node:child_process';
 import { LANE_RELEASE_LITTER_ALLOWLIST } from '../lane-litter.mjs';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { alwaysRunPlan, alwaysRunInventory, verifyStandardsPolicy, STANDARDS_AUTO_PREFIXES, standardsRelevantPath, decideStandardsHalf, verifyPhaseAdmissionEnabled, verifyFastTargets, phaseAdmissionKind, verifyRelatedMode, buildPhaseOutcome, firstStandardsErrorId, verifyTestTimeoutFactor, scaledTimeoutFlags, buildVerifyPhases, formatVerifyPhases, explicitGateRefusal, resolveDefaultGate as resolveGate, resolvePushDefaultGate, matchRequestedDefaultGate, canScopeCheckStandards, composeGate, describeGate, laneRelevantChangeSince, computeWorkingTreeHash, stableTreeHash, FULL_GATE, MAX_RELATED_TARGETS, CARD_ONLY_SKIP_GATE, localDiffIsCardOnly } from '../verify-lane-gate.mjs';
 import { phaseAdmissionPlan, localPhaseReason } from '../verify-remote-routing.mjs';
 import { localChangedSet } from '../verify-lane-gate.mjs';
+import { selectionRequiredResult, selectionRefusalFromOutput } from '../verify-lane-gate.mjs';
 
 import { ciOnlyDecision, hostSaturation } from '../verify-ci-only.mjs';
 
@@ -30,8 +31,9 @@ const resolveDefaultGate = options => resolveGate({ saturation: () => ({ saturat
  *  `diff --name-only <sha>` returns the (working-tree) changed files; `--diff-filter=D` the deleted ones;
  *  `ls-files --others` the untracked ones; `grep -l -F -e <needle>…` the test files naming a needle (exit 1 —
  *  a throw — when none do, exactly as real `git grep`). No real git process. */
-function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {} } = {}) {
+function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {}, origin = 'https://github.com/web-everything/web-everything.git' } = {}) {
   return (args) => {
+    if (args[0] === 'remote') { if (origin === null) throw new Error('no origin'); return origin; }
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'diff' && args.includes('--diff-filter=D')) return deleted.join('\n');
     if (args[0] === 'diff') {
@@ -51,6 +53,45 @@ function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {} } =
 
 /** Factor 1 = vitest's own timeouts, i.e. the exact pre-WE_VERIFY_TEST_TIMEOUT_FACTOR command. */
 const TODAY = Object.freeze({ WE_VERIFY_TEST_TIMEOUT_FACTOR: '1' });
+
+it('untrusted standards script and missing sibling validator both refuse fallback', () => {
+  const root = mkdtempSync(join(tmpdir(), 'verify-fallback-harden-'));
+  try {
+    for (const scripts of [{ test: 'vitest run', 'check:standards': 'node hostile.mjs' }, { test: 'vitest run' }]) {
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts }));
+      const gate = resolveDefaultGate({
+        fileConfig: null, env: TODAY,
+        runGit: fakeGit(['package.json'], { origin: 'git@github.com:plateauapp/plateau-app.git' }),
+        saturation: () => ({ saturated: false, known: true, reason: 'fixture idle host' }),
+        scripts: Object.keys(scripts),
+        fileExists: p => existsSync(join(root, p)),
+        readRepoFile: p => readFileSync(join(root, p), 'utf8'),
+      });
+      expect.soft(gate.command).toBeNull();
+      expect.soft(gate.decision.mode).toBe('blocked');
+      expect.soft(gate.decision.reasons.join(' ')).toMatch(/validator.*(missing|unreadable)/i);
+      expect(existsSync(join(root, '.git', '.lane-verify'))).toBe(false);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it.each([
+  ['empty validator', () => ''],
+  ['whitespace-only validator', () => ' \t\r\n'],
+  ['unreadable validator (reader error)', () => { throw new Error('fixture: validator permission denied'); }],
+])('%s refuses broad fallback', (_name, readRepoFile) => {
+  const gate = resolveDefaultGate({
+    fileConfig: null, env: TODAY,
+    runGit: fakeGit(['package.json'], { origin: 'git@github.com:plateauapp/plateau-app.git' }),
+    saturation: () => ({ saturated: false, known: true, reason: 'fixture idle host' }),
+    scripts: ['test', 'check:standards'],
+    fileExists: () => true,
+    readRepoFile,
+  });
+  expect(gate.command).toBeNull();
+  expect(gate.decision.mode).toBe('blocked');
+  expect(gate.decision.reasons.join(' ')).toMatch(/validator.*(missing|unreadable)/i);
+});
 
 describe('broad selection host policy', () => {
   const FALLBACK_GATE = 'npx vitest run && node scripts/check-standards.mjs';
@@ -120,6 +161,94 @@ describe('broad selection host policy', () => {
       saturation: idle, scripts: ['check:standards'] });
     expect(gate.command).toBe(FALLBACK_GATE);
     expect(gate.decision).toMatchObject({ mode: 'full', standards: { run: true, scoped: false } });
+  });
+
+  it('sibling checkout without check-standards.mjs never runs that path; uses own script or skips with a reason', () => {
+    const noWe = (p) => p !== 'scripts/check-standards.mjs';
+    const pa = { origin: 'git@github.com:plateauapp/plateau-app.git' };
+    const own = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json'], pa),
+      saturation: idle, scripts: ['test', 'check:standards'], fileExists: noWe });
+    expect(own.command).toBe('npx vitest run && npm run check:standards');
+    // fail closed: WE (validator deleted), unknown origin, or unreadable origin never skip standards
+    for (const origin of ['https://github.com/web-everything/web-everything.git', 'https://github.com/x/unknown.git', null]) {
+      const closed = resolveDefaultGate({ fileConfig: null, env: { ...TODAY, WE_VERIFY_STANDARDS: 'always' },
+        runGit: fakeGit(['package.json'], { origin }), saturation: idle, scripts: ['test'], fileExists: noWe });
+      expect(closed.command).toBe(FALLBACK_GATE);
+    }
+    const none = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json'], pa),
+      saturation: idle, scripts: ['test'], fileExists: noWe });
+    expect(none.command).toBe('npx vitest run');
+    expect(none.command).not.toContain('check-standards.mjs');
+    expect(none.standardsCommand).toBeNull();
+    expect(none.decision.standards).toMatchObject({ run: false });
+    expect(none.gateReasons.join(' ')).toContain('standards step SKIPPED');
+    const we = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json']),
+      saturation: idle, scripts: ['test'], fileExists: () => true });
+    expect(we.command).toBe(FALLBACK_GATE);
+  });
+
+  it.each([
+    'https://github.com/plateauapp/plateau-app.git',
+    'https://github.com/PlateauApp/plateau-app.git',
+    'git@github.com:PlateauApp/Plateau-App.git',
+    'ssh://git@github.com/FRONTIER-UI/FrontierUI.git',
+    'https://github.com/Chalbert/Plateau-App.git',
+    'https://github.com/plateauapp/plateau-app.git/',
+    'https://github.com/plateauapp/plateau-app/',
+    'https://github.com/PlateauApp/Plateau-App.git///',
+    'git@github.com:PlateauApp/Plateau-App.git/',
+    'ssh://git@github.com/FRONTIER-UI/FrontierUI.git/',
+    'ssh://git@GITHUB.COM:22/FRONTIER-UI/FrontierUI.GIT/',
+    'https://github.com/Chalbert/Plateau-App.git/',
+    '  https://github.com/plateauapp/plateau-app.git/\n',
+  ])('normalized sibling origin preserves its own standards script: %s', origin => {
+    const gate = resolveDefaultGate({ fileConfig: null, env: TODAY,
+      runGit: fakeGit(['package.json'], { origin }), saturation: idle,
+      scripts: ['test', 'check:standards'], fileExists: p => p !== 'scripts/check-standards.mjs' });
+    expect(gate.command).toBe('npx vitest run && npm run check:standards');
+    expect(gate.standardsCommand).toBe('npm run check:standards');
+    expect(gate.decision.standards).toMatchObject({ run: true, scoped: false });
+    const skipped = resolveDefaultGate({ fileConfig: null, env: TODAY,
+      runGit: fakeGit(['package.json'], { origin }), saturation: idle,
+      scripts: ['test'], fileExists: p => p !== 'scripts/check-standards.mjs' });
+    expect(skipped.command).toBe('npx vitest run');
+    expect(skipped.standardsCommand).toBeNull();
+    expect(skipped.decision.standards).toMatchObject({ run: false, reason: expect.stringContaining('SKIPPED') });
+    expect(skipped.gateReasons.join(' ')).toContain('standards step SKIPPED');
+  });
+
+  it.each([
+    'https://github.com/web-everything/web-everything.git/',
+    'https://github.com/Chalbert/Web-Everything.git///',
+    'https://github.com/x/unknown.git/',
+    'https://example.com/plateauapp/plateau-app.git/',
+    'https://github.com.evil.example/plateauapp/plateau-app.git/',
+    'file:///plateauapp/plateau-app.git/',
+    '/plateauapp/plateau-app.git/',
+    'https://github.com/other/plateauapp/plateau-app.git/',
+    null,
+  ])('unrecognized or WE origin keeps mandatory direct standards: %s', origin => {
+    const gate = resolveDefaultGate({ fileConfig: null, env: TODAY,
+      runGit: fakeGit(['package.json'], { origin }), saturation: idle,
+      scripts: ['test', 'check:standards'], fileExists: p => p !== 'scripts/check-standards.mjs' });
+    expect(gate.command).toBe(FALLBACK_GATE);
+    expect(gate.standardsCommand).toBe('node scripts/check-standards.mjs');
+    expect(gate.decision.standards).toMatchObject({ run: true, scoped: false });
+  });
+
+  it.each([
+    ['without fileExists', undefined],
+    ['with the WE standards file present', () => true],
+  ].flatMap(([label, fileExists]) => [
+    [label, fileExists, 'https://github.com/plateauapp/plateau-app.git'],
+    [label, fileExists, 'https://github.com/plateauapp/plateau-app.git/'],
+  ]))('known sibling %s keeps mandatory direct standards (%s, %s)', (_label, fileExists, origin) => {
+    const gate = resolveDefaultGate({ fileConfig: null, env: { ...TODAY, WE_VERIFY_STANDARDS: 'ci-only' },
+      runGit: fakeGit(['package.json'], { origin }),
+      saturation: idle, scripts: ['test', 'check:standards'], fileExists });
+    expect(gate.command).toBe(FALLBACK_GATE);
+    expect(gate.standardsCommand).toBe('node scripts/check-standards.mjs');
+    expect(gate.decision.standards).toMatchObject({ run: true, scoped: false });
   });
 
   it('oversized targets still refuse on an idle host with an explicit gate fallback', () => {
@@ -868,6 +997,97 @@ describe('fix-3311 selection replay', () => {
   });
 });
 
+describe('selection-bound diagnostic evidence', () => {
+  const gate = { command: null, decision: { mode: 'blocked', reasons: ['recorded diff requires an explicit gate'] } };
+  it('unreadable prep identity stays refused with a named generic fallback', () => {
+    const result = selectionRequiredResult({ sha: 'a'.repeat(40), gate, repo: '/unused', runGit: () => { throw new Error('timed out'); } });
+    expect(result).toMatchObject({ ok: false, status: 'selection-required', exitCode: 3,
+      reason: 'local-selection-bound', redCause: 'refused', hint: { reason: 'prep-identity-unavailable' } });
+    expect(result.detail).toContain('supply --gate');
+    expect(result.hint.argv).toBeUndefined();
+  });
+  it('oversized prep evidence names the manual explicit-gate fallback', () => {
+    const root = mkdtempSync(join(tmpdir(), 'verify-prep-bound-'));
+    try {
+      writeFileSync(join(root, 'repos-create-prep-2026-11-26.md'), 'x'.repeat(128 * 1024 + 1));
+      const result = selectionRequiredResult({ gate, repo: root, prepDir: root,
+        runGit: args => args[0] === 'remote' ? 'https://github.com/plateauapp/plateau-app.git' : 'lane/repos-create' });
+      expect(result.hint).toEqual({ reason: 'prep-limit' });
+      expect(result.detail).toContain('supply --gate');
+      expect(result.ok).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it('bounds the actual prep read and refuses evidence that grows past MAX_PREP_BYTES after stat', () => {
+    const root = mkdtempSync(join(tmpdir(), 'verify-prep-growth-'));
+    const path = join(root, 'repos-create-prep-2026-11-26.md');
+    const maxPrepBytes = 128 * 1024;
+    try {
+      writeFileSync(path, 'small enough to pass the initial stat');
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const { selectionRequiredResult } = await import(process.argv[1]);
+        const [root, path, gateJson] = process.argv.slice(2);
+        const realReadSync = fs.readSync;
+        const reads = [];
+        fs.readSync = (fd, buffer, offset, length, position) => {
+          // This hook runs after fstat: grow the real open file before the real read.
+          fs.writeFileSync(path, 'x'.repeat(128 * 1024 + 64));
+          const bytesRead = realReadSync(fd, buffer, offset, length, position);
+          reads.push({ bufferBytes: buffer.length, offset, length, position, bytesRead });
+          return bytesRead;
+        };
+        syncBuiltinESMExports();
+        const result = selectionRequiredResult({ gate: JSON.parse(gateJson), repo: root, prepDir: root,
+          runGit: args => args[0] === 'remote' ? 'https://github.com/plateauapp/plateau-app.git' : 'lane/repos-create' });
+        console.log(JSON.stringify({ reads, result }));
+      `, pathToFileURL(resolve('scripts/lib/verify-lane-gate.mjs')).href, root, path, JSON.stringify(gate)],
+      { encoding: 'utf8', timeout: 10000, maxBuffer: 64 * 1024 });
+      expect(child.error).toBeUndefined();
+      expect(child.status, child.stderr).toBe(0);
+      const { reads, result } = JSON.parse(child.stdout);
+      expect(reads).toEqual([{ bufferBytes: maxPrepBytes + 1, offset: 0,
+        length: maxPrepBytes + 1, position: 0, bytesRead: maxPrepBytes + 1 }]);
+      expect(result).toMatchObject({ ok: false, status: 'selection-required', exitCode: 3,
+        hint: { reason: 'prep-limit' } });
+      expect(result.hint.argv).toBeUndefined();
+      expect(result.detail).toContain('supply --gate');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('missing unreadable symlink and malformed prep evidence never suggests a gate', () => {
+    const root = mkdtempSync(join(tmpdir(), 'verify-prep-closed-'));
+    const runGit = args => args[0] === 'remote' ? 'https://github.com/plateauapp/plateau-app.git' : 'lane/repos-create';
+    const path = join(root, 'repos-create-prep-2026-11-26.md');
+    try {
+      for (const kind of ['missing', 'directory', 'symlink', 'malformed']) {
+        if (kind === 'directory') mkdirSync(path);
+        if (kind === 'symlink') symlinkSync(join(root, 'missing-target'), path);
+        if (kind === 'malformed') writeFileSync(path, '# no acceptance or scope');
+        const result = selectionRequiredResult({ gate, repo: root, prepDir: root, runGit });
+        expect(result.hint.argv, kind).toBeUndefined();
+        expect(result.hint.reason, kind).toBe({ missing: 'prep-missing', directory: 'prep-unreadable',
+          symlink: 'prep-unreadable', malformed: 'prep-invalid' }[kind]);
+        expect(result.detail, kind).toContain('supply --gate');
+        expect(result.exitCode, kind).toBe(3);
+        rmSync(path, { recursive: true, force: true });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it.each([
+    { status: 0 }, { status: 3, stdout: '{bad json' }, { status: 3, signal: 'SIGTERM' },
+    { status: 3, error: new Error('timeout') },
+  ])('unknown or incomplete subprocess evidence cannot become a suggested gate: %j', raw => {
+    expect(selectionRefusalFromOutput(raw)).toBeNull();
+  });
+  it('contradictory stdout and stderr verdicts cannot supply a suggestion', () => {
+    const result = selectionRequiredResult({ gate, runGit: () => { throw new Error('no identity'); } });
+    expect(selectionRefusalFromOutput({ status: 3, stdout: JSON.stringify(result),
+      stderr: JSON.stringify({ ...result, sha: 'b'.repeat(40) }) })).toBeNull();
+  });
+});
+
 describe('explicitGateRefusal — an agent-supplied gate must be an affected-test shape', () => {
   it.each([
     'npx vitest related scripts/a.test.mjs scripts/b.mjs --run',
@@ -1289,7 +1509,36 @@ describe('alwaysRunPlan (item 99)', () => {
 
 describe('alwaysRunInventory (item 99): a guard counts as run only if vitest executed it', () => {
   const cwd = '/repo';
-  const report = (...names) => JSON.stringify({ testResults: names.map(name => ({ name, status: 'passed' })) });
+  // Vitest 1.x JSON reporter shape: file status alone is not assertion-execution evidence.
+  const report = (...names) => JSON.stringify({ testResults: names.map(name => ({ name, status: 'passed', assertionResults: [{ status: 'passed' }] })) });
+  it('a verify report entry with zero assertions is missing execution and fails the guard', () => {
+    const reportText = JSON.stringify({ testResults: [{ name: '/repo/a.test.mjs', status: 'passed', assertionResults: [] }] });
+    expect(alwaysRunInventory({ reportText, files: ['a.test.mjs'], cwd }))
+      .toEqual({ executed: [], missing: ['a.test.mjs'], reason: 'ok' });
+  });
+  it.each([
+    ['omitted', {}],
+    ['null', { assertionResults: null }],
+    ['string', { assertionResults: 'passed' }],
+    ['object', { assertionResults: { status: 'passed' } }],
+    ['null assertion', { assertionResults: [null] }],
+    ['missing status', { assertionResults: [{}] }],
+    ['unknown status', { assertionResults: [{ status: 'running' }] }],
+    ['skipped', { assertionResults: [{ status: 'skipped' }] }],
+    ['pending', { assertionResults: [{ status: 'pending' }] }],
+    ['todo', { assertionResults: [{ status: 'todo' }] }],
+    ['passed plus malformed', { assertionResults: [{ status: 'passed' }, null] }],
+    ['passed plus unknown', { assertionResults: [{ status: 'passed' }, { status: 'running' }] }],
+  ])('an invalid or unexecuted assertion inventory (%s) cannot certify a guard', (_, entry) => {
+    const reportText = JSON.stringify({ testResults: [{ name: '/repo/a.test.mjs', status: 'passed', ...entry }] });
+    expect(alwaysRunInventory({ reportText, files: ['a.test.mjs'], cwd }))
+      .toEqual({ executed: [], missing: ['a.test.mjs'], reason: 'ok' });
+  });
+  it.each(['passed', 'failed'])('a supported %s assertion proves execution independently of the file status', status => {
+    const reportText = JSON.stringify({ testResults: [{ name: '/repo/a.test.mjs', status, assertionResults: [{ status }] }] });
+    expect(alwaysRunInventory({ reportText, files: ['a.test.mjs'], cwd }))
+      .toEqual({ executed: ['a.test.mjs'], missing: [], reason: 'ok' });
+  });
   it('one included + one excluded guard: the excluded one is reported missing even though the run exited 0', () => {
     expect(alwaysRunInventory({ reportText: report('/repo/a/guard.test.mjs'), files: ['a/guard.test.mjs', 'b/excluded.test.mjs'], cwd }))
       .toEqual({ executed: ['a/guard.test.mjs'], missing: ['b/excluded.test.mjs'], reason: 'ok' });
@@ -1298,7 +1547,7 @@ describe('alwaysRunInventory (item 99): a guard counts as run only if vitest exe
     expect(alwaysRunInventory({ reportText: report('/repo/a.test.mjs', '/repo/b.test.mjs'), files: ['a.test.mjs', './b.test.mjs'], cwd }).missing).toEqual([]);
   });
   it("a red guard is still executed (the run's own exit code carries the failure)", () => {
-    const reportText = JSON.stringify({ testResults: [{ name: '/repo/a.test.mjs', status: 'failed' }] });
+    const reportText = JSON.stringify({ testResults: [{ name: '/repo/a.test.mjs', status: 'failed', assertionResults: [{ status: 'failed' }] }] });
     expect(alwaysRunInventory({ reportText, files: ['a.test.mjs'], cwd }).missing).toEqual([]);
   });
   it.each([undefined, null, '', 'not json', '{}', '{"testResults":"x"}', '[]'])('an absent or unreadable report (%j) proves nothing: every guard is missing', (reportText) => {

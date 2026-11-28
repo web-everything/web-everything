@@ -192,6 +192,7 @@ import { readSharedOpenPrs, readShaCache, writeShaCache, snapshotOpenCount, next
 import { listOpenPrsPagedHydratedCompleteAsync as listOpenPrsPagedHydrated, resolvePrListPaging, parseListOutput } from './lib/pr-list-paged.mjs'; // refuses a short inventory (rows < totalCount)
 import { withListRetryAsync as withListRetry } from './lib/gh-list-retry.mjs'; // 504 incident 2026-11-03 — retry a transient 5xx list with backoff; a persistent failure throws + raises gh-list-failed
 import { markPrSnapshotDirty } from './lib/pr-snapshot-store.mjs';
+const FAST_DRAIN_SOURCE_MAX_AGE_MS = 10 * 60_000;
 import { backfillAllReviewRuns, backfillOpenReviewRuns } from './lib/review-run-index.mjs';
 /** Optional discovery hints must never reject the drain's open-PR context. */
 export function backfillDrainReviewRuns(context, {
@@ -254,13 +255,14 @@ export { mapWithConcurrency } from './lib/drain-concurrency.mjs';
 import { runLedgerShadow, formatShadowLine } from './lib/drain-ledger-shadow.mjs'; // #5444 — ledger gate in SHADOW beside the labels; journals, never decides
 import { drainReviewGateFact, readDrainLedgerSnapshot, recordDrainLedgerFacts } from './lib/drain-ledger-facts.mjs';
 import { computeOverlapContext, parseOverlapYieldOverrides, isExemptItem, overlapRowKey, readyToMergeLabelTimeMs } from './conveyor/land-overlap-yield.mjs'; // + readyToMergeLabelTimeMs: the drain order's ready-at (same cached label read) // #4308 — the land-time overlap-yield planner (see planLabelDrain's own `overlapContext` param)
-import { filterEnqueueableOverlapRows, resolveOverlapYieldOnlyToEnqueueableSetting, formatOverlapYieldOnlyToEnqueueableSetting, resolveOverlapYieldRequiresLandableSetting, formatOverlapYieldRequiresLandableSetting } from './conveyor/overlap-yield-enqueueable.mjs';
+import { confirmedHeldTargetKey, filterEnqueueableOverlapRows, resolveOverlapYieldOnlyToEnqueueableSetting, formatOverlapYieldOnlyToEnqueueableSetting, resolveOverlapYieldRequiresLandableSetting, formatOverlapYieldRequiresLandableSetting } from './conveyor/overlap-yield-enqueueable.mjs';
 import { rankByDeliveryPriority, resolvePrioritySettings, PRIORITY_CLASSES, PRIORITY_MODES } from './lib/delivery-priority.mjs'; // drain order (2026-10-10): the shared P0-P4 class rule
 import { readDeliveryPrioritySettings } from './conveyor/delivery-priority-shadow.mjs'; // drain order: the shared aging/cap settings (platform preference `deliveryPriority`)
 import { execFileSyncThrottled } from './lib/gh-throttle.mjs'; // drain order: the operator-override labeler read
 import { resolveCascade, platformPreference } from './lib/policy-cascade.mjs'; // drain order: `drain.order` / `drain.priorityMode` via the shared cascade
 import { readSettings as readDeclaredDrainSettings } from './lib/settings-files.mjs'; // drain order: the tool layer (`drain` block of the declared settings)
 import { CONSTELLATION_REPOS, canonicalizeSlug, repoKeyForSlug } from './lib/constellation-repos.mjs';
+import { resolveSiblingRepoName, siblingCloneStatus, provisionMissingSiblingClones } from './lib/sibling-clone-provision.mjs';
 import { readLiveFixClaim } from './conveyor/fix-procedure.mjs';
 import { PREP_REVIEW_HEADLINE, prepNoteCoversHead } from './conveyor/prep-review.mjs'; // card x5f2daz — the light prepare-PR review record
 import { prepareItemFromRef } from './operations/prepare-pr.mjs';
@@ -920,6 +922,11 @@ export function unlandableStateReason(state) {
   return `merge state ${st} (BEHIND⇒needs rebase, DIRTY/BLOCKED/DRAFT⇒not landable) — left for its author`;
 }
 
+export function drainPinnedCwd(repo, { isLocalRepo, siblingCloneDir }) {
+  if (isLocalRepo(repo)) return undefined;
+  const dir = siblingCloneDir(repo);
+  return typeof dir === 'string' && dir ? dir : undefined;
+}
 /** Unreadable verification defers this pass before any review-label writer runs. */
 export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
   if (readOptions?.workflowOnly && !decideDrainWorkflowEditHold({
@@ -937,13 +944,18 @@ export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
   let files = readOptions?.files;
   // A listing is trusted only with explicit completeness AND a head it was read at (#6021): an omitted flag or SHA
   // (the files-only shape) is unknown evidence and takes the pinned read below, never a default-trusted listing.
+  const pinned = readOptions?.local
+    ? { cwd: readOptions.cwd ?? process.cwd(), base: readOptions.defaultBranch ?? 'main' }
+    : (typeof readOptions?.pinnedCwd === 'string' && readOptions.pinnedCwd
+      && typeof readOptions.defaultBranch === 'string' && readOptions.defaultBranch)
+      ? { cwd: readOptions.pinnedCwd, base: readOptions.defaultBranch } : null;
   let netRead = false;
   let filesComplete = Array.isArray(files) && readOptions?.filesComplete === true
     && typeof readOptions.listedHeadSha === 'string' && !!readOptions.listedHeadSha
     && (!evidence.headSha || readOptions.listedHeadSha.toLowerCase() === evidence.headSha.toLowerCase());
-  if (!filesComplete && readOptions?.workflowEditSetting !== 'off' && readOptions?.local) {
+  if (!filesComplete && readOptions?.workflowEditSetting !== 'off' && pinned) {
     const read = readPinnedChangedFiles({ headSha: evidence.headSha || readOptions.listedHeadSha,
-      base: readOptions.defaultBranch ?? 'main', cwd: readOptions.cwd ?? process.cwd(),
+      base: pinned.base, cwd: pinned.cwd,
       exec: readOptions.exec ?? execFileSync });
     if (read.error) return { action: 'defer', applyLabel: null,
       reason: `workflow-edit change list unreadable — merge deferred this pass: ${read.error}` };
@@ -955,10 +967,10 @@ export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
     headSha: evidence.headSha || readOptions?.listedHeadSha, humanClearedSha: evidence.humanClearedSha, setting: readOptions?.workflowEditSetting });
   // A listing that says "hold" may be stale: after a refresh merge GitHub's file list still shows main's content. Confirm
   // against the NET diff (merge-base...head) at the exact head before parking; unreadable fails closed (defer).
-  if (workflow.hold && !workflow.defer && !netRead && readOptions?.workflowEditSetting !== 'off' && readOptions?.local
+  if (workflow.hold && !workflow.defer && !netRead && readOptions?.workflowEditSetting !== 'off' && pinned
     && typeof readOptions.defaultBranch === 'string' && readOptions.defaultBranch) { // unknown base: keep the listing's hold
     const read = readPinnedChangedFiles({ headSha: evidence.headSha || readOptions.listedHeadSha,
-      base: readOptions.defaultBranch, cwd: readOptions.cwd ?? process.cwd(),
+      base: pinned.base, cwd: pinned.cwd,
       exec: readOptions.exec ?? execFileSync });
     // Unreadable or empty net diff never clears: the listing's hold stands (fail closed, same as before this recheck).
     if (!read.error && read.files.length > 0) {
@@ -2712,7 +2724,7 @@ const OVERLAP_FILES_PAGE_CAP = 100;
  * {@link overlapRowKey} on an ALREADY-normalized row — never re-inline the `${repo||''}#${num}` template.
  * @returns {{candidateRows:object[], openPrRows:object[]}}
  */
-export function buildOverlapRows({ candidates, verdicts, openPrContext, mergedPrKeys = new Set(), localSlug = null, requiredCheck = 'test' } = {}) {
+export function buildOverlapRows({ candidates, verdicts, openPrContext, mergedPrKeys = new Set(), localSlug = null, requiredCheck = 'test', heldTargets = new Set() } = {}) {
   const verdictByKey = new Map();
   for (const v of (Array.isArray(verdicts) ? verdicts : [])) verdictByKey.set(overlapRowKey({ repo: v.repo || localSlug, number: v.num }), v);
   const rowsByKey = new Map();
@@ -2747,7 +2759,7 @@ export function buildOverlapRows({ candidates, verdicts, openPrContext, mergedPr
     if (!base) continue; // no raw listing row — should not happen for a candidate drawn from this same listing
     candidateRows.push({ ...base, exempt: isExemptItem(c.item) });
   }
-  return { candidateRows, openPrRows: filterEnqueueableOverlapRows({ openPrRows, verdicts, localSlug, enabled: resolveOverlapYieldOnlyToEnqueueableSetting({ argv, env: process.env }).value, requiresLandable: resolveOverlapYieldRequiresLandableSetting({ argv, env: process.env }).value }) };
+  return { candidateRows, openPrRows: filterEnqueueableOverlapRows({ openPrRows, verdicts, localSlug, heldTargets, enabled: resolveOverlapYieldOnlyToEnqueueableSetting({ argv, env: process.env }).value, requiresLandable: resolveOverlapYieldRequiresLandableSetting({ argv, env: process.env }).value }) };
 }
 
 const overlapNetDiffCache = new Map();
@@ -4035,9 +4047,7 @@ export function resolveContextRepos(repos, self) {
  * @returns {string|null}
  */
 export function siblingCloneName(repo) {
-  if (!repo || !repo.includes('/')) return null;
-  const name = repo.split('/').pop();
-  return CONSTELLATION_REPO_NAMES.includes(name) ? name : null;
+  return resolveSiblingRepoName(repo);
 }
 
 /**
@@ -4953,6 +4963,8 @@ export function describeGhListError(e) {
 
 // ── CLI boundary ───────────────────────────────────────────────────────────────────────────────────────
 const IS_CLI = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+let siblingClonesChecked = false;
+let siblingProvisionFailures = [];
 if (IS_CLI) main(process.argv.slice(2)).catch((e) => { process.stderr.write(`merge-ai-prs ✗ ${String(e && e.stack || e)}\n`); process.exit(1); });
 
 export async function main(argv, { env = process.env, stdout = process.stdout, exit = process.exit } = {}) {
@@ -5139,15 +5151,19 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // #2263 — a SIBLING clone of a non-local constellation repo (`../frontierui`, `../plateau-app` next to this
   // WE clone) lets the rebase-drop plumbing rebuild THAT repo's lane tip too, instead of leaving every
   // CONFLICTING/BEHIND frontierui/plateau-app PR for its author. Best-effort + read-only-check: a repo whose
-  // sibling directory is missing (not provisioned) or isn't a git working copy falls back to the prior skip —
-  // nothing here clones on the fly (provisioning is the lane-pool allocator's job — #2303, see
-  // skills-src/drain/SKILL.md's Preconditions).
+  // sibling directory is still missing after the startup repair falls back to the prior skip.
   const siblingCloneDir = (repo) => {
     if (isLocalRepo(repo)) return null;
     const name = siblingCloneName(repo);
-    if (!name) return null;
-    const dir = resolve(process.cwd(), '..', name);
-    try { return existsSync(join(dir, '.git')) ? dir : null; } catch { return null; }
+    if (!name || siblingProvisionFailures.some(row => row.name === name)) return null;
+    const status = siblingCloneStatus({ cwd: process.cwd() }).find(row => row.name === name);
+    return status?.present ? status.dir : null;
+  };
+  const siblingCloneReason = repo => {
+    const name = siblingCloneName(repo);
+    return siblingProvisionFailures.find(row => row.name === name)?.reason
+      ?? siblingCloneStatus({ cwd: process.cwd() }).find(row => row.name === name)?.reason
+      ?? 'unknown constellation sibling';
   };
 
   // #2313 — post (or skip, if already posted) a drain reason comment on a PR. Best-effort: a `gh` miss never
@@ -5269,7 +5285,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       log: line => process.stderr.write(`${line}\n`) });
     // The visible reason (decline/accept text with the deciding main run id) replaces the bare hold line.
     const shown = { line: guard.reason ?? guard.line };
-    if (guard.hold) return { enqueued: false, kind: 'mq-same-head-failed', reason: shown.line };
+    if (guard.hold) return { enqueued: false, kind: 'mq-same-head-failed', reason: shown.line,
+      cause: guard.cause === 'head-failed' ? 'head-failed' : 'unknown' };
     const result = mergeStrategy.enqueue(c, sha, { ...options,
       // The early queued bypass authorizes bookkeeping only. If membership disappears during the
       // strategy's other checks, require fresh timeline admission immediately before any mutation.
@@ -5893,7 +5910,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   process.stderr.write(`policy · drainWorkflowEditHuman=${workflowEditSetting.value} (${workflowEditSetting.source})\n`);
   const workflowReadOptions = (v) => ({ files: v.listedFiles, filesComplete: v.listedFilesComplete,
     listedHeadSha: v.listedHeadSha, workflowEditSetting: workflowEditSetting.value,
-    local: isLocalRepo(v.repo), defaultBranch: defaultBranchOf(v.repo) });
+    local: isLocalRepo(v.repo), defaultBranch: defaultBranchOf(v.repo), pinnedCwd: drainPinnedCwd(v.repo, { isLocalRepo, siblingCloneDir }) });
   // x2e120n — the pass timer starts at sweepOnce entry, including setup. See pass-timings.mjs's header for the full
   // rationale; the short version: attach `result.timings` + print one unconditional stderr summary line so
   // "why is a pass slow" has a real breakdown instead of a single opaque `ms`.
@@ -5930,7 +5947,14 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         return stdout;
       },
     });
-    const readSnapshot = repo => readSharedOpenPrs({ repo, fields: `${SWEEP_LIST_FIELDS},updatedAt,rowsHead,rowsComplete`, caller: 'merge-ai-prs.mjs', cacheOnly: true });
+    // Source rows are only BASE facts: every non-target row is identity-checked (head/updatedAt) against a live lean
+    // inventory and re-read when it differs, and the target plus its related set are read live. A mutation-dirtied
+    // source therefore stays usable, bounded by an age cap that covers a full pass (a refresh itself takes ~80s,
+    // longer than the 75s snapshot TTL, so a TTL-only source could never be served).
+    // mergeQueue.fastDrain.selfRefresh (standard OFF): while off, every read below is exactly what main does.
+    const selfRefresh = fastDrainListing.selfRefresh === true;
+    const readSnapshot = repo => readSharedOpenPrs({ repo, fields: `${SWEEP_LIST_FIELDS},updatedAt,rowsHead,rowsComplete`, caller: 'merge-ai-prs.mjs',
+      cacheOnly: true, ...(selfRefresh ? { ignoreDirty: true, ttlMs: FAST_DRAIN_SOURCE_MAX_AGE_MS } : {}) });
     // Cross-PR gates need: open item/dependency identities (blockedBy/stackParents), couple refs
     // and carrier health, card-group membership, and complete file sets for overlap/queue ordering.
     // The lean number/head/updatedAt/base/draft/state inventory validates cached facts; only the target
@@ -5942,8 +5966,13 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     let passBranchChanged = false;
     const rows = await __t.timeAsync('listing', () => readFastDrainContext({ repos: slugs, targetRepo: localSlug, onlyPr,
       concurrency: resolvedMergePolicy.policy.concurrency.gateReads, failClosed: !!flags['from-catch-up'],
+      ...(selfRefresh ? { targetMaxAgeMs: 60_000 } : {}),
       readInventory: flags['from-catch-up'] && passListingSnapshot ? () => readFastDrainPassInventory({ path: passListingSnapshot,
         repos: slugs, targetRepo: localSlug, readSnapshot, listLean,
+        // A stale cache-only source would otherwise fail every catch-up child until the next full pass.
+        // Strict TTL/dirty only: the stale-ok allowance must never serve a source that catch-up already rejected.
+        refreshSnapshot: selfRefresh ? repo => readSharedOpenPrs({ repo, fields: `${SWEEP_LIST_FIELDS},updatedAt,rowsHead,rowsComplete`, caller: 'merge-ai-prs.mjs',
+          env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'WE_PR_SNAPSHOT_STALE_OK_MS')) }) : null,
         log: line => process.stderr.write(`${line}\n`),
         concurrency: resolvedMergePolicy.policy.concurrency.gateReads,
         readMain: async repo => {
@@ -6254,7 +6283,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   }));
   if (!DRY_RUN) {
     try {
-      const sendBacks = sendBackBlockedGates({ prsByRepo, verdicts, requiredChecksOf: queueRequiredChecksOf, localSlug,
+      const sendBacks = sendBackBlockedGates({ prsByRepo, verdicts, requiredChecksOf: queueRequiredChecksOf, localSlug, defaultBranchOf,
         cwdOf: repo => isLocalRepo(repo) ? undefined : siblingCloneDir(repo),
         ledgerPath: join(dirname(refreshedStatePath()), 'drain-gate-send-backs.json') });
       for (const outcome of sendBacks) process.stderr.write(`  ${repoTag(outcome.repo)}${outcome.num} required-check send-back: ${outcome.sent ? 'review:changes' : 'skipped'}${outcome.reason ? `; ${outcome.reason}` : ''}\n`);
@@ -6482,7 +6511,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       // prior "left for its author" skip (rebasing it needs a clone of that repo).
       const cloneDir = isLocalRepo(v.repo) ? undefined : siblingCloneDir(v.repo);
       if (!isLocalRepo(v.repo) && !cloneDir) {
-        if (isRebaseDropCandidate(v)) { v.rebaseDrop = 'skipped-remote'; if (!AS_JSON) process.stderr.write(`  ↻ ${repoTag(v.repo)}${v.num} needs rebase in a ${v.repo} clone (no sibling clone provisioned — rebase-drop is local-only); left for its author\n`); }
+        if (isRebaseDropCandidate(v)) { v.rebaseDrop = 'skipped-remote'; if (!AS_JSON) process.stderr.write(`  ↻ ${repoTag(v.repo)}${v.num} needs rebase in a ${v.repo} clone (no sibling clone provisioned: ${siblingCloneReason(v.repo)} — rebase-drop is local-only); left for its author\n`); }
         continue;
       }
       if (DRY_RUN) {
@@ -7336,9 +7365,11 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     lastDrainOrderLog = sig;
     process.stderr.write(`${lines.join('\n')}\n`);
   };
-  const overlapRows0 = buildOverlapRows({ candidates: verdicts, verdicts, openPrContext, mergedPrKeys: new Set(), localSlug, requiredCheck: REQUIRED });
+  const overlapHeldTargets = new Set();
+  const overlapRows0 = buildOverlapRows({ candidates: verdicts, verdicts, openPrContext, mergedPrKeys: new Set(), localSlug, requiredCheck: REQUIRED, heldTargets: overlapHeldTargets });
   const overlapNet0 = refineOverlapRowsToNetDiff({ ...overlapRows0, localSlug, readFiles: readOverlapNetDiff });
   const overlapCtx0 = computeOverlapContext({ candidateRows: overlapNet0.candidateRows, openPrRows: overlapNet0.openPrRows, overrides: overlapYieldOverrides });
+  let previousOverlapContext = overlapCtx0;
   logOverlapYields(overlapCtx0);
   const preparedPass = planDrainPass({
     verdicts,
@@ -7368,9 +7399,20 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     // (openPrContext.prsByRepo is a pass-START snapshot and would otherwise still show a landed PR as open —
     // the same staleness #3004 documents elsewhere in this cascade).
     const mergedPrKeys = new Set(merged.map((m) => overlapRowKey({ repo: m.repo || localSlug, number: m.num })));
-    const rows = buildOverlapRows({ candidates: cands, verdicts, openPrContext, mergedPrKeys, localSlug, requiredCheck: REQUIRED });
+    const rows = buildOverlapRows({ candidates: cands, verdicts, openPrContext, mergedPrKeys, localSlug, requiredCheck: REQUIRED, heldTargets: overlapHeldTargets });
     const netRows = refineOverlapRowsToNetDiff({ ...rows, localSlug, readFiles: readOverlapNetDiff });
     const octx = computeOverlapContext({ candidateRows: netRows.candidateRows, openPrRows: netRows.openPrRows, overrides: overlapYieldOverrides });
+    // Log actual waiter relief after filtering, so a disabled landable policy or a
+    // mismatched listed head cannot claim a release. Each old wait disappears once.
+    for (const [key, wait] of previousOverlapContext.waits) {
+      const target = overlapRows0.openPrRows.find(row => row.number === wait.yieldTo && row.repo === wait.repo);
+      if (target && overlapHeldTargets.has(`${overlapRowKey(target)}@${target.headSha}`)
+        && netRows.candidateRows.some(row => overlapRowKey(row) === key)
+        && octx.waits.get(key)?.yieldTo !== wait.yieldTo) {
+        process.stderr.write(`overlap-yield released: ${key} no longer yields to #${wait.yieldTo} (mq-same-head-failed head-failed at ${target.headSha.slice(0, 12)})\n`);
+      }
+    }
+    previousOverlapContext = octx;
     logOverlapYields(octx);
     const p = planLabelDrain(cands, { landedThisPass, provenOnMain, coupleIncomplete, extraOpenItems: orderExtraOpenItems, ...contextProofFields(openPrContext), strictAbsentHashDependencies: onlyPr != null, isWeRepo: isLocalRepo, overlapContext: octx.waits, overlapSkips: octx.skips, overlapLocalSlug: localSlug, readyOrder: readyOrderCtx() });
     logDrainOrder(p);
@@ -7504,7 +7546,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     const cloneDir = isLocalRepo(cand.repo) ? process.cwd() : siblingCloneDir(cand.repo);
     let out;
     if (DRY_RUN) out = { ok: true, action: 'would-refresh' };
-    else if (!cloneDir) out = { ok: false, action: 'skipped-remote', error: `no ${cand.repo} clone provisioned` };
+    else if (!cloneDir) out = { ok: false, action: 'skipped-remote', error: `no ${cand.repo} clone provisioned: ${siblingCloneReason(cand.repo)}` };
     else out = await refreshApprovedHead(cand, { laneRef: cand.headRef, root: cloneDir, repo: cand.repo, runId: facts.pr.requiredCheck?.runId ?? null, expectedHead: headSha });
     // Once per pass on a head, recorded only when the refresh went through: a failed attempt (a transient `gh` or git
     // error, no clone) is retried next pass rather than parking the head as `wait` forever. The record names the pass
@@ -7617,6 +7659,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     const sameCand = (a, b) => a.num === b.num && a.repo === b.repo;
     let staleLandedOpenItems = [];
     for (;;) {
+      const sizeAtIterationStart = overlapHeldTargets.size;
+      const outcomesAtIterationStart = enqueueOutcomes.length;
       // #3004 — RE-DERIVE the negative counter-evidence immediately before every re-plan, from `verdicts`' carriers
       // against the pass-start open-ref snapshot MINUS the refs actually merged so far. This is the only wiring
       // that reaches a live plan: `planDrainPass`'s plan is consumed by the DRY-RUN report, while the live cascade
@@ -7952,7 +7996,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             try { asyncShadow?.recordActual({ repo: c.repo || localSlug, num: c.num, headSha: traceHeadSha }); } catch { /* timing only */ }
           }
           if (landLock.result?.enqueued === false) {
-            recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: landLock.result.kind || 'batching-deferred', reason: landLock.result.reason, healthSmell: !!landLock.result.healthSmell });
+            recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: landLock.result.kind || 'batching-deferred', reason: landLock.result.reason, cause: landLock.result.cause, headSha: traceHeadSha, healthSmell: !!landLock.result.healthSmell });
             if (!AS_JSON) process.stderr.write(`  ⚠ ${repoTag(c.repo)}${c.num} not enqueued: ${landLock.result.kind || 'batching-deferred'}: ${landLock.result.reason || 'admission deferred'} — retried next pass\n`);
           }
           if (mergeStrategy.enqueues(c.repo)) { const cc = remaining.find((x) => sameCand(x, c)); if (cc) cc.decision = 'skip'; continue; } // xtpxusq — queued, not merged: keeps blocking dependents until GitHub merges it
@@ -8017,7 +8061,13 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       }
         },
       });
-      if (!progressed) break; // every ready candidate failed → stop (dependents stay deferred)
+      // Only outcomes recorded this iteration may grant pass-local relief. Held
+      // candidates are already skip, so each key is learned at most once (at most 2N iterations).
+      for (const outcome of enqueueOutcomes.slice(outcomesAtIterationStart)) {
+        const key = confirmedHeldTargetKey(outcome, localSlug);
+        if (key) overlapHeldTargets.add(key);
+      }
+      if (!progressed && overlapHeldTargets.size === sizeAtIterationStart) break; // no new relief; dependents stay deferred
     }
     // required-workflows refusal (ruleset 24930207): one refresh, then await fresh workflow runs.
     if (requiredWorkflowsRefusals.length) {
@@ -8391,6 +8441,20 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     // releaseDrainLease only frees a lease THIS owner still holds, so a reclaimer who seized it is never stomped.
     process.on('exit', () => { releaseDrainLease(DRAIN_LOCK_ROOT, leaseOwner, { repoKey: localSlug }); });
     for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => exit(0)); // → triggers the exit handler → frees the lease
+  }
+
+  // The daemon's pool may have no PORT_BANDS entry, so lane-pool healing never visits it.
+  // Check once per process, before any sweep; dry runs only report missing-clone status.
+  if (!siblingClonesChecked) {
+    siblingClonesChecked = true;
+    // Vitest setup marks this process and its spawned CLIs. Incidental startup
+    // checks must never clone beside a fixture (which may live in shared tmpdir).
+    // Some CLI fixtures clear WE_UNDER_TEST to exercise production readers but
+    // retain the inherited hermetic marker. Either marker forbids startup clones.
+    const testStatusOnly = ['WE_UNDER_TEST', 'WE_TEST_HERMETIC'].find(key => env[key] === '1');
+    if (testStatusOnly) process.stderr.write(`sibling clones: status-only (${testStatusOnly}=1, test environment)\n`);
+    siblingProvisionFailures = provisionMissingSiblingClones({ cwd: process.cwd(), dryRun: DRY_RUN || Boolean(testStatusOnly),
+      log: line => process.stderr.write(`${line}\n`) }).failed;
   }
 
   // ── RED-MAIN dispatch-freeze (#2681) — while main is red, nothing but the main-fix PR writes to main ─────────

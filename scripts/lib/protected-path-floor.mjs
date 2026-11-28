@@ -13,6 +13,8 @@
  * of this family is most of scripts/, so a module two imports away is protected only if it is named here.
  */
 export const REVIEW_AUTH_FLOOR = Object.freeze([
+  // AUTH-BOUND-APPROVAL: the pinned approval trust root (App id, operator allowlist) and its writer.
+  'scripts/lib/approval-record.mjs', 'scripts/operations/approve-head.mjs',
   'scripts/lib/review-independence.mjs', 'scripts/lib/marker-authorship.mjs', 'scripts/lib/ai-pr-authorship.mjs',
   'scripts/operations/build-pr-authorship.mjs', 'scripts/**/human-clearance-carry*', 'scripts/settings/*human-clearance*',
   'scripts/**/accept-carry-*', 'scripts/lib/unattended-review-accept.mjs', 'scripts/lib/trust-chain-tier.mjs',
@@ -58,6 +60,8 @@ const AUDITOR_IMPORTS = Object.freeze(['scripts/lib/protected-path-floor.mjs',
   'scripts/lib/settings-safe-direction.mjs']);
 /** Modules the review authorization family imports directly (the source-scan test pins this list complete). */
 const REVIEW_AUTH_IMPORTS = Object.freeze([
+  'scripts/lib/pr-comment-policy.mjs', 'scripts/conveyor/reconcile-note-comment.mjs',
+  'scripts/conveyor/exhausted-retry-recovered-comment.mjs',
   'scripts/lib/github-app-identity.mjs', 'scripts/lib/approval-prevention-notice.mjs', 'scripts/lib/review-verdict-carried-marker.mjs',
   'scripts/lib/rebase-drop-manifest.mjs', 'scripts/lib/settings-files.mjs', 'scripts/lib/review-label-provider.mjs',
   'scripts/backlog/id.mjs', 'scripts/lib/review-seat-settings.mjs',
@@ -103,6 +107,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
  * form (`'settings/x.json'`, `join(dir, 'settings', 'x.json')`, a file next to the module), onto the floor.
  */
 const FLOOR_SETTINGS = Object.freeze([
+  'scripts/pr-comments-settings.json',
   // The invariant enforcer catalogue is also named by the protected POC registry module.
   'scripts/lib/invariant-catalogue.json',
   'scripts/settings/build-priority-scope.json',
@@ -130,8 +135,12 @@ const FLOOR_SETTINGS = Object.freeze([
   'scripts/settings/review-red-team-on-skip.json',
   // Decides which red-main timeouts the safety net quarantines at once (quarantine-early slice 2).
   'scripts/settings/test-timeout-policy.json',
+  // Standalone selector documents named by settings-files.mjs, a protected settings reader.
+  'scripts/settings/delivery-strategy.json', 'scripts/settings/delivery-strategy-table.json',
   // Read by hold-scan holders (archive-retention.mjs, scheduled-sweep.mjs).
   'scripts/settings/archive-retention.json', 'scripts/quiet-hours-settings.json',
+  // The policy watcher uses these expectations while holding its state lock.
+  'scripts/settings/actions-policy-watch.json',
   // Read by card-dedupe.mjs and citation-check.mjs.
   'scripts/settings/card-dedupe.json', 'scripts/conveyor/flows/build-dispatch.flow.json',
   // Read by card-number-ledger.mjs (landed on main since).
@@ -161,10 +170,16 @@ export const LOCK_PRIMITIVES = Object.freeze(['scripts/readiness/file-locks.mjs'
  * modules that scan found unprotected.
  */
 export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', 'scripts/operations/review-extra-seats.mjs',
+  // The policy watcher serializes dedupe state updates with an exclusive lock directory.
+  'scripts/conveyor/actions-policy-watch.mjs',
   // The record-only file-class writer reserves its evaluation output with an exclusive `wx` create.
   'scripts/lib/file-class-policy.mjs',
   // The CI retry allowance is consumed with an exclusive `wx` create.
   'scripts/ci/rerun-failed-once.mjs',
+  // Red-main metric events dedupe across writers and state-write retries with an exclusive 'wx' create.
+  'scripts/conveyor/main-red-metrics-journal.mjs',
+  // Red-team reprobe requests dedupe across gate sources and restarts with an exclusive `wx` create.
+  'scripts/lib/red-team-queue-state.mjs',
   'scripts/conveyor/health-file-request.mjs', 'scripts/lib/review-seat-pool.mjs', 'scripts/daemon-overlay.mjs',
   'scripts/lib/daemon-overlays.mjs', 'scripts/lib/lane-repair.mjs', 'scripts/lib/overlay-adoption.mjs', 'scripts/lib/we-scan-cache.mjs',
   'scripts/readiness/forge-exec-run.mjs', 'scripts/lib/review-shadow-budget.mjs', 'scripts/readiness/reservations.mjs',
@@ -237,7 +252,9 @@ export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', '
   // The runtime build-priority writer serializes installs with an exclusive `wx` lock file.
   'scripts/operations/build-priority-set-io.mjs',
   // The freeze last-good cache writer reserves its temp file with an exclusive `wx` create before the rename.
-  'scripts/lib/freeze-last-good.mjs']);
+  'scripts/lib/freeze-last-good.mjs',
+  // The host credential-cutover inventory writer (an exclusive create and a lock directory over its evidence sinks).
+  'scripts/operations/host-credential-cutover.mjs']);
 /** The imported names that take, renew or give up a hold (`withFileLock`, `withAddGuardLock`, `acquireFixDispatchClaim`,
  *  `tryLease`, …). */
 export const LOCK_API = /^(?:reserve|(?:with|acquire|release|refresh|heartbeat|reserve|try)\w*(?:Claim|Lease|Lock|Hold|Slot|Mutex|Reservation)\w*)$/;
@@ -248,6 +265,10 @@ export const LOCK_API = /^(?:reserve|(?:with|acquire|release|refresh|heartbeat|r
  * user fails the test.
  */
 export const LOCK_USERS = Object.freeze([
+  // Main-red alert publication serializes durable deduplication with withFileLock.
+  'scripts/conveyor/health-watch-main-red.mjs',
+  // The fast review pass owns both its singleton lease and the ordinary dispatch lease.
+  'scripts/lib/review-fast-pass-cli.mjs',
   // Remote discovery imports the remote-exec lock holder for its execution adapter.
   'scripts/readiness/remote-target.mjs',
   'scripts/operations/ruled-weakened-prune.mjs',
@@ -256,6 +277,7 @@ export const LOCK_USERS = Object.freeze([
   // destructured dynamic import.
   'scripts/conveyor/health-watch.mjs', 'scripts/conveyor/liveness-sweep.mjs', 'scripts/conveyor/pass-daemons/pr-postmortem-pass.mjs',
   'scripts/conveyor/poc-branch-sync.mjs', 'scripts/conveyor/soak/breaks/postmortem-poison-merge.mjs',
+  'scripts/conveyor/soak/breaks/no-code-rearm-active-claim.mjs',
   'scripts/conveyor/soak/breaks/rebuild-coordination-noop-events.mjs', 'scripts/conveyor/soak/breaks/stale-ruling-report-and-rebuild-wait.mjs',
   'scripts/conveyor/stand-down.mjs', 'scripts/drain-followup-job.mjs', 'scripts/lane-git-diet.mjs', 'scripts/lib/card-number-allocator.mjs',
   'scripts/lib/clone-maintenance.mjs', 'scripts/lib/daemon-rebuild/rebuild.mjs', 'scripts/lib/daemon-rebuild/smoke.mjs',
@@ -349,6 +371,8 @@ export const GUARD_FLOOR = Object.freeze([...new Set(['scripts/**/*file-locks*',
   'scripts/conveyor/soak/breaks/lane-acquire-waiter-takes-partial.mjs',
   // The missing-run push reservation is an exclusive-create (`wx`) hold: a race in it double-pushes a recovery.
   'scripts/conveyor/missing-run-push.mjs',
+  // Shared verification greens use exclusive creation and a no-clobber hard link for write-once publication.
+  'scripts/lib/verify-shared-marker.mjs',
   // The AGY usage reader writes its record through an exclusive-create (`wx`) temp file before the rename.
   'scripts/operations/agy-usage-reader.mjs',
   'scripts/*-lock.mjs', 'scripts/**/*-lock.mjs', 'scripts/**/with-lock*', 'skills-src/**/*-lock.mjs',

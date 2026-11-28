@@ -77,24 +77,40 @@ export function classifyStaleness({ behind, ahead, dirty, autoFf, base = 'main',
  * @param {{base?:string, autoFf?:boolean, cleanOnly?:boolean, run?:typeof gitRun}} o
  * @returns {{offline?:true}|{fresh:true,behind:0}|{synced:true,behind:number}|{action:'warn',reason?:string,behind,ahead,dirty,warning:string}}
  */
-export function checkMainStaleness({ base = 'main', autoFf = true, cleanOnly = false, run = gitRun } = {}) {
+export function checkMainStaleness({ base = 'main', autoFf = true, cleanOnly = false, strict = false, run = gitRun } = {}) {
   const fetched = run(['fetch', 'origin', base, '--quiet']);
   if (fetched.status !== 0) return { offline: true };
   const rev = (a) => { const r = run(['rev-parse', a]); return r.status === 0 ? r.stdout.trim() : null; };
   const local = rev(base);
   const origin = rev(`origin/${base}`);
   if (!local || !origin) return { offline: true };
-  if (local === origin) return { fresh: true, behind: 0 };
-  const count = (range) => { const r = run(['rev-list', '--count', range]); return r.status === 0 ? Number(r.stdout.trim()) || 0 : 0; };
+  if (local === origin) {
+    if (strict) {
+      // Fail closed: unreadable status or branch evidence is stale, never fresh.
+      const st = run(['status', '--porcelain']);
+      if (st.status !== 0 || (cleanOnly && st.stdout && st.stdout.trim())) return { offline: true };
+      if (cleanOnly) {
+        const hd = run(['symbolic-ref', '--short', 'HEAD']);
+        if (hd.status !== 0 || hd.stdout.trim() !== base) return { offline: true };
+      }
+    }
+    return { fresh: true, behind: 0 };
+  }
+  const count = (range) => { const r = run(['rev-list', '--count', range]);
+    if (strict && (r.status !== 0 || !/^\d+$/.test(r.stdout.trim()))) return NaN;
+    return r.status === 0 ? Number(r.stdout.trim()) || 0 : 0; };
   const behind = count(`${base}..origin/${base}`);
   const ahead = count(`origin/${base}..${base}`);
   const st = run(['status', '--porcelain']);
+  if (strict && (!Number.isFinite(behind) || !Number.isFinite(ahead) || st.status !== 0)) return { offline: true };
   const dirty = !!(st.stdout && st.stdout.trim());
   let onBase = true;
   if (cleanOnly) {
     const head = run(['symbolic-ref', '--short', 'HEAD']);
+    if (strict && head.status !== 0) return { offline: true };
     onBase = head.status === 0 && head.stdout.trim() === base;
   }
+  if (strict && cleanOnly && (dirty || !onBase)) return { offline: true };
   const cls = classifyStaleness({ behind, ahead, dirty, autoFf, base, cleanOnly, onBase });
   if (cls.action === 'auto-ff') {
     const synced = cleanOnly ? run(['merge', '--ff-only', `origin/${base}`]) : run(['pull', '--ff-only', '--autostash']);
@@ -291,15 +307,17 @@ export function assertMainNotStale(root, checkStaleness, {
     try { lg = lastGood(root, dirty); } catch { lg = null; }
     if (lg && lg.onLastGood) {
       const heldWhy = lg.held ? ` held since ${lg.heldSince} (${lg.held.reason ?? '?'}${lg.held.failed ? `: ${lg.held.failed}` : ''})` : '';
+      const heartbeatWhy = lg.holdingBy === 'heartbeat'
+        ? ` — rebuild in flight (heartbeat ${Math.round(lg.heartbeatAgeMs / 1000)}s ago, build ${Math.round(lg.buildAgeMs / 60_000)} min old)` : '';
       write(`${label}: the managed clone is ${st.behind} commit(s) behind origin/${base} but runs its LAST-KNOWN-GOOD `
-        + `build ${String(lg.lastGood).slice(0, 12)}${heldWhy} — dispatching from it, not refusing (x5wbsbc).\n`);
+        + `build ${String(lg.lastGood).slice(0, 12)}${heldWhy}${heartbeatWhy} — dispatching from it, not refusing (x5wbsbc).\n`);
       if (lg.overAge) {
         write(`${label}: ALERT — the clone has been held on its last-good build for ${Math.round(lg.ageMs / 3_600_000)}h, `
           + `past the max age — still dispatching; fix what the rebuild's alerts name (x5wbsbc).\n`);
       }
       st = {
         fresh: true, behind: st.behind, onLastGood: true, lastGood: lg.lastGood, heldSince: lg.heldSince,
-        heldReason: lg.held?.reason ?? null, overAge: lg.overAge,
+        heldReason: lg.held?.reason ?? null, overAge: lg.overAge, holdingBy: lg.holdingBy,
       };
     }
   }

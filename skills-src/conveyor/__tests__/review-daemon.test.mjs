@@ -123,6 +123,36 @@ describe('live review cap with Node configuration options', () => {
     expect(dispatch).toHaveBeenCalledTimes(3);
   });
 
+  it('daemon dispatch passes the planned head as expectedHead (an unpinned job would refuse)', async () => {
+    const { liveReviewRoundBudget } = await import('../review-daemon.mjs');
+    const budget = liveReviewRoundBudget({ env: { WE_REVIEW_MAX_LIVE_ROUNDS: '3' }, listCommands: () => '' });
+    const head = 'c'.repeat(40);
+    const dispatch = vi.fn(() => ({ agentId: 'started-review' }));
+    runReviewTickAllRepos({ startIndex: 0, repos: ['web-everything/web-everything'], liveReviewBudget: budget,
+      authGateOverride: () => ({ paused: false, reason: null }),
+      reconcile: () => ({ dispatch: [{ kind: 'review', prNumber: 1, headRefOid: head }], refusals: [] }),
+      dispatch, holdReconcile: () => [], tagRound: () => {}, tagStatus: () => {}, statusCandidates: () => [],
+      acquirableLanes: () => 40 });
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ pr: 1, expectedHead: head }));
+  });
+
+  it.each([['head-moved', false], ['refused-no-expected-head', true]])('counts a dispatch refusal (%s) as refused: seat refunded, no tag, no take', async (outcome, attention) => {
+    const { liveReviewRoundBudget } = await import('../review-daemon.mjs');
+    const budget = liveReviewRoundBudget({ env: { WE_REVIEW_MAX_LIVE_ROUNDS: '3' }, listCommands: () => '' });
+    const tagRound = vi.fn(), take = vi.fn();
+    const tick = runReviewTickAllRepos({ startIndex: 0, repos: ['web-everything/web-everything'], liveReviewBudget: budget,
+      authGateOverride: () => ({ paused: false, reason: null }),
+      reconcile: () => ({ dispatch: [{ kind: 'review', prNumber: 1, headRefOid: 'c'.repeat(40) }], refusals: [] }),
+      dispatch: () => ({ refused: true, outcome, reason: 'x' }), holdReconcile: () => [], tagRound, tagStatus: () => {},
+      statusCandidates: () => [], acquirableLanes: () => 40, host: { admitted: true, take } });
+    expect(tick.refused).toEqual([expect.objectContaining({ prNumber: 1, outcome })]);
+    expect(tick.dispatched).toEqual([]);
+    expect(tick.attention ?? []).toHaveLength(attention ? 1 : 0);
+    expect(budget.left).toBe(3);
+    expect(tagRound).not.toHaveBeenCalled();
+    expect(take).not.toHaveBeenCalled();
+  });
+
   it.each([
     'node scripts/verify-lane.mjs Work/scripts/operations/review-job.mjs --files=changed.mjs',
     'node scripts/verify-lane.mjs Work/scripts/operations/review-job.mjs run --files=changed.mjs',
@@ -539,7 +569,8 @@ describe('runReviewTick — the per-tick sequence', () => {
     const tagStatus = vi.fn();
     const out = runReviewTick({ reconcile, dispatch, tagRound, tagStatus, statusCandidates: () => [], now: () => 7 });
     expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith({ pr: 10, repo: 'web-everything/web-everything', escalationReason: [], scopePaths: [] });
+    // No PR file snapshot is available: unknown scope must retain high-care routing.
+    expect(dispatch).toHaveBeenCalledWith({ pr: 10, repo: 'web-everything/web-everything', escalationReason: [], scopePaths: [], careLevel: 'high' });
     expect(tagRound).toHaveBeenCalledWith({ pr: 10, repo: expect.any(String), round: 2 }); // attempts+1
     expect(out).toEqual({
       reviewsOwed: 1, dispatched: [{ prNumber: 10, agentId: 'agent-10' }], failed: [], notStarted: [], refusals: 0,
@@ -811,7 +842,7 @@ describe('CLI red-team reserve wiring', () => {
   const head = 'a'.repeat(40);
   const entries = (count, blocked) => Array.from({ length: count }, (_, i) => ({
     key: `${repo}#${i + 1}`, repo, pr: i + 1, head, enqueuedAt: 1, attempts: 0,
-    ...(blocked ? { blocked } : {}),
+    ...(blocked ? { blocked, blockedReason: 'fixture evidence' } : {}),
   }));
   const live = ({ pr }) => ({ number: pr, state: 'OPEN', isDraft: false,
     headRefOid: head, labels: ['red-team:pending'], comments: [], reviews: [] });
@@ -1036,8 +1067,8 @@ describe('runReviewTick — #3383 bug 3: dispatch is capped by acquirableLanes, 
       statusCandidates: () => [], acquirableLanes,
     });
     expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(dispatch).toHaveBeenCalledWith({ pr: 100, repo: expect.any(String), escalationReason: [], scopePaths: [] });
-    expect(dispatch).toHaveBeenCalledWith({ pr: 101, repo: expect.any(String), escalationReason: [], scopePaths: [] });
+    expect(dispatch).toHaveBeenCalledWith({ pr: 100, repo: expect.any(String), escalationReason: [], scopePaths: [], careLevel: 'high' });
+    expect(dispatch).toHaveBeenCalledWith({ pr: 101, repo: expect.any(String), escalationReason: [], scopePaths: [], careLevel: 'high' });
     expect(out.reviewsOwed).toBe(5); // still owed — a deferral is not a loss
     expect(out.dispatched).toHaveLength(2);
     expect(out.deferredForLanes).toBe(3);
@@ -1317,10 +1348,11 @@ describe('runReviewTick — #3383 bug 3: dispatch is capped by acquirableLanes, 
     vi.stubEnv('WE_REVIEW_FACTS', '0');
     // Hermetic: the real CPU-idle reading must not raise the per-tick cap in this wiring test.
     vi.stubEnv('WE_RED_TEAM_QUEUE_REVIEW_STARTS_WHILE_IDLE', '0');
+    const dispatchLockRoot = mkdtempSync(join(tmpdir(), 'ordinary-dispatch-'));
     try {
       const seen = [];
       const tick = vi.fn((o) => { seen.push(o); return { reviewsOwed: 0, dispatched: [], failed: [], refusals: 0 }; });
-      const effects = buildCliDaemonEffects({ owner: 'test', log: { error: () => {} }, reapSessions: () => null,
+      const effects = buildCliDaemonEffects({ owner: 'test', dispatchLockRoot, log: { error: () => {} }, reapSessions: () => null,
         runPrepReview: noPrepReview, convertAdvisoryEnabled: false,
         reviewTickOpts: (args) => ({ ...cliReviewTickOpts({ ...args, listCommands: () => '' }), tick, repos: ['web-everything/web-everything'], authGateOverride: () => ({ paused: false, reason: null }) }) });
       await effects.tickOnce();
@@ -1332,7 +1364,7 @@ describe('runReviewTick — #3383 bug 3: dispatch is capped by acquirableLanes, 
       vi.stubEnv('WE_TEST_HOST_LOAD1', '0');
       vi.stubEnv('WE_TEST_HOST_MEMORY_MB', '10');
       expect(defaultReviewHostAdmission()).toMatchObject({ admitted: false, reason: expect.stringContaining('host memory headroom 10MB') });
-    } finally { vi.unstubAllEnvs(); }
+    } finally { vi.unstubAllEnvs(); rmSync(dispatchLockRoot, { recursive: true, force: true }); }
   });
 
   it.each([[1, 3, 1], [3, 1, 1], [2, 2, 2]])('combines the host per-tick cap %i and live-review capacity %i across repos', (maxPerTick, left, expected) => {
@@ -3232,10 +3264,11 @@ it('x6n7c2p required checks before review — synthetic #3432 four-tick soak spe
   const dispatched = [];
   for (const [head, status, conclusion] of sequence) {
     const out = runReviewTick({ repo: 'web-everything/web-everything',
-      reconcile: () => ({ dispatch: [{ kind: 'review', prNumber: 3432, attempts: 2 }], refusals: [] }),
+      reconcile: () => ({ dispatch: [{ kind: 'review', prNumber: 3432, attempts: 2, headRefOid: head.repeat(40) }], refusals: [] }),
       readPrs: () => [{ number: 3432, labels: [{ name: 'review:pending' }] }], readAgents: () => [],
       acquirableLanes: () => 1, tagRound, tagStatus: () => {}, statusCandidates: () => [], holdReconcile: () => [],
       dispatch: options => dispatchReview({ ...options, root: '/repo', checkStaleness: () => ({ fresh: true, behind: 0 }),
+        io: { liveHead: () => head.repeat(40) },
         ciGate: args => readReviewCiGate({ ...args, policy: { startAfter: 'ci-green' }, readHead: () => head.repeat(40),
           readRequired: () => ({ source: 'live', checks: ['test', 'daemon-soak'] }),
           readChecks: ({ headSha: rowsHead }) => completeCheckRows([{ name: 'test', status: 'completed', conclusion: 'success' }, { name: 'daemon-soak', status, conclusion }], rowsHead),
@@ -3309,7 +3342,7 @@ describe('#4154 shared scan lane assignments', () => {
     });
     expect(out.deferredForLanes).toBe(1);
     expect(dispatch.mock.calls.map(([call]) => call)).toEqual([100, 101].map((pr, i) => ({
-      pr, repo: expect.any(String), escalationReason: [], scopePaths: [],
+      pr, repo: expect.any(String), escalationReason: [], scopePaths: [], careLevel: 'high',
       ...(Array.isArray(lanes) ? { preferLane: lanes[i] } : {}),
     })));
   });

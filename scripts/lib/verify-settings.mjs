@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 export const BUILT_IN_VERIFY_SETTINGS = Object.freeze({
+  // Shared greens soak in shadow mode until explicitly enabled by policy.
+  sharedGreenReuse: false,
   relatedMode: 'all', testTimeoutFactor: 3, standards: 'always', phaseAdmission: true, fastTargets: 5,
   // #66 — a dispatched child recognizes the requester's default gate under any declared settings variant.
   matchRequestVariants: true,
@@ -70,6 +72,7 @@ export function defaultVerifySettingsPath() {
 }
 
 const rules = {
+  sharedGreenReuse: value => typeof value === 'boolean',
   shardMinTests: value => Number.isSafeInteger(value) && value >= 0,
   shardSize: value => Number.isSafeInteger(value) && value >= 1,
   shardParallel: value => Number.isSafeInteger(value) && value >= 1,
@@ -99,6 +102,7 @@ const rules = {
     && value.every(f => typeof f === 'string' && /^(?:\.\/)?[\w@][\w./@-]*\.test\.[cm]?[jt]sx?$/.test(f) && !f.split('/').includes('..')),
 };
 const envKeys = {
+  sharedGreenReuse: 'WE_VERIFY_SHARED_GREEN_REUSE',
   shardMinTests: 'WE_VERIFY_SHARD_MIN_TESTS', shardSize: 'WE_VERIFY_SHARD_SIZE', shardParallel: 'WE_VERIFY_SHARD_PARALLEL',
   relatedMode: 'WE_VERIFY_RELATED', testTimeoutFactor: 'WE_VERIFY_TEST_TIMEOUT_FACTOR',
   standards: 'WE_VERIFY_STANDARDS', phaseAdmission: 'WE_VERIFY_PHASE_ADMISSION', fastTargets: 'WE_VERIFY_FAST_TARGETS',
@@ -110,9 +114,17 @@ const envKeys = {
   revertRed: 'WE_VERIFY_REVERT_RED', revertRedSince: 'WE_VERIFY_REVERT_RED_SINCE', revertRedMaxFiles: 'WE_VERIFY_REVERT_RED_MAX_FILES',
   selection: 'WE_VERIFY_SELECTION', phaseTimeoutMs: 'WE_VERIFY_PHASE_TIMEOUT_MS', slotHeartbeatMs: 'WE_VERIFY_SLOT_HEARTBEAT_MS',
 };
-const booleanKeys = new Set(['phaseAdmission', 'matchRequestVariants', 'runAllPhases', 'skipLocalForCardOnly']);
+const booleanKeys = new Set(['sharedGreenReuse', 'phaseAdmission', 'matchRequestVariants', 'runAllPhases', 'skipLocalForCardOnly']);
 // Preserve which keys survived validation without adding configuration keys to the file shape.
 const fileKeys = new WeakMap();
+
+// Empty guard overrides inherit the configured policy. Use the same normalization
+// when loading the cascade and resolving values so provenance agrees with the gate.
+function verifyEnvValue(key, env) {
+  const value = env?.[envKeys[key]];
+  return key === 'alwaysRunTests' && typeof value === 'string' && value.trim() === ''
+    ? undefined : value;
+}
 
 /** Normalize each key independently; malformed/missing keys keep the safe built-in value. */
 export function validateVerifySettings(raw) {
@@ -136,7 +148,7 @@ export function loadVerifySettingsFile(path = defaultVerifySettingsPath(), { env
   let tool;
   try { tool = JSON.parse(readFileSync(path, 'utf8')); } catch { tool = undefined; }
   const c = cascadePolicy('verify', tool, { env, standard: BUILT_IN_VERIFY_SETTINGS,
-    envValues: Object.fromEntries(Object.entries(envKeys).map(([k, n]) => [k, env?.[n] || undefined])) });
+    envValues: Object.fromEntries(Object.keys(envKeys).map(k => [k, verifyEnvValue(k, env) || undefined])) });
   return validateVerifySettings(c.layered ?? null);
 }
 
@@ -147,14 +159,15 @@ export function resolveVerifySettings({ fileConfig, env = {} } = {}) {
   const sources = {};
   for (const [key, check] of Object.entries(rules)) {
     sources[key] = fileKeys.get(validated).has(key) ? 'file' : 'default';
-    let value = env?.[envKeys[key]];
+    let value = verifyEnvValue(key, env);
     if (booleanKeys.has(key)) value = value === '0' ? false : value === '1' ? true : undefined;
     else if (['retryFailed', 'shardMinTests', 'shardSize', 'shardParallel', 'testTimeoutFactor', 'fastTargets', 'relatedMaxTests', 'relatedDepth', 'revertRedMaxFiles', 'phaseTimeoutMs', 'slotHeartbeatMs'].includes(key)) {
       value = value != null && String(value).trim() !== '' ? Number(value) : undefined;
     }
     else if (key === 'alwaysRunTests') {
-      // Comma-separated list; an empty-but-set value switches the always-run set off.
-      value = value != null ? String(value).split(',').map(f => f.trim()).filter(Boolean) : undefined;
+      // Blank overrides inherit policy and provenance; an explicit validated file [] disables guards.
+      // Keep empty comma-list entries so malformed lists fail validation instead of dropping guards.
+      value = typeof value === 'string' ? value.split(',').map(f => f.trim()) : undefined;
     }
     if (check(value)) {
       values[key] = value;

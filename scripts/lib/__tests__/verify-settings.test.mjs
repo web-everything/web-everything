@@ -1,15 +1,17 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUILT_IN_VERIFY_SETTINGS, defaultVerifySettingsPath, validateVerifySettings,
   loadVerifySettingsFile, resolveVerifySettings } from '../verify-settings.mjs';
+import { resetCascadeLogForTest } from '../policy-cascade.mjs';
 import { verifyRelatedMode, verifyTestTimeoutFactor, verifyStandardsPolicy, verifyPhaseAdmissionEnabled,
-  verifyFastTargets, resolveDefaultGate, phaseAdmissionKind, buildVerifyPhases, formatVerifyPhases } from '../verify-lane-gate.mjs';
+  verifyFastTargets, resolveDefaultGate, phaseAdmissionKind, buildVerifyPhases, formatVerifyPhases,
+  alwaysRunPlan, verifySetting, verifySettingSource } from '../verify-lane-gate.mjs';
 
 const allSources = source => Object.fromEntries(Object.keys(BUILT_IN_VERIFY_SETTINGS).map(key => [key, source]));
-const custom = { shardMinTests: 24, shardSize: 12, shardParallel: 3, relatedMode: 'import-only', testTimeoutFactor: 4, standards: 'ci-only', phaseAdmission: false, fastTargets: 2,
+const custom = { sharedGreenReuse: false, shardMinTests: 24, shardSize: 12, shardParallel: 3, relatedMode: 'import-only', testTimeoutFactor: 4, standards: 'ci-only', phaseAdmission: false, fastTargets: 2,
   matchRequestVariants: false, supersede: 'never', restartInFlight: 'kill', runAllPhases: false, isolatedRetry: 'off', retryFailed: 0, relatedMaxTests: 12, relatedDepth: 3, alwaysRunTests: ['a/b.test.mjs'], skipLocalForCardOnly: false,
   revertRed: 'enforce', revertRedSince: '2026-01-01', revertRedMaxFiles: 10, selection: 'pr', phaseTimeoutMs: 600_000, slotHeartbeatMs: 120_000 };
 const roots = [];
@@ -30,7 +32,7 @@ describe('verify settings', () => {
     for (const f of shippedAlwaysRun) expect(existsSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../..', f)), f).toBe(true);
     expect(defaultVerifySettingsPath()).toBe(resolve(dirname(fileURLToPath(import.meta.url)), '../../verify-settings.json'));
     expect(resolveVerifySettings({ fileConfig: loadVerifySettingsFile(defaultVerifySettingsPath()), env: {} }))
-      .toEqual({ values: { ...BUILT_IN_VERIFY_SETTINGS, relatedMode: 'import-only', standards: 'auto', relatedMaxTests: 40, relatedDepth: 2, alwaysRunTests: shippedAlwaysRun, skipLocalForCardOnly: true, revertRed: 'warn', revertRedSince: '2026-10-08', revertRedMaxFiles: 40, selection: 'since-last-green' }, sources: { ...allSources('file'), shardMinTests: 'default', shardSize: 'default', shardParallel: 'default' } });
+      .toEqual({ values: { ...BUILT_IN_VERIFY_SETTINGS, relatedMode: 'import-only', standards: 'auto', relatedMaxTests: 40, relatedDepth: 2, alwaysRunTests: shippedAlwaysRun, skipLocalForCardOnly: true, revertRed: 'warn', revertRedSince: '2026-10-08', revertRedMaxFiles: 40, selection: 'since-last-green' }, sources: { ...allSources('file'), shardMinTests: 'default', shardSize: 'default', shardParallel: 'default', sharedGreenReuse: 'default' } });
     expect(verifyRelatedMode({})).toBe('import-only');
   });
 
@@ -52,12 +54,12 @@ describe('verify settings', () => {
   });
 
   it('lets valid environment values override every key independently', () => {
-    const env = { WE_VERIFY_SHARD_MIN_TESTS: '24', WE_VERIFY_SHARD_SIZE: '12', WE_VERIFY_SHARD_PARALLEL: '3', WE_VERIFY_RELATED: 'all', WE_VERIFY_TEST_TIMEOUT_FACTOR: '2.5', WE_VERIFY_STANDARDS: 'auto',
+    const env = { WE_VERIFY_SHARED_GREEN_REUSE: '1', WE_VERIFY_SHARD_MIN_TESTS: '24', WE_VERIFY_SHARD_SIZE: '12', WE_VERIFY_SHARD_PARALLEL: '3', WE_VERIFY_RELATED: 'all', WE_VERIFY_TEST_TIMEOUT_FACTOR: '2.5', WE_VERIFY_STANDARDS: 'auto',
       WE_VERIFY_PHASE_ADMISSION: '1', WE_VERIFY_FAST_TARGETS: '0', WE_VERIFY_MATCH_REQUEST_VARIANTS: '1',
       WE_VERIFY_SUPERSEDE: 'any', WE_VERIFY_RESTART_IN_FLIGHT: 'adopt', WE_VERIFY_RUN_ALL_PHASES: '1',
       WE_VERIFY_ISOLATED_RETRY: 'timeouts', WE_VERIFY_RETRY_FAILED: '2', WE_VERIFY_RELATED_MAX_TESTS: '5', WE_VERIFY_RELATED_DEPTH: '1', WE_VERIFY_ALWAYS_RUN_TESTS: 'x/y.test.mjs, z.test.mjs', WE_VERIFY_SKIP_LOCAL_FOR_CARD_ONLY: '1',
       WE_VERIFY_REVERT_RED: 'warn', WE_VERIFY_REVERT_RED_SINCE: '2026-10-08', WE_VERIFY_REVERT_RED_MAX_FILES: '7', WE_VERIFY_SELECTION: 'since-last-green', WE_VERIFY_PHASE_TIMEOUT_MS: '90000', WE_VERIFY_SLOT_HEARTBEAT_MS: '60000' };
-    const values = { shardMinTests: 24, shardSize: 12, shardParallel: 3, relatedMode: 'all', testTimeoutFactor: 2.5, standards: 'auto', phaseAdmission: true, fastTargets: 0,
+    const values = { sharedGreenReuse: true, shardMinTests: 24, shardSize: 12, shardParallel: 3, relatedMode: 'all', testTimeoutFactor: 2.5, standards: 'auto', phaseAdmission: true, fastTargets: 0,
       matchRequestVariants: true, supersede: 'any', restartInFlight: 'adopt', runAllPhases: true, isolatedRetry: 'timeouts', retryFailed: 2, relatedMaxTests: 5, relatedDepth: 1, alwaysRunTests: ['x/y.test.mjs', 'z.test.mjs'], skipLocalForCardOnly: true,
       revertRed: 'warn', revertRedSince: '2026-10-08', revertRedMaxFiles: 7, selection: 'since-last-green', phaseTimeoutMs: 90_000, slotHeartbeatMs: 60_000 };
     expect(resolveVerifySettings({ fileConfig: custom, env })).toEqual({ values, sources: allSources('env') });
@@ -202,7 +204,95 @@ describe('#5128 — related selection settings', () => {
 });
 
 describe('alwaysRunTests setting (#99)', () => {
-  it('rejects unsafe entries per key and an empty-but-set env switches the set off', () => {
+  it.each(['', ' ', '\t\r\n '])('loading a blank guard env logs tool provenance (%j)', value => {
+    const path = file(JSON.stringify({ alwaysRunTests: ['guard.test.mjs'] }));
+    const preferences = file('{}');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    resetCascadeLogForTest();
+    try {
+      const loaded = loadVerifySettingsFile(path, { env: {
+        WE_PLATFORM_PREFERENCES_FILE: preferences, WE_POLICY_CASCADE_LOG: '1',
+        WE_VERIFY_ALWAYS_RUN_TESTS: value,
+      } });
+      expect(loaded.alwaysRunTests).toEqual(['guard.test.mjs']);
+      const line = log.mock.calls.map(([line]) => line).find(line => line.startsWith('policy-cascade · verify:'));
+      expect(line).toContain('alwaysRunTests=["guard.test.mjs"] (tool)');
+      expect(line).not.toContain('alwaysRunTests=' + JSON.stringify(value) + ' (env)');
+    } finally {
+      log.mockRestore();
+      resetCascadeLogForTest();
+    }
+  });
+
+  it('empty always-run override inherits configured guards', () => {
+    const fileConfig = { alwaysRunTests: ['guard.test.mjs'] };
+    const absent = resolveVerifySettings({ fileConfig, env: {} });
+    const empty = resolveVerifySettings({ fileConfig, env: { WE_VERIFY_ALWAYS_RUN_TESTS: '' } });
+    expect(empty.values.alwaysRunTests).toEqual(['guard.test.mjs']);
+    expect(empty.sources.alwaysRunTests).toBe('file');
+    expect(empty).toEqual(absent);
+  });
+
+  it.each([
+    ['file', { alwaysRunTests: ['guard.test.mjs'] }, ['guard.test.mjs']],
+    ['default', {}, []],
+  ])('empty and whitespace overrides inherit both guards and provenance (%s)', (source, fileConfig, guards) => {
+    const absent = resolveVerifySettings({ fileConfig, env: {} });
+    for (const value of [undefined, '', ' ', '\t\r\n ']) {
+      const env = value === undefined ? {} : { WE_VERIFY_ALWAYS_RUN_TESTS: value };
+      const resolved = resolveVerifySettings({ fileConfig, env });
+      expect(resolved).toEqual(absent);
+      expect(resolved.values.alwaysRunTests).toEqual(guards);
+      expect(resolved.sources.alwaysRunTests).toBe(source);
+    }
+  });
+
+  it('empty overrides keep configured guards in the lane always-run selection', () => {
+    const path = file(JSON.stringify({ alwaysRunTests: ['guard.test.mjs'] }));
+    const root = dirname(path);
+    writeFileSync(join(root, 'guard.test.mjs'), '');
+    const preferences = join(root, 'platform-preferences.json');
+    writeFileSync(preferences, '{}');
+    const fileConfig = loadVerifySettingsFile(path, { env: { WE_PLATFORM_PREFERENCES_FILE: preferences } });
+    for (const env of [{}, { WE_VERIFY_ALWAYS_RUN_TESTS: '' }, { WE_VERIFY_ALWAYS_RUN_TESTS: ' \t ' }]) {
+      const plan = alwaysRunPlan({ declared: verifySetting('alwaysRunTests', env, fileConfig),
+        fileExists: name => existsSync(join(root, name)), scanCommands: [], testTimeoutFactor: 1 });
+      expect(plan.files).toEqual(['guard.test.mjs']);
+      expect(plan.skipped).toEqual([]);
+      expect(plan.command).toBe("npx vitest run 'guard.test.mjs'");
+      expect(verifySettingSource('alwaysRunTests', env, fileConfig)).toBe('file');
+    }
+  });
+
+  it('valid nonblank env paths override guards', () => {
+    expect(resolveVerifySettings({ fileConfig: { alwaysRunTests: ['guard.test.mjs'] },
+      env: { WE_VERIFY_ALWAYS_RUN_TESTS: ' ./a/b.test.ts, c/d.test.cjs ' } }))
+      .toMatchObject({ values: { alwaysRunTests: ['./a/b.test.ts', 'c/d.test.cjs'] }, sources: { alwaysRunTests: 'env' } });
+  });
+
+  it('documented tool-file alwaysRunTests: [] disables named guards even over platform guards', () => {
+    const path = file(JSON.stringify({ alwaysRunTests: [] }));
+    const preferences = join(dirname(path), 'platform-preferences.json');
+    writeFileSync(preferences, JSON.stringify({ verify: { alwaysRunTests: ['platform-guard.test.mjs'] } }));
+    const fileConfig = loadVerifySettingsFile(path, { env: { WE_PLATFORM_PREFERENCES_FILE: preferences } });
+    for (const env of [{}, { WE_VERIFY_ALWAYS_RUN_TESTS: '' }, { WE_VERIFY_ALWAYS_RUN_TESTS: ' \t ' }]) {
+      expect(resolveVerifySettings({ fileConfig, env }))
+        .toMatchObject({ values: { alwaysRunTests: [] }, sources: { alwaysRunTests: 'file' } });
+      expect(alwaysRunPlan({ declared: verifySetting('alwaysRunTests', env, fileConfig) }))
+        .toEqual({ command: null, declared: [], files: [], skipped: [] });
+    }
+  });
+
+  it.each([',', ', ,', 'guard.test.mjs,', ',guard.test.mjs', 'guard.test.mjs,,other.test.mjs',
+    '--bail', 'guard.test.mjs,--bail', '../guard.test.mjs', 'off', '[]',
+    Array.from({ length: 51 }, (_, i) => `guard${i}.test.mjs`).join(',')])(
+    'malformed or oversized overrides retain configured guards and provenance (%s)', value => {
+      expect(resolveVerifySettings({ fileConfig: { alwaysRunTests: ['configured.test.mjs'] },
+        env: { WE_VERIFY_ALWAYS_RUN_TESTS: value } }))
+        .toMatchObject({ values: { alwaysRunTests: ['configured.test.mjs'] }, sources: { alwaysRunTests: 'file' } });
+    });
+
+  it('rejects unsafe entries per key and an empty-but-set env inherits the explicit policy', () => {
     for (const bad of ['a.test.mjs', ['/abs.test.mjs'], ['../x.test.mjs'], [1], ['a b.test.mjs'],
       // a leading dash is a vitest option, not a path; a non-test file would not be a guard at all
       ['-u'], ['--bail'], ['--passWithNoTests'], ['-u.test.mjs'], ['--config=x.test.mjs'], ['ok.test.mjs', '--bail'], ['package.json'], ['scripts/x.mjs']]) {
@@ -212,7 +302,13 @@ describe('alwaysRunTests setting (#99)', () => {
       expect(resolveVerifySettings({ fileConfig: { alwaysRunTests: ['k.test.mjs'] }, env: { WE_VERIFY_ALWAYS_RUN_TESTS: bad } }).values.alwaysRunTests, bad).toEqual(['k.test.mjs']);
     }
     expect(resolveVerifySettings({ fileConfig: {}, env: { WE_VERIFY_ALWAYS_RUN_TESTS: './a/b.test.ts,c/d.test.cjs' } }).values.alwaysRunTests).toEqual(['./a/b.test.ts', 'c/d.test.cjs']);
-    expect(resolveVerifySettings({ fileConfig: { alwaysRunTests: ['a.test.mjs'] }, env: { WE_VERIFY_ALWAYS_RUN_TESTS: '' } }).values.alwaysRunTests).toEqual([]);
+    const env = { WE_VERIFY_ALWAYS_RUN_TESTS: '' };
+    const inherited = resolveVerifySettings({ fileConfig: { alwaysRunTests: ['a.test.mjs'] }, env });
+    expect(inherited.values.alwaysRunTests).toEqual(['a.test.mjs']);
+    expect(inherited.sources.alwaysRunTests).toBe('file');
+    const disabled = resolveVerifySettings({ fileConfig: { alwaysRunTests: [] }, env });
+    expect(disabled.values.alwaysRunTests).toEqual([]);
+    expect(disabled.sources.alwaysRunTests).toBe('file');
   });
 });
 
@@ -250,3 +346,11 @@ describe('revert-red settings (#5466)', () => {
   expect(resolveVerifySettings({ fileConfig: { retryFailed: 0 }, env: { WE_VERIFY_RETRY_FAILED: '3' } })).toMatchObject({ values: { retryFailed: 3 }, sources: { retryFailed: 'env' } });
   for (const bad of [-1, 11, 1.5, null, '2']) expect(validateVerifySettings({ retryFailed: bad }).retryFailed).toBe(1);
  });
+
+it('F8 shared reuse defaults off, validates booleans and follows env provenance', () => {
+  expect(BUILT_IN_VERIFY_SETTINGS.sharedGreenReuse).toBe(false);
+  expect(resolveVerifySettings({ env: {} }).values.sharedGreenReuse).toBe(false);
+  expect(resolveVerifySettings({ fileConfig: { sharedGreenReuse: true }, env: { WE_VERIFY_SHARED_GREEN_REUSE: '0' } }))
+    .toMatchObject({ values: { sharedGreenReuse: false }, sources: { sharedGreenReuse: 'env' } });
+  for (const bad of ['true', 1, null]) expect(validateVerifySettings({ sharedGreenReuse: bad }).sharedGreenReuse).toBe(false);
+});

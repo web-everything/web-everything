@@ -2,7 +2,7 @@ import { readQueuePlannerBlock } from '../red-team-queue-state.mjs';
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,7 @@ import { recordRedTeamStatus, readRedTeamPublicationHold, redTeamStatusDir } fro
 import { publishStoredRedTeamResult } from '../red-team-withheld-publish.mjs';
 import { redTeamMarker } from '../red-team-gate.mjs';
 import { evaluateRedTeamCheckFact } from '../red-team-check-run.mjs';
+import { redTeamClearProof } from '../drain-queue-safety.mjs';
 
 // The real operator feed is never written from this file: every test either injects a publisher or relies on the
 // test-run guard, and the guard's own tests assert against this stand-in.
@@ -39,7 +40,7 @@ const DRAIN = 'drain-bot';
 const policyClear = (pr, head = HEAD) => ({ author: { login: 'web-everything' },
   body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff.` });
 
-function harness({ changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = false, initial = null, ghView = {} , enqueueFails = false, onView = {}, viewThrows = [], selfLogin = DRAIN, withLock, mutation, inQueue, liveComments, postConflictFinding = () => {}, now, labels = ['ready-to-merge'], queued = false, queueFacts, env = process.env, evidence = { loopPayload: labels.includes('review:accepted') ? { verdict: { verdict: 'accept' } } : null, inFlight: false, recorded: false, scheduled: labels.includes('review:accepted') && !['off', 'false', '0'].includes(env.WE_REVIEW_RED_TEAM) && !['off', 'false', '0'].includes(env.WE_REVIEW_EXTRA_SEATS) }, requestRedTeam, baseTip = () => BASE_TIP, publishNeedsYou, redTeamDeadline, labelProvider, strategyExtra = {} } = {}) {
+function harness({ changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = false, initial = null, ghView = {} , enqueueFails = false, onView = {}, viewThrows = [], selfLogin = DRAIN, withLock, mutation, inQueue, liveComments, postConflictFinding = () => {}, now, labels = ['ready-to-merge'], queued = false, queueFacts, env = process.env, evidence = { loopPayload: labels.includes('review:accepted') ? { verdict: { verdict: 'accept' } } : null, inFlight: false, recorded: false, scheduled: labels.includes('review:accepted') && !['off', 'false', '0'].includes(env.WE_REVIEW_RED_TEAM) && !['off', 'false', '0'].includes(env.WE_REVIEW_EXTRA_SEATS) }, requestRedTeam = null, defaultRequest = false, baseTip = () => BASE_TIP, publishNeedsYou, redTeamDeadline, labelProvider, strategyExtra = {} } = {}) {
   const calls = [];
   const readLive = onView.readLive;
   const logs = [];
@@ -100,7 +101,7 @@ function harness({ changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = f
   const s = createDrainMergeStrategy({
     ...strategyExtra,
     writeFile: strategyExtra.writeFile ?? vi.fn(),
-    dryRun, env, labelProvider, readRedTeamEvidence: strategyExtra.readRedTeamEvidence ?? (() => { if (evidence.readError) throw new Error('evidence unreadable'); return evidence; }), requestRedTeam, publishNeedsYou, redTeamDeadline, isLocalRepo: (r) => r == null || r === LOCAL, localSlug: LOCAL, exec, statePath: '/x/state.json',
+    dryRun, env, labelProvider, readRedTeamEvidence: strategyExtra.readRedTeamEvidence ?? (() => { if (evidence.readError) throw new Error('evidence unreadable'); return evidence; }), requestRedTeam: defaultRequest ? undefined : requestRedTeam, publishNeedsYou, redTeamDeadline, isLocalRepo: (r) => r == null || r === LOCAL, localSlug: LOCAL, exec, statePath: '/x/state.json',
     cancelObsoleteRuns: () => {}, batching: { gate: () => ({ admit: true }), observe: () => ({}) },
     postConflictFinding, ...(now ? { now } : {}), resolved: policyOf(strategy), log: { write: (l) => logs.push(l) }, readFile, writeState, ...(withLock ? { withLock } : {}),
   });
@@ -113,6 +114,28 @@ const MERGED = { state: 'MERGED', mergedAt: '2026-10-09T22:00:00Z', mergeCommit:
 const stampedBy = (login) => [{ author: { login }, body: buildClearanceComment(HEAD) }];
 
 describe('enqueue delegates red-team verdicts to merge-gate', () => {
+  it.each([true, false])('E4 send-back fix pushes a new head with an old-head red-team success and no run on the new head, so admission is deferred red-team-pending, not merged (pending label=%s)', withLabel => {
+    const root = mkdtempSync(join(tmpdir(), 'e4-drain-'));
+    try {
+      writeFileSync(join(root, 'preferences.json'), '{}');
+      const OLD = 'd'.repeat(40), gateApp = 4242, pr = 7490;
+      const comments = [policyClear(pr, OLD)];
+      expect(redTeamClearProof({ comments, pr, head: OLD })).toMatchObject({ ok: true });
+      expect(redTeamClearProof({ comments, pr, head: HEAD })).toMatchObject({ ok: false });
+      const checkRuns = [{ id: 1, name: 'red-team', head_sha: OLD, external_id: `${LOCAL}#${pr}`,
+        app: { id: gateApp }, status: 'completed', conclusion: 'success' }];
+      const readRedTeamCheck = vi.fn(() => evaluateRedTeamCheckFact({ repo: LOCAL, pr, headSha: HEAD, appId: gateApp, checkRuns }));
+      const h = harness({ strategy: 'github-merge-queue', labels: ['ready-to-merge', 'review:accepted'],
+        now: () => Date.parse('2026-11-26T22:17:00Z'), liveComments: comments,
+        env: { WE_UNDER_TEST: '1', WE_RED_TEAM_GATE_SOURCE: 'check-run', WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') },
+        strategyExtra: { cwd: root, primary: null, cardGroupHold: () => null, readGrantScope: () => null,
+          readRedTeamEvidence: () => ({ scheduled: false, inFlight: false }), readRedTeamCheck },
+        onView: { readLive: () => ({ headRefOid: HEAD, labels: ['ready-to-merge', 'review:accepted', ...(withLabel ? ['red-team:pending'] : [])] }) } });
+      expect(h.s.enqueue({ num: pr }, HEAD)).toMatchObject({ enqueued: false, deferred: true, kind: 'red-team-pending' });
+      expect(h.calls.some(call => call.some(arg => String(arg).includes('enqueuePullRequest')))).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it.each([true, false])('check-run refuses a newer pending round after initial success (fresh pending label=%s)', withLabel => {
     const appId = 5037855;
     const runs = [{ id: 1, name: 'red-team', head_sha: HEAD, external_id: `${LOCAL}#5283`, app: { id: appId }, status: 'completed', conclusion: 'success' }];
@@ -135,6 +158,34 @@ describe('enqueue delegates red-team verdicts to merge-gate', () => {
     expect(liveReads).toBe(2);
     expect(readRedTeamCheck).toHaveBeenCalledTimes(withLabel ? 1 : 2);
     expect(readRedTeamEvidence).toHaveBeenCalledTimes(1);
+    expect(h.calls.some(call => call.some(arg => String(arg).includes('enqueuePullRequest')))).toBe(false);
+  });
+
+  it.each([true, false])('eligible PR pushes a new head with no red-team check run on it, so admission returns deferred red-team-pending (pending label=%s)', withLabel => {
+    const gateApp = 4242;
+    const OLD = 'd'.repeat(40);
+    const runs = [{ id: 1, name: 'red-team', head_sha: OLD, external_id: `${LOCAL}#5283`, app: { id: gateApp }, status: 'completed', conclusion: 'success' }];
+    const readRedTeamEvidence = vi.fn(() => ({ scheduled: false, inFlight: false }));
+    const readRedTeamCheck = vi.fn(() => evaluateRedTeamCheckFact({ repo: LOCAL, pr: 5283, headSha: HEAD, appId: gateApp, checkRuns: runs }));
+    const h = harness({ strategy: 'github-merge-queue', labels: ['ready-to-merge', 'review:accepted'],
+      env: { WE_UNDER_TEST: '1', WE_RED_TEAM_GATE_SOURCE: 'check-run' },
+      strategyExtra: { readRedTeamEvidence, readRedTeamCheck },
+      onView: { readLive: () => ({ headRefOid: HEAD, labels: ['ready-to-merge', 'review:accepted', ...(withLabel ? ['red-team:pending'] : [])] }) } });
+    expect(h.s.enqueue({ num: 5283 }, HEAD)).toMatchObject({ enqueued: false, deferred: true, kind: 'red-team-pending' });
+    expect(h.calls.some(call => call.some(arg => String(arg).includes('enqueuePullRequest')))).toBe(false);
+  });
+
+  it.each([true, false])('E3 send-back fix pushes a new head with no red-team check run, so admission is deferred, not merged (pending label=%s)', withLabel => {
+    const gateApp = 4242;
+    const OLD = 'd'.repeat(40);
+    const runs = [{ id: 1, name: 'red-team', head_sha: OLD, external_id: `${LOCAL}#5283`, app: { id: gateApp }, status: 'completed', conclusion: 'success' }];
+    const readRedTeamEvidence = vi.fn(() => ({ scheduled: false, inFlight: false }));
+    const readRedTeamCheck = vi.fn(() => evaluateRedTeamCheckFact({ repo: LOCAL, pr: 5283, headSha: HEAD, appId: gateApp, checkRuns: runs }));
+    const h = harness({ strategy: 'github-merge-queue', labels: ['ready-to-merge', 'review:changes'],
+      env: { WE_UNDER_TEST: '1', WE_RED_TEAM_GATE_SOURCE: 'check-run' },
+      strategyExtra: { readRedTeamEvidence, readRedTeamCheck },
+      onView: { readLive: () => ({ headRefOid: HEAD, labels: ['ready-to-merge', 'review:changes', 'review-round:1', ...(withLabel ? ['red-team:pending'] : [])] }) } });
+    expect(h.s.enqueue({ num: 5283 }, HEAD)).toMatchObject({ enqueued: false, deferred: true });
     expect(h.calls.some(call => call.some(arg => String(arg).includes('enqueuePullRequest')))).toBe(false);
   });
 
@@ -177,6 +228,45 @@ describe('enqueue delegates red-team verdicts to merge-gate', () => {
     expect(Object.keys(current.state().redTeamRequestAttempts['cwd#5283']).sort()).toEqual([HEAD, otherHead].sort());
   });
 
+  it('default strategy wiring requests a red-team round once per head', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-skip-'));
+    const file = join(dir, 'queue.json');
+    const inbox = () => readdirSync(join(dir, 'red-team-reprobe-requests')).filter(n => n.endsWith('.req'));
+    const queueText = JSON.stringify([{ key: `${LOCAL}#5283`, repo: LOCAL, pr: 5283, head: HEAD, enqueuedAt: 1, attempts: 0,
+      blocked: 'planner-skip', blockedReason: 'later verdict supersedes acceptance', lastProbeTurn: 1 }]);
+    writeFileSync(file, queueText);
+    const clock = { t: 1000 };
+    const env = { WE_UNDER_TEST: '1', WE_RED_TEAM_GATE_SOURCE: 'check-run', WE_DRAIN_RED_TEAM_PENDING_MAX_MIN: '1', WE_RED_TEAM_QUEUE_FILE: file };
+    const options = { strategy: 'github-merge-queue', env, now: () => clock.t, labels: ['ready-to-merge', 'review:accepted'], defaultRequest: true,
+      strategyExtra: { readRedTeamCheck: () => ({ ok: false, reason: 'no red-team check run on head' }) } };
+    try {
+      const h = harness(options); // no requestRedTeam supplied: the default wiring must act
+      h.s.enqueue({ num: 5283 }, HEAD);
+      expect(existsSync(join(dir, 'red-team-reprobe-requests'))).toBe(false); // not overdue yet
+      clock.t += 60_001;
+      h.s.enqueue({ num: 5283 }, HEAD);
+      expect(inbox()).toHaveLength(1);
+      expect(readFileSync(file, 'utf8')).toBe(queueText); // the drain never writes the queue file
+      // a fresh drain state (restart / other gate source ledger) is deduped by the shared inbox ledger
+      const fresh = harness(options);
+      fresh.s.enqueue({ num: 5283 }, HEAD); clock.t += 60_001; fresh.s.enqueue({ num: 5283 }, HEAD);
+      expect(inbox()).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('an explicit hold policy never spends a red-team request', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-hold-'));
+    const file = join(dir, 'queue.json');
+    const clock = { t: 1000 };
+    const env = { WE_UNDER_TEST: '1', WE_RED_TEAM_GATE_SOURCE: 'check-run', WE_DRAIN_RED_TEAM_PENDING_MAX_MIN: '1', WE_RED_TEAM_QUEUE_FILE: file,
+      WE_RED_TEAM_DEADLINE_ACTION: 'hold' };
+    try {
+      const h = harness({ strategy: 'github-merge-queue', env, now: () => clock.t, labels: ['ready-to-merge', 'review:accepted'], defaultRequest: true,
+        strategyExtra: { readRedTeamCheck: () => ({ ok: false, reason: 'no red-team check run on head' }) } });
+      h.s.enqueue({ num: 5283 }, HEAD); clock.t += 60_001; h.s.enqueue({ num: 5283 }, HEAD);
+      expect(existsSync(join(dir, 'red-team-reprobe-requests'))).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it.each(['both', 'drain-scan', 'check-run'])('reads live evidence but leaves pending waits to check-run in mode %s', source => {
     const readRedTeamEvidence = vi.fn(() => ({ scheduled: true, inFlight: true }));
     const h = harness({ strategy: 'github-merge-queue', labels: ['ready-to-merge', 'review:accepted'],
@@ -468,6 +558,27 @@ describe('drain merge strategy — drain-direct (default) is unchanged', () => {
 });
 
 describe('drain merge strategy — github-merge-queue', () => {
+  it.each(['head-failed','unknown','missing','invalid','throws','null'])(
+    'forwards the fresh same-head admission cause fail-closed (%s)', cause => {
+      const root = mkdtempSync(join(tmpdir(),'same-head-boundary-'));
+      try {
+        writeFileSync(join(root,'preferences.json'),'{}');
+        const h = harness({strategy:'github-merge-queue',now:() => 1_800_000_000_000,
+          env:{HOME:root,WE_PLATFORM_PREFERENCES_FILE:join(root,'preferences.json')},
+          strategyExtra:{cwd:root,cardGroupHold:() => null,readGrantScope:() => null}});
+        const sameHeadAdmission = vi.fn(() => {
+          if (cause === 'throws') throw new Error('fixture unreadable admission');
+          if (cause === 'null') return null;
+          return {hold:true,line:'fixture hold',...(cause === 'missing' ? {} : {cause:cause === 'invalid' ? 'HEAD-FAILED' : cause})};
+        });
+        const result = h.s.enqueue({num:42},HEAD,{comments:[],sameHeadAdmission});
+        expect(result).toMatchObject({enqueued:false,kind:'mq-same-head-failed'});
+        expect(result.cause).toBe(cause === 'head-failed' ? 'head-failed' : 'unknown');
+        expect(sameHeadAdmission).toHaveBeenCalledTimes(1);
+        expect(h.calls.some(call => call.some(arg => String(arg).includes('enqueuePullRequest')))).toBe(false);
+        expect(h.state()).toBeNull();
+      } finally { rmSync(root,{recursive:true,force:true}); }
+    });
   it('a fresh same-head admission hold records no enqueue success or retry backoff', () => {
     const h = harness({ strategy: 'github-merge-queue' });
     const reason = `mq-same-head-failed: #42 head ${HEAD} — failed_checks`;

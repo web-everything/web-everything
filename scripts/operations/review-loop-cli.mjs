@@ -57,8 +57,8 @@
  */
 
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readdirSync, readFileSync, existsSync, mkdirSync, fstatSync, openSync, writeSync, closeSync, constants as fsConstants } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -472,7 +472,7 @@ function chooseSecuritySeatResult(argv, { enabled = true, store = null, readChan
   if (!Number.isInteger(pr) || pr <= 0) return { securitySeat: true, reason: 'no --pr — full roster' };
   let files;
   try { files = readChangedFiles({ pr, repo }); } catch (e) {
-    return { securitySeat: true, reason: `touch-set unreadable (${String(e?.message ?? e).slice(0, 200)}) — full roster` };
+    return { securitySeat: true, reason: `touch-set unreadable (${describeErrorClass('touch-set', e)}) — full roster` };
   }
   if (!Array.isArray(files) || files.length >= TOUCH_SET_FILE_CAP) {
     return { securitySeat: true, reason: `touch-set ${Array.isArray(files) ? `has ${files.length} file(s), may be truncated` : 'unreadable'} — full roster` };
@@ -568,11 +568,109 @@ function defaultReadResumePr(input) {
   return createReviewPassPrReader()(input);
 }
 
+/**
+ * REVIEW-CLI-ERROR-CLASS: output never carries a raw error message (a probe leaked a Bearer token that way).
+ * Every catch maps the error to ONE class from this fixed list; anything unmatched is `unknown` (loud, never
+ * allow: callers park / refuse on any class). The full text goes only to a 0600 local debug log.
+ */
+export const ERROR_CLASSES = Object.freeze(['auth', 'network', 'rate-limit', 'not-found', 'parse', 'unknown']);
+const ERROR_CLASS_PATTERNS = [
+  ['rate-limit', /rate.?limit|\b429\b|too many requests/i],
+  ['auth', /\b401\b|\b403\b|unauthori[sz]ed|forbidden|bearer|authorization|credential|bad token/i],
+  ['not-found', /\b404\b|not found|ENOENT/i],
+  ['network', /ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network|timed? ?out|\b50[234]\b/i],
+  ['parse', /JSON|unexpected token|parse error|SyntaxError/i],
+];
+export function classifyErrorClass(error) {
+  let text = '';
+  try { text = typeof error === 'string' ? '' : `${error?.name ?? ''} ${error?.code ?? ''} ${error?.message ?? ''}`; } catch { text = ''; } // error-class-allowed
+  for (const [cls, re] of ERROR_CLASS_PATTERNS) if (re.test(text)) return cls;
+  return 'unknown';
+}
+export function errorDebugLogPath(env = process.env) {
+  return env.REVIEW_LOOP_CLI_DEBUG_LOG || join(env.HOME || '.', '.claude', 'review-loop-cli-debug.log');
+}
+// @test-only-export-ok: inject descriptor operations without mocking the worker's guarded node:fs module.
+export function writeErrorDebugLog(site, error, env = process.env, io = {}) {
+  const ops = { mkdirSync, openSync, fstatSync, writeSync, closeSync,
+    getuid: () => typeof process.getuid === 'function' ? process.getuid() : null,
+    now: () => new Date().toISOString(), ...io };
+  let fd = null;
+  let reason = 'debug-log-open-refused';
+  let result;
+  try {
+    const path = errorDebugLogPath(env);
+    ops.mkdirSync(dirname(path), { recursive: true });
+    if (!Number.isInteger(fsConstants.O_NOFOLLOW) || fsConstants.O_NOFOLLOW === 0) throw new Error('no no-follow open');
+    // One atomic open, then validate THAT descriptor immediately before writing. NONBLOCK also refuses a
+    // substituted FIFO without waiting for a reader. No path pre-check can authorize a later open.
+    fd = ops.openSync(path, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT
+      | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK, 0o600);
+    if (!Number.isInteger(fd) || fd < 0) throw new Error('invalid debug descriptor');
+    reason = 'debug-log-metadata-refused';
+    const opened = ops.fstatSync(fd);
+    const uid = ops.getuid();
+    if (opened?.isFile() !== true || !Number.isInteger(opened.mode) || (opened.mode & 0o077) !== 0
+      || !Number.isInteger(uid) || uid < 0 || opened.uid !== uid) throw new Error('unsafe debug descriptor');
+    reason = 'debug-log-write-refused';
+    const detail = String(error?.stack ?? error?.message ?? error); // error-class-allowed
+    const record = `${ops.now()} ${site} ${detail}\n`
+      + (error?.stdout != null ? `stdout: ${String(error.stdout)}\n` : '')
+      + (error?.stderr != null ? `stderr: ${String(error.stderr)}\n` : '');
+    const written = ops.writeSync(fd, record);
+    result = written === Buffer.byteLength(record) ? { ok: true } : { ok: false, reason };
+  } catch { result = { ok: false, reason }; }
+  finally {
+    if (Number.isInteger(fd) && fd >= 0) {
+      try { ops.closeSync(fd); }
+      catch { result = { ok: false, reason: 'debug-log-close-refused' }; }
+    }
+  }
+  return result;
+}
+/** `<site>:<class>` — the only form of an error that may reach output. */
+export function describeErrorClass(site, error, { log = writeErrorDebugLog } = {}) {
+  try { log(site, error); } catch { /* best effort */ }
+  return `${site}:${classifyErrorClass(error)}`;
+}
+/** Class for a non-thrown refusal (file-item exit != 0): its output text is never echoed. */
+function refusalClass(site, lines) {
+  return describeErrorClass(site, new Error((lines ?? []).join(' / ')));
+}
+
+/** Keep the original class even when the private diagnostic cannot be saved. Never echo logging errors. */
+function reviewErrorDiagnostic(site, error, { log = writeErrorDebugLog, correlationId = randomUUID } = {}) {
+  const errorClass = classifyErrorClass(error);
+  const id = correlationId();
+  let debugLog = 'debug-log-write-refused';
+  try {
+    const saved = log(`${site} correlation-id=${id}`, error);
+    const reasons = ['debug-log-open-refused', 'debug-log-metadata-refused', 'debug-log-write-refused', 'debug-log-close-refused'];
+    debugLog = saved?.ok === true ? 'written'
+      : reasons.includes(saved?.reason) ? saved.reason : 'debug-log-status-refused';
+  } catch { /* The original class remains authoritative; the fallback below is operator-visible. */ }
+  return { error: `${site}:${errorClass}`, correlationId: id, debugLog };
+}
+
+function diagnosticLines(diagnostic) {
+  return [`error: ${diagnostic.error}`, `correlation-id: ${diagnostic.correlationId}`,
+    ...(diagnostic.debugLog === 'written' ? []
+      : [`${diagnostic.debugLog}; inspect private debug logging before retrying.`])];
+}
+
+/** Error records may themselves contain raw sink text. Render only the classified diagnostic on failure. */
+function renderReviewOutcome({ outcome, json = false, declaration = null }) {
+  if (!outcome.reviewError) return renderOutcome({ outcome, json, declaration });
+  const payload = { runId: outcome.run.id, op: outcome.run.op, stopped: outcome.stopped, ...outcome.reviewError };
+  return { code: 1, lines: json ? [JSON.stringify(payload, null, 2)] : diagnosticLines(outcome.reviewError) };
+}
+
 /** Executable boundary: report replay refusals and other thrown errors with a nonzero CLI result. */
 export async function runReviewLoopCliOnce(options) {
   try { return await runReviewLoopOnce(options); }
   catch (error) {
-    return { code: 1, lines: [`error: ${String(error?.message ?? error)}`], run: null, stopped: 'refused' };
+    const diagnostic = reviewErrorDiagnostic('error-class', error, options?.diagnostics);
+    return { code: 1, lines: diagnosticLines(diagnostic), run: null, stopped: 'refused' };
   }
 }
 
@@ -620,6 +718,7 @@ export async function runReviewLoopOnce({
   advisorySettings = resolvePostAcceptAdvisorySettings, recordAdvisoryShadow = recordPostAcceptAdvisoryShadow,
   recordAdvisoryLoops = recordPostAcceptAdvisoryLoops, recordAdvisoryRating = recordPostAcceptAdvisoryRating,
   advisoryLog = line => console.error(line),
+  diagnostics, clock = Date.now,
 } = {}) {
   const parsed = parseOperationArgv(declaration, argv);
   const requiresCleanReferrals = acceptPolicy.value.unattendedAcceptRequiresCleanReferrals;
@@ -637,7 +736,7 @@ export async function runReviewLoopOnce({
       const live = unattendedAcceptableVerdict(run?.verdict, { roundCards }) ? readAcceptancePr(run.input) : {};
       return unattendedAcceptHold({ ...run.input, verdict: run.verdict, ...live, head: live.headRefOid,
         expectedHead: run.findings?.read?.netBasis?.rev, roundCards, cardReadable });
-    } catch (error) { return `live referrals unavailable: ${error.message}`; }
+    } catch (error) { return `live referrals unavailable: ${describeErrorClass('live-referrals', error)}`; }
   };
   const drive = (o) => {
     const guardedConfirm = (pending, current) => {
@@ -648,8 +747,14 @@ export async function runReviewLoopOnce({
     // is reported on the outcome (`acceptHeld`), so a filing branch never claims an accept that did not happen.
     const acceptHeld = o.resume?.value === 'accept' ? acceptHold(o.run, { filed: true }) : null;
     const resume = acceptHeld ? null : o.resume;
-    return driveRun({ ...o, resume, autoConfirm: guardedConfirm, parallelJudges, seatLanes })
+    return driveRun({ ...o, resume, autoConfirm: guardedConfirm, parallelJudges, seatLanes, clock })
       .then(async (out) => {
+        if (out.error != null) {
+          // Classify at the producer before telemetry, rendering, or either filing/accept continuation.
+          const stopped = ['effect-halted', 'effect-refused', 'step-refused', 'juror-timeout'].includes(out.stopped)
+            ? out.stopped : 'refused';
+          return { ...out, stopped, reviewError: reviewErrorDiagnostic('drive-run', out.error, diagnostics) };
+        }
         if (out?.run) {
           try {
             const resolved = advisorySettings({ log: advisoryLog });
@@ -671,7 +776,7 @@ export async function runReviewLoopOnce({
                 decision: postAcceptAdvisoryDecision({ verdict: out.run.verdict, mode: settings.value.mode, invalid: settings.invalid }) });
             }
           } catch (error) {
-            try { advisoryLog(`post-accept-advisory-shadow-miss: ${String(error?.message ?? error).replace(/[\x00-\x1f\x7f]/g, ' ')}; live review unaffected`); } catch { /* telemetry */ }
+            try { advisoryLog(`post-accept-advisory-shadow-miss: ${describeErrorClass('advisory-shadow', error)}; live review unaffected`); } catch { /* telemetry */ }
           }
         }
         return acceptHeld && out?.stopped === 'confirm' ? { ...out, acceptHeld } : out;
@@ -880,7 +985,8 @@ export async function runReviewLoopOnce({
     const outcome = { run, stopped: 'effect-halted', applied: [], error: new Error(
       `effect ${unresolvedAdvisory.key} (${unresolvedAdvisory.type}) has an UNKNOWN outcome; `
       + 'it is not idempotent and cannot be replayed. Resolve the saved effect outcome by hand first.') };
-    return { ...renderOutcome({ outcome, json: parsed.control.json, declaration }), run, stopped: outcome.stopped };
+    outcome.reviewError = reviewErrorDiagnostic('drive-run', outcome.error, diagnostics);
+    return { ...renderReviewOutcome({ outcome, json: parsed.control.json, declaration }), run, stopped: outcome.stopped };
   }
 
   // THE ONE LINE THIS FILE ADDS TO THE DRIVE CALL: an UNATTENDED policy, and `attemptedBy: 'agent'` so a
@@ -890,10 +996,18 @@ export async function runReviewLoopOnce({
     run, registry, store, sinks, judge: activeJudge, resume, autoConfirm, attemptedBy: 'agent',
   });
 
+  if (outcome.stopped === 'juror-timeout') {
+    const seat = outcome.run.seatTimeouts.findLast(s => s.step === outcome.run.pending?.step);
+    const { lens, provider, model, head, timeoutMs, wallMs } = seat;
+    const payload = { stopped: 'juror-timeout', runId: outcome.run.id, lens, provider, model, head, timeoutMs, wallMs,
+      ...outcome.reviewError };
+    return { code: 1, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, ...payload };
+  }
+
   if (outcome.stopped === 'confirm') {
     const hold = acceptHold(outcome.run);
     if (hold) {
-      const rendered = renderOutcome({ outcome, json: parsed.control.json, declaration });
+      const rendered = renderReviewOutcome({ outcome, json: parsed.control.json, declaration });
       return { ...rendered, lines: parsed.control.json ? rendered.lines
         : [...rendered.lines, `Unattended accept parked: ${hold}.`], run: outcome.run, stopped: outcome.stopped };
     }
@@ -930,9 +1044,8 @@ export async function runReviewLoopOnce({
           ? buildPreventionFilingInput({ repo, pr, head, findings: prior.uncovered })
           : filingInput;
         const filed = await fileItem(toFile);
-        const out = (filed?.lines ?? []).join(' / ');
         if (filed?.code !== 0) {
-          filingError = `file-item refused: ${out}`;
+          filingError = refusalClass('filing-refused', filed?.lines);
         } else {
           // The card IS filed (exit 0) — so an unreadable stdout (a Node warning line before the JSON, or no JSON
           // at all) must never crash the loop, and must never re-park either (PR #2767 advisory).
@@ -940,11 +1053,11 @@ export async function runReviewLoopOnce({
         }
       }
     } catch (e) {
-      filingError = String(e?.message ?? e);
+      filingError = describeErrorClass('filing-failed', e);
     }
 
     if (filingError) {
-      const rendered = renderOutcome({ outcome, json: parsed.control.json, declaration });
+      const rendered = renderReviewOutcome({ outcome, json: parsed.control.json, declaration });
       if (parsed.control.json) {
         const payload = { ...JSON.parse(rendered.lines[0]), preventionFilingError: filingError };
         return { code: 1, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, stopped: outcome.stopped };
@@ -976,7 +1089,7 @@ export async function runReviewLoopOnce({
     const acceptedOutcome = await drive({
       run: outcome.run, registry, store, sinks, judge: activeJudge, resume: acceptResume, autoConfirm, attemptedBy: 'agent',
     });
-    const rendered = renderOutcome({ outcome: acceptedOutcome, json: parsed.control.json, declaration });
+    const rendered = renderReviewOutcome({ outcome: acceptedOutcome, json: parsed.control.json, declaration });
     if (parsed.control.json) {
       const payload = {
         ...JSON.parse(rendered.lines[0]),
@@ -1032,14 +1145,14 @@ export async function runReviewLoopOnce({
           ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op: declaration.name, nowMs: Date.parse(now()) }));
       if (!alreadyFiled) {
         const filed = await fileItem(filingInput);
-        if (filed?.code !== 0) filingError = `file-item refused: ${(filed?.lines ?? []).join(' / ')}`;
+        if (filed?.code !== 0) filingError = refusalClass('filing-refused', filed?.lines);
         else filedPayload = parseFiledPayload(filed.lines);
       }
     } catch (e) {
-      filingError = String(e?.message ?? e);
+      filingError = describeErrorClass('filing-failed', e);
     }
     if (filingError) {
-      const rendered = renderOutcome({ outcome, json: parsed.control.json, declaration });
+      const rendered = renderReviewOutcome({ outcome, json: parsed.control.json, declaration });
       if (parsed.control.json) {
         const payload = { ...JSON.parse(rendered.lines[0]), roundCardsFilingError: filingError };
         return { code: 1, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, stopped: outcome.stopped };
@@ -1068,7 +1181,7 @@ export async function runReviewLoopOnce({
       run: accepting, registry, store, sinks, judge: activeJudge, resume: { step: outcome.run.pending.step, value: 'accept' },
       autoConfirm, attemptedBy: 'agent',
     });
-    const rendered = renderOutcome({ outcome: acceptedOutcome, json: parsed.control.json, declaration });
+    const rendered = renderReviewOutcome({ outcome: acceptedOutcome, json: parsed.control.json, declaration });
     const summaryLine = `round-cards: ${repo}#${pr} round ${decision.round ?? '?'} (${decision.rule}${decision.k ? `, K=${decision.k}` : ''}): `
       + `${acceptedOutcome.acceptHeld ? 'NOT accepted' : 'accepted'}; ${decision.cards.length} finding(s) carded → ${where}`
       + `${alreadyFiled ? ' (already filed)' : ''}`;
@@ -1110,7 +1223,7 @@ export async function runReviewLoopOnce({
       // so the worst this costs is a human finding out later than they might have, never a wrongly-recorded
       // accept. Reported loudly rather than swallowed, because "the notification silently never went out" is
       // exactly the failure mode this branch exists to avoid.
-      filingError = String(e?.message ?? e);
+      filingError = describeErrorClass('filing-failed', e);
     }
 
     if (parsed.control.json) {
@@ -1164,7 +1277,7 @@ export async function runReviewLoopOnce({
         // NEITHER FAILURE UN-DOES THE ACCEPT — it already recorded. The worst this costs is a human finding
         // out about this one unfiled guard later than they might have; reported loudly rather than swallowed,
         // same posture as the queued-accept branch's own filing failure.
-        buildOrFileErrors.push(String(e?.message ?? e));
+        buildOrFileErrors.push(describeErrorClass('filing-failed', e));
       }
     }
     const filingError = buildOrFileErrors.length ? buildOrFileErrors.join('; ') : null;
@@ -1186,7 +1299,7 @@ export async function runReviewLoopOnce({
       };
       return { code: filingError ? 1 : baseCode, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, stopped: outcome.stopped };
     }
-    const rendered = renderOutcome({ outcome, json: false, declaration });
+    const rendered = renderReviewOutcome({ outcome, json: false, declaration });
     return {
       code: filingError ? 1 : rendered.code,
       lines: [
@@ -1202,7 +1315,7 @@ export async function runReviewLoopOnce({
     };
   }
 
-  const rendered = renderOutcome({ outcome, json: parsed.control.json, declaration });
+  const rendered = renderReviewOutcome({ outcome, json: parsed.control.json, declaration });
   // THE LOOP STATUS, NAMED IN WORDS, on a stop this file did not special-case (a bounce that landed, a stop
   // exhausted at the cap, an ordinary human-addressed park). `--json` already carries `run.verdict.loop`
   // inside the printed `verdict` field (via `outcomePayload`, which `renderOutcome` calls); this adds nothing

@@ -393,7 +393,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
         flushTimeouts: async () => { calls.push('timeouts'); return []; },
         pollAttempts: () => [],
         reconcile: () => ({ dispatch: [
-          ...(!timeoutOnly ? [{ kind: 'ci-heal', prNumber: 50, headRefName: 'lane/x' }] : []),
+          ...(!timeoutOnly ? [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 50, headRefName: 'lane/x' }] : []),
           { kind: 'ci-timeout-rerun', prNumber: 52, timeoutRetry: { eligible: true, jobs: [{ run: 10, job: 20 }] } },
           { kind: 'fix', prNumber: 51 },
         ], refusals: [] }),
@@ -425,7 +425,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
       recordUnsupported({ repo: 'plateau-app', rows: [{ action: 'fix', prNumber: 9 }], path: unsupportedPath });
       await runReconcileCiHealDispatch({
         root: '/repo', repo: 'plateauapp/plateau-app', unsupportedPath,
-        reconcile: () => ({ dispatch: [{ kind: 'ci-heal', prNumber: 50, headRefName: 'lane/x' }], refusals: [] }),
+        reconcile: () => ({ dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 50, headRefName: 'lane/x' }], refusals: [] }),
         resolveProfile: () => ({ capabilities: { fix: true, ciHeal: false }, lanePoolRepo: '/nonexistent' }),
         checkStaleness: FRESH,
       });
@@ -457,7 +457,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
       const result = await runReconcileCiHealDispatch({
         root: '/repo', repo: slug,
         reconcile: () => ({
-          dispatch: [{ kind: 'ci-heal', prNumber: 202, headRefName: 'lane/some-branch', attempts: 0 }],
+          dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 202, headRefName: 'lane/some-branch', attempts: 0 }],
           refusals: [],
         }),
         resolveWorkUnit: () => ({ itemNum: null, scope: [`${tag === 'pa' ? 'plateau' : 'fui'}:src/x.ts`] }),
@@ -484,7 +484,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
   it('a `held` dispatch answer is reported as a `held` refusal, not thrown or silently dropped', async () => {
     const result = await runReconcileCiHealDispatch({
       root: '/repo', repo: 'plateauapp/plateau-app',
-      reconcile: () => ({ dispatch: [{ kind: 'ci-heal', prNumber: 50, headRefName: 'lane/x' }], refusals: [] }),
+      reconcile: () => ({ dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 50, headRefName: 'lane/x' }], refusals: [] }),
       resolveWorkUnit: () => ({ itemNum: null, scope: [] }),
       pickFreeLanes: () => [3],
       dispatch: async () => ({ held: true, reason: 'pr 50 already has a ci-heal in flight' }),
@@ -499,8 +499,8 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
       root: '/repo', repo: 'plateauapp/plateau-app',
       reconcile: () => ({
         dispatch: [
-          { kind: 'ci-heal', prNumber: 50, headRefName: 'lane/x' },
-          { kind: 'ci-heal', prNumber: 51, headRefName: 'lane/y' },
+          { kind: 'ci-heal', admission: { admitted: true }, prNumber: 50, headRefName: 'lane/x' },
+          { kind: 'ci-heal', admission: { admitted: true }, prNumber: 51, headRefName: 'lane/y' },
         ],
         refusals: [],
       }),
@@ -521,7 +521,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
     const result = await runReconcileCiHealDispatch({
       root: '/repo', repo: 'plateauapp/plateau-app',
       reconcile: () => ({
-        dispatch: [{ kind: 'ci-heal', prNumber: 50, headRefName: 'lane/x' }],
+        dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 50, headRefName: 'lane/x' }],
         refusals: [],
       }),
       resolveWorkUnit: () => ({ itemNum: null, scope: [] }),
@@ -750,6 +750,218 @@ describe('xng7q1p retry reservation and restart soak', () => {
     await dispatchTimeoutRetry(e, { dir, repo: e.repo, now: () => t0,
       effects: { observe, request: () => ({ status: 'ambiguous' }) } });
   }
+  const healPass = (dir, e, options = {}) => runReconcileCiHealDispatch({
+    root: dir, repo: e.repo, checkStaleness: FRESH, now: () => t0 + 40 * 60_000,
+    reconcile: () => ({ dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: e.pr, headRefOid: e.head, headRefName: 'lane/retry' }], refusals: [] }),
+    flushOwed: () => ({}), flushTimeouts: async () => [], pollAttempts: () => [],
+    unsupportedPath: join(dir, 'unsupported'), resolveWorkUnit: () => ({ itemNum: null, scope: [] }),
+    pickFreeLanes: () => [3], salvage: async () => null, currentBuild: () => null,
+    resolveProfile: () => ({ capabilities: { ciHeal: true }, lanePoolRepo: dir }),
+    fixLoop: { killed: () => false, readRows: () => [], append: async () => {} },
+    fixConfig: { maxSessions: 3, windowHours: 6, hold: true },
+    dispatch: async planned => ({ pr: planned.pr, sessionSlug: 'test-heal' }),
+    timeoutHold: args => readTimeoutHold({ ...args, dir }),
+    ...options,
+  });
+  it.each([
+    ['malformed JSON', '{'],
+    ['invalid state structure', JSON.stringify({ version: 1, evidence: {}, requests: {} })],
+  ])('ordinary budget reads fail closed on corrupt timeout state: %s', async (_name, bytes) => harness(async dir => {
+    const e = evidence();
+    writeFileSync(join(dir, `${timeoutKey(e)}.json`), bytes);
+    expect(readTimeoutBudget({ ...e, dir })).toMatchObject({ pending: true,
+      reason: expect.stringContaining('timeout-state-unreadable:') });
+    expect(readTimeoutHold({ ...e, dir })).toMatchObject({ status: 'refused',
+      reason: 'timeout-retry-needs-human', why: expect.stringContaining('timeout-state-unreadable:') });
+    const dispatch = vi.fn(); const expireLost = vi.fn();
+    const out = await healPass(dir, e, { dispatch, expireLost });
+    expect(out.refusals).toContainEqual(expect.objectContaining({ pr: e.pr,
+      kind: 'timeout-retry-needs-human', why: expect.stringContaining('timeout-state-unreadable:') }));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(expireLost).not.toHaveBeenCalled();
+  }));
+  it('the mechanical pass preserves the human refusal kind and diagnostic reason', async () => harness(async dir => {
+    const e = evidence(); const why = 'retired pending request needs your decision';
+    const retryTimeout = vi.fn(async () => ({ status: 'refused', reason: 'timeout-retry-needs-human', why }));
+    const out = await healPass(dir, e, { retryTimeout,
+      reconcile: () => ({ dispatch: [{ kind: 'ci-timeout-rerun', prNumber: e.pr, timeoutRetry: e }], refusals: [] }),
+    });
+    expect(retryTimeout).toHaveBeenCalledTimes(1);
+    expect(out.dispatched).toEqual([]);
+    expect(out.refusals).toEqual([{ pr: e.pr, kind: 'timeout-retry-needs-human', status: 'refused',
+      reason: 'timeout-retry-needs-human', why }]);
+  }));
+  it('ordinary budget reads expose retired pending markers without losing their spent budget', async () => harness(async dir => {
+    const e = evidence();
+    writeFileSync(join(dir, `${timeoutKey(e)}.json`), JSON.stringify({ version: 1, evidence: e,
+      retired: { reason: 'pr-closed' }, requests: [
+        { id: 0, status: 'expired' }, { id: 1, status: 'pending', reservedAt: new Date(t0).toISOString() },
+      ] }));
+    expect(readTimeoutBudget({ ...e, dir })).toMatchObject({ pending: true, confirmed: 1,
+      retired: true, reason: expect.stringContaining('timeout-state-retired:pr-closed') });
+    expect(readTimeoutHold({ ...e, dir })).toMatchObject({ reason: 'timeout-retry-needs-human',
+      why: expect.stringContaining('timeout-state-retired:pr-closed') });
+  }));
+  it('runReconcileCiHealDispatch expires a lost marker, re-reads the hold and dispatches ci-heal', async () => harness(async dir => {
+    const e = evidence(); await reservePending(dir, e);
+    const state = readState(dir, e);
+    state.requests.push(...[1, 2].map(id => ({ id, target: e.jobs[0], status: 'expired' })));
+    writeFileSync(join(dir, `${timeoutKey(e)}.json`), JSON.stringify(state));
+    const plan = planReconcile({ prs: [{ number: e.pr, headRefOid: e.head, headRefName: 'lane/retry',
+      labels: [], comments: [], statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' }],
+      timeoutRetry: e, timeoutRetryBudget: readTimeoutBudget({ ...e, dir }),
+    }], requiredChecks: ['test'], now: t0 + 40 * 60_000 });
+    expect(plan.dispatch.map(row => row.kind)).toEqual(['ci-heal']);
+    const { expireLostPending } = await import('../ci-heal-pr-dispatch.mjs');
+    const timeoutHold = vi.fn(args => readTimeoutHold({ ...args, dir }));
+    const expireLost = vi.fn(args => expireLostPending({ ...args, dir, effects: { observe } }));
+    const out = await healPass(dir, e, { timeoutHold, expireLost, reconcile: () => plan });
+    expect(expireLost).toHaveBeenCalledOnce();
+    expect(timeoutHold).toHaveBeenCalledTimes(2);
+    expect(readState(dir, e).requests[0].status).toBe('expired');
+    expect(out.refusals).toEqual([]);
+    expect(out.dispatched).toEqual([expect.objectContaining({ pr: e.pr })]);
+  }));
+  it.each(['retired-aged-out', 'retired-pr-closed', 'observe-throws', 'unbound', 'job-in-progress', 'legacy-unstamped', 'future-stamp'])
+  ('non-expiring state %s past the deadline emits a needs-human escalation', async variant => harness(async dir => {
+    const e = evidence(); await reservePending(dir, e);
+    const state = readState(dir, e);
+    if (variant.startsWith('retired-')) state.retired = { reason: variant.slice(8) };
+    if (variant === 'legacy-unstamped') delete state.requests[0].reservedAt;
+    if (variant === 'future-stamp') state.requests[0].reservedAt = new Date(t0 + 24 * 3_600_000).toISOString();
+    writeFileSync(join(dir, `${timeoutKey(e)}.json`), JSON.stringify(state));
+    const { expireLostPending } = await import('../ci-heal-pr-dispatch.mjs');
+    const poll = (...args) => {
+      if (variant === 'observe-throws') throw Error('observation unavailable');
+      return { ...observe(...args), ...(variant === 'unbound' ? { runHead: 'other' } : {}),
+        ...(variant === 'job-in-progress' ? { status: 'in_progress' } : {}) };
+    };
+    const out = await healPass(dir, e, { expireLost: args => expireLostPending({ ...args, dir, effects: { observe: poll } }) });
+    expect(out.dispatched).toEqual([]);
+    expect(readState(dir, e).requests[0].status).toBe('pending');
+    expect(out.refusals).toContainEqual(expect.objectContaining({ kind: 'timeout-retry-needs-human', why: expect.stringContaining('needs your decision') }));
+    if (variant === 'observe-throws') expect(out.refusals[0].why).toContain('observation unavailable');
+  }));
+  it.each([
+    ['in-progress', { status: 'in_progress' }], ['queued', { status: 'queued' }], ['newer attempt', { attempt: 2 }],
+    ['unknown attempt', { attempt: undefined }], ['invalid attempt', { attempt: 0 }],
+    ['wrong repo', { repo: 'other/repo' }], ['moved PR head', { head: 'other' }], ['wrong run head', { runHead: 'other' }],
+    ['wrong run', { run: 11 }], ['wrong job', { job: 21 }], ['wrong job run', { jobRun: 11 }], ['closed PR', { open: false }],
+  ])('expireLostPending preserves pending on %s evidence', async (_name, over) => harness(async dir => {
+    const e = evidence(); await reservePending(dir, e);
+    const { expireLostPending } = await import('../ci-heal-pr-dispatch.mjs');
+    expect(await expireLostPending({ ...e, dir, now: () => t0 + 40 * 60_000,
+      effects: { observe: (...args) => ({ ...observe(...args), ...over }) } })).toBe(0);
+    expect(readState(dir, e).requests[0].status).toBe('pending');
+  }));
+  it.each(['observe-throws', 'unbound', 'running', 'unknown-attempt', 'retired'])
+  ('mechanical retry also escalates an old %s pending marker without sending a request', async variant => harness(async dir => {
+    const e = evidence(); await reservePending(dir, e);
+    if (variant === 'retired') {
+      const state = readState(dir, e); state.retired = { reason: 'aged-out' };
+      writeFileSync(join(dir, `${timeoutKey(e)}.json`), JSON.stringify(state));
+    }
+    const request = vi.fn();
+    const poll = (...args) => {
+      if (variant === 'observe-throws') throw Error('unavailable');
+      return { ...observe(...args), ...(variant === 'unbound' ? { runHead: 'other' } : {}),
+        ...(variant === 'running' ? { status: 'in_progress' } : {}),
+        ...(variant === 'unknown-attempt' ? { attempt: undefined } : {}) };
+    };
+    expect(await dispatchTimeoutRetry(e, { dir, repo: e.repo, now: () => t0 + 40 * 60_000, effects: { observe: poll, request } }))
+      .toMatchObject({ reason: 'timeout-retry-needs-human', why: expect.stringContaining('needs your decision') });
+    expect(readState(dir, e).requests[0].status).toBe('pending');
+    expect(request).not.toHaveBeenCalled();
+  }));
+  it('expiry reports corrupt files separately and still expires a valid legacy marker', async () => harness(async dir => {
+    const e = evidence();
+    writeFileSync(join(dir, 'a-corrupt.json'), '{');
+    const path = join(dir, 'z-legacy.json');
+    writeFileSync(path, JSON.stringify({ version: 1, evidence: e, requests: [{ id: 0, target: e.jobs[0],
+      status: 'pending', reservedAt: new Date(t0).toISOString() }] }));
+    const { expireLostPending } = await import('../ci-heal-pr-dispatch.mjs');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await expireLostPending({ ...e, dir, now: () => t0 + 40 * 60_000, effects: { observe } })).toBe(1);
+      expect(JSON.parse(readFileSync(path, 'utf8')).requests[0].status).toBe('expired');
+      expect(errors.mock.calls.flat().join(' ')).toContain('a-corrupt.json');
+    } finally { errors.mockRestore(); }
+  }));
+  it('expiry continues after an observation error and reports it after processing the other legacy marker', async () => harness(async dir => {
+    const e = evidence();
+    const paths = ['a-unknown.json', 'b-lost.json'].map(name => join(dir, name));
+    paths.forEach((path, id) => writeFileSync(path, JSON.stringify({ version: 1, evidence: e, requests: [{
+      id: 0, target: { ...e.jobs[0], job: 20 + id }, status: 'pending', reservedAt: new Date(t0).toISOString(),
+    }] })));
+    const { expireLostPending } = await import('../ci-heal-pr-dispatch.mjs');
+    await expect(expireLostPending({ ...e, dir, now: () => t0 + 40 * 60_000, effects: { observe: (ev, job) => {
+      if (job.job === 20) throw Error('first marker unavailable');
+      return observe(ev, job);
+    } } })).rejects.toThrow('first marker unavailable');
+    expect(paths.map(path => JSON.parse(readFileSync(path, 'utf8')).requests[0].status)).toEqual(['pending', 'expired']);
+  }));
+  it('expiry re-reads under the lock and never demotes a concurrently confirmed request', async () => harness(async dir => {
+    const e = evidence(); await reservePending(dir, e);
+    const { expireLostPending } = await import('../ci-heal-pr-dispatch.mjs');
+    expect(await expireLostPending({ ...e, dir, now: () => t0 + 40 * 60_000, effects: { observe: (...args) => {
+      const state = readState(dir, e); state.requests[0].status = 'confirmed';
+      writeFileSync(join(dir, `${timeoutKey(e)}.json`), JSON.stringify(state));
+      return observe(...args);
+    } } })).toBe(0);
+    expect(readState(dir, e).requests[0].status).toBe('confirmed');
+  }));
+  it.each(['confirmed', 'rejected', 'ambiguous'])('a delayed %s API response cannot overwrite an expired reservation', async status => harness(async dir => {
+    const e = evidence(); const fileFollowup = vi.fn();
+    await dispatchTimeoutRetry(e, { dir, repo: e.repo, now: () => t0, fileFollowup,
+      effects: { observe, request: async () => {
+        const { expireLostPending } = await import('../ci-heal-pr-dispatch.mjs');
+        expect(await expireLostPending({ ...e, dir, now: () => t0 + 40 * 60_000, effects: { observe } })).toBe(1);
+        return { status };
+      } } });
+    expect(readState(dir, e).requests[0].status).toBe('expired');
+    expect(readTimeoutBudget({ ...e, dir })).toMatchObject({ confirmed: 1, expired: 1, pending: false });
+    expect(fileFollowup).not.toHaveBeenCalled();
+  }));
+  it('the dispatcher refuses two expired requests at its own cap without sending another request', async () => harness(async dir => {
+    const e = evidence(); const request = vi.fn(); const fileFollowup = vi.fn();
+    writeFileSync(join(dir, `${timeoutKey(e)}.json`), JSON.stringify({ version: 1, evidence: e,
+      requests: [0, 1].map(id => ({ id, target: e.jobs[0], status: 'expired' })) }));
+    expect(await dispatchTimeoutRetry(e, { dir, repo: e.repo, effects: { observe, request }, fileFollowup }))
+      .toMatchObject({ reason: 'timeout-retries-exhausted' });
+    expect(request).not.toHaveBeenCalled();
+    expect(fileFollowup).not.toHaveBeenCalled();
+  }));
+  // RERUN-PENDING-EXPIRY: a lost pending marker is expired through the one writer, counts toward the cap, and never holds forever.
+  it('a lost pending request (job completed, no new attempt, past the window) is expired and counts toward the cap', async () => harness(async (dir) => {
+    const e = evidence(); await reservePending(dir, e);
+    const opts = { dir, repo: e.repo, effects: { observe, request: () => ({ status: 'ambiguous' }) } };
+    expect(await dispatchTimeoutRetry(e, { ...opts, now: () => t0 + 20 * 60_000 })).toMatchObject({ reason: 'retry-outcome-pending' });
+    expect(readState(dir, e).requests[0].status).toBe('pending');
+    // the evidenced job still running is not proof the request was lost, however old
+    const running = { ...opts, effects: { ...opts.effects, observe: (...a) => ({ ...observe(...a), status: 'in_progress' }) } };
+    expect(await dispatchTimeoutRetry(e, { ...running, now: () => t0 + 90 * 60_000 })).toMatchObject({ reason: 'timeout-retry-needs-human' });
+    expect(await dispatchTimeoutRetry(e, { ...opts, now: () => t0 + 40 * 60_000 })).toMatchObject({ reason: 'retry-expired-replan' });
+    expect(readState(dir, e).requests[0]).toMatchObject({ status: 'expired', expiredReason: expect.any(String) });
+    expect(readTimeoutBudget({ ...e, dir })).toMatchObject({ confirmed: 1, expired: 1, pending: false });
+  }));
+  it('expired spends the cap but never files a card as confirmed during follow-up flushing', async () => harness(async (dir) => {
+    const e = evidence(); await reservePending(dir, e);
+    const path = join(dir, `${timeoutKey(e)}.json`);
+    const state = readState(dir, e); state.requests[0].status = 'expired'; writeFileSync(path, JSON.stringify(state));
+    state.requests.push({ id: 1, target: e.jobs[0], status: 'expired' }); writeFileSync(path, JSON.stringify(state));
+    const fileFollowup = vi.fn();
+    await flushTimeoutFollowups({ dir, repo: e.repo, effects: { observe }, fileFollowup, now: () => t0 });
+    expect(fileFollowup).not.toHaveBeenCalled();
+    expect(readState(dir, e).requests.map((r) => r.status)).toEqual(['expired', 'expired']);
+  }));
+  it('the ci-heal path expires a lost pending marker instead of being wedged by it (exhausted budget)', async () => harness(async (dir) => {
+    const e = evidence(); await reservePending(dir, e);
+    const { expireLostPending } = await import('../ci-heal-pr-dispatch.mjs');
+    const args = { dir, repo: e.repo, pr: e.pr, head: e.head, effects: { observe } };
+    expect(await expireLostPending({ ...args, now: () => t0 + 60_000 })).toBe(0);
+    expect(await expireLostPending({ ...args, now: () => t0 + 40 * 60_000 })).toBe(1);
+    expect(readTimeoutHold({ ...e, dir })).toBeNull();
+  }));
   it('a closed-PR pending reservation stops being polled after one observation', async () => harness(async (dir) => {
     const e = evidence(); await reservePending(dir, e);
     const poll = vi.fn((...args) => ({ ...observe(...args), open: false }));
@@ -792,12 +1004,14 @@ describe('xng7q1p retry reservation and restart soak', () => {
     expect(poll).toHaveBeenCalledTimes(1);
     expect(readState(dir, e)).toMatchObject({ retired: { reason: 'aged-out' }, requests: [{ status: 'pending' }] });
   }));
-  it('a retired state still keeps the heal hold', async () => harness(async (dir) => {
+  it('a retired state keeps the heal hold with an explicit needs-human reason', async () => harness(async (dir) => {
     const e = evidence(); await reservePending(dir, e);
     await flushTimeoutFollowups({ dir, repo: e.repo, now: () => t0,
       effects: { observe: (...args) => ({ ...observe(...args), open: false }) } });
-    expect(readTimeoutHold({ ...e, dir })).toEqual({ status: 'refused', reason: 'retry-outcome-pending' });
-    expect(readTimeoutBudget({ ...e, dir })).toEqual({ confirmed: 0, rejected: 0, pending: true, pendingSince: expect.any(String) });
+    expect(readTimeoutHold({ ...e, dir, now: () => t0 })).toEqual({ status: 'refused', reason: 'timeout-retry-needs-human',
+      why: `PR #${e.pr}: timeout retry needs your decision — timeout-state-retired:pr-closed; no further rerun or heal is safe` });
+    expect(readTimeoutBudget({ ...e, dir })).toEqual({ confirmed: 0, rejected: 0, pending: true,
+      pendingSince: new Date(t0).toISOString(), retired: true, reason: 'timeout-state-retired:pr-closed' });
   }));
   it('confirms the last closed-PR observation and still retries owed filing after retirement', async () => harness(async (dir) => {
     const e = evidence(); await reservePending(dir, e);
@@ -1055,7 +1269,7 @@ describe('CI-heal salvage before agent dispatch', () => {
     expect(scenario.judge(await scenario.run())).toEqual([]);
   });
 
-  const entry = { kind: 'ci-heal', prNumber: 3895, headRefName: 'lane/session-watchdog', headRefOid: 'a'.repeat(40) };
+  const entry = { kind: 'ci-heal', admission: { admitted: true }, prNumber: 3895, headRefName: 'lane/session-watchdog', headRefOid: 'a'.repeat(40) };
   async function exercise(salvage, overrides = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'ci-heal-salvage-dispatch-'));
     const dispatch = vi.fn(() => ({ agentId: 'test' }));
@@ -1358,7 +1572,7 @@ it('preserves oldest-owed order with a deadline and resumes at the exact PR curs
   const touched = [];
   const now = vi.fn(() => time); // launches run concurrently now, so the old serial inEffect interleave no longer applies
   const options = { root: '/repo', checkStaleness: FRESH, now, deadlineAt: 10,
-    reconcile: () => ({ dispatch: [3, 1, 2].map(prNumber => ({ kind: 'ci-heal', prNumber, headRefOid: 'a',
+    reconcile: () => ({ dispatch: [3, 1, 2].map(prNumber => ({ kind: 'ci-heal', admission: { admitted: true }, prNumber, headRefOid: 'a',
       waitingSince: { 3: '2026-10-13T01:00:00Z', 1: '2026-10-13T02:00:00Z', 2: '2026-10-13T03:00:00Z' }[prNumber],
     })), refusals: [] }),
     dispatch: async p => { inEffect = true; time = 11; touched.push(p.pr); await Promise.resolve(); return { pr: p.pr }; },
@@ -1408,7 +1622,7 @@ it('past deadline with a cursor skips every blocking prelude, keeps deferred=[cu
 
 it('past deadline without a cursor skips every blocking prelude (including reconcile), flags deadlineSkipped and starts from the top next pass', async () => {
   const pollAttempts = vi.fn(() => []), flushOwed = vi.fn(() => ({})), flushTimeouts = vi.fn(async () => []);
-  const reconcile = vi.fn(() => ({ dispatch: [42, 43].map(prNumber => ({ kind: 'ci-heal', prNumber })), refusals: [] }));
+  const reconcile = vi.fn(() => ({ dispatch: [42, 43].map(prNumber => ({ kind: 'ci-heal', admission: { admitted: true }, prNumber })), refusals: [] }));
   const dispatch = vi.fn();
   const result = await runReconcileCiHealDispatch({ root: '/repo', checkStaleness: FRESH,
     now: () => 11, deadlineAt: 10, pollAttempts, flushOwed, flushTimeouts, reconcile, dispatch,
@@ -1422,7 +1636,7 @@ it('past deadline without a cursor skips every blocking prelude (including recon
 it('a flush skipped at the deadline runs on the next pass even if still past deadline, with a fresh gate slice for all PRs', async () => {
   resetCiHealFlushDeadlineState();
   const flushOwed = vi.fn(() => ({})), flushTimeouts = vi.fn(async () => []);
-  const reconcile = vi.fn(() => ({ dispatch: [{ kind: 'ci-heal', prNumber: 7, headRefOid: 'a' }, { kind: 'ci-heal', prNumber: 8, headRefOid: 'a' }], refusals: [] }));
+  const reconcile = vi.fn(() => ({ dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 7, headRefOid: 'a' }, { kind: 'ci-heal', admission: { admitted: true }, prNumber: 8, headRefOid: 'a' }], refusals: [] }));
   const dispatch = vi.fn(async p => ({ pr: p.pr }));
   const options = { root: '/repo', checkStaleness: FRESH, now: () => 11, deadlineAt: 10, cursor: 7,
     pollAttempts: () => [], flushOwed, flushTimeouts, reconcile, dispatch, pickFreeLanes: () => [1, 2],
@@ -1444,7 +1658,7 @@ it('ci-heal: a prelude that always overruns the budget still handles all PRs eve
   const handledPrs = [];
   const options = { root: '/repo', checkStaleness: FRESH, now: () => time,
     pollAttempts: () => { time += 1000; return []; }, flushOwed: () => ({}), flushTimeouts: async () => [],
-    reconcile: () => ({ dispatch: [5, 6].map(prNumber => ({ kind: 'ci-heal', prNumber, headRefOid: 'a' })), refusals: [] }),
+    reconcile: () => ({ dispatch: [5, 6].map(prNumber => ({ kind: 'ci-heal', admission: { admitted: true }, prNumber, headRefOid: 'a' })), refusals: [] }),
     dispatch: async p => { handledPrs.push(p.pr); return { pr: p.pr }; }, pickFreeLanes: () => [1, 2],
     resolveWorkUnit: () => ({ itemNum: null, scope: [] }), resolveProfile: () => ({ capabilities: { ciHeal: true } }),
     timeoutHold: () => null, salvage: async () => null, currentBuild: () => null,
@@ -1463,7 +1677,7 @@ it('heals all PRs oldest first when the deadline passes before the loop', async 
   const touched = [];
   let time = 0;
   const options = { root: '/repo', checkStaleness: FRESH, now: () => time, deadlineAt: 10,
-    reconcile: () => ({ dispatch: [1, 2].map(prNumber => ({ kind: 'ci-heal', prNumber, headRefOid: 'a',
+    reconcile: () => ({ dispatch: [1, 2].map(prNumber => ({ kind: 'ci-heal', admission: { admitted: true }, prNumber, headRefOid: 'a',
       waitingSince: `2026-10-13T0${prNumber}:00:00Z` })), refusals: [] }),
     dispatch: async p => { touched.push(p.pr); return { pr: p.pr }; },
     pickFreeLanes: () => [1, 2], resolveWorkUnit: () => ({ itemNum: null, scope: [] }),
@@ -1477,4 +1691,46 @@ it('heals all PRs oldest first when the deadline passes before the loop', async 
     expect(touched).toEqual([1, 2]);
     expect(result).toMatchObject({ handled: 2, deferred: [], nextCursor: null });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+describe('CI-heal dispatcher requires planner admission', () => {
+  async function exercise(entries, overrides = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-heal-admission-'));
+    const dispatch = vi.fn(async planned => ({ pr: planned.pr, lane: planned.lane }));
+    const killed = vi.fn(() => false), salvage = vi.fn(async () => null);
+    const timeoutHold = vi.fn(() => null), expireLost = vi.fn();
+    const tryAdmit = vi.fn(() => ({ admit: true })), queueTryAdmit = vi.fn(() => ({ admit: true }));
+    const resolveWorkUnit = vi.fn(() => ({ itemNum: null, scope: [] }));
+    try {
+      const result = await runReconcileCiHealDispatch({ root: '/repo', checkStaleness: FRESH,
+        reconcile: () => ({ dispatch: entries, refusals: [] }), dispatch,
+        unsupportedPath: join(dir, 'unsupported.json'),
+        resolveProfile: () => ({ capabilities: { ciHeal: true } }), pickFreeLanes: () => [2],
+        resolveWorkUnit, flushOwed: () => ({}), pollAttempts: () => [], flushTimeouts: async () => [],
+        timeoutHold, expireLost, salvage, currentBuild: () => null, queueAdmission: { tryAdmit: queueTryAdmit },
+        dispatchThrottle: { tryAdmit, recheckHost: () => ({ admit: true }) }, ciHealReserve: null,
+        fixLoop: { killed, readRows: () => [], append: vi.fn() }, ...overrides,
+      });
+      return { result, dispatch, killed, salvage, timeoutHold, expireLost, tryAdmit, queueTryAdmit, resolveWorkUnit };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  const entry = (prNumber, admission) => ({ kind: 'ci-heal', prNumber,
+    headRefOid: 'a'.repeat(40), headRefName: `lane/${prNumber}`, ...(admission === undefined ? {} : { admission }) });
+  it('an absent, false or malformed admission record is held x-no-admission before salvage, budget and lane', async () => {
+    const invalid = [undefined, { admitted: false }, null, {}, true, 'true', { admitted: 'true' }, { admitted: 1 }];
+    const out = await exercise(invalid.map((admission, i) => entry(8000 + i, admission)));
+    expect(out.result.dispatched).toEqual([]);
+    expect(out.result.refusals).toEqual(invalid.map((_, i) => expect.objectContaining({ pr: 8000 + i, kind: 'x-no-admission' })));
+    // killed() is the first pre-existing per-entry effect, before expiry, salvage, budgets and lane assignment.
+    for (const spy of [out.killed, out.timeoutHold, out.expireLost, out.salvage, out.tryAdmit, out.queueTryAdmit,
+      out.resolveWorkUnit, out.dispatch]) expect(spy).not.toHaveBeenCalled();
+  });
+  it('an admitted record reaches the injected dispatch', async () => {
+    const out = await exercise([entry(8000), entry(8001, { admitted: true })]);
+    expect(out.result.refusals).toContainEqual(expect.objectContaining({ pr: 8000, kind: 'x-no-admission' }));
+    expect(out.dispatch).toHaveBeenCalledTimes(1);
+    expect(out.dispatch).toHaveBeenCalledWith(expect.objectContaining({ pr: 8001, lane: 2 }), expect.any(Object));
+    expect(out.result.dispatched).toContainEqual(expect.objectContaining({ pr: 8001 }));
+  });
 });

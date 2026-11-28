@@ -1,5 +1,6 @@
 import { parseMqFailureRoute } from '../lib/mq-failure-route.mjs';
 import { admitMqFailureRoute } from './mq-failure-intake.mjs';
+import { admitCiHeal } from './ci-heal-admission.mjs';
 import { ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { reviewStartGate, earlyStartShadow, fastChecksFor, REVIEW_TIMING_DEFAULTS, joinedFixDecision, fixReadiness, FIX_TIMING_DEFAULTS } from '../lib/review-timing.mjs';
 import { runEligibilityShadow, eligibilityShadowDeps, reportShadowError } from './dispatch-eligibility-shadow.mjs';
@@ -114,6 +115,7 @@ import { openOperatorSendBacks, operatorSendBackRuling } from '../lib/operator-s
 import { DEFAULT_FIXER_ESCALATION, pickRung } from '../lib/fixer-escalation-policy.mjs';
 import { takeoverMarkers, takeoverReviewCap, takeoverRung, sameHeadSha } from './fix-takeover.mjs';
 import { AUTO_POLICY_ACTOR, activeReferrals, readOperatorRulings, readReferralRecords, referralRecordState } from '../lib/jury-core.mjs';
+import { LIST_COMMENTS_PAGE_SIZE } from './pr-comments-complete.mjs';
 import { planTakeover, notConvergingText, threadMayBeTruncated, openDefects, gateHoldReason } from './takeover-budget.mjs';
 import { takeoverReviewGrant } from './takeover-review.mjs';
 import { decideReviewChurn } from './review-churn.mjs';
@@ -153,7 +155,7 @@ import {
 import { loadFlakeHoldState, pushedLoadFlakeFixOwedRearm } from './load-flake-hold.mjs';
 import { FIX_BEGIN_MARKER, FIX_END_MARKER } from './fix-procedure.mjs';
 // #3850 — a stand-down answer's structured disposition (close-superseded), executed by the conveyor.
-import { answerDisposition, isCloseSupersededExecuted } from './stand-down-answer-core.mjs';
+import { answerDisposition, isCloseSupersededExecuted, isNoCodeRearmAnswer, noCodeRearmPlan } from './stand-down-answer-core.mjs';
 import { isOperatorAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { reviewSessionSlug } from './review-session-slug.mjs';
 // Both dispatcher wrappers delegate to the pure session-slug module.
@@ -235,7 +237,7 @@ import { loadExternalCheckApps, isExternalAppCheck } from './external-check-apps
 // `fix`, so until the wiring slice (#4703 slice 5) lands, a rejected card batch keeps its in-place `fix` dispatch
 // instead of stalling on an entry nobody acts on. That slice flips this to true.
 export const CARD_BATCH_EXTRACT_WIRED = false;
-export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-timeout-rerun', 'convert-advisory', 'promote-draft', 'restore-review-label', 'close-superseded', 'card-batch-extract']);
+export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-timeout-rerun', 'convert-advisory', 'promote-draft', 'restore-review-label', 'close-superseded', 'card-batch-extract', 'rearm-no-code']);
 
 /**
  * we:scripts/conveyor/reconcile-core.mjs#REFUSAL_KINDS — every reason this pass declines to dispatch. Frozen and
@@ -303,6 +305,8 @@ export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-tim
  *   `scope-bloat` / `ruling-dispute` — see the comments on the list below.
  */
 export const REFUSAL_KINDS = Object.freeze([
+  'review-hold', 'main-red', 'no-failing-check', 'x-merge-gate-unreadable',
+  'no-code-rearm-held', 'no-code-rearm-spent',
   'fix-join-wait',
   'review-ci', 'review-referrals-pending', 'advisory-unreadable',
   'stood-down', 'load-flake-hold', 'load-flake-rearm-owed', 'no-findings', 'cap-exhausted',
@@ -574,6 +578,23 @@ export function staleRequiredBaseRepair({ pr, requiredChecks, defaultBranch }) {
 
 /** How long a requested-but-unobserved CI re-run may be held quietly before it becomes an operator escalation. */
 export const TIMEOUT_RETRY_PENDING_ESCALATE_MS = 30 * 60 * 1000;
+/** A requested re-run needs this long to show up as a live run before "no live run" means the request was lost. */
+export const RERUN_START_GRACE_MS = 3 * 60 * 1000;
+/**
+ * THE one predicate behind every `ci-timeout-rerun-in-flight` hold (complete mediation; RERUN-PENDING-EXPIRY, live we#7431:
+ * a lost pending marker held a PR forever). A pending re-run is in flight only while younger than the window AND, once
+ * past the start grace, a run is live on the head; otherwise it is LOST and the PR re-plans (the dispatcher expires the
+ * marker). An unreadable state or an unstamped marker holds (callers escalate). `liveOnly` asks just "is a run live?".
+ */
+export function rerunInFlight(pr, { budget, requiredChecks, now, liveOnly } = {}) {
+  if (liveOnly) return hasLiveCheck(pr, { requiredChecks, now });
+  if (!budget?.pending) return false;
+  const sinceMs = Date.parse(budget.pendingSince);
+  if (budget.reason || !Number.isFinite(sinceMs) || !(now > 0)) return true;
+  const windowMs = Number(process.env.WE_TIMEOUT_RETRY_PENDING_ESCALATE_MS) || TIMEOUT_RETRY_PENDING_ESCALATE_MS;
+  const age = now - sinceMs;
+  return age < windowMs && (age < RERUN_START_GRACE_MS || hasLiveCheck(pr, { requiredChecks, now }));
+}
 /** Max mechanical re-runs per head for a queued PR GitHub holds BLOCKED on a cancelled required check (PR #4651). */
 export const BLOCKED_CANCELLED_RERUN_CAP = 2;
 
@@ -2401,7 +2422,7 @@ export function planReconcile({
         caps: { fix: effectiveRoundCap, conflictFix: conflictFixCapHere, advisoryFix: advisoryFixCapHere },
       } } : {}),
       ...(operatorBudget ? { operatorFixBudget: operatorBudget } : {}),
-      ...(operatorAnswer ? { operatorAnswer } : {}),
+      ...(operatorAnswer && !isNoCodeRearmAnswer(operatorAnswer) ? { operatorAnswer } : {}),
       // The red-main fix PR (published priority record): every fix / ci-heal row of it routes to Claude
       // (`fix-slot-borrow.mjs#claudeOnlyReason`), never a codex-first executor or a borrowed codex slot.
       ...(mainFixPriority ? { mainFix: true } : {}),
@@ -2473,8 +2494,8 @@ export function planReconcile({
     // marker after comment 100: the rearm count reads low, a stand-down or a spent takeover reads absent — each one
     // fails OPEN. Nothing is decided for this PR on such a view; the reconcile pass's readers re-read the thread in
     // full and mark it (`takeover-budget.mjs#threadMayBeTruncated`), so this fires only on an unvetted snapshot.
-    if (threadMayBeTruncated(pr)) {
-      refuse('thread-truncated', { why: `the comment list has exactly ${pr.comments.length} comments and was not marked complete by its reader — it may be cut, so the markers after it cannot be counted; nothing is decided on this view` });
+    if (pr.commentsComplete !== true && Array.isArray(pr.comments) && pr.comments.length >= LIST_COMMENTS_PAGE_SIZE) {
+      refuse('thread-truncated', { why: `the comment list has ${pr.comments.length} comments and was not marked complete by its reader — it may be cut, so the markers after it cannot be counted; nothing is decided on this view` });
       continue;
     }
     // xilx617 (epic #4075/#3383) — EVERY `cap-exhausted` refusal EXCEPT the `ci-red` one above (which already
@@ -2955,6 +2976,25 @@ export function planReconcile({
       continue;
     }
 
+    const noCode = isNoCodeRearmAnswer(operatorAnswer)
+      ? noCodeRearmPlan({ comments: pr.comments, headRefOid: pr.headRefOid,
+        labels: Array.isArray(pr.labels) ? pr.labels.map(l => typeof l === 'string' ? l : l?.name) : pr.labels })
+      : { state: 'none' };
+    if (noCode.state === 'ready') {
+      dispatch.push({ ...base, kind: 'rearm-no-code', expectHead: pr.headRefOid, answerId: noCode.answerId, why: noCode.why });
+      continue;
+    }
+    if (noCode.state === 'held' || noCode.state === 'spent') {
+      // Only the original window is held. `none` falls through after a new head,
+      // verdict or fix claim. Same-window exits: clear the named hold, repair
+      // unreadable evidence, or post a replacement answer to the named stand-down.
+      const kind = noCode.state === 'held' ? 'no-code-rearm-held' : 'no-code-rearm-spent';
+      refuse(kind, { why: noCode.why, answerId: noCode.answerId });
+      notes.push({ kind, prNumber, answerId: noCode.answerId,
+        text: `PR #${prNumber}: ${noCode.why} (answer ${noCode.answerId ?? 'unknown'}); a fresh answer is needed` });
+      continue;
+    }
+
     // ── `restore-review-label` (LIVE INCIDENT 2026-10-03/04, PR #3830 — an approval-time prevention-card PR) —
     // an OPEN, GREEN, non-draft `lane/*` PR carrying NO `review:*` label (and no `ready-to-merge` landing-gate
     // label either) is in limbo forever: `classifyPr` reads phase `open` ("no hold recorded"), the generic table
@@ -3157,11 +3197,31 @@ export function planReconcile({
     // the re-run. A queued PR GitHub holds BLOCKED whose only red is an infra-cancelled newest-suite run (the evidence
     // reader judges `authoritativeCheckRuns` and refuses while any run is still in flight) gets a mechanical re-run,
     // bounded to {@link BLOCKED_CANCELLED_RERUN_CAP} per head; past the cap it is a surfaced note, never a silent skip.
-    if (!ciRepairOwed && phase === 'queued' && String(pr?.mergeStateStatus ?? '').toUpperCase() === 'BLOCKED'
-        && pr?.timeoutRetry?.eligible && pr.timeoutRetry.infraCancelled
-        && pr.timeoutRetry.head === pr.headRefOid && pr.timeoutRetry.pr === prNumber) {
+    const blockedCancelledRepairOwed = !ciRepairOwed && phase === 'queued' && String(pr?.mergeStateStatus ?? '').toUpperCase() === 'BLOCKED'
+      && pr?.timeoutRetry?.eligible && pr.timeoutRetry.infraCancelled
+      && pr.timeoutRetry.head === pr.headRefOid && pr.timeoutRetry.pr === prNumber;
+    const reviewHoldRed = ciRepairOwed
+      && withPhase.labels.some(l => ['review:human', 'review:pending', 'review:changes', 'review:held-mechanical'].includes(l))
+      && reviewHoldGatesOnlyRed(pr?.statusCheckRollup, requiredChecks);
+    const timeoutRepairOwed = (ciRepairOwed && !reviewHoldRed) || blockedCancelledRepairOwed || (phase === 'queued' && pr?.codeqlFailure);
+    // An old live/unknown run cannot be expired safely. Bound the quiet hold across every retry branch;
+    // a completed lost request still re-plans below so the dispatcher can expire it before escalating.
+    // Pending state only gates CI repair: green checks must retain their review and queued handling.
+    const pendingBudget = pr.timeoutRetryBudget;
+    const pendingAge = now - Date.parse(pendingBudget?.pendingSince);
+    const pendingWindow = Number(process.env.WE_TIMEOUT_RETRY_PENDING_ESCALATE_MS) || TIMEOUT_RETRY_PENDING_ESCALATE_MS;
+    if (timeoutRepairOwed && pendingBudget?.pending && (pendingBudget.reason || !Number.isFinite(pendingAge) || pendingAge < 0 || !(now > 0)
+        || (pendingAge >= pendingWindow && hasLiveCheck(pr, { requiredChecks, now })))) {
+      const why = `PR #${prNumber}: timeout retry needs your decision — ${pendingBudget.reason ?? (!Number.isFinite(pendingAge) || pendingAge < 0 || !(now > 0)
+        ? 'request outcome remains unresolved without a usable timestamp'
+        : 'request unresolved past the pending window and the run is live or the rollup is incomplete')}; no further rerun or heal is safe`;
+      refuse('ci-heal-escalated', { ...withPhase, why });
+      notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
+      continue;
+    }
+    if (blockedCancelledRepairOwed) {
       const budget = pr.timeoutRetryBudget;
-      if (budget?.pending) {
+      if (rerunInFlight(pr, { budget, requiredChecks, now })) {
         refuse('ci-timeout-rerun-in-flight', { ...withPhase,
           why: `PR #${prNumber}: GitHub holds it BLOCKED on a cancelled required check; a re-run was already requested and its result is not observed yet` });
         continue;
@@ -3203,8 +3263,14 @@ export function planReconcile({
           text: `PR #${prNumber}: ci-heal attempts exhausted (${healAttempts}/${ciHealCap}) — auto-heal cannot clear the CodeQL alert the drain is holding this PR for; a person must take it over. Last failure: CodeQL (drain gate)`,
         });
       } else {
+        const admission = admitCiHeal({ reason: 'codeql', codeqlFailure: pr.codeqlFailure });
+        if (!admission.admitted) {
+          refuse(admission.reason, { ...withPhase, why: admission.why });
+          return;
+        }
+        console.error(`ci-heal admission admitted classes=[${admission.classes.join(',')}] basis=${admission.basis}`);
         dispatch.push({
-          ...base, ...withPhase, ...hold, kind: 'ci-heal', reason: 'codeql', attempts: healAttempts, codeql: pr.codeqlFailure, ciHealBudget: healBudget.log,
+          ...base, ...withPhase, ...hold, admission, kind: 'ci-heal', reason: 'codeql', attempts: healAttempts, codeql: pr.codeqlFailure, ciHealBudget: healBudget.log,
           why: `the drain refuses to land this PR because its CodeQL check failed (${(pr.codeqlFailure.alerts ?? []).length} alert(s)), nothing live is working it, and ${healAttempts} of ${ciHealCap} CI-heal attempts are spent`
             + (hold.owedMainRule ? `; test's hand-picked-NNN errors are drain-assigned (${hold.owedMainRule.nums.map(n => `#${n}`).join(', ')}) and must be left alone` : ''),
         });
@@ -3216,9 +3282,6 @@ export function planReconcile({
     }
 
     const heldGates = ciRepairOwed ? splitFailingChecks(pr?.statusCheckRollup, requiredChecks).required : [];
-    const reviewHoldRed = ciRepairOwed
-      && withPhase.labels.some(l => ['review:human', 'review:pending', 'review:changes', 'review:held-mechanical'].includes(l))
-      && reviewHoldGatesOnlyRed(pr?.statusCheckRollup, requiredChecks);
     if (reviewHoldRed) {
       refuse('review-hold-red', { ...withPhase, why: `review daemon owns held gates: ${heldGates.join(', ')}` });
       // An admitted advisory owns a repair next. Keep the existing finding/cap/ruling
@@ -3325,7 +3388,7 @@ export function planReconcile({
             });
           };
           const budget = pr.timeoutRetryBudget;
-          if (budget?.pending) {
+          if (rerunInFlight(pr, { budget, requiredChecks, now })) {
             refuse('ci-timeout-rerun-in-flight', { ...withPhase,
               why: 're-run of the failed required jobs already requested on this head; result not observed yet' });
             foldReview(refusals[refusals.length - 1]);
@@ -3471,21 +3534,12 @@ export function planReconcile({
         }
       }
       const retryBudget = pr.timeoutRetryBudget;
-      if (retryBudget?.pending) {
-        // A re-run this system itself just requested, whose result is not observed yet, is IN FLIGHT, not a
-        // decision for the operator (live, PR #4235 2026-10-07: a re-run reserved at 19:35 escalated at 19:37 as
-        // "needs your decision"). Hold quietly while it is younger than the window; escalate only when it stays
-        // unresolved past it, or when the state itself is unreadable (`reason` set) or carries no timestamp.
+      if (rerunInFlight(pr, { budget: retryBudget, requiredChecks, now })) {
+        // Unsafe old/unknown markers escalated above. A completed lost marker re-plans below;
+        // the dispatcher expires it with bound job evidence before authorizing another write.
         const sinceMs = Date.parse(retryBudget.pendingSince);
-        const windowMs = Number(process.env.WE_TIMEOUT_RETRY_PENDING_ESCALATE_MS) || TIMEOUT_RETRY_PENDING_ESCALATE_MS;
-        if (!retryBudget.reason && Number.isFinite(sinceMs) && now > 0 && now - sinceMs < windowMs) {
-          refuse('ci-timeout-rerun-in-flight', { ...withPhase,
-            why: `PR #${prNumber}: a CI re-run was requested ${Math.round((now - sinceMs) / 1000)}s ago and its result is not observed yet — waiting (escalates to the operator after ${Math.round(windowMs / 60000)} min)` });
-          continue;
-        }
-        const why = `PR #${prNumber}: timeout retry needs your decision — ${retryBudget.reason ?? 'request outcome remains unresolved'}; no further rerun or heal is safe`;
-        refuse('ci-heal-escalated', { ...withPhase, why });
-        notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
+        refuse('ci-timeout-rerun-in-flight', { ...withPhase,
+          why: `PR #${prNumber}: a CI re-run was requested ${Math.round((now - sinceMs) / 1000)}s ago and its result is not observed yet — waiting (treated as lost if no run starts)` });
         continue;
       }
       // xng7q1p: same-head mechanical retries never consume or rewrite heal markers.
@@ -3514,7 +3568,7 @@ export function planReconcile({
       if (staleRerunActive) {
         const staleSpent = retryBudget?.confirmed === undefined ? undefined : retryBudget.confirmed + (retryBudget.rejected ?? 0);
         const staleCap = incompleteFailureInventory ? 1 : staleRetry.jobs.length;
-        if (staleSpent < staleCap && hasLiveCheck(pr, { requiredChecks, now })) {
+        if (staleSpent < staleCap && rerunInFlight(pr, { requiredChecks, now, liveOnly: true })) {
           // The owed re-run is deferred, not skipped: hold (never fall through to a heal that spends heal budget on a
           // head whose fresh result is still on its way) and re-plan next tick.
           refuse('ci-timeout-rerun-in-flight', { ...withPhase,
@@ -3555,7 +3609,7 @@ export function planReconcile({
       }
       if (partialFailureInventory && pr.mainGreenNow?.red !== true && staleRetry?.eligible
           && staleRetry.head === pr.headRefOid && staleRetry.pr === prNumber) {
-        if (hasLiveCheck(pr, { requiredChecks, now })) {
+        if (rerunInFlight(pr, { requiredChecks, now, liveOnly: true })) {
           refuse('ci-timeout-rerun-in-flight', { ...withPhase,
             why: 'another check on this head is still running — the incomplete inventory recovery rerun waits until it completes' + liveWhy(pr, { requiredChecks, now }) });
           continue;
@@ -3612,8 +3666,27 @@ export function planReconcile({
             + ` repair this required-check failure any further; a person must take it over. Last failure: ${lastFailureReason}${reported}`,
         });
       } else {
+        const mainState = mainRedWindows.some(window => window.end == null) ? 'red'
+          : pr.mainGreenNow?.red === false ? 'green' : 'unknown';
+        const admission = admitCiHeal({ reason: 'required', failingRequired: failing.required,
+          rollup: pr.statusCheckRollup, mainState });
+        if (!admission.admitted) {
+          if (pr?.codeqlFailure && (admission.reason === 'main-red' || admission.reason === 'x-merge-gate-unreadable')) {
+            if (admission.reason === 'x-merge-gate-unreadable') notes.push({
+              kind: admission.reason, prNumber, text: `PR #${prNumber}: ${admission.why}`,
+            });
+            planCodeqlHeal(owedMainRuleFact);
+            continue;
+          }
+          refuse(admission.reason, { ...withPhase, why: admission.why });
+          if (admission.reason === 'x-merge-gate-unreadable') notes.push({
+            kind: admission.reason, prNumber, text: `PR #${prNumber}: ${admission.why}`,
+          });
+          continue;
+        }
+        console.error(`ci-heal admission admitted classes=[${admission.classes.join(',')}] basis=${admission.basis}`);
         dispatch.push({
-          ...base, ...withPhase, ...refund, ...healFacts, ...owedMainRuleFact, kind: 'ci-heal', attempts: ciHealAttempts,
+          ...base, ...withPhase, ...refund, ...healFacts, ...owedMainRuleFact, admission, kind: 'ci-heal', attempts: ciHealAttempts,
           ...(timeoutRetryFallback ? { timeoutRetryFallback: pr.timeoutRetry.reason } : {}),
           ...(partialFailureInventory ? { partialFailureInventory: true } : {}),
           ...(fixTiming.joinCiAndReview && readiness.reviewFindings ? { reviewFixAttempts: roundAttempts() } : {}),

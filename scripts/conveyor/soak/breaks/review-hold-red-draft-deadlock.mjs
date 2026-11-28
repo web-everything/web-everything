@@ -80,16 +80,19 @@ export default {
       for (const mode of ['session', 'job']) {
         let spawns = 0;
         const result = dispatchReviewByMode({ mode, pr: pr.number, repo, root: '/daemon', dir,
+          expectedHead: HEAD, io: { liveHead: () => HEAD },
           env: { WE_REVIEW_START_AFTER: 'fast-checks' },
           advisoryCiWaiver: review?.advisoryReview?.ciWaived === true ? { head: review.advisoryReview.head, reason: review.advisoryReview.reason } : null,
           ciGate: args => readReviewCiGate({ ...args, readHead: () => HEAD,
             readRequired: () => ({ source: 'live', checks: requiredChecks }), readChecks: () => completeCheckRows(statusCheckRollup, HEAD) }),
           checkoutExists: () => true, checkStaleness: () => ({ fresh: true, behind: 0 }), stackCheck: () => ({ base: null }),
           readCompletion: () => null, resolveSettingsEnv: () => ({}),
-          readBrief: () => 'review {{PR}}', mintSessionId: () => 'soak-review-hold-advisory',
-          wrapReview: false, sessionCwdFor: () => dir, ensureSessionCwd: path => path,
-          isolateSession: () => ({ worktreeSettings: {} }),
-          spawnAgent: () => { spawns++; return ''; }, spawnJob: () => { spawns++; return null; },
+          ...(mode === 'session' ? {
+            readBrief: () => 'review {{PR}}', mintSessionId: () => 'soak-review-hold-advisory',
+            wrapReview: false, sessionCwdFor: () => dir, ensureSessionCwd: path => path,
+            isolateSession: () => ({ worktreeSettings: {} }),
+            spawnAgent: () => { spawns++; return ''; },
+          } : { spawnJob: () => { spawns++; return null; } }),
         });
         check(spawns === 1 && !result.skipped, `fast-check fallback ${mode}: ${result.skipped ?? 'did not start'}`);
         log?.(`fast-check fallback ${mode}: spawns=${spawns}, skipped=${result.skipped ?? 'none'}\n`);

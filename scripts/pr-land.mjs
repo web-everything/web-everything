@@ -86,7 +86,7 @@ import { publicationTitle, readMainCard } from './operations/machine-pr-title.mj
 import { producerBuildContext, checkpointBuildPr } from './operations/build-pr-authorship.mjs';
 import { execFileSync } from 'node:child_process';
 import { hasClosingKeywordRef } from './lib/commit-message-safety.mjs';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -143,9 +143,12 @@ import { writeAllSync } from './lib/write-all-sync.mjs';
 import { admittedArgv } from './readiness/heavy-admission.mjs'; // xaipsbs — the heal's check:standards waits for a heavy-command slot
 import { ciOnlyDecision, recordCiOnly } from './lib/verify-ci-only.mjs';
 import { resolveCoordinationRoot } from './operations/coordination-root.mjs';
+import { readSharedGreen, resolveMarkerWithShared } from './lib/verify-shared-marker.mjs';
+import { verifyPolicyKey, verifyPolicyInputs, verifySetting, verifySettingSource, initializeVerifierIdentity } from './lib/verify-lane-gate.mjs';
 import { deferredToCiDecision, readDeferredForSha, appendDeferredDisclosure, syncDeferredBody, deferredLabelRefusal } from './lib/lane-verify-deferred.mjs'; // R893 — verify deferred to CI: opens only, never lands (readDeferredForSha also covers a dispatcher-killed verify, PR #6674)
 import { verifyGateDecision, readVerifyMarker, resolveVerifyOptions, readCiCheckRuns, readCiWorkflowRuns, repoSlugFromRemote } from './lib/lane-verify.mjs'; // #2833 — the lane-verification finish-guard: refuse to land a HEAD whose synchronous suite run never finished (or, under --require-verified, was never recorded green). readVerifyMarker/resolveVerifyOptions are the SHARED marker reader + option resolver (findings 2/5) both this gate and verify-lane use, so the two can never drift (readVerifyMarker owns the VERIFY_FILENAME path — no bare JSON.parse of the marker here).
 import { resolveHandoffSettings } from './lib/handoff-settings.mjs'; // the stuck-queued ci.yml window (ciMissingAfterPushMin) for the CI verification source
+import { readApprovalRecord } from './lib/approval-record.mjs'; // AUTH-BOUND-APPROVAL — the head-bound operator approval record replaces the forgeable body line
 import { MAIN_CI_RED_DEFAULTS } from './conveyor/main-ci-red-core.mjs'; // card xu1nixv — a red-main fix PR never opens as a draft
 
 import { laneRelevantChangeSinceForRecord } from './lib/verify-lane-gate.mjs'; // #4296 — keys the finish-guard's marker match to what LANE-RELEVANT files changed since the marker's recorded sha, not the exact commit (a no-op merge of BASE that conflicts only outside the lane's own touch-set must not force a fresh full re-verify).
@@ -354,15 +357,32 @@ export function resolveDraft(_options = {}) {
 }
 
 /** R502 item 2 — does this PR skip the draft step? Fail closed; BOTH conditions are required: an
- *  `Operator-pre-approved: R<id>[+R<id>]` body line AND a non-empty net diff confined to the guard-config
- *  `guardConfigPaths` (read from the BASE branch, scripts/settings/pr-land-ready.json). A marker alone (any diff)
- *  or a guard-config diff alone (no marker) stays a draft. Review still happens (the review label is unchanged) and
+ *  head-bound operator approval record (scripts/lib/approval-record.mjs; the old body line is ignored) AND a
+ *  non-empty net diff confined to the guard-config `guardConfigPaths` (read from the BASE branch,
+ *  scripts/settings/pr-land-ready.json). A record alone (any diff) or a guard-config diff alone stays a draft. Review still happens (the review label is unchanged) and
  *  required CI still gates the merge: this removes only the draft step for operator-ruled entry PRs. */
-export function decideReadyOnOpen({ body = '', changedFiles = [], guardConfigPaths = null } = {}) {
-  const marked = /^Operator-pre-approved:[ \t]*R\d+(?:\+R\d+)*[ \t]*$/m.test(String(body));
+export function decideReadyOnOpen({ approval = null, changedFiles = [], guardConfigPaths = null } = {}) {
+  // The PR body is never read: a body line is forgeable and survives pushes. `approval` is the result of
+  // readApprovalRecord for the exact head (App-authored check run bound to the 40-hex head and a ruling id).
+  const marked = approval?.ok === true && typeof approval.rulingId === 'string' && approval.rulingId !== '';
   const confined = Array.isArray(guardConfigPaths) && guardConfigPaths.length > 0 && Array.isArray(changedFiles) && changedFiles.length > 0
     && changedFiles.every((f) => guardConfigPaths.includes(f));
-  return marked && confined ? { ready: true, why: 'pre-approved-guard-config' } : { ready: false, why: marked ? 'marker-outside-guard-config' : 'not-flagged' };
+  return marked && confined ? { ready: true, why: 'pre-approved-guard-config' } : { ready: false, why: marked ? 'approval-outside-guard-config' : 'not-flagged' };
+}
+
+/** Acquire readiness evidence only when it can affect draft state. Injection keeps the production call path testable. */
+export function classifyReadyOnOpen({ repo, headSha, remote, base,
+  active = resolveDraft({ readyOnOpen: false }) !== resolveDraft({ readyOnOpen: true }) } = {},
+{ runGit, reader = readApprovalRecord } = {}) {
+  if (!active) return { ready: false, why: 'readiness-inactive' };
+  if (!repo || !/^[a-f0-9]{40}$/i.test(headSha ?? '')) return { ready: false, why: 'approval-identity-unresolved' };
+  try {
+    // The branch cannot authorise itself; disabling rename detection preserves BOTH sides of a rename.
+    const guardConfigPaths = JSON.parse(runGit(['show', `${remote}/${base}:scripts/settings/pr-land-ready.json`])).prLandReady?.guardConfigPaths;
+    const changedFiles = String(runGit(['diff', '--name-only', '--no-renames', `${remote}/${base}...${headSha}`])).split('\n').filter(Boolean);
+    const approval = reader({ repo, headSha });
+    return decideReadyOnOpen({ approval, changedFiles, guardConfigPaths });
+  } catch { return { ready: false, why: 'classification-unavailable' }; }
 }
 
 /** R502 item 2 — apply a label with bounded retries (a single transient gh failure left #6339/#6343 with no review
@@ -745,6 +765,49 @@ export function resolveRosterReconcile({ careLevel, changedFiles = [], preRegist
   return reconcileRoster({ preRegistered, recomputed, mode: timing });
 }
 
+/** Finish-guard marker read: retain local precedence, otherwise consult the exact consumer policy, head and merge base. */
+export function readFinishGuardMarker({ gitDir, headSha, remote, base, runGit, env = process.env,
+  coordRoot = resolveCoordinationRoot({ env }), log = text => process.stderr.write(`${text}\n`) }) {
+  const local = readVerifyMarker(gitDir);
+  let policyOptions;
+  try { policyOptions = { root: runGit(['rev-parse', '--show-toplevel']).trim() }; }
+  catch { policyOptions = { aliasInputs: null }; }
+  const sharedRead = () => {
+  const policyKey = verifyPolicyKey(env, policyOptions);
+  const logInputs = () => log(`pr-land: shared verification unavailable; policyKey=${policyKey} inputs=${JSON.stringify(verifyPolicyInputs(env, policyOptions))}; re-verify under these inputs`);
+  if (local && (local.corrupt || local.status !== 'green' || local.sha === headSha)) {
+    if (local.corrupt || local.status !== 'green') logInputs();
+    return local;
+  }
+  if (!policyKey) { logInputs(); return local; }
+  let mergeBase;
+  try { mergeBase = runGit(['merge-base', headSha, `${remote}/${base}`]).trim(); }
+  catch { logInputs(); return local; } // No computed base means shared evidence is absent.
+  let shared;
+  try {
+    const repo = repoSlugFromRemote(runGit(['remote', 'get-url', remote]));
+    shared = readSharedGreen({ coordRoot, repo, sha: headSha, mergeBase, policyKey });
+  } catch { shared = { corrupt: true }; }
+  const marker = resolveMarkerWithShared({ local, shared, headSha });
+  if (marker?.sharedFrom) log(`pr-land: verification sharedFrom ${JSON.stringify(marker.sharedFrom)}`);
+  else logInputs();
+  return marker;
+  };
+  let marker;
+  try { marker = sharedRead(); } catch { marker = local; }
+  const enabled = verifySetting('sharedGreenReuse', env);
+  log(`pr-land: sharedGreenReuse=${enabled} (${verifySettingSource('sharedGreenReuse', env)})`);
+  if (enabled) return marker;
+  const verdict = marker?.sharedFrom ? 'would-accept' : 'would-refuse';
+  const reason = marker?.sharedFrom ? `sharedFrom ${JSON.stringify(marker.sharedFrom)}` : 'local precedence or shared evidence unavailable';
+  log(`pr-land: shared-reuse shadow: ${verdict} (${reason})`);
+  try {
+    appendFileSync(resolve(coordRoot, 'verify-shared-shadow.log'), `${JSON.stringify({ at: new Date().toISOString(),
+      sha: headSha, verdict, reason, localStatus: local?.status ?? null, localSha: local?.sha ?? null, sharedFrom: marker?.sharedFrom ?? null })}\n`, { mode: 0o600 });
+  } catch { /* Shadow telemetry must never change main's local-marker decision. */ }
+  return local;
+}
+
 /**
  * #2833's finish-guard decision, extracted so it is directly testable with a real (or fake) git runner instead
  * of only through source-text regex assertions on the CLI (converge round 1, correctness/security/standards-
@@ -902,6 +965,8 @@ async function runCli() {
   const ciOnly = ciOnlyDecision({ verify: flags.verify, mode: PLAN.mode });
   if (ciOnly && !ciOnly.ok) emit({ repo: REPO, merged: false, reason: ciOnly.reason, detail: ciOnly.detail }, 3);
 
+  initializeVerifierIdentity(); // Freeze once before repository work; invalid flags run no Git.
+
   // 1. Resolve the SOURCE commit to publish (the lane clone's HEAD, or an explicit --sha). No local
   //    branch is created (that's guarded) — the lane model pushes `<source>:lane/<n>` straight to origin.
   const refSha = tryGit(['rev-parse', SRC]);
@@ -934,11 +999,8 @@ async function runCli() {
   // All modes open ready for review; parked PRs carry their review hold label.
   let readyOnOpen = false;
   try {
-    // The allowlist is read from the BASE branch, never the PR's own tree: a branch cannot authorise itself.
-    const guardConfigPaths = JSON.parse(gitC(['show', `${REMOTE}/${BASE}:scripts/settings/pr-land-ready.json`])).prLandReady?.guardConfigPaths;
-    let changedFiles = [];
-    try { changedFiles = String(gitC(['diff', '--name-only', `${REMOTE}/${BASE}...${refSha}`])).split('\n').filter(Boolean); } catch { /* classification unavailable */ }
-    readyOnOpen = decideReadyOnOpen({ body: CREATE_BODY, changedFiles, guardConfigPaths }).ready;
+    const slug = repoSlugFromRemote(tryGit(['remote', 'get-url', REMOTE]));
+    readyOnOpen = classifyReadyOnOpen({ repo: slug, headSha: refSha, remote: REMOTE, base: BASE }, { runGit: gitC }).ready;
   } catch { /* classification unavailable */ }
   const DRAFT = resolveDraft({ mode: PLAN.mode, optOut: DRAFT_OPT_OUT, ref: REF, title: sourceTitle ?? '', readyOnOpen });
   // Existing PRs keep their title even when their latest commit is a merge/repair. Only CREATE (or its
@@ -1030,7 +1092,8 @@ async function runCli() {
     // a real or fake git runner (see `scripts/__tests__/pr-land-finish-guard.test.mjs`), not only via the CLI's
     // own source-text wiring assertions.
     const finishArgs = {
-      ciOnly, gitDir, headSha: refSha, remote: REMOTE, base: BASE, runGit: gitC, readMarker: readVerifyMarker,
+      ciOnly, gitDir, headSha: refSha, remote: REMOTE, base: BASE, runGit: gitC,
+      readMarker: gitDir => readFinishGuardMarker({ gitDir, headSha: refSha, remote: REMOTE, base: BASE, runGit: gitC }),
       breakGlass: VERIFY_BREAK_GLASS, requireVerified: REQUIRE_VERIFIED,
     };
     const gate = resolveFinishGuardVerdict({ ...finishArgs });

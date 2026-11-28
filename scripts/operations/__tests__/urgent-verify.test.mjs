@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
 import { ciUnitPlan, ciGatePlan, urgentMarker, urgentLedger, urgentSignature, urgentKeyPath, normalizeUrgentRepo, urgentFuiRepo } from '../urgent-verify-marker.mjs';
 import { createUrgentDeps, urgentVerify } from '../urgent-verify.mjs';
-import { admissionLockRoot, poolRootOf, runUnderAdmission } from '../../readiness/heavy-admission.mjs';
+import * as urgentRunner from '../urgent-verify.mjs';
+import { ADMISSION_DEFERRED_EXIT, admissionLockRoot, poolRootOf, runUnderAdmission } from '../../readiness/heavy-admission.mjs';
 import { resolveOperation } from '../run.mjs';
 import { parseOperationArgv } from '../cli-adapter.mjs';
+import { keepAliveScript } from '../../lib/test-keepalive.mjs';
 
 const sha = 'a'.repeat(40), now = Date.parse('2026-11-18T12:00:00Z');
 const key = Buffer.alloc(32, 7);
@@ -222,13 +224,90 @@ describe('real adapter contract with injected filesystem and subprocesses', () =
     expect(spawnSync.mock.calls.some(([, args]) => args[0].includes('heavy-admission'))).toBe(false);
     expect(fs.appendFileSync).toHaveBeenCalledTimes(1);
   });
-  it('treats admission failure as red and appends once without retrying', async () => {
-    const workflow = readFileSync('.github/workflows/ci.yml', 'utf8'), packageText = readFileSync('package.json', 'utf8');
-    const fs = { readFileSync: p => p.endsWith('.key') ? key : p.endsWith('package.json') ? packageText : workflow, mkdirSync: vi.fn(), appendFileSync: vi.fn(), writeFileSync: vi.fn(), rmSync: vi.fn() };
-    const spawnSync = vi.fn((cmd, args, opts) => ({ status: args[0].includes('heavy-admission') ? 75 : 0, stdout: args[0] === 'status' ? '' : args[0] === 'rev-parse' ? sha : args[0] === 'remote' ? (opts.cwd.endsWith('/frontierui') ? urgentFuiRepo : marker.repo) : 'scripts/example.test.mjs\n' }));
-    expect(await urgentVerify({ sha }, createUrgentDeps({ fs, spawnSync }))).toMatchObject({ ok: false, marker: { result: 'red' } });
-    expect(spawnSync.mock.calls.filter(([, args]) => args[0].includes('heavy-admission'))).toHaveLength(1);
-    expect(fs.appendFileSync).toHaveBeenCalledTimes(1);
+  function admissionFixture({ status = 75, stderr = '⚠ heavy-command admission-deferred: no slot ...', wrapper = true, admissionDeferred } = {}) {
+    const parent = mkdtempSync(pjoin(tmpdir(), 'uv-defer-'));
+    tempParents.push(parent);
+    const cwd = pjoin(parent, 'fixture-lane'), home = pjoin(parent, 'home');
+    mkdirSync(cwd); mkdirSync(home);
+    const fs = { readFileSync: vi.fn(() => key), mkdirSync: vi.fn(), appendFileSync: vi.fn(), writeFileSync: vi.fn() };
+    const spawnSync = vi.fn(() => ({ status, stderr, stdout: '', admissionDeferred }));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const deps = createUrgentDeps({ cwd, home, fs, spawnSync, host: 'fixture-host', env: { PATH: '/fixture/bin', LANE_POOL_ROOT: pjoin(parent, 'pool') } });
+    const release = vi.fn(), cleanup = vi.fn();
+    Object.assign(deps, { clean: () => true, head: () => sha, repo: () => marker.repo,
+      now: () => new Date(now).toISOString(), host: 'fixture-host', plan: () => [],
+      guardSigning: () => ({ release, check: vi.fn() }),
+      'fetch-main-history': wrapper ? deps.standards : deps.repo });
+    return { fs, spawnSync, release, cleanup, clock, deps: { isolate: () => ({ deps, cleanup }) } };
+  }
+  it('records an admission deferral (exit 75) as deferred, never red, and appends nothing', async () => {
+    const t = admissionFixture({ admissionDeferred: true });
+    try {
+      const result = await urgentVerify({ sha }, t.deps);
+      expect(result).toMatchObject({ ok: false, deferred: true, detail: 'admission-deferred',
+        failure: { step: 'fetch-main-history', cmd: expect.stringContaining('heavy-admission.mjs'), stderrTail: expect.stringContaining('admission-deferred') },
+        fallback: 'No heavy slot was free; nothing ran. Retry urgent-verify when `heavy-admission.mjs queue-status` shows a free slot, or wait for passing CI.' });
+      expect(result.marker).toBeUndefined();
+      expect(t.fs.appendFileSync).not.toHaveBeenCalled();
+      expect(t.spawnSync).toHaveBeenCalledTimes(1);
+      expect(t.release).toHaveBeenCalled();
+      expect(t.cleanup).toHaveBeenCalledTimes(1);
+    } finally { t.clock.mockRestore(); }
+  });
+  it.each([
+    ['an exit 75 without the admission-deferred line stays red and appends once', { stderr: 'suite failed' }],
+    ['a non-wrapper exit 75 stays red and appends once', { wrapper: false }],
+    ['an admission refusal (126) stays red and appends once', { status: 126 }],
+  ])('%s', async (_name, options) => {
+    const t = admissionFixture(options);
+    try {
+      const result = await urgentVerify({ sha }, t.deps);
+      expect(result).toMatchObject({ ok: false, marker: { result: 'red' } });
+      expect(result.deferred).not.toBe(true);
+      expect(t.spawnSync).toHaveBeenCalledTimes(1);
+      expect(t.fs.appendFileSync).toHaveBeenCalledTimes(1);
+      expect(t.release).toHaveBeenCalled();
+      expect(t.cleanup).toHaveBeenCalledTimes(1);
+    } finally { t.clock.mockRestore(); }
+  });
+  it('records red when an executed command spoofs admission-deferred and exit 75 without wrapper evidence', async () => {
+    const t = admissionFixture();
+    try {
+      const result = await urgentVerify({ sha }, t.deps);
+      expect(result).toMatchObject({ ok: false, marker: { result: 'red' } });
+      expect(result.deferred).not.toBe(true);
+      expect(t.fs.appendFileSync).toHaveBeenCalledTimes(1);
+      expect(t.spawnSync).toHaveBeenCalledTimes(1);
+      expect(t.release).toHaveBeenCalled();
+      expect(t.cleanup).toHaveBeenCalledTimes(1);
+    } finally { t.clock.mockRestore(); }
+  });
+  it.each([true, false])('private wrapper evidence distinguishes real deferral from child stderr/exit spoofing (occupied=%s)', occupied => {
+    const root = realpathSync(mkdtempSync(pjoin(tmpdir(), 'uv-private-admission-')));
+    tempParents.push(root);
+    mkdirSync(pjoin(root, 'scripts/readiness'), { recursive: true });
+    const moduleUrl = new NodeURL('../../readiness/heavy-admission.mjs', import.meta.url).href;
+    writeFileSync(pjoin(root, 'scripts/readiness/heavy-admission.mjs'), `
+      import { main, admissionLockRoot, tryAcquireSlot } from ${JSON.stringify(moduleUrl)};
+      Date.now = () => ${now};
+      if (${occupied}) {
+        const held = tryAcquireSlot({ lockRoot: admissionLockRoot(process.cwd(), process.env), cap: 1,
+          owner: 'fixture-holder', pid: process.pid, nowMs: Date.now(), nowIso: new Date(Date.now()).toISOString() });
+        if (!held.ok) throw new Error('fixture did not acquire slot');
+      }
+      await main(['run', '--local', '--cap=1', '--kind=FULL', '--ceiling-ms=0', '--wait-ms=0',
+        '--require-admission', ...process.argv.filter(a => a.startsWith('--urgent-result-fd=')),
+        '--', process.execPath, '-e', ${JSON.stringify("const fs = require('node:fs'); let inherited = false; try { fs.writeSync(4, 'admission-deferred' + String.fromCharCode(10)); inherited = true; } catch {} if (inherited) process.exit(8); console.error('admission-deferred'); process.exit(75);")}],
+        { home: process.cwd(), hostAdmission: () => ({ admitted: true, reason: 'fixture host' }) });`);
+    const deps = createUrgentDeps({ cwd: root, home: root, maxMinutes: 0.1, nowMs: () => now, host: 'fixture-host',
+        env: { PATH: pjoin(root, 'empty-bin'), HOME: root, TMPDIR: root, LANE_POOL_ROOT: root,
+          WE_PLATFORM_PREFERENCES: pjoin(root, 'no-preferences') } });
+    let error;
+    try { deps.standards(); } catch (e) { error = e; }
+    expect(error).toMatchObject({ deferred: occupied, failure: { exit: 75, stderrTail: expect.stringContaining('admission-deferred') } });
+  });
+  it('the local deferred exit equals ADMISSION_DEFERRED_EXIT', () => {
+    expect(urgentRunner.ADMISSION_DEFERRED_EXIT).toBe(ADMISSION_DEFERRED_EXIT);
   });
 });
 
@@ -614,7 +693,7 @@ afterAll(() => { for (const p of tempParents.splice(0)) rmSync(p, { recursive: t
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join as pjoin } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, URL as NodeURL } from 'node:url';
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_CONFIG_NOSYSTEM: '1' } }).trim();
 function tempRepo() {
@@ -635,6 +714,121 @@ function isoDeps({ parent, repo }, hook, dirs = []) {
     standards: () => { dirs.push(dir); hook(dir, repo); } }) });
 }
 const leftovers = parent => readdirSync(parent).filter(n => n.startsWith('.urgent-verify-'));
+
+describe('urgent missing-object acquisition', () => {
+  function acquisition(options = {}) {
+    const parent = mkdtempSync(pjoin(tmpdir(), 'uv-fetch-'));
+    tempParents.push(parent);
+    const repo = pjoin(parent, 'repo'), home = pjoin(parent, 'home'), bin = pjoin(parent, 'bin');
+    mkdirSync(repo); mkdirSync(bin);
+    for (const tool of ['git', 'node', 'npm', 'sh']) writeFileSync(pjoin(bin, tool), '', { mode: 0o755 });
+    const ledger = pjoin(parent, 'fix-ready.jsonl');
+    mkdirSync(pjoin(repo, 'scripts/settings'), { recursive: true });
+    writeFileSync(pjoin(repo, 'scripts/settings/prototype-load.json'), JSON.stringify({ readyRecordPath: ledger }));
+    writeFileSync(ledger, options.ledger ?? JSON.stringify({ sha, ref: options.ref ?? 'fix/urgent', tests: 'green', audit: 'NOT WEAKENED' }) + '\n');
+    let available = Boolean(options.available), tip = sha;
+    const calls = [], append = vi.fn();
+    const spawnSync = vi.fn((cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      let stdout = '', status = 0, error;
+      if (args[0] === 'remote' && args[1] === 'get-url') stdout = options.origin ?? 'https://github.com/web-everything/web-everything.git';
+      if (args[0] === 'rev-parse') stdout = args.includes('--git-common-dir') ? pjoin(repo, '.git') : tip;
+      if (args[0] === 'init') mkdirSync(pjoin(args.at(-1), '.git/objects/info'), { recursive: true });
+      if (args[0] === 'cat-file' && !available) status = 1;
+      if (args.includes('fetch')) {
+        if (options.timeout) { status = null; error = Object.assign(new Error('deadline'), { code: 'ETIMEDOUT' }); }
+        else if (options.fail || (options.rawRefused && args.at(-1) === sha)) status = 1;
+        else { available = true; tip = options.tip ?? sha; }
+      }
+      if (args[0] === 'checkout' && !available) status = 1;
+      return { status, stdout, stderr: '', error };
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const deps = createUrgentDeps({ cwd: repo, home, host: 'fixture', tempRoot: parent, isolated: true, spawnSync,
+      env: { HOME: home, TMPDIR: parent, PATH: bin, LANE_POOL_ROOT: pjoin(parent, 'pool'),
+        GIT_DIR: '/hostile', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.evil.insteadOf', GIT_CONFIG_VALUE_0: 'https://github.com/' },
+      decorate: scoped => ({ ...fixture(), clean: scoped.clean, head: scoped.head, append }) });
+    return { deps, parent, calls, append, clock };
+  }
+  async function run(options = {}, requested = sha) {
+    const t = acquisition(options);
+    try { return { ...t, result: await urgentVerify({ sha: requested }, t.deps) }; }
+    finally { t.clock.mockRestore(); }
+  }
+  it('an urgent SHA absent from alternates is fetched before checkout and verified exactly', async () => {
+    const t = await run();
+    expect(t.result).toMatchObject({ ok: true, marker: { sha, result: 'green' } });
+    const fetch = t.calls.findIndex(c => c.args.includes('fetch'));
+    const checkout = t.calls.findIndex(c => c.args[0] === 'checkout');
+    expect(fetch).toBeGreaterThan(-1); expect(checkout).toBeGreaterThan(fetch);
+    expect(t.calls[fetch].args.at(-1)).toBe(sha);
+    expect(leftovers(t.parent)).toEqual([]);
+  });
+  it('uses only the fix-ready branch after raw-SHA refusal and verifies FETCH_HEAD', async () => {
+    const t = await run({ rawRefused: true });
+    expect(t.result.ok).toBe(true);
+    expect(t.calls.filter(c => c.args.includes('fetch')).map(c => c.args.at(-1))).toEqual([sha, 'refs/heads/fix/urgent']);
+    expect(t.calls.some(c => c.args.includes('FETCH_HEAD^{commit}'))).toBe(true);
+  });
+  it.each([
+    ['torn historical line', '{"ref":"lane/old"\n', '\n'],
+    ['torn final line', '\n', '\n{"ref":"lane/torn"'],
+    ['malformed lines and CRLF blanks', 'not-json\r\n\r\n', '\r\n \r\n{oops\r\n'],
+  ])('uses the matching fix-ready record despite %s', async (_, before, after) => {
+    const ledger = before + JSON.stringify({ sha, ref: 'lane/urgent' }) + after;
+    const t = await run({ rawRefused: true, ledger });
+    expect(t.result).toMatchObject({ ok: true, marker: { sha, result: 'green' } });
+    expect(t.calls.filter(c => c.args.includes('fetch')).map(c => c.args.at(-1))).toEqual([sha, 'refs/heads/lane/urgent']);
+    expect(t.calls.some(c => c.args.includes('FETCH_HEAD^{commit}'))).toBe(true);
+    expect(t.calls.some(c => c.args[0] === 'checkout')).toBe(true);
+    expect(leftovers(t.parent)).toEqual([]);
+  });
+  it('keeps the latest matching record across malformed lines', async () => {
+    const ledger = [JSON.stringify({ sha, ref: 'lane/old' }), '{"ref":"lane/torn"',
+      JSON.stringify({ sha, ref: 'lane/urgent' }), '{oops'].join('\n');
+    const t = await run({ rawRefused: true, ledger });
+    expect(t.result.ok).toBe(true);
+    expect(t.calls.filter(c => c.args.includes('fetch')).map(c => c.args.at(-1))).toEqual([sha, 'refs/heads/lane/urgent']);
+  });
+  it('keeps available objects local and deterministic', async () => {
+    const t = await run({ available: true });
+    expect(t.result.ok).toBe(true);
+    expect(t.calls.some(c => c.args.includes('fetch'))).toBe(false);
+  });
+  it.each([
+    ['fetch failure', { fail: true }, 'fetch-failed'],
+    ['fetch timeout', { timeout: true }, 'fetch-timeout'],
+    ['wrong repo', { origin: 'https://evil.invalid/o/r.git' }, 'origin-not-allowed'],
+    ['wrong fetched SHA', { tip: 'b'.repeat(40) }, 'fetched-sha-mismatch'],
+    ['moved branch', { rawRefused: true, tip: 'b'.repeat(40) }, 'fetched-sha-mismatch'],
+    ['invalid ref', { rawRefused: true, ref: 'fix/../evil' }, 'fix-ready-ref-invalid'],
+    ['missing record', { rawRefused: true, ledger: '' }, 'fix-ready-record-missing'],
+    ['only malformed records', { rawRefused: true, ledger: '{"ref":"lane/old"\n{oops\n' }, 'fix-ready-record-missing'],
+    ['malformed and nonmatching records', { rawRefused: true, ledger: '{oops\n' + JSON.stringify({ sha: 'b'.repeat(40), ref: 'lane/other' }) }, 'fix-ready-record-missing'],
+    ['invalid latest ref after torn line', { rawRefused: true, ledger: [JSON.stringify({ sha, ref: 'lane/old' }), '{oops', JSON.stringify({ sha, ref: 'lane/../evil' })].join('\n') }, 'fix-ready-ref-invalid'],
+    ['oversized ledger', { rawRefused: true, ledger: 'x'.repeat(1024 * 1024 + 1) }, 'fix-ready-ledger-too-large'],
+  ])('fails closed for %s, cleans the isolate and writes no marker', async (_, options, reason) => {
+    const t = await run(options);
+    expect(t.result).toMatchObject({ ok: false, detail: expect.stringContaining(reason), fallback: expect.stringContaining('retry') });
+    expect(t.append).not.toHaveBeenCalled();
+    expect(t.calls.some(c => c.args[0] === 'checkout')).toBe(false);
+    expect(leftovers(t.parent)).toEqual([]);
+  });
+  it('refuses invalid SHA before subprocesses', async () => {
+    const t = await run({}, '--upload-pack=evil');
+    expect(t.result.ok).toBe(false); expect(t.calls).toEqual([]); expect(t.append).not.toHaveBeenCalled();
+  });
+  it('fetch ignores hostile Git environment and disables ambient config, helpers and replacement objects', async () => {
+    const t = await run();
+    const fetch = t.calls.find(c => c.args.includes('fetch'));
+    expect(fetch).toBeDefined();
+    expect(fetch.opts.env).toMatchObject({ GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' });
+    expect(fetch.opts.env).not.toHaveProperty('GIT_DIR'); expect(fetch.opts.env).not.toHaveProperty('GIT_CONFIG_COUNT');
+    expect(fetch.args).toContain('https://github.com/web-everything/web-everything');
+    expect(fetch.args).toContain('--no-recurse-submodules');
+    expect(fetch.opts.timeout).toBeLessThanOrEqual(60000);
+  });
+});
 
 describe('urgent-verify isolated worktree', () => {
   it.each([0, 1])('keeps the throwaway HOME present for wrapper children and removes it after exit %s', async exit => {
@@ -796,6 +990,9 @@ describe('urgent-verify red exits non-zero', () => {
     const green = await urgentVerify({ sha: t.head }, isoDeps(t, () => {}));
     expect(finish({ run: { verdict: red }, code: 0, lines: [] }).code).toBe(1);
     expect(finish({ run: { verdict: green }, code: 0, lines: [] }).code).toBe(0);
+  });
+  it('a deferred verdict exits 75', () => {
+    expect(finish({ run: { verdict: { ok: false, deferred: true } }, code: 0, lines: [] }).code).toBe(75);
   });
   it('a missing verdict never exits 0', () => {
     expect(finish({ run: {}, code: 0, lines: [] }).code).not.toBe(0);
@@ -966,5 +1163,253 @@ describe('urgent-verify signing isolation', () => {
     expect(result.exitCode).toBe(126);
     expect(exec).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith(expect.stringContaining('the command was NOT run'));
+  });
+});
+
+describe('urgent-verify wall-clock limit', () => {
+  const env = { PATH: '/bin', HOME: '/home/test' };
+  it('allows twice the recorded longest successful default run', () => {
+    // Review #7455: full 17-step greens took 85.6 min (8e5fde5d1, 2026-11-19)
+    // and 78.0 min (c673c976e, 2026-11-24). Keep headroom when changing defaults.
+    const spawnSync = vi.fn(() => ({ status: 0, stdout: '' }));
+    createUrgentDeps({ cwd: '/repo', env, spawnSync }).standards();
+    expect(spawnSync.mock.calls[0][2].timeout).toBeGreaterThanOrEqual(85.6 * 2 * 60_000);
+  });
+  it('caps every child at the remaining limit (default 180 min) and runs it in its own process group', () => {
+    const spawnSync = vi.fn(() => ({ status: 0, stdout: '' }));
+    createUrgentDeps({ cwd: '/repo', env, spawnSync }).standards();
+    const opts = spawnSync.mock.calls[0][2];
+    expect(opts.detached).toBe(true);
+    expect(opts.timeout).toBeLessThanOrEqual(180 * 60_000);
+    expect(opts.timeout).toBeGreaterThan(179 * 60_000);
+  });
+  it.each([
+    ['default', {}, undefined, 180],
+    ['environment override only', { WE_URGENT_VERIFY_MAX_MINUTES: '5' }, undefined, 5],
+    ['explicit override wins', { WE_URGENT_VERIFY_MAX_MINUTES: '5' }, 7, 7],
+    ['explicit cap', {}, 10000, 240],
+    ['environment cap', { WE_URGENT_VERIFY_MAX_MINUTES: '10000' }, undefined, 240],
+  ])('sets the exact child timeout for %s', (_name, settings, maxMinutes, minutes) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const spawnSync = vi.fn(() => ({ status: 0, stdout: '' }));
+      createUrgentDeps({ cwd: '/repo', env: { ...env, ...settings }, spawnSync, maxMinutes }).standards();
+      expect(spawnSync.mock.calls[0][2].timeout).toBe(minutes * 60_000);
+    } finally { clock.mockRestore(); }
+  });
+  it('isolated dependencies retain the original deadline after setup consumes time', () => {
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + elapsed);
+    const spawnSync = vi.fn((_cmd, args) => {
+      elapsed += 1000;
+      return { status: 0, stdout: args[0] === 'status' ? '' : args[0] === 'rev-parse' && args[1] === 'HEAD' ? sha : '/repo/.git' };
+    });
+    const fs = { accessSync() {}, statSync: () => ({ isFile: () => true }), readdirSync: () => [],
+      mkdtempSync: () => '/tmp/uv-clock-home', rmSync() {}, writeFileSync() {} };
+    try {
+      const parent = createUrgentDeps({ cwd: '/repo', env, fs, spawnSync, isolated: true, maxMinutes: 5 });
+      elapsed = 60_000;
+      const scoped = parent.isolate(sha);
+      try {
+        const remaining = 5 * 60_000 - elapsed;
+        expect(remaining).toBeLessThan(4 * 60_000);
+        scoped.deps.standards();
+        expect(spawnSync.mock.calls.at(-1)[2].timeout).toBe(remaining);
+        elapsed = 5 * 60_000;
+        const calls = spawnSync.mock.calls.length;
+        expect(() => scoped.deps.standards()).toThrow(expect.objectContaining({
+          failure: expect.objectContaining({ timedOut: true, limitMinutes: 5 }),
+        }));
+        expect(spawnSync).toHaveBeenCalledTimes(calls);
+      } finally { scoped.cleanup(); }
+    } finally { clock.mockRestore(); }
+  });
+  it('honours maxMinutes', () => {
+    const spawnSync = vi.fn(() => ({ status: 0, stdout: '' }));
+    createUrgentDeps({ cwd: '/repo', env, spawnSync, maxMinutes: 5 }).standards();
+    expect(spawnSync.mock.calls[0][2].timeout).toBeLessThanOrEqual(5 * 60_000);
+  });
+  it('on expiry kills only the spawned process group and names the unfinished test files', () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const spawnSync = vi.fn((cmd, args) => args[0]?.includes('shard-assign') ? { status: 0, stdout: 'a.test.mjs\nhung.test.mjs\n' }
+      : { pid: 4242, status: null, error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: ' ✓ a.test.mjs (3 tests)\n', stderr: '' });
+    const fs = { readFileSync: () => JSON.stringify({ scripts: { 'test:unit': 'node scripts/readiness/heavy-admission.mjs run -- vitest run --no-coverage' } }), rmSync() {} };
+    const deps = createUrgentDeps({ cwd: '/repo', env, spawnSync, fs });
+    let err;
+    try { deps.shard({ group: 'nocov', shard: '1/1' }); } catch (e) { err = e; }
+    expect(kill).toHaveBeenCalledWith(-4242, 'SIGKILL');
+    expect(kill).toHaveBeenCalledTimes(1);
+    kill.mockRestore();
+    expect(err.failure).toMatchObject({ timedOut: true, hungFiles: ['hung.test.mjs'], hungFilesTotal: 1, hungFilesTruncated: false });
+  });
+  it('records the unfinished total and truncation when more than 20 assigned files lack results', () => {
+    const files = Array.from({ length: 26 }, (_, i) => `file-${i}.test.mjs`);
+    const spawnSync = vi.fn((_cmd, args) => args[0]?.includes('shard-assign')
+      ? { status: 0, stdout: files.join('\n') }
+      : { status: null, error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }), stdout: ` ✓ ${files[0]} (1 test)\n` });
+    const fs = { readFileSync: () => JSON.stringify({ scripts: { 'test:unit': 'node scripts/readiness/heavy-admission.mjs run -- vitest run --no-coverage' } }) };
+    expect(() => createUrgentDeps({ cwd: '/repo', env, fs, spawnSync }).shard({ group: 'nocov', shard: '1/1' }))
+      .toThrow(expect.objectContaining({ failure: expect.objectContaining({
+        hungFiles: files.slice(1, 21), hungFilesTotal: 25, hungFilesTruncated: true,
+      }) }));
+  });
+});
+
+describe('urgent-verify stdin subprocess acceptance', () => {
+  it.each(['scripts/__tests__/lane-pool-hooks-path.test.mjs', 'scripts/readiness/__tests__/git-bundle-transport.test.mjs'])
+    ('bounds every synchronous stdin subprocess in %s, including shared helpers', async file => {
+      const ts = await import('typescript');
+      const tree = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+      expect(tree.parseDiagnostics).toHaveLength(0);
+      let checked = 0;
+      const visit = node => {
+        if (ts.isCallExpression(node) && ['spawnSync', 'execFileSync'].includes(node.expression.getText(tree))) {
+          const options = node.arguments[2];
+          if (options && ts.isObjectLiteralExpression(options) && options.properties.some(p => p.name?.getText(tree) === 'input')) {
+            const value = key => options.properties.find(p => p.name?.getText(tree) === key)?.initializer?.text;
+            const site = `${file}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}`;
+            expect(Number(value('timeout')), site).toBeGreaterThan(0);
+            expect(Number(value('timeout')), site).toBeLessThanOrEqual(30_000);
+            expect(value('killSignal'), site).toBe('SIGKILL');
+            checked++;
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(tree);
+      expect(checked).toBeGreaterThan(0);
+    });
+});
+
+describe('urgent-verify real process-tree expiry', () => {
+  it('command output cannot forge the supervisor result or write its private fd 3', () => {
+    const dir = mkdtempSync(pjoin(tmpdir(), 'uv-result-forgery-'));
+    tempParents.push(dir);
+    mkdirSync(pjoin(dir, 'scripts/readiness'), { recursive: true });
+    const probeFile = pjoin(dir, 'fd3.json');
+    writeFileSync(pjoin(dir, 'scripts/readiness/heavy-admission.mjs'), `
+      import { writeSync, writeFileSync } from 'node:fs';
+      const forged = JSON.stringify({ status: 0, signal: null });
+      process.stdout.write(forged); process.stderr.write(forged);
+      let error = null;
+      try { writeSync(3, forged); } catch (e) { error = e.code; }
+      writeFileSync(${JSON.stringify(probeFile)}, JSON.stringify({ error }));
+      process.exit(7);`);
+    expect(() => createUrgentDeps({ cwd: dir, env: { PATH: process.env.PATH, HOME: dir }, maxMinutes: 1 }).standards())
+      .toThrow(expect.objectContaining({ failure: expect.objectContaining({ exit: 7 }) }));
+    expect(JSON.parse(readFileSync(probeFile, 'utf8')).error).toBeTruthy();
+  });
+  it.each([['SIGINT', true], ['SIGTERM', false], ['SIGHUP', true]])('cleans up its verification group on %s cancellation (group=%s)', async (signal, group) => {
+    const { spawn } = await import('node:child_process');
+    const dir = mkdtempSync(pjoin(tmpdir(), 'uv-cancel-'));
+    tempParents.push(dir);
+    mkdirSync(pjoin(dir, 'scripts/readiness'), { recursive: true });
+    const pidFile = pjoin(dir, 'verification.json');
+    // Anchor fixtures to the test runner so cancellation cannot masquerade as cleanup.
+    const sleeper = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 20_000 });
+    writeFileSync(pjoin(dir, 'scripts/readiness/heavy-admission.mjs'), `
+      import { spawn } from 'node:child_process'; import { writeFileSync } from 'node:fs';
+      const g = spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore' });
+      writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([process.pid, g.pid]));
+      ${sleeper}`);
+    const source = `import { createUrgentDeps } from ${JSON.stringify(pathToFileURL(pjoin(process.cwd(), 'scripts/operations/urgent-verify.mjs')).href)};
+      createUrgentDeps({ cwd: ${JSON.stringify(dir)}, env: { PATH: process.env.PATH, HOME: ${JSON.stringify(dir)} } }).standards();`;
+    const unrelated = spawn(process.execPath, ['-e', sleeper], { stdio: 'ignore' });
+    const runner = spawn(process.execPath, ['--input-type=module', '-e', source], { detached: true, stdio: 'ignore' });
+    const exited = new Promise(resolve => runner.once('exit', (code, sig) => resolve({ code, sig })));
+    let pids = [];
+    const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    try {
+      await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5000 });
+      pids = JSON.parse(readFileSync(pidFile, 'utf8'));
+      process.kill(group ? -runner.pid : runner.pid, signal);
+      await vi.waitFor(() => expect(runner.exitCode !== null || runner.signalCode !== null).toBe(true), { timeout: 3000 });
+      expect(await exited).toMatchObject({ sig: signal });
+      await vi.waitFor(() => expect(pids.map(alive)).toEqual([false, false]), { timeout: 3000 });
+      expect(alive(unrelated.pid)).toBe(true);
+    } finally {
+      try { process.kill(-runner.pid, 'SIGTERM'); } catch { /* exited */ }
+      if (pids[0]) { try { process.kill(-pids[0], 'SIGKILL'); } catch { /* exited */ } }
+      unrelated.kill('SIGTERM');
+      await exited;
+    }
+  }, 15000);
+  it.each([0, 7])('preserves output and exit %s while cleaning descendants holding output pipes', async status => {
+    const dir = mkdtempSync(pjoin(tmpdir(), 'uv-supervisor-result-'));
+    tempParents.push(dir);
+    mkdirSync(pjoin(dir, 'scripts/readiness'), { recursive: true });
+    const pidFile = pjoin(dir, 'descendant.pid');
+    const sleeper = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 15_000 });
+    writeFileSync(pjoin(dir, 'scripts/readiness/heavy-admission.mjs'), `
+      import { spawn } from 'node:child_process'; import { writeFileSync } from 'node:fs';
+      const g = spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'inherit' });
+      writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
+      process.stdout.write('output ✓'); process.stderr.write('diagnostic ✓'); process.exit(${status});`);
+    const deps = createUrgentDeps({ cwd: dir, env: { PATH: process.env.PATH, HOME: dir }, maxMinutes: 0.02 });
+    try {
+      if (status === 0) expect(deps.standards()).toBe('output ✓');
+      else expect(() => deps.standards()).toThrow(expect.objectContaining({
+        stdout: 'output ✓', failure: expect.objectContaining({ exit: status, stderrTail: 'diagnostic ✓' }),
+      }));
+      const gpid = Number(readFileSync(pidFile, 'utf8'));
+      await vi.waitFor(() => expect(() => process.kill(gpid, 0)).toThrow(), { timeout: 3000 });
+    } finally {
+      if (existsSync(pidFile)) { try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* gone */ } }
+    }
+  });
+  it('cleans the owned group when captured output exceeds maxBuffer', async () => {
+    const dir = mkdtempSync(pjoin(tmpdir(), 'uv-supervisor-buffer-'));
+    tempParents.push(dir);
+    mkdirSync(pjoin(dir, 'scripts/readiness'), { recursive: true });
+    const pidFile = pjoin(dir, 'verification.json');
+    const sleeper = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 15_000 });
+    writeFileSync(pjoin(dir, 'scripts/readiness/heavy-admission.mjs'), `
+      import { spawn } from 'node:child_process'; import { writeFileSync } from 'node:fs';
+      const g = spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore' });
+      writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([process.pid, g.pid]));
+      process.stdout.write('x'.repeat(17 * 1024 * 1024)); ${sleeper}`);
+    try {
+      expect(() => createUrgentDeps({ cwd: dir, env: { PATH: process.env.PATH, HOME: dir }, maxMinutes: 0.02 }).standards())
+        .toThrow(/ENOBUFS/);
+      const pids = JSON.parse(readFileSync(pidFile, 'utf8'));
+      await vi.waitFor(() => pids.forEach(pid => expect(() => process.kill(pid, 0)).toThrow()), { timeout: 3000 });
+    } finally {
+      if (existsSync(pidFile)) {
+        const [pid] = JSON.parse(readFileSync(pidFile, 'utf8'));
+        try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ }
+      }
+    }
+  });
+  it('SIGKILLs a TERM-trapping child and its grandchild, and refuses later commands', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'uv-expiry-'));
+    tempParents.push(dir);
+    mkdirSync(join(dir, 'scripts/readiness'), { recursive: true });
+    const pidFile = join(dir, 'grandchild.pid');
+    // Both processes outlive the 1.2s deadline, but remain bounded if the assertion fails.
+    const sleeper = keepAliveScript({ maxLifetimeMs: 15_000, prelude: "process.on('SIGTERM', () => {});" });
+    writeFileSync(join(dir, 'scripts/readiness/heavy-admission.mjs'), `
+      import { spawn } from 'node:child_process'; import { writeFileSync } from 'node:fs';
+      const g = spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore' });
+      writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
+      ${sleeper}`);
+    const deps = createUrgentDeps({ cwd: dir, env: { PATH: process.env.PATH, HOME: dir }, maxMinutes: 0.02 });
+    const started = Date.now();
+    expect(() => deps.standards()).toThrow(/ETIMEDOUT|exit/);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const gpid = Number(readFileSync(pidFile, 'utf8'));
+    await new Promise(r => setTimeout(r, 300));
+    expect(() => process.kill(gpid, 0)).toThrow();
+    expect(existsSync(pidFile)).toBe(true);
+    let late; try { deps.standards(); } catch (e) { late = e; }
+    expect(late.failure).toMatchObject({ timedOut: true });
+    expect(late.message).toMatch(/wall-clock limit/);
+  });
+  it('clamps the limit to 240 minutes', () => {
+    const spawnSync = vi.fn(() => ({ status: 0, stdout: '' }));
+    createUrgentDeps({ cwd: '/repo', env: { PATH: '/bin', HOME: '/h' }, spawnSync, maxMinutes: 10000 }).standards();
+    expect(spawnSync.mock.calls[0][2].timeout).toBeLessThanOrEqual(240 * 60_000);
   });
 });
