@@ -510,9 +510,19 @@ function handleApi(store, rest) {
     let m;
     if ((m = path.match(/^repos\/([^/]+)\/([^/]+)\/git\/commits\/([0-9a-f]{40})$/i))) {
       const repoState = requireRepo(store, `${m[1]}/${m[2]}`);
-      const date = repoState.commitDates?.[m[3].toLowerCase()];
+      const sha = m[3].toLowerCase();
+      let date;
+      if (repoState.commitDates != null) date = repoState.commitDates[sha];
+      else {
+        try {
+          date = execFileSync('git', ['show', '-s', '--format=%cI', `${sha}^{commit}`], {
+            cwd: repoState.originPath, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          }).trim();
+        } catch { return { stderr: 'HTTP 404: unknown commit\n', exitCode: 1 }; }
+      }
       if (typeof date !== 'string') return { stderr: 'HTTP 404: unknown commit\n', exitCode: 1 };
-      return jsonResult({ sha: m[3], committer: { date } }, jq);
+      return jsonResult({ sha, committer: { date } }, jq);
     }
     if ((m = path.match(/^repos\/([^/]+)\/([^/]+)\/pulls(?:\?(.*))?$/))) {
       const repoState = requireRepo(store, `${m[1]}/${m[2]}`);

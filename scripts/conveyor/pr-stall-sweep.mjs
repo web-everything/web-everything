@@ -55,8 +55,7 @@ export function describeUnreadablePr(p) {
     const statuses = [c?.status, c?.conclusion, c?.state];
     if (typeof name !== 'string') add(field, name);
     else if (!statuses.some(x => typeof x === 'string' && x)) add(field, statuses.every(x => x == null) ? null : c);
-    let status;
-    try { status = String(c?.status).toUpperCase(); } catch { add(field, c.status); }
+    const status = safeText(c?.status).toUpperCase();
     if (status === 'COMPLETED' && typeof c.conclusion !== 'string') add(`${field}.conclusion`, c.conclusion);
   });
   array('labels', (l, field) => { const name = typeof l === 'string' ? l : l?.name; if (typeof name !== 'string') add(field, l !== null && typeof l === 'object' ? name : l); });

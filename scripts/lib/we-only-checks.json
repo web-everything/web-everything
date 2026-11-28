@@ -1,9 +1,5 @@
 [
   {
-    "file": "scripts/conveyor/head-commit-date.mjs",
-    "reason": "The shared exact-head reader supports callers that intentionally use gh's current repository context; its REST placeholder is used only when no explicit repository was supplied."
-  },
-  {
     "file": "scripts/operations/urgent-verify-marker.mjs",
     "reason": "The urgent receipt verifier mirrors WE CI's pinned Frontier UI checkout repository and rejects workflow drift; these exact repository literals authenticate the required sibling source, rather than select an implicit gh target."
   },

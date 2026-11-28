@@ -60,7 +60,7 @@ describe('stand-downs belong to their head (#5195)', () => {
     const exec = vi.fn((_f, args) => JSON.stringify(args[0] === 'api' ? { sha: head, committer: { date: '2026-10-15T13:00:00Z' } } : { headRefOid: head }));
     dispatches(enrichStandDownHeadChange(snapshot, { repo: 'o/n', exec }));
     expect(exec.mock.calls[0][1]).toEqual(['api', `repos/o/n/git/commits/${head}`]);
-    const wrongCommit = enrichStandDownHeadChange(snapshot, { exec: () => JSON.stringify({ sha: old, committer: { date: '2026-10-15T13:00:00Z' } }) });
+    const wrongCommit = enrichStandDownHeadChange(snapshot, { repo: 'o/n', exec: () => JSON.stringify({ sha: old, committer: { date: '2026-10-15T13:00:00Z' } }) });
     expect(plan(wrongCommit).refusals).toContainEqual(expect.objectContaining({ kind: 'stood-down' }));
     const noRead = vi.fn();
     enrichStandDownHeadChange(pr(held({ head: old })), { exec: noRead });

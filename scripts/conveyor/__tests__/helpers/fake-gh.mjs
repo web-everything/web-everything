@@ -737,10 +737,10 @@ export function listChangedFilesRest(originPath, base, head, { maxPatched = Infi
 }
 
 /** `commits: [{oid, messageHeadline, messageBody, authors: [{name, email}]}]`. */
-export function listCommits(originPath, base, head, { commitsLimit } = {}) {
+export function listCommits(originPath, base, head, { commitsLimit = 100 } = {}) {
   const mb = mergeBaseOf(originPath, base, head);
   let out;
-  try { out = runGit(['log', ...(commitsLimit ? ['--reverse'] : []), '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1f%cI%x1e', `${mb}..${head}`], originPath); } catch { return []; }
+  try { out = runGit(['log', '--reverse', '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1f%cI%x1e', `${mb}..${head}`], originPath); } catch { return []; }
   const commits = out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
     const [oid, name, email, subject, bodyRaw, committedDate] = rec.split('\x1f');
     return { oid, messageHeadline: subject || '', messageBody: (bodyRaw || '').trim(), committedDate, authors: [{ name, email }] };
@@ -886,7 +886,7 @@ export function createFakeGithub({ root, repos, actor = 'we-daemon-bot' }) {
       deleteBranchOnMerge: !!r.deleteBranchOnMerge,
       originPath: r.originPath,
       commitsLimit: r.commitsLimit,
-      commitDates: r.commitDates ?? {},
+      ...(r.commitDates === undefined ? {} : { commitDates: r.commitDates }),
       labels: seedLabels(),
       prs: {},
       nextPrNumber: 1,

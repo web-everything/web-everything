@@ -40,10 +40,10 @@ describe('legacy exact-head enrichment', () => {
   it('enrich-uses-injected-exec', async () => {
     const { result, exec } = await enrich(); expect(result.headChangedAt).toBe(date); expect(exec).toHaveBeenCalledTimes(2);
   });
-  it.each([undefined, null])('implicit-repo-legacy-head-date-preserved %s', async repo => {
-    const { result, exec } = await enrich(pr(), { repo });
-    expect(result.headChangedAt).toBe(date); expect(exec.mock.calls[0][1]).toEqual(['api', `repos/{owner}/{repo}/git/commits/${head}`]);
-    expect(exec.mock.calls.flat(2)).not.toContain('');
+  it.each([undefined, null])('missing-repo-keeps-legacy-hold-without-gh %s', async repo => {
+    const p = pr(), { result, exec } = await enrich(p, { repo });
+    expect(result).toBe(p); expect(exec).not.toHaveBeenCalled();
+    expect(standDownLapse(hold, head, { lapseOnNewHead: 'on', headChangedAt: standDownHeadChangeAt(result) })).toBeNull();
   });
   it.each(['', 'o', '../x'])('explicit-invalid-repo-still-null %s', async repo => {
     const p = pr(), { result, exec } = await enrich(p, { repo }); expect(result).toBe(p); expect(exec).not.toHaveBeenCalled();

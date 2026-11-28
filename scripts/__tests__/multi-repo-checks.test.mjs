@@ -178,3 +178,13 @@ it('the pending-overdue soak resolves its registered repository and preserves th
   const { default: scenario } = await import('../conveyor/soak/breaks/red-team-pending-overdue.mjs');
   expect(scenario.judge(await scenario.run())).toEqual([]);
 }, 30_000);
+
+// Uses the registered scoped scanner's injected root, so fixture scans never inspect a live checkout.
+it('exact-head reader has no whole-file exemption and is repo-explicit', () => {
+  const file = 'scripts/conveyor/head-commit-date.mjs';
+  if (scope && !scope.has(file)) return;
+  expect(allowlist.some(e => e.file.split('/').at(-1) === 'head-commit-date.mjs')).toBe(false);
+  const source = sources.get(file);
+  expect(typeof source).toBe('string');
+  expect(scanMultiRepo(source)).toEqual([]);
+});

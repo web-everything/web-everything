@@ -92,6 +92,7 @@ export function readCompletePrCommentEditHistory(number, { repo, exec = execRead
 
 /** Read the exact head only for a legacy unbound hold. Failed evidence keeps that hold in force. */
 export function enrichStandDownHeadChange(pr, { repo = null, exec = execRead, now = Date.now } = {}) {
+  if (repo === null) return pr; // No explicit repository: retain the hold without consulting gh's cwd.
   if (!/^[0-9a-f]{7,40}$/i.test(pr?.headRefOid ?? '') || standDownHeadChangeAt(pr)
     || !standDownComments(pr?.comments).some(c => !standDownHead(c.body) && Number.isFinite(Date.parse(c.createdAt)))
     || resolveStandDownHoldsAcrossHeads().value) return pr;

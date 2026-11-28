@@ -27,7 +27,9 @@ answer requires an already-answered legacy hold at `status:answered-waiting-fixe
 not later than the stand-down; equality is allowed. Answering an unresolved hold needs no date read.
 `--no-code-owed` still refuses headless targets. Named-head holds keep SHA identity and need no date read.
 
-The shared reader requires injected process IO and a finite clock, bounds each read to 60 seconds and 4 MiB,
+The shared reader requires an explicit valid owner/repository, injected process IO and a finite clock.
+Missing or invalid repositories retain the hold without calling GitHub; no cwd-derived repository is used.
+It canonicalizes the requested SHA to lowercase, bounds each read to 60 seconds and 4 MiB,
 checks the returned SHA, rejects dates beyond now plus five minutes, and re-reads the live PR head after
 the date lookup. Missing, malformed, timed-out, mismatched or moved-head evidence means no lapse and no
 legacy re-arm. Immediately before posting a legacy superseding answer (also before preview), re-read the

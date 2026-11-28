@@ -32,7 +32,6 @@ import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
 import { CI_HEAL_COMMENT_MARKER } from '../ci-heal-mark.mjs';
 import { runStandDownAnswer } from '../stand-down-answer.mjs';
 import { ProcReadError } from '../../lib/proc-read.mjs';
-import exemptions from '../../lib/we-only-checks.json';
 import { createFakeGithub } from './helpers/fake-gh.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -59,20 +58,16 @@ describe('exact head commit date', () => {
     const { value, exec } = await read({ headRefOid: head.toUpperCase() });
     expect(value).toBe(date);
     expect(exec.mock.calls.map(c => c[1])).toEqual([
-      ['api', `repos/o/n/git/commits/${head.toUpperCase()}`], ['pr', 'view', '225', '--json', 'headRefOid', '--repo', 'o/n'],
+      ['api', `repos/o/n/git/commits/${head}`], ['pr', 'view', '225', '--json', 'headRefOid', '--repo=o/n'],
     ]);
     for (const [file, , opts] of exec.mock.calls) {
       expect(file).toBe('gh');
       expect(opts).toEqual({ encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
     }
   });
-  it.each([undefined, null])('head-date-implicit-repo %s', async repo => {
+  it.each([undefined, null, '-o/n', 'a/..'])('head-date-requires-explicit-valid-repo %s', async repo => {
     const { value, exec } = await read({ repo });
-    expect(value).toBe(date);
-    expect(exec.mock.calls.map(c => c[1])).toEqual([
-      ['api', `repos/{owner}/{repo}/git/commits/${head}`], ['pr', 'view', '225', '--json', 'headRefOid'],
-    ]);
-    expect(exec.mock.calls.flat(2)).not.toContain('');
+    expect(value).toBeNull(); expect(exec).not.toHaveBeenCalled();
   });
   it.each(['o', 'o/n/x', '../x', './x', 'o/..', 'o/.', 'o/n/', '', 'o/n\n'])('head-date-invalid-repo %s', async repo => {
     const { value, exec } = await read({ repo }); expect(value).toBeNull(); expect(exec).not.toHaveBeenCalled();
@@ -107,10 +102,10 @@ describe('exact head commit date', () => {
     expect((await read({}, { sha: head, committer: { date: future } })).value).toBe(accepted ? future : null);
   });
   it.each([null, 'c'.repeat(40), 'bad'])('head-date-head-moved-after-read %s', async live => {
-    for (const repo of ['o/n', null]) {
+    for (const repo of ['o/n', 'owner/other.repo']) {
       const exec = vi.fn((_f, a) => JSON.stringify(a[0] === 'api' ? { sha: head, committer: { date } } : { headRefOid: live }));
       expect((await read({ repo, exec })).value).toBeNull(); expect(exec).toHaveBeenCalledTimes(2);
-      expect(exec.mock.calls[1][1]).toEqual(['pr', 'view', '225', '--json', 'headRefOid', ...(repo ? ['--repo', repo] : [])]);
+      expect(exec.mock.calls[1][1]).toEqual(['pr', 'view', '225', '--json', 'headRefOid', `--repo=${repo}`]);
     }
   });
   it('head-date-live-head-reread-fails', async () => {
@@ -121,14 +116,6 @@ describe('exact head commit date', () => {
     const { value } = await read(); expect(value).toBe(date);
     const comment = { body: buildStandDownComment({ reason: 'needs-judgment' }), author: AUTOMATION, createdAt: date };
     expect(standDownLapse(comment, head, { lapseOnNewHead: 'on', headChangedAt: value })).toBeNull();
-  });
-  it('head-date-implicit-repo-exemption-is-narrow', () => {
-    expect(exemptions.filter(e => e.file === 'scripts/conveyor/head-commit-date.mjs')).toEqual([
-      { file: 'scripts/conveyor/head-commit-date.mjs', reason: 'implicit-repo placeholder, prep Spec 1' },
-    ]);
-    for (const file of ['conveyor/stand-down', 'conveyor/pr-comments-complete', 'operations/pr-sweep-io', 'conveyor/stand-down-answer', 'conveyor/pr-stall-sweep']) {
-      expect(exemptions.some(e => e.file === `scripts/${file}.mjs`)).toBe(false);
-    }
   });
   it('fake-gh caps oldest commits independently of its exact-head route and records implicit argv', () => {
     const root = mkdtempSync(resolve(tmpdir(), 'head-date-fake-'));

@@ -136,6 +136,10 @@ describe('Stall-sweep diagnostic invariant', () => {
     expect(out.records[0].errors).toEqual(out.errors);
     expect(sweepModule.describeUnreadablePr(valid(patch)).length).toBeGreaterThan(0);
   });
+  it('diag-unstringifiable-status-with-valid-state-is-readable', () => {
+    const status = Object.create(null);
+    expect(sweepModule.describeUnreadablePr(valid({ statusCheckRollup: [{ name: 'gate', status, state: 'SUCCESS' }] }))).toEqual([]);
+  });
   it('diag-two-prs-two-entries', async () => {
     const out = await run(snapshot([valid({ body: null }), valid({ number: 13, isDraft: null })])); incomplete(out);
     expect(out.errors).toEqual([`sweep ${REPO}#12: unreadable PR evidence (body: missing)`, `sweep ${REPO}#13: unreadable PR evidence (isDraft: missing)`]);

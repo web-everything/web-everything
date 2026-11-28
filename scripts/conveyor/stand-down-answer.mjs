@@ -59,10 +59,11 @@ function answeredStandDownToRearm(snapshot, noCodeOwed, { repo, number, gh }) {
     if (!/^[0-9a-f]{40}$/.test(live)) return null;
     if (named) return live.startsWith(named) ? { target: c, supersedes: String(prior.id) } : null;
     const standAt = Date.parse(c.createdAt);
+    if (!Number.isFinite(standAt)) return null;
     const date = readHeadCommitDate({ repo, number, headRefOid: snapshot.headRefOid,
       exec: (_file, args, opts) => gh(args, opts), now: Date.now });
     const headAt = date === null ? NaN : Date.parse(date);
-    if (!Number.isFinite(standAt) || !Number.isFinite(headAt) || headAt > standAt) return null;
+    if (!Number.isFinite(headAt) || headAt > standAt) return null;
     return prior.id ? { target: c, supersedes: String(prior.id), legacyHead: live } : null;
   }
   return null;

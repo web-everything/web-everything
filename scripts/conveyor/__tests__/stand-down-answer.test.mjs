@@ -67,6 +67,12 @@ describe('legacy answer exact-head reads', () => {
     expect(parseOperatorAnswer(trusted(writes(gh)[0][0].at(-1)))).toMatchObject({ supersedes: 'IC_answer', disposition: 'rearm-review' });
     expect(forbidden).not.toHaveBeenCalled();
   });
+  it('legacy-invalid-stand-down-time-refuses-before-head-read', async () => {
+    const f = fixture(); f.snapshot.comments[1].createdAt = 'invalid';
+    expect(() => runAnswer(f.args, { gh: f.gh })).toThrow(/no unresolved stand-down/);
+    expect(dateReads(f.gh)).toEqual([]); expect(liveReads(f.gh)).toEqual([]); expect(writes(f.gh)).toEqual([]);
+    expect(forbidden).not.toHaveBeenCalled();
+  });
   it('legacy-rearm-equal-timestamp-succeeds', async () => { const { call, gh } = await invoke({ headDate: at }); expect(call()).toBe('posted'); expect(writes(gh)).toHaveLength(1); });
   it.each([['head-read-fails', { fail: true }, 0], ['head-postdates-stand-down', { headDate: '2026-11-25T13:02:59Z' }, 1],
     ['answer-passes-date-now', { headDate: new Date(now + 86_400_000).toISOString() }, 0]])('legacy answer refuses %s', async (_name, opts, expectedLive) => {
@@ -77,6 +83,8 @@ describe('legacy answer exact-head reads', () => {
   it('answer-head-read-forwards-4mib-maxbuffer', async () => {
     const { call, gh } = await invoke(); expect(call()).toBe('posted');
     expect(dateReads(gh)[0][1]).toMatchObject({ timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
+    expect(liveReads(gh)).toHaveLength(2);
+    for (const [, opts] of liveReads(gh)) expect(opts).toMatchObject({ timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
     const root = mkdtempSync(join(tmpdir(), 'answer-head-options-'));
     try {
       const f = fixture(), hook = join(root, 'preload.mjs');
@@ -98,6 +106,9 @@ describe('legacy answer exact-head reads', () => {
       const calls = JSON.parse(result.stdout);
       expect(calls.find(c => c.args[0] === 'api').opts).toMatchObject({ timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
       expect(calls[0].opts.maxBuffer).toBe(64 * 1024 * 1024);
+      const rereads = calls.filter(c => c.args[c.args.indexOf('--json') + 1] === 'headRefOid');
+      expect(rereads).toHaveLength(2);
+      for (const call of rereads) expect(call.opts).toMatchObject({ timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
   it('answer-snapshot-drops-commits-field', async () => {
