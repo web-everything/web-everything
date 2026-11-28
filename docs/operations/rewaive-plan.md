@@ -24,38 +24,66 @@ trailing `/` or trailing `.`. Raw control characters in the decoded ref also
 prevent attribution. Withdrawal matching uses the same normalization for every
 caller.
 
-A withdrawal claim is any object with a `withdrawn` key, or a string ruling
-that, after NFKC normalization, retaining letters and uppercasing, contains
-`WITHDR` or is within edit distance two of `WITHDRAWN`. Classify each line:
+A withdrawal claim is exactly an object with a `withdrawn` key, or
+`ruling === "WITHDRAWN"`. No case folding, Unicode normalization, substring
+matching or edit distance applies to this marker. Classify each nonblank line:
 
 - **A — revoke a key:** a directly parsed plain object with a strict ref and
-  40-hex SHA, with either `withdrawn:true` (even with a ruling such as `R1085`)
-  or exactly `ruling:"WITHDRAWN"` with `withdrawn` absent or true. Existing
-  withdrawal timestamp rules still apply.
-- **B — ignore silently:** a directly parsed object with no `withdrawn` key,
-  a nonblank string ruling that makes no withdrawal claim, and a 40-hex SHA.
-  Its ref is unchecked because it revokes nothing. Free-form rulings such as
-  `WEAKENED` and historical refs such as `PR 7079` remain ordinary requests.
-- **C — block the attributed evidence:** a uniquely parsed object making no
-  withdrawal claim, with a strict ref, but reconstructed or with a bad SHA or
-  ruling. Block its ref/SHA key if the SHA is valid, otherwise the whole ref.
-  These blocks cannot be superseded by a later approval timestamp.
-- **D — block all:** every other damaged or ambiguous line, including duplicate
-  keys, unparseable or non-object records, invalid attribution refs, and any
-  withdrawal claim that fails A. Damage revokes waivers for every caller.
+  40-hex SHA, with either `withdrawn:true` (even with another ruling) or
+  `ruling:"WITHDRAWN"` with no `withdrawn` key. Existing timestamp rules apply;
+  an unusable timestamp revokes indefinitely.
+- **B — ignore silently:** a directly parsed plain object with unique keys and
+  no marker. Its ruling, ref and SHA are unchecked: requests grant nothing.
+  Free-form or null rulings, near-misses such as `WITHDRAWM`, and legacy refs
+  such as `PR 7079` remain ordinary requests.
+- **C — block one ref for every SHA:** a rejoined object, or a marker failing A,
+  whose ref passes `strictRef`. Reconstruction supplies attribution only.
+- **D — block all:** unrecoverable parsing failures, duplicate keys at any
+  depth, non-object records, and remaining marker or rejoined records without
+  a strict ref. Never guess attribution from raw text.
 
-The planner refuses every D line and every C line for the planned ref, even
-when its SHA differs from the basis. Other C lines retain their physical line
-numbers in `malformed` and grant nothing. Refusal details name the blocking
-line or span. Unscoped readers still warn about every damaged line and now
-filter all affected waivers themselves, even if a caller only logs the warning.
-In particular, historical `withdrawn:true` rows carrying a ruling revoke too.
+The planner refuses every unrepaired D line and every unrepaired C line for
+the planned ref. Other C lines retain only physical line numbers in `malformed`
+and grant nothing. Refusals name the line span, class and repair command, never
+line contents or another line's ref. An advisory diagnostic with no line number
+also refuses. Unscoped readers filter all affected waivers, even when their
+caller only logs warnings.
 
-Unreadable and oversized evidence retains the shared reader's restore-readability
-or archive-and-retry guidance. A missing request log retains the existing absence
-semantics and grants no waiver. A byte flip that leaves a valid ref remains
-outside this attribution contract (card `xa8zmkj`).
+Unreadable and oversized evidence retains the restore-readability or
+archive-and-retry guidance. A missing request log retains existing absence
+semantics and grants no waiver. A well-formed hand-edited record whose marker
+was mistyped is a request, not a withdrawal. That out-of-model boundary remains
+tracked by card `xa8zmkj`; append truncation, interleaving and raw newlines do
+not mutate a value into well-formed JSON. Historical line 493 is class A: its
+`withdrawn:true` marker revokes even though its ruling is not `WITHDRAWN`. It
+must not become an ignored request. Ref normalization remains `bareRef`, as
+defined above.
 
-Verifiable framing/checksums and ownership or installation of the external
-handoff writers remain separate future work. This change does not invent a
-checksum format or install writers.
+## Append-only repair and withdrawal
+
+The declared operation is:
+
+```sh
+node scripts/operations/run.mjs waiver-log-repair --line=N --expect-sha256=H
+node scripts/operations/run.mjs waiver-log-repair --withdraw --ref=lane/name --sha=FULL_SHA
+```
+
+Repair reads the current log inside the shared ledger-append lock. It accepts
+only a C or D span's first line and SHA-256 of that span's exact UTF-8 bytes,
+including internal CRLF/LF separators but excluding its final line separator.
+It appends exactly `{"ruling":"WITHDRAWN","ref":R,"sha":"*","repair":{"line":N,"sha256":H},"at":ISO}`.
+R is the strict C ref, or `"*"` for D. No historical bytes are changed. A stale
+hash, invalid form, missing log, oversized input or failed lock refuses.
+A missing final newline is completed before appending the repair record.
+
+Only an exact, directly parsed repair record matching the current prior damage
+span and its ref lifts that span's block. It revokes every waiver for R (or all
+refs for `"*"`) approved at or before `at`, including undated waivers. Normal
+waiver approvals after `at` are admitted; repair itself grants nothing. A forged
+or stale repair cannot clear damage. The withdrawal mode accepts only a
+canonical bare strict ref and an exact lowercase 40-hex SHA, and writes one
+exact `WITHDRAWN` record with an injected/current ISO timestamp. Mixed repair
+and withdrawal arguments and unknown fields refuse before any append.
+
+No external handoff writer is installed. Operator withdrawals should use this
+operation instead of hand-typing markers. A new head still needs a fresh audit.

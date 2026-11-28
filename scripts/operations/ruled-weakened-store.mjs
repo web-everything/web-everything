@@ -54,7 +54,7 @@ function parseUnique(text) {
 }
 
 /** Git ref-format rules with bare branch names allowed; never ask Git or the host for attribution. */
-function strictRef(value) {
+export function strictRef(value) {
   if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) return null;
   const ref = bareRef(value);
   if (!ref || /[^\x21-\x7e]|[~^:?*\[\\]/.test(ref) || ref === '@'
@@ -64,88 +64,97 @@ function strictRef(value) {
   return ref;
 }
 
-function withdrawalClaim(request) {
-  if (Object.hasOwn(request, 'withdrawn')) return true;
-  if (typeof request.ruling !== 'string') return false;
-  const ruling = request.ruling.normalize('NFKC').replace(/[^\p{L}]/gu, '').toUpperCase();
-  if (ruling.includes('WITHDR')) return true;
-  const target = 'WITHDRAWN';
-  if (Math.abs(ruling.length - target.length) > 2) return false;
-  let row = Array.from({ length: target.length + 1 }, (_, i) => i);
-  for (let i = 0; i < ruling.length; i++) {
-    const next = [i + 1];
-    for (let j = 0; j < target.length; j++) next.push(Math.min(
-      next[j] + 1, row[j + 1] + 1, row[j] + (ruling[i] === target[j] ? 0 : 1)));
-    row = next;
-  }
-  return row[target.length] <= 2;
-}
+const withdrawalClaim = request => Object.hasOwn(request, 'withdrawn') || request.ruling === 'WITHDRAWN';
+export const waiverRequestPath = env => join(dirname(storePath(env)), '../handoff/waiver-requests.jsonl');
+const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex');
+const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const exactKeys = (value, keys) => plainObject(value) && Object.keys(value).length === keys.length
+  && keys.every(key => Object.hasOwn(value, key));
 
-/** Admission-time revocations for every waiver layer. Unreadable evidence revokes all waivers. */
-export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn } = {}) {
-  // Use the same HOME validation as the store; never fall back to an ambient home.
-  storePath(env);
-  const path = join(env.HOME, 'workspace/.operations/handoff/waiver-requests.jsonl');
-  let body;
-  try {
-    body = String(fs.readFileSync(path, 'utf8'));
-    if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw Error('Input exceeds 16 MiB; archive old records and retry');
-  } catch (e) {
-    if (e.code === 'ENOENT') return () => false;
-    warn(`WARNING: waiver request log unreadable: ${e.message ?? e}; no waivers loaded. Restore log readability (archive oversized logs) and retry.`);
-    return () => true;
-  }
-  const withdrawn = new Map(), blockedKeys = new Set(), blockedRefs = new Set();
-  let blockAll = false;
-  const lines = body.split(/\r?\n/);
-  // Only class C damage with a strict different ref may use the advisory channel.
-  const damaged = (i, count, ref) => {
-    const other = scopeRef !== undefined && ref !== null && strictRef(scopeRef) !== null && ref !== strictRef(scopeRef);
-    const span = count > 1 ? `lines ${i + 1}-${i + count}` : `line ${i + 1}`;
-    (other ? warnOther : warn)(`WARNING: waiver request log ${span}: malformed JSON or invalid request; ${ref === null ? 'all waivers blocked' : 'affected waivers blocked'}`);
-  };
+/** Pure, bounded framing/classification shared by admission and the append-only repair writer.
+ * Span hashes include internal separators, excluding only the span's final LF/CRLF separator.
+ */
+export function scanWaiverRequests(body) {
+  if (typeof body !== 'string') throw Error('waiver request log is not text; restore readability and retry');
+  if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw Error('Input exceeds 16 MiB; archive old records and retry');
+  const lines = body.split('\n'), records = [], byLine = new Map();
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim()) continue;
     let count = 1, parsed, rejoined = false;
     try { parsed = parseUnique(line); } catch {
-      // A record split by a raw newline inside a string: rejoin with an escaped newline (at most 3 following lines).
+      // Retain the existing recovery bound: at most three following physical lines.
       for (let k = 1; k <= 3 && i + k < lines.length; k++) {
-        try { parsed = parseUnique(lines.slice(i, i + k + 1).join('\\n')); count = k + 1; break; } catch { /* bounded reconstruction; failure is class D */ }
+        try {
+          parsed = parseUnique(lines.slice(i, i + k + 1).map(l => l.replace(/\r$/, '')).join('\\n'));
+          count = k + 1; rejoined = true; break;
+        } catch { /* exhausted reconstruction is class D, never raw-text attribution */ }
       }
-      // A rejoined record only attributes class C damage; a withdrawal claim is class D.
-      if (parsed !== undefined) rejoined = true;
     }
-    const first = i;
-    i += count - 1;
-    const object = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
+    const object = plainObject(parsed), ref = object ? strictRef(parsed.ref) : null;
     const claim = object && withdrawalClaim(parsed);
-    const shaOk = object && typeof parsed.sha === 'string' && /^[a-f0-9]{40}$/i.test(parsed.sha);
-    const ref = object ? strictRef(parsed.ref) : null;
-    // A: a trustworthy withdrawal, including legacy withdrawn:true rows carrying another ruling.
-    if (!rejoined && ref !== null && shaOk && (parsed.withdrawn === true
-      || (parsed.ruling === 'WITHDRAWN' && !Object.hasOwn(parsed, 'withdrawn')))) {
-      const key = revocationKey(parsed), time = isoTime(parsed.at);
-      withdrawn.set(key, Math.max(withdrawn.get(key) ?? -Infinity, Number.isFinite(time) ? time : Infinity));
-      continue;
+    const span = lines.slice(i, i + count).join('\n');
+    const record = { line: i + 1, endLine: i + count, ref,
+      sha256: sha256(i + count < lines.length ? span.replace(/\r$/, '') : span), parsed, class: 'D' };
+    // Repair is a separate exact, revoke-only form; it can target only earlier C/D spans.
+    const target = object && plainObject(parsed.repair) ? byLine.get(parsed.repair.line) : undefined;
+    if (!rejoined && exactKeys(parsed, ['ruling', 'ref', 'sha', 'repair', 'at'])
+      && parsed.ruling === 'WITHDRAWN' && parsed.sha === '*'
+      && exactKeys(parsed.repair, ['line', 'sha256']) && Number.isSafeInteger(parsed.repair.line)
+      && target && ['C', 'D'].includes(target.class) && parsed.repair.sha256 === target.sha256
+      && parsed.ref === (target.class === 'C' ? target.ref : '*') && Number.isFinite(isoTime(parsed.at))) {
+      record.class = 'A'; record.repair = true; target.repaired = true;
+    } else if (!rejoined && ref !== null && typeof parsed.sha === 'string'
+      && parsed.sha.length === 40 && /^[a-f0-9]{40}$/i.test(parsed.sha)
+      && (parsed.withdrawn === true || (parsed.ruling === 'WITHDRAWN' && !Object.hasOwn(parsed, 'withdrawn')))) {
+      record.class = 'A';
+    } else if (!rejoined && object && !claim) {
+      record.class = 'B';
+    } else if (ref !== null && (rejoined || claim)) {
+      record.class = 'C';
     }
-    // B: an ordinary direct request revokes nothing; its ref need not be a Git ref.
-    if (!rejoined && object && !claim && shaOk && nonblank(parsed.ruling)) continue;
-    // C: attributed non-withdrawal damage blocks a key, or its entire ref if the SHA is damaged.
-    if (ref !== null && !claim) {
-      if (shaOk) blockedKeys.add(revocationKey(parsed));
-      else blockedRefs.add(ref);
-      damaged(first, count, ref);
-      continue;
+    records.push(record); byLine.set(record.line, record);
+    i += count - 1;
+  }
+  return records;
+}
+
+export function waiverDamageMessage(record) {
+  const span = record.line === record.endLine ? `line ${record.line}` : `lines ${record.line}-${record.endLine}`;
+  return `WARNING: waiver request log ${span}: class ${record.class}; repair: node scripts/operations/run.mjs waiver-log-repair --line=${record.line} --expect-sha256=${record.sha256}`;
+}
+
+/** Admission-time revocations for every waiver layer. Unreadable evidence revokes all waivers. */
+export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn } = {}) {
+  const path = waiverRequestPath(env);
+  let records;
+  try { records = scanWaiverRequests(String(fs.readFileSync(path, 'utf8'))); }
+  catch (e) {
+    if (e.code === 'ENOENT') return () => false;
+    warn(`WARNING: waiver request log unreadable: ${e.message ?? e}; no waivers loaded. Restore log readability (archive oversized logs) and retry.`);
+    return () => true;
+  }
+  const withdrawn = new Map(), revokedRefs = new Map(), blockedRefs = new Set();
+  let blockAll = false;
+  for (const record of records) {
+    const request = record.parsed;
+    if (record.class === 'A') {
+      const map = record.repair ? revokedRefs : withdrawn;
+      const key = record.repair ? request.ref : revocationKey(request), time = isoTime(request.at);
+      map.set(key, Math.max(map.get(key) ?? -Infinity, Number.isFinite(time) ? time : Infinity));
+    } else if (record.class !== 'B' && !record.repaired) {
+      if (record.class === 'D') blockAll = true;
+      else blockedRefs.add(record.ref);
+      const other = record.class === 'C' && strictRef(scopeRef) !== null && record.ref !== strictRef(scopeRef);
+      (other ? warnOther : warn)(waiverDamageMessage(record));
     }
-    // D: unverifiable attribution or any damaged withdrawal blocks every waiver.
-    blockAll = true;
-    damaged(first, count, null);
   }
   return entry => {
-    if (blockAll || blockedRefs.has(bareRef(entry.ref)) || blockedKeys.has(revocationKey(entry))) return true;
-    const time = withdrawn.get(revocationKey(entry));
-    return time !== undefined && !(isoTime(entry.at) > time);
+    const ref = bareRef(entry.ref);
+    if (blockAll || blockedRefs.has(ref)) return true;
+    const time = Math.max(withdrawn.get(revocationKey(entry)) ?? -Infinity,
+      revokedRefs.get(ref) ?? -Infinity, revokedRefs.get('*') ?? -Infinity);
+    return time !== -Infinity && !(isoTime(entry.at) > time);
   };
 }
 const entryFields = new Set(['ref', 'sha', 'ruling', 'findings', 'actor', 'at', 'quote', 'fingerprint', 'repository']);

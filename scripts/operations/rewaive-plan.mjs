@@ -78,9 +78,13 @@ function defaultLoaders({ env, repo, ref, malformed, readFile }) {
     if (platform.errors.length) throw new Error('platform preferences unreadable');
     const list = loadRuledWeakened({ platform: platform.prefs.prototypeLoad?.ruledWeakened, tool: tool.ruledWeakened,
       fs: { readFileSync: readFile }, env: full, warn, scopeRef: ref,
-      // The shared parser sends only class C damage with a strict different ref here; withdrawal claims never qualify.
-      warnOther: m => { const n = /line(?:s)? (\d+)/.exec(String(m)); malformed.push(n ? Number(n[1]) : String(m).slice(0, 80)); } });
-    if (warnings.length) throw new Error(`waiver evidence warnings: ${warnings[0].slice(0, 100)}`);
+      // The shared parser sends only class C damage with a strict different ref here; failed exact markers may qualify.
+      warnOther: m => {
+        const n = /line(?:s)? ([1-9]\d*)(?:[-:]|$)/.exec(String(m));
+        if (!n || !Number.isSafeInteger(Number(n[1]))) throw new Error('waiver diagnostic missing line number; restore evidence and retry');
+        malformed.push(Number(n[1]));
+      } });
+    if (warnings.length) throw new Error(`waiver evidence warnings: ${warnings[0]}`);
     return list;
   };
   return { loadRecords, loadWaivers };
@@ -123,7 +127,7 @@ export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSyn
     }
     return done(out);
   } catch (error) {
-    return refuse('error', { detail: String(error?.message || error).slice(0, 200) });
+    return refuse('error', { detail: String(error?.message || error).slice(0, 1024) });
   }
 }
 

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { appendEntry, readStore, storePath, validateEntry, withdrawnRevocations } from '../ruled-weakened-store.mjs';
+import { appendEntry, readStore, scanWaiverRequests, storePath, validateEntry, withdrawnRevocations } from '../ruled-weakened-store.mjs';
 import { createPrototypeLoader, loadRuledWeakened } from '../prototype-load-io.mjs';
 import { readyEvidence } from '../prototype-load.mjs';
 import { resolveOperation } from '../run.mjs';
@@ -27,6 +28,19 @@ const union = (opts = {}) => loadRuledWeakened({ fs, env, ...opts });
 const append = (e = entry(), opts = {}) => appendEntry(e, { path, fs, now: () => at, ...opts });
 
 describe('ops ruled-weakened evidence', () => {
+  it('span digest retains a bare CR at EOF and distinguishes spans differing by that byte', () => {
+    const span = JSON.stringify({ ref: 'lane/fix', sha: null, ruling: 'WITHDRAWN' });
+    const digest = bytes => createHash('sha256').update(bytes, 'utf8').digest('hex');
+    const [bareCR] = scanWaiverRequests(span + '\r');
+    const [withoutCR] = scanWaiverRequests(span);
+    expect(bareCR.sha256).toBe(digest(span + '\r'));
+    expect(withoutCR.sha256).toBe(digest(span));
+    expect(bareCR.sha256).not.toBe(withoutCR.sha256);
+    for (const separator of ['\n', '\r\n']) {
+      expect(scanWaiverRequests(span + separator)[0].sha256).toBe(withoutCR.sha256);
+    }
+    expect(scanWaiverRequests(span + '\r\r\n')[0].sha256).toBe(bareCR.sha256);
+  });
   const requests = (...rows) => {
     const file = join(home, 'workspace/.operations/handoff/waiver-requests.jsonl');
     fs.mkdirSync(join(file, '..'), { recursive: true });
@@ -88,7 +102,7 @@ describe('ops ruled-weakened evidence', () => {
         withdrawnRevocations({ fs, env, warn, warnOther, scopeRef });
         return { warn, warnOther };
       };
-      const damagedFor = ref => ({ ref, sha: SHA, ruling: null, findings: ['x'] });
+      const damagedFor = ref => ({ ref, sha: SHA, ruling: null, withdrawn: false, findings: ['x'] });
       it('a damaged line for another ref does not block (reported only)', () => {
         requests(damagedFor('lane/other'));
         const { warn, warnOther } = scoped('lane/fix');
@@ -102,7 +116,7 @@ describe('ops ruled-weakened evidence', () => {
         expect(warnOther).not.toHaveBeenCalled();
       });
       it('an unattributable line blocks', () => {
-        requests('{"ref": truncated', '{"findings":"no ref","sha":1}');
+        requests('{"ref": truncated', '{"findings":"no ref","sha":1,"withdrawn":false}');
         const { warn } = scoped('lane/fix');
         expect(warn).toHaveBeenCalledTimes(2);
       });
@@ -114,13 +128,13 @@ describe('ops ruled-weakened evidence', () => {
       it('rejoins a record split by a raw newline inside a string (shaped like lines 222/223)', () => {
         const full = JSON.stringify({ ruling: 'WITHDRAWN', ref: 'lane/fix', sha: SHA, findings: 'a\nb', reason: 'r' });
         requests(full.replace('\\n', '\n'));
-        // Rejoined withdrawal claims cannot establish trustworthy revocation attribution: block all.
+        // A rejoined withdrawal blocks its entire strict ref, with attribution only.
         expect(scoped('lane/fix').warn).toHaveBeenCalledTimes(1);
         const other = scoped('lane/other');
-        expect(other.warn).toHaveBeenCalledTimes(1);
-        expect(other.warnOther).not.toHaveBeenCalled();
+        expect(other.warn).not.toHaveBeenCalled();
+        expect(other.warnOther).toHaveBeenCalledTimes(1);
       });
-      it('a rejoined APPROVED record blocks its key; a rejoined WITHDRAWN blocks all', () => {
+      it('rejoined APPROVED and WITHDRAWN records block their entire ref', () => {
         const split = o => JSON.stringify({ ref: 'lane/fix', sha: SHA, findings: 'a\nb', ...o }).replace('\\n', '\n');
         requests(split({ ruling: 'APPROVED' }));
         const { warn } = scoped('lane/fix');
@@ -154,7 +168,7 @@ describe('ops ruled-weakened evidence', () => {
   });
   it('ignores malformed request lines with warnings while still applying valid revocations', () => {
     append();
-    requests('{bad', 'null', '{}', withdrawn());
+    requests('{bad', 'null', '{"withdrawn":false}', withdrawn());
     const warn = vi.fn();
     expect(union({ warn })).toEqual([]);
     expect(warn.mock.calls.map(([s]) => s)).toEqual([1, 2, 3].map(i => expect.stringContaining(`line ${i}:`)));
@@ -363,5 +377,23 @@ describe('declared ruled-weakened-add writer', () => {
     expect(() => op('bad', { input: { field: { type: 'string', repeatable: true } } })).toThrow(/repeatable/);
     const wiring = resolveOperation('ruled-weakened-add', { cli: true });
     expect(parseOperationArgv(wiring.declaration, [...argv(), '--actor=last']).input.actor).toBe('last');
+  });
+});
+
+
+describe('round-3 exact marker boundary', () => {
+  it('ignores markerless requests regardless of ruling, sha or ref', () => {
+    const warn = vi.fn();
+    const isRevoked = withdrawnRevocations({ env: { HOME: '/fixture' }, warn,
+      fs: { readFileSync: () => ['WITHDRAWM', 'WITXDRAXX', null].map(ruling =>
+        JSON.stringify({ ref: 'PR 7079', sha: null, ruling })).join('\n') } });
+    expect(warn).not.toHaveBeenCalled();
+    expect(isRevoked(entry())).toBe(false);
+  });
+  it('blocks every sha only for the strict ref of a failed marker', () => {
+    const isRevoked = withdrawnRevocations({ env: { HOME: '/fixture' }, warn: () => {},
+      fs: { readFileSync: () => JSON.stringify({ ref: 'lane/fix', sha: SHA, withdrawn: false }) } });
+    expect(isRevoked(entry({ sha: 'b'.repeat(40) }))).toBe(true);
+    expect(isRevoked(entry({ ref: 'lane/other' }))).toBe(false);
   });
 });
