@@ -40,6 +40,8 @@ function runStep(run, nodeStub) {
       timeout: 5000,
       maxBuffer: 64 * 1024,
     });
+    // A timeout, buffer overflow or signal leaves status=null; that must fail the test, never satisfy `.not.toBe(0)`.
+    if (r.error || r.signal || typeof r.status !== 'number') throw new Error(`step subprocess did not exit normally: ${r.error?.message ?? r.signal ?? 'status=' + r.status}`);
     return { status: r.status, out: `${r.stdout}${r.stderr}`, npmInvoked: existsSync(marker), npmArgs: existsSync(marker) ? readFileSync(marker, 'utf8') : '' };
   } finally {
     rmSync(dir, { recursive: true, force: true });

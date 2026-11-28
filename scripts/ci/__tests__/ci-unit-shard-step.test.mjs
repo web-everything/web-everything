@@ -51,6 +51,8 @@ function runStep(assign, { npm = 0, tee = 0, summary = 0, probePipefail = false 
     timeout: 5000,
     maxBuffer: 64 * 1024,
   });
+  // A timeout, buffer overflow or signal leaves status=null; that must fail the test, never satisfy `.not.toBe(0)`.
+  if (r.error || r.signal || typeof r.status !== 'number') throw new Error(`step subprocess did not exit normally: ${r.error?.message ?? r.signal ?? 'status=' + r.status}`);
   return { ...r, summaryCalled: existsSync(join(dir, 'summary-args')),
     summaryArgs: existsSync(join(dir, 'summary-args')) ? readFileSync(join(dir, 'summary-args'), 'utf8') : '',
     log: existsSync(join(dir, 'shard-1.log')) ? readFileSync(join(dir, 'shard-1.log'), 'utf8') : '',
