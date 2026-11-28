@@ -1,56 +1,116 @@
-import { describe, it, expect } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { afterEach, describe, it, expect } from 'vitest';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPlan, runCli } from '../rewaive-plan.mjs';
 import { QUESTION_HASH } from '../codex-audit.mjs';
 import { loadRuledWeakened } from '../prototype-load-io.mjs';
 import { withdrawnRevocations } from '../ruled-weakened-store.mjs';
+import { AUDIT_SETTINGS_PATH } from '../codex-audit-io.mjs';
+
+const fixtures = new Map(), readErrors = new Map();
+const exec = (command, args, options) => {
+    const cwd = args[0] === '-C' ? args[1] : options.cwd;
+    const fixture = fixtures.get(cwd);
+    if (command !== 'git' || !fixture) throw Error('unexpected process or cwd');
+    const { work, shas } = fixture;
+    if (args[0] === '-C' && args.slice(2).join(' ') === 'rev-parse --absolute-git-dir') return join(work, '.git');
+    if (args.join(' ') === `ls-remote origin refs/heads/${fixture.ref}`) return `${shas[3]}\trefs/heads/${fixture.ref}\n`;
+    if (args[0] === 'fetch') return ''; // injected remote response; no process, network or write
+    if (args.join(' ') === `rev-parse --verify --end-of-options ${shas[3]}^{commit}`) return shas[3];
+    if (args.join(' ') === `rev-list --first-parent --max-count=9 ${shas[3]}`) return [...shas].reverse().join('\n');
+    if (args.join(' ') === `rev-list --merges ${shas[1]}..${shas[3]}`) return '';
+    if (args[0] === 'diff' && args.at(-1) === `${shas[1]}..${shas[3]}`) return 'f2.txt\nf3.txt\n';
+    throw Error(`unexpected fixture git query: ${args.join(' ')}`);
+};
 
 const REF = 'lane/x';
 const OTHER = 'lane/other';
-const GID = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
-const sh = (cwd, ...a) => execFileSync('git', a, { cwd, env: { ...process.env, ...GID }, encoding: 'utf8' }).trim();
 const FINDINGS = ['a.mjs:10 weak'];
+const roots = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  fixtures.clear();
+  readErrors.clear();
+});
 
-/** Temp repo (origin + work, 4 commits pushed) and a temp HOME holding the real-format waiver store and request log. */
+/** Injected four-commit Git evidence and temp files for the real planner/loader/store path. */
 function mk(requestLines) {
   const root = mkdtempSync(join(tmpdir(), 'rewaive-mal-'));
-  const origin = join(root, 'origin.git'), work = join(root, 'work');
-  sh(root, 'init', '-q', '--bare', origin); sh(root, 'init', '-q', work);
-  sh(work, 'checkout', '-q', '-b', REF); sh(work, 'remote', 'add', 'origin', origin);
-  const shas = [];
-  for (let i = 0; i < 4; i++) {
-    writeFileSync(join(work, `f${i}.txt`), `v${i}\n`); sh(work, 'add', '.'); sh(work, 'commit', '-q', '-m', `c${i}`);
-    shas.push(sh(work, 'rev-parse', 'HEAD'));
-  }
-  sh(work, 'push', '-q', 'origin', REF);
+  roots.push(root);
+  const work = join(root, 'work');
+  mkdirSync(work);
+  const shas = ['1', '2', '3', '4'].map(c => c.repeat(40));
   const home = join(root, 'home');
   mkdirSync(join(home, 'workspace/.operations/coordination'), { recursive: true });
   mkdirSync(join(home, 'workspace/.operations/handoff'), { recursive: true });
   mkdirSync(join(home, '.plateau'), { recursive: true });
   writeFileSync(join(home, '.plateau/platform-preferences.json'), '{}\n');
+  const settings = join(root, 'audit-settings.json');
+  writeFileSync(settings, '{}\n');
   const entry = { ref: REF, sha: shas[1], ruling: 'R1085', findings: FINDINGS, actor: 'o', quote: 'q', at: '2026-11-24T10:00:00Z' };
   writeFileSync(join(home, 'workspace/.operations/coordination/ruled-weakened.jsonl'), `${JSON.stringify(entry)}\n`);
   writeFileSync(join(home, 'workspace/.operations/handoff/waiver-requests.jsonl'), requestLines.join('\n') + '\n');
-  return { work, home, shas };
+  const fixture = { work, home, shas, ref: REF, exec, readFile: (path, encoding) => {
+    if (path === AUDIT_SETTINGS_PATH) path = settings;
+    if (!path.startsWith(`${root}/`)) throw Error('unexpected read outside fixture');
+    if (readErrors.has(path)) throw readErrors.get(path);
+    return readFileSync(path, encoding);
+  } };
+  fixtures.set(work, fixture);
+  return fixture;
 }
+const fixtureEnv = r => ({ HOME: r.home, WE_PLATFORM_PREFERENCES_FILE: join(r.home, '.plateau/platform-preferences.json') });
 const rec = head => ({ head, base: 'b'.repeat(40), questionHash: QUESTION_HASH, at: '2026-11-24T10:00:00Z', verdict: 'WEAKENED', findings: FINDINGS });
-const run = (r) => runPlan({ repo: r.work, ref: REF, env: { PATH: process.env.PATH, HOME: r.home },
-  loadRecords: () => [rec(r.shas[1])], baseOk: () => true });
+const run = (r) => runPlan({ repo: r.work, ref: r.ref, env: fixtureEnv(r),
+  exec: r.exec, readFile: r.readFile, loadRecords: () => [rec(r.shas[1])], baseOk: () => true });
 const valid = JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), ruling: 'R1085', findings: ['x'] });
 
-// Exercise the same loader as the planner, including its scope and opt-in forwarding.
-function damageWarnings(line, scopeRef, relaxUnattributed) {
+// Exercise the same loader as the planner, including scoped attribution.
+function damageWarnings(line, scopeRef) {
   const blocking = [], unrelated = [];
   const fs = { readFileSync: path => String(path).endsWith('waiver-requests.jsonl') ? `${line}\n` : '' };
-  loadRuledWeakened({ fs, env: { HOME: '/fixture' }, scopeRef, relaxUnattributed,
+  loadRuledWeakened({ fs, env: { HOME: '/fixture' }, scopeRef,
     warn: message => blocking.push(message), warnOther: message => unrelated.push(message) });
   return { blocking, unrelated };
 }
 
 describe('rewaive-plan: a malformed waiver-log line', () => {
+  it('a truncated line naming an unrelated ref refuses the plan', () => {
+    const line = '{"ref":"lane/unrelated","sha":';
+    const out = run(mk([valid, line, valid]));
+    expect(out.state).toBe('refuse');
+    expect(out.detail).toMatch(/line 2/);
+    const warnings = damageWarnings(line, REF);
+    expect(warnings.blocking).toHaveLength(1);
+    expect(warnings.unrelated).toEqual([]);
+  });
+  it.each([
+    '{"ref":"lane/other","ref":"lane/unrelated","sha":',
+    '{"ref":"lane/oth\ufffd er","sha":',
+  ])('incomplete duplicate-key or corrupted-ref evidence refuses: %s', line => {
+    const warnings = damageWarnings(line, REF);
+    expect(warnings.blocking).toHaveLength(1);
+    expect(warnings.unrelated).toEqual([]);
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
+  it('unsupported legacy withdrawal shape refuses', () => {
+    const line = JSON.stringify({ withdrawn: 'yes', ref: REF, sha: 'a'.repeat(40) });
+    expect(run(mk([valid, line]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
+  it('unreadable request log refuses', () => {
+    const r = mk([valid]);
+    readErrors.set(join(r.home, 'workspace/.operations/handoff/waiver-requests.jsonl'),
+      Object.assign(Error('fixture access denied'), { code: 'EACCES' }));
+    expect(run(r)).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/unreadable/) });
+  });
+  it.each(['refs/heads/', ' (description)', 'lane/other\nref'])('an incomplete normalized ref blocks: %j', ref => {
+    const line = JSON.stringify({ ref, sha: null });
+    const warnings = damageWarnings(line, REF);
+    expect(warnings.blocking).toHaveLength(1);
+    expect(warnings.unrelated).toEqual([]);
+    expect(run(mk([valid, line]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
   it.each([
     '{"ref":"', '{"ref":', '{"re', '{',
     '{"ruling":"WITHDRAWM","sha":', '{"action":"???","sha":', 'broken log record',
@@ -78,14 +138,14 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
   it.each([
     [REF, REF], [`refs/heads/${REF}`, REF], [REF, `refs/heads/${REF}`], [`refs/heads/${REF}`, `refs/heads/${REF}`],
   ])('malformed bare-ref evidence refuses an equivalent scoped plan: scope=%s evidence=%s', (scope, evidence) => {
-    const out = damageWarnings(`{"ref":"${evidence}","sha":`, scope, true);
+    const out = damageWarnings(`{"ref":"${evidence}","sha":`, scope);
     expect(out.blocking).toHaveLength(1);
     expect(out.unrelated).toEqual([]);
   });
   it.each([
     [REF, `refs/heads/${REF}`], [`refs/heads/${REF}`, REF],
   ])('parsed invalid evidence also refuses equivalent ref spellings: scope=%s evidence=%s', (scope, evidence) => {
-    expect(damageWarnings(JSON.stringify({ ref: evidence, sha: null }), scope, true).blocking).toHaveLength(1);
+    expect(damageWarnings(JSON.stringify({ ref: evidence, sha: null }), scope).blocking).toHaveLength(1);
   });
   it.each([REF, `refs/heads/${REF}`])('valid withdrawals revoke either ref spelling: %s', evidence => {
     const fs = { readFileSync: () => JSON.stringify({ ref: evidence, sha: 'a'.repeat(40), ruling: 'WITHDRAWN' }) };
@@ -95,28 +155,29 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
     expect(revoked({ ref: OTHER, sha: 'a'.repeat(40) })).toBe(false);
   });
   it.each([REF, `refs/heads/${REF}`])('an unrelated completed ref is reported under either scope spelling: %s', scope => {
-    const out = damageWarnings('{"ref":"lane/unrelated","sha":', scope, true);
+    const out = damageWarnings('{"ref":"lane/unrelated","sha":null}', scope);
     expect(out.blocking).toEqual([]);
     expect(out.unrelated).toHaveLength(1);
   });
   it.each(['lane\\/other', 'lane\\u002fother', 'refs\\/heads\\/lane\\/other'])('a complete unrelated JSON ref is decoded for attribution: %s', ref => {
-    const out = damageWarnings(`{"ref":"${ref}","sha":`, REF, true);
+    const out = damageWarnings(`{"ref":"${ref}","sha":null}`, REF);
     expect(out.blocking).toEqual([]);
     expect(out.unrelated).toHaveLength(1);
   });
   it('an escaped top-level ref key is decoded for attribution', () => {
-    expect(damageWarnings('{"\\u0072ef":"lane/other","sha":', REF, true).unrelated).toHaveLength(1);
+    expect(damageWarnings('{"\\u0072ef":"lane/other","sha":null}', REF).unrelated).toHaveLength(1);
   });
-  it('callers that omit relaxation keep refusing unattributable malformed evidence', () => {
+  it('scoped and unscoped callers refuse unattributable malformed evidence', () => {
     expect(damageWarnings('broken log record', REF).blocking).toHaveLength(1);
-    expect(damageWarnings('broken log record', undefined, true).blocking).toHaveLength(1);
-    expect(damageWarnings('broken log record', REF, true).blocking).toHaveLength(1);
+    expect(damageWarnings('broken log record', undefined).blocking).toHaveLength(1);
+    expect(damageWarnings('broken log record', REF).unrelated).toEqual([]);
   });
   it('unrelated malformed evidence preserves an eligible request', () => {
-    const r = mk([valid, '{"ref":"lane/unrelated","sha":', valid]);
+    const r = mk([valid, '{"ref":"lane/unrelated","sha":null}', valid]);
     const headFindings = ['f3.txt:1 new finding'];
     let stdout = '';
-    const out = runCli({ argv: [`--ref=${REF}`, '--json'], repo: r.work, env: { PATH: process.env.PATH, HOME: r.home },
+    const out = runCli({ argv: [`--ref=${REF}`, '--json'], repo: r.work, env: fixtureEnv(r),
+      exec: r.exec, readFile: r.readFile,
       loadRecords: () => [rec(r.shas[1]), { ...rec(r.shas[3]), findings: headFindings }], baseOk: () => true,
       stdout: text => { stdout += text; } });
     expect(out.code).toBe(0);
@@ -124,7 +185,7 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
       request: { ref: REF, sha: r.shas[3], ruling: 'R1085', findings: headFindings } });
   });
   it('an unrelated malformed line is reported by line number, grants nothing, and does not refuse the ref', () => {
-    const r = mk([valid, '{"ref":"lane/unrelated","sha":', valid]);
+    const r = mk([valid, '{"ref":"lane/unrelated","sha":null}', valid]);
     const out = run(r);
     expect(out.state).toBe('audit-needed');
     expect(out.malformed).toEqual([2]);

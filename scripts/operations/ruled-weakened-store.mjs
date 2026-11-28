@@ -32,7 +32,7 @@ const isoTime = at => typeof at === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(at) ? Date.parse(at) : NaN;
 
 /** Admission-time revocations for every waiver layer. Unreadable evidence revokes all waivers. */
-export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn, relaxUnattributed = false } = {}) {
+export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn } = {}) {
   // Use the same HOME validation as the store; never fall back to an ambient home.
   storePath(env);
   const path = join(env.HOME, 'workspace/.operations/handoff/waiver-requests.jsonl');
@@ -47,29 +47,11 @@ export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = co
   }
   const withdrawn = new Map();
   const lines = body.split(/\r?\n/);
-  // A damaged line only blocks when it names scopeRef or its ref cannot be read (fail closed); others use warnOther.
+  // Only a fully parsed/rejoined object with a complete different ref can use warnOther.
   const damaged = (i, count, request) => {
-    const named = request && typeof request === 'object' && !Array.isArray(request) && nonblank(request.ref) && !/[\r\n]/.test(request.ref);
-    let other = scopeRef !== undefined && named && bareRef(request.ref) !== bareRef(scopeRef);
-    // Unknown attribution blocks. Only a complete JSON ref can establish unrelated damage.
-    // Opt-in only (rewaive-plan, a read-only planner): every other caller keeps the fail-closed default.
-    if (relaxUnattributed && scopeRef !== undefined && !named) {
-      const text = lines.slice(i, i + count).join('\n');
-      const raw = text.toLowerCase()
-        .replace(/\\u([0-9a-f]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).toLowerCase()
-        .trimEnd().replace(/\\(?:u[0-9a-f]{0,3})?$/, '').replaceAll('\\', '');
-      // Could be a revocation: names revok/withdrawn, or is cut off inside "withdrawn" (e.g. a truncated "WITH").
-      const hint = /revok|withdraw/.test(raw) || /(?:^|[^a-z])w(?:i(?:t(?:h(?:d(?:r(?:a(?:w(?:n)?)?)?)?)?)?)?)?["'\s]*$/.test(raw);
-      // Narrow compatibility for a truncated object: supply only its missing final value/brace.
-      // Never close a string/key or invent a ref. JSON.parse handles escapes, nesting and duplicate
-      // keys, so an empty, partial, nested or overwritten ref cannot prove unrelatedness.
-      let attributed;
-      try { attributed = JSON.parse(`${text}null}`); } catch { /* incomplete attribution blocks */ }
-      const ref = attributed && typeof attributed === 'object' && !Array.isArray(attributed) && attributed.ref;
-      other = !hint && !raw.includes(bareRef(scopeRef).toLowerCase())
-        && nonblank(ref) && !/[\r\n]/.test(ref) && nonblank(bareRef(ref))
-        && bareRef(ref) !== bareRef(scopeRef);
-    }
+    const named = request && typeof request === 'object' && !Array.isArray(request)
+      && nonblank(request.ref) && nonblank(bareRef(request.ref)) && !/[\r\n]/.test(request.ref);
+    const other = scopeRef !== undefined && named && bareRef(request.ref) !== bareRef(scopeRef);
     const span = count > 1 ? `lines ${i + 1}-${i + count}` : `line ${i + 1}`;
     (other ? warnOther : warn)(`WARNING: waiver request log ${span}: malformed JSON or invalid request; ignored`);
   };

@@ -65,19 +65,19 @@ export function classifyFindings(findings, { changed = [], added = [] } = {}, wa
   });
 }
 
-function defaultLoaders({ env, repo, ref, malformed }) {
+function defaultLoaders({ env, repo, ref, malformed, readFile }) {
   const home = typeof env.HOME === 'string' && env.HOME.trim() ? env.HOME : homedir();
   const full = { ...env, HOME: home };
-  const tool = readAuditSettings();
-  const loadRecords = () => String(readFileSync(resolveAuditRecordPath(tool, { home, cwd: repo }), 'utf8'))
+  const tool = readAuditSettings(readFile);
+  const loadRecords = () => String(readFile(resolveAuditRecordPath(tool, { home, cwd: repo }), 'utf8'))
     .split(/\r?\n/).filter(l => l.trim()).map(l => JSON.parse(l));
   const loadWaivers = () => {
     // Any warning (damaged revocation log, unreadable store) means uncertain evidence: refuse, never authorize.
     const warnings = [], warn = m => warnings.push(String(m));
-    const platform = readPlatformPreferences({ env: full, readFile: readFileSync, warn });
+    const platform = readPlatformPreferences({ env: full, readFile, warn });
     if (platform.errors.length) throw new Error('platform preferences unreadable');
     const list = loadRuledWeakened({ platform: platform.prefs.prototypeLoad?.ruledWeakened, tool: tool.ruledWeakened,
-      fs: { readFileSync }, env: full, warn, scopeRef: ref, relaxUnattributed: true,
+      fs: { readFileSync: readFile }, env: full, warn, scopeRef: ref,
       // An unrelated damaged line is reported (line number) and never grants a carry; it does not refuse this ref.
       warnOther: m => { const n = /line(?:s)? (\d+)/.exec(String(m)); malformed.push(n ? Number(n[1]) : String(m).slice(0, 80)); } });
     if (warnings.length) throw new Error(`waiver evidence warnings: ${warnings[0].slice(0, 100)}`);
@@ -87,11 +87,11 @@ function defaultLoaders({ env, repo, ref, malformed }) {
 }
 
 /** IO wrapper: pinned git env, read-only git, then the pure planner. Any throw is a refuse. */
-export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSync, loadRecords, loadWaivers, revoked, baseOk: baseOkIn, maxWalk = MAX_WALK }) {
+export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSync, readFile = readFileSync, loadRecords, loadWaivers, revoked, baseOk: baseOkIn, maxWalk = MAX_WALK }) {
   try {
     if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(String(ref)) || String(ref).includes('..')) return refuse('bad-ref');
     const malformed = [];
-    const defaults = loadRecords && loadWaivers ? {} : defaultLoaders({ env, repo, ref, malformed });
+    const defaults = loadRecords && loadWaivers ? {} : defaultLoaders({ env, repo, ref, malformed, readFile });
     const loaders = { loadRecords: loadRecords || defaults.loadRecords, loadWaivers: loadWaivers || defaults.loadWaivers };
     const done = out => (malformed.length ? { ...out, malformed } : out);
     const base = { PATH: env.PATH, HOME: env.HOME, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
@@ -128,10 +128,10 @@ export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSyn
 }
 
 export function runCli({ argv, repo = process.cwd(), env = process.env, loadRecords, loadWaivers, baseOk, stdout = s => process.stdout.write(s),
-  spawn = spawnSync } = {}) {
+  spawn = spawnSync, exec = execFileSync, readFile = readFileSync } = {}) {
   const flag = n => argv.find(a => a === `--${n}` || a.startsWith(`--${n}=`));
   const ref = flag('ref')?.split('=').slice(1).join('=');
-  const out = runPlan({ repo, ref, env, loadRecords, loadWaivers, baseOk });
+  const out = runPlan({ repo, ref, env, exec, readFile, loadRecords, loadWaivers, baseOk });
   const text = argv.includes('--json') ? JSON.stringify(out) : [`state: ${out.state}${out.reason ? ` (${out.reason})` : ''}`,
     ...(out.malformed ? [`malformed waiver-log lines (ignored, grant nothing): ${out.malformed.join(', ')}`] : []),
     ...(out.command ? [out.command] : []), ...(out.table || []).map(t => `${t.class}\t${t.file ?? '-'}\tsameTextAsWaived=${t.sameTextAsWaived}`)].join('\n');
