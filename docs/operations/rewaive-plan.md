@@ -50,7 +50,9 @@ logical record. Physical-line, skipped-blank and logical-record counts are disti
    an array, object, number or boolean, is **C — block every SHA of that ref**.
 5. **Direct without marker, other ref:** a non-empty string ref failing
    `strictRef` is B (legacy free-form requests cannot equal a strict planned
-   ref). A missing, empty or non-string ref is D.
+   ref). A missing, blank, non-string or normalization-to-empty ref is D.
+   In particular, `" (description)"` and `"refs/heads/"` have unknown refs;
+   they cannot use the legacy free-form exception.
 
 All C keys and A revocations use the unchanged `strictRef` result, including
 `bareRef` normalization. A planned ref or waiver-entry ref failing `strictRef`
@@ -62,10 +64,22 @@ any encounter order. No later record of any class clears an A revocation or a
 C/D block. These preserve the origin/main timestamp semantics.
 
 The planner refuses every D record and every C record for the planned ref.
-Other C records retain only physical line numbers in `malformed` and grant
-nothing. Refusals name the line span and class, never line contents or another
-record's ref. An advisory diagnostic with no line number also refuses. Unscoped
-readers filter all affected waivers even when their caller only logs warnings.
+Every plan result includes `malformed: []`. Each damaged record contributes
+`{source:"waiver-requests", line, endLine, kind, ref, blocking}` in encounter
+order. Physical line numbers start at 1, count blank lines, and count CRLF as
+one separator; `endLine` is inclusive. `kind` is `syntax`, `invalid-record`, or
+`split-record`; reconstruction always uses `split-record`. Class D has
+`ref:null` and blocks; class C uses its normalized ref and blocks unless the
+planner supplied a different strict ref. Class A revocations and class B
+requests are not malformed entries. Other C records grant nothing.
+
+The shared loader optionally forwards these diagnostics without changing its
+array result or unscoped defaults. Warnings from every other source still
+refuse. Refusals name the line span and class, never raw line contents. An
+advisory warning without a matching structured diagnostic also refuses.
+Text output renders diagnostics and escapes C0, DEL and C1 controls as visible
+`\uXXXX` sequences. Unscoped readers filter all affected waivers even when
+their caller only logs warnings.
 
 Missing, unreadable and oversized request logs block all waivers. Refusals name
 `handoff/waiver-requests.jsonl` relative to the operations repository and the
@@ -74,6 +88,6 @@ archive-and-retry guidance remains visible. No partial scan is accepted.
 
 This guarantee covers the supported damage model: truncation, interleaving and
 raw newline splitting. A deliberate hand edit of a withdrawal's marker or ref
-is out of model (card `xa8zmkj`). Authenticated log integrity is deferred to
-WAIVER-LOG-REPAIR. This slice ships only the reader; no repair operation or
+is out of model (card `xa8zmkj`). Authenticated log integrity remains deferred.
+This slice ships only the reader; no repair operation or
 external handoff writer is installed. A new head still needs a fresh full audit.

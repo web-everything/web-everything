@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { join } from 'node:path';
-import { appendEntry, readStore, storePath, validateEntry, withdrawnRevocations } from '../ruled-weakened-store.mjs';
+import { appendEntry, readStore, scanWaiverRequests, storePath, validateEntry, withdrawnRevocations } from '../ruled-weakened-store.mjs';
 import { createPrototypeLoader, loadRuledWeakened } from '../prototype-load-io.mjs';
 import { readyEvidence } from '../prototype-load.mjs';
 import { resolveOperation } from '../run.mjs';
@@ -38,6 +38,19 @@ describe('ops ruled-weakened evidence', () => {
     return file;
   };
   const withdrawn = (over = {}) => ({ ref: 'lane/fix (description)', sha: SHA.toUpperCase(), ruling: 'WITHDRAWN', at: '2026-11-18T12:00:00Z', ...over });
+  it.each([' (description)', ' ', 'refs/heads/'])('empty-normalized-ref-refuses: %j', ref => {
+    const row = JSON.stringify({ ref, sha: null, ruling: null });
+    expect(scanWaiverRequests(row)).toMatchObject([{ class: 'D', ref: null }]);
+    requests(row);
+    const warn = vi.fn(), warnOther = vi.fn(), onMalformed = vi.fn();
+    const isRevoked = withdrawnRevocations({ fs, env, scopeRef: 'lane/fix', warn, warnOther, onMalformed });
+    expect(onMalformed).toHaveBeenCalledWith({ source: 'waiver-requests', line: 1, endLine: 1,
+      kind: 'invalid-record', ref: null, blocking: true });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warnOther).not.toHaveBeenCalled();
+    expect(isRevoked(entry())).toBe(true);
+    expect(isRevoked(entry({ ref: 'lane/other', sha: 'b'.repeat(40) }))).toBe(true);
+  });
   it('revokes a recorded waiver after a later WITHDRAWN, matching bare ref and case-insensitive sha', () => {
     append();
     expect(gate(union())).not.toBeNull();

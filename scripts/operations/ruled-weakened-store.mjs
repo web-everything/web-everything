@@ -71,7 +71,7 @@ const fullSha = value => typeof value === 'string' && value.length === 40 && /^[
 
 /** Pure, bounded framing/classification. First matching row wins; blank physical lines are skipped.
  * Supported damage: truncation, interleaving, raw newline splitting. Deliberate marker/ref edits
- * are out of model (xa8zmkj); authenticated log integrity is deferred to WAIVER-LOG-REPAIR.
+ * are out of model (xa8zmkj); authenticated log integrity remains deferred.
  */
 export function scanWaiverRequests(body) {
   if (typeof body !== 'string') throw Error('waiver request log is not text; restore readability and retry');
@@ -112,7 +112,10 @@ export function scanWaiverRequests(body) {
         && (!Object.hasOwn(parsed, 'ruling') || parsed.ruling === null || typeof parsed.ruling === 'string') ? 'B' : 'C';
     } else {
       // (e) Legacy non-empty free-form refs cannot equal any strict planned/waiver ref.
-      record.class = typeof parsed.ref === 'string' && parsed.ref.length > 0 ? 'B' : 'D';
+      record.class = typeof parsed.ref === 'string' && bareRef(parsed.ref).length > 0 ? 'B' : 'D';
+    }
+    if (record.class === 'C' || record.class === 'D') {
+      record.kind = rejoined ? 'split-record' : parsed === undefined ? 'syntax' : 'invalid-record';
     }
     records.push(record);
     i += count - 1;
@@ -126,7 +129,8 @@ export function waiverDamageMessage(record) {
 }
 
 /** Admission-time revocations for every waiver layer. Unreadable evidence revokes all waivers. */
-export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn } = {}) {
+export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn,
+  onMalformed = () => {} } = {}) {
   const path = waiverRequestPath(env);
   let records;
   try { records = scanWaiverRequests(fs.readFileSync(path, 'utf8')); }
@@ -149,6 +153,8 @@ export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = co
       if (record.class === 'D') blockAll = true;
       else blockedRefs.add(record.ref);
       const other = record.class === 'C' && strictRef(scopeRef) !== null && record.ref !== strictRef(scopeRef);
+      onMalformed({ source: 'waiver-requests', line: record.line, endLine: record.endLine, kind: record.kind,
+        ref: record.class === 'D' ? null : record.ref, blocking: !other });
       (other ? warnOther : warn)(waiverDamageMessage(record));
     }
   }

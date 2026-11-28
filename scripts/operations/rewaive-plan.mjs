@@ -23,7 +23,7 @@ import { QUESTION_HASH } from './codex-audit.mjs';
 const SHA = /^[0-9a-f]{40}$/;
 const MAX_WALK = 8; // a constant, not a setting
 const RULING = /^R\d+[A-Za-z]?$/;
-const refuse = (reason, extra = {}) => ({ state: 'refuse', reason, ...extra });
+const refuse = (reason, extra = {}) => ({ state: 'refuse', reason, malformed: [], ...extra });
 const sameFindings = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length > 0
   && a.length === b.length && a.every((x, i) => typeof x === 'string' && x === b[i]);
 const isFull = r => !Object.hasOwn(r, 'basis');
@@ -48,12 +48,12 @@ export function planRewaive({ ref, tip, chain, merges, records, waivers, revoked
     && typeof w.ruling === 'string' && RULING.test(w.ruling) && !revoked(w) && sameFindings(w.findings, last.findings));
   if (!waiver) return refuse('basis-not-waived', { basis: baseSha });
   const own = recordsFor(tip), head = own[own.length - 1];
-  if (!head) return { state: 'audit-needed', basis: baseSha,
+  if (!head) return { state: 'audit-needed', basis: baseSha, malformed: [],
     command: `node scripts/operations/run.mjs codex-audit --base=origin/main --head=${tip}` };
   if (!evidenceOk(tip, own)) return refuse('head-evidence-unusable', { basis: baseSha });
-  if (head.verdict === 'NOT WEAKENED') return { state: 'not-needed', basis: baseSha };
+  if (head.verdict === 'NOT WEAKENED') return { state: 'not-needed', basis: baseSha, malformed: [] };
   if (head.verdict !== 'WEAKENED' || !head.findings.length) return refuse('head-record-unusable', { basis: baseSha });
-  return { state: 'request', basis: baseSha, request: { ref, sha: tip, ruling: waiver.ruling, findings: [...head.findings],
+  return { state: 'request', basis: baseSha, malformed: [], request: { ref, sha: tip, ruling: waiver.ruling, findings: [...head.findings],
     reason: `ci-heal re-waiver; supersedes ${baseSha}` } };
 }
 
@@ -80,11 +80,13 @@ function defaultLoaders({ env, repo, ref, malformed, readFile }) {
     if (platform.errors.length) throw new Error('platform preferences unreadable');
     const list = loadRuledWeakened({ platform: platform.prefs.prototypeLoad?.ruledWeakened, tool: tool.ruledWeakened,
       fs: { readFileSync: readFile }, env: full, warn, scopeRef: ref,
+      onMalformed: diagnostic => malformed.push(diagnostic),
       // The shared parser sends only class C damage with a strict different ref here; failed exact markers may qualify.
       warnOther: m => {
         const n = /line(?:s)? ([1-9]\d*)(?:[-:]|$)/.exec(String(m));
-        if (!n || !Number.isSafeInteger(Number(n[1]))) throw new Error('waiver diagnostic missing line number; restore evidence and retry');
-        malformed.push(Number(n[1]));
+        if (!n || !Number.isSafeInteger(Number(n[1])) || !malformed.some(d => d.line === Number(n[1]) && !d.blocking)) {
+          throw new Error('waiver diagnostic missing structured evidence; restore evidence and retry');
+        }
       } });
     if (warnings.length) throw new Error(`waiver evidence warnings: ${warnings[0]}`);
     return list;
@@ -94,12 +96,11 @@ function defaultLoaders({ env, repo, ref, malformed, readFile }) {
 
 /** IO wrapper: pinned git env, read-only git, then the pure planner. Any throw is a refuse. */
 export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSync, readFile = readFileSync, loadRecords, loadWaivers, revoked, baseOk: baseOkIn, maxWalk = MAX_WALK }) {
+  const malformed = [], done = out => ({ ...out, malformed: [...malformed] });
   try {
     if (strictRef(ref) === null || !/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(String(ref))) return refuse('bad-ref');
-    const malformed = [];
     const defaults = loadRecords && loadWaivers ? {} : defaultLoaders({ env, repo, ref, malformed, readFile });
     const loaders = { loadRecords: loadRecords || defaults.loadRecords, loadWaivers: loadWaivers || defaults.loadWaivers };
-    const done = out => (malformed.length ? { ...out, malformed } : out);
     const base = { PATH: env.PATH, HOME: env.HOME, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
     const gitDir = String(proc('git', ['-C', repo, 'rev-parse', '--absolute-git-dir'], { env: base, encoding: 'utf8' })).trim();
     const genv = { ...base, GIT_DIR: gitDir, GIT_WORK_TREE: repo };
@@ -129,7 +130,7 @@ export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSyn
     }
     return done(out);
   } catch (error) {
-    return refuse('error', { detail: String(error?.message || error).slice(0, 1024) });
+    return done(refuse('error', { detail: String(error?.message || error).slice(0, 1024) }));
   }
 }
 
@@ -138,9 +139,12 @@ export function runCli({ argv, repo = process.cwd(), env = process.env, loadReco
   const flag = n => argv.find(a => a === `--${n}` || a.startsWith(`--${n}=`));
   const ref = flag('ref')?.split('=').slice(1).join('=');
   const out = runPlan({ repo, ref, env, exec, readFile, loadRecords, loadWaivers, baseOk });
-  const text = argv.includes('--json') ? JSON.stringify(out) : [`state: ${out.state}${out.reason ? ` (${out.reason})` : ''}`,
-    ...(out.malformed ? [`malformed waiver-log lines (ignored, grant nothing): ${out.malformed.join(', ')}`] : []),
-    ...(out.command ? [out.command] : []), ...(out.table || []).map(t => `${t.class}\t${t.file ?? '-'}\tsameTextAsWaived=${t.sameTextAsWaived}`)].join('\n');
+  const visible = value => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g,
+    c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const text = argv.includes('--json') ? JSON.stringify(out) : [`state: ${out.state}${out.reason ? ` (${visible(out.reason)})` : ''}`,
+    ...out.malformed.map(d => `malformed waiver-log ${d.line === d.endLine ? `line ${d.line}` : `lines ${d.line}-${d.endLine}`}: ${d.kind}; ref=${visible(JSON.stringify(d.ref))}; ${d.blocking ? 'blocking' : 'nonblocking'} (grants nothing)`),
+    ...(out.detail ? [visible(out.detail)] : []), ...(out.command ? [visible(out.command)] : []),
+    ...(out.table || []).map(t => `${visible(t.class)}\t${visible(t.file ?? '-')}\tsameTextAsWaived=${t.sameTextAsWaived}`)].join('\n');
   stdout(`${text}\n`);
   if (!argv.includes('--file-request')) return { code: out.state === 'refuse' ? 1 : 0, plan: out };
   if (out.state !== 'request') return { code: 1, plan: out };

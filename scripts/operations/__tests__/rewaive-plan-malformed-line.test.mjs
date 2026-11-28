@@ -74,6 +74,8 @@ const rec = head => ({ head, base: 'b'.repeat(40), questionHash: QUESTION_HASH, 
 const run = (r, options = {}) => runPlan({ repo: r.work, ref: r.ref, env: fixtureEnv(r),
   exec: r.exec, readFile: r.readFile, loadRecords: () => [rec(r.shas[1])], baseOk: () => true, ...options });
 const valid = JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), ruling: 'R1085', findings: ['x'] });
+const diagnostic = (line, ref, blocking = false, kind = 'invalid-record', endLine = line) =>
+  ({ source: 'waiver-requests', line, endLine, kind, ref, blocking });
 
 // Exercise the same loader as the planner, including scoped attribution.
 function damageWarnings(line, scopeRef) {
@@ -87,7 +89,7 @@ function damageWarnings(line, scopeRef) {
 describe('rewaive-plan: a malformed waiver-log line', () => {
   it('non-exact-withdrawal-blocks-only-its-ref', () => {
     const line = JSON.stringify({ ref: OTHER, sha: 'trunc', ruling: 'WITHDRAWN' });
-    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'audit-needed', malformed: [2] });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'audit-needed', malformed: [diagnostic(2, OTHER)] });
     expect(run(mk([valid, line.replace(OTHER, REF), valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2.*class C/) });
   });
   it.each([
@@ -117,7 +119,7 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
   });
   it.each([false, null, 'true'])('a withdrawn key with an invalid value blocks only that ref: %j', withdrawn => {
     const line = JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), withdrawn, ruling: 'WEAKENED' });
-    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'audit-needed', malformed: [2] });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'audit-needed', malformed: [diagnostic(2, OTHER)] });
   });
   it('ordinary valid requests ignore the ref because they revoke nothing', () => {
     const line = JSON.stringify({ ref: 'PR 7079', sha: 'a'.repeat(40), ruling: 'WEAKENED' });
@@ -255,14 +257,14 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
       loadRecords: () => [rec(r.shas[1]), { ...rec(r.shas[3]), findings: headFindings }], baseOk: () => true,
       stdout: text => { stdout += text; } });
     expect(out.code).toBe(0);
-    expect(JSON.parse(stdout)).toMatchObject({ state: 'request', basis: r.shas[1], malformed: [2],
+    expect(JSON.parse(stdout)).toMatchObject({ state: 'request', basis: r.shas[1], malformed: [diagnostic(2, 'lane/unrelated')],
       request: { ref: REF, sha: r.shas[3], ruling: 'R1085', findings: headFindings } });
   });
   it('an unrelated malformed line is reported by line number, grants nothing, and does not refuse the ref', () => {
     const r = mk([valid, '{"ref":"lane/unrelated","sha":null,"withdrawn":false}', valid]);
     const out = run(r);
     expect(out.state).toBe('audit-needed');
-    expect(out.malformed).toEqual([2]);
+    expect(out.malformed).toEqual([diagnostic(2, 'lane/unrelated')]);
   });
   it('a malformed line that could be a revocation refuses the ref (fail closed)', () => {
     const r = mk([valid, '{"revoked":true,"sha":', valid]);
@@ -285,11 +287,11 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
     const r = mk([valid, `{"ref":"${REF}","sha":`]);
     expect(run(r).state).toBe('refuse');
   });
-  it('an all-valid log behaves as before: no malformed key', () => {
+  it('an all-valid log preserves its plan with an empty diagnostic array', () => {
     const r = mk([valid]);
     const out = run(r);
     expect(out.state).toBe('audit-needed');
-    expect(out.malformed).toBeUndefined();
+    expect(out.malformed).toEqual([]);
   });
   it('warnOther-without-a-line-number-refuses', () => {
     loaderProbe.warning = 'unattributed diagnostic';
@@ -309,6 +311,43 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
   it('withdrawal-sha-with-trailing-newline-is-class-C-and-blocks-every-sha', () => {
     const line = JSON.stringify({ ref: REF, sha: 'a'.repeat(40) + '\n', ruling: 'WITHDRAWN' });
     expect(run(mk([line]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 1.*class C/) });
+  });
+
+  it.each([' (description)', ' ', 'refs/heads/'])('empty-normalized-ref-refuses: %j', ref => {
+    const out = run(mk([valid, JSON.stringify({ ref, sha: null, ruling: null })]));
+    expect(out).toMatchObject({ state: 'refuse', malformed: [diagnostic(2, null, true)] });
+  });
+  it('diagnostics-survive-refusal-and-json-exit', () => {
+    const r = mk([valid, JSON.stringify({ ref: OTHER, sha: null }), 'broken log record']);
+    let stdout = '';
+    const out = runCli({ argv: [`--ref=${REF}`, '--json'], repo: r.work, env: fixtureEnv(r),
+      exec: r.exec, readFile: r.readFile, loadRecords: () => [rec(r.shas[1])], baseOk: () => true,
+      stdout: text => { stdout += text; } });
+    expect(out.code).toBe(1);
+    expect(JSON.parse(stdout)).toMatchObject({ state: 'refuse', malformed: [
+      diagnostic(2, OTHER), diagnostic(3, null, true, 'syntax'),
+    ] });
+  });
+  it('split-record-attribution-only preserves physical spans and class C blocking', () => {
+    const line = JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), ruling: 'WITHDRAWN', reason: 'a\nb' }).replace('\\n', '\n');
+    const r = mk(['', line, valid]);
+    expect(run(r)).toMatchObject({ state: 'audit-needed', malformed: [diagnostic(2, OTHER, false, 'split-record', 3)] });
+    const isRevoked = withdrawnRevocations({ fs: { readFileSync: r.readFile }, env: fixtureEnv(r), warn: () => {} });
+    expect(isRevoked({ ref: OTHER, sha: 'b'.repeat(40), at: '2099-01-01T00:00:00Z' })).toBe(true);
+    expect(isRevoked({ ref: REF, sha: r.shas[1] })).toBe(false);
+  });
+  it.each(['\u001b[31m', '\u0000', '\u007f', '\u0085', '\u009b'])('hostile-ref-text-output: %j', control => {
+    // A marker keeps damaged hostile refs in class D, with attribution deliberately unknown.
+    const r = mk([JSON.stringify({ ref: `${OTHER}${control}`, sha: null, withdrawn: false })]);
+    let stdout = '';
+    const out = runCli({ argv: [`--ref=${REF}`], repo: r.work, env: fixtureEnv(r),
+      exec: r.exec, readFile: r.readFile, loadRecords: () => [rec(r.shas[1])], baseOk: () => true,
+      stdout: text => { stdout += text; } });
+    expect(out.code).toBe(1);
+    expect(out.plan.malformed).toEqual([diagnostic(1, null, true)]);
+    expect(stdout).toContain('invalid-record');
+    expect(stdout).toContain('blocking');
+    expect(stdout).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
   });
 
 });

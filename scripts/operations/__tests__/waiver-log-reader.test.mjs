@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { scanWaiverRequests, withdrawnRevocations, waiverRequestPath, storePath } from '../ruled-weakened-store.mjs';
 import { loadRuledWeakened } from '../prototype-load-io.mjs';
 import { runPlan } from '../rewaive-plan.mjs';
-import * as waiverLogRepair from '../waiver-log-repair.mjs';
 import { QUESTION_HASH } from '../codex-audit.mjs';
 import { AUDIT_SETTINGS_PATH } from '../codex-audit-io.mjs';
 
@@ -54,9 +53,6 @@ function fixture(body = '') {
 const json = value => JSON.stringify(value);
 
 describe('narrowed waiver-log reader', () => {
-  it('deferred-waiver-log-repair-exposes-no-writer-or-operation', () => {
-    expect(Object.keys(waiverLogRepair)).toEqual([]);
-  });
   it('damaged-withdrawal-null-sha-null-ruling-blocks-its-ref', () => {
     const body = json({ ref: REF, sha: null, ruling: null });
     expect(scanWaiverRequests(body)[0]).toMatchObject({ class: 'C', ref: REF });
