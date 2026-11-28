@@ -517,6 +517,7 @@ it('historical-scan-commit-count-bound-discards-matches', async () => {
       let output = '';
       if (args[3] === '--is-shallow-repository') output = 'false\n';
       else if (args[3] === '--path-format=absolute') output = `${join(f.repo, '.git', 'info', 'grafts')}\n`;
+      else if (args[2] === 'show-ref') output = `${oid(1)}\n`;
       else if (args[2] === 'rev-parse') output = `${oid(1)}\n`;
       else if (args[2] === 'cat-file') {
         commits++;
