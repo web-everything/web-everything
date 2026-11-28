@@ -9,7 +9,6 @@ import { hostname, homedir, release, version, tmpdir, devNull } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { operatorOverridesPath } from '../operator-override-reader.mjs';
-import { operatorPreferencesPath } from '../policy-cascade.mjs';
 import { renderGhShimScript } from '../gh-app-shim.mjs';
 import { REBUILD_IDENTITY_ENV } from './shared.mjs';
 
@@ -135,19 +134,21 @@ function config(b) {
  */
 export function sharedSmokeIdentity(o) {
   const { git, sha, root, candidatePath, runEnv, runningRoot = RUNNING_ROOT, fs = FS, now = Date.now,
-    operatorOverrides = operatorOverridesPath, operatorPreferences = operatorPreferencesPath, nodeVersion = process.version,
+    operatorOverrides = operatorOverridesPath, operatorPreferences = env => join(env.HOME, '.claude', 'platform-preferences.json'), nodeVersion = process.version,
     execPath = process.execPath, osRelease = release, osVersion = version, tempDir = tmpdir, renderShim = renderGhShimScript } = o;
   let budget;
   const check = () => budget.check();
   const stat = p => { check(); return maybe(() => fs.lstatSync(p)); };
   const count = () => budget.entry();
   const read = (p, max = 8 * 1024 ** 3, consume) => {
-    count(); const st = fs.lstatSync(p), remaining = Math.min(max, budget.remaining());
-    if (!st.isFile()) fail('filesystem-type');
-    if (!Number.isSafeInteger(st.size) || st.size < 0 || st.size > remaining) fail('key-size-limit: run full smoke; inspect oversized input');
     let fd; const chunks = []; let size = 0;
     try {
-      fd = fs.openSync(p, 'r'); const opened = fs.fstatSync(fd);
+      count(); const st = fs.lstatSync(p), remaining = Math.min(max, budget.remaining());
+      if (!st.isFile()) fail('filesystem-type');
+      if (!Number.isSafeInteger(st.size) || st.size < 0 || st.size > remaining) fail('key-size-limit: run full smoke; inspect oversized input');
+      // The pathname can be swapped after lstat; never wait for a FIFO writer or
+      // follow a replacement symlink before validating the opened descriptor.
+      fd = fs.openSync(p, FS.constants.O_RDONLY | FS.constants.O_NONBLOCK | FS.constants.O_NOFOLLOW); const opened = fs.fstatSync(fd);
       if (!opened.isFile() || opened.size !== st.size || opened.dev !== st.dev || opened.ino !== st.ino) fail('file-changed');
       const chunk = Buffer.alloc(Math.min(1024 * 1024, st.size + 1));
       for (;;) {
@@ -159,7 +160,8 @@ export function sharedSmokeIdentity(o) {
       if (size !== st.size) fail('file-changed'); const after = fs.fstatSync(fd);
       if (after.size !== st.size || after.mode !== st.mode || after.mtimeMs !== st.mtimeMs) fail('file-changed');
       return consume ? size : Buffer.concat(chunks, size);
-    } finally { if (fd !== undefined) fs.closeSync(fd); }
+    } catch (e) { throw Object.assign(e, { inputName: p }); }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
   };
   const fileHash = p => { const h = createHash('sha256'); read(p, undefined, b => h.update(b)); return h.digest('hex'); };
   const dirs = new Map(), stores = new Map(), prefixes = new Map(), hostPrefixes = new Map(), prefixInputs = new Set(), boundHarness = new Set();

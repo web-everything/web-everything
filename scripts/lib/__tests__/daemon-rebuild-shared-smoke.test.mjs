@@ -111,6 +111,162 @@ describe('allowlist identity', () => {
   });
 });
 
+// Exercise every byte-read path in a classified fixture, including linked-worktree
+// metadata, settings, hooks, runtime binaries, credentials and operator files.
+function identityReadInputs() {
+  const gitDir = linked();
+  write(join(gitDir, 'config.worktree'), '[core]\nfilemode = true\n');
+  write(join(gitDir, 'hooks/pre-commit'), '# fixture hook\n');
+  write(join(f.root, '.git/packed-refs'), '# pack-refs with: peeled\n');
+  write(join(base, '.gitconfig'), '[user]\nname = Fixture\n');
+  for (const dir of [f.candidatePath, f.runningRoot]) write(join(dir, 'scripts/settings/fixture.json'), '{}');
+  write(f.operator, '{"capacity":1}'); write(f.platform, '{"preference":"fixture"}');
+  f.env.SHELL = write(join(base, 'shell'), 'fixture shell');
+  f.env.WE_GITHUB_APP_KEY_DIR = dirname(write(join(base, 'keys/key.pem'), 'fixture key'));
+  const paths = new Set();
+  const port = { ...f.fs, openSync: (p, ...args) => { paths.add(p); return f.fs.openSync(p, ...args); } };
+  expect(f.key({ fs: port })?.key).toMatch(/^[a-f0-9]{64}$/);
+  expect(paths.has(join(f.candidatePath, '.git'))).toBe(true);
+  expect(paths.has(join(gitDir, 'commondir'))).toBe(true);
+  expect(paths.has(f.platform)).toBe(true);
+  return [...paths];
+}
+
+function identityReadProbe(kind) {
+    const paths = identityReadInputs(), special = join(base, 'special');
+    if (kind === 'fifo') {
+      const made = spawnSync('/usr/bin/mkfifo', [special], { cwd: base, env: {}, timeout: 1000, maxBuffer: 4096 });
+      expect(made.error).toBeUndefined(); expect(made.status).toBe(0);
+    }
+    // A separate native process bounds the actual pre-fix blocking open. No writer
+    // is opened, and the swap happens after lstat, immediately before openSync.
+    const script = `
+      import * as fs from 'node:fs';
+      import { join } from 'node:path';
+      import { createServer } from 'node:net';
+      import { sharedSmokeIdentity, sharedSmokeGit } from ${JSON.stringify(new URL('../daemon-rebuild/shared-smoke.mjs', import.meta.url).href)};
+      const input = JSON.parse(fs.readFileSync(0, 'utf8')), { base, paths, special, kind, repos, options } = input;
+      const fixturePort = new Proxy(fs, { get(target, key) {
+        if (!['lstatSync', 'statSync', 'realpathSync', 'readFileSync', 'readdirSync', 'openSync', 'readlinkSync', 'accessSync'].includes(key)) return target[key];
+        return (p, ...args) => {
+          if (typeof p === 'number' || p === base || String(p).startsWith(base + '/')) return target[key](p, ...args);
+          if (key === 'realpathSync' && ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin'].includes(p)) return p;
+          if (String(p).endsWith('/node_modules') || ['/etc/gitconfig', '/usr/etc/gitconfig', '/usr/lib/node'].includes(p)) throw Object.assign(new Error('fixture absent'), { code: 'ENOENT' });
+          throw new Error('unhermetic filesystem probe');
+        };
+      } });
+      const results = [], server = kind === 'socket' ? createServer() : undefined;
+      // Bind using a relative path from the injected cwd: macOS truncates long
+      // absolute Unix socket paths, including otherwise-valid temporary paths.
+      if (server) await new Promise((resolve, reject) => { server.once('error', reject); server.listen('special', resolve); });
+      if (kind === 'directory') fs.mkdirSync(special);
+      const git = sharedSmokeGit({ runEnv: options.runEnv, run: (command, args) => {
+        if (command !== 'git' || args[0] !== '--no-replace-objects') throw new Error('unclassified command');
+        const repo = repos.find(([dir]) => dir === args[2])?.[1], a = args.slice(3);
+        if (!repo) throw new Error('unknown fixture repo');
+        const stdout = a[0] === 'rev-parse' ? (a.includes('--git-dir') ? repo.gitDir : a.includes('--git-common-dir') ? repo.commonDir : repo.tree) + '\\n'
+          : a[0] === 'status' ? repo.status : a[0] === 'ls-files' ? repo.flags : a[0] === 'ls-tree' ? repo.entries
+          : a[0] === 'version' ? 'git version fixture' : undefined;
+        if (stdout === undefined) throw new Error('unclassified git argv');
+        return { status: 0, stdout };
+      } });
+      for (const path of paths) {
+        const saved = path + '.saved'; let swapped = false, flags; const alerts = [];
+        const port = { ...fixturePort, openSync: (p, mode, ...args) => {
+          if (p === path && !swapped) { fs.renameSync(p, saved); fs.renameSync(special, p); swapped = true; flags = mode; }
+          return fixturePort.openSync(p, mode, ...args);
+        } };
+        const started = performance.now();
+        try {
+          const identity = sharedSmokeIdentity({ ...options, git, fs: port, now: () => 1000,
+            operatorOverrides: () => input.operator, operatorPreferences: () => input.platform,
+            osRelease: () => 'fixture-release', osVersion: () => 'fixture-version', tempDir: () => base,
+            alert: (name, detail) => alerts.push({ name, ...detail }) });
+          const off = alerts.at(-1);
+          results.push({ swapped, flags, refused: identity === null, name: off?.name, reason: off?.reason,
+            pathNamed: off?.names?.[0] === path, ms: performance.now() - started });
+        } finally { if (swapped) { fs.renameSync(path, special); fs.renameSync(saved, path); } }
+      }
+      if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      process.stdout.write(JSON.stringify(results));
+    `;
+    const options = { sha, root: f.root, candidatePath: f.candidatePath, runningRoot: f.runningRoot,
+      runEnv: f.env, execPath: f.execPath, nodeVersion: f.nodeVersion };
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: base, env: { HOME: base, TMPDIR: base, PATH: f.bins }, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 65536,
+      encoding: 'utf8', input: JSON.stringify({ base, paths, special, kind, repos: [...f.repos], options, operator: f.operator, platform: f.platform }),
+    });
+    expect(child.error?.code, `identity ${kind} probe must finish without a writer`).toBeUndefined();
+    expect(child.status, child.stderr.replaceAll(base, '<fixture>')).toBe(0);
+    const results = JSON.parse(child.stdout);
+    expect(results).toHaveLength(paths.length);
+    for (const result of results) {
+      expect(result).toMatchObject({ swapped: true, refused: true, name: 'smoke-shared-off', reason: kind === 'socket' ? expect.stringContaining('identity-unreadable') : 'file-changed', pathNamed: true,
+        flags: fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW });
+      expect(result.ms).toBeLessThan(500);
+    }
+    return paths.length;
+}
+
+describe('v5b identity reads', () => {
+  it('identity-read-fifo-refuses-without-hang', () => {
+    const count = identityReadProbe('fifo');
+    console.log(`live-proof: identity FIFO swaps refused within 500ms at all ${count} fixture read paths`);
+  }, 10000);
+
+  it.each(['socket', 'directory'])('identity-read-socket-and-directory-refuse: %s', kind => { identityReadProbe(kind); }, 10000);
+
+  it('identity-read-regular-file-still-passes', () => {
+    const paths = identityReadInputs(), opens = [], descriptors = new Set();
+    const port = { ...f.fs, openSync: (p, flags, ...args) => {
+      opens.push([p, flags]); const fd = f.fs.openSync(p, flags, ...args); descriptors.add(fd); return fd;
+    }, fstatSync: fd => { const st = f.fs.fstatSync(fd); expect(st.isFile()).toBe(true); return st; },
+    closeSync: fd => { f.fs.closeSync(fd); descriptors.delete(fd); } };
+    equal(f.key(), f.key({ fs: port }));
+    expect(new Set(opens.map(([p]) => p))).toEqual(new Set(paths));
+    expect(opens.every(([, flags]) => flags === (fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW))).toBe(true);
+    expect(descriptors.size).toBe(0);
+  });
+
+  it('identity-read-symlink-refuses', () => {
+    for (const path of identityReadInputs()) {
+      const saved = path + '.saved'; let swapped = false;
+      const port = { ...f.fs, openSync: (p, ...args) => {
+        if (p === path && !swapped) { fs.renameSync(p, saved); fs.symlinkSync(saved, p); swapped = true; }
+        return f.fs.openSync(p, ...args);
+      } };
+      try {
+        expect(f.key({ fs: port })).toBeNull(); expect(swapped).toBe(true);
+        expect(f.alerts.at(-1)).toMatchObject({ name: 'smoke-shared-off', names: [path] });
+      } finally { if (swapped) { fs.unlinkSync(path); fs.renameSync(saved, path); } }
+    }
+  });
+
+  it('preferences-path-uses-runenv-home', () => {
+    const parentHome = join(base, 'parent-home'), childHome = join(base, 'child-home');
+    const parentPreferences = write(join(parentHome, '.claude/platform-preferences.json'), '{"preference":"parent"}');
+    const childPreferences = write(join(childHome, '.claude/platform-preferences.json'), '{"preference":"child"}');
+    vi.stubEnv('HOME', parentHome); f.env.HOME = childHome;
+    const probes = [], port = { ...f.fs, lstatSync: p => { probes.push(p); return f.fs.lstatSync(p); } };
+    const actual = () => f.key({ fs: port, operatorPreferences: undefined });
+    const a = actual();
+    equal(a, f.key({ operatorPreferences: () => childPreferences }));
+    expect(probes).toContain(childPreferences); expect(probes).not.toContain(parentPreferences);
+    write(parentPreferences, '{"preference":"parent-changed"}'); equal(a, actual());
+    write(childPreferences, '{"preference":"child-changed"}'); different(a, actual());
+    console.log('live-proof: identity binds child preferences; parent preferences do not affect it');
+  });
+
+  it('preferences-path-missing-runenv-home-fails-closed', () => {
+    const parentHome = join(base, 'parent-home');
+    write(join(parentHome, '.claude/platform-preferences.json'), '{"preference":"parent"}');
+    vi.stubEnv('HOME', parentHome); delete f.env.HOME;
+    const open = vi.fn((...args) => f.fs.openSync(...args));
+    refusal('env-location-unbound', { operatorPreferences: undefined, fs: { ...f.fs, openSync: open } });
+    expect(f.alerts.at(-1).names).toEqual(['HOME']); expect(open).not.toHaveBeenCalled(); expect(f.git).not.toHaveBeenCalled();
+  });
+});
+
 // Virtual host paths resolve exclusively into this test's temporary tree.
 function hostInputs() {
   const hostRoot = join(base, 'host');
