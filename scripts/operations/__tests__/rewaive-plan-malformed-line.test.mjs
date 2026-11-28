@@ -339,6 +339,59 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
       repair: { line: 1, sha256: digest('stale') }, at: '2026-11-25T10:00:00Z' })}\n`);
     expect(run(r)).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 1.*class C/) });
   });
+  it.each([
+    ['C', JSON.stringify({ ref: REF, withdrawn: false }), REF],
+    ['D', '{"secret":"PRIVATE_PAYLOAD","sha":', '*'],
+  ])('class %s repair preserves historical bytes and appends the exact revoke-only marker', (classification, line, ref) => {
+    const r = mk([]);
+    const historical = Buffer.from(`${valid}\r\n${line}\n${valid}\r\n`);
+    writeFileSync(logPath(r), historical);
+    const marker = { ruling: 'WITHDRAWN', ref, sha: '*',
+      repair: { line: 2, sha256: digest(line) }, at: '2026-11-25T10:00:00.000Z' };
+    expect(writeWaiverLog({ line: 2, 'expect-sha256': digest(line) }, repairOptions(r))).toEqual(marker);
+    expect(readFileSync(logPath(r))).toEqual(Buffer.concat([
+      historical, Buffer.from(JSON.stringify(marker) + '\n'),
+    ]));
+  });
+  it.each([
+    ['ordinary request', valid, 1],
+    ['valid withdrawal', JSON.stringify({ ref: REF, sha: 'a'.repeat(40), ruling: 'WITHDRAWN' }), 1],
+    ['missing target', valid, 2],
+    ['continuation instead of span first line', '{"ref":"lane/other","reason":"a\nb","ruling":"WITHDRAWN"}', 2],
+  ])('repair refuses an invalid target (%s) without appending or changing historical bytes', (_name, line, target) => {
+    const r = mk([line]);
+    const before = readFileSync(logPath(r));
+    const append = vi.fn();
+    expect(() => writeWaiverLog({ line: target, 'expect-sha256': digest(line) }, {
+      ...repairOptions(r), io: { realpathSync, readFileSync, appendFileSync: append },
+    })).toThrow(/unrepaired class C\/D span first line/);
+    expect(append).not.toHaveBeenCalled();
+    expect(readFileSync(logPath(r))).toEqual(before);
+  });
+  it('repair refuses an already-repaired target without appending or changing historical bytes', () => {
+    const line = JSON.stringify({ ref: REF, withdrawn: false });
+    const r = mk([line]);
+    const input = { line: 1, 'expect-sha256': digest(line) };
+    writeWaiverLog(input, repairOptions(r));
+    const before = readFileSync(logPath(r));
+    const append = vi.fn();
+    expect(() => writeWaiverLog(input, {
+      ...repairOptions(r), io: { realpathSync, readFileSync, appendFileSync: append },
+    })).toThrow(/unrepaired class C\/D span first line/);
+    expect(append).not.toHaveBeenCalled();
+    expect(readFileSync(logPath(r))).toEqual(before);
+  });
+  it('repair refuses a stale hash without appending or changing historical bytes', () => {
+    const line = JSON.stringify({ ref: REF, withdrawn: false });
+    const r = mk([line]);
+    const before = readFileSync(logPath(r));
+    const append = vi.fn();
+    expect(() => writeWaiverLog({ line: 1, 'expect-sha256': digest('stale') }, {
+      ...repairOptions(r), io: { realpathSync, readFileSync, appendFileSync: append },
+    })).toThrow(/stale sha256/);
+    expect(append).not.toHaveBeenCalled();
+    expect(readFileSync(logPath(r))).toEqual(before);
+  });
   it('withdraw-writer-refuses-non-exact-form', async () => {
     expect(waiverLogRepairOperation().name).toBe('waiver-log-repair');
     const r = mk([valid]), before = readFileSync(logPath(r));
