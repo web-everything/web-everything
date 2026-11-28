@@ -431,6 +431,65 @@ function snapshot() {
   fs.symlinkSync(f.deps, join(dir, 'node_modules')); return dir;
 }
 
+describe('v5c identity walk exclusions', () => {
+  it('symlink-to-snapshot-complete-marker-yields-null-identity', () => {
+    const dir = snapshot();
+    expect(f.key({ runningRoot: dir })?.key).toMatch(/^[a-f0-9]{64}$/);
+    fs.symlinkSync('.snapshot-complete', join(dir, 'marker-alias.mjs'));
+    refusal('deps-symlink-unbound', { runningRoot: dir });
+  });
+
+  it('symlink-into-each-excluded-entry-yields-null-identity', () => {
+    const dir = snapshot(), entries = shared.SHARED_SMOKE_WALK_EXCLUDED;
+    expect(entries).toBeDefined();
+    expect(entries.map(entry => entry.path)).toEqual([...shared.SHARED_SMOKE_FS_EXCLUDED, '.snapshot-complete']);
+    for (const entry of entries) {
+      const root = entry.kind === 'snapshot' ? dir : f.deps;
+      for (const suffix of entry.presenceOnly ? [''] : ['', '/code.mjs']) {
+        const target = join(root, entry.path + suffix), alias = join(root, 'excluded-alias.mjs');
+        if (!entry.presenceOnly) {
+          if (suffix) write(target, 'export const unbound = 1;');
+          else fs.mkdirSync(target, { recursive: true });
+        }
+        expect(f.key({ runningRoot: dir })?.key, entry.path + suffix).toMatch(/^[a-f0-9]{64}$/);
+        fs.symlinkSync(target, alias);
+        refusal('deps-symlink-unbound', { runningRoot: dir });
+        fs.unlinkSync(alias);
+      }
+    }
+  });
+
+  it('changing-code-behind-an-alias-changes-or-refuses-the-key', () => {
+    const dir = snapshot(), marker = join(dir, '.snapshot-complete');
+    write(marker, 'export const version = 1;'); fs.chmodSync(marker, 0o755);
+    fs.symlinkSync('.snapshot-complete', join(dir, 'executable-alias.mjs'));
+    const before = f.key({ runningRoot: dir });
+    write(marker, 'export const version = 2;');
+    const after = f.key({ runningRoot: dir });
+    console.info('snapshot-marker-alias-probe:', JSON.stringify({ before: before?.key ?? null, after: after?.key ?? null,
+      identicalKeys: before !== null && after !== null && before.key === after.key }));
+    expect(before).toBeNull(); expect(after).toBeNull();
+  });
+
+  it('plain-symlink-inside-hashed-root-still-hashes', () => {
+    const dir = snapshot();
+    fs.symlinkSync('entry.mjs', join(dir, 'entry-alias.mjs'));
+    const before = f.key({ runningRoot: dir });
+    equal(before, f.key({ runningRoot: dir }));
+    write(join(dir, 'entry.mjs'), 'changed bound code');
+    different(before, f.key({ runningRoot: dir }));
+  });
+
+  it('snapshot-dependency-symlink-into-excluded-entry-yields-null-identity', () => {
+    const dir = snapshot();
+    write(join(dir, '.vite/package/code.mjs'), 'export const unbound = 1;');
+    expect(f.key({ runningRoot: dir })?.key).toMatch(/^[a-f0-9]{64}$/);
+    fs.unlinkSync(join(dir, 'node_modules'));
+    fs.symlinkSync('.vite', join(dir, 'node_modules'));
+    refusal('deps-symlink-unbound', { runningRoot: dir });
+  });
+});
+
 const allowedConfig = `[core]
 repositoryformatversion = 1
 filemode = false

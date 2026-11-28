@@ -21,6 +21,11 @@ export const SHARED_SMOKE_ENV_CREDENTIAL = Object.freeze(['GH_TOKEN', 'WE_GH_AUT
 // variables remain unlisted; these fixed values never widen the smoke environment.
 export const SHARED_SMOKE_GIT_CONFIG_ENV = Object.freeze({ GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull });
 export const SHARED_SMOKE_FS_EXCLUDED = Object.freeze(['.vite']);
+// Hashing and symlink validation share this list, including presence-only files.
+export const SHARED_SMOKE_WALK_EXCLUDED = Object.freeze([
+  ...SHARED_SMOKE_FS_EXCLUDED.map(path => Object.freeze({ path, kind: 'deps', presenceOnly: false })),
+  Object.freeze({ path: '.snapshot-complete', kind: 'snapshot', presenceOnly: true }),
+]);
 export const SHARED_SMOKE_IGNORED_STATE = Object.freeze(['.conveyor', '.operations', 'node_modules']);
 export const SHARED_SMOKE_PATH_HOST = Object.freeze(['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin']);
 export const SHARED_SMOKE_ENV_ALLOW = Object.freeze({
@@ -168,21 +173,24 @@ export function sharedSmokeIdentity(o) {
   const walk = (dir, kind = 'deps') => {
     const real = fs.realpathSync(dir), h = createHash('sha256');
     const visit = (rel, depth) => {
+      const excluded = SHARED_SMOKE_WALK_EXCLUDED.find(entry => entry.kind === kind && entry.path === rel);
+      if (excluded && !excluded.presenceOnly) return;
       count(); if (depth > 128) fail('key-depth-limit: run full smoke; inspect nested input');
       const p = join(real, rel), st = fs.lstatSync(p);
-      if (kind === 'snapshot' && rel === '.snapshot-complete') { if (!st.isFile()) fail('harness-unknown'); h.update('P\0.snapshot-complete\0'); }
+      const target = st.isSymbolicLink() ? fs.realpathSync(p) : undefined;
+      if (target !== undefined && SHARED_SMOKE_WALK_EXCLUDED.some(entry => inside(join(real, entry.path), target))) fail('deps-symlink-unbound');
+      if (excluded) { if (!st.isFile()) fail('harness-unknown'); h.update(`P\0${rel}\0`); }
       else if (kind === 'snapshot' && rel === 'node_modules') {
         if (!st.isSymbolicLink()) fail('snapshot-deps-mismatch'); h.update(`S\0node_modules\0${deps(p)}\0`);
       } else if (st.isSymbolicLink()) {
-        const target = fs.realpathSync(p);
-        if (!inside(real, target) || (kind === 'deps' && inside(join(real, '.vite'), target))) fail('deps-symlink-unbound');
+        if (!inside(real, target)) fail('deps-symlink-unbound');
         h.update(`L\0${rel}\0${fs.readlinkSync(p)}\0`);
       } else if (st.isDirectory()) {
         h.update(`D\0${rel}\0`); const names = fs.readdirSync(p).sort();
         if (names.length > budget.entriesLeft()) fail('key-size-limit: run full smoke; inspect oversized input');
         for (const name of names) {
           if (!name || name === '.' || name === '..' || name.includes('/')) fail('filesystem-type');
-          if (!(kind === 'deps' && !rel && name === '.vite')) visit(rel ? `${rel}/${name}` : name, depth + 1);
+          visit(rel ? `${rel}/${name}` : name, depth + 1);
         }
       } else if (st.isFile()) {
         h.update(`F\0${rel}\0${st.mode & 0o111}\0${st.size}\0`); read(p, undefined, b => h.update(b));
