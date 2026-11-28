@@ -80,6 +80,38 @@ it('historical-scan-body-outside-trailer-block', () => {
   const f = fixture(); f.ref(f.commit({ message: `Co-authored-by: Body <${secret}>\n\nJust body text` }));
   expect(result(f, f.scan()).counts.coauthor).toBe(0);
 });
+it('historical-scan-trailers-before-patch-divider-and-with-crlf', () => {
+  const f = fixture();
+  for (const newline of ['\n', '\r\n']) {
+    for (const patch of ['', `${newline}---${newline}patch prose${newline}${newline}more patch prose`]) {
+      const message = `subject${newline}${newline}Co-authored-by: Name <${secret}>${newline}${patch}`;
+      expect(f.git(['interpret-trailers', '--parse'], message)).toBe(`Co-authored-by: Name <${secret}>`);
+      const oid = f.commit({ message }); f.ref(oid);
+      const data = result(f, f.scan());
+      expect(data.matches).toEqual([{ oid, fields: ['coauthor'] }]);
+      expect(data.counts.coauthor).toBe(1);
+    }
+  }
+});
+it('historical-scan-trailer-key-whitespace-still-validates-identities', () => {
+  const f = fixture();
+  const message = `subject\n\nCo-authored-by : Name <${secret}>`;
+  expect(f.git(['interpret-trailers', '--parse'], message)).toBe(`Co-authored-by: Name <${secret}>`);
+  const oid = f.commit({ message }); f.ref(oid);
+  expect(result(f, f.scan()).matches).toEqual([{ oid, fields: ['coauthor'] }]);
+  f.ref(f.commit({ message: 'subject\n\nCo-authored-by : malformed identity' }));
+  result(f, f.scan(), 3, 'invalid-commit');
+});
+it('historical-scan-mixed-trailer-paragraph-still-refuses-coauthor-continuations', () => {
+  const f = fixture();
+  const message = `subject\n\nSome prose\nCo-authored-by: Name <${secret}>\nSigned-off-by: Clean <${clean}>`;
+  expect(f.git(['interpret-trailers', '--parse'], message)).toBe(
+    `Co-authored-by: Name <${secret}>\nSigned-off-by: Clean <${clean}>`);
+  const oid = f.commit({ message }); f.ref(oid);
+  expect(result(f, f.scan()).matches).toEqual([{ oid, fields: ['coauthor'] }]);
+  f.ref(f.commit({ message: message.replace('\nSigned-off-by:', '\n continuation\nSigned-off-by:') }));
+  result(f, f.scan(), 3, 'invalid-commit');
+});
 it('historical-scan-email-bearing-ref-redacted', () => {
   const f = fixture(), oid = f.commit(), name = `refs/heads/${secret}`; f.ref(oid, name);
   const r = f.scan(['--ref', name]); const data = result(f, r);

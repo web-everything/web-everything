@@ -78,21 +78,20 @@ function parseCommit(buffer, oidLength) {
   }
   if (trees !== 1 || !values.author || !values.committer) refuse('invalid-commit');
   values.coauthor = [];
-  const message = text.slice(separator + 2).replace(/(?:\n[ \t]*)+$/, '');
+  const message = text.slice(separator + 2).replace(/\r\n/g, '\n')
+    .split(/^---(?:[ \t].*)?$/m, 1)[0].replace(/(?:\n[ \t]*)+$/, '');
   const paragraph = message.split(/\n[ \t]*\n/).at(-1);
   const lines = paragraph.split('\n');
-  // A final paragraph containing body prose is not a trailer block.
-  if (lines.length && /^[A-Za-z0-9-]+:/.test(lines[0])
-    && lines.every(line => /^[A-Za-z0-9-]+:/.test(line) || /^[ \t]/.test(line))) {
-    let coauthor = false;
-    for (const line of lines) {
-      if (/^[ \t]/.test(line)) {
-        if (coauthor) refuse('invalid-commit');
-      } else {
-        const [, key, value] = /^([A-Za-z0-9-]+):[ \t]*(.*)$/.exec(line);
-        coauthor = key.toLowerCase() === 'co-authored-by';
-        if (coauthor) values.coauthor.push(parseIdentity(value));
-      }
+  // Git can recognize trailers alongside prose. Conservatively inspect every trailer
+  // line in the final pre-patch paragraph rather than let prose hide an identity.
+  let coauthor = false;
+  for (const line of lines) {
+    if (/^[ \t]/.test(line)) {
+      if (coauthor) refuse('invalid-commit');
+    } else {
+      const trailer = /^([A-Za-z0-9-]+)[ \t]*:[ \t]*(.*)$/.exec(line);
+      coauthor = trailer?.[1].toLowerCase() === 'co-authored-by';
+      if (coauthor) values.coauthor.push(parseIdentity(trailer[2]));
     }
   }
   return { values, parents };
