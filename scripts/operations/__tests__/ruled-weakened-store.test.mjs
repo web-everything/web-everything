@@ -80,7 +80,7 @@ describe('ops ruled-weakened evidence', () => {
         const { warn, isRevoked } = revocations();
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn.mock.calls[0][0]).toMatch(/line 1/);
-        expect(isRevoked(entry())).toBe(false);
+        expect(isRevoked(entry())).toBe(true);
       });
     describe('scoped refusal', () => {
       const scoped = (scopeRef) => {
@@ -114,22 +114,22 @@ describe('ops ruled-weakened evidence', () => {
       it('rejoins a record split by a raw newline inside a string (shaped like lines 222/223)', () => {
         const full = JSON.stringify({ ruling: 'WITHDRAWN', ref: 'lane/fix', sha: SHA, findings: 'a\nb', reason: 'r' });
         requests(full.replace('\\n', '\n'));
-        // Attributes the damage to its parsed ref: blocks that ref, only reports for another.
+        // Rejoined withdrawal claims cannot establish trustworthy revocation attribution: block all.
         expect(scoped('lane/fix').warn).toHaveBeenCalledTimes(1);
         const other = scoped('lane/other');
-        expect(other.warn).not.toHaveBeenCalled();
-        expect(other.warnOther).toHaveBeenCalledTimes(1);
+        expect(other.warn).toHaveBeenCalledTimes(1);
+        expect(other.warnOther).not.toHaveBeenCalled();
       });
-      it('a rejoined APPROVED record for ref R does not make R waivable and blocks R; a rejoined WITHDRAWN never revokes', () => {
+      it('a rejoined APPROVED record blocks its key; a rejoined WITHDRAWN blocks all', () => {
         const split = o => JSON.stringify({ ref: 'lane/fix', sha: SHA, findings: 'a\nb', ...o }).replace('\\n', '\n');
         requests(split({ ruling: 'APPROVED' }));
         const { warn } = scoped('lane/fix');
         expect(warn).toHaveBeenCalledTimes(1);
-        expect(withdrawnRevocations({ fs, env, warn: () => {} })(entry())).toBe(false);
+        expect(withdrawnRevocations({ fs, env, warn: () => {} })(entry())).toBe(true);
         fs.rmSync(join(home, 'workspace'), { recursive: true, force: true });
         requests(split({ ruling: 'WITHDRAWN' }));
         expect(scoped('lane/fix').warn).toHaveBeenCalledTimes(1);
-        expect(withdrawnRevocations({ fs, env, warn: () => {} })(entry())).toBe(false);
+        expect(withdrawnRevocations({ fs, env, warn: () => {} })(entry())).toBe(true);
       });
       it('a split record whose join does not parse stays unattributable and blocks', () => {
         requests('{"ref":"lane/other","sha":"' + SHA + '","findings":"a', 'b', 'c', 'd', 'e', 'never closed');

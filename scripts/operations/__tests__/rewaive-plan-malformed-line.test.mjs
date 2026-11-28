@@ -62,8 +62,8 @@ function mk(requestLines) {
 }
 const fixtureEnv = r => ({ HOME: r.home, WE_PLATFORM_PREFERENCES_FILE: join(r.home, '.plateau/platform-preferences.json') });
 const rec = head => ({ head, base: 'b'.repeat(40), questionHash: QUESTION_HASH, at: '2026-11-24T10:00:00Z', verdict: 'WEAKENED', findings: FINDINGS });
-const run = (r) => runPlan({ repo: r.work, ref: r.ref, env: fixtureEnv(r),
-  exec: r.exec, readFile: r.readFile, loadRecords: () => [rec(r.shas[1])], baseOk: () => true });
+const run = (r, options = {}) => runPlan({ repo: r.work, ref: r.ref, env: fixtureEnv(r),
+  exec: r.exec, readFile: r.readFile, loadRecords: () => [rec(r.shas[1])], baseOk: () => true, ...options });
 const valid = JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), ruling: 'R1085', findings: ['x'] });
 
 // Exercise the same loader as the planner, including scoped attribution.
@@ -76,6 +76,64 @@ function damageWarnings(line, scopeRef) {
 }
 
 describe('rewaive-plan: a malformed waiver-log line', () => {
+  it('damaged withdrawal attributed elsewhere refuses', () => {
+    const line = JSON.stringify({ ref: OTHER, sha: 'trunc', ruling: 'WITHDRAWN' });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
+  it.each([
+    '{"ref":"lane/x","ref":"lane/other","sha":null,"ruling":"WITHDRAWN"}',
+    '{"ref":"lane/x","\\u0072ef":"lane/other","sha":null,"ruling":"WITHDRAWN"}',
+    `{"ref":"lane/other","sha":"${'a'.repeat(40)}","ruling":"WEAKENED","meta":{"x":1,"\\u0078":2}}`,
+    `{"ref":"lane/other","sha":"${'a'.repeat(40)}","ruling":"WEAKENED","meta":[{"x":1,"x":2}]}`,
+  ])('duplicate keys refuse at every depth, after decoding: %s', line => {
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
+  it.each([
+    'lane/x\u0000', 'PR 7079', 'lane/other\t', 'lane/other\u007f', 'lane/othér',
+    'lane/oth~er', 'lane/oth^er', 'lane/oth:er', 'lane/oth?er', 'lane/oth*er', 'lane/oth[er', 'lane/oth\\er',
+    'lane/oth..er', 'lane/oth@{er', 'lane//other', 'lane/.other', 'lane/other.lock', 'lane/other.lock/child',
+    '/lane/other', 'lane/other/', 'lane/other.',
+  ])('invalid git ref is unattributable: %j', ref => {
+    const line = JSON.stringify({ ref, sha: null });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
+  it.each(['WITHDRAWM', 'WITHDR', 'ＷＩＴＨＤＲＡＷＮ', 'with-drawn', 'WITDRAW', 'WIHDRAWN', 'WITHDRAWAL'])('near-miss ruling refuses: %s', ruling => {
+    const line = JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), ruling });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
+  it('withdrawn:true + ruling R1085 revokes', () => {
+    const line = JSON.stringify({ ref: REF, sha: '2'.repeat(40), withdrawn: true, ruling: 'R1085' });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', reason: 'basis-not-waived' });
+  });
+  it.each([false, null, 'true'])('a withdrawn key with an invalid value refuses even another ref: %j', withdrawn => {
+    const line = JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), withdrawn, ruling: 'WEAKENED' });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
+  it('ordinary valid requests ignore the ref because they revoke nothing', () => {
+    const line = JSON.stringify({ ref: 'PR 7079', sha: 'a'.repeat(40), ruling: 'WEAKENED' });
+    expect(run(mk([valid, line, valid])).state).toBe('audit-needed');
+  });
+  it('a damaged planned ref refuses even when its valid sha differs from the basis', () => {
+    const line = JSON.stringify({ ref: REF, sha: 'a'.repeat(40), ruling: null });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
+  });
+  it.each(['broken log record', JSON.stringify({ ref: REF, sha: null })])('unscoped reader revokes on damage: %s', line => {
+    const r = mk([valid, line, valid]);
+    const warnings = [];
+    const isRevoked = withdrawnRevocations({ fs: { readFileSync: r.readFile }, env: fixtureEnv(r), warn: m => warnings.push(m) });
+    expect(warnings).toHaveLength(1);
+    expect(isRevoked({ ref: REF, sha: r.shas[1], at: '2099-01-01T00:00:00Z' })).toBe(true);
+  });
+  it('attributed damage blocks its key or ref without a timestamp escape', () => {
+    const r = mk([valid, JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), ruling: null }), valid]);
+    const read = () => withdrawnRevocations({ fs: { readFileSync: r.readFile }, env: fixtureEnv(r), warn: () => {} });
+    expect(read()({ ref: OTHER, sha: 'a'.repeat(40), at: '2099-01-01T00:00:00Z' })).toBe(true);
+    expect(read()({ ref: OTHER, sha: 'b'.repeat(40) })).toBe(false);
+    expect(read()({ ref: REF, sha: 'a'.repeat(40) })).toBe(false);
+    writeFileSync(join(r.home, 'workspace/.operations/handoff/waiver-requests.jsonl'), JSON.stringify({ ref: OTHER, sha: null }));
+    expect(read()({ ref: `refs/heads/${OTHER}`, sha: 'b'.repeat(40) })).toBe(true);
+    expect(read()({ ref: REF, sha: 'a'.repeat(40) })).toBe(false);
+  });
   it('a truncated line naming an unrelated ref refuses the plan', () => {
     const line = '{"ref":"lane/unrelated","sha":';
     const out = run(mk([valid, line, valid]));
@@ -171,6 +229,12 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
     expect(damageWarnings('broken log record', REF).blocking).toHaveLength(1);
     expect(damageWarnings('broken log record', undefined).blocking).toHaveLength(1);
     expect(damageWarnings('broken log record', REF).unrelated).toEqual([]);
+    const r = mk([valid, 'broken log record', valid]);
+    const warnings = [];
+    const out = run(r, { loadWaivers: () => loadRuledWeakened({ fs: { readFileSync: r.readFile }, env: fixtureEnv(r),
+      warn: m => warnings.push(m) }) });
+    expect(warnings).toHaveLength(1);
+    expect(out).toMatchObject({ state: 'refuse', reason: 'basis-not-waived' });
   });
   it('unrelated malformed evidence preserves an eligible request', () => {
     const r = mk([valid, '{"ref":"lane/unrelated","sha":null}', valid]);

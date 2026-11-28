@@ -31,6 +31,56 @@ const revocationKey = e => JSON.stringify([bareRef(e.ref), String(e.sha ?? '').t
 const isoTime = at => typeof at === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(at) ? Date.parse(at) : NaN;
 
+/** JSON.parse validates syntax; this iterative token pass rejects decoded duplicate keys at any depth. */
+function parseUnique(text) {
+  const parsed = JSON.parse(text), stack = [];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '{') stack.push(new Set());
+    else if (char === '[') stack.push(null);
+    else if (char === '}' || char === ']') stack.pop();
+    else if (char === '"') {
+      const start = i++;
+      for (; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
+      let next = i + 1;
+      while (next < text.length && /[ \t\r\n]/.test(text[next])) next++;
+      if (text[next] !== ':') continue;
+      const key = JSON.parse(text.slice(start, i + 1)), keys = stack.at(-1);
+      if (keys.has(key)) throw new Error('duplicate JSON key');
+      keys.add(key);
+    }
+  }
+  return parsed;
+}
+
+/** Git ref-format rules with bare branch names allowed; never ask Git or the host for attribution. */
+function strictRef(value) {
+  if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) return null;
+  const ref = bareRef(value);
+  if (!ref || /[^\x21-\x7e]|[~^:?*\[\\]/.test(ref) || ref === '@'
+    || ref.includes('..') || ref.includes('@{') || ref.includes('//')
+    || ref.startsWith('/') || /[/.]$/.test(ref)
+    || ref.split('/').some(part => part.startsWith('.') || part.endsWith('.lock'))) return null;
+  return ref;
+}
+
+function withdrawalClaim(request) {
+  if (Object.hasOwn(request, 'withdrawn')) return true;
+  if (typeof request.ruling !== 'string') return false;
+  const ruling = request.ruling.normalize('NFKC').replace(/[^\p{L}]/gu, '').toUpperCase();
+  if (ruling.includes('WITHDR')) return true;
+  const target = 'WITHDRAWN';
+  if (Math.abs(ruling.length - target.length) > 2) return false;
+  let row = Array.from({ length: target.length + 1 }, (_, i) => i);
+  for (let i = 0; i < ruling.length; i++) {
+    const next = [i + 1];
+    for (let j = 0; j < target.length; j++) next.push(Math.min(
+      next[j] + 1, row[j + 1] + 1, row[j] + (ruling[i] === target[j] ? 0 : 1)));
+    row = next;
+  }
+  return row[target.length] <= 2;
+}
+
 /** Admission-time revocations for every waiver layer. Unreadable evidence revokes all waivers. */
 export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn } = {}) {
   // Use the same HOME validation as the store; never fall back to an ambient home.
@@ -45,45 +95,55 @@ export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = co
     warn(`WARNING: waiver request log unreadable: ${e.message ?? e}; no waivers loaded. Restore log readability (archive oversized logs) and retry.`);
     return () => true;
   }
-  const withdrawn = new Map();
+  const withdrawn = new Map(), blockedKeys = new Set(), blockedRefs = new Set();
+  let blockAll = false;
   const lines = body.split(/\r?\n/);
-  // Only a fully parsed/rejoined object with a complete different ref can use warnOther.
-  const damaged = (i, count, request) => {
-    const named = request && typeof request === 'object' && !Array.isArray(request)
-      && nonblank(request.ref) && nonblank(bareRef(request.ref)) && !/[\r\n]/.test(request.ref);
-    const other = scopeRef !== undefined && named && bareRef(request.ref) !== bareRef(scopeRef);
+  // Only class C damage with a strict different ref may use the advisory channel.
+  const damaged = (i, count, ref) => {
+    const other = scopeRef !== undefined && ref !== null && strictRef(scopeRef) !== null && ref !== strictRef(scopeRef);
     const span = count > 1 ? `lines ${i + 1}-${i + count}` : `line ${i + 1}`;
-    (other ? warnOther : warn)(`WARNING: waiver request log ${span}: malformed JSON or invalid request; ignored`);
+    (other ? warnOther : warn)(`WARNING: waiver request log ${span}: malformed JSON or invalid request; ${ref === null ? 'all waivers blocked' : 'affected waivers blocked'}`);
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim()) continue;
     let count = 1, parsed, rejoined = false;
-    try { parsed = JSON.parse(line); } catch {
+    try { parsed = parseUnique(line); } catch {
       // A record split by a raw newline inside a string: rejoin with an escaped newline (at most 3 following lines).
       for (let k = 1; k <= 3 && i + k < lines.length; k++) {
-        try { parsed = JSON.parse(lines.slice(i, i + k + 1).join('\\n')); count = k + 1; break; } catch { /* keep trying */ }
+        try { parsed = parseUnique(lines.slice(i, i + k + 1).join('\\n')); count = k + 1; break; } catch { /* bounded reconstruction; failure is class D */ }
       }
-      // A rejoined record only attributes the damage (which ref it blocks); it is never an approval or a revocation.
+      // A rejoined record only attributes class C damage; a withdrawal claim is class D.
       if (parsed !== undefined) rejoined = true;
     }
     const first = i;
     i += count - 1;
-    try {
-      if (parsed === undefined || rejoined) throw Error('unparseable');
-      let request = parsed;
-      // Legacy withdrawal shape {withdrawn:true,ref,sha,reason}: exactly this shape reads as WITHDRAWN.
-      if (request && typeof request === 'object' && !Array.isArray(request)
-        && request.withdrawn === true && !Object.hasOwn(request, 'ruling')) request = { ...request, ruling: 'WITHDRAWN' };
-      if (!request || typeof request !== 'object' || Array.isArray(request)
-        || !nonblank(request.ref) || typeof request.sha !== 'string' || !/^[a-f0-9]{40}$/i.test(request.sha)
-        || !nonblank(request.ruling)) throw Error('invalid request');
-      if (request.ruling !== 'WITHDRAWN') continue;
-      const key = revocationKey(request), time = isoTime(request.at);
+    const object = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
+    const claim = object && withdrawalClaim(parsed);
+    const shaOk = object && typeof parsed.sha === 'string' && /^[a-f0-9]{40}$/i.test(parsed.sha);
+    const ref = object ? strictRef(parsed.ref) : null;
+    // A: a trustworthy withdrawal, including legacy withdrawn:true rows carrying another ruling.
+    if (!rejoined && ref !== null && shaOk && (parsed.withdrawn === true
+      || (parsed.ruling === 'WITHDRAWN' && !Object.hasOwn(parsed, 'withdrawn')))) {
+      const key = revocationKey(parsed), time = isoTime(parsed.at);
       withdrawn.set(key, Math.max(withdrawn.get(key) ?? -Infinity, Number.isFinite(time) ? time : Infinity));
-    } catch { damaged(first, count, parsed); }
+      continue;
+    }
+    // B: an ordinary direct request revokes nothing; its ref need not be a Git ref.
+    if (!rejoined && object && !claim && shaOk && nonblank(parsed.ruling)) continue;
+    // C: attributed non-withdrawal damage blocks a key, or its entire ref if the SHA is damaged.
+    if (ref !== null && !claim) {
+      if (shaOk) blockedKeys.add(revocationKey(parsed));
+      else blockedRefs.add(ref);
+      damaged(first, count, ref);
+      continue;
+    }
+    // D: unverifiable attribution or any damaged withdrawal blocks every waiver.
+    blockAll = true;
+    damaged(first, count, null);
   }
   return entry => {
+    if (blockAll || blockedRefs.has(bareRef(entry.ref)) || blockedKeys.has(revocationKey(entry))) return true;
     const time = withdrawn.get(revocationKey(entry));
     return time !== undefined && !(isoTime(entry.at) > time);
   };

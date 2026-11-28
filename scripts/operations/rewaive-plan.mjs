@@ -72,13 +72,13 @@ function defaultLoaders({ env, repo, ref, malformed, readFile }) {
   const loadRecords = () => String(readFile(resolveAuditRecordPath(tool, { home, cwd: repo }), 'utf8'))
     .split(/\r?\n/).filter(l => l.trim()).map(l => JSON.parse(l));
   const loadWaivers = () => {
-    // Any warning (damaged revocation log, unreadable store) means uncertain evidence: refuse, never authorize.
+    // Class D damage, any class C damage for this ref (even another SHA), and all other source warnings refuse.
     const warnings = [], warn = m => warnings.push(String(m));
     const platform = readPlatformPreferences({ env: full, readFile, warn });
     if (platform.errors.length) throw new Error('platform preferences unreadable');
     const list = loadRuledWeakened({ platform: platform.prefs.prototypeLoad?.ruledWeakened, tool: tool.ruledWeakened,
       fs: { readFileSync: readFile }, env: full, warn, scopeRef: ref,
-      // An unrelated damaged line is reported (line number) and never grants a carry; it does not refuse this ref.
+      // The shared parser sends only class C damage with a strict different ref here; withdrawal claims never qualify.
       warnOther: m => { const n = /line(?:s)? (\d+)/.exec(String(m)); malformed.push(n ? Number(n[1]) : String(m).slice(0, 80)); } });
     if (warnings.length) throw new Error(`waiver evidence warnings: ${warnings[0].slice(0, 100)}`);
     return list;
