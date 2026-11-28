@@ -4,7 +4,8 @@
  * #5759 (red-team break sent back, then review:human cleared).
  */
 import { readFileSync } from 'node:fs';
-import { resolve as resolvePath } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 // The live bot logins (REST form) are trusted automation; set before the authorship module reads them at import.
@@ -516,17 +517,23 @@ describe('io helpers', () => {
     expect(out.repos).toEqual([REPO]);
     expect(run).toHaveBeenCalledTimes(1);
   });
-  it.each(['comments', 'events', 'commits'])('failed PR detail reads report unreadable and preserve other PRs: %s', (endpoint) => {
+  it.each(['comments', 'events', 'commits'])('failed PR detail reads report unreadable and preserve other PRs: %s', async (endpoint) => {
+    // Transport failures in the exact-head reader intentionally yield null evidence (covered below).
+    // Inject an unexpected reader exception here to keep exercising the per-PR error boundary.
+    const stand = await import('../../conveyor/stand-down.mjs');
+    const headRead = endpoint === 'commits' ? vi.spyOn(stand, 'readHeadCommitDate')
+      .mockImplementationOnce(() => { throw new Error(`${endpoint} failed\nextra`); }) : null;
     const run = (_file, args) => {
       if (args[1] === 'list') return JSON.stringify([{ number: 1, state: 'OPEN' }, { number: 2, state: 'OPEN' }]);
-      const fails = endpoint === 'commits' ? args[1] === 'view' && args[2] === '1'
-        : args[0] === 'api' && args[3].includes(`/issues/1/${endpoint}?`);
+      const fails = args[0] === 'api' && args[3]?.includes(`/issues/1/${endpoint}?`);
       if (fails) throw new Error(`${endpoint} failed\nextra`);
       return args[0] === 'api' ? '[[]]' : '{"commits":[]}';
     };
-    const out = createPrSweepReader({ run, ps: () => '', readText: () => '', settings: () => ({}) })({ repo: REPO });
-    expect(out.unreadable).toEqual([`${REPO}#1: ${endpoint} failed`]);
-    expect(out.prs.map((p) => p.number)).toEqual([2]);
+    try {
+      const out = createPrSweepReader({ run, now: () => NOW, ps: () => '', readText: () => '', settings: () => ({}) })({ repo: REPO });
+      expect(out.unreadable).toEqual([`${REPO}#1: ${endpoint} failed`]);
+      expect(out.prs.map((p) => p.number)).toEqual([2]);
+    } finally { headRead?.mockRestore(); }
   });
   it('parses the latest drain skip row', () => {
     const log = 'x\nmerge-ai-prs · skip-reasons: [{"num":1,"repo":"a/b","kind":"k","reason":"old"}]\nmerge-ai-prs · skip-reasons: [{"num":5771,"repo":"web-everything/web-everything","kind":"red-team-pending","reason":"r"}]\nnoise';
@@ -568,7 +575,7 @@ describe('io helpers', () => {
     expect(rd({ repo: REPO }).unreadable.join()).toMatch(/hit the 1000 cap/);
   });
   it('the default reader goes through plain gh and never the throttled wrapper (which writes lock + log files)', () => {
-    const src = readFileSync(resolvePath(process.cwd(), 'scripts/operations/pr-sweep-io.mjs'), 'utf8');
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../pr-sweep-io.mjs'), 'utf8');
     expect(src).not.toMatch(/gh-throttle|Throttled/);
   });
   it('the reader reports an unreadable repo instead of dropping it', () => {

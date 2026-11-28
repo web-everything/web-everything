@@ -1,5 +1,9 @@
 [
   {
+    "file": "scripts/conveyor/stand-down.mjs",
+    "reason": "readHeadCommitDate uses an explicitly supplied repository when present; its tested optional-repo contract uses gh's {owner}/{repo} placeholders to resolve the caller's checkout through the injected executor. This compatibility fallback is deliberate, while multi-repository sweep callers supply repo explicitly."
+  },
+  {
     "file": "scripts/operations/urgent-verify-marker.mjs",
     "reason": "The urgent receipt verifier mirrors WE CI's pinned Frontier UI checkout repository and rejects workflow drift; these exact repository literals authenticate the required sibling source, rather than select an implicit gh target."
   },
