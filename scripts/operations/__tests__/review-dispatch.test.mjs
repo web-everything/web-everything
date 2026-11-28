@@ -155,7 +155,7 @@ describe('fillReviewBrief', () => {
   // #4174 — WE_ROOT joined REVIEW_BRIEF_PLACEHOLDERS; see that export's own comment.
   const values = {
     PR: 1234, REPO: 'web-everything/web-everything', SESSION_SLUG: 'review-1234', JUDGE_PROVIDER: 'claude', LANE_REPO: '.',
-    WE_ROOT: '/repo',
+    WE_ROOT: '/repo', JUDGE_MODEL: 'sonnet',
   };
 
   it('substitutes the placeholders the template actually uses, and reports (never refuses) an unrelated '
@@ -191,8 +191,15 @@ describe('fillReviewBrief', () => {
     expect(canonicalReviewPlaceholder('bogus')).toBeNull();
   });
 
-  it('the placeholder roster is exactly PR, REPO, SESSION_SLUG, JUDGE_PROVIDER, LANE_REPO, WE_ROOT (#xqa9ttq / #4174)', () => {
-    expect(REVIEW_BRIEF_PLACEHOLDERS).toEqual(['PR', 'REPO', 'SESSION_SLUG', 'JUDGE_PROVIDER', 'LANE_REPO', 'WE_ROOT']);
+  it('the placeholder roster includes the reviewer model', () => {
+    expect(REVIEW_BRIEF_PLACEHOLDERS).toEqual(['PR', 'REPO', 'SESSION_SLUG', 'JUDGE_PROVIDER', 'LANE_REPO', 'WE_ROOT', 'JUDGE_MODEL']);
+  });
+
+  it('refuses a missing or shell-unsafe JUDGE_MODEL before dispatch', () => {
+    expect(() => fillReviewBrief('{{JUDGE_MODEL}}', { ...values, JUDGE_MODEL: undefined }))
+      .toThrow(/no value for the brief placeholder \{\{JUDGE_MODEL\}\}/);
+    expect(() => fillReviewBrief('{{JUDGE_MODEL}}', { ...values, JUDGE_MODEL: 'opus; echo unsafe' }))
+      .toThrow(/characters the brief cannot carry safely/);
   });
 
   it('refuses a missing JUDGE_PROVIDER value exactly like any other declared placeholder (#xqa9ttq)', () => {
@@ -895,7 +902,7 @@ it('refuses a missing foreign checkout before spawning', () => {
   expect(calls).toEqual([]);
   expect(() => fillReviewBrief('{{lane-repo}}', {
     PR: 49, REPO: 'plateauapp/plateau-app', SESSION_SLUG: 'review-pa-49', JUDGE_PROVIDER: 'claude',
-    LANE_REPO: '/home/test/workspace/plateau-app', WE_ROOT: '/repo',
+    LANE_REPO: '/home/test/workspace/plateau-app', WE_ROOT: '/repo', JUDGE_MODEL: 'sonnet',
   })).toThrow(/MISSPELLED/);
 });
 
@@ -1028,6 +1035,30 @@ describe('a requires-review thread raises both dispatch paths to Opus', () => {
     return kind === 'job' ? args.includes('--review-model=opus') : args[args.indexOf('--model') + 1] === 'opus';
   };
   const floorLines = () => output.mock.calls.filter(([, text]) => text.startsWith('review-floor:'));
+
+  describe.each([false, true])('session reviewer command (wrapped=%s)', wrapReview => {
+    it.each([
+      ['trusted mark', () => [trusted], {}, 'opus'],
+      ['unreadable thread', () => { throw Error('timeout'); }, {}, 'opus'],
+      ['incomplete thread', () => null, {}, 'opus'],
+      ['high care', () => [], { careLevel: 'high' }, 'opus'],
+      ['escalation', () => [], { escalationReason: ['statute'] }, 'opus'],
+      ['sensitive scope', () => [], { scopePaths: ['docs/agent/platform-decisions.md'] }, 'opus'],
+      ['ordinary review', () => [], {}, 'sonnet'],
+      ['untrusted mark', () => [{ author: { login: 'outsider' }, body: mark }], {}, 'sonnet'],
+    ])('passes the %s model to the actual review loop', async (_name, read, signals, model) => {
+      const launchWrapped = vi.fn(() => ({ handle: 'pid:987' }));
+      const { run, spawn } = await fixture('session', read, { ...signals, wrapReview, launchWrapped,
+        readBrief: () => readFileSync('skills-src/review/review-agent-brief.md', 'utf8') });
+      const out = run();
+      const argv = wrapReview ? launchWrapped.mock.calls[0][0].bgArgv : spawn.mock.calls[0][0];
+      expect(argv).toContain(out.prompt);
+      const command = out.prompt.split('\n').find(line => line.startsWith('node scripts/operations/review-loop-cli.mjs '));
+      expect(command).toContain(`--model=${model}`);
+      expect(command).toContain('--provider=claude');
+      expect(out.unknownTokens).not.toContain('{{JUDGE_MODEL}}');
+    });
+  });
 
   describe.each(['job', 'session'])('%s', kind => {
     it.each([

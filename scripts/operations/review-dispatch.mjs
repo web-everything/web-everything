@@ -302,7 +302,7 @@ export function reviewBriefPath(root = REPO_ROOT) {
 // #4174 — WE_ROOT joined the set: the brief's one pre-lane command (`lane-pool.mjs acquire`) needs an absolute
 // path to find it now that the dispatched session's cwd is a scratch directory outside this checkout, never
 // `root` itself (see `dispatch-lane-io.mjs#dispatchSessionCwd`'s own header).
-export const REVIEW_BRIEF_PLACEHOLDERS = Object.freeze(['PR', 'REPO', 'SESSION_SLUG', 'JUDGE_PROVIDER', 'LANE_REPO', 'WE_ROOT']);
+export const REVIEW_BRIEF_PLACEHOLDERS = Object.freeze(['PR', 'REPO', 'SESSION_SLUG', 'JUDGE_PROVIDER', 'LANE_REPO', 'WE_ROOT', 'JUDGE_MODEL']);
 
 /** #xqa9ttq (PR #2115 review, CONFIRMED) - judge providers that are TOOL-FREE ONLY (#3581) and so can never serve review-pr's judge steps, every one of which is tool-bearing (REVIEW_JUROR_TOOLS, by ratified design). */
 export const TOOL_FREE_ONLY_JUDGE_PROVIDERS = Object.freeze(['codex']);
@@ -675,8 +675,14 @@ export function dispatchReview({
     && !['head-changed', 'unreadable-ci', 'missing-head', 'unknown-required-set', 'untrusted-required-set'].includes(String(ci.reason ?? '').split(' (')[0])
     && !(ci.affected ?? []).some(row => ['wrong-head', 'malformed', 'missing'].includes(row.reason));
   if (!ci?.allowed && !waived) return { pr: planned.pr, repo: planned.repo, headSha: ci?.headSha ?? null, skipped: formatReviewCiSkip(ci), ci };
+  // Use the same tier for the supervisor and the reviewers launched by its brief.
+  // Raising only buildAgentArgv's model leaves review-loop-cli's jurors at Sonnet.
+  const floored = reviewCareFloor(readThread, { repo: planned.repo, pr: planned.pr });
+  const tierDecision = workerTierFor({ kind: 'review', scopePaths,
+    risk: floored || careLevel === 'high' || careLevelFromReasons(escalationReason) === 'high' ? 'high' : undefined });
   const filled = fillReviewBrief(readBrief(root), {
     PR: planned.pr, REPO: planned.repo, LANE_REPO: planned.laneRepo, SESSION_SLUG: planned.sessionSlug, JUDGE_PROVIDER: judgeProvider,
+    JUDGE_MODEL: tierDecision.tier,
     // #4174 — the checkout this dispatch is FROM, same as `root` always was; needed now that the session's
     // cwd (below) is no longer `root` itself.
     WE_ROOT: root,
@@ -697,10 +703,6 @@ export function dispatchReview({
   // #3433 — the mandatory deny list comes FIRST, ahead of any caller-supplied `extraArgs`: it is baked into
   // every dispatch regardless of what an operator's WE_DISPATCH_AGENT_ARGS sets, not something a caller opts
   // into. See `REVIEW_DISPATCH_DISALLOWED_TOOLS`'s own header for what it denies and why.
-  // Operator 2026-09-29: review sessions select an explicit tier before spawning.
-  const floored = reviewCareFloor(readThread, { repo: planned.repo, pr: planned.pr });
-  const tierDecision = workerTierFor({ kind: 'review', scopePaths,
-    risk: floored || careLevel === 'high' || careLevelFromReasons(escalationReason) === 'high' ? 'high' : undefined });
   const argv = buildAgentArgv({
     table: { ...tierDecision, model: tierDecision.tier },
     sessionId,
