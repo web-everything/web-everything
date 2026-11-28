@@ -85,6 +85,16 @@ const LOCK_OPTS = { waitMs: 1500, pollMs: 20 };
 const PASS = { verdict: 'pass', attempts: 1, smoke: { results: [] } };
 const quietLog = { error: () => {}, warn: () => {}, log: () => {} };
 
+it('aligned_interval_union_and_missing_terminal; independent_clock_origins_and_sequence_collisions', async () => {
+  const { summarizeJobIntervals } = await import('../rebuild-smoke-trace.mjs');
+  const base = { job: 'job', attempt: 'attempt', startMs: 0, endMs: 100, aligned: true };
+  const intervals = [{ startMs: 10, endMs: 40 }, { startMs: 20, endMs: 50 }, { startMs: 60, endMs: 80 }];
+  expect(summarizeJobIntervals({ ...base, intervals })).toMatchObject({ jobElapsedMs: 100, checkUnionMs: 60, unattributedMs: 40 });
+  expect(summarizeJobIntervals({ ...base, endMs: null, observedMs: 90, intervals })).toMatchObject({ jobElapsedMs: null, lowerBoundMs: 90, missingEnd: true, unattributedMs: null });
+  expect(summarizeJobIntervals({ ...base, aligned: false, intervals })).toMatchObject({ checkUnionMs: null, unattributedMs: null });
+  expect(summarizeJobIntervals({ ...base, intervals: [{ startMs: 20, endMs: 10 }] })).toMatchObject({ checkUnionMs: null, unattributedMs: null });
+});
+
 beforeEach(() => { tempDirs.length = 0; });
 afterEach(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });

@@ -2185,6 +2185,18 @@ it('logs one timing line per planner step (name, repo, ms, startedAt) so a slow 
   for (const name of ['read-prs', 'required-checks', 'hydrate-checks', 'enrich-already-landed', 'enrich-base-ref', 'enrich-system-fix', 'enrich-fix-claims', 'enrich-referral-holds', 'enrich-ledger-holds', 'plan']) expect(text).toContain(`planner-step name=${name} `);
 });
 
+it('completed_steps_survive_failure through the diagnostic hook, with the original exception', async () => {
+  const { runReconcilePass } = await import('../reconcile-pass.mjs');
+  const records = [];
+  const trace = { startStep: name => { records.push(['start', name]); return name; },
+    finishStep: (name, outcome) => records.push(['end', name, outcome]), gh: null };
+  const error = new Error('HTTP 502: Bad Gateway');
+  expect(() => runReconcilePass({ ...xxOptions(), env: {}, now: 1000, stepNow: () => 1000, stepLog: () => {},
+    readPrs: () => [], readRequiredChecks: () => { throw error; }, trace })).toThrow(error);
+  expect(records).toEqual([['start', 'read-prs'], ['end', 'read-prs', 'success'],
+    ['start', 'required-checks'], ['end', 'required-checks', 'failure']]);
+});
+
 
 // Frozen raw-reader verdicts replay the old serial map, including its live infra policy.
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';

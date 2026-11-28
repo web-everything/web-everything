@@ -1,0 +1,227 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runBounded } from '../bounded-child.mjs';
+
+const dirs = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const scratch = () => { const dir = mkdtempSync(join(tmpdir(), 'smoke-trace-')); dirs.push(dir); return dir; };
+const identity = { job: 'job-fixture', attempt: 'attempt-fixture', smoke: 'smoke-fixture', check: 'reconcile-dry-run', pass: 'pass-fixture', repo: 'we' };
+const moduleUrl = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'rebuild-smoke-trace.mjs')).href;
+async function fixture(sink) {
+  const mod = await import('../rebuild-smoke-trace.mjs');
+  let time = 0;
+  const records = [];
+  const trace = mod.createSmokeTrace({ identity, producer: 'producer-fixture', now: () => time,
+    wall: () => '2026-11-28T00:00:00.000Z', sink: sink ?? (line => { records.push(JSON.parse(line)); return true; }) });
+  return { mod, trace, records, advance: ms => { time += ms; } };
+}
+
+describe('bounded correlated rebuild smoke records', () => {
+  it('successful_pass_correlation: versioned identities and producer-local sequence', async () => {
+    const { trace, records, advance } = await fixture();
+    const step = trace.startStep('read-prs'); advance(23); trace.finishStep(step, 'success'); trace.finish('success');
+    expect(records.filter(r => r.kind === 'step-end')[0]).toMatchObject({ ...identity, elapsedMs: 23, outcome: 'success', v: 1 });
+    expect(records.every(r => r.job === identity.job && r.attempt === identity.attempt && r.producer === 'producer-fixture')).toBe(true);
+    expect(records.map(r => r.seq)).toEqual(records.map((_, i) => i + 1));
+  });
+
+  it('aggregate_limits_are_explicit: counts and top five never claim a distribution', async () => {
+    const { trace, records, advance } = await fixture();
+    for (let i = 1; i <= 12; i++) trace.gh.invoke(['api', 'repos/private/name/pulls/123?secret=payload'], 'requested', () =>
+      trace.gh.attempt(() => { advance(i); return '{}'; }));
+    trace.finish('success');
+    const gh = records.at(-1).gh;
+    expect(gh).toMatchObject({ logical: 12, attempts: 12, elapsedMs: 78, distribution: 'not-recorded', completeness: 'partial' });
+    expect(gh.slowest.map(c => c.elapsedMs)).toEqual([12, 11, 10, 9, 8]);
+    expect(JSON.stringify(records)).not.toMatch(/private|payload|secret|123/);
+    const other = await fixture();
+    for (const duration of [4, 4, 4, 4, 4, 4, 4, 8, 9, 10, 11, 12]) {
+      other.trace.gh.invoke(['api', 'repos/private/name/pulls/123?secret=payload'], 'requested', () =>
+        other.trace.gh.attempt(() => other.advance(duration)));
+    }
+    other.trace.finish('success');
+    // Different remaining populations have exactly the same recorded aggregates.
+    expect(other.records.at(-1).gh).toEqual(gh);
+  });
+
+  it('nested_shim_counts_once and auxiliary_proof_is_separate', async () => {
+    const { trace, records, advance } = await fixture();
+    trace.gh.invoke(['pr', 'list'], 'requested', () => {
+      trace.gh.invoke(['api', 'repos/o/r/actions/runs/9'], 'proof', () => trace.gh.attempt(() => { advance(3); }));
+      trace.gh.nested(() => { trace.gh.attempt(() => { advance(7); }); trace.gh.attempt(() => { advance(11); }); });
+    });
+    trace.finish('success');
+    expect(records.at(-1).gh).toMatchObject({ logical: 1, attempts: 2, proofLogical: 1, proofAttempts: 1, proofElapsedMs: 3 });
+  });
+
+  it('cache_hits_have_no_executed_attempts', async () => {
+    const { trace, records } = await fixture();
+    for (const cache of ['finished-ci', 'memo']) trace.gh.invoke(['run', 'view'], 'requested', () => trace.gh.cache(cache));
+    trace.finish('success');
+    expect(records.at(-1).gh).toMatchObject({ logical: 2, attempts: 0, finishedCiHits: 1, memoHits: 1 });
+  });
+
+  it('trace_sink_failure_preserves_verdict: every bound and throwing sink stays diagnostic', async () => {
+    const { mod, trace, records } = await fixture();
+    for (let i = 0; i < mod.TRACE_LIMITS.records + 50; i++) {
+      const step = trace.startStep('read-prs'); trace.finishStep(step, 'success');
+    }
+    trace.finish('failure');
+    expect(records.length).toBeLessThanOrEqual(mod.TRACE_LIMITS.records);
+    expect(records.reduce((n, r) => n + Buffer.byteLength(JSON.stringify(r) + '\n'), 0)).toBeLessThanOrEqual(mod.TRACE_LIMITS.bytes);
+    expect(records.every(r => Buffer.byteLength(JSON.stringify(r) + '\n') <= mod.TRACE_LIMITS.recordBytes)).toBe(true);
+    expect(records.at(-1).dropped).toBeGreaterThan(0);
+    const broken = await fixture(() => { throw new Error('sensitive stderr'); });
+    expect(() => { broken.trace.startStep('read-prs'); broken.trace.finish('failure'); }).not.toThrow();
+    expect(broken.trace.stats().dropped).toBeGreaterThan(0);
+  });
+
+  it('killed_pass_retains_checkpoint while synchronous work runs; stdout and failure remain original', async () => {
+    const { mod } = await fixture();
+    const root = scratch(), records = [];
+    const trace = mod.createSmokeTrace({ identity, producer: 'parent', now: () => 0, sink: line => { records.push(JSON.parse(line)); return true; } });
+    const collector = mod.collectChildTrace({ trace, identity });
+    const code = `import { traceFromEnv } from ${JSON.stringify(moduleUrl)};
+      const t = traceFromEnv(); const a = t.startStep('read-prs'); t.finishStep(a, 'success');
+      t.startStep('required-checks'); process.stdout.write('{"original":true}');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);`;
+    const pending = runBounded(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: root, env: mod.traceEnv({}, identity), timeoutMs: 1800, observer: collector.observe,
+    });
+    await expect(pending).rejects.toMatchObject({ stdout: '{"original":true}', stderr: '', message: expect.stringContaining('timed out after 1800ms') });
+    expect(records.some(r => r.kind === 'step-end' && r.step === 'read-prs')).toBe(true);
+    expect(records.some(r => r.kind === 'child-checkpoint' && r.currentStep === 'required-checks')).toBe(true);
+    expect(records.some(r => r.kind === 'step-interrupted' && r.step === 'required-checks' && r.lowerBoundMs >= 500)).toBe(true);
+  }, 8000);
+
+  it('stalled_sink_subprocess_preserves_timeout: no drain, bounded buffering, pre-stall evidence', async () => {
+    const { mod } = await fixture();
+    const root = scratch();
+    const code = `import { createSmokeTrace, TRACE_LIMITS } from ${JSON.stringify(moduleUrl)};
+      let writes=0; const t=createSmokeTrace({identity:${JSON.stringify(identity)},sink:()=>++writes===1});
+      t.startStep('read-prs'); for(let i=0;i<50000;i++) t.startStep('blocked');
+      process.stdout.write(JSON.stringify(t.stats())); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000);`;
+    try {
+      await runBounded(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env: {}, timeoutMs: 1500 });
+      throw new Error('expected timeout');
+    } catch (e) {
+      expect(e.message).toContain('timed out after 1500ms');
+      expect(JSON.parse(e.stdout)).toMatchObject({ bufferedBytes: 0, dropped: expect.any(Number) });
+      expect(JSON.parse(e.stdout).dropped).toBeGreaterThan(1000);
+    }
+  }, 8000);
+
+  it('independent_clock_origins_and_sequence_collisions reject replay and hostile fields', async () => {
+    const { mod, trace, records } = await fixture();
+    let time = 100;
+    const collector = mod.collectChildTrace({ trace, identity, now: () => time });
+    const send = record => collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify(record) + '\n') });
+    const base = { v: 1, ...identity, producer: 'one', seq: 1, monoMs: 100, kind: 'producer-start' };
+    send(base); send({ ...base, producer: 'two' });
+    send({ ...base, seq: 2, kind: 'step-start', step: 'read-prs', stepId: 1, token: 'SECRET-DO-NOT-LOG' });
+    send(base); send({ ...base, job: 'replayed-other-job', seq: 99 });
+    time = 110; send({ ...base, producer: 'unaligned', monoMs: 0 });
+    collector.observe({ type: 'data', chunk: Buffer.from('x'.repeat(mod.TRACE_LIMITS.bufferBytes * 2) + '\n') });
+    collector.observe({ type: 'close', code: 1 });
+    expect(records.filter(r => r.kind === 'producer-start' && ['one', 'two'].includes(r.producer))).toHaveLength(2);
+    expect(records.filter(r => r.kind === 'trace-incomplete').map(r => r.reason)).toEqual(expect.arrayContaining([
+      'sequence-replay', 'identity-or-schema-mismatch', 'unaligned-monotonic-clock', 'record-limit']));
+    expect(JSON.stringify(records)).not.toContain('SECRET-DO-NOT-LOG');
+  });
+
+  it.each([0, 1])('real child output contracts remain exact with diagnostics (exit %s)', async exitCode => {
+    const { mod, trace, records } = await fixture();
+    const root = scratch();
+    const code = `import { traceFromEnv } from ${JSON.stringify(moduleUrl)};
+      const t=traceFromEnv(); const s=t.startStep('read-prs'); t.finishStep(s,'success');
+      t.finish(${JSON.stringify(exitCode ? 'failure' : 'success')});
+      process.stdout.write('{"original":true}'); process.stderr.write('HTTP 502: original failure\\n'); process.exitCode=${exitCode};`;
+    const call = runBounded(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env: mod.traceEnv({}, identity),
+      timeoutMs: 5000, observer: mod.collectChildTrace({ trace, identity }).observe });
+    if (exitCode) await expect(call).rejects.toMatchObject({ stdout: '{"original":true}', stderr: 'HTTP 502: original failure\n', status: 1 });
+    else expect(await call).toBe('{"original":true}');
+    expect(records.some(r => r.kind === 'step-end')).toBe(true);
+  });
+
+  it('a real diagnostic pipe that stops draining drops without blocking the synchronous producer', async () => {
+    const root = scratch();
+    const childCode = `import { createSmokeTrace, pipeTraceSink } from ${JSON.stringify(moduleUrl)};
+      const t=createSmokeTrace({identity:${JSON.stringify(identity)},sink:pipeTraceSink()});
+      for(let i=0;i<30000;i++) { const s=t.startStep('read-prs'); t.finishStep(s,'success'); }
+      process.stdout.write(JSON.stringify({stats:t.stats()})+'\\n');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000);`;
+    const parentCode = `import { spawn } from 'node:child_process';
+      const child=spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(childCode)}],
+        {cwd:${JSON.stringify(root)},env:{},stdio:['ignore','pipe','pipe','pipe']});
+      child.stdio[3].once('data',chunk=>{ child.stdio[3].pause();
+        process.stdout.write(JSON.stringify({first:JSON.parse(chunk.toString().split('\\n')[0]).kind})+'\\n'); });
+      child.stdout.pipe(process.stdout); child.stderr.pipe(process.stderr);`;
+    try {
+      await runBounded(process.execPath, ['--input-type=module', '-e', parentCode], { cwd: root, env: {}, timeoutMs: 2500, maxBytes: 8192 });
+      throw new Error('expected timeout');
+    } catch (e) {
+      expect(e.message).toContain('timed out after 2500ms');
+      const rows = e.stdout.trim().split('\n').map(JSON.parse);
+      expect(rows.some(r => r.first === 'producer-start')).toBe(true);
+      expect(rows.find(r => r.stats)?.stats).toMatchObject({ bufferedBytes: 0 });
+      expect(rows.find(r => r.stats)?.stats.dropped).toBeGreaterThan(1000);
+      expect(e.stderr).toBe('');
+    }
+  }, 8000);
+
+  it('byte, active-step, producer and interval caps explicitly make evidence incomplete', async () => {
+    const { mod, trace, records, advance } = await fixture();
+    for (let n = 0; n < 5; n++) trace.gh.invoke(['api', 'graphql'], 'requested', () => trace.gh.attempt(() => advance(1)));
+    trace.finish('success');
+    const gh = records.at(-1).gh;
+    for (let n = 0; n < mod.TRACE_LIMITS.records; n++) trace.emit('gh-checkpoint', { gh });
+    trace.finish('failure');
+    expect(trace.stats().bytes).toBeLessThanOrEqual(mod.TRACE_LIMITS.bytes);
+    expect(trace.stats().records).toBeLessThan(mod.TRACE_LIMITS.records);
+    expect(records.at(-1).dropped).toBeGreaterThan(0);
+    const active = await fixture();
+    for (let n = 0; n < mod.TRACE_LIMITS.activeSteps + 1; n++) active.trace.startStep('read-prs');
+    active.trace.finish('interrupted');
+    expect(active.records.at(-1)).toMatchObject({ activeSteps: mod.TRACE_LIMITS.activeSteps, truncated: 1 });
+    const collectorFixture = await fixture();
+    const collector = mod.collectChildTrace({ trace: collectorFixture.trace, identity, now: () => 100 });
+    for (let n = 0; n < mod.TRACE_LIMITS.producers + 1; n++) collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify({
+      v: 1, ...identity, producer: `producer-${n}`, seq: 1, monoMs: 100, kind: 'producer-start',
+    }) + '\n') });
+    expect(collectorFixture.records.at(-1)).toMatchObject({ kind: 'trace-incomplete', reason: 'producer-limit' });
+    collector.observe({ type: 'data', chunk: Buffer.alloc(mod.TRACE_LIMITS.bytes + 1, 120) });
+    expect(collectorFixture.records.at(-1)).toMatchObject({ kind: 'trace-incomplete', reason: 'pass-byte-limit' });
+    expect(mod.summarizeJobIntervals({ startMs: 0, endMs: 100, aligned: true,
+      intervals: Array.from({ length: mod.TRACE_LIMITS.intervals + 1 }, () => ({ startMs: 10, endMs: 20 })) }))
+      .toMatchObject({ checkUnionMs: null, unattributedMs: null });
+  });
+
+  it('outer job interruption retains the source pass identity and retires relayed interrupted steps', async () => {
+    const { mod, trace, records } = await fixture();
+    let time = 100;
+    const collector = mod.collectChildTrace({ trace, identity: { job: identity.job, attempt: identity.attempt }, now: () => time });
+    const send = record => collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify(record) + '\n') });
+    const step = { v: 1, ...identity, producer: 'leaf', seq: 1, monoMs: 100, kind: 'step-start', step: 'read-prs', stepId: 1 };
+    send(step); time = 120;
+    collector.observe({ type: 'close', code: null, timedOut: true });
+    expect(records.find(r => r.kind === 'step-interrupted')).toMatchObject({ ...identity, sourceProducer: 'leaf', lowerBoundMs: 20 });
+    const next = await fixture();
+    const relay = mod.collectChildTrace({ trace: next.trace, identity: { job: identity.job, attempt: identity.attempt }, now: () => 100 });
+    relay.observe({ type: 'data', chunk: Buffer.from(JSON.stringify(step) + '\n' + JSON.stringify({ ...step,
+      producer: 'parent', sourceProducer: 'leaf', seq: 1, kind: 'step-interrupted', lowerBoundMs: 0 }) + '\n') });
+    relay.observe({ type: 'close', code: 1 });
+    expect(next.records.filter(r => r.kind === 'step-interrupted')).toHaveLength(1);
+  });
+
+  it('alignment uses the pre-spawn sample when a child runs before the observer is attached', async () => {
+    const { mod, trace, records } = await fixture();
+    const collector = mod.collectChildTrace({ trace, identity, now: () => 110, startedMs: 100 });
+    collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify({ v: 1, ...identity,
+      producer: 'fast-child', seq: 1, monoMs: 105, kind: 'producer-start' }) + '\n') });
+    expect(records.some(r => r.producer === 'fast-child')).toBe(true);
+    expect(records.some(r => r.reason === 'unaligned-monotonic-clock')).toBe(false);
+  });
+});
