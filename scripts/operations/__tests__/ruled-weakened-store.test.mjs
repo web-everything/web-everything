@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { appendEntry, readStore, scanWaiverRequests, storePath, validateEntry, withdrawnRevocations } from '../ruled-weakened-store.mjs';
+import { appendEntry, readStore, storePath, validateEntry, withdrawnRevocations } from '../ruled-weakened-store.mjs';
 import { createPrototypeLoader, loadRuledWeakened } from '../prototype-load-io.mjs';
 import { readyEvidence } from '../prototype-load.mjs';
 import { resolveOperation } from '../run.mjs';
@@ -22,25 +21,16 @@ beforeEach(() => {
   home = fs.mkdtempSync(join(process.env.TMPDIR, 'ruled-weakened-'));
   env = { HOME: home, WE_PLATFORM_PREFERENCES_FILE: join(home, 'preferences.json') };
   path = storePath(env);
+  // Positive fixtures have readable revocation evidence; a missing log now blocks all waivers.
+  const log = join(home, 'workspace/.operations/handoff/waiver-requests.jsonl');
+  fs.mkdirSync(join(log, '..'), { recursive: true });
+  fs.writeFileSync(log, '');
 });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(home, { recursive: true, force: true }); });
 const union = (opts = {}) => loadRuledWeakened({ fs, env, ...opts });
 const append = (e = entry(), opts = {}) => appendEntry(e, { path, fs, now: () => at, ...opts });
 
 describe('ops ruled-weakened evidence', () => {
-  it('span digest retains a bare CR at EOF and distinguishes spans differing by that byte', () => {
-    const span = JSON.stringify({ ref: 'lane/fix', sha: null, ruling: 'WITHDRAWN' });
-    const digest = bytes => createHash('sha256').update(bytes, 'utf8').digest('hex');
-    const [bareCR] = scanWaiverRequests(span + '\r');
-    const [withoutCR] = scanWaiverRequests(span);
-    expect(bareCR.sha256).toBe(digest(span + '\r'));
-    expect(withoutCR.sha256).toBe(digest(span));
-    expect(bareCR.sha256).not.toBe(withoutCR.sha256);
-    for (const separator of ['\n', '\r\n']) {
-      expect(scanWaiverRequests(span + separator)[0].sha256).toBe(withoutCR.sha256);
-    }
-    expect(scanWaiverRequests(span + '\r\r\n')[0].sha256).toBe(bareCR.sha256);
-  });
   const requests = (...rows) => {
     const file = join(home, 'workspace/.operations/handoff/waiver-requests.jsonl');
     fs.mkdirSync(join(file, '..'), { recursive: true });

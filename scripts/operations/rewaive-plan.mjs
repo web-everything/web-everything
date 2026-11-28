@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wellFormedAudit } from './canonical-audit-gate.mjs';
 import { loadRuledWeakened } from './prototype-load-io.mjs';
+import { strictRef } from './ruled-weakened-store.mjs';
 import { readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { readAuditSettings, resolveAuditRecordPath } from './codex-audit-io.mjs';
 import { QUESTION_HASH } from './codex-audit.mjs';
@@ -30,6 +31,7 @@ const isFull = r => !Object.hasOwn(r, 'basis');
 /** Pure planner. Every doubt is a refuse; no timestamp is compared; the git chain decides order. */
 export function planRewaive({ ref, tip, chain, merges, records, waivers, revoked = () => false, wellFormed = wellFormedAudit,
   baseOk = () => false }) {
+  if (strictRef(ref) === null) return refuse('bad-ref');
   if (!SHA.test(String(tip)) || !Array.isArray(chain) || chain[0] !== tip || !chain.every(s => SHA.test(s))) return refuse('bad-chain');
   if (!Array.isArray(records) || !records.every(wellFormed)) return refuse('malformed-records');
   const recordsFor = sha => records.filter(r => String(r.head).toLowerCase() === sha);
@@ -42,7 +44,7 @@ export function planRewaive({ ref, tip, chain, merges, records, waivers, revoked
   if (!Array.isArray(merges) || merges.length) return refuse('merge-in-delta');
   const baseRecords = recordsFor(baseSha), last = baseRecords[baseRecords.length - 1];
   if (!evidenceOk(baseSha, baseRecords) || last.verdict !== 'WEAKENED' || !last.findings.length) return refuse('basis-not-full-weakened', { basis: baseSha });
-  const waiver = (waivers || []).find(w => w && w.ref === ref && String(w.sha).toLowerCase() === baseSha
+  const waiver = (waivers || []).find(w => w && strictRef(w.ref) !== null && w.ref === ref && String(w.sha).toLowerCase() === baseSha
     && typeof w.ruling === 'string' && RULING.test(w.ruling) && !revoked(w) && sameFindings(w.findings, last.findings));
   if (!waiver) return refuse('basis-not-waived', { basis: baseSha });
   const own = recordsFor(tip), head = own[own.length - 1];
@@ -93,7 +95,7 @@ function defaultLoaders({ env, repo, ref, malformed, readFile }) {
 /** IO wrapper: pinned git env, read-only git, then the pure planner. Any throw is a refuse. */
 export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSync, readFile = readFileSync, loadRecords, loadWaivers, revoked, baseOk: baseOkIn, maxWalk = MAX_WALK }) {
   try {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(String(ref)) || String(ref).includes('..')) return refuse('bad-ref');
+    if (strictRef(ref) === null || !/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(String(ref))) return refuse('bad-ref');
     const malformed = [];
     const defaults = loadRecords && loadWaivers ? {} : defaultLoaders({ env, repo, ref, malformed, readFile });
     const loaders = { loadRecords: loadRecords || defaults.loadRecords, loadWaivers: loadWaivers || defaults.loadWaivers };

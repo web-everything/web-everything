@@ -26,64 +26,53 @@ caller.
 
 A withdrawal claim is exactly an object with a `withdrawn` key, or
 `ruling === "WITHDRAWN"`. No case folding, Unicode normalization, substring
-matching or edit distance applies to this marker. Classify each nonblank line:
+matching or edit distance applies to this marker. Classification follows this
+ordered table; the first match wins. Blank physical lines are skipped. Rejoining
+uses the current physical line and at most three following lines, counted as one
+logical record. Physical-line, skipped-blank and logical-record counts are distinct.
 
-- **A — revoke a key:** a directly parsed plain object with a strict ref and
-  40-hex SHA, with either `withdrawn:true` (even with another ruling) or
-  `ruling:"WITHDRAWN"` with no `withdrawn` key. Existing timestamp rules apply;
-  an unusable timestamp revokes indefinitely.
-- **B — ignore silently:** a directly parsed plain object with unique keys and
-  no marker. Its ruling, ref and SHA are unchecked: requests grant nothing.
-  Free-form or null rulings, near-misses such as `WITHDRAWM`, and legacy refs
-  such as `PR 7079` remain ordinary requests.
-- **C — block one ref for every SHA:** a rejoined object, or a marker failing A,
-  whose ref passes `strictRef`. Reconstruction supplies attribution only.
-- **D — block all:** unrecoverable parsing failures, duplicate keys at any
-  depth, non-object records, and remaining marker or rejoined records without
-  a strict ref. Never guess attribution from raw text.
+1. **D — block all:** parsing with unique decoded keys fails after bounded
+   reconstruction, including duplicate keys at any depth, or the result is not
+   a plain object. Never guess attribution from raw text.
+2. **Rejoined:** if any consumed physical line parses independently as a plain
+   object, classify D so reconstruction cannot swallow an intact record.
+   Otherwise classify **C** with a strict ref, **D** without one. Reconstructed
+   records supply attribution only; they never become A or B.
+3. **Direct with marker:** **A — revoke (ref, SHA)** only with a strict ref,
+   40-hex SHA, and either `withdrawn:true` (even with another ruling) or
+   `ruling:"WITHDRAWN"` with no `withdrawn` key. Otherwise C with a strict ref,
+   D without one.
+4. **Direct without marker, strict ref:** **B — ignore** only with a 40-hex
+   string SHA and an absent, null or string ruling. Extra keys are free. These
+   requests grant and revoke nothing, even for the planned ref; a string ruling
+   is not approval evidence. A missing, null or invalid SHA, or a ruling that is
+   an array, object, number or boolean, is **C — block every SHA of that ref**.
+5. **Direct without marker, other ref:** a non-empty string ref failing
+   `strictRef` is B (legacy free-form requests cannot equal a strict planned
+   ref). A missing, empty or non-string ref is D.
 
-The planner refuses every unrepaired D line and every unrepaired C line for
-the planned ref. Other C lines retain only physical line numbers in `malformed`
-and grant nothing. Refusals name the line span, class and repair command, never
-line contents or another line's ref. An advisory diagnostic with no line number
-also refuses. Unscoped readers filter all affected waivers, even when their
-caller only logs warnings.
+All C keys and A revocations use the unchanged `strictRef` result, including
+`bareRef` normalization. A planned ref or waiver-entry ref failing `strictRef`
+is refused. The legacy-request exception applies only relative to strict refs.
 
-Unreadable and oversized evidence retains the restore-readability or
-archive-and-retry guidance. A missing request log retains existing absence
-semantics and grants no waiver. A well-formed hand-edited record whose marker
-was mistyped is a request, not a withdrawal. That out-of-model boundary remains
-tracked by card `xa8zmkj`; append truncation, interleaving and raw newlines do
-not mutate a value into well-formed JSON. Historical line 493 is class A: its
-`withdrawn:true` marker revokes even though its ruling is not `WITHDRAWN`. It
-must not become an ignored request. Ref normalization remains `bareRef`, as
-defined above.
+A records accumulate by maximum time per (ref, SHA). An invalid or missing `at`
+revokes indefinitely; indefinite revocation outranks every dated revocation in
+any encounter order. No later record of any class clears an A revocation or a
+C/D block. These preserve the origin/main timestamp semantics.
 
-## Append-only repair and withdrawal
+The planner refuses every D record and every C record for the planned ref.
+Other C records retain only physical line numbers in `malformed` and grant
+nothing. Refusals name the line span and class, never line contents or another
+record's ref. An advisory diagnostic with no line number also refuses. Unscoped
+readers filter all affected waivers even when their caller only logs warnings.
 
-The declared operation is:
+Missing, unreadable and oversized request logs block all waivers. Refusals name
+`handoff/waiver-requests.jsonl` relative to the operations repository and the
+cause class, without exception messages or contents. Restore-readability and
+archive-and-retry guidance remains visible. No partial scan is accepted.
 
-```sh
-node scripts/operations/run.mjs waiver-log-repair --line=N --expect-sha256=H
-node scripts/operations/run.mjs waiver-log-repair --withdraw --ref=lane/name --sha=FULL_SHA
-```
-
-Repair reads the current log inside the shared ledger-append lock. It accepts
-only a C or D span's first line and SHA-256 of that span's exact UTF-8 bytes,
-including internal CRLF/LF separators but excluding its final line separator.
-It appends exactly `{"ruling":"WITHDRAWN","ref":R,"sha":"*","repair":{"line":N,"sha256":H},"at":ISO}`.
-R is the strict C ref, or `"*"` for D. No historical bytes are changed. A stale
-hash, invalid form, missing log, oversized input or failed lock refuses.
-A missing final newline is completed before appending the repair record.
-
-Only an exact, directly parsed repair record matching the current prior damage
-span and its ref lifts that span's block. It revokes every waiver for R (or all
-refs for `"*"`) approved at or before `at`, including undated waivers. Normal
-waiver approvals after `at` are admitted; repair itself grants nothing. A forged
-or stale repair cannot clear damage. The withdrawal mode accepts only a
-canonical bare strict ref and an exact lowercase 40-hex SHA, and writes one
-exact `WITHDRAWN` record with an injected/current ISO timestamp. Mixed repair
-and withdrawal arguments and unknown fields refuse before any append.
-
-No external handoff writer is installed. Operator withdrawals should use this
-operation instead of hand-typing markers. A new head still needs a fresh audit.
+This guarantee covers the supported damage model: truncation, interleaving and
+raw newline splitting. A deliberate hand edit of a withdrawal's marker or ref
+is out of model (card `xa8zmkj`). Authenticated log integrity is deferred to
+WAIVER-LOG-REPAIR. This slice ships only the reader; no repair operation or
+external handoff writer is installed. A new head still needs a fresh full audit.

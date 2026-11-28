@@ -60,7 +60,7 @@ function fixture(options = {}) {
   const fs = {
     readFileSync(p) {
       reads.push(p);
-      if (options.waiverRequests && p.endsWith('/handoff/waiver-requests.jsonl')) return nodeFs.readFileSync(options.waiverRequests, 'utf8');
+      if (p.endsWith('/handoff/waiver-requests.jsonl')) return options.waiverRequests ? nodeFs.readFileSync(options.waiverRequests, 'utf8') : '';
       if (options.waiverStore && p.endsWith('/coordination/ruled-weakened.jsonl')) return nodeFs.readFileSync(options.waiverStore, 'utf8');
       if (p.endsWith('/urgent-full-green.jsonl')) {
         if (options.urgentLedger === undefined) throw new Error('unreadable urgent ledger');

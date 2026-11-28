@@ -66,18 +66,17 @@ export function strictRef(value) {
 
 const withdrawalClaim = request => Object.hasOwn(request, 'withdrawn') || request.ruling === 'WITHDRAWN';
 export const waiverRequestPath = env => join(dirname(storePath(env)), '../handoff/waiver-requests.jsonl');
-const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex');
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const exactKeys = (value, keys) => plainObject(value) && Object.keys(value).length === keys.length
-  && keys.every(key => Object.hasOwn(value, key));
+const fullSha = value => typeof value === 'string' && value.length === 40 && /^[a-f0-9]{40}$/i.test(value);
 
-/** Pure, bounded framing/classification shared by admission and the append-only repair writer.
- * Span hashes include internal separators, excluding only the span's final LF/CRLF separator.
+/** Pure, bounded framing/classification. First matching row wins; blank physical lines are skipped.
+ * Supported damage: truncation, interleaving, raw newline splitting. Deliberate marker/ref edits
+ * are out of model (xa8zmkj); authenticated log integrity is deferred to WAIVER-LOG-REPAIR.
  */
 export function scanWaiverRequests(body) {
   if (typeof body !== 'string') throw Error('waiver request log is not text; restore readability and retry');
   if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw Error('Input exceeds 16 MiB; archive old records and retry');
-  const lines = body.split('\n'), records = [], byLine = new Map();
+  const lines = body.split('\n'), records = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim()) continue;
@@ -92,28 +91,30 @@ export function scanWaiverRequests(body) {
       }
     }
     const object = plainObject(parsed), ref = object ? strictRef(parsed.ref) : null;
-    const claim = object && withdrawalClaim(parsed);
-    const span = lines.slice(i, i + count).join('\n');
-    const record = { line: i + 1, endLine: i + count, ref,
-      sha256: sha256(i + count < lines.length ? span.replace(/\r$/, '') : span), parsed, class: 'D' };
-    // Repair is a separate exact, revoke-only form; it can target only earlier C/D spans.
-    const target = object && plainObject(parsed.repair) ? byLine.get(parsed.repair.line) : undefined;
-    if (!rejoined && exactKeys(parsed, ['ruling', 'ref', 'sha', 'repair', 'at'])
-      && parsed.ruling === 'WITHDRAWN' && parsed.sha === '*'
-      && exactKeys(parsed.repair, ['line', 'sha256']) && Number.isSafeInteger(parsed.repair.line)
-      && target && ['C', 'D'].includes(target.class) && parsed.repair.sha256 === target.sha256
-      && parsed.ref === (target.class === 'C' ? target.ref : '*') && Number.isFinite(isoTime(parsed.at))) {
-      record.class = 'A'; record.repair = true; target.repaired = true;
-    } else if (!rejoined && ref !== null && typeof parsed.sha === 'string'
-      && parsed.sha.length === 40 && /^[a-f0-9]{40}$/i.test(parsed.sha)
-      && (parsed.withdrawn === true || (parsed.ruling === 'WITHDRAWN' && !Object.hasOwn(parsed, 'withdrawn')))) {
-      record.class = 'A';
-    } else if (!rejoined && object && !claim) {
-      record.class = 'B';
-    } else if (ref !== null && (rejoined || claim)) {
-      record.class = 'C';
+    const record = { line: i + 1, endLine: i + count, ref, parsed, class: 'D' };
+    // (a) Unparseable/duplicate-key or non-object evidence stays D.
+    if (!object) {
+      record.class = 'D';
+    } else if (rejoined) {
+      // (b) Damage is attribution only. Never swallow an independently intact object.
+      const swallowed = lines.slice(i, i + count).some(physical => {
+        try { return plainObject(JSON.parse(physical)); } catch { return false; }
+      });
+      record.class = !swallowed && ref !== null ? 'C' : 'D';
+    } else if (withdrawalClaim(parsed)) {
+      // (c) Exact marker only; a damaged claim never revokes by timestamp.
+      record.class = ref !== null && fullSha(parsed.sha)
+        && (parsed.withdrawn === true || (parsed.ruling === 'WITHDRAWN' && !Object.hasOwn(parsed, 'withdrawn')))
+        ? 'A' : ref !== null ? 'C' : 'D';
+    } else if (ref !== null) {
+      // (d) Intact requests grant/revoke nothing, even for the planned ref; extra keys are free.
+      record.class = fullSha(parsed.sha)
+        && (!Object.hasOwn(parsed, 'ruling') || parsed.ruling === null || typeof parsed.ruling === 'string') ? 'B' : 'C';
+    } else {
+      // (e) Legacy non-empty free-form refs cannot equal any strict planned/waiver ref.
+      record.class = typeof parsed.ref === 'string' && parsed.ref.length > 0 ? 'B' : 'D';
     }
-    records.push(record); byLine.set(record.line, record);
+    records.push(record);
     i += count - 1;
   }
   return records;
@@ -121,39 +122,41 @@ export function scanWaiverRequests(body) {
 
 export function waiverDamageMessage(record) {
   const span = record.line === record.endLine ? `line ${record.line}` : `lines ${record.line}-${record.endLine}`;
-  return `WARNING: waiver request log ${span}: class ${record.class}; repair: node scripts/operations/run.mjs waiver-log-repair --line=${record.line} --expect-sha256=${record.sha256}`;
+  return `WARNING: waiver request log ${span}: class ${record.class}; restore valid evidence and retry.`;
 }
 
 /** Admission-time revocations for every waiver layer. Unreadable evidence revokes all waivers. */
 export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn } = {}) {
   const path = waiverRequestPath(env);
   let records;
-  try { records = scanWaiverRequests(String(fs.readFileSync(path, 'utf8'))); }
+  try { records = scanWaiverRequests(fs.readFileSync(path, 'utf8')); }
   catch (e) {
-    if (e.code === 'ENOENT') return () => false;
-    warn(`WARNING: waiver request log unreadable: ${e.message ?? e}; no waivers loaded. Restore log readability (archive oversized logs) and retry.`);
+    // Never echo exception messages: they may contain log contents or host paths.
+    const cause = ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EIO', 'ETIMEDOUT'].includes(e?.code) ? e.code
+      : e?.message === 'Input exceeds 16 MiB; archive old records and retry' ? 'Input exceeds 16 MiB' : 'unreadable';
+    warn(`WARNING: waiver request log handoff/waiver-requests.jsonl unreadable (${cause}); no waivers loaded. Restore log readability (archive oversized logs) and retry.`);
     return () => true;
   }
-  const withdrawn = new Map(), revokedRefs = new Map(), blockedRefs = new Set();
+  const withdrawn = new Map(), blockedRefs = new Set();
   let blockAll = false;
   for (const record of records) {
     const request = record.parsed;
     if (record.class === 'A') {
-      const map = record.repair ? revokedRefs : withdrawn;
-      const key = record.repair ? request.ref : revocationKey(request), time = isoTime(request.at);
-      map.set(key, Math.max(map.get(key) ?? -Infinity, Number.isFinite(time) ? time : Infinity));
-    } else if (record.class !== 'B' && !record.repaired) {
+      // Preserve origin/main: maximum per key; missing/invalid at is indefinite and outranks dates.
+      const key = revocationKey(request), time = isoTime(request.at);
+      withdrawn.set(key, Math.max(withdrawn.get(key) ?? -Infinity, Number.isFinite(time) ? time : Infinity));
+    } else if (record.class !== 'B') {
       if (record.class === 'D') blockAll = true;
       else blockedRefs.add(record.ref);
       const other = record.class === 'C' && strictRef(scopeRef) !== null && record.ref !== strictRef(scopeRef);
       (other ? warnOther : warn)(waiverDamageMessage(record));
     }
   }
+  // No later record of any class clears an A revocation or C/D block.
   return entry => {
-    const ref = bareRef(entry.ref);
-    if (blockAll || blockedRefs.has(ref)) return true;
-    const time = Math.max(withdrawn.get(revocationKey(entry)) ?? -Infinity,
-      revokedRefs.get(ref) ?? -Infinity, revokedRefs.get('*') ?? -Infinity);
+    const ref = strictRef(entry?.ref);
+    if (ref === null || blockAll || blockedRefs.has(ref)) return true;
+    const time = withdrawn.get(revocationKey(entry)) ?? -Infinity;
     return time !== -Infinity && !(isoTime(entry.at) > time);
   };
 }

@@ -743,7 +743,7 @@ describe('fix-ready refuses malformed or unreadable waiver evidence', () => {
   afterEach(() => vi.restoreAllMocks());
   const w = { ref, sha, ruling: 'R816', findings };
   const args = [`--ref=${ref}`, `--sha=${sha}`, '--tests=green', '--audit=WEAKENED', '--auditRuling=R816'];
-  const setup = ({ platform = [w], tool = [], store, requests } = {}) => {
+  const setup = ({ platform = [w], tool = [], store, requests = '' } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), 'fix-ready-m-'));
     const pref = join(dir, 'prefs.json');
     writeFileSync(pref, JSON.stringify({ prototypeLoad: { ruledWeakened: platform } }));

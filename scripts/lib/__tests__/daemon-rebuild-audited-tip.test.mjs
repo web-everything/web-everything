@@ -34,6 +34,7 @@ function evidence() {
   const path = join(dir, 'fix-ready.jsonl');
   const platform = join(dir, 'platform.json');
   writeFileSync(platform, '{}');
+  write(dir, 'workspace/.operations/handoff/waiver-requests.jsonl', '');
   return { path, dir, env: {
     HOME: dir, WE_FIX_READY_PATH: path, WE_PLATFORM_PREFERENCES_FILE: platform,
     WE_DAEMON_OVERLAY_FOLLOW_TIP: 'audited-only',
