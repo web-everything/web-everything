@@ -57,10 +57,10 @@ describe('stand-downs belong to their head (#5195)', () => {
 
   it('reads legacy head-change evidence per PR, never treating a different commit as the current head', () => {
     const snapshot = pr(held());
-    const exec = vi.fn(() => JSON.stringify({ commits: [{ oid: head, committedDate: '2026-10-15T13:00:00Z' }] }));
+    const exec = vi.fn(() => JSON.stringify({ sha: head, committer: { date: '2026-10-15T13:00:00Z' } }));
     dispatches(enrichStandDownHeadChange(snapshot, { repo: 'o/n', exec }));
-    expect(exec.mock.calls[0][1]).toEqual(['pr', 'view', '5195', '--json', 'commits', '--repo', 'o/n']);
-    const wrongCommit = enrichStandDownHeadChange(snapshot, { exec: () => JSON.stringify({ commits: [{ oid: old, committedDate: '2026-10-15T13:00:00Z' }] }) });
+    expect(exec.mock.calls[0][1]).toEqual(['api', `repos/o/n/git/commits/${head}`]);
+    const wrongCommit = enrichStandDownHeadChange(snapshot, { exec: () => JSON.stringify({ sha: old, committer: { date: '2026-10-15T13:00:00Z' } }) });
     expect(plan(wrongCommit).refusals).toContainEqual(expect.objectContaining({ kind: 'stood-down' }));
     const noRead = vi.fn();
     enrichStandDownHeadChange(pr(held({ head: old })), { exec: noRead });

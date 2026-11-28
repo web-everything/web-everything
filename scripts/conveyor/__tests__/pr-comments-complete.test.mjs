@@ -343,3 +343,69 @@ it('builds red-main context once, lazily, including markers on complete threads'
     expect(countUnresolvedStandDowns(held.comments)).toBe(1);
   }
 });
+
+
+describe('direct legacy head enrichment', () => {
+  async function fixture({ headDate = '2026-10-21T12:00:00Z', failHead = false } = {}) {
+    vi.resetModules();
+    const subprocess = vi.fn(() => { throw Error('real subprocess forbidden'); });
+    vi.doMock('node:child_process', async original => ({ ...await original(), execFileSync: subprocess, spawnSync: subprocess, spawn: subprocess, execSync: subprocess }));
+    vi.doMock('../../lib/proc-read.mjs', () => ({ execRead: subprocess }));
+    vi.doMock('../stand-down.mjs', async original => ({ ...await original(), resolveStandDownHoldsAcrossHeads: () => ({ value: false, source: 'fixture' }) }));
+    const mod = await import('../pr-comments-complete.mjs');
+    const stand = await import('../stand-down.mjs');
+    const { headReadFixture } = await import('./helpers/fake-gh.mjs');
+    const pr = { number: 225, headRefOid: 'a'.repeat(40), comments: [{ author: { login: 'web-everything' }, createdAt: '2026-10-21T11:00:00Z',
+      body: stand.buildStandDownComment({ reason: 'gate-red' }) }] };
+    const transport = headReadFixture({ prs: [pr], headDate, failHead });
+    return { ...mod, stand, pr, ...transport, subprocess, now: () => Date.parse('2026-10-21T13:00:00Z') };
+  }
+  async function isolated(fn, opts) {
+    try { await fn(await fixture(opts)); }
+    finally { vi.doUnmock('node:child_process'); vi.doUnmock('../../lib/proc-read.mjs'); vi.doUnmock('../stand-down.mjs'); vi.resetModules(); vi.useRealTimers(); }
+  }
+  it('enrichStandDownHeadChange lapses a 225-commit PR whose head commit post-dates the stand-down', () => isolated(f => {
+    expect(f.commits).toHaveLength(100); expect(f.commits.some(c => c.oid === f.pr.headRefOid)).toBe(false);
+    const result = f.enrichStandDownHeadChange(f.pr, { repo: 'o/n', exec: f.run, now: f.now });
+    expect(f.stand.standDownHeadChangeAt(result)).toBe('2026-10-21T12:00:00Z');
+    expect(f.stand.standDownLapse(result.comments[0], result.headRefOid, { lapseOnNewHead: 'on', headChangedAt: result.headChangedAt })).toMatchObject({ lapse: 'head-changed-after-comment' });
+    expect(f.calls.map(c => c.args)).toEqual([['api', `repos/o/n/git/commits/${f.pr.headRefOid}`]]);
+  }));
+  it('enrich-uses-injected-exec', () => isolated(f => {
+    expect(f.enrichStandDownHeadChange(f.pr, { repo: 'o/n', exec: f.run, now: f.now }).headChangedAt).toBe('2026-10-21T12:00:00Z');
+    expect(f.subprocess).not.toHaveBeenCalled(); expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].args[1]).toContain('/git/commits/');
+  }));
+  it.each([undefined, null])('implicit-repo-legacy-head-date-preserved %s', repo => isolated(f => {
+    const result = f.enrichStandDownHeadChange(f.pr, { repo, exec: f.run, now: f.now });
+    expect(result.headChangedAt).toBe('2026-10-21T12:00:00Z');
+    expect(f.calls[0].args).toEqual(['api', `repos/{owner}/{repo}/git/commits/${f.pr.headRefOid}`]);
+    expect(f.calls[0].args).not.toContain(''); expect(f.subprocess).not.toHaveBeenCalled();
+  }));
+  it.each(['', 'o', '../x'])('explicit-invalid-repo-still-null %s', repo => isolated(f => {
+    expect(f.enrichStandDownHeadChange(f.pr, { repo, exec: f.run, now: f.now })).toBe(f.pr); expect(f.calls).toEqual([]);
+  }));
+  it('enrich does not lapse when the head commit pre-dates the stand-down', () => isolated(f => {
+    const result = f.enrichStandDownHeadChange(f.pr, { repo: 'o/n', exec: f.run, now: f.now });
+    expect(f.stand.standDownLapse(result.comments[0], result.headRefOid, { lapseOnNewHead: 'on', headChangedAt: f.stand.standDownHeadChangeAt(result) })).toBeNull();
+  }, { headDate: '2026-10-21T10:00:00Z' }));
+  it('unreadable head -> PR returned unchanged, no throw, stand-down in force', () => isolated(f => {
+    expect(f.enrichStandDownHeadChange(f.pr, { repo: 'o/n', exec: f.run, now: f.now })).toBe(f.pr);
+  }, { failHead: true }));
+  it('enrich-future-head-keeps-hold', () => isolated(f => {
+    expect(f.enrichStandDownHeadChange(f.pr, { repo: 'o/n', exec: f.run, now: f.now })).toBe(f.pr);
+  }, { headDate: '2026-10-22T12:00:00Z' }));
+  it('enrich-default-clock-is-date-now', () => isolated(f => {
+    vi.useFakeTimers(); vi.setSystemTime(Date.parse('2026-10-20T12:00:00Z'));
+    expect(f.enrichStandDownHeadChange(f.pr, { repo: 'o/n', exec: f.run })).toBe(f.pr);
+    vi.setSystemTime(Date.parse('2026-10-21T11:59:00Z'));
+    expect(f.enrichStandDownHeadChange(f.pr, { repo: 'o/n', exec: f.run }).headChangedAt).toBe('2026-10-21T12:00:00Z');
+  }));
+  it('enrich-reads-only-for-legacy-unbound-hold', () => isolated(f => {
+    for (const pr of [{ ...f.pr, comments: [] }, { ...f.pr, headChangedAt: '2026-10-21T12:00:00Z' },
+      { ...f.pr, comments: [{ ...f.pr.comments[0], body: f.stand.buildStandDownComment({ reason: 'gate-red', head: 'b'.repeat(40) }) }] }]) {
+      expect(f.enrichStandDownHeadChange(pr, { exec: f.run, now: f.now })).toBe(pr);
+    }
+    expect(f.calls).toEqual([]);
+  }));
+});

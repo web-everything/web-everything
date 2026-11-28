@@ -8,8 +8,8 @@
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join, resolve, dirname } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseDrainSkips, parseLiveJobs, tailOf } from '../pr-sweep-io.mjs';
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';
@@ -25,11 +25,12 @@ const snapshot = (root) => Object.fromEntries(readdirSync(root).sort().map((name
   return [name, statSync(path).isDirectory() ? snapshot(path) : readFileSync(path).toString('base64')];
 }));
 
-const moduleUrl = (name) => pathToFileURL(resolve('scripts/operations', name)).href;
+const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const moduleUrl = (name) => pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), '..', name)).href;
 // The suite's tracer otherwise injects a trace-file append into children at exit. Load its no-op mode explicitly
 // so the guard measures operation writes, and does not mistake the test infrastructure's trace for a product write.
 const childEnv = () => ({ ...process.env, WE_TRACE_FILE: '',
-  NODE_OPTIONS: `--import ${pathToFileURL(resolve('scripts/test-cache/child-tracer.mjs')).href}` });
+  NODE_OPTIONS: `--import ${pathToFileURL(resolve(sourceRoot, 'scripts/test-cache/child-tracer.mjs')).href}` });
 
 // Run the actual modules in a fresh process with only external commands stubbed. Guard writes anywhere (including
 // swallowed write failures), and snapshot cwd/HOME as a second, behavioral check. No fixture Git writes are needed.
@@ -67,9 +68,10 @@ fs.readSync = (fd, buf, offset, length, position) => {
 };
 cp.execFileSync = (file, args) => {
   if (file === 'gh') {
+    if (args[0] === 'api' && String(args[1]).includes('/git/commits/')) return JSON.stringify({ sha: 'a'.repeat(40), committer: { date: '2026-10-21T00:00:00Z' } });
     if (args[0] === 'api') return '[[]]';
     if (args.includes('commits')) return '{"commits":[]}';
-    const pr = { number: 9, state: 'OPEN', title: 'fixture', labels: [], updatedAt: '2026-10-21T00:00:00Z' };
+    const pr = { number: 9, state: 'OPEN', title: 'fixture', headRefOid: 'a'.repeat(40), labels: [], updatedAt: '2026-10-21T00:00:00Z' };
     return JSON.stringify(args[1] === 'list' ? [pr] : pr);
   }
   if (file === 'ps') return '';
@@ -179,7 +181,7 @@ describe('stand-down lapse enrichment in the reader', async () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
   const gh = (thread) => (_b, args) => {
     if (args[1] === 'list') return JSON.stringify([{ number: 7, state: 'OPEN', headRefOid: head, updatedAt: '2026-10-21T10:00:00Z', labels: [{ name: 'review:changes' }] }]);
-    if (args.includes('commits')) return JSON.stringify({ commits: [{ oid: head, committedDate: '2026-10-21T12:00:00Z' }] });
+    if (args[0] === 'api' && String(args[1]).includes('/git/commits/')) return JSON.stringify({ sha: head, committer: { date: '2026-10-21T12:00:00Z' } });
     if (String(args.at(-1)).includes('/comments')) return JSON.stringify([thread]);
     return JSON.stringify([[]]);
   };
@@ -242,5 +244,16 @@ describe('ps job start times', async () => {
     expect(etimeSeconds('01:02')).toBe(62); expect(etimeSeconds('1-02:03:04')).toBe(((24 + 2) * 60 + 3) * 60 + 4); expect(etimeSeconds('x')).toBeNull();
     const [j] = parseLiveJobs(' 123 01:00:00 node scripts/conveyor/fix-run.mjs --pr=5 --repo=a/b', 10_000_000);
     expect(j).toMatchObject({ kind: 'fix-run', pr: 5, startedAt: 10_000_000 - 3_600_000 });
+  });
+});
+
+
+it('pr-sweep-zero-write-valid-head', async () => {
+  const url = moduleUrl('pr-sweep-io.mjs');
+  await isolated(({ run }) => {
+    const result = run(['--input-type=module', '-e', `import { createPrSweepReader } from ${JSON.stringify(url)};
+      console.log(JSON.stringify(createPrSweepReader({ now: () => Date.parse('2026-10-21T12:00:00Z'), settings: () => ({}), ps: () => '', readText: () => '' })({ repo: 'o/r' })));`]);
+    expect(result.stderr).not.toContain('FORBIDDEN WRITE'); expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ prs: [{ number: 9 }], unreadable: [] });
   });
 });

@@ -581,6 +581,7 @@ describe('io helpers', () => {
   it('the reader joins the list, paginated comments, and the head commit date', () => {
     const run = (_f, args) => {
       if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify([{ number: 9, state: 'OPEN', title: 't', headRefOid: HEAD, labels: [], updatedAt: 'u' }]);
+      if (args[0] === 'api' && /\/git\/commits\//.test(args[1])) return JSON.stringify({ sha: HEAD, committer: { date: '2026-10-21T00:00:00Z' } });
       if (args[0] === 'api' && /events/.test(args[3])) return JSON.stringify([[{ event: 'labeled', label: { name: 'review:human' }, created_at: '2026-10-21T00:30:00Z' }, { event: 'closed' }]]);
       if (args[0] === 'api') return JSON.stringify([[{ id: 1, user: { login: 'chalbert' }, body: 'hi', created_at: '2026-10-21T01:00:00Z' }]]);
       return JSON.stringify({ commits: [{ oid: HEAD, committedDate: '2026-10-21T00:00:00Z' }] });
@@ -655,4 +656,68 @@ describe('awaiting-advisory with an unknown clock is overdue, never quiet', () =
     const r = sweep([mkPr({ labels: L('review:awaiting-advisory'), updatedAt: new Date(NOW).toISOString() })]).prs[0];
     expect(r.stalled).toBe(true);
   });
+});
+
+
+describe('direct head-date sweep classification', async () => {
+  const { headReadFixture } = await import('../../conveyor/__tests__/helpers/fake-gh.mjs');
+  const decision = c('web-everything', '2026-10-21T02:30:00Z', '🔔 conveyor — needs your decision\n\nFix scope?');
+  const fixture = (opts = {}) => {
+    const f = headReadFixture({ prs: [mkPr({ state: 'OPEN' })], comments: [hold, decision].map(c => ({ body: c.body, user: c.author, created_at: c.createdAt })), headDate: '2026-10-21T03:00:00Z', ...opts });
+    const clock = vi.fn(() => NOW);
+    const read = createPrSweepReader({ run: f.run, now: clock, ps: () => '', readText: () => '', settings: () => ({}), lapseContext: () => { throw Error('unused'); } });
+    return { ...f, clock, snapshot: read({ repo: REPO }) };
+  };
+  const noCommits = calls => {
+    for (const { args } of calls) if (args.includes('--json')) expect(args[args.indexOf('--json') + 1].split(',')).not.toContain('commits');
+  };
+  it('pr-sweep-io sets headCommittedAt from the direct head read for a 225-commit PR', () => {
+    const f = fixture(); expect(f.commits).toHaveLength(100); expect(f.snapshot.prs[0].headCommittedAt).toBe('2026-10-21T03:00:00Z'); noCommits(f.calls);
+  });
+  it('sweep-one-head-read-per-open-PR', () => {
+    const f = fixture(); expect(f.calls.filter(c => /\/git\/commits\//.test(c.args[1]))).toHaveLength(1); noCommits(f.calls);
+  });
+  it('sweep-passes-clock-function-not-value', () => {
+    const f = fixture(); expect(f.snapshot.prs[0].headCommittedAt).toBe('2026-10-21T03:00:00Z'); expect(f.clock).toHaveBeenCalledTimes(3);
+  });
+  it('referral-hold-closes-with-restored-head-date-225-commits', () => {
+    const f = fixture(); const pr = f.snapshot.prs[0]; expect(pr.headCommittedAt).toBe('2026-10-21T03:00:00Z');
+    expect(referralHoldOpen(pr.comments, pr)).toBeNull(); expect(assessPrSweep(f.snapshot).prs).toHaveLength(1);
+  });
+  it('needs-decision-note-closes-with-restored-head-date-225-commits', () => {
+    const f = fixture(); const pr = f.snapshot.prs[0]; expect(pr.headCommittedAt).toBe('2026-10-21T03:00:00Z'); expect(needsDecisionOpen(pr.comments, pr)).toBeNull();
+  });
+  it('unreadable-head-date-preserves-hold-and-note', () => {
+    const f = fixture({ failHead: true }); expect(f.snapshot.unreadable).toEqual([]); expect(f.snapshot.prs).toHaveLength(1);
+    const pr = f.snapshot.prs[0]; expect(pr.headCommittedAt).toBeNull(); expect(referralHoldOpen(pr.comments, pr)).not.toBeNull(); expect(needsDecisionOpen(pr.comments, pr)).not.toBeNull();
+  });
+  it('head-absent-from-list-keeps-null-date', () => {
+    const f = fixture({ returnedSha: 'b'.repeat(40) });
+    expect(f.snapshot.unreadable).toEqual([]); expect(f.snapshot.prs).toHaveLength(1);
+    expect(f.snapshot.prs[0].headCommittedAt).toBeNull();
+  });
+  it('cli-head-read-failure-retains-pr-with-null-date', () => {
+    const f = fixture({ failHead: true }); expect(f.snapshot.prs).toHaveLength(1); expect(f.snapshot.prs[0].headCommittedAt).toBeNull(); expect(f.snapshot.unreadable).toEqual([]);
+    const report = assessPrSweep(f.snapshot); expect(report.prs).toHaveLength(1); expect(renderSweepTable(report).join('\n')).toContain('5485');
+  });
+  it('sweep-future-head-preserves-hold-and-note', () => {
+    const pr = fixture({ headDate: '2026-10-22T00:00:00Z' }).snapshot.prs[0]; expect(pr.headCommittedAt).toBeNull();
+    expect(referralHoldOpen(pr.comments, pr)).not.toBeNull(); expect(needsDecisionOpen(pr.comments, pr)).not.toBeNull();
+  });
+  it('sweep-passes-injected-exec', async () => {
+    const proc = await import('../../lib/proc-read.mjs');
+    const throttle = await import('../../lib/gh-throttle.mjs');
+    const stand = await import('../../conveyor/stand-down.mjs');
+    const forbidden = vi.fn(() => { throw Error('non-injected IO'); });
+    vi.doMock('../../lib/proc-read.mjs', () => ({ ...proc, execRead: forbidden }));
+    vi.doMock('../../lib/gh-throttle.mjs', () => ({ ...throttle, execFileSyncThrottled: forbidden }));
+    vi.doMock('../../conveyor/stand-down.mjs', () => stand);
+    try {
+      const { createPrSweepReader: create } = await import('../pr-sweep-io.mjs?head-read-injection');
+      const f = headReadFixture({ prs: [mkPr({ state: 'OPEN' })], headDate: '2026-10-21T03:00:00Z' });
+      const out = create({ run: f.run, now: () => NOW, ps: () => '', readText: () => '', settings: () => ({}) })({ repo: REPO });
+      expect(out.prs[0].headCommittedAt).toBe('2026-10-21T03:00:00Z'); expect(forbidden).not.toHaveBeenCalled();
+      expect(f.calls.filter(c => /\/git\/commits\//.test(c.args[1]))).toHaveLength(1);
+    } finally { vi.doUnmock('../../lib/proc-read.mjs'); vi.doUnmock('../../lib/gh-throttle.mjs'); vi.doUnmock('../../conveyor/stand-down.mjs'); }
+  }, 15_000);
 });

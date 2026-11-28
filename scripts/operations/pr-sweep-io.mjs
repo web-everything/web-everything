@@ -3,6 +3,8 @@
  * @description The injected, READ-ONLY reader behind `pr-sweep.mjs`: open PRs + their full comment threads from `gh`,
  *   the drain daemon's latest skip reasons, and the live review/fix processes from `ps`. Nothing here writes.
  *   A repo or PR that cannot be read lands in `unreadable` (shown by the table) instead of silently vanishing.
+ *   An unreadable exact head date keeps the PR with null evidence. Holds stay open; the stall sweep reports
+ *   the missing date and plans nothing, while the operations table still includes the PR.
  */
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
@@ -11,7 +13,7 @@ import { join } from 'node:path';
 import { readSettings } from '../lib/settings-files.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { STALLED_AFTER_MINUTES_DEFAULT } from './pr-sweep.mjs';
-import { annotateLapsedStandDowns, STAND_DOWN_MARKER } from '../conveyor/stand-down.mjs';
+import { annotateLapsedStandDowns, readHeadCommitDate, STAND_DOWN_MARKER } from '../conveyor/stand-down.mjs';
 import { readFixLoopRows, fixLoopConfig, fixLoopRedMainLapse } from '../conveyor/fix-loop-ledger.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 
@@ -128,9 +130,8 @@ export function createPrSweepReader({ run = ghSync, now = () => Date.now(), read
             .map((c) => ({ id: c.node_id ?? c.id, databaseId: c.id, url: c.html_url, author: { login: c.user?.login ?? '' }, user: c.user, body: c.body ?? '', createdAt: c.created_at }));
           const labelEvents = paged(`repos/${repo}/issues/${p.number}/events`).filter((e) => e.event === 'labeled' && e.label?.name)
             .map((e) => ({ label: e.label.name, at: e.created_at }));
-          const view = jsonGh(run, ['pr', 'view', String(p.number), '-R', repo, '--json', 'commits']);
-          const commit = (view.commits ?? []).filter((c) => c.oid === p.headRefOid).pop();
-          prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt: commit?.committedDate ?? null }));
+          const headCommittedAt = readHeadCommitDate({ repo, headRefOid: p.headRefOid, exec: run, now });
+          prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt }));
         } catch (e) { unreadable.push(`${repo}#${p.number}: ${String(e?.message ?? e).split('\n')[0]}`); }
       }
     }

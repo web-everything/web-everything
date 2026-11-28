@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-/** Explicit operator ceremony only. Contract: we:scripts/conveyor/stand-down-answer.md. */
+/** Explicit operator ceremony only. Contract: we:scripts/conveyor/stand-down-answer.md#head-commit-evidence.
+ * Legacy evidence is an exact head read, bounded by the clock, and rechecked before preview or write. */
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { rearmWindow } from './rearm-review.mjs';
-import { standDownHead } from './stand-down.mjs';
+import { standDownHead, readHeadCommitDate } from './stand-down.mjs';
 import { buildOperatorAnswer, latestUnresolvedStandDown, parseOperatorAnswer, isTerminalStandDown, noCodeRearmPlan, noCodeRearmWindowHonours } from './stand-down-answer-core.mjs';
 
 const namedStandDownHead = c => standDownHead(c.body)?.toLowerCase();
@@ -34,8 +35,8 @@ function failedNoCodeStandDownToRearm(snapshot, noCodeOwed) {
  * deadlocked the PR). Requires `status:answered-waiting-fixer` AND an unchanged head (no commit newer than the
  * stand-down). Fails closed on a missing label, id, or unreadable date. Returns {target, supersedes} or null.
  */
-function answeredStandDownToRearm(snapshot, noCodeOwed) {
-  const { comments, labels, commits } = snapshot;
+function answeredStandDownToRearm(snapshot, noCodeOwed, { repo, gh }) {
+  const { comments, labels } = snapshot;
   if (!Array.isArray(labels) || !labels.some((l) => l?.name === 'status:answered-waiting-fixer')) return null;
   for (let i = comments.length - 1; i >= 0; i -= 1) {
     const c = comments[i];
@@ -50,24 +51,23 @@ function answeredStandDownToRearm(snapshot, noCodeOwed) {
     if (!c.id || !prior?.id) return null;
     // Replay guard: only a cap-ignored answer may be replaced by an explicit no-code ruling.
     if (parseOperatorAnswer(prior).disposition === 'rearm-review' && !(noCodeOwed && win.capBlocked)) return null;
-    // Same head: SHA identity when the stand-down names its head; else the head's commit must not post-date it
-    // (and the last listed commit must be the live head).
+    // SHA identity for a named head; exact commit-date evidence for a legacy unbound head.
     if (noCodeOwed) requireNoCodeHead(snapshot, c);
     const named = namedStandDownHead(c); // shared machine-trailer / legacy-head reader
     const live = String(snapshot.headRefOid ?? '').toLowerCase();
     if (!/^[0-9a-f]{40}$/.test(live)) return null;
     if (named) return live.startsWith(named) ? { target: c, supersedes: String(prior.id) } : null;
-    if (String(commits?.at(-1)?.oid ?? '').toLowerCase() !== live) return null;
     const standAt = Date.parse(c.createdAt);
-    const headAt = Date.parse(Array.isArray(commits) ? commits.at(-1)?.committedDate : undefined);
+    const date = readHeadCommitDate({ repo, headRefOid: snapshot.headRefOid, exec: (_file, args, opts) => gh(args, opts), now: Date.now });
+    const headAt = Date.parse(date);
     if (!Number.isFinite(standAt) || !Number.isFinite(headAt) || headAt > standAt) return null;
-    return prior.id ? { target: c, supersedes: String(prior.id) } : null;
+    return prior.id ? { target: c, supersedes: String(prior.id), recheckHead: true } : null;
   }
   return null;
 }
 
-export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', args, {
-  encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+export function runStandDownAnswer(argv, { gh = (args, opts = {}) => execFileSync('gh', args, {
+  encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], ...opts,
 }) } = {}) {
   const [pr, ...args] = argv;
   if (!/^[1-9]\d*$/.test(pr ?? '')) throw new Error('PR must be a positive integer');
@@ -90,7 +90,7 @@ export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', arg
   buildOperatorAnswer({ standDownId: 'validation', ...flags });
   let snapshot;
   try {
-    snapshot = JSON.parse(gh(['pr', 'view', pr, `--repo=${flags.repo}`, '--json', 'comments,labels,commits,headRefOid']));
+    snapshot = JSON.parse(gh(['pr', 'view', pr, `--repo=${flags.repo}`, '--json', 'comments,labels,headRefOid']));
   } catch (error) {
     throw new Error(`Could not read comments for ${flags.repo} PR #${pr}: ${String(error.message || error).split(/[\r\n]/)[0]}`);
   }
@@ -106,9 +106,9 @@ export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', arg
     }
   }
   let target = latestUnresolvedStandDown(snapshot.comments);
-  let supersedes;
-  if (!target && flags.disposition === 'rearm-review') ({ target, supersedes } = failedNoCodeStandDownToRearm(snapshot, flags.noCodeOwed)
-    ?? answeredStandDownToRearm(snapshot, flags.noCodeOwed) ?? {});
+  let supersedes; let recheckHead;
+  if (!target && flags.disposition === 'rearm-review') ({ target, supersedes, recheckHead } = failedNoCodeStandDownToRearm(snapshot, flags.noCodeOwed)
+    ?? answeredStandDownToRearm(snapshot, flags.noCodeOwed, { repo: flags.repo, gh }) ?? {});
   if (!target) throw new Error('no unresolved stand-down on this PR');
   if (flags.disposition === 'rearm-review' && !supersedes) {
     // Every rearm-review answer is checked by the guard's own window (rearm-review.mjs#rearmWindow): refuse what it would ignore.
@@ -121,6 +121,14 @@ export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', arg
   const head = flags.noCodeOwed ? requireNoCodeHead(snapshot, target) : null;
   const body = buildOperatorAnswer({ standDownId: String(target.id), ...flags, ...(supersedes ? { supersedes } : {}), ...(head ? { head } : {}) });
   if (body.length > 65536) throw new Error('operator answer exceeds GitHub comment limit');
+  if (recheckHead) {
+    let live;
+    try { live = JSON.parse(gh(['pr', 'view', pr, `--repo=${flags.repo}`, '--json', 'headRefOid'])).headRefOid; }
+    catch { throw new Error('legacy rearm-review refused: head re-read failed; inspect the PR before retrying'); }
+    if (typeof live !== 'string' || !/^[0-9a-f]{40}$/i.test(live) || live.toLowerCase() !== snapshot.headRefOid.toLowerCase()) {
+      throw new Error('legacy rearm-review refused: head changed or unreadable; inspect the PR before retrying');
+    }
+  }
   if (flags.preview) return JSON.stringify({ ok: true, preview: true, pr: Number(pr), target: String(target.id), supersedes: supersedes ?? null, head, body });
   // ONE durable write; no label swap, deletion, or automatic retry after an ambiguous write failure.
   return gh(['pr', 'comment', pr, `--repo=${flags.repo}`, '--body', body]);

@@ -975,11 +975,110 @@ it.each(['on', 'off'])('SH12/SH12b moved head with lapseOnNewHead=%s still refus
       ? { fromHead: FIXTURE_HEAD, toHead: live, reason: 'needs-judgment' } : null);
     const begin = trusted(`🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture-head\` at \`${FIXTURE_HEAD}\`\n<!-- fix-claim who=fixture-session -->`, 'begin');
     const gh = vi.fn(args => {
-      expect(args).toEqual(['pr', 'view', '123', '--repo=fixture/repo', '--json', 'comments,labels,commits,headRefOid']);
+      expect(args).toEqual(['pr', 'view', '123', '--repo=fixture/repo', '--json', 'comments,labels,headRefOid']);
       return JSON.stringify({ comments: [begin, stop], labels: [], commits: [], headRefOid: live });
     });
     expect(() => runStandDownAnswer(['123', '--repo=fixture/repo', '--actor=fixture-operator',
       '--channel=probe', '--reason=fixture', '--disposition=rearm-review', '--no-code-owed', '--preview'], { gh })).toThrow('head moved');
     expect(gh).toHaveBeenCalledTimes(1);
   } finally { vi.useRealTimers(); }
+});
+
+
+describe('direct head-commit evidence', async () => {
+  const head = 'a'.repeat(40);
+  const at = '2026-10-21T12:00:00Z';
+  const now = () => Date.parse(at);
+  const { readHeadCommitDate } = await import('../stand-down.mjs');
+  const read = (over = {}, response = { sha: head, committer: { date: at } }) => {
+    const exec = vi.fn(() => JSON.stringify(response));
+    return { exec, date: readHeadCommitDate({ repo: 'o/n', headRefOid: head, exec, now, ...over }) };
+  };
+  it('head-date-exact-sha', () => {
+    const { date, exec } = read({ headRefOid: head.toUpperCase() });
+    expect(date).toBe(at);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledWith('gh', ['api', `repos/o/n/git/commits/${head.toUpperCase()}`],
+      { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
+  });
+  it.each([undefined, null])('head-date-implicit-repo %s', repo => {
+    const { date, exec } = read({ repo });
+    expect(date).toBe(at);
+    expect(exec.mock.calls[0][1]).toEqual(['api', `repos/{owner}/{repo}/git/commits/${head}`]);
+    expect(exec.mock.calls[0][1]).not.toContain('');
+  });
+  it.each(['o', 'o/n/x', '../x', './x', 'o/..', 'o/.', 'o/n/', '', 'o/n\n', 1, {}])('head-date-invalid-repo %j', repo => {
+    const { date, exec } = read({ repo }); expect(date).toBeNull(); expect(exec).not.toHaveBeenCalled();
+  });
+  it.each(['z'.repeat(40), 'a'.repeat(6), 'a'.repeat(12), 'a'.repeat(41), '../x', '-x'])('head-date-unsafe-sha %s', headRefOid => {
+    const { date, exec } = read({ headRefOid }); expect(date).toBeNull(); expect(exec).not.toHaveBeenCalled();
+  });
+  it('head-date-timeout', () => {
+    const exec = vi.fn(() => { throw Object.assign(Error('timed out'), { name: 'ProcReadError', code: 'timeout' }); });
+    expect(readHeadCommitDate({ repo: 'o/n', headRefOid: head, exec, now })).toBeNull();
+  });
+  it('head-date-malformed-json', () => { expect(read({ exec: () => '{' }).date).toBeNull(); });
+  it('head-date-missing-date', () => { expect(read({}, { sha: head }).date).toBeNull(); });
+  it('head-date-invalid-date', () => { expect(read({}, { sha: head, committer: { date: 'not-a-date' } }).date).toBeNull(); });
+  it.each([0, null, {}])('head-date-non-string-date %j', date => { expect(read({}, { sha: head, committer: { date } }).date).toBeNull(); });
+  it('head-date-wrong-returned-sha', () => { expect(read({}, { sha: 'b'.repeat(40), committer: { date: at } }).date).toBeNull(); });
+  it.each([undefined, null, 'clock', () => NaN, () => Infinity, () => '1', () => { throw Error('clock'); }])('head-date-invalid-clock %s', now => {
+    expect(read({ now }).date).toBeNull();
+  });
+  it.each([NaN, Infinity, -1, null, '300000'])('head-date-invalid-tolerance %s', toleranceMs => { expect(read({ toleranceMs }).date).toBeNull(); });
+  it.each([
+    ['head-date-future-dated-refused', 86400_000, false],
+    ['head-date-within-skew-tolerance-accepted', 240_000, true],
+    ['head-date-future-boundary', 300_000, true],
+    ['head-date-future-boundary-plus-one', 300_001, false],
+  ])('%s', (_name, delta, accepted) => {
+    const date = new Date(now() + delta).toISOString();
+    const result = read({}, { sha: head, committer: { date } }).date;
+    expect(result).toBe(accepted ? date : null);
+    if (!accepted) expect(standDownLapse({ author: AUTOMATION, body: buildStandDownComment({ reason: 'gate-red' }), createdAt: at }, head,
+      { lapseOnNewHead: 'on', headChangedAt: result })).toBeNull();
+  });
+  it('head-date-equal-timestamp', () => {
+    const { date } = read(); expect(date).toBe(at);
+    expect(standDownLapse({ author: AUTOMATION, body: buildStandDownComment({ reason: 'gate-red' }), createdAt: at }, head,
+      { lapseOnNewHead: 'on', headChangedAt: date })).toBeNull();
+  });
+});
+
+
+describe('head-read fake-github fidelity', () => {
+  it('fake-gh-oldest-100-have-dates-and-head-route-is-independent', async () => {
+    const { createFakeGithub, listCommits } = await import('./helpers/fake-gh.mjs');
+    const root = mkdtempSync(resolve(tmpdir(), 'head-route-fake-'));
+    const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_TERMINAL_PROMPT: '0' };
+    const git = args => {
+      const result = spawnSync('git', args, { cwd: root, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
+      expect(result.error).toBeUndefined(); expect(result.status, result.stderr).toBe(0); return result.stdout.trim();
+    };
+    try {
+      git(['init', '--bare', 'origin.git']);
+      let input = '';
+      for (let i = 1; i <= 226; i++) input += `commit refs/heads/${i === 1 ? 'main' : 'lane-fixture'}\nmark :${i}\ncommitter Fixture <fixture@example.invalid> ${1770000000 + i} +0000\ndata 1\nx\n${i > 1 ? `from :${i - 1}\n` : ''}\n`;
+      const imported = spawnSync('git', ['--git-dir=origin.git', 'fast-import', '--quiet'], { input, cwd: root, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
+      expect(imported.error).toBeUndefined(); expect(imported.status, imported.stderr).toBe(0);
+      const originPath = resolve(root, 'origin.git');
+      const head = git(['--git-dir=origin.git', 'rev-parse', 'lane-fixture']);
+      const date = '2026-10-21T12:00:00Z';
+      const commits = listCommits(originPath, 'main', head, { commitsLimit: 100 });
+      expect(commits).toHaveLength(100); expect(commits.every(c => Number.isFinite(Date.parse(c.committedDate)))).toBe(true);
+      expect(commits.some(c => c.oid === head)).toBe(false);
+      const fake = createFakeGithub({ root: resolve(root, 'fake'), repos: [{ slug: 'o/n', originPath, commitsLimit: 100, commitDates: { [head]: date } }] });
+      const shim = resolve(HERE, 'helpers/fake-gh-shim.mjs');
+      const call = args => spawnSync(process.execPath, [shim, ...args], { cwd: root, env: { ...env, ...fake.env }, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
+      for (const repo of ['o/n', '{owner}/{repo}']) {
+        const result = call(['api', `repos/${repo}/git/commits/${head}`]);
+        expect(result.status, result.stderr).toBe(0); expect(JSON.parse(result.stdout)).toEqual({ sha: head, committer: { date } });
+      }
+      const unknown = call(['api', `repos/o/n/git/commits/${'f'.repeat(40)}`]);
+      expect(unknown.status).not.toBe(0); expect(unknown.stderr).toMatch(/404/);
+      fake.fault({ verb: 'api', kind: '5xx' });
+      expect(call(['api', `repos/o/n/git/commits/${head}`]).status).not.toBe(0);
+      expect(fake.calls()).toHaveLength(4); expect(fake.calls().every(c => !c.argv.includes(''))).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });

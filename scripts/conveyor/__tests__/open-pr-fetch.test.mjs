@@ -322,3 +322,33 @@ it.each(['SUCCESS', 'FAILURE', 'PENDING', 'empty'])(
     expect(resolveRequiredChecks({ head, rowsHead: pr.rowsHead, rowsComplete: pr.rowsComplete,
       rows: pr.statusCheckRollup, requiredNames: ['gate'], rosterSource: 'live' }).state).toBe('unknown');
   });
+
+
+it('implicit-repo-legacy-head-date-preserved', async () => {
+  vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(Date.parse('2026-10-21T13:00:00Z'));
+  const subprocess = vi.fn(() => { throw Error('real subprocess forbidden'); });
+  const head = 'a'.repeat(40); const date = '2026-10-21T12:00:00Z';
+  const headExec = vi.fn((_file, args) => {
+    expect(args).toEqual(['api', `repos/{owner}/{repo}/git/commits/${head}`]); expect(args).not.toContain('');
+    return JSON.stringify({ sha: head, committer: { date } });
+  });
+  vi.doMock('node:child_process', async original => ({ ...await original(), execFileSync: subprocess, spawnSync: subprocess, spawn: subprocess }));
+  vi.doMock('../../lib/proc-read.mjs', async original => ({ ...await original(), execRead: headExec }));
+  vi.doMock('../fix-loop-ledger.mjs', async original => ({ ...await original(), readFixLoopRows: () => [], fixLoopConfig: () => ({}) }));
+  vi.doMock('../stand-down.mjs', async original => {
+    const actual = await original();
+    return { ...actual, resolveStandDownHoldsAcrossHeads: () => ({ value: false }), annotateLapsedStandDowns: pr => actual.annotateLapsedStandDowns(pr, { lapseOnNewHead: 'on', onLapse: () => {} }) };
+  });
+  try {
+    const { defaultFetchOpenPrs: fetch } = await import('../open-pr-fetch.mjs');
+    const { buildStandDownComment } = await import('../stand-down.mjs');
+    const pr = { number: 225, headRefOid: head, comments: [{ author: { login: 'web-everything' }, body: buildStandDownComment({ reason: 'gate-red' }), createdAt: '2026-10-21T11:00:00Z' }] };
+    const listExec = vi.fn(() => JSON.stringify([pr]));
+    const out = fetch({ repo: null, exec: listExec, readComments: () => pr.comments });
+    expect(out[0].headChangedAt).toBe(date); expect(out[0].comments[0].standDownLapsed).toBeTruthy();
+    expect(listExec).toHaveBeenCalledTimes(1); expect(headExec).toHaveBeenCalledTimes(1); expect(subprocess).not.toHaveBeenCalled();
+  } finally {
+    for (const name of ['node:child_process', '../../lib/proc-read.mjs', '../fix-loop-ledger.mjs', '../stand-down.mjs']) vi.doUnmock(name);
+    vi.resetModules(); vi.useRealTimers();
+  }
+});

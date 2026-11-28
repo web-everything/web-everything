@@ -205,6 +205,26 @@ export function resolveStandDownHoldsAcrossHeads({ env = process.env, read = rea
   return { value: resolved.value[key], source: resolved.sources[key] };
 }
 
+/** Exact head evidence, never a possibly truncated PR commit connection. IO and clock are required seams.
+ * Unreadable or future-dated evidence preserves the hold; callers must not infer safety from null. */
+export function readHeadCommitDate({ repo, headRefOid, exec, now, toleranceMs = 300_000 } = {}) {
+  try {
+    if (typeof exec !== 'function' || typeof now !== 'function' || !Number.isFinite(toleranceMs) || toleranceMs < 0
+      || typeof headRefOid !== 'string' || !isSafeGitSha(headRefOid.toLowerCase()) || headRefOid.length !== 40 || !/^[0-9a-f]{40}$/i.test(headRefOid)) return null;
+    if (repo != null && (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo)
+      || repo.endsWith('\n') || repo.split('/').some(segment => segment === '.' || segment === '..'))) return null;
+    const clock = now();
+    if (!Number.isFinite(clock) || !Number.isFinite(clock + toleranceMs)) return null;
+    const response = JSON.parse(exec('gh', ['api', `repos/${repo ?? '{owner}/{repo}'}/git/commits/${headRefOid}`], {
+      encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+    }));
+    if (typeof response?.sha !== 'string' || response.sha.toLowerCase() !== headRefOid.toLowerCase()) return null;
+    const date = response?.committer?.date;
+    const at = typeof date === 'string' ? Date.parse(date) : NaN;
+    return Number.isFinite(at) && at <= clock + toleranceMs ? date : null;
+  } catch { return null; }
+}
+
 /** Evidence about the current head only; updatedAt also moves on comments and is never head-change proof. */
 export function standDownHeadChangeAt(pr) {
   const commit = (Array.isArray(pr?.commits) ? pr.commits : []).find(c => isSafeGitSha(c?.oid) && isSafeGitSha(pr?.headRefOid) && sameCommit(c.oid, pr.headRefOid));

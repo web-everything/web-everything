@@ -737,14 +737,41 @@ export function listChangedFilesRest(originPath, base, head, { maxPatched = Infi
 }
 
 /** `commits: [{oid, messageHeadline, messageBody, authors: [{name, email}]}]`. */
-export function listCommits(originPath, base, head) {
+export function listCommits(originPath, base, head, { commitsLimit = Infinity } = {}) {
   const mb = mergeBaseOf(originPath, base, head);
   let out;
-  try { out = runGit(['log', '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1e', `${mb}..${head}`], originPath); } catch { return []; }
+  try { out = runGit(['log', ...(Number.isFinite(commitsLimit) ? ['--reverse'] : []), '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1f%cI%x1e', `${mb}..${head}`], originPath); } catch { return []; }
   return out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
-    const [oid, name, email, subject, bodyRaw] = rec.split('\x1f');
-    return { oid, messageHeadline: subject || '', messageBody: (bodyRaw || '').trim(), authors: [{ name, email }] };
-  });
+    const [oid, name, email, subject, bodyRaw, committedDate] = rec.split('\x1f');
+    return { oid, committedDate, messageHeadline: subject || '', messageBody: (bodyRaw || '').trim(), authors: [{ name, email }] };
+  }).slice(0, commitsLimit);
+}
+
+/** Hermetic transport fixture: the oldest 100 commits exclude the independently indexed head. */
+export function headReadFixture({ prs, comments = [], headDate = '2026-10-21T12:00:00Z', failHead = false, returnedSha, commitCount = 225 } = {}) {
+  const calls = [];
+  const commits = Array.from({ length: commitCount - 1 }, (_, i) => ({ oid: i.toString(16).padStart(40, '0'), committedDate: '2026-10-20T00:00:00Z' }))
+    .concat([{ oid: prs[0].headRefOid, committedDate: headDate }]).slice(0, 100);
+  const dates = new Map(prs.map(p => [p.headRefOid, { sha: returnedSha ?? p.headRefOid, committer: { date: headDate } }]));
+  const run = (file, args, opts) => {
+    calls.push({ file, args, opts });
+    if (file !== 'gh') throw Error(`unexpected command ${file}`);
+    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(prs);
+    if (args[0] === 'pr' && args[1] === 'view') {
+      if (failHead) throw Error('head read failed');
+      return JSON.stringify({ commits });
+    }
+    if (args[0] === 'api' && /\/git\/commits\//.test(args[1])) {
+      if (failHead) throw Error('head read failed');
+      const commit = dates.get(args[1].split('/').at(-1));
+      if (!commit) throw Error('HTTP 404: unknown head');
+      return JSON.stringify(commit);
+    }
+    if (args[0] === 'api' && /\/comments\?/.test(args.at(-1))) return JSON.stringify([comments]);
+    if (args[0] === 'api' && /\/events\?/.test(args.at(-1))) return '[[]]';
+    throw Error(`unexpected gh argv ${JSON.stringify(args)}`);
+  };
+  return { run, calls, commits };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -797,7 +824,7 @@ export function buildPrGraphqlView(repoState, pr, { originPath, callerActor, fie
       else mergeStateStatus = 'CLEAN';
     }
     if (needFiles) files = listChangedFilesNative(originPath, baseOid, headOid);
-    if (needCommits) commits = listCommits(originPath, baseOid, headOid);
+    if (needCommits) commits = listCommits(originPath, baseOid, headOid, { commitsLimit: repoState.commitsLimit ?? Infinity });
   }
 
   return {
@@ -865,7 +892,7 @@ function seedLabels() {
  *
  * @param {{root: string, repos: Array<{slug:string, originPath:string, defaultBranch?:string, deleteBranchOnMerge?:boolean}>, actor?: string}} o
  */
-export function createFakeGithub({ root, repos, actor = 'we-daemon-bot' }) {
+export function createFakeGithub({ root, repos, actor = 'we-daemon-bot', commitsLimit = Infinity }) {
   mkdirSync(root, { recursive: true });
   const storePath = join(root, 'store.json');
   const logPath = join(root, 'calls.ndjson');
@@ -884,6 +911,9 @@ export function createFakeGithub({ root, repos, actor = 'we-daemon-bot' }) {
       defaultBranch: r.defaultBranch || 'main',
       deleteBranchOnMerge: !!r.deleteBranchOnMerge,
       originPath: r.originPath,
+      commitsLimit: r.commitsLimit ?? (Number.isFinite(commitsLimit) ? commitsLimit : null),
+      // Independent exact-commit table: a truncated list must never become the route's source.
+      commitDates: r.commitDates ?? {},
       labels: seedLabels(),
       prs: {},
       nextPrNumber: 1,

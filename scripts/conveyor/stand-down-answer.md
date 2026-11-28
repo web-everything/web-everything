@@ -17,6 +17,30 @@ refuses unless a different unresolved escalation exists. A failed or ambiguous w
 automatically: inspect the thread before retrying. Concurrent invocations are not serialized by GitHub;
 the orchestrator must run this ceremony once per explicit instruction.
 
+## Head-commit evidence
+
+Whenever a legacy (unnamed-head) stand-down needs head-change or re-arm evidence, read the committer date
+directly for the exact live 40-hex head SHA with `gh api repos/{owner}/{repo}/git/commits/{sha}`. Never infer
+the head from a commit list: GitHub can truncate it at 100. An omitted repository uses gh's working-directory
+placeholders; an explicitly invalid repository refuses the read. The shared reader requires injected IO and
+clock, a matching response SHA, and a parseable string date, with a 60-second timeout and 4 MiB output bound.
+A date later than the clock plus five minutes, an invalid clock or tolerance, or any unreadable, malformed or
+mismatched response yields no evidence: no lapse, no hold closed, and no legacy re-arm.
+
+The existing lapse guards remain: trusted author, excluding `superseded`, `lapseOnNewHead` enabled, and
+holds-across-heads disabled. No recognized reason is required. A legacy hold lapses only when the date is
+strictly later than its comment. Equality does not lapse it. An ALREADY-ANSWERED legacy stand-down at
+`status:answered-waiting-fixer` may receive a superseding ordinary `rearm-review` answer only when the date
+is readable and no later than the stand-down (equality allowed). An unresolved target needs no date.
+`--no-code-owed` continues to refuse headless targets before any date lookup. Named-head targets retain SHA
+identity and require no date lookup.
+
+For a legacy superseding answer, re-read the live head immediately before the comment write, also before
+returning a preview. A failed read or changed head refuses without writing. The remaining gap between that
+read and the unbound answer is pre-existing. Committer dates are author-controlled: a back-dated moved head
+can still satisfy this legacy date comparison, including on PRs above 100 commits now that their dates are
+readable. Binding ordinary answers to a head is tracked separately as LEGACY-ANSWER-HEAD-BINDING.
+
 Optional `--disposition=rearm-review` clears earlier fix claims and the reviewed-head baseline when a trusted
 answer names the latest terminal stand-down in the fix window. A trusted `--no-code-owed` answer records the
 live head H; the first trusted fix-begin after it consumes eligibility and, only if its sha prefixes H, is the
