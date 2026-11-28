@@ -105,7 +105,6 @@ function validateOutput(result) {
 }
 
 /** Pure dependency projection. Evidence acquisition and publication belong to callers. */
-// @test-only-export-ok: consumer integration is deferred to later work
 export function projectDeliveryMilestones(input) {
   if (!exact(input, ['snapshotId', 'registry', 'plans', 'sidecars']) ||
       typeof input.snapshotId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(input.snapshotId) ||

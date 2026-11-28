@@ -8,6 +8,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { findTestOnlyExports } from '../../check-standards-rules.mjs';
 import { projectDeliveryMilestones as project } from '../delivery-milestone-projection.mjs';
 
 const ERROR = 'Invalid delivery milestone evidence';
@@ -50,6 +52,14 @@ function rejects(input) { expect(() => project(input)).toThrow(new TypeError(ERR
 function sorted(values) { return values.toSorted((a, b) => a.id.localeCompare(b.id)); }
 
 describe('delivery milestone dependency projection', () => {
+  it('retains the unwired-export finding while consumer integration is deferred', () => {
+    const file = 'scripts/lib/delivery-milestone-projection.mjs';
+    const content = readFileSync(file, 'utf8');
+    const result = findTestOnlyExports([{ file, content }]);
+    expect([...result.errors, ...result.warnings].map(finding => finding.descriptor)).toEqual([
+      { kind: 'test-only-export', file, export: 'projectDeliveryMilestones' },
+    ]);
+  });
   it('captured connected work gate projection', () => {
     const input = freeze(fixture());
     const before = JSON.stringify(input);
