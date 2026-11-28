@@ -1,5 +1,9 @@
 [
   {
+    "file": "scripts/conveyor/head-commit-date.mjs",
+    "reason": "The exact head-date reader deliberately uses gh owner/repo placeholders for checkout-local reads; explicit repository inputs are validated before either bounded read."
+  },
+  {
     "file": "scripts/operations/urgent-verify-marker.mjs",
     "reason": "The urgent receipt verifier mirrors WE CI's pinned Frontier UI checkout repository and rejects workflow drift; these exact repository literals authenticate the required sibling source, rather than select an implicit gh target."
   },

@@ -696,6 +696,14 @@ describe('exact sweep head evidence on long PRs', () => {
     return { run, clock, raw: read({ repo: REPO, stalledAfter: 45 }) };
   };
   afterEach(() => vi.restoreAllMocks());
+  it('names unreadable exact head evidence in both the snapshot and operator table', () => {
+    const { raw } = fixture({ failure: true });
+    const reason = `${REPO}#1: exact head commit date unreadable`;
+    expect(raw.prs).toHaveLength(1);
+    expect(raw.prs[0].headCommittedAt).toBeNull();
+    expect(raw.unreadable).toEqual([reason]);
+    expect(renderSweepTable(assessPrSweep(raw)).join('\n')).toContain(`UNREADABLE (not swept): ${reason}`);
+  });
   it('pr-sweep-io sets headCommittedAt from the direct head read for a 225-commit PR', () => {
     const { raw, run } = fixture(); expect(raw.prs[0].headCommittedAt).toBe(date);
     expect(run.mock.calls.map(x => x[1])).toContainEqual(['api', `repos/${REPO}/git/commits/${HEAD}`]);

@@ -740,7 +740,7 @@ export function listChangedFilesRest(originPath, base, head, { maxPatched = Infi
 export function listCommits(originPath, base, head, { commitsLimit = Infinity } = {}) {
   const mb = mergeBaseOf(originPath, base, head);
   let out;
-  try { out = runGit(['log', ...(Number.isFinite(commitsLimit) ? ['--reverse'] : []), '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1f%cI%x1e', `${mb}..${head}`], originPath); } catch { return []; }
+  try { out = runGit(['log', '--reverse', '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1f%cI%x1e', `${mb}..${head}`], originPath); } catch { return []; }
   return out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
     const [oid, name, email, subject, bodyRaw, committedDate] = rec.split('\x1f');
     return { oid, committedDate, messageHeadline: subject || '', messageBody: (bodyRaw || '').trim(), authors: [{ name, email }] };
