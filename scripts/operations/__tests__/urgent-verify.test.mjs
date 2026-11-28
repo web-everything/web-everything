@@ -193,6 +193,9 @@ describe('real adapter contract with injected filesystem and subprocesses', () =
     const keyReadOrder = fs.readFileSync.mock.invocationCallOrder[fs.readFileSync.mock.calls.findIndex(([p]) => p.endsWith('.key'))];
     expect(keyReadOrder).toBeGreaterThan(spawnSync.mock.invocationCallOrder.at(-1));
     expect(heavy.every(([, args, opts]) => args.includes('--wait-ms=60000') && opts.maxBuffer > 0 && opts.timeout > 0)).toBe(true);
+    // CI's pipefail/tee/advisory-summary wrapper only captures logs and propagates failure.
+    // Local verification executes the same nine covered assignments and one nocov assignment
+    // directly through admission; the npm scripts supply the Vitest flags asserted below.
     expect(heavy.slice(3, 13).every(([, args]) => args.includes('vitest') && args.includes('scripts/example.test.mjs'))).toBe(true);
     const coverageArgs = JSON.parse(packageText).scripts['test:coverage:shard'].split(' -- ')[1].split(' ');
     expect(heavy[3][1].slice(5, -1)).toEqual(coverageArgs);
