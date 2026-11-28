@@ -129,7 +129,16 @@ export function createPrSweepReader({ run = ghSync, now = () => Date.now(), read
             .map((c) => ({ id: c.node_id ?? c.id, databaseId: c.id, url: c.html_url, author: { login: c.user?.login ?? '' }, user: c.user, body: c.body ?? '', createdAt: c.created_at }));
           const labelEvents = paged(`repos/${repo}/issues/${p.number}/events`).filter((e) => e.event === 'labeled' && e.label?.name)
             .map((e) => ({ label: e.label.name, at: e.created_at }));
-          const headCommittedAt = readHeadCommitDate({ repo, number: p.number, headRefOid: p.headRefOid, exec: run, now });
+          // The shared reader retains holds by returning null on subprocess failures. Preserve the
+          // operator diagnostic at the IO boundary too, while keeping this PR in the sweep.
+          const headCommittedAt = readHeadCommitDate({ repo, number: p.number, headRefOid: p.headRefOid,
+            exec: (...args) => {
+              try { return run(...args); }
+              catch (e) {
+                unreadable.push(`${repo}#${p.number}: ${String(e?.message ?? e).split('\n')[0]}`);
+                throw e;
+              }
+            }, now });
           prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt }));
         } catch (e) { unreadable.push(`${repo}#${p.number}: ${String(e?.message ?? e).split('\n')[0]}`); }
       }

@@ -47,14 +47,17 @@ describe('direct head evidence through the real sweep reader', () => {
   });
   beforeEach(() => { forbidden.mockClear(); });
   afterAll(() => { vi.doUnmock('../../lib/proc-read.mjs'); vi.doUnmock('node:child_process'); });
-  const read = async ({ fail = false, live = HEAD, headDate = date, count = 1 } = {}) => {
+  const read = async ({ fail = false, failLive = false, live = HEAD, headDate = date, count = 1 } = {}) => {
     const prs = Array.from({ length: count }, (_, i) => mkPr({ number: 225 + i, state: 'OPEN', comments: undefined, body: '', createdAt: holdAt }));
     const run = vi.fn((_f, a) => {
       if (a[1] === 'list') return JSON.stringify(prs);
-      if (a[0] === 'api' && a[1].includes('/git/commits/')) { if (fail) throw Error('head failed'); return JSON.stringify({ sha: HEAD, committer: { date: headDate } }); }
+      if (a[0] === 'api' && a[1].includes('/git/commits/')) { if (fail) throw Object.assign(Error('head failed'), { code: 'ETIMEDOUT' }); return JSON.stringify({ sha: HEAD, committer: { date: headDate } }); }
       if (a[0] === 'api') return JSON.stringify(a.at(-1).includes('/comments?') ? [comments.map((c, i) => ({ id: i, user: c.author, body: c.body, created_at: c.createdAt }))] : [[]]);
       if (a.includes('commits')) { if (fail) throw Error('head failed'); return JSON.stringify({ commits: Array.from({ length: 100 }, (_, i) => ({ oid: (i + 1).toString(16).padStart(40, '0'), committedDate: holdAt })) }); }
-      if (a.includes('headRefOid')) return JSON.stringify({ headRefOid: live });
+      if (a.includes('headRefOid')) {
+        if (failLive && a[2] === '225') throw Error('live head failed\nextra');
+        return JSON.stringify({ headRefOid: live });
+      }
       throw Error('unexpected gh');
     });
     const now = vi.fn(() => NOW);
@@ -84,6 +87,27 @@ describe('direct head evidence through the real sweep reader', () => {
     const { raw } = await read({ fail: true }); expect(raw.prs).toHaveLength(1); const p = raw.prs[0]; expect(p.headCommittedAt).toBeNull();
     expect(referralHoldOpen(p.comments, p)).not.toBeNull(); expect(needsDecisionOpen(p.comments, p)).not.toBeNull();
     expect(renderSweepTable(assessPrSweep(raw)).join('\n')).toContain('225');
+  });
+  it('reports an injected date subprocess timeout as unreadable while retaining the PR and its holds', async () => {
+    const { raw, run } = await read({ fail: true });
+    expect(run.mock.calls.some(([, a]) => a[1] === `repos/${REPO}/git/commits/${HEAD}`)).toBe(true);
+    expect(raw.unreadable).toEqual([`${REPO}#225: head failed`]);
+    expect(raw.prs).toHaveLength(1);
+    expect(raw.prs[0].headCommittedAt).toBeNull();
+    expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
+    expect(needsDecisionOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
+    expect(renderSweepTable(assessPrSweep(raw)).join('\n')).toContain('head failed');
+  });
+  it('exercises the real shared reader swallowing a live-head subprocess failure and preserves other PRs', async () => {
+    const { raw, run } = await read({ failLive: true, count: 2 });
+    expect(vi.isMockFunction(headCommitEvidence.readHeadCommitDate)).toBe(false);
+    expect(run.mock.calls.filter(([, a]) => a[1] === 'view' && a.includes('headRefOid'))).toHaveLength(2);
+    expect(raw.unreadable).toEqual([`${REPO}#225: live head failed`]);
+    expect(raw.prs.map(p => p.number)).toEqual([225, 226]);
+    expect(raw.prs[0].headCommittedAt).toBeNull();
+    expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
+    expect(needsDecisionOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
+    expect(raw.prs[1].headCommittedAt).toBe(date);
   });
   it('sweep-force-push-away-null-date-hold-open', async () => {
     const { raw, run } = await read({ live: 'c'.repeat(40) }); expect(raw.prs[0].headCommittedAt).toBeNull();
@@ -584,7 +608,7 @@ describe('io helpers', () => {
   });
   it.each(['comments', 'events', 'commits'])('failed PR detail reads report unreadable and preserve other PRs: %s', (endpoint) => {
     // Commit evidence now comes from the exact-head reader, not `gh pr view --json commits`.
-    // Inject an exceptional reader failure here; the direct-head tests above cover its null-date fallback.
+    // Keep the exceptional-reader guard; the real-reader subprocess regressions above also require unreadable diagnostics.
     const headRead = vi.spyOn(headCommitEvidence, 'readHeadCommitDate').mockImplementation(({ number }) => {
       if (endpoint === 'commits' && number === 1) throw new Error('commits failed\nextra');
       return '2026-10-21T01:00:00Z';
