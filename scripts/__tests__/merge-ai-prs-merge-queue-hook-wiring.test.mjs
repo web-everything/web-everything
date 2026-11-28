@@ -66,7 +66,9 @@ if (a[0] === 'pr' && a[1] === 'view') {
   const n = fs.existsSync(seen) ? Number(fs.readFileSync(seen, 'utf8')) : 0;
   if (fresh) fs.writeFileSync(seen, String(n + 1));
   const unknown = process.env.MQ_UNKNOWN_FIRST && fresh && n === 0;
-  const revalidation = (a[a.indexOf('--json') + 1] || '').endsWith('reviewDecision,labels,commits');
+  // Revalidation reads metadata; complete authorship is fetched separately through GraphQL.
+  const fields = (a[a.indexOf('--json') + 1] || '').split(',');
+  const revalidation = fields.includes('state') && fields.includes('mergeStateStatus');
   out({ ...p, ...(revalidation && process.env.MQ_FRESH_BEHIND ? { mergeStateStatus: 'BEHIND' } : {}), ...(unknown ? { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' } : {}), state: landed(p.number) ? 'MERGED' : 'OPEN', mergedAt: landed(p.number) ? new Date().toISOString() : null });
 }
 if (a[0] === 'pr' && a[1] === 'merge') { fs.appendFileSync(F + '.attempts', a[2] + '\\n'); fs.writeFileSync(F + '.merged-' + a[2], ''); process.exit(0); }
