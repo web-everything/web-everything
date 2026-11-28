@@ -125,6 +125,183 @@ function urlTrim(text) {
   return text.slice(start, end);
 }
 
+// Loader-looking text inside comments or string bodies is not a module load. Keep
+// offsets stable so diagnostics still identify the original source location.
+function loaderCode(source) {
+  const hidden = [];
+  let at = 0;
+  const hide = (start, end) => hidden.push([start, end]);
+  const fail = reason => { throw Error(`daemon-analysis-lexical-${reason}:${at}`); };
+  if (source.startsWith('#!')) {
+    at = source.indexOf('\n');
+    if (at < 0) at = source.length;
+    hide(0, at);
+  }
+  // A lexer, not a parser: ambiguous slash contexts retain every source target.
+  // In particular /'/ must never be mistaken for the start of a quoted string
+  // that hides a later import. Template expressions are scanned recursively.
+  const scan = (depth = 0, interpolation = false) => {
+    if (depth > 64) fail('depth-bound');
+    let braces = 0, operand = true, property = false;
+    while (at < source.length) {
+      const start = at, char = source[at], next = source[at + 1];
+      if (/\s/.test(char)) { at++; continue; }
+      if (interpolation && char === '}' && braces === 0) return;
+      if (char === '/' && next === '/') {
+        at = source.indexOf('\n', at + 2);
+        if (at < 0) at = source.length;
+        hide(start, at); continue;
+      }
+      if (char === '/' && next === '*') {
+        const end = source.indexOf('*/', at + 2);
+        if (end < 0) fail('unclosed-comment');
+        at = end + 2; hide(start, at); continue;
+      }
+      if (char === "'" || char === '"') {
+        at++;
+        while (at < source.length && source[at] !== char) {
+          if (source[at] === '\\') at += source[at + 1] === '\r' && source[at + 2] === '\n' ? 3 : 2;
+          else { if (/[\r\n]/.test(source[at])) fail('unclosed-string'); at++; }
+        }
+        if (at >= source.length) fail('unclosed-string');
+        at++; hide(start, at); operand = false; property = false; continue;
+      }
+      if (char === '`') {
+        let raw = at++;
+        while (at < source.length && source[at] !== '`') {
+          if (source[at] === '\\') { at += 2; continue; }
+          if (source[at] === '$' && source[at + 1] === '{') {
+            hide(raw, at + 2); at += 2;
+            scan(depth + 1, true);
+            if (source[at] !== '}') fail('unclosed-template');
+            raw = at++;
+          } else at++;
+        }
+        if (at >= source.length) fail('unclosed-template');
+        at++; hide(raw, at); operand = false; property = false; continue;
+      }
+      if (char === '/') {
+        let end = at + 1, bracket = false;
+        for (; end < source.length && !/[\r\n]/.test(source[end]); end++) {
+          if (source[end] === '\\') { end++; continue; }
+          if (source[end] === '[') bracket = true;
+          else if (source[end] === ']') bracket = false;
+          else if (source[end] === '/' && !bracket) break;
+        }
+        const closed = source[end] === '/';
+        if (operand) {
+          if (!closed) fail('ambiguous-slash');
+          at = end + 1;
+          while (/[a-z]/i.test(source[at] || ' ')) at++;
+          hide(start, at); operand = false; continue;
+        }
+        if (closed && /['"`]/.test(source.slice(at + 1, end))) fail('ambiguous-slash');
+        at++; operand = true; continue;
+      }
+      if (/[\w$]/.test(char)) {
+        at++;
+        while (/[\w$]/.test(source[at] || ' ')) at++;
+        operand = !property && /^(?:return|throw|case|yield|await|typeof|void|delete|new|in|instanceof|else|do)$/.test(source.slice(start, at));
+        property = false; continue;
+      }
+      if (char === '{') braces++;
+      if (char === '}') braces--;
+      property = char === '.';
+      if ((char === '+' || char === '-') && next === char) { at += 2; continue; }
+      operand = !')]}'.includes(char) && char !== '.';
+      at++;
+    }
+    if (interpolation) fail('unclosed-template');
+  };
+  scan();
+  const parts = [];
+  let copied = 0;
+  for (const [start, end] of hidden) {
+    parts.push(source.slice(copied, start), source.slice(start, end).replace(/[^\r\n]/g, ' '));
+    copied = end;
+  }
+  parts.push(source.slice(copied));
+  return parts.join('');
+}
+
+function uncertainLoader(source, sourcePath) {
+  let code;
+  try { code = loaderCode(source); }
+  catch (error) {
+    // A slash after an expression may instead start a statement's regex. Keep
+    // every possible module target; never erase code under that ambiguity.
+    const ambiguous = /^daemon-analysis-lexical-ambiguous-slash:(\d+)$/.exec(error.message);
+    if (!ambiguous) {
+      const offset = Number(/:(\d+)$/.exec(error.message)?.[1] || 0);
+      throw Error(`${sourcePath}:${source.slice(0, offset).split('\n').length} ${error.message}`, { cause: error });
+    }
+    return { 0: 'daemon-analysis-lexical-ambiguous-slash', index: Number(ambiguous[1]) };
+  }
+  // The factory's local name comes from the import, not its exported spelling.
+  // Use masked code for bindings and original text only for the module literal.
+  const factories = new Set(['createRequire']);
+  for (const match of code.matchAll(/\bimport\s+(?:([\w$]+)\s*(?:,\s*)?)?(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*from\b/g)) {
+    const specifier = /^(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n]*)*(?:'((?:\\[^]|[^'\\])*)'|"((?:\\[^]|[^"\\])*)")/.exec(source.slice(match.index + match[0].length));
+    if (!specifier || !['node:module', 'module'].includes(unescapeJs(specifier[1] ?? specifier[2]))) continue;
+    if (match[1]) factories.add(`${match[1]}.createRequire`);
+    if (match[3]) factories.add(`${match[3]}.createRequire`);
+    for (const binding of (match[2] ?? '').split(',')) {
+      const factory = /^\s*createRequire(?:\s+as\s+([\w$]+))?\s*$/.exec(binding);
+      if (factory) factories.add(factory[1] ?? 'createRequire');
+    }
+  }
+  const factoryNames = [...factories].map(name => name.replace(/\$/g, '\\$').replace(/\./g, '\\s*\\.\\s*')).join('|');
+  const bindings = [...code.matchAll(new RegExp(`\\b(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:${factoryNames})\\s*\\(`, 'g'))]
+    .map(match => match[1].replace(/\$/g, '\\$'));
+  const loaderNames = ['require', factoryNames, 'eval', 'Function', ...bindings].join('|');
+  // Invocation helpers can execute a loader without a direct loader(...) call;
+  // bind can hand the invocation to code outside this module.
+  const invoked = new RegExp(`(?<![\\w$])(?:${loaderNames})\\s*\\.\\s*(?:call|apply|bind)\\s*\\(`).exec(code);
+  if (invoked) return invoked;
+  // Invoking code evaluators or passing a module loader through reflection / an
+  // alias is an unknown load. Ordinary property reads and object proxies are not.
+  const reflected = new RegExp(`\\b(?:eval|Function)(?:\\s*\\.\\s*[\\w$]+)*\\s*\\(|\\bReflect\\s*\\.\\s*(?:apply|construct)\\s*\\(\\s*(?:${loaderNames})\\b|\\bProxy\\s*\\(\\s*(?:${loaderNames})\\b|[=,(]\\s*(?:${loaderNames})\\s*(?=[;,)])`).exec(code);
+  if (reflected) return reflected;
+  for (const match of code.matchAll(/\bglobalThis\s*(?=\[)/g)) {
+    let brackets = 0;
+    for (let at = match.index + match[0].length; at < code.length; at++) {
+      const char = code[at];
+      if (char === '[') brackets++;
+      else if (char === ']') brackets--;
+      else if (!brackets) {
+        if (char === '(') return match;
+        if (!/[\w$\s.?]/.test(char)) break;
+      }
+    }
+  }
+  const calls = new RegExp(`(?<![\\w$])(import|require|${factoryNames}${bindings.length ? `|${bindings.join('|')}` : ''})\\s*\\(`, 'g');
+  for (const match of code.matchAll(calls)) {
+    let argument = source.slice(match.index + match[0].length).trimStart();
+    // createRequire(import.meta.url) binds a loader relative to this module; it
+    // does not itself import an unknown repository source.
+    if (factories.has(match[1].replace(/\s/g, ''))) {
+      const local = /^import\s*\.\s*meta\s*\.\s*url\s*\)/.exec(argument);
+      if (local) {
+        const tail = argument.slice(local[0].length).trimStart();
+        if (!tail.startsWith('(')) continue;
+        argument = tail.slice(1).trimStart();
+      }
+    }
+    const literal = /^(?:'((?:\\[^]|[^'\\])*)'|"((?:\\[^]|[^"\\])*)"|`((?:\\[^]|[^`\\$]|\$(?!\{))*)`)\s*(?:\)|,)/.exec(argument);
+    if (literal) {
+      if (unescapeJs(literal[1] ?? literal[2] ?? literal[3]).startsWith('#')) return match;
+      continue;
+    }
+    return match;
+  }
+  // Repository aliases need resolution evidence; until resolved they remain
+  // unknown targets, never an external-package boundary.
+  for (const pattern of IMPORT_SHAPES) for (const match of source.matchAll(pattern)) {
+    if (code[match.index] !== ' ' && unescapeJs(match[2]).startsWith('#')) return match;
+  }
+  return null;
+}
+
 export function computeSoakClosure({ root = DEFAULT_ROOT, limits } = {}) {
   root = resolve(root);
   const closure = new Set();
@@ -255,10 +432,10 @@ export function computeSoakClosure({ root = DEFAULT_ROOT, limits } = {}) {
     if (daemonScan) daemonScanned.add(key);
     const source = readFileSync(file, 'utf8');
     if (daemonScan) {
-      // Computed imports/requires, reflection and unresolved repository aliases cannot be
+      // Computed imports/requires and unresolved repository aliases cannot be
       // silently pruned. Include EVERY possible repository source target. This is an explicit
       // conservative fallback, not a claim to have resolved an indirect call precisely.
-      const uncertain = /\b(?:import|require)\s*\(\s*(?!['"`\s])|\b(?:import|require)\s*\(\s*`[^`]*\$\{|\b(?:eval|Function|Reflect|Proxy|globalThis|createRequire|child_process)\b|(?:\bfrom\s*|\bimport\s*)['"]#/.exec(source);
+      const uncertain = uncertainLoader(source, key);
       if (uncertain && !conservativeReason) {
         for (const path of daemon.sources) add(resolve(root, path), false);
         conservativeReason = `${key}:${source.slice(0, uncertain.index).split('\n').length} ${uncertain[0]}`;
@@ -319,13 +496,28 @@ export function soakScopeRun({ root = DEFAULT_ROOT, changed, baseRoot, limits } 
 
 // Reconstruct the contribution's BASE tree, including a removed final import. Nothing from
 // that tree executes. Bounded local Git/tar failures request the full soak at the CLI boundary.
-function withBaseTree(root, base, head, action) {
+function withBaseTree(root, base, head, changed, action) {
   if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head)) throw Error('invalid-base-or-head');
+  // Validate live revision evidence even when historical file contents are unneeded.
   // Literal options let command pins prove argv execution without an unknown shell override.
   const mergeBase = execFileSync('git', ['merge-base', '--all', base, head], {
     cwd: root, encoding: 'utf8', timeout: 20_000, maxBuffer: 128 * 1024 * 1024,
   }).trim();
   if (!/^[a-f0-9]{40}$/i.test(mergeBase)) throw Error('ambiguous-merge-base');
+  // A current-tree edit retains its dependency path. Only removed/moved paths
+  // need historical launch/import evidence (including removal of the last import).
+  // Do not archive every blob of a large, potentially blobless checkout just to
+  // decide a docs-only or unrelated-source contribution.
+  const removed = changed.some(path => {
+    const target = resolve(root, path), rel = relative(resolve(root), target);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw Error('invalid-contribution-path');
+    try { lstatSync(target); return false; }
+    catch (error) { if (error.code === 'ENOENT') return true; throw error; }
+  });
+  if (!removed) {
+    process.stderr.write('soak-scope: base-closure-unneeded: no removed contribution paths; using current closure\n');
+    return action(undefined);
+  }
   const archive = execFileSync('git', ['archive', '--format=tar', mergeBase], {
     cwd: root, encoding: 'buffer', timeout: 20_000, maxBuffer: 128 * 1024 * 1024,
   });
@@ -429,7 +621,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const value = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
       const base = value('base'), head = value('head');
       run = base !== undefined || head !== undefined
-        ? withBaseTree(root, base, head, baseRoot => soakScopeRun({ root, changed, baseRoot }))
+        ? withBaseTree(root, base, head, changed, baseRoot => soakScopeRun({ root, changed, baseRoot }))
         : soakScopeRun({ root, changed });
     } catch (error) {
       process.stderr.write(`soak-scope: base-or-input-unavailable: ${error.message}; running all shards; inspect scope evidence before narrowing\n`);

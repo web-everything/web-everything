@@ -5,8 +5,8 @@
  * immediately rather than silently drifting (see that module's header comment for why the two can't literally
  * share one string: ci.yml's step runs as plain bash before `npm ci`, so it cannot `import` this file).
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -78,6 +78,44 @@ const mqBaseSha = 'c'.repeat(40);
 const mqHeadSha = 'd'.repeat(40);
 const ALL_SHARDS = 'run=true\nshards=[1,2,3,4,5,6,7,8]';
 const BASELINE_ONLY = 'run=false\nshards=[1]';
+
+it('real commit workflow keeps shard 1 with an unrelated base blob larger than the archive output bound', () => {
+  const root = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'scope-large-base-'));
+  const env = {
+    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, TMPDIR: root,
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
+    GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+  };
+  const write = (path, content) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  };
+  const git = args => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024 }).trim();
+  try {
+    write('package.json', '{"type":"module"}');
+    write('vitest.soak.config.ts', 'export default {};');
+    write('scripts/conveyor/soak/red-green.mjs', "export const RUNTIME_PATHS = Object.freeze(['runtime/neutral.json']);");
+    write('docs/large-unrelated.md', Buffer.alloc(129 * 1024 * 1024, 120));
+    git(['init', '-q']); git(['add', '-A']); git(['commit', '-qm', 'large base']);
+    const base = git(['rev-parse', 'HEAD']);
+    write('docs/change.md', 'documentation only');
+    git(['add', '-A']); git(['commit', '-qm', 'documentation']);
+    const head = git(['rev-parse', 'HEAD']);
+    // The workflow and CLI are the code under test; all state and Git objects are fixtures.
+    write('scripts/conveyor/soak/soak-scope.mjs', readFileSync(join(HERE, '../../conveyor/soak/soak-scope.mjs')));
+    const output = join(root, 'output');
+    const shell = scopeStep.run.replace(/\$\{\{\s*github.event_name\s*\}\}/g, 'merge_group');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', shell], {
+      cwd: root, env: { ...env, BASE_SHA: '', HEAD_SHA: '', MQ_BASE_SHA: base, MQ_HEAD_SHA: head, GITHUB_OUTPUT: output },
+      encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 * 1024,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(output, 'utf8').trim(), result.stderr).toBe(BASELINE_ONLY);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 40_000);
 
 function diffArgs(event) {
   const range = event === 'merge_group' ? `${mqBaseSha}...${mqHeadSha}` : `${baseSha}...${headSha}`;

@@ -152,6 +152,154 @@ afterEach(() => {
 });
 
 describe('soak scope', () => {
+  it.each([
+    "import { spawnSync } from 'node:child_process'; spawnSync('fixture', []);",
+    'export const value = globalThis.fixture;',
+    'export const value = Reflect.get({}, "fixture");',
+    'export const value = new Proxy({}, {});',
+    'export const value = Function.prototype;',
+    "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); require('node:fs');",
+    '// import(computed) and require(computed) are documentation\nexport const value = 1;',
+    'export const example = `require(process.argv[1]);`;',
+    "export const text = 'continued\\\r\nline';",
+  ])('ordinary IO and language tokens preserve unrelated-source narrowing: %s', source => {
+    const root = fixtureRoot();
+    soakFixture(root);
+    writeFixture(root, ['package', 'json'].join('.'), '{"type":"module"}');
+    writeFixture(root, 'scripts/worker.mjs', `#!/usr/bin/env node\n${source}`);
+    writeFixture(root, 'outside/unrelated.mjs', 'export const unrelated = true;');
+    expect(soakScopeRun({ root, changed: ['outside/unrelated.mjs'] })).toBe(false);
+  });
+
+  it.each(['import(target)', 'require(target)', 'import(`./${target}.mjs`)', 'createRequire(target)', "import '#missing'",
+    'createRequire(import.meta.url)(target)',
+    'const load = createRequire(import.meta.url); load(target)',
+    'const text = `value ${import(target)}`',
+    "const before = /'/; import(target); const after = /'/;",
+    'eval(source)',
+    'Function(source)',
+    'Reflect.apply(require, null, [target])',
+    "globalThis['require'](target)",
+    'new Proxy(require, {})(target)',
+    'const require = createRequire(import.meta.url); const load = require; load(target)',
+    "const load = createRequire(import.meta.url); load('#missing')",
+    "const load = createRequire(import.meta.url); load('\\x23missing')",
+    "import '\\x23missing'",
+    'Function.call(null, source)',
+    'globalThis[loaders[key]](target)',
+  ])(
+    'genuinely computed loaders retain every possible repository target: %s', source => {
+      const root = fixtureRoot();
+      soakFixture(root);
+      writeFixture(root, ['package', 'json'].join('.'), '{"type":"module"}');
+      writeFixture(root, 'scripts/worker.mjs', `#!/usr/bin/env node\n${source};`);
+      writeFixture(root, 'outside/possible.mjs', 'export const possible = true;');
+      expect(soakScopeRun({ root, changed: ['outside/possible.mjs'] })).toBe(true);
+    });
+
+  it.each([
+    ['node module alias', "import { createRequire as makeRequire } from 'node:module'; const load = makeRequire(import.meta.url); load(target);"],
+    ['legacy module alias', 'import { createRequire as makeRequire } from "module"; let load = makeRequire(import.meta.url); load(target);'],
+    ['node module namespace loader', "import * as module from 'node:module'; const load = module.createRequire(import.meta.url); load(target);"],
+    ['node module default loader', "import module from 'node:module'; const load = module.createRequire(import.meta.url); load(target);"],
+    ['legacy module default loader', "import module from 'module'; const load = module.createRequire(import.meta.url); load(target);"],
+    ['default alongside named factory loader', "import module, { createRequire as makeRequire } from 'node:module'; const load = module.createRequire(import.meta.url); load(target);"],
+    ['named factory alongside default loader', "import module, { createRequire as makeRequire } from 'node:module'; const load = makeRequire(import.meta.url); load(target);"],
+    ['default alongside namespace loader', "import module, * as namespace from 'node:module'; const load = module.createRequire(import.meta.url); load(target);"],
+    ['namespace alongside default loader', "import module, * as namespace from 'node:module'; const load = namespace.createRequire(import.meta.url); load(target);"],
+    ['spaced dollar default loader', "import $module from 'node:module'; const $load = $module . createRequire(import.meta.url); $load(target);"],
+    ['legacy module namespace loader', "import * as module from 'module'; let load = module.createRequire(import.meta.url); load(target);"],
+    ['spaced dollar namespace loader', "import * as $module from 'node:module'; const $load = $module . createRequire(import.meta.url); $load(target);"],
+    ['namespace chained factory call', "import * as module from 'node:module'; module.createRequire(import.meta.url)(target);"],
+    ['namespace computed factory argument', "import * as module from 'node:module'; module.createRequire(target);"],
+    ['commented multiline import', "import { builtinModules, createRequire /* factory */ as\n makeRequire } from /* builtin */ 'node:module'; const load = makeRequire(import.meta.url); load(target);"],
+    ['dollar factory and loader names', "import { createRequire as $makeRequire } from 'node:module'; const $load = $makeRequire(import.meta.url); $load(target);"],
+    ['reflected dollar loader name', "import { createRequire as makeRequire } from 'node:module'; const load$ = makeRequire(import.meta.url); Reflect.apply(load$, null, [target]);"],
+    ['chained factory call', "import { createRequire as makeRequire } from 'node:module'; makeRequire(import.meta.url)(target);"],
+    ['computed factory argument', "import { createRequire as makeRequire } from 'node:module'; makeRequire(target);"],
+    ['factory passed indirectly', "import { createRequire as makeRequire } from 'node:module'; const factory = makeRequire; factory(import.meta.url)(target);"],
+    ['reflected loader', "import { createRequire as makeRequire } from 'node:module'; const load = makeRequire(import.meta.url); Reflect.apply(load, null, [target]);"],
+    ['unresolved loader alias', "import { createRequire as makeRequire } from 'node:module'; const load = makeRequire(import.meta.url); load('#missing');"],
+  ])('aliased createRequire selects the full soak for an unrelated possible target: %s', (_name, source) => {
+    const root = fixtureRoot();
+    soakFixture(root);
+    writeFixture(root, ['package', 'json'].join('.'), '{"type":"module"}');
+    writeFixture(root, 'scripts/worker.mjs', `#!/usr/bin/env node\n${source}`);
+    writeFixture(root, 'outside/possible.mjs', 'export const possible = true;');
+    expect(soakScopeRun({ root, changed: ['outside/possible.mjs'] })).toBe(true);
+  });
+
+  it.each([
+    "import { createRequire as makeRequire } from 'node:module'; const load = makeRequire(import.meta.url); load('node:fs');",
+    "import { createRequire as makeRequire } from 'module'; export const value = 1;",
+    "import * as module from 'node:module'; const load = module.createRequire(import.meta.url); load('node:fs');",
+    "import * as module from 'module'; const load = module . createRequire(import.meta.url);",
+    "import module from 'node:module'; const load = module.createRequire(import.meta.url); load('node:fs');",
+    "import module from 'module'; const load = module . createRequire(import.meta.url);",
+  ])('literal or unused aliased createRequire preserves unrelated-source narrowing: %s', source => {
+    const root = fixtureRoot();
+    soakFixture(root);
+    writeFixture(root, ['package', 'json'].join('.'), '{"type":"module"}');
+    writeFixture(root, 'scripts/worker.mjs', `#!/usr/bin/env node\n${source}`);
+    writeFixture(root, 'outside/unrelated.mjs', 'export const unrelated = true;');
+    expect(soakScopeRun({ root, changed: ['outside/unrelated.mjs'] })).toBe(false);
+  });
+
+  it.each([
+    ['require', '', 'require'],
+    ['createRequire loader', "import { createRequire } from 'node:module'; const load = createRequire(import.meta.url);", 'load'],
+    ['aliased factory loader', "import { createRequire as makeRequire } from 'node:module'; const load = makeRequire(import.meta.url);", 'load'],
+    ['namespace factory loader', "import * as module from 'node:module'; const load = module.createRequire(import.meta.url);", 'load'],
+    ['default factory loader', "import module from 'node:module'; const load = module.createRequire(import.meta.url);", 'load'],
+    ['dollar loader', "import { createRequire as $makeRequire } from 'node:module'; const $load$ = $makeRequire(import.meta.url);", '$load$'],
+    ['createRequire factory', "import { createRequire } from 'node:module';", 'createRequire'],
+    ['aliased factory', "import { createRequire as makeRequire } from 'node:module';", 'makeRequire'],
+    ['namespace factory', "import * as module from 'node:module';", 'module.createRequire'],
+    ['default factory', "import module from 'node:module';", 'module.createRequire'],
+  ].flatMap(([name, setup, loader]) => [
+    [name, 'call', `${setup} ${loader}.call(null, target);`],
+    [name, 'apply', `${setup} ${loader}.apply(null, [target]);`],
+    [name, 'bind', `${setup} ${loader}.bind(null)(target);`],
+  ]))('loader invocation methods select the full soak for an unrelated possible target: %s.%s', (_name, _method, source) => {
+    const root = fixtureRoot();
+    soakFixture(root);
+    writeFixture(root, ['package', 'json'].join('.'), '{"type":"module"}');
+    writeFixture(root, 'scripts/worker.mjs', `#!/usr/bin/env node\n${source}`);
+    writeFixture(root, 'outside/possible.mjs', 'export const possible = true;');
+    expect(soakScopeRun({ root, changed: ['outside/possible.mjs'] })).toBe(true);
+  });
+
+  it.each(['call', 'apply', 'bind'])('loader method reads and ordinary function %s calls preserve unrelated-source narrowing', method => {
+    const root = fixtureRoot();
+    soakFixture(root);
+    writeFixture(root, ['package', 'json'].join('.'), '{"type":"module"}');
+    writeFixture(root, 'scripts/worker.mjs', `#!/usr/bin/env node
+import { createRequire } from 'node:module';
+const load = createRequire(import.meta.url);
+export const method = load.${method};
+function ordinary() {}
+ordinary.${method}(null, 'value');
+`);
+    writeFixture(root, 'outside/unrelated.mjs', 'export const unrelated = true;');
+    expect(soakScopeRun({ root, changed: ['outside/unrelated.mjs'] })).toBe(false);
+  });
+
+  it('nested template analysis has a named depth bound that selects all shards', () => {
+    const root = fixtureRoot();
+    soakFixture(root);
+    let expression = 'value';
+    for (let depth = 0; depth < 66; depth++) expression = '`value ${' + expression + '}`';
+    writeFixture(root, 'scripts/worker.mjs', `#!/usr/bin/env node\nexport const value = ${expression};`);
+    const result = spawnSync(process.execPath, [CLI], {
+      cwd: root, env: { HOME: root, TMPDIR: root, SOAK_SCOPE_ROOT: root },
+      input: 'docs/unrelated.md\n', encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
+    });
+    expectCliOutput(result, 'run=true');
+    expect(result.stderr).toContain('daemon-analysis-lexical-depth-bound');
+    expect(result.stderr).toContain('scripts/worker.mjs:2');
+    expect(result.stderr).toContain('running all shards; inspect scope evidence');
+  });
+
   it('reports the actual review-job legacy and derived selection mechanisms', () => {
     const path = ['scripts', 'operations', 'review-job.mjs'].join('/');
     const closure = computeSoakClosure({ root: ROOT });
