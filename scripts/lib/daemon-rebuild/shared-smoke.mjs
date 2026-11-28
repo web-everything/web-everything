@@ -307,6 +307,7 @@ export function sharedSmokeIdentity(o) {
       if (kind === 'location') {
         if (!absolute(v)) fail('env-location-unbound', name); const real = fs.realpathSync(v);
         if (name === 'WE_SMOKE_LIVE_CLONE' ? real !== fs.realpathSync(root) : !inside(fs.realpathSync(tempDir()), real)) fail('env-location-unbound', name);
+        envParts.push([name, 'present']);
       } else if (kind === 'file') {
         if (!absolute(v) || !stat(v)?.isFile() || fs.lstatSync(v).size > 4 * 1024 ** 2) fail('env-file-unbound', name);
         envParts.push([name, v, fileHash(v)]);
@@ -455,13 +456,27 @@ const validIdentity = i => i && hex(i.key, 64) && hex(i.sha, 40) && hex(i.tree, 
 const storeDir = o => join(o.stateDir ?? o.env?.WE_DAEMON_SMOKE_STATE_DIR ?? join(homedir(), '.claude/daemon-self-sync-state'), 'smoke-shared');
 /** The caller supplies live tree resolution; unavailable evidence is always a miss. */
 export function readSharedPass(o) {
+  const fs = o.fs ?? FS; let fd;
   try {
-    const { identity: i, fs = FS, now = Date.now, passTtlMs, reuseHours, treeOf } = o; if (!validIdentity(i) || !Number.isFinite(passTtlMs) || !Number.isFinite(reuseHours)) return null;
-    const p = join(storeDir(o), `${i.key}.pass.json`), st = fs.lstatSync(p); if (!st.isFile() || st.size > 65536) return null;
-    const r = JSON.parse(fs.readFileSync(p, 'utf8')), age = now() - Date.parse(r.passedAt);
+    const { identity: i, now = Date.now, passTtlMs, reuseHours, treeOf } = o; if (!validIdentity(i) || !Number.isFinite(passTtlMs) || !Number.isFinite(reuseHours)) return null;
+    const p = join(storeDir(o), `${i.key}.pass.json`), before = fs.lstatSync(p); if (!before.isFile()) return null;
+    // A pathname may become a FIFO after lstat. Open without blocking or following
+    // links, then bind the type and size checks to the descriptor we actually read.
+    fd = fs.openSync(p, FS.constants.O_RDONLY | FS.constants.O_NOFOLLOW | FS.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino || !Number.isSafeInteger(st.size) || st.size < 0 || st.size > 65536) fail('record-invalid');
+    const bytes = Buffer.alloc(65537); let size = 0;
+    while (size < bytes.length) {
+      const n = fs.readSync(fd, bytes, size, bytes.length - size, null);
+      if (n === 0) break; size += n;
+    }
+    const after = fs.fstatSync(fd);
+    if (size > 65536 || size !== st.size || after.size !== st.size || after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs) fail('record-invalid');
+    const r = JSON.parse(bytes.subarray(0, size).toString('utf8')), age = now() - Date.parse(r.passedAt);
     return r.schema === 1 && r.key === i.key && hex(r.sha, 40) && r.tree === i.tree && treeOf(r.sha) === r.tree && validIdentity(r)
       && JSON.stringify(r.components) === JSON.stringify(i.components) && Number.isFinite(age) && age >= 0 && age < Math.min(passTtlMs, reuseHours * 3600000) ? r : null;
-  } catch (e) { if (e.code !== 'ENOENT') notice(o, 'smoke-shared-store-miss', { reason: 'record-unreadable-or-invalid' }); return null; }
+  } catch (e) { if (e.code !== 'ENOENT') notice(o, 'smoke-shared-store-miss', { reason: 'record-unreadable-or-invalid; run full smoke; inspect store' }); return null; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 function atomic(fs, p, value, sync = false) {
   const tmp = join(dirname(p), `.${p.split(sep).at(-1)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`); let fd;
@@ -481,7 +496,11 @@ export function publishSharedPass(o) {
         // Only empty abandoned lock directories are disposable. Never recursively
         // remove quarantined ownership evidence, even when its mtime is old.
         if (/^[a-f0-9]{64}\.lock\.stale-[a-f0-9]{8}$/.test(name) && st.isDirectory() && age >= 86400000) maybe(() => fs.rmdirSync(p));
-        if ((/^[a-f0-9]{64}\.pass\.json$/.test(name) && age >= 86400000) || (name.endsWith('.tmp') && age >= 3600000)) maybe(() => fs.rmSync(p, { recursive: true })); }
+        // Atomic pass temporaries are regular files owned by this user. Prepared
+        // lock directories and unrecognized names are evidence, never prune targets.
+        const ownedFile = st.isFile() && typeof process.getuid === 'function' && st.uid === process.getuid();
+        if (ownedFile && ((/^[a-f0-9]{64}\.pass\.json$/.test(name) && age >= 86400000)
+          || (/^\.[a-f0-9]{64}\.pass\.json\.[1-9][0-9]*\.[a-f0-9]{8}\.tmp$/.test(name) && age >= 3600000))) maybe(() => fs.unlinkSync(p)); }
     } catch { notice(o, 'smoke-shared-prune-deferred', { reason: 'prune-unreadable; operator should inspect store' }); }
     return true;
   } catch (e) { notice(o, 'smoke-shared-store-error', { reason: 'publish-or-prune-failed: run full smoke; inspect store permissions and disk' }); return false; }

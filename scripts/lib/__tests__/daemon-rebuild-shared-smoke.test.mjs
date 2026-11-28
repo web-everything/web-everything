@@ -641,6 +641,7 @@ describe('allowlist identity: env and credentials', () => {
     equal(empty, f.key({ refresh: { applied: false, before: {}, after: { [name]: '' } } }));
   });
   it('state-dir-location-equality and isolated equal-key proof', () => {
+    f.env.WE_DAEMON_STATE_DIR = base;
     const a = f.key(); for (const name of ['state-a', 'state-b']) { const dir = join(base, name); fs.mkdirSync(dir); f.env.WE_DAEMON_STATE_DIR = dir; equal(a, f.key()); }
     f.env.WE_DAEMON_STATE_DIR = f.root; equal(a, f.key());
     refusal('env-location-unbound', { tempDir: () => f.runningRoot });
@@ -651,6 +652,20 @@ describe('allowlist identity: env and credentials', () => {
     delete f.env[name]; if (name === 'HOME') expect(f.key()).toBeNull();
   });
   it('env location realpath must match the owner', () => { f.env.WE_SMOKE_LIVE_CLONE = f.candidatePath; refusal('env-location-unbound'); });
+  it('location presence separates check behavior while validated path aliases share identity', async () => {
+    for (const name of shared.SHARED_SMOKE_ENV_LOCATION) {
+      fs.rmSync(join(f.stateDir, 'smoke-shared'), { recursive: true, force: true });
+      f.env[name] = name === 'WE_SMOKE_LIVE_CLONE' ? f.root : base;
+      const present = f.key(), alias = join(base, name + '-alias');
+      fs.symlinkSync(f.env[name], alias); f.env[name] = alias; equal(present, f.key());
+      expect(publishSharedPass({ ...f.store(), result: pass(), canPublish })).toBe(true);
+      delete f.env[name]; different(present, f.key());
+      f.run.mockClear(); f.runEnvironment.mockClear();
+      await f.smoke();
+      expect(f.run).toHaveBeenCalledWith(expect.objectContaining({ reuseCode: false }));
+      expect(f.runEnvironment).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe('allowlist identity: preflight and Git evidence', () => {
@@ -812,6 +827,70 @@ describe('K4: role eligibility precedes identity and store IO', () => {
 describe('F1: durable pass-only store', () => {
   const publish = extra => publishSharedPass({ ...f.store(), result: pass(), canPublish, ...extra });
   const file = () => join(f.stateDir, 'smoke-shared', `${f.key().key}.pass.json`);
+  it('record replacement and concurrent growth miss with bounded descriptor reads and run full smoke', async () => {
+    for (const kind of ['fifo', 'growth', 'oversized']) {
+      expect(publish()).toBe(true);
+      const path = file(), descriptors = new Set(), closed = [], reads = [];
+      let grew = false;
+      if (kind === 'oversized') fs.writeFileSync(path, Buffer.alloc(65537));
+      const port = { ...f.fs,
+        openSync: (p, flags, ...args) => {
+          if (p === path && typeof flags === 'number') {
+            expect(flags & fs.constants.O_NONBLOCK).toBe(fs.constants.O_NONBLOCK);
+            expect(flags & fs.constants.O_NOFOLLOW).toBe(fs.constants.O_NOFOLLOW);
+            const fd = fs.openSync(p, flags, ...args); descriptors.add(fd); return fd;
+          }
+          return f.fs.openSync(p, flags, ...args);
+        },
+        fstatSync: fd => {
+          const st = fs.fstatSync(fd);
+          // Model a FIFO substituted between lstat and the nonblocking open.
+          return descriptors.has(fd) && kind === 'fifo' ? { ...st, isFile: () => false } : st;
+        },
+        readFileSync: (p, ...args) => {
+          if (p === path || descriptors.has(p)) throw new Error('unbounded record read');
+          return f.fs.readFileSync(p, ...args);
+        },
+        readSync: (fd, bytes, offset, length, position) => {
+          if (descriptors.has(fd)) {
+            reads.push(length);
+            if (kind === 'growth' && !grew) { grew = true; fs.appendFileSync(path, Buffer.alloc(65537)); }
+          }
+          return fs.readSync(fd, bytes, offset, length, position);
+        },
+        closeSync: fd => { if (descriptors.delete(fd)) closed.push(fd); return fs.closeSync(fd); },
+      };
+      expect(readSharedPass(f.store({ fs: port }))).toBeNull();
+      expect(closed.length).toBe(1); expect(descriptors.size).toBe(0);
+      if (kind === 'growth') { expect(grew).toBe(true); expect(reads.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(65537); }
+      else expect(reads).toEqual([]);
+      f.run.mockClear(); f.runEnvironment.mockClear();
+      await f.smoke({ fs: port });
+      expect(f.run).toHaveBeenCalledWith(expect.objectContaining({ reuseCode: false }));
+      expect(f.runEnvironment).not.toHaveBeenCalled();
+    }
+  });
+  it('pruning preserves unrecognized, foreign-owned and directory evidence and only unlinks owned generated files', () => {
+    expect(publish()).toBe(true);
+    const dir = dirname(file()), generated = `.${'d'.repeat(64)}.pass.json.123.12345678.tmp`;
+    const removable = write(join(dir, generated), 'partial');
+    const foreign = write(join(dir, generated.replace('.123.', '.456.')), 'foreign');
+    const unknown = write(join(dir, 'operator.tmp'), 'operator');
+    const nested = join(dir, 'unrecognized.tmp'), generatedDir = join(dir, generated.replace('.123.', '.789.'));
+    const passDir = join(dir, 'c'.repeat(64) + '.pass.json');
+    for (const p of [nested, generatedDir, passDir]) write(join(p, 'evidence'), 'keep');
+    for (const p of [removable, foreign, unknown, nested, generatedDir, passDir]) fs.utimesSync(p, 0, new Date(f.now() - 86400001));
+    const unlinked = [], recursivePrune = vi.fn(() => { throw new Error('recursive prune forbidden'); }), port = { ...f.fs,
+      lstatSync: p => { const st = f.fs.lstatSync(p); return p === foreign ? { ...st, isFile: () => true, uid: st.uid + 1 } : st; },
+      unlinkSync: p => { unlinked.push(p); return fs.unlinkSync(p); },
+      rmSync: recursivePrune,
+    };
+    expect(publish({ fs: port })).toBe(true);
+    expect(recursivePrune).not.toHaveBeenCalled();
+    expect(unlinked).toContain(removable); expect(fs.existsSync(removable)).toBe(false);
+    for (const p of [foreign, unknown]) expect(fs.readFileSync(p, 'utf8')).toBe(p === foreign ? 'foreign' : 'operator');
+    for (const p of [nested, generatedDir, passDir]) expect(fs.readFileSync(join(p, 'evidence'), 'utf8')).toBe('keep');
+  });
   it('round trips a digest-only record and uses the stricter TTL', () => {
     expect(publish()).toBe(true); const r = readSharedPass(f.store()); expect(r?.key).toBe(f.key().key);
     expect(Object.keys(r)).toEqual(['schema', 'key', 'sha', 'tree', 'passedAt', 'components', 'leader', 'timings']);
@@ -856,9 +935,9 @@ describe('F1: durable pass-only store', () => {
     const order = [], spyFs = { ...fs, fsyncSync: fd => { order.push('sync'); fs.fsyncSync(fd); },
       renameSync: (...args) => { order.push('rename'); fs.renameSync(...args); } };
     expect(publish({ fs: spyFs })).toBe(true); expect(order).toEqual(['sync', 'rename', 'sync']);
-    const dir = dirname(file()), oldPass = write(join(dir, 'e'.repeat(64) + '.pass.json'), '{}'), oldTmp = write(join(dir, '.old.tmp'), 'partial');
+    const dir = dirname(file()), oldPass = write(join(dir, 'e'.repeat(64) + '.pass.json'), '{}'), oldTmp = write(join(dir, `.${'e'.repeat(64)}.pass.json.123.12345678.tmp`), 'partial');
     const oldLock = join(dir, 'f'.repeat(64) + '.lock.stale-12345678'); fs.mkdirSync(oldLock);
-    const keep = write(join(dir, 'operator.txt'), 'keep'), fresh = write(join(dir, '.fresh.tmp'), 'fresh');
+    const keep = write(join(dir, 'operator.txt'), 'keep'), fresh = write(join(dir, `.${'e'.repeat(64)}.pass.json.123.87654321.tmp`), 'fresh');
     for (const p of [oldPass, oldTmp, oldLock, keep]) fs.utimesSync(p, 0, new Date(f.now() - 86400001));
     fs.utimesSync(fresh, 0, new Date(f.now())); publish();
     for (const p of [oldPass, oldTmp, oldLock]) expect(fs.existsSync(p)).toBe(false);
