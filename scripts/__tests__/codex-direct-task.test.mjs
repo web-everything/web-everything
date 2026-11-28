@@ -53,6 +53,8 @@ import {
   codexDirectTask,
 } from '../codex-direct-task.mjs';
 
+const CODEX_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../codex-direct-task.mjs');
+
 // Historical orchestration fixtures isolate the new independently tested self-review.
 beforeEach(() => vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'false'));
 afterEach(() => vi.unstubAllEnvs());
@@ -1621,7 +1623,7 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       syncBuiltinESMExports();`;
     try {
       const stdout = execFileSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-        'scripts/codex-direct-task.mjs', taskArg, `--dir=${dir}`, `--output-schema-file=${schemaFile}`,
+        CODEX_SCRIPT, taskArg, `--dir=${dir}`, `--output-schema-file=${schemaFile}`,
         '--json', '--no-stream', '--review'], { encoding: 'utf8' });
       const argv = JSON.parse(readFileSync(argvFile, 'utf8'));
       expect(argv.slice(argv.indexOf('--output-schema'), argv.indexOf('--output-schema') + 2)).toEqual(['--output-schema', resolve(schemaFile)]);
@@ -1662,7 +1664,7 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       syncBuiltinESMExports();`;
     try {
       const stdout = execFileSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-        'scripts/codex-direct-task.mjs', '--task=fixture', `--dir=${dir}`, '--json', '--no-stream', '--ephemeral', ...flags],
+        CODEX_SCRIPT, '--task=fixture', `--dir=${dir}`, '--json', '--no-stream', '--ephemeral', ...flags],
       { encoding: 'utf8', env: { ...process.env, WE_CODEX_MODEL_BY_TASK: '{}' } });
       const report = JSON.parse(stdout);
       expect(report.route).toMatchObject({ kind, model, effort, sources: { model: modelSource, effort: effortSource } });
@@ -1703,7 +1705,7 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       syncBuiltinESMExports();`;
     try {
       const run = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-        'scripts/codex-direct-task.mjs', '--task=fixture', `--dir=${dir}`, '--no-stream', '--ephemeral', '--gate=standards', ...flags],
+        CODEX_SCRIPT, '--task=fixture', `--dir=${dir}`, '--no-stream', '--ephemeral', '--gate=standards', ...flags],
       { encoding: 'utf8', env: { ...process.env, WE_CODEX_MODEL_BY_TASK: '{}', WE_BUILD_SELF_REVIEW_ENABLED: 'true' } });
       expect(run.status, run.stderr).toBe(status);
       if (status === 0) expect(run.stdout).toContain('gate (standards): PASS');
@@ -1716,7 +1718,7 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
   it.each([{ flags: [] }, { flags: ['--json'] }])('an unreadable foreground task file exits 1 with flags $flags and ignores the child-delay hook', ({ flags }) => {
     const dir = mkdtempSync(join(tmpdir(), 'we-direct-cli-unreadable-'));
     try {
-      const run = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs',
+      const run = spawnSync(process.execPath, [CODEX_SCRIPT,
         `--task-file=${join(dir, 'missing-task.txt')}`, ...flags], {
         encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
         env: { ...process.env, CODEX_DIRECT_TASK_TEST_CHILD_DELAY_MS: '10000' },
@@ -1855,7 +1857,7 @@ describe('detached jobs', () => {
         };
         syncBuiltinESMExports();`;
       const wait = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-        'scripts/codex-direct-task.mjs', 'wait', `--job=${record.id}`, '--wait=1000'], {
+        CODEX_SCRIPT, 'wait', `--job=${record.id}`, '--wait=1000'], {
         env: { ...process.env, CODEX_JOBS_DIR: jobsDir }, encoding: 'utf8', timeout: 4000,
       });
       expect(wait.status, wait.stderr).toBe(2);
@@ -1913,7 +1915,7 @@ describe('detached jobs', () => {
       process.kill = () => { process.stderr.write('unexpected PID probe\\n'); throw new Error('unexpected PID probe'); };
       syncBuiltinESMExports();`;
     const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-      'scripts/codex-direct-task.mjs', 'wait', '--job=blocked', maxMs === null ? '--max-ms' : `--max-ms=${maxMs}`], {
+      CODEX_SCRIPT, 'wait', '--job=blocked', maxMs === null ? '--max-ms' : `--max-ms=${maxMs}`], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -1926,7 +1928,7 @@ describe('detached jobs', () => {
   it.each(['250', '540000', '1080000', undefined, 'until-done'])('wait CLI accepts max-ms=%s and reports a completed job', maxMs => {
     const record = { id: 'accepted', pid: process.pid, status: 'done', exitCode: 0, resultPath: 'result.json' };
     writeJobRecord(record, { jobsDir });
-    const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait', '--job=accepted',
+    const child = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait', '--job=accepted',
       ...(maxMs === 'until-done' ? ['--until-done'] : maxMs === undefined ? [] : [`--max-ms=${maxMs}`])], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
@@ -1941,7 +1943,7 @@ describe('detached jobs', () => {
     'wait CLI accepts %s %s (short-call alias for agent callers) and reports a completed job', (idFlag, waitFlag) => {
     const record = { id: 'aliased', pid: process.pid, status: 'done', exitCode: 0, resultPath: 'result.json' };
     writeJobRecord(record, { jobsDir });
-    const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait', idFlag, waitFlag], {
+    const child = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait', idFlag, waitFlag], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024, env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
     expect(child.status, child.stderr).toBe(0);
@@ -1949,7 +1951,7 @@ describe('detached jobs', () => {
   });
 
   it('wait CLI rejects a --wait below 250 as a usage error like --max-ms', () => {
-    const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait', '--job=x', '--wait=20'], {
+    const child = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait', '--job=x', '--wait=20'], {
       encoding: 'utf8', timeout: 4000, env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
     expect(child.status).toBe(2);
@@ -1970,7 +1972,7 @@ describe('detached jobs', () => {
         return timer(callback, 0, ...args);
       };`;
     const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-      'scripts/codex-direct-task.mjs', 'wait', '--job=blocked', `--wait=${waitMs}`], {
+      CODEX_SCRIPT, 'wait', '--job=blocked', `--wait=${waitMs}`], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -2028,7 +2030,7 @@ describe('detached jobs', () => {
         return new Promise(() => {});
       };`;
     const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-      'scripts/codex-direct-task.mjs', 'wait', '--job=blocked', `--max-ms=${maxMs}`], {
+      CODEX_SCRIPT, 'wait', '--job=blocked', `--max-ms=${maxMs}`], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -2050,7 +2052,7 @@ describe('detached jobs', () => {
         return readFile(...args);
       };`;
     const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-      'scripts/codex-direct-task.mjs', 'wait', '--job=blocked', `--max-ms=${maxMs}`], {
+      CODEX_SCRIPT, 'wait', '--job=blocked', `--max-ms=${maxMs}`], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -2213,7 +2215,7 @@ describe('detached jobs', () => {
     child.unref = vi.fn();
     const spawnFn = vi.fn(() => { queueMicrotask(() => child.emit('spawn')); return child; });
     const job = await startDetachedJob({ args: ['--task=x', '--detach'], jobsDir, spawnFn, now: () => 0, random: () => 'nostart',
-      nodePath: 'node', scriptPath: 'scripts/codex-direct-task.mjs', env: {}, readStart: () => { throw new Error('no ps'); } });
+      nodePath: 'node', scriptPath: CODEX_SCRIPT, env: {}, readStart: () => { throw new Error('no ps'); } });
     expect(job.pidStart).toBeNull();
     expect(readJobRecord(job.id, { jobsDir })).toMatchObject({ pid: 321, pidStart: null, status: 'running' });
   });
@@ -2366,7 +2368,7 @@ describe('detached jobs', () => {
       resultPath: 'result.json', finishedAt: new Date(0).toISOString() };
     writeJobRecord(record, { jobsDir });
     for (let attempt = 0; attempt < 2; attempt++) {
-      const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait',
+      const child = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait',
         `--job=${record.id}`, '--max-ms=250'], {
         encoding: 'utf8', timeout: 5000, env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
       });
@@ -2416,7 +2418,7 @@ describe('detached jobs', () => {
         return result;
       };
     ` : '');
-    const child = spawnSync(process.execPath, ['--import', preload, 'scripts/codex-direct-task.mjs',
+    const child = spawnSync(process.execPath, ['--import', preload, CODEX_SCRIPT,
       `--job=${record.id}`], {
       encoding: 'utf8', timeout: 10000, env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -2599,12 +2601,12 @@ describe('detached jobs', () => {
   });
 
   it('documents usage errors, the default, the cap and the single deadline in --help and the header', () => {
-    const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--help'], {
+    const child = spawnSync(process.execPath, [CODEX_SCRIPT, '--help'], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
     });
     expect(child.error).toBeUndefined();
     expect(child.status, child.stderr).toBe(0);
-    for (const documentation of [child.stdout, readFileSync('scripts/codex-direct-task.mjs', 'utf8')]) {
+    for (const documentation of [child.stdout, readFileSync(CODEX_SCRIPT, 'utf8')]) {
       expect(documentation).toContain('Values below 250 or non-numeric values are usage errors (exit 2), before any job IO.');
       expect(documentation).toContain('Omitted defaults to 540000 ms; values above 540000 are clamped to 540000 ms.');
       expect(documentation).toContain('All IO shares that single requested deadline; no floor or additional grace.');
@@ -2834,7 +2836,7 @@ describe('detached jobs', () => {
     const args = ['--task=literal $(no-shell)', detachFlag, '--dir=checkout'];
     const readStart = vi.fn(() => 'Fri Oct 23 20:10:13 2026');
     const job = await startDetachedJob({ args, jobsDir, spawnFn, now: () => 0, random: () => 'random',
-      nodePath: 'node', scriptPath: 'scripts/codex-direct-task.mjs', env: {}, readStart });
+      nodePath: 'node', scriptPath: CODEX_SCRIPT, env: {}, readStart });
     expect(readStart).toHaveBeenCalledWith(321);
     expect(job).toEqual({ id: '0-random', pid: 321, pidStart: 'Fri Oct 23 20:10:13 2026', status: 'running', startedAt: new Date(0).toISOString(),
       resultPath: join(jobsDir, '0-random.result.json'), exitCode: null, recordPath: join(jobsDir, '0-random.json'),
@@ -2842,7 +2844,7 @@ describe('detached jobs', () => {
     const { recordPath, ...record } = job;
     expect(readJobRecord(job.id, { jobsDir })).toEqual(record);
     expect(child.unref).toHaveBeenCalledOnce();
-    expect(spawnFn).toHaveBeenCalledWith('node', ['scripts/codex-direct-task.mjs', args[0], args[2], '--json', '--no-stream', '--job=0-random'],
+    expect(spawnFn).toHaveBeenCalledWith('node', [CODEX_SCRIPT, args[0], args[2], '--json', '--no-stream', '--job=0-random'],
       { detached: true, stdio: ['ignore', expect.any(Number), expect.any(Number)], env: { CODEX_JOBS_DIR: jobsDir } });
     const spawnOptions = spawnFn.mock.calls[0][2];
     expect(spawnOptions.detached).toBe(true);
@@ -2883,6 +2885,7 @@ describe('detached jobs', () => {
       import { EventEmitter } from 'node:events';
       import { join } from 'node:path';
       import { writeFileSync, mkdirSync } from 'node:fs';
+      process.chdir(process.env.CODEX_JOBS_DIR);
       const spawn = cp.spawn;
       const execFileSync = cp.execFileSync;
       const installScript = 'console.log("added 1 package"); console.error("installer diagnostic");'
@@ -2924,7 +2927,10 @@ describe('detached jobs', () => {
       taskFromFile ? `--task-file=${taskFile}` : `--task=${task}`, ...(install ? [`--repo-root=${jobsDir}`] : [`--dir=${jobsDir}`]),
       '--gate=none', '--no-self-review', `--log=${logFile}`, ...flags], {
       cwd: jobsDir, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
-      env: { ...process.env, CODEX_JOBS_DIR: jobsDir, LANE_POOL_ROOT: join(jobsDir, 'pool'), WE_BUILD_SANDBOX_PREFLIGHT: 'enforce', NODE_OPTIONS: `--import=${preload}` },
+      env: { ...process.env, HOME: jobsDir, CODEX_HOME: join(jobsDir, 'codex-home'),
+        WE_PLATFORM_PREFERENCES_FILE: join(jobsDir, 'platform-preferences.json'),
+        WE_COORDINATION_ROOT: join(jobsDir, 'coordination'),
+        CODEX_JOBS_DIR: jobsDir, LANE_POOL_ROOT: join(jobsDir, 'pool'), WE_BUILD_SANDBOX_PREFLIGHT: 'enforce', NODE_OPTIONS: `--import=${preload}` },
     });
     expect(launcher.error).toBeUndefined();
     expect(launcher.status, launcher.stderr).toBe(0);
@@ -3029,7 +3035,7 @@ describe('detached jobs', () => {
         };
         syncBuiltinESMExports();
       `);
-      const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+      const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach',
         `--repo-root=${jobsDir}`, '--task=fixture', '--gate=none', '--no-self-review'], {
         encoding: 'utf8', timeout: 10000,
         env: { ...process.env, CODEX_JOBS_DIR: jobsDir, NODE_OPTIONS: `--import=${preload}` },
@@ -3105,7 +3111,7 @@ describe('detached jobs', () => {
         };
         syncBuiltinESMExports();
       `);
-      const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+      const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach',
         `--dir=${jobsDir}`, '--task=fixture', `--gate=${mode}`, '--no-self-review'], {
         encoding: 'utf8', timeout: 10000,
         env: { ...process.env, CODEX_JOBS_DIR: jobsDir, NODE_OPTIONS: `--import=${preload}` },
@@ -3141,7 +3147,7 @@ describe('detached jobs', () => {
     let job;
     try {
       const started = performance.now();
-      const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+      const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach',
         `--task-file=${join(jobsDir, 'nonexistent-task.txt')}`], { ...options, timeout: 4000 });
       const elapsed = performance.now() - started;
       expect(launcher.error).toBeUndefined();
@@ -3154,7 +3160,7 @@ describe('detached jobs', () => {
       expect(running).toMatchObject({ status: 'running', exitCode: null });
       expect(running).toMatchObject({ taskFile: join(jobsDir, 'nonexistent-task.txt'), taskSha256: null, taskHead: null });
       expect(() => process.kill(running.pid, 0)).not.toThrow();
-      const waiter = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait',
+      const waiter = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait',
         `--job=${job.id}`, '--max-ms=20000'], { ...options, timeout: 25000 });
       expect(waiter.error).toBeUndefined();
       expect(waiter.status, waiter.stderr).toBe(1);
@@ -3217,7 +3223,7 @@ describe('detached jobs', () => {
         if (signal === 'SIGTERM') setImmediate(() => writeFileSync(${JSON.stringify(ready)}, 'ready'));
       });
     `);
-    const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach', '--task=fixture'], {
+    const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach', '--task=fixture'], {
       encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir, CODEX_DIRECT_TASK_TEST_CHILD_DELAY_MS: '10000',
         NODE_OPTIONS: `--import=${preload}` },
@@ -3284,7 +3290,7 @@ describe('detached jobs', () => {
     let job;
     let wrapperPid;
     try {
-      const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+      const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach',
         `--dir=${jobsDir}`, '--task=fixture', '--gate=none', '--no-self-review', '--no-stream'], options);
       expect(launcher.error).toBeUndefined();
       expect(launcher.status, launcher.stderr).toBe(0);
@@ -3388,7 +3394,7 @@ describe('detached jobs', () => {
         return child;
       };
       syncBuiltinESMExports();
-      const script = resolve('scripts/codex-direct-task.mjs');
+      const script = ${JSON.stringify(CODEX_SCRIPT)};
       writeFileSync(join(process.env.CODEX_JOBS_DIR, 'cli-job.json'), JSON.stringify({
         id: 'cli-job', pid: process.pid, status: 'running', startedAt: new Date().toISOString(),
         resultPath: 'cli-result.json', exitCode: null,

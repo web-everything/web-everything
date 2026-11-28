@@ -316,20 +316,25 @@ describe('launcher sandbox boundary', () => {
 
 it('stale reclaim EPERM prevents command and green verdict', async () => {
   const { root, dir } = fixture(); fs.mkdirSync(root, { recursive: true });
-  const then = Date.parse('2020-01-01T00:00:00Z');
-  reserve(root, admission.slotPath(0), 'old', then, new Date(then).toISOString(), null);
-  expect(readLockEntry(root, admission.slotPath(0))).toMatchObject({ owner: 'old' });
-  const before = fs.readFileSync(join(lockDirFor(root, admission.slotPath(0)), 'lock.json'), 'utf8');
-  const reclaim = vi.fn((source, destination) => {
-    if (source === lockDirFor(root, admission.slotPath(0))) throw error('EPERM');
-    return fs.renameSync(source, destination);
-  });
-  const exec = vi.fn(); const verdict = vi.fn();
-  const policy = { settings: { ...admission.ADMISSION_POLICY_STANDARD, cap: 1, fastSlots: 0, priority: { mode: 'off' } }, sources: {}, ignored: [], invalid: [] };
-  await expect(admission.runUnderAdmission({ lockRoot: root, cap: 1, owner: 'new', lane: 'fixture-lane', cwd: dir, repo: dir,
-    fsDeps: { rename: reclaim }, kind: 'FULL', command: ['node', 'fixture'], exec, log: () => {}, env: { LANE_POOL_ROOT: join(dir, 'pool'), HOME: dir }, policy,
-    now: () => then + 120 * 60_000, sleep: vi.fn(), hostAdmission: () => ({ admitted: true }) }).then(value => { if (value.exitCode === 0) verdict('green'); return value; })).rejects.toMatchObject({ code: 'EPERM' });
-  expect(reclaim).toHaveBeenCalledWith(lockDirFor(root, admission.slotPath(0)), expect.any(String));
-  expect(exec).not.toHaveBeenCalled(); expect(verdict).not.toHaveBeenCalled();
-  expect(fs.readFileSync(join(lockDirFor(root, admission.slotPath(0)), 'lock.json'), 'utf8')).toBe(before);
+  // Defaults reached by admission must resolve against the fixture, even when the
+  // runner was launched inside a live checkout.
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+  try {
+    const then = Date.parse('2020-01-01T00:00:00Z');
+    reserve(root, admission.slotPath(0), 'old', then, new Date(then).toISOString(), null);
+    expect(readLockEntry(root, admission.slotPath(0))).toMatchObject({ owner: 'old' });
+    const before = fs.readFileSync(join(lockDirFor(root, admission.slotPath(0)), 'lock.json'), 'utf8');
+    const reclaim = vi.fn((source, destination) => {
+      if (source === lockDirFor(root, admission.slotPath(0))) throw error('EPERM');
+      return fs.renameSync(source, destination);
+    });
+    const exec = vi.fn(); const verdict = vi.fn();
+    const policy = { settings: { ...admission.ADMISSION_POLICY_STANDARD, cap: 1, fastSlots: 0, priority: { mode: 'off' } }, sources: {}, ignored: [], invalid: [] };
+    await expect(admission.runUnderAdmission({ lockRoot: root, cap: 1, owner: 'new', lane: 'fixture-lane', cwd: dir, repo: dir,
+      fsDeps: { rename: reclaim }, kind: 'FULL', command: ['node', 'fixture'], exec, log: () => {}, env: { LANE_POOL_ROOT: join(dir, 'pool'), HOME: dir }, policy,
+      now: () => then + 120 * 60_000, sleep: vi.fn(), hostAdmission: () => ({ admitted: true }) }).then(value => { if (value.exitCode === 0) verdict('green'); return value; })).rejects.toMatchObject({ code: 'EPERM' });
+    expect(reclaim).toHaveBeenCalledWith(lockDirFor(root, admission.slotPath(0)), expect.any(String));
+    expect(exec).not.toHaveBeenCalled(); expect(verdict).not.toHaveBeenCalled();
+    expect(fs.readFileSync(join(lockDirFor(root, admission.slotPath(0)), 'lock.json'), 'utf8')).toBe(before);
+  } finally { cwd.mockRestore(); }
 });
