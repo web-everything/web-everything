@@ -1,7 +1,7 @@
 [
   {
     "file": "scripts/conveyor/head-commit-date.mjs",
-    "reason": "implicit-repo placeholder, prep Spec 1"
+    "reason": "The shared exact-head reader supports callers that intentionally use gh's current repository context; its REST placeholder is used only when no explicit repository was supplied."
   },
   {
     "file": "scripts/operations/urgent-verify-marker.mjs",

@@ -4,7 +4,8 @@
  * #5759 (red-team break sent back, then review:human cleared).
  */
 import { readFileSync } from 'node:fs';
-import { resolve as resolvePath } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 
 // The live bot logins (REST form) are trusted automation; set before the authorship module reads them at import.
@@ -17,6 +18,7 @@ import {
 import { parseOperationArgv } from '../cli-adapter.mjs';
 import { prSweepOperation, PR_SWEEP_OP } from '../pr-sweep.mjs';
 import { createPrSweepReader, parseDrainSkips, parseLiveJobs, resolveStalledAfter, LIST_LIMIT } from '../pr-sweep-io.mjs';
+import * as headCommitEvidence from '../../conveyor/head-commit-date.mjs';
 import { redTeamGateMarker } from '../../lib/red-team-gate.mjs';
 import { NO_ASK_NOTE_KINDS } from '../../lib/pr-comment-policy.mjs';
 import { buildOperatorRulingComment, mandatoryReferralReviewer, normalizeFinding, referralFindingKey, renderReferralRecord } from '../../lib/jury-core.mjs';
@@ -581,16 +583,24 @@ describe('io helpers', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
   it.each(['comments', 'events', 'commits'])('failed PR detail reads report unreadable and preserve other PRs: %s', (endpoint) => {
+    // Commit evidence now comes from the exact-head reader, not `gh pr view --json commits`.
+    // Inject an exceptional reader failure here; the direct-head tests above cover its null-date fallback.
+    const headRead = vi.spyOn(headCommitEvidence, 'readHeadCommitDate').mockImplementation(({ number }) => {
+      if (endpoint === 'commits' && number === 1) throw new Error('commits failed\nextra');
+      return '2026-10-21T01:00:00Z';
+    });
     const run = (_file, args) => {
       if (args[1] === 'list') return JSON.stringify([{ number: 1, state: 'OPEN' }, { number: 2, state: 'OPEN' }]);
-      const fails = endpoint === 'commits' ? args[1] === 'view' && args[2] === '1'
-        : args[0] === 'api' && args[3].includes(`/issues/1/${endpoint}?`);
+      const fails = args[0] === 'api' && args[3].includes(`/issues/1/${endpoint}?`);
       if (fails) throw new Error(`${endpoint} failed\nextra`);
-      return args[0] === 'api' ? '[[]]' : '{"commits":[]}';
+      return '[[]]';
     };
-    const out = createPrSweepReader({ run, ps: () => '', readText: () => '', settings: () => ({}) })({ repo: REPO });
-    expect(out.unreadable).toEqual([`${REPO}#1: ${endpoint} failed`]);
-    expect(out.prs.map((p) => p.number)).toEqual([2]);
+    try {
+      const out = createPrSweepReader({ run, ps: () => '', readText: () => '', now: () => NOW,
+        settings: () => ({}), lapseContext: () => ({ rows: [], config: {} }) })({ repo: REPO });
+      expect(out.unreadable).toEqual([`${REPO}#1: ${endpoint} failed`]);
+      expect(out.prs.map((p) => p.number)).toEqual([2]);
+    } finally { headRead.mockRestore(); }
   });
   it('parses the latest drain skip row', () => {
     const log = 'x\nmerge-ai-prs · skip-reasons: [{"num":1,"repo":"a/b","kind":"k","reason":"old"}]\nmerge-ai-prs · skip-reasons: [{"num":5771,"repo":"web-everything/web-everything","kind":"red-team-pending","reason":"r"}]\nnoise';
@@ -632,7 +642,7 @@ describe('io helpers', () => {
     expect(rd({ repo: REPO }).unreadable.join()).toMatch(/hit the 1000 cap/);
   });
   it('the default reader goes through plain gh and never the throttled wrapper (which writes lock + log files)', () => {
-    const src = readFileSync(resolvePath(process.cwd(), 'scripts/operations/pr-sweep-io.mjs'), 'utf8');
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../pr-sweep-io.mjs'), 'utf8');
     expect(src).not.toMatch(/gh-throttle|Throttled/);
   });
   it('the reader reports an unreadable repo instead of dropping it', () => {
