@@ -689,10 +689,12 @@ jobs:
         run: sh scripts/ci/fetch-main-history.sh
 
       - name: Check soak scope safeguards (Node builtins only)
+        shell: bash
         run: node scripts/conveyor/soak/soak-scope.mjs --self-test
 
       - name: Does this PR touch daemon code?
         id: scope
+        shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

@@ -114,6 +114,23 @@ if (result.error || result.signal) process.exit(93); process.exit(result.status)
     catch (error) { if (error.code === 'ENOENT') return []; throw error; } };
   return { ...result, output: readFileSync(join(root, 'output'), 'utf8').trim(), git: log('git-calls'), timeout: log('timeout-calls') };
 }
+function assertSelfTestWiring(scopeJob, source = selectorSource) {
+  const scopeStep = scopeJob.steps.find(step => step.id === 'scope');
+  const index = scopeJob.steps.findIndex(step => step.run === 'node scripts/conveyor/soak/soak-scope.mjs --self-test');
+  expect(index).toBeGreaterThan(-1); expect(index).toBeLessThan(scopeJob.steps.indexOf(scopeStep));
+  const step = scopeJob.steps[index];
+  expect(step).not.toHaveProperty('if');
+  expect(step).not.toHaveProperty('continue-on-error');
+  const root = fixture();
+  write(root, 'scripts/conveyor/soak/soak-scope.mjs', source);
+  const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+    cwd: root, env: isolatedEnv(root), encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
+  });
+  expect(result.error).toBeUndefined(); expect(result.signal).toBeNull();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toBe('soak-scope safeguards passed\n');
+}
+
 describe('bounded contribution workflow', () => {
   it.each(['merge_group', 'pull_request'])('%s validates only the active SHA pair and uses the exact raw diff argv', event => {
     const result = runScope({ event });
@@ -164,7 +181,14 @@ describe('bounded contribution workflow', () => {
     const result = runScope({ event, fail: 'diff' }); expect(result.output).toBe(ALL); expect(result.git).toEqual([]);
   });
   it('runs the dependency-free selector self-test before scope', () => {
-    const index = scopeJob.steps.findIndex(step => step.run === 'node scripts/conveyor/soak/soak-scope.mjs --self-test');
-    expect(index).toBeGreaterThan(-1); expect(index).toBeLessThan(scopeJob.steps.indexOf(scopeStep));
+    assertSelfTestWiring(scopeJob);
+  });
+  it.each([['if', false], ['continue-on-error', true]])('mutation control: self-test step with %s makes wiring assertion red', (key, value) => {
+    const job = structuredClone(scopeJob);
+    job.steps.find(step => step.run === 'node scripts/conveyor/soak/soak-scope.mjs --self-test')[key] = value;
+    expect(() => assertSelfTestWiring(job)).toThrow(key);
+  });
+  it('mutation control: non-zero self-test exit makes wiring assertion red', () => {
+    expect(() => assertSelfTestWiring(scopeJob, 'process.exit(23);\n')).toThrow(/expected.*23.*0/);
   });
 });
