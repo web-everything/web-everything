@@ -28,11 +28,18 @@ describe('ci.yml shallow checkouts with blobless main history', () => {
     expect(checkouts[0].with['fetch-depth']).toBe(50);
   });
 
-  it('every depth-50 checkout immediately fetches blobless main in the checkout directory', () => {
+  it('every depth-50 checkout fetches blobless main in the checkout directory, after the independent soak guard', () => {
     for (const [name, job] of Object.entries(jobs)) {
       for (const [index, step] of (job.steps ?? []).entries()) {
         if (!step.uses?.startsWith('actions/checkout@') || step.with?.['fetch-depth'] !== 50) continue;
-        const next = job.steps[index + 1];
+        const afterCheckout = job.steps[index + 1];
+        if (name === 'daemon-soak-scope') {
+          expect(afterCheckout.id).toBe('scope');
+          expect(afterCheckout.shell).toBe('bash');
+          expect(afterCheckout).not.toHaveProperty('if');
+          expect(afterCheckout).not.toHaveProperty('continue-on-error');
+        }
+        const next = job.steps[index + (name === 'daemon-soak-scope' ? 2 : 1)];
         if (name === 'changes') {
           expect(job.steps.some((s) => s.name === 'Fetch main history (blobless)')).toBe(false);
           expect(next.run).toContain(`if ${fetchMain}; then`);

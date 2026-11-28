@@ -17,6 +17,14 @@ consumers and repository enumeration. Text searches alone cannot establish inert
 The legacy daemon grep remains an independent OR, including the anchored review-job
 path. Pull requests defer soak execution to the merge queue; main pushes and manual
 dispatches run all eight shards. The replay gate continues to consume the legacy pattern.
+The workflow extracts legacy paths directly from its bounded NUL-framed raw diff
+using shell builtins, independently of the head selector's `--paths` output.
+Changes under `scripts/conveyor/soak/` or `.github/`, or to
+`scripts/lib/daemon-soak-scope.mjs`, force all shards before running any checkout
+code, including the selector self-test and history-fetch helper. Missing shallow
+history, malformed framing, excess records and tool errors also force all shards.
+Narrowing requires the inline self-test before the selector; the unconditional
+self-test after scope also covers full runs.
 
 CI validates the active event's two 40-hex SHAs, then bounds `merge-base --all` to
 10 seconds and 1,024 bytes, requiring exactly one 40-hex line. Its single raw NUL

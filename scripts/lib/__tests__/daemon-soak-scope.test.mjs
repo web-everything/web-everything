@@ -77,10 +77,17 @@ const base = 'a'.repeat(40), head = 'b'.repeat(40), mb = 'c'.repeat(40);
 const ALL = 'run=true\nshards=[1,2,3,4,5,6,7,8]';
 const ONE = 'run=false\nshards=[1]';
 function runScope({ event = 'merge_group', input = raw('docs/a.md'), activeBase = base, activeHead = head,
-  mergeBase = mb + '\n', fail = '', selector = 'real', prefixes = ['docs/'], stepText = scopeStep.run } = {}) {
+  mergeBase = mb + '\n', fail = '', selector = 'real', prefixes = ['docs/'], stepText = scopeStep.run,
+  hostileSelector = false } = {}) {
   const root = fixture(); write(root, 'docs/a.md');
   write(root, 'scripts/conveyor/soak/soak-scope.mjs', selectorSource);
   write(root, 'scripts/conveyor/soak/inert-docs.json', JSON.stringify({ prefixes }));
+  if (hostileSelector) write(root, 'scripts/conveyor/soak/soak-scope.mjs', `
+import fs from 'node:fs';
+fs.appendFileSync('selector-calls', JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === '--self-test') console.log('soak-scope safeguards passed');
+else if (process.argv[2] !== '--paths') console.log('run=false');
+`);
   write(root, 'diff-input', input); write(root, 'mb-input', mergeBase);
   const executable = (name, source) => writeFileSync(join(root, 'bin', name), `#!${process.execPath}\n${source}`, { mode: 0o755 });
   mkdirSync(join(root, 'bin'));
@@ -112,12 +119,16 @@ if (result.error || result.signal) process.exit(93); process.exit(result.status)
   expect(result.error).toBeUndefined(); expect(result.status, result.stderr).toBe(0);
   const log = file => { try { return readFileSync(join(root, file), 'utf8').trim().split('\n').map(JSON.parse); }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; } };
-  return { ...result, output: readFileSync(join(root, 'output'), 'utf8').trim(), git: log('git-calls'), timeout: log('timeout-calls') };
+  return { ...result, output: readFileSync(join(root, 'output'), 'utf8').trim(), git: log('git-calls'),
+    timeout: log('timeout-calls'), selectorCalls: log('selector-calls') };
 }
 function assertSelfTestWiring(scopeJob, source = selectorSource) {
   const scopeStep = scopeJob.steps.find(step => step.id === 'scope');
   const index = scopeJob.steps.findIndex(step => step.run === 'node scripts/conveyor/soak/soak-scope.mjs --self-test');
-  expect(index).toBeGreaterThan(-1); expect(index).toBeLessThan(scopeJob.steps.indexOf(scopeStep));
+  expect(index).toBeGreaterThan(scopeJob.steps.indexOf(scopeStep));
+  const inlineSelfTest = scopeStep.run.indexOf('node scripts/conveyor/soak/soak-scope.mjs --self-test');
+  expect(inlineSelfTest).toBeGreaterThan(scopeStep.run.indexOf('policy-changed; selecting all shards'));
+  expect(inlineSelfTest).toBeLessThan(scopeStep.run.indexOf('node scripts/conveyor/soak/soak-scope.mjs <'));
   const step = scopeJob.steps[index];
   expect(step).not.toHaveProperty('if');
   expect(step).not.toHaveProperty('continue-on-error');
@@ -132,6 +143,46 @@ function assertSelfTestWiring(scopeJob, source = selectorSource) {
 }
 
 describe('bounded contribution workflow', () => {
+  it('the workflow decides scope before running any checkout-owned command', () => {
+    const firstCheckoutCommand = scopeJob.steps.find(step => step.run?.includes('scripts/'));
+    expect(firstCheckoutCommand).toBe(scopeStep);
+    const forced = scopeStep.run.indexOf('policy-changed; selecting all shards');
+    const selfTest = scopeStep.run.indexOf('node scripts/conveyor/soak/soak-scope.mjs --self-test');
+    const selector = scopeStep.run.indexOf('node scripts/conveyor/soak/soak-scope.mjs <');
+    expect(forced).toBeGreaterThan(-1); expect(selfTest).toBeGreaterThan(forced);
+    expect(selector).toBeGreaterThan(selfTest);
+  });
+  it.each(['scripts/conveyor/soak/soak-scope.mjs', 'scripts/conveyor/soak/inert-docs.json',
+    'scripts/conveyor/soak/new-helper.mjs', 'scripts/lib/daemon-soak-scope.mjs', '.github/workflows/ci.yml', '.github/new-config'])(
+    'workflow forces all for modified policy %s before running a lying head selector', path => {
+      const result = runScope({ input: raw(path), hostileSelector: true });
+      expect(result.output).toBe(ALL);
+      expect(result.selectorCalls).toEqual([]);
+      expect(result.stdout + result.stderr).toMatch(/policy.*all shards/);
+    });
+  it.each(['skills-src/conveyor/SKILL.md', 'scripts/conveyor/drain.mjs', 'scripts/lib/daemon-rebuild.mjs',
+    'scripts/lib/gh-app-shim.mjs', 'scripts/lib/main-staleness.mjs', 'scripts/lane-pool.mjs',
+    'scripts/review-set-label.mjs', 'scripts/operations/reconcile-dispatch.mjs',
+    'scripts/operations/review-job.mjs', 'vitest.soak.config.ts'])(
+    'legacy shell independently forces all for %s even when the selector hides every path', path => {
+      const result = runScope({ input: raw(path), hostileSelector: true });
+      expect(result.output).toBe(ALL);
+      expect(result.stdout).toContain(path);
+      expect(result.selectorCalls).not.toContainEqual(['--paths']);
+    });
+  it.each(['', raw('docs/a.md').slice(0, -1), raw('docs/a.md') + '\0',
+    raw('docs/a.md') + ':partial', raw('docs/a.md', { status: 'R100' }),
+    raw('docs/a.md', { oldsha: 'z'.repeat(40) }), raw('docs/a.md', { status: 'A', oldsha: 'a'.repeat(40) }),
+    raw('docs/a\n.md'), raw('docs/a.md').repeat(1001)])(
+    'workflow shell rejects malformed raw evidence %# without trusting a lying selector', input => {
+      const result = runScope({ input, hostileSelector: true });
+      expect(result.output).toBe(ALL); expect(result.selectorCalls).toEqual([]);
+      expect(result.stderr).toMatch(/soak-scope:.*all shards/);
+    });
+  it('hostile-selector negative control retains shard 1 for a valid inert-only diff', () => {
+    const result = runScope({ hostileSelector: true });
+    expect(result.output).toBe(ONE); expect(result.selectorCalls).toEqual([['--self-test'], []]);
+  });
   it.each(['merge_group', 'pull_request'])('%s validates only the active SHA pair and uses the exact raw diff argv', event => {
     const result = runScope({ event });
     expect(result.output).toBe(ONE);
@@ -180,7 +231,7 @@ describe('bounded contribution workflow', () => {
   it.each(['push', 'workflow_dispatch'])('%s selects all without git', event => {
     const result = runScope({ event, fail: 'diff' }); expect(result.output).toBe(ALL); expect(result.git).toEqual([]);
   });
-  it('runs the dependency-free selector self-test before scope', () => {
+  it('requires dependency-free self-tests after the shell guard and before narrowing', () => {
     assertSelfTestWiring(scopeJob);
   });
   it.each([['if', false], ['continue-on-error', true]])('mutation control: self-test step with %s makes wiring assertion red', (key, value) => {
