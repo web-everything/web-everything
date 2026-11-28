@@ -35,6 +35,10 @@ GitHub credential/binary keys and personal-auth routing overrides, and place hom
 configuration and state directories in a private temporary root. Restore the caller's
 environment and remove that root after the scenario. Normal daemon execution does
 not enter this harness boundary. Explicitly injected readers retain their identity.
+Preserve `WE_HERMETIC_VIOLATIONS_DIR` and test attribution across that boundary so
+caught child shim refusals remain visible to the parent's `afterEach` enforcement.
+The contribution-base Git exemption pins both the two-site count and the reviewed
+`merge-base --all` / `archive --format=tar` commands; replacing them with pushes must fail.
 
 The child regression copies tracked runtime bytes into a local Git fixture and
 instruments the real `red-team-skip-never-settles` scenario to observe its environment

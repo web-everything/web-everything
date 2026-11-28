@@ -321,10 +321,14 @@ export function soakScopeRun({ root = DEFAULT_ROOT, changed, baseRoot, limits } 
 // that tree executes. Bounded local Git/tar failures request the full soak at the CLI boundary.
 function withBaseTree(root, base, head, action) {
   if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head)) throw Error('invalid-base-or-head');
-  const options = { cwd: root, encoding: 'utf8', timeout: 20_000, maxBuffer: 128 * 1024 * 1024 };
-  const mergeBase = execFileSync('git', ['merge-base', '--all', base, head], options).trim();
+  // Literal options let command pins prove argv execution without an unknown shell override.
+  const mergeBase = execFileSync('git', ['merge-base', '--all', base, head], {
+    cwd: root, encoding: 'utf8', timeout: 20_000, maxBuffer: 128 * 1024 * 1024,
+  }).trim();
   if (!/^[a-f0-9]{40}$/i.test(mergeBase)) throw Error('ambiguous-merge-base');
-  const archive = execFileSync('git', ['archive', '--format=tar', mergeBase], { ...options, encoding: 'buffer' });
+  const archive = execFileSync('git', ['archive', '--format=tar', mergeBase], {
+    cwd: root, encoding: 'buffer', timeout: 20_000, maxBuffer: 128 * 1024 * 1024,
+  });
   const directory = mkdtempSync(join(tmpdir(), 'soak-scope-base-'));
   try {
     const extracted = spawnSync('tar', ['-xf', '-', '-C', directory], {

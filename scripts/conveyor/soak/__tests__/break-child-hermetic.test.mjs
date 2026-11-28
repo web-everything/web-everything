@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { LIVE_GITHUB_ENV_KEYS } from '../../../lib/hermetic-tests.mjs';
+import { LIVE_GITHUB_ENV_KEYS, fakeGhScript, parseViolationLog } from '../../../lib/hermetic-tests.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const BREAK = 'red-team-skip-never-settles';
@@ -85,6 +85,30 @@ globalThis.Date = class extends NativeDate {
   });
   return { root, sourceRoot, write, run, revision, sentinel, hostile };
 }
+
+it('caught forbidden child access retains the parent violation log and test attribution', () => {
+  const f = fixture();
+  const scenarioPath = `scripts/conveyor/soak/breaks/${BREAK}.mjs`;
+  const scenario = readFileSync(join(f.sourceRoot, scenarioPath), 'utf8');
+  const needle = "const { createReviewJobIo, runReviewJob } = await load('scripts/operations/review-job.mjs');";
+  expect(scenario).toContain(needle);
+  f.write(scenarioPath, scenario.replace(needle, `${needle}
+      try { (await import('node:child_process')).execFileSync('gh', ['api', 'user'], { stdio: 'pipe' }); } catch {}
+  `));
+  writeFileSync(join(f.root, 'bin/gh'), fakeGhScript(), { mode: 0o755 });
+  const violationsDir = join(f.root, 'parent-violations');
+  mkdirSync(violationsDir);
+  const result = f.run(['scripts/conveyor/soak/run.mjs', 'break', BREAK], {
+    WE_HERMETIC_VIOLATIONS_DIR: violationsDir, WE_HERMETIC_TEST_ID: 'caught-child-access',
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const log = join(violationsDir, 'violations.tsv');
+  expect(existsSync(log), 'caught refusals must remain visible to parent afterEach enforcement').toBe(true);
+  expect(parseViolationLog(readFileSync(log, 'utf8'))).toEqual([
+    { testId: 'caught-child-access', kind: 'gh', target: 'gh api user' },
+  ]);
+}, 90_000);
 
 it('break-child-no-live-gh-red-green: direct CLI sets both markers before the real scenario/default', () => {
   const f = fixture();

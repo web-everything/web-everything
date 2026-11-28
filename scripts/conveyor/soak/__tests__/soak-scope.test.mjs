@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 import { computeSoakClosure, soakScopeRun } from '../soak-scope.mjs';
+import { findRawPushes } from '../../../lib/push-gate-lint.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(THIS_FILE), '../../../..');
@@ -26,6 +27,19 @@ const RUNTIME_FILES = [
   ['src', '_data', 'backlog.js'].join('/'),
 ];
 const temporaryRoots = [];
+
+it('soak scope exemption admits reviewed commands and refuses two count-preserving raw pushes', () => {
+  const file = 'scripts/conveyor/soak/soak-scope.mjs';
+  const entry = JSON.parse(readFileSync(join(ROOT, 'scripts/push-gate-allowlist.json'), 'utf8')).entries[file];
+  const source = readFileSync(CLI, 'utf8');
+  expect(entry.sites).toBe(2);
+  expect(findRawPushes(source, file, entry.commands)).toHaveLength(entry.sites);
+  const pushes = source.replace("['merge-base', '--all', base, head]", "['push', base, head]")
+    .replace("['archive', '--format=tar', mergeBase]", "['push', mergeBase]");
+  expect(pushes).not.toBe(source);
+  expect(findRawPushes(pushes, file)).toHaveLength(entry.sites);
+  expect(() => findRawPushes(pushes, file, entry.commands)).toThrow(/command.*not pinned/);
+});
 
 describe('real contribution diff and base-tree coverage', () => {
   function realDiff(change) {

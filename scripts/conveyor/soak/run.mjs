@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { LIVE_GITHUB_ENV_KEYS } from '../../lib/hermetic-tests.mjs';
+import { LIVE_GITHUB_ENV_KEYS, VIOLATIONS_DIR_ENV } from '../../lib/hermetic-tests.mjs';
 
 import { runSoak } from './soak.mjs';
 import { BREAKS, breakById } from './breaks/index.mjs';
@@ -67,7 +67,9 @@ async function main(argv) {
     try {
       const clean = breakChildEnv(previous);
       for (const key of Object.keys(clean)) {
-        if (/^(?:WE_.*(?:_ROOT|_DIR|_FILE)|LANE_POOL_ROOT|OPERATION_RUNS_DIR)$/.test(key)) delete clean[key];
+        // Keep the parent's enforcement channel: caught shim refusals must still fail its test.
+        if (key !== VIOLATIONS_DIR_ENV
+          && /^(?:WE_.*(?:_ROOT|_DIR|_FILE)|LANE_POOL_ROOT|OPERATION_RUNS_DIR)$/.test(key)) delete clean[key];
       }
       for (const key of ['HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'GH_CONFIG_DIR', 'CLAUDE_CONFIG_DIR',
         'CODEX_HOME', 'LANE_POOL_ROOT', 'WE_SHARED_RUNS_DIR', 'WE_DAEMON_JOBS_ROOT', 'WE_GH_THROTTLE_LOCK_ROOT',
