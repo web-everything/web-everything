@@ -78,20 +78,21 @@ function parseCommit(buffer, oidLength) {
   }
   if (trees !== 1 || !values.author || !values.committer) refuse('invalid-commit');
   values.coauthor = [];
-  const message = text.slice(separator + 2).replace(/\r\n/g, '\n')
-    .split(/^---(?:[ \t].*)?$/m, 1)[0].replace(/(?:\n[ \t]*)+$/, '');
-  const paragraph = message.split(/\n[ \t]*\n/).at(-1);
-  const lines = paragraph.split('\n');
-  // Git can recognize trailers alongside prose. Conservatively inspect every trailer
-  // line in the final pre-patch paragraph rather than let prose hide an identity.
+  const lines = text.slice(separator + 2).replace(/\r\n/g, '\n').split('\n');
+  // Inspect every raw-message line, including comments and scissors/patch sections.
+  // Recognize indented keys before continuations so layout cannot hide an identity.
   let coauthor = false;
   for (const line of lines) {
-    if (/^[ \t]/.test(line)) {
+    const trailer = /^[ \t]*co-authored-by[ \t]*:[ \t]*/i.exec(line);
+    if (trailer) {
+      coauthor = true;
+      values.coauthor.push(parseIdentity(line.slice(trailer[0].length)));
+    } else if (/^[ \t]*$/.test(line)) {
+      coauthor = false;
+    } else if (/^[ \t]/.test(line)) {
       if (coauthor) refuse('invalid-commit');
     } else {
-      const trailer = /^([A-Za-z0-9-]+)[ \t]*:[ \t]*(.*)$/.exec(line);
-      coauthor = trailer?.[1].toLowerCase() === 'co-authored-by';
-      if (coauthor) values.coauthor.push(parseIdentity(trailer[2]));
+      coauthor = false;
     }
   }
   return { values, parents };

@@ -59,6 +59,120 @@ function snapshot(f) {
     config: f.git(['config', '--local', '--list']).split('\n').sort(), files: files(join(f.repo, '.git')).sort() };
 }
 
+// Real temporary Git objects preserve raw comments/scissors; the scan has a fixed clock,
+// private environment and explicit cwd, with no host repository or remote dependencies.
+function rawMessageFixture() {
+  const f = fixture();
+  const source = `
+    import { spawnSync } from 'node:child_process';
+    import { scanPublicGitIdentities } from ${JSON.stringify(new URL('../scan-public-git-identities.mjs', import.meta.url).href)};
+    const { status, output } = scanPublicGitIdentities(process.argv.slice(1), {
+      now: () => 0, env: process.env,
+      spawnSync: (command, args, options) => spawnSync(command, args, { ...options, cwd: process.cwd() }),
+    });
+    process.stdout.write(JSON.stringify(output) + '\\n');
+    process.exitCode = status;
+  `;
+  return { ...f, scan: () => spawnSync(process.execPath,
+    ['--input-type=module', '--eval', source, '--', '--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'],
+    { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }) };
+}
+
+it('coauthor-trailer-before-blank-and-comments-is-found', () => {
+  const f = rawMessageFixture();
+  const oid = f.commit({ message: `subject\n\nCo-authored-by: Fixture <${secret}>\n\n# retained comment\n# another comment` });
+  f.ref(oid);
+  expect(result(f, f.scan()).matches).toEqual([{ oid, fields: ['coauthor'] }]);
+});
+it('coauthor-trailer-before-scissors-section-is-found', () => {
+  const f = rawMessageFixture();
+  const oid = f.commit({ message: `subject\n\nCo-authored-by: Fixture <${secret}>\n\n# ------------------------ >8 ------------------------\n# retained scissors section` });
+  f.ref(oid);
+  const before = snapshot(f), data = result(f, f.scan());
+  expect(snapshot(f)).toEqual(before);
+  expect(data.matches).toEqual([{ oid, fields: ['coauthor'] }]);
+  expect(data.counts).toEqual({ commits: 1, matchingCommits: 1, author: 0, committer: 0, coauthor: 1 });
+});
+it('coauthor-trailer-in-middle-paragraph-is-found', () => {
+  const f = rawMessageFixture();
+  const oid = f.commit({ message: `subject\n\nEarlier prose\n\nCo-authored-by: Fixture <${secret}>\n\nLater prose` });
+  f.ref(oid);
+  expect(result(f, f.scan()).matches).toEqual([{ oid, fields: ['coauthor'] }]);
+});
+it('coauthor-key-case-variants-are-found', () => {
+  const f = rawMessageFixture();
+  for (const key of ['co-authored-by', 'CO-AUTHORED-BY', 'cO-aUtHoReD-bY', ' Co-authored-by', '\tCo-authored-by', ' \tCO-AUTHORED-BY \t']) {
+    const oid = f.commit({ message: `subject\n\n${key}: Fixture <${secret}>` }); f.ref(oid);
+    expect(result(f, f.scan()).matches).toEqual([{ oid, fields: ['coauthor'] }]);
+  }
+});
+it('scanner-is-superset-of-git-interpret-trailers-parse', () => {
+  const f = rawMessageFixture();
+  const trailer = `Co-authored-by: Fixture <${secret}>`;
+  const shapes = [
+    `subject\n\n${trailer}`,
+    `subject\n\n${trailer}\n\n# retained comment`,
+    `subject\n\n${trailer}\n\n# ------------------------ >8 ------------------------\n# scissors`,
+    `subject\n\n${trailer}\n\nLater prose`,
+    `subject\n\n${trailer.replace('Co-authored-by', 'CO-AUTHORED-BY')}`,
+    `subject\n\n${trailer}\n---\npatch prose\n\nmore prose`,
+    `subject\n\n${trailer}\n${trailer}\nSigned-off-by: Clean <${clean}>`,
+    `subject\r\n\r\n${trailer}\r\n`,
+    `subject\n\nSome prose\n${trailer}\nSigned-off-by: Clean <${clean}>`,
+    `subject\n\n# ------------------------ >8 ------------------------\n# retained comment\n${trailer}`,
+    `subject\n\n---\npatch prose\n${trailer}`,
+  ];
+  let reportedByGit = 0;
+  for (const message of shapes) {
+    const oid = f.commit({ message }); f.ref(oid);
+    // Feed the stored message to Git's literal read-only oracle, never production.
+    const raw = f.git(['cat-file', 'commit', oid]);
+    const parsed = f.git(['interpret-trailers', '--parse'], raw.slice(raw.indexOf('\n\n') + 2));
+    const identities = [...parsed.matchAll(/^co-authored-by[ \t]*:[ \t]*[^<>]+<([^<>]+)>$/gim)]
+      .map(match => match[1].toLowerCase());
+    const data = result(f, f.scan());
+    for (const email of identities) {
+      expect(email).toBe(secret);
+      expect(data.matches).toContainEqual({ oid, fields: ['coauthor'] });
+      reportedByGit++;
+    }
+    // Widen beyond Git's trailer heuristic for every keyed raw-message shape.
+    expect(data.matches).toEqual([{ oid, fields: ['coauthor'] }]);
+  }
+  expect(reportedByGit).toBeGreaterThanOrEqual(6);
+});
+it('non-trailer-prose-mentioning-an-address-is-still-not-a-coauthor-match-unless-it-has-the-key', () => {
+  const f = rawMessageFixture();
+  const prose = `subject\n\nDiscuss Fixture <${secret}> in prose.\nMention Co-authored-by: Fixture <${secret}> inline.\nNot-Co-authored-by: Fixture <${secret}>`;
+  const oid = f.commit({ message: prose }); f.ref(oid);
+  const data = result(f, f.scan());
+  expect(data.matches).toEqual([]);
+  expect(data.counts.coauthor).toBe(0);
+  const keyed = f.commit({ message: `${prose}\n\nCo-authored-by: Fixture <${secret}>\n\nLater prose` }); f.ref(keyed);
+  expect(result(f, f.scan()).matches).toEqual([{ oid: keyed, fields: ['coauthor'] }]);
+});
+it.each([
+  'Co-authored-by: malformed identity\n\n# retained comment',
+  'Co-authored-by: malformed identity\n\n# ------------------------ >8 ------------------------',
+  'Co-authored-by: malformed identity\n\nLater prose',
+  '\tCO-AUTHORED-BY : malformed identity',
+  `Co-authored-by: Fixture <${secret}>\n continuation\n\nLater prose`,
+  `# ------------------------ >8 ------------------------\nCo-authored-by: Fixture <${secret}>\n\tcontinuation`,
+  `Co-authored-by: Fixture <${secret}>\rhidden\n\nLater prose`,
+  `Co-authored-by: Fixture <${secret}>\u2028hidden\n\nLater prose`,
+  `Co-authored-by: Fixture <${secret}>\u2029hidden\n\nLater prose`,
+])('coauthor-outside-final-paragraph-invalid-identity-or-continuation-refuses: %#', message => {
+  const f = rawMessageFixture(); f.ref(f.commit({ message: `subject\n\n${message}` }));
+  result(f, f.scan(), 3, 'invalid-commit');
+});
+it('coauthor-blank-lines-reset-continuations-and-indented-keys-remain-identities', () => {
+  const f = rawMessageFixture();
+  const oid = f.commit({ message: `subject\n\nCo-authored-by: Fixture <${secret}>\n\tCo-authored-by: Fixture <${secret}>\n \t\n indented prose\n\nLater prose` }); f.ref(oid);
+  const data = result(f, f.scan());
+  expect(data.matches).toEqual([{ oid, fields: ['coauthor'] }]);
+  expect(data.counts.coauthor).toBe(1);
+});
+
 it('historical-scan-complete-no-match', () => {
   const f = fixture(); f.ref(f.commit());
   const data = result(f, f.scan());
