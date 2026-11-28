@@ -2,10 +2,10 @@
 import { describe, it, expect, onTestFinished } from 'vitest';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizeNeverPublic } from '../never-public.mjs';
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), '../never-public.mjs');
@@ -24,6 +24,7 @@ describe('normalizeNeverPublic', () => {
     ['empty-input', '', '\n'],
     ['whitespace-only', ' \t\r\n\t\r', '\n'],
     ['unicode-preserved', 'caf\u00e9 e\u0301\u00a0\n', 'caf\u00e9 e\u0301\u00a0\n'],
+    ['unicode-line-separators-preserved', 'a \u2028b\t\u2029c\n', 'a \u2028b\t\u2029c\n'],
   ])('%s', (_name, input, expected) => {
     const actual = normalizeNeverPublic(Buffer.from(input, 'utf8'));
     expect(actual).toBe(expected);
@@ -38,14 +39,64 @@ describe('normalizeNeverPublic', () => {
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'never-public-hash-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const run = args => spawnSync(process.execPath, [CLI, ...args], {
+  const run = (args, cli = CLI, timeout = 10_000, nodeArgs = []) => spawnSync(process.execPath, [...nodeArgs, cli, ...args], {
     cwd: root, env: { HOME: root, TMPDIR: root, PATH: '' },
-    encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024,
+    encoding: 'utf8', timeout, maxBuffer: 64 * 1024,
   });
   return { root, run };
 }
 
 describe('never-public hash CLI', () => {
+  it.each([
+    ['file', []], ['directory', []],
+    ['file', ['--preserve-symlinks-main']], ['directory', ['--preserve-symlinks-main']],
+  ])('hash-cli-through-%s-symlink: %j', (kind, nodeArgs) => {
+    const { root, run } = fixture();
+    const link = join(root, 'linked cli.mjs');
+    symlinkSync(kind === 'file' ? CLI : dirname(CLI), link, kind === 'file' ? 'file' : 'dir');
+    const cli = kind === 'file' ? link : join(link, 'never-public.mjs');
+    writeFileSync(join(root, 'input.md'), '\uFEFFsynthetic \t\r\nfixture\t\r\n\r\n');
+    const expected = createHash('sha256').update('synthetic\nfixture\n', 'utf8').digest('hex');
+    const result = run(['--hash', 'input.md'], cli, 10_000, nodeArgs);
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`${expected}\n`);
+    expect(result.stderr).toBe('');
+
+    writeFileSync(join(root, 'binary'), Buffer.from([0xff]));
+    for (const [args, error] of [
+      [[], /usage/], [['--hash', 'missing.md'], /hash-read-failed/], [['--hash', 'binary'], /invalid-utf8/],
+    ]) {
+      const invalid = run(args, cli, 10_000, nodeArgs);
+      expect(invalid.error).toBeUndefined();
+      expect(invalid.status).toBe(1);
+      expect(invalid.stdout).toBe('');
+      expect(invalid.stderr).toMatch(error);
+    }
+  });
+
+  it.each([' ', '\t', '\n'])('hash-cli-bounds-long-%j-runs', padding => {
+    const { root, run } = fixture();
+    const runOfPadding = padding.repeat(1024 * 1024);
+    writeFileSync(join(root, 'large.md'), `${runOfPadding}x${runOfPadding}`);
+    const expected = createHash('sha256').update(`${runOfPadding}x\n`, 'utf8').digest('hex');
+    const result = run(['--hash', 'large.md'], CLI, 5_000);
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`${expected}\n`);
+    expect(result.stderr).toBe('');
+  }, 10_000);
+
+  it.each([[], ['missing-entry.mjs'], ['unrelated-entry.mjs']].map(args => [args]))('import-has-no-cli-side-effects: %j', args => {
+    const { root, run } = fixture();
+    writeFileSync(join(root, 'unrelated-entry.mjs'), '');
+    const result = run(args, `import(${JSON.stringify(pathToFileURL(CLI).href)}).then(() => console.log('imported'))`, 10_000, ['--input-type=module', '-e']);
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('imported\n');
+    expect(result.stderr).toBe('');
+  });
+
   it('hash-cli-parity', () => {
     const { root, run } = fixture();
     const bytes = Buffer.from('\uFEFFsynthetic \t\r\nfixture\t\r\n\r\n');
