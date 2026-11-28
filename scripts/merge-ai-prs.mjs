@@ -2463,7 +2463,7 @@ export function buildDrainVerdicts({ prsByRepo, readOf, repos = [], requiredChec
       // build `remaining`/`plan.ready`/`plan.deferred`, onto each of the six result buckets a caller (the
       // drain-daemon stuck detector) actually reads: toMerge/merged/skipped/parked/deferred/failed — NOT
       // rebased/healed/pendingRebased, which stay plain PR-number arrays (out of this item's scope). Already
-      // in hand — no new `gh` call. The LAST element is the tip because `gh pr view --json commits` returns
+      // in hand — no new `gh` call. The LAST element is the tip because the paged commits reader preserves
       // GitHub's PullRequest.commits connection, which is chronological (oldest-first) by API contract, not an
       // incidental ordering — the same assumption `isAiGeneratedPr` above already leans on implicitly (it
       // never re-sorts `pr.commits` either).
@@ -4770,6 +4770,13 @@ function prCommitsCacheIdentity(p) {
     ? JSON.stringify(['v2', p.headRefOid, p.baseRefOid, p.headRefName, p.baseRefName]) : null;
 }
 
+/** Shared with the disk-cache contract test: versioned kind and full identity digest. */
+export function prCommitsCacheKey(repo, p, localSlug = null) {
+  const identity = prCommitsCacheIdentity(p);
+  return { repo: shaCacheRepo(repo, localSlug), num: p.number,
+    sha: identity ? createHash('sha256').update(identity).digest('hex') : null, kind: 'commits-v2' };
+}
+
 /** Manifest bodies can change at the same head SHA; an unknown body/identity must remain retryable. */
 export function prReadCacheIdentity(p) {
   const identity = prCommitsCacheIdentity(p);
@@ -5364,13 +5371,13 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const fetchFreshPrForRevalidation = async (repo, num, fields = null) => {
     try {
       const { stdout: raw } = await execFileP('gh', ['pr', 'view', String(num), ...repoFlag(repo),
-        ...(fields ? ['--json', fields.join(',')] : ['--json', 'number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,state,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,labels,commits'])],
+        ...(fields ? ['--json', fields.join(',')] : ['--json', 'number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,state,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,labels'])],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       const data = JSON.parse(raw || '{}');
       if (!data || (!fields && data.number !== num)) return null;
       // The nudge's partial response has no identity-bound evidence for state updates.
       if (fields) return data;
-      // A fresh gh pr view can still carry only 100 commits. Never let that array reach classification.
+      // gh pr view is metadata only. Authorship always comes from complete, identity-bound pages.
       const authorship = await fetchPrCommits(repo, data);
       data.commits = authorship.commits;
       const pruned = pruneStuckUnknown(stuckUnknownMarks, { prs: [{ ...data, repo: repo || localSlug, num }] });
@@ -5528,8 +5535,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // Only complete paged evidence enters either cache. A degraded read is retried next pass.
   const fetchPrCommits = async (repo, p) => {
     const identity = prCommitsCacheIdentity(p);
-    const cacheKey = { repo: shaCacheRepo(repo, localSlug), num: p.number,
-      sha: identity ? createHash('sha256').update(identity).digest('hex') : null, kind: 'commits-v2' };
+    const cacheKey = prCommitsCacheKey(repo, p, localSlug);
     const cached = identity ? readShaCache(cacheKey) : undefined;
     if (cached?.complete === true && cached.identity === identity && cached.headOid === p.headRefOid
       && cached.baseOid === p.baseRefOid && Array.isArray(cached.commits)) return { ...cached, degraded: false };

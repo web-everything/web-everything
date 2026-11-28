@@ -3,6 +3,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInProcess } from './fixtures/merge-ai-prs-cli-harness.mjs';
 import { daemonAppEnv } from './fixtures/daemon-app-env.mjs';
+import { createPrestageWorld } from './fixtures/merge-ai-prs-prestage-world.mjs';
+import { prestagePorts } from './fixtures/merge-ai-prs-fake-ports.mjs';
 
 vi.mock('node:child_process', async () => (await import('./fixtures/merge-ai-prs-cli-harness.mjs')).childProcessMock);
 const fixture = await vi.hoisted(async () => {
@@ -28,13 +30,13 @@ vi.mock('../lib/settings-files.mjs', async original => ({ ...await original(),
 }));
 vi.mock('../lib/pr-snapshot.mjs', async original => ({ ...await original(), readSharedOpenPrs: () => null,
   readShaCache: ({ kind }) => kind.startsWith('commits') ? fixture.disk : undefined,
-  writeShaCache: args => { if (args.kind.startsWith('commits')) fixture.writes.push(args); return true; },
+  writeShaCache: args => { if (args.kind.startsWith('commits')) fixture.writes.push(args); return fixture.writeSucceeds; },
 }));
 vi.mock('../lib/ai-pr-authorship.mjs', async original => {
   const actual = await original();
   return { ...actual, isAiGeneratedPr: pr => {
     const ai = actual.isAiGeneratedPr(pr);
-    fixture.classifications.push({ commits: pr.commits, ai });
+    fixture.classifications.push({ commits: pr.commits, ai, fresh: !!fixture.fresh });
     return ai;
   } };
 });
@@ -89,6 +91,7 @@ beforeEach(() => {
   mkdirSync(join(dir, 'backlog'));
   writeFileSync(join(dir, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   fixture.disk = undefined; fixture.writes = []; fixture.reads = []; fixture.classifications = [];
+  fixture.writeSucceeds = true; fixture.fresh = false;
 });
 afterEach(() => { vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
 afterAll(() => rmSync(fixture.root, { recursive: true, force: true }));
@@ -156,6 +159,71 @@ it('PR-HEAD-CHAIN-RECORD: drain authorship reads every page past 100 commits', a
   expect(result.reads).toHaveLength(2);
   for (const read of result.reads) expect(read.value.commits).toEqual(history);
   expect(result.apiCalls.length).toBeGreaterThan(0);
+});
+it.each(['all-AI', 'human-101', 'incomplete'])('fresh revalidation replaces capped commits and observes human commit 101 (%s)', async variant => {
+  const ai = variant === 'all-AI';
+  let freshViews = 0, freshPages = 0;
+  const world = createPrestageWorld(async (argv, options) => {
+    const previousHome = fixture.home;
+    fixture.home = options.cwd;
+    try { return await runInProcess(argv, { ...options, ports: {
+    ...prestagePorts,
+    gh: (args, env) => {
+      const fields = args[args.indexOf('--json') + 1] ?? '';
+      if (args[0] === 'pr' && args[1] === 'view' && fields.includes('mergeStateStatus') && fields.includes('baseRefOid')) {
+        freshViews++; fixture.fresh = true;
+        const result = prestagePorts.gh(args, env);
+        // Withdraw label certification at the fresh boundary so only authorship can authorize merging.
+        return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), labels: [], commits: history.slice(0, 100) }) };
+      }
+      if (fixture.fresh && args.includes('--slurp') && args.some(a => a.includes('commits(first:100'))) {
+        freshPages++;
+        const rows = [...history.slice(0, 100), commit(101, ai)];
+        const response = [
+          page(rows.slice(0, 100), { next: true, cursor: 'page-1' }), page(rows.slice(100)),
+        ];
+        return { status: 0, stdout: JSON.stringify(variant === 'incomplete' ? response.slice(0, 1) : response) };
+      }
+      return prestagePorts.gh(args, env);
+    },
+    } }); } finally { fixture.home = previousHome; }
+  });
+  await world(async ({ pr, run }) => {
+    pr.commits = history.slice(0, 100);
+    pr.statusCheckRollup[0] = { name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: HEAD };
+    const result = await run(); // Real non-dry-run cascade, with every write routed to hermetic ports.
+    expect(freshViews, result.stderr).toBeGreaterThan(0);
+    expect(freshPages, result.stderr).toBeGreaterThan(0);
+    const classified = fixture.classifications.filter(c => c.fresh && c.commits?.length === (variant === 'incomplete' ? 0 : 101));
+    expect(classified.length, result.stderr).toBeGreaterThan(0);
+    expect(classified.every(c => c.ai === ai)).toBe(true);
+    const writes = result.calls.filter(a => a.some(x => x.includes('enqueuePullRequest')) || (a[0] === 'pr' && a[1] === 'merge'));
+    if (!ai) {
+      expect(result.report.revalidationAborted, result.stderr).toEqual(expect.arrayContaining([
+        expect.objectContaining({ num: 42, reason: expect.stringContaining('not AI-generated') }),
+      ]));
+      expect(writes).toEqual([]);
+      if (variant === 'incomplete') expect(result.stderr).toContain('missing-terminal-page');
+    } else expect(writes.length, result.stderr).toBeGreaterThan(0);
+  }, { slug: 'web-everything/web-everything', tempRoot: fixture.root });
+});
+it('failed commit-cache persistence preserves classification and retries next pass', async () => {
+  fixture.writeSucceeds = false;
+  const first = await drain();
+  expectObservedClassification(first, false);
+  for (const read of first.reads) expect(read.value).toMatchObject({ commits: history, degraded: false });
+  expect(first.writes).toHaveLength(2);
+  expect(first.cli.stderr).toContain('commits-cache-write-failed');
+  expect(first.cli.stderr).toContain('complete evidence retained for this pass; retry cache next pass');
+  fixture.writeSucceeds = true;
+  fixture.writes = []; fixture.reads = []; fixture.classifications = [];
+  const next = await drain(); // runInProcess resets modules, like the next daemon process.
+  expectObservedClassification(next, false);
+  for (const read of next.reads) expect(read.value).toMatchObject({ commits: history, degraded: false });
+  expect(next.apiCalls).toHaveLength(2);
+  expect(next.writes).toHaveLength(2);
+  expect(next.writes.map(w => [w.sha, w.kind])).toEqual(first.writes.map(w => [w.sha, w.kind]));
+  expect(next.cli.stderr).not.toContain('commits-cache-write-failed');
 });
 it('legacy truncated sha cache is not trusted', async () => {
   fixture.disk = history.slice(0, 100);

@@ -7,8 +7,8 @@ const sha = 'a'.repeat(40);
 import { fakeGh, fakeGit } from './merge-ai-prs-fake-ports.mjs';
 
 export function createPrestageWorld(runCommand) {
-  return async function world(fn, { slug = 'fixture/prestage', overlapYield = false } = {}) {
-    const root = mkdtempSync(join(tmpdir(), 'prestage-cli-'));
+  return async function world(fn, { slug = 'fixture/prestage', overlapYield = false, tempRoot = tmpdir() } = {}) {
+    const root = mkdtempSync(join(tempRoot, 'prestage-cli-'));
     const dir = join(root, 'local');
     try {
       mkdirSync(dir);
