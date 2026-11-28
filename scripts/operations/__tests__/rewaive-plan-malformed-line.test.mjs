@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runPlan, runCli } from '../rewaive-plan.mjs';
+import { planRewaive, runPlan, runCli } from '../rewaive-plan.mjs';
 import { QUESTION_HASH } from '../codex-audit.mjs';
 import { loadRuledWeakened } from '../prototype-load-io.mjs';
 import { withdrawnRevocations } from '../ruled-weakened-store.mjs';
@@ -87,6 +87,22 @@ function damageWarnings(line, scopeRef) {
 }
 
 describe('rewaive-plan: a malformed waiver-log line', () => {
+  it('an empty log cannot make a nested heads ref plannable: bad-ref before any IO', () => {
+    const r = mk([]), ref = 'refs/heads/refs/heads/x';
+    const exec = vi.fn(() => { throw Error('unexpected process'); });
+    const readFile = vi.fn(() => { throw Error('unexpected file read'); });
+    const stdout = vi.fn(), spawn = vi.fn(() => { throw Error('unexpected write'); });
+    expect(planRewaive({ ref, tip: r.shas[3], chain: [...r.shas].reverse(), merges: [],
+      records: [rec(r.shas[1])], waivers: [], baseOk: () => true }))
+      .toMatchObject({ state: 'refuse', reason: 'bad-ref' });
+    const out = runCli({ argv: [`--ref=${ref}`, '--json', '--file-request'], repo: r.work,
+      env: fixtureEnv(r), exec, readFile, stdout, spawn });
+    expect(out).toMatchObject({ code: 1, plan: { state: 'refuse', reason: 'bad-ref', malformed: [] } });
+    expect(JSON.parse(stdout.mock.calls[0][0])).toEqual(out.plan);
+    expect(exec).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
   it('non-exact-withdrawal-blocks-only-its-ref', () => {
     const line = JSON.stringify({ ref: OTHER, sha: 'trunc', ruling: 'WITHDRAWN' });
     expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'audit-needed', malformed: [diagnostic(2, OTHER)] });

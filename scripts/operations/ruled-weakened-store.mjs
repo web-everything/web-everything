@@ -57,6 +57,7 @@ function parseUnique(text) {
 export function strictRef(value) {
   if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) return null;
   const ref = bareRef(value);
+  if (ref.startsWith('refs/')) return null;
   if (!ref || /[^\x21-\x7e]|[~^:?*\[\\]/.test(ref) || ref === '@'
     || ref.includes('..') || ref.includes('@{') || ref.includes('//')
     || ref.startsWith('/') || /[/.]$/.test(ref)

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { join } from 'node:path';
-import { appendEntry, readStore, scanWaiverRequests, storePath, validateEntry, withdrawnRevocations } from '../ruled-weakened-store.mjs';
+import { appendEntry, readStore, scanWaiverRequests, storePath, strictRef, validateEntry, withdrawnRevocations } from '../ruled-weakened-store.mjs';
 import { createPrototypeLoader, loadRuledWeakened } from '../prototype-load-io.mjs';
 import { readyEvidence } from '../prototype-load.mjs';
 import { resolveOperation } from '../run.mjs';
@@ -38,6 +38,33 @@ describe('ops ruled-weakened evidence', () => {
     return file;
   };
   const withdrawn = (over = {}) => ({ ref: 'lane/fix (description)', sha: SHA.toUpperCase(), ruling: 'WITHDRAWN', at: '2026-11-18T12:00:00Z', ...over });
+  it.each(['refs/heads/refs/heads/x', 'refs/tags/x', 'refs/heads/refs/x'])(
+    'strictRef refuses a refs/ namespace remaining after one normalization: %s', ref => {
+      expect(strictRef(ref)).toBeNull();
+    });
+  it('strictRef normalizes a single heads prefix to the bare lane ref', () => {
+    expect(strictRef('refs/heads/lane/x')).toBe('lane/x');
+  });
+  it('a nested heads withdrawal is class D and revokes matching and unrelated refs', () => {
+    const row = { ref: 'refs/heads/refs/heads/x', sha: SHA, withdrawn: true };
+    expect(scanWaiverRequests(JSON.stringify(row))).toMatchObject([{ class: 'D', ref: null }]);
+    requests(row);
+    const warn = vi.fn(), warnOther = vi.fn(), onMalformed = vi.fn();
+    const isRevoked = withdrawnRevocations({ fs, env, scopeRef: 'lane/y', warn, warnOther, onMalformed });
+    expect(onMalformed).toHaveBeenCalledWith({ source: 'waiver-requests', line: 1, endLine: 1,
+      kind: 'invalid-record', ref: null, blocking: true });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warnOther).not.toHaveBeenCalled();
+    expect(isRevoked({ ref: 'refs/heads/x', sha: SHA })).toBe(true);
+    expect(isRevoked({ ref: 'lane/y', sha: 'b'.repeat(40) })).toBe(true);
+  });
+  it('an empty request log still revokes an entry with a nested heads ref', () => {
+    const warn = vi.fn();
+    const isRevoked = withdrawnRevocations({ fs, env, warn });
+    expect(warn).not.toHaveBeenCalled();
+    expect(isRevoked({ ref: 'refs/heads/refs/heads/x', sha: SHA })).toBe(true);
+    expect(isRevoked({ ref: 'refs/heads/x', sha: SHA })).toBe(false);
+  });
   it.each([' (description)', ' ', 'refs/heads/'])('empty-normalized-ref-refuses: %j', ref => {
     const row = JSON.stringify({ ref, sha: null, ruling: null });
     expect(scanWaiverRequests(row)).toMatchObject([{ class: 'D', ref: null }]);

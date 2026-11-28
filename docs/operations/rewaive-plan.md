@@ -17,7 +17,8 @@ following physical lines. A reconstructed record supplies attribution only.
 
 Refs use the shared `bareRef` normalization: strip a trailing parenthesized
 description, trim whitespace, then strip one leading `refs/heads/`. An attribution
-ref must then satisfy Git ref-format rules (allowing bare branch names), using
+ref still starting with `refs/` is rejected; no second prefix is stripped.
+The ref must then satisfy Git ref-format rules (allowing bare branch names), using
 printable ASCII only: no control characters, spaces, `~ ^ : ? * [ \\`, `..`, `@{`,
 `//`, components starting with `.`, components ending in `.lock`, or leading or
 trailing `/` or trailing `.`. Raw control characters in the decoded ref also
