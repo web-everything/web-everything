@@ -450,7 +450,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   ], { input: body, cwd: root, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
   return {
     restoreRedTeamAdmission: restoreAdmission,
-    readPrThread: readComments,
+    // Factory IO must honor the same hermetic default as dispatchReviewJob, even with env: {}.
+    readPrThread: isUnderTest(env) || isUnderTest() ? () => [] : readComments,
     redTeamResultVisible: ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head)),
     settleRedTeamSkip: input => settleRedTeamSkip({ ...input, io: {
       env,

@@ -66,4 +66,15 @@ describe('real readers floor marked PRs and never raise a normal production revi
     expect(argv[argv.indexOf('--model') + 1]).toBe(marked ? 'opus' : 'sonnet');
     expect(transport.mock.calls.filter(([, args]) => args.includes('--paginate'))).toHaveLength(1);
   });
+  it('job production reader still floors an unreadable thread to Opus', () => {
+    const opts = setup(false), dir = join(root, 'jobs');
+    const io = { ...job.createReviewJobIo({ root, env: {}, dir, exec: transport }), liveHead: () => head };
+    transport.mockImplementation(() => { throw Error('comments unavailable'); });
+    const spawnJob = vi.fn(() => 4321);
+    job.dispatchReviewJob({ ...opts, dir, io, readCompletion: () => null, isAlive: () => false, spawnJob });
+    expect(spawnJob).toHaveBeenCalledOnce();
+    expect(spawnJob.mock.calls[0][0].argv).toContain('--review-model=opus');
+    expect(transport).toHaveBeenCalledOnce();
+    expect(transport.mock.calls[0][1]).toContain(`repos/${slug}/issues/42/comments`);
+  });
 });

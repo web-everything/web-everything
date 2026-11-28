@@ -19,6 +19,11 @@ import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import * as floorOutput from '../../lib/write-all-sync.mjs';
 import * as floorSettings from '../../lib/settings-files.mjs';
 import { dispatchReviewJob, runReviewJob, runReviewJobCli, createReviewJobIo } from '../review-job.mjs';
+it('review-job factory keeps the dead-owner recovery soak hermetic in the unit gate', async () => {
+  const { default: scenario } = await import('../../conveyor/soak/breaks/red-team-dead-owner-never-redispatched.mjs');
+  expect(scenario.judge(await scenario.run())).toEqual([]);
+});
+
 it('job CLI forwards its high-care model and the loop spawns with that model', () => {
   const runJob = vi.fn(() => ({ refused: true }));
   const previousExit = process.exitCode;
@@ -1056,6 +1061,25 @@ describe('a requires-review thread raises both dispatch paths to Opus', () => {
       expect(run().refused).toBe(true); expect(read).not.toHaveBeenCalled();
       expect(spawn).not.toHaveBeenCalled(); expect(floorLines()).toEqual([]);
     });
+  });
+  it.each([false, true])('factory default thread reader is hermetic (redTeamOnly=%s)', async redTeamOnly => {
+    const { run, spawn, options } = await fixture('job', undefined, { redTeamOnly });
+    const exec = vi.fn(() => { throw Error('unexpected transport for a synthetic PR'); });
+    options.pr = redTeamOnly ? 6039 : 3771;
+    options.io = { ...createReviewJobIo({ root, env: {}, exec }), liveHead: () => head };
+    expect(run().jobPid).toBe(765);
+    expect(exec).not.toHaveBeenCalled();
+    expect(isOpus('job', spawn)).toBe(false);
+  });
+  it.each([
+    ['marked', () => [trusted]], ['unreadable', () => { throw Error('timeout'); }],
+  ])('factory IO preserves an injected %s thread reader', async (_name, read) => {
+    const { run, spawn, options } = await fixture('job', undefined);
+    const readPrThread = vi.fn(read);
+    options.io = { ...createReviewJobIo({ root, env: {} }), liveHead: () => head, readPrThread };
+    expect(run().jobPid).toBe(765);
+    expect(readPrThread).toHaveBeenCalledOnce();
+    expect(isOpus('job', spawn)).toBe(true);
   });
   it('control: a red session CI gate never reads the thread', async () => {
     const read = vi.fn(() => [trusted]);
