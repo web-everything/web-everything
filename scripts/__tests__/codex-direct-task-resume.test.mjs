@@ -18,8 +18,9 @@ beforeEach(() => vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'false'));
 afterEach(() => vi.unstubAllEnvs());
 
 function fakeSpawn(stdout) {
-  const seen = { argv: null, calls: 0 };
+  const seen = { argv: null, calls: 0, ordering: [] };
   const fn = (_cli, argv) => {
+    seen.ordering.push(argv[argv.indexOf('-o') + 1]?.includes('codex-sandbox-preflight-') ? 'preflight' : 'worker');
     const probe = preflightChild(argv); if (probe) return probe;
     seen.argv = argv; seen.calls += 1;
     const child = new EventEmitter();
@@ -45,7 +46,7 @@ function preflightChild(argv) {
   const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
   const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   child.stdin = { on() {}, end() { queueMicrotask(() => {
-    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupError: null };
+    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupErrors: [] };
     child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } }) + '\n'));
     child.emit('close', 0);
   }); } }; child.kill = () => {};
@@ -92,8 +93,9 @@ describe('codexDirectTask resumeThreadId', () => {
     const { fn: spawnFn, seen } = fakeSpawn('{"type":"thread.started","thread_id":"thread-9"}\n{"type":"turn.completed"}\n');
     try {
       const report = await codexDirectTask({ task: 'fix line 3', dir, gate: 'none', selfReview: false, stream: false,
-        resumeThreadId: 'thread-9', spawnFn, execFn: execFnFor(dir), log: false,
+        resumeThreadId: 'thread-9', existsFn: () => true, spawnFn, execFn: execFnFor(dir), log: false,
         readQuotaFn: () => ({ quota: null, rolloutFile: null }) });
+      expect(seen.ordering).toEqual(['preflight', 'worker']);
       expect(seen.argv.slice(-3)).toEqual(['resume', 'thread-9', '-']);
       expect(report.events.threadId).toBe('thread-9');
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -103,8 +105,9 @@ describe('codexDirectTask resumeThreadId', () => {
     const dir = mkdtempSync(join(tmpdir(), 'we-resume-'));
     const { fn: spawnFn, seen } = fakeSpawn('{"type":"thread.started","thread_id":"t"}\n');
     try {
-      await codexDirectTask({ task: 't', dir, gate: 'none', selfReview: false, stream: false, spawnFn,
+      await codexDirectTask({ task: 't', dir, gate: 'none', selfReview: false, stream: false, existsFn: () => true, spawnFn,
         execFn: execFnFor(dir), log: false, readQuotaFn: () => ({ quota: null, rolloutFile: null }) });
+      expect(seen.ordering).toEqual(['preflight', 'worker']);
       expect(seen.argv).not.toContain('resume');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

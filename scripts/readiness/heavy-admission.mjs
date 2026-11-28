@@ -2155,7 +2155,8 @@ export function admissionLockRoot(checkoutRoot = process.cwd(), env = process.en
 
 /** Point-in-time sandbox authority diagnosis. Only exclusively owned disposable entries are removed. */
 export function sandboxPreflight({ root, mkdir = mkdirSync, rename = renameSync, remove = rmSync, random = randomUUID } = {}) {
-  const result = { version: 1, root, success: false, operation: 'create-root', code: null, cleanupError: null };
+  const result = { version: 1, root, success: false, operation: 'create-root', code: null, cleanupErrors: [] };
+  const errorCode = error => [error.code, error.errno].find(value => typeof value === 'string' && value.trim() && value !== 'unknown') ?? null;
   let source = null;
   let destination = null;
   const reservePrivate = (parent, kind) => {
@@ -2165,6 +2166,7 @@ export function sandboxPreflight({ root, mkdir = mkdirSync, rename = renameSync,
     }
     throw Object.assign(new Error('Disposable namespace exhausted; retry preflight with fresh reservations'), { code: 'EEXIST' });
   };
+  let failed = false;
   try {
     mkdir(root, { recursive: true });
     result.operation = 'create-source';
@@ -2174,17 +2176,15 @@ export function sandboxPreflight({ root, mkdir = mkdirSync, rename = renameSync,
     result.operation = 'rename';
     rename(source, join(destination, 'probe'));
     source = null;
-    result.operation = 'remove';
-    remove(destination, { recursive: true, force: true });
-    destination = null;
-    result.operation = 'complete';
-    result.success = true;
-  } catch (error) { result.code = typeof error.code === 'string' ? error.code : null; }
+  } catch (error) { failed = true; result.code = errorCode(error); }
   for (const [path, operation] of [[source, 'remove-source'], [destination, 'remove-destination']]) {
     if (!path) continue;
     try { remove(path, { recursive: true, force: true }); }
-    catch (error) { result.cleanupError ??= { operation, code: typeof error.code === 'string' ? error.code : null }; }
+    catch (error) { result.cleanupErrors.push({ operation, code: errorCode(error) }); }
   }
+  if (!failed && result.cleanupErrors.length) {
+    result.operation = 'remove'; result.code = result.cleanupErrors[0].code;
+  } else if (!failed) { result.operation = 'complete'; result.success = true; }
   return result;
 }
 
@@ -2219,7 +2219,7 @@ export function probeSlotHolderLiveness(pid, selfPid, readStat) {
  * omitted argument the way `verify-lane.mjs`'s call site originally did.
  * @returns {{ ok:boolean, slot:number|null, cap:number, heldBy:Array<{slot:number,owner:string}> }}
  */
-export function tryAcquireSlot({ lockRoot, cap, owner, nowMs, nowIso, pid = null, leaseMinutes = ADMISSION_LEASE_MINUTES, meta = null, slots = null }) {
+export function tryAcquireSlot({ lockRoot, cap, owner, nowMs, nowIso, pid = null, leaseMinutes = ADMISSION_LEASE_MINUTES, meta = null, slots = null, fsDeps = {} }) {
   const heldBy = [];
   const selfPid = Number.isInteger(pid) ? pid : process.pid;
   // Card xkyw1x4 — `slots` is the ORDERED list of slot indices this caller may take (`slotOrderFor`: a full
@@ -2232,7 +2232,7 @@ export function tryAcquireSlot({ lockRoot, cap, owner, nowMs, nowIso, pid = null
     // case); `probeSlotHolderLiveness` itself no-ops to 'unknown' when `current.pid === selfPid` (our own
     // slot), so it is always safe to call unconditionally here.
     const pidLiveness = current ? probeSlotHolderLiveness(current.pid, selfPid) : 'unknown';
-    const r = reserve(lockRoot, slotPath(i), owner, nowMs, nowIso, selfPid, pidLiveness, leaseMinutes, meta, /* requireOwnProcess */ true);
+    const r = reserve(lockRoot, slotPath(i), owner, nowMs, nowIso, selfPid, pidLiveness, leaseMinutes, meta, /* requireOwnProcess */ true, fsDeps);
     if (r.ok) return { ok: true, slot: i, cap, heldBy };
     heldBy.push({ slot: i, owner: r.heldBy });
   }
@@ -2617,7 +2617,7 @@ export async function acquireSlotBlocking({
   policy = loadAdmissionPolicy({ env }), canDefer = false, readResourceSnapshot = readSnapshot,
   hostAdmission = (o) => env[ADMISSION_HELD_ENV] === '1'
     ? { admitted: true, reason: 'host admission already held' } : hostLoadAdmission(o),
-  interactive = !!process.stdin.isTTY, waitMs = 0, waitSource = 'standard', random = Math.random, location = null, ...seams
+  interactive = !!process.stdin.isTTY, waitMs = 0, waitSource = 'standard', random = Math.random, location = null, fsDeps = {}, ...seams
 }) {
   if (isAdmissionOff(env)) return { ok: false, slot: null, timedOut: false, disabled: true, waitedMs: 0 };
   // heavy-run-wait — a wait budget applies only to a caller that would otherwise defer; anything else is unchanged.
@@ -2745,7 +2745,7 @@ export async function acquireSlotBlocking({
         // reading it at release mis-attributes a lane whose lease was reaped or re-leased meanwhile.
         const identity = resolveHoldIdentity({ env, repo: repo ?? repoOfOwner(owner), readLease: seams.readLease });
         const meta = { kind: jobKind, acquiredAt: nowIso, lane: lane ?? null, ...(command ? { command: String(command).slice(0, 200) } : {}), ...(holder ? { holder } : {}), ...(location ? { location } : {}), ...identity, ...(cls.class !== 'P3' ? { priority: cls.class } : {}) };
-        const r = tryAcquireSlot({ lockRoot, cap, owner, nowMs: attempt, nowIso, pid, leaseMinutes, meta, slots: slotOrder });
+        const r = tryAcquireSlot({ lockRoot, cap, owner, nowMs: attempt, nowIso, pid, leaseMinutes, meta, slots: slotOrder, fsDeps });
         if (r.ok) {
           const admittedAt = now();
           recordAdmissionWait({ lockRoot, kind: jobKind, waitMs: Math.max(0, admittedAt - startedAt), route: 'local',
@@ -3219,7 +3219,7 @@ export async function runUnderAdmission({
   kind = null, command, cwd = process.cwd(), exec = defaultExec, log = (m) => process.stderr.write(m),
   now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   bypass = null, env = process.env, policy = loadAdmissionPolicy({ env }), waitMs = 0, waitSource = 'standard', location = null,
-  runCeilingMs = 0, hostAdmission, requireAdmission = false,
+  runCeilingMs = 0, hostAdmission, requireAdmission = false, fsDeps = {},
 }) {
   if (wholeSuiteRefused({ command, policy, env, log })) return { exitCode: 125 };
   // The child always runs with the re-entrancy flag, so anything it runs that is itself wrapped passes through.
@@ -3247,7 +3247,7 @@ export async function runUnderAdmission({
   // `WE_HEAVY_ADMISSION=off` check apply to the `run` wrapper's wait too, not just this function's own messages.
   // Card xkyw1x4 — the kind is read off the wrapped command itself unless the caller names it.
   const runKind = kind ?? classifyAdmissionCommandKind(command, env);
-  const admission = await acquireSlotBlocking({ lockRoot, cap, owner, lane, num, repo, kind: runKind, command, ceilingMs, leaseMinutes, now, sleep, log, env, policy, canDefer: true, waitMs, waitSource, location, hostAdmission });
+  const admission = await acquireSlotBlocking({ lockRoot, cap, owner, lane, num, repo, kind: runKind, command, ceilingMs, leaseMinutes, now, sleep, log, env, policy, canDefer: true, waitMs, waitSource, location, hostAdmission, fsDeps });
   if (admission.deferred) return { exitCode: ADMISSION_DEFERRED_EXIT, admission };
   // A successful acquire is required even when policy permits an unslotted timeout run
   // or admission was disabled after the CLI's initial bypass check.

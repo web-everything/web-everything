@@ -14,6 +14,7 @@ import fsPromises from 'node:fs/promises';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { keepAliveScript } from '../lib/test-keepalive.mjs';
 import { admissionLockRoot } from '../readiness/heavy-admission.mjs';
 import { CODEX_TASK_RULES, CODEX_REVIEW_TASK_RULES } from '../lib/build-policy.mjs';
@@ -73,7 +74,7 @@ function preflightChild(argv) {
   const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
   const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   child.stdin = { on() {}, end() { queueMicrotask(() => {
-    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupError: null };
+    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupErrors: [] };
     child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } }) + '\n'));
     child.emit('close', 0);
   }); } }; child.kill = () => {};
@@ -136,7 +137,7 @@ describe('buildCodexDirectTaskArgv — pure argv for agentic/workspace-write mod
   });
 
   it('always carries exec, --json, workspace-write sandbox, and -C, never a positional prompt', () => {
-    const argv = buildCodexDirectTaskArgv({ cwd: '/tmp/scratch' });
+    const argv = buildCodexDirectTaskArgv({ cwd: '/tmp/scratch', env: { PATH: '/usr/bin:/bin' } });
     expect(argv[0]).toBe('exec');
     expect(argv).toContain('--json');
     expect(flagValue(argv, '-s')).toBe('workspace-write');
@@ -984,6 +985,8 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
 
   it('awaits the async gate again after a self-review repair and omits the output schema on resume', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'we-direct-regate-'));
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     const { fn } = fakeSpawn('{"type":"thread.started","thread_id":"builder"}\n');
     const spawnFn = vi.fn(fn);
     const outputSchemaFile = join(dir, 'seat.schema.json');
@@ -2859,6 +2862,10 @@ describe('detached jobs', () => {
     { flags: [], runCode: 0, install: 'install' },
     { flags: [], runCode: 0, taskFromFile: true },
   ])('detached CLI records brief metadata, writes one JSON report and logs events with $flags and exit $runCode and install $install and taskFromFile $taskFromFile', async ({ flags, runCode, install, taskFromFile }) => {
+    mkdirSync(join(jobsDir, 'metadata'));
+    weCheckout(jobsDir);
+    mkdirSync(join(jobsDir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(jobsDir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     const preload = join(jobsDir, 'result-preload.mjs');
     const logFile = join(jobsDir, 'events.jsonl');
     const installed = join(jobsDir, 'installed');
@@ -2875,12 +2882,14 @@ describe('detached jobs', () => {
       import { syncBuiltinESMExports } from 'node:module';
       import { EventEmitter } from 'node:events';
       import { join } from 'node:path';
-      import { writeFileSync } from 'node:fs';
+      import { writeFileSync, mkdirSync } from 'node:fs';
       const spawn = cp.spawn;
       const execFileSync = cp.execFileSync;
       const installScript = 'console.log("added 1 package"); console.error("installer diagnostic");'
         + 'require("node:fs").writeFileSync(' + ${JSON.stringify(JSON.stringify(installed))} + ', "installed")';
       const seedClone = dest => {
+        mkdirSync(join(dest, 'scripts', 'readiness'), { recursive: true });
+        writeFileSync(join(dest, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
         writeFileSync(join(dest, 'package.json'), '{}');
         if (${JSON.stringify(install)} === 'ci') writeFileSync(join(dest, 'package-lock.json'), '{}');
       };
@@ -2911,11 +2920,11 @@ describe('detached jobs', () => {
       };
       syncBuiltinESMExports();
     `);
-    const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+    const launcher = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '../codex-direct-task.mjs'), '--detach',
       taskFromFile ? `--task-file=${taskFile}` : `--task=${task}`, ...(install ? [`--repo-root=${jobsDir}`] : [`--dir=${jobsDir}`]),
       '--gate=none', '--no-self-review', `--log=${logFile}`, ...flags], {
-      encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
-      env: { ...process.env, CODEX_JOBS_DIR: jobsDir, NODE_OPTIONS: `--import=${preload}` },
+      cwd: jobsDir, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
+      env: { ...process.env, CODEX_JOBS_DIR: jobsDir, LANE_POOL_ROOT: join(jobsDir, 'pool'), WE_BUILD_SANDBOX_PREFLIGHT: 'enforce', NODE_OPTIONS: `--import=${preload}` },
     });
     expect(launcher.error).toBeUndefined();
     expect(launcher.status, launcher.stderr).toBe(0);
@@ -2923,13 +2932,17 @@ describe('detached jobs', () => {
     try {
       // The launcher never reads a --task-file; the worker fills sha/head in once it starts.
       expect(job).toMatchObject(taskFromFile ? { taskFile: metadata.taskFile } : metadata);
-      const outcome = await waitForJob({ jobId: job.id, jobsDir, maxMs: 10000 });
-      expect(outcome, JSON.stringify(outcome)).toMatchObject({
+      const outcome = await waitForJob({ jobId: job.id, jobsDir, maxMs: 10000,
+        // Use the liveness seam here; separate PID-probe tests exercise ps and start-time evidence.
+        isAlive: ({ pid }) => { try { process.kill(pid, 0); return true; } catch (e) { if (e.code === 'ESRCH') return false; throw e; } },
+      });
+      expect(outcome, JSON.stringify(outcome) + readFileSync(join(jobsDir, `${job.id}.stderr.log`), 'utf8')).toMatchObject({
         status: runCode === 0 ? 'done' : 'failed', exitCode: runCode, code: runCode,
       });
       expect(readFileSync(logFile, 'utf8')).toContain('{"type":"turn.completed"}');
       const result = JSON.parse(readFileSync(job.resultPath, 'utf8'));
       expect(result).toMatchObject({
+        sandboxPreflights: [{ success: true, logFile: expect.any(String) }],
         exitCode: runCode, events: { terminal: 'turn.completed' },
         ...metadata,
       });
@@ -3993,7 +4006,7 @@ describe('R731 slice 1 — a scratch clone is deleted only when it is clean', ()
 describe('sandbox preflight evidence protocol', () => {
   const root = '/fixture/pool/.admission/heavy';
   const command = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
-  const result = () => ({ version: 1, root, success: true, operation: 'complete', code: null, cleanupError: null });
+  const result = () => ({ version: 1, root, success: true, operation: 'complete', code: null, cleanupErrors: [] });
   const event = (value = result(), invocation = command) => ({ type: 'item.completed', item: { type: 'command_execution', command: invocation, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(value) + '\n' } });
   const transport = events => ({ code: 0, timedOut: false, stderr: '', stdout: events.map(e => JSON.stringify(e)).join('\n') });
   async function validate(run) {

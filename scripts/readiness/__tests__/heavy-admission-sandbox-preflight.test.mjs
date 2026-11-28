@@ -3,20 +3,19 @@ import * as fs from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
-import { reserve, lockDirFor } from '../file-locks.mjs';
+import { reserve, lockDirFor, readLockEntry } from '../file-locks.mjs';
 import { codexDirectTask } from '../../codex-direct-task.mjs';
 import * as admission from '../heavy-admission.mjs';
 
-vi.mock('node:fs', async importOriginal => {
-  const actual = await importOriginal();
-  return { ...actual, renameSync: vi.fn(actual.renameSync) };
-});
 vi.mock('../../lib/codex-task-route.mjs', () => ({ resolveCodexTaskRoute: () => ({ model: 'gpt-6.1-sol', effort: 'medium' }) }));
 vi.mock('../../lib/codex-usage-ledger.mjs', () => ({ withCodexUsage: (_meta, execute) => execute() }));
-vi.mock('../../lib/build-policy.mjs', async importOriginal => ({
-  ...await importOriginal(),
-  resolveBuildPolicy: ({ env }) => ({ finalGate: 'standards', sources: {}, selfReview: { enabled: env.REPAIR === '1', maxRounds: 2 }, reviewerExpectations: { enabled: false } }),
-}));
+vi.mock('../../lib/build-policy.mjs', async importOriginal => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    resolveBuildPolicy: ({ env }) => ({ ...original.resolveBuildPolicy({ env, tool: {}, platform: {} }), finalGate: 'standards', selfReview: { enabled: env.REPAIR === '1', maxRounds: 2 }, reviewerExpectations: { enabled: false } }),
+  };
+});
 
 const fixtures = [];
 afterEach(() => { for (const dir of fixtures.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -30,7 +29,7 @@ function probe(options) {
   expect(admission.sandboxPreflight, 'the disposable sandbox authority probe is exported').toBeTypeOf('function');
   return admission.sandboxPreflight(options);
 }
-const success = root => ({ version: 1, root, success: true, operation: 'complete', code: null, cleanupError: null });
+const success = root => ({ version: 1, root, success: true, operation: 'complete', code: null, cleanupErrors: [] });
 const error = code => Object.assign(new Error(code), { code });
 
 describe('sandbox rename authority', () => {
@@ -64,10 +63,27 @@ describe('sandbox rename authority', () => {
       });
     }
   }
-  it('cleanup failure retains primary error', () => {
+  it('dual cleanup failure retains both errors', () => {
     const { root } = fixture();
-    const result = probe({ root, rename: () => { throw error('EPERM'); }, remove: () => { throw error('EACCES'); } });
-    expect(result).toMatchObject({ success: false, operation: 'rename', code: 'EPERM', cleanupError: { operation: 'remove-source', code: 'EACCES' } });
+    const remove = vi.fn(path => { throw error(path.startsWith(root + '/') ? 'EACCES' : 'EBUSY'); });
+    expect(probe({ root, rename: () => { throw error('EPERM'); }, remove })).toEqual({
+      version: 1, root, success: false, operation: 'rename', code: 'EPERM',
+      cleanupErrors: [{ operation: 'remove-source', code: 'EACCES' }, { operation: 'remove-destination', code: 'EBUSY' }],
+    });
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+  it('cleanup failure alone reports remove and its first code', () => {
+    const { root } = fixture();
+    expect(probe({ root, remove: () => { throw error('EACCES'); } })).toEqual({
+      version: 1, root, success: false, operation: 'remove', code: 'EACCES',
+      cleanupErrors: [{ operation: 'remove-destination', code: 'EACCES' }],
+    });
+  });
+  it('uncoded errors use null without extending protocol v1', () => {
+    const { root } = fixture();
+    expect(probe({ root, rename: () => { throw new Error('uncoded'); } })).toEqual({
+      version: 1, root, success: false, operation: 'rename', code: null, cleanupErrors: [],
+    });
   });
   for (const [name, collision] of [['existing source directory is unchanged', 'source'], ['existing destination directory is unchanged', 'destination'], ['destination symlink is unchanged', 'symlink']]) {
     it(name, () => {
@@ -108,42 +124,101 @@ describe('sandbox rename authority', () => {
 
 
 describe('launcher sandbox boundary', () => {
-  function harness({ change, timeoutMs = 0, review = false, repair = false, resumeThreadId } = {}) {
+  function harness({ change, spawnError, errorEvent = false, timeoutMs = 0, review = false, repair = false, resumeThreadId, missingProbe = false, gate = 'standards', closeGraceMs, holdOpen = false } = {}) {
     const { dir, root } = fixture();
     const cwd = join(dir, 'checkout'); fs.mkdirSync(cwd);
-    const env = { LANE_POOL_ROOT: join(dir, 'pool'), CODEX_HOME: join(dir, 'codex-home'), HOME: dir, PATH: '', VITEST: 'true', REPAIR: repair ? '1' : '0' };
+    const env = { LANE_POOL_ROOT: join(dir, 'pool'), CODEX_HOME: join(dir, 'codex-home'), HOME: dir, PATH: '', VITEST: 'true', WE_BUILD_SANDBOX_PREFLIGHT: 'enforce', REPAIR: repair ? '1' : '0' };
+    const logs = [];
     const calls = []; let builders = 0; let probes = 0;
     const gateExecFn = vi.fn(async () => 'gate');
     const execFn = vi.fn((_bin, args) => args.includes('--absolute-git-dir') ? join(cwd, '.git') : args.includes('rev-parse') ? 'sha' : args.includes('diff') ? 'change' : '');
     const spawnFn = vi.fn((_bin, argv, options) => {
       const preflight = argv[argv.indexOf('-o') + 1].includes('codex-sandbox-preflight-');
       calls.push({ preflight, argv, options });
+      if (preflight && spawnError && !errorEvent) throw spawnError;
       if (preflight) probes++; else builders++;
       const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       child.stdin = { on() {}, end(prompt) { queueMicrotask(() => {
+        if (preflight && spawnError && errorEvent) { child.emit('error', spawnError); return; }
         if (preflight) {
           expect(prompt).toContain('node scripts/readiness/heavy-admission.mjs sandbox-preflight');
           const item = { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(success(root)) + '\n' };
           const transport = { events: [{ type: 'item.completed', item }], code: 0 };
           change?.(transport, probes);
           child.stdout.emit('data', Buffer.from(transport.raw ?? transport.events.map(e => JSON.stringify(e)).join('\n') + '\n'));
-          child.emit('close', transport.code);
+          if (!holdOpen) child.emit('close', transport.code);
         } else {
           fs.writeFileSync(argv[argv.indexOf('-o') + 1], `builder-${builders}`);
           child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'thread.started', thread_id: 'builder-thread' }) + '\n'));
           child.emit('close', 0);
         }
       }); } };
-      child.kill = () => child.emit('close', null);
+      child.kill = () => { if (!holdOpen) child.emit('close', null); };
       return child;
     });
     const selfReviewFn = vi.fn().mockResolvedValueOnce(['defect']).mockResolvedValueOnce([]);
-    const run = () => codexDirectTask({ dir: cwd, task: 'fixture', gate: 'standards', env, timeoutMs, review, resumeThreadId,
-      selfReview: repair, spawnFn, execFn, gateExecFn, existsFn: () => true, stream: false, log: false,
+    const run = () => codexDirectTask({ dir: cwd, task: 'fixture', gate, env, timeoutMs, closeGraceMs, review, resumeThreadId,
+      selfReview: repair, spawnFn, execFn, gateExecFn, existsFn: path => !(missingProbe && path.endsWith('scripts/readiness/heavy-admission.mjs')), stream: false, log: line => logs.push(line),
       selfReviewFn, readQuotaFn: () => ({ quota: null, rolloutFile: null }),
       loadTranscriptCheck: async () => ({ checkRunTranscript: () => ({ pass: true }) }) });
-    return { run, calls, root, cwd, env, gateExecFn, execFn, get builders() { return builders; } };
+    return { run, calls, root, cwd, env, logs, gateExecFn, execFn, get builders() { return builders; } };
   }
+  it('missing probe script respects warn and enforce with gate none', async () => {
+    for (const mode of ['warn', 'enforce']) {
+      const h = harness({ missingProbe: true, gate: 'none' }); h.env.WE_BUILD_SANDBOX_PREFLIGHT = mode;
+      if (mode === 'enforce') await expect(h.run()).rejects.toMatchObject({ operation: 'availability', code: 'ENOENT' });
+      else expect((await h.run()).sandboxPreflights).toEqual([expect.objectContaining({ success: false, operation: 'availability', code: 'ENOENT' })]);
+      expect(h.calls.map(c => c.preflight)).toEqual(mode === 'warn' ? [false] : []);
+      expect(h.gateExecFn).not.toHaveBeenCalled();
+    }
+  });
+  it('default warn records a failed preflight and continues to the builder and gate', async () => {
+    const h = harness({ spawnError: Object.assign(new Error('probe denied'), { code: 'EPERM' }) });
+    delete h.env.WE_BUILD_SANDBOX_PREFLIGHT;
+    const report = await h.run();
+    expect(report.buildPolicy).toMatchObject({ sandboxPreflight: 'warn', sources: { sandboxPreflight: 'standard' } });
+    expect(report.sandboxPreflights).toEqual([expect.objectContaining({ success: false, operation: 'worker', code: 'EPERM' })]);
+    expect(h.logs.join('\n')).toContain('sandbox preflight (warn):');
+    expect(h.builders).toBe(1); expect(h.gateExecFn).toHaveBeenCalled();
+  });
+  for (const mode of ['warn', 'enforce']) {
+    it(mode === 'warn' ? 'warn failure continues with recorded evidence' : 'enforce failure stops before worker and gate', async () => {
+      const h = harness({ change: t => {
+        t.events[0].item.aggregated_output = JSON.stringify({ ...success(h.root), success: false, operation: 'rename', code: 'EPERM' });
+        t.events[0].item.exit_code = 1; t.code = 1;
+      } });
+      h.env.WE_BUILD_SANDBOX_PREFLIGHT = mode;
+      if (mode === 'enforce') {
+        await expect(h.run()).rejects.toMatchObject({ code: 'EPERM', operation: 'rename' });
+        expect(h.builders).toBe(0); expect(h.gateExecFn).not.toHaveBeenCalled();
+      } else {
+        const report = await h.run();
+        expect(report.sandboxPreflights).toEqual([expect.objectContaining({ success: false, code: 'EPERM', operation: 'rename' })]);
+        expect(h.builders).toBe(1); expect(h.gateExecFn).toHaveBeenCalled();
+      }
+      expect(h.logs.join('\n')).toContain('operation=rename code=EPERM');
+    });
+  }
+  it.each([
+    [Object.assign(new Error('cannot spawn probe'), { code: 'EACCES' }), 'EACCES'],
+    [new Error('probe transport failed'), 'unclassified'],
+    [Object.assign(new Error('async spawn denied'), { code: 'EPERM' }), 'EPERM', true],
+  ])('worker failure preserves code %s and the message', async (spawnError, code, errorEvent) => {
+    const h = harness({ spawnError, errorEvent });
+    await expect(h.run()).rejects.toMatchObject({ operation: 'worker', code, message: expect.stringContaining(spawnError.message) });
+    expect(h.builders).toBe(0); expect(h.gateExecFn).not.toHaveBeenCalled();
+  });
+  it('unclassified worker evidence retains the diagnostic message', async () => {
+    const h = harness({ change: t => { t.raw = 'bad evidence'; } });
+    await expect(h.run()).rejects.toThrow(/code=unclassified;.*bad evidence/);
+    expect(h.builders).toBe(0);
+  });
+  it.each([['EPERM', 'EPERM'], [undefined, 'unclassified']])('worker placeholder preserves errno %s without reporting unknown', async (errno, code) => {
+    const h = harness({ spawnError: Object.assign(new Error('worker diagnostic'), { code: 'unknown', errno }) });
+    await expect(h.run()).rejects.toMatchObject({ operation: 'worker', code, message: expect.stringContaining('worker diagnostic') });
+    expect(h.builders).toBe(0); expect(h.gateExecFn).not.toHaveBeenCalled();
+    expect(h.logs.join('\n')).not.toContain('code=unknown');
+  });
   it('initial and resumed preflight ordering', async () => {
     for (const resumeThreadId of [undefined, 'resumed-thread']) {
       const h = harness({ repair: true, resumeThreadId }); await h.run();
@@ -155,6 +230,11 @@ describe('launcher sandbox boundary', () => {
         expect(c.argv[c.argv.indexOf('-s') + 1]).toBe('workspace-write');
       }
     }
+  });
+  it('shell wrapping accepts exact invocation', async () => {
+    const h = harness({ change: t => { t.events[0].item.command = "/bin/zsh -lc 'node scripts/readiness/heavy-admission.mjs sandbox-preflight'"; } });
+    expect((await h.run()).sandboxPreflights[0].success).toBe(true);
+    expect(h.builders).toBe(1); expect(h.gateExecFn).toHaveBeenCalled();
   });
   it('root override matches launcher', async () => {
     const h = harness(); await h.run();
@@ -175,6 +255,19 @@ describe('launcher sandbox boundary', () => {
     expect(h.calls.map(c => c.preflight)).toEqual([false]);
     expect(h.calls[0].argv[h.calls[0].argv.indexOf('-s') + 1]).toBe('read-only');
   });
+  it('descendant holds stdout open within total preflight deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({ holdOpen: true, timeoutMs: 20, closeGraceMs: 30 });
+      let settled = false;
+      const pending = h.run().then(() => { settled = true; return null; }, e => { settled = true; return e; });
+      await vi.advanceTimersByTimeAsync(21);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(29);
+      expect(await pending).toMatchObject({ operation: 'worker', code: 'ETIMEDOUT' });
+      expect(settled).toBe(true); expect(h.builders).toBe(0); expect(h.gateExecFn).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
   it('preflight timeout zero below and above 30 seconds', async () => {
     for (const [timeoutMs, expected] of [[0, 30000], [100, 100], [60000, 30000]]) {
       const timers = vi.spyOn(globalThis, 'setTimeout');
@@ -183,6 +276,16 @@ describe('launcher sandbox boundary', () => {
     }
   });
   for (const [name, change] of [
+    ['reject malformed missing and interrupted results: missing', t => { t.events = []; }],
+    ['reject malformed missing and interrupted results: malformed', t => { t.raw = '{'; }],
+    ['reject malformed missing and interrupted results: agent message', t => { t.events[0].item.type = 'agent_message'; }],
+    ['reject malformed missing and interrupted results: worker interrupted', t => { t.events.push({ type: 'turn.interrupted' }); }],
+    ...['X=1 node scripts/readiness/heavy-admission.mjs sandbox-preflight',
+      '/bin/zsh -lc \'node scripts/readiness/heavy-admission.mjs sandbox-preflight; true\'',
+      '/bin/zsh -lc \'node scripts/readiness/heavy-admission.mjs sandbox-preflight $(id)\'',
+      'node scripts/readiness/heavy-admission.mjs sandbox-preflight extra',
+      '/bin/bash -lc \'node scripts/readiness/heavy-admission.mjs sandbox-preflight\''].map(command =>
+      ['shell wrapping rejects appended commands and environment overrides: ' + command, t => { t.events[0].item.command = command; }]),
     ['reject wrong root', t => { t.events[0].item.aggregated_output = JSON.stringify({ ...success('/wrong') }); }],
     ['reject unsupported version', t => { const v = JSON.parse(t.events[0].item.aggregated_output); v.version = 2; t.events[0].item.aggregated_output = JSON.stringify(v); }],
     ['reject duplicate results', t => t.events.push(t.events[0])],
@@ -196,10 +299,17 @@ describe('launcher sandbox boundary', () => {
     ['failed probe retains operation and OS code', t => { const v = JSON.parse(t.events[0].item.aggregated_output); Object.assign(v, { success: false, operation: 'reserve-destination', code: 'EPERM' }); t.events[0].item.aggregated_output = JSON.stringify(v); t.events[0].item.exit_code = 1; t.code = 1; }],
   ]) {
     it(name, async () => {
-      const h = harness({ change });
-      await expect(h.run()).rejects.toThrow(name === 'failed probe retains operation and OS code' ? /heavy-queue-sandbox-unwritable: operation=reserve-destination code=EPERM/ : /heavy-queue-sandbox-unwritable/);
-      expect(h.builders).toBe(0); expect(h.gateExecFn).not.toHaveBeenCalled();
-      expect(h.execFn.mock.calls.some(([, args]) => args.includes('scripts/verify-lane.mjs'))).toBe(false);
+      for (const mode of ['enforce', 'warn']) {
+        const h = harness({ change }); h.env.WE_BUILD_SANDBOX_PREFLIGHT = mode;
+        if (mode === 'enforce') {
+          await expect(h.run()).rejects.toThrow(name === 'failed probe retains operation and OS code' ? /heavy-queue-sandbox-unwritable: operation=reserve-destination code=EPERM/ : /heavy-queue-sandbox-unwritable/);
+          expect(h.execFn.mock.calls.some(([, args]) => args.includes('scripts/verify-lane.mjs'))).toBe(false);
+          expect(h.builders).toBe(0); expect(h.gateExecFn).not.toHaveBeenCalled();
+        } else {
+          expect((await h.run()).sandboxPreflights[0].success).toBe(false);
+          expect(h.builders).toBe(1); expect(h.gateExecFn).toHaveBeenCalled();
+        }
+      }
     });
   }
 });
@@ -208,18 +318,18 @@ it('stale reclaim EPERM prevents command and green verdict', async () => {
   const { root, dir } = fixture(); fs.mkdirSync(root, { recursive: true });
   const then = Date.parse('2020-01-01T00:00:00Z');
   reserve(root, admission.slotPath(0), 'old', then, new Date(then).toISOString(), null);
+  expect(readLockEntry(root, admission.slotPath(0))).toMatchObject({ owner: 'old' });
   const before = fs.readFileSync(join(lockDirFor(root, admission.slotPath(0)), 'lock.json'), 'utf8');
-  const actualFs = await vi.importActual('node:fs');
-  fs.renameSync.mockImplementation((source, destination) => {
+  const reclaim = vi.fn((source, destination) => {
     if (source === lockDirFor(root, admission.slotPath(0))) throw error('EPERM');
-    return actualFs.renameSync(source, destination);
+    return fs.renameSync(source, destination);
   });
   const exec = vi.fn(); const verdict = vi.fn();
   const policy = { settings: { ...admission.ADMISSION_POLICY_STANDARD, cap: 1, fastSlots: 0, priority: { mode: 'off' } }, sources: {}, ignored: [], invalid: [] };
   await expect(admission.runUnderAdmission({ lockRoot: root, cap: 1, owner: 'new', lane: 'fixture-lane', cwd: dir, repo: dir,
-    command: ['node', 'fixture'], exec, log: () => {}, env: { LANE_POOL_ROOT: join(dir, 'pool'), HOME: dir }, policy,
+    fsDeps: { rename: reclaim }, kind: 'FULL', command: ['node', 'fixture'], exec, log: () => {}, env: { LANE_POOL_ROOT: join(dir, 'pool'), HOME: dir }, policy,
     now: () => then + 120 * 60_000, sleep: vi.fn(), hostAdmission: () => ({ admitted: true }) }).then(value => { if (value.exitCode === 0) verdict('green'); return value; })).rejects.toMatchObject({ code: 'EPERM' });
-  fs.renameSync.mockImplementation(actualFs.renameSync);
+  expect(reclaim).toHaveBeenCalledWith(lockDirFor(root, admission.slotPath(0)), expect.any(String));
   expect(exec).not.toHaveBeenCalled(); expect(verdict).not.toHaveBeenCalled();
   expect(fs.readFileSync(join(lockDirFor(root, admission.slotPath(0)), 'lock.json'), 'utf8')).toBe(before);
 });

@@ -1,0 +1,17 @@
+# Sandbox preflight fixtures
+
+The preflight suite builds queue roots and checkout fixtures in a temporary directory.
+Inject worker spawning, Git reads, gate execution, policy inputs, the root override and
+filesystem failures. Command evidence comes from the worker JSONL transport; agent prose
+is never probe evidence. Use a controlled clock for timeout and pipe-draining tests.
+
+Protocol v1 carries ordered `cleanupErrors`: source before destination. Test both errors
+following a primary rename failure, and cleanup-only failure independently. Collision
+fixtures retain existing contents and symlinks; the stale-reclaim regression injects
+rename EPERM before command execution and asserts no command or green verdict.
+
+Missing target probe scripts fail preflight even with `--gate=none`. Warn records the
+failure and continues; enforce starts neither the builder nor its gate. The probe has
+its own transcript and final-message file, preserving the builder thread through repairs.
+
+The launcher suites requiring `ps` were verified outside the sandbox (429/429, 2026-11-28 18:13 ET), as recorded in the finish-round handoff.

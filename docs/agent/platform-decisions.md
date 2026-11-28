@@ -4683,7 +4683,7 @@ item, [Wire the dispatch already-done ground-truth check into `we:scripts/operat
 ### A capacity-aware admission queue caps concurrent heavy commands across dispatched lanes — distinct from lane leasing {#heavy-command-admission-queue}
 
 **Sandbox rename diagnosis (2026-11-28, slice 1).** Before an initial sandboxed fix worker and
-before every resumed self-review repair, the launcher requires a separate preflight Codex worker
+before every resumed self-review repair, the launcher runs a separate preflight Codex worker
 with the same checkout, environment, sandbox mode and effective writable roots. Review mode skips
 this write probe. The fixed command is `node scripts/readiness/heavy-admission.mjs sandbox-preflight`;
 an agent message alone is never execution evidence. Each probe has independent log and final-message
@@ -4692,7 +4692,17 @@ Only one completed exact command invocation with exit zero, strict protocol-v1 J
 absolute admission root, no extra command output, and a successful uninterrupted worker establishes
 success. Unknown, malformed, duplicate, incomplete or inconsistent evidence fails closed with
 `heavy-queue-sandbox-unwritable`; operation and OS code are retained when available. Inspect the probe
-log and sandbox grants before retrying; no builder or verification gate starts on failed preflight.
+log and sandbox grants before retrying. During rollout, `build.sandboxPreflight` defaults to `warn`:
+failed evidence remains a failed probe, recorded in `sandboxPreflights` and logged, while the builder
+continues. Setting `enforce` refuses before the builder or verification gate starts. The setting resolves
+standard → platform → tool (`scripts/settings/build.json`) → environment
+(`WE_BUILD_SANDBOX_PREFLIGHT=warn|enforce`) and logs value and provenance. Missing target probe scripts fail preflight even with `--gate=none`; review skips probing.
+Protocol v1 has exactly `version`, `root`, `success`, `operation`, `code` and `cleanupErrors`.
+Codes are OS strings or null; cleanup errors retain both owned removals in source then destination
+order. Cleanup alone reports operation `remove` and the first cleanup error code. Unknown fields
+are invalid. Each worker gets the smaller of a positive requested timeout and 30 seconds, or
+30 seconds for timeout zero; termination and pipe draining may add `closeGraceMs` once.
+Enforcement will be enabled in a follow-up after this slice merges.
 
 The probe creates the root recursively and reserves random source and sibling-container directories
 with exclusive mkdir. It retries collisions without modifying pre-existing entries or symlinks, renames
