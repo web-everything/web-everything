@@ -19,6 +19,7 @@ export default {
   },
   async run({ log, sourceRoot = process.env.SOAK_TREE_ROOT || ROOT } = {}) {
     const imp = rel => import(pathToFileURL(join(sourceRoot, rel)).href);
+    const { ghRepoSlug } = await imp('scripts/lib/constellation-repos.mjs');
     const { dispatchReview } = await imp(DISPATCH);
     const { createDefaultJudge, parseOperationArgv } = await imp('scripts/operations/cli-adapter.mjs');
     const { buildReviewJudgeRequest, reviewPrOperation, DEFAULT_LENS, SECURITY_LENS } = await imp('scripts/operations/review-pr.mjs');
@@ -57,7 +58,7 @@ export default {
             const judge = createDefaultJudge({ model: parsed.control.model || null,
               providerName: parsed.control.provider, provider: request => { actual = request.model; throw stop; } });
             try {
-              await judge(buildReviewJudgeRequest({ lens, read: { repo: 'web-everything/web-everything', pr: 42,
+              await judge(buildReviewJudgeRequest({ lens, read: { repo: ghRepoSlug('we'), pr: 42,
                 title: 'fixture', body: '', netChangedFiles: ['src/ordinary.js'], diffText: 'diff' } }));
             } catch (error) { if (error !== stop) throw error; }
             observations.push(`${name} wrapped=${wrapReview} ${lens}: ${actual}`);
