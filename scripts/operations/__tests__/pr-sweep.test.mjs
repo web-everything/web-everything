@@ -5,7 +5,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 
 // The live bot logins (REST form) are trusted automation; set before the authorship module reads them at import.
 vi.hoisted(() => { process.env.WE_AUTOMATION_LOGINS = 'web-everything,plateau-worker[bot],plateau-reviewer[bot],plateau-merger[bot]'; });
@@ -31,6 +31,70 @@ const mkPr = (o) => ({ repo: REPO, number: 5485, title: 't', isDraft: false, hea
   updatedAt: '2026-10-21T11:00:00Z', labels: [], comments: [], statusCheckRollup: [], ...o });
 const sweep = (prs, extra = {}) => assessPrSweep({ now: NOW, stalledAfterMinutes: 45, prs, liveJobs: [], drainSkips: [], ...extra });
 const row = (report, n) => report.prs.find((r) => r.number === n);
+
+describe('direct head evidence through the real sweep reader', () => {
+  const date = '2026-10-21T10:00:00Z', holdAt = '2026-10-21T09:00:00Z';
+  const comments = [c('web-everything', holdAt, 'review paused: 1 referrals need a ruling; it resumes on a new push, a ruling, or a send-back'),
+    c('web-everything', holdAt, '🔔 conveyor — needs your decision\n\nneeds your decision: repair question')];
+  let forbidden, readerFactory;
+  beforeAll(async () => {
+    forbidden = vi.fn((file, args) => { throw Error(`external subprocess forbidden: ${file} ${JSON.stringify(args)}`); });
+    vi.doMock('../../lib/proc-read.mjs', () => ({ execRead: forbidden }));
+    vi.doMock('node:child_process', async orig => ({ ...await orig(), execFileSync: forbidden, spawnSync: forbidden, spawn: forbidden }));
+    ({ createPrSweepReader: readerFactory } = await import('../pr-sweep-io.mjs'));
+  });
+  beforeEach(() => { forbidden.mockClear(); });
+  afterAll(() => { vi.doUnmock('../../lib/proc-read.mjs'); vi.doUnmock('node:child_process'); });
+  const read = async ({ fail = false, live = HEAD, headDate = date, count = 1 } = {}) => {
+    const prs = Array.from({ length: count }, (_, i) => mkPr({ number: 225 + i, state: 'OPEN', comments: undefined, body: '', createdAt: holdAt }));
+    const run = vi.fn((_f, a) => {
+      if (a[1] === 'list') return JSON.stringify(prs);
+      if (a[0] === 'api' && a[1].includes('/git/commits/')) { if (fail) throw Error('head failed'); return JSON.stringify({ sha: HEAD, committer: { date: headDate } }); }
+      if (a[0] === 'api') return JSON.stringify(a.at(-1).includes('/comments?') ? [comments.map((c, i) => ({ id: i, user: c.author, body: c.body, created_at: c.createdAt }))] : [[]]);
+      if (a.includes('commits')) { if (fail) throw Error('head failed'); return JSON.stringify({ commits: Array.from({ length: 100 }, (_, i) => ({ oid: (i + 1).toString(16).padStart(40, '0'), committedDate: holdAt })) }); }
+      if (a.includes('headRefOid')) return JSON.stringify({ headRefOid: live });
+      throw Error('unexpected gh');
+    });
+    const now = vi.fn(() => NOW);
+    const raw = readerFactory({ run, now, ps: () => '', readText: () => '', settings: () => ({}), lapseContext: () => ({ rows: [], config: {} }) })({ repo: REPO });
+    expect(forbidden).not.toHaveBeenCalled(); return { raw, run, now };
+  };
+  it('pr-sweep-io sets headCommittedAt from the direct head read for a 225-commit PR', async () => {
+    const { raw, run } = await read(); expect(raw.prs[0].headCommittedAt).toBe(date);
+    expect(run.mock.calls.some(([, a]) => a[1] === `repos/${REPO}/git/commits/${HEAD}`)).toBe(true);
+  });
+  it('sweep-passes-injected-exec', async () => { const { raw, run } = await read(); expect(raw.prs[0].headCommittedAt).toBe(date); expect(run.mock.calls.filter(([, a]) => a.includes('headRefOid'))).toHaveLength(1); });
+  it('sweep-two-head-reads-per-open-PR', async () => {
+    const { run } = await read({ count: 2 });
+    expect(run.mock.calls.filter(([, a]) => a[0] === 'api' && a[1].includes('/git/commits/'))).toHaveLength(2);
+    expect(run.mock.calls.filter(([, a]) => a[1] === 'view' && a[a.indexOf('--json') + 1] === 'headRefOid')).toHaveLength(2);
+    for (const [, a] of run.mock.calls) if (a.includes('--json')) expect(a[a.indexOf('--json') + 1].split(',')).not.toContain('commits');
+  });
+  it('sweep-passes-clock-function-not-value', async () => { const { now, raw } = await read(); expect(raw.prs[0].headCommittedAt).toBe(date); expect(now).toHaveBeenCalledTimes(3); });
+  it('referral-hold-closes-with-restored-head-date-225-commits', async () => {
+    const { raw } = await read(); expect(raw.prs[0].headCommittedAt).toBe(date);
+    expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).toBeNull(); expect(assessPrSweep(raw).prs).toHaveLength(1);
+  });
+  it('needs-decision-note-closes-with-restored-head-date-225-commits', async () => {
+    const { raw } = await read(); expect(raw.prs[0].headCommittedAt).toBe(date); expect(needsDecisionOpen(raw.prs[0].comments, raw.prs[0])).toBeNull();
+  });
+  it.each(['unreadable-head-date-preserves-hold-and-note', 'cli-head-read-failure-retains-pr-with-null-date', 'sweep-head-read-failure-keeps-pr'])('%s', async () => {
+    const { raw } = await read({ fail: true }); expect(raw.prs).toHaveLength(1); const p = raw.prs[0]; expect(p.headCommittedAt).toBeNull();
+    expect(referralHoldOpen(p.comments, p)).not.toBeNull(); expect(needsDecisionOpen(p.comments, p)).not.toBeNull();
+    expect(renderSweepTable(assessPrSweep(raw)).join('\n')).toContain('225');
+  });
+  it('sweep-force-push-away-null-date-hold-open', async () => {
+    const { raw, run } = await read({ live: 'c'.repeat(40) }); expect(raw.prs[0].headCommittedAt).toBeNull();
+    expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull(); expect(run.mock.calls.some(([, a]) => a[1].includes('/git/commits/'))).toBe(true);
+  });
+  it('sweep-future-dated-refused-hold-open', async () => {
+    const { raw } = await read({ headDate: new Date(NOW + 86_400_000).toISOString() }); expect(raw.prs[0].headCommittedAt).toBeNull();
+    expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull(); expect(needsDecisionOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
+  });
+  it('head-absent-from-list-keeps-null-date', async () => {
+    const { raw } = await read({ headDate: null }); expect(raw.prs).toHaveLength(1); expect(raw.prs[0].headCommittedAt).toBeNull();
+  });
+});
 
 describe('repair process identity at a terminal stand-down', async () => {
   const { buildStandDownComment } = await import('../../conveyor/stand-down.mjs');
@@ -581,6 +645,8 @@ describe('io helpers', () => {
   it('the reader joins the list, paginated comments, and the head commit date', () => {
     const run = (_f, args) => {
       if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify([{ number: 9, state: 'OPEN', title: 't', headRefOid: HEAD, labels: [], updatedAt: 'u' }]);
+      if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({ sha: HEAD, committer: { date: '2026-10-21T00:00:00Z' } });
+      if (args[1] === 'view' && args.includes('headRefOid')) return JSON.stringify({ headRefOid: HEAD });
       if (args[0] === 'api' && /events/.test(args[3])) return JSON.stringify([[{ event: 'labeled', label: { name: 'review:human' }, created_at: '2026-10-21T00:30:00Z' }, { event: 'closed' }]]);
       if (args[0] === 'api') return JSON.stringify([[{ id: 1, user: { login: 'chalbert' }, body: 'hi', created_at: '2026-10-21T01:00:00Z' }]]);
       return JSON.stringify({ commits: [{ oid: HEAD, committedDate: '2026-10-21T00:00:00Z' }] });

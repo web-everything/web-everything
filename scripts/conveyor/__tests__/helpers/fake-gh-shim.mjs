@@ -508,6 +508,12 @@ function handleApi(store, rest) {
     if (path === 'graphql') return handleOpenPrPage(store, rest);
 
     let m;
+    if ((m = path.match(/^repos\/([^/]+)\/([^/]+)\/git\/commits\/([0-9a-f]{40})$/i))) {
+      const repoState = requireRepo(store, `${m[1]}/${m[2]}`);
+      const date = repoState.commitDates?.[m[3].toLowerCase()];
+      if (typeof date !== 'string') return { stderr: 'HTTP 404: unknown commit\n', exitCode: 1 };
+      return jsonResult({ sha: m[3], committer: { date } }, jq);
+    }
     if ((m = path.match(/^repos\/([^/]+)\/([^/]+)\/pulls(?:\?(.*))?$/))) {
       const repoState = requireRepo(store, `${m[1]}/${m[2]}`);
       const params = new URLSearchParams(m[3]);

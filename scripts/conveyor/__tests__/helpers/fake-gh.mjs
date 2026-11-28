@@ -737,14 +737,15 @@ export function listChangedFilesRest(originPath, base, head, { maxPatched = Infi
 }
 
 /** `commits: [{oid, messageHeadline, messageBody, authors: [{name, email}]}]`. */
-export function listCommits(originPath, base, head) {
+export function listCommits(originPath, base, head, { commitsLimit } = {}) {
   const mb = mergeBaseOf(originPath, base, head);
   let out;
-  try { out = runGit(['log', '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1e', `${mb}..${head}`], originPath); } catch { return []; }
-  return out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
-    const [oid, name, email, subject, bodyRaw] = rec.split('\x1f');
-    return { oid, messageHeadline: subject || '', messageBody: (bodyRaw || '').trim(), authors: [{ name, email }] };
+  try { out = runGit(['log', ...(commitsLimit ? ['--reverse'] : []), '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1f%cI%x1e', `${mb}..${head}`], originPath); } catch { return []; }
+  const commits = out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
+    const [oid, name, email, subject, bodyRaw, committedDate] = rec.split('\x1f');
+    return { oid, messageHeadline: subject || '', messageBody: (bodyRaw || '').trim(), committedDate, authors: [{ name, email }] };
   });
+  return commitsLimit ? commits.slice(0, commitsLimit) : commits;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -797,7 +798,7 @@ export function buildPrGraphqlView(repoState, pr, { originPath, callerActor, fie
       else mergeStateStatus = 'CLEAN';
     }
     if (needFiles) files = listChangedFilesNative(originPath, baseOid, headOid);
-    if (needCommits) commits = listCommits(originPath, baseOid, headOid);
+    if (needCommits) commits = listCommits(originPath, baseOid, headOid, { commitsLimit: repoState.commitsLimit });
   }
 
   return {
@@ -884,6 +885,8 @@ export function createFakeGithub({ root, repos, actor = 'we-daemon-bot' }) {
       defaultBranch: r.defaultBranch || 'main',
       deleteBranchOnMerge: !!r.deleteBranchOnMerge,
       originPath: r.originPath,
+      commitsLimit: r.commitsLimit,
+      commitDates: r.commitDates ?? {},
       labels: seedLabels(),
       prs: {},
       nextPrNumber: 1,

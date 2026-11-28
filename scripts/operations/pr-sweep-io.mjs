@@ -14,6 +14,7 @@ import { STALLED_AFTER_MINUTES_DEFAULT } from './pr-sweep.mjs';
 import { annotateLapsedStandDowns, STAND_DOWN_MARKER } from '../conveyor/stand-down.mjs';
 import { readFixLoopRows, fixLoopConfig, fixLoopRedMainLapse } from '../conveyor/fix-loop-ledger.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
+import { readHeadCommitDate } from '../conveyor/head-commit-date.mjs';
 
 export const DEFAULT_REPOS = Object.freeze([CONSTELLATION_REPOS.we.slug, CONSTELLATION_REPOS['plateau-app'].slug]);
 export const DRAIN_LOG = join(homedir(), 'workspace', 'plateau-app', '.drain-daemon', 'daemon.log');
@@ -128,9 +129,8 @@ export function createPrSweepReader({ run = ghSync, now = () => Date.now(), read
             .map((c) => ({ id: c.node_id ?? c.id, databaseId: c.id, url: c.html_url, author: { login: c.user?.login ?? '' }, user: c.user, body: c.body ?? '', createdAt: c.created_at }));
           const labelEvents = paged(`repos/${repo}/issues/${p.number}/events`).filter((e) => e.event === 'labeled' && e.label?.name)
             .map((e) => ({ label: e.label.name, at: e.created_at }));
-          const view = jsonGh(run, ['pr', 'view', String(p.number), '-R', repo, '--json', 'commits']);
-          const commit = (view.commits ?? []).filter((c) => c.oid === p.headRefOid).pop();
-          prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt: commit?.committedDate ?? null }));
+          const headCommittedAt = readHeadCommitDate({ repo, number: p.number, headRefOid: p.headRefOid, exec: run, now });
+          prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt }));
         } catch (e) { unreadable.push(`${repo}#${p.number}: ${String(e?.message ?? e).split('\n')[0]}`); }
       }
     }

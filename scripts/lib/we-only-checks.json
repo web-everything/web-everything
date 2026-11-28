@@ -1,5 +1,9 @@
 [
   {
+    "file": "scripts/conveyor/head-commit-date.mjs",
+    "reason": "implicit-repo placeholder, prep Spec 1"
+  },
+  {
     "file": "scripts/operations/urgent-verify-marker.mjs",
     "reason": "The urgent receipt verifier mirrors WE CI's pinned Frontier UI checkout repository and rejects workflow drift; these exact repository literals authenticate the required sibling source, rather than select an implicit gh target."
   },

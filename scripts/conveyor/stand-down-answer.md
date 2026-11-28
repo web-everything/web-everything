@@ -17,6 +17,24 @@ refuses unless a different unresolved escalation exists. A failed or ambiguous w
 automatically: inspect the thread before retrying. Concurrent invocations are not serialized by GitHub;
 the orchestrator must run this ceremony once per explicit instruction.
 
+## Head-commit evidence
+
+Whenever a legacy (unnamed-head) stand-down needs head-change or re-arm evidence, read the committer date
+directly for the exact live 40-hex head SHA, never from a commit list capped at 100. A lapse still requires
+a trusted author, a reason other than `superseded` (no recognized reason is required), lapse-on-new-head on,
+holds-across-heads off, and a date strictly later than the stand-down. A superseding ordinary `rearm-review`
+answer requires an already-answered legacy hold at `status:answered-waiting-fixer` and a readable head date
+not later than the stand-down; equality is allowed. Answering an unresolved hold needs no date read.
+`--no-code-owed` still refuses headless targets. Named-head holds keep SHA identity and need no date read.
+
+The shared reader requires injected process IO and a finite clock, bounds each read to 60 seconds and 4 MiB,
+checks the returned SHA, rejects dates beyond now plus five minutes, and re-reads the live PR head after
+the date lookup. Missing, malformed, timed-out, mismatched or moved-head evidence means no lapse and no
+legacy re-arm. Immediately before posting a legacy superseding answer (also before preview), re-read the
+head again and refuse if it changed or cannot be read. No retry or cache is added. Back-dated commits remain
+author-controlled evidence: the exposure previously present on PRs up to 100 commits now also applies to
+longer PRs; ordinary answers remain unbound comments (follow-up LEGACY-ANSWER-HEAD-BINDING).
+
 Optional `--disposition=rearm-review` clears earlier fix claims and the reviewed-head baseline when a trusted
 answer names the latest terminal stand-down in the fix window. A trusted `--no-code-owed` answer records the
 live head H; the first trusted fix-begin after it consumes eligibility and, only if its sha prefixes H, is the

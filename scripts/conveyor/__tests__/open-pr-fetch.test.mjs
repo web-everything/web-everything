@@ -16,6 +16,32 @@ import { defaultListOpenPrs } from '../duplicate-pr-watch.mjs';
 import { defaultListParkedPrs as listConflicts } from '../parked-pr-conflict-watch.mjs';
 import { defaultListParkedPrs as listProgress } from '../parked-pr-progress-watch.mjs';
 import { defaultReadPrs } from '../reconcile-pass.mjs';
+import { buildStandDownComment } from '../stand-down.mjs';
+
+it('implicit-repo-legacy-head-date-preserved', async () => {
+  vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(Date.parse('2026-11-27T12:00:00Z'));
+  const head = 'a'.repeat(40), date = '2026-11-25T13:02:59Z';
+  const subprocess = vi.fn(() => { throw Error('real subprocess forbidden'); });
+  const execRead = vi.fn((_f, a) => JSON.stringify(a[0] === 'api' ? { sha: head, committer: { date } } : { headRefOid: head }));
+  vi.doMock('../../lib/proc-read.mjs', () => ({ execRead }));
+  vi.doMock('node:child_process', async orig => ({ ...await orig(), execFileSync: subprocess, spawnSync: subprocess, spawn: subprocess }));
+  vi.doMock('../fix-loop-ledger.mjs', async orig => ({ ...await orig(), readFixLoopRows: () => [], fixLoopConfig: () => ({}) }));
+  vi.doMock('../stand-down.mjs', async orig => {
+    const actual = await orig(); return { ...actual, resolveStandDownHoldsAcrossHeads: () => ({ value: false, source: 'fixture' }),
+      annotateLapsedStandDowns: pr => actual.annotateLapsedStandDowns(pr, { lapseOnNewHead: 'on', onLapse: () => {} }) };
+  });
+  try {
+    const { defaultFetchOpenPrs } = await import('../open-pr-fetch.mjs');
+    const p = { number: 225, headRefOid: head, statusCheckRollup: [], comments: [{ author: { login: 'web-everything' }, createdAt: '2026-11-25T12:51:49Z', body: buildStandDownComment({ reason: 'needs-judgment' }) }] };
+    const exec = vi.fn(() => JSON.stringify([p]));
+    const result = defaultFetchOpenPrs({ repo: null, exec, readComments: () => [] });
+    expect(result[0].headChangedAt).toBe(date);
+    expect(execRead.mock.calls.map(c => c[1])).toEqual([['api', `repos/{owner}/{repo}/git/commits/${head}`], ['pr', 'view', '225', '--json', 'headRefOid']]);
+    expect(execRead.mock.calls.flat(2)).not.toContain(''); expect(subprocess).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers(); for (const name of ['../../lib/proc-read.mjs', 'node:child_process', '../fix-loop-ledger.mjs', '../stand-down.mjs']) vi.doUnmock(name); vi.resetModules();
+  }
+});
 
 // `execFileSyncThrottled`/`runGhSync` are mocked (existing tests drive `runGhSync` directly); every OTHER
 // export (`ghAuthIdentity`, `deriveGhCaller`, `ghThrottleLockRoot`, …) stays REAL via `importOriginal` — the

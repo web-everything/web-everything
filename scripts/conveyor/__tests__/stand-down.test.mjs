@@ -17,7 +17,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, existsSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -31,6 +31,9 @@ import {
 import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
 import { CI_HEAL_COMMENT_MARKER } from '../ci-heal-mark.mjs';
 import { runStandDownAnswer } from '../stand-down-answer.mjs';
+import { ProcReadError } from '../../lib/proc-read.mjs';
+import exemptions from '../../lib/we-only-checks.json';
+import { createFakeGithub } from './helpers/fake-gh.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BRIEF = resolve(HERE, '../../../skills-src/conveyor/fix-agent-brief.md');
@@ -42,6 +45,114 @@ const { default: standDownSource } = await vi.importActual('../stand-down.mjs?ra
 // real automation login, confirmed live (`web-everything/web-everything#2578`/`#2602`/`#2607`); fixtures below that
 // exercise "a legitimate marker counts" attach it explicitly rather than relying on an implicit default.
 const AUTOMATION = { login: 'web-everything' };
+
+describe('exact head commit date', () => {
+  const head = 'ab'.repeat(20);
+  const date = '2026-11-25T13:02:59Z';
+  const now = () => Date.parse('2026-11-27T12:00:00Z');
+  const read = async (over = {}, output = { sha: head, committer: { date } }) => {
+    const { readHeadCommitDate } = await import('../head-commit-date.mjs');
+    const exec = vi.fn((_file, args) => JSON.stringify(args[0] === 'api' ? output : { headRefOid: head }));
+    return { value: readHeadCommitDate({ repo: 'o/n', number: 225, headRefOid: head, exec, now, ...over }), exec };
+  };
+  it('head-date-exact-sha', async () => {
+    const { value, exec } = await read({ headRefOid: head.toUpperCase() });
+    expect(value).toBe(date);
+    expect(exec.mock.calls.map(c => c[1])).toEqual([
+      ['api', `repos/o/n/git/commits/${head.toUpperCase()}`], ['pr', 'view', '225', '--json', 'headRefOid', '--repo', 'o/n'],
+    ]);
+    for (const [file, , opts] of exec.mock.calls) {
+      expect(file).toBe('gh');
+      expect(opts).toEqual({ encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
+    }
+  });
+  it.each([undefined, null])('head-date-implicit-repo %s', async repo => {
+    const { value, exec } = await read({ repo });
+    expect(value).toBe(date);
+    expect(exec.mock.calls.map(c => c[1])).toEqual([
+      ['api', `repos/{owner}/{repo}/git/commits/${head}`], ['pr', 'view', '225', '--json', 'headRefOid'],
+    ]);
+    expect(exec.mock.calls.flat(2)).not.toContain('');
+  });
+  it.each(['o', 'o/n/x', '../x', './x', 'o/..', 'o/.', 'o/n/', '', 'o/n\n'])('head-date-invalid-repo %s', async repo => {
+    const { value, exec } = await read({ repo }); expect(value).toBeNull(); expect(exec).not.toHaveBeenCalled();
+  });
+  it.each(['g'.repeat(40), 'abcdef', 'a'.repeat(12), 'a'.repeat(41), '../x', '-x'])('head-date-unsafe-sha %s', async headRefOid => {
+    const { value, exec } = await read({ headRefOid }); expect(value).toBeNull(); expect(exec).not.toHaveBeenCalled();
+  });
+  it.each([0, -1, 1.2, '225', undefined])('head-date-invalid-number %s', async number => {
+    const { value, exec } = await read({ number }); expect(value).toBeNull(); expect(exec).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['head-date-missing-date', { sha: head }], ['head-date-invalid-date', { sha: head, committer: { date: 'not-a-date' } }],
+    ...[42, null, {}].map(date => ['head-date-non-string-date', { sha: head, committer: { date } }]),
+    ['head-date-wrong-returned-sha', { sha: 'c'.repeat(40), committer: { date } }],
+    ['head-date-null-response', null],
+  ])('%s', async (_name, output) => { const { value, exec } = await read({}, output); expect(value).toBeNull(); expect(exec).toHaveBeenCalledTimes(1); });
+  it.each([
+    ['head-date-timeout', () => { throw new ProcReadError('timeout', 'gh', [], new Error('timed out')); }],
+    ['head-date-malformed-json', () => '{'],
+  ])('%s', async (_name, exec) => { expect((await read({ exec })).value).toBeNull(); });
+  it.each([undefined, NaN, Infinity, '123'])('head-date-invalid-clock %s', async time => {
+    expect((await read({ now: time === undefined ? undefined : () => time })).value).toBeNull();
+  });
+  it.each([NaN, Infinity, -1, '300000', null])('head-date-invalid-tolerance %s', async toleranceMs => {
+    expect((await read({ toleranceMs })).value).toBeNull();
+  });
+  it.each([
+    ['head-date-future-dated-refused', 86_400_000, false], ['head-date-within-skew-tolerance-accepted', 240_000, true],
+    ['head-date-future-boundary', 300_000, true], ['head-date-future-boundary-plus-one', 300_001, false],
+  ])('%s', async (_name, offset, accepted) => {
+    const future = new Date(now() + offset).toISOString();
+    expect((await read({}, { sha: head, committer: { date: future } })).value).toBe(accepted ? future : null);
+  });
+  it.each([null, 'c'.repeat(40), 'bad'])('head-date-head-moved-after-read %s', async live => {
+    for (const repo of ['o/n', null]) {
+      const exec = vi.fn((_f, a) => JSON.stringify(a[0] === 'api' ? { sha: head, committer: { date } } : { headRefOid: live }));
+      expect((await read({ repo, exec })).value).toBeNull(); expect(exec).toHaveBeenCalledTimes(2);
+      expect(exec.mock.calls[1][1]).toEqual(['pr', 'view', '225', '--json', 'headRefOid', ...(repo ? ['--repo', repo] : [])]);
+    }
+  });
+  it('head-date-live-head-reread-fails', async () => {
+    const exec = vi.fn().mockReturnValueOnce(JSON.stringify({ sha: head, committer: { date } })).mockImplementation(() => { throw Error('head unreadable'); });
+    expect((await read({ exec })).value).toBeNull(); expect(exec).toHaveBeenCalledTimes(2);
+  });
+  it('head-date-equal-timestamp', async () => {
+    const { value } = await read(); expect(value).toBe(date);
+    const comment = { body: buildStandDownComment({ reason: 'needs-judgment' }), author: AUTOMATION, createdAt: date };
+    expect(standDownLapse(comment, head, { lapseOnNewHead: 'on', headChangedAt: value })).toBeNull();
+  });
+  it('head-date-implicit-repo-exemption-is-narrow', () => {
+    expect(exemptions.filter(e => e.file === 'scripts/conveyor/head-commit-date.mjs')).toEqual([
+      { file: 'scripts/conveyor/head-commit-date.mjs', reason: 'implicit-repo placeholder, prep Spec 1' },
+    ]);
+    for (const file of ['conveyor/stand-down', 'conveyor/pr-comments-complete', 'operations/pr-sweep-io', 'conveyor/stand-down-answer', 'conveyor/pr-stall-sweep']) {
+      expect(exemptions.some(e => e.file === `scripts/${file}.mjs`)).toBe(false);
+    }
+  });
+  it('fake-gh caps oldest commits independently of its exact-head route and records implicit argv', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'head-date-fake-'));
+    const origin = resolve(root, 'origin.git');
+    const env = { ...process.env, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', NODE_OPTIONS: '' };
+    const git = args => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
+    try {
+      git(['init', '--bare', origin]);
+      const stream = Array.from({ length: 226 }, (_, i) => `commit refs/heads/${i ? 'topic' : 'main'}\nmark :${i + 1}\ncommitter Fixture <fixture@example.test> ${1700000000 + i} +0000\ndata 2\nx\n${i ? `from :${i}\n` : ''}\n`).join('');
+      execFileSync('git', ['--git-dir', origin, 'fast-import', '--quiet'], { input: stream, cwd: root, env, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
+      const sha = git(['--git-dir', origin, 'rev-parse', 'refs/heads/topic']).trim();
+      const fake = createFakeGithub({ root: resolve(root, 'github'), repos: [{ slug: 'o/n', originPath: origin, commitsLimit: 100, commitDates: { [sha]: date } }] });
+      const pr = fake.openPr({ repo: 'o/n', head: 'topic', title: '225 commits' });
+      const run = args => execFileSync(resolve(root, 'github/bin/gh'), args, { cwd: root, env: { ...env, ...fake.env }, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
+      const commits = JSON.parse(run(['pr', 'view', String(pr), '--repo', 'o/n', '--json', 'commits'])).commits;
+      expect(commits).toHaveLength(100); expect(commits.some(c => c.oid === sha)).toBe(false);
+      expect(commits.every(c => Number.isFinite(Date.parse(c.committedDate)))).toBe(true);
+      expect(JSON.parse(run(['api', `repos/{owner}/{repo}/git/commits/${sha}`]))).toEqual({ sha, committer: { date } });
+      expect(() => run(['api', `repos/o/n/git/commits/${'f'.repeat(40)}`])).toThrow();
+      fake.fault({ verb: 'api', kind: '5xx' }); expect(() => run(['api', `repos/o/n/git/commits/${sha}`])).toThrow();
+      expect(fake.calls().map(c => c.argv)).not.toContainEqual(expect.arrayContaining(['--repo', '']));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
 
 describe('the marker — single-sourced, and distinct from its two siblings (#3296)', () => {
   it('build and count share ONE marker, so posting and counting can never drift', () => {
@@ -975,7 +1086,7 @@ it.each(['on', 'off'])('SH12/SH12b moved head with lapseOnNewHead=%s still refus
       ? { fromHead: FIXTURE_HEAD, toHead: live, reason: 'needs-judgment' } : null);
     const begin = trusted(`🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture-head\` at \`${FIXTURE_HEAD}\`\n<!-- fix-claim who=fixture-session -->`, 'begin');
     const gh = vi.fn(args => {
-      expect(args).toEqual(['pr', 'view', '123', '--repo=fixture/repo', '--json', 'comments,labels,commits,headRefOid']);
+      expect(args).toEqual(['pr', 'view', '123', '--repo=fixture/repo', '--json', 'comments,labels,headRefOid']);
       return JSON.stringify({ comments: [begin, stop], labels: [], commits: [], headRefOid: live });
     });
     expect(() => runStandDownAnswer(['123', '--repo=fixture/repo', '--actor=fixture-operator',

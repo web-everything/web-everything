@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { enrichPrsWithCompleteComments, readCompletePrComments, readCompletePrCommentEditHistory, LIST_COMMENTS_PAGE_SIZE } from '../pr-comments-complete.mjs';
 import { countGrantedRoundExtensions, buildRoundExtensionComment } from '../round-extension-mark.mjs';
 import { countUnresolvedStandDowns } from '../reconcile-core.mjs';
@@ -6,6 +6,81 @@ import { standDownOf } from '../health-smells/stood-down-prs.mjs';
 import { planNoteComment } from '../reconcile-note-comment.mjs';
 import { buildClearedHumanMarker, buildReviewedShaMarker } from '../../lib/review-escalation.mjs';
 import * as prCommentsList from '../pr-comments-list.mjs';
+import { buildStandDownComment, standDownHeadChangeAt, standDownLapse } from '../stand-down.mjs';
+
+describe('legacy exact-head enrichment', () => {
+  const head = 'a'.repeat(40), date = '2026-11-25T13:02:59Z', posted = '2026-11-25T12:51:49Z';
+  const now = () => Date.parse('2026-11-27T12:00:00Z');
+  const hold = { author: { login: 'web-everything' }, createdAt: posted, body: buildStandDownComment({ reason: 'needs-judgment' }) };
+  const pr = () => ({ number: 7451, headRefOid: head, comments: [hold] });
+  let forbidden;
+  beforeEach(() => {
+    vi.resetModules(); forbidden = vi.fn(() => { throw Error('real subprocess forbidden'); });
+    vi.doMock('../../lib/proc-read.mjs', () => ({ execRead: forbidden }));
+    vi.doMock('node:child_process', async orig => ({ ...await orig(), execFileSync: forbidden, spawnSync: forbidden, spawn: forbidden }));
+    vi.doMock('../stand-down.mjs', async orig => ({ ...await orig(), resolveStandDownHoldsAcrossHeads: () => ({ value: false, source: 'fixture' }) }));
+  });
+  afterEach(() => { vi.useRealTimers(); vi.doUnmock('../../lib/proc-read.mjs'); vi.doUnmock('node:child_process'); vi.doUnmock('../stand-down.mjs'); vi.resetModules(); });
+  const enrich = async (snapshot = pr(), overrides = {}, output = { sha: head, committer: { date } }) => {
+    const { enrichStandDownHeadChange } = await import('../pr-comments-complete.mjs');
+    const exec = vi.fn((_f, a) => JSON.stringify(a[0] === 'api' ? output : a.includes('commits')
+      ? { commits: Array.from({ length: 100 }, (_, i) => ({ oid: (i + 1).toString(16).padStart(40, '0'), committedDate: posted })) }
+      : { headRefOid: head }));
+    const result = enrichStandDownHeadChange(snapshot, { repo: 'o/n', exec, now, ...overrides });
+    expect(forbidden).not.toHaveBeenCalled();
+    return { result, exec };
+  };
+  it('enrichStandDownHeadChange lapses a 225-commit PR whose head commit post-dates the stand-down', async () => {
+    const { result, exec } = await enrich();
+    expect(standDownHeadChangeAt(result)).toBe(date);
+    expect(standDownLapse(hold, head, { lapseOnNewHead: 'on', headChangedAt: result.headChangedAt })).toMatchObject({ lapse: 'head-changed-after-comment' });
+    expect(exec.mock.calls[0][1]).toEqual(['api', `repos/o/n/git/commits/${head}`]);
+    expect(result).not.toHaveProperty('commits');
+  });
+  it('enrich-uses-injected-exec', async () => {
+    const { result, exec } = await enrich(); expect(result.headChangedAt).toBe(date); expect(exec).toHaveBeenCalledTimes(2);
+  });
+  it.each([undefined, null])('implicit-repo-legacy-head-date-preserved %s', async repo => {
+    const { result, exec } = await enrich(pr(), { repo });
+    expect(result.headChangedAt).toBe(date); expect(exec.mock.calls[0][1]).toEqual(['api', `repos/{owner}/{repo}/git/commits/${head}`]);
+    expect(exec.mock.calls.flat(2)).not.toContain('');
+  });
+  it.each(['', 'o', '../x'])('explicit-invalid-repo-still-null %s', async repo => {
+    const p = pr(), { result, exec } = await enrich(p, { repo }); expect(result).toBe(p); expect(exec).not.toHaveBeenCalled();
+  });
+  it('enrich does not lapse when the head commit pre-dates the stand-down', async () => {
+    const early = '2026-11-24T00:00:00Z';
+    const { result } = await enrich(pr(), {}, { sha: head, committer: { date: early } });
+    expect(standDownLapse(hold, head, { lapseOnNewHead: 'on', headChangedAt: standDownHeadChangeAt(result) })).toBeNull();
+  });
+  it('unreadable head -> PR returned unchanged, no throw, stand-down in force', async () => {
+    const p = pr(), { result } = await enrich(p, { exec: () => { throw Error('unreadable'); } }); expect(result).toBe(p);
+    expect(standDownLapse(hold, head, { lapseOnNewHead: 'on', headChangedAt: standDownHeadChangeAt(result) })).toBeNull();
+  });
+  it('enrich-force-push-away-no-lapse', async () => {
+    const p = pr(), exec = vi.fn((_f, a) => JSON.stringify(a[0] === 'api' ? { sha: head, committer: { date } } : { headRefOid: 'b'.repeat(40) }));
+    const { result } = await enrich(p, { exec }); expect(result).toBe(p); expect(exec).toHaveBeenCalledTimes(2);
+  });
+  it('enrich-default-clock-is-date-now', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(now());
+    for (const [offset, accepted] of [[86_400_000, false], [60_000, true]]) {
+      const p = pr(), d = new Date(now() + offset).toISOString();
+      const { result } = await enrich(p, { now: undefined }, { sha: head, committer: { date: d } });
+      expect(result.headChangedAt ?? null).toBe(accepted ? d : null);
+      if (!accepted) expect(standDownLapse(hold, head, { lapseOnNewHead: 'on', headChangedAt: result.headChangedAt })).toBeNull();
+    }
+  });
+  it('enrich-reads-only-for-legacy-unbound-hold', async () => {
+    for (const p of [ { ...pr(), comments: [] }, { ...pr(), headChangedAt: date }, { ...pr(), headRefOid: 'invalid' },
+      { ...pr(), comments: [{ ...hold, body: buildStandDownComment({ reason: 'needs-judgment', head }) }] } ]) {
+      expect((await enrich(p)).exec).not.toHaveBeenCalled();
+    }
+  });
+  it('enrich-reads-nothing-when-holds-across-heads-is-on', async () => {
+    vi.doMock('../stand-down.mjs', async orig => ({ ...await orig(), resolveStandDownHoldsAcrossHeads: () => ({ value: true, source: 'fixture' }) }));
+    const p = pr(), { result, exec } = await enrich(p); expect(result).toBe(p); expect(exec).not.toHaveBeenCalled();
+  });
+});
 
 const repo = 'web-everything/web-everything';
 const filler = (n) => Array.from({ length: n }, (_, i) => ({ author: { login: 'web-everything' }, body: `drain park-reason spam ${i} ${'x'.repeat(10_000)}` }));
