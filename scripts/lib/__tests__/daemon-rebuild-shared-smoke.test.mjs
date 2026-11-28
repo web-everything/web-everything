@@ -71,7 +71,12 @@ function fixture() {
     expect(args[0]).toBe('--no-replace-objects');
     expect(opts.env).toEqual({ ...env, GIT_AUTHOR_NAME: 'daemon-rebuild', GIT_AUTHOR_EMAIL: 'daemon-rebuild@localhost',
       GIT_COMMITTER_NAME: 'daemon-rebuild', GIT_COMMITTER_EMAIL: 'daemon-rebuild@localhost', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
-    const at = args[2], a = args.slice(3), repo = repos.get(at) ?? repos.get(fs.realpathSync(at));
+    const at = args[2], repo = repos.get(at) ?? repos.get(fs.realpathSync(at));
+    let a = args.slice(3);
+    if (a[0] === '-c') {
+      expect(a.slice(0, 3)).toEqual(['-c', 'core.fsmonitor=false', 'status']);
+      a = a.slice(2);
+    }
     if (!repo) throw new Error('unknown fixture repo');
     let stdout;
     if (a[0] === 'rev-parse') stdout = (a.includes('--git-dir') ? repo.gitDir : a.includes('--git-common-dir') ? repo.commonDir : repo.tree) + '\n';
@@ -162,7 +167,12 @@ function identityReadProbe(kind) {
       if (kind === 'directory') fs.mkdirSync(special);
       const git = sharedSmokeGit({ runEnv: options.runEnv, run: (command, args) => {
         if (command !== 'git' || args[0] !== '--no-replace-objects') throw new Error('unclassified command');
-        const repo = repos.find(([dir]) => dir === args[2])?.[1], a = args.slice(3);
+        const repo = repos.find(([dir]) => dir === args[2])?.[1];
+        let a = args.slice(3);
+        if (a[0] === '-c') {
+          if (a[1] !== 'core.fsmonitor=false' || a[2] !== 'status') throw new Error('unclassified git config override');
+          a = a.slice(2);
+        }
         if (!repo) throw new Error('unknown fixture repo');
         const stdout = a[0] === 'rev-parse' ? (a.includes('--git-dir') ? repo.gitDir : a.includes('--git-common-dir') ? repo.commonDir : repo.tree) + '\\n'
           : a[0] === 'status' ? repo.status : a[0] === 'ls-files' ? repo.flags : a[0] === 'ls-tree' ? repo.entries
@@ -825,6 +835,41 @@ describe('allowlist identity: env and credentials', () => {
 });
 
 describe('allowlist identity: preflight and Git evidence', () => {
+  it('post-preflight config swaps cannot execute fsmonitor and still refuse a dirty candidate', () => {
+    const dir = f.candidatePath, template = join(base, 'empty-template'), marker = join(base, 'fsmonitor-marker');
+    fs.mkdirSync(template);
+    const env = { HOME: base, PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    const nativeGit = args => {
+      const result = spawnSync('git', args, { env, encoding: 'utf8', timeout: 5000, maxBuffer: 1024 ** 2 });
+      expect(result.error).toBeUndefined(); expect(result.status, result.stderr).toBe(0); return result;
+    };
+    nativeGit(['-C', dir, 'init', '--quiet', `--template=${template}`]);
+    const local = join(dir, '.git/config'), worktree = join(dir, '.git/config.worktree');
+    const clean = fs.readFileSync(local, 'utf8') + '\n[extensions]\nworktreeConfig = true\n';
+    const helper = write(join(base, 'fsmonitor-helper'), '#!/bin/sh\nprintf executed > "$HOME/fsmonitor-marker"\nprintf \'fixture-token\\0\'\n');
+    fs.chmodSync(helper, 0o755);
+    for (const target of [local, worktree]) {
+      write(local, clean); write(worktree, '[core]\nfilemode = true\n');
+      const saved = fs.readFileSync(target, 'utf8'), hostile = saved + `\n[core]\nfsmonitor = ${helper}\n`;
+      // Positive control proves this config and helper execute without the override.
+      write(target, hostile); nativeGit(['-C', dir, 'status', '--porcelain']);
+      expect(fs.readFileSync(marker, 'utf8')).toBe('executed'); fs.unlinkSync(marker); write(target, saved);
+      let swapped = false;
+      const identity = f.key({ git: (args, opts) => {
+        if (args[2] === dir && args.includes('status')) {
+          // The identity preflight has already accepted the benign config.
+          write(target, hostile); swapped = true;
+          return nativeGit(args);
+        }
+        return f.git(args, opts);
+      } });
+      expect(swapped).toBe(true);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(identity).toBeNull();
+      expect(f.alerts.at(-1)).toMatchObject({ name: 'smoke-shared-off', reason: 'candidate-dirty' });
+      write(target, saved);
+    }
+  });
   it('global-config-isolation-before-every-git-probe', () => {
     const spawns = [];
     expect(f.key({ git: (args, opts) => { spawns.push(opts.env); return f.git(args, opts); } })?.key).toMatch(/^[a-f0-9]{64}$/);

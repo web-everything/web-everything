@@ -265,7 +265,8 @@ export function sharedSmokeIdentity(o) {
   };
   const checkout = (dir, kind) => {
     check();
-    const status = nul(checkedOutput(port.run('git', ['--no-replace-objects', '-C', dir, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching'],
+    // Config can change after preflight; status must never execute its fsmonitor helper.
+    const status = nul(checkedOutput(port.run('git', ['--no-replace-objects', '-C', dir, '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching'],
       { env: port.env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 ** 2 }), check));
     if (status.some(s => kind === 'candidate' ? s !== '!! node_modules' : !SHARED_SMOKE_IGNORED_STATE.some(n => s === `!! ${n}` || s === `!! ${n}/`))) fail(`${kind}-dirty`);
     check();
