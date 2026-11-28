@@ -4,7 +4,7 @@
  *   the drain daemon's latest skip reasons, and the live review/fix processes from `ps`. Nothing here writes.
  *   A repo or PR that cannot be read lands in `unreadable` (shown by the table) instead of silently vanishing.
  *   An unreadable exact head date keeps the PR with null evidence. Holds stay open; the stall sweep reports
- *   the missing date and plans nothing, while the operations table still includes the PR.
+ *   the missing date and plans nothing, while the operations table includes the PR and an UNREADABLE warning.
  */
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
@@ -131,6 +131,7 @@ export function createPrSweepReader({ run = ghSync, now = () => Date.now(), read
           const labelEvents = paged(`repos/${repo}/issues/${p.number}/events`).filter((e) => e.event === 'labeled' && e.label?.name)
             .map((e) => ({ label: e.label.name, at: e.created_at }));
           const headCommittedAt = readHeadCommitDate({ repo, headRefOid: p.headRefOid, exec: run, now });
+          if (headCommittedAt === null) unreadable.push(`${repo}#${p.number}: exact head commit date unreadable`);
           prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt }));
         } catch (e) { unreadable.push(`${repo}#${p.number}: ${String(e?.message ?? e).split('\n')[0]}`); }
       }

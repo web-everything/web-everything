@@ -524,9 +524,10 @@ describe('io helpers', () => {
     const headRead = endpoint === 'commits' ? vi.spyOn(stand, 'readHeadCommitDate')
       .mockImplementationOnce(() => { throw new Error(`${endpoint} failed\nextra`); }) : null;
     const run = (_file, args) => {
-      if (args[1] === 'list') return JSON.stringify([{ number: 1, state: 'OPEN' }, { number: 2, state: 'OPEN' }]);
+      if (args[1] === 'list') return JSON.stringify([{ number: 1, state: 'OPEN', headRefOid: HEAD }, { number: 2, state: 'OPEN', headRefOid: HEAD }]);
       const fails = args[0] === 'api' && args[3]?.includes(`/issues/1/${endpoint}?`);
       if (fails) throw new Error(`${endpoint} failed\nextra`);
+      if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({ sha: HEAD, committer: { date: '2026-10-21T03:00:00Z' } });
       return args[0] === 'api' ? '[[]]' : '{"commits":[]}';
     };
     try {
@@ -695,16 +696,29 @@ describe('direct head-date sweep classification', async () => {
     const f = fixture(); const pr = f.snapshot.prs[0]; expect(pr.headCommittedAt).toBe('2026-10-21T03:00:00Z'); expect(needsDecisionOpen(pr.comments, pr)).toBeNull();
   });
   it('unreadable-head-date-preserves-hold-and-note', () => {
-    const f = fixture({ failHead: true }); expect(f.snapshot.unreadable).toEqual([]); expect(f.snapshot.prs).toHaveLength(1);
+    const f = fixture({ failHead: true }); expect(f.snapshot.unreadable).toEqual([`${REPO}#5485: exact head commit date unreadable`]); expect(f.snapshot.prs).toHaveLength(1);
     const pr = f.snapshot.prs[0]; expect(pr.headCommittedAt).toBeNull(); expect(referralHoldOpen(pr.comments, pr)).not.toBeNull(); expect(needsDecisionOpen(pr.comments, pr)).not.toBeNull();
+  });
+  it('failed exact-head reads surface UNREADABLE while retaining the PR and its holds', () => {
+    const f = fixture({ failHead: true });
+    const warning = `${REPO}#5485: exact head commit date unreadable`;
+    expect(f.snapshot.unreadable).toEqual([warning]);
+    expect(f.snapshot.prs).toHaveLength(1);
+    const pr = f.snapshot.prs[0];
+    expect(pr.headCommittedAt).toBeNull();
+    expect(referralHoldOpen(pr.comments, pr)).not.toBeNull();
+    expect(needsDecisionOpen(pr.comments, pr)).not.toBeNull();
+    const report = assessPrSweep(f.snapshot);
+    expect(report.prs).toHaveLength(1);
+    expect(renderSweepTable(report).join('\n')).toContain(`UNREADABLE (not swept): ${warning}`);
   });
   it('head-absent-from-list-keeps-null-date', () => {
     const f = fixture({ returnedSha: 'b'.repeat(40) });
-    expect(f.snapshot.unreadable).toEqual([]); expect(f.snapshot.prs).toHaveLength(1);
+    expect(f.snapshot.unreadable).toEqual([`${REPO}#5485: exact head commit date unreadable`]); expect(f.snapshot.prs).toHaveLength(1);
     expect(f.snapshot.prs[0].headCommittedAt).toBeNull();
   });
   it('cli-head-read-failure-retains-pr-with-null-date', () => {
-    const f = fixture({ failHead: true }); expect(f.snapshot.prs).toHaveLength(1); expect(f.snapshot.prs[0].headCommittedAt).toBeNull(); expect(f.snapshot.unreadable).toEqual([]);
+    const f = fixture({ failHead: true }); expect(f.snapshot.prs).toHaveLength(1); expect(f.snapshot.prs[0].headCommittedAt).toBeNull(); expect(f.snapshot.unreadable).toEqual([`${REPO}#5485: exact head commit date unreadable`]);
     const report = assessPrSweep(f.snapshot); expect(report.prs).toHaveLength(1); expect(renderSweepTable(report).join('\n')).toContain('5485');
   });
   it('sweep-future-head-preserves-hold-and-note', () => {
