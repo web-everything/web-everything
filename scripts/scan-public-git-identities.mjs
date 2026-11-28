@@ -13,10 +13,7 @@ export const MAX_COMMITS = 100_000;
 const MAX_REFS = 1024, MAX_POLICY_BYTES = 64 * 1024;
 const SCAN_MS = 60_000, CALL_MS = 5000;
 const end = '(?![\\s\\S])';
-const emailPattern = new RegExp(`^[^<>@\\s\\x00-\\x1f\\x7f]+@[^<>@\\s\\x00-\\x1f\\x7f]+${end}`, 'u');
 const oidPattern = new RegExp(`^(?:[a-f0-9]{40}|[a-f0-9]{64})${end}`);
-const identityPattern = new RegExp(`^([^<>\\r\\n\\x00]+?)\\s+<([^<>]+)>${end}`, 'u');
-const headerPattern = new RegExp(`^(.*) (-?[0-9]+) ([+-])([0-9]{2})([0-9]{2})${end}`);
 class Refusal extends Error {
   constructor(category, status = 3) { super(category); this.category = category; this.status = status; }
 }
@@ -37,20 +34,46 @@ function boundedFile(path, limit, category) {
   } catch { refuse(category, 2); }
   finally { if (fd !== undefined) closeSync(fd); }
 }
+function validEmail(value) {
+  const at = value.indexOf('@');
+  if (at <= 0 || at === value.length - 1 || value.indexOf('@', at + 1) !== -1) return false;
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (char === '<' || char === '>' || !char.trim() || code < 32 || code === 127) return false;
+  }
+  return true;
+}
 function parseIdentity(value) {
-  const match = identityPattern.exec(value);
-  if (!match || !match[1].trim() || !emailPattern.test(match[2])) refuse('invalid-commit');
-  return normalizeEmail(match[2]);
+  const open = value.indexOf('<'), close = value.indexOf('>');
+  if (open <= 0 || close !== value.length - 1 || value.indexOf('<', open + 1) !== -1
+    || value[open - 1].trim() !== '') refuse('invalid-commit');
+  const name = value.slice(0, open), email = value.slice(open + 1, close);
+  if (!name.trim() || name.includes('\r') || name.includes('\n') || name.includes('\0')
+    || !validEmail(email)) refuse('invalid-commit');
+  return normalizeEmail(email);
 }
 function parseHeader(value) {
-  const match = headerPattern.exec(value);
-  if (!match || Number(match[4]) > 23 || Number(match[5]) > 59
-    || match[2].length > 20) refuse('invalid-commit');
-  const seconds = BigInt(match[2]);
+  const zoneStart = value.lastIndexOf(' '), stampStart = value.lastIndexOf(' ', zoneStart - 1);
+  if (stampStart < 0 || zoneStart <= stampStart) refuse('invalid-commit');
+  const stamp = value.slice(stampStart + 1, zoneStart), zone = value.slice(zoneStart + 1);
+  const digits = text => text.length > 0 && [...text].every(char => char >= '0' && char <= '9');
+  if (stamp.length > 20 || !digits(stamp.startsWith('-') ? stamp.slice(1) : stamp)
+    || zone.length !== 5 || !['+', '-'].includes(zone[0]) || !digits(zone.slice(1))
+    || Number(zone.slice(1, 3)) > 23 || Number(zone.slice(3)) > 59) refuse('invalid-commit');
+  const seconds = BigInt(stamp);
   if (seconds < -(2n ** 63n) || seconds > 2n ** 63n - 1n) refuse('invalid-commit');
-  return parseIdentity(match[1]);
+  return parseIdentity(value.slice(0, stampStart));
+}
+function trimHorizontal(value) {
+  let start = 0, end = value.length;
+  while (start < end && (value[start] === ' ' || value[start] === '\t')) start++;
+  while (end > start && (value[end - 1] === ' ' || value[end - 1] === '\t')) end--;
+  return value.slice(start, end);
 }
 function parseCommit(buffer, oidLength) {
+  // Bound all header/message work before decoding, splitting or matching any pattern.
+  // Oversize evidence needs a separately reviewed offline scan (see the capture bound).
+  if (buffer.length > MAX_CAPTURE_BYTES) refuse('operational-error');
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer); }
   catch { refuse('invalid-commit'); }
@@ -78,19 +101,21 @@ function parseCommit(buffer, oidLength) {
   }
   if (trees !== 1 || !values.author || !values.committer) refuse('invalid-commit');
   values.coauthor = [];
-  const lines = text.slice(separator + 2).replace(/\r\n/g, '\n').split('\n').slice(1);
+  const lines = text.slice(separator + 2).replaceAll('\r\n', '\n').split('\n').slice(1);
   // The subject is prose, not a coauthor declaration. Inspect every subsequent
   // raw-message line, including comments and scissors/patch sections.
   // Recognize indented keys before continuations so layout cannot hide an identity.
   let coauthor = false;
   for (const line of lines) {
-    const trailer = /^[ \t]*co-authored-by[ \t]*:[ \t]*/i.exec(line);
-    if (trailer) {
+    const colon = line.indexOf(':');
+    if (colon !== -1 && trimHorizontal(line.slice(0, colon)).toLowerCase() === 'co-authored-by') {
       coauthor = true;
-      values.coauthor.push(parseIdentity(line.slice(trailer[0].length)));
-    } else if (/^[ \t]*$/.test(line)) {
+      let start = colon + 1;
+      while (line[start] === ' ' || line[start] === '\t') start++;
+      values.coauthor.push(parseIdentity(line.slice(start)));
+    } else if (trimHorizontal(line) === '') {
       coauthor = false;
-    } else if (/^[ \t]/.test(line)) {
+    } else if (line[0] === ' ' || line[0] === '\t') {
       if (coauthor) refuse('invalid-commit');
     } else {
       coauthor = false;
@@ -121,7 +146,7 @@ export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now
     try { policy = JSON.parse(boundedFile(policyFile, MAX_POLICY_BYTES, 'invalid-policy')); }
     catch { refuse('invalid-policy', 2); }
     if (!Array.isArray(policy) || !policy.length || policy.some(value => typeof value !== 'string'
-      || !emailPattern.test(value.trim()))) refuse('invalid-policy', 2);
+      || !validEmail(value.trim()))) refuse('invalid-policy', 2);
     const forbidden = new Set(policy.map(normalizeEmail));
     // No ambient Git selectors/configuration, replacements, prompts, hooks or transports.
     const gitEnv = { PATH: env.PATH, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1',
@@ -157,10 +182,17 @@ export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now
         { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES });
       checked(format, 'operational-error', [0, 1]);
       if (format.status === 1) refuse('invalid-arguments', 2);
-      const resolution = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', '--end-of-options', ref],
+      // --verify requires this exact full ref: no DWIM expansion into a shadow namespace.
+      const resolution = spawnSync('git', ['-C', repo, 'show-ref', '--verify', '--hash', '--', ref],
         { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES });
-      const resolvedBytes = checked(resolution, 'operational-error', [0, 1]);
-      if (resolution.status === 1) refuse('missing-ref');
+      const resolvedBytes = checked(resolution, 'operational-error', [0, 1, 128]);
+      if (resolution.status !== 0) {
+        // Git distinguishes a dangling exact ref from a missing name in its C-locale
+        // diagnostic. It is inspected only for classification and never emitted.
+        if (Buffer.isBuffer(resolution.stderr) && resolution.stderr.length <= MAX_CAPTURE_BYTES
+          && resolution.stderr.includes(Buffer.from('fatal: git show-ref: bad ref '))) refuse('incomplete-graph');
+        refuse('missing-ref');
+      }
       const oid = resolvedBytes.toString().replace(/\n$/, '');
       if (!oidPattern.test(oid)) refuse('operational-error');
       const peeled = checked(spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${oid}^{}`],

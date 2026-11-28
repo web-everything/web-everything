@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { performance } from 'node:perf_hooks';
 import { findRawPushes } from '../lib/push-gate-lint.mjs';
 import allowlist from '../push-gate-allowlist.json';
 
@@ -77,6 +78,112 @@ function rawMessageFixture() {
     ['--input-type=module', '--eval', source, '--', '--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'],
     { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }) };
 }
+
+// Round-4 probes run only against disposable objects with an injected scanner clock,
+// environment, cwd and Git port. The parent wall clock enforces a separate hard bound.
+function boundedFixture() {
+  const f = fixture();
+  f.git(['config', 'gc.auto', '0']);
+  f.git(['config', 'maintenance.auto', 'false']);
+  const source = `
+    import { spawnSync } from 'node:child_process';
+    import { scanPublicGitIdentities, MAX_CAPTURE_BYTES } from ${JSON.stringify(new URL('../scan-public-git-identities.mjs', import.meta.url).href)};
+    const exec = RegExp.prototype.exec;
+    let oversizePatterns = 0;
+    RegExp.prototype.exec = function(value) {
+      if (typeof value === 'string' && Buffer.byteLength(value) > MAX_CAPTURE_BYTES) oversizePatterns++;
+      return exec.call(this, value);
+    };
+    const { status, output } = scanPublicGitIdentities(process.argv.slice(1), {
+      now: () => 0, env: process.env,
+      spawnSync: (command, args, options) => spawnSync(command, args, { ...options, cwd: process.cwd() }),
+    });
+    process.stdout.write(JSON.stringify(output) + '\\n');
+    if (oversizePatterns) process.stderr.write('oversize-pattern-used\\n');
+    process.exitCode = oversizePatterns ? 97 : status;
+  `;
+  return { ...f, scan: (args = ['--ref', 'refs/heads/main']) => spawnSync(process.execPath,
+    ['--input-type=module', '--eval', source, '--', '--repo', f.repo, '--policy-file', f.policy, ...args],
+    { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 4000, maxBuffer: 4 * 1024 * 1024 }) };
+}
+
+it('missing-ref-does-not-resolve-via-dwim', () => {
+  const f = boundedFixture(); f.ref(f.commit({ author: secret }), 'refs/heads/refs/heads/main');
+  const before = snapshot(f);
+  result(f, f.scan(), 3, 'missing-ref');
+  expect(snapshot(f)).toEqual(before);
+});
+it.each(['refs/tags/refs/heads/main', 'refs/remotes/refs/heads/main', 'refs/refs/heads/main'])(
+  'ref-shadowed-by-tag-or-other-namespace-is-incomplete: %s', shadow => {
+    const f = boundedFixture(); f.ref(f.commit({ author: secret }), shadow);
+    result(f, f.scan(), 3, 'missing-ref');
+  });
+it('ref-must-be-fully-qualified-and-verified-exact', () => {
+  const f = boundedFixture(), oid = f.commit({ author: secret }); f.ref(oid);
+  for (const ref of ['main', 'heads/main', 'refs/heads/main~0', 'refs/heads/main^{commit}']) {
+    result(f, f.scan(['--ref', ref]), 2, 'invalid-arguments');
+  }
+  // A real full ref is accepted even when other namespaces contain its spelling.
+  f.ref(f.commit(), 'refs/tags/refs/heads/main');
+  expect(result(f, f.scan()).refs).toEqual([{ ref: '[redacted]', oid }]);
+});
+it('show-ref-pin-matches-push-gate-lint-and-allowlist', async () => {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  const file = 'scripts/scan-public-git-identities.mjs', source = scanPublicGitIdentities.toString();
+  const entry = allowlist.entries[file];
+  expect(entry.sites).toBe(6);
+  expect(entry.commands).toContainEqual(['show-ref', '--verify', '--hash', '--']);
+  expect(entry.commands).not.toContainEqual(['rev-parse', '--verify', '--quiet', '--end-of-options']);
+  expect(findRawPushes(source, file, entry.commands)).toHaveLength(6);
+  const changed = source.replace("'show-ref'", "'push'");
+  expect(changed).not.toBe(source);
+  expect(findRawPushes(changed, file)).toHaveLength(6);
+  expect(() => findRawPushes(changed, file, entry.commands)).toThrow(/not pinned/);
+});
+it.each(['author', 'committer', 'coauthor'])(
+  'long-whitespace-run-1mib-commit-finishes-under-the-time-limit-or-fails-closed: %s', field => {
+    const f = boundedFixture();
+    const value = `Fixture${' '.repeat(1024 * 1024 - 1024)}missing-brackets`;
+    const headers = field === 'coauthor' ? undefined
+      : `author ${field === 'author' ? `${value} 1795867200 +0000` : f.identity(clean)}\ncommitter ${field === 'committer' ? `${value} 1795867200 +0000` : f.identity(clean)}`;
+    f.ref(f.commit({ headers, message: field === 'coauthor' ? `subject\n\nCo-authored-by: ${value}\n\nLater prose` : 'fixture' }));
+    const started = performance.now();
+    result(f, f.scan(), 3, 'invalid-commit');
+    expect(performance.now() - started).toBeLessThan(4000);
+  }, 6000);
+it.each(['message', 'header'])(
+  'oversize-message-fails-closed-without-pattern-matching: %s', field => {
+    const f = boundedFixture(), padding = ' '.repeat(1024 * 1024 + 1024);
+    const oversized = f.commit(field === 'message'
+      ? { message: `subject\n\nCo-authored-by: Fixture${padding}missing-brackets` }
+      : { headers: `author Fixture${padding}missing-brackets 1795867200 +0000\ncommitter ${f.identity(clean)}` });
+    f.ref(f.commit({ author: secret, parents: [oversized] }));
+    const started = performance.now();
+    result(f, f.scan(), 3, 'operational-error');
+    expect(performance.now() - started).toBeLessThan(4000);
+  }, 6000);
+it('linear-parser-equals-old-regex-on-a-table-of-normal-identity-shapes', () => {
+  const f = boundedFixture();
+  // Short, synthetic oracle inputs only; never feed the former pattern large evidence.
+  const oldIdentity = /^([^<>\r\n\x00]+?)\s+<([^<>]+)>(?![\s\S])/u;
+  const oldEmail = /^[^<>@\s\x00-\x1f\x7f]+@[^<>@\s\x00-\x1f\x7f]+(?![\s\S])/u;
+  const shapes = [
+    `Fixture <${secret}>`, `First Last\t<${secret}>`, `  Fixture  <${secret}>`,
+    `Fixture\u00a0<${secret.toUpperCase()}>`, `Fïxture <${clean}>`,
+    `Fixture<${secret}>`, `<${secret}>`, ` \t<${secret}>`, 'Fixture <>',
+    'Fixture <two@@example.invalid>', 'Fixture <two @example.invalid>',
+    `Fixture <${secret}> trailing`, `Fixture <${secret}> `,
+    `Fixture <${secret}><${clean}>`, `Fi>xture <${secret}>`,
+    `Fixture <${secret}>\r`, `Fixture <${secret}>\u2028`,
+  ];
+  for (const value of shapes) {
+    const match = oldIdentity.exec(value.endsWith('\r') ? value.slice(0, -1) : value);
+    const valid = !!(match && match[1].trim() && oldEmail.test(match[2]));
+    const oid = f.commit({ message: `subject\n\nCo-authored-by: ${value}` }); f.ref(oid);
+    const data = result(f, f.scan(), valid ? 0 : 3, valid ? undefined : 'invalid-commit');
+    if (valid) expect(data.matches).toEqual(match[2].toLowerCase() === secret ? [{ oid, fields: ['coauthor'] }] : []);
+  }
+}, 15_000);
 
 it('coauthor-trailer-before-blank-and-comments-is-found', () => {
   const f = rawMessageFixture();
