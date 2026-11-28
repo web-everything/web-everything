@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createFakeGithub, listCommits } from './helpers/fake-gh.mjs';
 
@@ -50,7 +50,7 @@ it('literal owner/repo placeholders reach the real shim and select the injected 
   `);
   const argv = ['api', `repos/{owner}/{repo}/git/commits/${head}`];
   const result = spawnSync(process.execPath, ['--import', preload,
-    fileURLToPath(new URL('./helpers/fake-gh-shim.mjs', import.meta.url)), ...argv], {
+    join(dirname(fileURLToPath(import.meta.url)), 'helpers/fake-gh-shim.mjs'), ...argv], {
     cwd, env: { ...process.env, ...fake.env }, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
   });
   expect(result.status, result.stderr).toBe(0);

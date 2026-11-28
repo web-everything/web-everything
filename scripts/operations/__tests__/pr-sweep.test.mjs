@@ -4,7 +4,8 @@
  * #5759 (red-team break sent back, then review:human cleared).
  */
 import { readFileSync } from 'node:fs';
-import { resolve as resolvePath } from 'node:path';
+import { dirname, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
 // The live bot logins (REST form) are trusted automation; set before the authorship module reads them at import.
@@ -580,7 +581,7 @@ describe('io helpers', () => {
     expect(rd({ repo: REPO }).unreadable.join()).toMatch(/hit the 1000 cap/);
   });
   it('the default reader goes through plain gh and never the throttled wrapper (which writes lock + log files)', () => {
-    const src = readFileSync(resolvePath(process.cwd(), 'scripts/operations/pr-sweep-io.mjs'), 'utf8');
+    const src = readFileSync(resolvePath(dirname(fileURLToPath(import.meta.url)), '../pr-sweep-io.mjs'), 'utf8');
     expect(src).not.toMatch(/gh-throttle|Throttled/);
   });
   it('the reader reports an unreadable repo instead of dropping it', () => {
@@ -698,7 +699,7 @@ describe('exact sweep head evidence on long PRs', () => {
   afterEach(() => vi.restoreAllMocks());
   it('names unreadable exact head evidence in both the snapshot and operator table', () => {
     const { raw } = fixture({ failure: true });
-    const reason = `${REPO}#1: exact head commit date unreadable`;
+    const reason = `${REPO}#1: head commit date unreadable`;
     expect(raw.prs).toHaveLength(1);
     expect(raw.prs[0].headCommittedAt).toBeNull();
     expect(raw.unreadable).toEqual([reason]);
