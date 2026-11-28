@@ -44,7 +44,8 @@ export default {
     try {
       const load = path => import(pathToFileURL(join(sourceRoot, path)).href);
       const { settleRedTeamSkip } = await load(SETTLEMENT);
-      const { createReviewJobIo, runReviewJob } = await load('scripts/operations/review-job.mjs');
+      const { runReviewJob } = await load('scripts/operations/review-job.mjs');
+      const { createSoakReviewJobIo } = await load('scripts/conveyor/soak/review-job-io.mjs');
       const { runRedTeam } = await load('scripts/operations/review-extra-seats.mjs');
       const { redTeamForHead } = await load('scripts/lib/red-team-gate.mjs');
       const { planRedTeamStatusLabels } = await load('scripts/lib/red-team-status-labels.mjs');
@@ -179,7 +180,7 @@ export default {
         evidence.recordRedTeamStatus({ repo, pr, loopPayload: cardPayload, status: 'finished', result }, { env: daemonEnv });
         const readWitness = () => evidence.readRecoveryWitness({ ...key, readScorecards: () => [] });
         const readEvidence = () => evidence.readDrainRedTeamEvidence({ ...key, runsDir: daemonEnv.WE_SHARED_RUNS_DIR, readScorecards: () => [] });
-        const production = createReviewJobIo({ root: scratch, env: daemonEnv, readWitness, readEvidence });
+        const production = createSoakReviewJobIo({ root: scratch, env: daemonEnv, readWitness, readEvidence });
         const settle = input => {
           events.push('settle');
           return settleRedTeamSkip({ ...input, comments, io: { env: daemonEnv, log: () => {},

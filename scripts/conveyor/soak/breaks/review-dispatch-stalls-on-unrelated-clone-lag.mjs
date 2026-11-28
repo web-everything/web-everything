@@ -32,6 +32,7 @@ import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 const src = process.env.SOAK_SOURCE_ROOT;
 const job = await import(pathToFileURL(join(src, 'scripts/operations/review-job.mjs')).href);
+const { createSoakReviewJobIo } = await import(pathToFileURL(join(src, 'scripts/conveyor/soak/review-job-io.mjs')).href);
 const smoke = await import(pathToFileURL(join(src, 'scripts/lib/daemon-live-smoke.mjs')).href);
 const { CONSTELLATION_REPOS } = await import(pathToFileURL(join(src, 'scripts/lib/constellation-repos.mjs')).href);
 const out = { spawned: null, threw: null, smoke: null };
@@ -40,7 +41,7 @@ try {
     ciGate: () => ({ allowed: true, headSha: 'a'.repeat(40) }), pr: 3771, repo: CONSTELLATION_REPOS.we.slug,
     root: process.env.SOAK_CLONE, dir: process.env.SOAK_JOBS, readCompletion: () => null,
     resolveSettingsEnv: () => null, spawnJob: () => 4242,
-    expectedHead: 'a'.repeat(40), io: { ...job.createReviewJobIo({ root: process.env.SOAK_CLONE }), liveHead: () => 'a'.repeat(40) },
+    expectedHead: 'a'.repeat(40), io: { ...createSoakReviewJobIo({ root: process.env.SOAK_CLONE }), liveHead: () => 'a'.repeat(40) },
   });
   out.spawned = r.jobPid ?? null;
 } catch (e) { out.threw = String(e.message).split('\\n')[0]; }

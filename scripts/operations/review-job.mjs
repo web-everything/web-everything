@@ -140,7 +140,7 @@ import { decideStackDispatch, fingerprintOf, mainNetDiffText, readBottomLanded, 
 import { UNATTENDED_REVIEW_ACTOR } from './review-loop-cli.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { isUnderTest } from '../lib/under-test.mjs';
-import { reviewCareFloor } from '../lib/fix-review-floor.mjs';
+import { reviewCareFloor, completeThreadReader } from '../lib/fix-review-floor.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 
@@ -423,6 +423,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
   seatAvailable = provider => createRedTeamIo({ root, env }).cliAvailable(provider), spawnSpeculative = spawn,
+  readPrThread = completeThreadReader((file, args, options) => exec(file, args, { ...options, cwd: root, env })),
   log = line => writeLineSync(2, `[${new Date().toISOString()}] ${line}`),
 } = {}) {
   // Keep rollback authority in this process; the runner's admission file is untrusted.
@@ -450,7 +451,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   ], { input: body, cwd: root, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
   return {
     restoreRedTeamAdmission: restoreAdmission,
-    readPrThread: readComments,
+    readPrThread,
     redTeamResultVisible: ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head)),
     settleRedTeamSkip: input => settleRedTeamSkip({ ...input, io: {
       env,

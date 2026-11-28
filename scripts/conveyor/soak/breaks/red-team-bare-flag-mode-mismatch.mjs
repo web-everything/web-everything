@@ -25,14 +25,15 @@ export default {
     const load = path => import(pathToFileURL(join(sourceRoot, path)).href);
     const dir = mkdtempSync(join(tmpdir(), 'soak-red-team-bare-mode-'));
     try {
-      const { createReviewJobIo, runReviewJob, runReviewJobCli } = await load(SOURCE);
+      const { runReviewJob, runReviewJobCli } = await load(SOURCE);
+      const { createSoakReviewJobIo } = await load('scripts/conveyor/soak/review-job-io.mjs');
       const { newRunRecord, writeRun } = await load('scripts/operations/run-store.mjs');
       const { recordRedTeamStatus, readRedTeamStatus } = await load('scripts/lib/drain-red-team-evidence.mjs');
       const repo = ['web-everything', 'web-everything'].join('/'), pr = 7157, head = 'a'.repeat(40);
       const loopPayload = { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } };
       const env = { WE_SHARED_RUNS_DIR: join(dir, 'runs') };
       writeRun({ ...newRunRecord({ id: 'review-pr-bare-mode', op: 'review-pr', input: { repo, pr } }), ...loopPayload }, env.WE_SHARED_RUNS_DIR);
-      const real = createReviewJobIo({ env,
+      const real = createSoakReviewJobIo({ env,
         readSeatRecords: () => [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok' }],
         // Label publication is outside this replay; refuse before any external IO.
         readEvidence: () => { throw Error('label evidence outside replay'); },

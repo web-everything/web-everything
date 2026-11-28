@@ -13,6 +13,7 @@ export default {
     try {
       const load = path => import(pathToFileURL(join(sourceRoot, path)).href);
       const e = await load('scripts/lib/drain-red-team-evidence.mjs'), r = await load('scripts/lib/review-red-team-on-skip.mjs');
+      const { createSoakReviewJobIo } = await load('scripts/conveyor/soak/review-job-io.mjs');
       const j = await load('scripts/operations/review-job.mjs'), runs = await load('scripts/operations/run-store.mjs');
       const { redTeamMarker } = await load('scripts/lib/red-team-gate.mjs');
       const { CONSTELLATION_REPOS } = await load('scripts/lib/constellation-repos.mjs');
@@ -50,7 +51,7 @@ export default {
         } });
         if (interrupted.ok) return { violations: ['abandonment fault injection did not interrupt persistence'] };
       }
-      const production = j.createReviewJobIo({ root: dir, env, readWitness, readEvidence: () => ({}) });
+      const production = createSoakReviewJobIo({ root: dir, env, readWitness, readEvidence: () => ({}) });
       let calls = 0, out;
       const arc = { liveHead: () => head, root: dir, now: Date.now, newActorId: () => 'soak', readPrevCompletion: () => null,
         claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {}, acquireLane: () => ({ lanePath: dir }),
@@ -63,7 +64,7 @@ export default {
         setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map(),
         abandon: () => { const result = r.abandonStaleRedTeamRun(key, { readWitness, ...(claimProbe ? { probe: claimProbe } : {}) }); events.push('abandon'); return result; },
         dispatch: options => j.dispatchReviewJob({ ...options, root: dir, dir: join(dir, 'jobs'),
-          io: { ...j.createReviewJobIo({ root: dir }), liveHead: () => head },
+          io: { ...createSoakReviewJobIo({ root: dir }), liveHead: () => head },
           checkStaleness: () => ({ stale: false }), readCompletion: () => null, resolveSettingsEnv: () => ({}), checkoutExists: () => true,
           spawnJob: ({ argv }) => { events.push('spawn'); j.runReviewJobCli(argv.slice(1), { runJob: input => (out = j.runReviewJob(input, arc)) }); return 123; } }) });
       const first = tick(), second = tick();

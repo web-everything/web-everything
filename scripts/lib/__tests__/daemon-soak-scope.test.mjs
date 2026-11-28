@@ -18,6 +18,11 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CI_YML = join(HERE, '..', '..', '..', '.github', 'workflows', 'ci.yml');
 
 describe('daemon-soak-scope', () => {
+  it('includes review-job IO defaults in the daemon soak scope', () => {
+    expect(isDaemonSoakScopePath('scripts/operations/review-job.mjs')).toBe(true);
+    expect(isDaemonSoakScopePath('scripts/operations/review-job.mjs.backup')).toBe(false);
+  });
+
   it('matches paths the daemon-soak job is meant to catch', () => {
     expect(isDaemonSoakScopePath('scripts/conveyor/soak/breaks/index.mjs')).toBe(true);
     expect(isDaemonSoakScopePath('skills-src/conveyor/SKILL.md')).toBe(true);
