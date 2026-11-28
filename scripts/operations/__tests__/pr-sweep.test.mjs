@@ -520,8 +520,12 @@ describe('io helpers', () => {
     const run = (_file, args) => {
       if (args[1] === 'list') return JSON.stringify([{ number: 1, state: 'OPEN', headRefOid: HEAD }, { number: 2, state: 'OPEN', headRefOid: 'b'.repeat(40) }]);
       const fails = endpoint === 'commits' ? args[0] === 'api' && args[1] === `repos/${REPO}/git/commits/${HEAD}`
-        : args[0] === 'api' && args[3].includes(`/issues/1/${endpoint}?`);
+        : args[0] === 'api' && String(args[3]).includes(`/issues/1/${endpoint}?`);
       if (fails) throw new Error(`${endpoint} failed\nextra`);
+      if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({
+        sha: args[1].split('/').at(-1), committer: { date: '2026-10-21T00:00:00Z' },
+      });
+      if (args.includes('headRefOid')) return JSON.stringify({ headRefOid: args[2] === '1' ? HEAD : 'b'.repeat(40) });
       return args[0] === 'api' ? '[[]]' : '{"commits":[]}';
     };
     const out = createPrSweepReader({ run, ps: () => '', readText: () => '', settings: () => ({}) })({ repo: REPO });
@@ -529,6 +533,7 @@ describe('io helpers', () => {
       // A failed exact date read keeps the PR; it cannot close any hold or supply readable stall evidence.
       expect(out.prs.map(p => p.number)).toEqual([1, 2]);
       expect(out.prs[0].headCommittedAt).toBeNull();
+      expect(out.unreadable).toEqual([`${REPO}#1: head commit date unreadable`]);
       expect(referralHoldOpen([hold], out.prs[0])).not.toBeNull();
     } else {
       expect(out.unreadable).toEqual([`${REPO}#1: ${endpoint} failed`]);
@@ -720,6 +725,16 @@ describe('exact sweep head evidence on long PRs', () => {
     expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
     expect(needsDecisionOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
     expect(run.mock.calls.some(c => c[1][1]?.includes('/git/commits/'))).toBe(true);
+  });
+  it('failed head evidence stays unreadable in the standalone sweep report', () => {
+    const { raw } = fixture({ failure: true });
+    expect(raw.prs).toHaveLength(1);
+    expect(raw.prs[0].headCommittedAt).toBeNull();
+    expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
+    expect(needsDecisionOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
+    expect(raw.unreadable).toEqual([`${REPO}#1: head commit date unreadable`]);
+    expect(renderSweepTable(assessPrSweep(raw)).join('\n')).toContain(
+      `UNREADABLE (not swept): ${REPO}#1: head commit date unreadable`);
   });
   it('cli-head-read-failure-retains-pr-with-null-date', () => {
     const { raw } = fixture({ failure: true }); expect(raw.prs[0]?.headCommittedAt).toBeNull();

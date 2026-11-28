@@ -12,11 +12,13 @@ export function readHeadCommitDate({ repo, number, headRefOid, exec, now, tolera
   const implicit = repo === null || repo === undefined;
   if (!implicit && (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) || /\s/.test(repo)
     || repo.split('/').some(part => part === '.' || part === '..'))) return null;
+  // Only the checkout-local target uses gh placeholders; explicit repositories stay validated above.
+  const targetRepo = implicit ? '{owner}/{repo}' : repo;
   const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024 };
   try {
     const at = now();
     if (!Number.isFinite(at) || !Number.isFinite(at + toleranceMs)) return null;
-    const commit = JSON.parse(exec('gh', ['api', `repos/${implicit ? '{owner}/{repo}' : repo}/git/commits/${headRefOid}`], opts));
+    const commit = JSON.parse(exec('gh', ['api', `repos/${targetRepo}/git/commits/${headRefOid}`], opts));
     const date = commit?.committer?.date;
     if (typeof commit?.sha !== 'string' || commit.sha.toLowerCase() !== headRefOid.toLowerCase()
       || typeof date !== 'string' || !Number.isFinite(Date.parse(date)) || Date.parse(date) > at + toleranceMs) return null;

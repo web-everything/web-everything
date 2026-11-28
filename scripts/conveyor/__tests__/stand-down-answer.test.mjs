@@ -280,6 +280,28 @@ describe('rearm-review re-answer supersedes an answered stand-down (#6748 deadlo
     expect(parseOperatorAnswer(trusted(body))).toMatchObject({ standDownId: record.standDownId, disposition: 'rearm-review', supersedes: 'IC_answer' });
     expect(body).toContain('IC_answer');
   });
+  const assertRefusalCalls = (gh, _n) => {
+    const lookups = gh.mock.calls.filter(([a]) => a[0] === 'api');
+    const expectedLookup = ['head moved after the stand-down', 'commit date unreadable', 'last commit is not the live head'].includes(_n);
+    expect(lookups).toHaveLength(expectedLookup ? 1 : 0);
+    expect(gh.mock.calls.filter(([a]) => a[1] === 'comment')).toHaveLength(0);
+    expect(gh.mock.calls.filter(([a]) => a[a.indexOf('--json') + 1] === 'comments,labels,headRefOid')).toHaveLength(1);
+    const expected = [['pr', 'view', '3181', '--repo=web-everything/web-everything', '--json', 'comments,labels,headRefOid']];
+    if (expectedLookup) expected.push(['api', `repos/web-everything/web-everything/git/commits/${_n === 'last commit is not the live head' ? 'c'.repeat(40) : 'b'.repeat(40)}`]);
+    if (_n === 'head moved after the stand-down') expected.push(['pr', 'view', '3181', '--json', 'headRefOid', '--repo', 'web-everything/web-everything']);
+    expect(gh).toHaveBeenCalledTimes(expected.length);
+    expect(gh.mock.calls.map(([args]) => args)).toEqual(expected);
+  };
+  it('refusal trace rejects unexpected commands including non-comment GitHub writes', () => {
+    const { gh, call } = run(view({ labels: [{ name: 'review:changes' }] }));
+    expect(call).toThrow('no unresolved stand-down');
+    assertRefusalCalls(gh, 'no label');
+    for (const unexpected of [['pr', 'edit', '3181', '--add-label', 'review:clear'], ['pr', 'merge', '3181']]) {
+      gh(unexpected);
+      expect(() => assertRefusalCalls(gh, 'no label')).toThrow();
+      gh.mock.calls.pop();
+    }
+  });
   it.each([
     ['no label', { labels: [{ name: 'review:changes' }] }],
     ['head moved after the stand-down', { commits: [{ committedDate: '2026-11-14T10:30:00Z' }] }],
@@ -294,11 +316,7 @@ describe('rearm-review re-answer supersedes an answered stand-down (#6748 deadlo
   ])('refuses when %s', (_n, over) => {
     const { gh, call } = run(view(over));
     expect(call).toThrow('no unresolved stand-down');
-    const lookups = gh.mock.calls.filter(([a]) => a[0] === 'api');
-    const expectedLookup = ['head moved after the stand-down', 'commit date unreadable', 'last commit is not the live head'].includes(_n);
-    expect(lookups).toHaveLength(expectedLookup ? 1 : 0);
-    expect(gh.mock.calls.filter(([a]) => a[1] === 'comment')).toHaveLength(0);
-    expect(gh.mock.calls.filter(([a]) => a[a.indexOf('--json') + 1] === 'comments,labels,headRefOid')).toHaveLength(1);
+    assertRefusalCalls(gh, _n);
   });
   it.each([[[]], [['--disposition=close-superseded']]])('any other disposition (%j) still needs an unresolved stand-down', (extra) => {
     const { gh, call } = run(view(), extra.length ? extra : []);

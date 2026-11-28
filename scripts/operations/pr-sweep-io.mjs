@@ -130,6 +130,7 @@ export function createPrSweepReader({ run = ghSync, now = () => Date.now(), read
           const labelEvents = paged(`repos/${repo}/issues/${p.number}/events`).filter((e) => e.event === 'labeled' && e.label?.name)
             .map((e) => ({ label: e.label.name, at: e.created_at }));
           const headCommittedAt = readHeadCommitDate({ repo, number: p.number, headRefOid: p.headRefOid, exec: run, now });
+          if (headCommittedAt === null) unreadable.push(`${repo}#${p.number}: head commit date unreadable`);
           prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt }));
         } catch (e) { unreadable.push(`${repo}#${p.number}: ${String(e?.message ?? e).split('\n')[0]}`); }
       }

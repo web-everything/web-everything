@@ -29,6 +29,7 @@ import {
   isLoadOnlyRedStandDown, loadFlakeHolds, flattenTimeoutDetail,
 } from '../stand-down.mjs';
 import weOnlyChecks from '../../lib/we-only-checks.json';
+import { scanMultiRepo } from '../../lib/multi-repo-scan.mjs';
 import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
 import { CI_HEAL_COMMENT_MARKER } from '../ci-heal-mark.mjs';
 import { runStandDownAnswer } from '../stand-down-answer.mjs';
@@ -1076,7 +1077,16 @@ describe('exact head commit date (bounded, injected reads)', () => {
 
 it('head-date-implicit-repo-exemption-is-narrow', () => {
   const file = 'scripts/conveyor/head-commit-date.mjs';
-  expect(weOnlyChecks.filter(e => e.file === file)).toEqual([{ file, reason: 'Exact head-commit evidence preserves checkout-local reads when repo is omitted: the injected executor resolves gh API owner/repo placeholders and the PR head reread from the same checkout; supplied repositories remain explicit on both reads.' }]);
+  expect(weOnlyChecks.filter(e => e.file === file)).toEqual([]);
+  const source = readFileSync(resolve(HERE, '../head-commit-date.mjs'), 'utf8');
+  expect(scanMultiRepo(source)).toEqual([]);
+  // The documented checkout-local placeholder must not exempt any other GitHub call.
+  for (const violation of ["exec('gh', ['pr', 'edit', '225'])",
+    "exec('gh', ['api', 'repos/{owner}/{repo}/issues'])"]) {
+    expect(scanMultiRepo(`${source}\n${violation}`)).toEqual([
+      { rule: 'implicit-repo', line: source.split('\n').length + 1 },
+    ]);
+  }
   for (const other of ['scripts/conveyor/stand-down.mjs', 'scripts/conveyor/pr-comments-complete.mjs', 'scripts/operations/pr-sweep-io.mjs',
     'scripts/conveyor/stand-down-answer.mjs', 'scripts/conveyor/pr-stall-sweep.mjs']) expect(weOnlyChecks.some(e => e.file === other)).toBe(false);
 });
