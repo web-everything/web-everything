@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { scanScope, scanRoot, scopedScanFiles } from '../lib/repo-scan-tests.mjs';
 import { fileURLToPath } from 'node:url';
 import { findRawPushes, isLintedScript } from '../lib/push-gate-lint.mjs';
+import sharedSmokeSource from '../lib/daemon-rebuild/shared-smoke.mjs?raw';
+import pushGateAllowlist from '../push-gate-allowlist.json';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const cp = "import { execFileSync, spawnSync, execSync } from 'node:child_process';\n";
@@ -86,6 +88,22 @@ describe('command pins', () => {
   afterEach(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 
   // Parse only temporary fixture files. The source is data: never execute these commands.
+  it('push-gate-pinned-commands: shared smoke reads are pinned and a substituted push is refused', () => {
+    const file = 'scripts/lib/daemon-rebuild/shared-smoke.mjs';
+    const commands = [['rev-parse', '--verify', '--end-of-options'], ['rev-parse', '--git-dir'],
+      ['rev-parse', '--git-common-dir'], ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching'],
+      ['ls-files', '-v', '-z'], ['ls-tree', '-r', '-z', '--full-tree'], ['version']];
+    const path = join(fixtureRoot, 'shared-smoke.mjs');
+    writeFileSync(path, sharedSmokeSource);
+    const source = readFileSync(path, 'utf8'), entry = pushGateAllowlist.entries[file];
+    expect(() => findRawPushes(source, file, commands)).not.toThrow();
+    expect(entry.commands).toEqual(commands);
+    expect(findRawPushes(source, file, commands)).toHaveLength(entry.sites);
+    const changed = source.replace("'rev-parse', '--verify', '--end-of-options'", "'push'");
+    expect(changed).not.toBe(source);
+    expect(() => findRawPushes(changed, file, commands)).toThrow(/not pinned/);
+  });
+
   function admitCall(call, commands = [['rev-parse', '--verify']]) {
     const path = join(fixtureRoot, fixtureFile);
     writeFileSync(path, cp + call);

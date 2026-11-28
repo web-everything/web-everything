@@ -59,15 +59,15 @@ const absolute = p => typeof p === 'string' && isAbsolute(p);
 const utf8 = (b, reason) => { try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { fail(reason); } };
 export function sharedRunEnv(env) { const out = { ...env, ...SHARED_SMOKE_ENV_PINNED }; for (const k of SHARED_SMOKE_ENV_DELETED) delete out[k]; return out; }
 const identityGitEnvironments = new WeakMap();
-/** Inject a raw child runner, whose options.env is the complete child environment.
+/** Inject a raw child runner `run(command, argv, options)` with a complete options.env.
  * Do not pass an already-bound makeGit runner: its inherited base cannot be removed.
  * Only this constructor's ports carry evidence of their complete environment.
  */
 export function sharedSmokeGit({ run, runEnv }) {
   if (typeof run !== 'function' || !runEnv || typeof runEnv !== 'object') fail('identity-git-env-unbound');
   const env = Object.freeze({ ...runEnv, ...REBUILD_IDENTITY_ENV, ...SHARED_SMOKE_GIT_CONFIG_ENV });
-  const git = (args, opts) => run(args, { ...opts, env });
-  identityGitEnvironments.set(git, env); return git;
+  const port = Object.freeze({ run, env });
+  identityGitEnvironments.set(port, env); return port;
 }
 
 /** Fixed accounting primitive, shared by every identity read. No caller-selected limits. */
@@ -82,11 +82,8 @@ export function sharedSmokeBudget(now = Date.now) {
     remaining() { check(); return 8 * 1024 ** 3 - bytes; }, entriesLeft() { check(); return 500000 - entries; } });
 }
 
-// One visible injected-port call site. No raw spawn, shell, filters or textconv.
-function gitRead(git, dir, args, env, check) {
-  check();
-  const r = git(['--no-replace-objects', '-C', dir, ...args], { env: { ...env, ...REBUILD_IDENTITY_ENV, ...SHARED_SMOKE_GIT_CONFIG_ENV },
-    timeout: 10000, killSignal: 'SIGKILL', encoding: 'utf8', maxBuffer: 64 * 1024 ** 2 });
+// Validate every result; command execution stays visible at each literal port site.
+function checkedOutput(r, check) {
   check(); if (r?.status !== 0 || r.error || typeof r.stdout !== 'string' || Buffer.byteLength(r.stdout) > 64 * 1024 ** 2) fail('git-unreadable');
   return r.stdout;
 }
@@ -165,7 +162,7 @@ export function sharedSmokeIdentity(o) {
     } finally { if (fd !== undefined) fs.closeSync(fd); }
   };
   const fileHash = p => { const h = createHash('sha256'); read(p, undefined, b => h.update(b)); return h.digest('hex'); };
-  const dirs = new Map(), stores = new Map(), prefixes = new Map(), prefixInputs = new Set(), boundHarness = new Set();
+  const dirs = new Map(), stores = new Map(), prefixes = new Map(), hostPrefixes = new Map(), prefixInputs = new Set(), boundHarness = new Set();
   const walk = (dir, kind = 'deps') => {
     const real = fs.realpathSync(dir), h = createHash('sha256');
     const visit = (rel, depth) => {
@@ -257,13 +254,25 @@ export function sharedSmokeIdentity(o) {
     }
     dirs.set(dir, { ...layout, records }); return worktree;
   };
-  const gitAt = (dir, args) => gitRead(git, dir, args, runEnv, check);
-  const rev = (dir, value) => { const s = gitAt(dir, ['rev-parse', '--verify', '--end-of-options', value]).trim(); if (!hex(s, 40)) fail('git-tree-malformed'); return s; };
+  const port = git;
+  const rev = (dir, value) => {
+    check();
+    const s = checkedOutput(port.run('git', ['--no-replace-objects', '-C', dir, 'rev-parse', '--verify', '--end-of-options', value],
+      { env: port.env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 ** 2 }), check).trim();
+    if (!hex(s, 40)) fail('git-tree-malformed'); return s;
+  };
   const checkout = (dir, kind) => {
-    const status = nul(gitAt(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']));
+    check();
+    const status = nul(checkedOutput(port.run('git', ['--no-replace-objects', '-C', dir, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching'],
+      { env: port.env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 ** 2 }), check));
     if (status.some(s => kind === 'candidate' ? s !== '!! node_modules' : !SHARED_SMOKE_IGNORED_STATE.some(n => s === `!! ${n}` || s === `!! ${n}/`))) fail(`${kind}-dirty`);
-    const flags = nul(gitAt(dir, ['ls-files', '-v', '-z'])); if (flags.some(row => !/^H [\s\S]+$/.test(row))) fail(`${kind}-index-flags`);
-    const rows = nul(gitAt(dir, ['ls-tree', '-r', '-z', '--full-tree', 'HEAD'])), seen = new Set();
+    check();
+    const flags = nul(checkedOutput(port.run('git', ['--no-replace-objects', '-C', dir, 'ls-files', '-v', '-z'],
+      { env: port.env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 ** 2 }), check));
+    if (flags.some(row => !/^H [\s\S]+$/.test(row))) fail(`${kind}-index-flags`);
+    check();
+    const rows = nul(checkedOutput(port.run('git', ['--no-replace-objects', '-C', dir, 'ls-tree', '-r', '-z', '--full-tree', 'HEAD'],
+      { env: port.env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 ** 2 }), check)), seen = new Set();
     for (const row of rows) {
       count(); const m = row.match(/^(100644|100755) blob ([a-f0-9]{40})\t([\s\S]+)$/);
       if (!m) fail(`${kind}-tracked-type`); const [, mode, oid, rel] = m;
@@ -343,13 +352,21 @@ export function sharedSmokeIdentity(o) {
     const nodeDir = matches[0].dir;
     if (!SHARED_SMOKE_PATH_HOST.includes(nodeDir) && hostReal.has(fs.realpathSync(nodeDir))) fail('runtime-path-unlisted');
     const prefix = (dir, host) => {
-      if (host) return;
+      if (host) {
+        const p = dirname(dir);
+        let st;
+        try { st = stat(join(p, 'lib/node')); } catch { fail('deps-global-folder'); }
+        if (st) fail('deps-global-folder');
+        hostPrefixes.set(p, 'absent'); return;
+      }
       prefixInputs.add(dirname(dir));
       const real = fs.realpathSync(dirname(dir)); if (['/', '/usr', '/usr/local', '/opt/homebrew'].includes(real)) fail('runtime-path-unlisted');
       if (!prefixes.has(real)) prefixes.set(real, walk(real));
     };
     prefix(nodeDir, SHARED_SMOKE_PATH_HOST.includes(nodeDir));
-    const realExec = fs.realpathSync(execPath), execDir = dirname(realExec); prefix(execDir, hostReal.has(execDir));
+    const realExec = fs.realpathSync(execPath), execDir = dirname(realExec), literalExecDir = dirname(execPath);
+    if (SHARED_SMOKE_PATH_HOST.includes(literalExecDir) || hostReal.has(literalExecDir)) prefix(literalExecDir, true);
+    prefix(execDir, hostReal.has(execDir));
     const runtimes = [], shimDirs = new Set();
     for (const m of matches) {
       if (m.name !== 'gh') { runtimes.push([m.name, m.dir, m.real, native(m.real)]); continue; }
@@ -376,8 +393,28 @@ export function sharedSmokeIdentity(o) {
       if (JSON.stringify(fs.readdirSync(m.dir).sort()) !== '["gh"]') fail('runtime-path-unlisted'); shimDirs.add(m.dir);
     }
     if (path.some(p => !SHARED_SMOKE_PATH_HOST.includes(p) && p !== nodeDir && !shimDirs.has(p))) fail('runtime-path-unlisted');
-    for (const [dir, layout] of dirs) for (const [arg, expected] of [['--git-common-dir', layout.commonDir], ['--git-dir', layout.gitDir]]) {
-      const output = gitAt(dir, ['rev-parse', arg]); if (!/^[^\r\n\0]+\n?$/.test(output) || fs.realpathSync(resolve(dir, output.trim())) !== expected) fail('git-layout-mismatch');
+    const gitMatch = matches[1]; let developerGit = 'absent';
+    const hostConfigPaths = [join(runEnv.HOME, '.gitconfig'), join(runEnv.HOME, '.config/git/config'), '/etc/gitconfig',
+      join(dirname(dirname(gitMatch.real)), 'etc/gitconfig')];
+    if (gitMatch.real === '/usr/bin/git') {
+      if (!absolute(runEnv.DEVELOPER_DIR)) fail('runtime-developer-unbound');
+      developerGit = native(join(runEnv.DEVELOPER_DIR, 'usr/bin/git'));
+      hostConfigPaths.push(join(runEnv.DEVELOPER_DIR, 'usr/share/git-core/gitconfig'));
+    }
+    const hostConfigs = [...new Set(hostConfigPaths)].map(p => {
+      const st = stat(p); if (!st) return [p, 'absent'];
+      if (!st.isFile()) fail('git-config-unlisted'); const b = read(p, 4 * 1024 ** 2);
+      config(b); return [p, digest(b)];
+    });
+    for (const [dir, layout] of dirs) {
+      check();
+      const common = checkedOutput(port.run('git', ['--no-replace-objects', '-C', dir, 'rev-parse', '--git-common-dir'],
+        { env: port.env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 ** 2 }), check);
+      if (!/^[^\r\n\0]+\n?$/.test(common) || fs.realpathSync(resolve(dir, common.trim())) !== layout.commonDir) fail('git-layout-mismatch');
+      check();
+      const local = checkedOutput(port.run('git', ['--no-replace-objects', '-C', dir, 'rev-parse', '--git-dir'],
+        { env: port.env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 ** 2 }), check);
+      if (!/^[^\r\n\0]+\n?$/.test(local) || fs.realpathSync(resolve(dir, local.trim())) !== layout.gitDir) fail('git-layout-mismatch');
     }
     const tree = rev(root, `${sha}^{tree}`); if (checkout(candidatePath, 'candidate') !== tree) fail('candidate-tree-mismatch');
     const ownerDeps = join(root, 'node_modules'), candidateDeps = join(candidatePath, 'node_modules');
@@ -395,16 +432,15 @@ export function sharedSmokeIdentity(o) {
     const settings = dir => stat(dir) ? walk(dir, 'settings') : 'absent';
     const external = p => stat(p) ? fileHash(p) : 'absent';
     const files = pack([settings(join(candidatePath, 'scripts/settings')), settings(join(runningRoot, 'scripts/settings')),
-      external(operatorOverrides()), external(operatorPreferences(runEnv)), [...dirs.values()].map(d => d.records)]);
+      external(operatorOverrides()), external(operatorPreferences(runEnv)), [...dirs.values()].map(d => d.records), hostConfigs]);
     for (const runtime of runtimes) if (runtime[0] === 'gh-shim') for (const target of runtime[4]) {
       if (!boundHarness.has(target[2])) fail('runtime-target-unbound');
     }
-    const gitMatch = matches[1], gitVersion = gitAt(root, ['--version']); let developerGit = 'absent';
-    if (gitMatch.real === '/usr/bin/git') {
-      if (!absolute(runEnv.DEVELOPER_DIR)) fail('runtime-developer-unbound'); developerGit = native(join(runEnv.DEVELOPER_DIR, 'usr/bin/git'));
-    }
+    check();
+    const gitVersion = checkedOutput(port.run('git', ['--no-replace-objects', '-C', root, 'version'],
+      { env: port.env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 ** 2 }), check);
     for (const p of [root, candidatePath, runningRoot, ...stores.keys(), ...prefixInputs, ...prefixes.keys()]) checkAncestors(p);
-    const depsDigest = pack([depsParts, [...prefixes].sort(([a], [b]) => a.localeCompare(b))]);
+    const depsDigest = pack([depsParts, [...prefixes].sort(([a], [b]) => a.localeCompare(b)), [...hostPrefixes].sort(([a], [b]) => a.localeCompare(b))]);
     const releaseValue = osRelease(), versionValue = osVersion();
     if (![nodeVersion, releaseValue, versionValue].every(v => typeof v === 'string' && v.length)) fail('runtime-unreadable');
     const runtime = pack([nodeVersion, native(realExec), releaseValue, versionValue, path.map(p => shimDirs.has(p) ? '<gh-shim>' : p), runtimes, gitVersion, developerGit]);
@@ -471,7 +507,32 @@ export async function sharedSmoke(o) {
   const fresh = () => { try { return typeof o.identity === 'function' ? o.identity() : fail('identity-recompute-required'); } catch { notice(o, 'smoke-shared-off', { reason: 'identity-unreadable; run full smoke' }); return null; } }; let i = fresh();
   if (!validIdentity(i)) { notice(o, 'smoke-shared-off', { reason: 'identity-unavailable' }); return { ...announce('off'), reason: 'identity-unavailable', result: await o.run({ role: 'off', reuseCode: false }), published: false }; }
   let lock, token, timer, role = 'own', storeError = false; const opts = () => ({ ...o, fs, now, host, pid, identity: i, passTtlMs: s.passTtlMs, reuseHours: o.reuseHours ?? 12 });
-  const ownerAt = path => { try { return JSON.parse(fs.readFileSync(join(path, 'owner.json'), 'utf8')); } catch (e) { if (e.code === 'ENOENT') return undefined; notice(o, 'smoke-shared-lock-held', { reason: 'owner-unreadable; wait bounded then run own' }); return null; } };
+  const ownerAt = path => {
+    let fd;
+    try {
+      fd = fs.openSync(join(path, 'owner.json'), FS.constants.O_RDONLY | FS.constants.O_NOFOLLOW | FS.constants.O_NONBLOCK);
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || !Number.isSafeInteger(st.size) || st.size < 0 || st.size > 4096) fail('owner-invalid');
+      const bytes = Buffer.alloc(4097); let size = 0;
+      while (size < bytes.length) {
+        const n = fs.readSync(fd, bytes, size, bytes.length - size, null);
+        if (!Number.isInteger(n) || n < 0 || n > bytes.length - size) fail('owner-invalid');
+        if (!n) break; size += n;
+      }
+      const after = fs.fstatSync(fd);
+      if (size !== st.size || size > 4096 || after.size !== st.size || after.mtimeMs !== st.mtimeMs) fail('owner-invalid');
+      const owner = JSON.parse(utf8(bytes.subarray(0, size), 'owner-invalid'));
+      if (!owner || Array.isArray(owner) || Object.keys(owner).sort().join(',') !== 'heartbeatAt,host,pid,startedAt,stateKey,token'
+        || !hex(owner.token, 32) || typeof owner.host !== 'string' || !owner.host.length
+        || !Number.isInteger(owner.pid) || owner.pid <= 0 || typeof owner.stateKey !== 'string' || !owner.stateKey.length
+        || !Number.isFinite(owner.startedAt) || !Number.isFinite(owner.heartbeatAt)) fail('owner-invalid');
+      fs.closeSync(fd); fd = undefined;
+      return owner;
+    } catch (e) {
+      if (e.code === 'ENOENT' && fd === undefined) return undefined;
+      notice(o, 'smoke-shared-lock-held', { reason: 'owner-unreadable-or-invalid; wait bounded then run own' }); return null;
+    } finally { if (fd !== undefined) fs.closeSync(fd); }
+  };
   // Every cooperating acquisition, reclamation, heartbeat and release holds this mutex.
   // Never steal it by age: a crashed mutation forces bounded own-smoke fallback until
   // an operator verifies no writer remains and removes the abandoned .guard directory.
@@ -518,6 +579,11 @@ export async function sharedSmoke(o) {
     const result = typeof o.runEnvironment === 'function'
       ? await o.runEnvironment({ role: 'follower', reuseCode: true })
       : await o.run({ role: 'follower', reuseCode: false });
+    const after = fresh();
+    if (!validIdentity(after) || after.key !== i.key || JSON.stringify(readSharedPass(opts())) !== JSON.stringify(hit)) {
+      notice(o, 'smoke-shared-inputs-changed', { names: [] });
+      return { ...announce('own', i), hit: false, result: await o.run({ role: 'own', reuseCode: false }), published: false };
+    }
     notice(o, 'smoke-shared-hit', { passedAt: hit.passedAt, timings: hit.timings });
     return { ...announce('follower', i), hit: true, record: hit, result, published: false };
   };

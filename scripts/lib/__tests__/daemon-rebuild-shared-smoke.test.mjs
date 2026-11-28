@@ -41,7 +41,7 @@ function fixtureFs() {
       if (typeof p === 'number') return target[key](p, ...args);
       if (String(p).startsWith(base + '/') || String(p) === base) return target[key](p, ...args);
       if (key === 'realpathSync' && ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin'].includes(p)) return p;
-      if (String(p).endsWith('/node_modules')) throw absent();
+      if (String(p).endsWith('/node_modules') || ['/etc/gitconfig', '/usr/etc/gitconfig', '/usr/lib/node'].includes(p)) throw absent();
       throw new Error(`unhermetic ${String(key)} probe`);
     };
   } });
@@ -78,7 +78,7 @@ function fixture() {
     else if (a[0] === 'status') stdout = repo.status;
     else if (a[0] === 'ls-files') stdout = repo.flags;
     else if (a[0] === 'ls-tree') stdout = repo.entries;
-    else if (a[0] === '--version') stdout = 'git version fixture';
+    else if (a[0] === 'version') stdout = 'git version fixture';
     else throw new Error('unexpected fixture git argv');
     return { status: 0, stdout };
   });
@@ -89,7 +89,7 @@ function fixture() {
     log: line => logs.push(line), alert: (name, detail) => alerts.push({ name, ...detail }) };
   const key = extra => {
     const input = { ...options, ...extra };
-    return sharedSmokeIdentity({ ...input, git: shared.sharedSmokeGit({ run: input.git, runEnv: input.runEnv }) });
+    return sharedSmokeIdentity({ ...input, git: shared.sharedSmokeGit({ run: (command, args, opts) => { expect(command).toBe('git'); return input.git(args, opts); }, runEnv: input.runEnv }) });
   };
   const stateDir = join(base, 'state');
   const common = { stateDir, now, treeOf: value => { expect(value).toBe(sha); return tree; },
@@ -108,6 +108,123 @@ describe('allowlist identity', () => {
   it('allowlist identity: valid classified inputs produce a digest', () => {
     const identity = f.key();
     expect(identity?.key).toMatch(/^[a-f0-9]{64}$/);
+  });
+});
+
+// Virtual host paths resolve exclusively into this test's temporary tree.
+function hostInputs() {
+  const hostRoot = join(base, 'host');
+  const map = p => typeof p === 'string' && /^\/(?:usr|opt|etc|bin|sbin)(?:\/|$)/.test(p)
+    ? join(hostRoot, p) : p;
+  const methods = new Set(['lstatSync', 'statSync', 'openSync', 'readFileSync', 'readdirSync', 'readlinkSync', 'accessSync']);
+  const reads = [], walks = [];
+  const port = new Proxy(f.fs, { get(target, name) {
+    if (name === 'realpathSync') return p => map(p) !== p ? (fs.realpathSync(map(p)), p) : target[name](p);
+    if (!methods.has(name)) return target[name];
+    return (p, ...args) => {
+      reads.push([name, p]); if (name === 'readdirSync') walks.push(p);
+      return map(p) !== p ? fs[name](map(p), ...args) : target[name](p, ...args);
+    };
+  } });
+  return { map, port, reads, walks };
+}
+
+describe('v5 audit amendments', () => {
+  it.each(['home', 'xdg', 'system', 'prefix', 'apple'])('host-git-config-bound: %s bytes and includes', kind => {
+    const h = hostInputs();
+    const paths = { home: join(base, '.gitconfig'), xdg: join(base, '.config/git/config'), system: '/etc/gitconfig',
+      prefix: join(dirname(f.bins), 'etc/gitconfig'), apple: join(base, 'developer/usr/share/git-core/gitconfig') };
+    let execPath = f.execPath;
+    if (kind === 'apple') {
+      for (const name of ['node', 'git', 'gh']) fs.chmodSync(write(h.map('/usr/bin/' + name), native(name)), 0o755);
+      f.env.PATH = '/usr/bin'; execPath = '/usr/bin/node'; f.env.DEVELOPER_DIR = join(base, 'developer');
+      write(join(f.env.DEVELOPER_DIR, 'usr/bin/git'), native('developer-git'));
+    }
+    const target = h.map(paths[kind]); write(target, '[user]\nname = Fixture\n');
+    const a = f.key({ fs: h.port, execPath }); expect(a?.key).toMatch(/^[a-f0-9]{64}$/);
+    write(target, '[user]\nname = Fixturf\n'); different(a, f.key({ fs: h.port, execPath }));
+    for (const section of ['include', 'includeIf "gitdir:fixture"']) {
+      write(target, `[${section}]\npath = other\n`); refusal('git-config-unlisted', { fs: h.port, execPath });
+    }
+  });
+  it.each(['symlink', 'directory', 'oversized', 'unreadable'])('host-git-config-bound refuses %s', kind => {
+    const h = hostInputs(), target = join(base, '.gitconfig');
+    if (kind === 'symlink') fs.symlinkSync(write(join(base, 'other-config'), '[user]\nname = Fixture\n'), target);
+    else if (kind === 'directory') fs.mkdirSync(target);
+    else write(target, kind === 'oversized' ? Buffer.alloc(4 * 1024 ** 2 + 1) : '[user]\nname = Fixture\n');
+    const port = kind === 'unreadable' ? { ...h.port, lstatSync: p => { if (p === target) throw denied(); return h.port.lstatSync(p); } } : h.port;
+    expect(f.key({ fs: port })).toBeNull(); expect(f.git).not.toHaveBeenCalled();
+  });
+  it.each(['/usr', '/usr/local', '/opt/homebrew'])('host-prefix-lib-node: %s is absent without a walk', prefix => {
+    const h = hostInputs();
+    for (const name of ['node', 'git', 'gh']) fs.chmodSync(write(h.map('/usr/local/bin/' + name), native(name)), 0o755);
+    fs.chmodSync(write(h.map('/usr/bin/node'), native('literal-exec')), 0o755);
+    fs.chmodSync(write(h.map('/opt/homebrew/bin/node'), native('real-exec')), 0o755);
+    const realpathSync = p => p === '/usr/bin/node' ? '/opt/homebrew/bin/node' : h.port.realpathSync(p);
+    const port = { ...h.port, realpathSync };
+    f.env.PATH = '/usr/local/bin'; const extra = { fs: port, execPath: '/usr/bin/node' };
+    expect(f.key(extra)?.key).toMatch(/^[a-f0-9]{64}$/);
+    expect(h.reads).toContainEqual(['lstatSync', prefix + '/lib/node']);
+    expect(h.walks.some(p => ['/usr', '/usr/local', '/opt/homebrew'].includes(p))).toBe(false);
+    fs.mkdirSync(h.map(prefix + '/lib/node'), { recursive: true }); refusal('deps-global-folder', extra);
+  });
+  it('host-prefix-lib-node: unreadable absence evidence names the required refusal', () => {
+    const h = hostInputs();
+    for (const name of ['node', 'git', 'gh']) fs.chmodSync(write(h.map('/usr/local/bin/' + name), native(name)), 0o755);
+    f.env.PATH = '/usr/local/bin';
+    const port = { ...h.port, lstatSync: p => { if (p === '/usr/local/lib/node') throw denied(); return h.port.lstatSync(p); } };
+    refusal('deps-global-folder', { fs: port, execPath: '/usr/local/bin/node' });
+    expect(f.git).not.toHaveBeenCalled();
+  });
+  it.each(['identity', 'invalid identity', 'record', 'expiry'])('hit-drift-after-environment: %s withdraws reuse', async kind => {
+    const identity = f.key(); expect(publishSharedPass({ ...f.store(), result: pass(), canPublish })).toBe(true);
+    const runEnvironment = vi.fn(async () => {
+      if (kind === 'identity') write(join(f.deps, 'package/a.js'), 'changed during environment smoke');
+      if (kind === 'invalid identity') f.env.FOO = 'unlisted';
+      if (kind === 'record') fs.unlinkSync(join(f.stateDir, 'smoke-shared', identity.key + '.pass.json'));
+      if (kind === 'expiry') f.advance(settings.passTtlMs);
+      return pass();
+    });
+    const result = await f.smoke({ runEnvironment, fs: f.fs });
+    expect(runEnvironment).toHaveBeenCalledTimes(1);
+    expect(f.run).toHaveBeenCalledTimes(1); expect(f.run).toHaveBeenCalledWith({ role: 'own', reuseCode: false });
+    expect(result).toMatchObject({ role: 'own', hit: false, published: false, result: pass() });
+    expect(f.alerts.some(x => x.name === 'smoke-shared-inputs-changed')).toBe(true);
+    expect(f.alerts.some(x => x.name === 'smoke-shared-hit')).toBe(false);
+  });
+  it.each(['fifo', 'oversized', 'symlink'])('owner-json-hostile: %s runs own at the bound', async kind => {
+    const lock = join(f.stateDir, 'smoke-shared', f.key().key + '.lock'), path = join(lock, 'owner.json');
+    fs.mkdirSync(lock, { recursive: true });
+    const owner = { token: 'd'.repeat(32), host: 'fixture-host', pid: 456, stateKey: 'other', startedAt: f.now(), heartbeatAt: f.now() };
+    if (kind === 'fifo') {
+      const made = spawnSync('/usr/bin/mkfifo', [path], { cwd: base, env: {}, timeout: 1000, maxBuffer: 4096 });
+      expect(made.error).toBeUndefined(); expect(made.status).toBe(0);
+    } else if (kind === 'oversized') write(path, JSON.stringify(owner).padEnd(5120));
+    else fs.symlinkSync(write(join(base, 'owner-target'), JSON.stringify(owner)), path);
+    // Prevent a pre-fix synchronous FIFO read from hanging the worker; production must
+    // open nonblocking and inspect the descriptor before any bounded content read.
+    const readFileSync = vi.fn((p, ...args) => {
+      if (p === path) throw new Error('owner content requires a bounded descriptor read');
+      return f.fs.readFileSync(p, ...args);
+    });
+    const openSync = vi.fn((p, flags, ...args) => {
+      if (p === path) expect(flags).toBe(fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      return f.fs.openSync(p, flags, ...args);
+    });
+    const result = await f.smoke({ fs: { ...f.fs, openSync, readFileSync }, settings: { ...settings, followerMaxWaitMs: 10000 } });
+    expect(result).toMatchObject({ role: 'own', waitedMs: 10000, hit: false });
+    expect(f.run).toHaveBeenCalledTimes(1); expect(f.run).toHaveBeenCalledWith({ role: 'own', reuseCode: false });
+    expect(openSync.mock.calls.some(([p]) => p === path)).toBe(true);
+    expect(readFileSync.mock.calls.some(([p]) => p === path)).toBe(false);
+    expect(fs.lstatSync(path).isSymbolicLink()).toBe(kind === 'symlink');
+  }, 2000);
+  it.each(['token', 'host', 'pid', 'stateKey', 'startedAt', 'heartbeatAt', 'extra'])('owner-json-hostile: invalid %s holds without reclamation', async field => {
+    const lock = join(f.stateDir, 'smoke-shared', f.key().key + '.lock');
+    const owner = { token: 'd'.repeat(32), host: 'fixture-host', pid: 456, stateKey: 'other', startedAt: f.now(), heartbeatAt: f.now() - settings.leaderStaleMs };
+    if (field === 'extra') owner.extra = true; else if (field === 'token') owner.token = 'short'; else delete owner[field];
+    const path = write(join(lock, 'owner.json'), JSON.stringify(owner)), bytes = fs.readFileSync(path);
+    const result = await f.smoke({ fs: f.fs, settings: { ...settings, followerMaxWaitMs: 10000 } });
+    expect(result).toMatchObject({ role: 'own', waitedMs: 10000 }); expect(fs.readFileSync(path)).toEqual(bytes);
   });
 });
 
@@ -341,12 +458,12 @@ describe.skipIf(process.env.SMOKE_SHARED_LIVE_PROOF !== '1')('live-proof', () =>
     // Positive control: this exact temporary global config really executes its helper.
     call(['status', '--porcelain'], { ...runEnv, GIT_CONFIG_NOSYSTEM: '1' });
     expect(fs.readFileSync(marker, 'utf8')).toBe('executed'); fs.unlinkSync(marker);
-    const calls = [], git = shared.sharedSmokeGit({ runEnv, run: (args, opts) => {
-      calls.push(opts.env); return spawnSync(gitBinary, args, opts);
+    const calls = [], git = shared.sharedSmokeGit({ runEnv, run: (command, args, opts) => {
+      expect(command).toBe('git'); calls.push(opts.env); return spawnSync(gitBinary, args, opts);
     } });
-    for (const args of [['status', '--porcelain'], ['ls-files', '-v'], ['rev-parse', '--git-dir'], ['--version'], ['status', '--porcelain']]) {
-      const r = git(['--no-replace-objects', '-C', repo, ...args], { encoding: 'utf8', timeout: 5000, maxBuffer: 1024 ** 2,
-        env: { ...runEnv, GIT_CONFIG_NOSYSTEM: '0', GIT_CONFIG_GLOBAL: join(home, '.gitconfig') } });
+    for (const args of [['status', '--porcelain'], ['ls-files', '-v'], ['rev-parse', '--git-dir'], ['version'], ['status', '--porcelain']]) {
+      const r = git.run('git', ['--no-replace-objects', '-C', repo, ...args], { encoding: 'utf8', timeout: 5000, maxBuffer: 1024 ** 2,
+        env: git.env });
       expect(r.error).toBeUndefined(); expect(r.status).toBe(0);
       expect(fs.existsSync(marker)).toBe(false);
     }
@@ -395,7 +512,7 @@ describe.skipIf(process.env.SMOKE_SHARED_LIVE_PROOF !== '1')('live-proof', () =>
     const options = { ...f, root, candidatePath: candidate, runningRoot: control, sha: head, runEnv: env, execPath: join(bins, 'node'), renderShim: render,
       git: (args, opts) => { expect(opts.env).toEqual({ ...env, GIT_AUTHOR_NAME: 'daemon-rebuild', GIT_AUTHOR_EMAIL: 'daemon-rebuild@localhost', GIT_COMMITTER_NAME: 'daemon-rebuild', GIT_COMMITTER_EMAIL: 'daemon-rebuild@localhost', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
         return spawnSync(join(bins, 'git'), args, opts); } };
-    const identity = () => sharedSmokeIdentity({ ...options, git: shared.sharedSmokeGit({ run: options.git, runEnv: env }) }), a = identity(); equal(a, identity());
+    const identity = () => sharedSmokeIdentity({ ...options, git: shared.sharedSmokeGit({ run: (command, args, opts) => { expect(command).toBe('git'); return options.git(args, opts); }, runEnv: env }) }), a = identity(); equal(a, identity());
     console.log(`live-proof: stable ${a.key}`);
     const old = fs.readFileSync(hook);
     try { fs.appendFileSync(hook, '# changed\n'); const b = identity(); different(a, b); console.log(`live-proof: hook-changed ${b.key}`); }
@@ -552,10 +669,10 @@ describe('allowlist identity: preflight and Git evidence', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
   it('git-port-exact-env refuses a stale port after refresh; a reconstructed port uses only refreshed names', () => {
-    const run = vi.fn((args, opts) => f.git(args, opts)), old = shared.sharedSmokeGit({ run, runEnv: f.env });
+    const run = vi.fn((args, opts) => f.git(args, opts)), old = shared.sharedSmokeGit({ run: (command, args, opts) => { expect(command).toBe('git'); return run(args, opts); }, runEnv: f.env });
     f.env.GH_TOKEN = 'refreshed';
     expect(sharedSmokeIdentity({ ...f, runEnv: f.env, git: old })).toBeNull(); expect(run).not.toHaveBeenCalled();
-    const git = shared.sharedSmokeGit({ run, runEnv: f.env }); expect(sharedSmokeIdentity({ ...f, runEnv: f.env, git })).not.toBeNull();
+    const git = shared.sharedSmokeGit({ run: (command, args, opts) => { expect(command).toBe('git'); return run(args, opts); }, runEnv: f.env }); expect(sharedSmokeIdentity({ ...f, runEnv: f.env, git })).not.toBeNull();
     for (const [, opts] of run.mock.calls) expect(opts.env.GH_TOKEN).toBe('refreshed');
   });
   it('git-port-exact-env: an inherited base extra is never forwarded', () => {
@@ -756,7 +873,7 @@ describe('F1: durable pass-only store', () => {
 
 describe('F2: bounded single-flight with token ownership', () => {
   const lockPath = () => join(f.stateDir, 'smoke-shared', `${f.key().key}.lock`);
-  function owner({ heartbeatAt = f.now(), host = 'fixture-host', pid = 456, token = 'other', ...rest } = {}) {
+  function owner({ heartbeatAt = f.now(), host = 'fixture-host', pid = 456, token = 'd'.repeat(32), ...rest } = {}) {
     write(join(lockPath(), 'owner.json'), JSON.stringify({ token, host, pid, stateKey: 'other-daemon', startedAt: f.now(), heartbeatAt, ...rest }));
   }
   it.each([true, false])('concurrent deferred leader pass=%s', async succeeds => {
@@ -779,7 +896,7 @@ describe('F2: bounded single-flight with token ownership', () => {
     if (kind === 'ownerless young') { fs.mkdirSync(lockPath(), { recursive: true }); fs.utimesSync(lockPath(), 0, new Date(f.now())); }
     else owner();
     if (kind === 'malformed owner') fs.writeFileSync(join(lockPath(), 'owner.json'), '{');
-    const extra = kind === 'unreadable owner' ? { fs: ioFault('readFileSync', p => p === join(lockPath(), 'owner.json')) }
+    const extra = kind === 'unreadable owner' ? { fs: ioFault('openSync', p => p === join(lockPath(), 'owner.json')) }
       : kind === 'unknown pid' ? { pidAlive: () => { throw denied(); } } : {};
     const result = await f.smoke({ ...extra, settings: { ...settings, followerMaxWaitMs: 10000 } });
     expect(result).toMatchObject({ role: 'own', waitedMs: 10000 }); expect(f.run).toHaveBeenCalledTimes(1);
@@ -898,7 +1015,7 @@ describe('inherited ownership audit regressions', () => {
     const lock = join(f.stateDir, 'smoke-shared', `${f.key().key}.lock`), path = join(lock, 'owner.json');
     const replace = () => write(path, JSON.stringify({ token: 'replacement', host: 'fixture-host', pid: 456,
       heartbeatAt: f.now(), startedAt: f.now() }));
-    write(path, JSON.stringify({ token: 'old', host: 'fixture-host', pid: 456,
+    write(path, JSON.stringify({ token: 'e'.repeat(32), host: 'fixture-host', pid: 456, stateKey: 'old-daemon',
       heartbeatAt: f.now() - settings.leaderStaleMs, startedAt: f.now() }));
     let raced = false;
     const io = { ...fs, renameSync: (a, b) => {
