@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 
 vi.mock('../daemon-jobs-runtime.mjs', async importOriginal => ({
   ...await importOriginal(), runJob: vi.fn(),
@@ -23,7 +24,7 @@ import {
   rebuildClone, readRebuildState, readReadyCandidate,
 } from '../daemon-rebuild.mjs';
 import {
-  resolveRebuildAsJob, rebuildCloneAsJob, rebuildChildArgs, parseRebuildChildOutput, REBUILD_JOB_KIND, RESULT_SUFFIX, jobMain,
+  resolveRebuildAsJob, rebuildCloneAsJob, rebuildChildArgs, parseRebuildChildOutput, REBUILD_JOB_KIND, RESULT_SUFFIX, jobMain, runRebuildChild,
 } from '../daemon-rebuild/rebuild-job.mjs';
 import { readRebuildStarvation, writeRebuildStarvation } from '../daemon-rebuild/lease.mjs';
 import { writeReadyCandidate } from '../daemon-rebuild/state.mjs';
@@ -89,6 +90,79 @@ const head = (dir) => gitOk(dir, ['rev-parse', 'HEAD']).trim();
 const LOCK_OPTS = { waitMs: 1500, pollMs: 20 };
 const PASS = { verdict: 'pass', attempts: 1, smoke: { results: [] } };
 const quietLog = { error: () => {}, warn: () => {}, log: () => {} };
+
+describe('rebuild child collector failures are diagnostic only', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(process.hrtime, 'bigint').mockReturnValue(0n);
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  function childFixture() {
+    const root = mktemp('rebuild-observer-');
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stdio = [null, child.stdout, null, new EventEmitter()];
+    child.kill = vi.fn(() => { child.emit('close', null, 'SIGTERM'); return true; });
+    const broken = vi.fn(() => { throw new Error('fixture collector failure'); });
+    const trace = { identity: { job: 'fixture-job', attempt: 'fixture-attempt' }, now: () => 0, emit: broken, relay: broken };
+    const onTraceRecord = vi.fn();
+    const spawnFn = vi.fn(() => child);
+    const result = runRebuildChild({ input: { root, entries: ['fixture.mjs'] }, cwd: root, env: {},
+      spawnFn, trace, onTraceRecord, timeoutMs: 5000 });
+    return { child, trace, broken, result, onTraceRecord };
+  }
+
+  it.each(['data', 'transport-error', 'checkpoint', 'close'])('%s collector failure preserves success and refusal JSON', async event => {
+    for (const reason of ['ready-recorded', 'smoke-rejected']) {
+      const { child, trace, broken, result, onTraceRecord } = childFixture();
+      const expected = { reason, readyRecorded: reason === 'ready-recorded' };
+      child.stdout.emit('data', Buffer.from(JSON.stringify(expected)));
+      const trigger = () => {
+        if (event === 'data') child.stdio[3].emit('data', Buffer.from(JSON.stringify({
+          v: 1, ...trace.identity, producer: 'fixture-child', seq: 1, monoMs: 0, kind: 'producer-start',
+        }) + '\n'));
+        if (event === 'transport-error') child.stdio[3].emit('error', new Error('fixture transport failure'));
+        if (event === 'checkpoint') vi.advanceTimersByTime(1000);
+        if (event === 'close') child.emit('close', 0, null);
+      };
+      expect(trigger).not.toThrow();
+      expect(broken).toHaveBeenCalled();
+      expect(onTraceRecord).toHaveBeenCalledWith(null, false, false);
+      if (event !== 'close') child.emit('close', 0, null);
+      await expect(result).resolves.toEqual(expected);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it('error collector failure preserves the original spawn error and clears timers', async () => {
+    const { child, broken, result } = childFixture();
+    const original = new Error('fixture spawn failed');
+    const rejection = expect(result).rejects.toBe(original);
+    expect(() => child.emit('error', original)).not.toThrow();
+    await rejection;
+    expect(broken).toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('close collector failure preserves a missing-JSON refusal', async () => {
+    const { child, result } = childFixture();
+    const rejection = expect(result).rejects.toThrow('rebuild child exited 1 with no JSON result');
+    expect(() => child.emit('close', 1, null)).not.toThrow();
+    await rejection;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('checkpoint and terminal collector failures preserve the child timeout and refusal', async () => {
+    const { child, result } = childFixture();
+    child.stdout.emit('data', Buffer.from('{"reason":"smoke-env-timeout","readyRecorded":false}'));
+    expect(() => vi.advanceTimersByTime(5000)).not.toThrow();
+    await expect(result).resolves.toEqual({ reason: 'smoke-env-timeout', readyRecorded: false });
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe('job trace completeness independent of root interval accounting', () => {
   beforeEach(() => {

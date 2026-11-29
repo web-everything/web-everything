@@ -783,6 +783,7 @@ export function isDispatchDryRunScript(script) {
  *  in `dispatch-lane.mjs`/`dispatch-lane-io.mjs`/`repo-profile.mjs`/`reconcile-pass.mjs`/`pr-work-unit.mjs`/
  *  `review-daemon.mjs`'s own dependencies) has changed since the last live-verified build. */
 export const DISPATCH_DRY_RUN_CODE_ENTRIES = Object.freeze([
+  'scripts/lib/rebuild-smoke-trace.mjs',
   'scripts/operations/review-dispatch.mjs',
   'scripts/conveyor/reconcile-fix-dispatch.mjs',
   'scripts/operations/ci-heal-pr-dispatch.mjs',

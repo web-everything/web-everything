@@ -42,6 +42,20 @@ async function collectorFixture() {
 }
 
 describe('collector completeness and terminal reserve', () => {
+  it.each(['activeSteps', 'dropped', 'truncated', 'all'])('trace-end without %s counters is incomplete', async missing => {
+    const f = await collectorFixture();
+    f.send('root', 'producer-start');
+    const fields = { missingEnd: false, activeSteps: 0, dropped: 0, truncated: 0 };
+    for (const field of ['activeSteps', 'dropped', 'truncated']) {
+      if (missing === field || missing === 'all') delete fields[field];
+    }
+    f.send('root', 'trace-end', fields);
+    const { childEnd, status } = f.close();
+    expect(childEnd).toMatchObject({ missingEnd: true, incomplete: true });
+    expect(status).toEqual([null, false, false]);
+    expect(f.records.filter(r => r.reason === 'missing-terminal-record')).toHaveLength(1);
+  });
+
   it.each([
     ['trace-incomplete', { reason: 'missing-terminal-record' }],
     ['child-end', { missingEnd: true, invalid: 0 }],

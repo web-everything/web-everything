@@ -1791,6 +1791,10 @@ describe('dispatch-dry-run — injected runChild', () => {
     expect(check.codeEntries).toEqual(DISPATCH_DRY_RUN_CODE_ENTRIES);
   });
 
+  it('dispatch-dry-run invalidates skip-unchanged for its dynamically loaded trace helper', () => {
+    expect(DISPATCH_DRY_RUN_CODE_ENTRIES).toContain('scripts/lib/rebuild-smoke-trace.mjs');
+  });
+
   it('skip-unchanged (#4044): skipped when none of its codeEntries changed — tree-stays-clean (no codeEntries) still runs and its own child is still invoked', async () => {
     const closureOf = ({ entries }) => ({
       files: new Set(entries[0] === DISPATCH_DRY_RUN_CODE_ENTRIES[0] ? [...DISPATCH_DRY_RUN_CODE_ENTRIES] : ['scripts/lane-pool.mjs']),

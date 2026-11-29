@@ -75,7 +75,7 @@ function operation(args) {
     ? `${args[0]}.${args[1]}` : 'other';
 }
 
-/** No user-space write queue: EAGAIN/partial writes drop, never wait for drain. */
+/** No user-space write queue: would-block errors or partial writes drop, never wait for drain. */
 export function pipeTraceSink(fd = 3) {
   let socket;
   try { socket = new Socket({ fd, readable: false, writable: true }); socket.unref(); }

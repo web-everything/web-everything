@@ -384,19 +384,26 @@ export function runRebuildChild({
       stdio: trace ? ['ignore', 'pipe', 'inherit', 'pipe'] : ['ignore', 'pipe', 'inherit'] });
     onChild(child);
     const collector = trace ? collectChildTrace({ trace, identity: trace.identity, startedMs: traceSpawnMs, onRecord: onTraceRecord }) : null;
-    child.stdio?.[3]?.on('data', chunk => collector?.observe({ type: 'data', chunk }));
-    child.stdio?.[3]?.on('error', () => collector?.observe({ type: 'transport-error' }));
-    const checkpoint = collector ? setInterval(() => collector.observe({ type: 'checkpoint' }), TRACE_LIMITS.checkpointMs) : null;
+    const observe = event => {
+      try { collector?.observe(event); } catch {
+        // Failed diagnostics make accounting unknown without interrupting the child result or deadline.
+        try { onTraceRecord(null, false, false); } catch { /* Diagnostic callbacks cannot change the child contract. */ }
+        try { trace?.emit('trace-incomplete', { reason: 'collector-observer-failed' }); } catch { /* A broken sink remains diagnostic only. */ }
+      }
+    };
+    child.stdio?.[3]?.on('data', chunk => observe({ type: 'data', chunk }));
+    child.stdio?.[3]?.on('error', () => observe({ type: 'transport-error' }));
+    const checkpoint = collector ? setInterval(() => observe({ type: 'checkpoint' }), TRACE_LIMITS.checkpointMs) : null;
     checkpoint?.unref();
     let out = '';
     child.stdout?.on('data', (d) => { out += d; });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGTERM'); } catch { /* gone */ } }, timeoutMs);
-    child.on('error', (e) => { clearTimeout(timer); if (checkpoint) clearInterval(checkpoint); collector?.observe({ type: 'error' }); reject(e); });
+    child.on('error', (e) => { clearTimeout(timer); if (checkpoint) clearInterval(checkpoint); observe({ type: 'error' }); reject(e); });
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       if (checkpoint) clearInterval(checkpoint);
-      collector?.observe({ type: 'close', code, signal, timedOut });
+      observe({ type: 'close', code, signal, timedOut });
       const parsed = parseRebuildChildOutput(out);
       if (parsed) resolveRun(parsed);
       else reject(new Error(`rebuild child exited ${code ?? signal} with no JSON result`));
