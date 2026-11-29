@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -44,14 +44,21 @@ beforeEach(() => {
     require('node:module').syncBuiltinESMExports();`);
   env = {
     PATH: process.env.PATH, DEVELOPER_DIR: process.env.DEVELOPER_DIR, HOME: join(root, 'home'), TMPDIR: join(root, 'tmp'),
-    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0',
     GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
     GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
     GIT_AUTHOR_DATE: '2026-11-27T12:00:00Z', GIT_COMMITTER_DATE: '2026-11-27T12:00:00Z',
     LANE_POOL_ROOT: pool, LANE_POOL_TRACE_ORIGIN: '1', WE_UNDER_TEST: '1', WE_TELEMETRY: '0',
     WE_COORDINATION_ROOT: join(root, 'coordination'), NODE_OPTIONS: `--require=${preload}`,
-    FIXTURE_ROOT: root, FIXTURE_GIT: REAL_GIT, FIXTURE_CALLS: calls,
+    FIXTURE_ROOT: root, FIXTURE_GIT: REAL_GIT, FIXTURE_CALLS: calls, FIXTURE_LIST_ORIGIN: origins.alpha,
+    WE_LANE_SALVAGE_QUIET_MIN: '0', WE_CLAUDE_AGENTS_CACHE_TTL_MS: '0',
   };
+  const homes = JSON.parse(execFileSync(process.execPath, ['-e',
+    "const os = require('node:os'); console.log(JSON.stringify([os.homedir(), os.userInfo().homedir]));"],
+  { cwd: root, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4096 }));
+  for (const path of [...homes, pool]) expect(resolve(path).startsWith(root + sep)).toBe(true);
+  expect(env.LANE_POOL_CANONICAL_ORIGIN).toBeUndefined();
+  expect(env.WE_SMOKE_LIVE_CLONE).toBeUndefined();
   for (const name of ['alpha', 'beta']) {
     git(['init', '--quiet', '--bare', '--initial-branch=main', origins[name]]);
     const primary = join(ws, name);
@@ -61,7 +68,15 @@ beforeEach(() => {
   }
   const shim = join(root, 'bin', 'git');
   writeFileSync(shim, `#!/bin/sh
-case "$PWD/" in "$FIXTURE_ROOT/"*) ;; *) echo 'fixture refuses external cwd' >&2; exit 91;; esac
+check_cwd() {
+while [ "$1" = '-c' ]; do shift 2; done
+case "$PWD/" in "$FIXTURE_ROOT/"*) return;; esac
+if [ "$PWD" = '/' ] && [ "$#" = 3 ] && [ "$1" = 'ls-remote' ] && [ "$2" = "$FIXTURE_LIST_ORIGIN" ]; then
+  case "$3" in 'refs/heads/*'|refs/heads/lane/salvage-lane-*) return;; esac
+fi
+echo 'fixture refuses external cwd or listing' >&2; exit 91
+}
+check_cwd "$@"
 printf '%s\\n' "$PWD $*" >> "$FIXTURE_CALLS"
 check_git() {
 while [ "$1" = '-c' ]; do shift 2; done
@@ -84,6 +99,11 @@ exec "$FIXTURE_GIT" "$@"
   for (const name of ['gh', 'pgrep', 'ps', 'launchctl']) {
     const path = join(root, 'bin', name);
     writeFileSync(path, '#!/bin/sh\nprintf \'%s\\n\' "stub ' + name + ' $*" >> "$FIXTURE_CALLS"\nexit 1\n'); chmodSync(path, 0o755);
+  }
+  for (const [name, output] of [['claude', '[]'], ['lsof', '']]) {
+    const path = join(root, 'bin', name);
+    writeFileSync(path, '#!/bin/sh\nprintf \'%s\\n\' "stub ' + name + ' $*" >> "$FIXTURE_CALLS"\nprintf \'%s\' \'' + output + '\'\n');
+    chmodSync(path, 0o755);
   }
   env.PATH = join(root, 'bin') + ':' + env.PATH;
   env.GIT_TRACE = trace;
@@ -216,6 +236,136 @@ describe('pool origin binding', () => {
     const gc = run(['gc', '--pool=alpha', '--dry-run']);
     expect(gc.code, gc.err).toBe(0); expect(gc.err).not.toContain('no primary checkout');
   });
+});
+
+describe('salvage canonical origin', () => {
+  function fixture() {
+    const provision = run(['provision', '--count=2'], {}, alpha);
+    expect(provision.code, provision.err).toBe(0);
+    const caller = join(pool, 'alpha', 'lane-1'), work = join(pool, 'alpha', 'lane-2');
+    const decoy = join(root, 'decoy', 'alpha.git');
+    mkdirSync(dirname(decoy));
+    git(['clone', '--quiet', '--bare', origins.alpha, decoy]);
+    git(['remote', 'set-url', 'origin', decoy], caller);
+    const content = readFileSync(join(work, 'file.txt'), 'utf8');
+    writeFileSync(join(work, 'file.txt'), content + '\nunique stash-only work\n');
+    git(['stash', 'push', '-qm', 's1'], work);
+    const stash = git(['rev-parse', 'refs/stash'], work);
+    const gh = join(root, 'bin', 'gh');
+    writeFileSync(gh, '#!/bin/sh\nprintf \'%s\\n\' "stub gh $*" >> "$FIXTURE_CALLS"\nexit 0\n');
+    const refs = remote => git(['for-each-ref', '--sort=refname', '--format=%(refname) %(objectname)'], remote);
+    const state = () => ({
+      originRefs: refs(origins.alpha), decoyRefs: refs(decoy),
+      lanes: [caller, work].map(dir => ({
+        head: git(['rev-parse', 'HEAD'], dir),
+        stash: git(['for-each-ref', '--format=%(objectname)', 'refs/stash'], dir),
+        stashList: git(['stash', 'list', '--format=%H'], dir),
+        status: git(['status', '--porcelain'], dir),
+        lease: existsSync(join(dir, '.git', '.lane-lease')) ? readFileSync(join(dir, '.git', '.lane-lease'), 'utf8') : null,
+      })),
+    });
+    const before = state();
+    expect(before.lanes[1].stash).toBe(stash);
+    expect(before.lanes.every(lane => lane.lease === null && lane.status === '')).toBe(true);
+    return { caller, work, decoy, stash, content, before, state };
+  }
+
+  function assertRefused(f, args = [], extraEnv = {}, cwd = f.caller,
+    diagnostic = 'canonical origin outside lane config') {
+    const beforePool = tree(pool);
+    const result = run(['salvage-unpushed', ...args], extraEnv, cwd);
+    const after = f.state();
+    // Include the complete observed scratch proof in a red run, before the first assertion aborts.
+    expect(result.code, JSON.stringify({ ...result, before: f.before, after }, null, 2)).toBe(1);
+    expect(result.err).toContain(diagnostic);
+    expect(after).toEqual(f.before);
+    expect(result.calls).not.toMatch(/\b(clone|ls-remote|fetch|push|reset|checkout|clean)\b|\bstash clear\b/);
+    expect(result.calls).not.toMatch(/stub (claude|lsof)\b/);
+    expect(result.trace).not.toMatch(/built-in: git (clone|ls-remote|fetch|push|reset|checkout|clean)\b/);
+    // An early refusal must not briefly claim a lane and then remove the marker.
+    expect(tree(pool)).toEqual(beforePool);
+    return result;
+  }
+
+  function assertPreserved(f, args = [], extraEnv = {}, cwd = f.caller) {
+    const result = run(['salvage-unpushed', ...args], extraEnv, cwd);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).toContain('reset, stash cleared');
+    const preserved = git(['for-each-ref', `--contains=${f.stash}`, '--format=%(refname)', 'refs/heads/lane/'], origins.alpha);
+    expect(preserved).toMatch(/^refs\/heads\/lane\/salvage-lane-2-.*-stash0$/m);
+    const after = f.state();
+    expect(after.decoyRefs).toBe(f.before.decoyRefs);
+    expect(after.originRefs).toContain(f.stash);
+    expect(after.lanes[0]).toEqual(f.before.lanes[0]);
+    expect(after.lanes[1]).toEqual({ ...f.before.lanes[1], stash: '', stashList: '' });
+    expect(git(['rev-parse', 'HEAD'], f.work)).toBe(git(['rev-parse', 'refs/heads/main'], origins.alpha));
+    expect(readFileSync(join(f.work, 'file.txt'), 'utf8')).toBe(f.content);
+    expect(result.calls).toMatch(/\bpush\b/);
+    expect(result.calls).toMatch(/\bcheckout -B\b/);
+    expect(result.calls).toMatch(/\bstash clear\b/);
+    expect(result.err).toContain(`bound origin ${origins.alpha}`);
+  }
+
+  it('salvage-unpushed from a lane never uses the lane remote: refuses with no effect', () => {
+    assertRefused(fixture());
+  }, 30_000);
+  it('salvage-unpushed --pool=<own pool> from a lane is refused', () => {
+    assertRefused(fixture(), ['--pool=alpha']);
+  }, 30_000);
+  it('salvage-unpushed dry-run from lane refuses without effects', () => {
+    assertRefused(fixture(), ['--dry-run']);
+  }, 30_000);
+  it('salvage-unpushed from primary preserves and resets', () => {
+    assertPreserved(fixture(), [], {}, alpha);
+  }, 30_000);
+  it.each(['reference', 'origin'])('salvage-unpushed from lane with --%s preserves and resets', authority => {
+    assertPreserved(fixture(), [`--${authority}=${authority === 'origin' ? origins.alpha : alpha}`]);
+  }, 30_000);
+  it('inherited origin preserves from lane', () => {
+    assertPreserved(fixture(), [], { LANE_POOL_CANONICAL_ORIGIN: origins.alpha });
+  }, 30_000);
+  it('pool suppresses inherited origin', () => {
+    assertRefused(fixture(), ['--pool=alpha'], { LANE_POOL_CANONICAL_ORIGIN: origins.alpha });
+  }, 30_000);
+  it.each(['reference', 'repo'])('%s suppresses inherited origin', authority => {
+    const f = fixture();
+    assertPreserved(f, [`--${authority}=${alpha}`], { LANE_POOL_CANONICAL_ORIGIN: f.decoy });
+  }, 30_000);
+  it.each([true, false])('%s smoke owner: verified preserves; invalid refuses', valid => {
+    const f = fixture(), candidate = join(pool, 'alpha', '.candidate-salvage');
+    git(['worktree', 'add', '--quiet', '-b', 'smoke-candidate', candidate], alpha);
+    // The shared primary gained a branch; snapshot both remotes and lanes immediately before action.
+    f.before = f.state();
+    const extraEnv = { WE_SMOKE_LIVE_CLONE: valid ? alpha : beta };
+    if (valid) assertPreserved(f, [], extraEnv, candidate);
+    else assertRefused(f, [], extraEnv, candidate);
+  }, 30_000);
+  it.each([false, true])('unresolved pool refuses with explicit repo=%s', explicit => {
+    const f = fixture(), originless = join(ws, 'originless');
+    git(['clone', '--quiet', origins.alpha, originless]);
+    git(['remote', 'remove', 'origin'], originless);
+    assertRefused(f, ['--pool=alpha', ...(explicit ? [`--repo=${originless}`] : [])], {}, originless,
+      explicit ? 'requires a canonical origin for pool alpha' : 'no primary checkout for pool alpha');
+  }, 30_000);
+
+  it.each([
+    ['external cwd', 'origin', '/not-the-fixture'],
+    ['unexpected origin', 'decoy', '/'],
+    ['unexpected command', 'config', '/'],
+    ['unexpected listing', 'listing', '/'],
+  ])('the scratch git shim rejects %s', (_name, kind, cwd) => {
+    const f = fixture();
+    const args = kind === 'config' ? ['config', '--list']
+      : ['ls-remote', kind === 'decoy' ? f.decoy : origins.alpha, kind === 'listing' ? 'refs/tags/*' : 'refs/heads/*'];
+    const result = spawnSync(join(root, 'bin', 'git'), args, {
+      // Use the existing OS temp directory, outside this fixture, for the external-cwd refusal.
+      cwd: cwd === '/not-the-fixture' ? tmpdir() : cwd, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4096,
+    });
+    if (result.error) throw result.error;
+    expect(result.status).toBe(91);
+    expect(result.stderr).toContain('fixture refuses external cwd or listing');
+    expect(f.state()).toEqual(f.before);
+  }, 30_000);
 });
 
 describe('eligibility probe diagnostics', () => {
