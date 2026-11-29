@@ -70,7 +70,7 @@ export default {
         w.git.createBranch('we', head, { from: 'main', files: { 'soak/operator-ruling.txt': 'a PR held by a referral\n' } });
         const pr = w.gh.openPr({ repo: 'we', head, base: 'main', title: 'soak: referral held for the operator', labels: ['review:human'], body: 'No backlog item.' });
         const sha = w.gh.pr('we', pr).headRefOid;
-        const git = (...args) => execFileSync('git', args, { cwd: w.simCloneRoot, env: w.env, encoding: 'utf8', timeout: 15000 });
+        const git = (...args) => execFileSync('git', args, { cwd: w.simCloneRoot, env: w.env, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024 });
         // The transport stays local while the configured origin identifies the actual repository.
         git('remote', 'set-url', 'origin', `https://github.com/${WE_SLUG}.git`);
         git('config', `url.${w.repos.we.originPath}.insteadOf`, `https://github.com/${WE_SLUG}.git`);
