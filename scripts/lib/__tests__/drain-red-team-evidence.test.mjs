@@ -1506,7 +1506,6 @@ it.each([
   expect(planRedTeamStatusLabels({ ...f, labels, comments: [], evidence: { ok: false, reason: 'scan-capped' } })).toEqual(expected);
 });
 
-import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 describe('capped evidence never hides a recorded confirmed break', () => {
   const breakComment = f => ({ author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
     findings: [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }],
