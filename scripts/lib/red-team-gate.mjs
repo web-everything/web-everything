@@ -101,6 +101,10 @@ export function parseRedTeamComment(body) {
     }
     const s = SUB_RE.exec(line);
     if (s && findings.length) findings.at(-1)[s[1] === 'Scenario' ? 'scenario' : 'recheck'] = s[2].trim();
+    const files = /^ {3}- Files read: (.*)$/.exec(line);
+    if (files && findings.length) Object.defineProperty(findings.at(-1), 'filesRead', {
+      value: files[1] === 'none' ? [] : files[1].split(', '), configurable: true, enumerable: false,
+    });
   }
   const parsed = { pr: Number(m[1]), rev: m[2].toLowerCase(), findings };
   // Non-enumerable: it only keys the digest and must not change the parsed shape callers compare or serialise.
@@ -609,6 +613,67 @@ export function cappedMoveEligible({ comments, pr, head, repo, standingRuling = 
     && !state.outcomes.has('operator-block');
 }
 
+const CAPPED_MOVE_MARKER = '<!-- we:red-team-capped-move';
+const CAPPED_MOVE_RE = /^<!-- we:red-team-capped-move pr=([1-9]\d*) rev=([0-9a-f]{40}) from=([0-9a-f]{40}) result=([0-9a-f]{16}) -->$/;
+export const CAPPED_MOVE_MAX_BREAKS = 32;
+
+/** Snapshot the old claims, never their verdict or ruling. Pure; incomplete claims require operator inspection. */
+export function cappedMoveBreaks(input) {
+  if (!cappedMoveEligible(input)) throw Error('capped-move ancestor evidence unreadable or no longer capped; operator must inspect');
+  const from = latestRedTeamResultRev(input.comments, input.pr);
+  const state = liveResultGateState(input.comments, input.pr, from, input.repo, input.standingRuling);
+  const findings = state.result.findings.filter(f => f.confirmed);
+  if (!isPublishableRedTeamResult(state.result) || !findings.length || findings.length > CAPPED_MOVE_MAX_BREAKS
+    || new Set(findings.map(f => f.index)).size !== findings.length
+    || findings.some(f => !Number.isSafeInteger(f.index) || f.index < 1 || !f.summary?.trim())) {
+    throw Error('capped-move ancestor breaks incomplete or exceed 32; operator must inspect the full result');
+  }
+  return { pr: input.pr, head: input.head, from, resultId: state.resultId, findings };
+}
+
+export function cappedMoveBreaksMarker({ pr, head, from, resultId }) {
+  return `${CAPPED_MOVE_MARKER} pr=${pr} rev=${head} from=${from} result=${resultId} -->`;
+}
+
+/** A trusted pre-run obligation survives missing, empty and edited new-head results. No filesystem or policy reads. */
+export function cappedMoveRequirement({ comments, pr, head, repo, standingRuling = null }) {
+  if (!Array.isArray(comments)) throw Error('capped-move comments unreadable; operator must inspect');
+  let requirement = null;
+  for (let at = 0; at < comments.length; at++) {
+    const c = comments[at];
+    if (!isTrustedMarkerAuthor(c) || !c?.body?.trimStart().startsWith(CAPPED_MOVE_MARKER)) continue;
+    const match = CAPPED_MOVE_RE.exec(c.body.trim());
+    if (!match) throw Error('capped-move obligation malformed; operator must inspect');
+    if (Number(match[1]) !== pr || match[2] !== head) continue;
+    if (requirement) throw Error('capped-move obligations ambiguous; operator must inspect');
+    requirement = cappedMoveBreaks({ comments: comments.slice(0, at), pr, head, repo, standingRuling });
+    if (requirement.from !== match[3] || requirement.resultId !== match[4])
+      throw Error('capped-move ancestor changed or unreadable; operator must inspect');
+  }
+  return requirement;
+}
+
+function cappedMoveBreakHolds(input, result) {
+  let requirement;
+  try { requirement = cappedMoveRequirement(input); }
+  catch (error) { return [{ index: 0, confirmed: true, legacyHold: true, summary: error.message }]; }
+  if (!requirement) return [];
+  const { from, resultId, findings } = requirement;
+  const complete = isPublishableRedTeamResult(result) && result.completedReview && !result.policyClear;
+  const holds = findings.filter(old => {
+    const prefix = `Capped break ${from}/${resultId}/#${old.index}: resolved — `;
+    const matches = result?.findings.filter(f => f.scenario?.startsWith(prefix)) ?? [];
+    const f = matches[0];
+    return !complete || matches.length !== 1 || f.summary !== old.summary || f.category !== old.category
+      || f.file !== old.file || f.line !== old.line || f.confirmed || f.recheckOutcome === 'unverifiable'
+      || f.recheck !== 'relevant code refutes claim' || !f.scenario.slice(prefix.length).trim()
+      || !f.filesRead?.length || f.filesRead.some(path => !path || path.startsWith('/') || path.split('/').includes('..'));
+  }).map(f => ({ ...f, carriedFrom: from, summary: `Carried break #${f.index} from ${from}: resolution missing, unreadable or still present; operator must inspect. ${f.summary}` }));
+  // Even a newly cardable break prevents this exemption from clearing the head.
+  for (const f of result?.findings ?? []) if (f.confirmed) holds.push(f);
+  return holds;
+}
+
 /** The newest trusted red-team result for this PR and head among the records, or null. PURE. */
 function latestResult(records, pr, sha) {
   if (!/^[0-9a-f]{40}$/.test(sha)) return null;
@@ -1040,6 +1105,7 @@ export function readRedTeamDisposition({ comments, pr, head, setting, env = proc
   if (legacyHold === true || hold.held) held.push({ index: 0, confirmed: true, category: 'legacy-conflict', file: null, line: null,
     summary: hold.reason ?? 'Legacy red-team evidence conflicts with the posted comment; operator review required.', legacyHold: true,
     ...(unsealed ? { unsealed: true } : {}) });
+  held.push(...cappedMoveBreakHolds({ comments, pr, head: live, repo, standingRuling }, result));
   return { result, sendBack, held, dispositions, rulings: findingRulings, since: commentCreatedAt(capRecord) ?? null, outcome };
 }
 

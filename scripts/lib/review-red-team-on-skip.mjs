@@ -543,6 +543,12 @@ function readCappedMoveFile(path) {
     return buffer.toString('utf8', 0, used);
   } finally { closeSync(fd); }
 }
+/** Job preflight must distinguish an ordinary review from a claimed capped move even if its ancestor disappeared.
+ * Unlike the planner's spent predicate, unreadable ledgers throw so execution cannot lose that provenance. */
+export function cappedMoveStarted({ repo, pr, head, env = process.env }) {
+  return cappedMoveLedger({ repo, env }).claimed(pr, head);
+}
+
 function cappedMoveLedger({ repo, env, now = Date.now, readFile = readCappedMoveFile, writeJson = writeJsonAtomic,
   mkdir = mkdirSync, claim = withRedTeamStatusClaim, log = () => {} }) {
   const pathFor = pr => join(redTeamStatusDir(env), 'capped-move', `${encodeURIComponent(repo)}-${pr}.json`);
@@ -572,6 +578,7 @@ function cappedMoveLedger({ repo, env, now = Date.now, readFile = readCappedMove
     catch (error) { log(`capped-move ledger refused: ${safeErrorText(error)}; operator must inspect`); return true; }
   };
   return { cappedMoveSpent,
+    claimed: (pr, head) => read(pr).heads.some(entry => entry.head === head),
     take(pr, head, fresh) {
       const path = pathFor(pr);
       mkdir(dirname(path), { recursive: true, mode: 0o700 });

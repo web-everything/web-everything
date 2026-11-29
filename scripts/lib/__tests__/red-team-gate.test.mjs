@@ -13,12 +13,63 @@ import {
 } from '../red-team-gate.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../review-escalation.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
+import { afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 
 const HEAD = 'ea117e881164c3b6366b0bb78a3660c9a00503b1';
 const OTHER = '1111111111111111111111111111111111111111';
 // The live comment on PR #4722, 2026-10-10T02:04:41Z, verbatim.
 export const BODY_4722 = "<!-- we:red-team-advisory pr=4722 rev=ea117e881164c3b6366b0bb78a3660c9a00503b1 -->\n### Post-accept red team — 2 possible break(s), 2 confirmed by Claude's re-check\n\nAdvisory only: this pass never blocks or unblocks the merge. Head `ea117e881164` · red team codex/gpt-6-astra · re-check ok · recorded verdict `changes`.\n\n1. [**confirmed**] (edge-case, broken) `scripts/conveyor/resource-sampler-daemon.mjs:31` — A child claiming its job during replacement escapes retirement and remains a second snapshot writer.\n   - Scenario: During an upgrade, store.list() reads the old job as launching with handle=null. Before retire(live), that child claims the record and starts sampling. retire receives the stale null handle, so sends no signal; the subsequent unconditional update marks the now-running job failed and clears its handle, then queues its replacement. An in-memory probe reproduced observedHandle=null alongside an actual claimed handle, followed by old=failed and new=queued. The orphan continues sampling: runJob checks supersession between steps, but this job's single runSamplerLoop step never returns. Both processe\n   - Re-check: retire(live) uses the stale list-time record (null handle → no signal), then store.update marks it failed unconditionally without rechecking the current record. A child that claims in that window is never signalled. The window is narrow, and the runtime's reaction to a failed record isn't visible, but the non-atomic sequence is in the diff.\n2. [**confirmed**] (failing-input, degraded) `scripts/conveyor/resource-sampler-daemon.mjs:29` — Restarting with changed sampler configuration silently preserves the old configuration forever.\n   - Scenario: Start normally with WE_COORDINATION_ROOT=/coord-old, then restart the supervisor at the same commit with WE_COORDINATION_ROOT=/coord-new, keeping the same daemon-jobs directory. ensureSamplerJob compares only codeSha and retains the infinite job with root=/coord-old. Readers using /coord-new never receive snapshots. Changing --interval-ms is likewise ignored. An in-memory probe requesting root=/coord-new and intervalMs=1000 returned enqueued=false with root=/coord-old and intervalMs=10000. Reattachment should compare effective job inputs and safely replace or reconfigure the job when they chan\n   - Re-check: ensureSamplerJob returns the live job whenever live.job.codeSha === codeSha, and never compares input (root, intervalMs, checkoutRoot). A restart at the same commit with a new --root or --interval-ms keeps the old job's input.\n\nA confirmed break is recorded as a miss for the accepting review and for the builder's model.";
 const bot = (body, createdAt = '2026-10-10T02:04:41Z') => ({ author: { login: 'web-everything' }, body, createdAt });
+
+describe('carried capped breaks must be rechecked at the new head', () => {
+  const roots = [];
+  afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+  function fixture() {
+    const root = mkdtempSync(join(process.env.TMPDIR, 'capped-break-evidence-')); roots.push(root);
+    const pr = 7604, from = OTHER, head = HEAD;
+    const old = [1, 2].map(index => ({ summary: `unresolved break ${index}`, file: 'scripts/fixture.mjs', line: index,
+      category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true, failure_scenario: `input ${index} fails` }));
+    const body = renderRedTeamComment({ pr, rev: from, provider: 'codex', model: 'fixture', findings: old,
+      recheckStatus: 'ok', foldedVerdict: 'changes', findingClasses: {} });
+    const id = redTeamResultId(parseRedTeamComment(body));
+    const marker = `<!-- we:red-team-capped-move pr=${pr} rev=${head} from=${from} result=${id} -->`;
+    const comments = [bot(body), bot(redTeamGateMarker(pr, from, 'round-cap')), bot(marker)];
+    const resolved = index => ({ ...old[index - 1], confirmedByRecheck: false, recheckOutcome: 'not-confirmed',
+      recheckReason: 'relevant code refutes claim', filesRead: ['scripts/fixture.mjs'],
+      failure_scenario: `Capped break ${from}/${id}/#${index}: resolved — scripts/fixture.mjs:${index} rejects input ${index}; fixture probe passes.` });
+    const labels = findings => readRedTeamDisposition({ pr, head, repo: 'fixture/repo', comments: [...comments,
+      bot(renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'fixture', findings,
+        recheckStatus: 'ok', foldedVerdict: findings.some(f => f.confirmedByRecheck) ? 'changes' : 'accept', findingClasses: {} }))],
+      setting: { ...CONFIRMED_BREAKS_DEFAULTS, findingClasses: {} }, operatorRulings: { anyState: false }, sealed: null,
+      env: { WE_SHARED_RUNS_DIR: join(root, 'runs') } });
+    return { labels, resolved, old, comments, marker };
+  }
+  it('an old unresolved break not rechecked keeps red-team:blocked despite a clean new result', () => {
+    const f = fixture(); expect(f.labels([]).held).not.toHaveLength(0);
+  });
+  it('every carried break resolved with evidence plus a clean run lifts red-team:blocked', () => {
+    const f = fixture(), disposition = f.labels([f.resolved(1), f.resolved(2)]);
+    expect(disposition.result.rev).toBe(HEAD); expect(disposition.held).toHaveLength(0); expect(disposition.sendBack).toHaveLength(0);
+  });
+  it('one carried break still present keeps red-team:blocked', () => {
+    const f = fixture(); expect(f.labels([f.resolved(1), f.old[1]]).held).not.toHaveLength(0);
+  });
+  it.each(['missing item', 'missing evidence', 'unverifiable', 'duplicate item', 'different claim', 'malformed obligation', 'edited ancestor', 'new break'])
+  ('%s keeps the carried-break hold', kind => {
+    const f = fixture(); let findings = [f.resolved(1), f.resolved(2)];
+    if (kind === 'missing item') findings.pop();
+    if (kind === 'missing evidence') findings[1].failure_scenario = findings[1].failure_scenario.split(' — ')[0] + ' — ';
+    if (kind === 'unverifiable') findings[1].filesRead = [];
+    if (kind === 'duplicate item') findings.push(f.resolved(1));
+    if (kind === 'different claim') findings[1].summary = 'a different harmless claim';
+    if (kind === 'malformed obligation') f.comments[2].body = f.marker.replace(/result=[a-f0-9]+/, 'result=unreadable');
+    if (kind === 'edited ancestor') f.comments[0].body = f.comments[0].body.replace('unresolved break 1', 'edited break');
+    if (kind === 'new break') findings.push({ ...f.old[0], summary: 'new break', impactIfUnfixed: 'degraded' });
+    expect(f.labels(findings).held).not.toHaveLength(0);
+  });
+});
 
 describe('parseRedTeamComment', () => {
   it('reads the live #4722 comment: finding 1 confirmed broken, finding 2 confirmed degraded', () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { proveCardOnlyHeadMove } from '../lib/card-only-head-move.mjs';
 import { settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished } from '../lib/drain-red-team-evidence.mjs';
+import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, withRedTeamStatusClaim } from '../lib/drain-red-team-evidence.mjs';
 import { pidNamespace } from '../lib/pid-alive.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
@@ -92,9 +92,10 @@ import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { laneGitHardeningEnv, laneHistoryProofEnv, scrubGitRepoEnv, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase } from '../lib/rebase-verdict-carry.mjs';
-import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
+import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId, cappedMoveEligible, cappedMoveBreaks, cappedMoveBreaksMarker, cappedMoveRequirement, CAPPED_MOVE_MAX_BREAKS } from '../lib/red-team-gate.mjs';
+import { FENCED_DATA_RULE, fenceUntrusted } from '../lib/mandate-fence.mjs';
 
-import { planRedTeamRecovery, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate } from '../lib/review-red-team-on-skip.mjs';
+import { planRedTeamRecovery, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, cappedMoveStarted } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult } from '../lib/red-team-run-result.mjs';
 import { classifyRedTeamSkip, isRealHead, safeErrorText, settleRedTeamSkip } from '../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
@@ -131,7 +132,7 @@ import { resolveProviderCap } from './review-seat-policy.mjs';
 import { INFRA_RETRY_COOLOFF_MS, markSelfReportedDone } from '../conveyor/reconcile-core.mjs';
 import { writeAllSync, writeLineSync } from '../lib/write-all-sync.mjs';
 import {
-  createRedTeamIo, extraSeatsEnabled, recordDiscardedSeats, recordDiscardedRedTeam, redTeamEnabled, redTeamOwedFor, resolveSeatTimeoutMs, quotaHoldOrProbe, callsUsedTodayForProvider,
+  createRedTeamIo, runRedTeam, extraSeatsEnabled, recordDiscardedSeats, recordDiscardedRedTeam, redTeamEnabled, redTeamOwedFor, resolveSeatTimeoutMs, quotaHoldOrProbe, callsUsedTodayForProvider,
 } from './review-extra-seats.mjs';
 import {
   decideSpeculativeOutcome, formatSpeculativeRedTeamSourceLine, loadSpeculativeRedTeam, loadConcurrentSeats, READ_SINK_ENV,
@@ -418,7 +419,7 @@ function fetchPinnedPrHead({ lanePath, repo, pr, head, headChangedError, env, ex
 
 /** The real effects, each one command. `root` is the checkout the arc runs from (the daemon's clone). */
 export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = reviewJobsDir(env, root), readFile = readFileSync, exec = execReadRaw, spawnNode = spawnSync, readConfig = spawnSync, spawnPack = spawnSync, readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readEvidence = readDrainRedTeamEvidence,
-  readComments: injectedReadComments, redTeamResultVisible,
+  readComments: injectedReadComments, redTeamResultVisible, statusClaim = withRedTeamStatusClaim,
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
@@ -440,8 +441,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     env: { ...env, ...(actorId ? { [ACTOR_ENV]: actorId } : {}), ...(extraEnv ?? {}) },
     ...(timeoutMs ? { timeout: timeoutMs, killSignal: 'SIGKILL' } : {}),
   });
-  const readComments = injectedReadComments ?? (({ repo, pr }) => readCompletePrComments(Number(pr), {
-    repo, exec: (file, args, options) => exec(file, args, { ...options, cwd: root, env }),
+  const readComments = injectedReadComments ?? (({ repo, pr, env: readEnv = env }) => readCompletePrComments(Number(pr), {
+    repo, exec: (file, args, options) => exec(file, args, { ...options, cwd: root, env: readEnv }),
   }));
   const provider = createGhProvider({ exec: (args, options) => exec('gh', args,
     { ...options, cwd: root, env, timeout: 60_000 }) });
@@ -449,6 +450,38 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     'pr', 'comment', String(pr), `--repo=${repo}`, '--body-file', '-',
   ], { input: body, cwd: root, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
   return {
+    prepareCappedMoveReview: ({ pr, repo, head }) => {
+      const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      return statusClaim(path, () => {
+        // No memo: these reads authorize a write, under the same per-head claim as the red-team status.
+        const freshEnv = { ...env, WE_GH_READ_MEMO_DIR: '' };
+        const comments = readComments({ repo, pr, env: freshEnv });
+        const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'],
+          { cwd: root, env: freshEnv, encoding: 'utf8', timeout: 60_000, maxBuffer: READ_MAX_BUFFER }));
+        if (live?.headRefOid !== head || !Array.isArray(live.labels) || !Array.isArray(comments)
+          || comments.some(c => typeof c?.body !== 'string')) throw Error('capped-move live head, labels or comments unreadable; operator must inspect');
+        const input = { comments, pr, head, repo };
+        const existing = cappedMoveRequirement(input);
+        const claimed = cappedMoveStarted({ repo, pr, head, env });
+        if (!existing && !cappedMoveEligible(input)) {
+          if (claimed) throw Error('capped-move ancestor missing or no longer eligible; block retained; operator must inspect');
+          return null;
+        }
+        const labels = live.labels.map(label => typeof label === 'string' ? label : label?.name);
+        if (labels.some(label => typeof label !== 'string' || !label.trim()
+          || (label.startsWith('review:') && label !== 'review:accepted') || label.startsWith('review-status:')
+          || (label.startsWith('red-team:') && label !== 'red-team:blocked')))
+          throw Error('capped-move live labels malformed or held; operator must inspect');
+        if (existing) return existing;
+        const requirement = cappedMoveBreaks(input);
+        postComment({ repo, pr, body: cappedMoveBreaksMarker(requirement) });
+        const observed = cappedMoveRequirement({ ...input, comments: readComments({ repo, pr, env: freshEnv }) });
+        if (!observed || observed.resultId !== requirement.resultId || observed.from !== requirement.from)
+          throw Error('capped-move obligation publication unconfirmed; operator must inspect');
+        return observed;
+      });
+    },
     restoreRedTeamAdmission: restoreAdmission,
     redTeamResultVisible: redTeamResultVisible ?? (isUnderTest(env) || isUnderTest(process.env) ? () => false :
       ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head))),
@@ -683,9 +716,13 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         mkdirSync(dir, { recursive: true });
         writeFileSync(loopFile, JSON.stringify(loopPayload));
         if (redTeamAdmission !== undefined) writeJsonAtomic(admissionFile, redTeamAdmission);
-        const r = node(redTeamRunnerArgs({ pr, repo, lanePath, loopFile, redTeamMode,
-          redTeamAdmission: redTeamAdmission === undefined ? undefined : admissionFile }),
+        const runnerArgs = redTeamRunnerArgs({ pr, repo, lanePath, loopFile, redTeamMode,
+          redTeamAdmission: redTeamAdmission === undefined ? undefined : admissionFile });
+        if (loopPayload.cappedMove) runnerArgs.splice(0, 2, join(root, 'scripts', 'operations', 'review-job.mjs'), 'capped-move-red-team');
+        const r = node(runnerArgs,
           { timeoutMs: resolveSeatTimeoutMs(env) + 20 * 60 * 1000 });
+        if (loopPayload.cappedMove && (r.status !== 0 || r.error || r.signal))
+          throw Error(`capped-move red team incomplete (exit ${r.status}); obligation stays blocked; operator must inspect`);
         for (const line of String(r.stderr ?? '').split('\n').filter((l) => l && !/DeprecationWarning|trace-deprecation/.test(l))) {
           writeLineSync(2, `  ${line}`);
         }
@@ -1348,7 +1385,18 @@ function runReviewArc({
       const refusal = expectedHeadRefusal(expectedHead, { pr: planned.pr, repo: planned.repo }, io);
       if (refusal) { classified = refusal; io.log(`review-job ${slug}: ${refusal.outcome} — ${refusal.reason}`); return result({ ...refusal }); }
     }
-    if (!redTeamOnly && typeof io.carryHumanClearance === 'function') {
+    if (!redTeamOnly && expectedHead !== undefined && typeof io.prepareCappedMoveReview === 'function') {
+      try { seatsBox.cappedMove = io.prepareCappedMoveReview({ pr: planned.pr, repo: planned.repo, head: expectedHead.toLowerCase() }); }
+      catch (error) {
+        classified = { refused: true, outcome: 'refused-capped-move-evidence', reason: tail(safeErrorText(error), 500) };
+        io.log(`review-job ${slug}: ${classified.outcome} — ${classified.reason}`); return result(classified);
+      }
+      if (seatsBox.cappedMove) {
+        seatsBox.speculativeEnabled = false; seatsBox.concurrentEnabled = false;
+        io.log(`review-job ${slug}: capped-move carries and speculative seats deferred; sequential red team must recheck every old break`);
+      }
+    }
+    if (!redTeamOnly && !seatsBox.cappedMove && typeof io.carryHumanClearance === 'function') {
       try {
         const carry = io.carryHumanClearance({ pr: planned.pr, repo: planned.repo, ...(expectedHead === undefined ? {} : { expectedHead }) });
         if (carry?.carried) {
@@ -1366,7 +1414,7 @@ function runReviewArc({
         io.log(`review-job ${slug}: human clearance carry unavailable (${reason}) — normal review`);
       }
     }
-    if (!redTeamOnly && typeof io.carryAcrossRebaseSetting === 'function') {
+    if (!redTeamOnly && !seatsBox.cappedMove && typeof io.carryAcrossRebaseSetting === 'function') {
       try {
         const setting = io.carryAcrossRebaseSetting();
         io.log(`review-job: carryAcrossRebase=${setting.value} (${setting.source})`);
@@ -1455,6 +1503,7 @@ function runReviewArc({
       const refusal = expectedHeadRefusal(expectedHead, { pr: planned.pr, repo: planned.repo }, io);
       if (refusal) { classified = refusal; return result({ ...refusal, lanePath }); }
       seatsBox.laneHead = head;
+      if (input && seatsBox.cappedMove) input = { ...input, loopPayload: { ...input.loopPayload, cappedMove: seatsBox.cappedMove } };
       // Both modes persist and verify admission while the job claim still excludes another writer.
       if (input && redTeamOwedFor(input.loopPayload) && (seatsBox.speculative || typeof io.runRedTeam === 'function')) {
         try {
@@ -1856,14 +1905,54 @@ export function installReviewJobExitHooks({ proc = process, dir = reviewJobsDir(
   return value => { if (value) slug = value; };
 }
 
+/** Use the existing red-team run and independent recheck; add the ancestor obligation to its actual task. */
+export async function runCappedMoveRedTeam(input, { run = runRedTeam, io = createRedTeamIo() } = {}) {
+  const obligation = input?.loopPayload?.cappedMove;
+  if (!obligation || obligation.pr !== input.pr || obligation.head !== input.loopPayload?.findings?.read?.netBasis?.rev
+    || !isRealHead(obligation.head) || !isRealHead(obligation.from) || obligation.head === obligation.from
+    || !/^[0-9a-f]{16}$/.test(obligation.resultId ?? '') || !Array.isArray(obligation.findings)
+    || !obligation.findings.length || obligation.findings.length > CAPPED_MOVE_MAX_BREAKS
+    || new Set(obligation.findings.map(f => f?.index)).size !== obligation.findings.length
+    || obligation.findings.some(f => !Number.isSafeInteger(f?.index) || f.index < 1 || !f.summary?.trim())) {
+    throw Error('capped-move handoff incomplete; obligation stays blocked; operator must inspect');
+  }
+  const evidence = JSON.stringify(obligation.findings);
+  if (Buffer.byteLength(evidence) > 48 * 1024) throw Error('capped-move evidence exceeds 48 KiB; operator must inspect the full ancestor result');
+  const mandate = [
+    'Recheck EVERY carried ancestor break below on this pinned head, as well as hunting for new breaks.',
+    'For each carried break include a findings entry even when resolved; retain the original summary, category, file and line so the independent recheck tests that claim.',
+    `Begin failure_scenario with "Capped break ${obligation.from}/${obligation.resultId}/#<original index>: resolved — " followed by concrete code/probe evidence,`,
+    'or use "still-present — " and describe the failing input. Omitted, duplicate or unverifiable items keep the PR blocked.',
+    'An empty findings list is incomplete while any carried break lacks a disposition.',
+    FENCED_DATA_RULE, fenceUntrusted('findings', evidence),
+  ].join('\n');
+  return run(input, { ...io, runRecheck: request => io.runRecheck({ ...request,
+    mandate: `${request.mandate}\nRecheck each carried item against its ORIGINAL ancestor claim and scenario below, regardless of the model\'s proposed resolution.\n${FENCED_DATA_RULE}`,
+    input: `${request.input}\n${fenceUntrusted('findings', evidence)}`,
+  }), writeFile: (path, body) => {
+    // The shared runner writes its own task after choosing a provider, for inline and repository-reading seats alike.
+    io.writeFile(path, /^task-red-team-[\w-]+\.md$/.test(basename(path)) ? `${body}\n\n${mandate}\n` : body);
+  } });
+}
+
 /** CLI boundary; injected job and rating effects keep recovery guard tests hermetic. */
-export function runReviewJobCli(argv = process.argv.slice(2), { runJob = runReviewJob, rate = rateAndRecordReviewJob, trackExit = false } = {}) {
+export function runReviewJobCli(argv = process.argv.slice(2), { runJob = runReviewJob, runCappedRedTeam = runCappedMoveRedTeam, rate = rateAndRecordReviewJob, trackExit = false } = {}) {
   const [sub, ...rest] = argv;
   const flag = (name) => {
     const hit = rest.find((a) => a.startsWith(`--${name}=`));
     return hit ? hit.slice(name.length + 3) : undefined;
   };
-  if (sub !== 'run') {
+  if (sub === 'capped-move-red-team') {
+    return Promise.resolve().then(() => {
+      const loopPayload = JSON.parse(readFileSync(flag('loop-json'), 'utf8'));
+      return runCappedRedTeam({ pr: Number(flag('pr')), repo: flag('repo'), lanePath: flag('lane'), loopPayload,
+        resumeOnly: rest.includes('--resume-only'), redTeamMode: flag('red-team-mode'),
+        ...(flag('red-team-admission') === undefined ? {} : { redTeamAdmission: JSON.parse(readFileSync(flag('red-team-admission'), 'utf8')) }) });
+    }).then(out => writeAllSync(1, `${JSON.stringify(out)}\n`)).catch(error => {
+      writeLineSync(2, `capped-move red team refused: ${safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 500)}`);
+      process.exitCode = 1;
+    });
+  } else if (sub !== 'run') {
     writeLineSync(2, 'usage: review-job.mjs run --pr=<n> --repo=<owner/repo>');
     process.exitCode = 2;
   } else {
