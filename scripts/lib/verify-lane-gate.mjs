@@ -28,6 +28,9 @@
  * Checkout-backed selection refuses a missing, empty or unreadable direct validator before running tests;
  * restore that validator, supply an explicit affected-test gate, or use CI for exhaustive verification.
  * The fallback requires a heavy-admission slot and runs always-run guards with executed-file inventory.
+ * A full since-last-green delta caused only by branch-local source deletions may use a whole-PR shrink when
+ * every forcing path is absent from the merge-base tree, disk, and whole-PR changed set. Explicit overrides
+ * still require affected-test evidence. Contract: docs/agent/testing/since-last-green-selection.md.
  * On a saturated host they stay `blocked` so ci-only can be used. Opt-out, unreadable saturation, and oversized target lists still refuse with
  * an explicit affected-test gate as the fallback. Push defaults continue to require a shrink selection.
  *
@@ -469,6 +472,8 @@ export function phaseAdmissionKind({ phase, decision, standardsScoped, env, file
  *     {@link canScopeCheckStandards} allows it (#1937) — independently of the vitest half's mode, since it is a
  *     separately-safe, already-ratified mechanism, not gated behind the vitest shrink's not-yet-defaulted flag.
  * Selection is mandatory for the default local gate; opt-out requests require an explicit gate.
+ * A full since-last-green delta may fall back to a whole-PR shrink only for proven branch-local deletions;
+ * `fileExists` must report every forcing path absent, independently of the whole-PR changed-set check.
  * `scripts` (#3919): the target checkout's npm script names; omitted ⇒ WE-shaped (unchanged). See {@link composeGate}.
  * @param {{base?: string, runGit: (args:string[]) => string, env?: Record<string,string|undefined>, scripts?: Iterable<string>|null, fileExists?: (repoRelativePath: string) => boolean, saturation?: () => {saturated: boolean, reason?: string}}} args
  * @returns {{ command: string, gateReasons: string[], decision: import('../readiness/test-selection.mjs').SelectionDecision & {changedFiles: string[]|null} }}
@@ -494,7 +499,48 @@ export function resolveDefaultGate({ base = 'origin/main', runGit, env = process
     return withMode(resolveGateFromBase({ ...args, base }), { mode: 'pr', base: greenSha,
       reason: `fallback — the delta since ${greenSha.slice(0, 8)} cannot use a selected run (${delta.decision.reasons.join('; ')})` });
   }
+  if (delta.decision.mode === 'full') {
+    const deletion = deltaFullOnlyFromBranchLocalDeletions({ delta, base, runGit, fileExists });
+    if (deletion.ok) {
+      const whole = resolveGateFromBase({ ...args, base });
+      if (whole.decision.mode === 'shrink' && Array.isArray(whole.decision.changedFiles)
+          && !deletion.paths.some(path => whole.decision.changedFiles.includes(path))) {
+        const shown = deletion.paths.slice(0, 5).join(', ') + (deletion.paths.length > 5 ? ` (+${deletion.paths.length - 5} more)` : '');
+        return withMode(whole, { mode: 'pr', base: greenSha, deltaFull: true,
+          reason: `fallback — the delta since ${greenSha.slice(0, 8)} needs the full suite only for source file(s) added and deleted inside this PR (${shown}; absent in merge-base tree ${deletion.mergeBase.slice(0, 8)} and in the worktree) — whole-PR selection against ${base}` });
+      }
+    }
+  }
   return withMode(delta, { mode: 'since-last-green', base: greenSha, reason: eligibility.reason });
+}
+
+/** Prove every forcing deletion is branch-local. Unknown evidence refuses; all IO uses injected ports. */
+export function deltaFullOnlyFromBranchLocalDeletions({ delta, base, runGit, fileExists } = {}) {
+  const refuse = reason => ({ ok: false, reason });
+  try {
+    const decision = delta?.decision;
+    if (decision?.mode !== 'full') return refuse('delta-not-full');
+    if (!Array.isArray(decision.triggerFiles) || decision.triggerFiles.length !== 0) return refuse('trigger-files-not-empty-array');
+    const paths = decision.deletedSourceFiles;
+    if (!Array.isArray(paths) || paths.length < 1 || paths.length > MAX_RELATED_TARGETS) return refuse('deleted-source-path-count-outside-1-300');
+    for (let i = 0; i < paths.length; i++) {
+      if (!Object.hasOwn(paths, i) || typeof paths[i] !== 'string') return refuse('deleted-source-path-not-own-string');
+      // Compare the entire match: JS `$` can otherwise accept a trailing newline.
+      if (/^[A-Za-z0-9_@+][A-Za-z0-9._@+-]*(?:\/[A-Za-z0-9_@+][A-Za-z0-9._@+-]*)*$/.exec(paths[i])?.[0] !== paths[i]) return refuse('deleted-source-path-not-canonical');
+    }
+    const mergeBase = pinnedMergeBase({ base, runGit });
+    if (typeof mergeBase !== 'string' || !/^[0-9a-f]{40}$/.test(mergeBase)) return refuse('merge-base-not-40-hex');
+    if (String(runGit(['ls-tree', '-z', '--full-tree', '--name-only', mergeBase, '--', ...paths])) !== '') return refuse('merge-base-tree-not-empty');
+    if (typeof fileExists !== 'function') return refuse('file-exists-port-missing');
+    for (const path of paths) if (fileExists(path) !== false) return refuse('worktree-path-not-absent');
+    return { ok: true, paths, mergeBase };
+  } catch { return refuse('branch-local-deletion-probe-failed'); }
+}
+
+/** A delta-full fallback retains broad-default explicit-gate refusal, judged on the whole-PR changed set. */
+export function explicitOverrideNeedsAffectedTests(decision) {
+  return (['blocked', 'full'].includes(decision?.mode) || decision?.selectionMode?.deltaFull === true)
+    && Array.isArray(decision?.changedFiles) && decision.changedFiles.length > 0;
 }
 
 /**

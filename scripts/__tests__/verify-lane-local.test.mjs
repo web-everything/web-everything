@@ -9,10 +9,17 @@ import { homedir, tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import { SHARD_RUN_SCRIPT, localPhaseReason, localPhaseBypassDetail, phaseAdmissionPlan, phaseRunLocation, shouldConfirmRemoteRed, remoteInfrastructureFailure } from '../lib/verify-remote-routing.mjs';
 import { shellQuote, isShardWrapperCommand, initializeVerifierIdentity } from '../lib/verify-lane-gate.mjs';
+import * as gate from '../lib/verify-lane-gate.mjs';
+import { verifyStartBody, verifyFinishBody } from '../lib/lane-verify.mjs';
 import { SCAN_FILES_ENV, SCAN_ROOT_ENV } from '../lib/repo-scan-tests.mjs';
 import { runLaneGate } from '../conveyor/verify-dispatch.mjs';
 import localPolicy from '../conveyor/soak/breaks/verify-request-local-policy.mjs';
 import { SHARD_LOCAL_ENV } from '../lib/verify-shard-run.mjs';
+
+vi.mock('../lib/verify-settings.mjs', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, loadVerifySettingsFile: () => actual.validateVerifySettings(null) };
+});
 
 const source = readFileSync(new URL('../verify-lane.mjs', import.meta.url), 'utf8');
 const admissionStart = source.indexOf('async function acquireAdmission(');
@@ -166,6 +173,67 @@ const commandShapes = [
   ['empty selection', "echo 'verify-lane: no remaining changed file'"],
   ['unsupported shard command refuses local execution', unsupportedShardCommand],
 ];
+
+describe('explicit gates with a delta-full fallback', () => {
+  function refusalHarness({ mode = 'request', deltaFull = true } = {}) {
+    const start = source.indexOf("const dispatchedChild = MODE === 'verify'");
+    const marker = 'if (capRefusal) throw new Error(capRefusal);';
+    const end = source.indexOf(marker, start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const root = mkdtempSync(join(tmpdir(), 'delta-full-refusal-'));
+    const SENTINEL = Symbol('gate-refused');
+    const decision = { mode: 'shrink', changedFiles: ['scripts/lib/a.mjs'], selectionMode: { mode: 'pr', ...(deltaFull ? { deltaFull: true } : {}) } };
+    const context = {
+      MODE: mode, flags: { gate: 'true', ...(mode === 'verify' ? { 'run-id': 'r1' } : {}) },
+      GATE: 'true', resolvedGate: undefined, capRefusal: undefined,
+      process: { env: {}, cwd: () => root }, git: () => '', readCheckoutScripts: () => [],
+      existsSync: () => false, join, REPO: root, readRepoFile: () => '', ALLOW_CARD_ONLY_SKIP: true, hasGreen: () => false,
+      resolveDefaultGate: vi.fn(() => ({ decision })),
+      explicitOverrideNeedsAffectedTests: vi.fn(d => gate.explicitOverrideNeedsAffectedTests(d)),
+      explicitGateRefusal: gate.explicitGateRefusal,
+      resolveBuildPolicy: () => ({}), runsWholeUnitTier: () => false,
+      writeMarker: vi.fn(), verifyStartBody, verifyFinishBody, headSha: 'a'.repeat(40),
+      emit: vi.fn(() => { throw SENTINEL; }),
+      Date: class extends Date {
+        constructor(...args) { super(...(args.length ? args : ['2026-01-01T00:00:00Z'])); }
+        static now() { return Date.parse('2026-01-01T00:00:00Z'); }
+      },
+    };
+    try {
+      try { runInNewContext(source.slice(start, end + marker.length), context, { timeout: 1000 }); }
+      catch (error) { if (error !== SENTINEL) throw error; }
+      return { context, decision };
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+
+  it('request refuses an arbitrary --gate when the default is a delta-full fallback', () => {
+    const { context, decision } = refusalHarness();
+    expect(context.resolveDefaultGate).toHaveBeenCalledTimes(1);
+    expect(context.explicitOverrideNeedsAffectedTests).toHaveBeenCalledTimes(1);
+    expect(context.explicitOverrideNeedsAffectedTests).toHaveBeenCalledWith(decision);
+    expect(context.emit).toHaveBeenCalledTimes(1);
+    expect(context.emit).toHaveBeenCalledWith(expect.objectContaining({ status: 'gate-refused', reason: 'explicit-gate-not-affected-test' }), 3);
+    expect(context.writeMarker).not.toHaveBeenCalled();
+  });
+  it('a dispatched child records a terminal refused red for a delta-full fallback', () => {
+    const { context, decision } = refusalHarness({ mode: 'verify' });
+    expect(context.resolveDefaultGate).toHaveBeenCalledTimes(1);
+    expect(context.explicitOverrideNeedsAffectedTests).toHaveBeenCalledTimes(1);
+    expect(context.explicitOverrideNeedsAffectedTests).toHaveBeenCalledWith(decision);
+    expect(context.writeMarker).toHaveBeenCalledTimes(1);
+    expect(context.writeMarker).toHaveBeenCalledWith(expect.objectContaining({ exitCode: 3, redCause: 'refused', sha: context.headSha, status: 'red' }));
+    expect(context.emit).toHaveBeenCalledTimes(1);
+    expect(context.emit).toHaveBeenCalledWith(expect.objectContaining({ status: 'gate-refused', reason: 'explicit-gate-not-affected-test' }), 3);
+    expect(context.writeMarker.mock.invocationCallOrder[0]).toBeLessThan(context.emit.mock.invocationCallOrder[0]);
+  });
+  it('request accepts an arbitrary --gate for a plain shrink default', () => {
+    const { context } = refusalHarness({ deltaFull: false });
+    expect(context.resolveDefaultGate).toHaveBeenCalledTimes(1);
+    expect(context.emit).not.toHaveBeenCalled();
+    expect(context.writeMarker).not.toHaveBeenCalled();
+  });
+});
 
 function parseCli(context, local, childArgs) {
   const start = source.indexOf('const flags = {}');

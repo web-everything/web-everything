@@ -8,10 +8,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { resolveDefaultGate as resolveGate, matchRequestedDefaultGate, describeGate } from '../verify-lane-gate.mjs';
+import * as gate from '../verify-lane-gate.mjs';
+import { hardenLaneGitArgs, laneGitHardeningEnv } from '../lane-git-hardening.mjs';
 import { decideSinceLastGreen, findLastGreenAncestor, LAST_GREEN_LOOKBACK } from '../../readiness/test-selection.mjs';
 import { recordGreenLedger, hasGreenLedger, shouldRecordGreen, greenLedgerDir, greenLedgerWritable, verifyGateDecision, VERIFY_GREEN_LEDGER_ENV } from '../lane-verify.mjs';
 import { validateVerifySettings, resolveVerifySettings } from '../verify-settings.mjs';
@@ -40,24 +42,33 @@ const resolveDefaultGate = (options) => resolveGate({
 
 let repo;
 let ledger;
-const git = (args) => execFileSync('git', args, {
+let fixtureEnv;
+const gitWith = (extra = {}) => (args) => execFileSync('git', args, {
   cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, maxBuffer: 1024 * 1024,
-  env: {
-    PATH: process.env.PATH, HOME: repo, TMPDIR: tmpdir(),
-    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(repo, 'gitconfig'),
-    GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
-  },
-}).trim();
+  env: { ...fixtureEnv, ...extra },
+});
+const git = (args) => gitWith()(args).trim();
 const write = (path, text) => { mkdirSync(join(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), text); };
 const commit = (msg, files) => { for (const [p, t] of Object.entries(files)) write(p, t); git(['add', '-A']); git(['commit', '-q', '-m', msg]); return git(['rev-parse', 'HEAD']); };
 const markGreen = (sha) => recordGreenLedger({ dir: ledger, sha, record: { status: 'green' } });
 const hasGreen = (sha) => hasGreenLedger({ dir: ledger, sha });
 const resolve = (env = {}) => resolveDefaultGate({ runGit: git, env: { WE_VERIFY_SELECTION: 'since-last-green', ...env }, fileConfig, hasGreen });
+const resolveIdle = (env = {}, ports = {}) => gate.resolveDefaultGate({
+  runGit: (args) => args[0] === 'remote' ? 'https://github.com/example/fixture.git' : git(args),
+  env: { WE_VERIFY_SELECTION: 'since-last-green', ...env }, fileConfig, hasGreen,
+  saturation: () => ({ known: true, saturated: false, reason: 'fixture idle' }),
+  fileExists: (p) => existsSync(join(repo, p)), ...ports,
+});
 
 beforeEach(() => {
   vi.mocked(hostSaturation).mockClear();
   repo = mkdtempSync(join(tmpdir(), 'since-green-'));
   ledger = mkdtempSync(join(tmpdir(), 'since-green-ledger-'));
+  fixtureEnv = {
+    PATH: process.env.PATH, HOME: repo, TMPDIR: tmpdir(),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(repo, 'gitconfig'),
+    GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+  };
   git(['init', '-q', '--template=', '-b', 'main']);
   git(['config', 'user.email', 't@t']); git(['config', 'user.name', 't']); git(['config', 'commit.gpgsign', 'false']);
   commit('base', { 'scripts/lib/a.mjs': 'export const a = 1;\n', 'scripts/lib/b.mjs': 'export const b = 1;\n', 'README.md': '# r\n' });
@@ -275,6 +286,207 @@ describe('since-last-green selection (#xgqwuq5)', () => {
     const record = { sha: green, status: 'green', startedAt: new Date(nowMs).toISOString(), finishedAt: new Date(nowMs).toISOString(), exitCode: 0, suites: 'x' };
     expect(verifyGateDecision({ record, headSha: head, requireVerified: true, nowMs }).ok).toBe(false);
     expect(verifyGateDecision({ record: { ...record, sha: head }, headSha: head, requireVerified: true, nowMs }).ok).toBe(true);
+  });
+});
+
+describe('full-delta fallback for branch-local deletions', () => {
+  const op = 'scripts/operations/zz-op.mjs';
+  const seed = (extra = {}) => {
+    const green = commit('author', { [op]: 'export const op = 1;\n', 'scripts/lib/a.mjs': 'export const a = 2;\n', ...extra });
+    markGreen(green);
+    return green;
+  };
+  const remove = (...paths) => { git(['rm', '--', ...paths]); return commit('fixer', {}); };
+  const expectFullDelta = (result) => {
+    expect(result.decision.mode).toBe('full');
+    expect(result.decision.selectionMode.mode).toBe('since-last-green');
+    expect(result.command).toBe('npx vitest run && node scripts/check-standards.mjs');
+  };
+
+  it('a source file added and deleted inside the PR uses the whole-PR selection, not the full suite (idle host)', () => {
+    const green = seed();
+    remove(op);
+    const result = resolveIdle();
+    const pr = resolveIdle({ WE_VERIFY_SELECTION: 'pr' });
+    expect(result.decision.mode).toBe('shrink');
+    expect(result.decision.selectionMode).toMatchObject({ mode: 'pr', base: green, deltaFull: true });
+    expect(result.decision.selectionMode.reason).toMatch(/^fallback — the delta since [0-9a-f]{8} needs the full suite only for source file\(s\) added and deleted inside this PR \(scripts\/operations\/zz-op\.mjs; absent in merge-base tree [0-9a-f]{8} and in the worktree\)/);
+    expect(result.decision.changedFiles).toEqual(['scripts/lib/a.mjs']);
+    expect(result.command).toBe(pr.command);
+    const { selectionMode, ...decision } = result.decision;
+    const { selectionMode: prMode, ...prDecision } = pr.decision;
+    expect({ ...result, decision }).toEqual({ ...pr, decision: prDecision });
+    expect(gate.describeGate(result).split('\n')[1]).toMatch(/selection mode: pr — whole PR diff vs origin\/main \(fallback — the delta since/);
+  });
+
+  it('a deletion of a file present on main keeps the full suite', () => {
+    seed(); remove('scripts/lib/b.mjs'); expectFullDelta(resolveIdle());
+  });
+  it('a rename-copy then delete of a main file keeps the full suite', () => {
+    seed({ 'scripts/lib/b2.mjs': readFileSync(join(repo, 'scripts/lib/b.mjs'), 'utf8') });
+    remove('scripts/lib/b.mjs'); expectFullDelta(resolveIdle());
+  });
+  it('mixed branch-local and main deletions keep the full suite', () => {
+    seed(); remove(op, 'scripts/lib/b.mjs'); expectFullDelta(resolveIdle());
+  });
+  it('a trigger alongside a branch-local deletion keeps the full suite', () => {
+    seed(); git(['rm', '--', op]); commit('fixer', { 'package.json': '{"name":"fixture"}\n' });
+    expectFullDelta(resolveIdle());
+  });
+  it('a deletion recreated as an untracked file keeps the full suite', () => {
+    seed(); remove(op); write(op, 'export const recreated = true;\n'); expectFullDelta(resolveIdle());
+  });
+  it('a deletion recreated as an ignored file keeps the full suite', () => {
+    seed(); git(['rm', '--', op]); commit('fixer', { '.gitignore': `${op}\n` }); write(op, 'export const ignored = true;\n');
+    expect(git(['ls-files', '--others', '--exclude-standard'])).toBe('');
+    expectFullDelta(resolveIdle());
+  });
+  it('whole-PR membership independently rejects a forcing path', () => {
+    seed(); remove(op); write(op, 'export const recreated = true;\n');
+    expect(resolveIdle({ WE_VERIFY_SELECTION: 'pr' }).decision.changedFiles).toContain(op);
+    expectFullDelta(resolveIdle({}, { fileExists: () => false }));
+  });
+  it('a whole-PR full result keeps the delta full', () => {
+    seed({ 'package.json': '{"name":"fixture"}\n' }); remove(op); expectFullDelta(resolveIdle());
+  });
+  it('a whole-PR blocked result keeps the delta full', () => {
+    seed(Object.fromEntries(Array.from({ length: 301 }, (_, i) => [`scripts/zz${i}.mjs`, `export const n = ${i};\n`])));
+    remove(op);
+    expect(resolveIdle({ WE_VERIFY_SELECTION: 'pr' }).decision.mode).toBe('blocked');
+    expectFullDelta(resolveIdle());
+  });
+  it('a card-only whole PR still takes the existing card-only skip', () => {
+    const green = commit('author', { [op]: 'export const op = 1;\n', 'backlog/zz-card.md': '# card\n' });
+    markGreen(green); remove(op);
+    const result = resolveIdle({}, { fileConfig: validateVerifySettings({ relatedMode: 'import-only', standards: 'always', skipLocalForCardOnly: true, relatedMaxTests: 0 }) });
+    expect(result.decision.mode).toBe('card-only-skip');
+    expect(result.decision.selectionMode.mode).toBe('pr');
+  });
+  it('the saturated host keeps the existing blocked fallback without deltaFull', () => {
+    seed(); remove(op);
+    const result = resolveIdle({}, { saturation: () => ({ known: true, saturated: true, reason: 'fixture busy' }) });
+    expect(result.decision.mode).toBe('shrink');
+    expect(result.decision.selectionMode).toMatchObject({ mode: 'pr', reason: expect.stringMatching(/^fallback — .*cannot use a selected run/) });
+    expect(result.decision.selectionMode).not.toHaveProperty('deltaFull');
+  });
+  it('the reason lists at most five paths plus a (+N more) count', () => {
+    const paths = Array.from({ length: 7 }, (_, i) => `scripts/operations/zz-${i}.mjs`);
+    const green = commit('author', { 'scripts/lib/a.mjs': 'export const a = 2;\n', ...Object.fromEntries(paths.map(p => [p, 'export const op = 1;\n'])) });
+    markGreen(green); remove(...paths);
+    const result = resolveIdle();
+    expect(result.decision.mode).toBe('shrink');
+    expect(result.decision.selectionMode.reason).toContain(`(${paths.slice(0, 5).join(', ')} (+2 more); absent in merge-base tree`);
+    for (const p of paths.slice(5)) expect(result.decision.selectionMode.reason).not.toContain(p);
+  });
+});
+
+describe('deltaFullOnlyFromBranchLocalDeletions', () => {
+  const mergeBase = 'a'.repeat(40);
+  const input = (overrides = {}) => ({
+    delta: { decision: { mode: 'full', triggerFiles: [], deletedSourceFiles: ['scripts/zz.mjs'] } },
+    base: 'origin/main', runGit: vi.fn(args => args[0] === 'merge-base' ? mergeBase : ''),
+    fileExists: vi.fn(() => false), ...overrides,
+  });
+  const decision = (values) => ({ decision: { mode: 'full', triggerFiles: [], deletedSourceFiles: ['a.mjs'], ...values } });
+  const refuses = (options) => {
+    expect(gate.deltaFullOnlyFromBranchLocalDeletions(options)).toEqual({ ok: false, reason: expect.any(String) });
+  };
+  it('accepts canonical absent paths with one pinned, literal tree probe', () => {
+    const options = input({ delta: decision({ deletedSourceFiles: ['@scope/a+b-c_1.mjs'] }) });
+    expect(gate.deltaFullOnlyFromBranchLocalDeletions(options)).toEqual({ ok: true, paths: ['@scope/a+b-c_1.mjs'], mergeBase });
+    expect(options.runGit.mock.calls).toEqual([
+      [['merge-base', 'origin/main', 'HEAD']],
+      [['ls-tree', '-z', '--full-tree', '--name-only', mergeBase, '--', '@scope/a+b-c_1.mjs']],
+    ]);
+    expect(options.fileExists).toHaveBeenCalledTimes(1);
+    expect(options.fileExists).toHaveBeenCalledWith('@scope/a+b-c_1.mjs');
+  });
+  it('refuses a non-full delta', () => {
+    refuses(input({ delta: decision({ mode: 'shrink' }) }));
+    refuses(input({ delta: null }));
+  });
+  it('refuses a non-empty or non-array triggerFiles', () => {
+    for (const triggerFiles of [['package.json'], undefined, null, '']) refuses(input({ delta: decision({ triggerFiles }) }));
+  });
+  it('refuses an empty deletedSourceFiles', () => {
+    for (const deletedSourceFiles of [[], undefined, null, 'a.mjs']) refuses(input({ delta: decision({ deletedSourceFiles }) }));
+  });
+  it('accepts 300 paths and refuses 301', () => {
+    const paths = Array.from({ length: 300 }, (_, i) => `scripts/a${i}.mjs`);
+    expect(gate.deltaFullOnlyFromBranchLocalDeletions(input({ delta: decision({ deletedSourceFiles: paths }) }))).toEqual({ ok: true, paths, mergeBase });
+    const options = input({ delta: decision({ deletedSourceFiles: [...paths, 'scripts/extra.mjs'] }) });
+    refuses(options);
+    expect(options.runGit).not.toHaveBeenCalled();
+    expect(options.fileExists).not.toHaveBeenCalled();
+  });
+  it('refuses sparse arrays and non-string slots', () => {
+    for (const paths of [[, 'a.mjs'], ['a.mjs', 1], [null]]) refuses(input({ delta: decision({ deletedSourceFiles: paths }) }));
+  });
+  const invalidPaths = (paths) => {
+    for (const p of paths) {
+      const options = input({ delta: decision({ deletedSourceFiles: [p] }) });
+      refuses(options);
+      expect(options.runGit).not.toHaveBeenCalled();
+      expect(options.fileExists).not.toHaveBeenCalled();
+    }
+  };
+  it('refuses a leading hyphen in the first or a later segment', () => invalidPaths(['-a.mjs', 'dir/-a.mjs']));
+  it('refuses control characters, CR/LF, NUL, leading and trailing whitespace', () => {
+    invalidPaths(['a\x01.mjs', 'a\x1b.mjs', 'a\x7f.mjs', 'a\r.mjs', 'a\n.mjs', 'a\0.mjs', ' a.mjs', 'a.mjs ', 'a\t.mjs', 'a.mjs\n', 'a.mjs\r\n']);
+  });
+  it('refuses backslash, colon, leading or trailing slash, double slash, ./ and .. segments', () => {
+    invalidPaths(['dir\\a.mjs', 'a:mjs', '/a.mjs', 'dir/', 'dir//a.mjs', './a.mjs', '../a.mjs', 'dir/./a.mjs', 'dir/../a.mjs', '.hidden/a.mjs', 'dir/.a.mjs', 'a?.mjs', 'a*.mjs']);
+  });
+  it('refuses non-ASCII (NFC and NFD forms)', () => invalidPaths(['é.mjs', 'e\u0301.mjs']));
+  it('refuses a missing or non-hex merge-base', () => {
+    for (const output of ['', 'bad', 'A'.repeat(40), 'a'.repeat(39), `${mergeBase}\n${mergeBase}`]) {
+      const runGit = vi.fn(() => output);
+      refuses(input({ runGit }));
+      expect(runGit).toHaveBeenCalledTimes(1);
+    }
+    refuses(input({ runGit: () => { throw new Error('merge-base unreadable'); } }));
+  });
+  it('refuses when ls-tree throws', () => {
+    for (const message of ['unreadable tree', 'ETIMEDOUT']) {
+      const options = input({ runGit: args => { if (args[0] === 'merge-base') return mergeBase; throw new Error(message); } });
+      refuses(options);
+      expect(options.fileExists).not.toHaveBeenCalled();
+    }
+  });
+  it('refuses ANY non-empty ls-tree output, even a single space or a name that is not an input path', () => {
+    for (const output of [' ', '\n', 'other.mjs\0', 'scripts/zz.mjs\0', undefined, null]) {
+      const options = input({ runGit: args => args[0] === 'merge-base' ? mergeBase : output });
+      refuses(options);
+      expect(options.fileExists).not.toHaveBeenCalled();
+    }
+  });
+  it('refuses when fileExists is missing, throws, or reports the path present', () => {
+    for (const fileExists of [undefined, () => { throw new Error('unreadable path'); }, () => true, () => undefined, () => null]) refuses(input({ fileExists }));
+  });
+  it("with a runner built like production, an absent path gives exactly '' and a present path refuses", () => {
+    const runGit = args => execFileSync('git', hardenLaneGitArgs(args), {
+      cwd: repo, encoding: 'utf8', env: laneGitHardeningEnv(fixtureEnv),
+      stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, maxBuffer: 1024 * 1024,
+    }).trim();
+    const mb = git(['merge-base', 'origin/main', 'HEAD']);
+    expect(runGit(['ls-tree', '-z', '--full-tree', '--name-only', mb, '--', 'scripts/missing.mjs'])).toBe('');
+    expect(gate.deltaFullOnlyFromBranchLocalDeletions(input({ delta: decision({ deletedSourceFiles: ['scripts/missing.mjs'] }), runGit }))).toEqual({ ok: true, paths: ['scripts/missing.mjs'], mergeBase: mb });
+    refuses(input({ delta: decision({ deletedSourceFiles: ['scripts/lib/b.mjs'] }), runGit }));
+  });
+  it('refuses under GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS and GIT_ICASE_PATHSPECS when the path exists', () => {
+    for (const extra of [{ GIT_LITERAL_PATHSPECS: '1' }, { GIT_GLOB_PATHSPECS: '1' }, { GIT_ICASE_PATHSPECS: '1' }]) {
+      refuses(input({ delta: decision({ deletedSourceFiles: ['scripts/lib/b.mjs'] }), runGit: gitWith(extra) }));
+    }
+  });
+  it('explicitOverrideNeedsAffectedTests', () => {
+    const changedFiles = ['scripts/lib/a.mjs'];
+    for (const d of [{ mode: 'shrink', selectionMode: { deltaFull: true } }, { mode: 'blocked' }, { mode: 'full' }]) {
+      expect(gate.explicitOverrideNeedsAffectedTests({ ...d, changedFiles })).toBe(true);
+      expect(gate.explicitOverrideNeedsAffectedTests({ ...d, changedFiles: [] })).toBe(false);
+      expect(gate.explicitOverrideNeedsAffectedTests({ ...d, changedFiles: null })).toBe(false);
+    }
+    expect(gate.explicitOverrideNeedsAffectedTests({ mode: 'shrink', changedFiles })).toBe(false);
+    expect(gate.explicitOverrideNeedsAffectedTests(null)).toBe(false);
   });
 });
 
