@@ -1,4 +1,4 @@
-/** PR #7668: a transient gate read after the label swap skipped clearance follow-ups. */
+/** PR #7668: a failed gate/head read after the label swap skipped clearance follow-ups. */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,11 +10,13 @@ const head = 'a'.repeat(40);
 
 export default {
   id: 'clear-human-post-write-gate',
-  title: 'a committed clear-human finishes its follow-ups despite later gate failures',
+  title: 'a committed clear-human finishes its follow-ups despite later gate/head failures',
   card: 'PR #7668 post-write gate refusal',
   fixedBy: { sha: 'pending', where: 'lane/clear-human-gates-fail-closed', paths: ['scripts/review-set-label.mjs'] },
   fixPresent(root) {
-    return readFileSync(join(root, 'scripts/review-set-label.mjs'), 'utf8').includes("if (to === 'clear-human') clearanceWritten = true;");
+    const source = readFileSync(join(root, 'scripts/review-set-label.mjs'), 'utf8');
+    return source.includes("if (to === 'clear-human') clearanceWritten = true;")
+      && source.includes('const assertClearHumanHead = () => {\n    if (clearanceWritten) return;');
   },
   async run({ sourceRoot = ROOT, log } = {}) {
     const { runReviewLabelCli } = await import(pathToFileURL(join(sourceRoot, 'scripts/review-set-label.mjs')).href);
@@ -25,8 +27,9 @@ export default {
     try {
       process.exit = code => { throw { signal: exitSignal, code }; };
       for (const accepted of [false, true]) {
-        for (const failureAt of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
-          let reads = 0, code = 0;
+        for (const { failure, failureAt } of ['gate', 'head-throw', 'head-changed'].flatMap(failure =>
+          Array.from({ length: 12 }, (_, index) => ({ failure, failureAt: index + 1 })))) {
+          let reads = 0, headReads = 0, code = 0;
           const calls = [], output = [];
           const sink = name => () => { calls.push(name); };
           const labels = ['review:human', ...(accepted ? ['review:accepted'] : [])];
@@ -34,7 +37,11 @@ export default {
             body: `**Verdict:** accept\nNet basis: \`${'b'.repeat(40)}..${head}\`\n- \`scripts/a.mjs:1\` — finding\n  - _Prevention (OWED — file it):_ add guard` }];
           const provider = {
             readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
-            readPrState: () => ({ state: 'OPEN', headRefOid: head, labels, comments, body: '' }),
+            readPrState: () => {
+              const failed = ++headReads >= failureAt;
+              if (failure === 'head-throw' && failed) throw Error('fixture head read unavailable');
+              return { state: 'OPEN', headRefOid: failure === 'head-changed' && failed ? 'c'.repeat(40) : head, labels, comments, body: '' };
+            },
             readComments: () => comments, readLabels: () => labels,
             postComment: (_repo, _pr, body) => calls.push(body.includes('approval-prevention-filed:') ? 'marker' : 'comment'),
             setLabels: sink('labels'),
@@ -44,7 +51,7 @@ export default {
               `--expect-head=${head}`, '--actor=operator', '--reason=reviewed'], cwd: dir, provider,
               allowClearHuman: true, defaultActor: 'test', usage: 'soak',
               withClearHumanLock: (_key, action) => action(),
-              readClearHumanGates: () => ++reads === failureAt ? { ok: false, missing: ['clear-human gates unreadable'] } : { ok: true, missing: [] },
+              readClearHumanGates: () => ++reads === failureAt && failure === 'gate' ? { ok: false, missing: ['clear-human gates unreadable'] } : { ok: true, missing: [] },
               appendLedgerVerdict: () => ({ ok: true }), appendApproval: () => ({ ok: true }),
               signalFix: sink('signal'), reassertClearance: sink('reassert'),
               closeConfirmRuns: () => { calls.push('confirm'); return { closed: [], failed: [] }; },
@@ -61,7 +68,7 @@ export default {
           if (!calls.includes('labels')) continue;
           const owed = ['comment', 'signal', 'confirm', 'prevention', 'marker', ...(accepted ? ['reassert'] : [])];
           if (code !== 0 || !JSON.parse(output.join('') || '{}').ok || owed.some(name => !calls.includes(name)))
-            violations.push(`read ${failureAt}, acceptance live ${accepted}: committed clearance skipped follow-ups or reported refusal`);
+            violations.push(`${failure} read ${failureAt}, acceptance live ${accepted}: committed clearance skipped follow-ups or reported refusal`);
         }
       }
     } finally { process.exit = originalExit; rmSync(dir, { recursive: true, force: true }); }

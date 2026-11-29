@@ -2174,6 +2174,9 @@ export function runReviewLabelCli({
   }
 
   const assertClearHumanHead = () => {
+    if (clearanceWritten) return;
+    // Once the swap commits clearance, finish its records for the pinned head.
+    // A later push or unreadable head must not abort the remaining follow-ups.
     if (pinnedClearHuman && provider.readPrState(repo, pr).headRefOid !== expectedHead) {
       throw new Error('live head differs from --expect-head');
     }

@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
-function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = ['review:human'], heads = [], live = false, lockFailure = false, useDefaultLock = false, comments = [] } = {}) {
+function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = ['review:human'], heads = [], readHead, live = false, lockFailure = false, useDefaultLock = false, comments = [] } = {}) {
   let locked = false;
   const gateLocks = [], withClearHumanLock = vi.fn((_key, action) => {
     if (lockFailure) throw Error('fixture lock timed out');
@@ -33,7 +33,7 @@ function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = 
   sinks.appendApproval.mockReturnValue({ ok: true });
   sinks.fileApprovalPrevention.mockReturnValue({ ok: true, num: 9, rel: 'backlog/9-guard.md' });
   const provider = { readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
-    readPrState: vi.fn(() => ({ state: 'OPEN', headRefOid: heads.shift() ?? head, labels, comments, body: '' })),
+    readPrState: vi.fn(() => ({ state: 'OPEN', headRefOid: readHead ? readHead() : heads.shift() ?? head, labels, comments, body: '' })),
     readComments: vi.fn(() => comments), readLabels: () => labels, setLabels: vi.fn(), postComment: vi.fn() };
   const output = [], readClearHumanGates = vi.fn(input => { gateLocks.push(locked); return gate(input); });
   let exitCode = 0;
@@ -137,6 +137,36 @@ describe('clear-human gate is a write barrier', () => {
       expect(r.sinks.fileApprovalPrevention).toHaveBeenCalledOnce();
       expect(r.provider.postComment.mock.calls.some(([, , body]) => body.includes('approval-prevention-filed:'))).toBe(true);
       if (accepted) expect(r.sinks.reassertClearance).toHaveBeenCalledOnce();
+    }
+  });
+  it.each([false, true])('keeps committed clearance successful across head-read failures and races (acceptance live: %s)', accepted => {
+    const finding = `**Verdict:** accept\nNet basis: \`${'b'.repeat(40)}..${head}\`\n- \`scripts/a.mjs:1\` — issue\n  - _Prevention (OWED — file it):_ add a guard`;
+    for (const failure of ['throw', 'changed']) {
+      for (const failureAt of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+        let reads = 0;
+        const r = run({ labels: accepted ? ['review:human', 'review:accepted'] : ['review:human'],
+          comments: [{ author: { login: 'chalbert' }, body: finding }],
+          readHead: () => {
+            if (++reads < failureAt) return head;
+            if (failure === 'throw') throw Error('fixture head read unavailable');
+            return 'c'.repeat(40);
+          } });
+        const context = `${failure} at head read ${failureAt}`;
+        if (!r.provider.setLabels.mock.calls.length) {
+          expect(r.exitCode, context).not.toBe(0);
+          expect(r.sinks.signalFix).not.toHaveBeenCalled();
+          continue;
+        }
+        expect(r.exitCode, context).toBe(0);
+        expect(r.payload.ok, context).toBe(true);
+        expect(r.provider.postComment).toHaveBeenCalled();
+        expect(r.sinks.signalFix).toHaveBeenCalledOnce();
+        expect(r.sinks.closeConfirmRuns).toHaveBeenCalledOnce();
+        expect(r.sinks.closeConfirmRuns).toHaveBeenCalledWith(expect.objectContaining({ headSha: head }));
+        expect(r.sinks.fileApprovalPrevention).toHaveBeenCalledOnce();
+        expect(r.provider.postComment.mock.calls.some(([, , body]) => body.includes('approval-prevention-filed:'))).toBe(true);
+        if (accepted) expect(r.sinks.reassertClearance).toHaveBeenCalledOnce();
+      }
     }
   });
   it.each(['PR view', 'comments', 'required checks', 'code-scanning', 'PR fetch', 'rev-parse', 'main fetch', 'audit'])('times out closed in %s with zero sinks', stage => {
