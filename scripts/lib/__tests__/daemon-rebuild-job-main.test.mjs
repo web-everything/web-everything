@@ -154,6 +154,7 @@ it.each([
       collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify({
         v: 1, ...trace.identity, producer: 'fixture-child', smoke: 'fixture-smoke', check: 'required',
         seq: ++seq, monoMs: time, kind,
+        ...(kind === 'trace-end' ? { missingEnd: false, activeSteps: 0, dropped: 0, truncated: 0 } : {}),
       }) + '\n') });
     };
     send('producer-start', 0);
@@ -191,7 +192,8 @@ it.each([
       const boundary = (kind, at) => {
         time = at;
         send({ v: 1, ...trace.identity, producer: 'fixture-child', smoke: 'fixture-smoke', check: 'required',
-          seq: ++seq, monoMs: time, kind });
+          seq: ++seq, monoMs: time, kind,
+          ...(kind === 'trace-end' ? { missingEnd: false, activeSteps: 0, dropped: 0, truncated: 0 } : {}) });
       };
       boundary('producer-start', 0);
       boundary('check-start', 10);
