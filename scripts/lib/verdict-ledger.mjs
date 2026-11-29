@@ -96,6 +96,7 @@
  * Reads NEVER throw: a blank, unparseable or schema-invalid line is skipped, mirroring `parseJuryLog`.
  */
 
+import { originFieldErrors } from './hold-reasons.mjs';
 import { createHash } from 'node:crypto';
 import { isUnderTest } from './under-test.mjs';
 import { appendFileSync, readFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
@@ -369,8 +370,10 @@ export function buildVerdictRecord({
   repo, pr, verdict, at, reason = '',
   headSha = null, reviewedDiff = null, reviewedContribution = null,
   declaredActor = '', session = '', channel = '', independence = null,
-  source, writer = '', findingCount = null, mode, wouldClear,
+  source, writer = '', findingCount = null, mode, wouldClear, ...rest
 } = {}) {
+  const originErrors = originFieldErrors({ ...rest, type: EVENT_TYPES.VERDICT });
+  if (originErrors.length) throw new TypeError(`verdict-ledger: ${originErrors.join('; ')}`);
   if (typeof repo !== 'string' || !REPO_RE.test(repo)) {
     throw new TypeError(`verdict-ledger: \`repo\` must be <owner/name>, got ${JSON.stringify(repo)}`);
   }
@@ -492,6 +495,9 @@ export function validateVerdictRecord(raw) {
  * @returns {{ok: boolean, line: string|null, record: VerdictRecord|null, errors: string[]}}
  */
 export function serializeVerdictRecord(raw) {
+  const originErrors = raw != null && Object.hasOwn(raw, 'originReasonCodes')
+    ? originFieldErrors({ originReasonCodes: raw.originReasonCodes }) : [];
+  if (originErrors.length) return { ok: false, line: null, record: null, errors: originErrors };
   const { valid, errors, record } = validateVerdictRecord(raw);
   if (!valid) return { ok: false, line: null, record: null, errors };
   // Serialize the RAW object (so a writer-only field such as `unlocked` survives), but only after the
@@ -502,6 +508,7 @@ export function serializeVerdictRecord(raw) {
 /**
  * Parse a ledger's TEXT into normalized records. PURE + tolerant: a blank, unparseable or schema-invalid line
  * is SKIPPED, never thrown on, so a partially-written or hand-mangled file still folds to whatever is valid.
+ * Origin metadata never affects whether a line is accepted.
  * Append order is preserved and IS the ordering — `at` is informational.
  * @param {string} text
  * @returns {VerdictRecord[]}
@@ -659,6 +666,8 @@ export function eventBears(type) {
 export function buildLedgerEvent({
   type, repo, pr, at, source, writer = '', declaredActor = '', session = '', channel = '', ...payload
 } = {}) {
+  const originErrors = originFieldErrors({ type, ...payload });
+  if (originErrors.length) throw new TypeError(`verdict-ledger: ${originErrors.join('; ')}`);
   if (type === EVENT_TYPES.VERDICT) {
     throw new TypeError('verdict-ledger: build a verdict row with buildVerdictRecord, not buildLedgerEvent');
   }
@@ -678,6 +687,7 @@ export function buildLedgerEvent({
     source,
     writer: writer || processWriterId(),
   };
+  if (Object.hasOwn(payload, 'originReasonCodes')) candidate.originReasonCodes = payload.originReasonCodes;
   const { valid, errors, record } = validateLedgerEvent(candidate);
   if (!valid) throw new TypeError(`verdict-ledger: invalid ${type} event — ${errors.join('; ')}`);
   return record;
@@ -742,12 +752,17 @@ export function validateLedgerEvent(raw) {
     writer: typeof raw.writer === 'string' ? raw.writer : '',
   };
   if ('id' in raw) record.id = raw.id;
+  if (Object.hasOwn(raw, 'originReasonCodes') && !originFieldErrors(raw).length) {
+    record.originReasonCodes = [...raw.originReasonCodes];
+  }
   return { valid: true, errors: [], record };
 }
 
 /** Serialize ONE event of any type to a JSONL line. PURE. A verdict row delegates to
  *  {@link serializeVerdictRecord} so its bytes are unchanged; other types serialize the normalized record. */
 export function serializeLedgerEvent(raw) {
+  const originErrors = originFieldErrors(raw);
+  if (originErrors.length) return { ok: false, line: null, record: null, errors: originErrors };
   if (raw && typeof raw === 'object' && (raw.type === undefined || raw.type === EVENT_TYPES.VERDICT)) {
     return serializeVerdictRecord(raw);
   }
@@ -762,7 +777,7 @@ export function ledgerEventId(row) {
   const v = validateLedgerEvent(row);
   if (!v.valid) throw new TypeError(`invalid ledger event: ${v.errors.join('; ')}`);
   if (v.record.id) return v.record.id;
-  const { id: _id, unlocked: _unlocked, ...record } = v.record;
+  const { id: _id, unlocked: _unlocked, originReasonCodes: _origin, ...record } = v.record;
   const canonical = (value) => {
     if (Array.isArray(value)) return value.map(canonical);
     if (value && typeof value === 'object') {
@@ -803,7 +818,8 @@ export function checkLedgerAppendRows(rows, ctxRepo) {
 
 /** Parse a ledger's TEXT into normalized events of every type, in append order. Tolerant, never throws.
  *  A v1 row comes back as `type: verdict`. The v1 readers ({@link parseVerdictLog}, the fold) skip the new
- *  types, so they keep seeing exactly the rows they always saw. */
+ *  types, so they keep seeing exactly the rows they always saw.
+ *  Origin metadata never affects whether a line is accepted. */
 export function parseLedgerEvents(text) {
   const out = [];
   for (const line of String(text ?? '').split('\n')) {

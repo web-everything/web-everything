@@ -1,0 +1,39 @@
+# Lane pool canonical origin
+
+## Salvage canonical origin
+
+CLI `salvage-unpushed` requires canonical origin authority before scanning lanes,
+claiming a lease, preserving work, resetting a lane or clearing a stash. It must
+never derive that authority from an untrusted lane's Git configuration, including
+for `--dry-run` or when `--pool` names the caller's own pool.
+
+Authority follows the existing origin-required command rules:
+
+- `--origin=<url>` is explicit authority.
+- A non-lane `--reference=<primary-checkout>` or `--repo=<primary-checkout>` may
+  supply its configured origin after Git ownership validation.
+- `LANE_POOL_CANONICAL_ORIGIN` remains eligible when no explicit reference, repo
+  or pool selection suppresses it. Explicit `--origin` takes precedence.
+- A linked `.candidate-*` worktree under the pool root may use
+  `WE_SMOKE_LIVE_CLONE` only when its Git directory and common directory prove
+  that the named non-lane primary owns it.
+
+Without eligible authority, a lane-shaped path, a symlink into a lane, an external
+worktree owned by a lane, or unreadable Git ownership evidence must refuse before
+reading a lane remote or taking any preservation or mutation action. The refusal
+names `--origin=<url>` and `--reference=<primary-checkout>` as remedies.
+
+`--pool` selects the target pool; it does not authorize a caller's remote or enable
+automatic primary discovery for `salvage-unpushed`. An unresolved pool mismatch
+refuses with the no-primary diagnostic. An explicit repo that bypasses that
+mismatch route but has no origin refuses with the canonical-origin-required
+diagnostic.
+
+GC retains its separate origin resolution and recovery path. This rule does not
+change `gc`, `gc --watch`, `release`, or `reclaim --salvage`.
+
+Verification uses temporary bare origins, a same-basename decoy, a private pool,
+private environment and account homes, and deterministic liveness probes. A
+refusal preserves HEAD, every stash entry, remote refs and lease state. Accepted
+authority preserves each stash SHA on the canonical origin before resetting and
+clearing the stash; the decoy remains unchanged.

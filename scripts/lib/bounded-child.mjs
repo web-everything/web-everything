@@ -100,20 +100,25 @@ export function installChildReaper({ pollMs = 2000, log = () => {} } = {}) {
  *
  * @param {string} cmd
  * @param {string[]} args
- * @param {{ timeoutMs?: number, env?: NodeJS.ProcessEnv, cwd?: string, maxBytes?: number }} [opts] `maxBytes`
+ * @param {{ timeoutMs?: number, env?: NodeJS.ProcessEnv, cwd?: string, maxBytes?: number, observer?: Function }} [opts] `maxBytes`
  *   (#x5n4zn3) — an optional stdout cap, matching the `maxBuffer` several `execFileSync` call sites this
  *   function's rollout replaces already relied on: a verbose-but-not-hung child (a huge `gh`/backlog JSON
  *   payload) must not grow `out` unbounded in memory just because it never hits the timeout. Killed and
  *   rejected the same way a timeout is; omitted (the default) keeps today's unbounded behavior for every
  *   existing caller.
+ *   `observer` opts into a separate diagnostic fd 3, data/close events and one-second checkpoints.
+ *   The callback must be synchronous and nonblocking; callback errors never replace child output/errors.
  * @returns {Promise<string>}
  */
-export function runBounded(cmd, args, { timeoutMs = DEFAULT_CHILD_TIMEOUT_MS, env, cwd, maxBytes } = {}) {
+export function runBounded(cmd, args, { timeoutMs = DEFAULT_CHILD_TIMEOUT_MS, env, cwd, maxBytes, observer } = {}) {
   return new Promise((resolvePromise, reject) => {
+    // Opt-in diagnostic fd only. Never mix trace with either classifier input stream.
+    const observe = event => { try { observer?.(event); } catch { /* Diagnostic only; preserve the child contract. */ } };
     let child;
     try {
-      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env, cwd });
+      child = spawn(cmd, args, { stdio: observer ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'], detached: true, env, cwd });
     } catch (e) {
+      observe({ type: 'error' });
       reject(e);
       return;
     }
@@ -125,6 +130,10 @@ export function runBounded(cmd, args, { timeoutMs = DEFAULT_CHILD_TIMEOUT_MS, en
     let err = '';
     let timedOut = false;
     let overBudget = false;
+    child.stdio[3]?.on('data', chunk => observe({ type: 'data', chunk }));
+    child.stdio[3]?.on('error', () => observe({ type: 'transport-error' }));
+    const checkpoint = observer ? setInterval(() => observe({ type: 'checkpoint' }), 1000) : null;
+    checkpoint?.unref();
     child.stdout.on('data', (d) => {
       if (overBudget) return;
       outBytes += d.length;
@@ -137,10 +146,11 @@ export function runBounded(cmd, args, { timeoutMs = DEFAULT_CHILD_TIMEOUT_MS, en
       killGroup(child, 'SIGKILL');
     }, timeoutMs);
     timer.unref();
-    const done = () => { clearTimeout(timer); live.delete(child); };
-    child.on('error', (e) => { done(); reject(e); });
+    const done = () => { clearTimeout(timer); if (checkpoint) clearInterval(checkpoint); live.delete(child); };
+    child.on('error', (e) => { done(); observe({ type: 'error' }); reject(e); });
     child.on('close', (code, signal) => {
       done();
+      observe({ type: 'close', code, signal, timedOut, overBudget });
       const failure = message => Object.assign(new Error(message), { stdout: Buffer.concat(chunks).toString('utf8'), stderr: err, status: code, signal });
       if (overBudget) reject(failure(`output exceeded ${maxBytes} bytes (process group killed)`));
       else if (timedOut) reject(failure(`timed out after ${timeoutMs}ms (process group killed)`));

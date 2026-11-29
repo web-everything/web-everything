@@ -431,7 +431,7 @@ function resolveRepo(repoFlags = flags) {
   const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0' });
   const gitOptions = { timeout: LOCAL_GIT_TIMEOUT_MS, env };
   const topLevel = tryGit(['rev-parse', '--show-toplevel'], referencePath, gitOptions) || referencePath;
-  const needsOrigin = ['acquire', 'provision', 'refresh', 'remove', 'trim', 'reclaim'].includes(cmd)
+  const needsOrigin = ['acquire', 'provision', 'refresh', 'remove', 'trim', 'reclaim', 'salvage-unpushed'].includes(cmd)
     || (cmd === 'list' && repoFlags.acquirable);
   // GC and release can maintain leases without a trusted origin, but recovery must never forward a lane remote.
   let canonicalOrigin = true;

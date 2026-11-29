@@ -261,6 +261,8 @@ call anything new. It is unmistakably NOT the real ceremony's comment: no `**Dec
 label ever touched, an explicit "advisory only — the human ceremony is still required" statement top and bottom.
 A `review:pending` PR is completely unaffected — the step declares no effect at all for it.
 
+For a same-head pause with **no active referral finding**, only a new push, an explicit re-arm, or a clean advisory accept on the full live head from the held review moves it on (the last hands it to the human `/review` without another panel). When the head's latest head-pinned `review-pr` record proves the pre-escalation race (the panel read the PR without `review:human`, and its `record` label swap was refused before any write by `gate-self: review:human is human-ceremony-only`), the pause names that run and says that an operator re-arm runs the one owed advisory. It does not resume by itself. Automatic recovery is deferred (REVIEW-HUMAN-RACE-AUTO-ADVISORY).
+
 **The `advisory:accepted` / `advisory:changes` label — the operator's at-a-glance signal.** Right after the note,
 `advise` applies one of two machine-maintained labels, so a human-gated PR whose advisory came back clean no longer
 looks identical to one nobody reviewed:

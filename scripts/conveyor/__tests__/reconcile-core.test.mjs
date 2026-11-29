@@ -1,3 +1,12 @@
+import { usePolicyFixture } from '../soak/policy-fixture.mjs';
+import { takeoverReviewCap } from '../fix-takeover.mjs';
+import * as holdApi from '../review-referral-hold.mjs';
+import * as coreApi from '../reconcile-core.mjs';
+import * as reviewApi from '../../operations/review-pr.mjs';
+import * as juryApi from '../../lib/jury-core.mjs';
+import { HEAD as ESC_HEAD, NOW as ESC_NOW,
+  rawRun, comment as threadComment, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
+import { afterEach, vi } from 'vitest';
 import { HEAD, workflowRow, workflowEvidence } from '../soak/fixtures/workflow-edit-protection.mjs';
 import { excusePrMergeGateHolds, readMergeGateVerdict } from '../../lib/merge-gate-hold-class.mjs';
 /**
@@ -5167,4 +5176,34 @@ it('red-team gate send-back counts as a finding', () => {
   const comment = redTeamSendBack;
   expect(countFindings([comment])).toBeGreaterThanOrEqual(1);
   expect(extractFindings([comment]).findings.length).toBeGreaterThanOrEqual(1);
+});
+
+describe('positive human-race publication refusal (#7385)', () => {
+  usePolicyFixture(ESC_NOW);
+
+  const api = { hold: holdApi, core: coreApi, review: reviewApi, jury: juryApi };
+  const run = options => rawRun(api, options);
+  const replay = options => scenario(api, options);
+
+  it.each([5, 6])('a positive human-race anchor never reaches the cap-exempt advisory route (attempts=%s, cap=5)', attempts => {
+    const { pr, plan, roundCap, attempts: counted } = replay({ planOptions: { roundCap: 5, durableCounts: { 7385: attempts } } });
+    expect({ attempts: counted, roundCap }).toEqual({ attempts, roundCap: 5 });
+    expect(takeoverReviewCap(pr.comments, roundCap)).toBe(5);
+    expect(pr.referralHold.publicationRefused).toEqual({ runId: run().id, head: ESC_HEAD, reason: 'human-race-record-refused' });
+    expect(plan.dispatch).toEqual([]);
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay' });
+    expect(pr.referralHoldAutoResolve.advisoryOwed).toBeUndefined();
+    expect(plan.refusals.map(row => row.kind)).toContain('review-referrals-pending');
+  });
+
+  it('pa#246 accept, drain park and mutual-exclusivity heal stays paused with no conversion', () => {
+    const comments = [threadComment(`✅ review — accepted\n<!-- reviewed-sha: ${ESC_HEAD} -->`, '2026-11-25T08:19:00Z'),
+      threadComment('**review:human** — drain parked this PR: it touches `.github/workflows/ci.yml`.', '2026-11-25T08:37:00Z'),
+      threadComment('**`review:accepted` removed — mutual exclusivity (#2766/#2767).**\nThis PR carries `review:human`.', '2026-11-25T08:44:00Z')];
+    const { pr, plan, attempts, roundCap } = replay({ comments });
+    expect({ attempts, roundCap }).toEqual({ attempts: 0, roundCap: 5 });
+    expect(pr.referralHoldAutoResolve.outcome).toBe('stay');
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals.map(r => r.kind)).toContain('review-referrals-pending');
+  });
 });
