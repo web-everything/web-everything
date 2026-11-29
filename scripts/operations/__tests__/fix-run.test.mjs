@@ -7,6 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as fixSafety from '../../conveyor/repeated-finding-reset.mjs';
+import * as policyCascade from '../../lib/policy-cascade.mjs';
 import { createFixBorrowGate, recordRoutedOutcome, consecutiveUnproductiveOnHead, chooseFixExecutor } from '../../lib/fix-slot-borrow.mjs';
 import { LANE_GIT_CONFIG_PINS, laneGitHardeningEnv } from '../../lib/lane-git-hardening.mjs';
 import { openOperatorSendBacks } from '../../lib/operator-send-backs.mjs';
@@ -116,6 +118,104 @@ describe('runFixCli', () => {
     };
     return { calls, envs, run, spawn, owed, pendingRearm, io: { persistEvidence: () => {}, readLease: () => ({ holder: 'test-holder' }), recordPush: () => {}, run, pendingRearm, readComments: async () => [{ createdAt: '2026-01-01', body: '🔁 review — changes requested\nFIX THE THING' }], releaseClaim: async () => ({ released: [] }), recordOutcome: () => {}, recordRouted: () => ({}), appendLoopRow: () => {}, removePrompt: () => {}, readPrompt: () => 'BRIEF', resolveProvider: () => ({ spawn }), weRoot: '/we', write: () => {}, writeErr: () => {} } };
   };
+  describe('unproductive outcome row carries one learning cause', () => {
+    let root;
+    const head = 'a'.repeat(40);
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'fix-learning-row-'));
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-29T17:00:00.000Z'));
+      // Keep policy IO inside this fixture; the launcher has no policy injection seam.
+      vi.spyOn(fixSafety, 'resolveFixSafety').mockReturnValue({
+        value: { alertAtRoundCap: true, resetOnRepeatedFinding: true }, sources: {},
+      });
+      vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((_name, _tool, { standard }) => ({
+        value: standard, sources: {},
+      }));
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const fixture = ({ after = head, headless = false } = {}) => {
+      const m = mk(headless ? [] : [head, after]);
+      const lanePath = join(root, 'lane-learning');
+      mkdirSync(lanePath);
+      const appendLoopRow = vi.fn(), releaseClaim = vi.fn(async () => ({ released: ['fix-7'] }));
+      const run = vi.fn((cmd, args, opts) => {
+        if (cmd === 'gh' && args.includes('view')) return JSON.stringify({ title: 'T', ...(headless ? {} : { headRefOid: head }) });
+        if (args.includes('acquire')) return JSON.stringify({ path: lanePath, holder: 'test-holder' });
+        return m.run(cmd, args, opts);
+      });
+      const io = { ...m.io, run, appendLoopRow, releaseClaim, weRoot: root, clock: () => Date.now(),
+        timingPolicy: { pushAfterCi: false }, readFile: () => null, fileExists: () => false,
+        renewLease: vi.fn(), sleep: vi.fn(async () => { throw new Error('unexpected wait'); }) };
+      const args = argv.map(arg => arg.startsWith('--prompt-file=') ? `--prompt-file=${join(root, 'brief.md')}`
+        : arg.startsWith('--lane-repo=') ? `--lane-repo=${root}` : arg);
+      return { ...m, io, args, run, appendLoopRow, releaseClaim };
+    };
+    const expectRow = (f, fields) => {
+      expect(f.appendLoopRow).toHaveBeenCalledTimes(1);
+      expect(f.appendLoopRow).toHaveBeenCalledWith(expect.objectContaining({ kind: 'outcome', head, ...fields }));
+    };
+
+    it('no-finding refusal is missing-context', async () => {
+      const f = fixture();
+      f.io.readComments = async () => [];
+      expect((await runFixCli(f.args, f.io)).code).toBe(1);
+      expectRow(f, { outcome: 'failed', infra: true, reason: expect.stringMatching(/^no-finding:/), learningCause: 'missing-context' });
+      expect(f.spawn).not.toHaveBeenCalled();
+    });
+    it('no CI failure is missing-context', async () => {
+      const f = fixture();
+      f.io.readCiHeal = () => ({ checks: [], jobs: [] });
+      expect((await runFixCli([...f.args, '--repair-kind=ci-heal'], f.io)).code).toBe(1);
+      expectRow(f, { outcome: 'failed', infra: true, reason: expect.stringMatching(/^no-ci-failure:/), learningCause: 'missing-context' });
+    });
+    it('lease loss is tooling-gap', async () => {
+      const f = fixture();
+      let lease = { holder: 'test-holder' };
+      f.io.readLease = () => lease;
+      f.spawn.mockImplementation(async () => { lease = { holder: 'successor' }; });
+      expect((await runFixCli(f.args, f.io)).code).toBe(1);
+      expectRow(f, { outcome: 'failed', infra: false, reason: expect.stringMatching(/^lease-lost:/), learningCause: 'tooling-gap' });
+    });
+    it('agent committed nothing is unknown', async () => {
+      const f = fixture();
+      expect((await runFixCli(f.args, f.io)).code).toBe(0);
+      expectRow(f, { outcome: 'no-change', infra: false, reason: 'agent committed nothing', learningCause: 'unknown' });
+    });
+    it('unproven evidence row is labelled', async () => {
+      const f = fixture();
+      f.io.readComments = async () => [{ id: '1001', author: { login: 'chalbert' }, createdAt: '2026-11-29T16:00:00Z',
+        body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nat head aaaaaaa\n1. Keep cursor' }];
+      expect((await runFixCli(f.args, f.io)).code).toBe(0);
+      expectRow(f, { outcome: 'no-change-unproven', infra: false, reason: 'missing or unverified fix evidence: 1001#1', learningCause: 'unknown' });
+    });
+    it('pushed row has no learning cause', async () => {
+      const f = fixture({ after: 'b'.repeat(40) });
+      expect((await runFixCli(f.args, f.io)).code).toBe(0);
+      expectRow(f, { outcome: 'pushed', infra: false });
+      expect(f.appendLoopRow.mock.calls[0][0]).not.toHaveProperty('learningCause');
+    });
+    it('headless run writes no row', async () => {
+      const f = fixture({ headless: true });
+      f.io.readComments = async () => [];
+      expect((await runFixCli(f.args, f.io)).code).toBe(1);
+      expect(f.appendLoopRow).not.toHaveBeenCalled();
+      expect(f.spawn).not.toHaveBeenCalled();
+    });
+    it('ledger write failure stays best effort', async () => {
+      const f = fixture();
+      f.appendLoopRow.mockImplementation(() => { throw new Error('disk full'); });
+      f.io.writeErr = vi.fn();
+      expect((await runFixCli(f.args, f.io)).code).toBe(0);
+      expectRow(f, { outcome: 'no-change', learningCause: 'unknown' });
+      expect(f.io.writeErr).toHaveBeenCalledWith(expect.stringContaining('could not record fix-loop outcome: disk full'));
+      expect(f.releaseClaim).toHaveBeenCalledTimes(1);
+    });
+  });
   it.each([false, true])('pushAfterCi=%s waits with injected time and folds failures before the agent', async enabled => {
     const m = mk(['a'.repeat(40), 'b'.repeat(40)]);
     let now = 1000;

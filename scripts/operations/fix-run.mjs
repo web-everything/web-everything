@@ -45,6 +45,7 @@ import { REPO_ROOT } from './detached-dispatch.mjs';
 import { FIX_RUN_EXECUTORS } from './dispatch-providers/fix.mjs';
 import { PR_BASE_MERGE_TARGET, recordBorrowOutcome, recordRoutedOutcome, consecutiveUnproductiveOnHead, ROUTED_CODEX_MAX_UNPRODUCTIVE } from '../lib/fix-slot-borrow.mjs';
 import { appendFixLoopRow, isInfraFixRunOutcome, FIX_RUN_OUTCOME } from '../conveyor/fix-loop-ledger.mjs';
+import { learningCauseFor } from '../conveyor/fix-learning-cause.mjs';
 import { collapseRollupToLatestPerName } from '../lib/rollup-collapse.mjs';
 import { riskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneGitConfigArgs, laneGitHardeningEnv } from '../lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, renewedLease } from '../lib/lane-lease.mjs';
@@ -711,10 +712,12 @@ export async function runFixCli(argv = [], {
     }
     if (head) {
       try {
-        await appendLoopRow({ kind: 'outcome', repo, pr: Number(launch.pr), head, session: launch.sessionSlug,
+        const row = { kind: 'outcome', repo, pr: Number(launch.pr), head, session: launch.sessionSlug,
           // The fix-loop ledger only accepts pushed|no-change|failed rows; a lease loss is a failed, non-infra row.
           outcome: outcome === FIX_RUN_OUTCOME.LEASE_LOST ? FIX_RUN_OUTCOME.FAILED : outcome,
-          infra: isInfraFixRunOutcome(outcome, reason), reason });
+          infra: isInfraFixRunOutcome(outcome, reason), reason };
+        if (row.outcome !== FIX_RUN_OUTCOME.PUSHED) row.learningCause = learningCauseFor(row);
+        await appendLoopRow(row);
       } catch (e) { writeErr(`fix-run: could not record fix-loop outcome: ${String(e?.message ?? e)}\n`); }
     }
     try {
