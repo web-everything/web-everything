@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   appendGitRowsSync, createGitLedgerStore, appendLedgerRows, readLedgerFromGit, ledgerGitPath, LedgerAppendExhaustedError, LEDGER_TRANSPORT_BRANCH,
@@ -643,5 +643,40 @@ describe('real git: a ledger larger than the 1 MiB default buffer (live ENOBUFS,
       expect(r.error).toMatch(/exceeds.*100000.*\(env\)/);
       expect(logs.join('\n')).toMatch(/verdictLedger\.readMaxBytes=100000 \(env\)/);
     });
+  });
+});
+
+describe('S0 Git origin writes', () => {
+  it('refuses forbidden origin before any transport call', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'origin-refused-'));
+    let calls = 0;
+    try {
+      expect(() => appendLedgerRows({ board: dir, repo: REPO,
+        records: [{ ...row(7, { writer: 'fixture' }), originReasonCodes: ['unknown-origin'] }],
+        run: () => { calls++; throw new Error('transport forbidden'); },
+        withAppendLock: noLock, mkdir: () => {}, write: () => {}, read: () => null,
+        rm: () => {}, exists: () => false, now: () => 1, clock: () => 0, random: () => 0, sleep: noSleep,
+      })).toThrow(TypeError);
+      expect(calls).toBe(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('appends mirror-shaped origin metadata and reloads through the Git store adapter', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'origin-git-'));
+    try {
+      let bytes = '';
+      const record = buildLedgerEvent({ type: 'label-input', repo: REPO, pr: 7, at: '2026-10-07T12:00:00.000Z',
+        source: 'pr-label-mirror', writer: 'fixture', label: 'review:human', change: 'added', sender: 'operator', originReasonCodes: ['unknown-origin'] });
+      const run = args => args[0] === 'diff' ? ledgerGitPath(REPO) : '';
+      const result = appendLedgerRows({ board: dir, repo: REPO, records: [record], run, withAppendLock: noLock,
+        mkdir: () => {}, write: (path, text) => { if (path.endsWith('.jsonl')) bytes = text; },
+        read: () => null, rm: () => {}, exists: () => false, now: () => 1, clock: () => 0, random: () => 0, sleep: noSleep });
+      expect(result).toMatchObject({ status: 'appended', rows: 1 });
+      const readRun = args => args[0] === 'ls-tree' ? ledgerGitPath(REPO) : args[0] === 'show' ? bytes : '';
+      const loaded = await createGitLedgerStore().read({ board: dir, repo: REPO, run: readRun, env: {}, fresh: true });
+      expect(loaded.status).toBe('ok');
+      expect(loaded.rows).toHaveLength(1);
+      expect(loaded.rows[0].originReasonCodes).toEqual(['unknown-origin']);
+      expect(loaded.rows[0].id).toBe(JSON.parse(bytes).id);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
