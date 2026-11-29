@@ -1,6 +1,7 @@
 /** Deferred discovery is unknown work, never an operator note or a comment body. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } from '../../../lib/constellation-repos.mjs';
 import { defaultReadNotesForRepo, createReconcilePlanCache, runReconcileNotesAllRepos } from '../../../../skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs';
 
 const DAEMON = 'skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs';
@@ -13,7 +14,7 @@ export default {
   fixPresent(root, read = readFileSync) {
     return read(join(root, DAEMON), 'utf8').includes("readUnverified: 'deferred:");
   },
-  run({ repo = 'web-everything/web-everything', now = () => 1000,
+  run({ repo = CONSTELLATION_REPOS[DEFAULT_REPO_KEY].slug, now = () => 1000,
     readNotes = defaultReadNotesForRepo, makeCache = createReconcilePlanCache, runNotes = runReconcileNotesAllRepos } = {}) {
     const violations = [], observations = [];
     const deferred = { outcome: 'deferred-low-budget', deferred: true, message: 'author lookup throttled\nsecond line',
