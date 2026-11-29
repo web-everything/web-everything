@@ -174,13 +174,18 @@ function assertSelfTestWiring(scopeJob, source = selectorSource) {
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe('soak-scope safeguards passed\n');
 }
+function assertCheckoutOnlyBeforeScope(job) {
+  const index = job.steps.findIndex(step => step.id === 'scope');
+  expect(index, 'scope must immediately follow the sole checkout').toBe(1);
+  for (const step of job.steps.slice(0, index)) {
+    expect(step.uses, 'only actions/checkout may precede the scope guard').toMatch(/^actions\/checkout@/);
+    expect(step, 'checkout code must not run before the scope guard').not.toHaveProperty('run');
+  }
+}
 
 describe('bounded contribution workflow', () => {
-  it('the workflow fetches main history before scope reads Git and decides scope before running the selector', () => {
-    const checkoutCommands = scopeJob.steps.filter(step => step.run?.includes('scripts/'));
-    expect(checkoutCommands[0].name).toBe('Fetch main history (blobless)');
-    expect(checkoutCommands[0].run).toBe('sh scripts/ci/fetch-main-history.sh');
-    expect(checkoutCommands[1]).toBe(scopeStep);
+  it('only actions/checkout precedes scope, which decides scope before running checkout code', () => {
+    assertCheckoutOnlyBeforeScope(scopeJob);
     expect(scopeStep.shell).toBe('bash');
     expect(scopeStep).not.toHaveProperty('if');
     expect(scopeStep).not.toHaveProperty('continue-on-error');
@@ -189,6 +194,13 @@ describe('bounded contribution workflow', () => {
     const selector = scopeStep.run.indexOf('node scripts/conveyor/soak/soak-scope.mjs <');
     expect(forced).toBeGreaterThan(-1); expect(selfTest).toBeGreaterThan(forced);
     expect(selector).toBeGreaterThan(selfTest);
+  });
+  it('mutation control: a pre-scope sh scripts step fails the checkout-only assertion', () => {
+    const job = structuredClone(scopeJob);
+    // A head-controlled fetch script can persist BASH_ENV for the scope shell.
+    job.steps.splice(job.steps.findIndex(step => step.id === 'scope'), 0,
+      { name: 'Poison the scope environment', run: 'sh scripts/ci/fetch-main-history.sh' });
+    expect(() => assertCheckoutOnlyBeforeScope(job)).toThrow(/scope must immediately follow/);
   });
   it.each(['scripts/conveyor/soak/soak-scope.mjs', 'scripts/conveyor/soak/inert-docs.json',
     'scripts/conveyor/soak/new-helper.mjs', 'scripts/lib/daemon-soak-scope.mjs', '.github/workflows/ci.yml', '.github/new-config'])(
