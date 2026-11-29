@@ -20,6 +20,7 @@ import {
   addOverlay, resolveOverlayStackMode, OVERLAY_STACK_MODE_ENV, makePrBaseChain, persistStackBases, readOverlays, GH_TIMED_OUT,
 } from '../daemon-overlays.mjs';
 import { gitRun } from '../main-staleness.mjs';
+import { ownerFromGhArgv } from '../github-app-installations.mjs';
 
 process.env.WE_DAEMON_REBUILD_SKIP_UNRELATED = '0';
 
@@ -1131,10 +1132,28 @@ describe('held item 212 review round 2 — stack fallback, claim confirmation, g
       expect(await chain.forcePushes(1)).toEqual([{ before: A, after: B }]); // memoised
       expect(seen.filter((a) => a.includes('n=1'))).toHaveLength(1);
       expect(seen[0].slice(0, 2)).toEqual(['api', 'graphql']);
-      expect(seen[0]).toEqual(expect.arrayContaining(['-f', 'o=o', '-f', 'r=r', '-F', 'n=1']));
+      expect(seen[0]).toEqual(expect.arrayContaining(['-f', 'owner=o', '-f', 'name=r', '-F', 'n=1']));
       expect(await chain.forcePushes(7)).toBeNull(); // a timeout trips the breaker…
       expect(await chain(8)).toBeNull(); // …for the base-chain reads too
       expect(await chain.forcePushes('1; rm -rf /')).toBeNull();
+    });
+
+    it('chainOf.forcePushes graphql fields bind the repository', async () => {
+      const calls = [];
+      const chain = makePrBaseChain({ root: mktemp('force-push-fields-'), overlays: [], slug: 'frontier-ui/frontierui',
+        now: () => 0, env: {}, gh: argv => {
+          calls.push(argv);
+          return { data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } };
+        } });
+      expect(await chain.forcePushes(7)).toEqual([]);
+      expect(calls).toHaveLength(1);
+      const [argv] = calls;
+      expect(ownerFromGhArgv(argv)).toBe('frontier-ui');
+      const query = argv.find(arg => arg.startsWith('query=')).slice(6);
+      const declared = [...query.matchAll(/\$(\w+)\s*:/g)].map(match => match[1]);
+      const fields = argv.filter((arg, i) => ['-f', '-F'].includes(argv[i - 1]) && !arg.startsWith('query='));
+      expect(fields.map(field => field.split('=')[0]).sort()).toEqual(declared.sort());
+      expect(fields).toEqual(expect.arrayContaining(['owner=frontier-ui', 'name=frontierui', 'n=7']));
     });
 
     it('a total time budget stops further gh calls', async () => {

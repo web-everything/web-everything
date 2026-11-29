@@ -117,10 +117,11 @@ export function ownerFromGhArgv(argv) {
     if (option === 'repo' && repoSelector === undefined) repoSelector = value;
     if (option !== 'field' && option !== 'raw-field') return;
     // Only actual field keys count, never substrings inside queries or other values.
-    const match = /^(owner|name|repo)(?:=([\s\S]*))?$/.exec(value || '');
+    const match = /^(owner|name|repo|o|r)(?:=([\s\S]*))?$/.exec(value || '');
     if (!match) return;
     hasTarget = true;
     const key = match[1];
+    if (key === 'o' || key === 'r') { invalid = true; return; }
     const v = match[2];
     const valid = key === 'owner' ? /^[A-Za-z0-9][A-Za-z0-9-]*(?![\s\S])/ : /^[A-Za-z0-9._-]+(?![\s\S])/;
     if (v === undefined || !valid.test(v)) { invalid = true; return; }

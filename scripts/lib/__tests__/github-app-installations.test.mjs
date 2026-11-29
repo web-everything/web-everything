@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  OWNER_INSTALLATIONS, installationForOwner, installationMap, ownerFromGhArgv, ownerFromRemoteUrl,
+  OWNER_INSTALLATIONS, installationForOwner, installationMap, ownerFromGhArgv, ownerFromRemoteUrl, canonicalOwner,
   installationCachePath, remapLegacyInstallationId, LEGACY_PERSONAL_INSTALLATION_ID,
 } from '../github-app-installations.mjs';
 import { renderGhShimScript } from '../gh-app-shim.mjs';
@@ -36,6 +36,44 @@ describe('owner -> installation selection', () => {
     expect(ownerFromGhArgv(['pr', 'view', '-R', 'web-everything/web-everything'])).toBe('web-everything');
     expect(ownerFromGhArgv(['api', 'repos/frontier-ui/frontierui/pulls'])).toBe('frontier-ui');
     expect(ownerFromGhArgv(['auth', 'status'])).toBeNull();
+  });
+  it.each([
+    ['-f', 'o=frontier-ui', '-f', 'n=frontier-ui'],
+    ['-F', 'r=x'],
+    ['--field', 'o=x'],
+    ['--raw-field=r=x'],
+    ['--raw-field', 'o=x'],
+    ['--field=r=x'],
+    ['-fo=x'],
+    ['-iFo=x'],
+    ['-if', 'r=x'],
+    ['-f', 'o'],
+    ['-f', 'o='],
+    ['-F', 'r'],
+    ['-F', 'r='],
+    ['-f', 'o=x', '-f', 'owner=frontier-ui', '-f', 'name=frontierui'],
+    ['-f', 'owner=frontier-ui', '-f', 'name=frontierui', '-f', 'o=x'],
+    ['-f', 'o=x', '-f', 'owner=frontier-ui', '-f', 'name=frontierui', '--repo', 'a/b'],
+    ['--repo', 'a/b', '-f', 'r=x'],
+  ])('abbreviated graphql repo fields refuse: %j', (...fields) => {
+    expect(ownerFromGhArgv(['api', 'graphql', ...fields])).toBe(false);
+  });
+  it('graphql repo resolution is otherwise unchanged', () => {
+    const fields = ['-f', 'owner=Frontier-UI', '-f', 'name=frontierui'];
+    const expected = canonicalOwner('Frontier-UI', 'frontierui');
+    for (const extra of [
+      ['-F', 'n=7'],
+      ['-f', 'query=query($o:String!,$r:String!){repository(owner:$o,name:$r){id}}'],
+      ['-H', 'o: r'],
+      ['-f', 'org=x'],
+      ['--repo', 'a/b'],
+    ]) expect(ownerFromGhArgv(['api', 'graphql', ...fields, ...extra])).toBe(expected);
+    expect(ownerFromGhArgv(['api', 'graphql', '-f', 'owner=Frontier-UI', '-f', 'repo=frontierui'])).toBe(expected);
+    expect(ownerFromGhArgv(['api', 'graphql', '--repo', 'frontier-ui/frontierui'])).toBe('frontier-ui');
+    expect(ownerFromGhArgv(['api', 'graphql'])).toBeNull();
+    expect(ownerFromGhArgv(['api', 'graphql', '-f', 'owner=frontier-ui'])).toBe(false);
+    expect(ownerFromGhArgv(['pr', 'view', '-R', 'o/r'])).toBe('o');
+    expect(ownerFromGhArgv(['api', 'repos/frontier-ui/frontierui', '-f', 'o=x', '-F', 'r=x'])).toBe('frontier-ui');
   });
   it.each([
     [['-iH', 'Accept: x', 'repos/plateauapp/plateau-app'], 'plateauapp'],
