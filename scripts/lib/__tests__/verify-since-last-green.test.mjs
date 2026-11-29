@@ -329,6 +329,25 @@ describe('full-delta fallback for branch-local deletions', () => {
   it('mixed branch-local and main deletions keep the full suite', () => {
     seed(); remove(op, 'scripts/lib/b.mjs'); expectFullDelta(resolveIdle());
   });
+  it('a branch-local deletion alongside an R100 main-file rename keeps the full gate and refuses unreadable rename evidence', () => {
+    const green = seed();
+    git(['mv', 'scripts/lib/b.mjs', 'scripts/lib/b-renamed.mjs']);
+    remove(op);
+    expect(git(['diff', '--name-status', '--find-renames=100%', green])).toContain('R100\tscripts/lib/b.mjs\tscripts/lib/b-renamed.mjs');
+    expect(git(['diff', '--name-only', '--diff-filter=D', green])).toBe(op);
+    expectFullDelta(resolveIdle());
+    const probe = ['diff', '--name-only', '--no-renames', '--diff-filter=D', git(['merge-base', 'origin/main', 'HEAD']), '--'];
+    for (const evidence of [undefined, null, 'unreadable', new Error('probe failed')]) {
+      const runGit = (args) => {
+        if (JSON.stringify(args) === JSON.stringify(probe)) {
+          if (evidence instanceof Error) throw evidence;
+          return evidence;
+        }
+        return git(args);
+      };
+      expectFullDelta(resolveIdle({}, { runGit }));
+    }
+  });
   it('a trigger alongside a branch-local deletion keeps the full suite', () => {
     seed(); git(['rm', '--', op]); commit('fixer', { 'package.json': '{"name":"fixture"}\n' });
     expectFullDelta(resolveIdle());
@@ -397,6 +416,7 @@ describe('deltaFullOnlyFromBranchLocalDeletions', () => {
     expect(options.runGit.mock.calls).toEqual([
       [['merge-base', 'origin/main', 'HEAD']],
       [['ls-tree', '-z', '--full-tree', '--name-only', mergeBase, '--', '@scope/a+b-c_1.mjs']],
+      [['diff', '--name-only', '--no-renames', '--diff-filter=D', mergeBase, '--']],
     ]);
     expect(options.fileExists).toHaveBeenCalledTimes(1);
     expect(options.fileExists).toHaveBeenCalledWith('@scope/a+b-c_1.mjs');

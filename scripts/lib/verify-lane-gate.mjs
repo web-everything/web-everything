@@ -531,6 +531,9 @@ export function deltaFullOnlyFromBranchLocalDeletions({ delta, base, runGit, fil
     const mergeBase = pinnedMergeBase({ base, runGit });
     if (typeof mergeBase !== 'string' || !/^[0-9a-f]{40}$/.test(mergeBase)) return refuse('merge-base-not-40-hex');
     if (String(runGit(['ls-tree', '-z', '--full-tree', '--name-only', mergeBase, '--', ...paths])) !== '') return refuse('merge-base-tree-not-empty');
+    // Rename-sensitive delta inventory can hide an old main path alongside a branch-local deletion.
+    // Require an independent, rename-disabled whole-PR deletion inventory to be exactly empty.
+    if (runGit(['diff', '--name-only', '--no-renames', '--diff-filter=D', mergeBase, '--']) !== '') return refuse('whole-pr-deletions-not-empty');
     if (typeof fileExists !== 'function') return refuse('file-exists-port-missing');
     for (const path of paths) if (fileExists(path) !== false) return refuse('worktree-path-not-absent');
     return { ok: true, paths, mergeBase };

@@ -26,10 +26,13 @@ mergeBase }` or `{ ok: false, reason }`. Throws refuse. Acceptance requires:
   '--', ...paths]))` is exactly `''`. Any non-empty output refuses.
 - An injected `fileExists` function returns exactly `false` for every path.
   Both production call sites check paths relative to the verified repo root.
+- A separate `git diff --name-only --no-renames --diff-filter=D <mergeBase> --`
+  returns exactly the empty string. Any deletion (including a rename's old main
+  path), missing output, or failed read retains the full delta gate.
 
 The disk check catches ignored or untracked recreations. The separate whole-PR
 membership check catches forcing paths even when the disk port reports absence.
-A main-file deletion, rename-copy deletion, mixed deletions or a config trigger
+A main-file deletion, R100 rename, rename-copy deletion, mixed deletions or a config trigger
 therefore retains the full suite. Missing, unreadable or ambiguous evidence
 cannot authorize narrowing; retain the full delta and use an explicit
 affected-test gate or CI when broader verification is impractical. Oversized
@@ -64,8 +67,8 @@ A refused child records a terminal red marker with exit code 3 and
 **Held cards (outside this slice).**
 
 1. The saturated `blocked` fallback and `localChangedSet` retain Git's default
-   rename detection, which can omit the old path of an R100 rename. A possible
-   `--no-renames` change needs a separate audit of all callers.
+   rename detection. The full-delta narrowing proof independently disables it;
+   changing the shared inventory still needs a separate audit of all callers.
 2. Config triggers modified and then restored do not qualify for this fallback.
 3. Pre-existing `matchRequestedDefaultGate` handling can recognize a whole-PR
    command after re-resolving a genuine full delta, bypassing override refusal.
