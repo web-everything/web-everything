@@ -2148,3 +2148,17 @@ describe('A0 exact-head red-team clearance', () => {
     expect(hold({ scheduled: false, comments: [comment] })).toContain('unknown(missing)');
   });
 });
+
+
+describe('operator hold send-back', () => {
+  it.each([['hold:operator'], ['review:accepted', 'ready-to-merge', 'hold:operator'], [{ name: 'hold:operator' }, { name: 'ready-to-merge' }]].map(labels => [labels]))('prioritizes the operator hold for %j', labels => {
+    expect(sendBackReason(labels)).toBe('state is hold:operator');
+  });
+});
+
+it('dequeues and confirms a queued operator-held PR using the shared queue helper', () => {
+  const q = queueIo();
+  expect(dequeueSentBack({ repo: 'web-everything/web-everything', pr: 5283, reason: sendBackReason(['hold:operator', 'ready-to-merge']), exec: q.exec, log: l => q.logs.push(l) })).toEqual({ dequeued: true });
+  expect(q.isQueued()).toBe(false);
+  expect(q.logs).toContain('merge-queue: dequeued web-everything/web-everything#5283: state is hold:operator (isInMergeQueue=false)');
+});

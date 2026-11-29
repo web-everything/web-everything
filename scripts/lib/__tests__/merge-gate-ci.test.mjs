@@ -1596,3 +1596,29 @@ describe('merge-gate workflow: mode wiring and trigger hygiene', () => {
     expect(wf.concurrency.group).toBe(`merge-gate-\${{ ${UNWATCHED} && format('unwatched-{0}', github.run_id) || github.event.pull_request.number || github.event.merge_group.head_sha || github.run_id }}`);
   });
 });
+
+
+describe('operator hold required merge gate', () => {
+  it.each(['pull_request', 'merge_group'])('refuses a green accepted held PR on %s', mergeEvent => {
+    const result = evaluatePrGates(facts({ pr: { labels: labels('review:accepted', 'ready-to-merge', 'hold:operator') },
+      duplicateIds: { main: [], group: [] } }), { mergeEvent });
+    expect(result.results).toContainEqual(expect.objectContaining({ id: 'review-hold-labels', status: 'hold', reason: expect.stringMatching(/^operator-hold:/) }));
+    expect(result.ok).toBe(false);
+    if (mergeEvent === 'merge_group') expect(evaluateGroup([result], { nums: [7], complete: true, reasons: [], heads: { 7: HEAD } }).ok).toBe(false);
+  });
+  it.each([undefined, null, {}, [null], [{}], [{ name: '' }], [{ name: ' ' }], ['']].map(value => [value]))('fails closed on unreadable labels %j', badLabels => {
+    const result = evaluatePrGates(facts({ pr: { labels: badLabels } }));
+    expect(result.results).toContainEqual(expect.objectContaining({ id: 'review-hold-labels', status: 'fail-closed' }));
+    expect(result.ok).toBe(false);
+  });
+});
+
+it('operator hold and unreadable labels cannot be waived by drain-direct gate placement', () => {
+  for (const prLabels of [labels('review:accepted', 'hold:operator', 'ready-to-merge'), null]) {
+    const result = evaluatePrGates(facts({ pr: { labels: prLabels } }), {
+      policy: { strategy: 'drain-direct', gatePlacement: { 'review-hold-labels': 'drain' } }, mergeEvent: 'pull_request',
+    });
+    expect(result.results.find(row => row.id === 'review-hold-labels').status).toBe(prLabels === null ? 'fail-closed' : 'hold');
+    expect(result.ok).toBe(false);
+  }
+});

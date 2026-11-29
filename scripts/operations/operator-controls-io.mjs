@@ -1,5 +1,10 @@
 /** Read → plan → re-read → sanctioned mutation → verification → durable attribution. All IO injectable. */
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { acquireLockDir, makeLockEntry, releaseLockDirIf } from '../readiness/file-locks.mjs';
+import { OPERATOR_HOLD_LABEL, READY_TO_MERGE_LABEL } from '../lib/review-escalation.mjs';
+import { readMergeQueueState } from '../lib/merge-queue-enqueue.mjs';
+import { dequeueSentBack } from '../lib/drain-queue-safety.mjs';
 import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, chmodSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,6 +78,10 @@ export function createOperatorControlsReader({ root = CONTROL_ROOT, coord = reso
       return { claims, comments, now: at };
     }
     const p = readPr(input.repo, input.pr);
+    if (name === 'hold') {
+      const queue = readMergeQueueState({ repo: input.repo, pr: input.pr, readJson: args => JSON.parse(runGh(args)) });
+      return { ...p, inQueue: queue.inQueue, queueError: queue.error ?? (queue.head !== p.head ? 'queue and PR heads differ' : null), now: at };
+    }
     if (name === 'ci-heal-reset') return { ...p, awaitVerify: listAwaitVerify().filter(({ record }) => record.repo === input.repo && record.pr === input.pr), now: at };
     if (name === 'rearm' && p.state === 'OPEN' && p.labels.includes('review:pending') && !p.labels.includes('review:human')) {
       // Fail closed: an unreadable run store means no hold is proven, so rearm stays a noop.
@@ -109,7 +118,15 @@ export function createOperatorControlsSinks({ root = CONTROL_ROOT, coord = resol
   releasePrepare = releaseOwnPrepareHolds, refresh = refreshOntoMain, rememberRefresh = recordRefreshed,
   refreshStatePath = refreshedStatePath,
   extensionSink = createExtendRoundsSinks({ readThread: (repo, pr) => readContext('grant-rounds', { repo, pr }), regate: runRedTeamGateForPr })['github.round-extension'],
-  readRecords, writeRecord, mutate, verify,
+  readRecords, writeRecord, mutate, verify, dequeue = dequeueSentBack,
+  now = () => new Date().toISOString(),
+  withHoldLock = async (input, fn) => {
+    const lockRoot = join(coord, 'operator-control-locks'), key = `${input.repo}#${input.pr}`;
+    const entry = makeLockEntry(`operator-hold:${randomUUID()}`, key, now(), process.pid);
+    if (!acquireLockDir(lockRoot, key, entry)) throw new Error('operator-hold lock busy; inspect the active operation or abandoned lock before retrying');
+    try { return await fn(); }
+    finally { if (!releaseLockDirIf(lockRoot, key, entry)) throw new Error('operator-hold lock release unconfirmed; inspect the PR and lock before retrying'); }
+  },
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), refreshVerifyBudgetMs = 30000,
 } = {}) {
   const actionPath = join(coord, 'operator-actions.jsonl');
@@ -208,7 +225,76 @@ export function createOperatorControlsSinks({ root = CONTROL_ROOT, coord = resol
     if (p.op === 'unpark') return p.input.item ? !after.holds.length && !after.failures.length : !after.labels.includes('review:human');
     return !after.failures.some(f => f.held && !f.completed) && !after.holds.some(isPrepareHold);
   });
-  return { [OPERATOR_CONTROL_EFFECT]: async p => {
+  const placeHold = async (p, existing) => {
+    const i = p.input;
+    let observed = null, phase = 'label', dequeued = false;
+    const labelState = () => !Array.isArray(observed?.labels) ? 'unknown'
+      : observed.labels.includes(OPERATOR_HOLD_LABEL) ? 'applied' : 'absent';
+    const read = async () => {
+      observed = await readContext('hold', i);
+      if (typeof observed.head !== 'string' || !/^[a-f\d]{40}$(?![\s\S])/i.test(observed.head) || !['OPEN', 'MERGED'].includes(observed.state) || !Array.isArray(observed.labels)
+        || observed.labels.some(l => typeof l !== 'string' || !l.trim()) || !Array.isArray(observed.comments)) throw new Error('PR state unreadable; inspect before retrying');
+      return observed;
+    };
+    const checkQueue = state => {
+      if (state.queueError || typeof state.inQueue !== 'boolean') throw new Error(`queue state unreadable: ${state.queueError ?? 'missing membership'}; inspect before retrying`);
+    };
+    const checkLabel = state => {
+      if (!state.labels.includes(OPERATOR_HOLD_LABEL) || state.labels.includes(READY_TO_MERGE_LABEL)) throw new Error('label edit failed or unconfirmed');
+      if (state.head !== p.record.details.head) throw new Error('head changed after labeling; label stands, inspect before retrying');
+    };
+    const record = async () => {
+      phase = 'record';
+      const live = await read();
+      checkLabel(live); checkQueue(live);
+      if (live.inQueue) throw new Error('still queued, may merge; inspect before retrying');
+      for (const r of p.records) if (!existing.some(old => old.key === r.key)) await putRecord(r);
+      return live;
+    };
+    try {
+      const before = await read(); checkQueue(before);
+      if (controlFingerprint('hold', before, i) !== p.fingerprint) throw new Error('state changed before label creation; re-run');
+      if (!before.labels.includes(OPERATOR_HOLD_LABEL)) {
+        runGh(['label', 'create', OPERATOR_HOLD_LABEL, '--repo', i.repo, '--force', '--color', 'B60205', '--description', 'Operator hold; only a person releases it']);
+      }
+      const latest = await read(); checkQueue(latest);
+      if (controlFingerprint('hold', latest, i) !== p.fingerprint) throw new Error('state changed before label edit; re-run');
+      if (!latest.labels.includes(OPERATOR_HOLD_LABEL) || latest.labels.includes(READY_TO_MERGE_LABEL)) {
+        const edit = ['pr', 'edit', String(i.pr), '--repo', i.repo];
+        edit.push('--add-label', OPERATOR_HOLD_LABEL);
+        if (latest.labels.includes(READY_TO_MERGE_LABEL)) edit.push('--remove-label', READY_TO_MERGE_LABEL);
+        runGh(edit);
+      }
+      const labeled = await read(); checkLabel(labeled);
+      phase = 'queue'; checkQueue(labeled);
+      if (labeled.state !== 'MERGED' && labeled.inQueue) {
+        const live = await read(); checkLabel(live); checkQueue(live);
+        if (live.state !== 'MERGED' && live.inQueue) {
+          try {
+            const result = await dequeue({ repo: i.repo, pr: i.pr, reason: 'operator hold',
+              exec: (command, args) => { if (command !== 'gh') throw new Error('hold dequeue: unsupported command'); return runGh(args); } });
+            if (typeof result?.dequeued !== 'boolean') throw new Error('dequeue result unreadable');
+            dequeued = result.dequeued;
+          } catch (error) {
+            const after = await read();
+            if (after.state !== 'MERGED') throw error;
+          }
+        }
+      }
+      const after = await read(); checkLabel(after); checkQueue(after);
+      if (after.inQueue) throw new Error('dequeue failed or unconfirmed; still queued, may merge; inspect the PR before retrying');
+      const final = await record();
+      return { ok: final.state !== 'MERGED', ...(final.state === 'MERGED' ? { outcome: 'refused' } : {}), action: 'apply', status: final.state === 'MERGED' ? 'merged-before-hold' : dequeued ? 'held-dequeued' : 'held', labelState: labelState(), keys: p.records.map(r => r.key) };
+    } catch (error) {
+      // A failed write may have landed. Inspect once, never infer absence from its exit status.
+      try { await read(); } catch { observed = null; }
+      const risk = phase === 'queue' ? '; still queued, may merge' : '';
+      const standing = labelState() === 'applied' ? '; label stands' : '';
+      return { ok: false, outcome: 'refused', action: 'refused', status: 'refused', labelState: labelState(),
+        reason: `${phase} failed: ${String(error?.message ?? error).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 500)}${risk}${standing}; inspect the PR before retrying` };
+    }
+  };
+  const execute = async p => {
     validateControlInput(p.op, p.input);
     if (p.input.preview || p.action === 'noop') return { action: 'noop', why: 'preview or nothing to do' };
     const before = await readContext(p.op, p.input), existing = await getRecords(p, before);
@@ -238,10 +324,13 @@ export function createOperatorControlsSinks({ root = CONTROL_ROOT, coord = resol
       claims: validated.claims.filter((_c, idx) => !existing.some(r => r.key === validated.records[idx].key)),
       records: validated.records.filter(r => !existing.some(old => old.key === r.key)),
     } : validated;
+    if (p.op === 'hold' && !mutate) return placeHold(effective, existing);
     await apply(p.op, effective);
     const after = await readContext(p.op, p.input);
     if (!await prove(effective, after)) throw new Error('could not verify operator mutation; no operator-action record written');
     for (const record of p.records) if (!existing.some(r => r.key === record.key)) await putRecord(record);
     return { action: 'apply', keys: p.records.map(r => r.key) };
-  } };
+  };
+  return { [OPERATOR_CONTROL_EFFECT]: p => p.op === 'hold' && !p.input.preview && p.action !== 'noop'
+    ? withHoldLock(p.input, () => execute(p)) : execute(p) };
 }

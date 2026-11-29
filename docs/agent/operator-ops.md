@@ -7,6 +7,7 @@ preview the suggested control before applying it. Every control is mutating;
 
 | Op | What it does | Wraps | Undo |
 | --- | --- | --- | --- |
+| `hold --pr=N` | Places the sticky person-only `hold:operator`, strips `ready-to-merge`, confirms dequeue if queued, and records attribution | Operator label edit, `dequeueSentBack`, operator-action sink | A person removes the label in GitHub (PR-HOLD-RELEASE follow-up) |
 | `unpark --item=X` | Clears a builder hold and failure/backoff record; refuses prepare holds | `releaseBuildDispatchHold`, `clearBuildFailure` | Daemon re-parks on next failure; re-hold now with `placeBuildDispatchHold` |
 | `unpark --pr=N` | Clears `review:human` subject to the existing ceremony refusals | `review-set-label.mjs --to=clear-human` | Restore human hold through review ceremony |
 | `retry-prepare --item=X` | Sets held uncompleted prepare failures to `held:false,retry:true`, releases only prepare holds | Prepare ledger atomic save path; `releaseOwnPrepareHolds` / `releaseBuildDispatchHold` | Daemon re-holds on next failure; restore prepare hold with `placeBuildDispatchHold` |
@@ -39,3 +40,23 @@ objects without fetching; a missing main object conservatively plans a refresh.
 Apply fetches main when that object is missing. If the PR head is not available in
 `--checkout`, the ancestry probe refuses rather than guessing.
 A prepare retry changes dispatch eligibility once; it does not promise success.
+
+From the moment GitHub records `hold:operator`, daemon code never removes it, and automated
+merge paths refuse it: drain enqueue and direct merge, and required `merge-gate` runs that
+read labels after placement. The orchestrator runs `hold --pr=N --actor=<registered operator>
+--channel=<where it was said> --reason="<operator’s words, verbatim>"`, previewing first;
+the operator does not run a command. A queued PR is held only after confirmed dequeue:
+`hold` dequeues immediately and the drain's next queued pass also dequeues (when
+`dequeueOnSendBack` is enabled, its default). A group that already passed may merge first;
+`hold` reports `merged-before-hold` in that case. Review verdicts may still be written and
+never clear this label; an accept survives release, so request `rearm` with release if
+another review is wanted (PR-HOLD-QUIET follows up quieting). Unreadable labels fail the
+required check closed; the drain defers. Release currently requires a person to remove
+the label in GitHub; the orchestrator does not use a raw `gh` removal. PR-HOLD-RELEASE
+will provide a release operation. Dispatched sessions with raw `gh` can remove the label;
+code cannot prevent that, though review and health sessions already deny `gh` wholesale.
+A person's edits in GitHub are outside this rule. Placement reports `held`,
+`held-dequeued`, `merged-before-hold`, or not-ok with the observed label state; a fully
+held, unqueued PR without `ready-to-merge` is a zero-write noop. If queue confirmation,
+recording, or the per-PR lock fails, inspect the PR and lock before retrying; never assume
+that a failed command means the hold label was not applied.

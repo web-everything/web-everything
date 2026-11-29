@@ -2599,6 +2599,7 @@ export function acceptanceCoversHead({
  * @returns {boolean} true iff this PR carries an un-cleared review-escalation label and must be refused
  */
 export function hasUnclearedReviewLabel(labels, { allowPending = false } = {}) {
+  if (hasReviewLabel(labels, OPERATOR_HOLD_LABEL)) return true;
   // #x9xqexm — A CO-PRESENT HOLD IS REFUSED EVEN NEXT TO `review:accepted`, and the ORDER of these tests is the
   // whole point. `review:accepted` used to short-circuit to `false` unconditionally, which was safe only because
   // the drain DELETED the accept whenever it re-parked. It no longer does (deleting a human's recorded clearance
@@ -2642,6 +2643,8 @@ export function hasUnclearedReviewLabel(labels, { allowPending = false } = {}) {
  * verdict CLI) derives the string from a single source and can never drift from it.
  */
 export const READY_TO_MERGE_LABEL = 'ready-to-merge';
+// Person-only hold: deliberately outside the automatically managed review-hold family.
+export const OPERATOR_HOLD_LABEL = 'hold:operator';
 
 /**
  * #2832 — the REVIEW-HOLD labels: applying ANY of them means "this PR is held, it may NOT merge". A held

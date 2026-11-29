@@ -45,6 +45,14 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/lib/__tests__/operator-hold-sticky.test.mjs',
+    scope: 'files',
+    why: 'operator hold references are confined to five approved runtime files; scan an injected source snapshot',
+    matches: f => /^(scripts|\.github)\//.test(f) && /\.(mjs|js|cjs|sh|py|ya?ml)$/.test(f)
+      && !skipped(f) && !f.includes('/soak/breaks/') && !/\.(test|spec)\./.test(f),
+    inputs: ['scripts/lib/__tests__/operator-hold-sticky.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
     scope: 'full',
     why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',

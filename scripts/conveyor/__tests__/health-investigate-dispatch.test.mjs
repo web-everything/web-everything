@@ -214,6 +214,7 @@ describe('health-investigate on the declared dispatch-lane operation', () => {
     for (const op of Object.keys(OPERATIONS)) {
       expect(HEALTH_INVESTIGATE_READ_OPERATIONS.includes(op) || NON_READ_OPERATIONS.includes(op), op).toBe(true);
     }
+    expect(NON_READ_OPERATIONS).toContain('hold');
     for (const op of HEALTH_INVESTIGATE_READ_OPERATIONS) expect(NON_READ_OPERATIONS).not.toContain(op);
   });
 

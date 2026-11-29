@@ -1,15 +1,17 @@
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { withRealRepo, withBareOrigin } from './helpers/real-repo.mjs';
 import { refreshOntoMain } from '../../conveyor/ci-red-recovery-watch.mjs';
 import { placeBuildDispatchHold } from '../../conveyor/build-dispatch-claim.mjs';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { REARM_COMMENT_MARKER } from '../../conveyor/rearm-review.mjs';
-import { CONTROL_OPS, planOperatorControl, buildOperatorActionComment, parseOperatorActions, operatorControlOperation } from '../operator-controls.mjs';
+import { CONTROL_OPS, planOperatorControl, buildOperatorActionComment, parseOperatorActions, operatorControlOperation, finishOperatorControl } from '../operator-controls.mjs';
 import { createOperatorControlsSinks, createOperatorControlsReader } from '../operator-controls-io.mjs';
 
 const input = { repo: 'web-everything/web-everything', pr: 7, actor: 'chalbert', channel: 'operator-session', reason: 'because <this>\nverbatim', kind: 'fix', n: 1 };
 const contexts = {
+  hold: { state: 'OPEN', labels: ['ready-to-merge', 'review:accepted'], head: 'a'.repeat(40), inQueue: false, comments: [] },
   unpark: { state: 'OPEN', labels: ['review:human'], head: 'a'.repeat(40), comments: [] },
   'retry-prepare': { holds: [{ meta: { reason: 'prepare-unstamped' } }], failures: [{ num: 7, held: true }] },
   rearm: { state: 'OPEN', labels: ['review:changes'], head: 'h', comments: [] },
@@ -41,16 +43,17 @@ describe('operator controls', () => {
     });
     it(`${name}: wrapped mutation, verification then durable record; changed state and duplicates`, async () => {
       const p = plan(name), events = [];
+      const holdIo = name === 'hold' ? holdPorts() : {};
       let state = contexts[name];
       const mutate = vi.fn(async (_name, passed) => { expect(passed).toEqual(p); events.push('mutation'); state = { ...state, verified: true }; });
       const verify = vi.fn(async () => { events.push('verify'); return true; });
       const writeRecord = vi.fn(async record => { events.push('record'); expect(p.records.map(r => r.key)).toContain(record.key); });
-      const sink = createOperatorControlsSinks({ readContext: () => state, mutate, verify, readRecords: () => [], writeRecord })['operator.control'];
+      const sink = createOperatorControlsSinks({ ...holdIo, readContext: () => state, mutate, verify, readRecords: () => [], writeRecord })['operator.control'];
       await sink(p);
       expect(events).toEqual(['mutation', 'verify', 'record']);
       state = { ...contexts[name], head: 'changed', holds: [{ meta: { reason: 'changed' } }], claims: [] };
       await expect(sink(p)).rejects.toThrow(/changed/);
-      const duplicate = createOperatorControlsSinks({ readContext: () => contexts[name], mutate, readRecords: () => p.records, writeRecord })['operator.control'];
+      const duplicate = createOperatorControlsSinks({ ...holdIo, readContext: () => contexts[name], mutate, readRecords: () => p.records, writeRecord })['operator.control'];
       expect(await duplicate(p)).toMatchObject({ action: 'noop' });
       expect(mutate).toHaveBeenCalledTimes(1);
     });
@@ -350,4 +353,172 @@ describe('rearm of a same-head no-verdict pause (review:pending)', () => {
     }), paused);
     await expect(f.sink(planPaused(paused))).rejects.toThrow(/could not verify/);
   });
+});
+
+
+const holdRoots = [];
+afterEach(() => { for (const root of holdRoots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+function holdPorts() {
+  const root = mkdtempSync(join(tmpdir(), 'operator-hold-'));
+  holdRoots.push(root);
+  return { root, coord: join(root, 'coord'), now: () => '2026-11-29T18:00:00Z', withHoldLock: async (_input, fn) => fn() };
+}
+function holdFixture(options = {}) {
+  let state = { ...structuredClone(contexts.hold), now: '2026-11-29T18:00:00Z', ...options.initial };
+  const calls = [], records = [];
+  let locked = false;
+  const readContext = vi.fn(() => { options.onRead?.(state, calls); return structuredClone(state); });
+  const runGh = vi.fn(argv => {
+    expect(locked).toBe(true);
+    calls.push(argv);
+    options.onCall?.(argv, state);
+    if (argv[0] === 'label') { if (options.createFails) throw Error('create failed'); return ''; }
+    if (argv[0] === 'pr' && argv[1] === 'edit') {
+      if (options.editFails) throw Error('edit failed');
+      if (!options.editUnconfirmed) state.labels = [...state.labels.filter(l => l !== 'ready-to-merge'), 'hold:operator'];
+      return '';
+    }
+    throw Error(`unexpected gh: ${argv}`);
+  });
+  const dequeue = vi.fn(async () => {
+    expect(locked).toBe(true);
+    expect(state.labels).toContain('hold:operator');
+    if (options.merged) { state.state = 'MERGED'; state.inQueue = false; throw Error('already merged'); }
+    if (options.dequeueFails) throw Error('dequeue refused');
+    if (!options.dequeueUnconfirmed) state.inQueue = false;
+    return { dequeued: true };
+  });
+  const writeRecord = vi.fn(r => {
+    expect(locked).toBe(true);
+    if (options.recordFails) throw Error('comment failed');
+    records.push(r);
+    state.comments.push({ body: buildOperatorActionComment(r), author: { login: 'chalbert' } });
+  });
+  const ports = holdPorts();
+  const sinks = createOperatorControlsSinks({ ...ports, readContext, runGh, dequeue, writeRecord,
+    readRecords: (_p, s) => parseOperatorActions(s.comments),
+    withHoldLock: async (_input, fn) => { expect(locked).toBe(false); locked = true; try { return await fn(); } finally { locked = false; } },
+  });
+  return { run: () => sinks['operator.control'](planOperatorControl('hold', state, input)),
+    sink: sinks['operator.control'], state, calls, dequeue, writeRecord, readContext, records };
+}
+describe('sticky operator hold control', () => {
+  it('places and verifies the label, removes only ready, and records verbatim attribution once', async () => {
+    const f = holdFixture({ initial: { labels: ['ready-to-merge', 'review:accepted', 'review:human', 'other'] } });
+    expect(await f.run()).toMatchObject({ ok: true, status: 'held', labelState: 'applied' });
+    expect(f.calls[0]).toEqual(expect.arrayContaining(['label', 'create', 'hold:operator', '--force']));
+    expect(f.calls[1]).toEqual(['pr', 'edit', '7', '--repo', input.repo, '--add-label', 'hold:operator', '--remove-label', 'ready-to-merge']);
+    expect(f.state.labels).toEqual(['review:accepted', 'review:human', 'other', 'hold:operator']);
+    expect(f.records).toHaveLength(1);
+    expect(f.records[0]).toMatchObject({ op: 'hold', reason: input.reason, actor: input.actor });
+    expect(parseOperatorActions(f.state.comments)).toEqual(f.records);
+    expect(await f.run()).toMatchObject({ action: 'noop' });
+    expect(f.calls).toHaveLength(2);
+    expect(f.records).toHaveLength(1);
+  });
+  it('preview and an already standing hold make zero writes', async () => {
+    const f = holdFixture();
+    await f.sink(planOperatorControl('hold', f.state, { ...input, preview: true }));
+    expect(f.calls).toEqual([]);
+    const held = holdFixture({ initial: { labels: ['hold:operator'] } });
+    expect(await held.run()).toMatchObject({ action: 'noop' });
+    expect(held.calls).toEqual([]);
+    expect(held.writeRecord).not.toHaveBeenCalled();
+  });
+  it('dequeues a queued held PR and confirms before recording', async () => {
+    const f = holdFixture({ initial: { inQueue: true } });
+    expect(await f.run()).toMatchObject({ ok: true, status: 'held-dequeued', labelState: 'applied' });
+    expect(f.dequeue).toHaveBeenCalledOnce();
+    expect(f.dequeue).toHaveBeenCalledWith(expect.objectContaining({ repo: input.repo, pr: 7, reason: 'operator hold' }));
+    expect(f.state.inQueue).toBe(false);
+    expect(f.records).toHaveLength(1);
+  });
+  it.each(['createFails', 'editFails', 'editUnconfirmed'])('refuses %s without dequeue or record, reporting label state', async key => {
+    const f = holdFixture({ [key]: true, initial: { inQueue: true } });
+    expect(await f.run()).toMatchObject({ ok: false, labelState: 'absent', reason: expect.stringMatching(/label/) });
+    expect(f.dequeue).not.toHaveBeenCalled();
+    expect(f.writeRecord).not.toHaveBeenCalled();
+  });
+  it.each(['dequeueFails', 'dequeueUnconfirmed'])('refuses %s and names the still-queued risk', async key => {
+    const f = holdFixture({ [key]: true, initial: { inQueue: true } });
+    expect(await f.run()).toMatchObject({ ok: false, labelState: 'applied', reason: expect.stringMatching(/still queued, may merge/) });
+    expect(f.writeRecord).not.toHaveBeenCalled();
+  });
+  it('reports merged-before-hold when a group merged before dequeue', async () => {
+    const f = holdFixture({ merged: true, initial: { inQueue: true } });
+    expect(await f.run()).toMatchObject({ ok: false, status: 'merged-before-hold', labelState: 'applied' });
+    expect(f.records).toHaveLength(1);
+  });
+  it('reports the applied label when queue state becomes unreadable after labeling', async () => {
+    const f = holdFixture({ onCall: (args, state) => { if (args[1] === 'edit') { state.inQueue = null; state.queueError = 'unreadable'; } } });
+    expect(await f.run()).toMatchObject({ ok: false, labelState: 'applied', reason: expect.stringMatching(/queue.*unreadable/) });
+    expect(f.dequeue).not.toHaveBeenCalled();
+    expect(f.records).toHaveLength(0);
+  });
+  it('a failed action record says the verified hold label stands', async () => {
+    const f = holdFixture({ recordFails: true });
+    expect(await f.run()).toMatchObject({ ok: false, labelState: 'applied', reason: expect.stringMatching(/record.*label stands/) });
+    expect(f.state.labels).toContain('hold:operator');
+  });
+  it('refuses unknown queue evidence, malformed labels, and non-operator attribution before any write', () => {
+    for (const bad of [{ inQueue: undefined }, { queueError: 'timeout' }, { labels: [null] }, { labels: null }, { head: '' }, { head: 17 }, { head: {} }, { head: 'a'.repeat(41) }, { comments: null }]) {
+      expect(() => planOperatorControl('hold', { ...contexts.hold, ...bad }, input)).toThrow();
+    }
+    expect(() => planOperatorControl('hold', contexts.hold, { ...input, actor: 'bot' })).toThrow(/operator/);
+  });
+  it('fingerprints queue membership and refuses stale plans inside the lock', async () => {
+    const f = holdFixture(), p = planOperatorControl('hold', f.state, input);
+    f.state.inQueue = true;
+    await expect(f.sink(p)).rejects.toThrow(/changed/);
+    expect(f.calls).toEqual([]);
+  });
+  it('rechecks head, labels and comments immediately before label edit and stops on drift', async () => {
+    const f = holdFixture({ onCall: (args, state) => { if (args[0] === 'label') state.head = 'b'.repeat(40); } });
+    expect(await f.run()).toMatchObject({ ok: false, reason: expect.stringMatching(/changed/), labelState: 'absent' });
+    expect(f.calls).toHaveLength(1);
+  });
+  it('reads hold queue membership through injected gh and retains labels on a queue read failure', () => {
+    const ports = holdPorts(), runGh = vi.fn(args => {
+      if (args[0] === 'pr') return JSON.stringify({ state: 'OPEN', labels: [{ name: 'hold:operator' }], headRefOid: 'a'.repeat(40) });
+      throw Error('queue unavailable');
+    });
+    const reader = createOperatorControlsReader({ ...ports, runGh, readComments: () => [], runGit: () => { throw Error('unexpected git'); } });
+    expect(reader('hold', input)).toMatchObject({ labels: ['hold:operator'], queueError: expect.stringContaining('queue unavailable') });
+  });
+});
+
+
+it('hold lock refuses concurrent writers with an inspection fallback, then releases after completion', async () => {
+  const { withHoldLock: _injected, ...ports } = holdPorts();
+  let release, started;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const active = new Promise(resolve => { started = resolve; });
+  const mutate = vi.fn(async () => { started(); await blocked; });
+  const sink = createOperatorControlsSinks({ ...ports, readContext: () => structuredClone(contexts.hold),
+    readRecords: () => [], writeRecord: () => {}, mutate, verify: () => true })['operator.control'];
+  const p = planOperatorControl('hold', { ...contexts.hold, now: '2026-11-29T18:00:00Z' }, input);
+  const first = sink(p);
+  await active;
+  await expect(sink(p)).rejects.toThrow(/lock busy; inspect/);
+  expect(mutate).toHaveBeenCalledOnce();
+  release(); await first;
+  await sink(p);
+  expect(mutate).toHaveBeenCalledTimes(2);
+});
+
+
+it('hold CLI reports the verified effect and exits not-ok on refusal, including JSON output', () => {
+  for (const json of [false, true]) {
+    const result = { ok: false, status: 'refused', labelState: 'applied', reason: 'record failed; label stands' };
+    const finished = finishOperatorControl({ run: { verdict: { op: 'hold' }, effects: [{ type: 'operator.control', status: 'applied', result }] }, code: 0, lines: [], json });
+    expect(finished.code).toBe(1);
+    expect(JSON.parse(finished.lines.at(-1))).toMatchObject({ result });
+  }
+});
+
+it('hold CLI emits one JSON document retaining the runner receipt and the verified result', () => {
+  const result = { ok: true, status: 'held', labelState: 'applied' };
+  const finished = finishOperatorControl({ run: { verdict: { op: 'hold' }, effects: [{ type: 'operator.control', status: 'applied', result }] },
+    code: 0, lines: [JSON.stringify({ runId: 'fixture-run', stopped: 'complete' })], json: true });
+  expect(JSON.parse(finished.lines.join('\n'))).toMatchObject({ runId: 'fixture-run', result });
 });

@@ -210,6 +210,7 @@ describe('runner freshness policy', () => {
         "grant-rounds",
         "health-respond",
         "heavy-queue",
+        "hold",
         "host-capacity",
         "item-activity",
         "judge-sweep-facts",

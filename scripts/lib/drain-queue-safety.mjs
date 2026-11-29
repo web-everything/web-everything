@@ -1,3 +1,4 @@
+import { OPERATOR_HOLD_LABEL } from './review-escalation.mjs';
 /** Queue admission and removal share this policy and head-bound red-team evidence. */
 import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
@@ -1313,7 +1314,7 @@ export function redTeamLabelHoldReason(labels) {
 
 export function sendBackReason(labels) {
   const names = queueLabels(labels);
-  const hold = ['review:changes', 'review:human', 'review:pending', 'red-team:blocked'].find(l => names.includes(l));
+  const hold = [OPERATOR_HOLD_LABEL, 'review:changes', 'review:human', 'review:pending', 'red-team:blocked'].find(l => names.includes(l));
   return hold ? `state is ${hold}` : !names.includes('ready-to-merge') ? 'ready-to-merge was removed' : null;
 }
 

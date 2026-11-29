@@ -1074,6 +1074,7 @@ describe('later hold channels — free text and formal reviews (pure)', () => {
     // Only the REFRESH note is exempt (PR #6713 review): every other trusted-author control note (unpark, rearm, grant-rounds, ...)
     // still counts as a later comment and holds, as it did before this exemption existed.
     it('a trusted-author control note whose op is not "refresh" is NOT a known machine shape (holds)', () => {
+      expect(CONTROL_OPS).toContain('hold');
       const others = CONTROL_OPS.filter(op => op !== 'refresh');
       expect(others.length).toBeGreaterThan(0);
       for (const op of others) {

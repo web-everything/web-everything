@@ -10,8 +10,9 @@ import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } from '../lib/constellation-repo
 import { previousCiFailurePending } from '../conveyor/await-verify.mjs';
 import { AWAIT_VERIFY_LIMITS } from '../conveyor/await-verify-pass.mjs';
 import { buildOperatorActionComment } from './operator-action-shape.mjs';
+import { OPERATOR_HOLD_LABEL, READY_TO_MERGE_LABEL } from '../lib/review-escalation.mjs';
 
-export const CONTROL_OPS = Object.freeze(['unpark', 'retry-prepare', 'rearm', 'refresh', 'grant-rounds', 'clear-claim', 'ci-heal-reset']);
+export const CONTROL_OPS = Object.freeze(['hold', 'unpark', 'retry-prepare', 'rearm', 'refresh', 'grant-rounds', 'clear-claim', 'ci-heal-reset']);
 export const MAX_OPERATOR_RESETS = 2;
 export const OPERATOR_CONTROL_EFFECT = 'operator.control';
 export function validateOperatorAttribution({ actor, channel, reason }) {
@@ -37,6 +38,7 @@ export function controlFingerprint(name, read, input) {
   if (name === 'clear-claim') return stateDigest(read.claims ?? []);
   if (name === 'ci-heal-reset') return stateDigest({ head: read.head, awaitVerify: read.awaitVerify });
   return stateDigest({ head: read.head, state: read.state, labels: [...(read.labels ?? [])].sort(),
+    ...(name === 'hold' ? { inQueue: read.inQueue, queueError: read.queueError, comments: read.comments } : {}),
     ...(name === 'rearm' && read.sameHeadHold ? { sameHeadHold: [read.sameHeadHold.kind, read.sameHeadHold.head] } : {}),
     ...(name === 'refresh' ? { main: read.main, containsMain: read.containsMain, crossRepo: read.crossRepo, headRef: read.headRef, requiredCheck: read.requiredCheck } : {}),
     ...(name === 'grant-rounds' ? { granted: countGrantedRoundExtensions(read.comments, input) } : {}) });
@@ -60,7 +62,18 @@ export function planOperatorControl(name, read, input) {
   validateControlInput(name, input);
   const attribution = validateOperatorAttribution(input), target = input.item ? `item:${input.item}` : input.file ? `file:${input.file}` : `pr:${input.pr}`;
   let why = '', steps = [], undo = '', extension, resets, wake = false;
-  if (name === 'unpark') {
+  if (name === 'hold') {
+    if (typeof read.head !== 'string' || !/^[a-f\d]{40}$(?![\s\S])/i.test(read.head) || !['OPEN', 'MERGED'].includes(read.state) || !Array.isArray(read.labels)
+      || read.labels.some(l => typeof l !== 'string' || !l.trim()) || !Array.isArray(read.comments)) throw new Error('hold: PR head, state, labels or comments unreadable');
+    if (read.queueError || typeof read.inQueue !== 'boolean') throw new Error(`hold: queue state unreadable: ${read.queueError ?? 'missing membership'}; inspect the PR before retrying`);
+    undo = 'a person removes the label in GitHub; PR-HOLD-RELEASE will provide a sanctioned release operation';
+    if (read.state === 'MERGED') why = 'merged-before-hold';
+    else if (read.labels.includes(OPERATOR_HOLD_LABEL) && !read.labels.includes(READY_TO_MERGE_LABEL) && !read.inQueue) why = 'operator hold already standing and not queued';
+    else {
+      steps.push(`ensure ${OPERATOR_HOLD_LABEL}; add it and strip ${READY_TO_MERGE_LABEL}; re-read and verify both`);
+      if (read.inQueue) steps.push('dequeueSentBack with reason operator hold; confirm isInMergeQueue=false');
+    }
+  } else if (name === 'unpark') {
     undo = input.item ? 'the daemon re-parks on the next failure; to re-hold now: placeBuildDispatchHold' : 'restore review:human through the review ceremony';
     if (input.item) {
       if ((read.holds ?? []).some(isPrepareHold)) throw new Error('prepare hold: use retry-prepare');
@@ -129,6 +142,7 @@ export function planOperatorControl(name, read, input) {
   const planKey = digest => `${digest}@${read.now}`;
   const record = { version: 1, op: name, repo: input.repo, ...(input.pr ? { pr: input.pr } : {}), ...(input.item ? { item: input.item } : {}),
     ...attribution, at: read.now, key: `${name}:${input.repo}:${target}:${planKey(fingerprint)}`, details: { undo, ...(['grant-rounds', 'clear-claim'].includes(name) ? { kind: input.kind ?? 'fix' } : {}), ...(name === 'grant-rounds' ? { n: input.n ?? 1 } : {}), ...(name === 'refresh' ? { previousHead: read.head, headRef: read.headRef, main: read.main } : {}), ...(input.file ? { file: input.file } : {}) } };
+  if (name === 'hold') record.details = { ...record.details, head: read.head, inQueue: read.inQueue };
   if (name === 'ci-heal-reset') record.details = { ...record.details, pr: input.pr, head: read.head,
     previousResumeFailures: resets[0]?.record.resumeFailures,
     records: resets.map(({ key, record: r }) => ({ key, head: r.sha, previousResumeFailures: r.resumeFailures })) };
@@ -156,5 +170,15 @@ export function operatorControlOperation(name, { readContext } = {}) {
 }
 
 export function finishOperatorControl({ run, code, lines, json }) {
+  if (run?.verdict?.op === 'hold') {
+    const effect = run.effects?.find(e => e.type === OPERATOR_CONTROL_EFFECT);
+    const result = effect?.result;
+    if (result) return { code: result.ok === false ? 1 : code, lines: json
+      ? [JSON.stringify({ ...(lines.length ? JSON.parse(lines.join('\n')) : {}), result })]
+      : [...lines, JSON.stringify({ ...run.verdict, result })] };
+    if (run.verdict.why === 'merged-before-hold') return { code: 1, lines: json
+      ? [JSON.stringify({ ...(lines.length ? JSON.parse(lines.join('\n')) : {}), status: 'merged-before-hold' })]
+      : [...lines, JSON.stringify({ ...run.verdict, status: 'merged-before-hold' })] };
+  }
   return { code, lines: json || !run?.verdict ? lines : [...lines, JSON.stringify(run.verdict, null, 2)] };
 }

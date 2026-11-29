@@ -27,7 +27,7 @@ import {
   hasNonEmptyBody, scanTestTampering, decideLedgerGate, DEFAULT_REVIEW_AUTHORITY,
 } from './pr-merge-gate.mjs';
 import {
-  REVIEW_LABELS, hasReviewLabel, hasUnclearedReviewLabel, decideReviewGate, scoreEscalation,
+  REVIEW_LABELS, OPERATOR_HOLD_LABEL, hasReviewLabel, hasUnclearedReviewLabel, decideReviewGate, scoreEscalation,
   shouldReparkForTestTampering,
 } from './review-escalation.mjs';
 import { emptyBaselineState, recordBaseline, getBaseline, diffBaseline } from './review-baseline-state.mjs';
@@ -151,8 +151,14 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
     && String(clearanceCarry.toSha || '').toLowerCase() === String(pinnedSha).toLowerCase()
     && String(clearanceCarry.toSha || '').toLowerCase() === String(facts.acceptance?.headSha || '').toLowerCase();
   const acceptance = carried ? { ...facts.acceptance, humanClearedSha: pinnedSha } : facts.acceptance;
-  const pr = facts.pr;
-  const labels = pr.labels || [];
+  const observedLabels = facts.pr.labels;
+  const labelsReadable = Array.isArray(observedLabels) && observedLabels.every(label => {
+    const name = typeof label === 'string' ? label : label?.name;
+    return typeof name === 'string' && name.trim().length > 0;
+  });
+  // Downstream classification may assume an array; keep its input safe while the gate explicitly refuses unknown evidence.
+  const pr = labelsReadable ? facts.pr : { ...facts.pr, labels: [] };
+  const labels = pr.labels;
   const queued = asQueuedPr(pr, requiredCheck);
 
   // candidate-label — the drain's candidate set is --label=ready-to-merge.
@@ -167,7 +173,9 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
   set('codeql', codeql ? 'hold' : 'pass', codeql ? 'CodeQL check failed' : 'no failed CodeQL run');
   set('non-empty-body', hasNonEmptyBody(pr.body) ? 'pass' : 'hold', hasNonEmptyBody(pr.body) ? 'body present' : 'empty/whitespace description');
   const uncleared = hasUnclearedReviewLabel(labels, { allowPending: false });
-  set('review-hold-labels', uncleared ? 'hold' : 'pass', uncleared ? 'unsatisfied review hold label without review:accepted' : 'no uncleared review hold');
+  if (!labelsReadable) set('review-hold-labels', 'fail-closed', 'PR labels unreadable or malformed; inspect the live labels before retrying');
+  else if (hasReviewLabel(labels, OPERATOR_HOLD_LABEL)) set('review-hold-labels', 'hold', 'operator-hold: person must release the hold in GitHub');
+  else set('review-hold-labels', uncleared ? 'hold' : 'pass', uncleared ? 'unsatisfied review hold label without review:accepted' : 'no uncleared review hold');
   const cls = classifyPr(queued, { requiredCheck, allowPendingReview: false, defaultBranch: facts.defaultBranch || null, blockOnCodeQL });
   if (cls.decision !== 'merge') {
     const blocked = [...out.values()].some((x) => BLOCKING.has(x.status));
@@ -307,6 +315,7 @@ function finish(num, out, policy, mergeEvent) {
   const drainMerges = mergeEvent === 'pull_request' && policy?.strategy === 'drain-direct';
   const results = DRAIN_GATES.map((g) => {
     const res = out.get(g.id) || r(g.id, 'fail-closed', 'not evaluated');
+    if (g.id === 'review-hold-labels' && (res.status === 'fail-closed' || res.reason.startsWith('operator-hold:'))) return res;
     if (g.where === 'merge-gate' && drainMerges && placementOf(policy, g.id) === 'drain') {
       return r(g.id, 'skipped-by-policy', `placement drain (drain-direct merges): ${res.reason}`);
     }
