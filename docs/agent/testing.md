@@ -688,7 +688,22 @@ can destroy retained pipes. An exit-only fixture leaves the completion promise p
 `WE_RED_TEAM_STATUS_LABELS` as the environment override; effective value and source are logged.
 The existing label provider provisions the known metadata and writes the mutually exclusive
 `red-team:pending`, `red-team:clear`, and `red-team:blocked` labels. They describe scheduling
-and the recorded disposition on the live head, never grant clearance. The conveyor's existing
+and the recorded disposition on the live head, never grant clearance.
+`red-team:pending` blocks merge and never blocks a fix LAUNCH for the closed route set
+E1-E5, or for the separate pre-existing stale-base exception (`repair.staleBase`, unchanged);
+every other route stays held. E5 is a joined CI-plus-review repair with a valid `joinedInputs`
+object (non-null, non-array, lowercase 40-hex `head`, array `ciFailures`, nonempty array
+`reviewFindings`), no repair mode, conflict, MQ recovery or open operator send-back, and no
+excluded route (takeover, scopeBloat, restack, rulingNotAddressed, blockRuledReferrals,
+operatorSendBack). Its joined, planned and live heads must match; planned and live labels
+must carry `review:changes`; live labels must carry none of `review:accepted`,
+`red-team:blocked` or `merge-status:conflicting`; the live PR must be MERGEABLE on `main`.
+Presence of malformed `joinedInputs`, including explicit falsy values, refuses E5 without
+falling through to E3. Independent human and mechanical holds still apply. The exemption
+is evaluated at launch only and grants nothing at the merge gate or any push-side check.
+Concurrent red-team execution on the old head remains an accepted compute cost: landing
+requires a valid result on the new head.
+The conveyor's existing
 label sweep removes stale head labels and repairs missed status writes. Re-arm removes merge
 readiness and stale status labels atomically; missing-only re-arm preserves readiness only
 when a trusted acceptance marker still names the unchanged live head.
@@ -4695,6 +4710,9 @@ sibling-repo PRs work. WEAKENED requires a `ruledWeakened` waiver matching ref, 
 exactly, from the same layers `prototype-load` reads: those settings, platform preferences, or the
 operator ops store (`ruled-weakened-add`). Another head cannot supply the audit.
 
+The card filer accepts only `ok === true`, `code === 0`, first verdict line `NOT WEAKENED`, and no
+subsequent bare `WEAKENED`; stderr does not affect admission.
+
 ## Bounded red-team probe fairness
 
 `scripts/lib/__tests__/red-team-dispatch-queue.test.mjs` pins a default of six probes per
@@ -6417,6 +6435,21 @@ reservation or post while a non-excluded PR receives an answer.
 Verify gates execute explicit sorted test files, including complete graph selections. Graph failures,
 empty lists and oversized argv use changed tests plus direct importers clipped to `relatedMaxTests`,
 then the named `alwaysRunTests` suites. An empty union skips the test half; never emit unfiltered Vitest.
+`WE_VERIFY_ALWAYS_RUN_TESTS` unset, empty (`''`), or whitespace-only inherits the configured
+guards and their provenance. It cannot disable guards. To deliberately disable the named
+guard suites, set `"alwaysRunTests": []` in the verifier's tool settings file
+(`scripts/verify-settings.json` in the checkout running verify-lane, not the target cwd).
+Fixtures should pass a fixture-local settings file to `loadVerifySettingsFile` rather than
+relying on an empty env override. This disables only named guards; selected tests still run.
+A nonblank env override must be a valid comma-separated list of test paths. Empty entries,
+including a trailing comma (`a.test.mjs,`), reject the entire override and retain configured guards.
+
+For a PR changing a `WE_VERIFY_*` default or env normalization, the test-plan checklist must
+include a repository-wide reference search (for example `rg 'WE_VERIFY_ALWAYS_RUN_TESTS'`)
+across tests, scripts and docs. Include every test that sets the affected variable in the
+verified set, even when it does not import the resolver directly; record the search and
+selected test files in the PR evidence.
+
 Explicit related gates share the selector; `--gate-uncapped` is an audited exemption.
 A related gate stamped by an older dispatcher (`--run --passWithNoTests --testTimeout=N --hookTimeout=N`)
 converts to a capped gate keeping its stamped timeouts; any other unknown option is still refused.
