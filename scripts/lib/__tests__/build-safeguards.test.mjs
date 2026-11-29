@@ -17,7 +17,44 @@ import { renderWorkerBrief } from '../../worker-brief.mjs';
 
 const resolve = options => resolveBuildPolicy({ env: {}, tool: {}, platform: {}, ...options });
 
+// A separate worker invocation supplies command evidence; builder fixtures keep their own streams.
+function preflightChild(argv) {
+  if (!argv[argv.indexOf('-o') + 1]?.includes('codex-sandbox-preflight-')) return null;
+  const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
+  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  child.stdin = { on() {}, end() { queueMicrotask(() => {
+    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupErrors: [] };
+    const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight' };
+    const events = [{ type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' },
+      { type: 'item.started', item: { ...item, status: 'in_progress' } },
+      { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } },
+      { type: 'turn.completed' }];
+    child.stderr.emit('data', Buffer.from('Reading prompt from stdin...\n'));
+    child.stdout.emit('data', Buffer.from(events.map(event => JSON.stringify(event)).join('\n') + '\n'));
+    child.emit('close', 0);
+  }); } }; child.kill = () => {};
+  return child;
+}
+
 describe('build safeguards policy and briefs', () => {
+  it.each([
+    [{}, 'warn', 'standard'],
+    [{ platform: { sandboxPreflight: 'enforce' } }, 'enforce', 'platform'],
+    [{ platform: { sandboxPreflight: 'enforce' }, tool: { sandboxPreflight: 'warn' } }, 'warn', 'tool'],
+    [{ tool: { sandboxPreflight: 'warn' }, env: { WE_BUILD_SANDBOX_PREFLIGHT: 'enforce' } }, 'enforce', 'env'],
+    [{ env: { WE_BUILD_SANDBOX_PREFLIGHT: 'invalid' } }, 'warn', 'standard'],
+    [{ env: { WE_BUILD_SANDBOX_PREFLIGHT: ' enforce ' } }, 'enforce', 'env'],
+    ...['', ' ', 'invalid'].flatMap(value => [
+      [{ platform: { sandboxPreflight: value } }, 'warn', 'standard'],
+      [{ platform: { sandboxPreflight: 'enforce' }, tool: { sandboxPreflight: value } }, 'enforce', 'platform'],
+      [{ tool: { sandboxPreflight: 'enforce' }, env: { WE_BUILD_SANDBOX_PREFLIGHT: value } }, 'enforce', 'tool'],
+    ]),
+  ])('sandbox preflight policy cascade and provenance: %j', (options, value, source) => {
+    const log = vi.fn(); const policy = resolve({ ...options, log });
+    expect(policy.sandboxPreflight).toBe(value);
+    expect(policy.sources.sandboxPreflight).toBe(source);
+    expect(log.mock.calls[0][0]).toContain(`sandboxPreflight="${value}" (${source})`);
+  });
   it('defaults ON with provenance and embeds the living checklist in both composers', () => {
     const log = vi.fn();
     const policy = resolve({ log });
@@ -373,6 +410,8 @@ describe('Codex completion wiring', () => {
     const dir = mkdtempSync(join(tmpdir(), 'build-self-review-'));
     mkdirSync(join(dir, 'scripts'));
     writeFileSync(join(dir, 'scripts', 'verify-lane.mjs'), '');
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     const spawns = [];
     const execFn = vi.fn((bin, args) => {
       if (args.includes('--absolute-git-dir')) return join(dir, '.git');
@@ -381,6 +420,7 @@ describe('Codex completion wiring', () => {
       return '';
     });
     const spawnFn = (cli, argv) => {
+      const probe = preflightChild(argv); if (probe) return probe;
       spawns.push(argv);
       const turn = spawns.length;
       const child = new EventEmitter();
@@ -431,6 +471,8 @@ describe('Codex completion wiring', () => {
     const dir = mkdtempSync(join(tmpdir(), 'build-self-review-fail-'));
     mkdirSync(join(dir, 'scripts'));
     writeFileSync(join(dir, 'scripts', 'verify-lane.mjs'), '');
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     let gates = 0;
     const execFn = vi.fn((bin, args) => {
       if (args.includes('--absolute-git-dir')) return join(dir, '.git');
@@ -441,6 +483,7 @@ describe('Codex completion wiring', () => {
     });
     const spawns = [];
     const spawnFn = (cli, argv) => {
+      const probe = preflightChild(argv); if (probe) return probe;
       spawns.push(argv);
       const repair = spawns.length > 1;
       const child = new EventEmitter();
@@ -470,6 +513,7 @@ describe('Codex completion wiring', () => {
 
   // A fake `codex exec`: every turn writes its final message and one thread id, then exits 0.
   const fakeCodex = spawns => (cli, argv) => {
+    const probe = preflightChild(argv); if (probe) return probe;
     spawns.push(argv);
     const child = new EventEmitter();
     child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
@@ -497,6 +541,8 @@ describe('Codex completion wiring', () => {
     const dir = mkdtempSync(join(tmpdir(), 'build-gate-default-'));
     mkdirSync(join(dir, 'scripts'));
     writeFileSync(join(dir, 'scripts', 'verify-lane.mjs'), '');
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     const env = isolated(extra);
     for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
     const execFn = fakeGit(dir);

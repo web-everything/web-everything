@@ -4767,6 +4767,44 @@ item, [Wire the dispatch already-done ground-truth check into `we:scripts/operat
 
 ### A capacity-aware admission queue caps concurrent heavy commands across dispatched lanes — distinct from lane leasing {#heavy-command-admission-queue}
 
+**Sandbox rename diagnosis (2026-11-28, slice 1).** Before an initial sandboxed fix worker and
+before every resumed self-review repair, the launcher runs a separate preflight Codex worker
+with the same checkout, environment, sandbox mode and effective writable roots. Review mode skips
+this write probe. The fixed command is `node scripts/readiness/heavy-admission.mjs sandbox-preflight`;
+an agent message alone is never execution evidence. Each probe has independent log and final-message
+files and a deadline of the smaller of a positive worker timeout and 30 seconds (zero uses 30 seconds).
+Only one completed exact command invocation with exit zero, strict protocol-v1 JSON for the launcher's
+absolute admission root, and a successful uninterrupted worker establishes
+success. Unknown, malformed, duplicate, incomplete or inconsistent evidence fails closed with
+`heavy-queue-sandbox-unwritable`; operation and OS code are retained when available. Inspect the probe
+log and sandbox grants before retrying. During rollout, `build.sandboxPreflight` defaults to `warn`:
+failed evidence remains a failed probe, recorded in `sandboxPreflights` and logged, while the builder
+continues. Setting `enforce` refuses before the builder or verification gate starts. The setting resolves
+standard → platform → tool (`scripts/settings/build.json`) → environment
+(`WE_BUILD_SANDBOX_PREFLIGHT=warn|enforce`) and logs value and provenance. Missing target probe scripts fail preflight even with `--gate=none`; review skips probing.
+The exact command may be bare or single-quoted through `/bin/zsh -lc` or `/bin/bash -lc`.
+Output may contain one leading tools-root `running` banner for the heavy-admission entry;
+all remaining output must be the single protocol JSON result. Other diagnostics fail closed.
+Protocol v1 has exactly `version`, `root`, `success`, `operation`, `code` and `cleanupErrors`.
+Codes are OS strings or null; cleanup errors retain both owned removals in source then destination
+order. Cleanup alone reports operation `remove` and the first cleanup error code. Unknown fields
+are invalid. Each worker gets the smaller of a positive requested timeout and 30 seconds, or
+30 seconds for timeout zero; termination and pipe draining may add `closeGraceMs` once.
+Enforcement will be enabled in a follow-up after this slice merges.
+
+The probe creates the root recursively and reserves random source and sibling-container directories
+with exclusive mkdir. It retries collisions without modifying pre-existing entries or symlinks, renames
+the owned source into an absent private child of the owned container, and removes only owned entries.
+Primary and cleanup failures remain separate. No live slot is selected or mutated. This diagnoses
+parent creation and cross-directory rename authority using disposable entries; it does not reproduce
+the precise direct-to-sibling stale-reclamation rename. Success is point-in-time evidence, never a
+guarantee of later access. Existing production grants can fail this test even when queue slots are free.
+
+Owned-slot cleanup, verified-publication handoff and any change to commit/push ordering remain deferred
+pending separately scoped lifecycle and verifier contracts. This slice changes no sandbox grants,
+capacity, leases, timeouts of admission, queue protocol, supervisor or writer exclusion. Pre-admission
+EPERM remains an admission failure; no verification verdict or safe-publication guarantee follows.
+
 **Ratified 2026-09-02** — per the operator's explicit in-conversation instruction to ratify this card,
 delegated to the driving session's own call (epic #3383's own standing kanban-style doctrine); all three forks
 plus the two supported-by-default items accepted as the prepared card's own bold defaults, no alternative
