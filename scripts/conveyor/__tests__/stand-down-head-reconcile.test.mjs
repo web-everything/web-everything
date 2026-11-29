@@ -60,7 +60,16 @@ describe('stand-downs belong to their head (#5195)', () => {
     const exec = vi.fn((_f, args) => JSON.stringify(args[0] === 'api' ? { sha: head, committer: { date: '2026-10-15T13:00:00Z' } } : { headRefOid: head }));
     dispatches(enrichStandDownHeadChange(snapshot, { repo: 'o/n', exec }));
     expect(exec.mock.calls[0][1]).toEqual(['api', `repos/o/n/git/commits/${head}`]);
-    const wrongCommit = enrichStandDownHeadChange(snapshot, { exec: () => JSON.stringify({ sha: old, committer: { date: '2026-10-15T13:00:00Z' } }) });
+    const wrongCommitExec = vi.fn((_f, args) => {
+      if (args[0] === 'api') return JSON.stringify({ sha: old, committer: { date: '2026-10-15T13:00:00Z' } });
+      if (args[0] === 'pr') return JSON.stringify({ headRefOid: head });
+      throw new Error(`Unexpected gh call: ${JSON.stringify(args)}`);
+    });
+    const wrongCommit = enrichStandDownHeadChange(snapshot, { repo: 'o/n', exec: wrongCommitExec });
+    expect(wrongCommitExec.mock.calls.map(([, args]) => args)).toEqual([
+      ['api', `repos/o/n/git/commits/${head}`],
+    ]);
+    expect(plan(wrongCommit).dispatch).toEqual([]);
     expect(plan(wrongCommit).refusals).toContainEqual(expect.objectContaining({ kind: 'stood-down' }));
     const noRead = vi.fn();
     enrichStandDownHeadChange(pr(held({ head: old })), { exec: noRead });
