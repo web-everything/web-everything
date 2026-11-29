@@ -1,6 +1,10 @@
 /** Orchestrator-only reconciliation of a proven, already-applied review label swap.
- * No sinks, ledger readers/writers or remote mutations are used here.
+ * No sinks, ledger writes or remote mutations are used here.
  */
+import { createHash } from 'node:crypto';
+import { buildVerdictComment } from '../review-set-label.mjs';
+import { REVIEW_HOLD_LABEL_NAMES, PUSH_HOLD_LABELS } from '../lib/review-hold-model.mjs';
+import { validateLedgerEvent } from '../lib/verdict-ledger.mjs';
 import { pathToFileURL } from 'node:url';
 import { resolve as resolvePath } from 'node:path';
 import { isTrustedMarkerAuthor, isOperatorAuthored } from '../lib/marker-authorship.mjs';
@@ -53,6 +57,7 @@ export function proveAndSettle(run, live, { declaration, now } = {}) {
     if (typeof payload.addLabel !== 'string' || !payload.addLabel || !Array.isArray(payload.removeLabels)
       || payload.removeLabels.some(l => typeof l !== 'string' || !l)
       || !labels.includes(payload.addLabel) || payload.removeLabels.some(l => labels.includes(l))) return refuse('label swap is not proven');
+    if (labels.some(l => [...REVIEW_HOLD_LABEL_NAMES, ...PUSH_HOLD_LABELS].includes(l))) return refuse('live hold label present');
     const comments = live?.comments;
     if (!Array.isArray(comments) || comments.some(c => !c || typeof c.body !== 'string'
       || typeof c.id !== 'string' || !c.id || !Number.isFinite(timestamp(c.createdAt)))) return refuse('incomplete or malformed comments');
@@ -64,7 +69,31 @@ export function proveAndSettle(run, live, { declaration, now } = {}) {
       && [...c.body.matchAll(new RegExp(reviewedShaRe))].some(m => m[1].toLowerCase() === head));
     if (matches.length !== 1) return refuse('expected exactly one trusted head/time comment');
     const comment = matches[0];
-    if (!comment.body.includes(writeUps[0].payload.body)) return refuse('write-up body mismatch');
+    const body = writeUps[0].payload.body;
+    // Exact published acceptance, including this run's staged text. Quoted text under
+    // another disposition or attributed to another run is not publication proof.
+    const runLine = `Run: ${run.id}`;
+    const decision = `**Decision:** \`${run.verdict.verdict}\` — recorded by ${payload.actor}`;
+    if (!body.split('\n').includes(runLine) || !body.split('\n').some(line => line === decision || line === `${decision}.`)
+      || typeof payload.actor !== 'string' || !payload.actor
+      || comment.body !== buildVerdictComment({ to: 'accepted', actor: payload.actor, channel: payload.channel,
+        headSha: head, body })) return refuse('write-up body mismatch');
+    const proof = live?.ledger;
+    if (proof?.status !== 'ok' || !Array.isArray(proof.rows)
+      || proof.rows.some(row => !validateLedgerEvent(row).valid)) return refuse('ledger evidence unavailable');
+    const rows = proof.rows.map(row => validateLedgerEvent(row).record)
+      .filter(row => row.repo === read.repo && row.pr === Number(read.pr));
+    const verdict = rows.filter(row => row.type === 'verdict').at(-1);
+    if (!verdict || verdict.verdict !== 'accepted' || verdict.coverage?.headSha !== head
+      || timestamp(verdict.at) < attemptAt) return refuse('ledger reconciliation not proven');
+    const rowId = type => `review-pr:${createHash('sha256').update(`${run.id}#${cursor + 1}#0\n${type}`).digest('hex')}`;
+    if (!rows.some(row => row.id === rowId('review-run') && row.type === 'review-run'
+      && row.source === 'review-pr' && row.headSha === head && row.phase === 'completed' && row.posted === true
+      && timestamp(row.at) >= attemptAt)) return refuse('review-run bookkeeping not proven');
+    // The small settler has no authority to reconstruct referral/ruling history.
+    // Any nonempty or unknown referral set needs normal bookkeeping recovery first.
+    const referrals = run.findings?.reduce?.referrals;
+    if (!Array.isArray(referrals) || referrals.length) return refuse('referral bookkeeping not proven');
     const at = new Date(now).toISOString();
     const evidence = { head, labels, comment: { id: comment.id, createdAt: comment.createdAt, reviewedSha: head, bodyMatched: true },
       attemptAt: swap.lastAttemptAt, checkedAt: at };
@@ -77,18 +106,32 @@ export function proveAndSettle(run, live, { declaration, now } = {}) {
 }
 
 /** Injected readers must throw if a read is incomplete, as readCompletePrComments does. */
-export async function settleStrandedSwap({ runId, store, declaration, now, readPrState, readComments, apply = false }) {
+export async function settleStrandedSwap({ runId, store, declaration, now, readPrState, readComments, readLedger, apply = false }) {
   try {
     const original = store.read(runId);
     const serialized = JSON.stringify(original);
     const read = original?.findings?.read;
-    const live = { pr: await readPrState(read?.repo, read?.pr), comments: await readComments(read?.pr, { repo: read?.repo }) };
+    const live = { pr: await readPrState(read?.repo, read?.pr), comments: await readComments(read?.pr, { repo: read?.repo }),
+      ledger: await readLedger(read?.repo) };
     const result = proveAndSettle(original, live, { declaration, now });
     if (result.refusal || !apply) return { ...result, original, applied: false };
     if (JSON.stringify(store.read(runId)) !== serialized) return refuse('record changed during proof');
     store.write(result.run);
     return { ...result, original, applied: true };
   } catch { return refuse('record or live read failed'); }
+}
+
+/** Use raw transport bytes: the shared tolerant parser may silently drop corrupt rows. */
+async function readStrictLedger(repo) {
+  const { resolveLedgerBoard } = await import('../lib/verdict-ledger.mjs');
+  const { readLedgerFromGit } = await import('../lib/verdict-ledger-io.mjs');
+  const board = resolveLedgerBoard(repo);
+  if (!board) return { status: 'unreadable' };
+  const result = await readLedgerFromGit({ repo, board });
+  if (result.status !== 'ok' || typeof result.text !== 'string') return { status: 'unreadable' };
+  const rows = result.text.split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
+  if (rows.some(row => !validateLedgerEvent(row).valid)) return { status: 'unreadable' };
+  return { status: 'ok', rows };
 }
 
 /** CLI ports keep fixtures independent of the host, checkout, clock and GitHub. */
@@ -109,8 +152,9 @@ export async function main(argv = process.argv.slice(2), ports = {}) {
     const { declaration } = await resolve('review-pr');
     const readPrState = ports.readPrState ?? (await import('../lib/review-label-provider.mjs')).createGhProvider().readPrState;
     const readComments = ports.readComments ?? (await import('../conveyor/pr-comments-complete.mjs')).readCompletePrComments;
+    const readLedger = ports.readLedger ?? readStrictLedger;
     const result = await settleStrandedSwap({ runId, store, declaration, now: (ports.now ?? Date.now)(),
-      readPrState, readComments, apply: argv.includes('--apply') });
+      readPrState, readComments, readLedger, apply: argv.includes('--apply') });
     print(JSON.stringify({ predicate: result.refusal ? 'refused' : 'proven', ...result }));
     return result.refusal ? 2 : 0;
   } catch { print(JSON.stringify({ predicate: 'refused', ...refuse('command evidence unavailable') })); return 2; }

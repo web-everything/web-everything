@@ -3,6 +3,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { buildVerdictComment } from '../../review-set-label.mjs';
+import { buildLedgerEvent, buildVerdictRecord } from '../../lib/verdict-ledger.mjs';
 vi.mock('../../lib/marker-authorship.mjs', () => ({
   isTrustedMarkerAuthor: c => c?.author?.login === 'fixture-bot',
   isOperatorAuthored: c => c?.author?.login === 'fixture-operator',
@@ -23,23 +26,29 @@ function fixture() {
   const declaration = { steps: Array.from({ length: 14 }, (_, i) => ({ name: i === 12 ? 'record' : i === 13 ? 'ledgerEvents' : `step${i}` })) };
   const run = { ...newRunRecord({ id: 'review-pr-pr1-92f549da-9ab5-4cc4-8045-1be458d0de94', op: 'review-pr', input: { repo: 'fixture/repo', pr: 1 } }), cursor: 12,
     pending: { kind: 'effect', step: 'record', stepIndex: 12 }, verdict: { verdict: 'accept' },
-    findings: { confirm: 'accept', read: { repo: 'fixture/repo', pr: 1, netBasis: { rev: head } } },
+    findings: { reduce: { referrals: [] }, confirm: 'accept', read: { repo: 'fixture/repo', pr: 1, netBasis: { rev: head } } },
     stepTimings: [{ step: 'read', stepIndex: 0, startedAt: '2026-11-28T09:00:00.000Z' },
       { step: 'advise', stepIndex: 10, startedAt: stagedAt, finishedAt: stagedAt, durationMs: 0 }],
     effects: [
       { stepIndex: 11, index: 0, type: 'review.write-up', status: 'applied', lastAttemptAt: stagedAt, payload: { body: 'Exact write-up.' } },
       { stepIndex: 12, index: 0, type: 'review.label-swap', status: 'pending', idempotent: false,
         error: null, unknownAttempts: 1, attempts: 1, lastAttemptAt: attempt,
-        payload: { repo: 'fixture/repo', pr: 1, to: 'accepted', reviewedHead: head, addLabel: 'review:accepted', removeLabels: ['review:pending'] } },
+        payload: { repo: 'fixture/repo', pr: 1, to: 'accepted', actor: 'fixture reviewer', channel: 'review-pr', reviewedHead: head, addLabel: 'review:accepted', removeLabels: ['review:pending'] } },
       { stepIndex: 12, index: 1, type: 'verdict-ledger.append', status: 'declared' },
       { stepIndex: 12, index: 2, type: 'review.notice', status: 'declared' },
     ].map(e => ({ ...e, key: `review-pr-pr1-92f549da-9ab5-4cc4-8045-1be458d0de94#${e.stepIndex}#${e.index}` })) };
+  run.effects[0].payload.body = `Exact write-up.\nRun: ${run.id}\n**Decision:** \`accept\` — recorded by fixture reviewer`;
   const live = { pr: { state: 'OPEN', headRefOid: head, labels: [{ name: 'review:accepted' }, { name: 'other' }] },
     comments: [{ id: 'comment-1', author: { login: 'fixture-bot' }, createdAt: attempt,
-      body: `Exact write-up.\n<!-- reviewed-sha: ${head} -->` }] };
+      body: buildVerdictComment({ to: 'accepted', actor: 'fixture reviewer', channel: 'review-pr', headSha: head, body: run.effects[0].payload.body }) }] };
+  live.ledger = { status: 'ok', rows: [
+    buildVerdictRecord({ repo: 'fixture/repo', pr: 1, verdict: 'accepted', at: attempt, source: 'fixture', headSha: head }),
+    { ...buildLedgerEvent({ repo: 'fixture/repo', pr: 1, type: 'review-run', headSha: head, phase: 'completed', posted: true, at: attempt, source: 'review-pr' }),
+      id: `review-pr:${createHash('sha256').update(`${run.id}#13#0\nreview-run`).digest('hex')}` },
+  ] };
   const store = { read: vi.fn(() => structuredClone(run)), write: vi.fn() };
   return { dir, run, live, declaration, now, store,
-    readPrState: vi.fn(() => live.pr), readComments: vi.fn(() => live.comments) };
+    readLedger: vi.fn(() => live.ledger), readPrState: vi.fn(() => live.pr), readComments: vi.fn(() => live.comments) };
 }
 async function apply(f, extra = {}) { return settleStrandedSwap({ ...f, runId: f.run.id, apply: true, ...extra }); }
 it('proves exactly at quiet boundary, writes once, preserves counters and skips all sinks', async () => {
@@ -59,11 +68,11 @@ it('proves exactly at quiet boundary, writes once, preserves counters and skips 
   expect(evidence).not.toHaveProperty('retryableRecordEffect'); expect(evidence).not.toHaveProperty('ciHeldRecordRetry');
   expect(findResumableParkedRun({ number: 1, headRefOid: head, comments: [] }, [evidence], { repo: 'fixture/repo', now })).toBeNull();
   const drain = run => readDrainRedTeamEvidence({ repo: 'fixture/repo', pr: 1, head, runsDir: f.dir,
-    env: { WE_SHARED_RUNS_DIR: f.dir }, list: () => [run.id], read: () => run,
+    env: { WE_SHARED_RUNS_DIR: join(f.dir, 'runs') }, list: () => [run.id], read: () => run,
     stat: () => ({ mtimeMs: now }), scanSettings: { file: {}, platform: {}, env: {}, log: () => {} },
     readScorecards: () => [], now, host: 'fixture-host', namespace: 'fixture-ns', isAlive: () => false, readPidStart: () => null });
   expect(drain(f.run).reason).toBe('review-unfinished');
-  expect(drain(result.run).reason).not.toBe('review-unfinished');
+  expect(drain(result.run)).toMatchObject({ loopPayload: result.run, scheduled: true, inFlight: false, recorded: false });
 });
 it.each([
   ['wrong operation', f => f.run.op = 'other'], ['resumeOf', f => f.run.resumeOf = {}],
@@ -98,12 +107,14 @@ it.each([
 });
 it('allows prevention-outstanding and dry run never writes', async () => {
   const f = fixture(); f.run.verdict.verdict = 'prevention-outstanding';
+  f.run.effects[0].payload.body = f.run.effects[0].payload.body.replace('`accept`', '`prevention-outstanding`');
+  f.live.comments[0].body = buildVerdictComment({ ...f.run.effects[1].payload, headSha: head, body: f.run.effects[0].payload.body });
   expect((await apply(f, { apply: false })).run).toBeTruthy(); expect(f.store.write).not.toHaveBeenCalled();
 });
 it('CLI prints resolved directory, predicate and evidence; apply prints written record', async () => {
   const f = fixture(); const lines = [];
   const ports = { dir: f.dir, store: f.store, resolve: () => ({ declaration: f.declaration }),
-    readPrState: f.readPrState, readComments: f.readComments, now: () => now, print: s => lines.push(s) };
+    readLedger: f.readLedger, readPrState: f.readPrState, readComments: f.readComments, now: () => now, print: s => lines.push(s) };
   expect(await main(['--run=review-pr-pr1-92f549da-9ab5-4cc4-8045-1be458d0de94'], ports)).toBe(0);
   expect(lines.join('')).toContain(f.dir); expect(lines.join('')).toContain('proven'); expect(lines.join('')).toContain('comment-1');
   expect(f.store.write).not.toHaveBeenCalled();
@@ -128,5 +139,22 @@ it('refuses a matching comment between local write-up staging and the swap attem
   expect(Date.parse(f.live.comments[0].createdAt)).toBeLessThan(Date.parse(f.run.effects[1].lastAttemptAt));
   const result = await apply(f);
   expect(result.refusal).toContain('expected exactly one trusted head/time comment');
+  expect(f.store.write).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['missing reconciliation', f => f.live.ledger.rows.shift(), 'ledger reconciliation not proven'],
+  ['missing review-run', f => f.live.ledger.rows.pop(), 'review-run bookkeeping not proven'],
+  ['missing referral bookkeeping', f => { f.run.findings.reduce.referrals = [{ seat: 'security', original: { file: 'fixture.mjs', line: 1, claim: 'fixture defect' } }]; }, 'referral bookkeeping not proven'],
+  ['unreadable ledger', f => f.live.ledger = { status: 'unreadable' }, 'ledger evidence unavailable'],
+  ['ledger read throws', f => f.readLedger = () => { throw Error('fixture failure'); }, 'record or live read failed'],
+  ...['review:changes', 'review:human', 'review:held-mechanical', 'red-team:blocked', 'red-team:pending'].map(label =>
+    [`live hold ${label}`, f => f.live.pr.labels.push({ name: label }), 'live hold label present']),
+  ['quoted write-up with different verdict', f => f.live.comments[0].body = `🔁 review — changes requested\n\n${f.live.comments[0].body}`, 'write-up body mismatch'],
+  ['other run comment', f => f.live.comments[0].body = f.live.comments[0].body.replace(f.run.id, `${f.run.id}-other`), 'write-up body mismatch'],
+])('audit: refuses %s with zero writes', async (_, mutate, reason) => {
+  const f = fixture(); mutate(f);
+  const result = await apply(f);
+  expect(result.refusal).toContain(reason);
   expect(f.store.write).not.toHaveBeenCalled();
 });
