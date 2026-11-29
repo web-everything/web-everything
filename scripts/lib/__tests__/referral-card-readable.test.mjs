@@ -8,7 +8,30 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONSTELLATION_REPOS } from '../constellation-repos.mjs';
 import { execFileSync } from 'node:child_process';
-import { CARD_REF_RE, readCardAtPrHead, readMainCardByBornAs, referralCardReadable } from '../referral-card-readable.mjs';
+import { CARD_REF_RE, ownPrCardRef, readCardAtPrHead, readMainCardByBornAs, referralCardReadable } from '../referral-card-readable.mjs';
+
+describe('ownPrCardRef — resolve only the record’s own WE PR', () => {
+  const ref = 'we:backlog/1234-follow-up.md';
+  it.each(['web-everything/web-everything', 'chalbert/web-everything', ' WEB-EVERYTHING/WEB-EVERYTHING '])(
+    'resolves a bare card for canonical or legacy WE repo %s', repo => {
+      expect(ownPrCardRef(ref, { repo, pr: 7453 })).toBe(`${ref}@pr7453`);
+    });
+  it.each([1, 999999999])('accepts the bounded positive integer PR %s', pr => {
+    expect(ownPrCardRef(ref, { repo: 'web-everything/web-everything', pr })).toBe(`${ref}@pr${pr}`);
+  });
+  it.each([undefined, null, 0, -1, 1.5, '7453', NaN, Infinity, 1000000000])(
+    'refuses missing, non-integer or oversized PR %s', pr => {
+      expect(ownPrCardRef(ref, { repo: 'web-everything/web-everything', pr })).toBeNull();
+    });
+  it.each([undefined, null, '', 'frontierui/frontierui', 'other/web-everything'])('refuses another or missing repo %s', repo => {
+    expect(ownPrCardRef(ref, { repo, pr: 7453 })).toBeNull();
+  });
+  it.each([undefined, null, {}, '', 'backlog/1234-follow-up.md', 'we:backlog/../card.md',
+    'we:backlog/card.md?ref=main', 'we:backlog/card.md\n', `${ref}@pr7453`, `${ref}@pr7454`])(
+    'refuses malformed or already qualified card %s', card => {
+      expect(ownPrCardRef(card, { repo: 'web-everything/web-everything', pr: 7453 })).toBeNull();
+    });
+});
 
 const CARD = '---\nstatus: open\n---\n# card\n';
 const SHA = 'b'.repeat(40);

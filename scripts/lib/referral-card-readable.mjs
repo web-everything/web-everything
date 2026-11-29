@@ -2,6 +2,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
+import { canonicalRepoSlug } from './repo-slug.mjs';
 
 /** A card reference: `we:backlog/<file>.md`, optionally `@pr<N>` = "the card as it stands on PR N's head" (xc7ctn1). */
 // The file name is a strict alphabet (every backlog file already fits it): it is spliced into a local path AND a GitHub
@@ -16,6 +17,13 @@ const PR_NUMBER_RE = new RegExp(`^${PR_DIGITS}$`);
 const CARD_REPO = CONSTELLATION_REPOS.we.slug;
 const CARD_BASE = 'main'; // a card only "will land" if its PR targets the branch the backlog is read from
 const hasFrontmatter = text => /^---\r?\n[\s\S]+?\r?\n---\r?\n/.test(text);
+
+/** Resolve a bare card against its referral record's own WE PR; other repositories' PR numbers cannot name it. */
+export function ownPrCardRef(ref, { repo, pr } = {}) {
+  if (typeof ref !== 'string' || CARD_REF_RE.exec(ref)?.[0] !== ref || ref.includes('@pr')
+    || canonicalRepoSlug(repo) !== CARD_REPO || !Number.isInteger(pr) || pr < 1 || pr > 999999999) return null;
+  return `${ref}@pr${pr}`;
+}
 
 /**
  * Default reader for a card on a PR: PR state + head sha, then the file at THAT sha, through gh. Throws on failure

@@ -2282,6 +2282,137 @@ describe('#4315 mandatory referral protocol', () => {
 });
 
 
+describe('own-PR reviewer card resolution (RT-RULING-DELEGATED-ACTOR S1)', () => {
+  const REPO = 'web-everything/web-everything';
+  const CARD = 'we:backlog/1234-follow-up.md';
+  const OWN_CARD = `${CARD}@pr7453`;
+  const record = ({ repo = REPO, seat = 'judgeCorrectnessAdvisory', fields = {} } = {}) => {
+    const original = { summary: 'the timing artifact is absent', file: 'scripts/example.mjs', line: 143,
+      category: 'correctness', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', ...fields };
+    const key = referralFindingKey(seat, original);
+    const reviewer = mandatoryReferralReviewer('own-pr-card-fixture');
+    return { version: 1, repo, pr: 7453, head: 'a'.repeat(40), runId: 'own-pr-card-fixture',
+      authorBody: '<!-- authored-by-actor: fixture-author -->', reviewer, attempted: true,
+      referrals: [{ key, seat, original, finding: normalizeFinding(original) }],
+      rulings: [{ id: 'card-1', key, reviewerId: reviewer.id, lens: reviewer.lens, result: 'card', card: CARD,
+        rationale: 'Follow up on the PR card', evidence: ['diff:scripts/example.mjs:143'] }] };
+  };
+  // Pure injected evidence: no checkout, environment policy, GitHub, clock or host process reads.
+  const context = (r, extra = {}) => ({ head: r.head, body: r.authorBody, createdAt: '', repo: r.repo, pr: r.pr,
+    stampPolicy: 'refuse', operatorRulings: [], records: [], linkedBlocked: null, seatDisabled: () => false,
+    cardReadable: vi.fn(ref => ref === OWN_CARD), ...extra });
+  const held = (r, extra = {}) => {
+    expect(validateReferralRecord(r)).toBe(true);
+    const ctx = context(r, extra);
+    const state = referralRecordState(r, ctx);
+    expect(state).toMatchObject({ pending: [r.referrals[0].key], blocked: [], rulings: [] });
+    return ctx;
+  };
+
+  it('a reviewer card citing a bare card that only the ruled PR head carries clears that finding', () => {
+    const r = record(), before = structuredClone(r), ctx = context(r);
+    expect(validateReferralRecord(r)).toBe(true);
+    expect(r.referrals[0].original.findingClass).toBeUndefined(); // missing class is explicitly allowed in S1
+    expect(referralRecordState(r, ctx)).toMatchObject({ pending: [], blocked: [], rulings: r.rulings });
+    expect(ctx.cardReadable.mock.calls.map(([ref]) => ref)).toEqual([CARD, OWN_CARD]);
+    expect(r).toEqual(before); // resolution neither rewrites the record nor creates a ruling
+  });
+  it('uses the repo and PR from the record rather than caller options', () => {
+    const r = record();
+    expect(referralRecordState(r, context(r, { repo: 'other/repo', pr: 999 })).pending).toEqual([]);
+  });
+  it('tries the bare reference first and needs no fallback when it is readable', () => {
+    const r = record(), cardReadable = vi.fn(ref => ref === CARD);
+    expect(referralRecordState(r, context(r, { cardReadable })).pending).toEqual([]);
+    expect(cardReadable.mock.calls.map(([ref]) => ref)).toEqual([CARD]);
+  });
+  it('still holds a non-WE record even when caller options name WE', () => {
+    const ctx = held(record({ repo: 'frontierui/frontierui' }), { repo: REPO, pr: 7453 });
+    expect(ctx.cardReadable).not.toHaveBeenCalledWith(OWN_CARD);
+  });
+  it('still holds when the card exists only on a different PR', () => {
+    const ctx = held(record(), { cardReadable: vi.fn(ref => ref === `${CARD}@pr7454`) });
+    expect(ctx.cardReadable).not.toHaveBeenCalledWith(`${CARD}@pr7454`);
+  });
+  it('never rewrites an already qualified unreadable card to the record PR', () => {
+    const r = record(); r.rulings[0].card = `${CARD}@pr7454`;
+    const ctx = held(r);
+    expect(ctx.cardReadable).not.toHaveBeenCalledWith(OWN_CARD);
+  });
+  it('still holds when neither form is readable, including a rejected own-PR form', () => {
+    const ctx = held(record(), { cardReadable: vi.fn(() => false) });
+    expect(ctx.cardReadable).toHaveBeenCalledWith(OWN_CARD);
+  });
+  it('holds again when the PR card becomes unreadable', () => {
+    const r = record(); let readable = true;
+    const ctx = context(r, { cardReadable: ref => readable && ref === OWN_CARD });
+    expect(referralRecordState(r, ctx).pending).toEqual([]);
+    readable = false;
+    expect(referralRecordState(r, ctx).pending).toEqual([r.referrals[0].key]);
+  });
+  it('still holds a non-independent reviewer card without trying the own-PR form', () => {
+    const r = record(); r.authorBody = `<!-- authored-by-actor: ${r.reviewer.id} -->`;
+    const ctx = held(r);
+    expect(ctx.cardReadable).not.toHaveBeenCalled();
+  });
+  it('still holds a card ruled only on an earlier head', () => {
+    held(record(), { head: 'b'.repeat(40) });
+  });
+  it.each([
+    ['security seat', { seat: 'judgeSecurityAdvisory' }],
+    ['security category', { fields: { category: 'correctness/SECURITY' } }],
+    ['security class', { fields: { findingClass: 'security-reachable-today' } }],
+    ['security also-class', { fields: { findingClass: 'coverage-or-style', alsoClasses: ['security-reachable-today'] } }],
+    ['security reachable today', { fields: { securityReachableToday: true } }],
+    ['original security class dropped by normalization', { fields: { findingClass: 'security/custom' } }],
+    ['original security also-class without selected class', { fields: { alsoClasses: ['security-reachable-today'] } }],
+    ['weakening class', { fields: { findingClass: 'weaken-guard' } }],
+    ['bypass also-class', { fields: { alsoClasses: ['bypass-check'] } }],
+    ['weakening summary', { fields: { summary: 'weaken the existing control' } }],
+    ['bypass summary', { fields: { summary: 'bypass an admission condition' } }],
+    ['disable gate summary', { fields: { summary: 'disable the gate to continue' } }],
+    ['disabling check summary', { fields: { summary: 'disabling check permits entry' } }],
+  ])('still holds a %s without attempting the fallback', (_, options) => {
+    const ctx = held(record(options));
+    expect(ctx.cardReadable).not.toHaveBeenCalledWith(OWN_CARD);
+  });
+  it.each(['block', 'not-real'])('still holds when the same key also has a %s ruling', result => {
+    const r = record(); r.rulings.unshift({ ...r.rulings[0], id: 'earlier', result });
+    const ctx = held(r);
+    expect(ctx.cardReadable).not.toHaveBeenCalledWith(OWN_CARD);
+  });
+  it.each([['earlier'], [], null])('still holds when a card has supersedes=%j', supersedes => {
+    const r = record(); r.rulings.unshift({ ...r.rulings[0], id: 'earlier' });
+    r.rulings[1].supersedes = supersedes;
+    const ctx = held(r);
+    expect(ctx.cardReadable).not.toHaveBeenCalledWith(OWN_CARD);
+  });
+  it('a linked block on the same head still blocks the finding', () => {
+    const r = record(), block = record();
+    block.runId = 'linked-block-fixture'; block.reviewer = mandatoryReferralReviewer(block.runId);
+    block.rulings = [{ ...block.rulings[0], id: 'block-1', reviewerId: block.reviewer.id, result: 'block' }];
+    expect(validateReferralRecord(block)).toBe(true);
+    const state = referralRecordState(r, context(r, { records: [block, r], linkedBlocked: undefined }));
+    expect(state.pending).toEqual([]);
+    expect(state.blocked).toEqual([r.referrals[0].key]);
+  });
+  it('operator cards with bare unreadable references stay pending', () => {
+    const r = record(), key = r.referrals[0].key;
+    held(r, { operatorRulings: [{ repo: r.repo, pr: r.pr, head: r.head, runId: r.runId, key,
+      result: 'card', card: CARD, actor: 'fixture-operator' }] });
+  });
+  it.each(['operator', 'reviewer'])('%s carries with bare unreadable cards stay pending', actor => {
+    const source = record(), dest = record(), key = source.referrals[0].key;
+    dest.head = 'b'.repeat(40); dest.rulings = [];
+    const from = { head: source.head, runId: source.runId, key,
+      ...(actor === 'reviewer' ? { rulingId: source.rulings[0].id } : {}) };
+    dest.carried = [{ key, from, reason: REFERRAL_CARRY_REASON, result: 'card', card: CARD }];
+    const operatorRulings = actor === 'operator'
+      ? [{ repo: source.repo, pr: source.pr, ...from, result: 'card', card: CARD, actor: 'fixture-operator' }] : [];
+    held(dest, { records: [source, dest], operatorRulings });
+  });
+});
+
 describe('#5135 later-round advisory scope', () => {
   const finding = { file: 'src/a.mjs', line: 20, summary: 'guard missing', extra: 'retain me' };
   const latestFix = { priorHead: 'aaaa', head: 'bbbb', files: { 'src/a.mjs': [100] } };

@@ -41,12 +41,12 @@ import { FINDING_CLASSES, classAction, readFindingClassPolicy, validAlsoClasses 
 import { FALSE_FINDING_CAUSES } from './false-finding-causes.mjs';
 import { createHash } from 'node:crypto';
 import { canonicalRepoSlug } from './repo-slug.mjs';
-import { CARD_REF_RE } from './referral-card-readable.mjs';
+import { CARD_REF_RE, ownPrCardRef } from './referral-card-readable.mjs';
 import { deriveSessionId, sessionSeed } from './judge-spawn.mjs';
 import { decideClearerIndependence, INDEPENDENCE, parseAuthorActorId } from './review-independence.mjs';
 import { CARE_LEVELS } from './review-escalation.mjs';
 import { AUTOMATION_LOGINS, OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, isTrustedMarkerAuthor,
-  readJudgeActorPolicy } from './marker-authorship.mjs';
+  readJudgeActorPolicy, isSecurityClass } from './marker-authorship.mjs';
 // #2438's labelled data fence (#2967 moved it to a leaf so this module can reach it — `review-core.mjs`,
 // where it used to live, imports THIS module, so importing back would be a cycle).
 import { FENCED_DATA_RULE, fenceUntrusted } from './mandate-fence.mjs';
@@ -3631,7 +3631,24 @@ export function referralRecordState(record, options = {}) {
     const history = independent ? recorded : [];
     const active = history.filter(r => !history.some(next => supersededRulings(next).includes(r.id)));
     const outcomes = new Set(active.map(r => JSON.stringify([r.result, r.result === 'card' ? r.card : null])));
-    const cardUnreadable = active.some(r => r.result === 'card' && !cardReadable(r.card));
+    // S1: resolve only this reviewer's existing card on this record's own WE PR. Any conflicting history,
+    // supersession, security or weakening evidence keeps the bare reference strict. Carries and operators
+    // retain their separate readability checks; this neither rewrites a ruling nor grants an actor authority.
+    const ownPrCardAllowed = recorded.every(r => r.result === 'card' && !Object.hasOwn(r, 'supersedes'))
+      && !/security/i.test(f.seat)
+      && [f.finding, f.original].every(finding => {
+        if (/security/i.test(finding.category ?? '') || finding.securityReachableToday === true
+          || (finding.findingClass != null && typeof finding.findingClass !== 'string')
+          || (finding.alsoClasses != null && !Array.isArray(finding.alsoClasses))) return false;
+        const classes = [finding.findingClass, ...(finding.alsoClasses ?? [])];
+        return !classes.some(isSecurityClass)
+          && ![...classes, finding.summary].some(value => /weaken|bypass|disabl\w* (?:the )?(?:guard|gate|check)/i.test(value ?? ''));
+      });
+    const cardUnreadable = active.some(r => {
+      if (r.result !== 'card' || cardReadable(r.card)) return false;
+      const ownRef = ownPrCardAllowed ? ownPrCardRef(r.card, { repo: record.repo, pr: record.pr }) : null;
+      return !ownRef || !cardReadable(ownRef);
+    });
     // A carry only stands in for a ruling nobody has counted on THIS head: a counted reviewer ruling for the same
     // finding (appended after the carry) wins over it, so a current-head `block` can never be masked by an earlier
     // head's operator not-real. A reviewer `block` that contradicts another ruling on the finding still yields: the
