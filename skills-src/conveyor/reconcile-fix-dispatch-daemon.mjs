@@ -52,7 +52,7 @@ import { execFileSync } from 'node:child_process';
 import { resolveChildTimeoutMs } from '../../scripts/lib/bounded-child.mjs';
 import { decideParkToHuman } from '../../scripts/lib/review-escalation.mjs';
 import { hostname } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
@@ -64,7 +64,8 @@ import { runAwaitVerifyPassDefault, formatAwaitVerifyLines } from '../../scripts
 // xn025gx (fixer proposal A1 + A2 part 1, rulings P1/P2) — the fast push-on-green loop and the active-only fix slot.
 import { withCiHealCycleLock, spawnCiHealLoop, createCiHealLoopController } from '../../scripts/conveyor/ci-heal-loop.mjs';
 import { runTickAwaitVerify, defaultSlotCountedFixClaims, superviseAwaitVerifyLoop, formatReleaseLines } from '../../scripts/conveyor/await-verify-loop.mjs';
-import { runFixerStuckReclaimPass, formatFixerStuckReclaimLines } from '../../scripts/conveyor/fixer-stuck-reclaim.mjs'; // card xccgzu5
+import { runFixerStuckReclaimPass, formatFixerStuckReclaimLines, readJsonl } from '../../scripts/conveyor/fixer-stuck-reclaim.mjs'; // card xccgzu5
+import { watchdogEventDir } from '../../scripts/conveyor/session-watchdog.mjs';
 import { runReconcileCiHealDispatch, dispatchCiHeal } from '../../scripts/operations/ci-heal-pr-dispatch.mjs';
 import { runReconcilePromoteDraftDispatch } from '../../scripts/operations/promote-draft-pr-dispatch.mjs'; // draft-first PRs, operator-approved 2026-09-27 — see runPromoteDraftDispatchAllRepos below
 import { resolveLiveQueueBaseline } from '../../scripts/readiness/heavy-admission.mjs'; // card xkyw1x4
@@ -1283,7 +1284,7 @@ export async function runTickAllRepos({
     const supersedeFailure = supersede.repos.find(r => r.error || r.blocked);
     throw new Error(`supersede dispatch blocked for ${supersedeFailure.repo}; retry next tick: ${supersedeFailure.error ?? 'unreadable evidence'}`);
   }
-  // All subsequent repo-scoped phases share this filtered set; stuck-fixer maintenance is global.
+  // All subsequent repo-scoped phases, including stuck-fixer events, share this filtered set.
   repos = repos.filter(repo => !blocked.has(repo));
   const rulingStandDown = await timedAsync('ruling-stand-down', async () => {
     const setting = resolveReviewSettings().rulingResolvesStandDown;
@@ -1544,6 +1545,10 @@ export async function runTickAllRepos({
     if (stuckFixerTick) return stuckFixerTick();
     if (!realTick) return { rows: [] };
     return runFixerStuckReclaimPass({
+      // Filter before planning: even acknowledgements and verification-wait cleanup are writes.
+      // Watchdog events normally use internal keys; accept slugs only within the same healthy set.
+      readEvents: () => readJsonl(join(watchdogEventDir(), 'fixer-escalations.jsonl'))
+        .filter(event => repos.includes(CONSTELLATION_REPOS[event?.repo]?.slug ?? event?.repo)),
       stopSession: options => {
         if (overBudget()) throw new Error('stuck-fixers pass budget exhausted; retry next tick');
         return stopSession(options);

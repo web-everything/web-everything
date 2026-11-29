@@ -191,6 +191,41 @@ describe('supersede repository isolation and diagnostics', () => {
     expect(result.stuckFixers.rows).toContainEqual({ repo: fui, pr: 7, action: 'reclaimed' });
   });
 
+  it('holds blocked and unknown stuck-fixer events without writes, then retries recovered repositories', async () => {
+    const reclaim = stuckReclaim.runFixerStuckReclaimPass;
+    const f = fixture({ error: 'unreadable supersede evidence' });
+    const events = ['we', 'frontierui', fui, 'unknown'].map((repo, i) => ({
+      type: 'session-watchdog.fixer-stuck', key: `event-${i}`, repo, pr: i + 1,
+      at: '2026-11-28T10:00:00Z', classification: 'waiting-loop',
+      session: { name: `fix-${i}`, sessionId: `session-${i}` },
+    }));
+    vi.spyOn(stuckReclaim, 'readJsonl').mockReturnValue(events);
+    const stop = vi.fn(() => ({ stopped: true }));
+    const endFix = vi.fn(() => ({ ok: true }));
+    const releaseDispatch = vi.fn(() => ({ released: ['claim'] }));
+    const clearAwait = vi.fn(() => true);
+    const appendAck = vi.fn();
+    f.stuck.mockImplementation(options => reclaim({
+      ...options, env: {}, nowMs: f.options.now(),
+      readEvents: options.readEvents ?? (() => events), readAcked: () => new Set(),
+      listClaims: () => events.map(e => ({ meta: { repo: e.repo, pr: e.pr, sessionId: e.session.sessionId } })),
+      awaitFor: () => ({ kind: 'fix', requestedAt: '2026-11-28T09:00:00Z', sha: 'abc' }),
+      prHeadFor: () => 'abc', readComments: async () => [],
+      stopSession: stop, endFix, releaseDispatch, clearAwait, appendAck,
+    }));
+    const result = await f.tick();
+    expect(result.stuckFixers.rows.map(r => r.repo)).toEqual(['we']);
+    expect(stop.mock.calls).toEqual([[{ handle: 'session-0' }]]);
+    expect(endFix.mock.calls.map(([o]) => o.repo)).toEqual(['we']);
+    expect(releaseDispatch.mock.calls.map(([o]) => o.repo)).toEqual(['we']);
+    expect(clearAwait.mock.calls).toEqual([['session-0', 'fix-0']]);
+    expect(appendAck.mock.calls.map(([o]) => o.key)).toEqual(['event-0']);
+    f.supersedeTick.mockImplementation(({ repo }) => ({ repo, holds: [], applied: [] }));
+    const recovered = await f.tick();
+    expect(recovered.stuckFixers.rows.map(r => r.repo)).toEqual(['we', 'frontierui', fui]);
+    expect(appendAck.mock.calls.map(([o]) => o.key)).toEqual(['event-0', 'event-0', 'event-1', 'event-2']);
+  });
+
   const diagnostic = async error => {
     vi.stubEnv('GH_TOKEN', 'fixture-opaque-credential');
     const f = fixture({});
