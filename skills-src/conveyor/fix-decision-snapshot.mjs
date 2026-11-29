@@ -85,14 +85,20 @@ export function buildFixDecisionSnapshot(result, {
     return rows.get(key);
   };
   const omitted = node => {
-    if (!node || typeof node !== 'object' || Array.isArray(node)) { invalid(); return; }
+    let valid = true;
+    const reject = () => { valid = false; invalid(); };
+    if (!node || typeof node !== 'object' || Array.isArray(node)) { reject(); return false; }
     for (const key of ['authPaused', 'inlineDisabled', 'independentlyRunning', 'yieldedForAdoption', 'deadlineSkipped', 'discoveryIncomplete', 'omitted']) {
-      if (Object.hasOwn(node, key) && node[key] !== false) invalid();
+      if (Object.hasOwn(node, key) && node[key] !== false) reject();
     }
-    if (Object.hasOwn(node, 'error') || (Object.hasOwn(node, 'ok') && node.ok !== true)) invalid();
-    if (Object.hasOwn(node, 'skipped') && node.skipped !== false && (!Array.isArray(node.skipped) || node.skipped.length)) invalid();
-    for (const key of ['deferred', 'budgetSkipped']) if (node[key] != null && array(node[key]).length) invalid();
-    if (node.nextCursor != null) invalid();
+    if (Object.hasOwn(node, 'readDeferred')) reject();
+    if (Object.hasOwn(node, 'error') || (Object.hasOwn(node, 'ok') && node.ok !== true)) reject();
+    if (Object.hasOwn(node, 'skipped') && node.skipped !== false && (!Array.isArray(node.skipped) || node.skipped.length)) reject();
+    for (const key of ['deferred', 'budgetSkipped']) {
+      if (node[key] != null && (!Array.isArray(node[key]) || node[key].length)) reject();
+    }
+    if (node.nextCursor != null) reject();
+    return valid;
   };
   result ??= {};
   omitted(result);
@@ -133,6 +139,13 @@ export function buildFixDecisionSnapshot(result, {
       if (!entry.result || typeof entry.result !== 'object' || Array.isArray(entry.result)) { invalid(); continue; }
       omitted(entry.result);
       if (entry.result.error || entry.result.ok === false) failRepo(repo, entry.result.error ?? `${phase} failed`);
+      if (Object.hasOwn(entry.result, 'readDeferred')) failRepo(repo, `${phase} discovery deferred or unreadable`);
+      if (Object.hasOwn(entry.result, 'applied')) {
+        if (!Array.isArray(entry.result.applied)) failRepo(repo, `${phase} applied results unreadable`);
+        else for (const action of entry.result.applied) {
+          if (!omitted(action) || action.ok !== true) failRepo(repo, `${phase} applied action failed, deferred or unverified`);
+        }
+      }
       if (phase !== 'fix') continue;
       for (const rank of array(entry.result.scopeRanks ?? [])) {
         const row = rowFor(rank, repo); if (!row) continue;
@@ -174,6 +187,12 @@ export function buildFixDecisionSnapshot(result, {
     const repo = repoIdentity(grant?.repo), pr = grant?.pr ?? grant?.prNumber;
     if (!repo || !Number.isSafeInteger(pr) || pr <= 0) { invalid(); continue; }
     if (['granted', 'already-granted', 'deferred'].includes(grant.action)) granted.add(`${repo}#${pr}`);
+    if (grant.action === 'stuck') {
+      const row = rowFor(grant); if (!row) continue;
+      const ask = { kind: 'at-round-limit', text: grant.why };
+      counts.operatorAsks.raw += 1;
+      row.operatorAsks.push({ ...ask, headline: headline(ask) });
+    }
   }
   if (!Array.isArray(informationalKinds) || informationalKinds.some(k => typeof k !== 'string')) { invalid(); informationalKinds = []; }
   for (const ask of array(result.notes)) {

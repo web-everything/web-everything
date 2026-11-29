@@ -107,6 +107,25 @@ describe('launch-evidence', () => {
 });
 
 describe('ask-classification', () => {
+  it('retains a stuck grant escalation despite earlier round-cap suppression', () => {
+    for (const action of ['granted', 'already-granted', 'deferred']) {
+      const f = fixture();
+      f.notes = [note(1, { kind: 'round-cap-exhausted' })];
+      const stuck = { repo: 'owner/alpha', prNumber: 1, action: 'stuck', why: 'auto-grant did not free a round — a person must check' };
+      f.autoRoundGrants = [{ repo: 'a', prNumber: 1, action }, stuck, { ...stuck }];
+      const { record, counts } = build(f);
+      expect(record.complete).toBe(true);
+      expect(record.prs).toHaveLength(1);
+      expect(record.prs[0]).toMatchObject({ repo: 'owner/alpha', pr: 1, dispatched: false, queued: null,
+        operatorAsks: [{ kind: 'at-round-limit', text: stuck.why, headline: 'needs your decision: at-round-limit' }] });
+      expect(record.prs[0].operatorAsks).toHaveLength(1);
+      expect(counts.operatorAsks).toEqual({ raw: 2, deduplicated: 1, retained: 1 });
+      stuck.why = 'x'.repeat(501);
+      f.autoRoundGrants = [stuck];
+      expect(build(f).record.complete).toBe(false);
+      expect(build(f).record.prs[0].operatorAsks[0].text).toHaveLength(500);
+    }
+  });
   it('moot escalation creates neither an ask nor an ask-only PR row; escalation remains actionable', () => {
     const f = fixture(); f.notes = [note(1, { kind: 'ci-heal-escalation-moot' }), note(2, { kind: 'ci-heal-escalated' }),
       note(3, { kind: 'informational' }), note(4, { kind: 'review-label-missing' }), note(5, { kind: 'referral-hold-auto-resolved' })];
@@ -123,6 +142,35 @@ describe('ask-classification', () => {
 });
 
 describe('phase-completeness', () => {
+  it('fails closed on deferred discovery in fix and CI-heal without losing observations', () => {
+    for (const phase of ['fix', 'ciHeal']) {
+      for (const readDeferred of ['PR discovery unavailable', '', null, false]) {
+        const f = ranked(1);
+        f.decisionPhases[phase].repos[0].result.readDeferred = readDeferred;
+        const { record } = build(f);
+        expect(record).toMatchObject({ complete: false, repos: [{ repo: 'owner/alpha', ok: false }], prs: [{ pr: 1 }] });
+        expect(record.repos[0].error).toContain('discovery');
+      }
+    }
+  });
+  it('fails closed on failed deferred or unreadable nested mechanical actions in every non-fix phase', () => {
+    for (const phase of phases.filter(p => p !== 'fix')) {
+      const f = ranked(1);
+      f.decisionPhases[phase].repos[0].result.applied = [{ prNumber: 2, action: 'cancel-rerun', ok: true }];
+      expect(build(f).record).toMatchObject({ complete: true, repos: [{ ok: true }], prs: [{ pr: 1, dispatched: false }] });
+      for (const applied of [
+        [{ prNumber: 2, action: 'cancel-failed', ok: false, error: 'cancel denied' }],
+        [{ prNumber: 2, action: 'deferred', ok: false, deferred: true }],
+        [{ prNumber: 2, ok: true, deferred: true }], [{ prNumber: 2 }], [null], null, {},
+      ]) {
+        f.decisionPhases[phase].repos[0].result.applied = applied;
+        const { record } = build(f);
+        expect(record).toMatchObject({ complete: false, repos: [{ ok: false }], prs: [{ pr: 1, dispatched: false }] });
+        expect(record.prs).toHaveLength(1);
+        expect(record.repos[0].error).toContain('applied');
+      }
+    }
+  });
   it('successful empty work is complete with healthy participating repositories', () => {
     expect(build().record).toMatchObject({ complete: true, repos: [{ repo: 'owner/alpha', ok: true }], prs: [] });
   });

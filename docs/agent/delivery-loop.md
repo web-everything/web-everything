@@ -311,6 +311,8 @@ names do not. A rank sets `queued` only with affirmative admission to a pending 
 it is null. Refusals and unresolved operator asks are preserved alongside launches and take precedence
 when interpreting them. Informational/status notes, moot CI escalations, and round-cap notes covered
 by a granted, already-granted or deferred automatic grant are excluded from asks.
+An explicit `stuck` grant result remains an `at-round-limit` operator ask with the producer's
+reason, even when an earlier grant suppressed the round-cap note.
 
 The record includes a fresh UUID `tickId`, integer Unix-ms `completedAt`, `staleAfterMs` equal to
 `3 * intervalMs + passMs`, `complete`, repository health, and PR evidence. Missing, malformed,
@@ -318,6 +320,8 @@ stale, incomplete or repository-invalid evidence is unknown. Required phases are
 hung-CI, main-red-rebase, missing-run, promote-draft and notes, including their discovery dependencies.
 Failures, omitted phases, disabled/busy/separate inline healing, auth pauses, budget skips, deferred
 PRs, deadline skips and adoption yields make the record incomplete while retaining observations.
+Deferred discovery (`readDeferred`) and failed, deferred or unverified nested `applied` actions
+also make the record incomplete and set the containing repository's `ok:false`.
 Identifiable repository failures also set that repository's `ok:false`; unknown identities never
 invent a repository. Skipped ticks and tick errors leave the previous snapshot untouched.
 
