@@ -26,6 +26,7 @@ function fixture() {
 function fakeChild() {
   const child = new EventEmitter();
   child.pid = 12345;
+  child.once('close', () => { child.closed = true; });
   for (const key of ['stdout', 'stderr', 'stdin']) child[key] = Object.assign(new EventEmitter(), { destroy: vi.fn() });
   return child;
 }
@@ -34,8 +35,13 @@ function harness() {
   let size = 0, model = null;
   const io = { repoRoot: root, cwd: root, env: {}, node: process.execPath,
     now: () => Date.now(), setTimer: setTimeout, clearTimer: clearTimeout,
-    spawn: (bin, args, opts) => { const child = fakeChild(); children.push(child); calls.push({ bin, args, opts }); return child; },
-    killGroup: (pid, signal) => { signals.push([pid, signal]); return true; },
+    spawn: (bin, args, opts) => { const child = fakeChild(); child.pid += children.length; children.push(child); calls.push({ bin, args, opts }); return child; },
+    killGroup: (pid, signal) => {
+      signals.push([pid, signal]);
+      if (signal === 'SIGKILL') for (const child of children) if (child.pid === pid) child.groupKilled = true;
+      return true;
+    },
+    groupExists: pid => children.some(child => child.pid === pid && !child.closed && !child.groupKilled), processEvents: new EventEmitter(),
     fileSize: () => size, readModel: () => model, log: line => records.push(line),
   };
   const options = parseOptions([`--dir=${root}`, `--task-file=${join(root, 'task.txt')}`, '--total-ms=570000'], {}, root);
@@ -77,6 +83,65 @@ describe('input contract', () => {
 });
 
 describe('idle, wall, and settlement', () => {
+  it.each(['unreadable', 'missing', 'malformed', 'shrinking', 'oversized'])('validates final %s log evidence before accepting close', async kind => {
+    const h = harness(); let final = false;
+    h.io.fileSize = () => {
+      if (!final) return 10;
+      if (kind === 'unreadable' || kind === 'missing') throw Error(kind);
+      return kind === 'shrinking' ? 0 : kind === 'oversized' ? 8 * 1024 * 1024 + 1 : 20;
+    };
+    h.io.readModel = () => { if (final && kind === 'malformed') throw Error('malformed init log'); return null; };
+    const pending = h.run(); final = true; h.done(0, agy());
+    await flush();
+    // Finish the fallback only if it ran, so the old permissive path fails an assertion rather than hanging.
+    if (h.children[1]) h.done(1, codex());
+    expect(await pending).toMatchObject({ exitCode: 3, result: { why: 'agy-fail', answer: 'PASS codex' } });
+    expect(h.records.join('\n')).toContain('log-evidence');
+  });
+  it('rechecks idle at close with an injected clock twice the idle interval ahead of timers', async () => {
+    const h = harness(); let clock = START;
+    h.io.now = () => clock;
+    const pending = h.run({ idleMs: 1000 }); clock += 2000;
+    h.done(0, agy()); await flush();
+    if (h.children[1]) h.done(1, codex());
+    expect(await pending).toMatchObject({ exitCode: 3, result: { why: 'agy-idle', stalled: 'idle', answer: 'PASS codex' } });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('keeps the group kill grace after direct close and refuses unknown group evidence', async () => {
+    const h = harness(); let group = true;
+    h.io.groupExists = () => group;
+    const pending = h.run({ idleMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000); h.children[0].emit('close', 0); await flush();
+    expect(h.calls).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.signals.map(s => s[1])).toEqual(['SIGTERM', 'SIGKILL']);
+    group = false; h.done(1, codex());
+    expect((await pending).result.killConfirmed).toBe(false);
+  });
+  it('a failed group probe cannot confirm a closed child and retains the kill grace', async () => {
+    const h = harness(); h.io.groupExists = () => { throw Error('EPERM'); };
+    const pending = h.run({ idleMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000); h.children[0].emit('close', 0);
+    await vi.advanceTimersByTimeAsync(5000); h.done(1, codex());
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await pending).toMatchObject({ exitCode: 1, result: { answer: null, killConfirmed: false } });
+    expect(h.records.join('\n')).toContain('group-probe-failed');
+  });
+  it.each(['SIGINT', 'SIGTERM'])('forwards wrapper %s to all retained groups and never falls through to an answer', async sig => {
+    const h = harness(); let nextPid = 42000;
+    h.io.spawn = () => { const child = fakeChild(); child.pid = ++nextPid; h.children.push(child); return child; };
+    h.io.groupExists = () => true;
+    const pending = h.run({ idleMs: 1000 });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(h.children).toHaveLength(2);
+    h.io.processEvents.emit(sig);
+    expect(h.signals).toContainEqual([42001, sig]); expect(h.signals).toContainEqual([42002, sig]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await pending).toMatchObject({ exitCode: 1, result: { seat: 'none', answer: null } });
+    expect(h.io.processEvents.listenerCount('exit')).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('kills an init followed by silence, drops late output, and switches once', async () => {
     const h = harness(); h.model('gemini-observed'); h.grow();
     const pending = h.run({ idleMs: 30000 });
@@ -252,6 +317,77 @@ describe('records and CLI', () => {
 });
 
 describe('real processes, isolated fixture CLIs', () => {
+  it.each(['SIGINT', 'SIGTERM', 'exit', 'descendant'])('cleans up real groups on wrapper %s even when a descendant resists TERM', async mode => {
+    vi.useRealTimers();
+    const root = fixture(), moduleUrl = new URL('../review-hang-fallback.mjs', import.meta.url).href;
+    const sleeper = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 15000 });
+    writeFileSync(join(root, 'worker.mjs'), `
+      process.on('SIGTERM', () => {}); process.on('SIGINT', () => {});
+      ${sleeper}
+      process.send({ workerPid: process.pid });
+    `);
+    writeFileSync(join(root, 'scripts/gemini-direct-task.mjs'), `
+      import { spawn } from 'node:child_process'; import { writeFileSync } from 'node:fs';
+      const worker = spawn(process.execPath, ['worker.mjs'], { cwd: ${JSON.stringify(root)}, env: {}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
+        writeFileSync('forwarded.txt', sig);
+        if (${JSON.stringify(mode)} === 'descendant') process.exit(143);
+      });
+      worker.once('message', message => process.send({ ...message, childPid: process.pid }));
+      ${sleeper}
+    `);
+    writeFileSync(join(root, 'scripts/codex-direct-task.mjs'), `console.log(${JSON.stringify(JSON.stringify(codex()))});`);
+    writeFileSync(join(root, 'driver.mjs'), `
+      import { main } from ${JSON.stringify(moduleUrl)}; import { spawn } from 'node:child_process';
+      const start = Date.now();
+      process.on('message', message => { if (message === 'exit') process.exit(23); });
+      process.exitCode = await main(['--dir=.', '--task-file=task.txt', '--total-ms=360000', '--idle-ms=0'], {
+        repoRoot: ${JSON.stringify(root)}, cwd: ${JSON.stringify(root)}, tmpRoot: ${JSON.stringify(root)}, env: {},
+        now: () => ${START} + (Date.now() - start) * 20,
+        setTimer: (fn, ms) => setTimeout(fn, ms / 20), clearTimer: clearTimeout,
+        spawn: (bin, args, options) => {
+          const child = spawn(bin, args, { ...options, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+          child.on('message', message => process.send(message)); return child;
+        },
+      });
+      process.disconnect();
+    `);
+    const driver = spawn(process.execPath, ['driver.mjs'], { cwd: root, env: { PATH: '', TMPDIR: root }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    let stdout = '', stderr = '', pids, readinessTimer, completionTimer;
+    driver.stdout.on('data', chunk => { stdout += chunk; }); driver.stderr.on('data', chunk => { stderr += chunk; });
+    const completed = new Promise((resolve, reject) => {
+      driver.once('error', reject); driver.once('close', (code, signal) => resolve({ code, signal }));
+    });
+    try {
+      pids = await Promise.race([
+        new Promise(resolve => driver.once('message', resolve)),
+        new Promise((_, reject) => { readinessTimer = setTimeout(() => reject(Error('fixture ready deadline')), 4000); }),
+      ]);
+      clearTimeout(readinessTimer);
+      if (mode === 'exit') expect(driver.send('exit')).toBe(true);
+      else if (mode !== 'descendant') expect(driver.kill(mode)).toBe(true);
+      const result = await Promise.race([completed, new Promise((_, reject) => {
+        completionTimer = setTimeout(() => reject(Error('wrapper completion deadline')), 7000);
+      })]);
+      // Allow the OS to reap SIGKILLed orphans, then probe every fixture pid (never a host listing).
+      await new Promise(resolve => setTimeout(resolve, 100));
+      for (const pid of [pids.childPid, pids.workerPid]) expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      expect(result).toEqual({ code: mode === 'exit' ? 23 : mode === 'descendant' ? 3 : 1, signal: null });
+      if (mode !== 'exit') {
+        expect(readFileSync(join(root, 'forwarded.txt'), 'utf8')).toBe(mode === 'descendant' ? 'SIGTERM' : mode);
+        expect(JSON.parse(stdout)).toMatchObject(mode === 'descendant'
+          ? { why: 'agy-wall', fallback: 'ok', answer: 'PASS codex' }
+          : { seat: 'none', answer: null });
+        expect(stderr.trim().split('\n').at(-1)).toContain('review-seat ');
+      }
+    } finally {
+      clearTimeout(readinessTimer); clearTimeout(completionTimer);
+      for (const pid of [pids?.childPid, pids?.workerPid, driver.pid].filter(Number.isInteger)) {
+        try { process.kill(pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+      }
+      await completed;
+    }
+  }, 13000);
   it.each(['forward', 'ignore'])('reaps a %s SIGTERM child, bounds the wrapper, and prints exactly one JSON document', async mode => {
     vi.useRealTimers();
     const root = fixture();

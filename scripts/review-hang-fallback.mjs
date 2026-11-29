@@ -11,7 +11,9 @@
  * Total T defaults to 1500000 (360000..2147483647); idle defaults to 900000 (0 off, otherwise
  * 1000..2147483647). Flags override WE_REVIEW_HANG_TOTAL_MS / WE_REVIEW_HANG_IDLE_MS respectively.
  * A=start+T: stop agy at A-310000; stop Codex at A-5000. TERM the child's group, then after 5000ms
- * KILL the group, destroy stdio and settle even without close. killConfirmed means close arrived.
+ * KILL the group, destroy stdio and settle even without close. killConfirmed requires close and
+ * an absent process group. Direct close never cancels grace while any group member remains.
+ * Forward wrapper INT/TERM to every child group; KILL remaining groups on wrapper exit.
  * Settle once and discard all output after stopping. Idle >= agyBudget arms no idle timer.
  * Codex runs once with --review --json --no-stream --timeout-ms=(A-now)-20000 only if >=240000.
  * End by A+1000, including kill grace. agy acceptance requires exit 0, a parseable successful report,
@@ -53,6 +55,9 @@ Runs node gemini-direct-task --review --json --gate=none --dir --task-file --log
 --no-stream --dir --task-file --timeout-ms=<remaining-20000> (minimum 240000).
 Absolute deadline A=start+T: TERM agy at A-310000, Codex at A-5000; KILL after 5000ms grace,
 destroy stdio and settle once even without close (killConfirmed=false). Drop late output. End by A+1000.
+killConfirmed requires close and an absent process group; close retains grace for surviving members.
+Wrapper SIGINT/SIGTERM forward to all child groups, cancel fallback, and retain the kill deadline.
+Wrapper exit KILLs remaining groups. Close rechecks log evidence and both wall and idle deadlines.
 agy requires no stall, CLI exit 0, successful parsed report, nonblank events.finalResponse,
 fallbackDecision=none and quotaState != exhausted. First rejection: agy-idle, agy-wall,
 agy-hold (skip-*, exhausted quota, not-launched), agy-noreport, agy-empty, agy-fail.
@@ -112,14 +117,20 @@ function readInitModel(path) {
   } finally { closeSync(fd); }
 }
 
+function processGroupExists(pid) {
+  try { process.kill(-pid, 0); return true; }
+  catch (e) { if (e.code === 'ESRCH') return false; throw e; }
+}
+
 /** Killable child boundary. Inject every OS/clock seam for unit fixtures. */
 export function watchSeat({ argv, cwd, deadline, idleMs = 0, logFile }, {
   spawn = spawnChild, killGroup = (pid, signal) => process.kill(-pid, signal), node = process.execPath, env = process.env,
+  groupExists = processGroupExists, abortSignal,
   now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
   fileSize = path => statSync(path).size, readModel = readInitModel, log = line => process.stderr.write(`${line}\n`),
 } = {}) {
   return new Promise(resolveRun => {
-    let child, settled = false, stopping = false, stalled = null, error = null, stdout = '', outputBytes = 0;
+    let child, settled = false, stopping = false, closed = false, stalled = null, error = null, stdout = '', outputBytes = 0;
     let lastOutputAt = now(), servedModel = null, previousSize = 0;
     const timers = new Map();
     const clear = name => { if (timers.has(name)) { clearTimer(timers.get(name)); timers.delete(name); } };
@@ -127,6 +138,7 @@ export function watchSeat({ argv, cwd, deadline, idleMs = 0, logFile }, {
     const finish = (code, killConfirmed) => {
       if (settled) return;
       settled = true;
+      abortSignal?.removeEventListener('abort', onAbort);
       for (const name of [...timers.keys()]) clear(name);
       for (const stream of [child?.stdout, child?.stderr, child?.stdin]) stream?.destroy();
       resolveRun({ code, stdout: stopping ? '' : stdout, stalled, error, killConfirmed, lastOutputAt, servedModel });
@@ -136,16 +148,29 @@ export function watchSeat({ argv, cwd, deadline, idleMs = 0, logFile }, {
         if (!Number.isInteger(child?.pid) || child.pid <= 1 || killGroup(child.pid, sig) !== true) throw Error('signal not confirmed');
       } catch (e) { log(`review-child signal-failed signal=${sig} reason=${oneLine(e.message)} crossFamily=unproven`); }
     };
-    const stop = (stall, reason = null) => {
+    const groupGone = () => {
+      try {
+        const exists = groupExists(child.pid);
+        if (typeof exists !== 'boolean') throw Error('ambiguous group evidence');
+        return !exists;
+      } catch (e) {
+        error = `group-probe-failed: ${oneLine(e.message)}`;
+        log(`review-child refused reason=${error} crossFamily=unproven`);
+        return false;
+      }
+    };
+    const stop = (stall, reason = null, sendTerm = true) => {
       if (settled || stopping) return;
       stopping = true; stalled = stall; error = reason; stdout = '';
       for (const name of [...timers.keys()]) clear(name);
       if (reason) log(`review-child refused reason=${oneLine(reason)} crossFamily=unproven`);
       // A failed spawn has no process group to signal and cannot produce a close confirmation.
       if (!Number.isInteger(child?.pid) || child.pid <= 1) { finish(null, false); return; }
-      signal('SIGTERM');
-      if (!settled) arm('grace', () => { signal('SIGKILL'); finish(null, false); }, GRACE);
+      if (sendTerm) signal('SIGTERM');
+      if (!settled) arm('grace', () => { signal('SIGKILL'); finish(null, closed && groupGone()); }, GRACE);
     };
+    // The run owner has already forwarded the original signal to every retained group.
+    const onAbort = () => stop(null, `wrapper-signal: ${abortSignal.reason}`, false);
     const idleEnabled = idleMs > 0 && idleMs < deadline - lastOutputAt;
     const progress = () => {
       lastOutputAt = now();
@@ -156,6 +181,7 @@ export function watchSeat({ argv, cwd, deadline, idleMs = 0, logFile }, {
       try {
         const size = fileSize(logFile);
         if (!Number.isSafeInteger(size) || size < previousSize) throw Error('invalid or shrinking log size');
+        if (size > MAX_OUTPUT) throw Error('log-size-limit: inspect private log and retry or review manually');
         if (size > previousSize) {
           // The existing bytes at startup are output at the start, not a fresh event a second later.
           if (!initial) progress();
@@ -168,6 +194,7 @@ export function watchSeat({ argv, cwd, deadline, idleMs = 0, logFile }, {
       sampleLog();
       if (!settled && !stopping) arm('poll', poll, 1000);
     };
+    if (abortSignal?.aborted) { error = `wrapper-signal: ${abortSignal.reason}`; finish(null, false); return; }
     try { child = spawn(node, argv, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { error = `spawn-failed: ${oneLine(e.message)}`; log(`review-child refused reason=${error} crossFamily=unproven`); finish(null, false); return; }
     child.stdout.setEncoding?.('utf8');
@@ -181,9 +208,18 @@ export function watchSeat({ argv, cwd, deadline, idleMs = 0, logFile }, {
     child.on('error', e => stop(null, `spawn-failed: ${e.message}`));
     child.on('close', code => {
       if (settled) return;
-      if (!stopping && now() >= deadline) stop('wall');
-      finish(code, true);
+      closed = true;
+      if (!stopping) {
+        const closedAt = now();
+        if (closedAt >= deadline) stop('wall');
+        else if (idleEnabled && closedAt - lastOutputAt >= idleMs) stop('idle');
+        // Check deadlines before sampling so late growth cannot revive an overdue seat.
+        else if (logFile) sampleLog();
+      }
+      if (groupGone()) finish(code, true);
+      else if (!stopping) stop(null, error ?? 'group-still-alive: retry or request human review');
     });
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
     arm('wall', () => stop('wall'), deadline - now());
     if (idleEnabled) arm('idle', () => stop('idle'), idleMs);
     if (logFile) { sampleLog(true); if (!settled && !stopping) arm('poll', poll, 1000); }
@@ -240,6 +276,44 @@ function finalRecord(result, now) {
 }
 
 export async function runReview(options, io) {
+  const { spawn = spawnChild, killGroup = (pid, signal) => process.kill(-pid, signal),
+    groupExists = processGroupExists, processEvents = process,
+    log = line => process.stderr.write(`${line}\n`) } = io;
+  const groups = new Set(), controller = new AbortController();
+  const signalGroup = (pid, signal) => {
+    try {
+      if (killGroup(pid, signal) !== true) throw Error('signal not confirmed');
+    } catch (e) { log(`review-child signal-failed signal=${signal} reason=${oneLine(e.message)} crossFamily=unproven`); }
+  };
+  const cleanup = () => {
+    for (const pid of groups) {
+      try {
+        const exists = groupExists(pid);
+        if (typeof exists !== 'boolean') throw Error('ambiguous group evidence');
+        if (!exists) continue;
+      } catch (e) { log(`review-child refused reason=group-probe-failed: ${oneLine(e.message)} crossFamily=unproven`); }
+      signalGroup(pid, 'SIGKILL');
+    }
+  };
+  const interrupt = signal => {
+    for (const pid of groups) signalGroup(pid, signal);
+    controller.abort(signal);
+  };
+  const onInt = () => interrupt('SIGINT'), onTerm = () => interrupt('SIGTERM');
+  processEvents.on('SIGINT', onInt); processEvents.on('SIGTERM', onTerm); processEvents.on('exit', cleanup);
+  try {
+    return await runSeats(options, { ...io, abortSignal: controller.signal, spawn: (...args) => {
+      const child = spawn(...args);
+      if (Number.isInteger(child.pid) && child.pid > 1) groups.add(child.pid);
+      return child;
+    } });
+  } finally {
+    cleanup();
+    processEvents.removeListener('SIGINT', onInt); processEvents.removeListener('SIGTERM', onTerm); processEvents.removeListener('exit', cleanup);
+  }
+}
+
+async function runSeats(options, io) {
   const { now = Date.now, repoRoot = ROOT, log = line => process.stderr.write(`${line}\n`), logFile } = io;
   const { dir, taskFile, totalMs, idleMs, model } = options;
   const start = now(), absolute = start + totalMs, agyBudget = totalMs - 310000;
@@ -254,14 +328,17 @@ export async function runReview(options, io) {
   // The CLI's servedModel is itself derived from init; never use its requested `model` as evidence.
   const agyModel = modelName(agyRun.servedModel ?? report?.servedModel);
   let exitCode = 1;
-  if (why === 'ok') {
+  if (io.abortSignal.aborted) {
+    result.why = 'agy-fail';
+  } else if (why === 'ok') {
     result.seat = `agy/${agyModel}`; result.answer = report.events.finalResponse; result.fallback = 'none'; exitCode = 0;
   } else {
     const budget = () => Math.floor(absolute - now() - 20000);
     result.switchLine = `review-seat-switch ${formatET(now())} from=agy/${agyModel} why=${why} idle=${idleMs / 1000}s agyDeadline=${agyBudget / 1000}s codexBudget=${Math.max(0, budget()) / 1000}s crossFamily=unproven`;
     log(result.switchLine);
     const remaining = budget(); // Read live time after logging, immediately before the only fallback spawn.
-    if (remaining < 240000) result.fallback = 'nobudget';
+    if (io.abortSignal.aborted) result.fallback = 'failed';
+    else if (remaining < 240000) result.fallback = 'nobudget';
     else {
       const run = await watchSeat({ argv: [join(repoRoot, 'scripts/codex-direct-task.mjs'), '--review', '--json', '--no-stream', ...common,
         `--timeout-ms=${remaining}`], cwd: dir, deadline: absolute - 5000 }, io);
