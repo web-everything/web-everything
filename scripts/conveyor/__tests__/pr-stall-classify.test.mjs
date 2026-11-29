@@ -749,3 +749,13 @@ describe('drain waits for a conflict or pending checks have a known owner', () =
     expect(at('drain-skip:future-kind', { row: { actor: 'drain' } }).reason).toContain('unknown waiting state');
   });
 });
+
+
+it('recovery outcome selects fixer or operator ownership', () => {
+  for (const status of ['published', 'declined', 'partial', 'timeout', undefined, 'invalid']) {
+    const recoveryOutcome = status && { version: 1, head: HEAD.toLowerCase(), status };
+    const result = at('drain-skip:mq-same-head-failed', { row: { actor: status === 'published' ? 'fixer' : 'operator', recoveryOutcome } });
+    expect(result.lane).toBe(status === 'published' ? 'system' : 'operator');
+    expect(result.action).toBe(status === 'published' ? 'tooling-card' : 'mq-failure-inspection');
+  }
+});

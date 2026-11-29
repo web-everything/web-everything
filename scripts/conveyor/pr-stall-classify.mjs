@@ -1,3 +1,4 @@
+import { mqRecoveryPublished } from '../lib/drain-skip-reasons.mjs';
 /**
  * @file scripts/conveyor/pr-stall-classify.mjs
  * @description THE PURE CLASSIFIER behind the automatic PR stall sweep (operator OK 2026-10-21, slice 1). One stalled
@@ -114,7 +115,7 @@ const EXPECTED_ACTOR = Object.freeze({
   'awaiting-review': 'reviewer', 'human-review-pending-advisory': 'reviewer', 'red-team-pending': 'red-team', 'drain-skip:red-team-pending': 'red-team',
   fixing: 'fixer', 'sent-back-red-team': 'fixer', draft: 'fixer', 'ci-failed': 'fixer', 'awaiting-ci': 'ci', 'ready-to-merge': 'drain',
   'in-merge-queue': 'drain', 'drain-skip:queue-file-overlap': 'drain', 'drain-skip:overlap-yield': 'drain', 'drain-skip:ready-not-reached': 'drain',
-  'drain-skip:mq-same-head-failed': 'drain', 'drain-skip:card-grouped': 'drain',
+  'drain-skip:card-grouped': 'drain',
   'drain-skip:unknown-mergeability': 'drain',
   'drain-skip:batching-deferred': 'drain', 'drain-skip:conflicting': 'fixer', 'drain-skip:checks-pending': 'ci', 'drain-skip:checks-failed': 'ci',
 });
@@ -126,7 +127,6 @@ const OPERATOR_STATES = Object.freeze({
   'needs-you': 'the PR carries status:needs-you',
   'human-review': 'the human review is owed',
   'drain-skip:not-certified': 'the drain will not merge it uncertified',
-  'drain-skip:mq-same-head-failed': 'the same-head merge-queue attempt failed; held until the head changes',
   'drain-skip:card-grouped': 'the PR is grouped into an open card group; waiting for that group to land',
   'drain-skip:batching-deferred': 'drain is batching; deferred to a later pass',
   unclassified: 'no signal says who moves next',
@@ -209,6 +209,11 @@ function classifyUnsafe(o = {}) {
   if (/\(evidence unreadable/.test(row.why)) return operator('unreadable-evidence', 'the referral thread could not be read; a person must look');
 
   // An automatic or judged state needs the EXACT actor pr-sweep-core gives it; any other is a contradiction a person reads.
+  if (state === 'drain-skip:mq-same-head-failed') {
+    if (!mqRecoveryPublished(row.recoveryOutcome, head) || row.actor !== 'fixer')
+      return operator('mq-failure-inspection', 'Same-head merge-queue failure held until the head changes; recovery not published for the live head; operator inspection required');
+    return row.liveJob ? null : out('system', 'tooling-card', 'MQ failure published for the fixer; recovery intake has not progressed', { smell: 'fixer-stuck' });
+  }
   const want = EXPECTED_ACTOR[state] ?? (JUDGED_STATES[state] ? 'operator' : null);
   if (want && row.actor !== want) return operator('unclassified', `fail-closed: actor ${JSON.stringify(row.actor)} does not fit ${state}`);
 

@@ -2,12 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDrainMqFailureRecoveryIo, routeMqFailureOnHold } from '../drain-mq-failure-recovery-io.mjs';
 import { createMqFailureLedger } from '../mq-failure-ledger.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
+import * as recoveryContract from '../drain-mq-failure-recovery.mjs';
 import { admitMqFailureRoute } from '../../conveyor/mq-failure-intake.mjs';
 
 const identity = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
 const mergeHead = 'b'.repeat(40);
 const branch = `gh-readonly-queue/main/pr-${identity.pr}-${'c'.repeat(40)}`;
-const guard = { hold: true, line: `mq-same-head-failed: #42 head ${identity.head} — failed_checks` };
+const guard = { hold: true, cause: 'head-failed', line: `mq-same-head-failed: #42 head ${identity.head} — failed_checks` };
 const failureLog = 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected true';
 function fixture(mode = 'real', jobLog = failureLog) {
   let state = {};
@@ -39,7 +40,7 @@ function fixture(mode = 'real', jobLog = failureLog) {
     if (args[0] === 'pr' && args[1] === 'comment') { expect(typeof options.input).toBe('string'); return ''; }
     if (args.includes('POST')) {
       const payload = JSON.parse(options.input);
-      if (endpoint.endsWith('/labels')) { expect(payload.labels).toEqual(['mq-failure-recovery']); return '[]'; }
+      if (endpoint.endsWith('/labels')) { expect(payload.labels).toEqual(['mq-failure-recovery']); return JSON.stringify([{ name: 'mq-failure-recovery' }]); }
     }
     if (endpoint?.includes('/compare/')) {
       if (mode === 'ancestor lookup throws') throw new Error('compare unavailable');
@@ -64,9 +65,9 @@ function fixture(mode = 'real', jobLog = failureLog) {
     }
     throw new Error('Unexpected request');
   });
-  const io = createDrainMqFailureRecoveryIo({ exec, ledger });
+  const io = createDrainMqFailureRecoveryIo({ exec, ledger, now: () => 1000, withLock: fn => ({ ran: true, result: fn() }) });
   const log = vi.fn();
-  const options = { ...identity, guard, dryRun: false, log, io };
+  const options = { ...identity, guard, dryRun: false, log, io, now: () => 1000 };
   return { options, exec, log, writes: () => exec.mock.calls.filter(([, args]) => args.includes('POST') || (args[0] === 'pr' && args[1] === 'comment')) };
 }
 
@@ -105,14 +106,14 @@ describe('drain MQ failure production adapter', () => {
   });
 
   it.each(['infra', 'unreadable', 'wrong parent', 'wrong reason', 'missing merge commit', 'wrong run commit',
-    'incomplete timeline', 'oversized timeline', 'retry exhausted', 'stale head', 'conflict',
+    'incomplete timeline', 'oversized timeline', 'stale head', 'conflict',
     'unknown labels', 'expired log', 'oversized log', 'oversized runs'])('retains the hold without writes for %s', async mode => {
     const f = fixture(mode);
     expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false, reason: expect.any(String) });
     expect(f.writes()).toEqual([]);
   });
 
-  it.each(['unknown event', 'unknown reason', 'repeated matching removal'])(
+  it.each(['unknown event', 'unknown reason'])(
     'excludes ineligible timeline history without publication: %s', async mode => {
       const f = fixture(mode);
       expect(await routeMqFailureOnHold(f.options)).toMatchObject({
@@ -158,7 +159,7 @@ describe('drain MQ failure production adapter', () => {
 
   it('the shared call bound retains the hold with an operator-visible reason', async () => {
     const f = fixture();
-    const io = createDrainMqFailureRecoveryIo({ exec: f.exec, maxCalls: 2 });
+    const io = createDrainMqFailureRecoveryIo({ exec: f.exec, ledger: f.options.io.ledger, maxCalls: 2, now: () => 1000, withLock: fn => ({ ran: true, result: fn() }) });
     expect(await routeMqFailureOnHold({ ...f.options, io })).toMatchObject({ routed: false, reason: expect.stringMatching(/operator|evidence|unreadable/i) });
     expect(f.exec.mock.calls.length).toBeLessThanOrEqual(2);
     expect(f.writes()).toEqual([]);
@@ -212,4 +213,140 @@ describe('drain production ancestry proof', () => {
       expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false });
       expect(f.writes()).toEqual([]);
     });
+});
+
+
+it('claims once per head and rechecks before each publication', async () => {
+  for (const failure of ['none', 'comment', 'label', 'move before comment', 'move before label', 'unknown labels']) {
+    let claimed = false, liveReads = 0;
+    const ledger = { claim: vi.fn(async () => { if (claimed) return { claimed: false }; claimed = true; return { claimed: true }; }) };
+    const event = { __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks', createdAt: '2026-11-28T18:00:00Z', beforeCommit: {
+      oid: mergeHead, parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: identity.head }] } } };
+    const io = { ledger,
+      readTimeline: vi.fn(async () => ({ nodes: [event, { __typename: 'AddedToMergeQueueEvent' }, event,
+        { __typename: 'AddedToMergeQueueEvent' }, event], hasPreviousPage: false })),
+      readPr: vi.fn(async () => ({ headRefOid: (++liveReads >= (failure === 'move before comment' ? 2 : 3)
+        && failure.startsWith('move')) ? 'f'.repeat(40) : identity.head, mergeStateStatus: 'UNSTABLE', baseRefName: 'main' })),
+      collectEvidence: vi.fn(async () => ({ failedJobs: ['soak'], testFiles: ['scripts/conveyor/soak/a.test.mjs'],
+        assertions: ['FAIL scripts/conveyor/soak/a.test.mjs > case', 'AssertionError: expected true'], complete: true })),
+      readLabels: vi.fn(async () => ({ head: identity.head, labels: [], complete: failure !== 'unknown labels' })),
+      postComment: vi.fn(async () => { if (failure === 'comment') throw Error('comment failed'); return { ok: true }; }),
+      addLabel: vi.fn(async () => { if (failure === 'label') throw Error('label failed'); return { ok: true }; }),
+    };
+    const options = { ...identity, guard: { ...guard, cause: 'head-failed' }, io, dryRun: false, now: () => 1000, log: vi.fn() };
+    const result = await routeMqFailureOnHold(options);
+    expect(result.recoveryOutcome).toEqual({ version: 1, head: identity.head, status: failure === 'none' ? 'published' : failure === 'unknown labels' ? 'declined' : 'partial' });
+    expect(io.postComment).toHaveBeenCalledTimes(['unknown labels', 'move before comment'].includes(failure) ? 0 : 1);
+    expect(io.addLabel).toHaveBeenCalledTimes(['none', 'label'].includes(failure) ? 1 : 0);
+    const before = io.postComment.mock.calls.length;
+    liveReads = 0;
+    expect((await routeMqFailureOnHold(options)).recoveryOutcome.status).toBe('declined');
+    expect(io.postComment).toHaveBeenCalledTimes(before);
+    expect(claimed).toBe(failure !== 'unknown labels');
+  }
+});
+
+
+it.each(['repeated matching removal', 'retry exhausted'])('routes proven failures despite queue retry history: %s', async mode => {
+  const f = fixture(mode);
+  expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true, recoveryOutcome: { status: 'published' } });
+  expect(f.writes()).toHaveLength(2);
+});
+
+
+it('selects the latest removal group and permits a new head after a consumed claim', async () => {
+  const f = fixture('repeated matching removal');
+  const replacement = 'e'.repeat(40), newHead = 'f'.repeat(40);
+  let activeHead = identity.head;
+  const base = f.exec.getMockImplementation();
+  f.exec.mockImplementation((file, args, options) => {
+    const result = base(file, args, options);
+    if (args.includes('graphql')) {
+      const data = JSON.parse(result), events = data.data.repository.pullRequest.timelineItems.nodes;
+      events[0].createdAt = '2026-11-28T20:00:00Z';
+      events[1].createdAt = '2026-11-01T00:00:00Z'; // order, not dates
+      events[1].beforeCommit.oid = replacement;
+      for (const event of events) event.beforeCommit.parents.nodes[1].oid = activeHead;
+      return JSON.stringify(data);
+    }
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ ...JSON.parse(result), headRefOid: activeHead });
+    if (args.some(a => a.includes('/actions/runs?'))) return JSON.stringify({ total_count: 1, workflow_runs: [{ id: 701,
+      event: 'merge_group', head_sha: replacement, head_branch: `gh-readonly-queue/main/pr-42-${activeHead}`, conclusion: 'failure' }] });
+    return result;
+  });
+  expect((await routeMqFailureOnHold(f.options)).recoveryOutcome.status).toBe('published');
+  expect(f.exec.mock.calls.find(([, a]) => a.some(x => x.includes('/actions/runs?')))[1].join(' ')).toContain(`head_sha=${replacement}`);
+  expect((await routeMqFailureOnHold(f.options)).recoveryOutcome.status).toBe('declined');
+  expect(f.writes()).toHaveLength(2);
+  activeHead = newHead;
+  expect((await routeMqFailureOnHold({ ...f.options, head: newHead })).recoveryOutcome.status).toBe('published');
+  expect(f.writes()).toHaveLength(4);
+});
+
+
+it.each(['comment', 'label'])('production publication rechecks head inside the lock before %s', async phase => {
+  const f = fixture(), base = f.exec.getMockImplementation();
+  let locked = false, publicationReads = 0;
+  f.exec.mockImplementation((file, args, options) => {
+    if (args.includes('POST') || (args[0] === 'pr' && args[1] === 'comment')) expect(locked).toBe(true);
+    const result = base(file, args, options);
+    if (args.includes('headRefOid,mergeStateStatus,baseRefName,labels')) {
+      expect(locked).toBe(true);
+      if (++publicationReads === (phase === 'comment' ? 1 : 2)) return JSON.stringify({ ...JSON.parse(result), headRefOid: 'f'.repeat(40) });
+    }
+    return result;
+  });
+  const io = createDrainMqFailureRecoveryIo({ exec: f.exec, ledger: f.options.io.ledger, now: () => 1000,
+    withLock: fn => { locked = true; try { return { ran: true, result: fn() }; } finally { locked = false; } } });
+  expect((await routeMqFailureOnHold({ ...f.options, io })).recoveryOutcome.status).toBe('partial');
+  expect(f.writes()).toHaveLength(phase === 'comment' ? 0 : 1);
+  publicationReads = 0;
+  expect((await routeMqFailureOnHold({ ...f.options, io })).recoveryOutcome.status).toBe('declined');
+  expect(f.writes()).toHaveLength(phase === 'comment' ? 0 : 1);
+});
+
+
+it('passes measured completeness, live merge state and spent retries to the lower contract', async () => {
+  const f = fixture('retry exhausted'), base = f.exec.getMockImplementation();
+  f.exec.mockImplementation((file, args, opts) => {
+    const result = base(file, args, opts);
+    if (args.includes('graphql')) {
+      const data = JSON.parse(result), nodes = data.data.repository.pullRequest.timelineItems.nodes;
+      nodes.push({ __typename: 'AddedToMergeQueueEvent' });
+      return JSON.stringify(data);
+    }
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ ...JSON.parse(result), mergeStateStatus: 'UNSTABLE' });
+    return result;
+  });
+  const contract = vi.spyOn(recoveryContract, 'drainMqFailureRecovery');
+  try {
+    expect((await routeMqFailureOnHold(f.options)).recoveryOutcome.status).toBe('published');
+    expect(contract).toHaveBeenCalledWith(expect.objectContaining({ hold: {
+      reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'UNSTABLE', retriesExhausted: true,
+    } }));
+  } finally { contract.mockRestore(); }
+});
+
+
+it('unconfirmed label response consumes the attempt and retains operator inspection', async () => {
+  const f = fixture(), base = f.exec.getMockImplementation();
+  f.exec.mockImplementation((file, args, opts) => {
+    const result = base(file, args, opts);
+    return args.includes('POST') ? '[]' : result;
+  });
+  expect((await routeMqFailureOnHold(f.options)).recoveryOutcome.status).toBe('partial');
+  expect((await routeMqFailureOnHold(f.options)).recoveryOutcome.status).toBe('declined');
+  expect(f.writes()).toHaveLength(2);
+});
+
+
+it('adds a recovery label removed before the locked comment publication', async () => {
+  const f = fixture(), base = f.exec.getMockImplementation();
+  f.exec.mockImplementation((file, args, opts) => {
+    const result = base(file, args, opts);
+    if (args.includes('headRefOid,labels')) return JSON.stringify({ ...JSON.parse(result), labels: [{ name: 'mq-failure-recovery' }] });
+    return result;
+  });
+  expect((await routeMqFailureOnHold(f.options)).recoveryOutcome.status).toBe('published');
+  expect(f.writes()).toHaveLength(2);
 });

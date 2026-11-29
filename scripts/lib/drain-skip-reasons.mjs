@@ -67,13 +67,13 @@ const keyOf = (x) => `${x?.repo ?? ''}#${x?.num}`;
  * @param {Array<{num,repo?,outcome?,kind?,reason?}>} [p.enqueueOutcomes] real enqueue holds for ready PRs (#6222)
  * @returns {Array<{num:number,repo:string|null,kind:string,reason:string,source:string}>}
  */
-export function buildSkipReasons({ verdicts = [], merged = [], failedMerges = [], revalidationAborted = [], pendingRebased = [], coupleHeld = [], deferred = [], parked = [], enqueueOutcomes = [] } = {}) {
+export function buildSkipReasons({ verdicts = [], merged = [], failedMerges = [], revalidationAborted = [], pendingRebased = [], coupleHeld = [], deferred = [], parked = [], enqueueOutcomes = [], localRepo } = {}) {
   const landed = new Set(merged.map(keyOf));
   const rows = new Map();
   const put = (x, kind, reason, source) => {
     const k = keyOf(x);
     if (landed.has(k) || rows.has(k)) return; // the first (most specific) bucket wins; a landed PR has no skip reason
-    rows.set(k, { num: Number(x.num), repo: x.repo ?? null, kind, reason: String(reason ?? ''), source });
+    rows.set(k, { num: Number(x.num), repo: x.repo ?? null, kind, reason: String(reason ?? ''), source, ...(Object.hasOwn(x, 'recoveryOutcome') ? { recoveryOutcome: x.recoveryOutcome } : {}) });
   };
   for (const x of failedMerges) put(x, 'merge-failed', x.detail, 'failedMerges');
   for (const x of revalidationAborted) put(x, classifySkipReason(x.reason), x.reason, 'revalidationAborted');
@@ -98,7 +98,7 @@ export function buildSkipReasons({ verdicts = [], merged = [], failedMerges = []
   for (const v of verdicts) {
     if (v.decision !== 'merge') continue;
     const held = heldAtEnqueue.get(keyOf(v));
-    if (held) { put(v, String(held.kind || 'batching-deferred'), held.reason || 'admission deferred', 'enqueueOutcomes'); continue; }
+    if (held) { put({ ...v, ...held, repo: held.repo ?? localRepo }, String(held.kind || 'batching-deferred'), held.reason || 'admission deferred', 'enqueueOutcomes'); continue; }
     const partner = v.item == null ? null : verdicts.find((o) => o !== v && o.item != null && String(o.item) === String(v.item)
       && keyOf(o) !== keyOf(v) && !landed.has(keyOf(o)));
     if (partner) {
@@ -120,4 +120,12 @@ export function formatSkipSummary(rows) {
 /** The machine-readable stderr line (the daemon log is the only channel that survives `--json`). */
 export function formatSkipReasonsLine(rows) {
   return `merge-ai-prs · skip-reasons: ${JSON.stringify(rows || [])}`;
+}
+
+
+/** Only a completed publication bound to the full live head transfers ownership. */
+export function mqRecoveryPublished(outcome, head) {
+  return typeof head === 'string' && /^[a-f0-9]{40}(?![\s\S])/i.test(head)
+    && outcome !== null && typeof outcome === 'object' && !Array.isArray(outcome)
+    && outcome.version === 1 && outcome.head === head.toLowerCase() && outcome.status === 'published';
 }

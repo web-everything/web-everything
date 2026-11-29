@@ -12,6 +12,7 @@ export function classifyMqFailureIntake(input) {
     || !Array.isArray(changedFiles.files) || changedFiles.files.length > 10000) return 'fix';
   const tests = route.testFiles.map(path), files = changedFiles.files.map(path);
   if (tests.includes(null) || files.includes(null)) return 'fix';
+  if (tests.some(file => file.startsWith('scripts/conveyor/soak/'))) return 'fix';
   const changed = new Set(files);
   return tests.every(file => !changed.has(file)) ? 'refresh' : 'fix';
 }

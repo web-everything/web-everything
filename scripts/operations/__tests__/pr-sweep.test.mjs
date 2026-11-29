@@ -656,3 +656,15 @@ describe('awaiting-advisory with an unknown clock is overdue, never quiet', () =
     expect(r.stalled).toBe(true);
   });
 });
+
+
+it('recovery outcome selects fixer or operator ownership', () => {
+  for (const status of ['published', 'declined', 'partial', 'timeout', undefined, 'invalid']) {
+    const recoveryOutcome = status && { version: 1, head: HEAD, status };
+    const pr = mkPr({ labels: L('ready-to-merge', 'review:accepted'), comments: [] });
+    const result = assessPrSweep({ now: NOW, prs: [pr], drainSkips: [{ repo: REPO, num: pr.number,
+      kind: 'mq-same-head-failed', reason: 'held', recoveryOutcome }] });
+    expect(result.prs[0].actor).toBe(status === 'published' ? 'fixer' : 'operator');
+    expect(result.prs[0].recoveryOutcome).toEqual(recoveryOutcome);
+  }
+});

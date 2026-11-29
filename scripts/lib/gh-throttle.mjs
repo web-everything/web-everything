@@ -1494,12 +1494,12 @@ export function acquireGhPointsSync({
   now = () => Date.now(), sleep = sleepSyncMs, pollMs = DEFAULT_ACQUIRE_POLL_MS,
   timeoutMs = DEFAULT_ACQUIRE_TIMEOUT_MS, windowMs = GH_POINTS_WINDOW_MS,
   pointClass = 'standard', reserved = false, env = process.env, pointsAlgorithm, toolFile,
-  jitter = Math.random, isPidAlive = ghPidAlive, afterBucketWrite,
+  jitter = Math.random, isPidAlive = ghPidAlive, afterBucketWrite, failClosed = false,
 }, { testOnlyAdoptionCheck } = {}) {
   if (!validGhPoints(points) || !Number.isFinite(budgetPerMin) || budgetPerMin <= 0)
     return { ok: false, closed: true, reason: 'invalid-cost', timedOut: true, waitedMs: 0 };
   mkdirSync(lockRoot, { recursive: true });
-  const startedAt = now(), batch = pointClass === 'batch', closed = batch || reserved;
+  const startedAt = now(), batch = pointClass === 'batch', closed = batch || reserved || failClosed;
   const deadlineMs = Math.min(timeoutMs, batch ? 60000 : 120000);
   const bucketPath = join(lockRoot, 'points-bucket-state.json'), legacyPath = ghPointsBudgetStatePath(lockRoot);
   const log = entry => recordGhCallLogEntry(ghThrottleLogPath(lockRoot), { op: 'points-budget', class: pointClass, ...entry });
@@ -2162,6 +2162,8 @@ function logFinishedCiHit(args, cls, throttle, env) {
  */
 export function runGhSync(args, opts = {}) {
   const { throttle = {}, ...execOpts } = opts;
+  if (throttle.deadlineMs !== undefined && (!Number.isFinite(throttle.deadlineMs) || (throttle.now || Date.now)() >= throttle.deadlineMs))
+    throw Object.assign(new Error('gh-throttle: route deadline exhausted; hold retained; operator inspection required'), { code: 'MQ_ROUTE_DEADLINE' });
   if (isGhLocalOnly(args)) return runGhSyncUnmemoized(args, opts);
   const childEnv = execOpts.env || process.env;
   const cache = finishedCiContext(throttle, childEnv, throttle.bin || 'gh', execOpts.cwd);
@@ -2255,8 +2257,18 @@ function runGhSyncUnmemoized(args, opts = {}) {
   const pollMs = throttle.pollMs != null ? throttle.pollMs : DEFAULT_ACQUIRE_POLL_MS;
   const maxAttempts = throttle.maxAttempts != null ? throttle.maxAttempts : resolveRetryMaxAttempts(env);
   const retryTuning = { ...resolveRetryTuning(env), ...(throttle.retryBaseMs != null ? { baseMs: throttle.retryBaseMs } : {}), ...(throttle.retryCapMs != null ? { capMs: throttle.retryCapMs } : {}) };
-  const sleep = throttle.sleep || sleepSyncMs;
   const now = throttle.now || (() => Date.now());
+  const bounded = throttle.deadlineMs !== undefined;
+  const remaining = () => {
+    if (!bounded) return Infinity;
+    const left = throttle.deadlineMs - now();
+    if (!Number.isFinite(throttle.deadlineMs) || !Number.isFinite(left) || left <= 0)
+      throw Object.assign(new Error('gh-throttle: route deadline exhausted; hold retained; operator inspection required'), { code: 'MQ_ROUTE_DEADLINE' });
+    return left;
+  };
+  remaining();
+  const sleep = ms => (throttle.sleep || sleepSyncMs)(Math.min(ms, remaining()));
+  const waitBound = ms => Math.min(ms, remaining());
   const pid = throttle.pid || process.pid;
   const owner = throttle.owner || `${pid}:${randomUUID()}`;
   // #4309 — one invocation id across every retry of this call. Only the REAL exec passes it down (so a nested
@@ -2305,7 +2317,7 @@ function runGhSyncUnmemoized(args, opts = {}) {
   // Reserved priority slot (drain freeze read): ONE extra slot above the cap that only an explicit read-only `throttle.reservedSlot` call may take; the points budget still applies.
   const reserved = ghReservedSlotEligible({ throttle, caller, args: args, isWrite });
   const pointsClass = classifyGhPoints({ caller, args: args, reserved, settings: resolveGhPointsSettings(env, { toolFile: throttle.pointsToolFile }) });
-  const pointsClosed = reserved || pointsClass === 'batch' || !validGhPoints(points);
+  const pointsClosed = bounded || reserved || pointsClass === 'batch' || !validGhPoints(points);
   Object.assign(gateOpts, { pointsClosed, points });
   const slotCap = cap + (reserved ? 1 : 0);
   // The reserved read's whole budget (points wait + slot wait + child run) is its own call timeout, measured from here.
@@ -2357,24 +2369,26 @@ function runGhSyncUnmemoized(args, opts = {}) {
 
   let attempt = 0;
   for (;;) {
+    remaining();
     attempt += 1;
     // The write-budget gate (writes only) and the points-budget gate both run BEFORE the concurrency slot — a
     // call waiting out either budget must not hold a scarce concurrency slot idle while it waits (same
     // reasoning as releasing the slot before a backoff sleep, below).
     const waitStartedMs = Date.now();
     const acq = gated ? failOpenGate('acquire', () => {
-      const writeGate = isWrite && acquireGhWriteBudgetSync({ lockRoot, budgetPerMin: writeBudgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: acquireTimeoutMs, windowMs: pointsWindowMs });
+      const writeGate = isWrite && acquireGhWriteBudgetSync({ lockRoot, budgetPerMin: writeBudgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: waitBound(acquireTimeoutMs), windowMs: pointsWindowMs });
       if (writeGate?.timedOut) {
-        if (slotWait.onSlotTimeout !== 'ungated') return { ok: false, timedOut: true, waitedMs: writeGate.waitedMs };
+        if (bounded || slotWait.onSlotTimeout !== 'ungated') return { ok: false, timedOut: true, waitedMs: writeGate.waitedMs };
         noteSlotTimeout(logPath, writeGate, { op: opLabel, attempt, caller, w: isWrite, resource, id: identity, inv }, throttle.warn);
       }
-      const pointsGate = acquireGhPointsSync({ lockRoot, points, budgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: reserved ? Math.min(acquireTimeoutMs, reservedCapMs) : acquireTimeoutMs, windowMs: pointsWindowMs, pointClass: pointsClass, reserved, env, pointsAlgorithm: throttle.pointsAlgorithm, toolFile: throttle.pointsToolFile, jitter: throttle.jitter });
+      const pointsGate = acquireGhPointsSync({ lockRoot, points, budgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: waitBound(reserved ? Math.min(acquireTimeoutMs, reservedCapMs) : acquireTimeoutMs), failClosed: bounded, windowMs: pointsWindowMs, pointClass: pointsClass, reserved, env, pointsAlgorithm: throttle.pointsAlgorithm, toolFile: throttle.pointsToolFile, jitter: throttle.jitter });
       // A reserved read FAILS CLOSED if the points budget did not clear inside its own call bound (the freeze then holds).
       if (pointsGate?.closed || (pointsClosed && pointsGate?.ok === false)) return { ok: false, timedOut: true, waitedMs: pointsGate.waitedMs };
-      return isGhWatch(args) ? { ok: false } : acquireGhSlotSync({ lockRoot, cap: slotCap, owner, pid, pollMs, timeoutMs: reserved ? Math.max(0, Math.min(slotTimeoutMs, reservedCapMs - (now() - reservedStartMs))) : slotTimeoutMs, now, sleep, meta: ghHolderMeta({ caller, args, pid, nowMs: now(), timeoutMs: ghExecOptions(execOpts, args, ghHolderPolicy(env)).timeout ?? 0 }), policy: ghHolderPolicy(env), logPath, warn: throttle.warn });
+      return isGhWatch(args) ? { ok: false } : acquireGhSlotSync({ lockRoot, cap: slotCap, owner, pid, pollMs, timeoutMs: waitBound(reserved ? Math.max(0, Math.min(slotTimeoutMs, reservedCapMs - (now() - reservedStartMs))) : slotTimeoutMs), now, sleep, meta: ghHolderMeta({ caller, args, pid, nowMs: now(), timeoutMs: ghExecOptions(execOpts, args, ghHolderPolicy(env)).timeout ?? 0 }), policy: ghHolderPolicy(env), logPath, warn: throttle.warn });
     }, { ...gateOpts, fallback: pointsClosed ? RESERVED_CLOSED : { ok: false } }) : (pointsClosed ? RESERVED_CLOSED : { ok: false });
     const throttledMessage = slotTimeoutMessage(logPath, acq, { op: opLabel, attempt, caller, w: isWrite, resource, id: identity, inv }, pointsClosed ? { ...slotWait, onSlotTimeout: 'throttled' } : slotWait, waitClass, throttle.warn, slotWaitPick);
     if (throttledMessage) {
+      remaining();
       recordGhWaitLogEntry(throttle.waitLogPath || join(lockRoot, GH_WAITLOG_FILENAME), { at: new Date(waitStartedMs).toISOString(), caller: ghWaitLogCaller(caller), op: ghOpLabel(args), waitMs: Date.now() - waitStartedMs, durMs: 0, ok: false });
       const error = new Error(throttledMessage);
       Object.assign(error, { status: 1, stdout: '', stderr: throttledMessage, ghThrottled: { class: waitClass, waitedMs: acq.waitedMs ?? 0 } });
@@ -2385,6 +2399,7 @@ function runGhSyncUnmemoized(args, opts = {}) {
     let result;
     let failure = null;
     try {
+      remaining();
       const deferred = deferGhCall({ lockRoot, identity, resource, caller, args, nowMs: now(), logPath, op: opLabel, deferrable: !!throttle.deferrable }, throttle.warn);
       if (deferred) return execOpts?.encoding && execOpts.encoding !== 'buffer' ? JSON.stringify(deferred) : Buffer.from(JSON.stringify(deferred));
       // `GH_DEBUG=api` is added ONLY when this call opted into header calibration, and ONLY if the caller
@@ -2393,7 +2408,8 @@ function runGhSyncUnmemoized(args, opts = {}) {
       // inside the real `exec` itself and records what it read in `lastCapture`.
       if (reserved && now() - reservedStartMs >= reservedCapMs) throw Object.assign(new Error(reservedThrottledMessage()), { status: 1, stdout: '', stderr: reservedThrottledMessage(), ghThrottled: { class: waitClass, waitedMs: reservedCapMs } });
       const routedOpts = effectiveExecOpts();
-      const boundedOpts = reserved ? { ...routedOpts, timeout: reservedLeftMs() } : routedOpts;
+      const timedOpts = reserved ? { ...routedOpts, timeout: reservedLeftMs() } : routedOpts;
+      const boundedOpts = bounded ? { ...timedOpts, timeout: Math.max(1, Math.min(Number(timedOpts.timeout) || Infinity, remaining())) } : timedOpts;
       const callExecOpts = calibrateHeaders ? withDebugEnv(boundedOpts) : boundedOpts;
       lastCapture = null;
       result = exec(args, callExecOpts);
@@ -2402,6 +2418,7 @@ function runGhSyncUnmemoized(args, opts = {}) {
     } finally {
       if (acq.ok) failOpenGate('release', () => releaseGhSlotSync({ lockRoot, cap: slotCap, owner }), gateOpts);
     }
+    remaining();
     if (!failure && isGhDeferred(result)) return result; // nested CLI deferral is not a landed write
     recordGhWaitLogEntry(throttle.waitLogPath || join(lockRoot, GH_WAITLOG_FILENAME), { at: new Date(execStartedMs).toISOString(), caller: ghWaitLogCaller(caller), op: ghOpLabel(args), waitMs, durMs: Date.now() - execStartedMs, ok: !failure });
     const captured = lastCapture;
@@ -2450,7 +2467,7 @@ function runGhSyncUnmemoized(args, opts = {}) {
       const probe = throttle.probeBudget || ((probeArgs) => exec(probeArgs, { ...effectiveExecOpts(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
       // Strict-budget background readers cannot spend an extra diagnostic request; use headers/fallback.
       // A reserved read never spends the extra diagnostic request: it would run past the read's own call bound. Headers/fallback decide the block instead.
-      const until = resolveBudgetBlockUntil({ headers, resource: exhausted, probe: reserved || env.WE_GH_THROTTLE_NO_BUDGET_PROBE === '1' ? () => '' : probe });
+      const until = resolveBudgetBlockUntil({ headers, resource: exhausted, probe: bounded || reserved || env.WE_GH_THROTTLE_NO_BUDGET_PROBE === '1' ? () => '' : probe });
       if (until) {
         const rec = writeBudgetBlock(lockRoot, identity, exhausted, { untilMs: until.untilMs, nowMs: now(), source: until.source, op: opLabel, caller });
         recordGhCallLogEntry(logPath, { op: opLabel, attempt, points, outcome: 'budget_exhausted', resource: exhausted, until: rec.until, caller, w: isWrite, id: identity });

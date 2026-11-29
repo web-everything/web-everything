@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { drainMqFailureRecovery } from '../drain-mq-failure-recovery.mjs';
+import { drainMqFailureRecovery, selectMqFailureRemoval } from '../drain-mq-failure-recovery.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
 
 const removal = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
@@ -18,7 +18,7 @@ function fixture() {
     io: {
       collectEvidence: vi.fn(async () => structuredClone(evidence)),
       readLabels: vi.fn(async () => ({ labels: [], complete: true })),
-      postComment: vi.fn(async () => ({ id: 101 })), addLabel: vi.fn(async () => {}),
+      postComment: vi.fn(async () => ({ id: 101 })), addLabel: vi.fn(async () => ({ ok: true })),
     },
   };
 }
@@ -54,13 +54,12 @@ describe('drain mq failure recovery', () => {
     expect(options.io.postComment).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['infra', 'incomplete', 'unreadable-history', 'conflicts', 'exhausted-retries', 'dry-run', 'other-hold', 'unknown-labels'])('does not route or claim for %s', async reason => {
+  it.each(['infra', 'incomplete', 'unreadable-history', 'conflicts', 'dry-run', 'other-hold', 'unknown-labels'])('does not route or claim for %s', async reason => {
     const options = fixture();
     if (reason === 'infra') options.io.collectEvidence.mockResolvedValue({ failedJobs: ['unit'], testFiles: [], assertions: ['The runner has lost communication with the server.'], complete: true });
     if (reason === 'incomplete') options.io.collectEvidence.mockResolvedValue({ ...evidence, complete: false });
     if (reason === 'unreadable-history') options.hold.historyComplete = false;
     if (reason === 'conflicts') options.hold.mergeState = 'CONFLICTING';
-    if (reason === 'exhausted-retries') options.hold.retriesExhausted = true;
     if (reason === 'dry-run') options.dryRun = true;
     if (reason === 'other-hold') options.hold.reason = 'review-required';
     if (reason === 'unknown-labels') options.io.readLabels.mockResolvedValue({ labels: [], complete: false });
@@ -90,4 +89,44 @@ describe('drain mq failure recovery', () => {
     expect(options.io.postComment).not.toHaveBeenCalled();
     expect(options.io.addLabel).not.toHaveBeenCalled();
   });
+});
+
+
+it('selects latest eligible removal with spent retries and validates history', async () => {
+  const event = (merge, head = removal.head) => ({ __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks',
+    createdAt: '2026-11-28T00:00:00Z', beforeCommit: { oid: merge.repeat(40), parents: { nodes: [{ oid: 'd'.repeat(40) }, { oid: head }] } } });
+  const nodes = [event('b'), { __typename: 'AddedToMergeQueueEvent' }, event('c'), { __typename: 'AddedToMergeQueueEvent' }, event('e')];
+  const timeline = { nodes, hasPreviousPage: false };
+  expect(selectMqFailureRemoval({ ...removal, timeline })).toMatchObject({ mergeGroupHead: 'e'.repeat(40), retriesExhausted: true, historyComplete: true });
+  for (const mergeState of ['CLEAN', 'UNSTABLE']) {
+    const f = fixture(); f.hold = { ...f.hold, mergeState, retriesExhausted: true };
+    expect(await drainMqFailureRecovery(f)).toMatchObject({ action: 'routed' });
+  }
+  for (const mergeState of ['DIRTY', 'BLOCKED', 'BEHIND', 'UNKNOWN', undefined]) {
+    const f = fixture(); f.hold.mergeState = mergeState;
+    expect(await drainMqFailureRecovery(f)).toMatchObject({ action: 'skip' }); expectNoWrites(f);
+  }
+  for (const bad of [{ ...timeline, hasPreviousPage: true }, { nodes },
+    { ...timeline, nodes: [...nodes, { __typename: 'FutureEvent' }] },
+    { ...timeline, nodes: [...nodes, { ...event('f'), beforeCommit: {} }] },
+    { ...timeline, nodes: [event('b', 'f'.repeat(40))] },
+    { ...timeline, nodes: [{ ...event('b'), createdAt: undefined }] },
+    { ...timeline, nodes: [{ ...event('b'), createdAt: 'unreadable' }] },
+    { ...timeline, nodes: [{ ...event('b'), beforeCommit: { ...event('b').beforeCommit, oid: 'b'.repeat(40) + '\n' } }] }, { ...timeline, nodes: [] }]) {
+    expect(selectMqFailureRemoval({ ...removal, timeline: bad })).toBeNull();
+  }
+});
+
+
+it.each(['comment', 'label'])('an unknown %s publication receipt consumes the claim and refuses fixer ownership', async phase => {
+  for (const receipt of [undefined, null, false, {}, { ok: false }]) {
+    const f = fixture();
+    if (phase === 'comment') f.io.postComment.mockResolvedValue(receipt);
+    else f.io.addLabel.mockResolvedValue(receipt);
+    expect(await drainMqFailureRecovery(f)).toMatchObject({ action: 'skip', status: 'partial' });
+    expect(f.ledger.claim).toHaveBeenCalledTimes(1);
+    if (phase === 'comment') expect(f.io.addLabel).not.toHaveBeenCalled();
+    expect(await drainMqFailureRecovery(f)).toMatchObject({ action: 'skip' });
+    expect(f.io.postComment).toHaveBeenCalledTimes(1);
+  }
 });

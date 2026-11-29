@@ -1021,3 +1021,26 @@ describe('scanGhApiFlags — exact parsed state per spelling (not just the class
     expect(scanGhApiFlags(argv)).toEqual(expected);
   });
 });
+
+
+it('route deadline bounds admission and retries before publication', () => {
+  for (const stage of ['write', 'points', 'slot', 'retry', 'expired']) {
+    const lockRoot = mkdtempSync(join(tmpdir(), 'mq-deadline-'));
+    let time = 1000;
+    const now = () => time, sleep = vi.fn(ms => { time += ms; });
+    const env = { WE_GH_THROTTLE_PERSONAL_ROUTE: 'off', WE_GH_THROTTLE_JSON_PARSE_RETRIES: '0' };
+    const exec = vi.fn(() => { throw Object.assign(Error('secondary rate limit'), { stderr: 'You have exceeded a secondary rate limit.' }); });
+    const throttle = { repo: lockRoot, lockRoot, env, now, sleep, exec, cap: 1, pollMs: 250,
+      writeBudgetPerMin: 1, budgetPerMin: 1, maxAttempts: 3, retryBaseMs: 2000, deadlineMs: stage === 'expired' ? 1000 : 1100,
+      personalRoute: false, slotWait: { onSlotTimeout: 'ungated' } };
+    try {
+      if (stage === 'write') acquireGhWriteBudgetSync({ lockRoot, owner: 'seed', now, sleep, budgetPerMin: 1 });
+      if (stage === 'points') acquireGhPointsSync({ lockRoot, owner: 'seed', now, sleep, budgetPerMin: 1 });
+      if (stage === 'slot') acquireGhSlotSync({ lockRoot, cap: 1, owner: 'seed', now, sleep });
+      expect(() => runGhSync(['pr', 'comment', '42', '--repo', 'fixture/repo', '--body-file', '-'],
+        { encoding: 'utf8', cwd: lockRoot, env, timeout: 30000, input: 'evidence', throttle })).toThrow(/deadline/i);
+      expect(time).toBeLessThanOrEqual(1100);
+      expect(exec).toHaveBeenCalledTimes(stage === 'retry' ? 1 : 0);
+    } finally { rmSync(lockRoot, { recursive: true, force: true }); }
+  }
+});

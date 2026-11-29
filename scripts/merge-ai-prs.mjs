@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createMqFailureRouteQueue } from './lib/drain-mq-failure-recovery-io.mjs';
 import { readReviewChecks } from './lib/review-ci-gate-io.mjs';
 import { classifyChildFailure } from './lib/child-failure-class.mjs';
 import { assertCapability } from './lib/repo-profile.mjs';
@@ -5232,6 +5233,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const mergeStrategy = createDrainMergeStrategy({ resolved: resolvedMergePolicy, dryRun: DRY_RUN, quiet: AS_JSON, isLocalRepo, localSlug, isMainFix,
     withLock: (fn) => withLandWriteLock(fn, { runUnlockedOnContention: false }), primary: resolvePrimaryPath(process.cwd(), { flag: flags.primary, env: env.WE_PRIMARY }) }); // xtpxusq — logs strategy + source once per pass
   const prestageCache = createPrestageCache();
+  const mqFailureRoutes = createMqFailureRouteQueue({ localRepo: localSlug, dryRun: DRY_RUN, log: line => process.stderr.write(`${line}\n`) });
   function enqueueWithSameHeadGuard(c, sha, options, approvedHeadHold, shadow) {
     // Admission must precede same-head recovery, which can update the branch.
     const refusal = assertCapability(c.repo ?? localSlug, 'review');
@@ -5281,17 +5283,22 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           return license?.licensed === true && ['exact', 'numbering', 'mechanical'].includes(license.tier);
         } catch { return false; }
       } });
-    const guard = mqSameHeadGuard({ refresh, dryRun: DRY_RUN, repo: c.repo ?? localSlug, pr: c.num, head: sha,
+    const guard = mqSameHeadGuard({ refresh, suppressRefreshOnHeadFailure: true, dryRun: DRY_RUN, repo: c.repo ?? localSlug, pr: c.num, head: sha,
       log: line => process.stderr.write(`${line}\n`) });
     // The visible reason (decline/accept text with the deciding main run id) replaces the bare hold line.
     const shown = { line: guard.reason ?? guard.line };
+    mqFailureRoutes.add({ repo: c.repo ?? localSlug, pr: c.num, head: sha, guard });
     if (guard.hold) return { enqueued: false, kind: 'mq-same-head-failed', reason: shown.line,
       cause: guard.cause === 'head-failed' ? 'head-failed' : 'unknown' };
     const result = mergeStrategy.enqueue(c, sha, { ...options,
       // The early queued bypass authorizes bookkeeping only. If membership disappears during the
       // strategy's other checks, require fresh timeline admission immediately before any mutation.
-      sameHeadAdmission: () => mqSameHeadGuard({ repo: c.repo ?? localSlug, pr: c.num, head: sha,
-        allowAlreadyQueued: false, refresh, dryRun: DRY_RUN, log: line => process.stderr.write(`${line}\n`) }) });
+      sameHeadAdmission: () => {
+        const liveGuard = mqSameHeadGuard({ repo: c.repo ?? localSlug, pr: c.num, head: sha,
+          allowAlreadyQueued: false, refresh, suppressRefreshOnHeadFailure: true, dryRun: DRY_RUN, log: line => process.stderr.write(`${line}\n`) });
+        mqFailureRoutes.add({ repo: c.repo ?? localSlug, pr: c.num, head: sha, guard: liveGuard });
+        return liveGuard;
+      } });
     if (result?.enqueued === true) {
       try { shadow?.recordActual({ repo: c.repo || localSlug, num: c.num, headSha: sha }); } catch { /* Timing only. */ }
     }
@@ -5894,7 +5901,10 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       const result = { ok: true, prestaged: true, considered: 1, merged: [], failed: [], pendingRebased: [], deferred: [],
         enqueueOutcomes: [] };
       recordEnqueue(result.enqueueOutcomes, localSlug,
-        { num: Number(onlyPr), repo: localSlug, outcome: fast.enqueued ? 'enqueued' : 'not-enqueued', kind: fast.kind || 'prestage', ...fast });
+        { num: Number(onlyPr), repo: localSlug, headSha: prepared?.headSha, outcome: fast.enqueued ? 'enqueued' : 'not-enqueued', kind: fast.kind || 'prestage', ...fast });
+      await mqFailureRoutes.complete(result.enqueueOutcomes);
+      result.skipReasons = buildSkipReasons({ localRepo: localSlug, verdicts: [{ num: Number(onlyPr), repo: localSlug, decision: 'merge' }], enqueueOutcomes: result.enqueueOutcomes });
+      process.stderr.write(`${formatSkipReasonsLine(result.skipReasons)}\n`);
       summarizeAsyncShadow(result.enqueueOutcomes, prestageShadowCandidate ? [prestageShadowCandidate] : []);
       return { result, merged: [], failedMerges: [], pendingRebased: [], deferred: [], duplicateIdsOnMain: [] };
     }
@@ -8391,7 +8401,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   summarizeAsyncShadow(enqueueOutcomes, toMerge);
   const ledgerShadow = await runLedgerShadow({ verdicts, localSlug, dryRun: DRY_RUN });
   process.stderr.write(`${formatShadowLine(ledgerShadow)}\n`);
-  const skipReasons = buildSkipReasons({ verdicts, merged, failedMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes });
+  await mqFailureRoutes.complete(enqueueOutcomes);
+  const skipReasons = buildSkipReasons({ localRepo: localSlug, verdicts, merged, failedMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes });
   process.stderr.write(`merge-ai-prs · pass timings: ${formatTimingsSummary(timingSteps, { total: passTotalMs, order: PASS_STEP_ORDER })} (considered ${verdicts.length}, merged ${merged.length}, ${formatSkipSummary(skipReasons)}; ${formatConcurrencySources(resolvedMergePolicy.policy)})\n`);
   // Card 122 slice 1 — logging only: the machine-readable twin of the summary above (coroner / perf-snapshot read it).
   process.stderr.write(`${formatSkipReasonsLine(skipReasons)}\n`);

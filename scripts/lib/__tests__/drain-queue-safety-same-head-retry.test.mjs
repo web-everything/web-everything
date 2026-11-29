@@ -1067,3 +1067,15 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
     expect(f.log.mock.calls[0][0]).toMatch(/^mq-same-head-retry: #6903 head \w+ — failed_checks infra retry 2\/2/);
   }));
 });
+
+
+it('caller-specific suppression retains head-failed hold without refresh and leaves the default intact', () => causePreferences(() => fixture(f => {
+  f.list = { ok: true, list: { version: 1, entries: [], mode: 'quarantine' } };
+  const store = { has: vi.fn(() => true) };
+  const common = { repo, pr, head, exec: f.exec, log: f.log, now: NOW, readFreeze: () => null,
+    quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store } };
+  expect(mqSameHeadGuard({ ...common, suppressRefreshOnHeadFailure: true }).cause).toBe('head-failed');
+  expect(store.has).not.toHaveBeenCalled();
+  expect(mqSameHeadGuard(common).cause).toBe('head-failed');
+  expect(store.has).toHaveBeenCalledTimes(1);
+})));

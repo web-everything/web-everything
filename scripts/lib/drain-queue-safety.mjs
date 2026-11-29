@@ -198,8 +198,7 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     && retryEvidence.mergeState === 'CLEAN' && failedChecksRemovals === 2 && reenqueuedAfterFailure === 1;
   if (failedChecksRemovals > 0 && !cancelledRetry && !quarantineRetry && !flakeRetry && !exactTestRetry && !(retryEvidence?.mainGreen === true
     && ['infra', 'main-red', 'rerun-green'].includes(retryEvidence.infra) && retryEvidence.mergeState === 'CLEAN'))
-    // A re-entry after a failed removal never authorizes the author-recovery route (it ends differently
-    // from a plain "— failed_checks" hold), so a spent first retry stays with the operator.
+    // Retry exhaustion holds queue admission. Proven real failures may still route to the fixer.
     return hold(failedChecksRemovals === 2 && reenqueuedAfterFailure === 1
       ? 'failed_checks (exact-test proof missing, unreadable or incomplete); operator must inspect history and enqueue manually'
       : reenqueuedAfterFailure > 0
@@ -1215,7 +1214,7 @@ function mqRetryDeclineReason(evidence, holdLine) {
 function mqRetryDeclineReasonBase(evidence, holdLine) {
   if (evidence?.infra === 'cancelled-regroup' && /already spent/.test(holdLine ?? ''))
     return 'cancelled/regroup retry bound reached; operator must inspect history and enqueue manually';
-  if (/removals on this head|already spent/.test(holdLine ?? '')) return 'retry bound reached (this head already had its single retry)';
+  if (/removals on this head|already spent/.test(holdLine ?? '')) return 'retry bound reached; queue hold retained (proven real failures may still route to the fixer)';
   if (!evidence) return 'retry evidence unreadable or incomplete';
   if (evidence.logReason) return evidence.logReason;
   if (['quarantined', 'cancelled-regroup'].includes(evidence.infra))
@@ -1227,7 +1226,7 @@ function mqRetryDeclineReasonBase(evidence, holdLine) {
   return 'retry conditions not met';
 }
 
-export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, dryRun = false, now = Date.now(),
+export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, suppressRefreshOnHeadFailure = false, dryRun = false, now = Date.now(),
   // Hermetic under test: the live ops/quarantine branch is only consulted when a test injects a reader.
   readFreeze = readSharedFreeze,
   quarantine = { readList: process.env.VITEST || process.env.WE_UNDER_TEST ? null : () => readQuarantine() } } = {}) {
@@ -1265,7 +1264,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     log(decision.line);
     if (timelineHasFailedChecks(timeline, currentHead))
       log(`mq-same-head-retry-declined: #${String(pr).replace(/\D/g, '')} head ${currentHead} — ${mqRetryDeclineReason(retryEvidence, decision.line)}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.derivedNames?.length && retryEvidence.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`);
-    if (refresh && confirmed) mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh });
+    if (refresh && confirmed && !suppressRefreshOnHeadFailure) mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh });
   }
   // Keep the historical enumerable hold/line shape for existing callers. Outcome producers
   // explicitly forward reason so catch-up logs retain the explanation and deciding main run.

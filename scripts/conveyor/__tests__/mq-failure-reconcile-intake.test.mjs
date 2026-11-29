@@ -402,3 +402,12 @@ describe('mq recovery dispatcher guards', () => {
       why: expect.stringMatching(/operator inspection required/) }));
   });
 });
+
+
+it('normalizes soak paths and rejects near prefixes', () => {
+  for (const testFiles of [['scripts/conveyor/soak/a.test.mjs'], ['./scripts/conveyor/soak/a.test.mjs'],
+    ['tests/outside.test.mjs', '././scripts/conveyor/soak/a.test.mjs']]) {
+    expect(classify({ route: { ...route, testFiles } })).toBe('fix');
+  }
+  expect(classify({ route: { ...route, testFiles: ['scripts/conveyor/soaker/a.test.mjs'] } })).toBe('refresh');
+});

@@ -1,3 +1,4 @@
+import { mqRecoveryPublished } from '../lib/drain-skip-reasons.mjs';
 /**
  * @file scripts/operations/pr-sweep-core.mjs
  * @description THE PURE DERIVATION behind the `pr-sweep` operation (declared in `./pr-sweep.mjs`) — one read-only answer to "for EVERY open PR, who is it waiting on, since
@@ -345,9 +346,9 @@ export function deriveWaitingOn(pr, ctx) {
   const enqueued = sorted(pr.comments).filter((e) => trusted(e) && ENQUEUE_RE.test(bodyOf(e.c)) && bodyOf(e.c).includes(head ?? '\0')).pop();
   if (has('ready-to-merge') || has('review:accepted')) {
     if (skip) {
-      const actor = DRAIN_SKIP_ACTOR[skip.kind] ?? 'drain';
-      return done(`drain-skip:${skip.kind}`, actor, moved('ready-to-merge', 'review:accepted'), `the drain skipped it: ${skip.reason}`,
-        actor === 'red-team' ? actions.rerunReview : actions.why, ['merge-ai-prs skip-reasons']);
+      const actor = skip.kind === 'mq-same-head-failed' ? (mqRecoveryPublished(skip.recoveryOutcome, head) ? 'fixer' : 'operator') : DRAIN_SKIP_ACTOR[skip.kind] ?? 'drain';
+      return { ...done(`drain-skip:${skip.kind}`, actor, moved('ready-to-merge', 'review:accepted'), `the drain skipped it: ${skip.reason}`,
+        actor === 'red-team' ? actions.rerunReview : actions.why, ['merge-ai-prs skip-reasons']), ...(Object.hasOwn(skip, 'recoveryOutcome') ? { recoveryOutcome: skip.recoveryOutcome } : {}) };
     }
     if (enqueued) return done('in-merge-queue', 'drain', enqueued.at, 'enqueued on the merge queue', null, ['we-drain-enqueue-clearance']);
     return done('ready-to-merge', 'drain', moved('ready-to-merge', 'review:accepted'), 'ready; the drain has not merged it yet', null, ['label ready-to-merge']);
@@ -430,7 +431,7 @@ export function assessPrSweep(read) {
     }
     return {
       repo: pr.repo, number: pr.number, title: pr.title ?? '', url: pr.url ?? `https://github.com/${pr.repo}/pull/${pr.number}`,
-      waitingOn: d.state, actor: d.actor,
+      waitingOn: d.state, actor: d.actor, ...(Object.hasOwn(d, 'recoveryOutcome') ? { recoveryOutcome: d.recoveryOutcome } : {}),
       since: d.since === null ? null : new Date(d.since).toISOString(), approxSince: d.approxSince, ageMinutes,
       liveJob: live ? (real[0]?.kind ?? 'checks') : null, why: d.why, evidence: d.evidence,
       stalled: stalledReason !== null, stalledReason,

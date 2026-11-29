@@ -47,7 +47,7 @@ export function parseDrainSkips(text) {
     catch { return { rows: [], error: 'the newest skip-reasons row is not valid JSON (torn write?)' }; }
     if (!Array.isArray(rows)) return { rows: [], error: 'the newest skip-reasons row is not a list' };
     return { rows: rows.filter((r) => Number.isInteger(r?.num)).map((r) => ({
-      num: r.num, repo: r.repo ?? null, kind: String(r.kind ?? 'unknown'), reason: String(r.reason ?? '') })), error: null };
+      num: r.num, repo: r.repo ?? null, kind: String(r.kind ?? 'unknown'), reason: String(r.reason ?? ''), ...(Object.hasOwn(r, 'source') ? { source: r.source } : {}), ...(Object.hasOwn(r, 'recoveryOutcome') ? { recoveryOutcome: r.recoveryOutcome } : {}) })), error: null };
   }
   return { rows: [], error: null };
 }

@@ -173,7 +173,9 @@ describe('merge-queue same-head failure admission', () => {
           source.slice(holdStart, holdEnd) + '\nreturn approvedHeadHold;')(...Object.values(dependencies));
         const start = source.indexOf('  function enqueueWithSameHeadGuard(');
         const end = source.indexOf('  // xym8nt4 — post-approval', start);
-        const wiring = { ...dependencies, assertCapability, DRY_RUN: false, mqSameHeadRefreshStore: f.store,
+        let refreshOptions;
+        const wiring = { ...dependencies, mqFailureRoutes: { add: vi.fn() },
+          createMqSameHeadRefreshOptions: args => (refreshOptions = queueSafety.createMqSameHeadRefreshOptions(args)), assertCapability, DRY_RUN: false, mqSameHeadRefreshStore: f.store,
           execFileSyncThrottled: exec, createMqLiveReader: (reader = exec) => queueSafety.createMqLiveReader(reader),
           readCompletePrComments, readPinnedChangedFiles,
           readDrainQueueSafety: () => ({ value: { waitForRedTeamBeforeEnqueue: true } }),
@@ -213,6 +215,12 @@ describe('merge-queue same-head failure admission', () => {
             return;
           }
           expect(enqueue({ repo, num: pr }, head, {}, approvedHeadHold).kind).toBe('mq-same-head-failed');
+          expect(calls.filter(c => c.args.includes('PUT'))).toHaveLength(0);
+          expect(wiring.mqFailureRoutes.add).toHaveBeenCalled();
+          // The drain now suppresses refresh. Exercise the existing guarded refresh independently,
+          // keeping every authorization assertion below for default callers.
+          calls.length = 0;
+          mqSameHeadGuard({ repo, pr, head, exec, log: f.log, refresh: refreshOptions });
           expect(calls.length).toBeGreaterThan(3);
           expect(calls.filter(({ args }) => args.some(arg => /actions\/runs\/(100|101)$/.test(arg))))
             .toHaveLength(2);

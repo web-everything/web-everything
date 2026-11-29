@@ -82,3 +82,11 @@ describe('drain skip reasons (card 122 slice 1)', () => {
     expect(classifySkipReason(unlandableStateReason('BEHIND'))).toBe('behind');
   });
 });
+
+
+it('malformed full-head outcomes never transfer MQ recovery ownership', async () => {
+  const { mqRecoveryPublished } = await import('../drain-skip-reasons.mjs');
+  for (const head of ['a'.repeat(40) + '\n', 'a'.repeat(39), 'a'.repeat(41), null]) {
+    expect(mqRecoveryPublished({ version: 1, head, status: 'published' }, head)).toBe(false);
+  }
+});

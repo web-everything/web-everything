@@ -49,7 +49,7 @@ describe('real drain pre-stage path', () => {
       {num:42,kind:'mq-same-head-failed',cause:'head-failed',headSha:sha}, {num:43,outcome:'enqueued'},
     ]);
     expect(next.report.deferred).toEqual([]);
-    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')) && a.includes('number=42'))).toHaveLength(1);
+    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')) && a.includes('number=42'))).toHaveLength(2);
     expect(next.calls.filter(a => a.some(x => x.includes('enqueuePullRequest')))).toHaveLength(1);
     expect(next.stderr.split('\n').filter(line => line.includes('overlap-yield released:'))).toEqual([
       expect.stringContaining(`#43 no longer yields to #42 (mq-same-head-failed head-failed at ${sha.slice(0,12)})`),
@@ -203,7 +203,7 @@ describe('real drain pre-stage path', () => {
     const line = `mq-same-head-failed: #42 head ${sha} — failed_checks`;
     expect(next.calls.some(a => a.some(x => x.includes('enqueuePullRequest')))).toBe(false);
     expect(next.stderr).toContain(line);
-    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')))).toHaveLength(1);
+    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')))).toHaveLength(2);
   }));
   it.each([false, true])('manual removal permits re-enqueue through the cascade/prestage path (green event: %s)', green => world(async ({pr,run}) => {
     if (green) expect((await run()).stderr).toContain('eligible=true');
@@ -508,4 +508,22 @@ describe('real drain pre-stage path', () => {
     expect(next.stderr).toContain('full fast drain');
     expect(next.calls.some(a => a[0] === 'pr' && a[1] === 'list' || a.some(x => x.includes('pullRequests(')))).toBe(true);
   }));
+});
+
+
+it('prestage awaits route and emits completed skip row', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-28T19:00:00Z'));
+  try { await world(async ({ pr, run }) => {
+  expect((await run()).stderr).toContain('eligible=true');
+  pr.mergeStateStatus = 'CLEAN';
+  pr.statusCheckRollup[0] = { name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: sha };
+  pr.mqTimeline = [{ __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks', createdAt: '2026-11-28T18:00:00Z',
+    beforeCommit: { oid: 'b'.repeat(40), parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: sha }] } } }];
+  const next = await run(true);
+  expect(next.report.prestaged).toBe(true);
+  expect(next.report.skipReasons).toMatchObject([{ num: 42, kind: 'mq-same-head-failed', source: 'enqueueOutcomes',
+    recoveryOutcome: { version: 1, head: sha, status: 'declined' }, reason: expect.stringContaining('; mq-failure-recovery:') }]);
+  expect(next.stderr).toContain('merge-ai-prs · skip-reasons:');
+  expect(next.calls.some(a => a.includes('update-branch') || a.some(x => x.includes('enqueuePullRequest')))).toBe(false);
+}); } finally { vi.useRealTimers(); }
 });

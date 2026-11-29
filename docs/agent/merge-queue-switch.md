@@ -252,6 +252,40 @@ unfinished runs are outside this newest-100 contract. The deciding main run must
 green and fresh. Unreadable, incomplete, oversized or budget-exhausted evidence holds for
 operator inspection and manual enqueue; the ten-job caps and two-retry budget stay unchanged.
 
+## Same-head real failure: route to the fixer
+
+A complete, trustworthy timeline selects the latest eligible `failed_checks` removal bound to
+head H, in timeline order. Its merge-group run and second-parent H must prove a real failure;
+infra, unknown, incomplete or unbound history retains the hold for operator inspection. Live
+main-base PRs at H in CLEAN or UNSTABLE are eligible even when queue retries are spent.
+
+Both drain admission hold sites retain the hold and suppress guard-driven refresh. They never
+enqueue or update-branch H. Routing publishes failed job names and available test paths;
+proven real evidence may have incomplete paths. Claim once per repo/PR/H before publication,
+and retain that claim after any failed or partial write. Recheck live head, base, merge state
+and complete labels inside the publication lock before each write. Add an absent recovery
+label; unreadable labels prevent publication. A consumed claim always requires operator
+inspection on the next pass, even after a successful publication.
+
+Synchronous admissions collect route work and await it before emitting skip reasons, including
+the prestage early return. A shared 60-second pass deadline and a maximum 30 seconds per
+route bound subprocesses, admission waits and retries; exhaustion keeps the hold and names
+operator inspection as the fallback. Dry-run performs no route reads, claims or writes.
+
+The `mq-same-head-failed` skip row retains its kind and `source: "enqueueOutcomes"`, appends
+`; mq-failure-recovery: <completed result>` to the hold reason, and carries
+`recoveryOutcome: { version: 1, head: H, status: "published" | "declined" | "partial" | "timeout" }`.
+Only a valid `published` outcome for the full current head selects fixer ownership in both
+PR sweep and stall classification. All other outcomes require operator inspection; this
+ownership signal does not itself dispatch a fixer.
+
+Downstream intake normalizes paths before classifying them. Any test under
+`scripts/conveyor/soak/`, including a mixed list, selects a normal fix even outside the PR
+diff. Near prefixes such as `scripts/conveyor/soaker/` do not match. Non-soak, complete
+outside-diff evidence may still refresh downstream; every new head undergoes normal review
+and red team. Live adoption and dispatch proof remain an operator prerequisite: fixture
+results alone do not establish daemon adoption or successful live dispatch.
+
 ## Rollback
 
 Freeze the drain for the whole rollback, for the same reason as above: between the settings revert and the
