@@ -982,13 +982,16 @@ export function unreadableCardReaskKeys(thread, { repo, pr, root = REPO_ROOT,
   const parsed = readReferralRecords(thread.comments, options);
   const operator = readOperatorRulings(thread.comments, options);
   if (parsed.malformed || operator.malformed) return [];
-  const weakening = /weaken|bypass|disabl\w* (?:the )?(?:guard|gate|check)/i;
+  const weakening = /weaken|bypass|circumvent|disabl|fail[\s-]*open|forg(?:e|ed|eable|ery|ing)|spoof|kill[\s-]*switch|relax|loosen|escalat|privilege|inject|remov\w*[^.]{0,40}(?:validation|check|guard|gate|verification|auth)|skip\w*[^.]{0,40}(?:validation|check|guard|gate|verification)/i;
+  // Inspect values in both the normalized finding and the original, including nested audit extensions.
+  const hasWeakening = value => typeof value === 'string' ? weakening.test(value)
+    : value !== null && typeof value === 'object' && Object.values(value).some(hasWeakening);
   const excluded = finding => {
     if (isSecurityClassFinding(finding) || /security/i.test(finding.category)
-      || finding.securityReachableToday === true || weakening.test(finding.summary ?? '')) return true;
+      || finding.securityReachableToday === true || hasWeakening(finding)) return true;
     if (finding.alsoClasses !== undefined && !Array.isArray(finding.alsoClasses)) return true;
     const classes = [finding.findingClass, ...(finding.alsoClasses ?? [])].filter(c => c !== undefined);
-    return classes.some(c => typeof c !== 'string' || isSecurityClass(c) || weakening.test(c));
+    return classes.some(c => typeof c !== 'string' || isSecurityClass(c));
   };
   const keys = [];
   for (const record of parsed.records) {
@@ -1699,11 +1702,7 @@ export function createReviewPrSinks({
             // makes the whole record invalid and the answer is lost.
             const takenIds = new Set(record.rulings.map(r => r.id));
             let nextId = 0;
-            const rulings = (answer.value?.rulings ?? []).filter(r => {
-              if (ask.some(f => f.key === r.key)) return true;
-              out('mandatory referral: unasked-answer-dropped; no ruling stored for an un-asked key');
-              return false;
-            }).map(({ sameAs, ...r }) => {
+            const mappedRulings = (answer.value?.rulings ?? []).map(({ sameAs, ...r }) => {
               const link = sameAsFor(r.key, sameAs);
               if (link) out(`referral linked: ${r.key} sameAs ${link}`);
               while (takenIds.has(`${record.runId}:${nextId}`)) nextId++;
@@ -1713,8 +1712,24 @@ export function createReviewPrSinks({
                 ...(unreadableCards.has(r.key) ? { supersedes: [unreadableCards.get(r.key).cardRulingId] } : {}),
                 id, reviewerId: record.reviewer.id, lens: record.reviewer.lens };
             });
-            const completed = { ...record, rulings: [...record.rulings, ...rulings] };
+            // Validate the whole answer before dropping anything: an unknown key or malformed un-asked
+            // ruling must reject the batch just as it does on a first ask.
+            const completed = { ...record, rulings: [...record.rulings, ...mappedRulings] };
             if (!validateReferralRecord(completed)) throw new Error('incomplete or malformed mandatory rulings');
+            const rulings = mappedRulings.filter(r => {
+              if (!ask.some(f => f.key === r.key)) {
+                out('mandatory referral: unasked-answer-dropped; no ruling stored for an un-asked key');
+                return false;
+              }
+              if (unreadableCards.has(r.key) && r.result === 'card' && /@pr\d+/.test(r.card)) {
+                out('unreadable-card-reask: PR-scoped card refused; key remains pending');
+                return false;
+              }
+              return true;
+            });
+            if (!validateReferralRecord({ ...record, rulings: [...record.rulings, ...rulings] })) {
+              throw new Error('incomplete or malformed mandatory rulings');
+            }
             // Preserve every ruling that fits; omitted rulings leave their keys pending in all
             // existing readers. Never lose an otherwise durable batch to one verbose answer.
             for (const ruling of rulings) {

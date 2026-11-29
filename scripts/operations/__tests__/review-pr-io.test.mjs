@@ -186,7 +186,7 @@ describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
     expect(h.judge).toHaveBeenCalledTimes(1);
   });
 
-  it('drops an answer for an un-asked key, including another key on the same record', async () => {
+  it('drops an answer for an un-asked key on the same record after validating the whole batch', async () => {
     const h = fixture();
     const other = { ...h.record.referrals[0], original: { ...h.record.referrals[0].original, file: 'other.mjs', category: 'security' } };
     other.finding = normalizeFinding(other.original); other.key = referralFindingKey(other.seat, other.original);
@@ -194,13 +194,48 @@ describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
     h.judge.mockImplementation(async request => ({ sessionId: request.sessionId, value: { rulings: [
       { key: other.key, result: 'not-real', rationale: 'unasked', evidence: ['diff'] },
       { key: h.record.referrals[0].key, result: 'not-real', rationale: 'fresh', evidence: ['diff'] },
-      { key: 'unknown', result: 'not-real', rationale: 'unasked', evidence: ['diff'] },
     ] } }));
     const result = await h.run();
     expect(asked(h).map(f => f.key)).toEqual([h.record.referrals[0].key]);
     expect(h.load().rulings).toHaveLength(2);
     expect(h.load().rulings[1].key).toBe(h.record.referrals[0].key);
     expect(result.pending).toContain(other.key);
+    expect(h.logs).toContain('mandatory referral: unasked-answer-dropped; no ruling stored for an un-asked key');
+  });
+
+  it.each(['first ask', 'unreadable-card re-ask'])('rejects an unknown-key block in the whole batch on a %s, parks without storing answers, and never redispatches', async attempt => {
+    const h = fixture();
+    if (attempt === 'first ask') { h.record.attempted = false; h.record.rulings = []; }
+    h.put(h.record);
+    const key = h.record.referrals[0].key;
+    h.judge.mockImplementation(async request => ({ sessionId: request.sessionId, value: { rulings: [
+      { key: 'unknown', result: 'block', rationale: 'unasked unknown key', evidence: ['diff'] },
+      { key, result: 'not-real', rationale: 'live code handles the claim', evidence: ['diff:143'] },
+    ] } }));
+    expect((await h.run()).pending).toContain(key);
+    expect(h.load().rulings).toEqual(h.record.rulings);
+    expect(h.load().failure).toContain('incomplete or malformed mandatory rulings');
+    if (attempt === 'unreadable-card re-ask') expect(h.load().failure).toContain('UNREADABLE_CARD_REASK');
+    expect(h.logs).toContain('Mandatory referral review parked: incomplete or malformed mandatory rulings');
+    expect(h.logs.some(line => line.includes('unasked-answer-dropped'))).toBe(false);
+    await h.run();
+    expect(h.judge).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([7, 8])('refuses a PR-scoped card @pr%s on a re-asked key even when the unchanged gate can read it', async pr => {
+    const h = fixture(); h.put(h.record);
+    const key = h.record.referrals[0].key, answerCard = `${card}@pr${pr}`;
+    h.readable.mockImplementation(ref => ref === answerCard);
+    expect(h.readable(answerCard)).toBe(true);
+    h.judge.mockImplementation(async request => ({ sessionId: request.sessionId, value: { rulings: [
+      { key, result: 'card', card: answerCard, rationale: 'PR-scoped card', evidence: ['diff:143'] },
+    ] } }));
+    expect((await h.run()).pending).toContain(key);
+    expect(h.load().rulings).toEqual(h.record.rulings);
+    expect(h.load().failure).toBe('UNREADABLE_CARD_REASK: the reviewer was asked once more for an unreadable card; incomplete answers require human review');
+    expect(h.logs).toContain('unreadable-card-reask: PR-scoped card refused; key remains pending');
+    await h.run();
+    expect(h.judge).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -241,10 +276,28 @@ describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
     ['disabling summary', f => { f.original.summary = 'disabling the gate'; }],
     ['weakening class', f => { f.original.findingClass = 'bypass'; }],
     ['weakening also-class', f => { f.original.alsoClasses = ['disable the check']; }],
+    ['removes required validation', f => { f.original.summary = 'removes required validation'; }],
+    ['fail-open', f => { f.original.summary = 'fail-open'; }],
+    ['forgeable', f => { f.original.summary = 'forgeable'; }],
+    ['kill-switch', f => { f.original.summary = 'kill-switch'; }],
+    ['weakening only in failure_scenario', f => { f.original.failure_scenario = 'removes required validation'; }],
+    ['weakening only in classBasis', f => { f.original.classBasis = 'fail-open'; }],
+    ['nested object value', f => { f.original.details = { context: { effect: 'forgeable' } }; }],
+    ['nested array value', f => { f.original.details = [{ context: ['kill-switch'] }]; }],
+    ...['circumvent', 'disabled', 'fail open', 'forged', 'forgery', 'forging', 'spoof', 'kill switch',
+      'relax', 'loosen', 'escalation', 'privilege', 'inject', 'removing the auth', 'skips required verification']
+      .map(term => [term, f => { f.original.summary = term; }]),
   ])('never selects %s (including fields normalization discards)', (_name, change) => {
     const h = fixture(), f = h.record.referrals[0]; change(f);
     f.finding = normalizeFinding(f.original); f.key = referralFindingKey(f.seat, f.original); h.record.rulings[0].key = f.key;
     h.put(h.record); expect(h.select()).toEqual([]);
+  });
+
+  it('tests string values rather than extension key names for weakening language', () => {
+    const h = fixture(), f = h.record.referrals[0];
+    f.original.details = { 'fail-open': { spoof: ['ordinary context', 3, null, false] } };
+    h.put(h.record);
+    expect(h.select()).toEqual([{ runId: 'card-run', key: f.key, cardRulingId: 'card-run:0', card }]);
   });
 
   it('refuses malformed record evidence and propagates an unreadable probe', () => {
