@@ -130,7 +130,7 @@ framing is obsolete (webpolicy/webcompliance/webprocess runtimes already deleted
   `git log -- tests/a11y/sitemap-routes.ts` shows no change since. Stale items:
   1. `blockedBy: ["2377","2376","2378","2375","3122"]` — **four of the five are resolved**; only #3122 is
      a live blocker.
-  2. Grounding section says FUI is *"checked out at `/Users/nicolasgilbert/workspace/frontierui` in this
+  2. Grounding section says FUI is *"checked out at `~/workspace/frontierui` in this
      environment"* — a machine-specific path that does not exist here (`/home/user/frontierui`).
 - **suggested action:** edit card — trim `blockedBy` to `["3122"]`; drop the absolute FUI checkout path.
 

@@ -140,7 +140,7 @@ of hardening 1's input, and it is available today:
 
 The card names it as a class of defect only a live run can catch. The live listing already caught it. **Seven
 conveyor background sessions on this host are stalled with `"waitingFor": "permission prompt"`**, `state:
-"blocked"`, `cwd: /Users/nicolasgilbert/workspace/webeverything`. The oldest — `name: "conveyor-3154"` — has
+"blocked"`, `cwd: ~/workspace/webeverything`. The oldest — `name: "conveyor-3154"` — has
 been blocked for **13,476 minutes (9.4 days)**. Ages of the seven, in minutes: 13476, 13415, 13109, 13108,
 13108, 13106, 1485.
 
@@ -346,7 +346,7 @@ all wanted regardless."* Splitting is the only reading that keeps both the code 
 
 Do not fire this before **#3331 answers** (see below), and do not fire it unset.
 
-1. **From the PRIMARY checkout** (`/Users/nicolasgilbert/workspace/webeverything`), never a lane.
+1. **From the PRIMARY checkout** (`~/workspace/webeverything`), never a lane.
 2. **Set `WE_DISPATCH_AGENT_ARGS` to a non-prompting permission mode.** Unset means no extra flags. On this
    host's own evidence — seven sessions blocked on a permission prompt, one for 9.4 days — an unset dispatch
    stalls at brief step 1's `$( … )` and never reaches `lane-pool acquire`, which is the one observation that

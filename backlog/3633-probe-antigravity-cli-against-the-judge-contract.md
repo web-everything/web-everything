@@ -746,9 +746,9 @@ The dump is itself a useful record of the config surface: `allowNonWorkspaceAcce
 But the **shell's** cwd is another matter. Three identical `pwd` runs launched from the same clone:
 
 ```
-run 1 → /Users/nicolasgilbert/.gemini/antigravity-cli
-run 2 → /Users/nicolasgilbert/.gemini/antigravity-cli/scratch
-run 3 → /Users/nicolasgilbert/.gemini/antigravity-cli/scratch
+run 1 → ~/.gemini/antigravity-cli
+run 2 → ~/.gemini/antigravity-cli/scratch
+run 3 → ~/.gemini/antigravity-cli/scratch
 ```
 
 Yet in all four real-mandate judge runs, a bare `git diff HEAD~1 HEAD` as the **first** tool call resolved to
