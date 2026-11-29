@@ -4029,6 +4029,39 @@ describe('sandbox preflight evidence protocol', () => {
     expect(module.validateSandboxPreflight).toBeTypeOf('function');
     return module.validateSandboxPreflight(run, root);
   }
+  it('fails closed on unknown transport events and malformed thread envelopes', async () => {
+    expect(await validate(transport([event()]))).toEqual(result());
+    const edits = [
+      events => { events.splice(2, 0, { type: 'transport.unknown' }); return events; },
+      ...[undefined, null, 42, '', '   '].map(thread_id => events => {
+        events[0] = { type: 'thread.started', thread_id }; return events;
+      }),
+      events => events.slice(1),
+      events => { events.splice(1, 0, { type: 'thread.started', thread_id: 'second-thread' }); return events; },
+      events => { [events[0], events[1]] = [events[1], events[0]]; return events; },
+    ];
+    for (const edit of edits) {
+      await expect(validate(editEvents(transport([event()]), edit))).rejects.toMatchObject({
+        operation: 'evidence', code: 'unclassified',
+        message: expect.stringMatching(/event envelope|thread envelope/),
+      });
+    }
+  });
+  it('fails closed unless one started turn encloses all worker items and completes', async () => {
+    expect(await validate(transport([event()]))).toEqual(result());
+    const edits = [
+      events => { events.splice(2, 0, { type: 'turn.started' }); return events; },
+      events => events.filter(e => e.type !== 'turn.started'),
+      events => { [events[1], events[2]] = [events[2], events[1]]; return events; },
+      events => { events.splice(-1, 0, { type: 'turn.completed' }, { type: 'turn.started' }); return events; },
+    ];
+    for (const edit of edits) {
+      await expect(validate(editEvents(transport([event()]), edit))).rejects.toMatchObject({
+        operation: 'evidence', code: 'unclassified',
+        message: expect.stringMatching(/turn lifecycle|turn completion/),
+      });
+    }
+  });
   it('reject unfinished extra invocation', async () => {
     const run = editEvents(transport([event()]), events => [
       ...events.slice(0, -1), { type: 'item.started', item: { id: 'extra', type: 'command_execution', command } }, events.at(-1),

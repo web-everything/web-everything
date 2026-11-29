@@ -1181,8 +1181,15 @@ export function validateSandboxPreflight(run, root) {
   let events;
   try { events = run.stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); }
   catch { fail('evidence', 'unclassified', `Preflight JSONL check failed: ${JSON.stringify(typeof run.stdout === 'string' ? run.stdout.slice(0, 1000) : null)}`); }
-  if (events.some(e => !e || typeof e !== 'object' || typeof e.type !== 'string' || ['turn.failed', 'turn.interrupted', 'error'].includes(e.type))) evidence('event envelope');
+  const allowedEvents = ['thread.started', 'turn.started', 'turn.completed', 'item.started', 'item.updated', 'item.completed'];
+  if (events.some(e => !e || typeof e !== 'object' || Array.isArray(e) || !allowedEvents.includes(e.type) ||
+      (!e.type.startsWith('item.') && Object.hasOwn(e, 'item')))) evidence('event envelope');
+  const threads = events.filter(e => e.type === 'thread.started');
+  if (threads.length !== 1 || events[0] !== threads[0] ||
+      typeof threads[0].thread_id !== 'string' || !threads[0].thread_id.trim()) evidence('thread envelope');
   if (events.filter(e => e.type === 'turn.completed').length !== 1 || events.at(-1)?.type !== 'turn.completed') evidence('turn completion');
+  if (events.filter(e => e.type === 'turn.started').length !== 1 || events[1]?.type !== 'turn.started' ||
+      events.slice(2, -1).some(e => !e.type.startsWith('item.'))) evidence('turn lifecycle');
   const allowedCommands = [SANDBOX_PREFLIGHT_COMMAND, `/bin/zsh -lc '${SANDBOX_PREFLIGHT_COMMAND}'`];
   const commands = new Map();
   for (const event of events) {

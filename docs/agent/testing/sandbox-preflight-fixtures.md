@@ -22,6 +22,10 @@ Launcher suites require real `ps` access and must run outside the sandbox. Keep 
 default liveness check in detached CLI fixtures; do not mock process probes to make
 sandboxed runs pass. The detached metadata fixture may record a null `pidStart`.
 
-Successful preflight transports include one identified command completion and a terminal
-`turn.completed`. A failed probe uses command status `failed` and exit 1 inside a successful
+Successful preflight transports begin with one `thread.started` carrying a nonempty string
+`thread_id`, then one `turn.started`, with all item events enclosed by that start and the sole
+terminal `turn.completed`. Only the known thread, turn and item transport events count as
+evidence; unknown events and malformed thread envelopes refuse. The two hermetic closed-path
+regressions in `codex-direct-task.test.mjs` cover transport envelopes and turn lifecycles.
+A failed probe uses command status `failed` and exit 1 inside a successful
 worker turn; a worker transport failure is separate evidence and must remain a rejection.

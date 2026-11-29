@@ -145,6 +145,8 @@ describe('launcher sandbox boundary', () => {
           const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(success(root)) + '\n' };
           const transport = { events: [{ type: 'item.completed', item }, { type: 'turn.completed' }], code: 0 };
           change?.(transport, probes);
+          // Keep the mutable command at index zero for fault injection, then wrap it in the worker lifecycle.
+          transport.events.unshift({ type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' });
           // A failed probe command is valid evidence even when the worker completes its turn.
           if (item.exit_code === 1) { item.status = 'failed'; transport.code = 0; }
           child.stdout.emit('data', Buffer.from(transport.raw ?? transport.events.map(e => JSON.stringify(e)).join('\n') + '\n'));
