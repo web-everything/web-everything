@@ -1,4 +1,5 @@
-/** Read-only, informational original-identity report. A complete report grants no publication authority. */
+/** Read-only report of commit author, committer and Co-authored-by identities only.
+ * A complete report grants no publication authority; tagger, mergetag and other trailers are outside scope. */
 import { spawnSync as nativeSpawnSync } from 'node:child_process';
 import { constants, openSync, fstatSync, readSync, closeSync, lstatSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -211,6 +212,7 @@ export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now
       return { type: header[2], data: output.subarray(lineEnd + 1, -1) };
     };
     const stack = resolved.map(ref => ({ oid: ref.oid, selected: true }));
+    const fieldsCovered = ['author', 'committer', 'coauthor'];
     const seen = new Set(), matches = [], counts = { commits: 0, matchingCommits: 0, author: 0, committer: 0, coauthor: 0 };
     while (stack.length) {
       const { oid, selected } = stack.pop();
@@ -220,7 +222,7 @@ export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now
       if (object.type !== 'commit') refuse(selected ? 'non-commit-ref' : 'invalid-commit');
       const { values, parents } = parseCommit(object.data, oid.length);
       seen.add(oid); counts.commits++;
-      const fields = ['author', 'committer', 'coauthor'].filter(field => values[field].some(email => forbidden.has(email)));
+      const fields = fieldsCovered.filter(field => values[field].some(email => forbidden.has(email)));
       if (fields.length) {
         matches.push({ oid, fields }); counts.matchingCommits++;
         for (const field of fields) counts[field]++;
@@ -228,7 +230,7 @@ export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now
       for (const parent of parents) stack.push({ oid: parent, selected: false });
     }
     timeout();
-    return { status: 0, output: { version: 1, complete: true,
+    return { status: 0, output: { version: 1, complete: true, fieldsCovered,
       refs: resolved.sort((a, b) => a.oid.localeCompare(b.oid)),
       matches: matches.sort((a, b) => a.oid.localeCompare(b.oid)), counts } };
   } catch (error) {

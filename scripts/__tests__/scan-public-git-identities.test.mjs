@@ -2,7 +2,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -13,6 +13,23 @@ const scanner = fileURLToPath(new URL('../scan-public-git-identities.mjs', impor
 const secret = 'fixture@example.invalid', clean = 'clean@example.invalid';
 const roots = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+// Scanner children always receive hostile ambient Git settings; fixture-building Git stays isolated.
+function hostileGitEnv(f, decoyRepo = join(f.dir, 'ambient-repo')) {
+  const config = join(f.dir, 'ambient-config');
+  writeFileSync(config, '[core]\n\trepositoryFormatVersion = 999\n');
+  return { ...f.env,
+    GIT_DIR: join(decoyRepo, '.git'), GIT_COMMON_DIR: join(decoyRepo, '.git'),
+    GIT_WORK_TREE: decoyRepo, GIT_INDEX_FILE: join(decoyRepo, '.git', 'index'),
+    GIT_OBJECT_DIRECTORY: join(decoyRepo, '.git', 'objects'),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: join(decoyRepo, '.git', 'objects'),
+    GIT_CONFIG: config, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_SYSTEM: config, GIT_CONFIG_NOSYSTEM: '0',
+    GIT_CONFIG_PARAMETERS: "'core.repositoryFormatVersion=999'",
+    GIT_CONFIG_COUNT: '4', GIT_CONFIG_KEY_0: 'protocol.allow', GIT_CONFIG_VALUE_0: 'always',
+    GIT_CONFIG_KEY_1: 'core.commitGraph', GIT_CONFIG_VALUE_1: 'true',
+    GIT_CONFIG_KEY_2: 'gc.auto', GIT_CONFIG_VALUE_2: '256',
+    GIT_CONFIG_KEY_3: 'core.repositoryFormatVersion', GIT_CONFIG_VALUE_3: '999' };
+}
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'identity-scan-'));
@@ -36,9 +53,9 @@ function fixture() {
     git(['hash-object', '-t', 'commit', '--literally', '-w', '--stdin'],
       `tree ${tree}\n${parents.map(p => `parent ${p}\n`).join('')}${headers ?? `author ${identity(author)}\ncommitter ${identity(committer)}`}\n\n${message}\n`);
   const ref = (oid, name = 'refs/heads/main') => git(['update-ref', name, oid]);
-  const scan = (args = ['--ref', 'refs/heads/main']) => spawnSync(process.execPath,
+  const scan = (args = ['--ref', 'refs/heads/main'], options = {}) => spawnSync(process.execPath,
     [scanner, '--repo', repo, '--policy-file', policy, ...args],
-    { cwd: dir, env, encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
+    { cwd: dir, env: hostileGitEnv({ dir, env }), encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024, ...options });
   return { dir, repo, policy, env, git, commit, ref, scan, tree, identity };
 }
 function result(f, r, status = 0, error) {
@@ -48,7 +65,10 @@ function result(f, r, status = 0, error) {
   }
   const data = JSON.parse(r.stdout);
   if (error) expect(data).toEqual({ version: 1, complete: false, error });
-  else expect(data.complete).toBe(true);
+  else {
+    expect(data.complete).toBe(true);
+    expect(data.fieldsCovered).toEqual(['author', 'committer', 'coauthor']);
+  }
   expect(r.stderr).toBe('');
   return data;
 }
@@ -76,7 +96,7 @@ function rawMessageFixture() {
   `;
   return { ...f, scan: () => spawnSync(process.execPath,
     ['--input-type=module', '--eval', source, '--', '--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'],
-    { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }) };
+    { cwd: f.dir, env: hostileGitEnv(f), encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }) };
 }
 
 // Round-4 probes run only against disposable objects with an injected scanner clock,
@@ -104,7 +124,7 @@ function boundedFixture() {
   `;
   return { ...f, scan: (args = ['--ref', 'refs/heads/main']) => spawnSync(process.execPath,
     ['--input-type=module', '--eval', source, '--', '--repo', f.repo, '--policy-file', f.policy, ...args],
-    { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 4000, maxBuffer: 4 * 1024 * 1024 }) };
+    { cwd: f.dir, env: hostileGitEnv(f), encoding: 'utf8', timeout: 4000, maxBuffer: 4 * 1024 * 1024 }) };
 }
 
 it('missing-ref-does-not-resolve-via-dwim', () => {
@@ -286,6 +306,72 @@ it('historical-scan-complete-no-match', () => {
   expect(data.matches).toEqual([]);
   expect(data.counts).toEqual({ commits: 1, matchingCommits: 0, author: 0, committer: 0, coauthor: 0 });
 });
+it('historical-scan-ignores-ambient-git-selectors-and-config', async () => {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  const f = fixture(), decoy = fixture();
+  const root = f.commit({ author: secret }), tip = f.commit({ parents: [root], committer: secret });
+  f.ref(tip);
+  const decoyTip = decoy.commit({ message: 'unrelated clean decoy' }); decoy.ref(decoyTip);
+  expect(decoyTip).not.toBe(tip);
+  const expected = result(f, f.scan(['--ref', 'refs/heads/main'], { env: f.env }));
+  const hostile = hostileGitEnv(f, decoy.repo);
+  const before = snapshot(f), decoyBefore = snapshot(decoy);
+  expect(result(f, f.scan(['--ref', 'refs/heads/main'], { env: hostile }))).toEqual(expected);
+  let calls = 0;
+  const scanned = scanPublicGitIdentities(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'], {
+    env: hostile, now: () => 0,
+    spawnSync: (command, args, options) => {
+      calls++;
+      // Pin every Git call's full environment, including the low-impact config guards.
+      expect(options.env).toEqual({ PATH: f.env.PATH, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull, GIT_NO_REPLACE_OBJECTS: '1',
+        GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0',
+        GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'protocol.allow', GIT_CONFIG_VALUE_0: 'never',
+        GIT_CONFIG_KEY_1: 'core.commitGraph', GIT_CONFIG_VALUE_1: 'false',
+        GIT_CONFIG_KEY_2: 'gc.auto', GIT_CONFIG_VALUE_2: '0' });
+      return spawnSync(command, args, { ...options, cwd: f.dir });
+    },
+  });
+  expect(calls).toBe(7);
+  expect(scanned.status).toBe(0); expect(scanned.output).toEqual(expected);
+  expect(scanned.output.refs).toEqual([{ ref: '[redacted]', oid: tip }]);
+  expect(scanned.output.matches).toEqual([
+    { oid: root, fields: ['author'] }, { oid: tip, fields: ['committer'] },
+  ].sort((a, b) => a.oid.localeCompare(b.oid)));
+  expect(scanned.output.counts.commits).toBe(2);
+  expect(snapshot(f)).toEqual(before); expect(snapshot(decoy)).toEqual(decoyBefore);
+});
+it('historical-scan-ambient-alternate-objects-cannot-mask-missing-parent', () => {
+  const f = fixture(), decoy = fixture(), root = f.commit({ author: secret });
+  f.ref(f.commit({ parents: [root] }));
+  expect(decoy.commit({ author: secret })).toBe(root);
+  decoy.ref(decoy.commit({ message: 'unrelated clean decoy' }));
+  rmSync(join(f.repo, '.git', 'objects', root.slice(0, 2), root.slice(2)));
+  result(f, f.scan(['--ref', 'refs/heads/main'], {
+    env: { ...f.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: join(decoy.repo, '.git', 'objects') },
+  }), 3, 'incomplete-graph');
+});
+it.each(['tagger', 'mergetag', 'Signed-off-by'])(
+  'historical-scan-fields-covered-excludes-%s', field => {
+    const f = fixture(), target = f.commit();
+    const tag = `object ${target}\ntype commit\ntag fixture\ntagger ${f.identity(secret)}\n\nfixture tag\n`;
+    let oid = target, ref = 'refs/heads/main';
+    if (field === 'tagger') {
+      const tagOid = f.git(['hash-object', '-t', 'tag', '-w', '--stdin'], tag);
+      ref = 'refs/tags/fixture'; f.ref(tagOid, ref);
+    } else {
+      oid = field === 'mergetag' ? f.commit({ parents: [target],
+        headers: `author ${f.identity(clean)}\ncommitter ${f.identity(clean)}\nmergetag ${tag.trimEnd().replaceAll('\n', '\n ')}`,
+      }) : f.commit({ message: `subject\n\nSigned-off-by: Fixture <${secret}>` });
+      f.ref(oid);
+    }
+    const data = result(f, f.scan(['--ref', ref]));
+    expect(data.fieldsCovered).toEqual(['author', 'committer', 'coauthor']);
+    expect(data.refs).toEqual([{ ref: '[redacted]', oid }]);
+    expect(data.matches).toEqual([]);
+    expect(data.counts).toEqual({ commits: field === 'mergetag' ? 2 : 1,
+      matchingCommits: 0, author: 0, committer: 0, coauthor: 0 });
+  });
 it('historical-scan-complete-matches', () => {
   const f = fixture(); const root = f.commit({ author: secret });
   const tip = f.commit({ parents: [root], committer: secret,
@@ -410,6 +496,24 @@ it('historical-scan-unreadable-policy', () => {
   expect(JSON.parse(r.stdout)).toEqual({ version: 1, complete: false, error: 'invalid-policy' });
   rmSync(f.policy, { recursive: true });
   const missing = f.scan(); expect(missing.status).toBe(2); expect(missing.stdout).toBe(r.stdout); expect(missing.stderr).toBe('');
+});
+it('historical-scan-policy-fifo-refuses-without-writer', () => {
+  const f = fixture(), fifo = join(f.dir, 'policy.fifo');
+  const made = spawnSync('mkfifo', [fifo], { env: f.env, encoding: 'utf8', timeout: 1000, maxBuffer: 1024 });
+  expect(made.error).toBeUndefined(); expect(made.status, made.stderr).toBe(0);
+  // Keep the normal policy regular: result() must never try to read the FIFO itself.
+  const scanned = spawnSync(process.execPath,
+    [scanner, '--repo', f.repo, '--policy-file', fifo, '--ref', 'refs/heads/main'],
+    { cwd: f.dir, env: hostileGitEnv(f), encoding: 'utf8', timeout: 3000, maxBuffer: 4096 });
+  result(f, scanned, 2, 'invalid-policy');
+  expect(scanned.stdout + scanned.stderr).not.toContain(fifo);
+}, 10_000);
+it('historical-scan-policy-device-refuses', () => {
+  const f = fixture();
+  const scanned = spawnSync(process.execPath,
+    [scanner, '--repo', f.repo, '--policy-file', devNull, '--ref', 'refs/heads/main'],
+    { cwd: f.dir, env: hostileGitEnv(f), encoding: 'utf8', timeout: 3000, maxBuffer: 4096 });
+  result(f, scanned, 2, 'invalid-policy');
 });
 it.each(['', '{}', '[]', '[null]', 'not json', '["x@y.invalid",]'])('historical-scan-invalid-policy: %j', policy => {
   const f = fixture(); writeFileSync(f.policy, policy); result(f, f.scan(), 2, 'invalid-policy');
