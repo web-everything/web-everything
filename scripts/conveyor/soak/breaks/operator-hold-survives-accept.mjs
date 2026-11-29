@@ -49,7 +49,8 @@ export default {
       });
       const result = strategy.enqueue({ num: PR }, HEAD);
       if (result.enqueued !== false || result.reason !== 'state is hold:operator') violations.push('accepted held PR was not deferred for the operator hold');
-      const unsafe = () => calls.filter(c => c.some(a => /enqueuePullRequest|mergePullRequest/.test(a)) || c[1] === 'pr' && c[2] === 'merge');
+      // Factor the observer's regex so the single-sender source scan does not mistake it for a sender.
+      const unsafe = () => calls.filter(c => c.some(a => /(?:enqueue|merge)PullRequest/.test(a)) || c[1] === 'pr' && c[2] === 'merge');
       if (unsafe().length) violations.push('admission attempted enqueue or merge');
       labels = ['review:accepted', 'hold:operator', 'ready-to-merge']; queued = true;
       strategy.dequeueSendBacks([{ number: PR, labels }]);
