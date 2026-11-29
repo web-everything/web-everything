@@ -1,4 +1,5 @@
 ---
+bornAs: xm4p8q6
 kind: story
 status: open
 size: 3

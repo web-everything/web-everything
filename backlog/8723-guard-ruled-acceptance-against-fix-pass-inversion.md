@@ -1,4 +1,5 @@
 ---
+bornAs: xh7s9k2
 kind: story
 status: open
 size: 3
