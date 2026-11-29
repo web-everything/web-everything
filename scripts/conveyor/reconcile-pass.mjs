@@ -83,7 +83,8 @@ import { repoKeyForSlug, CONSTELLATION_REPOS } from '../lib/constellation-repos.
 import { getRequiredStatusChecks, withoutImpliedRequiredChecks } from '../lib/required-status-checks.mjs';
 import { execFileSync } from 'node:child_process';
 import { resolve, join, dirname } from 'node:path';
-import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
+import { execFileSyncThrottled, withGhObservation } from '../lib/gh-throttle.mjs';
+import { traceFromEnv } from '../lib/rebuild-smoke-trace.mjs';
 import { codeqlFailureEvidence } from '../lib/codeql-gate.mjs';
 import { makeFixEvidenceReader, checkFixFacts } from '../lib/fix-facts.mjs';
 import { ciJobLogApiArgs } from '../lib/gh-ci-log.mjs';
@@ -1836,14 +1837,19 @@ export function runReconcilePass({
   // Card xu1nixv — the published red-main priority (injectable; a test passes its own record or `() => null`).
   readPriority = () => readMainRedPriority({ now, env }),
   // One line per planner step (name, repo, ms, startedAt): tells which sub-read dominates a slow plan. Never fails a step.
-  stepNow = Date.now, stepLog = (line) => console.error(line),
+  stepNow = Date.now, stepLog = (line) => console.error(line), trace = traceFromEnv(env),
 } = {}) {
   const repoKey = repo == null ? 'we' : repoKeyForSlug(repo);
   if (repoKey === null) throw new Error(`reconcile-pass: --repo ${repo} is not a constellation repo`);
   const step = (name, fn) => {
     const startedAt = stepNow();
+    let token;
+    try { token = trace?.startStep(name); } catch { /* Diagnostic only. */ }
     // Preserve the original failure output for the smoke classifier when a read throws.
-    const result = fn();
+    let result;
+    try { result = withGhObservation(trace?.gh, fn); }
+    catch (e) { try { trace?.finishStep(token, 'failure'); } catch { /* Diagnostic only. */ } throw e; }
+    try { trace?.finishStep(token, 'success'); } catch { /* Diagnostic only. */ }
     try { stepLog(`reconcile-pass: planner-step name=${name} repo=${repoKey} ms=${stepNow() - startedAt} startedAt=${new Date(startedAt).toISOString()}`); } catch { /* best-effort */ }
     return result;
   };
@@ -2037,10 +2043,12 @@ if (IS_CLI) {
       ...(typeof flags['agents-file'] === 'string' ? { readAgents: () => readPrsFromFile(flags['agents-file']) } : {}),
     });
   } catch (e) {
+    traceFromEnv()?.finish('failure');
     process.stderr.write(`✗ reconcile pass could not read state: ${String((e && e.message) || e).split('\n')[0]}\n`);
     process.exit(1);
   }
   for (const line of stepLines) console.error(line);
+  traceFromEnv()?.finish('success');
   if (flags.json) process.stdout.write(JSON.stringify(result) + '\n');
   else process.stdout.write(formatReport(result) + '\n');
 }
