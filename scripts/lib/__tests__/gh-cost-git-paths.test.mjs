@@ -56,18 +56,20 @@ describe('git paths', () => {
     expect(git.mock.calls.findIndex(([, a]) => a[0] === 'fetch')).toBeLessThan(git.mock.calls.findIndex(([, a]) => a[0] === 'log'));
     expect(gh).not.toHaveBeenCalled();
   });
-  it.each([true, false])('falls back when fetch fails: complete=%s', complete => {
-    const cwd = mkdtempSync(join(tmpdir(), 'cap-commits-'));
-    const git = vi.fn(() => { throw new Error('offline'); });
-    const gh = vi.fn(() => JSON.stringify([{ data: { repository: { pullRequest: {
-      headRefOid: OID, baseRefOid: 'b'.repeat(40), commits: { totalCount: 0, nodes: [],
-        pageInfo: { hasNextPage: !complete, endCursor: complete ? null : 'more' } },
-    } } } }]));
-    try {
-      expect(fetchPrCommits('web-everything/web-everything', 3084, { cwd, headRefName: 'lane/4386',
-        headRefOid: OID, baseRefOid: 'b'.repeat(40), baseRefName: 'main', git, exec: gh })).toEqual(complete ? [] : null);
-      expect(gh).toHaveBeenCalledTimes(1);
-    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  describe.each([true, false])('fetch failure fallback: complete=%s', complete => {
+    it('uses complete API evidence and refuses incomplete evidence', () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'cap-commits-'));
+      const git = vi.fn(() => { throw new Error('offline'); });
+      const gh = vi.fn(() => JSON.stringify([{ data: { repository: { pullRequest: {
+        headRefOid: OID, baseRefOid: 'b'.repeat(40), commits: { totalCount: 0, nodes: [],
+          pageInfo: { hasNextPage: !complete, endCursor: complete ? null : 'more' } },
+      } } } }]));
+      try {
+        expect(fetchPrCommits('web-everything/web-everything', 3084, { cwd, headRefName: 'lane/4386',
+          headRefOid: OID, baseRefOid: 'b'.repeat(40), baseRefName: 'main', git, exec: gh })).toEqual(complete ? [] : null);
+        expect(gh).toHaveBeenCalledTimes(1);
+      } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
   });
 });
 
