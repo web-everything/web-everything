@@ -876,4 +876,9 @@ async function main() {
   process.stdout.write(JSON.stringify({ ok: true, pr, stoodDown: !concurrent && !loadHold && !redispatch, paused: concurrent, loadFlakeHold: loadHold || redispatch, redispatch, labeled, dispatchClaimReleased }) + '\n');
 }
 
-if (IS_CLI) await main();
+if (IS_CLI) main().catch(onFatal);
+
+function onFatal(error) {
+  process.stderr.write(`stand-down: fatal: ${String(error?.message ?? error).split(/[\r\n]/, 1)[0]}\n`);
+  process.exitCode = 1;
+}
