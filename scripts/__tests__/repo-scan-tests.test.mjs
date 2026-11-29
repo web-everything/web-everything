@@ -165,8 +165,23 @@ const SCANNER_SHAPES = [
   /(?:const walk = |function walk\()/,
   /readdirSync\(\s*(?:resolve|join)\((?:ROOT|root)/,
 ];
-const trackedTests = () => execFileSync('git', ['ls-files', '-co', '--exclude-standard', '*.test.mjs', '*.test.ts', '*.test.js'], { cwd: root, encoding: 'utf8' })
-  .split('\n').filter((f) => f && !f.includes('node_modules'));
+// Enumerate first, then match filenames ourselves: inherited Git pathspec settings must
+// not turn the wildcard arguments into literal filenames and silently empty the guard.
+const trackedTests = (exec = execFileSync) => exec('git', ['ls-files', '-z', '-co', '--exclude-standard'], {
+  cwd: root, encoding: 'utf8', maxBuffer: 1 << 26,
+}).split('\0').filter((f) => /\.test\.(mjs|ts|js)$/.test(f) && !f.includes('node_modules'));
+
+it('filters an injected inventory without depending on Git wildcard settings or line quoting', () => {
+  const files = ['scripts/a.test.mjs', 'scripts/b.test.ts', 'scripts/c.test.js',
+    'scripts/line\nbreak.test.mjs', 'scripts/a.spec.mjs', 'scripts/a.mjs', 'node_modules/a.test.js'];
+  expect(trackedTests((command, args, options) => {
+    expect(command).toBe('git');
+    expect(args).toEqual(['ls-files', '-z', '-co', '--exclude-standard']);
+    expect(options.cwd).toBe(root);
+    expect(options.maxBuffer).toBe(1 << 26);
+    return files.join('\0') + '\0';
+  })).toEqual(files.slice(0, 4));
+});
 
 describe('guard: every repo-scanning test is marked or deferred with a reason', () => {
   it('no detected scanner is unaccounted for', () => {
