@@ -145,7 +145,8 @@ export function ownerFromGhArgv(argv) {
       for (let j = 1; j < a.length; j += 1) {
         const option = shorts[a[j]];
         if (!option) continue; // Boolean switches may precede a value-taking short option.
-        consume(option, j + 1 < a.length ? a.slice(j + 1) : args[++i]);
+        // gh accepts both -fkey=value and -f=key=value, including boolean clusters.
+        consume(option, j + 1 < a.length ? a.slice(j + (a[j + 1] === '=' ? 2 : 1)) : args[++i]);
         break;
       }
       continue;

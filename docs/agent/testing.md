@@ -3375,6 +3375,7 @@ cannot prove a red run. Git-read errors are reported as unknown rather than evid
 ## GitHub App daemon fallback probes
 
 A `gh api graphql` call that carries an `o` or `r` field is refused before any token is chosen; callers name the repository with `owner` plus `name` (or `repo`), and `n` stays free for a PR number.
+Cover equals-joined short options (`-f=o=x`, `-F=r=x`) and boolean clusters in both parser and generated-shim tests, with a different ambient `GH_REPO`; strip only the option separator, preserving literal leading equals signs in field values.
 
 Daemon auth uses a 30-minute refresh lookahead (interactive callers keep 10 minutes).
 Keep the legacy App cache fresh while it remains the last role fallback; its best-effort
