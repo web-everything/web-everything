@@ -19,7 +19,7 @@ describe('supersede per-owner token replay', () => {
     const report = replay();
     expect(scenario.judge(report)).toEqual([]);
     expect(report.reads).toHaveLength(7);
-    expect(report.reads.every(read => read.owner === 'frontier-ui')).toBe(true);
+    expect(report.reads.every(read => read.owner === 'target-owner')).toBe(true);
   });
 
   it.each(['open count', 'merged search', 'body edit'])('rejects wrong-owner routing (%s)', kind => {
@@ -31,7 +31,7 @@ describe('supersede per-owner token replay', () => {
       return current === kind ? argv.map(arg => arg.replace(/^owner=/, 'o=').replace(/^name=/, 'n=')) : argv;
     } });
     expect(scenario.judge(report).join('\n')).toContain(`${kind}: wrong-owner token`);
-    expect(report.reads.some(read => read.kind === kind && read.owner === 'web-everything')).toBe(true);
+    expect(report.reads.some(read => read.kind === kind && read.owner === 'ambient-owner')).toBe(true);
   });
 
   it('refuses missing readers and incomplete replay reports', () => {

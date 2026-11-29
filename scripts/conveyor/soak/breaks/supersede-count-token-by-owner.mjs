@@ -10,7 +10,7 @@ const MODULE = fileURLToPath(import.meta.url);
 const SHIM_MODULE = new URL('../../../lib/gh-app-shim.mjs', import.meta.url).href;
 const WATCHER = 'scripts/conveyor/supersede-watch.mjs';
 export const SCENARIO = Object.freeze({
-  repo: 'frontier-ui/frontierui', ambientRepo: 'web-everything/web-everything',
+  repo: 'target-owner/target-repo', ambientRepo: 'ambient-owner/ambient-repo',
   now: Date.parse('2026-11-28T12:00:00Z'), lookbackDays: 7,
 });
 
