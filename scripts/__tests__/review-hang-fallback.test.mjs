@@ -437,3 +437,143 @@ describe('real processes, isolated fixture CLIs', () => {
     expect(r, JSON.stringify({ ...r, elapsed: Date.now() - started, log: readFileSync(logFile, 'utf8') })).toMatchObject({ code: 0, stalled: null, killConfirmed: true, servedModel: 'observed' });
   });
 });
+
+describe('audit fixes: expired idle, advisory logs and process ownership', () => {
+  it.each(['stderr', 'log'])('late %s cannot revive idle after a delayed timer', async source => {
+    const h = harness(); let clock = START;
+    h.io.now = () => clock;
+    const pending = h.run({ idleMs: 1000 });
+    clock += 2000;
+    if (source === 'stderr') h.children[0].stderr.emit('data', 'late progress');
+    else { h.grow(); await vi.advanceTimersByTimeAsync(1000); }
+    h.done(0, agy()); await flush();
+    if (h.children[1]) h.done(1, codex({ transcriptCheck: { verdict: 'clean' } }));
+    expect(await pending).toMatchObject({ exitCode: 3, result: {
+      why: 'agy-idle', stalled: 'idle', lastOutputAt: new Date(START).toISOString(),
+    } });
+  });
+  it.each(['unreadable', 'missing', 'malformed', 'shrinking', 'oversized', 'ambiguous'])('%s log is advisory, gives no progress and clears the model', async kind => {
+    const h = harness(); let samples = 0;
+    h.io.fileSize = () => {
+      if (++samples === 1) return 10;
+      if (kind === 'unreadable' || kind === 'missing') throw Error(kind);
+      return kind === 'shrinking' ? 0 : kind === 'oversized' ? 8 * 1024 * 1024 + 1 : kind === 'ambiguous' ? NaN : 20;
+    };
+    h.io.readModel = () => { if (samples > 1 && kind === 'malformed') throw Error('malformed init'); return 'old-init'; };
+    const pending = watchSeat({ argv: [], cwd: h.root, deadline: START + 10000, idleMs: 3000,
+      logFile: join(h.root, 'agy.jsonl') }, h.io);
+    await vi.advanceTimersByTimeAsync(1000);
+    h.done(0, agy());
+    expect(await pending).toMatchObject({ code: 0, stalled: null, error: null, lastOutputAt: START, servedModel: null });
+    expect(h.signals).toEqual([]);
+    expect(h.records.join('\n')).toContain('log-advisory');
+  });
+  it('never reads the log at close and prefers the report model over a cached init', async () => {
+    const h = harness(); h.grow(); h.model('cached-init');
+    h.io.fileSize = vi.fn(() => 10);
+    const pending = h.run(); h.done(0, agy({ servedModel: 'report-model' }));
+    expect(await pending).toMatchObject({ exitCode: 0, result: { seat: 'agy/report-model' } });
+    expect(h.io.fileSize).toHaveBeenCalledOnce();
+  });
+  it('unrefs a settled child and removes owned child and stream listeners', async () => {
+    const h = harness(), pending = h.run();
+    h.children[0].unref = vi.fn(); h.done(0, agy()); await pending;
+    expect(h.children[0].unref).toHaveBeenCalledOnce();
+    for (const event of ['close', 'error']) expect(h.children[0].listenerCount(event)).toBe(0);
+    for (const key of ['stdout', 'stderr']) expect(h.children[0][key].listenerCount('data')).toBe(0);
+  });
+  it('a grace SIGKILL never confirms a closed direct child, even when its group then disappears', async () => {
+    const h = harness();
+    h.io.groupExists = pid => h.children.some(child => child.pid === pid && !child.groupKilled);
+    const pending = h.run({ idleMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000); h.children[0].emit('close', null);
+    await vi.advanceTimersByTimeAsync(5000);
+    h.children[1].groupKilled = true; h.done(1, codex({ transcriptCheck: { verdict: 'clean' } }));
+    expect((await pending).result.killConfirmed).toBe(false);
+  });
+  it('never signals a finished absent group when interrupting the fallback', async () => {
+    const h = harness(), pending = h.run();
+    h.done(0, 'bad'); await flush();
+    h.io.processEvents.emit('SIGTERM');
+    await vi.advanceTimersByTimeAsync(5000); await pending;
+    expect(h.signals.some(([pid]) => pid === h.children[0].pid)).toBe(false);
+    expect(h.signals).toContainEqual([h.children[1].pid, 'SIGTERM']);
+  });
+  it('retires an observed absent group before a reused pid can be retained again', async () => {
+    const h = harness(); let observedAbsent = false;
+    h.io.groupExists = pid => {
+      if (pid !== 12345) return h.children.some(child => child.pid === pid && !child.closed && !child.groupKilled);
+      if (!observedAbsent) { observedAbsent = true; return false; }
+      return true; // A different group now owns the number; the settled seat no longer owns it.
+    };
+    const pending = h.run(); h.done(0, 'bad'); await flush();
+    h.io.processEvents.emit('SIGTERM');
+    await vi.advanceTimersByTimeAsync(5000); await pending;
+    expect(h.signals.some(([pid]) => pid === 12345)).toBe(false);
+  });
+  it('help states that log evidence is advisory and kill confirmation covers only the direct group', async () => {
+    const h = harness(), output = [];
+    await main(['--help'], { ...h.io, stdout: s => output.push(s) });
+    expect(output[0]).toContain('log is never acceptance evidence');
+    expect(output[0]).toContain("direct child's group only");
+    expect(output[0]).toContain('orphaned inner groups');
+  });
+});
+
+describe('audit fix: fail-closed fallback transcript evidence', () => {
+  it.each([
+    ['missing', undefined], ['error', { mode: 'warn', error: 'unreadable' }],
+    ['error', { verdict: 'clean', error: null }], ['skipped', { verdict: 'skipped' }],
+    ['skipped', { verdict: 'clean', skipped: true }], ['warn', { verdict: 'warn' }],
+    ['fail', { verdict: 'fail' }], ['unknown', {}], ['unknown', null],
+  ])('rejects a zero-exit answer with %s transcript evidence', async (transcript, transcriptCheck) => {
+    const h = harness(), pending = h.run(); h.done(0, 'bad');
+    const result = await finishFallback(h, pending, codex({ transcriptCheck }));
+    expect(result).toMatchObject({ exitCode: 1, result: { fallback: 'rejected', seat: 'none', answer: null, transcript } });
+    expect(h.records.at(-2)).toContain(`review-transcript verdict=${transcript}`);
+    expect(h.records.at(-1)).toContain('review-seat ');
+  });
+  it('accepts clean transcript evidence and records it before the final seat record', async () => {
+    const h = harness(), pending = h.run(); h.done(0, 'bad');
+    expect(await finishFallback(h, pending, codex({ transcriptCheck: { verdict: 'clean' } })))
+      .toMatchObject({ exitCode: 3, result: { transcript: 'clean', fallback: 'ok', answer: 'PASS codex' } });
+    expect(h.records.at(-2)).toContain('review-transcript verdict=clean');
+  });
+});
+
+describe('audit fix: real-process settlement after signal failure', () => {
+  it('ends by the absolute bound despite children that cannot be signalled', async () => {
+    vi.useRealTimers();
+    const root = fixture(), moduleUrl = new URL('../review-hang-fallback.mjs', import.meta.url).href;
+    const sleeper = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 9000 });
+    for (const seat of ['gemini', 'codex']) writeFileSync(join(root, `scripts/${seat}-direct-task.mjs`),
+      `import { writeFileSync } from 'node:fs'; writeFileSync('${seat}.pid', String(process.pid)); ${sleeper}`);
+    writeFileSync(join(root, 'driver.mjs'), `
+      import { main } from ${JSON.stringify(moduleUrl)};
+      const start = Date.now();
+      process.exitCode = await main(['--dir=.', '--task-file=task.txt', '--total-ms=360000', '--idle-ms=0'], {
+        repoRoot: ${JSON.stringify(root)}, cwd: ${JSON.stringify(root)}, tmpRoot: ${JSON.stringify(root)}, env: {},
+        now: () => ${START} + (Date.now() - start) * 100,
+        setTimer: (fn, ms) => setTimeout(fn, ms / 100), clearTimer: clearTimeout,
+        fileSize: () => 0, readModel: () => null,
+        killGroup: () => { throw Error('forced signal failure'); }, groupExists: () => true,
+      });
+    `);
+    const started = Date.now();
+    try {
+      const result = await new Promise(resolve => execFile(process.execPath, ['driver.mjs'], {
+        cwd: root, env: { PATH: '', TMPDIR: root }, timeout: 6000, maxBuffer: 1024 * 1024,
+      }, (error, stdout, stderr) => resolve({ error, stdout, stderr })));
+      expect(result.error?.code).toBe(1);
+      expect(result.error?.killed).not.toBe(true);
+      expect(Date.now() - started).toBeLessThan(4600);
+      expect(JSON.parse(result.stdout)).toMatchObject({ seat: 'none', answer: null, killConfirmed: false });
+      expect(result.stderr).toContain('signal-failed');
+    } finally {
+      for (const seat of ['gemini', 'codex']) {
+        const pid = Number(readFileSync(join(root, `${seat}.pid`), 'utf8'));
+        try { process.kill(-pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+      }
+    }
+  }, 8000);
+});
