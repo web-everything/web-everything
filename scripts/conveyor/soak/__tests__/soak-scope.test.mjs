@@ -142,16 +142,24 @@ describe('real CLI boundaries in isolated cwd', () => {
     const root = fixture(); write(root, 'docs/a.md'); const result = cli(root, raw('docs/a.md'));
     expect(result.status, result.stderr).toBe(0); expect(result.stdout).toBe('run=true\n');
   });
-  it('stdin read error selects all shards', () => {
+  it.each([false, true])('stdin read error fails closed (pathsOnly=%s)', pathsOnly => {
     const root = fixture();
     write(root, 'scripts/conveyor/soak/soak-scope.mjs', selectorSource);
     write(root, 'scripts/conveyor/soak/inert-docs.json', '{"prefixes": ["docs/"]}');
     write(root, 'stdin-error.mjs', `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
-      fs.readSync = () => { throw Object.assign(Error('stdin-fixture'), { code: 'EIO' }); }; syncBuiltinESMExports();`);
-    const result = childProcess.spawnSync(process.execPath, ['--import', join(root, 'stdin-error.mjs'), 'scripts/conveyor/soak/soak-scope.mjs'], {
-      cwd: root, env: isolatedEnv(root), input: raw('docs/a.md'), encoding: 'utf8', timeout: 10000,
+      const read = fs.readSync;
+      // Preserve module-loader and config reads; only stdin is the failing resource.
+      fs.readSync = (fd, ...args) => {
+        if (fd === 0) throw Object.assign(Error('stdin-fixture'), { code: 'EIO' });
+        return read(fd, ...args);
+      }; syncBuiltinESMExports();`);
+    const result = childProcess.spawnSync(process.execPath, ['--import', join(root, 'stdin-error.mjs'), 'scripts/conveyor/soak/soak-scope.mjs', ...(pathsOnly ? ['--paths'] : [])], {
+      cwd: root, env: isolatedEnv(root), input: raw('docs/a.md'), encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
     });
-    expect(result.status, result.stderr).toBe(0); expect(result.stdout).toBe('run=true\n'); expect(result.stderr).toMatch(/input.*all shards/);
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(pathsOnly ? 1 : 0);
+    expect(result.stdout).toBe(pathsOnly ? '' : 'run=true\n');
+    expect(result.stderr).toBe('soak-scope: input-unavailable-stdin-fixture; selecting all shards\n');
   });
 });
 
