@@ -1,3 +1,10 @@
+import * as holdApi from '../review-referral-hold.mjs';
+import * as coreApi from '../reconcile-core.mjs';
+import * as reviewApi from '../../operations/review-pr.mjs';
+import * as juryApi from '../../lib/jury-core.mjs';
+import { HEAD as ESC_HEAD, NOW as ESC_NOW, OLD_HEAD, REPO as ESC_REPO, SETTINGS, CAPTURED_OPTIONS,
+  rawRun, advisory as renderedNote, comment as threadComment, pendingReferral, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
+import { beforeEach } from 'vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -1526,5 +1533,106 @@ describe('a ruling on an unchanged head resumes the parked run (replay of #4361)
       expect(reviewRunEvidence(late)).toMatchObject({ parked: true, pending: [key] });
       expect(find(pr({ comments: thread([ruling]) }), [reviewRunEvidence(late)])).toEqual({ id: 'review-pr-parked', head });
     });
+  });
+});
+
+// Runtime policy reads use declared empty configuration in a private fixture, never checkout/host files.
+const policyFixture = vi.hoisted(() => ({ root: null, file: null, unexpected: [] }));
+vi.mock('node:fs', async original => {
+  const fs = await original();
+  return { ...fs, readFileSync(path, ...args) {
+    if (!policyFixture.root) return fs.readFileSync(path, ...args);
+    const name = String(path);
+    if (name.startsWith(policyFixture.root + '/')) return fs.readFileSync(path, ...args);
+    const configuration = name.includes('/scripts/') && name.endsWith('.json')
+      || /\/\.claude\/(?:platform-preferences|operator-overrides)\.json$/.test(name);
+    if (configuration) return fs.readFileSync(policyFixture.file, ...args);
+    policyFixture.unexpected.push(name);
+    throw Error('undeclared fixture read: ' + name);
+  } };
+});
+
+
+vi.mock('node:child_process', async original => {
+  const cp = await original();
+  return { ...cp, ...Object.fromEntries(['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync'].map(method =>
+    [method, (...args) => {
+      if (!policyFixture.root) return cp[method](...args);
+      policyFixture.unexpected.push(`child_process.${method}: ${String(args[0])}`);
+      throw Error('fixture forbids external processes');
+    }])) };
+});
+
+describe('positive human-race publication refusal (#7385)', () => {
+  beforeEach(() => {
+    policyFixture.root = mkdtempSync(join(tmpdir(), 'escalated-policy-'));
+    policyFixture.cwd = vi.spyOn(process, 'cwd').mockReturnValue(policyFixture.root);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(ESC_NOW);
+    policyFixture.file = join(policyFixture.root, 'policy.json');
+    policyFixture.unexpected = [];
+    writeFileSync(policyFixture.file, '{}');
+  });
+  afterEach(() => {
+    const { root, unexpected } = policyFixture;
+    policyFixture.root = null;
+    policyFixture.cwd.mockRestore();
+    vi.useRealTimers();
+    rmSync(root, { recursive: true, force: true });
+    expect(unexpected).toEqual([]);
+  });
+
+  const api = { hold: holdApi, core: coreApi, review: reviewApi, jury: juryApi };
+  const run = options => rawRun(api, options);
+  const note = (outcome = 'accept', head = ESC_HEAD, at) => renderedNote(api, outcome, head, at);
+  const replay = options => scenario(api, options);
+
+  it('reviewRunEvidence marks a record whose verdict publication was refused by the human-ceremony gate on a panel that read no review:human', () => {
+    const raw = run();
+    expect(raw.effects.map(e => [e.step, e.type, e.status])).toEqual([
+      ['advise', 'review.scoped-rereview-shadow', 'applied'], ['stageVerdict', 'review.write-up', 'applied'],
+      ['record', 'review.label-swap', 'failed'], ['record', 'verdict-ledger.append', 'declared'], ['record', 'review.notice', 'declared'],
+    ]);
+    expect(holdApi.reviewRunEvidence(raw)).toMatchObject({ humanRaceRecordRefused: true, head: ESC_HEAD });
+    expect(raw.effects[2].payload).toMatchObject({ redTeamOwed: true, to: 'accepted', reviewedHead: ESC_HEAD });
+  });
+
+  it('decideSameHeadHold carries publicationRefused for the single counted human-race attempt', () => {
+    const { pr } = replay();
+    expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1,
+      publicationRefused: { runId: run().id, head: ESC_HEAD, reason: 'human-race-record-refused' } });
+  });
+
+  it.each([[], ['review.write-up'], ['review.scoped-rereview-shadow'], ['review.write-up', 'review.scoped-rereview-shadow']].map(types => [types]))(
+    'permits only the two local applied effects, including neither (%j)', types => {
+      const raw = run();
+      raw.effects = [...types.map(type => ({ type, step: 'advise', status: 'applied' })), ...raw.effects.filter(e => e.status !== 'applied')];
+      raw.effects.find(e => e.type === 'review.label-swap').payload.reviewedHead = ESC_HEAD.toUpperCase();
+      expect(holdApi.reviewRunEvidence(raw).humanRaceRecordRefused).toBe(true);
+    });
+
+  it.each([
+    ['blank id', { id: '' }], ['malformed id', { id: '../escape' }],
+    ['nonfinite startedAt', { startedAt: NaN }], ['infinite startedAt', { startedAt: Infinity }],
+    ['nonfinite completedAt', { completedAt: Infinity }],
+    ['pre-wake', { startedAt: -1 }],
+  ])('the anchor must belong to the latest post-wake attempt: %s', (_name, change) => {
+    const { pr, projected } = replay();
+    const row = { ...projected[0], humanRaceRecordRefused: true, ...change };
+    const held = holdApi.decideSameHeadHold(pr, [row], { repo: ESC_REPO, now: ESC_NOW,
+      env: { WE_REVIEW_SAME_HEAD_MAX_REVIEWS: '1' } });
+    expect(held?.publicationRefused).toBeUndefined();
+    // Pure hold rows pin step 6 independently of whether the counter can establish a hold.
+    const decision = holdApi.decideReferralHoldAutoResolve(pr, { ...pr.referralHold,
+      publicationRefused: held?.publicationRefused }, { repo: ESC_REPO, env: {}, settings: SETTINGS, cardReadable: () => false });
+    expect(decision).toMatchObject({ outcome: 'stay', why: "no referral record names the live head, and no clean advisory accept names the full live head; no run record proves the head's review was refused by the human-ceremony gate, so it resumes on a new push or an explicit re-arm" });
+  });
+
+  it('the anchor must belong to the latest post-wake attempt: startedAt === wake is carried', () => {
+    const raw = run();
+    const { pr, projected } = replay({ comments: [threadComment(REARM_COMMENT_MARKER, raw.stepTimings[0].startedAt)] });
+    expect(projected[0].startedAt).toBe(Date.parse(pr.comments[0].createdAt));
+    expect(pr.referralHold).toMatchObject({ publicationRefused: { runId: raw.id, head: ESC_HEAD } });
+    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
   });
 });

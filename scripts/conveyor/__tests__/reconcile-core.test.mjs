@@ -1,3 +1,14 @@
+import { takeoverMarkerBody, takeoverReviewCap } from '../fix-takeover.mjs';
+import * as holdApi from '../review-referral-hold.mjs';
+import * as coreApi from '../reconcile-core.mjs';
+import * as reviewApi from '../../operations/review-pr.mjs';
+import * as juryApi from '../../lib/jury-core.mjs';
+import { HEAD as ESC_HEAD, NOW as ESC_NOW, OLD_HEAD, REPO as ESC_REPO, SETTINGS, CAPTURED_OPTIONS,
+  rawRun, advisory as renderedNote, comment as threadComment, pendingReferral, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
+import { afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { beforeEach } from 'vitest';
 import { HEAD, workflowRow, workflowEvidence } from '../soak/fixtures/workflow-edit-protection.mjs';
 import { excusePrMergeGateHolds, readMergeGateVerdict } from '../../lib/merge-gate-hold-class.mjs';
 /**
@@ -5167,4 +5178,146 @@ it('red-team gate send-back counts as a finding', () => {
   const comment = redTeamSendBack;
   expect(countFindings([comment])).toBeGreaterThanOrEqual(1);
   expect(extractFindings([comment]).findings.length).toBeGreaterThanOrEqual(1);
+});
+
+// Runtime policy reads use declared empty configuration in a private fixture, never checkout/host files.
+const policyFixture = vi.hoisted(() => ({ root: null, file: null, unexpected: [] }));
+vi.mock('node:fs', async original => {
+  const fs = await original();
+  return { ...fs, readFileSync(path, ...args) {
+    if (!policyFixture.root) return fs.readFileSync(path, ...args);
+    const name = String(path);
+    if (name.startsWith(policyFixture.root + '/')) return fs.readFileSync(path, ...args);
+    const configuration = name.includes('/scripts/') && name.endsWith('.json')
+      || /\/\.claude\/(?:platform-preferences|operator-overrides)\.json$/.test(name);
+    if (configuration) return fs.readFileSync(policyFixture.file, ...args);
+    policyFixture.unexpected.push(name);
+    throw Error('undeclared fixture read: ' + name);
+  } };
+});
+
+
+vi.mock('node:child_process', async original => {
+  const cp = await original();
+  return { ...cp, ...Object.fromEntries(['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync'].map(method =>
+    [method, (...args) => {
+      if (!policyFixture.root) return cp[method](...args);
+      policyFixture.unexpected.push(`child_process.${method}: ${String(args[0])}`);
+      throw Error('fixture forbids external processes');
+    }])) };
+});
+
+describe('positive human-race publication refusal (#7385)', () => {
+  beforeEach(() => {
+    policyFixture.root = mkdtempSync(join(tmpdir(), 'escalated-policy-'));
+    policyFixture.cwd = vi.spyOn(process, 'cwd').mockReturnValue(policyFixture.root);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(ESC_NOW);
+    policyFixture.file = join(policyFixture.root, 'policy.json');
+    policyFixture.unexpected = [];
+    writeFileSync(policyFixture.file, '{}');
+  });
+  afterEach(() => {
+    const { root, unexpected } = policyFixture;
+    policyFixture.root = null;
+    policyFixture.cwd.mockRestore();
+    vi.useRealTimers();
+    rmSync(root, { recursive: true, force: true });
+    expect(unexpected).toEqual([]);
+  });
+
+  const api = { hold: holdApi, core: coreApi, review: reviewApi, jury: juryApi };
+  const run = options => rawRun(api, options);
+  const note = (outcome = 'accept', head = ESC_HEAD, at) => renderedNote(api, outcome, head, at);
+  const replay = options => scenario(api, options);
+
+  const oldNote = () => note('accept', OLD_HEAD, '2026-11-24T08:21:00Z');
+  const nonmechanical = { commits: [{ oid: ESC_HEAD, messageHeadline: 'Fix regression', parents: [{ oid: OLD_HEAD }] }] };
+
+  it('resume pre-pass preserves the human ceremony and uses the existing mechanical route', () => {
+    const { pr, plan, attempts, roundCap } = replay(CAPTURED_OPTIONS);
+    expect({ attempts, roundCap }).toEqual({ attempts: 1, roundCap: 5 });
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review', labels: expect.arrayContaining(['review:human']),
+      advisoryReview: { head: ESC_HEAD, reason: 'head-moved-advisory' } })]);
+    expect(plan.dispatch[0].referralHold).toBeUndefined();
+    expect(plan.notes).toContainEqual(expect.objectContaining({ next: 'advisory-review' }));
+    expect(plan.refusals).toEqual([]);
+  });
+  it.each([5, 6])('mechanical route still skips round-cap accounting after resume (attempts=%s, cap=5)', attempts => {
+    const { pr, plan, roundCap, attempts: counted } = replay({ planOptions: { durableCounts: { 7385: attempts } } });
+    expect({ attempts: counted, roundCap }).toEqual({ attempts, roundCap: 5 });
+    expect(takeoverReviewCap(pr.comments, roundCap)).toBe(5);
+    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review', advisoryReview: { head: ESC_HEAD, reason: 'head-moved-advisory' } })]);
+  });
+
+  it.each([
+    ['draft', { change: { isDraft: true } }, 'draft'],
+    ['CI', { change: { statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: OLD_HEAD }] } }, 'review-ci'],
+    ['scope refresh pending', { change: { scopeBloat: { stale: true, why: 'fixture bloat' } } }, 'scope-bloat'],
+  ])('existing dispatch gates still apply after the resume: %s', (_name, options, refusal) => {
+    const { pr, plan, attempts, roundCap } = replay(options);
+    expect({ attempts, roundCap }).toEqual({ attempts: 1, roundCap: 5 });
+    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals.map(r => r.kind)).toContain(refusal);
+  });
+  it('existing scope-bloat gate routes a tried refresh to at most one fixer', () => {
+    const { pr, plan, attempts, roundCap } = replay({ change: { scopeBloat: { stale: true, why: 'fixture bloat', refresh: { action: 'tried' } } } });
+    expect({ attempts, roundCap }).toEqual({ attempts: 1, roundCap: 5 });
+    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
+    expect(plan.dispatch.length).toBeLessThanOrEqual(1);
+    expect(plan.dispatch.every(r => r.kind === 'fix' && r.mode === 'scope-bloat-rebase')).toBe(true);
+  });
+  it('a human clearance arriving after enrichment refuses at dispatch', () => {
+    const { pr } = replay();
+    const clearance = { ...threadComment(`✅ review — accepted\n<!-- reviewed-sha: ${ESC_HEAD} -->\n${buildClearedHumanMarker('chalbert')}`),
+      author: { login: 'chalbert' }, authorAssociation: 'OWNER' };
+    const { plan, roundCap, attempts } = replay({ planOptions: { prs: [{ ...pr, comments: [...pr.comments, clearance] }] } });
+    expect({ attempts, roundCap }).toEqual({ attempts: 1, roundCap: 5 });
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals.map(r => r.kind)).toContain('already-reviewed-head');
+  });
+
+  it.each([
+    ['non-mechanical below cap', nonmechanical, [oldNote], 4, 'on', true],
+    ['non-mechanical at cap', nonmechanical, [oldNote], 5, 'on', true],
+    ['non-mechanical above cap', nonmechanical, [oldNote], 6, 'on', false],
+    ['mechanical without prior advisory', {}, [], 4, 'on', true],
+    ['human-handoff advisory off', {}, [oldNote], 4, 'off', true],
+  ])('non-mechanical or unadvised resumed head uses existing needs-human path: %s', (_name, change, comments, attempts, mode, allowed) => {
+    const { pr, plan, roundCap, attempts: counted } = replay({ change, comments: comments.map(make => make()),
+      planOptions: { advisoryReviewOnHumanHandoff: mode, durableCounts: { 7385: attempts } } });
+    expect({ attempts: counted, roundCap }).toEqual({ attempts, roundCap: 5 });
+    expect(takeoverReviewCap(pr.comments, roundCap)).toBe(5);
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
+    const reviews = plan.dispatch.filter(r => r.kind === 'review');
+    expect(reviews).toHaveLength(allowed ? 1 : 0);
+    if (allowed) {
+      expect(reviews[0].attempts).toBe(attempts);
+      expect(reviews[0].advisoryReview).toBeUndefined();
+    } else expect(plan.refusals).toContainEqual(expect.objectContaining({ kind: 'cap-exhausted', capKind: 'review', attempts, cap: 5 }));
+  });
+
+  it('trusted un-voided takeover launched at attempts 5 preserves effective review cap 6', () => {
+    const comments = [oldNote(), threadComment(takeoverMarkerBody({ pr: 7385, head: OLD_HEAD, attempts: 5, cap: 5, rung: 'fixture' }))];
+    const { pr, plan, attempts, roundCap } = replay({ comments, change: nonmechanical, planOptions: { durableCounts: { 7385: 6 } } });
+    expect({ attempts, roundCap }).toEqual({ attempts: 6, roundCap: 5 });
+    expect(takeoverReviewCap(pr.comments, roundCap)).toBe(6);
+    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review', attempts: 6 })]);
+    expect(plan.dispatch[0].advisoryReview).toBeUndefined();
+  });
+
+  it('pa#246 accept, drain park and mutual-exclusivity heal stays paused with no conversion', () => {
+    const comments = [threadComment(`✅ review — accepted\n<!-- reviewed-sha: ${ESC_HEAD} -->`, '2026-11-25T08:19:00Z'),
+      threadComment('**review:human** — drain parked this PR: it touches `.github/workflows/ci.yml`.', '2026-11-25T08:37:00Z'),
+      threadComment('**`review:accepted` removed — mutual exclusivity (#2766/#2767).**\nThis PR carries `review:human`.', '2026-11-25T08:44:00Z')];
+    const { pr, plan, attempts, roundCap } = replay({ comments });
+    expect({ attempts, roundCap }).toEqual({ attempts: 0, roundCap: 5 });
+    expect(pr.referralHoldAutoResolve.outcome).toBe('stay');
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals.map(r => r.kind)).toContain('review-referrals-pending');
+  });
 });

@@ -26,7 +26,9 @@ import { createActionStore } from '../operations/action-store.mjs';
 import { actionResource } from '../operations/action-record.mjs';
 import { isQuotaError } from '../lib/provider-quota-hold.mjs';
 import { isBodyFileRefusal } from '../operations/review-pr-io.mjs';
-import { parseAdvisories, advisoryCoversHead, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
+import { parseAdvisories, latestAdvisory, advisoryCoversHead, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
+import { ADVISORY_NOTE_MARKER } from './advisory-round-count.mjs';
+import { isReviewVerdictComment, reviewedHeadsOf, verdictJudged } from './mechanical-round-cap.mjs';
 import { reverifyStaleReferrals } from './referral-reverify.mjs';
 
 /** Maximum drives of a saved run before its resume budget is exhausted. Shared with the driver. */
@@ -144,8 +146,36 @@ export function reviewRunEvidence(run, { requireVerdict = false } = {}) {
     ciHeld = Array.isArray(run.effects) && run.effects.some(e => e?.type === 'review.label-swap'
       && e.status === 'failed' && typeof e.error === 'string' && /CI still pending on reviewed head/.test(e.error));
   } catch { /* unreadable effects cannot establish a CI-held publish */ }
+  // Positive proof of the pre-escalation race, across ALL steps. Only the two local journals may have
+  // applied; nothing proves a missing verdict safe to retry merely because no comment can be found.
+  let humanRaceRecordRefused = false;
+  try {
+    if (isValidRunId(run.id) && !run.resumeOf && run.pending?.kind === 'effect' && run.pending.step === 'record'
+      && read.humanRequired === false && Array.isArray(read.labels) && sha(head) && Array.isArray(run.effects)) {
+      let valid = true;
+      for (const label of read.labels) {
+        if (typeof label !== 'string' || label.trim().toLowerCase() === 'review:human') valid = false;
+      }
+      let outstanding = 0;
+      for (const effect of run.effects) {
+        if (!effect || typeof effect !== 'object' || Array.isArray(effect)) { valid = false; continue; }
+        if (effect.status === 'declared') continue;
+        if (effect.status === 'applied') {
+          if (!['review.write-up', 'review.scoped-rereview-shadow'].includes(effect.type)) valid = false;
+          continue;
+        }
+        outstanding++;
+        if (!(effect.type === 'review.label-swap' && effect.step === 'record' && effect.status === 'failed'
+          && typeof effect.error === 'string' && effect.error.includes('review-set-label.mjs refused before any write')
+          && effect.error.includes('gate-self: review:human is human-ceremony-only')
+          && typeof effect.payload?.reviewedHead === 'string' && effect.payload.reviewedHead.toLowerCase() === head)) valid = false;
+      }
+      humanRaceRecordRefused = valid && outstanding === 1;
+    }
+  } catch { /* Unreadable run evidence cannot prove refused verdict publication. */ }
   return { id: run.id, repo: read.repo, pr: Number(read.pr), head, startedAt, completedAt,
     quotaOnly,
+    ...(humanRaceRecordRefused ? { humanRaceRecordRefused: true } : {}),
     ...(retryableRecordEffect ? { retryableRecordEffect: true } : {}),
     ...(ciHeldRecordRetry ? { ciHeldRecordRetry } : {}),
     // A throwing stage has no pending confirm left. Keep this durable shape wakeable without caching live rulings.
@@ -574,6 +604,9 @@ export function decideSameHeadHold(pr, runs, { repo, env = process.env, now = Da
   const attemptsSinceWake = history.filter(r => Number.isFinite(r.startedAt) && r.startedAt >= wake).length;
   return { kind: 'same-head', head, episode: hash([repo, pr.number, head, wake, 'same-head']), count, attemptsSinceWake,
     reviewStartedAt: Number.isFinite(last.startedAt) ? last.startedAt : null,
+    ...(last.humanRaceRecordRefused === true && isValidRunId(last.id) && Number.isFinite(last.completedAt)
+      && Number.isFinite(last.startedAt) && last.startedAt >= wake
+      ? { publicationRefused: { runId: last.id, head: last.head, reason: 'human-race-record-refused' } } : {}),
     why, retryAt, persistenceFailed: false, exhausted: false,
     ...(noVerdict ? { noVerdict: { exhausted: noVerdictExhausted, releasesSpent: Math.max(0, Math.min(spent, releases)),
       releases, source: retry?.source ?? 'standard' } } : {}) };
@@ -684,8 +717,8 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
   if (hold.cause) return stay(`the verdict ledger cannot answer for this PR (${hold.cause})`);
   if (!Array.isArray(pr.comments)) return stay('the comment thread is unreadable; read the full thread before resuming');
   if ((pr.comments.length >= GH_LIST_COMMENT_CAP && pr.commentsComplete !== true) || pr.commentsComplete === false) return stay('the comment thread may be truncated; read the full thread before resuming');
-  // Zero findings is proof only when the head's finished review left its advisory: that is the evidence the review ran
-  // and raised nothing. Without it (a lost write-back) the pause stays; onClean is honoured like any clean resume.
+  // A clean advisory still hands off to the human. Otherwise only a head-bound run-store refusal can prove
+  // one pre-escalation panel owes its advisory; missing publication evidence keeps the pause.
   const noFinding = why => {
     if (hold.kind !== 'same-head') return stay(why);
     // The newest advisory comment itself must carry exactly one outcome line, and it must be `accept`: parseAdvisories
@@ -717,10 +750,34 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
     const fenced = body.includes('```') || body.includes('~~~');
     const clean = adv && human && !fenced && leads && readable && basisLines === 1 && sameReview && notes[0]?.i === adv.index && advisoryCoversHead(adv, head) && String(adv.head).toLowerCase() === head.toLowerCase()
       && outcomes.length === 1 && outcomes[0] === ADVISORY_OUTCOMES.ACCEPT && adv.outcome === ADVISORY_OUTCOMES.ACCEPT;
-    if (!clean) return stay(`${why}, and no clean advisory accept names the full live head`);
-    if (policy.onClean !== 'resume') return stay(`no referral finding exists, but referralHoldAutoResolve.onClean=${policy.onClean} (source: ${source('onClean')}) keeps the pause`);
-    return { outcome: 'resume', head, findings: [], counts: {},
-      why: `no referral finding exists on head ${head.slice(0, 9)}; no ruling is owed` };
+    if (clean) {
+      if (policy.onClean !== 'resume') return stay(`no referral finding exists, but referralHoldAutoResolve.onClean=${policy.onClean} (source: ${source('onClean')}) keeps the pause`);
+      return { outcome: 'resume', head, findings: [], counts: {},
+        why: `no referral finding exists on head ${head.slice(0, 9)}; no ruling is owed` };
+    }
+    const G = `${why}, and no clean advisory accept names the full live head`;
+    if (!readable) return stay(G);
+    const labels = (Array.isArray(pr.labels) ? pr.labels : []).map(l => typeof l === 'string' ? l : l?.name);
+    const unexplainedLabel = ['advisory:accepted', 'advisory:changes'].find(label => labels.includes(label));
+    if (unexplainedLabel && !latestAdvisory(trusted)) return stay(`${G}; ${unexplainedLabel} has no trusted parsed advisory; label repair or operator inspection is required`);
+    if (hold.kind !== 'same-head' || !human || labels.includes('review:accepted') || labels.includes('review:changes')) return stay(G);
+    let lastHeaded = -1;
+    let lastHeadless = -1;
+    for (const [index, c] of trusted.entries()) {
+      if (!c.body.trimStart().startsWith(ADVISORY_NOTE_MARKER)) continue;
+      const advisory = latestAdvisory([c]);
+      if (advisoryCoversHead(advisory, head) || verdictJudged(c, head)) return stay(G);
+      if (advisory || reviewedHeadsOf(c).length) lastHeaded = index; else lastHeadless = index;
+    }
+    if (lastHeadless > lastHeaded || parseReviewedSha(trusted) === head
+      || trusted.some(c => isReviewVerdictComment(c) && verdictJudged(c, head))) return stay(G);
+    if (!Number.isInteger(hold.count) || !Number.isInteger(hold.attemptsSinceWake)) return stay(`${G}; the pause does not say how many review attempts ran on this head (ledger hold), so the review is not resumed`);
+    if (hold.count !== 1 || hold.attemptsSinceWake !== 1) return stay(`${G}; head reviewed ${hold.attemptsSinceWake} time(s) and the PR still carries no advisory for it: the review's write-back fails`);
+    if (hold.publicationRefused?.reason !== 'human-race-record-refused' || !isValidRunId(hold.publicationRefused.runId)
+      || hold.publicationRefused.head !== head) return stay(`${G}; no run record proves the head's review was refused by the human-ceremony gate, so it resumes on a new push or an explicit re-arm`);
+    if (policy.onClean !== 'resume') return stay(`${G}; referralHoldAutoResolve.onClean=${policy.onClean} (source: ${source('onClean')}) keeps the pause`);
+    return { outcome: 'resume', head, findings: [], counts: {}, advisoryOwed: true, publicationRefused: hold.publicationRefused,
+      why: `head ${head.slice(0, 9)}'s one review (run ${hold.publicationRefused.runId}) read it without review:human and its verdict publication was refused by the human-ceremony gate; one advisory-only run is owed` };
   };
   let live;
   try { live = liveReferralState(pr, { repo, pr: Number(pr.number), cardReadable }); }
