@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { enrichPrsWithCompleteComments, readCompletePrComments, readCompletePrCommentEditHistory, LIST_COMMENTS_PAGE_SIZE } from '../pr-comments-complete.mjs';
 import { countGrantedRoundExtensions, buildRoundExtensionComment } from '../round-extension-mark.mjs';
 import { countUnresolvedStandDowns } from '../reconcile-core.mjs';
@@ -342,4 +342,102 @@ it('builds red-main context once, lazily, including markers on complete threads'
     });
     expect(countUnresolvedStandDowns(held.comments)).toBe(1);
   }
+});
+
+
+describe('direct legacy stand-down head evidence', async () => {
+  const sd = await import('../stand-down.mjs');
+  const { enrichStandDownHeadChange } = await import('../pr-comments-complete.mjs');
+  const head = 'a'.repeat(40), at = '2026-11-25T12:51:49Z', date = '2026-11-25T13:02:59Z';
+  const now = () => Date.parse('2026-11-27T00:00:00Z');
+  const comment = { author: { login: 'web-everything' }, createdAt: at, body: sd.buildStandDownComment({ reason: 'needs-judgment' }) };
+  const pr = { number: 225, headRefOid: head, comments: [comment] };
+  const transport = (dateValue = date, live = head) => vi.fn((_f, args) => {
+    if (args[0] === 'repo') return 'o/n\n';
+    if (args[0] === 'api') return JSON.stringify({ sha: head, committer: { date: dateValue } });
+    if (args.includes('commits')) return JSON.stringify({ commits: Array.from({ length: 100 }, (_, i) => ({ oid: String(i).padStart(40, '0'), committedDate: at })) });
+    return JSON.stringify({ headRefOid: live });
+  });
+  beforeEach(() => vi.spyOn(sd, 'resolveStandDownHoldsAcrossHeads').mockReturnValue({ value: false, source: 'fixture' }));
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+  const lapse = result => sd.standDownLapse(comment, head, { lapseOnNewHead: 'on', headChangedAt: sd.standDownHeadChangeAt(result) });
+  it('enrichStandDownHeadChange lapses a 225-commit PR whose head commit post-dates the stand-down', () => {
+    const exec = transport(); const result = enrichStandDownHeadChange(pr, { repo: 'o/n', exec, now });
+    expect(sd.standDownHeadChangeAt(result)).toBe(new Date(date).toISOString()); expect(lapse(result)?.lapse).toBe('head-changed-after-comment');
+    expect(exec.mock.calls[0][1]).toEqual(['api', `repos/o/n/git/commits/${head}`]);
+  });
+  it('enrich does not lapse when the head commit pre-dates the stand-down', () => {
+    expect(lapse(enrichStandDownHeadChange(pr, { exec: transport('2026-11-24T00:00:00Z'), now }))).toBeNull();
+  });
+  it('unreadable head -> PR returned unchanged, no throw, stand-down in force', () => {
+    const result = enrichStandDownHeadChange(pr, { exec: () => { throw Error('unreadable'); }, now });
+    expect(result).toBe(pr); expect(lapse(result)).toBeNull();
+  });
+  it.each([undefined, null])('implicit-repo-legacy-head-date-preserved %s', repo => {
+    const exec = transport(); expect(enrichStandDownHeadChange(pr, { repo, exec, now }).headChangedAt).toBe(new Date(date).toISOString());
+    expect(exec.mock.calls.map(call => call[1])).toEqual([
+      ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'],
+      ['api', `repos/o/n/git/commits/${head}`],
+      ['pr', 'view', '225', '--json', 'headRefOid', '--repo=o/n'],
+    ]);
+  });
+  it.each(['', 'o', '../x'])('explicit-invalid-repo-still-null %s', repo => {
+    const exec = transport(); expect(enrichStandDownHeadChange(pr, { repo, exec, now })).toBe(pr); expect(exec).not.toHaveBeenCalled();
+  });
+  it('omitted repo resolves checkout repository and lapses the legacy hold', () => {
+    const exec = transport();
+    const result = enrichStandDownHeadChange(pr, { exec, now });
+    expect(result.headChangedAt).toBe(new Date(date).toISOString());
+    expect(lapse(result)?.lapse).toBe('head-changed-after-comment');
+    expect(exec).toHaveBeenCalledTimes(3);
+    expect(exec.mock.calls[0]).toEqual(['gh',
+      ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'],
+      { encoding: 'utf8', timeout: 120_000, maxBuffer: 1024 }]);
+    expect(exec.mock.calls[1][1]).toEqual(['api', `repos/o/n/git/commits/${head}`]);
+    expect(exec.mock.calls[2][1]).toContain('--repo=o/n');
+  });
+  it.each(['', 'invalid', 'o/n/extra', 'x'.repeat(257), null, {}])(
+    'unusable checkout repository retains the hold without reading head evidence: %j', resolved => {
+      const exec = vi.fn(() => resolved);
+      const result = enrichStandDownHeadChange(pr, { exec, now });
+      expect(result).toBe(pr); expect(lapse(result)).toBeNull();
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+  it('enrich-force-push-away-no-lapse', () => {
+    const result = enrichStandDownHeadChange(pr, { exec: transport(date, 'b'.repeat(40)), now });
+    expect(result).toBe(pr); expect(lapse(result)).toBeNull();
+  });
+  it('enrich-default-clock-is-date-now', () => {
+    vi.useFakeTimers(); vi.setSystemTime(now());
+    for (const [offset, accepted] of [[86_400_000, false], [60_000, true]]) {
+      const future = new Date(now() + offset).toISOString();
+      const result = enrichStandDownHeadChange(pr, { exec: transport(future) });
+      expect(result.headChangedAt ?? null).toBe(accepted ? future : null);
+      expect(!!lapse(result)).toBe(accepted);
+    }
+  });
+  it('enrich-reads-only-for-legacy-unbound-hold', () => {
+    const exec = transport();
+    for (const p of [{ ...pr, comments: [] }, { ...pr, headChangedAt: date }, { ...pr, headRefOid: 'unsafe' },
+      { ...pr, comments: [{ ...comment, body: sd.buildStandDownComment({ reason: 'needs-judgment', head }) }] }]) {
+      expect(enrichStandDownHeadChange(p, { exec, now })).toBe(p);
+    }
+    sd.resolveStandDownHoldsAcrossHeads.mockReturnValue({ value: true, source: 'fixture' });
+    expect(enrichStandDownHeadChange(pr, { exec, now })).toBe(pr); expect(exec).not.toHaveBeenCalled();
+  });
+  it('enrich-uses-injected-exec', async () => {
+    vi.resetModules();
+    const spawn = vi.fn(() => { throw Error('real subprocess forbidden'); });
+    const defaultRead = vi.fn(() => { throw Error('default exec forbidden'); });
+    vi.doMock('node:child_process', async importOriginal => { const cp = { ...await importOriginal(), execFileSync: spawn, execSync: spawn, spawn, spawnSync: spawn }; return { ...cp, default: cp }; });
+    vi.doMock('../../lib/proc-read.mjs', () => ({ execRead: defaultRead }));
+    vi.doMock('../stand-down.mjs', () => ({ ...sd, resolveStandDownHoldsAcrossHeads: () => ({ value: false }) }));
+    try {
+      const { enrichStandDownHeadChange: enrich } = await import('../pr-comments-complete.mjs');
+      const exec = transport(); expect(enrich(pr, { repo: 'o/n', exec, now }).headChangedAt).toBe(new Date(date).toISOString());
+      expect(exec).toHaveBeenCalledTimes(2); expect(defaultRead).not.toHaveBeenCalled(); expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('node:child_process'); vi.doUnmock('../../lib/proc-read.mjs'); vi.doUnmock('../stand-down.mjs'); vi.resetModules();
+    }
+  });
 });
