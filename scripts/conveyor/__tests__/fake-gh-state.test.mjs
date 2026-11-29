@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFakeGithub, addLabelsPure, removeLabelsPure, applyBranchDeletionPure, requirePr, withStore } from './helpers/fake-gh.mjs';
 import { git, writeLocalIdentity, DEFAULT_BRANCH } from '../../operations/__tests__/helpers/real-repo.mjs';
-import { buildOpenPrPageQuery, listOpenPrsPagedHydrated, listOpenPrsLightPaged } from '../../lib/pr-list-paged.mjs';
+import { buildOpenPrPageQuery, listOpenPrsPagedHydrated, listOpenPrsLightPaged, listOpenPrsPagedHydratedCompleteAsync } from '../../lib/pr-list-paged.mjs';
 import { createGhProvider, GH_ARGV } from '../../lib/review-label-provider.mjs';
 import { readCompletePrComments } from '../pr-comments-complete.mjs';
 import { buildStandDownComment } from '../stand-down.mjs';
@@ -361,6 +361,49 @@ describe('fake-gh generation 2 — stateful fake GitHub (#3383)', () => {
       if (++reads === 2) gh.fault({ verb: 'api', kind: '5xx', times: 1 });
       return exec(command, args, opts);
     } })).toThrow(/page 2 failed/);
+  });
+
+  it.each([{ labels: [] }, { labels: ['ready-to-merge', 'review:accepted'] }])('serves pinned delta evidence and invalidates it after base movement (labels=$labels)', async ({ labels }) => {
+    const { originPath, clonePath } = makeOrigin('fake-gh-delta-');
+    const gh = makeGithub(originPath);
+    commitBranch(clonePath, 'lane/delta', { 'delta.md': 'changed file\n' });
+    const number = gh.openPr({ repo: SLUG, head: 'lane/delta', title: 'delta', body: 'heavy body', labels });
+    // Persisted simulator state can contain millisecond timestamps; both wire reads must agree.
+    withStore(gh.env.FAKE_GH_STORE, store => {
+      store.repos[SLUG].prs[number].updatedAt = '2026-11-25T12:00:00.123Z';
+    });
+    const calls = [];
+    const options = {
+      repo: SLUG, paging: { pageSize: 2, pageRetries: 0, heavyBackstopSeconds: 3600, heavySettleSeconds: 5 },
+      heavyFields: ['body', 'files'], delta: { isCandidate: () => false },
+      nowMs: Date.parse('2026-11-25T12:01:00Z'),
+      exec: (_command, args) => ghExec(gh, args, clonePath),
+      execAsync: (_command, args) => { calls.push(args); return ghExecAsync(gh, args, clonePath); },
+    };
+    const first = await listOpenPrsPagedHydratedCompleteAsync(options);
+    const baseOid = git(['rev-parse', DEFAULT_BRANCH], { cwd: originPath }).trim();
+    expect(first.rows).toMatchObject([{ number, baseRefOid: baseOid, updatedAt: '2026-11-25T12:00:00Z',
+      labels: labels.map(name => ({ name })), labelsComplete: true, body: 'heavy body', files: [{ path: 'delta.md' }] }]);
+    expect(first.rows[0].heavyReadError).toBeUndefined();
+    expect(first.stats).toMatchObject({ fetched: 1, reused: 0 });
+    expect(calls).toHaveLength(1);
+    // Request the base alone, exercising the lazy view's identity-only branch too.
+    expect(JSON.parse(ghExec(gh, ['pr', 'view', String(number), '--repo', SLUG, '--json', 'baseRefOid'], clonePath)))
+      .toEqual({ baseRefOid: baseOid });
+    const second = await listOpenPrsPagedHydratedCompleteAsync({ ...options, store: first.store });
+    expect(second.stats).toMatchObject({ fetched: 0, reused: 1 });
+    expect(calls).toHaveLength(1);
+    const candidate = await listOpenPrsPagedHydratedCompleteAsync({ ...options, store: second.store,
+      delta: { isCandidate: () => true } });
+    expect(candidate.stats).toMatchObject({ fetched: 1, reused: 0, candidates: 1 });
+    expect(calls).toHaveLength(2);
+    // A real base ref movement must be visible on both the page and the pinned read.
+    git(['update-ref', `refs/heads/${DEFAULT_BRANCH}`, first.rows[0].headRefOid], { cwd: originPath });
+    const moved = await listOpenPrsPagedHydratedCompleteAsync({ ...options, store: candidate.store });
+    expect(moved.stats).toMatchObject({ fetched: 1, reused: 0, byReason: { 'base-only': 1 } });
+    expect(moved.rows).toMatchObject([{ baseRefOid: first.rows[0].headRefOid, body: 'heavy body', files: [] }]);
+    expect(moved.rows[0].heavyReadError).toBeUndefined();
+    expect(calls).toHaveLength(3);
   });
 
   it('serves complete comment reads with count proof and stable node ids, including an empty thread', () => {

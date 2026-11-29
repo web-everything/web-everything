@@ -765,7 +765,7 @@ export function listCommits(originPath, base, head) {
 export function buildPrGraphqlView(repoState, pr, { originPath, callerActor, fields = null }) {
   const want = (name) => !fields || fields.includes(name);
   const needHeadOid = want('headRefOid') || want('mergeable') || want('mergeStateStatus') || want('files') || want('commits');
-  const needBaseOid = want('mergeable') || want('mergeStateStatus') || want('files') || want('commits');
+  const needBaseOid = want('baseRefOid') || want('mergeable') || want('mergeStateStatus') || want('files') || want('commits');
   const needMergeInfo = want('mergeable') || want('mergeStateStatus');
   const needFiles = want('files');
   const needCommits = want('commits');
@@ -809,7 +809,9 @@ export function buildPrGraphqlView(repoState, pr, { originPath, callerActor, fie
     isDraft: pr.isDraft,
     author: pr.author,
     createdAt: pr.createdAt,
-    updatedAt: pr.updatedAt,
+    // Match GitHub's second-precision PR identity on both page and pinned view reads,
+    // including simulator stores written with Date#toISOString's milliseconds.
+    updatedAt: pr.updatedAt.replace(/\.\d{3}Z$/, 'Z'),
     closedAt: pr.closedAt,
     mergedAt: pr.mergedAt,
     headRefName: pr.headRefName,
@@ -817,6 +819,7 @@ export function buildPrGraphqlView(repoState, pr, { originPath, callerActor, fie
     rowsComplete: true,
     rowsHead: headOid,
     baseRefName: pr.baseRefName,
+    baseRefOid: baseOid,
     // Every fake PR lives in its own repo (no fork model) — the same-repo guard (`sameRepoRefusal`) reads this.
     isCrossRepository: false,
     mergeable,
