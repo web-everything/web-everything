@@ -215,16 +215,22 @@ Manual intervention without a worker: `run.mjs why --pr=N|--item=X` then the op 
 A daemon-managed clone with a readable adopted build dispatches only when its HEAD matches that build in `rebuild.json` and its tracked tree is clean, and then only if it is not behind on a file this dispatch loads, unless a named exception applies (last-good holding or a running rebuild).
 
 The identity is `adopted.head`, not a smoke certification: force-adopted and
-skip-unrelated heads count. A clone with no readable adopted head passes when it
-is not behind (nothing to compare), including an offline or null checker result;
-it refuses when the checker reports behind. A readable adoption requires a
+skip-unrelated heads count. A clone with no readable adopted head passes when the
+checker does not report behind, including an offline or null checker result.
+This historical no-state exception returns before both the tracked-tree probe and
+the local `HEAD..origin/<base>` comparison: a missing or corrupt `rebuild.json` can
+therefore permit tracked edits or on-path lag hidden by a fresh local `main`.
+It refuses when the checker reports behind. A readable adoption requires a
 readable, matching HEAD for every checker result. A mismatch may be the brief
 mid-adoption window or a foreign checkout; it always refuses with
 `off-adopted-build`. Only the gated rebuild may move a managed clone.
 
-After identity, an independent probe checks every tracked edit; unreadable tracked
-status refuses. A fresh/offline/null checker cannot bypass this gate. Untracked
-code files produce one non-blocking ALERT naming them: ordinary dispatch can
+With a readable adoption, an independent probe checks every tracked edit;
+unreadable tracked status refuses. No checker result (warn, fresh, offline or null)
+can bypass this gate; the no-state exception above skips it. Dirty-tree refusals
+carry `dirty-managed-tree` without the stale marker, because a gated rebuild
+cannot clear tracked edits. Untracked code files produce one non-blocking ALERT
+naming them: ordinary dispatch can
 proceed, so remove or commit those files when the alert appears. Untracked backlog
 Markdown is harmless. Last-good holding additionally requires the strict code-tree
 probe: untracked runtime code or an unreadable status refuses that exception.
@@ -239,7 +245,10 @@ but refuse a failed strict status read` defends the harmless-file and failed-rea
 cases. Tests `1 off-adopted-build`, `3 unreadable adopted state`, `10 independent
 dirty-tree gate covers every checker and rejects failed status probes` and `15
 overrides are explicit` defend identity, the no-state exception, tracked
-cleanliness and exception ordering.
+cleanliness and exception ordering. `ordinary dispatch production defaults permit
+untracked code and reject tracked edits` exercises the production adapters across
+warn/fresh/offline/null results, including failed status reads. `3b missing/corrupt
+rebuild state` pins the no-state exception with real on-path lag and tracked edits.
 
 Review lens for this guard: compare helper JSDoc caller claims with their call
 sites. Tie each runbook guarantee to a named test and reject prose contradicted by
@@ -258,8 +267,9 @@ review prompts; the `ownedBy` skill pointer is metadata, not a runtime read. The
 fix brief `skills-src/conveyor/fix-agent-brief.md` remains a deferred fix-path gap;
 this boundary does not claim to cover it.
 
-Fresh local `main` is insufficient: a detached adopted HEAD can still lag the
-origin ref. The guard lists missing commits from `HEAD..origin/<base>` locally,
+With a readable adoption, fresh local `main` is insufficient: a detached adopted
+HEAD can still lag the origin ref. The guard lists missing commits from
+`HEAD..origin/<base>` locally,
 once, without fetching again. A known empty list passes; an unreadable list
 requires a bounded ref probe. Only an ordinary exit 1 without a signal or spawn
 error establishes an absent ref. Every other failure holds dispatch unless the

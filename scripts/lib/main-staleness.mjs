@@ -248,11 +248,12 @@ export function untrackedCodeFiles(root, run = gitRun) {
  * running rebuild. Both exceptions override ONLY lag, never identity/tracked cleanliness.
  * Last-good additionally requires strict code-tree cleanliness, including untracked code.
  * `adopted.head` includes force-adopted and skip-unrelated heads, not just smoked
- * builds. Missing adoption passes fresh/offline/null (nothing to compare), but
- * refuses warn. A readable adoption always requires a readable, matching HEAD.
+ * builds. Missing adoption passes fresh/offline/null without probing tracked
+ * cleanliness or HEAD lag, but refuses warn. A readable adoption always requires
+ * a readable, matching HEAD.
  * “Loads” is the caller's declared boundary (review entries, sandbox closure,
  * package/named JSON inputs and skills-src/review/**), not every spawned script.
- * A fresh local main can hide lagging HEAD: compare HEAD..origin/<base> locally;
+ * With readable adoption, fresh local main can hide lagging HEAD: compare HEAD..origin/<base> locally;
  * unknown comparison refuses unless a bounded probe proves the ref absent or
  * last-good holds. The existing merge-base opt-out in behindFiles stays intact.
  * Unmanaged checkouts retain their clean-only fast-forward/re-execution policy.
@@ -339,7 +340,7 @@ export function assertMainNotStale(root, checkStaleness, {
     if (!adopted) return observed(st);
     // A1's clean-code gate is independent of the checker's optional dirty field.
     try { dirty = treeDirtyForCode(root) !== false; } catch { dirty = true; }
-    if (dirty && st?.action !== 'warn') refusal('dirty-managed-tree', 'the adopted build has a dirty or unreadable code tree');
+    if (dirty) refusal('dirty-managed-tree', 'the adopted build has a dirty or unreadable code tree');
     // Ordinary dispatch permits untracked code; last-good holding checks it strictly below.
     // An unreadable listing is not an alert and not a refusal: the tracked gate above already failed closed.
     if (!dirty) {

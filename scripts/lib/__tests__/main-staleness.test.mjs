@@ -387,10 +387,12 @@ describe('assertMainNotStale — managed clone never auto-ffs (#4044 Module E)',
     };
     withManagedCloneEnv('1', () => {
       expect(assertMainNotStale('/repo', warn, { ...opts, treeDirtyForCode: () => false })).toMatchObject({ fresh: true, onLastGood: true });
-      expect(() => assertMainNotStale('/repo', warn, { ...opts, treeDirtyForCode: () => true })).toThrow(/STALE/);
-      expect(() => assertMainNotStale('/repo', warn, { ...opts, treeDirtyForCode: () => { throw new Error('x'); } })).toThrow(/STALE/);
+      expect(() => assertMainNotStale('/repo', warn, { ...opts, treeDirtyForCode: () => true }))
+        .toThrow(expect.objectContaining({ reason: 'dirty-managed-tree' }));
+      expect(() => assertMainNotStale('/repo', warn, { ...opts, treeDirtyForCode: () => { throw new Error('x'); } }))
+        .toThrow(expect.objectContaining({ reason: 'dirty-managed-tree' }));
     });
-    expect(seen).toEqual([false, true, true]);
+    expect(seen).toEqual([false]);
   });
   it('isCodePath: modules and JSON are code; markdown and tests are not', () => {
     expect(['a.mjs', 'x/y.js', 'c.cjs', 'd.ts', 'src/_data/x.json', 'package-lock.json'].every(isCodePath)).toBe(true);
@@ -556,6 +558,26 @@ describe('REVIEW-GUARD-RELEVANT-BEHIND', () => {
       expect(e.message).not.toMatch(/null|undefined/);
     }
   });
+  it.each(['missing', 'corrupt'])('3b %s rebuild state preserves the fresh-checker exception despite on-path lag or tracked edits', (stateKind) => {
+    const { run } = realFixture(['scripts/lib/review-core.mjs']);
+    const statePath = join(root, 'state', `${cloneKeyOf(root)}.rebuild.json`);
+    if (stateKind === 'missing') rmSync(statePath);
+    else writeFileSync(statePath, '{invalid');
+    expect(readRebuildStateFile(root)).toBeNull();
+    expect(behindFiles(root, 'main', run, {})).toEqual(['scripts/lib/review-core.mjs']);
+    const observedRun = vi.fn(run);
+    const listBehindFiles = vi.fn(() => ['scripts/lib/review-core.mjs']);
+    const admit = () => assertMainNotStale(root, () => fresh, {
+      env: options.env, run: observedRun, listBehindFiles,
+      dispatchPath: options.dispatchPath, write: () => {},
+    });
+    expect(admit()).toBe(fresh);
+    writeFileSync(join(root, 'tracked.txt'), 'modified');
+    expect(trackedDirty(root, run)).toBe(true);
+    expect(admit()).toBe(fresh);
+    expect(listBehindFiles).not.toHaveBeenCalled();
+    expect(observedRun.mock.calls.some(([args]) => args[0] === 'status' || args[0] === 'rev-list')).toBe(false);
+  });
   it('5 unmanaged clones preserve synced results and self re-execution without clean-tree probes', () => {
     vi.stubEnv('WE_DAEMON_MANAGED_CLONE', '');
     const dirty = vi.fn(() => { throw Error('must not run'); });
@@ -608,31 +630,26 @@ describe('REVIEW-GUARD-RELEVANT-BEHIND', () => {
     for (const st of checks) {
       for (const treeDirtyForCode of [() => true, () => { throw Error('status failed'); }]) {
         refused(() => guard(st, { treeDirtyForCode, rebuildGrace: () => ({ grace: true }), lastGood: () => ({ onLastGood: true }) }),
-          st?.action === 'warn' ? undefined : 'dirty-managed-tree');
+          'dirty-managed-tree');
       }
       for (const [status, allowed] of [[' M tracked.txt\n', false], [' M scripts/t.mjs\n', false], [' M cfg/t.json\n', false],
         ['?? backlog/x.md\n', true], ['?? scripts/x.mjs\n', true], ['?? cfg/x.json\n', true]]) {
         const fakeRun = () => ({ status: 0, stdout: status });
         const treeDirtyForCode = () => trackedDirty(root, fakeRun);
         const untrackedCodeFiles = () => untrackedCodeFilesOf(root, fakeRun);
-        // a warn checker with a tracked dirty tree falls through to the existing stale refusal; only
-        // the non-warn dirty-managed-tree refusal is asserted here (below: it carries no stale marker).
         if (allowed) expect(() => guard(st, { treeDirtyForCode, untrackedCodeFiles, write: () => {} })).not.toThrow();
-        else if (st?.action !== 'warn') refused(() => guard(st, { treeDirtyForCode, untrackedCodeFiles }), 'dirty-managed-tree');
+        else refused(() => guard(st, { treeDirtyForCode, untrackedCodeFiles }), 'dirty-managed-tree');
       }
     }
     expect(guard(fresh, { listBehindFiles: () => [] }).guardPath).toBe('fresh');
   });
   it('10b tracked dirty code refuses dirty-managed-tree WITHOUT the stale marker (no no-op rebuild loop)', () => {
-    for (const st of [fresh, { offline: true }, null]) {
-      const e = refused(() => guard(st, { treeDirtyForCode: () => true, untrackedCodeFiles: () => [] }), 'dirty-managed-tree');
+    for (const st of checks) for (const treeDirtyForCode of [() => true, () => { throw Error('status failed'); }]) {
+      const e = refused(() => guard(st, { treeDirtyForCode, untrackedCodeFiles: () => [] }), 'dirty-managed-tree');
       expect(e.message).not.toContain(STALE_MAIN_REFUSAL_MARKER);
       expect(isStaleMainRefusalMessage(e.message)).toBe(false);
       expect(e.message).toContain('dirty');
     }
-    // unreadable status also fails closed, still marker-free
-    const e = refused(() => guard(fresh, { treeDirtyForCode: () => { throw Error('status failed'); } }), 'dirty-managed-tree');
-    expect(isStaleMainRefusalMessage(e.message)).toBe(false);
     // genuinely stale refusals keep the marker
     expect(isStaleMainRefusalMessage(refused(() => guard(warn, { adoptedHead: () => A }), 'off-adopted-build').message)).toBe(true);
   });
@@ -679,6 +696,35 @@ describe('REVIEW-GUARD-RELEVANT-BEHIND', () => {
     writeFileSync(join(root, 'tracked.mjs'), 'export const x = 1;\n');
     const e = refused(() => guard(fresh, { ...realOptions, write: () => {} }), 'dirty-managed-tree');
     expect(isStaleMainRefusalMessage(e.message)).toBe(false);
+  });
+  it.each([
+    ['fresh', fresh], ['offline', { offline: true }], ['null', null], ['warn', warn],
+  ])('ordinary dispatch production defaults permit untracked code and reject tracked edits (%s)', (_name, checker) => {
+    const { run } = realFixture(['off-path.mjs']);
+    writeFileSync(join(root, 'new.mjs'), 'export {};\n');
+    writeFileSync(join(root, 'new.json'), '{}\n');
+    // Call directly: guard()/realOptions replace cleanliness adapters and cannot defend their defaults.
+    const admit = () => assertMainNotStale(root, () => checker, {
+      env: options.env, run, dispatchPath: options.dispatchPath, write: s => logs.push(s),
+    });
+    expect(admit().guardPath).toBe('off-path');
+    const alerts = logs.filter(s => s.includes('ALERT'));
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain('new.mjs');
+    expect(alerts[0]).toContain('new.json');
+    writeFileSync(join(root, 'tracked.txt'), 'modified');
+    refused(admit, 'dirty-managed-tree');
+    // A failed production status adapter must also refuse marker-free for every checker result.
+    for (const failure of ['exit', 'throw']) {
+      refused(() => assertMainNotStale(root, () => checker, {
+        env: options.env, dispatchPath: options.dispatchPath, write: () => {},
+        run: (args, opts) => {
+          if (args[0] !== 'status') return run(args, opts);
+          if (failure === 'throw') throw Error('status failed');
+          return { status: 128, stdout: '', stderr: 'status failed' };
+        },
+      }), 'dirty-managed-tree');
+    }
   });
   it.each(['scripts/stray.mjs', 'config/stray.json'])(
     'last-good holding refuses untracked code with default adapters: %s', (file) => {
