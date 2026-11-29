@@ -29,15 +29,18 @@ describe('operator hold merge refusal', () => {
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
-import { scopedScanFiles, SCAN_ROOT_ENV } from '../repo-scan-tests.mjs';
+import ts from 'typescript';
+import { scopedScanFiles, SCAN_ROOT_ENV, selectScanTests } from '../repo-scan-tests.mjs';
 const allowed = new Set(['scripts/lib/review-escalation.mjs', 'scripts/lib/merge-gate-ci.mjs',
   'scripts/lib/drain-queue-safety.mjs', 'scripts/operations/operator-controls.mjs', 'scripts/operations/operator-controls-io.mjs']);
 // Source bytes enter through the module loader, like other imported fixtures. The scanner itself
 // receives only a temporary repo root and never opens the real checkout or discovers a host cwd.
 const sourceSnapshot = import.meta.glob([
   '../../**/*.{mjs,js,cjs,sh,py,yml,yaml}', '../../../.github/**/*.{mjs,js,cjs,sh,py,yml,yaml}',
+  '../../../skills-src/**/*.{mjs,js,cjs,sh,py,yml,yaml}',
   '!../../**/__tests__/**', '!../../**/__fixtures__/**', '!../../**/node_modules/**',
   '!../../conveyor/soak/breaks/**', '!../../**/*.{test,spec}.*',
+  '!../../../skills-src/**/{__tests__,__fixtures__,node_modules}/**', '!../../../skills-src/**/*.{test,spec}.*',
 ], { query: '?raw', import: 'default', eager: true });
 const sourceFiles = Object.fromEntries(Object.entries(sourceSnapshot).map(([path, body]) => [
   posix.normalize(`scripts/lib/__tests__/${path}`), body,
@@ -46,9 +49,59 @@ const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function tree(files) {
   const root = mkdtempSync(join(tmpdir(), 'operator-hold-scan-')); roots.push(root);
-  mkdirSync(join(root, 'scripts')); mkdirSync(join(root, '.github'));
+  mkdirSync(join(root, 'scripts')); mkdirSync(join(root, '.github')); mkdirSync(join(root, 'skills-src'));
   for (const [path, body] of Object.entries(files)) { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), body); }
   return root;
+}
+const removal = /--remove-label|\bremove\s*:|removeLabels|DELETE|\/labels\/|removeLabelsFromLabelable/;
+function aliasedHoldRemovals(file, body) {
+  const source = ts.createSourceFile(file, body, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  if (source.parseDiagnostics.length) throw Error(`operator-hold scan: unparseable source ${file}; inspect before proceeding`);
+  // Retain every assignment, including shadowed/reassigned names: uncertainty cannot clear taint.
+  const aliases = new Map();
+  const bind = (name, value) => {
+    if (ts.isIdentifier(name)) aliases.set(name.text, [...(aliases.get(name.text) ?? []), value]);
+    else ts.forEachChild(name, child => { bind(child, value); });
+  };
+  const walk = (node, visit) => { visit(node); ts.forEachChild(node, child => { walk(child, visit); }); };
+  walk(source, node => {
+    if (ts.isVariableDeclaration(node) && node.initializer) bind(node.name, node.initializer);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+      && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) bind(node.left, node.right);
+    if (ts.isImportSpecifier(node) && node.propertyName?.text === 'OPERATOR_HOLD_LABEL') bind(node.name, node.propertyName);
+  });
+  const isHold = node => typeof node.text === 'string' && /hold:operator|OPERATOR_HOLD_LABEL/.test(node.text);
+  const tainted = new Set(['OPERATOR_HOLD_LABEL']);
+  const dependents = new Map();
+  for (const [name, values] of aliases) for (const value of values) walk(value, node => {
+    if (isHold(node)) tainted.add(name);
+    if (ts.isIdentifier(node)) {
+      if (!dependents.has(node.text)) dependents.set(node.text, new Set());
+      dependents.get(node.text).add(name);
+    }
+  });
+  // Set iteration visits newly added aliases too; cycles cannot erase taint or recurse forever.
+  for (const name of tainted) for (const dependent of dependents.get(name) ?? []) tainted.add(dependent);
+  const containsHold = node => isHold(node) || (ts.isIdentifier(node) && tainted.has(node.text))
+    || !!ts.forEachChild(node, containsHold);
+  const containsRemoval = node => {
+    // Inspect each callback's operations separately, rather than conflating its whole body with its caller.
+    if (ts.isFunctionLike(node)) return false;
+    return (typeof node.text === 'string' && removal.test(node.text))
+      || (ts.isPropertyAssignment(node) && removal.test(`${node.name.getText(source)}:`))
+      || !!ts.forEachChild(node, containsRemoval);
+  };
+  const violations = [];
+  walk(source, node => {
+    const values = ts.isCallExpression(node) ? node.arguments
+      : ts.isPropertyAssignment(node) ? [node.initializer]
+        : ts.isArrayLiteralExpression(node) ? node.elements : [];
+    if (values.length && containsRemoval(node) && values.some(containsHold)) {
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+      violations.push(`${file}:${line + 1}: unauthorized operator hold reference/removal`);
+    }
+  });
+  return violations;
 }
 // Break descriptors are test fixtures, alongside their *.soak.test.mjs wrappers; they are not daemon code.
 function scan(root, env = {}) {
@@ -58,13 +111,14 @@ function scan(root, env = {}) {
     if (!e.isFile()) throw Error(`operator-hold scan: unreadable file type ${file}`);
     return /\.(?:mjs|js|cjs|sh|py|ya?ml)$/.test(file) && !/\.(?:test|spec)\./.test(file) ? [file] : [];
   });
-  return scopedScanFiles([...walk('scripts'), ...walk('.github')], env).flatMap(file => {
-    const lines = readFileSync(join(root, file), 'utf8').split('\n');
-    return lines.flatMap((line, i) => {
+  return scopedScanFiles([...walk('scripts'), ...walk('.github'), ...walk('skills-src')], env).flatMap(file => {
+    const body = readFileSync(join(root, file), 'utf8');
+    const violations = body.split('\n').flatMap((line, i) => {
       if (!/hold:operator|OPERATOR_HOLD_LABEL/.test(line)) return [];
-      return !allowed.has(file) || /--remove-label|\bremove\s*:|removeLabels|DELETE|\/labels\/|removeLabelsFromLabelable/.test(line)
+      return !allowed.has(file) || removal.test(line)
         ? [`${file}:${i + 1}: unauthorized operator hold reference/removal`] : [];
     });
+    return violations.length || !allowed.has(file) ? violations : aliasedHoldRemovals(file, body);
   });
 }
 describe('operator hold no-remover guard', () => {
@@ -79,6 +133,33 @@ describe('operator hold no-remover guard', () => {
     ['scripts/lib/merge-gate-ci.mjs', "DELETE /labels/hold:operator"],
   ])('rejects the removal/reference in %s', (file, body) => {
     expect(scan(tree({ [file]: body }))).toHaveLength(1);
+  });
+  it('rejects operator-hold aliases removed on later lines in every approved file', () => {
+    for (const file of allowed) for (const body of [
+      "const alias = OPERATOR_HOLD_LABEL;\ngh(['--remove-label', alias]);",
+      "const alias = OPERATOR_HOLD_LABEL;\nconst second = alias;\nedit({\n  remove: [\n    second,\n  ],\n});",
+      "const alias = OPERATOR_HOLD_LABEL;\nconst args = ['--remove-label', alias];\ngh(args);",
+      "const second = alias;\nlet alias = OPERATOR_HOLD_LABEL;\nalias = 'ready-to-merge';\ngh(['--remove-label', second]);",
+      "let alias;\nalias = OPERATOR_HOLD_LABEL;\nremoveLabelsFromLabelable({\n  labelIds: [alias],\n});",
+      "const alias = 'hold:operator';\nrequest('DELETE',\n  `/labels/${alias}`);",
+      "import { OPERATOR_HOLD_LABEL as alias } from './review-escalation.mjs';\nedit({ removeLabels: [alias] });",
+    ]) {
+      expect(scan(tree({ [file]: body })), `${file}: ${body}`).not.toEqual([]);
+    }
+    expect(() => scan(tree({ 'scripts/lib/review-escalation.mjs': 'const alias = OPERATOR_HOLD_LABEL;\nif (' })))
+      .toThrow(/unparseable source/);
+  });
+  it('covers skill runtime snapshots and scoped selection, and fails closed without the skill tree', () => {
+    const daemon = 'skills-src/conveyor/build-dispatch-daemon.mjs';
+    const root = tree({ [daemon]: "gh(['--remove-label', 'hold:operator']);" });
+    expect(scan(root)).toEqual([expect.stringMatching(/^skills-src\/conveyor\/build-dispatch-daemon.mjs:/)]);
+    expect(scan(root, { VERIFY_SCAN_FILES: JSON.stringify([daemon]) })).toEqual(scan(root));
+    expect(Object.hasOwn(sourceFiles, daemon)).toBe(true);
+    const selection = selectScanTests({ changedFiles: [daemon] });
+    expect(selection.scoped.map(entry => entry.test)).toContain('scripts/lib/__tests__/operator-hold-sticky.test.mjs');
+    expect(selection.scopedFiles).toContain(daemon);
+    rmSync(join(root, 'skills-src'), { recursive: true });
+    expect(() => scan(root)).toThrow();
   });
   it('accepts only the five approved readers/writer and scopes changed files', () => {
     const root = tree(Object.fromEntries([...allowed].map(f => [f, "const label = 'hold:operator';"])));
