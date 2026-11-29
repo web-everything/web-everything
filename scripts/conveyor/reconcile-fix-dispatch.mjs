@@ -1725,7 +1725,7 @@ export function dispatchFix(planned, {
     try { repeat = repeatedFindingPlan(readHistoryInputs({ repo, pr: planned.pr })?.comments); } catch { /* launcher re-reads */ }
   }
   const repeatCritical = () => { if (executorDecision?.requiresReview === true) return true; try { return criticalFixEntry(planned); } catch { return true; } };
-  const routed = repeat.action !== 'patch' ? { executor: 'codex', mode: 'direct', source: 'repeated-finding', requiresReview: repeatCritical(), reason: 'mechanical scope reset or operator stand-down' } : borrowed ? { ...borrowed, source: 'borrow' } : executorDecision ?? fixExecutorRoute?.({
+  const routed = repeat.action !== 'patch' ? { executor: 'codex', mode: 'direct', source: 'repeated-finding', requiresReview: repeatCritical(), reason: 'mechanical scope reset or operator stand-down' } : borrowed ? { ...borrowed, source: 'borrow', requiresReview: repeatCritical() } : executorDecision ?? fixExecutorRoute?.({
     ...planned, round: roundOf(planned), strongerModel: !!roundEscalationFor(planned, { fixSettings, loadLadder }),
   }) ?? chooseFixExecutor({ setting: { value: 'provider-routing', source: 'default' } });
   const decision = {rung:routed.executor,provider:routed.policyRoute?.provider ?? routed.executor,...resolveFixExecutionMode(),...routed};

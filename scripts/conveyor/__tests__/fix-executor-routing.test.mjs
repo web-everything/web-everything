@@ -1020,6 +1020,44 @@ describe('a requiresReview decision is marked before every launch path and refus
     expect(out.dispatched).toHaveLength(1); expect(resume).toHaveBeenCalledOnce(); expect(post).not.toHaveBeenCalled();
   });
 
+  describe('borrowed first-round repairs carry the review floor', () => {
+    it.each([
+      ['critical scope', ['we:scripts/lib/secret-scrub.mjs'], null, true],
+      ['incoming flag', ['we:scripts/ordinary.mjs'], decision(true), true],
+      ['unreadable critical policy', ['we:scripts/ordinary.mjs'], null, true],
+      ['ordinary control', ['we:scripts/ordinary.mjs'], null, false],
+    ])('%s stamps the floor and marks before the Codex launch when required', async (name, scope, incoming, flag) => {
+      reviewMarkChain.resolveFixCriticalGlobs.mockReturnValue(['scripts/lib/secret-scrub.mjs']);
+      if (name === 'unreadable critical policy') reviewMarkChain.resolveFixCriticalGlobs.mockImplementation(() => { throw Error('unreadable policy'); });
+      const stampExecutor = vi.fn(await stamp());
+      const route = vi.fn(() => { throw Error('borrowed repairs must retain their executor'); });
+      dispatchFix({ ...planned, round: 1, scope }, { ...options, stampExecutor, executorDecision: incoming,
+        borrowed: { executor: 'codex', reason: 'borrowed-build-slot' }, fixExecutorRoute: route });
+      expect(stampExecutor).toHaveBeenCalledOnce();
+      expect(stampExecutor.mock.calls[0][0].decision).toMatchObject({ executor: 'codex', source: 'borrow', requiresReview: flag });
+      expect(route).not.toHaveBeenCalled();
+      expect(launch).toHaveBeenCalledOnce();
+      expect(post).toHaveBeenCalledTimes(flag ? 1 : 0);
+      if (flag) {
+        expect(post).toHaveBeenCalledWith({ repo: 'we', pr: 42, kind: 'fix', rung: 'codex' });
+        before(post, launch);
+      }
+    });
+    it('a failed critical mark releases the claim and refuses every launch', async () => {
+      reviewMarkChain.resolveFixCriticalGlobs.mockReturnValue(['scripts/lib/secret-scrub.mjs']);
+      const stampExecutor = await stamp();
+      post.mockImplementation(() => { throw Error('post denied'); });
+      expect(() => dispatchFix({ ...planned, round: 1, scope: ['we:scripts/lib/secret-scrub.mjs'] }, {
+        ...options, stampExecutor, borrowed: { executor: 'codex', reason: 'borrowed-build-slot' },
+      })).toThrow('post denied');
+      expect(post).toHaveBeenCalledOnce();
+      expect(launch).not.toHaveBeenCalled();
+      expect(options.launchWrapped).not.toHaveBeenCalled();
+      expect(options.spawnAgent).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledOnce();
+    });
+  });
+
   it.each([
     ['critical scope', ['we:scripts/critical/guard.mjs'], null, true, false],
     ['incoming flag', ['we:scripts/ordinary.mjs'], decision(true), true, false],
