@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,184 @@ const scanner = fileURLToPath(new URL('../scan-public-git-identities.mjs', impor
 const secret = 'fixture@example.invalid', clean = 'clean@example.invalid';
 const roots = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+it('historical-scan-symlink-cli-runs-and-refuses', () => {
+  const f = fixture(), link = join(f.dir, 'scanner.mjs');
+  symlinkSync(scanner, link);
+  const run = args => spawnSync(process.execPath, [link, ...args],
+    { env: hostileGitEnv(f), encoding: 'utf8', timeout: 5000, maxBuffer: 4096 });
+  result(f, run([]), 2, 'invalid-arguments');
+  result(f, run(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/missing']), 3, 'missing-ref');
+  f.ref(f.commit({ author: secret }));
+  expect(result(f, run(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'])).counts.author).toBe(1);
+});
+
+it('historical-scan-scale-batches-real-multicommit-history', async () => {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  const f = fixture();
+  // fast-import creates a real linear graph in one fixture-building subprocess.
+  const history = Array.from({ length: 2048 }, (_, i) =>
+    `commit refs/heads/main\nmark :${i + 1}\ncommitter ${f.identity(clean)}\ndata 7\nfixture\n${i ? `from :${i}\n` : ''}\n`).join('');
+  f.git(['fast-import', '--quiet'], history);
+  const calls = [];
+  const scanned = scanPublicGitIdentities(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'], {
+    env: hostileGitEnv(f), spawnSync: (command, args, options) => {
+      calls.push(args); return spawnSync(command, args, options);
+    },
+  });
+  expect(scanned.status).toBe(0); expect(scanned.output.counts.commits).toBe(2048);
+  expect(calls.filter(args => args[2] === 'cat-file').length).toBeLessThanOrEqual(4);
+  expect(calls.length).toBeLessThanOrEqual(10);
+}, 20_000);
+
+it('historical-scan-sha256-batched-history', () => {
+  const f = fixture('sha256'), root = f.commit({ author: secret });
+  f.ref(f.commit({ parents: [root], committer: secret }));
+  const data = result(f, f.scan());
+  expect(data.refs[0].oid).toHaveLength(64);
+  expect(data.counts).toEqual({ commits: 2, matchingCommits: 2, author: 1, committer: 1, coauthor: 0 });
+});
+
+// Mutate subprocess evidence, never the scanner's guards. All unrelated Git calls remain real.
+async function alteredScan(f, alter, now = () => 0) {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  return scanPublicGitIdentities(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'], {
+    env: f.env, now, spawnSync: (command, args, options) => {
+      const replacement = alter(args, options);
+      return replacement ?? spawnSync(command, args, options);
+    },
+  });
+}
+const refused = (data, error) => expect(data).toEqual({ status: 3, output: { version: 1, complete: false, error } });
+
+it.each([
+  ['nul', raw => Buffer.from(raw + '\0')],
+  ['utf8', raw => Buffer.concat([Buffer.from(raw), Buffer.from([0xff])])],
+  ['missing-tree', raw => Buffer.from(raw.replace(/^tree .*\n/, ''))],
+  ['duplicate-tree', raw => Buffer.from(`tree ${'1'.repeat(40)}\n${raw}`)],
+  ['parent-length', raw => Buffer.from(raw.replace('\nauthor ', `\nparent ${'1'.repeat(64)}\nauthor `))],
+  ['timestamp-high', raw => Buffer.from(raw.replaceAll('1795867200', '9223372036854775808'))],
+  ['timestamp-low', raw => Buffer.from(raw.replaceAll('1795867200', '-9223372036854775809'))],
+])('historical-scan-refuses-raw-commit-%s', async (_name, mutate) => {
+  const f = fixture(), oid = f.commit(); f.ref(oid);
+  const raw = f.git(['cat-file', 'commit', oid]) + '\n', data = mutate(raw);
+  refused(await alteredScan(f, args => {
+    if (args[2] !== 'cat-file') return;
+    const header = `${oid} commit ${data.length}\n`;
+    return { status: 0, stdout: args[3] === '--batch-check' ? Buffer.from(header)
+      : Buffer.concat([Buffer.from(header), data, Buffer.from('\n')]) };
+  }), 'invalid-commit');
+});
+it('historical-scan-refuses-batch-size-mismatch', async () => {
+  const f = fixture(), oid = f.commit(); f.ref(oid);
+  const raw = f.git(['cat-file', 'commit', oid]) + '\n';
+  refused(await alteredScan(f, args => args[2] === 'cat-file' && args[3] === '--batch'
+    ? { status: 0, stdout: Buffer.from(`${oid} commit ${Buffer.byteLength(raw) + 1}\n${raw}\n`) } : undefined), 'incomplete-graph');
+});
+it('historical-scan-non-commit-parent-is-invalid-commit', async () => {
+  const f = fixture(), parent = f.commit(), tip = f.commit({ parents: [parent] }); f.ref(tip);
+  refused(await alteredScan(f, (args, options) => {
+    if (args[2] !== 'cat-file') return;
+    const r = spawnSync('git', args, options);
+    return { ...r, stdout: Buffer.from(r.stdout.toString().replaceAll(`${parent} commit `, `${parent} blob `)) };
+  }), 'invalid-commit');
+});
+it('historical-scan-final-deadline-discards-complete-matches', async () => {
+  const f = fixture(); f.ref(f.commit({ author: secret })); let expired = false;
+  refused(await alteredScan(f, (args, options) => {
+    if (args[2] !== 'cat-file' || args[3] !== '--batch') return;
+    const r = spawnSync('git', args, options); expired = true; return r;
+  }, () => expired ? 60_001 : 0), 'operational-error');
+});
+it('historical-scan-graft-lstat-non-enoent-refuses', async () => {
+  const f = fixture(); f.ref(f.commit()); const file = join(f.dir, 'regular'); writeFileSync(file, 'x');
+  refused(await alteredScan(f, args => args[3] === '--path-format=absolute'
+    ? { status: 0, stdout: Buffer.from(`${file}/grafts\n`) } : undefined), 'operational-error');
+});
+it.each(['signal', 'stdout-cap'])('historical-scan-subprocess-%s-refuses', async kind => {
+  const f = fixture(); f.ref(f.commit());
+  // check-ref-format's successful stdout is otherwise ignored: later parsing must
+  // not accidentally defend the signal or capture guard under mutation.
+  refused(await alteredScan(f, args => args[2] !== 'check-ref-format' ? undefined : kind === 'signal'
+    ? { status: 0, signal: 'SIGTERM', stdout: Buffer.alloc(0) }
+    : { status: 0, stdout: Buffer.alloc(1024 * 1024 + 1, 32) }), 'operational-error');
+});
+it('historical-scan-check-ref-format-refusal-is-authoritative', async () => {
+  const f = fixture(); f.ref(f.commit());
+  expect(await alteredScan(f, args => args[2] === 'check-ref-format'
+    ? { status: 1, stdout: Buffer.alloc(0) } : undefined)).toEqual({ status: 2,
+    output: { version: 1, complete: false, error: 'invalid-arguments' } });
+});
+it('historical-scan-ref-character-filter-precedes-subprocesses', async () => {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  const f = fixture(); let calls = 0;
+  const data = scanPublicGitIdentities(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/a\u2028b'], {
+    spawnSync: () => { calls++; return { status: 0, stdout: Buffer.alloc(0) }; },
+  });
+  expect(data.status).toBe(2); expect(data.output.error).toBe('invalid-arguments'); expect(calls).toBe(0);
+});
+
+it.each(['non-file', 'stat-size', 'read-size'])('historical-scan-policy-isolated-%s-guard', kind => {
+  const f = fixture(); f.ref(f.commit());
+  if (kind === 'read-size') writeFileSync(f.policy, JSON.stringify([secret]) + ' '.repeat(64 * 1024));
+  // Isolate each guard from overlapping JSON/size refusals using a real valid policy.
+  const source = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const original = fs.fstatSync;
+    fs.fstatSync = fd => {
+      const stat = original(fd);
+      ${kind === 'non-file' ? 'stat.isFile = () => false;' : `stat.size = ${kind === 'stat-size' ? '65537' : '0'};`}
+      return stat;
+    };
+    syncBuiltinESMExports();
+    const { scanPublicGitIdentities } = await import(${JSON.stringify(new URL('../scan-public-git-identities.mjs', import.meta.url).href)});
+    const { status, output } = scanPublicGitIdentities(process.argv.slice(1));
+    process.stdout.write(JSON.stringify(output) + '\\n'); process.exitCode = status;
+  `;
+  result(f, spawnSync(process.execPath, ['--input-type=module', '--eval', source, '--',
+    '--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'],
+  { env: f.env, encoding: 'utf8', timeout: 5000, maxBuffer: 4096 }), 2, 'invalid-policy');
+});
+
+it('historical-scan-batch-packing-preserves-byte-bound-and-all-matches', async () => {
+  const f = fixture(), root = f.commit({ author: secret, message: 'é'.repeat(300_000) });
+  f.ref(f.commit({ parents: [root], author: secret, message: 'é'.repeat(300_000) }));
+  let batches = 0;
+  const data = await alteredScan(f, (args, options) => {
+    if (args[2] !== 'cat-file' || args[3] !== '--batch') return;
+    batches++; expect(options.input.trim().split('\n')).toHaveLength(1);
+    expect(options.maxBuffer).toBe(1024 * 1024);
+  });
+  expect(data.status).toBe(0); expect(data.output.counts.author).toBe(2); expect(batches).toBe(2);
+});
+it.each(['no-newline', 'duplicate', 'malformed', 'omitted-parent'])(
+  'historical-scan-incomplete-enumeration-%s-refuses', async kind => {
+    const f = fixture(), root = f.commit(), tip = f.commit({ parents: [root] }); f.ref(tip);
+    const output = { 'no-newline': tip, duplicate: `${tip}\n${tip}\n`, malformed: 'bad-oid\n', 'omitted-parent': `${tip}\n` }[kind];
+    refused(await alteredScan(f, args => args[2] === 'rev-list'
+      ? { status: 0, stdout: Buffer.from(output) } : undefined), 'incomplete-graph');
+  });
+it.each(['truncated', 'wrong-oid', 'unsafe-size', 'oversize', 'extra-line'])(
+  'historical-scan-batch-size-evidence-%s-refuses', async kind => {
+    const f = fixture(), oid = f.commit(); f.ref(oid);
+    const output = { truncated: `${oid} commit 1`, 'wrong-oid': `${'0'.repeat(40)} commit 1\n`,
+      'unsafe-size': `${oid} commit 9999999999999999999999\n`, oversize: `${oid} commit 1048576\n`,
+      'extra-line': `${oid} commit 1\n${oid} commit 1\n` }[kind];
+    refused(await alteredScan(f, args => args[2] === 'cat-file' && args[3] === '--batch-check'
+      ? { status: 0, stdout: Buffer.from(output) } : undefined),
+    ['unsafe-size', 'oversize'].includes(kind) ? 'operational-error' : 'incomplete-graph');
+  });
+it.each(['missing', 'trailing-bytes', 'missing-terminator'])(
+  'historical-scan-batch-content-%s-refuses', async kind => {
+    const f = fixture(), oid = f.commit(); f.ref(oid);
+    refused(await alteredScan(f, (args, options) => {
+      if (args[2] !== 'cat-file' || args[3] !== '--batch') return;
+      const r = spawnSync('git', args, options);
+      return { ...r, stdout: kind === 'missing' ? Buffer.from(`${oid} missing\n`)
+        : kind === 'trailing-bytes' ? Buffer.concat([r.stdout, Buffer.from('x')]) : r.stdout.subarray(0, -1) };
+    }), 'incomplete-graph');
+  });
 
 // Scanner children always receive hostile ambient Git settings; fixture-building Git stays isolated.
 function hostileGitEnv(f, decoyRepo = join(f.dir, 'ambient-repo')) {
@@ -31,7 +209,7 @@ function hostileGitEnv(f, decoyRepo = join(f.dir, 'ambient-repo')) {
     GIT_CONFIG_KEY_3: 'core.repositoryFormatVersion', GIT_CONFIG_VALUE_3: '999' };
 }
 
-function fixture() {
+function fixture(objectFormat = 'sha1') {
   const dir = mkdtempSync(join(tmpdir(), 'identity-scan-'));
   roots.push(dir);
   const repo = join(dir, 'repo'), policy = join(dir, 'private-policy.json');
@@ -45,7 +223,7 @@ function fixture() {
     expect(r.error).toBeUndefined(); expect(r.status, r.stderr).toBe(0);
     return r.stdout.trim();
   };
-  git(['init', '-q', '-b', 'main']); git(['config', 'core.hooksPath', join(dir, 'hooks')]);
+  git(['init', '-q', '-b', 'main', `--object-format=${objectFormat}`]); git(['config', 'core.hooksPath', join(dir, 'hooks')]);
   writeFileSync(policy, JSON.stringify([secret]));
   const tree = git(['mktree'], '');
   const identity = email => `Fixture <${email}> 1795867200 +0000`;
@@ -151,13 +329,13 @@ it('show-ref-pin-matches-push-gate-lint-and-allowlist', async () => {
   const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
   const file = 'scripts/scan-public-git-identities.mjs', source = scanPublicGitIdentities.toString();
   const entry = allowlist.entries[file];
-  expect(entry.sites).toBe(6);
+  expect(entry.sites).toBe(8);
   expect(entry.commands).toContainEqual(['show-ref', '--verify', '--hash', '--']);
   expect(entry.commands).not.toContainEqual(['rev-parse', '--verify', '--quiet', '--end-of-options']);
-  expect(findRawPushes(source, file, entry.commands)).toHaveLength(6);
+  expect(findRawPushes(source, file, entry.commands)).toHaveLength(8);
   const changed = source.replace("'show-ref'", "'push'");
   expect(changed).not.toBe(source);
-  expect(findRawPushes(changed, file)).toHaveLength(6);
+  expect(findRawPushes(changed, file)).toHaveLength(8);
   expect(() => findRawPushes(changed, file, entry.commands)).toThrow(/not pinned/);
 });
 it.each(['author', 'committer', 'coauthor'])(
@@ -332,7 +510,7 @@ it('historical-scan-ignores-ambient-git-selectors-and-config', async () => {
       return spawnSync(command, args, { ...options, cwd: f.dir });
     },
   });
-  expect(calls).toBe(7);
+  expect(calls).toBe(8);
   expect(scanned.status).toBe(0); expect(scanned.output).toEqual(expected);
   expect(scanned.output.refs).toEqual([{ ref: '[redacted]', oid: tip }]);
   expect(scanned.output.matches).toEqual([
@@ -372,7 +550,7 @@ it.each(['tagger', 'mergetag', 'Signed-off-by'])(
     expect(data.counts).toEqual({ commits: field === 'mergetag' ? 2 : 1,
       matchingCommits: 0, author: 0, committer: 0, coauthor: 0 });
   });
-it('historical-scan-complete-matches', () => {
+it('historical-scan-complete-matches-disposable-live-proof', () => {
   const f = fixture(); const root = f.commit({ author: secret });
   const tip = f.commit({ parents: [root], committer: secret,
     message: `Co-authored-by: Body <${secret}>\n\nBody paragraph\n\nco-AUTHORED-by: One <${secret}>\nCo-authored-by:Two <${secret}>\nOther: value\n continuation` });
@@ -596,7 +774,8 @@ it.each(['timeout', 'throw', 'nonzero', 'malformed'])('historical-scan-operation
 });
 
 it('historical-scan-policy-size-bound', () => {
-  const f = fixture(); writeFileSync(f.policy, JSON.stringify([`${'a'.repeat(64 * 1024)}@example.invalid`]));
+  const f = fixture(); f.ref(f.commit());
+  writeFileSync(f.policy, JSON.stringify([secret]) + ' '.repeat(64 * 1024));
   result(f, f.scan(), 2, 'invalid-policy');
 });
 it('historical-scan-ref-count-bound', () => {
@@ -611,27 +790,23 @@ it('historical-scan-total-time-bound', async () => {
   expect(calls).toBe(0);
   expect(data).toEqual({ status: 3, output: { version: 1, complete: false, error: 'operational-error' } });
 });
-it('historical-scan-commit-count-bound-discards-matches', async () => {
+it('historical-scan-commit-count-bound-refuses-before-reading-objects', async () => {
   const { scanPublicGitIdentities, MAX_COMMITS } = await import('../scan-public-git-identities.mjs');
-  const f = fixture(); let commits = 0;
+  const f = fixture(); let objectCalls = 0;
   const oid = n => n.toString(16).padStart(40, '0');
   const data = scanPublicGitIdentities(['--repo', f.repo, '--policy-file', f.policy, '--ref', 'refs/heads/main'], {
     env: f.env, now: () => 0,
-    spawnSync: (_command, args, options) => {
+    spawnSync: (_command, args) => {
       let output = '';
       if (args[3] === '--is-shallow-repository') output = 'false\n';
       else if (args[3] === '--path-format=absolute') output = `${join(f.repo, '.git', 'info', 'grafts')}\n`;
       else if (args[2] === 'show-ref') output = `${oid(1)}\n`;
       else if (args[2] === 'rev-parse') output = `${oid(1)}\n`;
-      else if (args[2] === 'cat-file') {
-        commits++;
-        const current = options.input.trim(), next = oid(Number.parseInt(current, 16) + 1);
-        const raw = `tree ${f.tree}\nparent ${next}\nauthor ${f.identity(secret)}\ncommitter ${f.identity(clean)}\n\nfixture\n`;
-        output = `${current} commit ${Buffer.byteLength(raw)}\n${raw}\n`;
-      }
+      else if (args[2] === 'rev-list') output = Array.from({ length: MAX_COMMITS + 1 }, (_, i) => `${oid(i + 1)}\n`).join('');
+      else if (args[2] === 'cat-file') objectCalls++;
       return { status: 0, stdout: Buffer.from(output) };
     },
   });
-  expect(commits).toBe(MAX_COMMITS);
+  expect(objectCalls).toBe(0);
   expect(data).toEqual({ status: 3, output: { version: 1, complete: false, error: 'operational-error' } });
 }, 15_000);

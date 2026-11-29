@@ -2,9 +2,9 @@
  * A complete report grants no publication authority; tagger, mergetag and other trailers are outside scope. */
 import { spawnSync as nativeSpawnSync } from 'node:child_process';
 import { constants, openSync, fstatSync, readSync, closeSync, lstatSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { devNull } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { isDirectEntry } from './lib/direct-entry-guard.mjs';
 import { performance } from 'node:perf_hooks';
 
 // Oversized evidence refuses the entire scan. Operators must select smaller explicit ref graphs
@@ -13,6 +13,7 @@ export const MAX_CAPTURE_BYTES = 1024 * 1024;
 export const MAX_COMMITS = 100_000;
 const MAX_REFS = 1024, MAX_POLICY_BYTES = 64 * 1024;
 const SCAN_MS = 60_000, CALL_MS = 5000;
+const MAX_GRAPH_BYTES = (MAX_COMMITS + 1) * 65, SIZE_BATCH = 1024;
 const end = '(?![\\s\\S])';
 const oidPattern = new RegExp(`^(?:[a-f0-9]{40}|[a-f0-9]{64})${end}`);
 class Refusal extends Error {
@@ -162,10 +163,10 @@ export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now
       if (!Number.isFinite(remaining) || remaining <= 0 || remaining > SCAN_MS) refuse('operational-error');
       return Math.min(CALL_MS, Math.ceil(remaining));
     };
-    const checked = (result, category = 'operational-error', allowed = [0]) => {
+    const checked = (result, category = 'operational-error', allowed = [0], limit = MAX_CAPTURE_BYTES) => {
       if (!result || result.error || result.signal || !Number.isInteger(result.status)) refuse('operational-error');
       if (!allowed.includes(result.status)) refuse(category);
-      if (!Buffer.isBuffer(result.stdout) || result.stdout.length > MAX_CAPTURE_BYTES) refuse('operational-error');
+      if (!Buffer.isBuffer(result.stdout) || result.stdout.length > limit) refuse('operational-error');
       return result.stdout;
     };
     const shallow = checked(spawnSync('git', ['-C', repo, 'rev-parse', '--is-shallow-repository'],
@@ -201,33 +202,59 @@ export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now
       if (!oidPattern.test(peeled) || peeled.length !== oid.length) refuse('operational-error');
       resolved.push({ ref: '[redacted]', oid: peeled });
     }
-    const readObject = oid => {
-      const output = checked(spawnSync('git', ['-C', repo, 'cat-file', '--batch'],
-        { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES, input: `${oid}\n` }), 'incomplete-graph');
-      const lineEnd = output.indexOf(10), line = output.subarray(0, lineEnd).toString();
-      if (line === `${oid} missing`) refuse('incomplete-graph');
-      const header = /^([a-f0-9]+) (commit|tag|tree|blob) ([0-9]+)$/.exec(line);
-      if (!header || header[1] !== oid || Number(header[3]) !== output.length - lineEnd - 2
-        || output.at(-1) !== 10) refuse('incomplete-graph');
-      return { type: header[2], data: output.subarray(lineEnd + 1, -1) };
-    };
-    const stack = resolved.map(ref => ({ oid: ref.oid, selected: true }));
+    // Enumerate once, then pack byte-bounded object reads. Walking raw parents with
+    // one subprocess per commit cannot finish a long linear history within SCAN_MS.
+    const graphOutput = checked(spawnSync('git', ['-C', repo, 'rev-list', `--max-count=${MAX_COMMITS + 1}`, '--stdin'],
+      { env: gitEnv, timeout: timeout(), maxBuffer: MAX_GRAPH_BYTES,
+        input: resolved.map(ref => `${ref.oid}\n`).join('') }), 'incomplete-graph', [0], MAX_GRAPH_BYTES).toString();
+    if (graphOutput && !graphOutput.endsWith('\n')) refuse('incomplete-graph');
+    const graph = graphOutput ? graphOutput.slice(0, -1).split('\n') : [];
+    if (graph.length > MAX_COMMITS) refuse('operational-error');
+    const oidLength = resolved[0].oid.length, reachable = new Set(graph), selected = new Set(resolved.map(ref => ref.oid));
+    if (graph.some(oid => !oidPattern.test(oid) || oid.length !== oidLength) || reachable.size !== graph.length) refuse('incomplete-graph');
+    if ([...selected].some(oid => !reachable.has(oid))) refuse('non-commit-ref');
     const fieldsCovered = ['author', 'committer', 'coauthor'];
-    const seen = new Set(), matches = [], counts = { commits: 0, matchingCommits: 0, author: 0, committer: 0, coauthor: 0 };
-    while (stack.length) {
-      const { oid, selected } = stack.pop();
-      if (seen.has(oid)) continue;
-      if (seen.size >= MAX_COMMITS || stack.length > MAX_COMMITS) refuse('operational-error');
-      const object = readObject(oid);
-      if (object.type !== 'commit') refuse(selected ? 'non-commit-ref' : 'invalid-commit');
-      const { values, parents } = parseCommit(object.data, oid.length);
-      seen.add(oid); counts.commits++;
-      const fields = fieldsCovered.filter(field => values[field].some(email => forbidden.has(email)));
-      if (fields.length) {
-        matches.push({ oid, fields }); counts.matchingCommits++;
-        for (const field of fields) counts[field]++;
+    const matches = [], counts = { commits: 0, matchingCommits: 0, author: 0, committer: 0, coauthor: 0 };
+    for (let start = 0; start < graph.length; start += SIZE_BATCH) {
+      const oids = graph.slice(start, start + SIZE_BATCH);
+      const sizes = checked(spawnSync('git', ['-C', repo, 'cat-file', '--batch-check'],
+        { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES, input: `${oids.join('\n')}\n` }), 'incomplete-graph').toString().split('\n');
+      if (sizes.pop() !== '' || sizes.length !== oids.length) refuse('incomplete-graph');
+      const objects = sizes.map((line, index) => {
+        const header = /^([a-f0-9]+) (commit|tag|tree|blob) ([0-9]+)$/.exec(line);
+        if (!header || header[1] !== oids[index]) refuse('incomplete-graph');
+        if (header[2] !== 'commit') refuse(selected.has(header[1]) ? 'non-commit-ref' : 'invalid-commit');
+        const size = Number(header[3]), bytes = Buffer.byteLength(line) + size + 2;
+        if (!Number.isSafeInteger(size) || bytes > MAX_CAPTURE_BYTES) refuse('operational-error');
+        return { oid: header[1], line, size, bytes };
+      });
+      let next = 0;
+      while (next < objects.length) {
+        const batch = []; let bytes = 0;
+        while (next < objects.length && bytes + objects[next].bytes <= MAX_CAPTURE_BYTES) {
+          bytes += objects[next].bytes; batch.push(objects[next++]);
+        }
+        const output = checked(spawnSync('git', ['-C', repo, 'cat-file', '--batch'],
+          { env: gitEnv, timeout: timeout(), maxBuffer: MAX_CAPTURE_BYTES,
+            input: batch.map(object => `${object.oid}\n`).join('') }), 'incomplete-graph');
+        let offset = 0;
+        for (const object of batch) {
+          const lineEnd = output.indexOf(10, offset), dataStart = lineEnd + 1, dataEnd = dataStart + object.size;
+          if (lineEnd < offset || output.subarray(offset, lineEnd).toString() !== object.line
+            || output[dataEnd] !== 10) refuse('incomplete-graph');
+          const { values, parents } = parseCommit(output.subarray(dataStart, dataEnd), oidLength);
+          // Cross-check the raw graph: traversal truncation cannot silently omit a parent.
+          if (parents.some(parent => !reachable.has(parent))) refuse('incomplete-graph');
+          counts.commits++;
+          const fields = fieldsCovered.filter(field => values[field].some(email => forbidden.has(email)));
+          if (fields.length) {
+            matches.push({ oid: object.oid, fields }); counts.matchingCommits++;
+            for (const field of fields) counts[field]++;
+          }
+          offset = dataEnd + 1;
+        }
+        if (offset !== output.length) refuse('incomplete-graph');
       }
-      for (const parent of parents) stack.push({ oid: parent, selected: false });
     }
     timeout();
     return { status: 0, output: { version: 1, complete: true, fieldsCovered,
@@ -239,7 +266,7 @@ export function scanPublicGitIdentities(argv, { spawnSync = nativeSpawnSync, now
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isDirectEntry(import.meta.url)) {
   const { status, output } = scanPublicGitIdentities(process.argv.slice(2));
   process.stdout.write(`${JSON.stringify(output)}\n`);
   process.exitCode = status;
