@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID, createHash } from 'node:crypto';
 import { sharedRunsDir } from '../operations/run-store.mjs';
-import { resolveCascade, readPlatformPreferences, formatCascadeSourcesLine } from './policy-cascade.mjs';
+import { resolveCascade, readPlatformPreferences, formatCascadeSourcesLine, PLATFORM_PREFERENCES_PATH, LEGACY_PLATFORM_PREFERENCES_PATHS } from './policy-cascade.mjs';
 import { boundedText } from './host-overload-settings.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
 import { createRunsWriterExclusion, runRecordEligible, loadRunCompletion } from './runs-writer-exclusion.mjs';
@@ -16,8 +16,14 @@ const exec = promisify(execFile);
 const DAY = 86400000;
 const validDriveRoot = v => typeof v === 'string' && v.length > 0 && isAbsolute(v) && !/[\x00-\x1f\x7f]/.test(v);
 const standard = { runs: { keepDays: 14 }, sessions: { keepDays: 30 }, runsBatchCap: 5000, runsMinAgeDays: 7 };
+const trackedPlatformPaths = new Set([PLATFORM_PREFERENCES_PATH, ...LEGACY_PLATFORM_PREFERENCES_PATHS].map(path => resolve(path)));
 export function archiveSettings({ env = process.env, tool, log = console.error } = {}) {
-  const p = readPlatformPreferences({ env, readFile: path => boundedText(path) });
+  const p = readPlatformPreferences({ env, readFile: path => {
+    const text = boundedText(path);
+    // Reject before merging loses provenance, even if an operator/env value would shadow this leaf.
+    if (trackedPlatformPaths.has(resolve(path)) && Object.hasOwn(JSON.parse(text)?.archive ?? {}, 'driveRoot')) throw Error('invalid archive policy: driveRoot');
+    return text;
+  } });
   if (p.errors.length) throw Error(p.errors.join('; '));
   if (!tool) {
     try { tool = JSON.parse(boundedText(join(dirname(fileURLToPath(import.meta.url)), '../settings/archive-retention.json'))).archive; }
