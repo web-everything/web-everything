@@ -52,6 +52,9 @@ fs.appendFileSync(process.env.SOAK_CALLS, JSON.stringify(a) + '\\n');
 if (a[0] === 'pr' && a[1] === 'view') console.log(JSON.stringify(s));
 else if (a[0] === 'api' && a[1] === 'repos/o/r/issues/7452/comments' && a.includes('--paginate') && a.includes('--slurp')) {
   console.log(JSON.stringify([s.comments.map(({ author, id, ...c }, i) => ({ ...c, user: author, id: i + 1, node_id: id }))]));
+} else if (a[0] === 'api' && a.includes('repos/o/r/pulls/7452/reviews') && a.includes('--paginate')) {
+  if (!Array.isArray(s.reviews)) { console.error('reviews unavailable'); process.exit(1); }
+  process.stdout.write(s.reviews.map(review => JSON.stringify(review)).join('\\n'));
 } else if (a[0] === 'pr' && a[1] === 'edit') {
   const remove = a.filter((v, i) => a[i - 1] === '--remove-label');
   s.labels = s.labels.filter(l => !remove.includes(l.name));

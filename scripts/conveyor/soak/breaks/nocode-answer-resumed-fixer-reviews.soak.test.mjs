@@ -134,7 +134,7 @@ syncBuiltinESMExports();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-it('models the reviews array requested by production gh pr view in every fake PR snapshot', async () => {
+it('models the formal reviews returned by the paginated reader in every fake PR snapshot', async () => {
   const result = await replay();
   expect(result.state.reviews).toEqual([]);
   expect(b.judge(result.report)).toEqual([]);

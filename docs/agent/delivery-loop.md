@@ -351,7 +351,8 @@ trusted disposition that closes the PR or stops owing no code at this head revok
 even when it names an older stand-down; unreadable or ambiguous later dispositions hold for operator
 inspection. Unrelated comments and dispositions from untrusted posters do not change the ruling.
 
-Review history blocks the resume while any reviewer's latest decisive review (APPROVED,
+The CLI reads every review page through the shared `readPrReviews` provider; a failed read holds for
+operator inspection. Review history blocks the resume while any reviewer's latest decisive review (APPROVED,
 CHANGES_REQUESTED or DISMISSED) is CHANGES_REQUESTED, with ties broken by array position and each
 login-less review treated as its own reviewer; unreadable histories, more than 1000 reviews, unknown
 states, or any non-PENDING review without a parseable `submitted_at ?? submittedAt` in the inclusive

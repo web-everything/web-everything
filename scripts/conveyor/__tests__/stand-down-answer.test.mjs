@@ -597,6 +597,9 @@ if (a[0] === 'pr' && a[1] === 'view') {
 }
 else if (a[0] === 'api' && a[1] === 'repos/web-everything/web-everything/issues/3181/comments' && a.includes('--slurp')) {
   console.log(JSON.stringify([state.comments.map(({ author, id, ...c }, i) => ({ ...c, user: author, id: i + 1, node_id: id }))]));
+} else if (a[0] === 'api' && a.includes('repos/web-everything/web-everything/pulls/3181/reviews') && a.includes('--paginate')) {
+  if (!Array.isArray(state.reviews)) { console.error('reviews unavailable'); process.exit(1); }
+  process.stdout.write(state.reviews.map(review => JSON.stringify(review)).join('\\n'));
 } else if (a[0] === 'pr' && a[1] === 'edit') {
   const remove = a.filter((v, i) => a[i - 1] === '--remove-label');
   state.labels = state.labels.filter(l => !remove.includes(l.name));

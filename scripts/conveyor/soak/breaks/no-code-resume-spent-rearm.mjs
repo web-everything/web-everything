@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import { createGhProvider } from '../../../lib/review-label-provider.mjs';
 import * as rearm from '../../rearm-review.mjs';
 import { buildStandDownComment } from '../../stand-down.mjs';
 import { buildOperatorAnswer, NO_CODE_REARM_RECEIPT } from '../../stand-down-answer-core.mjs';
@@ -17,26 +18,32 @@ const thread = () => [c('verdict', `🔁 review — changes requested\n<!-- revi
     reason: 'No code owed', disposition: 'rearm-review', noCodeOwed: true, head: HEAD }), 'chalbert'), claim('resume')];
 
 /** Execute the actual CLI block and real guards; only external reads, writes and exit are ports. */
-export function probeNoCodeRearm({ comments = thread(), snapshot = {}, failSnapshot = false } = {}) {
+export function probeNoCodeRearm({ comments = thread(), snapshot = {}, failSnapshot = false, reviewPages } = {}) {
   const source = readFileSync(resolve(ROOT, 'scripts/conveyor/rearm-review.mjs'), 'utf8');
   const start = source.indexOf('if (IS_CLI) {');
   if (start < 0) throw Error('rearm CLI block missing');
-  const result = { handoffs: [], calls: [], output: [], status: 0 };
+  const result = { handoffs: [], calls: [], notes: [], output: [], status: 0 };
   const exited = {};
   try {
-    runInNewContext(source.slice(start), { ...rearm, IS_CLI: true,
+    runInNewContext(source.slice(start), { ...rearm, IS_CLI: true, createGhProvider,
       process: { argv: ['node', 'rearm-review.mjs', '7567', '--repo=fixture/example'],
         exit: status => { result.status = status; throw exited; } },
       resolveChildTimeoutMs: () => 1000,
-      readGh: args => {
+      readGh: (args, opts) => {
         result.calls.push(args);
         if (args[0] === 'pr' && args[1] === 'view') {
           if (failSnapshot && args.at(-1).includes('labels')) throw Error('snapshot unavailable');
           return JSON.stringify({ headRefOid: HEAD, labels: [{ name: 'review:changes' }], reviews: [],
             ...(args.at(-1).includes('labels') ? snapshot : {}) });
         }
+        if (args[0] === 'api' && args.includes('repos/fixture/example/pulls/7567/reviews')) {
+          if (!args.includes('--paginate')) throw Error('reviews require pagination');
+          const pages = reviewPages ?? [Object.hasOwn(snapshot, 'reviews') ? snapshot.reviews : []];
+          if (!pages.every(Array.isArray)) throw Error('reviews unavailable');
+          return pages.flat().map(review => JSON.stringify(review)).join('\n');
+        }
         if (args[0] === 'api') return JSON.stringify([comments.slice(0, 3), comments.slice(3)]);
-        if (args[0] === 'pr' && args[1] === 'comment') return '';
+        if (args[0] === 'pr' && args[1] === 'comment') { result.notes.push(opts?.input); return ''; }
         throw Error(`unexpected read: ${args.join(' ')}`);
       },
       writeLineSync: (_fd, line) => result.output.push(line),

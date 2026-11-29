@@ -102,6 +102,22 @@ describe('FIXER-NOCODE-TRAILER audit regressions', () => {
     expect(rearmReplay.judge(await rearmReplay.run({ source: rearmCliSource }))).toEqual([]);
   });
 
+  it('refuses no-code rearm when a standing changes request is beyond the PR snapshot review page', () => {
+    const firstPage = Array.from({ length: 100 }, () => ({ state: 'APPROVED',
+      submitted_at: '2026-11-25T10:00:00Z', user: { login: 'reviewer' } }));
+    const result = probeNoCodeRearm({ snapshot: { reviews: firstPage }, reviewPages: [firstPage,
+      [{ state: 'CHANGES_REQUESTED', submitted_at: '2026-11-25T11:00:00Z', user: { login: 'reviewer' } }]] });
+    expect(result.status).toBe(1);
+    expect(result.output.join('\n')).toContain('formal reviews unreadable, oversized or still hold the repair');
+    expect(result.handoffs).toEqual([]);
+    expect(result.calls.filter(args => args.includes('repos/fixture/example/pulls/7567/reviews')))
+      .toEqual([expect.arrayContaining(['--paginate', '--method', 'GET', '-F', 'per_page=100'])]);
+    expect(result.calls.filter(args => args[0] === 'pr' && args[1] === 'edit')).toEqual([]);
+    expect(result.notes).toHaveLength(1);
+    expect(result.notes[0]).toContain(NO_CHANGE_COMMENT_MARKER);
+    expect(result.notes.join('\n')).not.toContain(REARM_COMMENT_MARKER);
+  });
+
   it('finding 1255: unchanged clean repair failure cannot emit no-code authorization', async () => {
     const run = launcher();
     expect((await run.execute()).code).toBe(0);

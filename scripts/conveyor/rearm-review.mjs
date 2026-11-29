@@ -34,6 +34,7 @@ import { parseOperatorAnswer, parseNoCodeRearmReceipt, latestOperatorAnswer, isN
 import { standDownComments } from './stand-down.mjs';
 import { parseNoCodeOwedStandDown } from './fix-procedure.mjs';
 import { laterReviewHold } from '../lib/accept-carry-forward.mjs';
+import { createGhProvider } from '../lib/review-label-provider.mjs';
 import { REARM_COMMENT_MARKER, SAME_HEAD_WAKE_TRAILER, isFixRoundRearmComment } from './rearm-round-count.mjs';
 
 // we:scripts/conveyor/rearm-review.mjs — re-export the shared narrowing helper on this module's surface so the
@@ -472,9 +473,14 @@ if (IS_CLI) {
         // one-use operator authorization as the structured path before handing off to the label writer.
         // Set the refusal BEFORE the read so an unavailable snapshot cannot resurrect the exemption.
         verdict = { empty: true, since: liveHead, reason: 'no-code authorization unreadable; operator inspection required' };
-        const snapshot = JSON.parse(readGh(['pr', 'view', prArg, ...repoFlag, '--json', 'headRefOid,labels,reviews'], opts));
+        const snapshot = JSON.parse(readGh(['pr', 'view', prArg, ...repoFlag, '--json', 'headRefOid,labels'], opts));
+        const provider = createGhProvider({ exec: (args, io) => readGh(args, { ...opts, ...io }) });
+        // The PR-view reviews field is only one page: every formal review must participate in the hold.
+        let reviews = null;
+        try { reviews = provider.readPrReviews(apiRepo, prArg); }
+        catch { /* Unreadable history keeps the formal-review hold below. */ }
         const authorization = noCodeOwedAuthorization({ comments, liveHead,
-          labels: snapshot?.labels?.map(l => l?.name), reviews: snapshot?.reviews });
+          labels: snapshot?.labels?.map(l => l?.name), reviews });
         if (snapshot?.headRefOid !== liveHead) verdict.reason = 'no-code head moved; operator inspection required';
         else if (!authorization.allowed) verdict.reason = authorization.reason;
         else verdict = { empty: false, noCodeResume: true };
