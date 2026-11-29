@@ -24,8 +24,8 @@ export function runFastDrainContextCli({ root = resolve(dirname(fileURLToPath(im
     }
     const rows = Array.from({ length: rowCount }, (_, i) => {
       const number = i + 7, headRefOid = number.toString(16).padStart(40, '0');
-      return { number, headRefOid, headRefName: `lane/${number}`, title: `Fixture ${number}`, state: 'OPEN',
-        updatedAt: '2026-11-18T00:00:00Z', baseRefName: number === 7 ? targetBaseRefName : 'main', baseRefOid: 'b'.repeat(40), isDraft: false,
+      return { number, headRefOid, baseRefOid: 'a'.repeat(40), headRefName: `lane/${number}`, title: `Fixture ${number}`, state: 'OPEN',
+        updatedAt: '2026-11-18T00:00:00Z', baseRefName: number === 7 ? targetBaseRefName : 'main', isDraft: false,
         mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
         labels: number === 7 && targetLabels ? targetLabels : [{ name: 'ready-to-merge' }, { name: 'review:accepted' }], files: [{ path: `src/${number}.mjs` }],
         body: embedManifestInBody('fixture', buildManifest({ item: number, repos: [{ repo: 'we', ref: `lane/${number}` }] })),
@@ -107,12 +107,20 @@ if (a[0] === 'pr' && a[1] === 'view') {
   if (fields.includes('baseRefOid') && fields.includes('body') && fields.includes('files')) {
     Object.assign(view, JSON.parse(process.env.CONTEXT_PINNED_PATCHES || '{}')[a[2]] || {});
   }
-  // Commit reads happen after the first listing has persisted, between watch listings.
-  if (process.env.CONTEXT_WATCH_DIRTY === '1' && fields.includes('commits')) {
-    fs.writeFileSync(process.env.WE_PR_SNAPSHOT_DIR + '/fixture__web-everything.dirty', 'dirty');
-  }
   fs.appendFileSync(process.env.CONTEXT_CALLS + '.views', JSON.stringify({fields,view}) + '\\n');
   out(view);
+}
+// Preserve the fixture's empty history through the complete, identity-bound paged reader.
+if (a[0] === 'api' && a[1] === 'graphql' && a.some(v => v.includes('pullRequest(number:') && v.includes('commits(first:100'))) {
+  const number = Number(a.find(v => v.startsWith('number='))?.slice('number='.length));
+  const p = a.includes('name=web-everything') && rows.find(p => p.number === number);
+  if (!p) { fs.writeSync(2, 'unknown commit-history PR'); process.exit(1); }
+  // Commit reads happen after the first listing has persisted, between watch listings.
+  if (process.env.CONTEXT_WATCH_DIRTY === '1') {
+    fs.writeFileSync(process.env.WE_PR_SNAPSHOT_DIR + '/fixture__web-everything.dirty', 'dirty');
+  }
+  out([{data:{repository:{pullRequest:{headRefOid:p.headRefOid,baseRefOid:p.baseRefOid,
+    commits:{totalCount:0,pageInfo:{hasNextPage:false,endCursor:null},nodes:[]}}}}}]);
 }
 if (a[0] === 'api' && a[1] === 'graphql' && a.some(v => v.includes('pullRequests(states:OPEN'))) {
   const query = a.find(v => v.includes('pullRequests(states:OPEN'));

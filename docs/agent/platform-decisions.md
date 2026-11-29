@@ -3830,7 +3830,9 @@ order and has no notion of an open PR still in review.
    `review:accepted`, and does not itself depend on X. Blockers, hard dependencies, and a PR whose file list
    is unknown (hit a listing cap) are exempt and never yield. Full mechanical shape (the exact fields, the
    drain plumbing, the idle-accounting treatment): `we:scripts/conveyor/land-overlap-yield.mjs` per the
-   #4308 build card.
+   #4308 build card. A PR the drain has refused this pass as `mq-same-head-failed` with the typed cause
+   `head-failed` (a complete merge-queue timeline with a failed removal bound to its exact current head)
+   is not a yield target for the rest of that pass; any other or missing cause leaves the yield unchanged.
 2. **This is a conflict-COST strategy, not a conflict-reduction one.** It decides **who pays** for reconciling
    an overlap that already exists (the smaller PR re-lands with less to re-review than the larger one would),
    and stops the repeated knock-back of one large PR — it does not shrink the underlying edit collision.
@@ -6153,6 +6155,9 @@ extends [state-lives-where-its-nature-dictates](#state-lives-where-its-nature-di
 ledger's home) and builds on [delivery-decider-under-fixed-settings](#delivery-decider-under-fixed-settings)
 (safety fields are tighten-only).
 
+The drain's AI-authorship input is only the paged commits read bound to the listing's exact head and base oids, complete only when every page, count and oid check passes, and anything less is degraded (not AI, not cached, named reason); a 100-capped commit read is never an authorship input.
+Fresh revalidation requests metadata without `--json commits`; `check:standards` rejects that capped field in the drain. Its named revalidation regression supplies a 100-AI view and a paged history with human commit 101, alongside an all-AI control that reaches enqueue.
+
 **The rule:**
 1. **F1: what the ledger holds.** Every judgment-bearing event: `verdict`, `referral`, `ruling`, `review-run`,
    `hold` / `release`, `approval`, `send-back`, `author`, `label-input` and `merge-intent` (D3: the drain's
@@ -6759,3 +6764,19 @@ plus its tested guards. It composes with [#deterministic-core-thin-judgment](#de
 writers to `main` keep no unlocked fallback.
 
 **Lineage:** `#4219`.
+
+### Delegated clear-human: required checks present (ADM-REVIEW-GATE-PIN slice 1)
+
+Delegated clear-human counts checks as passing only when every required check is present and green; a
+merge-gate or review-gate row never counts toward that, in any state. Adding or removing a review-gate
+row must leave the eligibility result and refusal reasons unchanged.
+
+The required names come from `DECLARED_REQUIRED_STATUS_CHECKS[repo]` in
+`scripts/lib/required-status-checks.mjs`; `evaluateEligibility` accepts an explicit `requiredChecks` list.
+A missing, non-array or empty list, a non-string or blank name, or a merge-gate/review-gate name
+(case-insensitive) refuses with `required check list invalid`. A missing required name refuses with
+`required check <name> missing`. Names use `name || context`; verdicts use `conclusion || state`.
+Green means SUCCESS, NEUTRAL or SKIPPED, case-insensitive. Any other verdict on any non-hold row
+refuses with `check <name> is <verdict>`, including a superseded failure beside a newer success of the
+same name. That conservative refusal may defer a clearance until the stale row leaves the rollup.
+Other eligibility conditions, modes and the sanctioned writer remain unchanged.

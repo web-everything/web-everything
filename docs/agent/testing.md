@@ -688,7 +688,22 @@ can destroy retained pipes. An exit-only fixture leaves the completion promise p
 `WE_RED_TEAM_STATUS_LABELS` as the environment override; effective value and source are logged.
 The existing label provider provisions the known metadata and writes the mutually exclusive
 `red-team:pending`, `red-team:clear`, and `red-team:blocked` labels. They describe scheduling
-and the recorded disposition on the live head, never grant clearance. The conveyor's existing
+and the recorded disposition on the live head, never grant clearance.
+`red-team:pending` blocks merge and never blocks a fix LAUNCH for the closed route set
+E1-E5, or for the separate pre-existing stale-base exception (`repair.staleBase`, unchanged);
+every other route stays held. E5 is a joined CI-plus-review repair with a valid `joinedInputs`
+object (non-null, non-array, lowercase 40-hex `head`, array `ciFailures`, nonempty array
+`reviewFindings`), no repair mode, conflict, MQ recovery or open operator send-back, and no
+excluded route (takeover, scopeBloat, restack, rulingNotAddressed, blockRuledReferrals,
+operatorSendBack). Its joined, planned and live heads must match; planned and live labels
+must carry `review:changes`; live labels must carry none of `review:accepted`,
+`red-team:blocked` or `merge-status:conflicting`; the live PR must be MERGEABLE on `main`.
+Presence of malformed `joinedInputs`, including explicit falsy values, refuses E5 without
+falling through to E3. Independent human and mechanical holds still apply. The exemption
+is evaluated at launch only and grants nothing at the merge gate or any push-side check.
+Concurrent red-team execution on the old head remains an accepted compute cost: landing
+requires a valid result on the new head.
+The conveyor's existing
 label sweep removes stale head labels and repairs missed status writes. Re-arm removes merge
 readiness and stale status labels atomically; missing-only re-arm preserves readiness only
 when a trusted acceptance marker still names the unchanged live head.
@@ -1036,6 +1051,68 @@ cap spent while the last turn still awaited) is not a completion: the awaiting t
 retryable `infra-transient` block (`verify-wait`), so nothing reads an unverified, unpushed run as done.
 The await-verify pass treats a session missing from an incomplete listing (either population failed to
 list, or a wrapped record was unreadable) as unknown, not gone: cover it with a listing that throws.
+
+## GitHub points admission
+
+Each GitHub attempt costs one point by default; `throttle.points` may supply an integer
+from 1 to 60. Invalid or oversized costs refuse execution; split larger work into bounded
+attempts. The host bucket refills at `pointsBudgetPerMin / 60` points per second (300/minute
+by default), holds at most 60 points, and shares the existing `points-budget` mutex.
+Priority (writes, critical callers, reserved reads) retains a floor of 0; standard retains
+10; batch retains 30, reduced to 10 after a ticket at 20 seconds. For ticketed batch costs
+above 50, the reserve reduces further to `60 - cost`, so every valid batch cost can fit
+on an idle host after aging. Batch classification uses
+the first matching normalized caller pattern, default `^rebuild-smoke`. Malformed patterns
+are skipped. Batch spends at most 60 points in any rolling 60 seconds; entries expire at
+exactly 60 seconds. Only the oldest live ticket may admit batch work while tickets exist;
+standard preserves an additional oldest-ticket cost. Dead and expired tickets are removed.
+Batch is best effort: sustained priority load can delay or starve it. Batch fails closed at
+60 seconds, reserved reads at their `reservedCapMs`; retry on the next tick. Neither may
+execute through setup errors, gate exceptions, held locks, or the slot `ungated` override.
+
+Other calls may run after 120 seconds, proceeding through slot admission. A timeout charges
+the full cost as debt down to -60 and logs `points_bypass`. When the full cost would cross
+-60, the call runs uncharged, retains its tokens, and logs `points_bypass_overflow`. A lock
+timeout or gate exception logs `points_bypass_uncharged`. Only charged points satisfy the
+bound `120 + refillRate * intervalSeconds`; uncharged calls are outside it. Missing, corrupt,
+or unreadable bucket state recovers to -60 tokens and a full batch cap for one 60-second
+window, never fresh capacity. Clock rollback neither refills nor expires future entries.
+State writes use a same-directory temporary file and rename. A pending legacy charge is
+persisted before writing that ledger and repaired under the mutex after interruption;
+recovery may overcharge but cannot grant a second spend from that interrupted write.
+Recovery logs `points_state_reset`. With no algorithm switch, charged points over any
+interval of T seconds are at most `120 + (pointsBudgetPerMin / 60) * T`. Uncharged
+overflow, exception and held-lock bypasses are outside that bound and are logged as
+`points_bypass_overflow` or `points_bypass_uncharged`. More than 1% uncharged bypasses
+in an hour calls for operator rollback to `window`.
+
+New code starts in compat mode: it both requires and charges the legacy fixed window.
+Bucket mode requires configured `ghThrottle.pointsBucketAdoption` evidence: `requiredHead`
+is the full commit containing this feature, and `daemons` is the complete operator-supplied
+list of daemon clone roots. Every daemon-self-sync `adopted.head` must descend from it.
+Missing, unreadable, incomplete, or failed ancestry evidence keeps compat. There is no
+clean-window auto-switch. Bucket mode still charges the legacy ledger; old spend or corrupt
+legacy state immediately restores compat. Old processes' uncharged timeout executions remain
+invisible to both ledgers; no total-execution bound is claimed during mixed-version operation.
+
+`ghThrottle.pointsAlgorithm` defaults to `bucket`; `window` restores the legacy path.
+It resolves standard → platform → tool (`scripts/settings/gh-throttle.json`)
+→ environment (`WE_GH_THROTTLE_POINTS_ALGORITHM`). `pointsClasses.batch` resolves through
+settings only (standard → platform → tool); environment values cannot reclassify callers.
+Invalid values retain the lower layer; provenance is logged in `points-admission-settings.jsonl`. Settings are
+read on every admission decision, so running waiters observe rollback. Algorithm switches
+retain each ledger; the charged bound applies only within intervals without a switch.
+Test with injected clocks, sleep and jitter, temporary roots, seeded property arrivals, and
+real child processes sharing the mutex, including an old-code ledger simulator. Run only
+scoped throttle suites through the host heavy queue; never use live GitHub quota for scarcity.
+Adoption fixtures inject `testOnlyAdoptionCheck` through the separate second argument of
+`acquireGhPointsSync`; production wrappers always use real evidence. Roster holes, malformed
+entries and non-string heads retain compat. Pending-charge repair treats an existing corrupt
+legacy ledger as full for a fresh window; only an absent ledger can recover from the journal alone.
+Every conservative legacy recovery persists that full window under the shared mutex even
+when admission is refused. Retries reuse its start time, and unknown recovery spend clears
+new-build charge attribution so adoption cannot bypass the recovery window. The window
+expires normally; a batch request that reaches its deadline first retries on the next tick.
 
 ## GitHub priority admission
 
@@ -4633,6 +4710,9 @@ sibling-repo PRs work. WEAKENED requires a `ruledWeakened` waiver matching ref, 
 exactly, from the same layers `prototype-load` reads: those settings, platform preferences, or the
 operator ops store (`ruled-weakened-add`). Another head cannot supply the audit.
 
+The card filer accepts only `ok === true`, `code === 0`, first verdict line `NOT WEAKENED`, and no
+subsequent bare `WEAKENED`; stderr does not affect admission.
+
 ## Bounded red-team probe fairness
 
 `scripts/lib/__tests__/red-team-dispatch-queue.test.mjs` pins a default of six probes per
@@ -4843,7 +4923,7 @@ keeps both daemons owed, calls no getters, and returns `pending`.
 These pure-core probes do not establish live daemon integration or merge compatibility.
 ## GitHub Actions job-log readers
 
-Use `ciJobLogApiArgs` or `readCiJobLog` from `scripts/lib/gh-ci-log.mjs` for fixer-evidence and CI-heal job-log reads, with the caller’s existing throttled exec wrapper and output limits. Every successful helper read returns the whole raw job log, including passing steps, with `filtered: false`; logs without escapes remain byte-identical. The shared transport permits ANSI bytes; display callers retain their own control-character cleanup. The transport never filters the log or requests step metadata. Builder-draft recovery separately uses job-step metadata to attribute `firstError`, including untimestamped continuations; it never promotes a passing-step error from the whole log into a repair target. Without a nonempty failure annotation or a diagnostic attributable to a failed step, recovery reports `unattributed` and does not reserve capacity, dispatch repair, write retry state or escalate. Published summaries and no-detail placeholders never substitute for attribution; unreadable log or metadata requests abort recovery. Its whole-log fixer context still comes from the shared CI-heal context pack. Finding-producing readers remain on their `origin/main` transport, deferred to the follow-up **finding-producing log readers on gh 2.104**. The timeout classifier's `reconcile-pass.mjs` plain raw reader and `fix-facts.mjs` plain/raw and `readLog` paths also retain plain `gh api <path>` without `--allow-escape-sequences`, deferred to **timeout classifier on unfiltered logs: treat as unknown and retry, never eligible**. Only the timeout classifier consumes `makeFixEvidenceReader.readLog`; it has no failed-step attribution, so permitting escape-coded whole-job logs could promote a passing-step timeout into rerun eligibility. The structural regression in `scripts/lib/__tests__/gh-ci-log.test.mjs` checks both `scripts/` and `skills-src/` and explicitly allowlists these deferred readers; new bypasses are forbidden. In the mixed `reconcile-pass.mjs`, the main-fixed signature reader and timeout classifier are separately pinned.
+Use `ciJobLogApiArgs` or `readCiJobLog` from `scripts/lib/gh-ci-log.mjs` for fixer-evidence and CI-heal job-log reads, with the caller’s existing throttled exec wrapper and output limits. Every successful helper read returns the whole raw job log, including passing steps, with `filtered: false`; logs without escapes remain byte-identical. The shared transport permits ANSI bytes; display callers retain their own control-character cleanup. The transport never filters the log or requests step metadata. Builder-draft recovery separately uses job-step metadata to attribute `firstError`, including untimestamped continuations; it never promotes a passing-step error from the whole log into a repair target. Without a nonempty failure annotation or a diagnostic attributable to a failed step, recovery reports `unattributed` and does not reserve capacity, dispatch repair, write retry state or escalate. Published summaries and no-detail placeholders never substitute for attribution; unreadable log or metadata requests abort recovery. Its whole-log fixer context still comes from the shared CI-heal context pack. Finding-producing readers remain on their `origin/main` transport, deferred to the follow-up **finding-producing log readers on gh 2.104**. The timeout classifier’s `reconcile-pass.mjs` plain raw reader and `fix-facts.mjs` plain/raw and `readLog` paths use `ciJobLogApiArgs` for raw logs only; JSON reads retain their existing arguments. Newly readable escape-coded whole-job logs cannot establish timeout eligibility without failed-step attribution: the collector returns `{ eligible: false, reason: 'timeout-evidence:unattributed-job-log' }`, leaving CI-heal available. The complete passing-step timeout/deployment-failure regression in `ci-log-unreadable.test.mjs` pins this refusal across all four reader modes. Non-timeout log-read errors still return `{ eligible: false, reason: 'log-unreadable' }`. The structural regression in `scripts/lib/__tests__/gh-ci-log.test.mjs` checks both `scripts/` and `skills-src/`, pins this raw/JSON split, and explicitly allowlists the remaining deferred finding readers; new bypasses are forbidden. In the mixed `reconcile-pass.mjs`, the main-fixed signature reader and timeout classifier are separately pinned.
 
 Only explicit `filtered: true` provenance may supply a failing-test list. For whole-job logs (`filtered: false`) or missing provenance, both fixer renderers report `unknown (unfiltered log)` and fence an ANSI-stripped tail as context; passing-step `FAIL` fixtures and errors must never become repair targets. `ci-log-evidence.mjs` caps tails by UTF-8 bytes and lines, retaining the end of even an oversized final line and directing the fixer to inspect the full log when truncated. Strip ANSI before timestamp ownership matching too: a coloured passing-step timestamp must end failed-step ownership. Context-pack, fix-run, operator prompt and builder-draft recovery tests pin these guarantees.
 
@@ -6355,6 +6435,21 @@ reservation or post while a non-excluded PR receives an answer.
 Verify gates execute explicit sorted test files, including complete graph selections. Graph failures,
 empty lists and oversized argv use changed tests plus direct importers clipped to `relatedMaxTests`,
 then the named `alwaysRunTests` suites. An empty union skips the test half; never emit unfiltered Vitest.
+`WE_VERIFY_ALWAYS_RUN_TESTS` unset, empty (`''`), or whitespace-only inherits the configured
+guards and their provenance. It cannot disable guards. To deliberately disable the named
+guard suites, set `"alwaysRunTests": []` in the verifier's tool settings file
+(`scripts/verify-settings.json` in the checkout running verify-lane, not the target cwd).
+Fixtures should pass a fixture-local settings file to `loadVerifySettingsFile` rather than
+relying on an empty env override. This disables only named guards; selected tests still run.
+A nonblank env override must be a valid comma-separated list of test paths. Empty entries,
+including a trailing comma (`a.test.mjs,`), reject the entire override and retain configured guards.
+
+For a PR changing a `WE_VERIFY_*` default or env normalization, the test-plan checklist must
+include a repository-wide reference search (for example `rg 'WE_VERIFY_ALWAYS_RUN_TESTS'`)
+across tests, scripts and docs. Include every test that sets the affected variable in the
+verified set, even when it does not import the resolver directly; record the search and
+selected test files in the PR evidence.
+
 Explicit related gates share the selector; `--gate-uncapped` is an audited exemption.
 A related gate stamped by an older dispatcher (`--run --passWithNoTests --testTimeout=N --hookTimeout=N`)
 converts to a capped gate keeping its stamped timeouts; any other unknown option is still refused.

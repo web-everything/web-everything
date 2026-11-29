@@ -8,7 +8,11 @@ import { NO_PROMPT_COMMAND_RULES } from '../../lib/no-prompt-command-rules.mjs';
  * `we:scripts/operations/__tests__/review-dispatch.test.mjs`'s own style for the sibling operation this file's
  * `dispatchFix` composition was mirrored from.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as settingsFiles from '../../lib/settings-files.mjs';
+import { FIX_SETTINGS_DEFAULTS } from '../fix-takeover.mjs';
 import { FIX_OVERLAP_PROSE_GLOBS, stripProseScope } from '../fix-scope-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -16,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { probeHeldLandAdvanceBatch } from '../soak/breaks/fix-push-hold-repair-starvation.mjs';
 import * as ghThrottle from '../../lib/gh-throttle.mjs';
 import {
-  createFixPassPrReader, fetchPrFilesPaginated, replayFixLaunch, withStaleBase, withPlannedContext, dispatchFix, readLivePushHold, isSmokeDryRunPr, fetchCardScopeAtRef, fetchPrDiffPaths, isDiffTooLargeError, PermanentScopeReadError, fetchPrDiffScope, fixBriefPath, freeLaneNumbers, isSafeFallbackScopeEntry, planFixesFromReconcile, runReconcileFixDispatch,
+  createFixPassPrReader, fetchPrFilesPaginated, replayFixLaunch, withStaleBase, withPlannedContext, dispatchFix, readLivePushHold, pendingExemptRoute, isSmokeDryRunPr, fetchCardScopeAtRef, fetchPrDiffPaths, isDiffTooLargeError, PermanentScopeReadError, fetchPrDiffScope, fixBriefPath, freeLaneNumbers, isSafeFallbackScopeEntry, planFixesFromReconcile, runReconcileFixDispatch,
   findResumeCandidate, buildResumePrompt, tryResumeFix, tryResumeRoundFix, filterFixesByInFlightScope, dropTerminalFixClaims, routeFixExecutor,
 } from '../reconcile-fix-dispatch.mjs';
 import { CONFLICT_LABEL } from '../parked-pr-conflict-watch.mjs';
@@ -3001,6 +3005,248 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
       run: () => JSON.stringify({ state: 'OPEN', labels: labels.map(name => ({ name })) }) })).toEqual(expected);
   });
 
+  describe('SHIP-WM-296 red-team:pending blocks merge, not an eligible fix push', () => {
+    const view = (labels, extra = {}) => JSON.stringify({ state: 'OPEN', headRefOid: 'a'.repeat(40), labels: labels.map(name => ({ name })), ...extra });
+    const read = (repair, labels, extra) => readLivePushHold({ repo: 'we', pr: 1764, repair },
+      { hermetic: false, run: () => view(labels, extra) });
+    const HELD = { code: 'hold-label', reason: 'red-team:pending' };
+    const H = 'a'.repeat(40);
+    const E1 = { mode: 'advisory-fix', labels: ['review:human'], headRefOid: H };
+    const E2 = { isConflict: true, labels: ['review:changes'], headRefOid: H };
+    const E2L = ['review:changes', 'red-team:pending'];
+    const CONF = { mergeable: 'CONFLICTING', baseRefName: 'main' };
+
+    it('E1 advisory-fix launches through pending, at admission and at the launch re-read', () => {
+      const labels = ['review:human', 'advisory:changes', 'red-team:pending'];
+      expect(read(E1, labels)).toBeNull();
+      const dispatch = vi.fn(p => ({ sessionId: 's', pr: p.pr }));
+      const readPushHold = context => readLivePushHold(context, { hermetic: false, run: () => view(labels) });
+      const result = run({ dispatch, readPushHold, tryResume: () => ({ resumed: false }) }, [{ ...entry, ...E1 }]);
+      expect(result.refusals).toEqual([]);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+    it('E2 conflict bounce on the default base launches through pending', () => {
+      expect(read(E2, E2L, CONF)).toBeNull();
+    });
+    it.each([
+      ['takeover row with advisory:changes stays held', { takeover: {}, mode: 'takeover', labels: ['review:human'] }, ['review:human', 'advisory:changes', 'red-team:pending']],
+      ['takeover flag without mode stays held', { takeover: {}, mode: 'advisory-fix', labels: ['review:human'] }, ['review:human', 'advisory:changes', 'red-team:pending']],
+      ['stacked-rebase stays held', { mode: 'stacked-rebase', isConflict: true, labels: ['review:changes'] }, E2L, CONF],
+      ['restack repair stays held', { ...E1, restack: {} }, ['review:human', 'advisory:changes', 'red-team:pending']],
+      ['E1 with no planned head stays held', { mode: 'advisory-fix', labels: ['review:human'] }, ['review:human', 'advisory:changes', 'red-team:pending']],
+      ['E2 with null planned head stays held', { ...E2, headRefOid: null }, E2L, CONF],
+      ['E1 with no live head read stays held', E1, ['review:human', 'advisory:changes', 'red-team:pending'], { headRefOid: undefined }],
+      ['repair planned for an older head stays held', { ...E1, headRefOid: 'b'.repeat(40) }, ['review:human', 'advisory:changes', 'red-team:pending'], { headRefOid: 'a'.repeat(40) }],
+      ['joinedInputs stays held', { ...E1, joinedInputs: [{}] }, ['review:human', 'advisory:changes', 'red-team:pending']],
+      ['E1 with no live advisory:changes is held', E1, ['review:human', 'red-team:pending']],
+      ['E1 with no live review:human is held', E1, ['advisory:changes', 'red-team:pending']],
+      ['E2 with live mergeable UNKNOWN is held', E2, E2L, { mergeable: 'UNKNOWN', baseRefName: 'main' }],
+      ['E2 with no mergeable read is held', E2, E2L, { baseRefName: 'main' }],
+      ['E2 base retargeted off the default branch is held', E2, E2L, { mergeable: 'CONFLICTING', baseRefName: 'lane/other' }],
+      ['E2 with no live review:changes is held', E2, ['red-team:pending'], CONF],
+      ['plain review:changes bounce (not conflict) is held', { labels: ['review:changes'] }, E2L, CONF],
+      ['red-team:blocked still holds (E1)', { ...E1, labels: ['review:human'] }, ['review:human', 'advisory:changes', 'red-team:pending', 'red-team:blocked']],
+    ])('%s', (_name, repair, labels, extra) => {
+      expect(read(repair, labels, extra)).not.toBeNull();
+    });
+    it('the launch re-read holds when the base is retargeted between admission and launch', () => {
+      const dispatch = vi.fn(p => ({ sessionId: 's', pr: p.pr }));
+      let reads = 0;
+      const readPushHold = context => readLivePushHold(context, { hermetic: false,
+        run: () => view(E2L, { mergeable: 'CONFLICTING', baseRefName: ++reads === 1 ? 'main' : 'lane/x' }) });
+      const result = run({ dispatch, readPushHold, tryResume: () => ({ resumed: false }) }, [{ ...entry, ...E2 }]);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
+    });
+    const E3 = { labels: ['review:changes', 'review-round:1'], headRefOid: H, isConflict: false };
+    const E3L = ['review:changes', 'review-round:1', 'red-team:pending'];
+    const OKV = { mergeable: 'MERGEABLE', baseRefName: 'main' };
+    it('E3 plain send-back launches through pending at admission and at the launch re-read', () => {
+      expect(read(E3, E3L, OKV)).toBeNull();
+      const dispatch = vi.fn(p => ({ sessionId: 's', pr: p.pr }));
+      const readPushHold = context => readLivePushHold(context, { hermetic: false, run: () => view(E3L, OKV) });
+      const result = run({ dispatch, readPushHold, tryResume: () => ({ resumed: false }) }, [{ ...entry, ...E3 }]);
+      expect(result.refusals).toEqual([]);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+    it('E3 resume path passes the same re-read', () => {
+      const dispatch = vi.fn(p => ({ sessionId: 's', pr: p.pr }));
+      const tryResume = vi.fn(() => ({ resumed: true, sessionId: 's' }));
+      const readPushHold = context => readLivePushHold(context, { hermetic: false, run: () => view(E3L, OKV) });
+      const result = run({ dispatch, readPushHold, tryResume }, [{ ...entry, ...E3 }]);
+      expect(result.refusals).toEqual([]);
+    });
+    it('the launch re-read holds E3 when the conflict label appears between admission and launch', () => {
+      const dispatch = vi.fn(p => ({ sessionId: 's', pr: p.pr }));
+      let reads = 0;
+      const readPushHold = context => readLivePushHold(context, { hermetic: false,
+        run: () => view(++reads === 1 ? E3L : [...E3L, 'merge-status:conflicting'], OKV) });
+      const result = run({ dispatch, readPushHold, tryResume: () => ({ resumed: false }) }, [{ ...entry, ...E3 }]);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
+    });
+    it.each([
+      ['E3 with live mergeable UNKNOWN is held', E3, E3L, { mergeable: 'UNKNOWN', baseRefName: 'main' }],
+      ['E3 with live mergeable CONFLICTING is held', E3, E3L, { mergeable: 'CONFLICTING', baseRefName: 'main' }],
+      ['E3 with the conflict label is held', E3, [...E3L, 'merge-status:conflicting'], OKV],
+      ['E3 base off main is held', E3, E3L, { mergeable: 'MERGEABLE', baseRefName: 'lane/x' }],
+      ['E3 with live review:changes gone is held', E3, ['red-team:pending'], OKV],
+      ['E3 planned head differs from live head is held', { ...E3, headRefOid: 'b'.repeat(40) }, E3L, OKV],
+      ['E3 with joinedInputs is held', { ...E3, joinedInputs: [{}] }, E3L, OKV],
+      ['E3 with open operator send-backs is held', { ...E3, openOperatorSendBacks: [{}] }, E3L, OKV],
+      ['E3 with mqFailureRecovery is held', { ...E3, mqFailureRecovery: {} }, E3L, OKV],
+      ['E3 with red-team:blocked is held', E3, [...E3L, 'red-team:blocked'], OKV],
+      ['E3 without a planned review:changes label is held', { ...E3, labels: [] }, E3L, OKV],
+      ['E3 fixture without mergeable or base is held', E3, E3L, {}],
+      ['E3 fixture without head is held', { ...E3, headRefOid: undefined }, E3L, OKV],
+    ])('%s', (_name, repair, labels, extra) => {
+      expect(read(repair, labels, extra)).not.toBeNull();
+    });
+    it('E3 with review:held-mechanical stays held', () => {
+      expect(read(E3, [...E3L, 'review:held-mechanical'], OKV)).toEqual({ code: 'hold-label', reason: 'review:held-mechanical' });
+    });
+    it('staleBase behaviour is byte-identical: it still bypasses pending and nothing else changes', () => {
+      expect(read({ staleBase: {}, labels: ['red-team:pending'] }, ['red-team:pending'])).toBeNull();
+      expect(read({ ...E3, staleBase: {} }, E3L, OKV)).toBeNull();
+      expect(read({ staleBase: {} }, ['red-team:blocked', 'red-team:pending'])).toEqual({ code: 'hold-label', reason: 'red-team:blocked' });
+    });
+    it('pending stays a hold for E1 when the pending label is the only exemption absent (no repair)', () => {
+      expect(read(undefined, ['red-team:pending'])).toEqual(HELD);
+    });
+
+    describe('E4 operator send-back eligible route', () => {
+      const E4L = ['review:changes', 'review:human', 'red-team:pending'];
+      const E4 = { mode: 'operator-send-back', operatorSendBack: { verdictId: 'SB1', login: 'chalbert', body: 'fix A4' },
+        labels: E4L, reviewHuman: true, headRefOid: H, isConflict: false };
+      let root;
+      beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'e4-holds-'));
+        const preferences = join(root, 'preferences.json');
+        writeFileSync(preferences, '{}');
+        vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+        vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+        vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [], tainted: [], sources: {} });
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-11-26T22:17:00Z'));
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+        rmSync(root, { recursive: true, force: true });
+      });
+      const e4Run = extra => run({ root, dryRun: false, listBuildClaims: () => [], listFixClaims: () => [],
+        prStack: null, prStackSettings: {}, priorityShadow: null, landingBlockedState: null,
+        fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 },
+        readMainRedPriorityRecord: () => null, now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
+        tryResume: () => ({ resumed: false }), tryResumeRound: null,
+        fetchItemlessDiffPaths: () => ['scripts/fixture.mjs'], ...extra }, [{ ...entry, ...E4, attempts: 2 }]);
+
+      it('E4 passes with the exact live head, review:changes, MERGEABLE and main', () => {
+        expect(read(E4, E4L, OKV)).toBeNull();
+      });
+      it.each(['', '   ', 42])('E4 invalid body %j holds pending without falling through', body => {
+        expect(read({ ...E4, operatorSendBack: { ...E4.operatorSendBack, body } }, E4L, OKV)).toEqual(HELD);
+      });
+      it.each(['', 7, undefined])('E4 invalid verdictId %j holds pending', verdictId => {
+        expect(read({ ...E4, operatorSendBack: { ...E4.operatorSendBack, verdictId } }, E4L, OKV)).toEqual(HELD);
+      });
+      it.each([undefined, 'abc', 'A'.repeat(40)])('E4 invalid planned head %j holds pending', headRefOid => {
+        expect(read({ ...E4, headRefOid }, E4L, OKV)).toEqual(HELD);
+      });
+      it.each([undefined, 'b'.repeat(40)])('E4 missing or moved live head %j holds pending', headRefOid => {
+        expect(read(E4, E4L, { ...OKV, headRefOid })).toEqual(HELD);
+      });
+      it('E4 conflict repair holds pending', () => {
+        expect(read({ ...E4, isConflict: true }, E4L, OKV)).toEqual(HELD);
+      });
+      it('E4 without live review:changes holds pending', () => {
+        expect(read(E4, ['review:human', 'red-team:pending'], OKV)).toEqual(HELD);
+      });
+      it.each([
+        ['conflict label', [...E4L, 'merge-status:conflicting'], OKV],
+        ['UNKNOWN mergeability', E4L, { ...OKV, mergeable: 'UNKNOWN' }],
+        ['CONFLICTING mergeability', E4L, { ...OKV, mergeable: 'CONFLICTING' }],
+        ['retargeted base', E4L, { ...OKV, baseRefName: 'lane/x' }],
+        ['missing mergeability', E4L, { baseRefName: 'main' }],
+        ['missing base', E4L, { mergeable: 'MERGEABLE' }],
+        ['missing mergeability and base', E4L, {}],
+      ])('E4 %s holds pending', (_name, labels, live) => {
+        expect(read(E4, labels, live)).toEqual(HELD);
+      });
+      it.each([false, true])('E4 live red-team:blocked prevents pending exemption (carried=%s)', carried => {
+        const labels = [...E4L, 'red-team:blocked'];
+        expect(read({ ...E4, labels: carried ? labels : E4L }, labels, OKV)).toEqual(HELD);
+      });
+      it.each([false, true])('E4 preserves the outer held-mechanical exception (carried=%s)', carried => {
+        const labels = ['review:changes', 'review:human', 'review:held-mechanical', 'red-team:pending'];
+        expect(read({ ...E4, labels: carried ? labels : E4L }, labels, OKV))
+          .toEqual(carried ? null : { code: 'hold-label', reason: 'review:held-mechanical' });
+      });
+      it.each(['takeover', 'joinedInputs', 'restack', 'rulingNotAddressed', 'blockRuledReferrals', 'mqFailureRecovery', 'scopeBloat'])(
+        'E4 excluded %s flag holds pending', flag => {
+          expect(read({ ...E4, [flag]: flag === 'blockRuledReferrals' ? [{}] : {} }, E4L, OKV)).toEqual(HELD);
+        });
+      it('mixed advisory-fix plus operatorSendBack cannot pass through E1', () => {
+        expect(read({ ...E1, operatorSendBack: E4.operatorSendBack },
+          ['review:human', 'advisory:changes', 'red-team:pending'], OKV)).toEqual(HELD);
+      });
+      it('mixed plain send-back plus operatorSendBack cannot pass through E3', () => {
+        expect(read({ ...E3, operatorSendBack: E4.operatorSendBack }, E3L, OKV)).toEqual(HELD);
+      });
+      it('E4 mode without operatorSendBack cannot fall through to E3', () => {
+        expect(read({ ...E4, operatorSendBack: undefined }, E4L, OKV)).toEqual(HELD);
+      });
+      it('E4 retains the independent staleBase pending shortcut', () => {
+        expect(read({ ...E4, staleBase: {} }, E4L, OKV)).toBeNull();
+      });
+      it('E4 incomplete live labels refuse unreadable', () => {
+        expect(readLivePushHold({ repo: 'we', pr: 1764, repair: E4 }, { hermetic: false,
+          run: () => JSON.stringify({ state: 'OPEN', headRefOid: H, ...OKV }) }))
+          .toEqual({ code: 'unreadable', reason: 'Incomplete PR evidence' });
+      });
+      it.each(['throws', 'bad JSON'])('E4 %s live read refuses unreadable before dispatch', fault => {
+        const dispatch = vi.fn();
+        const result = e4Run({ dispatch, readPushHoldOptions: { hermetic: false,
+          run: () => { if (fault === 'throws') throw Error('fixture timeout'); return 'not json'; } } });
+        expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('unreadable') }));
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+      it.each([false, true])('E4 re-checks the head between admission and launch (moved=%s)', moved => {
+        const dispatch = vi.fn(p => ({ sessionId: 'fixture', pr: p.pr }));
+        let reads = 0;
+        const result = e4Run({ dispatch, readPushHold: context => readLivePushHold(context, { hermetic: false,
+          run: () => view(E4L, { ...OKV, headRefOid: ++reads === 1 || !moved ? H : 'b'.repeat(40) }) }) });
+        expect(reads).toBe(2);
+        if (moved) {
+          expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
+          expect(dispatch).not.toHaveBeenCalled();
+        } else {
+          expect(result.refusals).toEqual([]);
+          expect(dispatch).toHaveBeenCalledTimes(1);
+        }
+      });
+      it.each([false, true])('E4 round resume re-checks live blocked evidence (blocked=%s)', blocked => {
+        const dispatch = vi.fn();
+        const tryResumeRound = vi.fn(() => ({ resumed: true, result: { sessionId: 'fixture-resume' } }));
+        let reads = 0;
+        const result = e4Run({ dispatch, tryResumeRound, fixExecutorRoute: () => ({ executor: 'claude' }),
+          readPushHold: context => readLivePushHold(context, { hermetic: false,
+            run: () => view(++reads > 1 && blocked ? [...E4L, 'red-team:blocked'] : E4L, OKV) }) });
+        expect(reads).toBe(2);
+        expect(dispatch).not.toHaveBeenCalled();
+        if (blocked) {
+          expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
+          expect(tryResumeRound).not.toHaveBeenCalled();
+        } else {
+          expect(result.refusals).toEqual([]);
+          expect(tryResumeRound).toHaveBeenCalledTimes(1);
+          expect(result.dispatched).toEqual([{ sessionId: 'fixture-resume' }]);
+        }
+      });
+    });
+  });
+
   it.each([
     [['red-team:pending', 'review:human'], { staleBase: {}, labels: ['red-team:pending'] }],
     [['red-team:pending', 'review:held-mechanical'], { staleBase: {}, labels: ['red-team:pending'] }],
@@ -3012,7 +3258,9 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
     [['review:human', 'advisory:changes'], { mode: 'advisory-fix', labels: [] }],
     [['red-team:blocked', 'review:changes'], { labels: ['review:changes'] }],
     [['red-team:blocked'], { labels: ['red-team:blocked', 'review:changes'] }],
-    [['review:human', 'advisory:changes', 'red-team:pending'], { mode: 'advisory-fix', labels: ['review:human'] }],
+    [['review:human', 'advisory:changes', 'red-team:pending'], { takeover: {}, mode: 'takeover', labels: ['review:human'] }],
+    [['review:human', 'advisory:changes', 'red-team:pending'], { mode: 'stacked-rebase', labels: ['review:human'] }],
+    [['review:human', 'advisory:changes', 'red-team:pending', 'red-team:blocked'], { mode: 'advisory-fix', labels: ['review:human'] }],
     [['review:human', 'advisory:changes', 'review:held-mechanical'], { mode: 'advisory-fix', labels: ['review:human'] }],
   ])('repair context cannot bypass a new, unrelated or superseded hold (%j)', (labels, repair) => {
     const dispatch = vi.fn();
@@ -3227,5 +3475,115 @@ describe('candidate-side old smoke read isolation', () => {
         .toEqual({ code: 'hold-label', reason: 'review:human' });
       expect(run).toHaveBeenCalledTimes(1);
     } finally { vi.unstubAllEnvs(); }
+  });
+});
+
+// FIX-HOLD-PENDING-JOINED: all fresh evidence and dispatch IO are fixture-owned.
+import { joinedPendingCases } from '../soak/breaks/fix-push-hold-pending-eligible-route.mjs';
+import { evaluateRedTeamCheckFact } from '../../lib/red-team-check-run.mjs';
+import { REVIEW_PR_CHANNEL } from '../../lib/review-escalation.mjs';
+describe('FIX-HOLD-PENDING-JOINED E5', () => {
+  const H = 'a'.repeat(40);
+  const joinedInputs = { head: H, ciFailures: ['x'], reviewFindings: ['y'] };
+  const labels = ['review:changes', 'red-team:pending', 'status:ci-red'];
+  const entry = { kind: 'fix', prNumber: 7614, headRefName: 'lane/3438-wire-reconcile-pass',
+    headRefOid: H, labels, joinedInputs, files: ['scripts/fixture.mjs'] };
+  const live = { state: 'OPEN', headRefOid: H, labels: labels.map(name => ({ name })),
+    mergeable: 'MERGEABLE', baseRefName: 'main' };
+  const read = (repair, view = live) => readLivePushHold({ repo: 'we', pr: 7614, repair },
+    { hermetic: false, run: () => JSON.stringify(view) });
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'e5-holds-'));
+    const preferences = join(root, 'preferences.json');
+    writeFileSync(preferences, '{}');
+    vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+    vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [], tainted: [], sources: {} });
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-27T22:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const plan = row => planFixesFromReconcile([row], findItemStub, () => [], () => [], 'we', () => ['scripts/fixture.mjs']);
+  const run = (extra = {}, row = entry) => runReconcileFixDispatch({
+    root, repo: 'we', dryRun: false, reconcile: () => ({ dispatch: [row], refusals: [], notes: [], prs: 1, agents: 0 }),
+    findItemFn: findItemStub, loadItems: () => [], pickFreeLanes: () => [4], checkStaleness: FRESH,
+    listBuildClaims: () => [], listFixClaims: () => [], prStack: null, prStackSettings: {}, priorityShadow: null,
+    landingBlockedState: null, fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 },
+    readMainRedPriorityRecord: () => null, now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
+    tryResume: () => ({ resumed: false }), tryResumeRound: null,
+    fetchItemlessDiffPaths: () => ['scripts/fixture.mjs'], ...extra,
+  });
+  it.each(joinedPendingCases())('%s', (_name, repair, view, reason) => {
+    expect(read(repair, { state: 'OPEN', ...view, labels: view.labels.map(name => ({ name })) }))
+      .toEqual(reason === null ? null : { code: 'hold-label', reason });
+  });
+  it.each([true, false].flatMap(itemBacked => [null, 0, '', false, undefined].map(value => ({ itemBacked, value }))))(
+    'plan row keeps explicit $value joinedInputs (itemBacked=$itemBacked)', ({ itemBacked, value }) => {
+      const { planned } = plan({ ...entry, headRefName: itemBacked ? entry.headRefName : 'topic', joinedInputs: value });
+      expect(planned).toHaveLength(1);
+      expect(planned[0]).toHaveProperty('joinedInputs', value);
+      expect(read(planned[0])).toEqual({ code: 'hold-label', reason: 'red-team:pending' });
+    });
+  it.each([true, false])('absent joinedInputs stays absent (itemBacked=%s)', itemBacked => {
+    const row = { ...entry, headRefName: itemBacked ? entry.headRefName : 'topic' }; delete row.joinedInputs;
+    expect(plan(row).planned[0]).not.toHaveProperty('joinedInputs');
+  });
+  it('dispatch of a row with joinedInputs:null reports red-team:pending and never spawns', () => {
+    const dispatch = vi.fn();
+    const result = run({ dispatch, readPushHold: context => read(context.repair) }, { ...entry, joinedInputs: null });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('red-team:pending') }));
+  });
+  it('round-2 joined row keeps joinedInputs and headRefOid into the resume hold read', () => {
+    const readPushHold = vi.fn(context => read(context.repair));
+    const tryResumeRound = vi.fn(() => ({ resumed: true, result: { sessionId: 'fixture-session' } }));
+    const dispatch = vi.fn();
+    const result = run({ dispatch, readPushHold, tryResumeRound }, { ...entry, attempts: 1 });
+    expect(result.refusals).toEqual([]);
+    expect(tryResumeRound).toHaveBeenCalledTimes(1);
+    expect(readPushHold).toHaveBeenCalledTimes(2);
+    expect(readPushHold.mock.calls[1][0].repair).toMatchObject({ joinedInputs, headRefOid: H });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it.each(['reader throws', 'malformed JSON'])('%s fails closed at the dispatch boundary', kind => {
+    const dispatch = vi.fn();
+    const result = run({ dispatch, readPushHold: context => readLivePushHold(context, { hermetic: false,
+      run: () => { if (kind === 'reader throws') throw Error('fixture read failed'); return '{'; } }) });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('Cannot read push authority') }));
+  });
+  it.each([{ labels: null }, { labels: [{}] }, { state: 'UNKNOWN' }])('parsed incomplete evidence fails closed: %j', patch => {
+    expect(read(entry, { ...live, ...patch })).toMatchObject({ code: 'unreadable' });
+  });
+  it('live blocked defeats E5 itself, including a carried blocked label', () => {
+    expect(pendingExemptRoute({ ...entry, labels: [...labels, 'red-team:blocked'] }, [...labels, 'red-team:blocked'], live)).toBe(false);
+    expect(pendingExemptRoute({ ...entry, staleBase: {} }, labels, live)).toBe(false);
+  });
+  it('E5 launch clearance grants nothing at the landing gate', () => {
+    expect(read(entry)).toBeNull();
+    const check = { id: 1, name: 'red-team', head_sha: H, app: { id: 123 }, external_id: 'web-everything/web-everything#7614' };
+    for (const [checkRuns, reason] of [[[], /no red-team check run/],
+      [[{ ...check, status: 'in_progress' }], /in progress/],
+      [[{ ...check, status: 'completed', conclusion: 'failure' }], /failed/]]) {
+      expect(evaluateRedTeamCheckFact({ repo: 'web-everything/web-everything', pr: 7614, headSha: H, appId: check.app.id, checkRuns }))
+        .toMatchObject({ ok: false, reason: expect.stringMatching(reason) });
+    }
+  });
+  it('7614-shaped reconcile snapshot plans one joined row and launches through a fresh hold read', () => {
+    const pr = { number: 7614, state: 'OPEN', isDraft: false, headRefName: entry.headRefName, headRefOid: H,
+      baseRefName: 'main', labels: live.labels, mergeStateStatus: 'CLEAN', rowsComplete: true, rowsHead: H,
+      statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }],
+      files: [{ path: 'scripts/fixture.mjs' }],
+      comments: [{ author: { login: 'web-everything' }, createdAt: '2026-11-27T21:59:00Z', body:
+        `🔁 review — changes requested\n\nRecorded by juror via ${REVIEW_PR_CHANNEL}.\n\nRepair the unit failure.\n\n---\n\nNet basis: \`0000..${H}\` — 1 net changed file(s) vs current main\n\n_Recorded through ${REVIEW_PR_CHANNEL}._` }] };
+    const snapshot = planFreshBounce({ prs: [pr], agents: [], now: Date.parse('2026-11-27T22:00:00Z'), requiredChecks: ['gate'] });
+    expect(snapshot.dispatch).toHaveLength(1);
+    const { planned } = plan(snapshot.dispatch[0]);
+    expect(planned[0]).toMatchObject({ joinedInputs: { head: H, reviewFindings: expect.any(Array) }, headRefOid: H, labels });
+    expect(read(planned[0])).toBeNull();
   });
 });
