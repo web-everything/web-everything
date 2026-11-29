@@ -26,6 +26,24 @@ const refused = (extra, reason) => {
 
 describe('clear-human exact-head five-gate decider', () => {
   it('admits all five gates', () => expect(decideClearHumanGates(green())).toEqual({ ok: true, missing: [] }));
+  it('requires positive advisory acceptance rather than defaulting unknown legacy verdicts to accept', () => {
+    const decide = body => decideClearHumanGates(green({ labels: ['advisory:accepted'],
+      comments: [{ ...advisory(), body: `${body}\nNet basis: \`${base}..${head}\`` }] }));
+    for (const verdict of ['inconclusive', 'unknown', '', 'not accept', 'acceptance unavailable']) {
+      const result = decide(`**Verdict:** ${verdict}`);
+      expect(result.ok, verdict).toBe(false);
+      expect(result.missing.join('; ')).toMatch(/review: no full-head record/);
+    }
+    for (const outcome of ['inconclusive', '', '`accept', 'accept unavailable', 'accept\n**Advisory outcome:** inconclusive']) {
+      const result = decide(`**Verdict:** accept\n**advisory outcome:** ${outcome}`);
+      expect(result.ok, outcome).toBe(false);
+      expect(result.missing.join('; ')).toMatch(/review: no full-head record/);
+    }
+    for (const body of ['**Verdict:** accept', '**Verdict:** ✅ pass — no blocking findings',
+      '**Verdict:** 🚦 human review required\n**Advisory outcome:** `accept` — no blocking findings']) {
+      expect(decide(body)).toEqual({ ok: true, missing: [] });
+    }
+  });
   it('normalizes an uppercase full head', () => expect(decideClearHumanGates(green({ headSha: head.toUpperCase() })).ok).toBe(true));
   it.each(['aaaaaaa', 'g'.repeat(40), '', null])('refuses invalid head %s', headSha => refused({ headSha }, /head/));
   it('refuses the #7451 shape with no review record', () => refused({ labels: ['review:pending'], comments: [] }, /review/));

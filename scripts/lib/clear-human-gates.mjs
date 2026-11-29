@@ -42,10 +42,18 @@ export function decideClearHumanGates({ repo, headSha, labels, comments, rollup,
       missing.push('review: malformed trusted advisory; dispatch an exact-head advisory review');
     const advisory = latestAdvisory(trusted);
     const advisoryAtHead = !!head && fullSha(advisory?.head) && advisory.head.toLowerCase() === head;
+    // The shared parser's legacy fallback treats every non-changes verdict as accept.
+    // Admission needs positive evidence instead; an outcome line, if present, owns the decision.
+    const advisoryBody = trusted[advisory?.index]?.body ?? '';
+    const outcomeLines = advisoryBody.match(/^\*\*Advisory outcome:\*\*[^\r\n]*/gim) ?? [];
+    const verdictLines = advisoryBody.match(/^\*\*Verdict:\*\*[^\r\n]*/gm) ?? [];
+    const advisoryAccepts = verdictLines.length === 1 && (outcomeLines.length
+      ? outcomeLines.length === 1 && /^\*\*Advisory outcome:\*\*[ \t]+(?:accept|`accept`)(?:[ \t]*|[ \t]+—[^\r\n]*)$/i.test(outcomeLines[0])
+      : /^\*\*Verdict:\*\*[ \t]+(?:accept|✅ pass — no blocking findings)[ \t]*$/i.test(verdictLines[0]));
     if (!advisoryAtHead) missing.push('review: newest trusted advisory must name the exact full head; dispatch an advisory review');
     const reviewed = parseReviewedSha(comments.filter(isTrustedMarkerAuthor));
     const accepted = !!head && fullSha(reviewed) && reviewed === head && names.includes('review:accepted');
-    if (!accepted && !(advisoryAtHead && advisory.outcome === 'accept' && names.includes('advisory:accepted')))
+    if (!accepted && !(advisoryAtHead && advisoryAccepts && advisory.outcome === 'accept' && names.includes('advisory:accepted')))
       missing.push('review: no full-head record with its live acceptance label');
   }
   if (redTeamClear !== true) missing.push('red team: clear not proven at the head; round-capped breaks require record-red-team-ruling');

@@ -4418,6 +4418,9 @@ This supersedes these clauses of [#clear-human-requires-current-head-advisory-re
 Config posture env-var exemption. It keeps the current-head advisory-note requirement, now exact-head:
 the newest trusted advisory must parse and name this full head. Acceptance requires either that
 advisory's `accept` with `advisory:accepted`, or a trusted reviewed-sha at this head with `review:accepted`.
+Advisory acceptance must be explicit: one `Advisory outcome: accept` line, or, for a legacy note
+without an outcome line, the exact verdict `accept` or `✅ pass — no blocking findings`.
+Unknown or inconclusive legacy verdicts never imply acceptance; dispatch an exact-head advisory review.
 Malformed trusted advisory records refuse at any age. No env var, flag or actor disables any gate;
 the posting-identity check still applies.
 

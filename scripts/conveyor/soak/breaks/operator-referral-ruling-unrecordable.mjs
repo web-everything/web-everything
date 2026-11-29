@@ -70,10 +70,11 @@ export default {
         w.git.createBranch('we', head, { from: 'main', files: { 'soak/operator-ruling.txt': 'a PR held by a referral\n' } });
         const pr = w.gh.openPr({ repo: 'we', head, base: 'main', title: 'soak: referral held for the operator', labels: ['review:human'], body: 'No backlog item.' });
         const sha = w.gh.pr('we', pr).headRefOid;
-        const git = (...args) => execFileSync('git', args, { cwd: w.simCloneRoot, env: w.env, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024 });
         // The transport stays local while the configured origin identifies the actual repository.
-        git('remote', 'set-url', 'origin', `https://github.com/${WE_SLUG}.git`);
-        git('config', `url.${w.repos.we.originPath}.insteadOf`, `https://github.com/${WE_SLUG}.git`);
+        execFileSync('git', ['remote', 'set-url', 'origin', `https://github.com/${WE_SLUG}.git`],
+          { cwd: w.simCloneRoot, env: w.env, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024 });
+        execFileSync('git', ['config', `url.${w.repos.we.originPath}.insteadOf`, `https://github.com/${WE_SLUG}.git`],
+          { cwd: w.simCloneRoot, env: w.env, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024 });
         const required = DECLARED_REQUIRED_STATUS_CHECKS[WE_SLUG];
         w.gh.setRequiredChecks('we', required);
         w.gh.setChecks('we', pr, [...required, 'CodeQL'].map(name => ({ name, conclusion: 'SUCCESS' })));
@@ -87,7 +88,8 @@ export default {
         const auditDir = join(w.home, 'workspace', '.operations', 'coordination');
         mkdirSync(auditDir, { recursive: true });
         writeFileSync(join(auditDir, 'audits.jsonl'), JSON.stringify({ head: sha,
-          base: git('rev-parse', 'origin/main').trim(), questionHash: QUESTION_HASH,
+          base: execFileSync('git', ['rev-parse', 'origin/main'],
+            { cwd: w.simCloneRoot, env: w.env, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024 }).trim(), questionHash: QUESTION_HASH,
           at: new Date(w.clock.now()).toISOString(), verdict: 'NOT WEAKENED', findings: [] }) + '\n');
         const original = { summary: 'protected list misses edits', file: 'scripts/x.mjs', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
         const seat = 'judgeCorrectnessAdvisory';
