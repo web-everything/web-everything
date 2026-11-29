@@ -6,7 +6,7 @@ import { rereviewMode, reviewMustVoid } from '../lib/review-timing.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
 import { readReviewCiGate, readReviewHead } from '../lib/review-ci-gate-io.mjs';
 import { isSecurityClass, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
-import { CARD_REF_RE } from '../lib/referral-card-readable.mjs';
+import { CARD_REF_RE, readMainCardByBornAs } from '../lib/referral-card-readable.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { normalizeFinding, referralRecordState, referralFindingKey, mandatoryReferralReviewer, validateReferralRecord,
   readReferralRecords, mandatoryReferralState, renderReferralRecord, readOperatorRulings,
@@ -973,6 +973,20 @@ const referralHash = (text) => createHash('sha256').update(text).digest('hex');
 const WITHDRAWN_CARRY_REASK = 'withdrawn carry: the reviewer was asked once more for a carried finding whose backing no longer stands';
 const UNREADABLE_CARD_REASK = 'UNREADABLE_CARD_REASK: the reviewer was asked once more for an unreadable card; incomplete answers require human review';
 
+/** A replacement card needs committed publication evidence; the working-tree reader cannot provide it. */
+function referralCardPublishedOnMain(ref, root, run) {
+  if (!CARD_REF_RE.test(ref ?? '') || /@pr\d+/.test(ref)) return false;
+  const hasFrontmatter = text => typeof text === 'string' && /^---\r?\n[\s\S]+?\r?\n---\r?\n/.test(text);
+  try {
+    const text = run('git', ['-C', root, 'show', `origin/main:${ref.slice(3)}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000, maxBuffer: 1 << 20 });
+    if (hasFrontmatter(text)) return true;
+  } catch { /* Missing or unreadable publication evidence never clears the hold. */ }
+  // Preserve provisional-name resolution, using only the shared reader's published main objects.
+  const born = /^we:backlog\/(x[a-z0-9]{6})-/.exec(ref)?.[1];
+  return !!born && hasFrontmatter(readMainCardByBornAs(born, root, { run }));
+}
+
 /** Select a single fresh ask of the assigned reviewer, never a clearance. Pure with an injected card reader. */
 export function unreadableCardReaskKeys(thread, { repo, pr, root = REPO_ROOT,
   cardReadable = ref => referralCardReadable(ref, root) } = {}) {
@@ -983,8 +997,11 @@ export function unreadableCardReaskKeys(thread, { repo, pr, root = REPO_ROOT,
   const operator = readOperatorRulings(thread.comments, options);
   if (parsed.malformed || operator.malformed) return [];
   const weakening = /weaken|bypass|circumvent|disabl|fail[\s-]*open|forg(?:e|ed|eable|ery|ing)|spoof|kill[\s-]*switch|relax|loosen|escalat|privilege|inject|remov\w*[^.]{0,40}(?:validation|check|guard|gate|verification|auth)|skip\w*[^.]{0,40}(?:validation|check|guard|gate|verification)/i;
+  // An unfamiliar verb (e.g. "drops required validation") cannot prove a guard concern safe to re-ask.
+  // Conservatively leave every validation/guard concern on the exhausted-attempt hold for human review.
+  const guardConcern = /\b(?:validat\w*|verif\w*|checks?|guards?|gates?|auth\w*)\b/i;
   // Inspect values in both the normalized finding and the original, including nested audit extensions.
-  const hasWeakening = value => typeof value === 'string' ? weakening.test(value)
+  const hasWeakening = value => typeof value === 'string' ? weakening.test(value) || guardConcern.test(value)
     : value !== null && typeof value === 'object' && Object.values(value).some(hasWeakening);
   const excluded = finding => {
     if (isSecurityClassFinding(finding) || /security/i.test(finding.category)
@@ -1165,6 +1182,7 @@ export function createReviewPrSinks({
   readChangedLines,
   mirrorReferral = (record) => appendJuryEvent(`${record.repo}#${record.pr}`, { type: 'mandatory-referrals', round: 0, record }, { root }),
   cardReadable = (ref) => referralCardReadable(ref, root),
+  cardMainExec = execFileSync,
   // #xstdout-json — A `--json` CALLER WANTS STDOUT TO BE ONE PARSEABLE DOCUMENT, END TO END. The `NOTICE`
   // sink below is the one sink in this file that writes a human-readable line through `out`, and until now it
   // did so UNCONDITIONALLY to stdout — so `review-loop-cli.mjs --json` (and `run.mjs review-pr --json` on its
@@ -1717,12 +1735,18 @@ export function createReviewPrSinks({
             const completed = { ...record, rulings: [...record.rulings, ...mappedRulings] };
             if (!validateReferralRecord(completed)) throw new Error('incomplete or malformed mandatory rulings');
             const rulings = mappedRulings.filter(r => {
-              if (!ask.some(f => f.key === r.key)) {
+              // A known-key block must retain its holding effect even when that key was not asked.
+              if (!ask.some(f => f.key === r.key) && r.result !== 'block') {
                 out('mandatory referral: unasked-answer-dropped; no ruling stored for an un-asked key');
                 return false;
               }
               if (unreadableCards.has(r.key) && r.result === 'card' && /@pr\d+/.test(r.card)) {
                 out('unreadable-card-reask: PR-scoped card refused; key remains pending');
+                return false;
+              }
+              if (unreadableCards.has(r.key) && r.result === 'card'
+                && !referralCardPublishedOnMain(r.card, root, cardMainExec)) {
+                out('unreadable-card-reask: card publication on main unproven; key remains pending; human review required');
                 return false;
               }
               return true;

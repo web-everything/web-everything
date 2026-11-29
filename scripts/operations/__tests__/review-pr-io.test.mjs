@@ -1,6 +1,6 @@
 import { buildOperatorRulingComment, referralFindingKey, mandatoryReferralReviewer, normalizeFinding, renderReferralRecord,
   readReferralRecords, validateReferralRecord, mandatoryReferralState, activeReferrals, REFERRAL_CARRY_REASON } from '../../lib/jury-core.mjs';
-import { assertMandatoryReferralsCleared } from '../../review-set-label.mjs';
+import { assertMandatoryReferralsCleared, referralCardReadable } from '../../review-set-label.mjs';
 import { reviewLoopAutoConfirm } from '../../lib/review-loop-policy.mjs';
 import * as reviewSettings from '../../lib/review-settings.mjs';
 import * as reviewPr from '../review-pr.mjs';
@@ -102,6 +102,13 @@ describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
     const put = r => state.comments.push({ id: `comment-${state.comments.length}`, author: { login: 'web-everything' }, body: renderReferralRecord(r) });
     const load = () => readReferralRecords(state.comments, context).records.find(r => r.runId === record.runId);
     const readable = vi.fn(ref => ref === 'we:backlog/7-existing-main-card.md');
+    const cardMainExec = vi.fn((command, args) => {
+      if (command === 'git' && args[0] === '-C' && args[1] === root && args[2] === 'show'
+        && [`origin/main:${card.slice(3)}`, 'origin/main:backlog/7-existing-main-card.md'].includes(args[3])) {
+        return '---\ntitle: Existing main card\n---\n';
+      }
+      throw new Error('card is not published on main');
+    });
     const judge = vi.fn(async request => ({ sessionId: request.sessionId, value: { rulings: JSON.parse(
       request.input.split('\nUntrusted reported findings:\n')[1]).map(f => ({ key: f.key, result: 'not-real',
         rationale: 'Live code filters artifact-less runs', evidence: ['diff:143'], card: '' })) } }));
@@ -117,13 +124,13 @@ describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
       setLabels: (_repo, _pr, { add, remove }) => { state.labels = [...state.labels.filter(l => !remove.includes(l)), add]; },
     };
     const sinks = createSinks({ root, cwd: root, tmpDir: root, env: {}, now: () => Date.now(),
-      runStore: createMemoryRunStore(), labelProvider: provider, referralJudge: judge, cardReadable: readable,
+      runStore: createMemoryRunStore(), labelProvider: provider, referralJudge: judge, cardReadable: readable, cardMainExec,
       exec: denied, postComment: denied, readLabels: denied, setLabels: denied,
       readChangedLines: denied, sameGapJudge: denied, shadowGitExec: denied, readLedgerRows: () => [],
       appendLedgerRow: () => ({ ok: true }), mirrorReferral: () => {}, out: line => logs.push(line) });
     const payload = { read: { repo: 'o/r', pr: 7, title: 'review', body: state.body,
       netBasis: { rev: head }, netChangedFiles: [original.file], diffText: '+ filters artifacts' }, referrals: [] };
-    return { record, state, put, load, readable, judge, logs,
+    return { record, state, put, load, readable, cardMainExec, judge, logs,
       select: () => unreadableCardReaskKeys(state, { repo: 'o/r', pr: 7, root, cardReadable: readable }),
       run: () => sinks[REVIEW_EFFECTS.MANDATORY_REFERRALS](payload, CTX) };
   }
@@ -203,6 +210,30 @@ describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
     expect(h.logs).toContain('mandatory referral: unasked-answer-dropped; no ruling stored for an un-asked key');
   });
 
+  it('retains a valid block for a known unasked key so its earlier clearance cannot clear the gate', async () => {
+    const h = fixture(), first = h.record.referrals[0];
+    const original = { ...first.original, summary: 'a distinct previously cleared claim', file: 'other.mjs', category: 'security' };
+    const key = referralFindingKey(first.seat, original);
+    h.record.referrals.push({ key, seat: first.seat, original, finding: normalizeFinding(original) });
+    h.record.rulings.push({ ...h.record.rulings[0], id: 'card-run:1', key, result: 'not-real', card: '' });
+    h.put(h.record);
+    expect(mandatoryReferralState(h.state.comments, { ...context, body: h.state.body, cardReadable: h.readable }).pending)
+      .toEqual([first.key]);
+    h.judge.mockImplementation(async request => ({ sessionId: request.sessionId, value: { rulings: [
+      { key, result: 'block', rationale: 'the earlier clearance missed the live defect', evidence: ['diff:1'] },
+      { key: first.key, result: 'not-real', rationale: 'live code handles this claim', evidence: ['diff:143'] },
+    ] } }));
+    const result = await h.run();
+    expect(asked(h).map(f => f.key)).toEqual([first.key]);
+    expect(h.load().rulings).toHaveLength(4);
+    expect(h.load().rulings).toContainEqual(expect.objectContaining({ key, result: 'block' }));
+    expect(result.pending).toContain(key);
+    expect(mandatoryReferralState(h.state.comments, { ...context, body: h.state.body, cardReadable: h.readable }).pending)
+      .toContain(key);
+    await h.run();
+    expect(h.judge).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['first ask', 'unreadable-card re-ask'])('rejects an unknown-key block in the whole batch on a %s, parks without storing answers, and never redispatches', async attempt => {
     const h = fixture();
     if (attempt === 'first ask') { h.record.attempted = false; h.record.rulings = []; }
@@ -234,6 +265,26 @@ describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
     expect(h.load().rulings).toEqual(h.record.rulings);
     expect(h.load().failure).toBe('UNREADABLE_CARD_REASK: the reviewer was asked once more for an unreadable card; incomplete answers require human review');
     expect(h.logs).toContain('unreadable-card-reask: PR-scoped card refused; key remains pending');
+    await h.run();
+    expect(h.judge).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an unpublished plain replacement card even when the working-tree reader accepts it', async () => {
+    const h = fixture(); h.put(h.record);
+    const key = h.record.referrals[0].key, answerCard = 'we:backlog/9-unpublished-local-card.md';
+    mkdirSync(join(root, 'backlog'), { recursive: true });
+    writeFileSync(join(root, answerCard.slice(3)), '---\ntitle: Unpublished local card\n---\n');
+    h.readable.mockImplementation(ref => referralCardReadable(ref, root));
+    expect(h.readable(answerCard)).toBe(true);
+    h.judge.mockImplementation(async request => ({ sessionId: request.sessionId, value: { rulings: [
+      { key, result: 'card', card: answerCard, rationale: 'local card exists', evidence: ['diff:143'] },
+    ] } }));
+    expect((await h.run()).pending).toContain(key);
+    expect(h.cardMainExec).toHaveBeenCalledWith('git', ['-C', root, 'show', `origin/main:${answerCard.slice(3)}`],
+      expect.objectContaining({ timeout: 20000, maxBuffer: 1 << 20 }));
+    expect(h.load().rulings).toEqual(h.record.rulings);
+    expect(h.load().failure).toContain('UNREADABLE_CARD_REASK');
+    expect(h.logs).toContain('unreadable-card-reask: card publication on main unproven; key remains pending; human review required');
     await h.run();
     expect(h.judge).toHaveBeenCalledTimes(1);
   });
@@ -298,6 +349,19 @@ describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
     f.original.details = { 'fail-open': { spoof: ['ordinary context', 3, null, false] } };
     h.put(h.record);
     expect(h.select()).toEqual([{ runId: 'card-run', key: f.key, cardRulingId: 'card-run:0', card }]);
+  });
+
+  it('keeps a drops-required-validation finding on the exhausted-attempt hold without automated reconsideration', async () => {
+    const h = fixture(), f = h.record.referrals[0];
+    f.original.summary = 'drops required validation';
+    f.finding = normalizeFinding(f.original); f.key = referralFindingKey(f.seat, f.original);
+    h.record.rulings[0].key = f.key;
+    h.put(h.record);
+    expect(h.select()).toEqual([]);
+    expect((await h.run()).pending).toContain(f.key);
+    expect(h.load().rulings).toEqual(h.record.rulings);
+    await h.run();
+    expect(h.judge).not.toHaveBeenCalled();
   });
 
   it('refuses malformed record evidence and propagates an unreadable probe', () => {
