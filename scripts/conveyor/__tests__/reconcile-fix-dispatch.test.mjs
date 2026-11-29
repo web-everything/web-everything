@@ -51,6 +51,133 @@ const item3438 = { num: '3438', slug: 'wire-reconcile-pass', specPath: 'backlog/
 const item3439 = { num: '3439', slug: 'other-thing', specPath: 'backlog/3439-other-thing.md', scope: ['we:scripts/other.mjs'] };
 const findItemStub = (key, _loadItems) => (key === '3438' ? item3438 : key === '3439' ? item3439 : null);
 
+describe('UNHANDLED-PR-DISPATCH-S1 — typed fix decision', () => {
+  let root;
+  let externalCalls;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'fix-decision-'));
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+    vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {} });
+    vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((_policy, tool, options) => ({
+      ...policyCascade.resolveCascade({ ...options, tool, platform: {}, operatorOverride: {}, log: () => {} }),
+      layered: {},
+    }));
+    vi.spyOn(conflictWakes, 'readOverlayConflictWakes').mockReturnValue(new Map());
+    externalCalls = [
+      vi.spyOn(ghThrottle, 'execFileSyncThrottled').mockImplementation(() => { throw Error('unexpected external call'); }),
+      vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('unexpected gh call'); }),
+    ];
+  });
+  afterEach(() => {
+    try { for (const call of externalCalls) expect(call).not.toHaveBeenCalled(); }
+    finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  const expected = (launched = [], complete = true, reason = null) => ({ v: 1, complete, reason, launched });
+  const confirmed = pr => ({ pr, sessionId: `session-${pr}`, agentId: `agent-${pr}` });
+  const run = (rows = [confirmed(1)], options = {}) => {
+    let index = 0;
+    return runReconcileFixDispatch({
+      root, repo: 'web-everything/web-everything', dryRun: false,
+      reconcile: () => ({ dispatch: rows.map((_, i) => ({ kind: 'fix', prNumber: i + 1,
+        headRefName: `fixture-${i}`, files: [`scripts/fixture-${i}.mjs`] })), refusals: [] }),
+      checkStaleness: FRESH, findItemFn: () => null, loadItems: () => [],
+      pickFreeLanes: () => [2, 3, 4, 5],
+      resolveProfile: () => ({ capabilities: { fix: true, ciHeal: true }, lanePoolRepo: root }),
+      dispatch: () => rows[index++], tryResume: () => ({ resumed: false }), tryResumeRound: null,
+      readPushHold: () => null, readPrView: () => { throw Error('unexpected PR read'); },
+      fetchItemlessDiffPaths: () => { throw Error('unexpected diff read'); },
+      resolveFallbackScope: () => [], resolveCardScopeAtRef: () => [],
+      netScope: null, prStack: null, prStackSettings: {}, writeStacks: null,
+      priorityShadow: null, listBuildClaims: () => [], listFixClaims: () => [],
+      fixSettings: { conflictFixesPerPass: 0, conflictFixExemptPerPass: 0 }, loadLadder: () => ({}),
+      readMainRedPriorityRecord: () => null, landingBlockedState: null, notesDryRun: true,
+      readPrComments: () => [], postQueueCapComment: () => ({ ok: true }), notifyQueueCapOperator: () => ({ ok: true }),
+      now: 0, clock: () => 0, stepNow: () => 0, stepLog: () => {},
+      ...options,
+    });
+  };
+  const cases = [
+    ['confirm:fix', { ...confirmed(1), lane: 2, unknownTokens: [] }, {}, [1]],
+    ['confirm:wrapped', { ...confirmed(1), wrapped: true, executor: 'codex' }, {}, [1]],
+    ['confirm:detached-pid', { pr: 1, sessionId: null, agentId: ' pid:123 ' }, {}, [1]],
+    ['confirm:resume', { pr: 1, resumed: true, sessionId: ' session-1 ', agentId: null }, {}, [1]],
+    ['confirm:round-resume', { pr: 1, resumed: true, roundResume: true, sessionId: 'session-1' }, {}, [1]],
+    ['confirm:borrowed', { ...confirmed(1), borrowed: { executor: 'codex' }, reason: 'borrowed-builder-slot' }, {}, [1]],
+    ...['held', 'refused', 'failed', 'error', 'ok', 'claim', 'status', 'outcome', 'launched', 'kind'].flatMap(key =>
+      [null, false, true, undefined].map(value => [`reject:${key}:${String(value)}`, { ...confirmed(1), [key]: value }, {}, []])),
+    ['reject:requested+failed-outcome', { ...confirmed(1), requested: true, outcome: 'failed' }, {}, []],
+    ['reject:agent-equals-session', { pr: 1, agentId: ' same ', sessionId: 'same' }, {}, []],
+    ['reject:padded-refused-handle', { ...confirmed(1), agentId: ' refused:launch ' }, {}, []],
+    ['reject:blank-resume-session', { pr: 1, resumed: true, sessionId: '  ' }, {}, []],
+    ['reject:refused-resume-session', { pr: 1, resumed: true, sessionId: ' refused:resume ' }, {}, []],
+    ...[0, -1, 1.5, '1'].map(pr => [`reject:pr:${typeof pr === 'string' ? "'1'" : pr}`, confirmed(pr), {}, []]),
+    ['reject:in-refusals', confirmed(1), { netScope: plan => ({ ...plan,
+      dispatch: [...plan.dispatch, { kind: 'fix', prNumber: 1, headRefName: 'empty', files: [] }] }) }, []],
+    ['reject:in-reconcileRefusalDetails', confirmed(1), { reconcile: () => ({
+      dispatch: [{ kind: 'fix', prNumber: 1, headRefName: 'fixture', files: ['scripts/fixture.mjs'] }],
+      refusals: [{ prNumber: 1, kind: 'live-process' }],
+    }) }, []],
+    ['confirm:inherited-flags', Object.assign(Object.create({ failed: true }), confirmed(1)), {}, [1]],
+    ['reject:missing-handles', { pr: 1 }, {}, []],
+    ['reject:unconfirmed-session', { pr: 1, sessionId: 'session-1', resumed: false }, {}, []],
+  ];
+  it.each(cases)('launched-predicate %s', (_name, row, options, launched) => {
+    expect(run([row], options).decision).toEqual(expected(launched));
+  });
+
+  it('deferred-fix-decision', () => {
+    expect(run([], { reconcile: () => ({ deferred: true, message: 'read throttled' }) }).decision)
+      .toEqual(expected([], false, 'deferred fix read'));
+  });
+  it('unsupported-repo-complete', () => {
+    expect(run([], { resolveProfile: () => ({ capabilities: { fix: false, ciHeal: false } }),
+      unsupportedPath: join(root, 'unsupported.json') }).decision).toEqual(expected());
+  });
+  it('adoption-yield-incomplete', () => {
+    // Yield at the second row; the second row's PR is also explicitly deferred.
+    expect(run([{}, {}], { shouldYield: () => true }).decision)
+      .toEqual(expected([], false, 'yielded fix for adoption; deferred fix prs: 2'));
+  });
+  const timed = (yielding = false) => {
+    let time = 0;
+    return run([confirmed(1), {}, {}], {
+      reconcile: () => ({ dispatch: [1, 7, 3].map(prNumber => ({ kind: 'fix', prNumber,
+        headRefName: `fixture-${prNumber}`, files: [`scripts/fixture-${prNumber}.mjs`] })), refusals: [] }),
+      deadlineAt: 1, clock: () => time, shouldYield: () => yielding,
+      dispatch: () => { time = 2; return confirmed(1); },
+    });
+  };
+  it('deadline-deferral-incomplete', () => {
+    expect(timed().decision).toEqual(expected([1], false, 'deferred fix prs: 3,7'));
+  });
+  it('both-incomplete', () => {
+    expect(run([{}, {}], { shouldYield: () => true, reconcile: () => ({
+      dispatch: [1, 3].map(prNumber => ({ kind: 'fix', prNumber, headRefName: `fixture-${prNumber}`,
+        files: [`scripts/fixture-${prNumber}.mjs`] })), refusals: [],
+    }) }).decision).toEqual(expected([], false, 'yielded fix for adoption; deferred fix prs: 3'));
+  });
+  it('launched-sorted-unique', () => {
+    expect(run([confirmed(9), confirmed(2), confirmed(9)]).decision).toEqual(expected([2, 9]));
+  });
+  it('incomplete-keeps-launches', () => {
+    expect(timed(true).decision).toEqual(expected([1], false, 'yielded fix for adoption; deferred fix prs: 3,7'));
+  });
+  it('decision-frozen', () => {
+    const decision = run().decision;
+    expect(Object.isFrozen(decision)).toBe(true);
+    expect(Object.isFrozen(decision.launched)).toBe(true);
+    expect(() => { decision.complete = false; }).toThrow(TypeError);
+    expect(() => { decision.launched.push(2); }).toThrow(TypeError);
+  });
+});
+
 describe('BLD-8102 — operator holds at every fixer launch', () => {
   // All mutable evidence belongs to this temporary fixture. Policy readers are injected too:
   // these regressions must not depend on checkout settings, operator preferences or live claims.
@@ -1818,6 +1945,7 @@ describe('runReconcileFixDispatch — read reconcile-pass, plan, assign a lane, 
       expect(result).toEqual({
         handled: 0, deferred: [], nextCursor: null,
         dispatched: [], refusals: [], scopeRanks: [], reconcileRefusals: 0, reconcileRefusalDetails: [],
+        decision: { v: 1, complete: true, reason: null, launched: [] },
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
