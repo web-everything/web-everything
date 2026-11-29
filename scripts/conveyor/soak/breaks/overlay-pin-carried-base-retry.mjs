@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { runSoak } from '../soak.mjs';
-import { withOverlayAuditOff } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
+import { withOverlayAuditOff, restoreOverlayPrefsReader } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
 
 export default {
   id: 'overlay-pin-carried-base-retry',
@@ -16,12 +16,12 @@ export default {
       .includes("git(['merge-base', '--is-ancestor', a.sha, alt.finalSha]).status === 0");
   },
   run({ log } = {}) {
-    return runSoak({
+    return Promise.resolve(runSoak({
       name: 'break:overlay-pin-carried-base-retry', rounds: 1, daemons: [], fleet: false,
       mainEvery: 0, scorecards: false, log,
       setup(w) {
         // Conflict recovery needs moving tips; select follow through an isolated preferences file.
-        w.env = withOverlayAuditOff(w.env, { dir: w.root });
+        w.env = withOverlayAuditOff(w.env, { dir: w.root, cloneRoot: w.simCloneRoot });
         w.env.WE_DAEMON_CLONE_LOCK_ROOT = join(w.root, 'clone-lock');
         w.env.WE_DAEMON_OVERLAY_DIR = join(w.root, 'daemon-overlays');
         w.env.WE_DAEMON_REBUILD_SKIP_UNRELATED = '0';
@@ -81,7 +81,7 @@ export default {
         if (smokes !== 2) api.violation('smoke-bypassed', `expected two smoked builds, got ${smokes}`);
         if (readOverlays(w.simCloneRoot, { env: w.env }).length !== 4) api.violation('registration-lost', 'all four overlays must stay registered');
       },
-    });
+    })).finally(restoreOverlayPrefsReader);
   },
   judge(report) {
     return report.violations.map(row => `[${row.invariant}] ${row.detail}`);

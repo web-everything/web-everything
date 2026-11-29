@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runSoak } from '../soak.mjs';
-import { withOverlayAuditOff } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
+import { withOverlayAuditOff, restoreOverlayPrefsReader } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
 
 export default {
   id: 'overlay-admission-repair-pin',
@@ -21,12 +21,12 @@ export default {
       && readFileSync(join(root, 'scripts/lib/daemon-rebuild/prepare.mjs'), 'utf8').includes('const pinnedNow = Object.create(null)');
   },
   run({ log } = {}) {
-    return runSoak({
+    return Promise.resolve(runSoak({
       name: 'break:overlay-admission-repair-pin', rounds: 1, daemons: [], fleet: false,
       mainEvery: 0, scorecards: false, log,
       setup(w) {
         // Conflict recovery needs moving tips; select follow through an isolated preferences file.
-        w.env = withOverlayAuditOff(w.env, { dir: w.root });
+        w.env = withOverlayAuditOff(w.env, { dir: w.root, cloneRoot: w.simCloneRoot });
         w.env.WE_DAEMON_CLONE_LOCK_ROOT = join(w.root, 'clone-lock');
         w.env.WE_DAEMON_OVERLAY_DIR = join(w.root, 'daemon-overlays');
         w.env.WE_DAEMON_REBUILD_SKIP_UNRELATED = '0';
@@ -154,7 +154,7 @@ export default {
           api.violation('existing-overlay-rolled-back', 'carried candidate was admitted by pinning an existing applied tip backwards');
         }
       },
-    });
+    })).finally(restoreOverlayPrefsReader);
   },
   judge(report) {
     return report.violations.map(row => `[${row.invariant}] ${row.detail}`);

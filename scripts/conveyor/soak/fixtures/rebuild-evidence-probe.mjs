@@ -17,7 +17,7 @@ import { rebuildClone } from '../../../lib/daemon-rebuild/rebuild.mjs';
 import { acquireRead, releaseRead } from '../../../lib/daemon-clone-lock.mjs';
 import { claimBuildLease, releaseBuildLease } from '../../../lib/daemon-rebuild/lease.mjs';
 import { watchPath, readForceWatch } from '../../../lib/daemon-force-adopt.mjs';
-import { withOverlayAuditOff } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
+import { withOverlayAuditOff, restoreOverlayPrefsReader } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
 
 /** Pre-upgrade JSON through strict job admission and the production adoption matcher; no Git writes. */
 export async function probeLegacyReadyAdmission(kind = 'candidate') {
@@ -216,7 +216,7 @@ export async function probeStalePinnedReady({ auditedOnly = false, fastForward =
       readyCleared: readReadyCandidate(root, env) === null,
       freshHead: git(root, ['rev-parse', 'HEAD']) !== ready.adopt.finalSha,
       heldTipExcluded: readFileSync(join(root, 'moving.txt'), 'utf8') === 'old\n' };
-  } finally { releaseRead(root, lock); rmSync(dir, { recursive: true, force: true }); }
+  } finally { restoreOverlayPrefsReader(); releaseRead(root, lock); rmSync(dir, { recursive: true, force: true }); }
 }
 
 export async function probeRebuildEvidence() {

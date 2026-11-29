@@ -1,5 +1,94 @@
 import { describe, expect, it } from 'vitest';
 import { classify, directionFor, isLoosening } from '../settings-safe-direction.mjs';
+import { readPlatformPreferences, PLATFORM_PREFERENCES_PATH } from '../policy-cascade.mjs';
+import { spawnSync } from 'node:child_process';
+
+describe('overlay preferences selector trust boundary', () => {
+  const selected = '/fixture/env-selected.json';
+  const read = (selectedText, trusted = {}) => readPlatformPreferences({
+    env: { WE_PLATFORM_PREFERENCES_FILE: selected },
+    readFile: path => path === selected ? selectedText
+      : path === PLATFORM_PREFERENCES_PATH ? JSON.stringify(trusted) : '{}',
+    warn: () => {},
+  }).prefs;
+
+  it('refuses follow from an environment-selected preferences file', () => {
+    const prefs = read(JSON.stringify({ overlay: { followTip: 'follow', stackMode: 'independent' } }));
+    expect(prefs.overlay.followTip).not.toBe('follow');
+    expect(prefs.overlay.stackMode).toBe('independent');
+  });
+
+  it.each(['{}', '{broken', '[]', '{"overlay":null}', '{"overlay":{"followTip":"follow"}}'])(
+    'a replacement file cannot erase trusted audited-only: %s', text => {
+      expect(read(text, { overlay: { followTip: 'audited-only' } }).overlay.followTip).toBe('audited-only');
+    },
+  );
+
+  it('preserves an explicit trusted follow preference', () => {
+    expect(read('{}', { overlay: { followTip: 'follow' } }).overlay.followTip).toBe('follow');
+  });
+
+  it('an environment-selected audited-only preference may tighten trusted follow', () => {
+    expect(read('{"overlay":{"followTip":"audited-only"}}', { overlay: { followTip: 'follow' } })
+      .overlay.followTip).toBe('audited-only');
+  });
+
+  it.each(['ENOENT', 'EACCES', 'malformed', 'non-object'])(
+    'fails closed when trusted preferences are %s despite selected follow', failure => {
+      const { prefs } = readPlatformPreferences({
+        env: { WE_PLATFORM_PREFERENCES_FILE: selected }, warn: () => {},
+        readFile: path => {
+          if (path === selected) return '{"overlay":{"followTip":"follow"}}';
+          if (failure === 'malformed') return '{broken';
+          if (failure === 'non-object') return '[]';
+          throw Object.assign(new Error(failure), { code: failure });
+        },
+      });
+      expect(prefs.overlay.followTip).toBeUndefined();
+    },
+  );
+
+  it.each(['selector', 'HOME', 'selector-with-test-flags'])(
+    'real overlay resolver and audited-tip gate reject %s redirection', variant => {
+      const policyUrl = new URL('../policy-cascade.mjs', import.meta.url).href;
+      const overlayUrl = new URL('../daemon-overlays.mjs', import.meta.url).href;
+      const gateUrl = new URL('../daemon-rebuild/audited-tip.mjs', import.meta.url).href;
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs';
+        import os from 'node:os';
+        import { syncBuiltinESMExports } from 'node:module';
+        const read = fs.readFileSync.bind(fs);
+        os.userInfo = () => ({ homedir: '/fixture/account-home' });
+        fs.readFileSync = (path, ...args) => {
+          if (path === '/fixture/env-selected.json' || path === '/fixture/env-home/.claude/platform-preferences.json')
+            return '{"overlay":{"followTip":"follow"}}';
+          if (String(path).endsWith('/delivery-platform-preferences.json') ||
+              String(path).endsWith('/delivery-priority-settings.json') ||
+              String(path).endsWith('/daemon-rebuild-settings.json') ||
+              path === '/fixture/account-home/.claude/platform-preferences.json') return '{}';
+          return read(path, ...args);
+        };
+        syncBuiltinESMExports();
+        const { cascadePolicy } = await import(${JSON.stringify(policyUrl)});
+        const { resolveOverlayFollowTip } = await import(${JSON.stringify(overlayUrl)});
+        const { makeAuditedTipGate } = await import(${JSON.stringify(gateUrl)});
+        const mode = resolveOverlayFollowTip(process.env);
+        const result = cascadePolicy('overlay', {}, { env: process.env,
+          standard: { followTip: 'audited-only' }, operatorOverride: {}, log() {} });
+        const gate = makeAuditedTipGate(process.env);
+        process.stdout.write(JSON.stringify({ mode, source: result.sources.followTip,
+          active: typeof gate === 'function', allowsUnaudited: gate === null || gate('lane/moving', 'b'.repeat(40)) }));
+      `], { env: { PATH: process.env.PATH, HOME: '/fixture/env-home',
+        WE_FIX_READY_PATH: '/fixture/no-evidence.jsonl',
+        ...(variant === 'HOME' ? {} : { WE_PLATFORM_PREFERENCES_FILE: selected }),
+        ...(variant === 'selector-with-test-flags' ? { VITEST: 'true', WE_UNDER_TEST: '1' } : {}),
+      }, encoding: 'utf8', timeout: 15_000, maxBuffer: 65536 });
+      expect(child.error).toBeUndefined();
+      expect(child.status, child.stderr).toBe(0);
+      expect(JSON.parse(child.stdout)).toEqual({ mode: 'audited-only', source: 'standard', active: true, allowsUnaudited: false });
+    },
+  );
+});
 
 describe('settings safe direction', () => {
   it('overlay.followTip is a safety enum: follow loosens, audited-only tightens, equal is not loosening', () => {

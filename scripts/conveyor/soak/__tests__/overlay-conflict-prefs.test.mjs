@@ -12,6 +12,7 @@ import conflictSkipped from '../breaks/pinned-overlay-conflict-skipped.mjs';
 import { resolveOverlayFollowTip } from '../../../lib/daemon-overlays.mjs';
 import { CACHE_VERSION, defaultCachePath } from '../../../lib/github-app-auth-env.mjs';
 import { sanitizeSpawnEnv } from '../../../lib/gh-app-shim.mjs';
+import { restoreOverlayPrefsReader } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
 
 // Exercise only each break's setup against a caller-owned world. No simulator, clones, processes or host IO.
 vi.mock('../soak.mjs', () => ({ runSoak: vi.fn(() => ({ violations: [] })) }));
@@ -22,7 +23,7 @@ describe('OVERLAY-SHA-PIN conflict-recovery soak preferences', () => {
     dir = mkdtempSync(join(tmpdir(), 'overlay-conflict-prefs-'));
     vi.mocked(runSoak).mockClear();
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => { restoreOverlayPrefsReader(); rmSync(dir, { recursive: true, force: true }); });
 
   it.each([partialRetry, admissionRepair, refusalRetry, carriedBaseRetry, conflictSkipped])(
     '$id selects file-layer follow so its conflict and repair assertions remain exercised',
@@ -49,6 +50,9 @@ describe('OVERLAY-SHA-PIN conflict-recovery soak preferences', () => {
       expect(JSON.parse(readFileSync(w.env.WE_PLATFORM_PREFERENCES_FILE, 'utf8'))).toEqual({
         overlay: { followTip: 'follow', stackMode: 'tops' }, build: { nested: { keep: 1 } },
       });
+      // The soak imports native ESM from its clone, whose canonical preferences path differs from this repo.
+      expect(JSON.parse(readFileSync(join(clone, 'scripts/lib/delivery-platform-preferences.json'), 'utf8'))
+        .overlay.followTip).toBe('follow');
       expect(JSON.parse(readFileSync(prefs, 'utf8')).overlay.followTip).toBe('audited-only');
     },
   );

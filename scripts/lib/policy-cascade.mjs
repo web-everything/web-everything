@@ -8,7 +8,7 @@
  *     2. PLATFORM preference (Platform Forever, team level, shared by every tool) — the policy's key in
  *        `we:scripts/lib/delivery-platform-preferences.json` (PR #4708's home until Platform Forever has its own
  *        store), over the legacy platform file `we:scripts/lib/delivery-priority-settings.json`. Env
- *        `WE_PLATFORM_PREFERENCES_FILE` replaces both (tests, a one-off live proof).
+ *        `WE_PLATFORM_PREFERENCES_FILE` replaces both except the protected overlay audited-tip preference.
  *     3. TOOL / repo override (Longshore settings) — the reader's settings file block (`we:scripts/settings/*.json`
  *        or its own per-feature file). Only when this repo deliberately differs from the team.
  *     4. ENV — the reader's existing env override (unchanged; each reader keeps its own env parsing).
@@ -26,7 +26,7 @@
  *   Never throws. A missing platform file is "layer not set"; an unreadable one is skipped and named in `errors`.
  */
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readOperatorOverrides, CAPACITY_LEAVES, failClosedCapacity } from './operator-override-reader.mjs';
@@ -59,7 +59,9 @@ function mergeLeaves(base, over) {
 
 /**
  * IO: every platform preference, keyed by policy. routingOverrides and findingClasses are operator-only;
- * repo platform copies are ignored with a warning. Never throws.
+ * repo platform copies are ignored with a warning. overlay.followTip always comes from the fixed platform
+ * files and account-owned preferences; an environment-selected replacement may only select audited-only.
+ * Never throws.
  * @returns {{prefs:object, errors:string[]}}
  */
 export function readPlatformPreferences({ env = process.env, readFile = readFileSync, warn = message => console.error(message) } = {}) {
@@ -84,6 +86,27 @@ export function readPlatformPreferences({ env = process.env, readFile = readFile
     } catch (e) {
       if (e?.code !== 'ENOENT') errors.push(`${path}: ${String(e?.message ?? e).split('\n')[0]}`);
     }
+  }
+  // The selector is environment input too. It must not relabel an unaudited `follow` as a trusted file value,
+  // or erase a trusted gate by replacing the whole preferences tree. Read this leaf independently even when
+  // the replacement is missing/malformed. Use the account database, not HOME, for the trusted operator path.
+  {
+    let followTip;
+    let operatorPath;
+    try { operatorPath = join(userInfo().homedir, '.claude', 'platform-preferences.json'); }
+    catch { /* no operator path: retain the shipped preference or the reader's audited-only default */ }
+    for (const path of [...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH, ...(operatorPath ? [operatorPath] : [])]) {
+      try {
+        const value = JSON.parse(String(readFile(path, 'utf8')))?.overlay?.followTip;
+        if (value === 'audited-only' || value === 'follow') followTip = value;
+      } catch (e) {
+        if (e?.code !== 'ENOENT') errors.push(`${path}: ${String(e?.message ?? e).split('\n')[0]}`);
+      }
+    }
+    // An environment-selected file can still tighten a trusted follow preference.
+    if (override && prefs.overlay?.followTip === 'audited-only') followTip = 'audited-only';
+    if (followTip !== undefined) prefs.overlay = { ...(isObj(prefs.overlay) ? prefs.overlay : {}), followTip };
+    else if (isObj(prefs.overlay)) delete prefs.overlay.followTip;
   }
   return { prefs, errors };
 }

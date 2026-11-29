@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, afterAll, expect } from 'vitest';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -8,6 +8,10 @@ import { FAKE_GH_DIR_ENV, lazyTmpPath, writeFakeGhShim } from './scripts/lib/tes
 import { HERMETIC_ENV, isHermetic } from './scripts/lib/hermetic-tests.mjs';
 import { setupHermeticTestFile } from './scripts/lib/hermetic-tests-vitest.mjs';
 import { KEEPALIVE_ANCHOR_ENV, killKeepAlives } from './scripts/lib/test-keepalive.mjs';
+
+// A legacy overlay fixture may inject canonical preferences reads. Native ESM ports are process-wide;
+// restore the port at the file boundary so Vitest's module isolation cannot leave stacked adapters behind.
+const originalReadFileSync = fs.readFileSync;
 
 // Host-store isolation: scripts/lib/operator-override-reader.mjs resolves the live operator-override store from
 // os.userInfo().homedir (account database, deliberately not $HOME). Point that at an empty path in every test
@@ -273,5 +277,8 @@ afterEach(() => {
 
 // unaudited-tip — the audited-only overlay default needs fix-ready evidence that rebuild fixtures do not write.
 // OVERLAY-SHA-PIN: env may only tighten overlay.followTip (WE_DAEMON_OVERLAY_FOLLOW_TIP=follow is refused with a
-// policy-cascade stderr line), so a suite that needs legacy tip-following selects it through a prefs file instead
-// (helpers/overlay-audit-off.mjs). The gate has its own test (daemon-rebuild-audited-tip.test.mjs).
+// policy-cascade stderr line), so a suite that needs legacy tip-following injects a trusted-file read backed
+// by a temp prefs file (helpers/overlay-audit-off.mjs). The environment selector itself cannot authorize follow.
+// The gate has its own test (daemon-rebuild-audited-tip.test.mjs).
+// Register after hermetic teardown: Vitest 1.x runs afterAll hooks in registration order.
+afterAll(() => { fs.readFileSync = originalReadFileSync; syncBuiltinESMExports(); });

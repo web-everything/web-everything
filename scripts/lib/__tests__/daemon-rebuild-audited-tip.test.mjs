@@ -1,6 +1,6 @@
 /** unaudited-tip — real Git plans and hermetic fix-ready evidence. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,7 +17,7 @@ import { watchPath } from '../daemon-force-adopt.mjs';
 import { readReadyCandidateStrict, readReadyCandidate, writeReadyCandidate, assertReadyCandidatePins, StaleReadyPinError } from '../daemon-rebuild/state.mjs';
 import { appendEntry, storePath } from '../../operations/ruled-weakened-store.mjs';
 import { readRebuildState } from '../daemon-rebuild/state.mjs';
-import { withOverlayAuditOff, withShippedPrefs } from './helpers/overlay-audit-off.mjs';
+import { withOverlayAuditOff, withShippedPrefs, restoreOverlayPrefsReader } from './helpers/overlay-audit-off.mjs';
 import { LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH } from '../policy-cascade.mjs';
 
 // Same temp/Git helpers as overlay-pin; local tracking refs avoid network IO entirely.
@@ -920,7 +920,7 @@ describe('unaudited-tip evidence and policy', () => {
     const env = { WE_PLATFORM_PREFERENCES_FILE: f.env.WE_PLATFORM_PREFERENCES_FILE };
     const resolve = (e = env) => resolveOverlayFollowTip(e, { settingsPath });
     expect(resolve()).toBe('audited-only');
-    writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, JSON.stringify({ overlay: { followTip: 'follow' } }));
+    writeFileSync(settingsPath, JSON.stringify({ overlay: { followTip: 'follow' } }));
     expect(resolve()).toBe('follow');
     writeFileSync(settingsPath, JSON.stringify({ overlay: { followTip: 'audited-only' } }));
     expect(resolve()).toBe('audited-only');
@@ -1152,7 +1152,7 @@ describe('OVERLAY-SHA-PIN — the environment cannot loosen the audited-tip gate
   const noTool = () => ({ settingsPath: join(f.dir, 'no-tool.json') });
   beforeEach(() => { f = evidence(); });
 
-  it('env follow is refused over audited-only; a prefs file loosens; env may tighten; equal follow is allowed', () => {
+  it('env follow is refused over audited-only; a trusted prefs file loosens; env may tighten; equal follow is allowed', () => {
     const base = { WE_PLATFORM_PREFERENCES_FILE: f.env.WE_PLATFORM_PREFERENCES_FILE };
     expect(resolveOverlayFollowTip({ ...base, WE_DAEMON_OVERLAY_FOLLOW_TIP: 'follow' }, noTool())).toBe('audited-only');
     const off = withOverlayAuditOff(base, { dir: f.dir });
@@ -1180,9 +1180,10 @@ describe('OVERLAY-SHA-PIN — the environment cannot loosen the audited-tip gate
       fs.mkdirSync(root);
       const read = fs.readFileSync.bind(fs), unexpected = [];
       const tools = new Set(${JSON.stringify([join(__dirname, '../daemon-rebuild-settings.json'), join(__dirname, '../../settings/prototype-load.json')])});
+      const platformPaths = new Set(${JSON.stringify([...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH])});
       fs.readFileSync = (path, ...args) => {
         const name = typeof path === 'string' ? path : fileURLToPath(path);
-        if (tools.has(name)) return '{}';
+        if (tools.has(name) || platformPaths.has(name)) return '{}';
         if (name.startsWith(dir + '/')) return read(path, ...args);
         unexpected.push(name);
         throw new Error('OVERLAY-SHA-PIN: read outside fixture');
@@ -1232,7 +1233,7 @@ describe('OVERLAY-SHA-PIN — the environment cannot loosen the audited-tip gate
     expect(child.stderr).toContain('refused env.followTip="follow"');
   });
 
-  it('the helper merges nested leaves, never mutates its input, never reads home, and reaches a child process', () => {
+  it('the helper merges nested leaves without mutating input or reading home; a child injects the same trusted file', () => {
     const home = join(f.dir, 'home');
     mkdirSync(join(home, '.claude'), { recursive: true });
     writeFileSync(join(home, '.claude', 'platform-preferences.json'), JSON.stringify({ overlay: { followTip: 'audited-only' }, sentinel: 'HOME-READ' }));
@@ -1271,7 +1272,14 @@ describe('OVERLAY-SHA-PIN — the environment cannot loosen the audited-tip gate
     expect(() => withOverlayAuditOff({})).toThrow(/caller-owned/);
     expect(() => withShippedPrefs({})).toThrow(/caller-owned/);
     const child = spawnSync(process.execPath, ['--input-type=module', '-e',
-      `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module';
+      `import os from 'node:os'; import fs from 'node:fs'; import { join } from 'node:path';
+       import { syncBuiltinESMExports } from 'node:module';
+       const read = fs.readFileSync.bind(fs);
+       fs.readFileSync = (path, ...args) => {
+         if (path === ${JSON.stringify(PLATFORM_PREFERENCES_PATH)}) return read(process.env.WE_PLATFORM_PREFERENCES_FILE, ...args);
+         if (path === join(process.env.HOME, '.claude', 'platform-preferences.json')) return '{}';
+         return read(path, ...args);
+       };
        os.userInfo = () => ({ homedir: process.env.HOME }); syncBuiltinESMExports();
        const m = await import(${JSON.stringify(pathToFileURL(join(__dirname, '../daemon-overlays.mjs')).href)});
        process.stdout.write(m.resolveOverlayFollowTip(process.env, ${JSON.stringify(noTool())}));`],
@@ -1280,6 +1288,22 @@ describe('OVERLAY-SHA-PIN — the environment cannot loosen the audited-tip gate
     expect(child.error).toBeUndefined();
     expect(child.status, child.stderr).toBe(0);
     expect(child.stdout, child.stderr).toBe('follow');
+  });
+
+  it('trusted-file fixture reads stay separate across two environments, fail closed after deletion, and restore IO', () => {
+    restoreOverlayPrefsReader();
+    const originalRead = fs.readFileSync;
+    const off = withOverlayAuditOff(f.env, { dir: f.dir });
+    const shipped = withShippedPrefs({ ...f.env, WE_PLATFORM_PREFERENCES_FILE: '' }, { dir: f.dir });
+    expect(resolveOverlayFollowTip(off, noTool())).toBe('follow');
+    expect(resolveOverlayFollowTip(shipped, noTool())).toBe('audited-only');
+    expect(resolveOverlayFollowTip(off, noTool())).toBe('follow');
+    expect(resolveOverlayFollowTip({}, noTool())).toBe('audited-only');
+    expect(resolveOverlayFollowTip({ WE_PLATFORM_PREFERENCES_FILE: f.env.WE_PLATFORM_PREFERENCES_FILE }, noTool())).toBe('audited-only');
+    rmSync(off.WE_PLATFORM_PREFERENCES_FILE);
+    expect(resolveOverlayFollowTip(off, noTool())).toBe('audited-only');
+    restoreOverlayPrefsReader();
+    expect(fs.readFileSync).toBe(originalRead);
   });
 
   it.each(['missing', 'malformed', 'non-object', 'unreadable'])('shipped prefs stay audited-only for a %s base, refusing env follow', failure => {

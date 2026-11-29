@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runSoak } from '../soak.mjs';
-import { withOverlayAuditOff } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
+import { withOverlayAuditOff, restoreOverlayPrefsReader } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
 import { CACHE_VERSION, defaultCachePath } from '../../../lib/github-app-auth-env.mjs';
 import { rebuildMechanismSource } from '../rebuild-mechanism-source.mjs';
 import { cloneFacts } from '../invariants.mjs';
@@ -56,7 +56,7 @@ export default {
     } catch { return false; }
   },
   async run({ log } = {}) {
-    const report = await runSoak({
+    const report = await Promise.resolve(runSoak({
       name: 'break:pinned-overlay-conflict-skipped',
       rounds: FINAL_ROUND + 1,
       mainEvery: 0,
@@ -65,7 +65,7 @@ export default {
       log,
       setup(w) {
         // Conflict recovery needs moving tips; select follow through an isolated preferences file.
-        w.env = withOverlayAuditOff(w.env, { dir: w.root });
+        w.env = withOverlayAuditOff(w.env, { dir: w.root, cloneRoot: w.simCloneRoot });
         // Live smoke drops inherited tokens before exercising the dispatched-session gh shim.
         // Its private cache must supply the fake server's token, just as the daemon's env does.
         const cache = defaultCachePath(w.env.HOME);
@@ -173,7 +173,7 @@ export default {
           }
         }
       },
-    });
+    })).finally(restoreOverlayPrefsReader);
     return report;
   },
   judge(report) {
