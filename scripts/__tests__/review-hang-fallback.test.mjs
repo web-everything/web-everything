@@ -14,7 +14,8 @@ const START = Date.parse('2026-11-29T15:00:00Z');
 const agy = (extra = {}) => ({ exitCode: 0, timedOut: false, gate: { pass: true },
   events: { terminal: 'SUCCESS', finalResponse: 'PASS agy', toolErrors: [] },
   fallbackDecision: 'none', quotaState: 'available', servedModel: 'gemini-observed', ...extra });
-const codex = (extra = {}) => ({ exitCode: 0, timedOut: false, lastMessage: 'PASS codex', model: 'route', ...extra });
+const codex = (extra = {}) => ({ exitCode: 0, timedOut: false, lastMessage: 'PASS codex', model: 'route',
+  transcriptCheck: { verdict: 'clean' }, ...extra });
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'review-hang-test-'));
   roots.push(root);
