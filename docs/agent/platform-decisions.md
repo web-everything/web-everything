@@ -6917,3 +6917,25 @@ Green means SUCCESS, NEUTRAL or SKIPPED, case-insensitive. Any other verdict on 
 refuses with `check <name> is <verdict>`, including a superseded failure beside a newer success of the
 same name. That conservative refusal may defer a clearance until the stale row leaves the rollup.
 Other eligibility conditions, modes and the sanctioned writer remain unchanged.
+
+### Fixer outcome rows carry a deterministic learning cause
+
+Every unproductive outcome row the fix launcher writes carries exactly one `learningCause` from
+`missing-context`, `wrong-scope`, `tooling-gap` or `unknown`, chosen by the first match in one ordered
+reason table. The label is never read by any hold, retry, discount or fixer-choice decision. Slice 1
+never reads transcripts and never emits `hard-problem`.
+
+The classifier receives the persisted row values: `outcome` after lease-loss normalization to `failed`,
+the same `reason` and the same `infra` flag. Before matching, a missing or non-string reason, or an
+outcome other than `no-change`, `no-change-unproven` or `failed`, yields `unknown` even if `infra` is true.
+
+1. `/^no-finding:|^no-ci-failure:/` → `missing-context`.
+2. `/^repeated finding: |^refusing to stage /` → `wrong-scope`.
+3. `/^lease-lost:|conflict not resolvable by editing files|^cannot bound conflict markers|^too many conflicted files/` → `tooling-gap`.
+4. Otherwise, `infra === true` → `tooling-gap`.
+5. Otherwise → `unknown`.
+
+`unknown` means unclassified; a high share signals the deferred transcript classifier. A `pushed` row
+has no `learningCause`; a headless run still writes no row. The existing row's `outcome`, `reason` and
+`infra` remain unchanged. Durability stays with the existing append: a write failure is reported to
+stderr and never delays claim release; there is no additional write, retry or recovery mechanism.
