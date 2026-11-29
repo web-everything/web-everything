@@ -169,7 +169,7 @@ import { healNnnCollision } from './lib/nnn-collision-heal.mjs';
 // fingerprint reader (`parseReviewedDiff`), #2832/#984's hold-invariant helpers (`READY_TO_MERGE_LABEL`,
 // `isReviewHoldLabel`, `decideParkReadyStrip`), #2890's null-contract diff mapper (`diffHunksFrom`), and
 // #x9xqexm's contribution fingerprint reader (`parseReviewedContribution`). None supersedes another.
-import { scoreEscalation, parseDeviationDisclosure, diffHunksFrom, decideReviewGate, acceptanceCoversHead, REVIEW_LABELS, REVIEW_LABEL_META, reconcileEscalationReasonBlock, decideDurableEscalationRecord, bodyHasEscalationReason, shouldApplyReviewLabel, hasUnclearedReviewLabel, hasReviewLabel, parseReviewedSha, parseReviewedDiff, parseReviewedContribution, parseOperatorClearance, parseLatestHumanClearedSha, shouldReparkForTestTampering, buildClearanceRevocationComment, READY_TO_MERGE_LABEL, isReviewHoldLabel, decideParkReadyStrip, isEngineTierPath,
+import { scoreEscalation, parseDeviationDisclosure, diffHunksFrom, decideReviewGate, acceptanceCoversHead, REVIEW_LABELS, REVIEW_LABEL_META, reconcileEscalationReasonBlock, decideDurableEscalationRecord, bodyHasEscalationReason, shouldApplyReviewLabel, hasUnclearedReviewLabel, hasReviewLabel, parseReviewedSha, parseReviewedDiff, parseReviewedContribution, parseOperatorClearance, parseLatestHumanClearedSha, humanClearanceLapse, shouldReparkForTestTampering, buildClearanceRevocationComment, READY_TO_MERGE_LABEL, isReviewHoldLabel, decideParkReadyStrip, isEngineTierPath,
   // #2766/#2767 — the mutual-exclusivity park decision (imported HERE, the leaf module, never from
   // `review-set-label.mjs`, which itself imports `computeNetDiffText` FROM this file — a back-import would
   // be a circular module cycle). `review-set-label.mjs` re-exports both for discoverability under the
@@ -810,14 +810,16 @@ export function acceptStandsUnsuperseded({ comments, acceptedSha, readReviews })
  * Git reads must use the PR's own clone; an unavailable sibling clone cannot supply coverage proof.
  * `readReviews` (injectable) reads the PR's formal reviews, only when a marker-less accept's fingerprint is derived.
  */
-export function readDrainAcceptance({ pr, repo, cwd, local = false, exec = execFileSync, netDiff = computeNetDiffText, carrySetting = null, readReviews = null }) {
+export function readDrainAcceptance({ pr, repo, cwd, local = false, exec = execFileSync, readComments = readCompletePrComments, netDiff = computeNetDiffText, carrySetting = null, readReviews = null }) {
   const d = JSON.parse(exec('gh', ['pr', 'view', String(pr), ...(repo ? ['--repo', repo] : []),
-    '--json', 'headRefOid,headRefName,comments'], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
+    '--json', 'headRefOid,headRefName'], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
   }));
-  if (!d || typeof d.headRefOid !== 'string' || !d.headRefOid.trim() || !Array.isArray(d.comments)) {
+  if (!d || typeof d.headRefOid !== 'string' || !d.headRefOid.trim()) {
     throw new Error('incomplete PR head/comments verification response');
   }
+  d.comments = readComments(pr, { repo: repo || localRepoSlug({ cwd, exec }), exec });
+  if (!Array.isArray(d.comments)) throw new Error('incomplete PR comments verification response');
   const evidence = {
     headSha: d.headRefOid,
     acceptedSha: parseReviewedSha(d.comments),
@@ -831,6 +833,9 @@ export function readDrainAcceptance({ pr, repo, cwd, local = false, exec = execF
     humanClearance: latestHumanClearance(d.comments),
     headDiff: null, headDiffSha: null, headContribution: null, headReadFailed: false,
   };
+  const lapse = humanClearanceLapse(d.comments, d.headRefOid);
+  evidence.humanClearanceLapsed = lapse.lapsed;
+  evidence.humanClearanceLapseReason = lapse.reason;
   const headSha = evidence.headSha;
   const moved = !!evidence.acceptedSha && !headSha.startsWith(evidence.acceptedSha) && !evidence.acceptedSha.startsWith(headSha);
   // The PR's formal reviews, read at most once per call and only when a moved head would be covered by diff identity.
@@ -997,6 +1002,7 @@ export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
   }
   if (workflow.hold) return { action: 'park', applyLabel: REVIEW_LABELS.human, humanRequired: true,
     workflowEditHold: true, reason: workflow.reason };
+  if (readOptions?.workflowOnly && evidence.humanClearanceLapsed) return decideReviewGate({ ...gateInputs, labels, ...evidence });
   if (readOptions?.workflowOnly) return { action: 'merge', ...(carry?.carried ? { carriedClearance: carry.carried } : {}) };
   const gate = decideReviewGate({ ...gateInputs, labels, ...evidence });
   return carry?.carried ? { ...gate, carriedClearance: carry.carried } : gate;
@@ -7085,7 +7091,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         // message), NOT on the fresh-diff `score.reasons`. PREPEND it (not either/or): the ride-in commit can
         // ALSO produce fresh escalation reasons (it may touch a blast-radius path), and the operator needs BOTH
         // — WHY the accept was invalidated AND what the new commit tripped — on the durable body/comment/log.
-        const parkReasons = gate.staleAcceptance || gate.workflowEditHold ? [gate.reason, ...score.reasons] : score.reasons;
+        const parkReasons = gate.staleAcceptance || gate.workflowEditHold || gate.humanClearanceLapsed ? [gate.reason, ...score.reasons] : score.reasons;
         // #2832 / #984 F2 — the go-ahead strip runs for EVERY park/wait-author outcome, OUTSIDE the
         // `gate.applyLabel` guard below. `review:changes` reaches here as `wait-author` with NO `applyLabel`, so
         // nesting the strip under that guard left it as the one hold label with no standing reconcile. Keyed on

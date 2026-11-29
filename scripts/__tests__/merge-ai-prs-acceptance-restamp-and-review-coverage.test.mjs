@@ -8,9 +8,11 @@
  *   question (#3343) — all exported from `scripts/merge-ai-prs.mjs` (plus one from
  *   `scripts/lib/review-escalation.mjs`).
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import * as clearanceCarry from '../lib/human-clearance-carry.mjs';
+import * as mechanicalCarryPolicy from '../lib/human-clearance-mechanical-carry-setting.mjs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -402,7 +404,7 @@ describe('#3184 — the drain records a fingerprint READ MISS instead of collaps
 
   it('pins diff reads to the sibling clone', () => {
     const exec = vi.fn((cmd) => cmd === 'gh' ? JSON.stringify(acceptanceView()) : 'git result');
-    readDrainAcceptance({ pr: 3432, repo: 'frontier-ui/frontierui', cwd: '/ws/frontierui', exec, readReviews: () => [],
+    readDrainAcceptance({ pr: 3432, repo: 'frontier-ui/frontierui', readComments: () => acceptanceView().comments, cwd: '/ws/frontierui', exec, readReviews: () => [],
       netDiff: ({ exec: git, rev, fetchExtraRefs }) => {
         // PR #4631 round 7: the live read is AT the head SHA; the branch is only fetched for its objects.
         expect(rev).toBe(REBASED);
@@ -552,7 +554,7 @@ function acceptanceView() {
   }] };
 }
 function acceptanceOptions(view = acceptanceView()) {
-  return { pr: 3432, repo: 'web-everything/web-everything', local: true, files: ['src/example.js'],
+  return { pr: 3432, repo: 'web-everything/web-everything', readComments: () => view.comments, local: true, files: ['src/example.js'],
     // The listing is only trusted with explicit completeness and the head it was read at (#6021).
     filesComplete: true, listedHeadSha: view.headRefOid,
     // `rev` echoes the commit asked for, as `computeNetDiffText` does: the read is bound to that SHA.
@@ -621,7 +623,7 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
       const exec = (cmd, args, opts) => {
         expect(cmd).toBe('gh');
         expect(opts.maxBuffer).toBe(64 * 1024 * 1024);
-        expect(args).toEqual(['pr', 'view', '3432', '--repo', 'web-everything/web-everything', '--json', 'headRefOid,headRefName,comments']);
+        expect(args).toEqual(['pr', 'view', '3432', '--repo', 'web-everything/web-everything', '--json', 'headRefOid,headRefName']);
         // Keep real stdout pipe buffering and the production maxBuffer, without waiting for stdin EOF.
         return execFileSync(process.execPath, ['-e', 'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))', payloadFile], {
           ...opts, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
@@ -653,7 +655,8 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
       if (failure === 'missing comments') return JSON.stringify({ headRefOid: REBASED });
       throw new Error(failure);
     });
-    const options = { ...acceptanceOptions(), exec };
+    const options = { ...acceptanceOptions(), exec,
+      ...(failure === 'missing comments' ? { readComments: () => undefined } : {}) };
     const gate = decideDrainReviewGate({ labels, escalate: true }, options);
     expect(gate).toMatchObject({ action: 'defer', applyLabel: null });
     expect(gate.reason).toContain('merge deferred this pass');
@@ -703,6 +706,7 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'merge-ai-prs.mjs'), 'utf8');
     expect(src).toMatch(/const gate = decideDrainReviewGate\([\s\S]*?if \(gate.action === 'defer'\) \{\s*v.decision = 'skip';\s*v.reason = gate.reason;\s*process.stderr.write\([\s\S]*?continue;\s*\}/);
     expect(src).toContain('const out = reconcileDrainReviewPending({');
+    expect(src).toContain('gate.staleAcceptance || gate.workflowEditHold || gate.humanClearanceLapsed');
   });
 });
 
@@ -939,5 +943,99 @@ describe('#6027 — fresh net score de-escalation through the drain handoff', ()
     expect(gate.action).toBe('merge');
     expect(gate.deescalatedHuman).not.toBe(true);
     expect(gate.removeLabels ?? []).not.toContain(REVIEW_LABELS.human);
+  });
+});
+
+
+describe('clearance carry holes on main — production drain reader', () => {
+  let cwd;
+  beforeEach(() => {
+    cwd = mkdtempSync(join(tmpdir(), 'clearance-lapse-'));
+    vi.spyOn(mechanicalCarryPolicy, 'resolveMechanicalCarrySetting').mockReturnValue({ value: 'refuse', source: 'fixture' });
+  });
+  afterEach(() => { vi.restoreAllMocks(); rmSync(cwd, { recursive: true, force: true }); });
+  const C = 'a'.repeat(40), H = 'b'.repeat(40), C2 = 'c'.repeat(40);
+  const comment = (sha, { human = false, id = 'IC_accept', extra = '', login = null } = {}) => ({ id,
+    author: { login: login ?? (human ? 'chalbert' : 'web-everything[bot]') },
+    body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->\n${human ? '<!-- cleared-human: Nicolas -->' : ''}\n${extra}` });
+  const original = () => comment(C, { human: true, id: 'IC_original' });
+  const disabledCarry = { setting: { value: false, source: 'fixture' }, equivalence: 'strict',
+    numberingSetting: { value: false, source: 'fixture' }, netPatchSetting: { value: false, source: 'fixture' }, log: () => {} };
+  function options(comments, { head = H, viewComments = comments, count = comments.length, countError = false, workflowOnly = false } = {}) {
+    const exec = vi.fn((cmd, args) => {
+      if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: head, headRefName: 'lane/fixture', comments: viewComments });
+      if (cmd === 'gh' && args.includes('--paginate')) return comments.map(c => [c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n'), '2026-01-01T00:00:00Z', c.author.login, c.id, ''].join('\t')).join('\n');
+      if (cmd === 'gh' && args[0] === 'api' && args[1] === 'graphql') {
+        if (countError) throw new Error('count read failed');
+        return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: count } } } } });
+      }
+      if (cmd === 'git' && args.includes('rev-parse')) return head;
+      throw new Error(`unexpected fixture call: ${cmd} ${args.join(' ')}`);
+    });
+    return { pr: 7, repo: 'o/r', cwd, local: false, exec, readReviews: () => [], carrySetting: 'off',
+      netDiff: ({ rev }) => ({ text: REVIEWED_DIFF, scored: true, rev, revSha: rev }),
+      files: [workflowOnly ? '.github/workflows/fixture.yml' : 'docs/fixture.md'], filesComplete: true, listedHeadSha: head,
+      workflowOnly, carry: disabledCarry };
+  }
+  const gate = (comments, opts = {}, inputs = {}) => decideDrainReviewGate({ labels: ['review:accepted'], escalate: true, humanRequired: false, ...inputs }, options(comments, opts));
+  it.each([
+    ['lapse: hole B narrow', () => [original(), comment(H)]],
+    ['lapse: hole B broad accept-first', () => [original(), comment(H)], {}, { humanRequired: true }],
+    ['lapse: hole A restamp over fix+revert', () => [original(), comment(H, { extra: '<!-- numbering-restamp: fixture -->' })]],
+    ['lapse: hole A same-tree amend', () => [original(), comment(H, { extra: '<!-- numbering-restamp: fixture -->' })]],
+    ['lapse: proven carrier on H', () => {
+      const fp = normalizeDiffFingerprint(REVIEWED_DIFF);
+      const source = original(); source.body += `\n<!-- reviewed-diff: ${fp} -->`;
+      return [source, comment(H, { human: true, login: 'web-everything[bot]', extra: `<!-- cleared-from: IC_original -->\n<!-- reviewed-diff: ${fp} -->` })];
+    }],
+    ['lapse: clearance fingerprint covers moved head', () => {
+      const source = original(); source.body += `\n<!-- reviewed-diff: ${normalizeDiffFingerprint(REVIEWED_DIFF)} -->`; return [source];
+    }],
+    ['lapse: C1 then C2 then reset to C1', () => [original(), comment(C2, { human: true, id: 'IC_second' }), comment(C)], { head: C }],
+    ['lapse: operator-login restamp on H', () => [original(), comment(H, { human: true, extra: '<!-- cleared-from: IC_original -->' })]],
+    ['lapse: short view hides the only clearance', () => [original(), comment(H), comment(H, { id: 'IC_two' }), comment(H, { id: 'IC_three' })], { viewComments: [comment(H), comment(H, { id: 'IC_two' }), comment(H, { id: 'IC_three' })] }],
+    ['lapse: hidden latest clearance', () => [original(), comment(C2, { human: true, id: 'IC_second' }), comment(C)], { head: C, viewComments: [original(), comment(C)] }],
+  ])('%s', (_name, thread, opts = {}, inputs = {}) => {
+    const g = gate(thread(), opts, inputs);
+    expect(g).toMatchObject({ action: 'park', applyLabel: 'review:human', humanClearanceLapsed: true });
+    expect(g.reason).toContain('human clearance lapsed');
+  });
+  it('lapse: waiver workflowOnly carried workflow hold', () => {
+    const opts = options([original()], { workflowOnly: true });
+    vi.spyOn(clearanceCarry, 'applyHumanClearanceCarry').mockReturnValue({ carried: { fromSha: C, toSha: H, recorded: true } });
+    const g = decideDrainReviewGate({ labels: ['review:accepted'], escalate: false }, opts);
+    expect(g).toMatchObject({ action: 'park', applyLabel: 'review:human' });
+    expect(g.reason).toContain('human clearance lapsed');
+  });
+  it.each([
+    ['lapse: count mismatch defers', { count: 3 }],
+    ['lapse: count read failure defers', { countError: true }],
+  ])('%s', (_name, opts) => {
+    const read = options([comment(H)], opts);
+    const g = decideDrainReviewGate({ labels: ['review:accepted'], escalate: false }, read);
+    expect(g).toMatchObject({ action: 'defer', applyLabel: null });
+    expect(g.reason).toContain('verification unreadable');
+    expect(read.exec.mock.calls.some(([, args]) => args.includes('edit') || args.includes('comment'))).toBe(false);
+  });
+  it('count mismatch prevents pending reconciliation', () => {
+    const spawn = vi.fn();
+    const result = reconcileDrainReviewPending({ ...options([comment(H)], { count: 2 }), currentLabels: ['review:accepted', 'review:pending'] }, { spawn });
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('totalCount') });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['no lapse: plain re-accept of the cleared head merges', () => [original(), comment(C)], { head: C }],
+    ['no lapse: fresh clear-human on new head merges', () => [original(), comment(H, { human: true, id: 'IC_fresh' })]],
+    ['no lapse: never-cleared PR merges', () => [comment(H)]],
+    ['no lapse: sensitive surface exact-head human clearance passes permission hold', () => [original()], { head: C }, { permissionChange: true }],
+  ])('%s', (_name, thread, opts = {}, inputs = {}) => expect(gate(thread(), opts, inputs).action).toBe('merge'));
+  it('hold: sensitive surface exact-head plain accept without clearance keeps permission hold', () => {
+    expect(gate([comment(H)], {}, { permissionChange: true })).toMatchObject({ action: 'park', reason: expect.stringContaining('permission-change') });
+  });
+  it('hold: broad re-parked review:human before accept refused', () => {
+    expect(gate([original(), comment(H)], {}, { labels: ['review:accepted', 'review:human'], humanRequired: true }).action).toBe('park');
+  });
+  it('stale: uncovered moved head keeps stale park', () => {
+    expect(gate([original()])).toMatchObject({ action: 'park', staleAcceptance: true, applyLabel: 'review:pending' });
   });
 });
