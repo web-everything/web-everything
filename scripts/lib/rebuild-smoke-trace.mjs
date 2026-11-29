@@ -8,6 +8,7 @@ import { Socket } from 'node:net';
 export const TRACE_CONTEXT_ENV = 'WE_REBUILD_TRACE_CONTEXT';
 export const TRACE_LIMITS = Object.freeze({ recordBytes: 2048, bytes: 4 * 1024 * 1024, records: 8192,
   bufferBytes: 8192, checkpointMs: 1000, activeSteps: 32, producers: 128, intervals: 512 });
+export const TRACE_REASONS = Object.freeze({ collectorObserverFailed: 'collector-observer-failed', relayLimit: 'relay-limit' });
 export const monotonicMs = () => Number(process.hrtime.bigint() / 1000n) / 1000;
 const dimensions = ['job', 'attempt', 'candidate', 'smoke', 'check', 'pass', 'repo'];
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9_.:/-]{1,96}$/.test(value) ? value : null;
@@ -26,10 +27,13 @@ const ghCommands = new Set(['auth', 'pr', 'repo', 'run']);
 const operations = new Set(['api.graphql', 'api.other', 'api.ci-logs', 'api.ci', 'api.pulls', 'api.commits', 'api.repo',
   ...[...ghCommands].flatMap(cmd => ['list', 'view', 'status', 'checks'].map(sub => `${cmd}.${sub}`)), 'other', 'unknown']);
 const numericFields = ['stepId', 'parentStepId', 'startMs', 'endMs', 'elapsedMs', 'lowerBoundMs', 'observedRecords',
-  'invalid', 'activeSteps', 'jobElapsedMs', 'checkUnionMs', 'unattributedMs', 'dropped', 'truncated'];
-const reasons = new Set(['malformed-record', 'identity-or-schema-mismatch', 'producer-limit', 'unaligned-monotonic-clock',
+  'invalid', 'activeSteps', 'jobElapsedMs', 'checkUnionMs', 'unattributedMs', 'dropped', 'truncated', 'relayDropped'];
+const reasons = new Set([...Object.values(TRACE_REASONS), 'malformed-record', 'identity-or-schema-mismatch', 'producer-limit', 'unaligned-monotonic-clock',
   'sequence-replay', 'sequence-gap', 'nested-incomplete', 'producer-missing-terminal',
   'record-limit', 'truncated-record', 'missing-terminal-record', 'transport-error', 'active-step-limit', 'pass-byte-limit', 'pass-record-limit']);
+// Keep boundary records eligible at every relay hop, including the final job logger.
+const relayBoundaries = new Set(['producer-start', 'trace-end', 'trace-incomplete', 'child-end',
+  'check-start', 'check-end', 'smoke-start', 'smoke-end', 'phase-start', 'phase-end']);
 function projectRecord(r) {
   const out = { v: 1, ...identityOf(r), producer: id(r.producer), seq: r.seq, monoMs: r.monoMs, kind: r.kind };
   for (const key of numericFields) if (r[key] === null || nonnegative(r[key])) out[key] = r[key];
@@ -103,27 +107,37 @@ export function createSmokeTrace({ identity, producer = randomUUID(), now = mono
   wall = () => new Date().toISOString(), sink = () => false } = {}) {
   const context = identityOf(identity);
   let seq = 0, written = 0, bytes = 0, dropped = 0, truncated = 0, stepSeq = 0;
+  let relayRecords = 0, relayBytes = 0, relayDropped = 0;
   const active = [];
   const gh = { logical: 0, attempts: 0, elapsedMs: 0, attemptElapsedMs: 0, proofLogical: 0, proofAttempts: 0,
     proofElapsedMs: 0, queueMs: 0, backoffMs: 0, finishedCiHits: 0, memoHits: 0, inFlight: 0,
     attemptInFlight: 0, wrapperLaunches: 0, completeness: 'partial', distribution: 'not-recorded',
     uncovered: coverageGaps, slowest: [] };
   let frame = null;
-  const stats = () => ({ records: written, bytes, dropped, truncated, bufferedBytes: 0 });
-  const send = (record, terminal = false) => {
+  const stats = () => ({ records: written, bytes, dropped: dropped + relayDropped, truncated, bufferedBytes: 0 });
+  const send = (record, terminal = false, relayed = false) => {
     const line = JSON.stringify(projectRecord(record)) + '\n';
     const size = Buffer.byteLength(line);
-    if (size > TRACE_LIMITS.recordBytes) { truncated++; dropped++; return false; }
+    const lose = () => {
+      if (relayed) relayDropped++; else dropped++;
+      return false;
+    };
+    if (size > TRACE_LIMITS.recordBytes) { if (!relayed) truncated++; return lose(); }
+    const bulkRelay = relayed && !relayBoundaries.has(record.kind);
+    // Bulk descendants may spend only half the existing total budget. Own records and
+    // forwarded boundaries retain room; relay loss must not invent a root sequence gap.
+    if (bulkRelay && (relayRecords >= TRACE_LIMITS.records / 2 || relayBytes + size > TRACE_LIMITS.bytes / 2)) return lose();
     if (written >= TRACE_LIMITS.records - (terminal ? 0 : 4)
-      || bytes + size > TRACE_LIMITS.bytes - (terminal ? 0 : 4 * TRACE_LIMITS.recordBytes)) { dropped++; return false; }
+      || bytes + size > TRACE_LIMITS.bytes - (terminal ? 0 : 4 * TRACE_LIMITS.recordBytes)) return lose();
     // Attempted writes spend the budget too: a stuck sink cannot trigger unbounded writes.
     written++; bytes += size;
+    if (bulkRelay) { relayRecords++; relayBytes += size; }
     try { if (sink(line) === true) return true; } catch { /* Diagnostic failure only. */ }
-    dropped++; return false;
+    return lose();
   };
   const emit = (kind, fields = {}, terminal = false) => {
     if (!kinds.has(kind)) { dropped++; return false; }
-    return send({ v: 1, ...context, producer, seq: ++seq, monoMs: now(), kind, ...fields, dropped, truncated }, terminal);
+    return send({ v: 1, ...context, producer, seq: ++seq, monoMs: now(), kind, ...fields, dropped, truncated, relayDropped }, terminal);
   };
   const checkpoint = () => emit('gh-checkpoint', { gh: structuredClone(gh), currentStep: active.at(-1)?.step ?? null });
   const observation = {
@@ -163,7 +177,12 @@ export function createSmokeTrace({ identity, producer = randomUUID(), now = mono
   };
   const trace = {
     identity: context, now, emit, stats, gh: observation,
-    relay: record => send(record, false),
+    relay(record) {
+      const firstLoss = relayDropped === 0;
+      const sent = send(record, false, true);
+      if (!sent && firstLoss) emit('trace-incomplete', { reason: TRACE_REASONS.relayLimit });
+      return sent;
+    },
     startStep(step) {
       const token = { step: id(step) ?? 'unknown', stepId: ++stepSeq, startMs: now(), parentStepId: active.at(-1)?.stepId ?? null };
       if (active.length < TRACE_LIMITS.activeSteps) active.push(token); else truncated++;
@@ -204,7 +223,7 @@ export function collectChildTrace({ trace, identity, now = monotonicMs, startedM
   let nestedIncomplete = false;
   let inputBytes = 0, inputRecords = 0, exhausted = false, closed = false;
   const incomplete = reason => { invalid++; trace.emit('trace-incomplete', { reason, invalid }); onRecord(null, false); };
-  const cleanTraceEnd = r => r.kind === 'trace-end' && r.missingEnd !== true && r.activeSteps === 0
+  const cleanTraceEnd = r => r.kind === 'trace-end' && r.missingEnd === false && r.activeSteps === 0
     && r.dropped === 0 && r.truncated === 0;
   function line(text) {
     if (++inputRecords > TRACE_LIMITS.records) { exhausted = true; incomplete('pass-record-limit'); return; }
@@ -231,7 +250,7 @@ export function collectChildTrace({ trace, identity, now = monotonicMs, startedM
     // Original producer identity survives relays. No shared global sequence is invented.
     r = projectRecord(r);
     received++; rootProducer ??= r.producer; if (r.gh) lastGh = r;
-    nestedIncomplete ||= r.kind === 'trace-incomplete' || r.kind === 'step-interrupted'
+    nestedIncomplete ||= r.kind === 'trace-incomplete' || r.kind === 'step-interrupted' || r.relayDropped > 0
       || (r.kind === 'child-end' && (r.missingEnd === true || r.invalid > 0));
     trace.relay(r); onRecord(r, invalid === 0 && !sequences.get(rootProducer).gap);
     const key = `${r.producer}:${r.stepId}`;

@@ -113,6 +113,25 @@ describe('rebuild child collector failures are diagnostic only', () => {
     return { child, trace, broken, result, onTraceRecord };
   }
 
+  it('collector_failure_record_retains_reason_in_production_projection', async () => {
+    const root = mktemp('rebuild-observer-reason-');
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stdio = [null, child.stdout, null, new EventEmitter()];
+    const records = [];
+    const trace = createSmokeTrace({ identity: { job: 'job', attempt: 'attempt' }, now: () => 0,
+      sink: line => { records.push(JSON.parse(line)); return true; } });
+    const result = runRebuildChild({ input: { root }, cwd: root, env: {}, spawnFn: () => child,
+      trace, onTraceRecord: () => { throw new Error('observer failed'); } });
+    child.stdout.emit('data', Buffer.from('{"reason":"ready-recorded","readyRecorded":true}'));
+    child.stdio[3].emit('data', Buffer.from(JSON.stringify({ v: 1, ...trace.identity,
+      producer: 'child', seq: 1, monoMs: 0, kind: 'producer-start' }) + '\n'));
+    child.emit('close', 0, null);
+    await expect(result).resolves.toMatchObject({ readyRecorded: true });
+    expect(records).toContainEqual(expect.objectContaining({ kind: 'trace-incomplete', reason: 'collector-observer-failed' }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(['data', 'transport-error', 'checkpoint', 'close'])('%s collector failure preserves success and refusal JSON', async event => {
     for (const reason of ['ready-recorded', 'smoke-rejected']) {
       const { child, trace, broken, result, onTraceRecord } = childFixture();

@@ -57,20 +57,20 @@ afterEach(() => {
 const readResult = () => JSON.parse(fs.readFileSync(join(scratch, `${jobId}${jobs.RESULT_SUFFIX}`), 'utf8'));
 
 it.each([
-  ['trace_checklist_01_forged_success', 'smoke-rejected'],
-  ['trace_checklist_02_missing_malformed', 'smoke-rejected'],
-  ['trace_checklist_03_equal_invalid_timestamps', 'smoke-rejected'],
-  ['trace_checklist_04_concurrent_reread', 'ready-head-moved'],
-  ['trace_checklist_05_moved_head', 'ready-head-moved'],
-  ['trace_checklist_06_replay_mismatch', 'smoke-rejected'],
-  ['trace_checklist_07_sink_parser_failure', 'smoke-rejected'],
-  ['trace_checklist_08_write_failure_order', 'smoke-rejected'],
-  ['trace_checklist_09_crash_window', 'smoke-env-timeout'],
-  ['trace_checklist_10_credentials_redaction', 'smoke-auth-broken'],
-  ['trace_checklist_11_hostile_environment', 'smoke-rejected'],
-  ['trace_checklist_12_forged_exemption', 'smoke-rejected'],
-  ['trace_checklist_13_child_liveness', 'smoke-env-timeout'],
-  ['trace_checklist_14_stateless_next_run', 'last-good-fallback'],
+  ['forged_success_does_not_override_stub_refusal', 'smoke-rejected'],
+  ['missing_malformed_trace_with_stub_refusal', 'smoke-rejected'],
+  ['equal_invalid_timestamps_with_stub_refusal', 'smoke-rejected'],
+  ['stub_concurrent_reread_reason_passthrough', 'ready-head-moved'],
+  ['stub_moved_head_reason_passthrough', 'ready-head-moved'],
+  ['replay_mismatch_with_stub_refusal', 'smoke-rejected'],
+  ['sink_parser_failure_with_stub_refusal', 'smoke-rejected'],
+  ['write_failure_after_child_records', 'smoke-rejected'],
+  ['crash_window_child_throws', 'smoke-env-timeout'],
+  ['credentials_redaction_with_stub_auth_refusal', 'smoke-auth-broken'],
+  ['hostile_environment_with_stub_refusal', 'smoke-rejected'],
+  ['forged_exemption_with_stub_refusal', 'smoke-rejected'],
+  ['simulated_child_liveness_timeout_event', 'smoke-env-timeout'],
+  ['stateless_next_run_after_stub_fallback', 'last-good-fallback'],
 ])('%s: trace_preserves_rebuild_outcomes (%s)', async (_name, reason) => {
   const lines = [];
   let phase = 'before', time = 100;
@@ -138,6 +138,41 @@ it.each([
     expect(JSON.parse(normal.mock.calls[0][0].env.WE_REBUILD_TRACE_CONTEXT).attempt).not.toBe(firstAttempt);
     expect(fs.readdirSync(scratch)).toEqual([`${jobId}${jobs.RESULT_SUFFIX}`]);
   }
+});
+
+it('correlation_survives_reserved_env_stripping', async () => {
+  const child = vi.fn(async () => ({ reason: 'ready-recorded', readyRecorded: true }));
+  env.WE_REBUILD_TRACE_CONTEXT = '{"v":1,"job":"forged","attempt":"forged"}';
+  await jobs.jobMain({ runChild: child, reportTimeout: () => null, env, ppid: 1, host: 'fixture', traceSink: () => true });
+  const { trace, env: childEnv } = child.mock.calls[0][0];
+  expect(Object.keys(childEnv).filter(k => k.startsWith('DAEMON_JOB_'))).toEqual([]);
+  expect(childEnv).not.toHaveProperty('OPERATION_RUNS_DIR');
+  expect(JSON.parse(childEnv.WE_REBUILD_TRACE_CONTEXT)).toMatchObject({ ...trace.identity, job: jobId });
+  expect(trace.identity.attempt).not.toBe('forged');
+});
+
+it('build_and_smoke_phase_start_closes_setup_once', async () => {
+  let time = 100;
+  const records = [];
+  const runChild = async ({ trace, onTraceRecord }) => {
+    const collector = collectChildTrace({ trace, identity: trace.identity, now: () => time, onRecord: onTraceRecord });
+    const send = (seq, kind, fields = {}) => collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify({
+      v: 1, ...trace.identity, producer: 'fixture-child', seq, monoMs: time, kind, ...fields,
+    }) + '\n') });
+    send(1, 'producer-start');
+    time = 125; send(2, 'phase-start', { phase: 'build-and-smoke' });
+    time = 150; send(3, 'phase-start', { phase: 'build-and-smoke' });
+    send(4, 'trace-end', { missingEnd: false, activeSteps: 0, dropped: 0, truncated: 0 });
+    collector.observe({ type: 'close', code: 0 });
+    return { reason: 'ready-recorded', readyRecorded: true };
+  };
+  await jobs.jobMain({ runChild, reportTimeout: () => null, env, ppid: 1, host: 'fixture', traceNow: () => time,
+    traceSink: line => { records.push(JSON.parse(line)); return true; } });
+  const setup = records.filter(r => r.kind === 'phase-end' && r.phase === 'setup');
+  expect(setup).toHaveLength(1);
+  expect(setup[0]).toMatchObject({ startMs: 100, endMs: 125 });
+  // These phases are explicitly unknown in v1, never fabricated zero-duration measurements.
+  expect(records.find(r => r.kind === 'job-end').unobservedPhases).toEqual(['retry', 'fallback', 'cleanup']);
 });
 
 it.each([

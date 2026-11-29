@@ -108,6 +108,17 @@ its event loop; kill/close marks active work interrupted and missing terminal ev
 Transport callbacks must be synchronous and nonblocking; the supplied pipe/log sinks
 enforce that contract. Sink failure is diagnostic only.
 
+Bulk relays share at most half the total record and byte budget. Producer, check, smoke,
+phase and terminal boundaries remain eligible at every hop within the total limit.
+Relay loss emits `trace-incomplete` and increments `relayDropped`, separately from the
+producer's own `dropped` count: nested detail is incomplete while intact root boundaries
+can still establish a check union. A clean terminal requires `missingEnd === false` and
+explicit zero active-step, drop and truncation counters.
+
+Regression tests for diagnostic-only catches must invoke a throwing hook, and named
+checklist tests must create the condition they name. Stub outcome pass-through tests
+must identify the stub rather than claim to exercise a concurrent move or missing credentials.
+
 These bounds accommodate thousands of call checkpoints plus roughly a hundred step
 boundaries per pass, with bounded counters and a five-entry top list after saturation.
 Cap, oversized-line, throwing/non-draining sink and real killed-child tests justify the

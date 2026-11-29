@@ -48,7 +48,7 @@ import { processStartMs } from './lease.mjs';
 import { readGit } from '../proc-read.mjs';
 import { cascadePolicy } from '../policy-cascade.mjs';
 import { writeJsonAtomic } from '../atomic-json-file.mjs';
-import { createSmokeTrace, traceEnv, collectChildTrace, logTraceSink, monotonicMs, summarizeJobIntervals, TRACE_LIMITS } from '../rebuild-smoke-trace.mjs';
+import { createSmokeTrace, traceEnv, collectChildTrace, logTraceSink, monotonicMs, summarizeJobIntervals, TRACE_LIMITS, TRACE_REASONS } from '../rebuild-smoke-trace.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const SETTINGS_PATH = resolve(SELF, '..', '..', 'daemon-rebuild-settings.json');
@@ -388,7 +388,7 @@ export function runRebuildChild({
       try { collector?.observe(event); } catch {
         // Failed diagnostics make accounting unknown without interrupting the child result or deadline.
         try { onTraceRecord(null, false, false); } catch { /* Diagnostic callbacks cannot change the child contract. */ }
-        try { trace?.emit('trace-incomplete', { reason: 'collector-observer-failed' }); } catch { /* A broken sink remains diagnostic only. */ }
+        try { trace?.emit('trace-incomplete', { reason: TRACE_REASONS.collectorObserverFailed }); } catch { /* A broken sink remains diagnostic only. */ }
       }
     };
     child.stdio?.[3]?.on('data', chunk => observe({ type: 'data', chunk }));

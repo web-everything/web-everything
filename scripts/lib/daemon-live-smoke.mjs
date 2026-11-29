@@ -629,9 +629,9 @@ const DISPATCH_DRY_RUN_LINES = [
   // Split so neither this file's closure scanner (`import-closure.mjs`: a non-literal dynamic import marks the
   // closure incomplete, which would disable skip-unchanged for every check) nor the import-graph scanner reads it.
   "const load = (rel) => im" + "port(new URL(rel, 'file://' + process.cwd() + '/').href);",
-  "const { traceFromEnv } = await load(['scripts', 'lib', 'rebuild-smoke-trace.mjs'].join('/'));",
-  "const { withGhObservation } = await load(['scripts', 'lib', 'gh-throttle.mjs'].join('/'));",
-  "const trace = traceFromEnv();",
+  "let trace = null, withGhObservation = (_observer, fn) => fn();",
+  "try { const diagnostics = await load(['scripts', 'lib', 'rebuild-smoke-trace.mjs'].join('/')); trace = diagnostics.traceFromEnv?.() ?? null; } catch { /* Optional diagnostics may be absent in older candidates. */ }",
+  "try { const throttle = await load(['scripts', 'lib', 'gh-throttle.mjs'].join('/')); if (typeof throttle.withGhObservation === 'function') withGhObservation = throttle.withGhObservation; } catch { /* Diagnostic observation is optional too. */ }",
   "const { dispatchReview, REVIEW_BRIEF_PLACEHOLDERS, canonicalReviewPlaceholder } = await load(['scripts', 'operations', 'review-dispatch.mjs'].join('/'));",
   "const { dispatchFix, runReconcileFixDispatch } = await load(['scripts', 'conveyor', 'reconcile-fix-dispatch.mjs'].join('/'));",
   "const { dispatchCiHeal, runReconcileCiHealDispatch } = await load(['scripts', 'operations', 'ci-heal-pr-dispatch.mjs'].join('/'));",
@@ -784,6 +784,7 @@ export function isDispatchDryRunScript(script) {
  *  `review-daemon.mjs`'s own dependencies) has changed since the last live-verified build. */
 export const DISPATCH_DRY_RUN_CODE_ENTRIES = Object.freeze([
   'scripts/lib/rebuild-smoke-trace.mjs',
+  'scripts/lib/gh-throttle.mjs',
   'scripts/operations/review-dispatch.mjs',
   'scripts/conveyor/reconcile-fix-dispatch.mjs',
   'scripts/operations/ci-heal-pr-dispatch.mjs',

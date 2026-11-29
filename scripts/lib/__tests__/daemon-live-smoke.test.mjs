@@ -43,7 +43,7 @@ import {
 import { runBounded } from '../bounded-child.mjs';
 import { readDeclaredSettings } from '../settings-files.mjs';
 import { ghSlotWaitClass, ghSlotWaitMs } from '../gh-throttle.mjs';
-import { withGhObservation, runGhSync, runGhCliPassthrough } from '../gh-throttle.mjs';
+import { withGhObservation, runGhSync, runGhCliPassthrough, acquireGhSlotSync, releaseGhSlotSync } from '../gh-throttle.mjs';
 import { createSmokeTrace } from '../rebuild-smoke-trace.mjs';
 // Fixture credential values are assembled at runtime (pieces joined) so no long literal sits next to a credential-named key.
 const AMBIENT_STALE = ['daemon', 'ambient', 'stale'].join('-');
@@ -64,6 +64,54 @@ describe('smoke timing through real gh observation seams', () => {
       retryBaseMs: 1, retryCapMs: 1 };
     return { trace, records, env, throttle, advance: ms => { time += ms; } };
   }
+
+  it.each(['sync', 'passthrough'])('queue_and_backoff_are_accounted_separately: %s', mode => {
+    const { trace, records, env, throttle, advance } = observation();
+    const holder = { lockRoot: throttle.lockRoot, cap: 1, owner: `${process.pid}:fixture-holder`, pid: process.pid,
+      now: throttle.now, timeoutMs: 0 };
+    expect(acquireGhSlotSync(holder).ok).toBe(true);
+    let calls = 0;
+    const sleeps = [];
+    const timing = { ...throttle, cap: 1, pollMs: 7, retryBaseMs: 11, retryCapMs: 11,
+      sleep: ms => { sleeps.push(ms); advance(ms); if (sleeps.length === 1) releaseGhSlotSync(holder); } };
+    const attempt = () => { calls++; advance(5); return { status: calls === 1 ? 1 : 0,
+      stdout: Buffer.from('original'), stderr: Buffer.from(calls === 1 ? 'secondary rate limit' : '') }; };
+    withGhObservation(trace.gh, () => {
+      if (mode === 'passthrough') {
+        expect(runGhCliPassthrough(['pr', 'list'], { throttle: timing, spawn: attempt }).stdout.toString()).toBe('original');
+      } else {
+        expect(runGhSync(['pr', 'list'], { cwd: dir, env, throttle: { ...timing, exec: () => {
+          const result = attempt();
+          if (result.status) throw Object.assign(new Error('secondary rate limit'), result);
+          return result.stdout.toString();
+        } } })).toBe('original');
+      }
+    });
+    trace.finish('success');
+    expect(sleeps).toEqual([7, 11]);
+    expect(records.at(-1).gh).toMatchObject({ logical: 1, attempts: 2, queueMs: 7, backoffMs: 11,
+      elapsedMs: 28, attemptElapsedMs: 10, inFlight: 0, attemptInFlight: 0 });
+  });
+
+  it('throwing_trace_sink_preserves_passing_executed_checks_byte_for_byte', async () => {
+    const executed = ['gh-api-repo', 'gh-pr-list'];
+    const runChild = vi.fn(async () => '[]');
+    const opts = { root: dir, env: { WE_GH_APP_SHIM: '0' }, repos: ['o/r'], runChild,
+      reuseRows: SMOKE_CHECKS.filter(c => !executed.includes(c.name)).map(c => ({ name: c.name, ok: true })),
+      now: 1000, clock: () => 1000, load: () => 0, cores: () => 1, makeReadMemoDir: () => null };
+    const baseline = await runLiveSmoke({ ...opts, trace: null });
+    const records = [];
+    const trace = createSmokeTrace({ identity, now: () => 500,
+      sink: line => { records.push(JSON.parse(line)); throw new Error('broken sink'); } });
+    const traced = await runLiveSmoke({ ...opts, trace });
+    // Each run executes a git status probe as well as the two GitHub checks.
+    expect(runChild).toHaveBeenCalledTimes(6);
+    expect(records.filter(r => r.kind === 'check-end').map(r => r.check)).toEqual(executed);
+    expect(trace.stats().dropped).toBeGreaterThan(0);
+    expect(baseline.pass).toBe(true);
+    expect(traced.pass).toBe(true);
+    expect(JSON.stringify(traced.results)).toBe(JSON.stringify(baseline.results));
+  });
 
   it.each([false, true])('nested_shim_counts_once: wrapper and nested passthrough preserve retry counts and output (inherited=%s)', inherited => {
     const { trace, records, env, throttle, advance } = observation();

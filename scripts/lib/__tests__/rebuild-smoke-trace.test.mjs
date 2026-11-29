@@ -4,17 +4,18 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runBounded } from '../bounded-child.mjs';
+import { Writable } from 'node:stream';
 
 const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const scratch = () => { const dir = mkdtempSync(join(tmpdir(), 'smoke-trace-')); dirs.push(dir); return dir; };
 const identity = { job: 'job-fixture', attempt: 'attempt-fixture', smoke: 'smoke-fixture', check: 'reconcile-dry-run', pass: 'pass-fixture', repo: 'we' };
 const moduleUrl = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'rebuild-smoke-trace.mjs')).href;
-async function fixture(sink) {
+async function fixture(sink, producer = 'producer-fixture') {
   const mod = await import('../rebuild-smoke-trace.mjs');
   let time = 0;
   const records = [];
-  const trace = mod.createSmokeTrace({ identity, producer: 'producer-fixture', now: () => time,
+  const trace = mod.createSmokeTrace({ identity, producer, now: () => time,
     wall: () => '2026-11-28T00:00:00.000Z', sink: sink ?? (line => { records.push(JSON.parse(line)); return true; }) });
   return { mod, trace, records, advance: ms => { time += ms; } };
 }
@@ -42,11 +43,121 @@ async function collectorFixture() {
 }
 
 describe('collector completeness and terminal reserve', () => {
-  it.each(['activeSteps', 'dropped', 'truncated', 'all'])('trace-end without %s counters is incomplete', async missing => {
+  it('saturating_nested_gh_relays_preserve_root_check_boundaries_and_union', async () => {
+    const f = await fixture();
+    const outer = await fixture(undefined, 'job-producer');
+    const observed = [];
+    const collector = f.mod.collectChildTrace({ trace: outer.trace, identity, now: () => 100,
+      startedMs: 0, onRecord: (...args) => observed.push(args) });
+    f.trace.emit('check-start');
+    // Several ordinary children collectively exceed the root's relay allowance.
+    for (let pass = 0; pass < 4; pass++) {
+      const nested = f.mod.collectChildTrace({ trace: f.trace, identity, now: () => 100, startedMs: 0 });
+      const child = f.mod.createSmokeTrace({ identity, producer: `child-${pass}`, now: () => 0,
+        sink: line => { nested.observe({ type: 'data', chunk: Buffer.from(line) }); return true; } });
+      for (let call = 0; call < 600; call++) child.gh.invoke(['pr', 'list'], 'requested', () => child.gh.attempt(() => {}));
+      child.finish('success');
+      nested.observe({ type: 'close', code: 0 });
+    }
+    f.advance(80);
+    expect(f.trace.emit('check-end')).toBe(true);
+    f.trace.finish('success');
+    expect(f.trace.stats().dropped).toBeGreaterThan(0);
+    expect(f.trace.stats().bytes).toBeLessThanOrEqual(f.mod.TRACE_LIMITS.bytes);
+    for (const record of f.records) collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify(record) + '\n') });
+    collector.observe({ type: 'close', code: 0 });
+    expect(observed.at(-1)).toEqual([null, true, false]);
+    const boundaries = observed.map(([r]) => r).filter(r => r?.producer === 'producer-fixture' && r.kind.startsWith('check-'));
+    expect(boundaries.map(r => r.kind)).toEqual(['check-start', 'check-end']);
+    expect(outer.records.filter(r => r.kind === 'check-start' || r.kind === 'check-end').map(r => r.kind))
+      .toEqual(['check-start', 'check-end']);
+    expect(f.mod.summarizeJobIntervals({ startMs: 0, endMs: 100, aligned: observed.at(-1)[1],
+      intervals: [{ startMs: boundaries[0].monoMs, endMs: boundaries[1].monoMs }] }))
+      .toMatchObject({ checkUnionMs: 80, unattributedMs: 20 });
+  });
+
+  it('collector_failure_reason_survives_projection', async () => {
+    const { trace, records } = await fixture();
+    trace.emit('trace-incomplete', { reason: 'collector-observer-failed' });
+    expect(records.at(-1)).toMatchObject({ kind: 'trace-incomplete', reason: 'collector-observer-failed' });
+  });
+
+  it('log_sink_caps_buffer_and_resumes_after_drain', async () => {
+    const { mod } = await fixture();
+    const pending = [];
+    const stream = new Writable({ highWaterMark: 1, write: (_chunk, _encoding, done) => pending.push(done) });
+    const sink = mod.logTraceSink(stream);
+    const line = 'é'.repeat(500) + '\n';
+    const size = Buffer.byteLength(`rebuild-smoke-trace ${line}`);
+    const capacity = Math.floor(mod.TRACE_LIMITS.bufferBytes / size);
+    for (let n = 0; n < capacity; n++) expect(sink(line)).toBe(true);
+    expect(stream.writableLength).toBe(capacity * size);
+    for (let n = 0; n < 20; n++) expect(sink(line)).toBe(false);
+    expect(stream.writableLength).toBe(capacity * size);
+    for (let n = 0; n < capacity; n++) pending.shift()();
+    expect(stream.writableLength).toBe(0);
+    expect(sink(line)).toBe(true);
+    pending.shift()();
+    stream.destroy();
+    expect(sink(line)).toBe(false);
+    expect(mod.logTraceSink({ write() { throw new Error('closed log'); } })(line)).toBe(false);
+  });
+
+  it.each([0, 3])('log_sink_non_draining_buffer_is_bounded_and_preserves_child_outcome: exit %s', async status => {
+    const { mod } = await fixture();
+    const stream = new Writable({ write() { /* Deliberately never drain. */ } });
+    const trace = mod.createSmokeTrace({ identity, sink: mod.logTraceSink(stream) });
+    for (let n = 0; n < 100; n++) trace.emit('gh-checkpoint');
+    const buffered = stream.writableLength;
+    expect(buffered).toBeLessThanOrEqual(mod.TRACE_LIMITS.bufferBytes);
+    expect(trace.stats().dropped).toBeGreaterThan(0);
+    const result = runBounded(process.execPath, ['-e', `process.stdout.write('original');
+      process.stderr.write('original error'); process.exitCode = ${status};`], {
+      env: {}, timeoutMs: 5000, observer: mod.collectChildTrace({ trace, identity }).observe,
+    });
+    if (status === 0) await expect(result).resolves.toBe('original');
+    else await expect(result).rejects.toMatchObject({ status, stdout: 'original', stderr: 'original error' });
+    expect(stream.writableLength).toBeLessThanOrEqual(mod.TRACE_LIMITS.bufferBytes);
+    stream.destroy();
+  });
+
+  it('partial_write_discards_line_and_recovers', async () => {
+    const f = await collectorFixture();
+    const record = { v: 1, ...identity, producer: 'root', seq: 1, monoMs: 50, kind: 'producer-start' };
+    const line = Buffer.from(JSON.stringify(record) + '\n');
+    // Bytes left on the pipe by a short write, followed by the next whole write.
+    const shortWrite = line.subarray(0, 37);
+    f.collector.observe({ type: 'data', chunk: shortWrite });
+    f.collector.observe({ type: 'data', chunk: line });
+    f.collector.observe({ type: 'data', chunk: line });
+    f.end('root', { seq: 2 });
+    expect(f.close().childEnd).toMatchObject({ incomplete: true, invalid: 1 });
+    expect(f.records.filter(r => r.producer === 'root' && r.kind === 'producer-start')).toHaveLength(1);
+    expect(f.records.filter(r => r.reason === 'malformed-record')).toHaveLength(1);
+  });
+
+  it.each(['records', 'bytes'])('counters_continue_after_trace_saturation: %s', async cap => {
+    const f = await fixture();
+    const fields = cap === 'bytes' ? { gh: { slowest: Array.from({ length: 5 }, () => ({ operation: 'pr.list', elapsedMs: 1 })) } } : {};
+    for (let n = 0; n < f.mod.TRACE_LIMITS.records; n++) f.trace.emit('gh-checkpoint', fields);
+    expect(f.trace.stats().dropped).toBeGreaterThan(0);
+    if (cap === 'records') expect(f.trace.stats().records).toBe(f.mod.TRACE_LIMITS.records - 4);
+    else expect(f.trace.stats().records).toBeLessThan(f.mod.TRACE_LIMITS.records - 4);
+    for (let n = 0; n < 3; n++) f.trace.gh.invoke(['pr', 'list'], 'requested', () => {
+      f.trace.gh.waitFor('queue', () => f.advance(7));
+      f.trace.gh.attempt(() => f.advance(5));
+      f.trace.gh.waitFor('backoff', () => f.advance(11));
+    });
+    f.trace.finish('success');
+    expect(f.records.at(-1)).toMatchObject({ kind: 'trace-end', gh: { logical: 3, attempts: 3,
+      elapsedMs: 69, attemptElapsedMs: 15, queueMs: 21, backoffMs: 33, inFlight: 0, attemptInFlight: 0 } });
+  });
+
+  it.each(['missingEnd', 'activeSteps', 'dropped', 'truncated', 'all'])('trace-end without required field %s is incomplete', async missing => {
     const f = await collectorFixture();
     f.send('root', 'producer-start');
     const fields = { missingEnd: false, activeSteps: 0, dropped: 0, truncated: 0 };
-    for (const field of ['activeSteps', 'dropped', 'truncated']) {
+    for (const field of ['missingEnd', 'activeSteps', 'dropped', 'truncated']) {
       if (missing === field || missing === 'all') delete fields[field];
     }
     f.send('root', 'trace-end', fields);
@@ -54,6 +165,13 @@ describe('collector completeness and terminal reserve', () => {
     expect(childEnd).toMatchObject({ missingEnd: true, incomplete: true });
     expect(status).toEqual([null, false, false]);
     expect(f.records.filter(r => r.reason === 'missing-terminal-record')).toHaveLength(1);
+  });
+
+  it.each([null, 0, 'false', {}, [], true])('trace-end requires literal false missingEnd: %j', async missingEnd => {
+    const f = await collectorFixture();
+    f.send('root', 'producer-start');
+    f.end('root', { missingEnd });
+    expect(f.close().childEnd).toMatchObject({ missingEnd: true, incomplete: true });
   });
 
   it.each([
