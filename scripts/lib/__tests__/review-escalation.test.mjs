@@ -3287,8 +3287,30 @@ describe('exact human-original clearance', () => {
   const C = 'a'.repeat(40), H = 'b'.repeat(40);
   const original = (sha = C, body = '') => ({ id: 'IC_original', author: { login: 'chalbert' },
     body: `${body}<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: Nicolas -->` });
+  const carrierNames = ['numbering-restamp', 'cleared-from', 'human-clearance-carried'];
+  it.each(carrierNames)('a quoted %s name in an operator reason does not hide the latest clearance', async name => {
+    const { buildVerdictComment } = await import('../../review-set-label.mjs');
+    const latest = { id: 'IC_latest', author: { login: 'chalbert' },
+      body: buildVerdictComment({ to: 'clear-human', actor: 'Nicolas', headSha: H,
+        reason: `The earlier \`${name}:\` receipt was checked.\n<!-- ${name}: quoted receipt -->` }) };
+    expect(humanClearanceLapse([original(), latest], H)).toEqual({ applies: true, lapsed: false,
+      baseSha: H, baseCommentId: 'IC_latest', baseAuthor: 'chalbert', reason: null });
+  });
+  it.each(carrierNames)('a structured %s record cannot become the latest human-original clearance', name => {
+    const latest = { ...original(H, `<!-- ${name}: receipt -->\n`), id: 'IC_carrier' };
+    expect(humanClearanceLapse([original(), latest], H)).toMatchObject({ applies: true, lapsed: true,
+      baseSha: C, baseCommentId: 'IC_original' });
+  });
+  it.each(carrierNames)('an incomplete structured %s record still refuses clearance', name => {
+    const latest = { ...original(H, `<!-- ${name}: unreadable receipt\n`), id: 'IC_carrier' };
+    expect(humanClearanceLapse([original(), latest], H)).toMatchObject({ applies: true, lapsed: true,
+      baseSha: C, baseCommentId: 'IC_original' });
+  });
   it.each([
     ['empty history', [], H, false, false, null],
+    ['forged clearance', [{ ...original(), author: { login: 'outsider' } }], H, false, false, null],
+    ['missing clearance author', [{ ...original(), author: undefined }], H, false, false, null],
+    ['forged later clearance cannot replace original', [original(), { ...original(H), id: 'IC_forged', author: { login: 'outsider' } }], H, true, true, `live head ${H.slice(0, 9)} is not the human-cleared head ${C.slice(0, 9)}`],
     ['carrier without an eligible original', [original(H, '📌 restamp\n')], H, true, true, 'no human-original clearance on this thread'],
     ['head null', [original()], null, true, true, 'live head unknown'],
     ['head empty', [original()], '', true, true, 'live head unknown'],

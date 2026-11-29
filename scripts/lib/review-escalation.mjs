@@ -2120,11 +2120,13 @@ function humanClearanceStates(comments, { mechanicalCarry = resolveMechanicalCar
 
 /** A past validated clearance licenses only the latest human-original head, never a carrier's head. */
 export function humanClearanceLapse(comments, headSha) {
-  const states = humanClearanceStates(comments);
+  const states = humanClearanceStates(comments).filter(state => isTrustedMarkerAuthor(state.c));
   const applies = states.some(state => state.cleared);
   const base = states.filter(state => state.cleared && isHumanOperatorComment(state.c)
     && !state.c.body.split('\n', 1)[0].startsWith('📌 ')
-    && !/cleared-from:|human-clearance-carried:|numbering-restamp:/.test(state.c.body)).at(-1);
+    // A carrier opens a structured marker line; a name quoted in the operator's prose is not a receipt.
+    // Keep incomplete marker records excluded too: unreadable carry evidence never becomes an original.
+    && !/^[ \t]*<!--\s*(?:cleared-from|human-clearance-carried|numbering-restamp):/mi.test(state.c.body)).at(-1);
   let reason = null;
   if (applies) {
     if (!base) reason = 'no human-original clearance on this thread';

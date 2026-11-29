@@ -978,6 +978,27 @@ describe('clearance carry holes on main — production drain reader', () => {
       workflowOnly, carry: disabledCarry };
   }
   const gate = (comments, opts = {}, inputs = {}) => decideDrainReviewGate({ labels: ['review:accepted'], escalate: true, humanRequired: false, ...inputs }, options(comments, opts));
+  it.each(['numbering-restamp', 'cleared-from', 'human-clearance-carried'].flatMap(name => [
+    [name, 'keeps H cleared'], [name, 'refuses a reset to C plus plain accept'],
+  ]))('quoted %s in a clearance reason %s', async (name, scenario) => {
+    const { buildVerdictComment } = await import('../review-set-label.mjs');
+    const latest = { id: 'IC_latest', author: { login: 'chalbert' },
+      body: buildVerdictComment({ to: 'clear-human', actor: 'Nicolas', headSha: H,
+        reason: `Checked the earlier \`${name}:\` receipt.` }) };
+    const thread = [original(), latest];
+    const decide = (comments, head) => decideDrainReviewGate(
+      { labels: ['review:accepted'], escalate: true, humanRequired: false },
+      { ...options(comments, { head }), workflowEditSetting: 'on' });
+    if (scenario === 'keeps H cleared') {
+      expect(decide(thread, H)).toMatchObject({ action: 'merge' });
+      return;
+    }
+    const plainAccept = { id: 'IC_reset_accept', author: { login: 'web-everything[bot]' },
+      body: buildVerdictComment({ to: 'accepted', actor: 'agent', headSha: C }) };
+    const reset = decide([...thread, plainAccept], C);
+    expect(reset).toMatchObject({ action: 'park', applyLabel: 'review:human', humanClearanceLapsed: true });
+    expect(reset.reason).toContain(`live head ${C.slice(0, 9)} is not the human-cleared head ${H.slice(0, 9)}`);
+  });
   it.each([
     ['lapse: hole B narrow', () => [original(), comment(H)]],
     ['lapse: hole B broad accept-first', () => [original(), comment(H)], {}, { humanRequired: true }],
