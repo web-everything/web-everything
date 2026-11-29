@@ -90,7 +90,10 @@ it('base moving after resolution cannot change the snapshot; valid config makes 
   expect(classifyApprovalRequired(input, { gh })).toEqual(no); expect(gh).toHaveBeenCalledTimes(3); expect(live).toBe(HEAD);
 });
 it('timeout expiry through the real process reader returns required and stops', () => {
-  const exec = vi.fn(() => { throw fault('', '', { code: 'ETIMEDOUT' }); }); expect(classifyApprovalRequired(input, { gh: (args, opts) => readGh(args, { ...opts, exec }) })).toEqual(unknown); expect(exec).toHaveBeenCalledTimes(1); expect(exec.mock.calls[0][2].timeout).toBe(15000);
+  const fakeExec = vi.fn(() => { throw fault('', '', { code: 'ETIMEDOUT' }); });
+  expect(classifyApprovalRequired(input, { gh: (args, opts) => readGh(args, { ...opts, exec: fakeExec }) })).toEqual(unknown);
+  expect(fakeExec).toHaveBeenCalledTimes(1);
+  expect(fakeExec.mock.calls[0][2].timeout).toBe(15000);
 });
 it.each([fault('HTTP 404', '{"message":"Not Found"}', { code: 'ETIMEDOUT' }), wrapped(fault('HTTP 404', '{"message":"Not Found"}', { code: 'ENOBUFS' })), wrapped(fault('HTTP 404', '{"message":"Not Found"}', { code: 'ETIMEDOUT' }))])('timeout or incomplete process output cannot prove absence: %j', config => run({ config }, unknown, 2));
 it('a non-stringifiable compare throw never escapes the fail-closed boundary', () => {
