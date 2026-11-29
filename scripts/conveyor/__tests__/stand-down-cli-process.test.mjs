@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const roots = [];
@@ -43,7 +43,7 @@ function isolatedRun({ root, env, resolveRoot, seed, launch }) {
   return launch(seed(claimRoot));
 }
 
-function fixture({ repo, who, fail = '', sourceRoot = repoRoot, root = tempRoot() } = {}) {
+function fixture({ repo, who, fail = '', pendingImport = false, unhandledRejection = false, sourceRoot = repoRoot, root = tempRoot() } = {}) {
   const known = Object.entries(repos.CONSTELLATION_REPOS);
   const [key, meta] = known.find(([key]) => key === repos.DEFAULT_REPO_KEY);
   const [otherKey] = known.find(([other]) => other !== key);
@@ -97,7 +97,26 @@ throw new Error('unexpected fixture command: ${command}');
 `, { mode: 0o755 });
       }
       const clock = join(root, 'clock.mjs');
-      writeFileSync(clock, `const RealDate = Date;
+      let fault = '';
+      if (pendingImport) {
+        const loader = join(root, 'pending-import-loader.mjs');
+        const target = pathToFileURL(join(sourceRoot, 'scripts/conveyor/fix-dispatch-claim.mjs')).href;
+        writeFileSync(loader, `export function load(url, context, nextLoad) {
+  if (url === ${JSON.stringify(target)}) return {
+    format: 'module', shortCircuit: true,
+    source: 'console.error("fixture pending dispatch import"); await new Promise(() => {});',
+  };
+  return nextLoad(url, context);
+}\n`);
+        fault = `import { register } from 'node:module';
+register(${JSON.stringify(pathToFileURL(loader).href)}, import.meta.url);\n`;
+      }
+      if (unhandledRejection) {
+        fault += `process.once('beforeExit', () => {
+  Promise.reject(new Error('fixture unhandled rejection'));
+});\n`;
+      }
+      writeFileSync(clock, `${fault}const RealDate = Date;
 globalThis.Date = class extends RealDate {
   constructor(...args) { super(...(args.length ? args : [${JSON.stringify(now)}])); }
   static now() { return RealDate.parse(${JSON.stringify(now)}); }
@@ -105,7 +124,7 @@ globalThis.Date = class extends RealDate {
       return { claim, others, clock };
     },
     launch: ({ claim, others, clock }) => {
-      const argv = ['--unhandled-rejections=warn', '--import', clock,
+      const argv = ['--unhandled-rejections=strict', '--import', clock,
         join(sourceRoot, 'scripts/conveyor/stand-down.mjs'), String(pr),
         `--repo=${repo ?? meta.slug}`, `--who=${who ?? session}`, '--reason=needs-judgment',
         `--head=${'a'.repeat(40)}`, '--actor=fixture-agent'];
@@ -124,6 +143,7 @@ globalThis.Date = class extends RealDate {
 
 function success(result) {
   expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).not.toMatch(/UnhandledPromiseRejectionWarning|PromiseRejectionHandledWarning/);
   const lines = result.stdout.trim().split('\n');
   expect(lines).toHaveLength(1);
   return JSON.parse(lines.at(-1));
@@ -151,6 +171,27 @@ describe('real stand-down CLI module graph', () => {
 
   it('release keeps other claims', () => {
     for (const claim of released.others) retained(claim);
+  });
+
+  it('exits 13 and retains claims when the dispatch import never settles', () => {
+    const result = fixture({ pendingImport: true });
+    expect(result.stderr).toContain('fixture pending dispatch import');
+    expect(result.status, result.stderr).toBe(13);
+    expect(result.stderr).toContain('stand-down: fatal: CLI did not complete before the event loop drained');
+    expect(result.stdout).toBe('');
+    expect(verbs(result)).toEqual(['pr comment']);
+    retained(result.claim);
+    for (const claim of result.others) retained(claim);
+  });
+
+  it('treats an unexpected asynchronous rejection as fatal even after producing success output', () => {
+    const result = fixture({ unhandledRejection: true });
+    expect(result.stderr).toContain('fixture unhandled rejection');
+    expect(result.status, result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, labeled: true });
+    expect(verbs(result)).toEqual(['pr comment', 'label create', 'pr edit']);
+    expect(existsSync(result.claim.file)).toBe(false);
+    for (const claim of result.others) retained(claim);
   });
 
   it.each([

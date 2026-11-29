@@ -876,7 +876,16 @@ async function main() {
   process.stdout.write(JSON.stringify({ ok: true, pr, stoodDown: !concurrent && !loadHold && !redispatch, paused: concurrent, loadFlakeHold: loadHold || redispatch, redispatch, labeled, dispatchClaimReleased }) + '\n');
 }
 
-if (IS_CLI) main().catch(onFatal);
+if (IS_CLI) {
+  // Let this module finish evaluating so the dispatch graph can import its rules,
+  // while preserving top-level await's exit 13 if CLI work never settles.
+  const onIncomplete = () => {
+    process.stderr.write('stand-down: fatal: CLI did not complete before the event loop drained\n');
+    process.exitCode = 13;
+  };
+  process.once('beforeExit', onIncomplete);
+  main().catch(onFatal).finally(() => process.removeListener('beforeExit', onIncomplete));
+}
 
 function onFatal(error) {
   process.stderr.write(`stand-down: fatal: ${String(error?.message ?? error).split(/[\r\n]/, 1)[0]}\n`);
