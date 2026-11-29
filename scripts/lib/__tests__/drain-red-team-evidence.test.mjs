@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,50 +22,8 @@ import * as escalatedJury from '../jury-core.mjs';
 import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
 import { NOW as ESC_NOW, redTeamFixture } from '../../conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs';
 
-// Runtime policy reads use declared empty configuration in a private fixture, never checkout/host files.
-const policyFixture = vi.hoisted(() => ({ root: null, file: null, unexpected: [] }));
-vi.mock('node:fs', async original => {
-  const fs = await original();
-  return { ...fs, readFileSync(path, ...args) {
-    if (!policyFixture.root) return fs.readFileSync(path, ...args);
-    const name = String(path);
-    if (name.startsWith(policyFixture.root + '/')) return fs.readFileSync(path, ...args);
-    const configuration = name.includes('/scripts/') && name.endsWith('.json')
-      || /\/\.claude\/(?:platform-preferences|operator-overrides)\.json$/.test(name);
-    if (configuration) return fs.readFileSync(policyFixture.file, ...args);
-    policyFixture.unexpected.push(name);
-    throw Error('undeclared fixture read: ' + name);
-  } };
-});
-
-vi.mock('node:child_process', async original => {
-  const cp = await original();
-  return { ...cp, ...Object.fromEntries(['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync'].map(method =>
-    [method, (...args) => {
-      if (!policyFixture.root) return cp[method](...args);
-      policyFixture.unexpected.push(`child_process.${method}: ${String(args[0])}`);
-      throw Error('fixture forbids external processes');
-    }])) };
-});
-
 describe('#7385 red-team evidence after the owed advisory', () => {
-  beforeEach(() => {
-    policyFixture.root = mkdtempSync(join(tmpdir(), 'escalated-policy-'));
-    policyFixture.cwd = vi.spyOn(process, 'cwd').mockReturnValue(policyFixture.root);
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(ESC_NOW);
-    policyFixture.file = join(policyFixture.root, 'policy.json');
-    policyFixture.unexpected = [];
-    writeFileSync(policyFixture.file, '{}');
-  });
-  afterEach(() => {
-    const { root, unexpected } = policyFixture;
-    policyFixture.root = null;
-    policyFixture.cwd.mockRestore();
-    vi.useRealTimers();
-    rmSync(root, { recursive: true, force: true });
-    expect(unexpected).toEqual([]);
-  });
+  const policyFixture = usePolicyFixture(ESC_NOW);
 
   it.each(['accept', 'changes'])('a completed newer advisory supersedes the halted record (%s)', outcome => {
     const root = mkdtempSync(join(policyFixture.root, 'escalated-red-team-'));

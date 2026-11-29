@@ -1,10 +1,10 @@
+import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import * as holdApi from '../review-referral-hold.mjs';
 import * as coreApi from '../reconcile-core.mjs';
 import * as reviewApi from '../../operations/review-pr.mjs';
 import * as juryApi from '../../lib/jury-core.mjs';
 import { HEAD as ESC_HEAD, NOW as ESC_NOW, OLD_HEAD, REPO as ESC_REPO, SETTINGS, CAPTURED_OPTIONS,
   rawRun, advisory as renderedNote, comment as threadComment, pendingReferral, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
-import { beforeEach } from 'vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -1536,51 +1536,8 @@ describe('a ruling on an unchanged head resumes the parked run (replay of #4361)
   });
 });
 
-// Runtime policy reads use declared empty configuration in a private fixture, never checkout/host files.
-const policyFixture = vi.hoisted(() => ({ root: null, file: null, unexpected: [] }));
-vi.mock('node:fs', async original => {
-  const fs = await original();
-  return { ...fs, readFileSync(path, ...args) {
-    if (!policyFixture.root) return fs.readFileSync(path, ...args);
-    const name = String(path);
-    if (name.startsWith(policyFixture.root + '/')) return fs.readFileSync(path, ...args);
-    const configuration = name.includes('/scripts/') && name.endsWith('.json')
-      || /\/\.claude\/(?:platform-preferences|operator-overrides)\.json$/.test(name);
-    if (configuration) return fs.readFileSync(policyFixture.file, ...args);
-    policyFixture.unexpected.push(name);
-    throw Error('undeclared fixture read: ' + name);
-  } };
-});
-
-
-vi.mock('node:child_process', async original => {
-  const cp = await original();
-  return { ...cp, ...Object.fromEntries(['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync'].map(method =>
-    [method, (...args) => {
-      if (!policyFixture.root) return cp[method](...args);
-      policyFixture.unexpected.push(`child_process.${method}: ${String(args[0])}`);
-      throw Error('fixture forbids external processes');
-    }])) };
-});
-
 describe('positive human-race publication refusal (#7385)', () => {
-  beforeEach(() => {
-    policyFixture.root = mkdtempSync(join(tmpdir(), 'escalated-policy-'));
-    policyFixture.cwd = vi.spyOn(process, 'cwd').mockReturnValue(policyFixture.root);
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(ESC_NOW);
-    policyFixture.file = join(policyFixture.root, 'policy.json');
-    policyFixture.unexpected = [];
-    writeFileSync(policyFixture.file, '{}');
-  });
-  afterEach(() => {
-    const { root, unexpected } = policyFixture;
-    policyFixture.root = null;
-    policyFixture.cwd.mockRestore();
-    vi.useRealTimers();
-    rmSync(root, { recursive: true, force: true });
-    expect(unexpected).toEqual([]);
-  });
+  usePolicyFixture(ESC_NOW);
 
   const api = { hold: holdApi, core: coreApi, review: reviewApi, jury: juryApi };
   const run = options => rawRun(api, options);
@@ -1614,18 +1571,34 @@ describe('positive human-race publication refusal (#7385)', () => {
   it.each([
     ['blank id', { id: '' }], ['malformed id', { id: '../escape' }],
     ['nonfinite startedAt', { startedAt: NaN }], ['infinite startedAt', { startedAt: Infinity }],
-    ['nonfinite completedAt', { completedAt: Infinity }],
-    ['pre-wake', { startedAt: -1 }],
+    ['nonfinite completedAt', { completedAt: Infinity, incomplete: true }],
   ])('the anchor must belong to the latest post-wake attempt: %s', (_name, change) => {
     const { pr, projected } = replay();
     const row = { ...projected[0], humanRaceRecordRefused: true, ...change };
-    const held = holdApi.decideSameHeadHold(pr, [row], { repo: ESC_REPO, now: ESC_NOW,
+    const counted = { ...projected[0], id: 'review-pr-counted', humanRaceRecordRefused: false,
+      startedAt: projected[0].startedAt - 60_000, completedAt: projected[0].completedAt - 60_000 };
+    // Keep a valid counted attempt even when the candidate's start/completion cannot be counted.
+    const held = holdApi.decideSameHeadHold(pr, [counted, row], { repo: ESC_REPO, now: ESC_NOW,
       env: { WE_REVIEW_SAME_HEAD_MAX_REVIEWS: '1' } });
-    expect(held?.publicationRefused).toBeUndefined();
+    expect(held).not.toBeNull();
+    expect(held.publicationRefused).toBeUndefined();
     // Pure hold rows pin step 6 independently of whether the counter can establish a hold.
     const decision = holdApi.decideReferralHoldAutoResolve(pr, { ...pr.referralHold,
-      publicationRefused: held?.publicationRefused }, { repo: ESC_REPO, env: {}, settings: SETTINGS, cardReadable: () => false });
+      publicationRefused: held.publicationRefused }, { repo: ESC_REPO, env: {}, settings: SETTINGS, cardReadable: () => false });
     expect(decision).toMatchObject({ outcome: 'stay', why: "no referral record names the live head, and no clean advisory accept names the full live head; no run record proves the head's review was refused by the human-ceremony gate, so it resumes on a new push or an explicit re-arm" });
+  });
+
+  it('a pre-wake panel finishing after a counted post-wake panel cannot supply the anchor', () => {
+    const { pr, projected } = replay();
+    const old = projected[0];
+    const wake = old.startedAt + 60_000;
+    const counted = { ...old, id: 'review-pr-post-wake', humanRaceRecordRefused: false,
+      startedAt: wake, completedAt: old.completedAt - 1 };
+    const held = holdApi.decideSameHeadHold({ ...pr, comments: [threadComment(REARM_COMMENT_MARKER, new Date(wake).toISOString())] },
+      [old, counted], { repo: ESC_REPO, now: ESC_NOW, env: { WE_REVIEW_SAME_HEAD_MAX_REVIEWS: '1' } });
+    expect(held).not.toBeNull();
+    expect(held).toMatchObject({ count: 1, attemptsSinceWake: 1, reviewStartedAt: old.startedAt });
+    expect(held.publicationRefused).toBeUndefined();
   });
 
   it('the anchor must belong to the latest post-wake attempt: startedAt === wake is carried', () => {

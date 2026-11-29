@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { countAdvisoryComments } from '../../advisory-round-count.mjs';
+import { REARM_COMMENT_MARKER } from '../../rearm-review.mjs';
 import { sealedBreakKeys } from '../../../lib/red-team-gate.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
@@ -146,6 +147,24 @@ export function exercise(api) {
     && first.pr.referralHoldAutoResolve.why.includes('review-pr-pr7385-332540e3')
     && first.pr.referralHoldAutoResolve.why.includes('an operator re-arm runs the one owed advisory'),
   'tick 1 must stay paused and name the refused run and operator re-arm');
+  const rearm = comment(REARM_COMMENT_MARKER, '2026-11-26T21:59:59Z');
+  const rearmed = scenario(api, { ...CAPTURED_OPTIONS, comments: [...first.pr.comments, rearm] });
+  check(rearmed.pr.referralHold == null && rearmed.plan.dispatch.length === 1
+    && rearmed.plan.dispatch[0].kind === 'review' && rearmed.plan.dispatch[0].prNumber === 7385,
+  'operator re-arm must dispatch exactly one owed advisory on the unchanged head');
+  const published = scenario(api, { ...CAPTURED_OPTIONS,
+    runs: [rawRun(api), rawRun(api, { id: 'review-pr-owed-advisory', second: true })],
+    comments: [...first.pr.comments, rearm, advisory(api)],
+    change: { ...CAPTURED_OPTIONS.change, labels: [...CAPTURED_OPTIONS.change.labels, 'advisory:accepted'] } });
+  check(published.plan.dispatch.length === 0, 'publication after the operator re-arm must prevent another advisory dispatch');
+  const old = first.projected[0], wake = old.startedAt + 60_000;
+  const counted = { ...old, id: 'review-pr-post-wake', humanRaceRecordRefused: false,
+    startedAt: wake, completedAt: old.completedAt - 1 };
+  const held = api.hold.decideSameHeadHold({ ...first.pr,
+    comments: [comment(REARM_COMMENT_MARKER, new Date(wake).toISOString())] }, [old, counted],
+  { repo: REPO, now: NOW, env: { WE_REVIEW_SAME_HEAD_MAX_REVIEWS: '1' } });
+  check(held !== null && held.count === 1 && held.reviewStartedAt === old.startedAt
+    && held.publicationRefused === undefined, 'a late pre-wake panel cannot anchor an established post-wake hold');
   for (const outcome of ['accept', 'changes', 'pending-referral']) {
     const notes = [advisory(api, outcome), ...(outcome === 'pending-referral' ? [pendingReferral(api)] : [])];
     for (const partial of [false, true]) {
@@ -175,25 +194,27 @@ const CHILD = `
 import fs from 'node:fs';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 const [sourceRoot, fixtureRoot, clock] = process.argv.slice(1);
+const dependencyRoot = fs.realpathSync(join(sourceRoot, 'node_modules'));
+const { policyReadKind, PROCESS_METHODS } = await import(pathToFileURL(join(sourceRoot, 'scripts/conveyor/soak/policy-isolation.mjs')).href);
 const read = fs.readFileSync;
 const unexpected = [];
 fs.readFileSync = (path, ...args) => {
-  const name = String(path);
+  const name = path instanceof URL ? fileURLToPath(path) : String(path);
   if (name.startsWith(fixtureRoot + '/')) return read(path, ...args);
-  // Native CommonJS loading uses this public fs entry point (ESM loading does not). Permit executable
-  // module bytes only; policy/state JSON and host data still have no access to the checkout.
-  if (name.startsWith(sourceRoot + '/') && /\\.(?:cjs|js)$/.test(name)) return read(path, ...args);
-  // markdown-it's CommonJS module loads these immutable parser tables as part of its source.
-  if (['entities.json', 'xml.json'].some(file => name === join(sourceRoot, 'node_modules/markdown-it/node_modules/entities/lib/maps', file))) return read(path, ...args);
-  if (name.includes('/scripts/') && name.endsWith('.json')
-    || /\\/\\.claude\\/(?:platform-preferences|operator-overrides)\\.json$/.test(name)) return read(join(fixtureRoot, 'policy.json'), ...args);
+  // Native CommonJS loading uses this public fs entry point (ESM loading does not).
+  if (name.startsWith(sourceRoot + '/') && /\\.(?:mjs|cjs|js)$/.test(name)) return read(path, ...args);
+  // Dependencies load immutable parser tables and schemas too; resolve symlinked node_modules in red-green copies.
+  if (name.startsWith(dependencyRoot + '/') && /\\.(?:cjs|js|json)$/.test(name)) return read(path, ...args);
+  const kind = policyReadKind(path, sourceRoot);
+  if (kind === 'source') return read(path, ...args);
+  if (kind === 'configuration') return read(join(fixtureRoot, 'policy.json'), ...args);
   unexpected.push('undeclared read: ' + name);
   throw Error(unexpected.at(-1));
 };
-for (const method of ['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync']) cp[method] = (...args) => {
+for (const method of PROCESS_METHODS) cp[method] = (...args) => {
   unexpected.push('external process: ' + String(args[0]));
   throw Error(unexpected.at(-1));
 };

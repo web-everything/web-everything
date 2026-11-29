@@ -1,16 +1,15 @@
+import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { parseAdvisories, latestAdvisory, planAdvisoryRepairLabels } from '../../lib/advisory-labels.mjs';
 import { buildReviewedShaMarker, CONVERTED_ADVISORY_NOTE_MARKER } from '../../lib/review-escalation.mjs';
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
+import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
 import { isReviewVerdictComment, verdictJudged, reviewedHeadsOf, BOUNCE_PREFIX } from '../mechanical-round-cap.mjs';
 import * as holdApi from '../review-referral-hold.mjs';
 import * as coreApi from '../reconcile-core.mjs';
 import * as reviewApi from '../../operations/review-pr.mjs';
 import * as juryApi from '../../lib/jury-core.mjs';
 import { HEAD as ESC_HEAD, NOW as ESC_NOW, OLD_HEAD, REPO as ESC_REPO, SETTINGS, CAPTURED_OPTIONS,
-  rawRun, advisory as renderedNote, comment as threadComment, pendingReferral, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { beforeEach } from 'vitest';
+  rawRun, advisory as renderedNote, comment as threadComment, pendingReferral, redTeamThread, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
 /**
  * stale-hold-resume (live 2026-10-21) — #5773, #5775 and #5800 sat "review paused: head … was already reviewed 1
  * time(s); it resumes on a new push or an explicit re-arm" although every referral finding on the live head already
@@ -733,51 +732,8 @@ describe('policy: referralHoldAutoResolve is a setting (value and source logged)
   });
 });
 
-// Runtime policy reads use declared empty configuration in a private fixture, never checkout/host files.
-const policyFixture = vi.hoisted(() => ({ root: null, file: null, unexpected: [] }));
-vi.mock('node:fs', async original => {
-  const fs = await original();
-  return { ...fs, readFileSync(path, ...args) {
-    if (!policyFixture.root) return fs.readFileSync(path, ...args);
-    const name = String(path);
-    if (name.startsWith(policyFixture.root + '/')) return fs.readFileSync(path, ...args);
-    const configuration = name.includes('/scripts/') && name.endsWith('.json')
-      || /\/\.claude\/(?:platform-preferences|operator-overrides)\.json$/.test(name);
-    if (configuration) return fs.readFileSync(policyFixture.file, ...args);
-    policyFixture.unexpected.push(name);
-    throw Error('undeclared fixture read: ' + name);
-  } };
-});
-
-
-vi.mock('node:child_process', async original => {
-  const cp = await original();
-  return { ...cp, ...Object.fromEntries(['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync'].map(method =>
-    [method, (...args) => {
-      if (!policyFixture.root) return cp[method](...args);
-      policyFixture.unexpected.push(`child_process.${method}: ${String(args[0])}`);
-      throw Error('fixture forbids external processes');
-    }])) };
-});
-
 describe('positive human-race publication refusal (#7385)', () => {
-  beforeEach(() => {
-    policyFixture.root = mkdtempSync(join(tmpdir(), 'escalated-policy-'));
-    policyFixture.cwd = vi.spyOn(process, 'cwd').mockReturnValue(policyFixture.root);
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(ESC_NOW);
-    policyFixture.file = join(policyFixture.root, 'policy.json');
-    policyFixture.unexpected = [];
-    writeFileSync(policyFixture.file, '{}');
-  });
-  afterEach(() => {
-    const { root, unexpected } = policyFixture;
-    policyFixture.root = null;
-    policyFixture.cwd.mockRestore();
-    vi.useRealTimers();
-    rmSync(root, { recursive: true, force: true });
-    expect(unexpected).toEqual([]);
-  });
+  usePolicyFixture(ESC_NOW);
 
   const api = { hold: holdApi, core: coreApi, review: reviewApi, jury: juryApi };
   const run = options => rawRun(api, options);
@@ -813,6 +769,30 @@ describe('positive human-race publication refusal (#7385)', () => {
     expect(plan.dispatch).toEqual([]);
     expect(plan.refusals).toContainEqual(expect.objectContaining({ kind: 'review-referrals-pending',
       referralHoldAutoResolve: { outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic } }));
+  });
+
+  it('operator re-arm dispatches exactly one owed advisory after human-race refusal', () => {
+    const comments = [oldNote(), ...redTeamThread()];
+    const paused = replay({ ...CAPTURED_OPTIONS, comments });
+    expect(paused.pr.referralHold).not.toBeNull();
+    expect(paused.plan.dispatch).toEqual([]);
+
+    const rearm = threadComment(REARM_COMMENT_MARKER, '2026-11-26T21:59:59Z');
+    const rearmed = replay({ ...CAPTURED_OPTIONS, comments: [...comments, rearm] });
+    expect(rearmed.pr.headRefOid).toBe(ESC_HEAD);
+    expect(rearmed.pr.referralHold).toBeNull();
+    expect(rearmed.plan.dispatch).toHaveLength(1);
+    expect(rearmed.plan.dispatch[0]).toMatchObject({ kind: 'review', prNumber: 7385, headRefOid: ESC_HEAD });
+
+    // Complete that dispatched review on the same head; publication consumes the re-arm.
+    const published = replay({ ...CAPTURED_OPTIONS,
+      runs: [run(), run({ id: 'review-pr-owed-advisory', second: true })],
+      comments: [...comments, rearm, note()],
+      change: { ...CAPTURED_OPTIONS.change, labels: [...CAPTURED_OPTIONS.change.labels, 'advisory:accepted'] } });
+    expect(parseAdvisories(published.pr.comments).filter(row => row.head === ESC_HEAD)).toHaveLength(1);
+    expect(published.plan.dispatch).toEqual([]);
+    expect(replay({ ...CAPTURED_OPTIONS, runs: [run(), run({ id: 'review-pr-owed-advisory', second: true })],
+      comments: published.pr.comments, change: { labels: ['review:human', 'advisory:accepted'] } }).plan.dispatch).toEqual([]);
   });
 
   it.each(['accept', 'changes', 'pending-referral'])('after the advisory run the head is never re-reviewed: %s', outcome => {
