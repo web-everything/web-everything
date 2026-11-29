@@ -18,4 +18,11 @@ Missing target probe scripts fail preflight even with `--gate=none`. Warn record
 failure and continues; enforce starts neither the builder nor its gate. The probe has
 its own transcript and final-message file, preserving the builder thread through repairs.
 
-The launcher suites requiring `ps` were verified outside the sandbox (429/429, 2026-11-28 18:13 ET), as recorded in the finish-round handoff.
+Inject `ps` output in both the test process and detached CLI preloads. Keep PID identity
+fixtures stable across launcher and waiter processes; process-table permissions must not
+decide test outcomes. Resolve subprocess imports from `import.meta.url`, including inline
+Node programs, so a temporary runner cwd cannot change the module being exercised.
+
+Successful preflight transports include one identified command completion and a terminal
+`turn.completed`. A failed probe uses command status `failed` and exit 1 inside a successful
+worker turn; a worker transport failure is separate evidence and must remain a rejection.

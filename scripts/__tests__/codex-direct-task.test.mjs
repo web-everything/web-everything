@@ -11,7 +11,8 @@ import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, statSync, symlinkSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import cp, { execFileSync, spawn, spawnSync as nativeSpawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +55,37 @@ import {
 } from '../codex-direct-task.mjs';
 
 const CODEX_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../codex-direct-task.mjs');
+
+// Default-path tests exercise the ps adapter against fixture evidence, never the host table.
+let pidProbe;
+beforeEach(() => {
+  const original = cp.execFileSync;
+  pidProbe = vi.spyOn(cp, 'execFileSync').mockImplementation((bin, args, ...rest) => bin === 'ps'
+    ? args.includes('lstart=') ? 'Fri Oct 23 20:10:13 2026' : 'S'
+    : original(bin, args, ...rest));
+  syncBuiltinESMExports();
+});
+afterEach(() => {
+  pidProbe.mockRestore();
+  syncBuiltinESMExports();
+});
+
+function spawnSync(bin, args, options) {
+  const jobsDir = options?.env?.CODEX_JOBS_DIR;
+  if (bin !== process.execPath || !jobsDir) return nativeSpawnSync(bin, args, options);
+  const preload = join(jobsDir, 'pid-fixture-preload.mjs');
+  writeFileSync(preload, `
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const exec = cp.execFileSync;
+    cp.execFileSync = (bin, args, ...rest) => bin === 'ps'
+      ? args.includes('lstart=') ? 'Fri Oct 23 20:10:13 2026' : 'S'
+      : exec(bin, args, ...rest);
+    syncBuiltinESMExports();
+  `);
+  return nativeSpawnSync(bin, args, { ...options, env: { ...options.env,
+    NODE_OPTIONS: `${options.env.NODE_OPTIONS ?? ''} --import=${preload}` } });
+}
 
 // Historical orchestration fixtures isolate the new independently tested self-review.
 beforeEach(() => vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'false'));
@@ -1215,7 +1247,12 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
       // Its parent exited, so a Linux subreaper (Forge's runner supervisor) may hold the killed straggler as an
       // unreaped zombie, where kill(pid, 0) still succeeds. Dead means gone or zombie; unreadable is not dead.
       const { pidIdentity } = await import('../lib/pid-alive.mjs');
-      expect(pidIdentity(pid)).toMatchObject({ alive: false });
+      expect(pidIdentity(pid, { exec: () => {
+        // Probe only the fixture child. ESRCH proves absence without reading the host table.
+        try { process.kill(pid, 0); }
+        catch (error) { if (error.code === 'ESRCH') return ''; throw error; }
+        return 'S Fri Oct 23 20:10:13 2026 fixture-straggler';
+      } })).toMatchObject({ alive: false });
     } finally {
       try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* already gone */ }
       rmSync(dir, { recursive: true, force: true });
@@ -2647,7 +2684,7 @@ describe('detached jobs', () => {
       syncBuiltinESMExports();
       // Install before import so captured defaults (including jobFs) are guarded,
       // but allow the module loader's startup IO until the wait actually begins.
-      const { waitForJob } = await import('./scripts/codex-direct-task.mjs');
+      const { waitForJob } = await import(${JSON.stringify(new URL('../codex-direct-task.mjs', import.meta.url).href)});
       waiting = true;
       const result = await waitForJob({ jobId: 'no-sync', jobsDir: process.env.CODEX_JOBS_DIR,
         maxMs: ${maxMs}, isAlive: () => false });
@@ -2903,6 +2940,8 @@ describe('detached jobs', () => {
         if (${JSON.stringify(install)} === 'ci') writeFileSync(join(dest, 'package-lock.json'), '{}');
       };
       cp.execFileSync = (bin, args, options) => {
+        // The launcher captures identity through ps; never consult the host process table.
+        if (bin === 'ps') return args.includes('lstart=') ? 'Fri Oct 23 20:10:13 2026' : 'S';
         if (bin === 'git' && args[0] === 'clone') seedClone(args.at(-1));
         if (bin === 'npm') return execFileSync(process.execPath,
           ['-e', installScript], options);
@@ -2947,6 +2986,8 @@ describe('detached jobs', () => {
       expect(job.pidStart).toEqual(expect.any(String));
       expect(job.pidStart.length).toBeGreaterThan(0);
       const outcome = await waitForJob({ jobId: job.id, jobsDir, maxMs: 10000,
+        // This case verifies the worker's persisted completion, not process liveness.
+        isAlive: () => true,
       });
       expect(outcome, JSON.stringify(outcome) + readFileSync(join(jobsDir, `${job.id}.stderr.log`), 'utf8')).toMatchObject({
         status: runCode === 0 ? 'done' : 'failed', exitCode: runCode, code: runCode,
@@ -3013,6 +3054,7 @@ describe('detached jobs', () => {
         };
         const slow = ${JSON.stringify(phase)};
         cp.execFileSync = (bin, args, options) => {
+          if (bin === 'ps') return args.includes('lstart=') ? 'Fri Oct 23 20:10:13 2026' : 'S';
           if (bin === 'npm') return execFileSync(process.execPath, [${JSON.stringify(worker)}], options);
           if (bin === 'git' && args[0] === 'clone') {
             seedClone(args.at(-1));
@@ -3100,7 +3142,9 @@ describe('detached jobs', () => {
         import { join } from 'node:path';
         const { spawn, execFileSync } = cp;
         const isGate = bin => bin === 'npm' || bin === 'node';
-        cp.execFileSync = (bin, args, options) => isGate(bin)
+        cp.execFileSync = (bin, args, options) => bin === 'ps'
+          ? args.includes('lstart=') ? 'Fri Oct 23 20:10:13 2026' : 'S'
+          : isGate(bin)
           ? execFileSync(process.execPath, [${JSON.stringify(worker)}], options)
           : args.includes('--absolute-git-dir') ? join(process.env.CODEX_JOBS_DIR, 'metadata')
             : args.includes('rev-parse') ? 'sha' : '';

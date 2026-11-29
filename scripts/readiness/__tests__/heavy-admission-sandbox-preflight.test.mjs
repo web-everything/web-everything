@@ -142,9 +142,11 @@ describe('launcher sandbox boundary', () => {
         if (preflight && spawnError && errorEvent) { child.emit('error', spawnError); return; }
         if (preflight) {
           expect(prompt).toContain('node scripts/readiness/heavy-admission.mjs sandbox-preflight');
-          const item = { type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(success(root)) + '\n' };
-          const transport = { events: [{ type: 'item.completed', item }], code: 0 };
+          const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(success(root)) + '\n' };
+          const transport = { events: [{ type: 'item.completed', item }, { type: 'turn.completed' }], code: 0 };
           change?.(transport, probes);
+          // A failed probe command is valid evidence even when the worker completes its turn.
+          if (item.exit_code === 1) { item.status = 'failed'; transport.code = 0; }
           child.stdout.emit('data', Buffer.from(transport.raw ?? transport.events.map(e => JSON.stringify(e)).join('\n') + '\n'));
           if (!holdOpen) child.emit('close', transport.code);
         } else {

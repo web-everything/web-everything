@@ -1179,7 +1179,8 @@ export function validateSandboxPreflight(run, root) {
   const evidence = check => fail('evidence', 'unclassified', `Preflight ${check} check failed`);
   if (run.timedOut) fail('worker', 'ETIMEDOUT', 'Preflight timeout check failed');
   let events;
-  try { events = run.stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); } catch { evidence('JSONL'); }
+  try { events = run.stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); }
+  catch { fail('evidence', 'unclassified', `Preflight JSONL check failed: ${JSON.stringify(typeof run.stdout === 'string' ? run.stdout.slice(0, 1000) : null)}`); }
   if (events.some(e => !e || typeof e !== 'object' || typeof e.type !== 'string' || ['turn.failed', 'turn.interrupted', 'error'].includes(e.type))) evidence('event envelope');
   if (events.filter(e => e.type === 'turn.completed').length !== 1 || events.at(-1)?.type !== 'turn.completed') evidence('turn completion');
   const allowedCommands = [SANDBOX_PREFLIGHT_COMMAND, `/bin/zsh -lc '${SANDBOX_PREFLIGHT_COMMAND}'`];
