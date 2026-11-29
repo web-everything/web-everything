@@ -1,8 +1,8 @@
 import { runGhSync } from '../gh-throttle.mjs';
-import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
+import { redTeamForHead, redTeamMarker, redTeamGateMarker, liveResultGateState } from '../red-team-gate.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
 import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
-import { writeJsonAtomic } from '../atomic-json-file.mjs';
+import { withFileLock, writeJsonAtomic } from '../atomic-json-file.mjs';
 import { latestAcceptRecord } from '../accept-carry-forward.mjs';
 import { proveCardOnlyHeadMove } from '../card-only-head-move.mjs';
 import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
@@ -20,11 +20,13 @@ import { publishRedTeamCheckFromLive, evaluateRedTeamCheckFact, clearLivePublica
 import { newRunRecord, writeRun } from '../../operations/run-store.mjs';
 import { RESUME_MAX_ATTEMPTS, refusedReferralsAreRuled, reviewRunEvidence } from '../../conveyor/review-referral-hold.mjs';
 import { buildOperatorRulingComment, mandatoryReferralReviewer, normalizeFinding, referralFindingKey, renderReferralRecord } from '../jury-core.mjs';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { URL as NodeURL } from 'node:url';
 import { tmpdir } from 'node:os';
 
+import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
 import { createRedTeamDispatchQueue, runWithRedTeamQueue } from '../red-team-dispatch-queue.mjs';
 import { A as chainA, C as chainC, D as chainD, accepted as chainAccept, trusted as chainTrusted,
   note as machineNote, recovered as retryRecovered, chain } from './fixtures/accepted-never-started.mjs';
@@ -3257,3 +3259,324 @@ it('a recovered result check settles the next pass without a recovery seat', () 
   expect(o.publishCheck).toHaveBeenCalledTimes(1);
   expect(o.dispatch).not.toHaveBeenCalled();
 });
+
+
+// Inline #7604 regression shape from the prep: a capped break, then a drain restamp with no new review or human clearance.
+// Inline data only; every reader, process probe, clock and path below belongs to the fixture.
+const cappedPr = 7604, cappedR = '8be4a616' + '1'.repeat(32), cappedH = 'f96105c0' + '2'.repeat(32);
+function cappedThread() {
+  const trusted = (body, at) => ({ body, author: { login: 'web-everything' }, createdAt: at });
+  return [
+    trusted(`✅ review — accepted\n<!-- reviewed-sha: ${cappedR} -->`, '2026-11-29T09:00:00.000Z'),
+    trusted(renderRedTeamComment({ pr: cappedPr, rev: cappedR, provider: 'codex', model: 'fixture',
+      recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ summary: 'pending fix brief',
+        category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }] }), '2026-11-29T09:01:00.000Z'),
+    trusted(redTeamGateMarker(cappedPr, cappedR, 'round-cap'), '2026-11-29T09:02:00.000Z'),
+    trusted(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${cappedH} -->`, '2026-11-29T09:55:00.000Z'),
+  ];
+}
+function cappedFixture() {
+  const root = mkdtempSync(join(process.env.TMPDIR, 'capped-move-'));
+  const env = { WE_SHARED_RUNS_DIR: join(root, 'runs') };
+  const ledger = join(redTeamStatusDir(env), 'capped-move', `${encodeURIComponent(repo)}-${cappedPr}.json`);
+  expect(ledger.startsWith(root + '/')).toBe(true);
+  const raw = { number: cappedPr, headRefOid: cappedH, comments: cappedThread(), reviews: [],
+    labels: ['ready-to-merge', 'review:accepted', 'review-round:3', 'status:sent-back-red-team', 'red-team:blocked'] };
+  const evidence = { inFlight: false, queued: false, recorded: false, seatRecorded: false };
+  const options = runFixture({ env, cwd: root, rawPrs: [raw],
+    plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: cappedPr, headSha: cappedH }] },
+    now: () => Date.parse('2026-11-29T10:00:00.000Z'),
+    provider: { readPrState: () => raw }, readComments: () => raw.comments, readCompleteReviews: () => raw.reviews,
+    readEvidence: () => evidence, readStatus: () => null, readSeal: () => null, readCarry: () => null,
+    recoveryProbe: { host: 'fixture', namespace: 'fixture', isAlive: () => false, readPidStart: () => 'fixture' },
+    readWitness: null, readReviewRuns: () => [], readCarriedCheck: () => false, readCheckFact: null,
+    headNeverReviewed: () => false, proveMove: () => ({ ok: false }), readHeadFiles: () => ({ ok: false }),
+    cappedMoveIo: { claim: (path, fn) => withFileLock(`${path}.retry-claim`, fn, { timeoutMs: 0,
+      holderText: 'fixture', probeHolderLiveness: () => 'alive' }) },
+    escalate: vi.fn(), settle: vi.fn(), publishCheck: vi.fn(), syncLabels: vi.fn(), log: vi.fn() });
+  const saved = () => ({ v: 1, repo, pr: cappedPr, heads: [{ head: cappedH, at: '2026-11-29T10:00:00.000Z' }] });
+  const seed = (data = saved()) => { mkdirSync(join(redTeamStatusDir(env), 'capped-move'), { recursive: true }); writeFileSync(ledger, JSON.stringify(data)); };
+  return { root, env, ledger, raw, evidence, options, saved, seed,
+    tick: () => runRedTeamOnSkip(options), close: () => rmSync(root, { recursive: true, force: true }) };
+}
+function withCapped(fn) { const f = cappedFixture(); try { return fn(f); } finally { f.close(); } }
+function expectCappedHeld(f) {
+  const row = f.tick().rows[0];
+  expect(row.action).toBe('skip');
+  expect(f.options.dispatch).not.toHaveBeenCalled();
+  expect(f.options.settle).not.toHaveBeenCalled();
+  expect(f.options.publishCheck).not.toHaveBeenCalled();
+  expect(f.options.syncLabels).not.toHaveBeenCalled();
+  return row;
+}
+describe('fresh full review after a capped head move', () => {
+  it('capped break, drain restamp to a new head: one fresh full review despite red-team:blocked', () => withCapped(f => {
+    expect(numbering.strandedNumberingRecords(f.raw.comments, [])).toEqual([]);
+    expect(liveResultGateState(f.raw.comments, cappedPr, cappedR).result.findings[0].confirmed).toBe(true);
+    expect(f.tick().rows[0]).toMatchObject({ action: 'review', cappedMove: true, head: cappedH });
+    expect(f.options.dispatch).toHaveBeenCalledTimes(1);
+    expect(f.options.dispatch).toHaveBeenCalledWith({ pr: cappedPr, repo, expectedHead: cappedH });
+    expect(JSON.parse(readFileSync(f.ledger, 'utf8'))).toEqual(f.saved());
+    f.options.lastDispatch.clear(); f.options.dispatch.mockClear();
+    expectCappedHeld(f);
+    expect(f.options.escalate).toHaveBeenCalled();
+  }));
+  it('absent capped-move directory: first claim dispatches once', () => withCapped(f => {
+    expect(existsSync(join(redTeamStatusDir(f.env), 'capped-move'))).toBe(false);
+    f.tick(); expect(f.options.dispatch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(f.ledger, 'utf8')).heads).toHaveLength(1);
+  }));
+  it.each(['card-queued', 'sent-back', 'untrusted cap', 'reopened', 'live result', 'review:changes', 'review:human',
+    'review:pending', 'red-team:pending', 'malformed label', 'review-status:unknown', 'formal hold', 'malformed reviews', 'unreadable reviews', 'disabled', 'later verdict', 'stranded numbering'])
+  ('retains the existing hold without writing a ledger: %s', kind => withCapped(f => {
+    if (['card-queued', 'sent-back'].includes(kind)) f.raw.comments[2].body = redTeamGateMarker(cappedPr, cappedR, kind);
+    if (kind === 'untrusted cap') f.raw.comments[2].author.login = 'outsider';
+    if (kind === 'reopened') f.raw.comments.push({ author: { login: 'chalbert' }, id: 'grant',
+      createdAt: '2026-11-29T10:01:00.000Z', body: buildRoundExtensionComment({ repo, pr: cappedPr, by: 1, actor: 'chalbert', channel: 'fixture', reason: 'one more round', at: '2026-11-29T10:01:00.000Z' }) });
+    if (kind === 'live result') f.raw.comments.push({ ...f.raw.comments[1], body: f.raw.comments[1].body.replace(cappedR, cappedH) });
+    if (kind.startsWith('review:') || kind.startsWith('review-status:') || kind === 'red-team:pending') f.raw.labels.push(kind);
+    if (kind === 'malformed label') f.raw.labels.push(null);
+    if (kind === 'formal hold') f.raw.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'human' } }];
+    if (kind === 'unreadable reviews') f.raw.reviews = null;
+    if (kind === 'malformed reviews') f.raw.reviews = [{ state: 'UNKNOWN', author: { login: 'human' }, submittedAt: '2026-11-29T10:00:00.000Z' }];
+    if (kind === 'disabled') f.options.setting = { ...f.options.setting, enabled: false };
+    if (kind === 'later verdict') f.raw.comments.push({ body: '🔁 review — changes requested', author: { login: 'web-everything' } });
+    if (kind === 'stranded numbering') f.raw.comments[3].body += `\n<!-- numbering-restamp: from=${'d'.repeat(40)} to=${cappedH} -->`;
+    expectCappedHeld(f); expect(existsSync(f.ledger)).toBe(false);
+  }));
+  it('dryRun leaves the capped-move directory missing', () => withCapped(f => {
+    f.options.dryRun = true; expectCappedHeld(f);
+    expect(existsSync(join(redTeamStatusDir(f.env), 'capped-move'))).toBe(false);
+  }));
+  it.each(['head', 'label'])('%s changes before the claim: no write or dispatch', kind => withCapped(f => {
+    f.options.provider.readPrState = () => ({ ...f.raw,
+      ...(kind === 'head' ? { headRefOid: 'c'.repeat(40) } : { labels: [...f.raw.labels, 'review:human'] }) });
+    expectCappedHeld(f); expect(existsSync(f.ledger)).toBe(false);
+  }));
+  const invalidLedgers = [null, [], 'text', {}, { v: 2 }, { repo: undefined }, { repo: 'other/repo' },
+    { pr: undefined }, ...[0, -1, 1.5, '7604', 1].map(pr => ({ pr })),
+    { heads: undefined }, { heads: null }, { heads: {} }, { heads: [null] },
+    ...[{ head: cappedH.toUpperCase() }, { head: cappedH.slice(1) }, { head: cappedH + '\n' }, { head: 'z'.repeat(40) },
+      { at: undefined }, { at: 1 }, { at: '2026-11-29T10:00:00Z' }, { at: '2026-02-30T00:00:00.000Z' },
+      { at: '2026-11-29T10:00:00.000+00:00' }, { extra: true }].map(entry => ({ entry })), { extra: true }];
+  it.each(invalidLedgers.map((value, i) => [i, value]))('malformed ledger refuses, bytes unchanged (%i)', (_i, value) => withCapped(f => {
+    let data = value;
+    if (value && !Array.isArray(value) && typeof value === 'object' && Object.keys(value).length) {
+      const valid = { ...f.saved(), heads: [{ head: 'e'.repeat(40), at: '2026-11-28T10:00:00.000Z' }] };
+      data = { ...valid, ...value };
+      if ('entry' in value) { data = valid; data.heads = [{ ...valid.heads[0], ...value.entry }]; }
+    }
+    f.seed(data); const bytes = readFileSync(f.ledger, 'utf8');
+    expectCappedHeld(f); expect(readFileSync(f.ledger, 'utf8')).toBe(bytes);
+    expect(f.options.escalate).toHaveBeenCalled();
+  }));
+  it.each(['missing v', 'invalid JSON', 'duplicate head', 'directory', 'EACCES', 'busy lock', 'write throws'])
+  ('claim refuses %s without dispatch', kind => withCapped(f => {
+    f.seed({ ...f.saved(), heads: [] });
+    if (kind === 'missing v') { const data = { ...f.saved(), heads: [] }; delete data.v; f.seed(data); }
+    if (kind === 'invalid JSON') writeFileSync(f.ledger, '{');
+    if (kind === 'duplicate head') { const data = f.saved(); data.heads[0].head = 'e'.repeat(40); data.heads.push(data.heads[0]); f.seed(data); }
+    if (kind === 'directory') { rmSync(f.ledger); mkdirSync(f.ledger); }
+    if (kind === 'EACCES') f.options.cappedMoveIo.readFile = () => { throw Object.assign(Error('denied'), { code: 'EACCES' }); };
+    if (kind === 'busy lock') writeFileSync(`${f.ledger}.retry-claim`, 'fixture');
+    if (kind === 'write throws') f.options.cappedMoveIo.writeJson = () => { throw Error('disk full'); };
+    expectCappedHeld(f); expect(f.options.escalate).toHaveBeenCalled();
+  }));
+  it.each(['live-job', 'lane-cooloff', 'pre-start refusal'])('%s refunds only its own entry', kind => withCapped(f => {
+    const other = { head: 'e'.repeat(40), at: '2026-11-28T10:00:00.000Z' };
+    f.seed({ ...f.saved(), heads: [other] });
+    f.options.dispatch = vi.fn(() => { if (kind === 'pre-start refusal') throw new PreStartDispatchRefusalError('refused'); return { skipped: kind }; });
+    f.tick(); expect(f.options.dispatch).toHaveBeenCalledOnce();
+    expect(JSON.parse(readFileSync(f.ledger, 'utf8')).heads).toEqual([other]);
+  }));
+  it.each(['refund fails', 'unknown start', 'child later refuses', 'unknown result'])('%s keeps the head spent', kind => withCapped(f => {
+    let writes = 0;
+    if (kind === 'refund fails') f.options.cappedMoveIo.writeJson = (...args) => { if (++writes === 2) throw Error('refund disk full'); return writeJsonAtomic(...args); };
+    f.options.dispatch = vi.fn(() => {
+      if (kind === 'refund fails') return { skipped: 'lane-cooloff' };
+      if (kind === 'unknown start') throw Error('spawn status unknown');
+      if (kind === 'unknown result') return {};
+      return { jobPid: 42, outcome: 'refused-head-moved' };
+    });
+    f.tick(); expect(JSON.parse(readFileSync(f.ledger, 'utf8')).heads).toHaveLength(1);
+  }));
+  function owed(f) {
+    f.raw.labels = ['review:accepted', 'red-team:blocked'];
+    f.raw.comments = [];
+    f.evidence.loopPayload = { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: cappedH } } } };
+    // Recovery paths without an acceptance label reach the fresh-seat decision directly.
+    f.raw.labels = ['red-team:blocked'];
+  }
+  it('spent capped-move head: failed-seat retry refused', () => withCapped(f => {
+    f.seed(); owed(f);
+    const status = { status: 'finished', head: cappedH, completedAt: '2026-11-29T09:00:00.000Z', result: { status: 'failed' } };
+    Object.assign(f.evidence, { status, recorded: true, seatRecorded: true, completedRecorded: false, failedSeatCount: 1 });
+    f.options.readStatus = () => status;
+    expect(expectCappedHeld(f).escalate).toBe(true);
+  }));
+  it.each(['no status', 'placeholder', 'policy settlement'])('spent capped-move head: later fresh-dispatch paths refused (%s)', kind => withCapped(f => {
+    f.seed(); owed(f);
+    if (kind === 'placeholder') { const status = { status: 'finished', head: cappedH, completedAt: null, result: null }; f.options.readStatus = () => status; f.evidence.status = { ...status, status: 'queued' }; }
+    if (kind === 'policy settlement') { const status = { status: 'finished', head: cappedH, skipCardOnly: true, result: { status: 'skipped', policy: 'card-only' }, loopPayload: f.evidence.loopPayload }; status.loopPayload.findings.read.netChangedFiles = ['backlog/1.md']; status.loopPayload.findings.read.diffText = 'diff --git a/backlog/1.md b/backlog/1.md\n'; f.options.readStatus = () => status; f.evidence.status = status; }
+    expect(expectCappedHeld(f).escalate).toBe(true);
+  }));
+});
+
+
+it.each(['fresh', 'resume', 'unreadable-ledger fresh'])('spent capped-move head: dead-owner %s recovery refuses only fresh work', mode => withCapped(f => {
+  f.seed();
+  const loopPayload = { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: cappedH } } } };
+  const witness = { head: cappedH, newest: loopPayload, statusAt: f.options.now() - 1000,
+    seats: mode === 'resume' ? [{ status: 'ok', seatStatus: 'ok' }] : [],
+    rawWriter: { sha256: 'writer', parsed: { status: 'running', host: 'fixture', pidNamespace: 'fixture', pid: 123, pidStart: 'fixture' } },
+    evidenceSha256: 'evidence', markers: {} };
+  if (mode === 'unreadable-ledger fresh') writeFileSync(f.ledger, '{');
+  f.options.readWitness = () => witness;
+  f.options.abandon = vi.fn(() => ({ ok: true }));
+  const row = f.tick().rows[0];
+  if (mode !== 'resume') {
+    expect(row).toMatchObject({ action: 'skip', why: 'capped-move head already started; no fresh re-run', escalate: true });
+    expect(f.options.dispatch).not.toHaveBeenCalled(); expect(f.options.abandon).not.toHaveBeenCalled();
+  } else {
+    expect(row).toMatchObject({ action: 'dispatch', mode: 'resume' });
+    expect(f.options.dispatch).toHaveBeenCalledWith({ pr: cappedPr, repo, expectedHead: cappedH, redTeamOnly: true, redTeamMode: 'resume' });
+  }
+}));
+it('spent capped-move head: completed-seat effect resume still allowed', () => withCapped(f => {
+  f.seed(); f.raw.labels = ['red-team:blocked']; f.raw.comments = [];
+  const status = { status: 'finished', head: cappedH, result: { status: 'ran', comment: { status: 'unpublished' } } };
+  Object.assign(f.evidence, { status, completedRecorded: true, recorded: true,
+    loopPayload: { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: cappedH } } } } });
+  f.options.readStatus = () => status;
+  expect(f.tick().rows[0]).toMatchObject({ action: 'dispatch', mode: 'resume' });
+  expect(f.options.dispatch).toHaveBeenCalledWith(expect.objectContaining({ redTeamMode: 'resume' }));
+}));
+it('oversized capped-move ledger holds with an operator-visible fallback', () => withCapped(f => {
+  f.seed(); writeFileSync(f.ledger, ' '.repeat(1024 * 1024 + 1));
+  expectCappedHeld(f);
+  expect(f.options.log).toHaveBeenCalledWith(expect.stringContaining('exceeds one MiB; operator must inspect'));
+}));
+it('oversized capped-move ledger reads at most one MiB plus one sentinel byte, including partial reads', () => withCapped(f => {
+  const limit = 1024 * 1024, partialReadBytes = 64 * 1024;
+  f.seed(); writeFileSync(f.ledger, Buffer.alloc(2 * limit, ' '));
+  const script = join(f.root, 'bounded-reader.mjs');
+  const moduleUrl = new NodeURL('../review-red-team-on-skip.mjs', import.meta.url).href;
+  // Instrument native ESM in an isolated child, before loading the production reader.
+  writeFileSync(script, `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const ledger = ${JSON.stringify(f.ledger)}, reads = [], descriptors = new Map(), unboundedReads = [];
+const originalOpen = fs.openSync, originalRead = fs.readSync, originalReadFile = fs.readFileSync;
+fs.openSync = (path, ...args) => {
+  const fd = originalOpen(path, ...args);
+  if (path === ledger) { const ranges = []; reads.push(ranges); descriptors.set(fd, ranges); }
+  return fd;
+};
+fs.readSync = (fd, buffer, offset, length, position) => {
+  const ranges = descriptors.get(fd);
+  if (!ranges) return originalRead(fd, buffer, offset, length, position);
+  const bytes = originalRead(fd, buffer, offset, Math.min(length, ${partialReadBytes}), position);
+  ranges.push({ offset, length, position, bytes });
+  return bytes;
+};
+fs.readFileSync = (path, ...args) => {
+  if (path === ledger) { unboundedReads.push(path); throw Error('unbounded ledger read attempted'); }
+  return originalReadFile(path, ...args);
+};
+syncBuiltinESMExports();
+const { runRedTeamOnSkip } = await import(${JSON.stringify(moduleUrl)});
+const raw = ${JSON.stringify(f.raw)}, logs = [], effects = { dispatch: 0, settle: 0, publish: 0, labels: 0 };
+const row = runRedTeamOnSkip({ repo: ${JSON.stringify(repo)}, rawPrs: [raw], env: process.env, cwd: ${JSON.stringify(f.root)},
+  plan: ${JSON.stringify(f.options.plan)}, setting: ${JSON.stringify(f.options.setting)},
+  now: () => ${f.options.now()}, lastDispatch: new Map(), capacity: { lanes: 1 },
+  provider: { readPrState: () => raw }, readComments: () => raw.comments, readCompleteReviews: () => [],
+  readEvidence: () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }), readStatus: () => null,
+  readCarry: () => null, readSeal: () => null, readWitness: null, readReviewRuns: () => [], readCarriedCheck: () => false,
+  readCheckFact: null, headNeverReviewed: () => false, proveMove: () => ({ ok: false }), readHeadFiles: () => ({ ok: false }),
+  recoveryProbe: { host: 'fixture', namespace: 'fixture', isAlive: () => false, readPidStart: () => 'fixture' },
+  cappedMoveIo: { claim: () => { throw Error('oversized ledger must refuse before claiming'); } },
+  escalate: () => ({}), log: message => logs.push(message),
+  dispatch: () => { effects.dispatch++; return { jobPid: 42 }; }, settle: () => { effects.settle++; },
+  publishCheck: () => { effects.publish++; }, syncLabels: () => { effects.labels++; },
+}).rows[0];
+process.stdout.write(JSON.stringify({ row, effects, reads, unboundedReads, logs }));
+`);
+  const result = JSON.parse(execFileSync(process.execPath, [script], { cwd: f.root,
+    env: { ...f.env, PATH: '', HOME: f.root, TMPDIR: f.root, WE_TEST_HERMETIC: '1' },
+    timeout: 20000, maxBuffer: 65536, encoding: 'utf8' }));
+  expect(result.row).toMatchObject({ action: 'skip', escalate: true });
+  expect(result.effects).toEqual({ dispatch: 0, settle: 0, publish: 0, labels: 0 });
+  expect(result.unboundedReads).toEqual([]);
+  expect(result.reads.length).toBeGreaterThan(0);
+  for (const ranges of result.reads) {
+    expect(ranges).toHaveLength(Math.ceil((limit + 1) / partialReadBytes));
+    let consumed = 0;
+    for (const range of ranges) {
+      expect(range.position).toBe(consumed);
+      expect(range.offset).toBe(consumed);
+      expect(range.length).toBeGreaterThan(0);
+      expect(range.position + range.length).toBeLessThanOrEqual(limit + 1);
+      expect(range.bytes).toBe(Math.min(range.length, partialReadBytes));
+      consumed += range.bytes;
+    }
+    expect(consumed).toBe(limit + 1);
+  }
+  expect(result.logs).toContainEqual(expect.stringContaining('exceeds one MiB; operator must inspect'));
+}));
+it('fresh module instance on the same directory still sees H as spent', async () => {
+  const f = cappedFixture();
+  try {
+    f.tick(); f.options.lastDispatch.clear(); f.options.dispatch.mockClear();
+    const fresh = await import('../review-red-team-on-skip.mjs?capped-move-fresh-module');
+    expect(fresh.runRedTeamOnSkip(f.options).rows[0]).toMatchObject({ action: 'skip', escalate: true });
+    expect(f.options.dispatch).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(f.ledger, 'utf8')).heads).toHaveLength(1);
+  } finally { f.close(); }
+});
+it('two process.execPath children claiming H share exactly one entry and dispatch', async () => {
+  const f = cappedFixture();
+  try {
+    const script = join(f.root, 'claim.mjs'), dispatches = join(f.root, 'dispatches');
+    const moduleUrl = new NodeURL('../review-red-team-on-skip.mjs', import.meta.url).href;
+    // The child consumes only fixture data; no host commands, clone discovery or home reads.
+    writeFileSync(script, `
+import { openSync, closeSync, unlinkSync, appendFileSync } from 'node:fs';
+import { runRedTeamOnSkip } from ${JSON.stringify(moduleUrl)};
+const raw = ${JSON.stringify(f.raw)};
+const repo = ${JSON.stringify(repo)}, head = ${JSON.stringify(cappedH)}, pr = ${cappedPr};
+runRedTeamOnSkip({ repo, rawPrs: [raw], env: process.env, cwd: ${JSON.stringify(f.root)},
+ plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }] },
+ setting: { enabled: true, retryCooldownMin: 0 }, now: () => ${f.options.now()}, lastDispatch: new Map(),
+ capacity: { lanes: 1 }, provider: { readPrState: () => raw }, readComments: () => raw.comments, readCompleteReviews: () => [],
+ readEvidence: () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }), readStatus: () => null,
+ readCarry: () => null, readSeal: () => null, readWitness: null, readReviewRuns: () => [], readCarriedCheck: () => false,
+ readCheckFact: null, headNeverReviewed: () => false, proveMove: () => ({ ok: false }), readHeadFiles: () => ({ ok: false }),
+ recoveryProbe: { host: 'fixture', namespace: 'fixture', isAlive: () => false, readPidStart: () => 'fixture' },
+ cappedMoveIo: { claim: (path, fn) => { const lock = path + '.retry-claim'; const fd = openSync(lock, 'wx');
+   try { return fn(); } finally { closeSync(fd); unlinkSync(lock); } } },
+ escalate: () => ({}), settle: () => { throw Error('unexpected settle'); }, syncLabels: () => { throw Error('unexpected labels'); },
+ dispatch: () => { appendFileSync(${JSON.stringify(dispatches)}, 'dispatch\\n'); return { jobPid: 42 }; }
+});
+`);
+    const env = { ...f.env, PATH: '', HOME: f.root, TMPDIR: f.root, WE_TEST_HERMETIC: '1' };
+    const child = () => new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, [script], { env, cwd: f.root, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 });
+      let output = '';
+      proc.stdout.on('data', chunk => { output += chunk; if (output.length > 65536) proc.kill(); });
+      proc.stderr.on('data', chunk => { output += chunk; if (output.length > 65536) proc.kill(); });
+      proc.on('error', reject); proc.on('close', (code, signal) => code === 0 && !signal ? resolve() : reject(Error(`child refused: ${code}/${signal}: ${output}`)));
+    });
+    await Promise.all([child(), child()]);
+    expect(JSON.parse(readFileSync(f.ledger, 'utf8')).heads).toHaveLength(1);
+    expect(readFileSync(dispatches, 'utf8')).toBe('dispatch\n');
+  } finally { f.close(); }
+}, 30000);
+
+it('refund matches both head and at and preserves a replacement entry', () => withCapped(f => {
+  f.options.dispatch = vi.fn(() => {
+    f.seed({ ...f.saved(), heads: [{ head: cappedH, at: '2026-11-29T10:01:00.000Z' }] });
+    return { skipped: 'lane-cooloff' };
+  });
+  f.tick();
+  expect(JSON.parse(readFileSync(f.ledger, 'utf8')).heads).toEqual([{ head: cappedH, at: '2026-11-29T10:01:00.000Z' }]);
+}));

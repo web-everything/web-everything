@@ -14,7 +14,7 @@ const failure = error => ({ carried: null,
   reason: `human clearance evidence unreadable; normal review required: ${String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')}` });
 
 /** Emit one JSON line; return an exit code. Unknown evidence always leaves the normal review owed. */
-export function run({ pr, repo, cwd = process.cwd(), exec = execFileSyncThrottled,
+export function run({ pr, repo, expectedHead, cwd = process.cwd(), exec = execFileSyncThrottled,
   readEvidence = readDrainAcceptance, carryOptions = {}, write = line => process.stdout.write(line),
   log = line => process.stderr.write(line),
 } = {}) {
@@ -27,6 +27,8 @@ export function run({ pr, repo, cwd = process.cwd(), exec = execFileSyncThrottle
       timeout: 60_000, maxBuffer: READ_MAX_BUFFER, ...options, cwd,
     });
     const evidence = readEvidence({ pr, repo, cwd, exec: carryExec });
+    if (expectedHead !== undefined && (typeof expectedHead !== 'string' || expectedHead.length !== 40 || !/^[0-9a-f]{40}$/i.test(expectedHead)
+      || evidence?.headSha?.toLowerCase() !== expectedHead.toLowerCase())) throw Error('head moved since dispatch');
     if (!/^[0-9a-f]{40}$/i.test(evidence?.headSha ?? '') || evidence.headReadFailed) {
       throw Error('initial head or live net diff unreadable');
     }
@@ -84,8 +86,8 @@ export function run({ pr, repo, cwd = process.cwd(), exec = execFileSyncThrottle
 const IS_CLI = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (IS_CLI) {
   try {
-    const { values } = parseArgs({ options: { pr: { type: 'string' }, repo: { type: 'string' } } });
-    process.exitCode = run(values);
+    const { values } = parseArgs({ options: { pr: { type: 'string' }, repo: { type: 'string' }, 'expected-head': { type: 'string' } } });
+    process.exitCode = run({ ...values, expectedHead: values['expected-head'] });
   } catch (error) {
     process.stdout.write(`${JSON.stringify(failure(error))}\n`);
     process.exitCode = 1;

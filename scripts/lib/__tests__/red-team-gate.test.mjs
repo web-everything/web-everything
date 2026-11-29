@@ -1,3 +1,4 @@
+import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
 import { buildRedTeamCardInput } from '../../operations/red-team-gate-apply.mjs';
 import { createHash } from 'node:crypto';
 /**
@@ -8,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CONFIRMED_BREAKS_DEFAULTS, GATE_OUTCOMES, breakClass, gateOutcomeForHead, gateOutcomesForHead, parseRedTeamComment, planRedTeamActions,
   resolveRedTeamProbes, redTeamForHead, gateRoundCap, sendBackStepState, redTeamGateMarker, redTeamQueueReason, redTeamRulingNeeded, resolveConfirmedBreaks, readRedTeamDisposition,
-  liveResultGateState, redTeamResultId, classOnlyCards, parseRedTeamGateMarker,
+  liveResultGateState, redTeamResultId, latestRedTeamResultRev, cappedMoveEligible, classOnlyCards, parseRedTeamGateMarker,
 } from '../red-team-gate.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../review-escalation.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
@@ -591,4 +592,40 @@ Red team not required on this head: card-only diff.`, '2026-10-10T04:04:41Z'),
   expect(disposition.result.policyClear).not.toBe(true);
   expect(disposition.result.findings.some(f => f.confirmed)).toBe(true);
   expect(disposition.sendBack.map(f => f.index)).toContain(1);
+});
+
+
+describe('cappedMoveEligible', () => {
+  const pr = 7604, repo = 'web-everything/web-everything', rev = '8be4a616' + '1'.repeat(32), head = 'f96105c0' + '2'.repeat(32);
+  const result = bot(renderRedTeamComment({ pr, rev, provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'changes',
+    findings: [{ summary: 'pending fix brief', confirmedByRecheck: true, impactIfUnfixed: 'broken', category: 'edge-case' }] }));
+  const cap = bot(redTeamGateMarker(pr, rev, 'round-cap'));
+  it('cappedMoveEligible: newest result capped on another rev', () => {
+    expect(latestRedTeamResultRev([result, cap], pr)).toBe(rev);
+    expect(cappedMoveEligible({ comments: [result, cap], pr, head, repo })).toBe(true);
+  });
+  it.each(['missing result', 'untrusted result', 'untrusted cap', 'sent-back', 'card-queued', 'live result', 'newer uncapped result', 'malformed head', 'unknown comments'])
+  ('refuses %s', kind => {
+    let comments = [result, cap], live = head;
+    if (kind === 'missing result') comments = [cap];
+    if (kind === 'untrusted result') comments = [{ ...result, author: { login: 'outsider' } }, cap];
+    if (kind === 'untrusted cap') comments = [result, { ...cap, author: { login: 'outsider' } }];
+    if (['sent-back', 'card-queued'].includes(kind)) comments = [result, bot(redTeamGateMarker(pr, rev, kind))];
+    if (kind === 'live result') comments.push(bot(result.body.replace(rev, head)));
+    if (kind === 'newer uncapped result') comments.push(bot(result.body.replace(rev, 'd'.repeat(40))));
+    if (kind === 'malformed head') live = 'bad';
+    if (kind === 'unknown comments') comments = null;
+    expect(cappedMoveEligible({ comments, pr, head: live, repo })).toBe(false);
+  });
+});
+
+it('cappedMoveEligible refuses a cap reopened by an authenticated round grant', () => {
+  const pr = 7604, repo = 'web-everything/web-everything', rev = '8be4a616' + '1'.repeat(32), head = 'f96105c0' + '2'.repeat(32);
+  const result = bot(renderRedTeamComment({ pr, rev, provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'changes',
+    findings: [{ summary: 'pending fix brief', confirmedByRecheck: true, impactIfUnfixed: 'broken', category: 'edge-case' }] }));
+  const comments = [result, bot(redTeamGateMarker(pr, rev, 'round-cap')),
+    { author: { login: 'chalbert' }, body: buildRoundExtensionComment({ repo, pr, by: 1, actor: 'chalbert', channel: 'fixture',
+      reason: 'another round', at: '2026-11-29T10:00:00.000Z' }) }];
+  expect(liveResultGateState(comments, pr, rev, repo).reopened).toBe(true);
+  expect(cappedMoveEligible({ comments, pr, head, repo })).toBe(false);
 });

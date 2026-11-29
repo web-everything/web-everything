@@ -364,3 +364,24 @@ describe('human clearance carry CLI', () => {
     expect(exec).toHaveBeenCalledTimes(1);
   });
 });
+
+
+it.each(['a'.repeat(40), 'bad', null, 'b'.repeat(39), 'b'.repeat(40) + '\n'])
+('human-clearance CLI: expected head differs from live head refuses before any write (%s)', expectedHead => {
+  const exec = vi.fn(() => { throw Error('must not read changes or write'); });
+  const write = vi.fn();
+  expect(run({ ...job, expectedHead, cwd: process.env.TMPDIR, exec, write, log: vi.fn(),
+    readEvidence: () => ({ headSha: toSha, humanClearance: { sha: fromSha } }) })).toBe(1);
+  expect(JSON.parse(write.mock.calls[0][0])).toMatchObject({ carried: null, reason: expect.stringContaining('head moved since dispatch') });
+  expect(exec).not.toHaveBeenCalled();
+});
+
+
+it('capped-move fixture: human clearance does not carry', () => {
+  const write = vi.fn(), exec = vi.fn(() => { throw Error('must not read changes or write'); });
+  const headSha = 'f96105c0' + '2'.repeat(32);
+  const result = run({ pr: 7604, repo: job.repo, expectedHead: headSha, cwd: process.env.TMPDIR, exec, write, log: vi.fn(),
+    readEvidence: () => ({ headSha, humanClearance: null }) });
+  expect(result).toBe(0); expect(JSON.parse(write.mock.calls[0][0])).toEqual({ carried: null, reason: 'no human clearance' });
+  expect(exec).not.toHaveBeenCalled(); expect(applyHumanClearanceCarry).not.toHaveBeenCalled();
+});

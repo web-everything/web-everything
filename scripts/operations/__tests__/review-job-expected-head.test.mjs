@@ -2,9 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { dispatchReviewByMode, dispatchReviewJob, runReviewJob, runReviewJobCli } from '../review-job.mjs';
+import { createReviewJobIo, dispatchReviewByMode, dispatchReviewJob, runReviewJob, runReviewJobCli } from '../review-job.mjs';
 import { dispatchReview } from '../review-dispatch.mjs';
 import { createLandAdvanceApplier } from '../land-advance-io.mjs';
+import { run as runCarryCli } from '../../conveyor/human-clearance-carry-cli.mjs';
+import { findCarriableVerdict, decideRebaseVerdictCarry } from '../../lib/rebase-verdict-carry.mjs';
+import { renderRedTeamComment } from '../review-extra-seats.mjs';
+import { planRedTeamRuling } from '../record-red-team-ruling.mjs';
+import { planRedTeamStatusLabels } from '../../lib/red-team-status-labels.mjs';
+import { redTeamGateMarker, liveResultGateState, readRedTeamDisposition, CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
 import { planLandAdvance } from '../land-advance.mjs';
 
 const head = 'a'.repeat(40), repo = 'web-everything/web-everything', pr = 10;
@@ -270,4 +276,140 @@ describe('expected review head admission', () => {
       expect(runJob).toHaveBeenCalledWith(expect.objectContaining({ expectedHead: head }));
     } finally { process.exitCode = prior; }
   });
+});
+
+
+function fullPinnedFixture() {
+  const root = mkdtempSync(join(process.env.TMPDIR, 'full-pinned-')); roots.push(root);
+  const later = 'b'.repeat(40);
+  const io = { root, now: () => 1000, claim: () => ({ ok: true }), readPrevCompletion: () => null,
+    report: vi.fn(), log: vi.fn(), unclaim: vi.fn(), newActorId: () => 'fixture-actor',
+    acquireLane: vi.fn(() => ({ lanePath: join(root, 'lane-7') })), updateRecord: vi.fn(), releaseLane: vi.fn(),
+    prepareLane: vi.fn(() => ({ head })), liveHead: vi.fn(() => head),
+    carryHumanClearance: vi.fn(() => ({ carried: null })), carryAcrossRebaseSetting: () => ({ value: 'on', source: 'fixture' }),
+    readCarryEvidence: vi.fn(() => ({ headSha: later, comments: [
+      { author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${head} -->` },
+      { author: { login: 'chalbert' }, body: `<!-- we:red-team-advisory pr=${pr} rev=${head} -->\nRed team not required on this head: card-only diff` },
+    ] })), contributionPatchId: () => 'c'.repeat(40), restampVerdict: vi.fn(() => ({ ok: true })),
+    postCarryComment: vi.fn(), markCarriedCheckOwed: vi.fn(), publishCarriedCheck: vi.fn(() => ({ ok: true })),
+    runLoop: vi.fn(() => ({ status: 0, stdout: JSON.stringify({ stopped: 'complete', verdict: { verdict: 'accept', loop: { outcome: 'converged' } } }) })),
+    speculativeRedTeamSetting: () => ({ enabled: true }), startSpeculativeRedTeam: vi.fn(), runRedTeam: vi.fn(),
+  };
+  io.carryHumanClearance = vi.fn(({ expectedHead }) => {
+    let line;
+    runCarryCli({ pr, repo, expectedHead, cwd: root, exec: () => { throw Error('unexpected carry write'); },
+      readEvidence: () => ({ headSha: io.liveHead(), humanClearance: null }), write: text => { line = text; }, log: vi.fn() });
+    return JSON.parse(line);
+  });
+  return { io, root, later, options: { pr, repo, expectedHead: head, loopTimeoutMs: 1000, pid: 123 } };
+}
+it.each(['before early check', 'before carry reads', 'before lane setup'])
+('head moves after spawn: neither carry writes nor provider runs (%s)', point => {
+  const { io, options, later } = fullPinnedFixture();
+  if (point === 'before early check') io.liveHead.mockReturnValue(later);
+  else {
+    if (point === 'before carry reads') io.liveHead.mockImplementationOnce(() => { io.liveHead.mockReturnValue(later); return head; });
+    else {
+      io.readCarryEvidence.mockReturnValue({ headSha: head, comments: [] });
+      io.acquireLane.mockImplementation(() => { io.liveHead.mockReturnValue(later); return { lanePath: io.root }; });
+    }
+    io.prepareLane.mockReturnValue({ head: later });
+  }
+  const out = runReviewJob(options, io);
+  expect(out).toMatchObject(refused);
+  for (const key of ['restampVerdict', 'postCarryComment', 'markCarriedCheckOwed', 'runLoop', 'startSpeculativeRedTeam', 'runRedTeam']) expect(io[key]).not.toHaveBeenCalled();
+  if (point === 'before early check') { expect(io.carryHumanClearance).not.toHaveBeenCalled(); expect(io.acquireLane).not.toHaveBeenCalled(); }
+  else {
+    expect(io.carryHumanClearance).toHaveBeenCalledWith({ pr, repo, expectedHead: head });
+    expect(io.carryHumanClearance.mock.results[0].value.carried).toBeNull();
+  }
+  expect(io.unclaim).toHaveBeenCalled();
+  if (point !== 'before early check') expect(io.releaseLane).toHaveBeenCalled();
+});
+it('job pin: lane head differs from expectedHead refuses before the speculative red team and the loop', () => {
+  const { io, options, later } = fullPinnedFixture();
+  io.carryAcrossRebaseSetting = () => ({ value: 'off' }); io.prepareLane.mockReturnValue({ head: later });
+  expect(runReviewJob(options, io)).toMatchObject(refused);
+  expect(io.startSpeculativeRedTeam).not.toHaveBeenCalled(); expect(io.runLoop).not.toHaveBeenCalled();
+  expect(io.releaseLane).toHaveBeenCalled();
+});
+it('job pin: no expectedHead keeps today\'s carry behaviour', () => {
+  const { io, options } = fullPinnedFixture(); delete options.expectedHead;
+  expect(runReviewJob(options, io).outcome).toBe('carried'); expect(io.restampVerdict).toHaveBeenCalledOnce();
+});
+it('human-clearance hook forwards an optional pinned head as argv', () => {
+  const { root } = fullPinnedFixture(); const exec = vi.fn(() => '{"carried":null}');
+  const io = createReviewJobIo({ root, env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, exec, recoveryProbe: {}, readFile: () => { throw Error('fixture has no config'); } });
+  io.carryHumanClearance({ pr, repo, expectedHead: head });
+  expect(exec.mock.calls[0][1]).toContain(`--expected-head=${head}`);
+});
+
+
+// Same capped-break/restamp regression shape as the on-skip fixture, with no human clearance.
+function cappedJobThread() {
+  const pr = 7604, rev = '8be4a616' + '1'.repeat(32), head = 'f96105c0' + '2'.repeat(32);
+  const trusted = body => ({ author: { login: 'web-everything' }, body });
+  return { pr, rev, head, comments: [
+    trusted(`✅ review — accepted\n<!-- reviewed-sha: ${rev} -->`),
+    trusted(renderRedTeamComment({ pr, rev, provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'changes',
+      findings: [{ summary: 'pending fix brief', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }] })),
+    trusted(redTeamGateMarker(pr, rev, 'round-cap')),
+    trusted(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${head} -->`),
+  ] };
+}
+it('capped-move fixture: verdict carry does not fire at H', () => {
+  const f = cappedJobThread(), { io, options } = fullPinnedFixture();
+  const prior = findCarriableVerdict({ pr: f.pr, headSha: f.head, comments: f.comments });
+  expect(prior).toBeNull();
+  expect(decideRebaseVerdictCarry({ setting: 'on', prior, priorPatchId: 'c'.repeat(40), headPatchId: 'c'.repeat(40) }).carry).toBe(false);
+  io.liveHead.mockReturnValue(f.head); io.prepareLane.mockReturnValue({ head: f.head });
+  io.readCarryEvidence.mockReturnValue({ headSha: f.head, comments: f.comments });
+  runReviewJob({ ...options, pr: f.pr, expectedHead: f.head }, io);
+  expect(io.restampVerdict).not.toHaveBeenCalled(); expect(io.postCarryComment).not.toHaveBeenCalled();
+  expect(io.markCarriedCheckOwed).not.toHaveBeenCalled();
+});
+it.each(['clean result', 'confirmed break'])('capped-move run, %s', outcome => {
+  const f = cappedJobThread(), { io, options } = fullPinnedFixture();
+  const broken = outcome === 'confirmed break';
+  io.liveHead.mockReturnValue(f.head); io.prepareLane.mockReturnValue({ head: f.head });
+  io.readCarryEvidence.mockReturnValue({ headSha: f.head, comments: f.comments });
+  io.speculativeRedTeamSetting = () => ({ enabled: false });
+  io.redTeamStatus = vi.fn();
+  io.runLoop.mockReturnValue({ status: 0, stdout: JSON.stringify({ op: 'review-pr', stopped: 'complete', runId: 'fixture-review',
+    findings: { read: { netBasis: { rev: f.head } } }, verdict: { verdict: 'accept', loop: { outcome: 'converged' } } }) });
+  io.runRedTeam.mockImplementation(input => {
+    expect(input.loopPayload.findings.read.netBasis.rev).toBe(f.head);
+    f.comments.push({ author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
+      provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: broken ? 'changes' : 'accept',
+      findings: broken ? [{ summary: 'confirmed break on H', file: 'scripts/example.mjs', line: 1, category: 'edge-case',
+        impactIfUnfixed: 'broken', confirmedByRecheck: true }] : [] }) });
+    return { status: 'ran', findings: [], comment: { status: 'posted' } };
+  });
+  io.runRedTeamGate = () => {
+    if (broken) f.comments.push({ author: { login: 'web-everything' }, body: redTeamGateMarker(f.pr, f.head, 'round-cap') });
+    return { status: 'ok', outcome: broken ? 'round-cap' : 'clear' };
+  };
+  const out = runReviewJob({ ...options, pr: f.pr, expectedHead: f.head }, io);
+  expect(io.runLoop).toHaveBeenCalledTimes(1); expect(io.runRedTeam).toHaveBeenCalledTimes(1);
+  expect(out.redTeamGate.outcome).toBe(broken ? 'round-cap' : 'clear');
+  const live = liveResultGateState(f.comments, f.pr, f.head, repo);
+  expect(live.result.rev).toBe(f.head);
+  const disposition = readRedTeamDisposition({ comments: f.comments, pr: f.pr, head: f.head, repo,
+    setting: CONFIRMED_BREAKS_DEFAULTS, operatorRulings: { anyState: false }, env: { WE_SHARED_RUNS_DIR: join(io.root, 'runs') } });
+  expect(disposition.held).toHaveLength(broken ? 1 : 0);
+  expect(live.outcomes.has('round-cap')).toBe(broken);
+  const labels = planRedTeamStatusLabels({ comments: f.comments, pr: f.pr, head: f.head, repo, labels: ['red-team:pending'],
+    evidence: { inFlight: false, recorded: true }, env: { WE_SHARED_RUNS_DIR: join(io.root, 'runs') } });
+  expect(labels.add).toBe(broken ? 'red-team:blocked' : 'red-team:clear');
+  if (broken) {
+    // The CLI's real preview planner checks this exact live result/head without posting a ruling.
+    const preview = planRedTeamRuling({ head: f.head, comments: f.comments, labels: ['red-team:blocked'],
+      identity: { login: 'chalbert', type: 'User' }, card: { ref: 'we:backlog/fixture.md', readable: true },
+      setting: CONFIRMED_BREAKS_DEFAULTS, scope: { value: { anyState: false } }, now: '2026-11-29T10:00:00.000Z' },
+      { pr: f.pr, repo, preview: true, ruling: 'card', break: '1', actor: 'chalbert', channel: 'fixture',
+        reason: 'keep as follow-up', card: 'we:backlog/fixture.md' });
+    expect(preview.head).toBe(f.head); expect(preview.atCap).toBe(true);
+  }
+  for (const key of ['restampVerdict', 'postCarryComment', 'markCarriedCheckOwed']) expect(io[key]).not.toHaveBeenCalled();
+  expect(f.comments.some(c => c.body.includes('verdict-carried'))).toBe(false);
 });

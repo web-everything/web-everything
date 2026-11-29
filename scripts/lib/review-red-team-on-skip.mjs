@@ -1,7 +1,7 @@
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { assertReviewRunEvidence, readNamedCandidates } from './review-run-index.mjs';
 import { listRunIds, readRun, sharedRunsDir } from '../operations/run-store.mjs';
 import { assertRunRecord, isValidRunId } from '../operations/run-record.mjs';
@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
-import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision } from './red-team-gate.mjs';
+import { cappedMoveEligible, latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision } from './red-team-gate.mjs';
 import { redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -253,8 +253,9 @@ export function abandonStaleRedTeamRun(key, { readWitness = () => readRecoveryWi
 
 // review-labels.mjs exports names only. Fail closed for every review hold namespace,
 // including future merge holds, rather than maintaining a partial list here.
-function conflictsWithPolicyClear(label, { settlesPending = false, settlesReviewPending = false } = {}) {
+function conflictsWithPolicyClear(label, { settlesPending = false, settlesReviewPending = false, freshRunAfterCap = false } = {}) {
   const name = typeof label === 'string' ? label : label?.name;
+  if (freshRunAfterCap && name === 'red-team:blocked') return false;
   // A finished not-owed result settles the stale pending status; blocked and review holds still refuse (D-R338).
   if (settlesPending && name === 'red-team:pending') return false;
   // A parked run retains review:pending itself, so once its referrals are ruled it is the resume's own label, not a hold.
@@ -310,7 +311,7 @@ function provenAcceptance({ comments, reviews, labels, head }) {
 /** Live holds supersede both carried and stored policy-clears. PURE.
  * Without an acceptance record nothing is "later", so any explicit hold comment stands (any author: fail closed).
  */
-function publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending = false, settlesReviewPending = false }) {
+function publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending = false, settlesReviewPending = false, freshRunAfterCap = false }) {
   if (acceptance?.laterVerdict || acceptance?.laterBodyDerivedHold) {
     return 'later verdict or hold supersedes acceptance';
   }
@@ -319,7 +320,9 @@ function publishableClearGuard({ labels, acceptance, comments, reviews, settlesP
   }
   if (acceptance?.reviewsUnreadable) return 'PR reviews unreadable; inspect formal reviews before policy-clear';
   if (!Array.isArray(labels)) return 'PR labels unreadable';
-  if (labels.some(label => conflictsWithPolicyClear(label, { settlesPending, settlesReviewPending }))) {
+  if (labels.some(label => typeof (typeof label === 'string' ? label : label?.name) !== 'string'
+    || !(typeof label === 'string' ? label : label.name).trim())) return 'PR labels unreadable';
+  if (labels.some(label => conflictsWithPolicyClear(label, { settlesPending, settlesReviewPending, freshRunAfterCap }))) {
     return 'conflicting label prevents policy-clear';
   }
   // A trusted marker alone is not acceptance provenance. Use numbering's whole-thread
@@ -521,6 +524,78 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
   return null;
 }
 
+// One durable claim per (PR, head), shared by planner, dispatch and dead-owner recovery.
+// Only ENOENT is empty. Unknown bytes must never be replaced with a permissive ledger.
+const CAPPED_MOVE_MAX_BYTES = 1024 * 1024;
+const cappedMoveOversized = () => Error('capped-move ledger exceeds one MiB; operator must inspect');
+function readCappedMoveFile(path) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw Error('capped-move ledger is not a regular file; operator must inspect');
+    const buffer = Buffer.alloc(CAPPED_MOVE_MAX_BYTES + 1);
+    let used = 0;
+    while (used < buffer.length) {
+      const count = readSync(fd, buffer, used, buffer.length - used, used);
+      if (count === 0) break;
+      used += count;
+    }
+    if (used > CAPPED_MOVE_MAX_BYTES) throw cappedMoveOversized();
+    return buffer.toString('utf8', 0, used);
+  } finally { closeSync(fd); }
+}
+function cappedMoveLedger({ repo, env, now = Date.now, readFile = readCappedMoveFile, writeJson = writeJsonAtomic,
+  mkdir = mkdirSync, claim = withRedTeamStatusClaim, log = () => {} }) {
+  const pathFor = pr => join(redTeamStatusDir(env), 'capped-move', `${encodeURIComponent(repo)}-${pr}.json`);
+  const exactKeys = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+  const read = pr => {
+    if (!Number.isSafeInteger(pr) || pr <= 0) throw Error('capped-move PR identity unreadable');
+    let bytes;
+    try { bytes = readFile(pathFor(pr), 'utf8'); }
+    catch (error) { if (error.code === 'ENOENT') return { v: 1, repo, pr, heads: [] }; throw error; }
+    // Bounded inspection; oversized histories require operator inspection, never a new run.
+    if (typeof bytes !== 'string' || Buffer.byteLength(bytes) > CAPPED_MOVE_MAX_BYTES) throw cappedMoveOversized();
+    const data = JSON.parse(bytes);
+    if (!exactKeys(data, ['v', 'repo', 'pr', 'heads']) || data.v !== 1 || data.repo !== repo
+      || !Number.isSafeInteger(data.pr) || data.pr <= 0 || data.pr !== pr || !Array.isArray(data.heads)) throw Error('capped-move ledger malformed; operator must inspect');
+    const seen = new Set();
+    for (const entry of data.heads) {
+      if (!exactKeys(entry, ['head', 'at']) || typeof entry.head !== 'string' || entry.head.length !== 40 || !/^[0-9a-f]{40}$/.test(entry.head)
+        || typeof entry.at !== 'string' || entry.at.length !== 24 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.at)
+        || !Number.isFinite(Date.parse(entry.at)) || new Date(entry.at).toISOString() !== entry.at || seen.has(entry.head)) throw Error('capped-move ledger entry malformed; operator must inspect');
+      seen.add(entry.head);
+    }
+    return data;
+  };
+  const cappedMoveSpent = (pr, head) => {
+    try { return read(pr).heads.some(entry => entry.head === String(head).toLowerCase()); }
+    catch (error) { log(`capped-move ledger refused: ${safeErrorText(error)}; operator must inspect`); return true; }
+  };
+  return { cappedMoveSpent,
+    take(pr, head, fresh) {
+      const path = pathFor(pr);
+      mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      return claim(path, () => {
+        if (!fresh()) throw Error('capped-move fresh plan refused');
+        const data = read(pr);
+        if (data.heads.some(entry => entry.head === head)) throw Error('capped-move head already started');
+        const entry = { head, at: new Date(now()).toISOString() };
+        data.heads.push(entry);
+        if (Buffer.byteLength(`${JSON.stringify(data, null, 2)}\n`) > CAPPED_MOVE_MAX_BYTES) throw cappedMoveOversized();
+        writeJson(path, data, { mode: 0o600 });
+        return entry;
+      });
+    },
+    refund(pr, entry) {
+      return claim(pathFor(pr), () => {
+        const data = read(pr);
+        data.heads = data.heads.filter(item => item.head !== entry.head || item.at !== entry.at);
+        writeJson(pathFor(pr), data, { mode: 0o600 });
+      });
+    },
+  };
+}
+
 /**
  * PURE: readers are injected; each refusal produces one decision, including unreadable evidence.
  *
@@ -532,7 +607,8 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
 export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, readStatus, now, env = process.env,
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
-  headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false }) {
+  headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false,
+  cappedMoveSpent = cappedMoveLedger({ repo, env }).cappedMoveSpent }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
     const rawPr = (rawPrs ?? []).find(p => Number(p?.number) === pr);
@@ -609,6 +685,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         let neverReviewed = false;
         try { neverReviewed = headNeverReviewed({ repo, pr, head }) === true; } catch { /* Unknown scan keeps escalation. */ }
         if (neverReviewed) {
+          if (cappedMoveSpent(pr, head)) return { ...skip('capped-move head already started; no fresh re-run'), escalate: true };
           const reviews = Array.isArray(rawPr.reviews) ? rawPr.reviews : null;
           const acceptance = latestAcceptRecord(rawPr.comments, reviews);
           const refusal = publishableClearGuard({ labels: rawPr.labels, acceptance,
@@ -635,6 +712,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         if (w?.ok === false) return failedRead(w);
         if (['queued', 'running'].includes(w.rawWriter.parsed?.status) || w.rawWriter.parsed?.staleAbandoned) {
           const recovery = planRedTeamRecovery(w, { ...recoveryOptions, setting });
+          if (recovery.mode === 'fresh' && cappedMoveSpent(pr, head)) return { ...skip('capped-move head already started; no fresh re-run'), escalate: true };
           return recovery.mode === 'skip' ? { ...skip(recovery.why),
             ...(recovery.escalate ? { escalate: true, escalationContext: recovery.escalationContext } : {}) }
             : dispatchDecision({ action: 'dispatch', mode: recovery.mode, staleRecovery: true, why: 'dead owner recovery' });
@@ -726,7 +804,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         && evidence.completedRecorded !== true && evidence.cleanRecorded !== true
         && (evidence.status == null || (isRealHead(evidence.status.head) && evidence.status.head !== head))
         && readStatus({ repo, pr, head }) == null;
-      const fullReviewDecision = (why, { referralsRuled = false } = {}) => {
+      const fullReviewDecision = (why, { referralsRuled = false, freshRunAfterCap = false } = {}) => {
         // R640: pending is a merge hold, and does not prevent the full review.
         // Once every refused referral is ruled, the daemon's own "referrals need a ruling" pause notice (trusted author
         // only) is settled, and the parked run's retained review:pending is the resume's own label. Every other hold stands.
@@ -734,16 +812,20 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           ? rawPr.comments.filter(comment => !isSettledReferralPauseNotice(comment, { persistRecovered: true })) : rawPr.comments;
         const guardAcceptance = referralsRuled ? (accepted ? latestAcceptRecord(guardComments, reviews) : null) : acceptance;
         const context = { labels: rawPr.labels, acceptance: guardAcceptance, comments: guardComments, reviews,
-          settlesPending: true, settlesReviewPending: referralsRuled };
+          settlesPending: !freshRunAfterCap, settlesReviewPending: referralsRuled, freshRunAfterCap };
         const refusal = publishableClearGuard(context);
         if (refusal) return guardedSkip(refusal);
         // Formal holds apply even without an acceptance comment. No timestamp
         // floor: a missing acceptance cannot establish that a review was cleared.
         if (reviews === null) return skip('PR reviews unreadable; inspect formal reviews before full review');
         if (laterReviewHold(reviews)) return skip('formal review hold prevents full review; inspect formal reviews');
-        return dispatchDecision({ action: 'review', why });
+        if (!referralsRuled && cappedMoveSpent(pr, head)) return freshRunAfterCap ? guardedSkip('conflicting label prevents policy-clear')
+          : { ...skip('capped-move head already started; no fresh re-run'), escalate: true };
+        return dispatchDecision({ action: 'review', why, ...(freshRunAfterCap ? { cappedMove: true } : {}) });
       };
-      if (needsReview) return fullReviewDecision('unprovable head move needs a full review');
+      if (needsReview) return fullReviewDecision('unprovable head move needs a full review',
+        { freshRunAfterCap: Array.isArray(rawPr.labels) && rawPr.labels.some(label => (typeof label === 'string' ? label : label?.name) === 'red-team:blocked')
+          && cappedMoveEligible({ comments: rawPr.comments, pr, head, repo, standingRuling: rawPr.standingRuling }) });
       if (verdict === VERDICTS.NEEDS_HUMAN && storedHead === head) {
         let ruled = false;
         try {
@@ -812,6 +894,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         || (evidence.seatRecorded === undefined && evidence.recorded === false))) mode = 'fresh';
       else if (status == null && evidence.recorded === false) mode = 'fresh';
       else return skip(`prior result ${typeof prior === 'string' ? prior : 'unknown'} (status ${status?.status ?? 'missing'}); not re-run`);
+      if (mode === 'fresh' && cappedMoveSpent(pr, head)) return { ...skip('capped-move head already started; no fresh re-run'), escalate: true };
       // Even a policy-settlement fallback must not turn a spent retry into fresh provider work.
       if (mode === 'fresh' && status?.retryCount >= 1) return skip('red-team retry already spent; inspect stored evidence');
       return dispatchDecision({ action: 'dispatch', mode, why: mode === 'resume' ? 'recorded pass needs its result comment/effects' : 'head never had a red-team pass' });
@@ -895,7 +978,7 @@ export const carriedCheckPublisher = ({ repo, env = process.env, run = runGhSync
  * host start on success or an unknown outcome. Both are optional for standalone callers.
  */
 export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log = () => {}, dryRun = false,
-  env = process.env, setting,
+  env = process.env, setting, cappedMoveIo = {}, recoveryProbe: probe = recoveryProbe(),
   readEvidence = readDrainRedTeamEvidence, readStatus = readRedTeamStatus,
   readCarry = key => readRedTeamCarry({ ...key, env }),
   readReviewRuns = isUnderTest() || isUnderTest(env) ? () => [] : readReviewRunEvidence,
@@ -968,6 +1051,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     note(`review-daemon: ${repo}#${pr} ${reason} (redTeamGate.source=drain-scan: settlement continues)`);
   };
   const note = line => { try { log(safeLine(line)); } catch { /* diagnostic only */ } };
+  const ledger = cappedMoveLedger({ repo, env, now, ...cappedMoveIo, log: note });
   try {
     const at = now();
     const resolved = setting ?? resolveReviewRedTeamOnSkip({ env, log: note }).value;
@@ -1001,7 +1085,8 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
       now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
-      recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
+      cappedMoveSpent: ledger.cappedMoveSpent,
+      recoveryOptions: { now: at, probe, deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
       try {
@@ -1047,7 +1132,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
         holdUnfinishedReview(row);
         return null;
       }
-      if (fresh?.action !== row.action || fresh.settle !== row.settle || fresh.head !== row.head) {
+      if (fresh?.action !== row.action || fresh.settle !== row.settle || fresh.head !== row.head || fresh.cappedMove !== row.cappedMove) {
         throw Error('evidence changed before settlement');
       }
       return rawPr;
@@ -1194,6 +1279,25 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
         if (!hasReviewCapacity(capacity)) row.why = 'no review capacity left';
         else if (dryRun) row.why = `dry run (${row.mode ?? row.action})`;
         else {
+          let entry;
+          if (row.cappedMove) {
+            try { entry = ledger.take(row.prNumber, row.head, () => freshSettlement(row)); }
+            catch (error) {
+              row.action = 'skip'; row.why = 'conflicting label prevents policy-clear'; row.escalate = true;
+              row.escalationContext = `capped-move claim refused: ${safeErrorText(error)}; operator must inspect`;
+              escalateRow(row);
+              continue;
+            }
+          } else if (row.mode === 'fresh' && ledger.cappedMoveSpent(row.prNumber, row.head)) {
+            row.action = 'skip'; row.why = 'capped-move head already started; no fresh re-run'; row.escalate = true;
+            escalateRow(row);
+            continue;
+          }
+          const refund = () => {
+            if (!entry) return;
+            try { ledger.refund(row.prNumber, entry); }
+            catch (error) { note(`review-daemon: ${repo}#${row.prNumber} capped-move refund refused: ${safeErrorText(error)}; head remains spent; operator must inspect`); }
+          };
           const reserved = budget && Number.isFinite(budget.left);
           if (reserved) budget.left--;
           try {
@@ -1203,6 +1307,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
               ...(row.action === 'dispatch' ? { redTeamOnly: true, redTeamMode: row.mode } : {}),
               ...(preferLane != null ? { preferLane } : {}) });
             if (result?.skipped || !Number.isInteger(result?.jobPid)) {
+              if (result?.skipped) refund();
               const refundable = result?.skipped !== 'live-job'
                 || (budget?.countedJobPids instanceof Set && budget.countedJobPids.has(result.jobPid));
               if (reserved && refundable) budget.left++;
@@ -1220,6 +1325,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
             const text = safeLine(message).slice(0, 300);
             note(`review-daemon: ${repo}#${row.prNumber} red-team dispatch threw: ${text}`);
             if (error instanceof PreStartDispatchRefusalError) {
+              refund();
               // These guards refuse before spawning; leave capacity and cooldown available for retry.
               if (reserved) budget.left++;
               row.why = `dispatch refused before start: ${text}`;

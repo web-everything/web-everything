@@ -582,11 +582,11 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       : { ok: false }),
     // The carry's own resolver is its only source (logged with that source); no timing setting governs it.
     carryAcrossRebaseSetting: () => resolveCarryAcrossRebase({ env, readFile }),
-    carryHumanClearance: ({ pr, repo }) => {
+    carryHumanClearance: ({ pr, repo, expectedHead }) => {
       const cwd = planReviewDispatch({ pr: 1, repo }).laneRepo;
       // Parse/exec failures propagate to the arc's normal-review fallback.
       return JSON.parse(exec(process.execPath, [join(root, 'scripts', 'conveyor', 'human-clearance-carry-cli.mjs'),
-        '--pr', String(pr), '--repo', repo],
+        '--pr', String(pr), '--repo', repo, ...(expectedHead === undefined ? [] : [`--expected-head=${expectedHead}`])],
       { cwd, env: laneGitHardeningEnv(env), encoding: 'utf8', timeout: 300_000, maxBuffer: READ_MAX_BUFFER }));
     },
     readCarryEvidence: ({ pr, repo }) => {
@@ -1344,9 +1344,13 @@ function runReviewArc({
     const prev = io.readPrevCompletion(slug);
     seatsBox.prevCompletion = prev;
     if (!redTeamOnly) io.report({ session: slug, kind: 'review', pr: String(planned.pr), repo: planned.repo, status: 'started', timeoutMs: loopTimeoutMs });
+    if (!redTeamOnly) {
+      const refusal = expectedHeadRefusal(expectedHead, { pr: planned.pr, repo: planned.repo }, io);
+      if (refusal) { classified = refusal; io.log(`review-job ${slug}: ${refusal.outcome} — ${refusal.reason}`); return result({ ...refusal }); }
+    }
     if (!redTeamOnly && typeof io.carryHumanClearance === 'function') {
       try {
-        const carry = io.carryHumanClearance({ pr: planned.pr, repo: planned.repo });
+        const carry = io.carryHumanClearance({ pr: planned.pr, repo: planned.repo, ...(expectedHead === undefined ? {} : { expectedHead }) });
         if (carry?.carried) {
           const { fromSha, toSha: headSha, fingerprint } = carry.carried;
           io.log(`review-job: human clearance carried ${fromSha}->${headSha} fingerprint ${fingerprint.slice(0, 12)}`);
@@ -1368,6 +1372,7 @@ function runReviewArc({
         io.log(`review-job: carryAcrossRebase=${setting.value} (${setting.source})`);
         if (setting.value === 'on') {
           const evidence = io.readCarryEvidence({ pr: planned.pr, repo: planned.repo });
+          if (expectedHead !== undefined && evidence?.headSha?.toLowerCase() !== expectedHead.toLowerCase()) throw Error('head moved since dispatch');
           if (!/^[0-9a-f]{40}$/.test(evidence?.headSha ?? '') || !Array.isArray(evidence?.comments)) throw Error('carry evidence unreadable');
           const prior = findCarriableVerdict({ ...evidence, pr: planned.pr });
           if (prior) {
@@ -1441,6 +1446,11 @@ function runReviewArc({
     io.updateRecord({ ...record, cwd: lanePath, actorId });
 
     const { head } = prepareReviewArc({ pr: planned.pr, repo: planned.repo, lanePath }, io);
+    if (!redTeamOnly && expectedHead !== undefined && head.toLowerCase() !== expectedHead.toLowerCase()) {
+      classified = { refused: true, outcome: 'refused-head-moved', reason: 'lane head moved since dispatch; operator must inspect before retrying' };
+      io.log(`review-job ${slug}: ${classified.outcome} — ${classified.reason}`);
+      return result({ ...classified, lanePath });
+    }
     const finishArc = input => {
       const refusal = expectedHeadRefusal(expectedHead, { pr: planned.pr, repo: planned.repo }, io);
       if (refusal) { classified = refusal; return result({ ...refusal, lanePath }); }

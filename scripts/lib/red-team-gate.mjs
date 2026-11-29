@@ -587,6 +587,27 @@ export function latestRedTeamResultPosition(comments, pr) {
   }, -1);
 }
 
+/** Newest trusted result's revision, using the same carried-record split and thread position. PURE. */
+export function latestRedTeamResultRev(comments, pr) {
+  let latest = null;
+  for (const r of threadRecords(comments)) {
+    const parsed = parseRedTeamComment(recordBody(r));
+    if (parsed?.pr === Number(pr) && /^[0-9a-f]{40}$/.test(parsed.rev)) latest = parsed.rev;
+  }
+  return latest;
+}
+
+/** A capped result on another revision permits only a new, pinned full review. PURE. */
+export function cappedMoveEligible({ comments, pr, head, repo, standingRuling = null }) {
+  if (!Array.isArray(comments) || comments.some(c => typeof c?.body !== 'string')
+    || !Number.isSafeInteger(pr) || pr <= 0 || typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo)
+    || typeof head !== 'string' || head.length !== 40 || !/^[0-9a-f]{40}$/.test(head)) return false;
+  const rev = latestRedTeamResultRev(comments, pr);
+  if (!rev || rev === head || liveResultGateState(comments, pr, head, repo, standingRuling).result) return false;
+  const state = liveResultGateState(comments, pr, rev, repo, standingRuling);
+  return state.outcomes.has('round-cap') && state.reopened === false;
+}
+
 /** The newest trusted red-team result for this PR and head among the records, or null. PURE. */
 function latestResult(records, pr, sha) {
   if (!/^[0-9a-f]{40}$/.test(sha)) return null;
