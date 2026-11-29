@@ -193,7 +193,10 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
     // PR-event candidacy deferral cannot turn a workflow hold into a passing required check.
     const wf = workflowEditFact({ ...facts, acceptance: null });
     const lapseReason = `human clearance lapsed — ${facts.acceptance.humanClearanceLapseReason}; a re-clear of this head is required`;
-    set('review-acceptance', wf?.status ?? 'hold', wf ? `${wf.reason}; ${lapseReason}` : lapseReason);
+    if (wf) set('review-acceptance', wf.status, `${wf.reason}; ${lapseReason}`);
+    // A manifest read failure must remain non-deferrable even when human clearance has lapsed.
+    else if (facts.manifest?.error) set('review-acceptance', 'fail-closed', `manifest read failed: ${facts.manifest.error}; ${lapseReason}`);
+    else set('review-acceptance', 'hold', lapseReason);
   } else {
     const wf = workflowEditFact({ ...facts, acceptance });
     if (wf) set('review-acceptance', wf.status, wf.reason);

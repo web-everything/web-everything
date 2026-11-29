@@ -1715,6 +1715,24 @@ describe('clearance carry holes on main — production merge_group reader', () =
     expect(result.ok).toBe(true);
     expect(result.blocking).toEqual([]);
   });
+  it('lapsed clearance cannot defer unreadable manifest evidence on a non-workflow PR', () => {
+    const { f } = read();
+    expect(f.gatePaths.files).toEqual(['docs/a.md']);
+    expect(f.acceptance.humanClearanceLapsed).toBe(true);
+    f.manifest = { live: null, error: 'HTTP 500 server error' };
+    const refusal = expect.objectContaining({ id: 'review-acceptance', status: 'fail-closed',
+      reason: expect.stringContaining('manifest read failed: HTTP 500 server error') });
+
+    const withoutLapse = prEvent({ ...f, acceptance: { ...f.acceptance, humanClearanceLapsed: false } });
+    expect(withoutLapse.ok).toBe(false);
+    expect(withoutLapse.blocking).toContainEqual(refusal);
+
+    const result = prEvent(f);
+    expect(result.ok).toBe(false);
+    expect(result.blocking).toContainEqual(refusal);
+    expect(result.results).toContainEqual(refusal);
+    expect(evaluate(f)).toEqual(refusal);
+  });
   it('merge_group: plain accept after hand push holds', () => {
     const { f } = read();
     expect(evaluate(f)).toMatchObject({ status: 'hold', reason: expect.stringContaining('human clearance lapsed') });
