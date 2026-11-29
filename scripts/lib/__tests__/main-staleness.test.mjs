@@ -439,3 +439,33 @@ describe('strict freshness reads for fast review admission', () => {
     expect(checkMainStaleness({ strict: true, cleanOnly: true, autoFf: false, run })).toEqual({ offline: true });
   });
 });
+
+
+describe('wedge structured clone refusals', () => {
+  const fixture = fn => {
+    const root = mkdtempSync(join(tmpdir(), 'wedge-staleness-'));
+    const previous = process.env.WE_DAEMON_MANAGED_CLONE;
+    process.env.WE_DAEMON_MANAGED_CLONE = '0';
+    try { fn(root); } finally {
+      if (previous === undefined) delete process.env.WE_DAEMON_MANAGED_CLONE;
+      else process.env.WE_DAEMON_MANAGED_CLONE = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  it('warn_refusal_carries_clone_stale', () => fixture(root => {
+    let error;
+    try {
+      assertMainNotStale(root, () => ({ action: 'warn', reason: 'dirty', behind: 3, ahead: 0, dirty: true }),
+        { codeRoot: root, armed: false, reexeced: false, write: () => {} });
+    } catch (e) { error = e; }
+    expect(error?.cloneReason).toBe('clone_stale');
+  }));
+  it('reexec_refusal_carries_clone_reexec_required', () => fixture(root => {
+    let error;
+    try {
+      assertMainNotStale(root, () => ({ synced: true, behind: 1, from: 'a', to: 'b' }),
+        { codeRoot: root, armed: false, reexeced: false, changedFiles: () => ['scripts/changed.mjs'], write: () => {} });
+    } catch (e) { error = e; }
+    expect(error?.cloneReason).toBe('clone_reexec_required');
+  }));
+});

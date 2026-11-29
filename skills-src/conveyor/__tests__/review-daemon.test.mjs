@@ -3547,3 +3547,68 @@ it('capability-off blocks same-tick draft promotion before ready or replanning',
     promotions: [expect.objectContaining({ pr: 91, action: 'skip', why: expect.stringContaining('capability unavailable') })],
   }));
 });
+
+
+// These spies are scoped to the new fixtures; existing tests keep their original effects.
+import * as wedgeFacts from '../../../scripts/lib/review-facts.mjs';
+import * as wedgePolicy from '../../../scripts/lib/policy-cascade.mjs';
+import * as wedgeLease from '../../../scripts/lib/review-fast-pass-cli.mjs';
+import * as wedgeHeap from '../../../scripts/lib/daemon-heap-log.mjs';
+
+describe('wedge dispatch and settlement wiring', () => {
+  const withWedge = async fn => {
+    const root = mkdtempSync(join(tmpdir(), 'wedge-daemon-'));
+    const spies = [
+      vi.spyOn(wedgeFacts, 'warmReviewFacts').mockResolvedValue({ skipped: 'fixture' }),
+      vi.spyOn(wedgePolicy, 'cascadePolicy').mockImplementation((_key, _tool, { standard }) => ({ value: standard, sources: {} })),
+      vi.spyOn(wedgeLease, 'withReviewDispatchLease').mockImplementation(run => run(() => true)),
+      vi.spyOn(wedgeHeap, 'logDaemonHeap').mockReturnValue(null),
+      vi.spyOn(Date, 'now').mockReturnValue(1700000000000),
+    ];
+    const producer = { begin: vi.fn(), stage: vi.fn(), commit: vi.fn(), gap: vi.fn(),
+      dispatch: vi.fn((dispatch, args) => dispatch(args)) };
+    const dispatch = vi.fn(() => ({ jobPid: 23 }));
+    const log = { error: vi.fn() };
+    let recovery;
+    const effects = overrides => buildCliDaemonEffects({ owner: 'fixture-owner', dispatchLockRoot: root,
+      wedgeProducer: producer, log, reapSessions: () => null, runPrepReview: () => null,
+      convertAdvisoryEnabled: false,
+      reviewTickOpts: ({ dispatchWithLease }) => {
+        recovery = args => dispatchWithLease(dispatch, args, { recovery: true });
+        return { dispatch, readLiveReviewBudget: () => ({ left: 3, reserve: 1 }), acquirableLanes: () => [7] };
+      },
+      tick: ({ dispatch: ordinary, repo }) => {
+        ordinary({ repo, pr: 1 }); recovery({ repo, pr: 2 });
+        return { reviewsOwed: 2, dispatched: [], failed: [], refusals: 0 };
+      }, ...overrides });
+    try { await fn({ effects, producer, dispatch, log, root }); }
+    finally { spies.reverse().forEach(spy => spy.mockRestore()); rmSync(root, { recursive: true, force: true }); }
+  };
+  it('wedge_counts_ordinary_and_recovery_dispatches', () => withWedge(async ({ effects, producer, dispatch }) => {
+    const fx = effects();
+    const result = await fx.tickOnce(); fx.onTick(result);
+    expect(producer.dispatch).toHaveBeenCalledTimes(2 * REVIEW_DAEMON_REPOS.length);
+    expect(dispatch).toHaveBeenCalledTimes(2 * REVIEW_DAEMON_REPOS.length);
+    expect(producer.begin).toHaveBeenCalledTimes(1);
+    expect(producer.stage).toHaveBeenCalledWith(result);
+    expect(producer.commit).toHaveBeenCalledTimes(1);
+  }));
+  it('wedge_excludes_capacity_and_lane_skips', () => withWedge(async ({ effects, producer, dispatch }) => {
+    let recovery;
+    const fx = effects({
+      reviewTickOpts: ({ dispatchWithLease }) => {
+        recovery = args => dispatchWithLease(dispatch, args, { recovery: true });
+        return { dispatch, readLiveReviewBudget: () => ({ left: 0, reserve: 0 }), acquirableLanes: () => [] };
+      },
+      tick: ({ dispatch: ordinary, repo }) => {
+        ordinary({ repo }); recovery({ repo });
+        return { reviewsOwed: 0, dispatched: [], failed: [], refusals: 0 };
+      },
+    });
+    await fx.tickOnce();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(producer.dispatch).not.toHaveBeenCalled();
+    // Also prove recording is wired, so a missing producer cannot make this exclusion vacuous.
+    expect(producer.begin).toHaveBeenCalledTimes(1);
+  }));
+});
