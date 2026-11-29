@@ -142,6 +142,44 @@ describe('ask-classification', () => {
 });
 
 describe('phase-completeness', () => {
+  it('fails closed on main-red-rebase discoveryDeferred PRs and names them without losing observations', () => {
+    const f = ranked(1, ['a', 'b']);
+    f.decisionPhases.fix.dispatched = [launch(1)];
+    f.decisionPhases.mainRedRebase.repos[0].result.discoveryDeferred = [42];
+    const { record } = build(f, { uuid: () => '00000000-0000-4000-8000-000000000001' });
+    expect(record.complete).toBe(false);
+    expect(record.repos).toEqual([
+      { repo: 'owner/alpha', ok: false, error: expect.stringContaining('discoveryDeferred') },
+      { repo: 'owner/beta', ok: true },
+    ]);
+    expect(record.repos[0].error).toContain('42');
+    expect(record.prs).toMatchObject([{ repo: 'owner/alpha', pr: 1, dispatched: true }]);
+  });
+  it.each(['discoveryDeferred', 'deferred', 'budgetSkipped', 'skipped'])('marks a repository incomplete and names PRs in %s lists', key => {
+    for (const phase of phases) {
+      const f = fixture();
+      f.decisionPhases[phase].repos[0].result[key] = [42];
+      const { record } = build(f, { uuid: () => '00000000-0000-4000-8000-000000000001' });
+      expect(record.complete, phase).toBe(false);
+      expect(record.repos[0], phase).toMatchObject({ ok: false, error: expect.stringContaining(key) });
+      expect(record.repos[0].error, phase).toContain('42');
+    }
+  });
+  it.each(['discoveryDeferred', 'deferred', 'budgetSkipped', 'skipped'])('fails closed on malformed %s fields', key => {
+    for (const value of [undefined, null, true, 42, '42', {}, { length: 0 }]) {
+      const f = fixture();
+      f.decisionPhases.mainRedRebase.repos[0].result[key] = value;
+      const { record } = build(f, { uuid: () => '00000000-0000-4000-8000-000000000001' });
+      expect(record.complete, `${key}=${JSON.stringify(value)}`).toBe(false);
+      expect(record.repos[0]).toMatchObject({ ok: false, error: expect.stringContaining(key) });
+    }
+  });
+  it.each(['discoveryDeferred', 'deferred', 'budgetSkipped', 'skipped'])('accepts explicitly empty %s lists', key => {
+    const f = fixture();
+    f.decisionPhases.mainRedRebase.repos[0].result[key] = [];
+    expect(build(f, { uuid: () => '00000000-0000-4000-8000-000000000001' }).record)
+      .toMatchObject({ complete: true, repos: [{ repo: 'owner/alpha', ok: true }] });
+  });
   it('fails closed on deferred discovery in fix and CI-heal without losing observations', () => {
     for (const phase of ['fix', 'ciHeal']) {
       for (const readDeferred of ['PR discovery unavailable', '', null, false]) {

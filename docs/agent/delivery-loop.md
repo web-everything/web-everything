@@ -322,6 +322,9 @@ Failures, omitted phases, disabled/busy/separate inline healing, auth pauses, bu
 PRs, deadline skips and adoption yields make the record incomplete while retaining observations.
 Deferred discovery (`readDeferred`) and failed, deferred or unverified nested `applied` actions
 also make the record incomplete and set the containing repository's `ok:false`.
+Nonempty `discoveryDeferred`, `deferred`, `budgetSkipped` and `skipped` lists likewise invalidate
+the containing repository and name the deferred/skipped PRs in its error. Present malformed list
+fields fail closed; empty lists and the producer's explicit `skipped:false` indicate no omission.
 Identifiable repository failures also set that repository's `ok:false`; unknown identities never
 invent a repository. Skipped ticks and tick errors leave the previous snapshot untouched.
 

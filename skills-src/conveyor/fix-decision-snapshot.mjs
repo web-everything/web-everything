@@ -84,7 +84,7 @@ export function buildFixDecisionSnapshot(result, {
     if (!rows.has(key)) rows.set(key, { repo, pr, dispatched: false, queued: null, refusals: [], operatorAsks: [], ranks: [], admissions: [] });
     return rows.get(key);
   };
-  const omitted = node => {
+  const omitted = (node, repo, phase) => {
     let valid = true;
     const reject = () => { valid = false; invalid(); };
     if (!node || typeof node !== 'object' || Array.isArray(node)) { reject(); return false; }
@@ -93,9 +93,16 @@ export function buildFixDecisionSnapshot(result, {
     }
     if (Object.hasOwn(node, 'readDeferred')) reject();
     if (Object.hasOwn(node, 'error') || (Object.hasOwn(node, 'ok') && node.ok !== true)) reject();
-    if (Object.hasOwn(node, 'skipped') && node.skipped !== false && (!Array.isArray(node.skipped) || node.skipped.length)) reject();
-    for (const key of ['deferred', 'budgetSkipped']) {
-      if (node[key] != null && (!Array.isArray(node[key]) || node[key].length)) reject();
+    for (const key of ['discoveryDeferred', 'deferred', 'budgetSkipped', 'skipped']) {
+      if (!Object.hasOwn(node, key) || (key === 'skipped' && node[key] === false)) continue;
+      const value = node[key];
+      if (!Array.isArray(value) || value.length) {
+        reject();
+        if (repo) {
+          const detail = Array.isArray(value) ? encoded(value) : 'malformed omission list';
+          failRepo(repo, `${phase} ${key}: ${detail}`);
+        }
+      }
     }
     if (node.nextCursor != null) reject();
     return valid;
@@ -134,16 +141,16 @@ export function buildFixDecisionSnapshot(result, {
     const accounted = new Set();
     for (const entry of array(evidence.repos)) {
       const repo = repoIdentity(entry?.repo); if (!repo) continue;
-      accounted.add(repo); repoEntry(repo); omitted(entry);
+      accounted.add(repo); repoEntry(repo); omitted(entry, repo, phase);
       if (entry.error || entry.ok === false) failRepo(repo, entry.error ?? `${phase} failed`);
       if (!entry.result || typeof entry.result !== 'object' || Array.isArray(entry.result)) { invalid(); continue; }
-      omitted(entry.result);
+      omitted(entry.result, repo, phase);
       if (entry.result.error || entry.result.ok === false) failRepo(repo, entry.result.error ?? `${phase} failed`);
       if (Object.hasOwn(entry.result, 'readDeferred')) failRepo(repo, `${phase} discovery deferred or unreadable`);
       if (Object.hasOwn(entry.result, 'applied')) {
         if (!Array.isArray(entry.result.applied)) failRepo(repo, `${phase} applied results unreadable`);
         else for (const action of entry.result.applied) {
-          if (!omitted(action) || action.ok !== true) failRepo(repo, `${phase} applied action failed, deferred or unverified`);
+          if (!omitted(action, repo, phase) || action.ok !== true) failRepo(repo, `${phase} applied action failed, deferred or unverified`);
         }
       }
       if (phase !== 'fix') continue;
