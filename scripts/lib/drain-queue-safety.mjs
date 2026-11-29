@@ -376,10 +376,6 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), '--repo', repo,
       '--json', 'mergeStateStatus,headRefOid,statusCheckRollup'], opts));
     if (mqOid(live?.headRefOid) !== head) { skip('head moved'); return; }
-    if (routeFirstFailure && live.mergeStateStatus === 'CLEAN') {
-      skip('first real failure offered to the recovery route');
-      return true;
-    }
     // UNSTABLE = GitHub says every REQUIRED check passes and only non-required checks (e.g. a stale
     // review-gate / red-team run) fail; the rollup scan would wrongly treat those as blocking (#6774).
     const unstable = live.mergeStateStatus === 'UNSTABLE';
@@ -397,6 +393,11 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     let checksOk = false;
     try { checksOk = unstable ? requiredGreen() : mqRefreshChecksGreen(live.statusCheckRollup, exec, opts); } catch { checksOk = false; }
     if (!checksOk) { skip('checks not green'); return; }
+    // Recovery publication retains the same rollup validation as a refresh.
+    if (routeFirstFailure && live.mergeStateStatus === 'CLEAN') {
+      skip('first real failure offered to the recovery route');
+      return true;
+    }
     // Unreadable enqueue or approval evidence is never permission to refresh.
     let allowed = false;
     try { allowed = allow?.() === true; } catch { /* Fail closed before labels or claim. */ }

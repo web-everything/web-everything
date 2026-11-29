@@ -1070,6 +1070,38 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
 
 
 describe('first real failure route offer', () => {
+  it.each([
+    ['failing', [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' }]],
+    ['pending', [{ name: 'test', status: 'IN_PROGRESS' }]],
+    ['pending alongside success', [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'lint', status: 'QUEUED' }]],
+    ['missing', undefined], ['null', null], ['empty', []], ['non-array', {}],
+    ['malformed row', [null]], ['unknown conclusion', [{ status: 'COMPLETED', conclusion: 'UNKNOWN' }]],
+    ['unreadable', new Error('checks offline')], ['invalid JSON', '{'],
+  ])('CLEAN recovery refuses %s rollup evidence before offering a route or mutating', (scenario, rollup) => causePreferences(() => fixture(f => {
+    f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+    const allow = vi.fn(() => true), claim = vi.fn(() => true);
+    const store = { has: vi.fn(() => false), claim };
+    const base = f.exec;
+    const exec = vi.fn((file, args, opts) => {
+      if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) {
+        if (rollup instanceof Error) throw rollup;
+        if (scenario === 'invalid JSON') return rollup;
+        return JSON.stringify({ headRefOid: head, mergeStateStatus: 'CLEAN', statusCheckRollup: rollup });
+      }
+      if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+      if (args.includes('PUT')) return '{}';
+      return base(file, args, opts);
+    });
+    const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+      quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: true });
+    expect(result).toMatchObject({ hold: true, line: expect.stringMatching(/ — failed_checks$/) });
+    expect(result.routeOffered).toBe(false);
+    expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+    expect(exec.mock.calls.some(([, args]) => args.includes('PUT') || args.includes('POST')
+      || (args[0] === 'pr' && args[1] === 'comment'))).toBe(false);
+  })));
+
   it.each(['CLEAN', 'UNSTABLE', 'two removals', 're-entry', 'spent retries', 'unknown cause', 'default caller'])(
     'routeFirstFailure skips refresh only for route-shape holds read CLEAN: %s', scenario => causePreferences(() => fixture(f => {
       f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];

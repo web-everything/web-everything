@@ -257,8 +257,11 @@ operator inspection and manual enqueue; the ten-job caps and two-retry budget st
 Only the full-cascade enqueue site offers recovery for a confirmed same-head hold
 whose decision ends ` — failed_checks`, with exactly one head-bound removal and no
 queue re-entry after it. With `routeFirstFailure: true`, refresh's own live read at H
-must see CLEAN. It then logs `skipped (first real failure offered to the recovery route)`
-and returns before checks, authorization, claim or update-branch. The guard exposes
+must see CLEAN and pass the existing `statusCheckRollup` validation. Failing, pending,
+missing, malformed or unreadable check evidence retains the hold without offering a
+route; the operator must inspect the checks before retrying. A validated read logs
+`skipped (first real failure offered to the recovery route)` and returns before
+authorization, claim or update-branch. The guard exposes
 non-enumerable `routeOffered: true`. All other holds, the green-event prestage site,
 and the admission callback retain ordinary refresh behavior. Dry-run offers nothing.
 
