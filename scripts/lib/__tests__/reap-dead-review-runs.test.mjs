@@ -465,11 +465,12 @@ it.each([['dry-run', false], ['apply', true]])('resolves the default dir without
   expect(migrateLegacyRuns).not.toHaveBeenCalled();
   expect(readdirSync(shared).filter(f => f.endsWith('.abandoned.json'))).toEqual([]);
 });
-it('re-abandons a resumed run that dies again: stale tombstone is replaced, not reported already-abandoned', async () => {
+it('re-abandons a read-only run that progresses and dies again: stale tombstone is replaced, not reported already-abandoned', async () => {
   record();
   expect((await sweep()).reaped).toEqual(['review-pr-dead']);
-  // The run resumes: a writer lands (new inode/ctime/mtime), so the old tombstone no longer abandons it.
-  const w = tryReadRun('review-pr-dead', dir); w.findings.resumed = 'again'; writeRun(w, dir);
+  // A writer updates the disposable initial read (new inode/ctime/mtime), without recording a juror answer
+  // or a resume stamp. A finding under any other step must instead be retained as a possible answer.
+  const w = tryReadRun('review-pr-dead', dir); w.findings.read = { progress: 'again' }; writeRun(w, dir);
   expect(isRunAbandoned('review-pr-dead', dir)).toBe(false);
   // It then dies for real: no progress for > threshold.
   const old = new Date(now - 8 * HOUR); utimesSync(runPath('review-pr-dead', dir), old, old);
@@ -479,6 +480,22 @@ it('re-abandons a resumed run that dies again: stale tombstone is replaced, not 
   const fresh = new Date(now + 2 * HOUR); utimesSync(abandonedPath('review-pr-dead', dir), fresh, fresh);
   expect(isRunAbandoned('review-pr-dead', dir)).toBe(true);
   expect(readdirSync(dir).filter(f => f.endsWith('.tmp'))).toEqual([]);
+});
+it.each(['judge', 'resumed'])('preserves a post-read %s answer and its stale tombstone after a writer progresses', async step => {
+  record();
+  expect((await sweep()).reaped).toEqual(['review-pr-dead']);
+  const sidecar = readFileSync(abandonedPath('review-pr-dead', dir));
+  const w = tryReadRun('review-pr-dead', dir); w.findings[step] = 'answer'; writeRun(w, dir);
+  const old = new Date(now - 8 * HOUR); utimesSync(runPath(w.id, dir), old, old);
+  const bytes = readFileSync(runPath(w.id, dir));
+  expect(isRunAbandoned(w.id, dir)).toBe(false);
+  probes.reviewJobs.mockClear();
+  const result = await sweep({ now: now + HOUR });
+  expect(result.reaped).toEqual([]);
+  expect(result.kept['recorded-answer']).toEqual([w.id]);
+  expect(readFileSync(runPath(w.id, dir))).toEqual(bytes);
+  expect(readFileSync(abandonedPath(w.id, dir))).toEqual(sidecar);
+  expect(probes.reviewJobs).not.toHaveBeenCalled();
 });
 it('an unreplaceable stale tombstone (a directory) is kept and does not abort the sweep of other runs', async () => {
   record('review-pr-poisoned'); record('review-pr-dead');

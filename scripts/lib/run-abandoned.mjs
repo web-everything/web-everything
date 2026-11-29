@@ -96,9 +96,13 @@ export function isReaperTombstone(id, dir, { fs = nodeFs, recordStat } = {}) {
 /**
  * Only the initial read is disposable. Any later finding can contain an unreduced juror answer;
  * keep even clean/malformed answers and unknown step names rather than duplicate the verdict reducer.
+ * Legacy startable records may omit findings; a present malformed container still holds.
  */
 export function hasRecordedReviewAnswer(record) {
-  return Object.keys(record.findings).some(step => step !== 'read');
+  const findings = record.findings;
+  if (findings === undefined) return false;
+  if (!findings || typeof findings !== 'object' || Array.isArray(findings)) return true;
+  return Object.keys(findings).some(step => step !== 'read');
 }
 
 /** Structural and semantic permission to ignore evidence; a tombstone never erases an answer/verdict/effect. */
