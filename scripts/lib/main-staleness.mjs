@@ -225,8 +225,9 @@ export function codeDirty(root, run = gitRun) {
 
 /** Does the working tree differ from HEAD in a TRACKED file (porcelain XY other than `??`)? Used ONLY by the
  *  managed-clone dispatch gate: the gated rebuild (daemon-rebuild/local-state.mjs) sees tracked files only, so an
- *  untracked file must not refuse dispatch (the refusal would never clear). Untracked CODE files are surfaced by
- *  {@link untrackedCodeFiles} as a non-blocking alert. `true` on any git failure (fail closed). */
+ *  untracked file must not refuse ordinary dispatch (the refusal would never clear). Untracked CODE files are
+ *  surfaced by {@link untrackedCodeFiles} as a non-blocking alert; last-good holding separately requires
+ *  {@link codeDirty}'s strict check. `true` on any git failure (fail closed). */
 export function trackedDirty(root, run = gitRun) {
   const r = run(['status', '--porcelain', '--untracked-files=all'], { cwd: root, timeout: 30_000, killSignal: 'SIGKILL' });
   if (r.status !== 0) return true;
@@ -242,9 +243,10 @@ export function untrackedCodeFiles(root, run = gitRun) {
 }
 
 /**
- * Dispatch only from a managed clone's adopted HEAD and clean code tree, then
+ * Dispatch only from a managed clone's adopted HEAD and clean tracked tree, then
  * require no lag on the declared dispatch path, except last-good holding or a
- * running rebuild. Both exceptions override ONLY lag, never identity/cleanliness.
+ * running rebuild. Both exceptions override ONLY lag, never identity/tracked cleanliness.
+ * Last-good additionally requires strict code-tree cleanliness, including untracked code.
  * `adopted.head` includes force-adopted and skip-unrelated heads, not just smoked
  * builds. Missing adoption passes fresh/offline/null (nothing to compare), but
  * refuses warn. A readable adoption always requires a readable, matching HEAD.
@@ -338,14 +340,15 @@ export function assertMainNotStale(root, checkStaleness, {
     // A1's clean-code gate is independent of the checker's optional dirty field.
     try { dirty = treeDirtyForCode(root) !== false; } catch { dirty = true; }
     if (dirty && st?.action !== 'warn') refusal('dirty-managed-tree', 'the adopted build has a dirty or unreadable code tree');
-    // Untracked code never blocks (the rebuild cannot see it either); name it once in a non-blocking alert.
+    // Ordinary dispatch permits untracked code; last-good holding checks it strictly below.
     // An unreadable listing is not an alert and not a refusal: the tracked gate above already failed closed.
     if (!dirty) {
       let untracked = null;
       try { untracked = listUntracked(root); } catch { /* unknown: tracked gate is the safety net */ }
       if (Array.isArray(untracked) && untracked.length > 0) {
         write(`${label}: ALERT (non-blocking) — the managed clone has ${untracked.length} untracked code file(s): `
-          + `${untracked.join(', ')} — dispatching anyway; the gated rebuild cannot see them, remove or commit them.\n`);
+          + `${untracked.join(', ')} — ordinary dispatch permits them; last-good holding requires a clean code tree. `
+          + 'The gated rebuild cannot see them; remove or commit them.\n');
       }
     }
     // 2b. local main can be current while a detached, adopted HEAD is behind.
@@ -395,9 +398,11 @@ export function assertMainNotStale(root, checkStaleness, {
   }
   // x5wbsbc: holding can override unreadable lag, never identity or cleanliness.
   if (st?.action === 'warn' && managedClone) {
+    let lastGoodDirty = true;
+    try { lastGoodDirty = dirty || codeDirty(root, run); } catch { /* Strict status failures refuse holding. */ }
     let lg;
-    try { lg = lastGood(root, dirty); } catch { lg = null; }
-    if (!dirty && lg?.onLastGood === true) {
+    try { lg = lastGood(root, lastGoodDirty); } catch { lg = null; }
+    if (!lastGoodDirty && lg?.onLastGood === true) {
       const heldWhy = lg.held ? ` held since ${lg.heldSince} (${lg.held.reason ?? '?'}${lg.held.failed ? `: ${lg.held.failed}` : ''})` : '';
       const heartbeatWhy = lg.holdingBy === 'heartbeat'
         ? ` — rebuild in flight (heartbeat ${Math.round(lg.heartbeatAgeMs / 1000)}s ago, build ${Math.round(lg.buildAgeMs / 60_000)} min old)` : '';

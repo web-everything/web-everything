@@ -212,7 +212,7 @@ Manual intervention without a worker: `run.mjs why --pr=N|--item=X` then the op 
 
 ## Managed-clone staleness guard
 
-A daemon-managed clone dispatches only when its HEAD is the adopted build recorded in `rebuild.json` and its code tree is clean, and then only if it is not behind on a file this dispatch loads, unless a named exception applies (last-good holding or a running rebuild).
+A daemon-managed clone with a readable adopted build dispatches only when its HEAD matches that build in `rebuild.json` and its tracked tree is clean, and then only if it is not behind on a file this dispatch loads, unless a named exception applies (last-good holding or a running rebuild).
 
 The identity is `adopted.head`, not a smoke certification: force-adopted and
 skip-unrelated heads count. A clone with no readable adopted head passes when it
@@ -222,10 +222,29 @@ readable, matching HEAD for every checker result. A mismatch may be the brief
 mid-adoption window or a foreign checkout; it always refuses with
 `off-adopted-build`. Only the gated rebuild may move a managed clone.
 
-After identity, an independent code-tree probe checks every tracked edit and
-untracked code file. Untracked backlog Markdown is harmless; unreadable status
-refuses. A fresh/offline/null checker cannot bypass this gate. The two named
-exceptions override only the behind-on-path check, never identity or cleanliness.
+After identity, an independent probe checks every tracked edit; unreadable tracked
+status refuses. A fresh/offline/null checker cannot bypass this gate. Untracked
+code files produce one non-blocking ALERT naming them: ordinary dispatch can
+proceed, so remove or commit those files when the alert appears. Untracked backlog
+Markdown is harmless. Last-good holding additionally requires the strict code-tree
+probe: untracked runtime code or an unreadable status refuses that exception.
+Running-rebuild grace uses the tracked-tree gate. Both exceptions retain the
+identity and tracked-cleanliness requirements.
+
+Named coverage in `scripts/lib/__tests__/main-staleness.test.mjs`: `10c untracked
+code permits dispatch` and `10d real git fixture` defend ordinary dispatch and its
+alert; `last-good holding refuses untracked code with default adapters` defends
+strict holding admission; `last-good production defaults admit untracked Markdown
+but refuse a failed strict status read` defends the harmless-file and failed-read
+cases. Tests `1 off-adopted-build`, `3 unreadable adopted state`, `10 independent
+dirty-tree gate covers every checker and rejects failed status probes` and `15
+overrides are explicit` defend identity, the no-state exception, tracked
+cleanliness and exception ordering.
+
+Review lens for this guard: compare helper JSDoc caller claims with their call
+sites. Tie each runbook guarantee to a named test and reject prose contradicted by
+an asserting test; check ordinary dispatch, last-good holding and rebuild grace
+separately.
 
 “Loads” means the declared review-path boundary: the explicit entry-file list and
 review/judge/jury pattern, the static closure of `REVIEW_SANDBOX_ROOTS`, package

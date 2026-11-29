@@ -465,6 +465,7 @@ describe('BUILD-LEASE-SMOKE-AWARE-SLICE1 reader', () => {
     const writes = [];
     const st = assertMainNotStale(root, () => ({ action: 'warn', behind: 12, dirty: false }), {
       adoptedHead: () => '2996145c', readHeadSha: () => '2996145c',
+      run: () => ({ status: 0, stdout: '' }), // Explicit clean status for strict last-good admission.
       codeRoot: root, armed: false, reexeced: false, reexec: () => { throw new Error('unexpected reexec'); },
       listBehindFiles: () => ['scripts/dispatch.mjs'], treeDirtyForCode: () => false,
       rebuildGrace: () => ({ grace: false }), changedFiles: () => [],

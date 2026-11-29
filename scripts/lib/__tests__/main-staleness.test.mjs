@@ -380,6 +380,7 @@ describe('assertMainNotStale — managed clone never auto-ffs (#4044 Module E)',
     const seen = [];
     const opts = {
       adoptedHead: () => 'fixture-head', readHeadSha: () => 'fixture-head',
+      run: scripted({ status: { stdout: '?? backlog/review.md\n' } }),
       label: 'test', write: () => {}, listBehindFiles: () => ['review.mjs'], dispatchPath: (p) => p === 'review.mjs',
       rebuildGrace: () => ({ grace: false }),
       lastGood: (_r, dirty) => { seen.push(dirty); return dirty ? { onLastGood: false } : { onLastGood: true, lastGood: 'a'.repeat(40) }; },
@@ -478,7 +479,7 @@ describe('REVIEW-GUARD-RELEVANT-BEHIND', () => {
       listBehindFiles: () => ['off-path.mjs'], dispatchPath: p => p === 'scripts/lib/review-core.mjs',
       lastGood: () => null, rebuildGrace: () => null, write: s => logs.push(s),
       originRefProbe: () => ({ status: 1 }),
-      run: () => ({ status: 0, stdout: '1\n' }),
+      run: args => ({ status: 0, stdout: args[0] === 'status' ? '' : '1\n' }),
     };
   });
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
@@ -678,6 +679,54 @@ describe('REVIEW-GUARD-RELEVANT-BEHIND', () => {
     writeFileSync(join(root, 'tracked.mjs'), 'export const x = 1;\n');
     const e = refused(() => guard(fresh, { ...realOptions, write: () => {} }), 'dirty-managed-tree');
     expect(isStaleMainRefusalMessage(e.message)).toBe(false);
+  });
+  it.each(['scripts/stray.mjs', 'config/stray.json'])(
+    'last-good holding refuses untracked code with default adapters: %s', (file) => {
+      const { state, run } = realFixture(['scripts/lib/review-core.mjs']);
+      state.held = { reason: 'smoke-failed', since: '2026-11-27T00:00:00Z' };
+      writeFileSync(join(root, 'state', `${cloneKeyOf(root)}.rebuild.json`), JSON.stringify(state));
+      mkdirSync(join(root, file, '..'), { recursive: true });
+      writeFileSync(join(root, file), file.endsWith('.json') ? '{}' : 'export {};');
+      expect(decideLastGood({ headSha: state.adopted.head, state, dirty: false, nowMs: Date.now() }).onLastGood).toBe(true);
+      const dispatch = vi.fn();
+      expect(run(['status', '--porcelain', '--untracked-files=all']).stdout).toContain(`?? ${file}`);
+      // Keep production identity, tracked/strict cleanliness, untracked listing and last-good adapters.
+      // Fresh/offline checker results also discover relevant lag through the local HEAD comparison.
+      for (const checker of [{ ...warn, dirty: true }, fresh, { offline: true }]) {
+        logs.length = 0;
+        expect(() => {
+          assertMainNotStale(root, () => checker, {
+            env: options.env, run,
+            dispatchPath: options.dispatchPath, rebuildGrace: () => ({ grace: false }), write: s => logs.push(s),
+          });
+          dispatch();
+        }).toThrow(PreStartDispatchRefusalError);
+        expect(logs.join('')).not.toContain('LAST-KNOWN-GOOD');
+      }
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+  it('last-good production defaults admit untracked Markdown but refuse a failed strict status read', () => {
+    const state = { adopted: { head: H }, held: { reason: 'smoke-failed' } };
+    mkdirSync(join(root, 'state'));
+    writeFileSync(join(root, 'state', `${cloneKeyOf(root)}.rebuild.json`), JSON.stringify(state));
+    for (const failure of [null, 'exit', 'throw']) {
+      let statusReads = 0;
+      const run = (args) => {
+        if (args[0] === 'status') {
+          statusReads++;
+          if (statusReads >= 3 && failure === 'throw') throw Error('status unreadable');
+          return { status: statusReads >= 3 && failure === 'exit' ? 128 : 0, stdout: '?? backlog/review.md\n' };
+        }
+        return { status: 0, stdout: H };
+      };
+      const admit = () => assertMainNotStale(root, () => ({ ...warn, dirty: true }), {
+        env: options.env, run, listBehindFiles: () => ['scripts/lib/review-core.mjs'],
+        dispatchPath: options.dispatchPath, rebuildGrace: () => ({ grace: false }), write: () => {},
+      });
+      if (failure) expect(admit).toThrow(PreStartDispatchRefusalError);
+      else expect(admit().guardPath).toBe('last-good');
+    }
   });
   it('11 tolerance precedence refuses relevant, unknown or empty files', () => {
     for (const files of [null, ['scripts/lib/review-core.mjs'], ['backlog/x.md', 'scripts/lane-pool.mjs', 'scripts/lib/jury-core.mjs']]) {
