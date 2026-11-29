@@ -5967,13 +5967,19 @@ The shipped tool settings leave the six-hour standard intact and allow longer pl
 Explicit overrides follow standard < platform < tool < environment < explicit `thresholdMs`.
 The job uses the standard three-attempt cap; existing nonterminal reaper jobs with a larger cap
 are tightened before reattachment, preserving attempts and ownership. Exhaustion fails visibly.
+Job checkpoints contain only sweep counters, never lists of run ids. Each ensure pass retains the
+newest eight terminal reaper records (including the cadence anchor), compacts legacy retained
+results, and rechecks terminal status under the record lock before deleting older records. Live
+jobs and other kinds are preserved; corrupt records or invalid finish times require store repair.
 Invalid cascade values are reported and ignored; unreadable preferences and invalid arguments throw.
 Red-team readers honor only version-bound tombstones by `reap-dead-review-runs`, using a single
 stat/payload/tombstone/stat snapshot. The complete `validateRunRecord` must pass; no verdict or refused
 outcome is allowed; pending is null or judge; effects are an array, empty or all schema-valid applied.
-Only the initial `findings.read` may be discarded: any other recorded finding keeps the run held
-in both the writer and readers, including unreduced, malformed or clean juror answers and unknown
-step names. An existing tombstone cannot erase these answers or expose an older same-head accept.
+Partial findings from any seat are execution state, not a final verdict. A dead verdictless
+attempt can be tombstoned after the authoritative liveness checks even when judge and judgeSecurity
+answered before judgeAdvisory died (#7603). Records and their answers remain on disk. R622 newer-comment
+settlement and quiet terminal abandonment also continue to work for partial answers. Malformed
+findings containers remain held until repaired; final verdicts and open effects retain their guards.
 Suspended answers (pending options array, own `asks` or `of`), mandatory referrals (pending or any
 effect's step), and resumed runs remain held. Legacy/unbound or other-producer sidecars are re-probed
 and atomically replaced; valid tombstones are preserved. Every first unfinished refusal publishes

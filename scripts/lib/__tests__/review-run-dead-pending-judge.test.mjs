@@ -10,7 +10,7 @@ import { readDrainRedTeamEvidence } from '../drain-red-team-evidence.mjs';
 import { headNeverReviewedFromRuns, planRedTeamOnSkip, runRedTeamOnSkip, createReviewHoldEscalator } from '../review-red-team-on-skip.mjs';
 import { settleRedTeamSkip } from '../red-team-skip-outcome.mjs';
 import { createJobStore, enqueueJob, reattachTick, launchJob, JOB_ID_ENV, JOB_ATTEMPT_ENV } from '../daemon-jobs-runtime.mjs';
-import { markLaunching, markSucceeded, kindRegistry } from '../daemon-jobs.mjs';
+import { markLaunching, markClaimed, markSucceeded, kindRegistry } from '../daemon-jobs.mjs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync, fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -51,7 +51,8 @@ const evidence = (extra = {}) => readDrainRedTeamEvidence({ repo, pr, head, runs
   readScorecards: () => [], host: 'fixture-host', namespace: 'fixture-namespace', isAlive: () => false, readPidStart: () => 'start', scanSettings: { env }, ...extra });
 
 it('integrated-7603-fresh-dispatch', async () => {
-  const r = record(); expect(evidence().reason).toBe('review-unfinished'); expect(neverReviewed()).toBe(false);
+  const incident = JSON.parse(fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures/review-pr-7603-dead.json'), 'utf8'));
+  const r = record(incident.record); expect(evidence().reason).toBe('review-unfinished'); expect(neverReviewed()).toBe(false);
   expect((await sweep()).reaped).toEqual([r.id]);
   expect(evidence().reason).not.toBe('review-unfinished'); expect(neverReviewed()).toBe(true);
   const rows = planRedTeamOnSkip({ repo, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
@@ -132,45 +133,64 @@ const partialAnswers = [
   ['null', null], ['string', 'changes'], ['empty', {}],
   ['unreduced-accept', { findings: [], summary: 'No findings' }],
 ];
-it.each(jurorSteps)('reader-holds-partial-juror-rejection %s', step => {
+it.each(jurorSteps)('reader-releases-dead-partial-juror-rejection %s only after authoritative-tombstone', step => {
   record(); const complete = evidence().settleBounds.completeHeadRead;
   const r = record({ findings: { read: { netBasis: { rev: head } }, [step]: partialAnswers[0][1] } });
-  tombstone(r.id);
   expect(neverReviewed()).toBe(false);
   expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
   expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: true });
-  expect(abandoned.isReapedReviewSnapshot(r, r.id, dir, fs.statSync(runPath(r.id, dir)))).toBe(false);
+  tombstone(r.id);
+  expect(neverReviewed()).toBe(true);
+  expect(evidence().reason).not.toBe('review-unfinished');
+  expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: false });
+  expect(abandoned.isReapedReviewSnapshot(r, r.id, dir, fs.statSync(runPath(r.id, dir)))).toBe(true);
 });
-it.each(partialAnswers)('reader-holds-partial-juror-answer %s with older-same-head-accept', (_, answer) => {
+it.each(partialAnswers)('reader-releases-dead-partial-juror-answer %s with older-same-head-accept', (_, answer) => {
   record(); const complete = evidence().settleBounds.completeHeadRead;
   record({ pending: null, verdict: { verdict: 'accept' },
     stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 9 * HOUR).toISOString() }],
     findings: { read: { netBasis: { rev: head } }, confirm: 'accept' } }, 'review-pr-older-accept', 8 * HOUR);
   const r = record({ findings: { read: { netBasis: { rev: head } }, judge: answer },
     stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 7 * HOUR).toISOString() }] });
-  tombstone(r.id);
   expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
   expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: true });
+  tombstone(r.id);
+  expect(evidence().reason).not.toBe('review-unfinished');
+  expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: false });
 });
-it.each(partialAnswers)('writer-holds-partial-juror-answer %s', async (_, answer) => {
+it.each(partialAnswers)('writer-reaps-dead-partial-juror-answer %s without-rewriting-evidence', async (_, answer) => {
   const r = record({ findings: { read: { netBasis: { rev: head } }, judge: answer } });
+  const bytes = fs.readFileSync(runPath(r.id, dir));
   const result = await sweep();
-  expect(result.reaped).toEqual([]);
-  expect(result.kept['recorded-answer']).toEqual([r.id]);
-  expect(fs.existsSync(abandoned.abandonedPath(r.id, dir))).toBe(false);
+  expect(result.reaped).toEqual([r.id]);
+  expect(fs.existsSync(abandoned.abandonedPath(r.id, dir))).toBe(true);
+  expect(fs.readFileSync(runPath(r.id, dir))).toEqual(bytes);
 });
-it.each(['judge', 'null'])('reader-holds-partial-juror-rejection through legacy abandonment and newer comment, pending=%s', kind => {
+it('partial-juror-answer-with-live-lease-stays-held', async () => {
+  const r = record({ findings: { read: { netBasis: { rev: head } }, judge: partialAnswers[0][1] } });
+  probes.leases = () => JSON.stringify({ repo: probeContext.pool, root: join(probeContext.poolRoot, probeContext.pool),
+    lanes: [{ lane: 1, lease: { runId: r.id } }] });
+  expect((await sweep()).kept['live-lease']).toEqual([r.id]);
+  expect(fs.existsSync(abandoned.abandonedPath(r.id, dir))).toBe(false);
+  expect(neverReviewed()).toBe(false);
+  expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
+});
+it.each(['judge', 'null'])('reader-releases-partial-juror-answer through legacy abandonment and newer comment, pending=%s', kind => {
   record(); const complete = evidence().settleBounds.completeHeadRead;
   const r = record({ pending: kind === 'null' ? null : { kind: 'judge', step: 'judgeAdvisory', stepIndex: 1 },
     findings: { read: { netBasis: { rev: head } }, judge: partialAnswers[1][1] },
     stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 7 * HOUR).toISOString() }] });
-  // No tombstone: the pre-existing quiet-terminal fallback must preserve the answer too.
-  expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
-  expect(evidence().settleBounds.unfinishedUndecided).toBe(false);
-  expect(complete({ pr, head, at: now - HOUR })).toEqual({ complete: true, blocked: true });
+  // Preserve R622: a quiet pending attempt predating the comment is settleable;
+  // a quiet terminal attempt is already abandoned even without a sidecar.
+  if (kind === 'judge') {
+    expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
+    expect(evidence().settleBounds.unfinishedUndecided).toBe(true);
+    expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: true });
+  } else expect(evidence().reason).not.toBe('review-unfinished');
+  expect(complete({ pr, head, at: now - HOUR })).toEqual({ complete: true, blocked: false });
   tombstone(r.id);
-  expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
-  expect(complete({ pr, head, at: now - HOUR })).toEqual({ complete: true, blocked: true });
+  expect(evidence().reason).not.toBe('review-unfinished');
+  expect(complete({ pr, head, at: now - HOUR })).toEqual({ complete: true, blocked: false });
 });
 it('snapshot-race', () => {
   const r = record(); tombstone(r.id); let reads = 0;
@@ -269,6 +289,82 @@ it('main-uses-production-daemon-effects', () => {
 });
 function input() { return { reviewRunsDir: dir, repo, probeContext, OPERATION_REVIEW_JOBS_DIR: env.OPERATION_REVIEW_JOBS_DIR }; }
 function jobStore() { const d = join(root, 'daemon-jobs'); fs.mkdirSync(d, { recursive: true }); return createJobStore(d); }
+it('oversized-running-cap-preserves-ownership', async () => {
+  const { ensureReviewRunReapJob, REVIEW_RUN_REAP_KIND } = await jobModule();
+  const store = jobStore();
+  const r = enqueueJob({ store, codeSha: 'a'.repeat(40), kindDef: REVIEW_RUN_REAP_KIND, input: input(), now });
+  store.update(r.id, old => {
+    const owned = markClaimed(markLaunching(old, { at: new Date(now).toISOString() }), {
+      at: new Date(now).toISOString(), handle: 'fixture-host:123:fixture-start', host: 'fixture-host', pid: 123, procStart: 'fixture-start' });
+    return { ...owned, job: { ...owned.job, maxAttempts: 1000 } };
+  });
+  const before = store.read(r.id);
+  expect(ensureReviewRunReapJob({ store, codeSha: 'a'.repeat(40), input: input(), now })).toEqual({ enqueued: false, reason: 'live-job' });
+  expect(store.read(r.id)).toEqual({ ...before, job: { ...before.job, maxAttempts: 3 } });
+});
+it('quiet-partial-juror-answer-releases-through-newer-comment', () => {
+  record({ pending: { kind: 'judge', step: 'judgeSecurity', stepIndex: 2 },
+    findings: { read: { netBasis: { rev: head } }, judge: { findings: [], summary: 'No findings' } },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 9 * HOUR).toISOString() }] }, undefined, 8 * HOUR);
+  expect(evidence().reason).toBe('review-unfinished');
+  expect(evidence().settleBounds.completeHeadRead({ pr, head, at: now - HOUR })).toEqual({ complete: true, blocked: false });
+});
+it('reaper-checkpoint-size-is-independent-of-run-count', async () => {
+  const { runReviewRunReapJob } = await jobModule();
+  const store = jobStore(), childEnv = await launched(store);
+  const ids = Array.from({ length: 20000 }, (_, i) => `review-pr-large-${i}`);
+  const reap = async () => ({ scanned: ids.length, reaped: ids, wouldReap: [], kept: { terminal: ids }, thresholdMs: HOUR, thresholdSource: 'tool' });
+  expect(await runReviewRunReapJob({ env: childEnv, host: 'fixture-host', pid: 123, readStart: () => 'start', now: () => now, reap })).toEqual({ outcome: 'succeeded' });
+  const saved = store.read(childEnv[JOB_ID_ENV]);
+  expect(Buffer.byteLength(JSON.stringify(saved))).toBeLessThan(4096);
+  expect(saved.job.checkpoint.data.result).toMatchObject({ scanned: 20000, reaped: 20000, wouldReap: 0, kept: { terminal: 20000 } });
+});
+it('recurring-reaper-retains-eight-terminal-records-and-cadence', async () => {
+  const { ensureReviewRunReapJob, REVIEW_RUN_REAP_KIND, REAP_INTERVAL_MS } = await jobModule();
+  const store = jobStore();
+  for (let i = 0; i < 20; i++) {
+    const at = now + i * REAP_INTERVAL_MS;
+    const r = ensureReviewRunReapJob({ store, codeSha: 'a'.repeat(40), input: input(), now: at }).record;
+    store.update(r.id, old => markSucceeded(old, { at: new Date(at).toISOString() }));
+  }
+  expect(ensureReviewRunReapJob({ store, codeSha: 'a'.repeat(40), input: input(), now: now + 19 * REAP_INTERVAL_MS + 1 })).toEqual({ enqueued: false, reason: 'cadence' });
+  expect(store.list().records.filter(r => r.job.kind === REVIEW_RUN_REAP_KIND.kind)).toHaveLength(8);
+});
+it('reaper-retention-compacts-legacy-history-and-preserves-live-and-other-kind', async () => {
+  const { ensureReviewRunReapJob, REVIEW_RUN_REAP_KIND } = await jobModule();
+  const store = jobStore();
+  const make = id => enqueueJob({ store, id, codeSha: 'a'.repeat(40), kindDef: REVIEW_RUN_REAP_KIND, input: input(), now });
+  const terminal = make('job-reaper-old');
+  store.update(terminal.id, old => {
+    const done = markSucceeded(old, { at: new Date(now - HOUR).toISOString() });
+    return { ...done, job: { ...done.job, checkpoint: { step: 1, data: { result: {
+      scanned: 20000, reaped: [], wouldReap: [], kept: { terminal: Array(20000).fill('review-pr-old') } } } } } };
+  });
+  const live = make('job-reaper-live');
+  const other = make('job-other-kind');
+  store.update(other.id, old => ({ ...old, op: 'job:other-kind', job: { ...old.job, kind: 'other-kind' } }));
+  const beforeOther = store.read(other.id);
+  expect(ensureReviewRunReapJob({ store, codeSha: 'a'.repeat(40), input: input(), now }).reason).toBe('live-job');
+  expect(store.read(live.id)).toEqual(live);
+  expect(store.read(other.id)).toEqual(beforeOther);
+  expect(store.read(terminal.id).job.checkpoint.data.result.kept.terminal).toBe(20000);
+  expect(Buffer.byteLength(JSON.stringify(store.read(terminal.id)))).toBeLessThan(4096);
+});
+it('reaper-retention-rechecks-terminal-status-under-record-lock', async () => {
+  const { ensureReviewRunReapJob, REVIEW_RUN_REAP_KIND } = await jobModule();
+  const store = jobStore();
+  const records = [];
+  for (let i = 0; i < 9; i++) {
+    const r = enqueueJob({ store, id: `job-reaper-${i}`, codeSha: 'a'.repeat(40), kindDef: REVIEW_RUN_REAP_KIND, input: input(), now });
+    const done = store.update(r.id, old => markSucceeded(old, { at: new Date(now - HOUR + i).toISOString() }));
+    records.push(done);
+  }
+  // A retry writer revives the oldest record after the list but before the retention lock.
+  const live = store.update(records[0].id, r => ({ ...r, job: { ...r.job, status: 'queued', finishedAt: null } }));
+  const raced = { ...store, list: () => ({ records, corrupt: [] }) };
+  expect(ensureReviewRunReapJob({ store: raced, codeSha: 'a'.repeat(40), input: input(), now })).toEqual({ enqueued: false, reason: 'changed-job' });
+  expect(store.read(live.id)).toEqual(live);
+});
 async function launched(store) {
   const { REVIEW_RUN_REAP_KIND } = await jobModule();
   const r = enqueueJob({ store, codeSha: 'a'.repeat(40), kindDef: REVIEW_RUN_REAP_KIND, input: input(), now });
@@ -491,8 +587,8 @@ async function runtimeSweep({ leaseMs = 0, sessionMs = 0, pidMs = 0, count = 1, 
       } } } });
   expect(result.outcome).toBe('succeeded'); expect(stops).toEqual([]);
   const sweepResult = store.read(jobId).job.checkpoint.data.result;
-  expect(sweepResult.reaped).toHaveLength(count);
-  for (const id of sweepResult.reaped) expect(abandoned.isReaperTombstone(id, dir)).toBe(true);
+  expect(sweepResult.reaped).toBe(count);
+  for (let i = 0; i < count; i++) expect(abandoned.isReaperTombstone(`review-pr-case-${String(i).padStart(5,'0')}`, dir)).toBe(true);
   expect(listings).toBe(1 + count);
   return { beats, time, sweepResult, durationMs: Date.now() - started };
 }
@@ -512,7 +608,7 @@ it('scan-and-write-yield', async () => {
 }, 120000);
 it('held-prefix-does-not-starve', async () => {
   const { beats, sweepResult } = await runtimeSweep({ count: 2, pidMs: 5000 });
-  expect(beats.some(t => Math.abs(t - now - 5000) < 500)).toBe(true); expect(sweepResult.kept['live-writer']).toEqual(Array.from({ length: 4 }, (_, i) => `review-pr-000-held-${i}`));
+  expect(beats.some(t => Math.abs(t - now - 5000) < 500)).toBe(true); expect(sweepResult.kept['live-writer']).toBe(4);
 }, 180000);
 
 it('large-store', async () => {

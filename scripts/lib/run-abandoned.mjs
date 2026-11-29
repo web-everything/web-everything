@@ -94,22 +94,21 @@ export function isReaperTombstone(id, dir, { fs = nodeFs, recordStat } = {}) {
 }
 
 /**
- * Only the initial read is disposable. Any later finding can contain an unreduced juror answer;
- * keep even clean/malformed answers and unknown step names rather than duplicate the verdict reducer.
- * Legacy startable records may omit findings; a present malformed container still holds.
+ * Partial seat answers are execution state, not a reduced review verdict. A dead attempt may
+ * be retried even after deciding seats answered. Do not duplicate the verdict reducer here.
+ * A malformed container still holds until repaired; legacy startable records may omit it.
  */
-export function hasRecordedReviewAnswer(record) {
+export function hasMalformedReviewFindings(record) {
   const findings = record.findings;
   if (findings === undefined) return false;
-  if (!findings || typeof findings !== 'object' || Array.isArray(findings)) return true;
-  return Object.keys(findings).some(step => step !== 'read');
+  return !findings || typeof findings !== 'object' || Array.isArray(findings);
 }
 
-/** Structural and semantic permission to ignore evidence; a tombstone never erases an answer/verdict/effect. */
+/** Permission to retire execution state; a tombstone never erases a final verdict or open effect. */
 export function reaperReviewShape(record) {
   if (!validateRunRecord(record).ok || record.op !== 'review-pr' || record.verdict != null
     || record.outcome === 'refused' || record.resumeOf != null || record.resumedAt != null
-    || hasRecordedReviewAnswer(record)) return false;
+    || hasMalformedReviewFindings(record)) return false;
   const p = record.pending;
   return (p == null || p.kind === 'judge')
     && !(p && (Array.isArray(p.options) || Object.hasOwn(p, 'asks') || Object.hasOwn(p, 'of')))

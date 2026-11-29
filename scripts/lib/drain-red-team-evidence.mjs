@@ -15,7 +15,7 @@ import { NAME_RE, isRunRecordTerminal, listRunIds, readRun, resolveRunsDir, shar
 import { createNewestRunFinder, resolveRunScanSettings, RUN_SCAN_CAPPED } from './stream-filter-runs.mjs';
 import { assertReviewRunEvidence, readNamedCandidates, readReviewRunIndex } from './review-run-index.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
-import { hasRecordedReviewAnswer, isReaperTombstone, isReapedReviewSnapshot, reaperReviewShape, runRecordVersion } from './run-abandoned.mjs';
+import { hasMalformedReviewFindings, isReaperTombstone, isReapedReviewSnapshot, reaperReviewShape, runRecordVersion } from './run-abandoned.mjs';
 import { pidNamespace, pidStartTime } from './pid-alive.mjs';
 
 /** Three-valued existence shared by the evidence reader and the recovery probe, so they cannot disagree:
@@ -299,23 +299,23 @@ const supersededUnfinished = (run, head) => {
 const verdictOf = run => (typeof run.verdict === 'string' ? run.verdict : run.verdict?.verdict);
 // A verdict is PRESENT when it is anything but undefined or null: false, 0 and '' are malformed present verdicts, not absent ones.
 const hasVerdict = run => run.verdict !== undefined && run.verdict !== null;
-const abandonableReview = run => !hasVerdict(run) && !hasRecordedReviewAnswer(run)
+const abandonableReview = run => !hasVerdict(run) && !hasMalformedReviewFindings(run)
   && run.resumeOf == null && run.resumedAt == null && isRunRecordTerminal(run);
 const undecidedUnfinished = run => {
   // Any PRESENT verdict this reader does not recognise (an empty object, another key, an array, false, 0, '') counts as decided.
-  return ((!hasVerdict(run) && !hasRecordedReviewAnswer(run)) || verdictOf(run) === 'needs-human') && !hasOpenEffect(run);
+  return ((!hasVerdict(run) && !hasMalformedReviewFindings(run)) || verdictOf(run) === 'needs-human') && !hasOpenEffect(run);
 };
 // R622: how a record weighs on comment settlement (what the complete same-head read keeps of it):
-//  hard      an unreduced answer, a label effect still pending or in flight, a rejection still waiting on a step, or a present verdict this
+//  hard      malformed findings (repair the record), a label effect still pending or in flight, a rejection still waiting on a step, or a present verdict this
 //            reader does not recognise (fails closed): blocks whatever else exists, whatever its start time.
 //  reject    a finished rejection (`changes`, or any other recognised non-accept string) with no open effect: blocks only
 //            while it is the NEWEST completed review of its head (a later completed accept supersedes it).
 //  accept    a finished accept-class review (`prevention-outstanding`: every finding resolved, nothing to send back).
-//  undecided no answer/verdict yet, or the "needs a human" hold: settleable once quiet, never a completed review.
+//  undecided no final verdict yet (including partial seat answers), or the "needs a human" hold: settleable once quiet, never a completed review.
 const ACCEPT_VERDICTS = ['accept', 'prevention-outstanding'];
 const settleKind = run => {
   if (hasOpenEffect(run)) return 'hard';
-  if (!hasVerdict(run)) return hasRecordedReviewAnswer(run) ? 'hard' : 'undecided';
+  if (!hasVerdict(run)) return hasMalformedReviewFindings(run) ? 'hard' : 'undecided';
   const verdict = verdictOf(run);
   if (typeof verdict !== 'string' || verdict === '') return 'hard';
   if (verdict === 'needs-human') return 'undecided';
@@ -345,7 +345,7 @@ const summarizeRun = run => ({ review: run?.op === 'review-pr', repo: typeof run
 // records of this PR whose head is this head (or whose head cannot be read):
 //  - a `hard` record (open label effect, pending rejection, unrecognised verdict) holds, as does any head-less
 //    blocking record, whose place among the heads cannot be ordered;
-//  - an answerless, verdictless terminal, unresumed record quiet for the abandon horizon is ignored, regardless of its start;
+//  - a verdictless terminal, unresumed record quiet for the abandon horizon is ignored, regardless of its start;
 //  - any other undecided record still inside the abandon horizon (a review that may be running) holds, as does one that started
 //    at or after the settling comment (a later re-review that comment cannot answer) or whose start is unreadable;
 //  - an undecided record that was rewound and resumed holds (the loop may still reject);
@@ -414,14 +414,14 @@ function completeSameHeadRead({ repo, pr, head, runsDir, list, read, stat, now, 
 // A run record is written after its read step starts, so its mtime bounds that start from above.
 // The slack covers filesystems that store mtime at 1-2 s granularity.
 export const RUN_MTIME_SLACK_MS = 2000;
-// An answer-less, verdict-less record that run-store calls terminal (nothing pending or in flight) and that has not
+// A verdict-less record that run-store calls terminal (nothing pending or in flight) and that has not
 // been written for this long is an abandoned attempt (a crash or kill): it is neither evidence nor an
 // unfinished review. A run waiting on a pending step or effect is never abandoned, however old, and
 // neither is a rewound resume (`resumeOf`): the review loop resumes that run, which may still reject.
 export const ABANDONED_REVIEW_AFTER_MS = 60 * 60 * 1000;
 // The bounded scan's predicate is unchanged (a `resumedAt` stamp alone does not keep a record in it); only the
 // complete same-head read additionally requires `resumedAt == null` (abandonableReview).
-const abandonedReview = (hit, now) => !hasVerdict(hit.run) && !hasRecordedReviewAnswer(hit.run)
+const abandonedReview = (hit, now) => !hasVerdict(hit.run) && !hasMalformedReviewFindings(hit.run)
   && hit.run.resumeOf == null && isRunRecordTerminal(hit.run)
   && now - hit.at >= ABANDONED_REVIEW_AFTER_MS;
 const TIE_ORDERS = ['id-asc', 'id-desc'];

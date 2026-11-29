@@ -1,0 +1,12 @@
+{
+  "provenance": "Redacted projection of the #7603 record shape quoted in PR #7629's 2026-11-29 review. Seat payloads are omitted, not reconstructed; identifiers and head are synthetic.",
+  "record": {
+    "pending": { "kind": "judge", "step": "judgeAdvisory", "stepIndex": 3 },
+    "verdict": null,
+    "findings": {
+      "read": { "netBasis": { "rev": "5f9446eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } },
+      "judge": {},
+      "judgeSecurity": {}
+    }
+  }
+}

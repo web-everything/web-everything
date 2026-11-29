@@ -7,12 +7,50 @@ import { defineJobKind, kindRegistry } from './daemon-jobs.mjs';
 import { createJobStore, enqueueJob, reattachTick, runJob } from './daemon-jobs-runtime.mjs';
 import { withFileLock } from './atomic-json-file.mjs';
 import { TERMINAL_JOB_STATUSES } from '../operations/job-record.mjs';
+import { deleteRun, runPath } from '../operations/run-store.mjs';
 import { reapDeadReviewRuns } from './reap-dead-review-runs.mjs';
 
 export const REVIEW_RUN_REAP_KIND = defineJobKind({ kind: 'review-run-reap',
   entry: 'scripts/lib/review-run-reap-job.mjs', codeMode: 'readonly-tree', serial: true,
   nodeModules: true });
 export const REAP_INTERVAL_MS = 15 * 60000;
+export const REAP_TERMINAL_KEEP = 8;
+
+/** Persist counters, never per-run ids. Detailed evidence stays in the review store/tombstones. */
+function summarizeSweep(result) {
+  const count = value => Array.isArray(value) ? value.length : value;
+  return { scanned: result.scanned, thresholdMs: result.thresholdMs, thresholdSource: result.thresholdSource,
+    reaped: count(result.reaped), wouldReap: count(result.wouldReap),
+    kept: Object.fromEntries(Object.entries(result.kept).map(([reason, ids]) => [reason, count(ids)])) };
+}
+
+/** Ensure lock serializes scheduling; record locks serialize pruning with child/retry writers. */
+function retainTerminalJobs(store, terminals) {
+  let changed = false;
+  const sorted = [...terminals].sort((a, b) => Date.parse(b.job.finishedAt) - Date.parse(a.job.finishedAt)
+    || a.id.localeCompare(b.id));
+  for (const [index, record] of sorted.entries()) {
+    if (index >= REAP_TERMINAL_KEEP) {
+      withFileLock(`${runPath(record.id, store.dir)}.lock`, () => {
+        const fresh = store.read(record.id);
+        if (!fresh) return;
+        if (fresh.job.kind !== REVIEW_RUN_REAP_KIND.kind || !TERMINAL_JOB_STATUSES.includes(fresh.job.status)
+          || fresh.job.finishedAt !== record.job.finishedAt) { changed = true; return; }
+        deleteRun(record.id, store.dir);
+      });
+    } else if (Array.isArray(record.job.checkpoint.data.result?.reaped)) {
+      // Upgrade the bounded retained history from the former full-result representation.
+      store.update(record.id, fresh => {
+        if (fresh.job.kind !== REVIEW_RUN_REAP_KIND.kind || !TERMINAL_JOB_STATUSES.includes(fresh.job.status)
+          || fresh.job.finishedAt !== record.job.finishedAt) { changed = true; return null; }
+        if (!Array.isArray(fresh.job.checkpoint.data.result?.reaped)) return null;
+        return { ...fresh, job: { ...fresh.job, checkpoint: { ...fresh.job.checkpoint,
+          data: { ...fresh.job.checkpoint.data, result: summarizeSweep(fresh.job.checkpoint.data.result) } } } };
+      });
+    }
+  }
+  return changed;
+}
 
 /** Caller holds the ensure lock across the fresh read and enqueue. Unknown cadence refuses. */
 export function ensureReviewRunReapJob({ store, codeSha, input, now }) {
@@ -20,6 +58,10 @@ export function ensureReviewRunReapJob({ store, codeSha, input, now }) {
   const { records, corrupt } = store.list();
   if (corrupt.length) throw Error('review-run-reap: corrupt job records; repair job store');
   const jobs = records.filter(r => r.job.kind === REVIEW_RUN_REAP_KIND.kind);
+  const terminals = jobs.filter(r => TERMINAL_JOB_STATUSES.includes(r.job.status));
+  const finishes = terminals.map(r => Date.parse(r.job.finishedAt));
+  if (finishes.some(t => !Number.isFinite(t) || t > now)) throw Error('review-run-reap: unreadable terminal cadence; repair job record');
+  if (retainTerminalJobs(store, terminals)) return { enqueued: false, reason: 'changed-job' };
   // Old records persist the former oversized cap. Tighten it before reattachment can
   // schedule exponential backoff; preserve attempts, ownership and terminal history.
   for (const record of jobs) {
@@ -32,9 +74,7 @@ export function ensureReviewRunReapJob({ store, codeSha, input, now }) {
     }
   }
   if (jobs.some(r => !TERMINAL_JOB_STATUSES.includes(r.job.status))) return { enqueued: false, reason: 'live-job' };
-  const finishes = jobs.map(r => Date.parse(r.job.finishedAt));
-  if (finishes.some(t => !Number.isFinite(t) || t > now)) throw Error('review-run-reap: unreadable terminal cadence; repair job record');
-  if (finishes.length && now - Math.max(...finishes) < REAP_INTERVAL_MS) return { enqueued: false, reason: 'cadence' };
+  if (finishes.length && now - finishes.reduce((a, b) => Math.max(a, b)) < REAP_INTERVAL_MS) return { enqueued: false, reason: 'cadence' };
   return { enqueued: true, record: enqueueJob({ store, kindDef: REVIEW_RUN_REAP_KIND,
     id: `job-review-run-reap-${randomUUID()}`, codeSha, input, now }) };
 }
@@ -61,7 +101,7 @@ export function runReviewRunReapJob({ env = process.env, reap = reapDeadReviewRu
     validateReapInput(input);
     const result = await reap({ ...reaperOptions, dir: resolve(input.reviewRunsDir), repo: input.repo,
       probeContext: input.probeContext, env: { ...env, OPERATION_REVIEW_JOBS_DIR: input.OPERATION_REVIEW_JOBS_DIR }, apply: true });
-    return { result };
+    return { result: summarizeSweep(result) };
   } }] });
 }
 

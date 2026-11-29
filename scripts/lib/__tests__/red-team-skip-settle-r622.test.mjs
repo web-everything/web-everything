@@ -415,8 +415,8 @@ describe('R622 abandoned startable crashes after the result comment', () => {
   it.each([
     { name: 'quiet verdictless terminal crash settles without a head', extra: {}, mtime: T + 12 * HOUR, ok: true },
     { name: 'quiet crash with only read findings settles', extra: { findings: { read: {} } }, ok: true },
-    { name: 'quiet crash with a juror answer stays held', extra: { findings: { judge: { verdict: 'changes' } } }, ok: false },
-    { name: 'quiet crash with an unknown answer step stays held', extra: { findings: { futureSeat: null } }, ok: false },
+    { name: 'quiet verdictless crash with a partial juror answer settles', extra: { findings: { judge: { verdict: 'changes' } } }, ok: true },
+    { name: 'quiet verdictless crash with an unknown answer step settles', extra: { findings: { futureSeat: null } }, ok: true },
     ...[null, false, 0, '', 'answer', []].map(findings => ({ name: `quiet crash with malformed findings ${JSON.stringify(findings)} stays held`, extra: { findings }, ok: false })),
     { name: 'crash quiet for less than the horizon stays held', extra: {}, mtime: now - HOUR + 1, ok: false },
     { name: 'crash with a pending step stays held', extra: { pending: { kind: 'confirm' } }, ok: false },

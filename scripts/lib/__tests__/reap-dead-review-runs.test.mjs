@@ -468,8 +468,8 @@ it.each([['dry-run', false], ['apply', true]])('resolves the default dir without
 it('re-abandons a read-only run that progresses and dies again: stale tombstone is replaced, not reported already-abandoned', async () => {
   record();
   expect((await sweep()).reaped).toEqual(['review-pr-dead']);
-  // A writer updates the disposable initial read (new inode/ctime/mtime), without recording a juror answer
-  // or a resume stamp. A finding under any other step must instead be retained as a possible answer.
+  // A writer updates the initial read (new inode/ctime/mtime), without recording a final verdict
+  // or a resume stamp. The stale tombstone cannot authorize release of the new version.
   const w = tryReadRun('review-pr-dead', dir); w.findings.read = { progress: 'again' }; writeRun(w, dir);
   expect(isRunAbandoned('review-pr-dead', dir)).toBe(false);
   // It then dies for real: no progress for > threshold.
@@ -481,7 +481,7 @@ it('re-abandons a read-only run that progresses and dies again: stale tombstone 
   expect(isRunAbandoned('review-pr-dead', dir)).toBe(true);
   expect(readdirSync(dir).filter(f => f.endsWith('.tmp'))).toEqual([]);
 });
-it.each(['judge', 'resumed'])('preserves a post-read %s answer and its stale tombstone after a writer progresses', async step => {
+it.each(['judge', 'resumed'])('reaps a dead post-read %s answer with a fresh tombstone and unchanged evidence', async step => {
   record();
   expect((await sweep()).reaped).toEqual(['review-pr-dead']);
   const sidecar = readFileSync(abandonedPath('review-pr-dead', dir));
@@ -491,11 +491,10 @@ it.each(['judge', 'resumed'])('preserves a post-read %s answer and its stale tom
   expect(isRunAbandoned(w.id, dir)).toBe(false);
   probes.reviewJobs.mockClear();
   const result = await sweep({ now: now + HOUR });
-  expect(result.reaped).toEqual([]);
-  expect(result.kept['recorded-answer']).toEqual([w.id]);
+  expect(result.reaped).toEqual([w.id]);
   expect(readFileSync(runPath(w.id, dir))).toEqual(bytes);
-  expect(readFileSync(abandonedPath(w.id, dir))).toEqual(sidecar);
-  expect(probes.reviewJobs).not.toHaveBeenCalled();
+  expect(readFileSync(abandonedPath(w.id, dir))).not.toEqual(sidecar);
+  expect(probes.reviewJobs).toHaveBeenCalled();
 });
 it('an unreplaceable stale tombstone (a directory) is kept and does not abort the sweep of other runs', async () => {
   record('review-pr-poisoned'); record('review-pr-dead');
