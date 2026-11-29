@@ -29,3 +29,11 @@ evidence; unknown events and malformed thread envelopes refuse. The two hermetic
 regressions in `codex-direct-task.test.mjs` cover transport envelopes and turn lifecycles.
 A failed probe uses command status `failed` and exit 1 inside a successful
 worker turn; a worker transport failure is separate evidence and must remain a rejection.
+
+The exact probe command is accepted bare or single-quoted through `/bin/zsh -lc` and
+`/bin/bash -lc`. Extra arguments, environment assignments and shell composition refuse.
+Command output may begin with one tools-root `running` provenance line naming the
+heavy-admission entry, an absolute root and a seven-digit hexadecimal commit prefix,
+followed by the single protocol JSON result. Match the guard's emitted banner in a
+producer-to-validator enforcement fixture; test LF and CRLF, spaces in the tools path,
+failure diagnostics, and rejection of unrelated, malformed or repeated provenance.

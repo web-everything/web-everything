@@ -10,11 +10,12 @@ import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, statSync, symlinkSync } from 'node:fs';
+import * as nativeFs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keepAliveScript } from '../lib/test-keepalive.mjs';
 import { admissionLockRoot } from '../readiness/heavy-admission.mjs';
 import { CODEX_TASK_RULES, CODEX_REVIEW_TASK_RULES } from '../lib/build-policy.mjs';
@@ -71,16 +72,17 @@ function flagValue(argv, flag) {
 }
 
 // A separate worker invocation supplies command evidence; builder fixtures keep their own streams.
-function preflightChild(argv) {
+function preflightChild(argv, { shell, outputPrefix = '' } = {}) {
   if (!argv[argv.indexOf('-o') + 1]?.includes('codex-sandbox-preflight-')) return null;
   const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
   const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   child.stdin = { on() {}, end() { queueMicrotask(() => {
     const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupErrors: [] };
-    const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight' };
+    const command = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
+    const item = { id: 'probe-command', type: 'command_execution', command: shell ? `${shell} -lc '${command}'` : command };
     const events = [{ type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' },
       { type: 'item.started', item: { ...item, status: 'in_progress' } },
-      { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } },
+      { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0, aggregated_output: outputPrefix + JSON.stringify(result) + '\n' } },
       { type: 'turn.completed' }];
     child.stderr.emit('data', Buffer.from('Reading prompt from stdin...\n'));
     child.stdout.emit('data', Buffer.from(events.map(event => JSON.stringify(event)).join('\n') + '\n'));
@@ -4029,6 +4031,58 @@ describe('sandbox preflight evidence protocol', () => {
     expect(module.validateSandboxPreflight).toBeTypeOf('function');
     return module.validateSandboxPreflight(run, root);
   }
+  it('enforcement starts the builder after a Bash probe carrying real tools-root provenance', async () => {
+    const base = nativeFs.realpathSync(mkdtempSync(join(tmpdir(), 'we-preflight-tools-')));
+    const dir = join(base, 'local');
+    const tools = join(base, 'tools checkout');
+    const script = 'scripts/readiness/heavy-admission.mjs';
+    let prefix = '';
+    let workerTemp;
+    try {
+      for (const checkout of [dir, tools]) {
+        mkdirSync(join(checkout, 'scripts', 'readiness'), { recursive: true });
+        writeFileSync(join(checkout, script), '// fixture');
+        writeFileSync(join(checkout, 'package.json'), JSON.stringify({ name: 'web-everything' }));
+      }
+      const { maybeReexecFromToolsRoot } = await import('../lib/tools-root-guard.mjs');
+      const reexec = vi.fn(() => ({ status: 0 }));
+      const exit = vi.fn();
+      maybeReexecFromToolsRoot({ entryUrl: pathToFileURL(join(dir, script)), ownRoot: dir,
+        argv: [process.execPath, join(dir, script), 'sandbox-preflight'], cwd: dir,
+        env: { WE_TOOLS_ROOT: tools }, home: join(base, 'home'),
+        fs: { ...nativeFs, existsSync: path => path === join(tools, '.git') || nativeFs.existsSync(path) },
+        git: (checkout, args) => ({ status: 0, stdout: args.includes('HEAD') ? 'a'.repeat(40) : checkout }),
+        log: line => { prefix += line + '\n'; }, appendEvent: () => false, spawnSync: reexec, exit,
+      });
+      expect(prefix).toBe(`[tools-root] running ${script} from ${tools} @ aaaaaaa\n`);
+      expect(reexec).toHaveBeenCalledWith(process.execPath, [join(tools, script), 'sandbox-preflight'], expect.objectContaining({ cwd: dir }));
+      expect(exit).toHaveBeenCalledWith(0);
+      const ordering = [];
+      const spawnFn = (_cli, argv) => {
+        const probe = preflightChild(argv, { shell: '/bin/bash', outputPrefix: prefix });
+        if (probe) {
+          ordering.push('preflight');
+          workerTemp = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).slice('sandbox_workspace_write.writable_roots='.length)).at(-1);
+          return probe;
+        }
+        ordering.push('builder');
+        const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        child.stdin = { on() {}, end() { queueMicrotask(() => child.emit('close', 0)); } };
+        child.kill = () => {};
+        return child;
+      };
+      const report = await codexDirectTask({ task: 'fixture', dir, gate: 'none', selfReview: false,
+        ephemeral: true, stream: false, spawnFn, log: () => {},
+        env: { LANE_POOL_ROOT: join(base, 'pool'), WE_BUILD_SANDBOX_PREFLIGHT: 'enforce' },
+        execFn: (_cmd, args) => args.includes('--absolute-git-dir') ? join(base, 'metadata') : args.includes('HEAD') ? 'a'.repeat(40) : '',
+      });
+      expect(report.sandboxPreflights).toEqual([expect.objectContaining({ success: true })]);
+      expect(ordering).toEqual(['preflight', 'builder']);
+    } finally {
+      if (workerTemp) rmSync(workerTemp, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
   it('fails closed on unknown transport events and malformed thread envelopes', async () => {
     expect(await validate(transport([event()]))).toEqual(result());
     const edits = [
@@ -4116,7 +4170,31 @@ describe('sandbox preflight evidence protocol', () => {
     await expect(validate(transport([completed]))).rejects.toThrow(/command outcome/);
   });
   it('shell wrapping accepts exact invocation', async () => {
-    for (const invocation of [command, `/bin/zsh -lc '${command}'`]) expect(await validate(transport([event(result(), invocation)]))).toEqual(result());
+    for (const invocation of [command, `/bin/zsh -lc '${command}'`, `/bin/bash -lc '${command}'`]) expect(await validate(transport([event(result(), invocation)]))).toEqual(result());
+  });
+  it.each(['\n', '\r\n'])('accepts tools-root provenance before the result JSON with %j line endings', async newline => {
+    const completed = event();
+    completed.item.aggregated_output = '[tools-root] running scripts/readiness/heavy-admission.mjs from /selected checkout @ abc1234' + newline + completed.item.aggregated_output;
+    expect(await validate(transport([completed]))).toEqual(result());
+  });
+  it.each([
+    'unrecognized diagnostic\n',
+    '[tools-root] running scripts/verify-lane.mjs from /tools @ abc1234\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ unknown\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from relative @ abc1234\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools\u2028other @ abc1234\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ abc1234\nextra\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ abc1234\n[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ abc1234\n',
+  ])('rejects unexpected provenance output: %s', async prefix => {
+    const completed = event();
+    completed.item.aggregated_output = prefix + completed.item.aggregated_output;
+    await expect(validate(transport([completed]))).rejects.toThrow(/result JSON/);
+  });
+  it('preserves probe failure diagnostics after tools-root provenance', async () => {
+    const completed = event({ ...result(), success: false, operation: 'rename', code: 'EPERM' });
+    Object.assign(completed.item, { status: 'failed', exit_code: 1 });
+    completed.item.aggregated_output = '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ abc1234\n' + completed.item.aggregated_output;
+    await expect(validate(transport([completed]))).rejects.toMatchObject({ operation: 'rename', code: 'EPERM' });
   });
   it.each([
     ['reject wrong root', () => event({ ...result(), root: '/wrong' })],
@@ -4136,7 +4214,12 @@ describe('sandbox preflight evidence protocol', () => {
     }
   });
   it('shell wrapping rejects appended commands and environment overrides', async () => {
-    for (const invocation of [command + '; true', 'X=1 ' + command, command + ' extra', `/bin/zsh -lc '${command}; true'`, `/bin/zsh -lc '${command} $(id)'`, `/bin/bash -lc '${command}'`]) {
+    for (const invocation of [command + '; true', 'X=1 ' + command, command + ' extra', ...['/bin/zsh', '/bin/bash'].flatMap(shell => [
+      `${shell} -lc '${command}; true'`, `${shell} -lc '${command} $(id)'`,
+      `${shell} -lc 'X=1 ${command}'`, `${shell} -lc '${command}' extra`,
+      `${shell} -lc '${command}\ntrue'`, `${shell} -lc '${command} \`id\`'`,
+      `${shell} -lc '${command}' && true`, `${shell} -lc '${command}' --`,
+    ])]) {
       await expect(validate(transport([event(result(), invocation)]))).rejects.toThrow(/heavy-queue-sandbox-unwritable/);
     }
   });

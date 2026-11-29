@@ -4689,7 +4689,7 @@ this write probe. The fixed command is `node scripts/readiness/heavy-admission.m
 an agent message alone is never execution evidence. Each probe has independent log and final-message
 files and a deadline of the smaller of a positive worker timeout and 30 seconds (zero uses 30 seconds).
 Only one completed exact command invocation with exit zero, strict protocol-v1 JSON for the launcher's
-absolute admission root, no extra command output, and a successful uninterrupted worker establishes
+absolute admission root, and a successful uninterrupted worker establishes
 success. Unknown, malformed, duplicate, incomplete or inconsistent evidence fails closed with
 `heavy-queue-sandbox-unwritable`; operation and OS code are retained when available. Inspect the probe
 log and sandbox grants before retrying. During rollout, `build.sandboxPreflight` defaults to `warn`:
@@ -4697,6 +4697,9 @@ failed evidence remains a failed probe, recorded in `sandboxPreflights` and logg
 continues. Setting `enforce` refuses before the builder or verification gate starts. The setting resolves
 standard → platform → tool (`scripts/settings/build.json`) → environment
 (`WE_BUILD_SANDBOX_PREFLIGHT=warn|enforce`) and logs value and provenance. Missing target probe scripts fail preflight even with `--gate=none`; review skips probing.
+The exact command may be bare or single-quoted through `/bin/zsh -lc` or `/bin/bash -lc`.
+Output may contain one leading tools-root `running` banner for the heavy-admission entry;
+all remaining output must be the single protocol JSON result. Other diagnostics fail closed.
 Protocol v1 has exactly `version`, `root`, `success`, `operation`, `code` and `cleanupErrors`.
 Codes are OS strings or null; cleanup errors retain both owned removals in source then destination
 order. Cleanup alone reports operation `remove` and the first cleanup error code. Unknown fields

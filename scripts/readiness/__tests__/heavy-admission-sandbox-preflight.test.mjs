@@ -235,8 +235,8 @@ describe('launcher sandbox boundary', () => {
       }
     }
   });
-  it('shell wrapping accepts exact invocation', async () => {
-    const h = harness({ change: t => { t.events[0].item.command = "/bin/zsh -lc 'node scripts/readiness/heavy-admission.mjs sandbox-preflight'"; } });
+  it.each(['/bin/zsh', '/bin/bash'])('shell wrapping accepts exact invocation through %s', async shell => {
+    const h = harness({ change: t => { t.events[0].item.command = `${shell} -lc 'node scripts/readiness/heavy-admission.mjs sandbox-preflight'`; } });
     expect((await h.run()).sandboxPreflights[0].success).toBe(true);
     expect(h.builders).toBe(1); expect(h.gateExecFn).toHaveBeenCalled();
   });
@@ -288,7 +288,8 @@ describe('launcher sandbox boundary', () => {
       '/bin/zsh -lc \'node scripts/readiness/heavy-admission.mjs sandbox-preflight; true\'',
       '/bin/zsh -lc \'node scripts/readiness/heavy-admission.mjs sandbox-preflight $(id)\'',
       'node scripts/readiness/heavy-admission.mjs sandbox-preflight extra',
-      '/bin/bash -lc \'node scripts/readiness/heavy-admission.mjs sandbox-preflight\''].map(command =>
+      '/bin/bash -lc \'node scripts/readiness/heavy-admission.mjs sandbox-preflight; true\'',
+      '/bin/bash -lc \'node scripts/readiness/heavy-admission.mjs sandbox-preflight $(id)\''].map(command =>
       ['shell wrapping rejects appended commands and environment overrides: ' + command, t => { t.events[0].item.command = command; }]),
     ['reject wrong root', t => { t.events[0].item.aggregated_output = JSON.stringify({ ...success('/wrong') }); }],
     ['reject unsupported version', t => { const v = JSON.parse(t.events[0].item.aggregated_output); v.version = 2; t.events[0].item.aggregated_output = JSON.stringify(v); }],

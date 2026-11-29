@@ -1190,7 +1190,8 @@ export function validateSandboxPreflight(run, root) {
   if (events.filter(e => e.type === 'turn.completed').length !== 1 || events.at(-1)?.type !== 'turn.completed') evidence('turn completion');
   if (events.filter(e => e.type === 'turn.started').length !== 1 || events[1]?.type !== 'turn.started' ||
       events.slice(2, -1).some(e => !e.type.startsWith('item.'))) evidence('turn lifecycle');
-  const allowedCommands = [SANDBOX_PREFLIGHT_COMMAND, `/bin/zsh -lc '${SANDBOX_PREFLIGHT_COMMAND}'`];
+  const allowedCommands = [SANDBOX_PREFLIGHT_COMMAND,
+    ...['/bin/zsh', '/bin/bash'].map(shell => `${shell} -lc '${SANDBOX_PREFLIGHT_COMMAND}'`)];
   const commands = new Map();
   for (const event of events) {
     if (event.type.startsWith('item.') || event.item != null) {
@@ -1212,7 +1213,10 @@ export function validateSandboxPreflight(run, root) {
       invocation.length !== starts.length + completions.length) evidence('command lifecycle');
   const item = completions[0].item;
   let value;
-  try { value = JSON.parse(item.aggregated_output); } catch { evidence('result JSON'); }
+  // command_execution merges stderr with stdout. The tools-root guard emits one
+  // provenance line before re-exec; permit only that entry's exact banner shape.
+  const provenance = /^\[tools-root\] running scripts\/readiness\/heavy-admission\.mjs from \/[^\x00-\x1f\x7f-\x9f\u2028\u2029]+ @ [a-f0-9]{7}\r?\n/;
+  try { value = JSON.parse(item.aggregated_output.replace(provenance, '')); } catch { evidence('result JSON'); }
   const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === keys.sort().join(',');
   const nullableCode = code => code === null || typeof code === 'string';
   if (!exact(value, ['version', 'root', 'success', 'operation', 'code', 'cleanupErrors']) ||
