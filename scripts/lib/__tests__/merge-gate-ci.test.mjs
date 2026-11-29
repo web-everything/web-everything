@@ -11,6 +11,7 @@ import * as acceptCarryPolicy from '../accept-carry-forward.mjs';
 import * as careExemptPolicy from '../review-care-exempt-paths.mjs';
 import * as humanSurfacesPolicy from '../human-review-surfaces.mjs';
 import * as redTeamPolicy from '../red-team-check-run.mjs';
+import { deferCandidacyHoldsOnPrEvent } from '../merge-gate-hold-class.mjs';
 import { evaluatePrGates, evaluateGroup, groupPrNumbers, groupMembership, asQueuedPr, resolveMergeGateMode, loadMergeGateMode, applyGateMode, runGate, STANDARD_MERGE_GATE_MODE } from '../merge-gate-ci.mjs';
 import { DRAIN_GATES } from '../merge-gate-inventory.mjs';
 import { rulesetSuggestion } from '../merge-queue-enqueue.mjs';
@@ -1611,6 +1612,8 @@ describe('merge-gate workflow: mode wiring and trigger hygiene', () => {
 
 describe('clearance carry holes on main — production merge_group reader', () => {
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-29T22:00:00Z'));
     vi.spyOn(acceptCarryPolicy, 'resolveAcceptCarryForward').mockReturnValue({ value: 'off', source: 'fixture' });
     vi.spyOn(careExemptPolicy, 'resolveReviewCareExemptPaths').mockReturnValue({ value: [], source: 'fixture' });
     vi.spyOn(humanSurfacesPolicy, 'resolveHumanReviewSurfaces').mockReturnValue(humanSurfacesPolicy.normalizeHumanSurfaces('narrow'));
@@ -1620,33 +1623,129 @@ describe('clearance carry holes on main — production merge_group reader', () =
     vi.spyOn(drainReaders, 'computeNetDiffSignals').mockImplementation(() => base().netSignals);
     vi.spyOn(drainReaders, 'computeNetDiffText').mockImplementation(() => base().netSignals.netDiffText);
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
   const C = 'b'.repeat(40);
   const original = (sha = C, id = 'IC_original') => ({ id, author: { login: 'chalbert' },
     body: `✅ review — human-cleared\n<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: Nicolas -->` });
   const accept = { id: 'IC_accept', author: { login: 'web-everything[bot]' }, body: `<!-- reviewed-sha: ${HEAD} -->` };
-  function read({ thread = [original(), accept], short = thread, count = thread.length, countError = false, workflow = false, liveHead = HEAD } = {}) {
+  function read({ thread = [original(), accept], short = thread, count = thread.length, countError = false, workflow = false,
+    workflowPath = '.github/workflows/fixture.yml', liveHead = HEAD, num = 7 } = {}) {
     const cwd = checkout();
     const exec = fakeExec([
-      [/pr view 7 .*--json number,title/, () => prJson()],
-      [/pr view 7 .*--json headRefOid,headRefName/, JSON.stringify({ headRefOid: liveHead, headRefName: 'lane/fixture', comments: short })],
-      [/api --paginate .*issues\/7\/comments/, () => thread.map(c => [c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n'), '2026-01-01T00:00:00Z', c.author.login, c.id, ''].join('\t')).join('\n')],
+      [new RegExp(`pr view ${num} .*--json number,title`), () => prJson({ number: num, headRefName: 'lane/fixture' })],
+      [new RegExp(`pr view ${num} .*--json headRefOid,headRefName`), JSON.stringify({ headRefOid: liveHead, headRefName: 'lane/fixture', comments: short })],
+      [new RegExp(`api --paginate .*issues/${num}/comments`), () => thread.map(c => [c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n'), '2026-01-01T00:00:00Z', c.author.login, c.id, ''].join('\t')).join('\n')],
       [/api graphql .*comments\{totalCount/, () => {
         if (countError) throw new Error('comment count unavailable');
         return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: count } } } } });
       }],
       GH_MANIFEST_404, GH_HISTORY(0, []),
-      [/^git .*diff .*--name-only/, workflow ? '.github/workflows/fixture.yml\0' : 'docs/a.md\0'],
+      [/^git .*diff .*--name-only/, workflow ? `${workflowPath}\0` : 'docs/a.md\0'],
       [/^git .*rev-parse/, HEAD], [/^git .*merge-base/, C],
       [/^git .*fetch|^git .*cat-file/, ''],
     ]);
-    const f = gatherPrFacts({ repo: 'o/r', num: 7, cwd, defaultBranch: 'main', ledgerConfig: { authority: 'labels' },
+    const f = gatherPrFacts({ repo: 'o/r', num, cwd, defaultBranch: 'main', ledgerConfig: { authority: 'labels' },
       env: { WE_SHARED_RUNS_DIR: join(cwd, 'runs'), WE_RED_TEAM_GATE_SOURCE: 'drain-scan' },
       expectedHeadSha: HEAD, exec });
     return { f, exec };
   }
   const evaluate = (f, extra = {}) => evaluatePrGates(f, { mergeEvent: 'merge_group',
     carrySetting: { value: 'off', source: 'fixture' }, write: () => {}, ...extra }).results.find(g => g.id === 'review-acceptance');
+  const prEvent = (f, extra = {}) => deferCandidacyHoldsOnPrEvent(evaluatePrGates({ ...f, redMain: base().redMain }, {
+    mergeEvent: 'pull_request', carrySetting: { value: 'off', source: 'fixture' }, write: () => {}, ...extra,
+  }), { mergeEvent: 'pull_request', setting: { value: 'on', source: 'fixture' } });
+  const reviewOf = result => result.results.find(g => g.id === 'review-acceptance');
+  function expectBlocking(result, status, reason) {
+    const review = reviewOf(result);
+    expect(review).toMatchObject({ status, reason: expect.stringMatching(reason) });
+    expect(result.ok).toBe(false);
+    expect(result.blocking).toContainEqual(review);
+    return review;
+  }
+  it('PR #7654 red-team replay: clear C, push a merge-gate.yml edit H, plain accept H — the PR leg refuses', () => {
+    const { f } = read({ num: 7654, workflow: true, workflowPath: '.github/workflows/merge-gate.yml' });
+    expect(f.acceptance).toMatchObject({ headSha: HEAD, acceptedSha: HEAD, humanClearedSha: null,
+      humanClearance: null, humanClearanceLapsed: true,
+      humanClearanceLapseReason: `live head ${HEAD.slice(0, 9)} is not the human-cleared head ${C.slice(0, 9)}` });
+    expect(f.gatePaths.files).toContain('.github/workflows/merge-gate.yml');
+    const review = expectBlocking(prEvent(f), 'hold', /^human-only:/);
+    expect(review.reason).toContain('.github/workflows/merge-gate.yml');
+    expect(review.reason).toContain('human clearance lapsed');
+  });
+  it.each(['workflows', 'actions'])('PR event: lapsed clearance plus plain acceptance cannot defer the human-only hold for %s', directory => {
+    const path = `.github/${directory}/fixture.yml`;
+    const { f } = read({ workflow: true, workflowPath: path });
+    const review = expectBlocking(prEvent(f), 'hold', /^human-only:/);
+    expect(review.reason).toContain(path);
+    expect(review.reason).toContain('human clearance lapsed');
+  });
+  it('PR event: successful carry cannot defer a lapsed workflow clearance', () => {
+    const { f } = read({ workflow: true });
+    f.clearanceCarry = { carry: true, applicable: true, fromSha: C, toSha: HEAD };
+    const review = expectBlocking(prEvent(f, { carrySetting: { value: 'on', source: 'fixture' } }), 'hold', /^human-only:/);
+    expect(review.reason).toContain('human clearance lapsed');
+  });
+  it.each([
+    ['missing pinned head', f => { f.pinnedHead = null; }, /head not pinned/],
+    ['missing change list', f => { f.gatePaths = null; }, /pinned change list unreadable/],
+    ['unreadable change list', f => { f.gatePaths = { error: 'pinned diff unavailable' }; }, /pinned diff unavailable/],
+    ['malformed change list', f => { f.gatePaths = { files: 'docs/a.md' }; }, /pinned change list unreadable/],
+  ])('PR event: lapsed clearance with %s fails closed', (_name, corrupt, reason) => {
+    const { f } = read();
+    expect(f.acceptance.humanClearanceLapsed).toBe(true);
+    corrupt(f);
+    const review = expectBlocking(prEvent(f), 'fail-closed', reason);
+    expect(review.reason).toContain('human clearance lapsed');
+  });
+  it('lapsed clearance cannot defer unreadable manifest evidence on a non-workflow PR', () => {
+    const { f } = read();
+    f.manifest = { live: null, error: 'manifest unavailable' };
+    const review = expectBlocking(prEvent(f), 'fail-closed', /^manifest read failed: manifest unavailable/);
+    expect(review.reason).toContain('human clearance lapsed');
+  });
+  it.each([
+    ['net diff not computed', null, /net diff unreadable: not computed/],
+    ['unscored without fallback', { scored: false, error: 'pinned net diff unavailable' }, /net diff unreadable: pinned net diff unavailable/],
+  ])('lapsed clearance cannot defer %s on a non-workflow PR', (_name, netSignals, reason) => {
+    const { f } = read();
+    f.netSignals = netSignals;
+    const review = expectBlocking(prEvent(f), 'fail-closed', reason);
+    expect(review.reason).toContain('human clearance lapsed');
+  });
+  it('lapsed clearance (even carried) never excuses test tampering at the moved head', () => {
+    const { f } = read();
+    f.clearanceCarry = { carry: true, applicable: true, fromSha: C, toSha: HEAD };
+    f.duplicateIds.group = [];
+    f.netSignals.netDiffText = { scored: true, rev: HEAD,
+      text: "diff --git a/x.test.mjs b/x.test.mjs\n@@ -0,0 +1 @@\n+it.skip('x', () => {});\n" };
+    const result = evaluatePrGates(f, { mergeEvent: 'merge_group', carrySetting: { value: 'on', source: 'fixture' }, write: () => {} });
+    expect(result.results).toContainEqual(expect.objectContaining({ id: 'test-gaming', status: 'hold',
+      reason: expect.stringContaining('test-gaming suspected:') }));
+    expect(result.blocking).toContainEqual(expect.objectContaining({ id: 'test-gaming', status: 'hold' }));
+  });
+  it('PR event: fresh human clearance at the current workflow head passes', () => {
+    const { f } = read({ thread: [original(HEAD)], workflow: true });
+    expect(f.acceptance.humanClearanceLapsed).toBe(false);
+    const result = prEvent(f);
+    expect(reviewOf(result)).toMatchObject({ status: 'pass' });
+    expect(result.ok).toBe(true);
+  });
+  it('PR event: ordinary lapsed review holds still defer to merge_group', () => {
+    const { f } = read();
+    const result = prEvent(f);
+    expect(reviewOf(result)).toMatchObject({ status: 'skipped-by-policy', reason: expect.stringContaining('human clearance lapsed') });
+    expect(result.ok).toBe(true);
+    expect(result.blocking).toEqual([]);
+    expect(evaluate(f)).toMatchObject({ status: 'hold', reason: expect.stringContaining('human clearance lapsed') });
+  });
+  it.each(['comment count mismatch', 'comment count unreadable', 'acceptance head mismatch'])(
+    'PR event: workflow clearance with %s stays blocking', evidence => {
+      const { f } = read({ workflow: true, thread: [original(HEAD)],
+        ...(evidence === 'comment count mismatch' ? { count: 9 }
+          : evidence === 'comment count unreadable' ? { countError: true } : { liveHead: C }) });
+      expect(f.acceptance.error).toBeTruthy();
+      expectBlocking(prEvent(f), 'hold', /^human-only:/);
+    });
   it('merge_group: plain accept after hand push holds', () => {
     const { f } = read();
     expect(evaluate(f)).toMatchObject({ status: 'hold', reason: expect.stringContaining('human clearance lapsed') });

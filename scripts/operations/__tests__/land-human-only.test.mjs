@@ -514,8 +514,9 @@ describe('land-human-only — the reader', () => {
 
   it('refuses a clear-human ceremony for a previous head', async () => {
     const { outcome, write } = await runWithCeremony('b'.repeat(40));
+    expect(String(outcome.error?.message ?? outcome.error)).toMatch(/review-acceptance hold: human-only:/);
     expect(String(outcome.error?.message ?? outcome.error)).toContain(
-      'review-acceptance hold: human clearance lapsed — live head aaaaaaaaa is not the human-cleared head bbbbbbbbb; a re-clear of this head is required',
+      'human clearance lapsed — live head aaaaaaaaa is not the human-cleared head bbbbbbbbb; a re-clear of this head is required',
     );
     expect(outcome.run.effects).toEqual([]);
     expect(write).not.toHaveBeenCalled();
