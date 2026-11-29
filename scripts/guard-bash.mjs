@@ -1018,13 +1018,14 @@ function headWords(s, skipRedirections = false) {
       i = run.end;
       continue;
     }
-    if (skipRedirections && !inComment && (ch === '<' || ch === '>')) {
+    if (skipRedirections && !inComment && (ch === '<' || ch === '>' || (ch === '&' && s[i + 1] === '>'))) {
       // Tokenize redirects before wrapper peeling, including attached fd prefixes and targets.
       if (start >= 0 && !quoted && /^(?:[0-9]+|&)$/.test(cur)) {
         cur = ''; bash = ''; start = -1; end = -1;
       }
       flush();
       let j = i + 1;
+      if (ch === '&') { j += s[j + 1] === '>' ? 2 : 1; }
       if (s[j] === ch) j += 1;
       if (ch === '<' && s[j - 1] === '<' && s[j] === '<') j += 1;
       if (s[j] === '|' || s[j] === '&' || (ch === '<' && s[j] === '>') || (ch === '<' && s[j] === '-')) j += 1;
@@ -2878,7 +2879,7 @@ function rebindingOf(name) {
 }
 
 // A statement's words, split on unquoted whitespace outside `( … )`, `${ … }` and backticks. Linear.
-function shellWords(s) {
+function shellWords(s, splitRedirections = false) {
   const words = [];
   let start = -1;
   let depth = 0;
@@ -2889,6 +2890,17 @@ function shellWords(s) {
     if (start < 0) {
       if (/\s/.test(ch)) continue;
       start = i;
+    }
+    // Split only outer-shell operators; redirects inside substitutions are opaque data here.
+    if (splitRedirections && !quote && !tick && depth === 0 && '<>&'.includes(ch)) {
+      const redirect = /^(?:&>>?|<<<|<<-?|<>|>>|[<>][&|]?)/.exec(s.slice(i));
+      if (redirect) {
+        if (start < i) words.push(s.slice(start, i));
+        words.push(redirect[0]);
+        i += redirect[0].length - 1;
+        start = -1;
+        continue;
+      }
     }
     if (quote === "'") { if (ch === "'") quote = null; continue; }
     if (ch === '\\') { i++; continue; }
@@ -4517,13 +4529,13 @@ function prePrReviewBypass(head) {
 function rawPrCreation(head) {
   // Mask expansion-bearing words before stripping redirects across word boundaries. This keeps
   // substitutions (and redirects inside them) opaque, while `gh > out pr create` retains its argv.
-  // Attached redirects on an opaque word remain unknown and therefore fail closed below.
+  // Separate outer redirects first, so their variable targets are discarded just like literal targets.
   let masked = '';
   const opaque = new Map();
-  for (const raw of shellWords(head)) {
+  for (const raw of shellWords(head, true)) {
     const shape = argvWordShape(raw, true);
     if (shape.dynamicAt >= 0 || shape.split) {
-      opaque.set(masked.length, shape);
+      opaque.set(masked.length, { ...shape, expansionSplit: argvWordShape(raw).split });
       masked += 'x'.repeat(raw.length) + ' ';
     } else masked += raw + ' ';
   }
@@ -4576,6 +4588,7 @@ function rawPrCreation(head) {
   }
   if (words[i] !== 'api') return null;
   let endpoint = null;
+  let dynamicEndpoint = false;
   let method = null;
   let dynamicMethod = false;
   let splitApiValue = false;
@@ -4610,8 +4623,12 @@ function rawPrCreation(head) {
           queries.push(value.slice('query='.length));
         } else if (unreadable && !/^[A-Za-z_]\w*=/.test(value ?? '')) opaqueInput = true;
       }
-    } else if (hidden(k)) return 'dynamic';
-    else if (!arg.startsWith('-') && endpoint === null) endpoint = arg;
+    } else if (shapes[k]?.expansionSplit || (shapes[k]?.split && shapes[k].dynamicAt === 0)
+      || (arg.startsWith('-') && hidden(k))) return 'dynamic';
+    else if (!arg.startsWith('-') && endpoint === null) {
+      endpoint = arg;
+      dynamicEndpoint = hidden(k);
+    } else if (hidden(k) || (!arg.startsWith('-') && dynamicEndpoint)) return 'dynamic';
   }
   // Normalise once before dispatching either API kind, including GH Enterprise URL prefixes.
   let path;
@@ -4633,6 +4650,13 @@ function rawPrCreation(head) {
     return creates ? (uncertain ? 'dynamic' : 'literal') : null;
   }
   // Individual PR endpoints are edits; owner/repo placeholders are valid gh endpoints.
+  const canPost = dynamicMethod || splitApiValue || (method ? method.toUpperCase() === 'POST' : payload);
+  if (!canPost) return null;
+  if (dynamicEndpoint) {
+    // A literal trailing resource such as /comments cannot be the PR collection or GraphQL.
+    const resource = /\/([\w-]+)$/.exec(path)?.[1];
+    return resource && !['pulls', 'graphql'].includes(resource) ? null : 'dynamic';
+  }
   if (!/^\/?repos\/[^/]+\/[^/]+\/pulls$/.test(path)) return null;
   if (dynamicMethod || splitApiValue) return 'dynamic';
   return (method ? method.toUpperCase() === 'POST' : payload) ? (uncertain ? 'dynamic' : 'literal') : null;

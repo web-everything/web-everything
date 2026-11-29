@@ -1413,6 +1413,69 @@ describe('guard-bash — differential write-shape table (#2108 review r5)', () =
 });
 
 describe('guard-bash — raw PR creation loses the author stamp', () => {
+  it.each(['>', '>>', '<', '&>', '&>>', '>&', '>|'].flatMap(operator =>
+    ['', ' '].flatMap(space => ['create', 'new'].flatMap(action =>
+      ['gh pr', 'gh -R a/b pr'].map(prefix => `${prefix} ${action}${space}${operator}/dev/null`)))))
+  ('denies every attached and spaced creation redirect: %s', command => {
+    expect(decide(command)).toMatch(/authored-by-actor/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each([
+    'gh api "repos/$REPO/pulls/$N"', 'gh api "repos/$REPO/pulls"',
+    'gh api "repos/$REPO/actions/runs/$ID"',
+    'gh api "repos/{owner}/{repo}/pulls/$PR/files" --paginate',
+    'gh api "repos/$REPO/issues/$N/comments" -f body=hi',
+    'gh api "$URL"', 'gh api user 2>"$LOG"', 'gh api user &>"$LOG"',
+    'gh api "$URL" --paginate --slurp',
+    'gh api user&>>"$LOG"', 'gh api user 2>$(printf log)',
+    'gh api "repos/$(printf a/b)/pulls"', 'gh api "repos/`printf a/b`/pulls"',
+    'gh api "repos/$REPO/pulls/$PR/comments" --paginate',
+    'gh api "repos/a/b/actions/runs/$ID" --jq .status',
+    'gh api repos/a/b/pulls?state=open',
+    'gh api "$EP" -X GET -f state=open',
+    'gh api "repos/$REPO/pulls" -X GET -f state=open',
+  ])('allows API reads and unrelated writes with variable paths: %s', command => {
+    expect(decide(command)).toBeNull();
+  });
+  it.each([
+    'gh api "$EP" -f head=h', 'gh api "repos/$R/pulls" -f head=h',
+    'gh api "$EP" -X POST', 'gh api "$EP" -X "$METHOD"',
+    'gh api -X POST "$EP"', 'gh api -f head=h "repos/$R/pulls"',
+    'gh api "$EP" --input body.json', 'gh api "$EP" -F head=h',
+    'gh api $EP', 'gh api $EP -X GET',
+    'gh api *', 'gh api {-XPOST,repos/a/b/pulls}',
+    'gh api repos/a/b/pulls "$FLAGS"', 'gh api "$EP" repos/a/b/pulls',
+    'gh api graphql -f "$Q"', 'gh api graphql -F "$Q"',
+  ])('denies opaque API endpoints that can create and opaque GraphQL fields: %s', command => {
+    expect(decide(command)).toMatch(/expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each(['env', 'sudo', 'timeout 10', 'nohup'].flatMap(wrapper =>
+    ['$GH', '"$GH"', '$(printf gh)'].flatMap(command =>
+      ['create', 'new'].map(action => `${wrapper} ${command} pr ${action}`))))
+  ('denies expanded creation commands behind wrappers: %s', command => {
+    expect(decide(command)).toMatch(/expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each(['gh pr "create&>/dev/null"', 'gh pr create\\&\\>/dev/null'])(
+    'keeps quoted and escaped redirect text literal: %s', command => {
+      expect(decide(command)).toBeNull();
+    });
+  it.each(['gh pr create>"$LOG"', 'gh pr new&>>"$LOG"',
+    'gh pr "$ACTION"&>"$LOG"', 'gh pr $(echo create >/dev/null)&>"$LOG"'])(
+    'separates outer redirects from opaque actions and targets: %s', command => {
+      expect(decide(command)).toMatch(/authored-by-actor|expansion/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    });
+  it.each(['gh pr create&>/dev/null', 'gh -R a/b pr new&>>/dev/null'])(
+    'denies combined redirects through the hook stdin boundary: %s', command => {
+      const output = execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
+        input: JSON.stringify({ tool_input: { command } }), encoding: 'utf8', timeout: 10000,
+      });
+      expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/RAW_PR_CREATE_OK=1/),
+      });
+    });
   it('requires a visible gh command or operation before rejecting unknown command words', () => {
     for (const command of ['$CMD $ARG', '"$TOOL" "$F"', '"$BIN" "$@"',
       'env FOO=1 "$CMD" "$ARG"', '$HOME/bin/tool $x', '$CMD -R $R view',
