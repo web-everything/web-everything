@@ -1128,6 +1128,7 @@ export function createPassCallRecorder() {
 export async function runTickAllRepos({
   repos = FIX_DISPATCH_DAEMON_REPOS, fixTick, ciHealTick, hungCiTick, mainRedRebaseTick, missingRunTick, promoteDraftTick, rulingStandDownTick, notesTick, notesDryRun,
   authGateOverride,
+  log = console.error,
   // s2: false while the ci-heal child loop is alive; the inline step otherwise runs under the same single-run lock.
   ciHealInline = true, ciHealLock = false, withCiHealLock = withCiHealCycleLock,
   fixSettings = resolveFixSettings(),
@@ -1275,8 +1276,15 @@ export async function runTickAllRepos({
   const supersede = timed('supersede', () => (supersedeTick ? runSupersedeAllRepos({ repos, tick: supersedeTick })
     : (realTick ? runSupersedeAllRepos({ repos }) : { repos: [] })));
   // Unknown supersede evidence cannot authorize fresh fix or CI-heal dispatch.
-  const supersedeFailure = supersede.repos.find(r => r.error || r.blocked);
-  if (supersedeFailure) throw new Error(`supersede dispatch blocked for ${supersedeFailure.repo}; retry next tick: ${supersedeFailure.error ?? 'unreadable evidence'}`);
+  const blocked = new Set(supersede.repos.filter(r => r.error || r.blocked).map(r => r.repo));
+  if (blocked.size && repos.every(repo => blocked.has(repo))) {
+    // onTick cannot log a failed pass. Preserve every repo's reason before the first-failure exception.
+    for (const line of formatSupersedeLines(supersede)) log(`reconcile-fix-dispatch-daemon: ${line}`);
+    const supersedeFailure = supersede.repos.find(r => r.error || r.blocked);
+    throw new Error(`supersede dispatch blocked for ${supersedeFailure.repo}; retry next tick: ${supersedeFailure.error ?? 'unreadable evidence'}`);
+  }
+  // All subsequent repo-scoped phases share this filtered set; stuck-fixer maintenance is global.
+  repos = repos.filter(repo => !blocked.has(repo));
   const rulingStandDown = await timedAsync('ruling-stand-down', async () => {
     const setting = resolveReviewSettings().rulingResolvesStandDown;
     const settingSource = resolveReviewSettingSource('rulingResolvesStandDown');

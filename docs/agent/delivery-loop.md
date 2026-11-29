@@ -22,6 +22,8 @@ It never closes #N: closing stays an operator decision. The line counts only on 
 automation or the operator; the same line on a PR from any other account is ignored. Prose such as "#N is superseded by this PR" is not
 read (live: #4532 merged with that prose and `fix-4522` still launched, card 5586).
 
+When a supersede result has `error || blocked`, exclude that repository from subsequent ruling stand-down, orphan-guard, fix, ci-heal, hung-ci, main-red-rebase, missing-run, promote-draft and notes phases for that tick while continuing healthy repositories, fail the pass if all watched repositories are blocked, and exempt global stuck-fixer maintenance.
+
 ## You drive it to merged. The human is not a step in this loop.
 
 **An approved item means build it, review it, and land it.** Every step above is yours, including the

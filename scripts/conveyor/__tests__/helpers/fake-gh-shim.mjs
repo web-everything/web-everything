@@ -476,14 +476,14 @@ function handleOpenPrPage(store, rest) {
       && !lagging.has(pr.number) && Date.parse(pr.mergedAt) >= Date.parse(match[2])).length;
     return jsonResult({ data: { search: { issueCount } } });
   }
-  const inventoryQuery = 'query($o:String!,$n:String!,$s:[PullRequestState!]!){repository(owner:$o,name:$n){pullRequests(states:$s){totalCount}}}';
+  const inventoryQuery = 'query($owner:String!,$name:String!,$s:[PullRequestState!]!){repository(owner:$owner,name:$name){pullRequests(states:$s){totalCount}}}';
   if (query === inventoryQuery) {
     const value = key => fields.find(v => v.startsWith(`${key}=`))?.slice(key.length + 1);
     const states = fields.filter(v => v.startsWith('s[]=')).map(v => v.slice(4));
     if (!states.length || states.some(state => !['OPEN', 'CLOSED', 'MERGED'].includes(state))) {
       return { stderr: 'fake-gh: unsupported pull request states\n', exitCode: 1 };
     }
-    const repoState = requireRepo(store, `${value('o')}/${value('n')}`);
+    const repoState = requireRepo(store, `${value('owner')}/${value('name')}`);
     // GraphQL CLOSED excludes MERGED; REST state=closed includes both. Count the
     // requested union from the same store the paginated REST reader uses.
     const totalCount = Object.values(repoState.prs).filter(pr => states.includes(pr.state)).length;

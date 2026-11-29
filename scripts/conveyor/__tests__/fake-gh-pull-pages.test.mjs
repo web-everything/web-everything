@@ -66,9 +66,9 @@ describe('fake GitHub REST pull list used by supersede-watch', () => {
     const tick = () => runSupersedeWatch({ repo, now, settings: { hold: true, lookbackDays: 7 }, exec });
     expect(tick()).toEqual({ repo, holds: [], applied: [] });
     gh.fault({ verb: 'api', kind: '5xx', times: 1 });
-    // The watch reports the failed command's first line, before the child stderr/status.
+    // Keep the cause and status, without the failed command's argv.
     expect(tick()).toMatchObject({ blocked: true,
-      error: expect.stringContaining('Command failed: gh api graphql') });
+      error: 'gh failed (exit 1): HTTP 502: Bad Gateway' });
     expect(tick()).toEqual({ repo, holds: [], applied: [] });
   });
 
@@ -80,9 +80,9 @@ describe('fake GitHub REST pull list used by supersede-watch', () => {
       openPrPure(state, { head: 'fixture', now }).state = 'CLOSED';
       openPrPure(state, { head: 'fixture', now }).state = 'MERGED';
     });
-    const query = 'query($o:String!,$n:String!,$s:[PullRequestState!]!){repository(owner:$o,name:$n){pullRequests(states:$s){totalCount}}}';
+    const query = 'query($owner:String!,$name:String!,$s:[PullRequestState!]!){repository(owner:$owner,name:$name){pullRequests(states:$s){totalCount}}}';
     const count = (states, text = query) => JSON.parse(exec('gh', ['api', 'graphql',
-      '-f', `query=${text}`, '-f', 'o=web-everything', '-f', 'n=web-everything',
+      '-f', `query=${text}`, '-f', 'owner=web-everything', '-f', 'name=web-everything',
       ...states.flatMap(state => ['-f', `s[]=${state}`])], { encoding: 'utf8' }))
       .data.repository.pullRequests.totalCount;
     expect(count(['OPEN'])).toBe(1);
