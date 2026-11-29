@@ -21,7 +21,7 @@ Capture the six prevention obligations from PR #7668's 2026-11-29 changes-reques
 - Keep the CLI forged-provider case: accepting injected comments cannot replace an empty fresh gh thread.
 - Keep the dry-run integration contract over actual audit and required-check readers: snapshot audit/cache bytes and entries, require memo-free gh options, and permit only the exact two bounded Git fetches plus declared read commands.
 - Keep IN_PROGRESS and QUEUED checks refusing despite SUCCESS, for required, security and optional rows. Require the status contract to fail against an in-memory mutant removing the status condition.
-- Add a write-gate review rule requiring a near-miss negative test whenever a change narrows the required-check set. Pin `requires live-only near-miss hold check %s` in `scripts/lib/__tests__/clear-human-gates.test.mjs`: `merge-gate-v2`, `pre-review-gate` and `deploy-gate` must refuse with missing or failed evidence and admit with SUCCESS. Keep these names outside the declared fallback set so its union cannot conceal an overbroad live-check filter.
+- Add a write-gate review rule requiring a near-miss negative test whenever a change narrows the required-check set. Pin `requires live-only near-miss hold check %s` in `we:scripts/lib/__tests__/clear-human-gates.test.mjs`: `merge-gate-v2`, `pre-review-gate` and `deploy-gate` must refuse with missing or failed evidence and admit with SUCCESS. Keep these names outside the declared fallback set so its union cannot conceal an overbroad live-check filter.
 
 ## Test plan
 
