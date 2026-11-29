@@ -7,7 +7,7 @@ import { laneGitHardeningEnv, scrubGitRepoEnv } from '../lib/lane-git-hardening.
 import { findPrimaryForPool, poolNameFromLanePath } from '../lib/lane-alternates.mjs';
 
 // Exercise the actual resolver without running the pool CLI or mutating git state.
-const source = readFileSync(resolve(process.cwd(), 'scripts/lane-pool.mjs'), 'utf8');
+const source = readFileSync(new URL('../lane-pool.mjs', import.meta.url), 'utf8');
 const start = source.indexOf('function resolveRepo(');
 const resolver = source.slice(start, source.indexOf('\n}', start) + 2);
 
@@ -102,7 +102,7 @@ describe('canonical origin cannot be inferred from a lane', () => {
     ['unreadable git dir', { cwd: '/ws/scratch-proof', gitDirs: { gitDir: null } }],
     ['unreadable common dir', { cwd: '/ws/scratch-proof', gitDirs: { commonDir: null } }],
   ];
-  for (const command of ['acquire', 'provision', 'refresh', 'remove', 'trim', 'reclaim', 'list']) {
+  for (const command of ['acquire', 'provision', 'refresh', 'remove', 'trim', 'reclaim', 'salvage-unpushed', 'list']) {
     it.each(variants)(`${command} refuses an implicit lane origin via %s`, (_label, options) => {
       const { run, calls } = resolveOrigin({ ...options, command,
         flags: { ...options.flags, ...(command === 'list' ? { acquirable: true } : {}), 'dry-run': true } });
