@@ -74,6 +74,88 @@ govern *how* the constellation is built, promoted out of the ratified decisions 
 
 ## The standing rules
 
+### Bounded, correlated rebuild telemetry {#bounded-correlated-rebuild-telemetry}
+
+Bounded, correlated rebuild telemetry is diagnostic only and cannot alter child outputs,
+deadlines, classification, or adoption. A trace is never authorization evidence. Missing,
+malformed, replayed, truncated or interrupted evidence is unknown; consult the original
+smoke result and collect another observation. Never infer zero calls from missing telemetry.
+
+The v1 protocol is newline-delimited JSON on a dedicated inherited diagnostic pipe (fd 3),
+relayed to the existing rebuild job log with the `rebuild-smoke-trace` prefix. Every record
+has `v`, `kind`, `job`, `attempt` (a fresh random token at the job boundary), `smoke`,
+`check`, `pass`, `repo`, `producer` (a fresh process/collector token), `seq` and `monoMs`.
+The tuple `(job, attempt, producer, seq)` identifies an observation, never an authorization
+order. Nullable dimensions mean not applicable or unknown, never another run's evidence.
+`step-start`, `step-end`, `step-interrupted`, `gh-checkpoint`, `child-checkpoint`,
+`check-start`, `check-end`, `check-reused`, `job-start`, `job-end` and `trace-end` carry
+only bounded, allowlisted diagnostic fields. Step instances have their own IDs for nesting.
+An interrupted duration is `lowerBoundMs`, never a final `elapsedMs`.
+
+Fixed v1 limits, published before implementation: **2,048 bytes per record; 4,194,304
+bytes and 8,192 records per producer/pass; 8,192 bytes maximum parser/log buffer;
+1,000 ms independent parent checkpoint cadence; 32 nested active steps; 128 producer
+identities per collector; 512 check intervals per job; five slowest finished calls; four
+reserved terminal records**. Producers use nonblocking pipe writes
+without a user-space write queue. Full/failed sinks drop immediately without waiting,
+retrying, changing the verdict or replacing stderr. A partial write makes the parser
+discard that line. Record/byte caps reserve terminal space; counters continue after
+overflow and terminal records report `dropped`, `truncated` and in-flight work. Oversized
+input is discarded through the next newline with an explicit incomplete marker. Unknown
+record kinds/identities are discarded, never interpreted as smoke results. Parent-side
+checkpoints retain the last observed aggregate while a synchronous planner cannot run
+its event loop; kill/close marks active work interrupted and missing terminal evidence.
+Transport callbacks must be synchronous and nonblocking; the supplied pipe/log sinks
+enforce that contract. Sink failure is diagnostic only.
+
+Bulk relays share at most half the total record and byte budget. Producer, check, smoke,
+phase and terminal boundaries remain eligible at every hop within the total limit.
+Relay loss emits `trace-incomplete` and increments `relayDropped`, separately from the
+producer's own `dropped` count: nested detail is incomplete while intact root boundaries
+can still establish a check union. A clean terminal requires `missingEnd === false` and
+explicit zero active-step, drop and truncation counters.
+
+Regression tests for diagnostic-only catches must invoke a throwing hook, and named
+checklist tests must create the condition they name. Stub outcome pass-through tests
+must identify the stub rather than claim to exercise a concurrent move or missing credentials.
+
+These bounds accommodate thousands of call checkpoints plus roughly a hundred step
+boundaries per pass, with bounded counters and a five-entry top list after saturation.
+Cap, oversized-line, throwing/non-draining sink and real killed-child tests justify the
+memory/output bounds. Whether this retains enough detail for **two real rebuilds remains
+an installation observation**, not a performance claim; drops require another observation.
+
+Logical gh invocations count requested reads separately from auxiliary completion/budget
+proof reads. Actual command attempts count at the execution boundary, including retries;
+finished-CI and memo cache hits count as logical calls with zero attempts. Wrapper launches
+and nested shim execution are distinct: suppress the wrapper's attempt when a nested
+instrumented shim records it. A shim subprocess without the diagnostic pipe, synchronous
+worker pools, direct child-process calls and helper-specific subprocesses remain explicitly
+**partial coverage**. Never call these counts network requests or all GitHub calls. Only
+fixed operation categories are retained, never argv, tokens, queries, payloads, responses,
+stderr or arbitrary labels. Queue/backoff time is separate where observable. Logical wall
+time, command elapsed time and nested planner timings overlap; never add them together.
+Counts, totals and the slowest five do not establish a latency distribution.
+
+Use the common host `hrtime` monotonic timebase (milliseconds, OS monotonic origin) and
+verify each producer's first sample falls between the parent's spawn and receipt samples.
+Never align wall timestamps or independent process-local elapsed values. If that verification
+or either check boundary is missing, union and gap are unknown. For aligned intervals,
+report job elapsed minus the **union** of executed check intervals as `unattributedMs`;
+reused, retained and skipped rows create no new interval. Keep their source identity and
+original interval, or mark unknown provenance. Observe setup, retry, fallback and cleanup
+separately where boundaries are available; leave the rest unattributed. A job without its
+end marker has a lower bound and unknown total/gap. Job start/end wall timestamps are for
+display only. Correlation uses `WE_REBUILD_TRACE_CONTEXT`, a diagnostic channel, never
+the stripped reserved `DAEMON_JOB_*` environment. No trace state is persisted for reuse.
+
+S1 installation must record its installed revision separately. S2 reads two distinct later
+job logs proven to run that revision, compares nested intervals, counts, totals, top five,
+waits, retries, gaps and completeness, and proposes a fix card only for a measured read.
+Absent installation/logs, the analysis and dominant cause remain unavailable. The shared
+3,000,000 ms smoke budget, 3,600,000 ms rebuild child cap, 600,000 ms dispatch cap,
+5,000 ms probe threshold and existing scaling limits remain unchanged by this slice.
+
 ### The primary checkout is read-only; every change lands via a lane→PR {#primary-read-only-lanes-only}
 
 The shared PRIMARY checkout of a constellation repo (web-everything / frontierui / plateau-app) is **read-only**:
@@ -3830,7 +3912,9 @@ order and has no notion of an open PR still in review.
    `review:accepted`, and does not itself depend on X. Blockers, hard dependencies, and a PR whose file list
    is unknown (hit a listing cap) are exempt and never yield. Full mechanical shape (the exact fields, the
    drain plumbing, the idle-accounting treatment): `we:scripts/conveyor/land-overlap-yield.mjs` per the
-   #4308 build card.
+   #4308 build card. A PR the drain has refused this pass as `mq-same-head-failed` with the typed cause
+   `head-failed` (a complete merge-queue timeline with a failed removal bound to its exact current head)
+   is not a yield target for the rest of that pass; any other or missing cause leaves the yield unchanged.
 2. **This is a conflict-COST strategy, not a conflict-reduction one.** It decides **who pays** for reconciling
    an overlap that already exists (the smaller PR re-lands with less to re-review than the larger one would),
    and stops the repeated knock-back of one large PR — it does not shrink the underlying edit collision.
@@ -5881,6 +5965,10 @@ of attempts, then fails visibly; every step is idempotent. Writers to `main` are
 numbering mutex with no unlocked fallback. The health daemon reads job records; it is never told about
 them.
 
+Rebuild job diagnostics follow [bounded, correlated rebuild telemetry](#bounded-correlated-rebuild-telemetry):
+trace records explain elapsed time and incomplete observations; the existing smoke and adoption
+evidence remains authoritative.
+
 This amends [#drain-daemon-self-hosting-boundary](#drain-daemon-self-hosting-boundary) clause 2: the drain
 daemon's shutdown still stops its pass, but no longer kills a drain follow-up job, which holds the
 numbering mutex itself, so no double drain follows. It narrows
@@ -6152,6 +6240,9 @@ lifecycle state from those events plus GitHub facts. Labels become a mirror of t
 extends [state-lives-where-its-nature-dictates](#state-lives-where-its-nature-dictates) (the git transport is the
 ledger's home) and builds on [delivery-decider-under-fixed-settings](#delivery-decider-under-fixed-settings)
 (safety fields are tighten-only).
+
+The drain's AI-authorship input is only the paged commits read bound to the listing's exact head and base oids, complete only when every page, count and oid check passes, and anything less is degraded (not AI, not cached, named reason); a 100-capped commit read is never an authorship input.
+Fresh revalidation requests metadata without `--json commits`; `check:standards` rejects that capped field in the drain. Its named revalidation regression supplies a 100-AI view and a paged history with human commit 101, alongside an all-AI control that reaches enqueue.
 
 **The rule:**
 1. **F1: what the ledger holds.** Every judgment-bearing event: `verdict`, `referral`, `ruling`, `review-run`,
@@ -6759,3 +6850,19 @@ plus its tested guards. It composes with [#deterministic-core-thin-judgment](#de
 writers to `main` keep no unlocked fallback.
 
 **Lineage:** `#4219`.
+
+### Delegated clear-human: required checks present (ADM-REVIEW-GATE-PIN slice 1)
+
+Delegated clear-human counts checks as passing only when every required check is present and green; a
+merge-gate or review-gate row never counts toward that, in any state. Adding or removing a review-gate
+row must leave the eligibility result and refusal reasons unchanged.
+
+The required names come from `DECLARED_REQUIRED_STATUS_CHECKS[repo]` in
+`scripts/lib/required-status-checks.mjs`; `evaluateEligibility` accepts an explicit `requiredChecks` list.
+A missing, non-array or empty list, a non-string or blank name, or a merge-gate/review-gate name
+(case-insensitive) refuses with `required check list invalid`. A missing required name refuses with
+`required check <name> missing`. Names use `name || context`; verdicts use `conclusion || state`.
+Green means SUCCESS, NEUTRAL or SKIPPED, case-insensitive. Any other verdict on any non-hold row
+refuses with `check <name> is <verdict>`, including a superseded failure beside a newer success of the
+same name. That conservative refusal may defer a clearance until the stale row leaves the rollup.
+Other eligibility conditions, modes and the sanctioned writer remain unchanged.

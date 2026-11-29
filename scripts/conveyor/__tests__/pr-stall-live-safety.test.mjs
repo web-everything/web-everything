@@ -129,7 +129,7 @@ const records = dir => {
   const path = join(dir, '2026-10.jsonl');
   return fs.existsSync(path) ? fs.readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
 };
-const pr = number => ({ repo: REPO, number, headRefOid: HEAD, title: 'pending review', body: '', isDraft: false,
+const pr = number => ({ repo: REPO, number, headRefOid: HEAD, title: 'pending review', state: 'OPEN', body: '', isDraft: false,
   updatedAt: OLD, createdAt: OLD, headCommittedAt: OLD, labels: ['red-team:pending'], labelEvents: [],
   comments: [], statusCheckRollup: [] });
 
@@ -138,7 +138,7 @@ function options(dir, patch = {}) {
     settings: { value: { ...STALL_SWEEP_DEFAULTS, mode: 'shadow', actionModes: { 'restart-red-team': 'on' } }, sources: {}, errors: [] },
     readPrHead: () => HEAD,
     gh: () => { throw new Error('unexpected GitHub call'); },
-    read: () => ({ now: NOW, prs: [pr(11)], liveJobs: [], unreadable: [], stalledAfterMinutes: 45 }),
+    read: () => ({ now: NOW, prs: [pr(11)], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45 }),
     readRedTeamStatus: ({ pr: number }) => ({ repo: REPO, pr: number, head: HEAD, status: 'running',
       host: 'fixture-host', pidNamespace: 'fixture-ns', pid: 12345, pidStart: 'original-owner', startedAt: OLD }),
     probe: { host: 'fixture-host', namespace: 'fixture-ns', isAlive: () => false, readPidStart: () => 'original-owner' },
@@ -194,7 +194,7 @@ async function deadHolderReclaimed(run) {
 // Any failed or malformed execute-time head read stops every later candidate and marks the pass incomplete.
 async function headReadStops(run, failure = 'throw') {
   const input = options(fixture(), {
-    read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], unreadable: [], stalledAfterMinutes: 45 }),
+    read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45 }),
     readPrHead: vi.fn(({ pr: number }) => {
       if (number !== 11) return HEAD;
       if (failure === 'throw') throw new Error('head unavailable');
@@ -273,7 +273,7 @@ async function abandonBeforeDispatch(run) {
 }
 async function abandonRefusalStops(run, refusal = { ok: false }) {
   const input = options(fixture(), {
-    read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], unreadable: [], stalledAfterMinutes: 45 }),
+    read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45 }),
     abandonStaleRun: vi.fn(() => { if (refusal instanceof Error) throw refusal; return refusal; }),
   });
   const out = await run(input);
@@ -299,7 +299,7 @@ async function recoveryModeDispatched(run) {
 // A plan admission would refuse (still abandonable, skip, unknown mode, unreadable) stops before any spawn.
 async function inadmissibleRecoveryStops(run, plan = { mode: 'skip', why: 'prior pass cannot restart' }) {
   const input = options(fixture(), {
-    read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], unreadable: [], stalledAfterMinutes: 45 }),
+    read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45 }),
     planRestartRecovery: vi.fn(() => { if (plan instanceof Error) throw plan; return plan; }),
   });
   const out = await run(input);
@@ -312,7 +312,7 @@ async function inadmissibleRecoveryStops(run, plan = { mode: 'skip', why: 'prior
 }
 async function stopAfterError(run) {
   const input = options(fixture(), {
-    read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], unreadable: [], stalledAfterMinutes: 45 }),
+    read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45 }),
     dispatchRestart: vi.fn(async () => { throw new Error('dispatch refused'); }),
   });
   const out = await run(input);
@@ -434,7 +434,7 @@ describe('live restart execution guarantees', () => {
 describe('execute-time evidence failure stops the whole pass', () => {
   it.each(['status', 'liveness'])('unreadable first candidate %s blocks both restarts and records an incomplete pass', async kind => {
     const input = options(fixture(), {
-      read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], unreadable: [], stalledAfterMinutes: 45 }),
+      read: () => ({ now: NOW, prs: [pr(11), pr(12)], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45 }),
     });
     const readStatus = input.readRedTeamStatus;
     let firstReads = 0, probes = 0;

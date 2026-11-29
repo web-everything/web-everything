@@ -122,5 +122,6 @@ describe('soak/breaks/index.mjs — directory discovery', () => {
     expect(ids).toHaveLength(files.length);
     expect(ids.filter(id => id === 'clone-object-maintenance-borrowed-or-busy')).toHaveLength(1);
     expect(ids.filter(id => id === 'ready-candidate-adopted-across-overlay-churn')).toHaveLength(1);
+    expect(ids.filter(id => id === 'supersede-count-token-by-owner')).toHaveLength(1);
   });
 });

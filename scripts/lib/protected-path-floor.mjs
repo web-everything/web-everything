@@ -60,6 +60,10 @@ const AUDITOR_IMPORTS = Object.freeze(['scripts/lib/protected-path-floor.mjs',
   'scripts/lib/settings-safe-direction.mjs']);
 /** Modules the review authorization family imports directly (the source-scan test pins this list complete). */
 const REVIEW_AUTH_IMPORTS = Object.freeze([
+  // verdict-ledger.mjs validates hold-origin metadata through this helper.
+  'scripts/lib/hold-reasons.mjs',
+  'scripts/lib/pr-comment-policy.mjs', 'scripts/conveyor/reconcile-note-comment.mjs',
+  'scripts/conveyor/exhausted-retry-recovered-comment.mjs',
   'scripts/lib/github-app-identity.mjs', 'scripts/lib/approval-prevention-notice.mjs', 'scripts/lib/review-verdict-carried-marker.mjs',
   'scripts/lib/rebase-drop-manifest.mjs', 'scripts/lib/settings-files.mjs', 'scripts/lib/review-label-provider.mjs',
   'scripts/backlog/id.mjs', 'scripts/lib/review-seat-settings.mjs',
@@ -105,6 +109,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
  * form (`'settings/x.json'`, `join(dir, 'settings', 'x.json')`, a file next to the module), onto the floor.
  */
 const FLOOR_SETTINGS = Object.freeze([
+  'scripts/pr-comments-settings.json',
   // The invariant enforcer catalogue is also named by the protected POC registry module.
   'scripts/lib/invariant-catalogue.json',
   'scripts/settings/build-priority-scope.json',
@@ -173,6 +178,8 @@ export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', '
   'scripts/lib/file-class-policy.mjs',
   // The CI retry allowance is consumed with an exclusive `wx` create.
   'scripts/ci/rerun-failed-once.mjs',
+  // Red-main metric events dedupe across writers and state-write retries with an exclusive 'wx' create.
+  'scripts/conveyor/main-red-metrics-journal.mjs',
   // Red-team reprobe requests dedupe across gate sources and restarts with an exclusive `wx` create.
   'scripts/lib/red-team-queue-state.mjs',
   'scripts/conveyor/health-file-request.mjs', 'scripts/lib/review-seat-pool.mjs', 'scripts/daemon-overlay.mjs',
@@ -247,7 +254,9 @@ export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', '
   // The runtime build-priority writer serializes installs with an exclusive `wx` lock file.
   'scripts/operations/build-priority-set-io.mjs',
   // The freeze last-good cache writer reserves its temp file with an exclusive `wx` create before the rename.
-  'scripts/lib/freeze-last-good.mjs']);
+  'scripts/lib/freeze-last-good.mjs',
+  // The host credential-cutover inventory writer (an exclusive create and a lock directory over its evidence sinks).
+  'scripts/operations/host-credential-cutover.mjs']);
 /** The imported names that take, renew or give up a hold (`withFileLock`, `withAddGuardLock`, `acquireFixDispatchClaim`,
  *  `tryLease`, …). */
 export const LOCK_API = /^(?:reserve|(?:with|acquire|release|refresh|heartbeat|reserve|try)\w*(?:Claim|Lease|Lock|Hold|Slot|Mutex|Reservation)\w*)$/;
@@ -258,6 +267,8 @@ export const LOCK_API = /^(?:reserve|(?:with|acquire|release|refresh|heartbeat|r
  * user fails the test.
  */
 export const LOCK_USERS = Object.freeze([
+  // Main-red alert publication serializes durable deduplication with withFileLock.
+  'scripts/conveyor/health-watch-main-red.mjs',
   // The fast review pass owns both its singleton lease and the ordinary dispatch lease.
   'scripts/lib/review-fast-pass-cli.mjs',
   // Remote discovery imports the remote-exec lock holder for its execution adapter.
@@ -268,6 +279,7 @@ export const LOCK_USERS = Object.freeze([
   // destructured dynamic import.
   'scripts/conveyor/health-watch.mjs', 'scripts/conveyor/liveness-sweep.mjs', 'scripts/conveyor/pass-daemons/pr-postmortem-pass.mjs',
   'scripts/conveyor/poc-branch-sync.mjs', 'scripts/conveyor/soak/breaks/postmortem-poison-merge.mjs',
+  'scripts/conveyor/soak/breaks/no-code-rearm-active-claim.mjs',
   'scripts/conveyor/soak/breaks/rebuild-coordination-noop-events.mjs', 'scripts/conveyor/soak/breaks/stale-ruling-report-and-rebuild-wait.mjs',
   'scripts/conveyor/stand-down.mjs', 'scripts/drain-followup-job.mjs', 'scripts/lane-git-diet.mjs', 'scripts/lib/card-number-allocator.mjs',
   'scripts/lib/clone-maintenance.mjs', 'scripts/lib/daemon-rebuild/rebuild.mjs', 'scripts/lib/daemon-rebuild/smoke.mjs',

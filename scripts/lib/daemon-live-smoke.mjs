@@ -94,6 +94,7 @@ import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
 import { gitRun } from './main-staleness.mjs';
 import { DAEMON_BOOT_SMOKE_CHECK, DEFAULT_DAEMON_BOOT_MS } from './daemon-boot-smoke.mjs';
 import { redactDetail } from './daemon-rebuild/smoke-classify/redact-detail.mjs';
+import { traceFromEnv, traceEnv, collectChildTrace } from './rebuild-smoke-trace.mjs';
 
 /** Set to `1`/`true`/`yes` to disable the whole gate — every merge is adopted unconditionally, exactly like
  *  before this file existed. The one intentionally fail-OPEN switch in this module. */
@@ -516,7 +517,7 @@ async function checkGhPrList({ ghChildEnv, budgets, runChild }) {
   }
 }
 
-async function checkReconcileDryRun({ root, repos, budgets, runChild, env }) {
+async function checkReconcileDryRun({ root, repos, budgets, runChild, env, trace }) {
   const failures = [];
   const stderrTails = [];
   const causes = [];
@@ -524,7 +525,10 @@ async function checkReconcileDryRun({ root, repos, budgets, runChild, env }) {
     try {
       // x5wbsbc — `env` too (like every lane-pool check, #4139): a candidate smoke's env carries the LIVE
       // clone's pool root / dispatch root (`daemon-rebuild.mjs#candidateSmokeEnv`), never the candidate path's.
-      await runChild('node', ['scripts/conveyor/reconcile-pass.mjs', `--repo=${slug}`, '--json'], { cwd: root, timeoutMs: budgets.reconcileMs, env });
+      const identity = trace ? { ...trace.identity, check: 'reconcile-dry-run', pass: randomUUID(), repo: slug } : null;
+      await runChild('node', ['scripts/conveyor/reconcile-pass.mjs', `--repo=${slug}`, '--json'], { cwd: root, timeoutMs: budgets.reconcileMs,
+        env: identity ? traceEnv(env, identity) : env,
+        ...(trace ? { observer: collectChildTrace({ trace, identity }).observe } : {}) });
     } catch (e) {
       return { ok: false, error: e };
     }
@@ -625,6 +629,9 @@ const DISPATCH_DRY_RUN_LINES = [
   // Split so neither this file's closure scanner (`import-closure.mjs`: a non-literal dynamic import marks the
   // closure incomplete, which would disable skip-unchanged for every check) nor the import-graph scanner reads it.
   "const load = (rel) => im" + "port(new URL(rel, 'file://' + process.cwd() + '/').href);",
+  "let trace = null, withGhObservation = (_observer, fn) => fn();",
+  "try { const diagnostics = await load(['scripts', 'lib', 'rebuild-smoke-trace.mjs'].join('/')); trace = diagnostics.traceFromEnv?.() ?? null; } catch { /* Optional diagnostics may be absent in older candidates. */ }",
+  "try { const throttle = await load(['scripts', 'lib', 'gh-throttle.mjs'].join('/')); if (typeof throttle.withGhObservation === 'function') withGhObservation = throttle.withGhObservation; } catch { /* Diagnostic observation is optional too. */ }",
   "const { dispatchReview, REVIEW_BRIEF_PLACEHOLDERS, canonicalReviewPlaceholder } = await load(['scripts', 'operations', 'review-dispatch.mjs'].join('/'));",
   "const { dispatchFix, runReconcileFixDispatch } = await load(['scripts', 'conveyor', 'reconcile-fix-dispatch.mjs'].join('/'));",
   "const { dispatchCiHeal, runReconcileCiHealDispatch } = await load(['scripts', 'operations', 'ci-heal-pr-dispatch.mjs'].join('/'));",
@@ -651,12 +658,12 @@ const DISPATCH_DRY_RUN_LINES = [
   checkFilled.toString(),
   "function record(kind, pr, fn) {",
   "  const start = Date.now();",
-  "  try { fn(); results.push({ kind, pr: pr === undefined ? null : pr, ms: Date.now() - start, ok: true }); }",
+  "  try { withGhObservation(trace?.gh, fn); results.push({ kind, pr: pr === undefined ? null : pr, ms: Date.now() - start, ok: true }); }",
   "  catch (e) { results.push({ kind, pr: pr === undefined ? null : pr, ms: Date.now() - start, ok: false, error: String((e && e.message) || e) }); }",
   "}",
   "async function recordAsync(kind, pr, fn) {",
   "  const start = Date.now();",
-  "  try { await fn(); results.push({ kind, pr: pr === undefined ? null : pr, ms: Date.now() - start, ok: true }); }",
+  "  try { await withGhObservation(trace?.gh, fn); results.push({ kind, pr: pr === undefined ? null : pr, ms: Date.now() - start, ok: true }); }",
   "  catch (e) { results.push({ kind, pr: pr === undefined ? null : pr, ms: Date.now() - start, ok: false, error: String((e && e.message) || e) }); }",
   "}",
   "",
@@ -761,6 +768,7 @@ const DISPATCH_DRY_RUN_LINES = [
   "});",
   "}",
   "",
+  "trace?.finish(results.every(row => row.ok) ? 'success' : 'failure');",
   "process.stdout.write(JSON.stringify(results));",
 ];
 export const DISPATCH_DRY_RUN_SCRIPT = DISPATCH_DRY_RUN_LINES.join('\n');
@@ -775,13 +783,15 @@ export function isDispatchDryRunScript(script) {
  *  in `dispatch-lane.mjs`/`dispatch-lane-io.mjs`/`repo-profile.mjs`/`reconcile-pass.mjs`/`pr-work-unit.mjs`/
  *  `review-daemon.mjs`'s own dependencies) has changed since the last live-verified build. */
 export const DISPATCH_DRY_RUN_CODE_ENTRIES = Object.freeze([
+  'scripts/lib/rebuild-smoke-trace.mjs',
+  'scripts/lib/gh-throttle.mjs',
   'scripts/operations/review-dispatch.mjs',
   'scripts/conveyor/reconcile-fix-dispatch.mjs',
   'scripts/operations/ci-heal-pr-dispatch.mjs',
   'skills-src/conveyor/review-daemon.mjs',
 ]);
 
-async function checkDispatchDryRun({ root, budgets, runChild, env }) {
+async function checkDispatchDryRun({ root, budgets, runChild, env, trace }) {
   const parsed = [];
   // The stubbed dispatchers still reach the real fix-loop ledger append; an isolated ledger keeps the smoke's
   // stub sessions from counting as real repair attempts on live PRs (#4194: 3 stub rows => fix-loop-hold).
@@ -795,9 +805,11 @@ async function checkDispatchDryRun({ root, budgets, runChild, env }) {
     const passes = env?.WE_SMOKE_DISPATCH_PASSES === '0' ? [null]
       : ['reconcile-fix-pass', 'reconcile-ci-heal-pass', 'reconcile-review-pass'];
     for (pass of passes) {
+      const identity = trace ? { ...trace.identity, check: 'dispatch-dry-run', pass: randomUUID(), repo: 'we' } : null;
       const out = await runChild('node', ['--input-type=module', '-e', DISPATCH_DRY_RUN_SCRIPT], {
         cwd: root, timeoutMs: pass ? (budgets.dispatchPassMs ?? resolveSmokeBudgets(env).dispatchPassMs) : budgets.dispatchDryRunMs,
-        env: { ...childEnv, WE_SMOKE_DRYRUN_ONLY: pass ?? '' },
+        env: { ...(identity ? traceEnv(childEnv, identity) : childEnv), WE_SMOKE_DRYRUN_ONLY: pass ?? '' },
+        ...(trace ? { observer: collectChildTrace({ trace, identity }).observe } : {}),
       });
       let rows;
       try {
@@ -948,7 +960,19 @@ export async function runLiveSmoke({
   clock = Date.now, hostBusy = undefined, reuseCode = false, reuseRows = [], retainedRows = [],
   load = () => loadavg()[0], cores = () => cpus().length, shadow = shadowAdmission, admit = admitResource,
   makeReadMemoDir = () => mkdtempSync(join(tmpdir(), 'smoke-read-memo-')),
+  trace = traceFromEnv(env),
 } = {}) {
+  // Provenance travels with same-run rows without changing their serialized output contract.
+  const smokeTraceSource = row => {
+    try {
+      const source = Object.getOwnPropertyDescriptor(row, 'traceSource')?.value;
+      return source && typeof source === 'object' ? source : 'unknown';
+    } catch { return 'unknown'; } // Diagnostic metadata is never a required smoke input.
+  };
+  const withSmokeTraceSource = (row, source) => {
+    if (source !== 'unknown') Object.defineProperty(row, 'traceSource', { value: source, enumerable: false, configurable: true });
+    return row;
+  };
   if (isSmokeGateDisabled(env)) return { pass: true, disabled: true, results: [], sessionSlug: null };
   // One shared `rebuild-smoke` decision per run sets the budgets (x9xkupj); the legacy load factor is its logged comparison.
   let load1, coreCount;
@@ -1000,23 +1024,29 @@ export async function runLiveSmoke({
     // #4139 — `env` (the caller's OWN, possibly-isolated env) rides alongside `ghChildEnv` (the derived,
     // sanitized-for-gh one) so the lane-pool checks can use the former while the gh checks keep using the
     // latter; see {@link checkLanePoolList}'s comment for why dropping this here silently escaped isolation.
-    const ctx = { root, budgets, repos, sessionSlug, env, ghChildEnv, runChild, beforePorcelain, clock, hostBusy, dryRun };
+    const smokeId = randomUUID();
+    trace?.emit('smoke-start', { smoke: smokeId });
+    const ctx = { root, budgets, repos, sessionSlug, env, ghChildEnv, runChild, beforePorcelain, clock, hostBusy, dryRun,
+      trace: trace ? { ...trace, identity: { ...trace.identity, smoke: smokeId } } : null };
     const results = [];
     for (const check of SMOKE_CHECKS) {
       const startedAt = clock();
       let result;
       const retained = retainedRows.find(row => row?.name === check.name && typeof row.ok === 'boolean');
       if (retained) {
-        results.push({ ...retained, ...(retained.ok ? { ms: 0 } : {}), reused: true });
+        trace?.emit('check-reused', { smoke: smokeId, check: check.name, provenance: smokeTraceSource(retained) });
+        results.push(withSmokeTraceSource({ ...retained, ...(retained.ok ? { ms: 0 } : {}), reused: true }, smokeTraceSource(retained)));
         continue;
       }
       // Explicit same-run evidence only; failed, skipped, duplicate or missing rows cannot pass a check.
       const prior = reuseRows.filter(row => row?.name === check.name);
       if (prior.length === 1 && prior[0].ok === true && !prior[0].skipped && !prior[0].skipReason) {
-        results.push({ ...prior[0], ms: 0, reused: true });
+        trace?.emit('check-reused', { smoke: smokeId, check: check.name, provenance: smokeTraceSource(prior[0]) });
+        results.push(withSmokeTraceSource({ ...prior[0], ms: 0, reused: true }, smokeTraceSource(prior[0])));
         continue;
       }
       if (check.kind === 'code' && (reuseCode || checkCodeUnchanged({ check, changedFiles, root, closureOf }))) {
+        trace?.emit('check-reused', { smoke: smokeId, check: check.name, provenance: 'unknown' });
         results.push({
           name: check.name, ms: 0, ok: true, skipped: true, mayBeTransient: check.mayBeTransient !== false,
           detail: reuseCode ? 'reused passing tree smoke (code check)' : 'code unchanged since the last live-verified build — not re-run (#4044)',
@@ -1024,6 +1054,8 @@ export async function runLiveSmoke({
         continue;
       }
       const childFailures = [];
+      const traceStart = trace?.now();
+      trace?.emit('check-start', { smoke: smokeId, check: check.name });
       let childCalls = 0;
       let bootOutputsOk = true;
       const trackedRunChild = async (cmd, args, opts) => {
@@ -1061,8 +1093,13 @@ export async function runLiveSmoke({
         && childFailures.every((r) => r.budgetSkipped || isGithubReadFailureRow(r)
           || isEnvTimeoutRow(r) || (r.mayBeTransient && isTransientDetail(r.detail)));
       const completedAt = clock();
-      results.push({ name: check.name, ms: completedAt - startedAt, ...result, completedAt,
-        ...(budgetInterrupted ? { budgetInterrupted: true } : {}), mayBeTransient: check.mayBeTransient !== false });
+      const traceEnd = trace?.now();
+      trace?.emit('check-end', { smoke: smokeId, check: check.name, startMs: traceStart, endMs: traceEnd,
+        outcome: result.ok ? 'success' : 'failure' });
+      results.push(withSmokeTraceSource({ name: check.name, ms: completedAt - startedAt, ...result, completedAt,
+        ...(budgetInterrupted ? { budgetInterrupted: true } : {}), mayBeTransient: check.mayBeTransient !== false },
+      trace ? { job: trace.identity.job, attempt: trace.identity.attempt, smoke: smokeId,
+        check: check.name, startMs: traceStart, endMs: traceEnd } : 'unknown'));
       // Both external probes have completed before the expensive tree checks begin. Budgets are a fresh
       // per-run object from resolveSmokeBudgets; explicit operator timeouts remain absolute.
       if (check.name === 'gh-pr-list' && env.WE_SMOKE_GH_LATENCY_SCALE !== '0') {
@@ -1079,6 +1116,7 @@ export async function runLiveSmoke({
         }
       }
     }
+    trace?.emit('smoke-end', { smoke: smokeId });
     return { pass: decideSmokeVerdict(results), disabled: false, results, sessionSlug,
       budgets: Object.fromEntries(Object.keys(SMOKE_BUDGET_ENV).map(key => [key, budgets[key]])),
       ...(admission ? { admission: { verdict: admission.verdict, reason: admission.reason } } : {}) };

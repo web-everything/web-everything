@@ -32,6 +32,17 @@ it('keeps every scanned source repo-explicit or specifically allowlisted', () =>
   expect(violations).toEqual([]);
 });
 
+it.runIf(!scope || scope.has('scripts/conveyor/head-commit-date.mjs'))('head-date-requires-no-repo-exemption', () => {
+  const file = 'scripts/conveyor/head-commit-date.mjs';
+  const entries = JSON.parse(readScanned('scripts/lib/we-only-checks.json'));
+  expect(entries.filter(entry => entry.file === file)).toEqual([]);
+  expect(scanMultiRepo(sources.get(file))).toEqual([]);
+  for (const other of ['scripts/conveyor/stand-down.mjs', 'scripts/conveyor/pr-comments-complete.mjs',
+    'scripts/operations/pr-sweep-io.mjs', 'scripts/conveyor/stand-down-answer.mjs', 'scripts/conveyor/pr-stall-sweep.mjs']) {
+    expect(entries.some(entry => entry.file === other), other).toBe(false);
+  }
+});
+
 it('is included in test:unit without adding a standards gate', () => {
   // xaipsbs — test:unit runs through the heavy-admission wrapper; the command it wraps is still plain `vitest run`.
   expect(JSON.parse(read('package.json')).scripts['test:unit']).toBe('node scripts/readiness/heavy-admission.mjs run -- vitest run');
@@ -143,6 +154,13 @@ it('the no-code-owed soak uses a repository-neutral fixture and still refuses ex
   expect(scenario.judge(await scenario.run())).toEqual([]);
 }, 30_000);
 
+it('the active-claim soak uses a repository-neutral writer and preserves repair-claim exclusion', async () => {
+  const file = 'scripts/conveyor/soak/breaks/no-code-rearm-active-claim.mjs';
+  expect(scanMultiRepo(read(file))).toEqual([]);
+  const { default: scenario } = await import('../conveyor/soak/breaks/no-code-rearm-active-claim.mjs');
+  expect(scenario.judge(await scenario.run())).toEqual([]);
+}, 30_000);
+
 it('the no-code rearm recovery soak uses a repository-neutral fixture and preserves replacement recovery', async () => {
   const file = 'scripts/conveyor/soak/breaks/no-code-rearm-recovery.mjs';
   expect(scanMultiRepo(read(file))).toEqual([]);
@@ -160,7 +178,7 @@ it('the orphan pagination soak resolves its repository and preserves incomplete-
   const file = 'scripts/conveyor/soak/breaks/orphan-guard-lists-past-200.mjs';
   expect(scanMultiRepo(read(file))).toEqual([]);
   const { default: scenario } = await import('../conveyor/soak/breaks/orphan-guard-lists-past-200.mjs');
-  const report = await scenario.run();
+  const report = await scenario.run({ root });
   expect(scenario.judge(report)).toEqual([]);
   expect(report.got).toEqual([201]);
 }, 30_000);
