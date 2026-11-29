@@ -214,11 +214,12 @@ export function readBouncedListing(slug, { exec = execFileSync, now = Date.now, 
     }
   }
   if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 100
-    || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 300_000
+    || !Number.isFinite(timeoutMs) || timeoutMs <= 0
     || !(Number.isFinite(deadlineAt) || deadlineAt === Infinity)) return incomplete('invalid-bound');
   const start = now();
   if (!Number.isFinite(start)) return incomplete('invalid-clock');
-  const until = Math.min(deadlineAt, start + timeoutMs);
+  // Supported child overrides can exceed the listing cap; clamp the budget instead of refusing the scan.
+  const until = Math.min(deadlineAt, start + Math.min(timeoutMs, 300_000));
   let previous = Infinity;
   for (; page <= maxPages * attempt; page++) {
     const remaining = until - now();

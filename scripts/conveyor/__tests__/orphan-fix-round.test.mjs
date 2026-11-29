@@ -55,6 +55,45 @@ describe('ORPHAN-LIST-INCOMPLETE listing boundary', () => {
     return { exec, readComments, write, now, options, setTime: value => { time = value; } };
   };
 
+  it.each([
+    [300_001, 300_000, 300_000],
+    [600_000, 300_000, 300_000],
+    [600_000, 120_000, 120_000],
+    [600_000, Infinity, 300_000],
+    [1000, Infinity, 1000],
+  ])('bounds a supported %s ms environment timeout by deadline %s', (timeout, deadlineAt, expected) => {
+    const f = fixture(0);
+    vi.stubEnv('WE_CHILD_TIMEOUT_MS', String(timeout));
+    try {
+      const result = orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now, deadlineAt });
+      expect(result).toMatchObject({ complete: true, reason: 'complete', items: [], continuation: null });
+      expect(f.exec).toHaveBeenCalledTimes(1);
+      expect(f.exec.mock.calls[0][2].timeout).toBe(expected);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each([0, -1, NaN, Infinity, '600000'])('rejects an invalid explicit timeout %s before executing', timeoutMs => {
+    const f = fixture(0);
+    expect(orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now, timeoutMs }))
+      .toMatchObject({ complete: false, reason: 'invalid-bound' });
+    expect(f.exec).not.toHaveBeenCalled();
+  });
+
+  it('does not hold an empty repository when the orphan pass uses a ten-minute timeout override', async () => {
+    const f = fixture(0);
+    vi.stubEnv('WE_CHILD_TIMEOUT_MS', '600000');
+    try {
+      const result = await runOrphanFixRoundPass({ ...f.options, deadlineAt: 300_000,
+        listBounced: (repo, input) => orphanListing.readBouncedListing(repo, {
+          ...input, exec: f.exec, now: f.now, deadlineAt: 300_000, timeoutMs: 600_000,
+        }) });
+      expect(result).toMatchObject({ complete: true, reason: 'complete', handled: 0, rows: [], repoCursors: null });
+      expect(f.exec).toHaveBeenCalledTimes(1);
+      expect(f.exec.mock.calls[0][2].timeout).toBe(300_000);
+      expect(f.write).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it.each(['page-cap', 'listing-deadline'])('a listing cut at the page cap or deadline reaches the daemon as incomplete (%s)', async reason => {
     const f = fixture();
     const exec = (...args) => {
