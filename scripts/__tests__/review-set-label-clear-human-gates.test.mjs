@@ -193,9 +193,11 @@ describe('clear-human gate is a write barrier', () => {
       expect(r.sinks.signalFix).toHaveBeenCalledOnce();
       expect(r.sinks.closeConfirmRuns).toHaveBeenCalledWith(expect.objectContaining({ headSha: head }));
       expect(r.sinks.fileApprovalPrevention).toHaveBeenCalledOnce();
+      // The clearance record itself, not only the later prevention note.
+      expect(r.provider.postComment.mock.calls.some(([, , body]) => body.includes(`<!-- reviewed-sha: ${head} -->`))).toBe(true);
       expect(r.provider.postComment.mock.calls.some(([, , body]) => body.includes('approval-prevention-filed:'))).toBe(true);
     });
-  it.each(['PR view', 'comments', 'required checks','code-scanning', 'PR fetch', 'rev-parse', 'main fetch', 'audit'])('times out closed in %s with zero sinks', stage => {
+  it.each(['PR view', 'comments', 'required checks', 'code-scanning','PR fetch', 'rev-parse', 'main fetch', 'audit'])('times out closed in %s with zero sinks', stage => {
     const timeout = () => { throw Object.assign(Error('fixture timed out'), { code: 'ETIMEDOUT' }); };
     const r = run({ gate: input => liveClearHumanGates({ ...input, provider: undefined,
       exec: (bin, args, opts) => {
