@@ -15,6 +15,9 @@ export async function probeDryRun(script = DISPATCH_DRY_RUN_SCRIPT, only = 'reco
   let stdout = '';
   const emptyPass = () => ({ dispatched: [], refusals: [] });
   const modules = {
+    // Diagnostics stay inert while the real embedded dispatch script runs unchanged.
+    'scripts/lib/rebuild-smoke-trace.mjs': { traceFromEnv: () => null },
+    'scripts/lib/gh-throttle.mjs': { withGhObservation: (_observer, fn) => fn() },
     'scripts/operations/review-dispatch.mjs': {
       dispatchReview: ({ spawnAgent }) => { directCalls.push('review'); spawnAgent(['fixture prompt']); },
       REVIEW_BRIEF_PLACEHOLDERS: [], canonicalReviewPlaceholder: s => s,

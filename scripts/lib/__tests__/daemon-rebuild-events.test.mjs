@@ -212,7 +212,7 @@ describe('rebuildClone coordination events', () => {
   it.each([
     'tick-in-progress', 'reader-priority', 'concurrent-mover', 'smoke-backoff', 'held-after-rollback',
     'disabled', 'dirty', 'dirty-tree', 'local-commits', 'index-locked', 'switch-busy',
-    'smoke-env-load', 'closure-opaque', 'ready-pin-stale', 'future-benign-reason',
+    'smoke-env-load', 'closure-opaque', 'ready-pin-stale', 'future-benign-reason', 'collector-observer-failed',
     'detached-not-adopted', 'detached-reachability-unreadable', 'detached-foreign-commit', 'detached-state-changed',
   ])('does not announce a failure for a hold or unknown reason: %s', async (reason) => {
     terminal({ moved: false, reason });
@@ -303,6 +303,7 @@ describe('rebuildClone coordination events', () => {
       'adopted', 'already-adopted', 'already-head', 'already-on-main', 'applied', 'applied-',
       'applied-pinned', 'applied-retry', 'applied-stack-fallback', 'auto-rebase of ',
       'branch-not-allowlisted', 'clone-recloned', 'conflict', 'deps-job-running', 'deps-job-spaced',
+      'collector-observer-failed', // Trace diagnostics never imply a failed rebuild.
       'deps-job-started', 'detached-off-main', 'detached-or-unreadable-head', 'detached-with-changes',
       // Detached-heal safety refusals leave prepare on its existing not-on-main hold.
       'detached-not-adopted', 'detached-reachability-unreadable', 'detached-foreign-commit', 'detached-state-changed',
