@@ -25,6 +25,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runSoak } from '../soak.mjs';
+import { withOverlayAuditOff } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
 import { rebuildMechanismSource } from '../rebuild-mechanism-source.mjs';
 import { cloneFacts } from '../invariants.mjs';
 import { seedDefaultFleet } from '../fleet.mjs';
@@ -62,6 +63,8 @@ export default {
       scorecards: false,
       log,
       setup(w) {
+        // Conflict recovery needs moving tips; select follow through an isolated preferences file.
+        w.env = withOverlayAuditOff(w.env, { dir: w.root });
         if (!existsSync(join(w.simCloneRoot, 'scripts/lib/daemon-rebuild.mjs'))) {
           throw new Error('pinned-overlay-conflict-skipped: requires scripts/lib/daemon-rebuild.mjs — not present on this tree');
         }

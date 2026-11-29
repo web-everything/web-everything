@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { runSoak } from '../soak.mjs';
+import { withOverlayAuditOff } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
 
 export default {
   id: 'overlay-pin-partial-retry',
@@ -18,6 +19,8 @@ export default {
       name: 'break:overlay-pin-partial-retry', rounds: 1, daemons: [], fleet: false,
       mainEvery: 0, scorecards: false, log,
       setup(w) {
+        // Conflict recovery needs moving tips; select follow through an isolated preferences file.
+        w.env = withOverlayAuditOff(w.env, { dir: w.root });
         w.env.WE_DAEMON_CLONE_LOCK_ROOT = join(w.root, 'clone-lock');
         w.env.WE_DAEMON_OVERLAY_DIR = join(w.root, 'daemon-overlays');
         w.env.WE_DAEMON_REBUILD_SKIP_UNRELATED = '0';
