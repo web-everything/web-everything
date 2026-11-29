@@ -44,6 +44,7 @@ import {
   normalizeDiffFingerprint, normalizeContributionFingerprint, parseOperatorClearance,
   buildClearedHumanMarker, parseLatestHumanClearedSha, shouldReparkForTestTampering,
   buildReviewedShaMarker, buildReviewedDiffMarker, buildReviewedContributionMarker,
+  parseClearedHumanProse, parseReviewedShaMarker,
 } from '../lib/review-escalation.mjs';
 import { parseClearerActorId, parseAuthorActorId, readAuthorActorStamps } from '../lib/review-independence.mjs';
 import { REVIEW_LABELS, READY_TO_MERGE_LABEL } from '../lib/review-escalation.mjs';
@@ -1868,6 +1869,99 @@ describe('#xmnl36p — clear-human stamps a clearance the re-score reader can fi
   });
 });
 
+describe('CLEAR-HUMAN-ACTOR-TEXT — unchanged comment bytes and marker readers', () => {
+  const input = {
+    actor: 'operator', channel: 'console', headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    clearerId: 'session-author', reason: 'Reason for the clearance.', body: 'Review write-up.',
+  };
+  // Fixed baseline literals: these must not acquire the self-clear note or otherwise change.
+  const clearHuman = `✅ review — \`review:human\` cleared via the sanctioned path
+
+Cleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).
+
+> Reason for the clearance.
+
+What this record proves: the clearance went through the sanctioned tool, so the label swap, the \`reviewed-sha\` stamp and this comment exist and agree. What it does NOT prove: that a human performed it. The actor name and the reason above are free text and nothing verifies who supplied them — #2895 deferred the unforgeable actor signal (no local construct survives an agent with shell access on the same machine), and #2946 is the durable fix.
+
+Review write-up.
+
+<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+<!-- cleared-human: operator -->
+<!-- cleared-by-actor: session-author -->`;
+  const unknownClearHuman = `✅ review — \`review:human\` cleared via the sanctioned path
+
+Cleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).
+
+> Reason for the clearance.
+
+What this record proves: the clearance went through the sanctioned tool, so the label swap, the \`reviewed-sha\` stamp and this comment exist and agree. What it does NOT prove: that a human performed it. The actor name and the reason above are free text and nothing verifies who supplied them — #2895 deferred the unforgeable actor signal (no local construct survives an agent with shell access on the same machine), and #2946 is the durable fix.
+
+⚠️ Independence NOT established for this clearance (#2844): no clearer id. This record does not show that a party other than the author cleared it.
+
+Review write-up.
+
+<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+<!-- cleared-human: operator -->
+<!-- cleared-by-actor: session-author -->`;
+
+  it.each([
+    ['clear-human without self-clear', { to: 'clear-human' }, clearHuman],
+    ['clear-human with unknown independence', { to: 'clear-human', independence: {
+      independent: false, status: 'unknown-clearer', reason: 'no clearer id',
+    } }, unknownClearHuman],
+    ['accepted', { to: 'accepted' }, `✅ review — accepted
+
+Recorded by operator via console.
+
+Review write-up.
+
+<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+<!-- cleared-by-actor: session-author -->`],
+    ['restamp', { to: 'restamp' }, `📌 review — acceptance re-stamped after a rebase (no new review)
+
+Recorded by operator via console.
+
+Reason for the clearance.
+
+Review write-up.
+
+<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+<!-- cleared-by-actor: session-author -->`],
+    ['bounce', { to: 'changes' }, `🔁 review — changes requested
+
+Recorded by operator via console.
+
+Review write-up.`],
+  ])('%s stays byte-identical to the baseline', (_name, options, expected) => {
+    expect(buildVerdictComment({ ...input, ...options })).toBe(expected);
+  });
+
+  it('preserves prose clearance, operator clearance, clearer actor and reviewed-sha across the note rewrite', () => {
+    const historicalNote = '🧑 Cleared by the HUMAN CEREMONY, not by an established-independent agent (#2844). The clearing '
+      + "actor is this PR's own author (session-author) — a subagent inherits its parent's session id, so the "
+      + 'operator clearing a PR their own session opened reads as a self-clear at the session level. '
+      + '`--to=clear-human` is EXEMPT from the self-clear refusal that binds `--to=accepted`, because it '
+      + 'carries a stronger signal than a session id: it is refused unless the PR carries `review:human`, and '
+      + 'it requires the explicit actor and the quoted reason above. Read this as "a human ceremony cleared '
+      + 'it", NOT as "an independent reviewer cleared it".';
+    const historical = clearHuman.replace('\n\nReview write-up.', `\n\n${historicalNote}\n\nReview write-up.`);
+    const current = buildVerdictComment({ ...input, to: 'clear-human',
+      independence: { independent: false, status: 'self-clear' } });
+    const before = parseClearedHumanProse(historical);
+    expect(before).toMatchObject({ actor: 'operator', reviewedSha: input.headSha });
+    expect(parseClearedHumanProse(current)).toEqual(before);
+    for (const body of [historical, current]) {
+      const comments = [{ body, author: { login: 'web-everything' } }];
+      expect(parseOperatorClearance(comments)).toEqual({ actor: 'operator' });
+      expect(parseClearerActorId(comments)).toBe(input.clearerId);
+      expect(parseReviewedShaMarker(body)).toBe(input.headSha);
+      expect(parseReviewedSha(comments)).toBe(input.headSha);
+      expect(body.match(/<!-- cleared-by-actor: .*? -->/g)).toEqual(['<!-- cleared-by-actor: session-author -->']);
+      expect(body.match(/<!-- reviewed-sha: .*? -->/g)).toEqual(['<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->']);
+    }
+  });
+});
+
 // ── #2844 · the CLI REFUSES a self-cleared verdict ──────────────────────────────────────────────────────────────
 // The autonomous seam (`we:scripts/lib/auto-land-seam.mjs`) has its own adversarial proof; this is the OTHER
 // clearance path — the CLI an operator's `/review` or a conveyor agent invokes. It is driven END-TO-END against a
@@ -2052,11 +2146,17 @@ process.exit(0);
     expect(ghCalls()).toContain('pr comment');
   });
 
-  it('…and the durable comment records it as a HUMAN CEREMONY, not as an established-independent clearance', () => {
+  it('self-clear note says self-clear, not a human ceremony', () => {
     clearHuman(AUTHOR);
     const comment = readFileSync(join(dir, 'comment.md'), 'utf8');
-    expect(comment).toMatch(/Cleared by the HUMAN CEREMONY/);
-    expect(comment).toMatch(/NOT as "an independent reviewer cleared it"/);
+    expect(comment).toContain('🧑 SELF-CLEAR, not an independent clearance (#2844). The clearing '
+      + `actor is this PR's own author (${AUTHOR}) — a subagent inherits its parent's session id, so any clear `
+      + 'run from the session that opened the PR reads as a self-clear. `--to=clear-human` is EXEMPT from '
+      + 'the self-clear refusal that binds `--to=accepted`: it is refused unless the PR carries `review:human`, '
+      + 'and it requires the explicit actor and the quoted reason above. This record does not show whether a '
+      + 'human or an agent acting for one ran it. Read this as "the PR\'s own session cleared it through the '
+      + 'sanctioned path", NOT as "a human ceremony cleared it" and NOT as "an independent reviewer cleared it".');
+    expect(comment).not.toContain('HUMAN CEREMONY');
     // It names the actor whose session cleared it, and quotes the operator instruction verbatim (#2895).
     expect(comment).toContain(`<!-- cleared-by-actor: ${AUTHOR} -->`);
     expect(comment).toContain('clear it, I have reviewed it');
