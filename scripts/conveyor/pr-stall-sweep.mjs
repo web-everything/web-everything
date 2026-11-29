@@ -11,6 +11,7 @@
  *   `pass`, `would-do`, `would-skip`, `operator`, `intent`, `did`, `error`, and identity-bound `operator-reset`.
  */
 import fs, { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { types } from 'node:util';
 import { own, asText, optText, isoDate, denseArray, plainCopy, label, errText } from '../lib/strict-read.mjs';
 import { runGhSync } from '../lib/gh-throttle.mjs';
 import { homedir, hostname } from 'node:os';
@@ -91,36 +92,9 @@ export function describeUnreadablePr(raw) {
   return objectRow(copy.value) ? describeCopiedPr(copy.value) : [{ field: '$', reason: 'not an object' }];
 }
 
-/** Read every consumed envelope field once, before assessment. Failures never reach a gate. */
-export function readSweepSnapshot(raw) {
-  const fatal = reason => ({ fatal: `snapshot unreadable (${reason})`, rows: [], errors: [] });
-  const env = Object.create(null);
-  for (const field of ['now', 'repos', 'liveJobs', 'drainSkips', 'unreadable', 'stalledAfterMinutes', 'stalledAfterSource', 'holdOptions', 'standDownLapse']) {
-    const r = own(raw, field);
-    if (!r.ok) return fatal(`${field}: ${r.reason}`);
-    if (r.value === undefined) continue;
-    const copied = plainCopy(r.value);
-    if (!copied.ok) return fatal(`${field}: ${copied.reason}`);
-    env[field] = copied.value;
-  }
-  if (!objectRow(raw)) return fatal('not an object');
-  if (typeof env.now !== 'number' || !Number.isFinite(env.now) || !Number.isFinite(new Date(env.now).getTime())) return fatal('now: invalid');
-  for (const field of ['repos', 'liveJobs', 'drainSkips', 'unreadable']) {
-    if (!Object.hasOwn(env, field)) env[field] = [];
-    const a = denseArray(env[field]); if (!a.ok) return fatal(`${field}: ${a.reason}`);
-  }
-  if (!env.repos.every(v => text(v, 256, false))) return fatal('repos: invalid');
-  if (!env.unreadable.every(v => text(v, 200, false))) return fatal('unreadable: invalid');
-  if (!env.liveJobs.every(j => objectRow(j) && text(j.kind, 256, false) && text(j.source, 256, false)
-    && positive(j.pr) && Object.hasOwn(j, 'repo') && (j.repo === null || text(j.repo, 256, false))
-    && (!Object.hasOwn(j, 'startedAt') || typeof j.startedAt === 'number' && Number.isFinite(j.startedAt)))) return fatal('liveJobs: invalid');
-  if (!env.drainSkips.every(j => objectRow(j) && positive(j.num) && Object.hasOwn(j, 'repo')
-    && (j.repo === null || text(j.repo, 256, false)) && text(j.kind, 256, false) && text(j.reason))) return fatal('drainSkips: invalid');
-  if (Object.hasOwn(env, 'stalledAfterMinutes') && (typeof env.stalledAfterMinutes !== 'number'
-    || !Number.isFinite(env.stalledAfterMinutes) || env.stalledAfterMinutes <= 0)) return fatal('stalledAfterMinutes: invalid');
-  if (Object.hasOwn(env, 'stalledAfterSource') && !text(env.stalledAfterSource, 256, false)) return fatal('stalledAfterSource: invalid');
-  const prs = own(raw, 'prs');
-  const list = prs.ok ? denseArray(prs.value) : prs;
+/** Keep the inherited per-row diagnostics, without letting rejected rows prove completeness. */
+function copySweepPrs(value) {
+  const list = denseArray(value);
   const rows = [], errors = [];
   if (!list.ok) errors.push(`sweep: pr list unreadable (${list.reason})`);
   else for (let i = 0; i < list.value.length; i++) {
@@ -131,6 +105,83 @@ export function readSweepSnapshot(raw) {
     const issues = describeCopiedPr(p);
     if (issues.length) errors.push(`sweep ${label(p.repo)}#${label(p.number)}: unreadable PR evidence (${issues.map(({ field, reason }) => `${field}: ${reason}`).join('; ')})`);
     else rows.push(p);
+  }
+  return { ok: true, value: rows, errors };
+}
+
+/** The only non-JSON envelope value is this explicitly allowed callback. Never invoke accessors. */
+function copySweepHoldOptions(value) {
+  const invalid = reason => ({ ok: false, reason });
+  if (types.isProxy(value) || !objectRow(value)) return invalid('not a plain object');
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== null && proto !== Object.prototype) return invalid('not a plain object');
+    const keys = Reflect.ownKeys(value);
+    if (keys.length > 1) return invalid('unknown keys');
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const copied = Object.create(null);
+    for (const key of keys) {
+      if (key !== 'cardReadable') return invalid('unknown key');
+      const descriptor = descriptors[key];
+      if (!Object.hasOwn(descriptor, 'value')) return invalid('accessor property');
+      const callback = descriptor.value;
+      if (typeof callback !== 'function') return invalid('cardReadable: not a function');
+      copied.cardReadable = callback;
+    }
+    return { ok: true, value: copied };
+  } catch { return invalid('unreadable properties'); }
+}
+
+const repoValid = value => typeof value === 'string' && value.length <= 200
+  && /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9_.-]+$/.test(value)
+  && !['.', '..'].includes(value.split('/')[1]);
+const envelopeField = (required, validate, copy = plainCopy, defaultValue) => Object.freeze({ required, validate, copy, defaultValue });
+const envelopeArray = validate => value => {
+  const array = denseArray(value);
+  return !array.ok ? array.reason : array.value.every(validate) ? null : 'invalid';
+};
+/** Completeness/liveness must be supplied. Only repository selection can mean an absent empty array. */
+export const SWEEP_ENVELOPE_FIELDS = Object.freeze({
+  now: envelopeField(true, v => typeof v === 'number' && Number.isFinite(v) && Number.isFinite(new Date(v).getTime()) ? null : 'invalid'),
+  repos: envelopeField(false, envelopeArray(repoValid), plainCopy, () => []),
+  liveJobs: envelopeField(true, envelopeArray(j => objectRow(j) && text(j.kind, 256, false) && text(j.source, 256, false)
+    && positive(j.pr) && Object.hasOwn(j, 'repo') && (j.repo === null || text(j.repo, 256, false))
+    && (!Object.hasOwn(j, 'startedAt') || typeof j.startedAt === 'number' && Number.isFinite(j.startedAt)))),
+  drainSkips: envelopeField(true, envelopeArray(j => objectRow(j) && positive(j.num) && Object.hasOwn(j, 'repo')
+    && (j.repo === null || text(j.repo, 256, false)) && text(j.kind, 256, false) && text(j.reason))),
+  unreadable: envelopeField(true, envelopeArray(v => text(v, 200, false))),
+  stalledAfterMinutes: envelopeField(false, v => typeof v === 'number' && Number.isFinite(v) && v > 0 ? null : 'invalid'),
+  stalledAfterSource: envelopeField(false, v => text(v, 256, false) ? null : 'invalid'),
+  holdOptions: envelopeField(false, () => null, copySweepHoldOptions),
+  standDownLapse: envelopeField(false, v => v === 'on' || v === 'off' ? null : 'invalid'),
+  prs: envelopeField(true, () => null, copySweepPrs),
+});
+
+/** Read only known own data descriptors, once, before assessment. Missing evidence never proves emptiness. */
+export function readSweepSnapshot(raw) {
+  const fatal = reason => ({ fatal: `snapshot unreadable (${reason})`, rows: [], errors: [] });
+  if (raw === null || raw === undefined) return fatal('now: missing');
+  if (typeof raw !== 'object') return fatal(`now: not an object (${typeof raw})`);
+  if (types.isProxy(raw)) return fatal('now: proxy not allowed');
+  if (!objectRow(raw)) return fatal('not an object');
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== null && proto !== Object.prototype) return fatal('not a plain object');
+  const env = Object.create(null);
+  let rows = [], errors = [];
+  for (const [field, rule] of Object.entries(SWEEP_ENVELOPE_FIELDS)) {
+    const descriptor = Object.getOwnPropertyDescriptor(raw, field);
+    if (descriptor === undefined) {
+      if (rule.required) return fatal(`${field}: missing`);
+      if (rule.defaultValue) env[field] = rule.defaultValue();
+      continue;
+    }
+    if (!Object.hasOwn(descriptor, 'value')) return fatal(`${field}: accessor property`);
+    const copied = rule.copy(descriptor.value);
+    if (!copied.ok) return fatal(`${field}: ${copied.reason}`);
+    const reason = rule.validate(copied.value);
+    if (reason) return fatal(`${field}: ${reason}`);
+    if (field === 'prs') { rows = copied.value; errors = copied.errors; }
+    else env[field] = copied.value;
   }
   return { fatal: null, env, rows, errors };
 }

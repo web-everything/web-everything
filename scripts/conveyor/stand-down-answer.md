@@ -82,6 +82,19 @@ ruling through we:scripts/conveyor/reconcile-fix-dispatch.mjs into fresh and res
 the work instructions. The original answer is retained byte-for-byte in the structured record and brief;
 HTML comment delimiters are escaped in the visible quote so quoted marker text stays inert.
 
+## Stall sweep envelope
+
+The sweep requires explicit `prs`, `now`, `unreadable`, `liveJobs` and `drainSkips` evidence.
+Missing completeness or liveness evidence never proves an empty list. A missing required field
+refuses the entire pass with `snapshot unreadable (<field>: missing)`; malformed fields and PR rows
+also mark the pass incomplete, with no restart, dispatch or GitHub write. Restore the named evidence
+and rerun the sweep before taking action.
+
+Only absent `repos` defaults to `[]`. Other optional fields retain their existing defaults;
+present undefined, null or invalid values refuse the pass. `standDownLapse` accepts only scalar
+`on` or `off`. `holdOptions` is copied as a plain object permitting only an own `cardReadable`
+function, preserved by identity. Accessors and unknown option keys refuse without invoking getters.
+
 ## Fix-agent stand-down head
 
 A fix agent's terminal stand-down (needs-judgment, conflict or gate-red) run from the fix brief passes

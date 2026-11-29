@@ -1679,7 +1679,7 @@ describe('stall-sweep PR-readability diagnostics (classifier failures excluded)'
     const raw = snapshot([{ ...valid(), repo: 'x'.repeat(256), body: 'x'.repeat(262_144) }]);
     expect(sweepModule.readSweepSnapshot(raw).errors).toEqual([]);
     raw.prs[0].repo += 'x'; expect(sweepModule.readSweepSnapshot(raw).errors[0]).toContain('repo: invalid');
-    const r = sweepModule.readSweepSnapshot({ now: NOW, prs: [] });
+    const r = sweepModule.readSweepSnapshot({ now: NOW, prs: [], unreadable: [], liveJobs: [], drainSkips: [] });
     expect(r.fatal).toBeNull(); expect(r.env).toMatchObject({ repos: [], unreadable: [], liveJobs: [], drainSkips: [] });
   });
   it('classifier-failclosed-readfailed-unchanged', async () => {
@@ -1703,5 +1703,128 @@ describe('stall-sweep PR-readability diagnostics (classifier failures excluded)'
       probe: { host: 'fixture', namespace: 'fixture', isAlive: () => false, readPidStart: () => 'fixture' }, readPrHead: () => HEAD });
     expect(readRedTeamStatus).toHaveBeenCalledTimes(2);
     expect(pass(out)).toMatchObject({ incomplete: true, readFailed: true, errorsTotal: 1, errors: [`red-team ${REPO}#11: execute-time unreadable`] });
+  });
+});
+
+describe('stall-sweep fail-closed envelope', () => {
+  const required = ['prs', 'now', 'unreadable', 'liveJobs', 'drainSkips'];
+  const optional = ['repos', 'stalledAfterMinutes', 'stalledAfterSource', 'holdOptions', 'standDownLapse'];
+  const owner = { host: 'envelope-host', pidNamespace: 'envelope-ns', pid: 123, pidStart: 'fixture-start' };
+  const snapshot = () => ({ now: NOW, prs: [{ ...PRS[0], repo: REPO, headCommittedAt: old,
+    comments: [], labelEvents: [], labels: [{ name: 'red-team:pending' }] }],
+    unreadable: [], liveJobs: [], drainSkips: [], repos: [REPO], stalledAfterSource: 'fixture' });
+  beforeEach(() => {
+    vi.spyOn(redTeamPolicy, 'readConfirmedBreaks').mockReturnValue({ value: {}, source: 'fixture' });
+    vi.spyOn(roundJudgePolicy, 'resolveRoundJudgeMode').mockReturnValue({ maxGrants: 20, line: 'fixture' });
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const run = async raw => {
+    const gh = vi.fn(() => { throw Error('unexpected gh call'); });
+    const dispatchRestart = vi.fn(async () => ({ status: 'dispatched', jobPid: 456 }));
+    const abandonStaleRun = vi.fn(() => ({ ok: true }));
+    const out = await runStallSweep({ now: NOW, env: {}, state: {}, force: true,
+      settings: shadow({ actionModes: { 'restart-red-team': 'on' } }), dir: auditDir(), log: () => {}, gh,
+      read: () => raw, readFiles: () => [], judge: () => null,
+      readRedTeamStatus: () => ({ ...owner, repo: REPO, pr: 11, head: HEAD, status: 'running', startedAt: old }),
+      readStatusAt: () => NOW, readPrHead: () => HEAD,
+      probe: { host: owner.host, namespace: owner.pidNamespace, isAlive: () => false, readPidStart: () => owner.pidStart },
+      abandonStaleRun, planRestartRecovery: () => ({ mode: 'fresh', abandon: false }), dispatchRestart });
+    return { out, gh, dispatchRestart, abandonStaleRun };
+  };
+  const refused = ({ out, gh, dispatchRestart, abandonStaleRun }, field) => {
+    expect(out.incomplete).toBe(true); expect(out.act).toEqual([]);
+    expect(out.errors.join('; ')).toContain(field);
+    expect(gh).not.toHaveBeenCalled(); expect(dispatchRestart).not.toHaveBeenCalled(); expect(abandonStaleRun).not.toHaveBeenCalled();
+  };
+  it('sweep-envelope-actionable-control actually dispatches with complete evidence', async () => {
+    const { out, gh, dispatchRestart, abandonStaleRun } = await run(snapshot());
+    expect(out.errors).toEqual([]); expect(out.incomplete).toBe(false);
+    expect(out.act).toMatchObject([{ action: 'restart-red-team', expectedHead: HEAD }]);
+    expect(dispatchRestart).toHaveBeenCalledOnce(); expect(abandonStaleRun).toHaveBeenCalledOnce(); expect(gh).not.toHaveBeenCalled();
+  });
+  it.each(required)('sweep-envelope-required-invalid-refuses missing-%s', async field => {
+    const raw = snapshot(); delete raw[field];
+    const result = await run(raw); refused(result, field);
+    expect(result.out.errors).toEqual([`sweep: snapshot unreadable (${field}: missing)`]);
+  });
+  it.each(required.flatMap(field => [undefined, null].map(value => [field, value])))
+    ('sweep-envelope-required-invalid-refuses supplied %s=%s', async (field, value) => {
+      const result = await run({ ...snapshot(), [field]: value });
+      refused(result, field === 'prs' ? 'pr list unreadable' : field);
+    });
+  it.each([
+    ['prs', {}], ['prs', Array(1)], ['prs', [{ ...snapshot().prs[0], body: null }]],
+    ['now', 'today'], ['now', NaN], ['now', Infinity], ['now', 8.64e15 + 1],
+    ['unreadable', {}], ['unreadable', Array(1)], ['unreadable', [1]],
+    ['liveJobs', {}], ['liveJobs', Array(1)], ['liveJobs', [{ repo: REPO, pr: 11, source: 'fixture' }]],
+    ['drainSkips', {}], ['drainSkips', Array(1)], ['drainSkips', [{ repo: REPO, num: 11, reason: '' }]],
+  ])('sweep-envelope-required-invalid-refuses invalid %s=%j', async (field, value) => {
+    const result = await run({ ...snapshot(), [field]: value });
+    refused(result, field === 'prs' ? 'unreadable' : field);
+  });
+  it.each(optional.flatMap(field => [undefined, null].map(value => [field, value])))
+    ('sweep-envelope-optional-preservation rejects supplied %s=%s', async (field, value) => {
+      refused(await run({ ...snapshot(), [field]: value }), field);
+    });
+  it.each([
+    ['repos', {}], ['repos', Array(1)], ...['', 1, 'o/n/extra', 'o/.', 'o/..', 'o/n?x=1', 'a_b/n', '.owner/n', '-o/n', 'a-/n', `o/${'n'.repeat(199)}`].map(v => ['repos', [v]]),
+    ...[0, -1, NaN, '30'].map(v => ['stalledAfterMinutes', v]),
+    ...['', 'x'.repeat(257), 1].map(v => ['stalledAfterSource', v]),
+    ...[1, [], { unknown: true }, Object.create({ cardReadable: () => true }), { cardReadable: undefined }, { cardReadable: false }].map(v => ['holdOptions', v]),
+    ...[{}, [], 'yes', 1, true].map(v => ['standDownLapse', v]),
+  ])('sweep-envelope-optional-preservation rejects invalid %s=%j', async (field, value) => {
+    refused(await run({ ...snapshot(), [field]: value }), field);
+  });
+  it('sweep-envelope-optional-preservation keeps absent defaults and copies supplied options', () => {
+    const raw = snapshot(); for (const field of optional) delete raw[field];
+    const absent = sweepModule.readSweepSnapshot(raw);
+    expect(absent.fatal).toBeNull(); expect(absent.env.repos).toEqual([]);
+    expect(assessPrSweep({ ...absent.env, prs: absent.rows }).stalledAfterMinutes).toBe(45);
+    for (const field of optional.filter(f => f !== 'repos')) expect(Object.hasOwn(absent.env, field)).toBe(false);
+    const explicit = sweepModule.readSweepSnapshot({ ...raw, repos: [] }); expect(explicit).toEqual(absent);
+    const cardReadable = vi.fn(() => true);
+    for (const holdOptions of [{}, { cardReadable }, Object.assign(Object.create(null), { cardReadable })]) {
+      const input = { ...raw, repos: ['o/n', 'o/.github', 'a-b/repo_name', `o/${'n'.repeat(198)}`],
+        stalledAfterMinutes: 30, stalledAfterSource: 'fixture', holdOptions, standDownLapse: 'on' };
+      const accepted = sweepModule.readSweepSnapshot(input);
+      expect(accepted.fatal).toBeNull(); expect(accepted.errors).toEqual([]);
+      expect(accepted.env).toMatchObject({ repos: input.repos, stalledAfterMinutes: 30, stalledAfterSource: 'fixture', standDownLapse: 'on' });
+      expect(accepted.env.repos).not.toBe(input.repos); expect(accepted.env.holdOptions).not.toBe(holdOptions);
+      expect(accepted.env.holdOptions.cardReadable).toBe(holdOptions.cardReadable);
+    }
+    expect(sweepModule.readSweepSnapshot({ ...raw, standDownLapse: 'off' }).env.standDownLapse).toBe('off');
+    expect(cardReadable).not.toHaveBeenCalled();
+  });
+  it('sweep-options-hostile-keys refuses without invoking getters', async () => {
+    const getter = vi.fn(() => () => true);
+    const revoked = Proxy.revocable({}, {}); revoked.revoke();
+    const hostile = [
+      revoked.proxy, new Proxy({}, { getPrototypeOf: getter }),
+      { [Symbol('data')]: true },
+      Object.defineProperty({}, Symbol('accessor'), { get: getter }),
+      Object.defineProperty({}, 'cardReadable', { get: getter }),
+      Object.defineProperty({}, 'unknown', { get: getter }),
+    ];
+    for (const holdOptions of hostile) refused(await run({ ...snapshot(), holdOptions }), 'holdOptions');
+    expect(getter).not.toHaveBeenCalled();
+  });
+  it('sweep-envelope-field-table-pinned refuses nonplain envelopes and known accessors', async () => {
+    const fields = sweepModule.SWEEP_ENVELOPE_FIELDS;
+    expect(fields).toBeDefined(); expect(Object.isFrozen(fields)).toBe(true);
+    expect(Object.keys(fields).filter(k => fields[k].required).sort()).toEqual([...required].sort());
+    expect(Object.keys(fields).filter(k => !fields[k].required).sort()).toEqual([...optional].sort());
+    for (const entry of Object.values(fields)) expect(Object.isFrozen(entry)).toBe(true);
+    const getter = vi.fn(() => []);
+    for (const field of [...required, ...optional]) {
+      refused(await run(Object.defineProperty(snapshot(), field, { get: getter })), field);
+    }
+    for (const raw of [null, 'bad', [], Object.assign(Object.create({ inherited: true }), snapshot())]) {
+      refused(await run(raw), 'snapshot unreadable');
+    }
+    expect(getter).not.toHaveBeenCalled();
+    const accepted = sweepModule.readSweepSnapshot(Object.defineProperty({ ...snapshot(), extra: 'discard me' }, 'unknownGetter', { get: getter }));
+    expect(accepted.fatal).toBeNull(); expect(Object.hasOwn(accepted.env, 'extra')).toBe(false);
+    expect(Object.hasOwn(accepted.env, 'unknownGetter')).toBe(false); expect(getter).not.toHaveBeenCalled();
+    expect(sweepModule.readSweepSnapshot(Object.assign(Object.create(null), snapshot())).fatal).toBeNull();
   });
 });

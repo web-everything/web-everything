@@ -53,7 +53,7 @@ async function sweep({ ageMinutes = 90, start = 'original-owner', status = 'runn
   const probe = { host: 'local-host', namespace: 'local-ns', isAlive: vi.fn(() => true), readPidStart: vi.fn(() => start), ...probePatch };
   const gh = vi.fn(() => { throw new Error('unexpected GitHub call'); });
   const out = await runStallSweep({ now, env: {}, dir, settings: { value: { ...STALL_SWEEP_DEFAULTS, maxActionsPerPrHead: 3, mode: 'shadow' }, sources: {}, errors: [] },
-    read: () => ({ now, prs: peer ? [pr, { ...pr, number: 12 }] : [pr], liveJobs: [], unreadable: [], stalledAfterMinutes: 45 }), gh, probe,
+    read: () => ({ now, prs: peer ? [pr, { ...pr, number: 12 }] : [pr], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45 }), gh, probe,
     readRedTeamStatus: readStatus ?? (() => ({ repo: REPO, pr: 11, head: HEAD, status, result,
       host, pidNamespace: namespace, pid: 12345, pidStart: 'original-owner' })), log: () => {} });
   expect(gh).not.toHaveBeenCalled();
