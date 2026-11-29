@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBuildPolicy, renderBuildRequirements, appendBuildRequirements } from '../build-policy.mjs';
-import { runBuildSelfReview, selfReviewPrompt, renderSelfReviewNotes, reviewBuildDiff, boundedSelfReviewDiff, selfReviewDiffArgs } from '../build-self-review.mjs';
+import { runBuildSelfReview, selfReviewPrompt, renderSelfReviewNotes, reviewBuildDiff, boundedSelfReviewDiff, selfReviewDiffArgs, SELF_REVIEW_EFFORT } from '../build-self-review.mjs';
+import * as reviewCore from '../review-core.mjs';
 import { laneGitHardeningEnv } from '../lane-git-hardening.mjs';
 import { FENCED_DATA_RULE } from '../mandate-fence.mjs';
 import { buildCodexPrompt, buildCodexDirectTaskArgv, runCodexDirectExec, runGate, codexDirectTask, captureDiff, cliExitCode } from '../../codex-direct-task.mjs';
@@ -175,6 +176,38 @@ describe('capped self-review', () => {
 });
 
 describe('production self-review adapter', () => {
+  it('self-review effort policy is literal medium', () => {
+    expect(SELF_REVIEW_EFFORT).toBe('medium');
+  });
+
+  it('self-review adapter requests policy effort and preserves reviewer options', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'self-review-effort-'));
+    const env = { SELF_REVIEW_FIXTURE: dir };
+    const diff = 'fixture net change';
+    const mandate = vi.spyOn(reviewCore, 'buildMandate').mockImplementation(({ mandate }) => `fixture ${mandate} mandate`);
+    const task = vi.spyOn(codexTasks, 'codexDirectTask').mockResolvedValue({
+      exitCode: 0, timedOut: false, lastMessage: '{"findings":[]}',
+    });
+    try {
+      await expect(reviewBuildDiff({ dir, diff, env })).resolves.toEqual([]);
+      expect(task).toHaveBeenCalledOnce();
+      expect(task).toHaveBeenCalledWith({
+        dir, task: expect.stringContaining(diff), review: true, gate: 'none',
+        taskKind: 'review', effort: SELF_REVIEW_EFFORT, ephemeral: true, stream: false, env,
+      });
+      const options = task.mock.calls[0][0];
+      expect(options.env).toBe(env);
+      expect(options.task).toContain('fixture correctness mandate');
+      expect(options.task).toContain('fixture security mandate');
+      expect(options).not.toHaveProperty('model');
+      expect(options).not.toHaveProperty('timeoutMs');
+    } finally {
+      task.mockRestore();
+      mandate.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['rejects nonzero reviewer exit with clear findings', { exitCode: 1, timedOut: false }],
     ['rejects timed-out reviewer with clear findings', { exitCode: 0, timedOut: true }],
