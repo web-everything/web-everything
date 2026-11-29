@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const fixture = await vi.hoisted(async () => {
   const { mkdtempSync } = await import('node:fs');
@@ -38,7 +39,7 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 afterAll(() => rmSync(fixture.root, { recursive: true, force: true }));
 
-async function replay(snapshot = {}) {
+async function replay(snapshot = {}, caseName = 'nocode-resume-rearms') {
   const dir = mkdtempSync(join(fixture.root, 'case-'));
   try {
     const head = 'a'.repeat(40);
@@ -114,7 +115,8 @@ os.userInfo = () => ({ username: 'fixture', homedir: root, uid: 1000, gid: 1000,
 syncBuiltinESMExports();
 `);
     const observed = [];
-    const report = await b.run({ caseName: 'nocode-resume-rearms', fixturePath, env: {}, ...snapshot,
+    const report = await b.run({ caseName, fixturePath, env: {}, laneName: 'lane/fixture',
+      root: fileURLToPath(new URL('../../../../', import.meta.url)), ...snapshot,
       spawn: (command, args, options) => {
         expect(options.cwd.startsWith(fixture.root + '/')).toBe(true);
         const state = JSON.parse(readFileSync(options.env.SOAK_STATE, 'utf8'));
@@ -135,6 +137,19 @@ syncBuiltinESMExports();
 it('models the reviews array requested by production gh pr view in every fake PR snapshot', async () => {
   const result = await replay();
   expect(result.state.reviews).toEqual([]);
+  expect(b.judge(result.report)).toEqual([]);
+}, 120000);
+
+it.each([
+  ['nocode-resume-rearms', 0, 1, 0],
+  ['nocode-resume-standdown-refuses', 1, 0, 1],
+  ['nocode-resume-then-push-rearms', 0, 1, 0],
+])('audit shard 8: %s uses the isolated reviewed snapshot and preserves label and marker effects', async (caseName, status, writes, noChange) => {
+  const result = await replay({}, caseName);
+  expect(result.state.reviews).toEqual([]);
+  expect(result.status).toBe(status);
+  expect(result.report.reports).toHaveLength(1);
+  expect(result.report.reports[0]).toMatchObject({ caseName, labelWrites: writes, markers: writes, noChange });
   expect(b.judge(result.report)).toEqual([]);
 }, 120000);
 
