@@ -3141,7 +3141,7 @@ export function planReconcile({
     // holds still win. Diff uncertainty preserves fixer admission but never authorizes refresh.
     // The holds that are NOT an earlier `continue` are checked here: a PR that is not OPEN, is a draft, is parked
     // for a human (`review:human`) or is held by red team gets no MQ recovery and falls through to its ordinary rule.
-    const mqHeld = String(pr?.state ?? 'OPEN').toUpperCase() !== 'OPEN' || pr?.isDraft === true
+    const mqHeld = pr?.mergeStateStatus !== 'CLEAN' || String(pr?.state ?? 'OPEN').toUpperCase() !== 'OPEN' || pr?.isDraft === true
       || withPhase.labels.some(label => ['review:human', 'red-team:blocked', 'red-team:pending'].includes(label));
     const mqIdentity = { repo: ghRepoSlug(repo), pr: prNumber, head: pr.headRefOid };
     const mqRoute = mqHeld ? null : (Array.isArray(pr.comments) ? pr.comments : [])

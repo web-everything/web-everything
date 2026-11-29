@@ -1067,3 +1067,37 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
     expect(f.log.mock.calls[0][0]).toMatch(/^mq-same-head-retry: #6903 head \w+ — failed_checks infra retry 2\/2/);
   }));
 });
+
+
+describe('first real failure route offer', () => {
+  it.each(['CLEAN', 'UNSTABLE', 'two removals', 're-entry', 'spent retries', 'unknown cause', 'default caller'])(
+    'routeFirstFailure skips refresh only for route-shape holds read CLEAN: %s', scenario => causePreferences(() => fixture(f => {
+      f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+      if (scenario === 'two removals') f.events.push({ ...removed(), createdAt: '2026-11-07T22:22:51Z' });
+      if (scenario === 're-entry') f.events.push(added);
+      if (scenario === 'spent retries') f.events.push(added, { ...removed(), createdAt: '2026-11-07T23:01:00Z' });
+      const allow = vi.fn(() => true), claim = vi.fn(() => true);
+      const store = { has: vi.fn(() => false), claim };
+      const put = vi.fn(); const base = f.exec;
+      const exec = vi.fn((file, args, opts) => {
+        if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return JSON.stringify({ headRefOid: head,
+          mergeStateStatus: scenario === 'UNSTABLE' ? 'UNSTABLE' : 'CLEAN',
+          statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+        if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+        if (args.includes('--required')) return JSON.stringify([{ name: 'test', bucket: 'pass' }]);
+        if (args.includes('PUT')) { put(); return '{}'; }
+        if (scenario === 'unknown cause' && args.some(a => a.includes('timelineItems'))) throw Error('timeline unreadable');
+        return base(file, args, opts);
+      });
+      const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+        quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: scenario !== 'default caller' });
+      expect(result.hold).toBe(true); expect(result.routeOffered).toBe(scenario === 'CLEAN');
+      expect(Object.keys(result)).toEqual(['hold', 'line']);
+      if (scenario === 'CLEAN') {
+        expect(put).not.toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+        expect(f.log).toHaveBeenCalledWith(expect.stringContaining('skipped (first real failure offered to the recovery route)'));
+      } else if (scenario !== 'unknown cause') {
+        expect(put).toHaveBeenCalledTimes(1); expect(allow).toHaveBeenCalledTimes(1); expect(claim).toHaveBeenCalledTimes(1);
+      } else { expect(put).not.toHaveBeenCalled(); }
+    })));
+});
