@@ -326,6 +326,33 @@ describe('CI gate mirroring fails closed', () => {
     ]);
   });
   const real = yaml.safeLoad(workflow);
+  const shardSteps = real.jobs['test-shard'].steps.filter(step => /^Unit suite (shard|no-coverage group)/.test(step.name ?? ''));
+  it.each(shardSteps.flatMap(({ name }) => [
+    [name, 'pipefail', 'set -o pipefail', 'set +o pipefail'],
+    [name, 'pipeline status capture', '|| rc=$?', '|| rc=0'],
+    [name, 'failure exit status', 'exit "$rc"', 'exit 0'],
+    [name, 'summary helper', 'node scripts/ci/shard-failure-summary.mjs', 'node scripts/ci/unreviewed-summary.mjs'],
+    [name, 'stderr capture', '2>&1 | tee', '| tee'],
+  ]))('pins %s %s in the diagnostic pipeline', (name, _part, before, after) => {
+    expect(() => ciGatePlan(workflow)).not.toThrow();
+    const changed = yaml.safeLoad(workflow);
+    const step = changed.jobs['test-shard'].steps.find(step => step.name === name);
+    expect(step.run).toContain(before);
+    step.run = step.run.replace(before, after);
+    expect(() => ciGatePlan(yaml.safeDump(changed))).toThrow('update the urgent verification mirror');
+  });
+  it.each([
+    ['coverage-merge', 'Require successful shards'],
+    ['test', 'Gate on shard results'],
+  ])('pins the shard annotation guidance in %s', (job, name) => {
+    expect(() => ciGatePlan(workflow)).not.toThrow();
+    const changed = yaml.safeLoad(workflow);
+    const step = changed.jobs[job].steps.find(step => step.name === name);
+    const guidance = ' See the shard annotations for diagnostics.';
+    expect(step.run).toContain(guidance);
+    step.run = step.run.replace(guidance, ' Trust an unreviewed diagnostic.');
+    expect(() => ciGatePlan(yaml.safeDump(changed))).toThrow('update the urgent verification mirror');
+  });
   it.each(['Enforce bot-owned test timings', 'Record shard start', 'Measure shard resources'])(
     'refuses changed or missing %s commands rather than trusting workflow text', name => {
       const changed = yaml.safeLoad(workflow);

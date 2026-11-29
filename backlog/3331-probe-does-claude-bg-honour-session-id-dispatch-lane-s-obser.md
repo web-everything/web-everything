@@ -77,7 +77,7 @@ pre-PR life, two minutes after it starts.
 
 ## Probe result (2026-08-27) — `--session-id` is IGNORED
 
-Run from `/Users/nicolasgilbert/workspace/webeverything`, CLI **2.1.246 (Claude Code)**. Command shape (the
+Run from `~/workspace/webeverything`, CLI **2.1.246 (Claude Code)**. Command shape (the
 exact argv `buildAgentArgv` emits, minus the conveyor):
 
 ```

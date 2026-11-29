@@ -78,7 +78,7 @@ above verbatim** (the ratified decision says the same,
   is very likely the *correct* shared behavior, not a bug — but it must be a **named, verified**
   consequence, not a surprise a builder finds mid-review. Task 4 below covers it.
 - **`fui:tests/a11y/sitemap-routes.ts`** (frontier-ui repo, checked out at
-  `/Users/nicolasgilbert/workspace/frontierui` in this environment) — its own, **separate**
+  `~/workspace/frontierui` in this environment) — its own, **separate**
   `ENFORCED_ROUTES` (lines 24-33, 8 entries) and header (lines 1-9). FUI's gate has **no**
   `isDrainComplete`/drain-trigger test at all (`#2378`'s scope was `we:` only) — FUI never got a
   self-announcing milestone signal, so FUI's own Fork-2 flip has no trigger to fire it and is **not**

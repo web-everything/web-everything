@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 
 import { breakById } from './breaks/index.mjs';
 import { execGitRetrying } from '../../lib/git-retry-transient.mjs';
+import { breakChildEnv } from './run.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..');
 
@@ -100,8 +101,9 @@ export function revertInto(dest, sha, paths = [], root = REPO_ROOT) {
 function runBreak(cwd, id) {
   const t0 = Date.now();
   const r = spawnSync(process.execPath, [join(cwd, 'scripts/conveyor/soak/run.mjs'), 'break', id], {
-    cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: process.env,
+    cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: breakChildEnv(process.env), timeout: 10 * 60_000,
   });
+  if (r.error || r.signal || r.status === null) throw Error(`red-green: break-child-failed (${r.error?.message || r.signal || 'no exit status'})`);
   return { code: r.status, out: `${r.stdout}${r.stderr}`, ms: Date.now() - t0 };
 }
 

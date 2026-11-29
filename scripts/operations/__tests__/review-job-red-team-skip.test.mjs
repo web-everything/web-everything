@@ -16,6 +16,62 @@ import { speculateRedTeam, runRedTeam } from '../review-extra-seats.mjs';
 
 const repo = 'web-everything/web-everything', pr = 5872, head = 'a'.repeat(40);
 const skipped = { status: 'skipped', policy: 'card-only', reason: 'red team skipped: card-only' };
+
+// These comment-reader fixtures exercise production evidence, while the separate default
+// contract below exercises both test-marker sources. Preserve the existing evidence assertions.
+function productionVisibilityReader(options) {
+  const previous = { VITEST: process.env.VITEST, WE_UNDER_TEST: process.env.WE_UNDER_TEST };
+  try {
+    delete process.env.VITEST; delete process.env.WE_UNDER_TEST;
+    return createReviewJobIo(options).redTeamResultVisible;
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+}
+
+describe('review job visibility IO defaults', () => {
+  const withIo = (options, check) => {
+    const root = mkdtempSync(join(tmpdir(), 'visibility-default-'));
+    try { check(createReviewJobIo({ root, dir: root, exec: () => { throw Error('unexpected comment command (fixture)'); }, ...options })); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  };
+  it.each(['VITEST', 'WE_UNDER_TEST'])('review-job-ambient-markers-default: %s survives env: {}', marker => {
+    vi.stubEnv('VITEST', ''); vi.stubEnv('WE_UNDER_TEST', '');
+    vi.stubEnv(marker, '1');
+    const readComments = vi.fn(() => { throw Error('must not read comments'); });
+    try { withIo({ env: {}, readComments }, io => {
+      expect(io.redTeamResultVisible({ repo, pr, head })).toBe(false);
+      expect(readComments).not.toHaveBeenCalled();
+    }); } finally { vi.unstubAllEnvs(); }
+  });
+  it.each(['VITEST', 'WE_UNDER_TEST'])('review-job-explicit-markers-default: %s', marker => {
+    vi.stubEnv('VITEST', ''); vi.stubEnv('WE_UNDER_TEST', '');
+    const readComments = vi.fn(() => { throw Error('must not read comments'); });
+    try { withIo({ env: { [marker]: '1' }, readComments }, io => {
+      expect(io.redTeamResultVisible({ repo, pr, head })).toBe(false);
+      expect(readComments).not.toHaveBeenCalled();
+    }); } finally { vi.unstubAllEnvs(); }
+  });
+  it('review-job-injected-reader-preserved: returned IO retains identity and value', () => {
+    const reader = vi.fn(() => 'injected-value');
+    withIo({ env: { WE_UNDER_TEST: '1' }, redTeamResultVisible: reader }, io => {
+      expect(io.redTeamResultVisible).toBe(reader);
+      expect(io.redTeamResultVisible({ repo, pr, head })).toBe('injected-value');
+      expect(reader).toHaveBeenCalledTimes(1);
+    });
+  });
+  it.each([true, false])('review-job-marker-free-default: comment visibility is %s', visible => {
+    vi.stubEnv('VITEST', ''); vi.stubEnv('WE_UNDER_TEST', '');
+    const readComments = vi.fn(() => visible ? [{ body: redTeamMarker(pr, head), author: { login: 'web-everything' } }] : []);
+    try { withIo({ env: {}, readComments }, io => {
+      expect(io.redTeamResultVisible({ repo, pr, head })).toBe(visible);
+      expect(readComments).toHaveBeenCalledTimes(1);
+      expect(readComments).toHaveBeenCalledWith({ repo, pr });
+    }); } finally { vi.unstubAllEnvs(); }
+  });
+});
 const payload = () => ({ runId: 'review-pr-skip', stopped: 'complete',
   verdict: { verdict: 'accept', loop: { outcome: 'converged' }, findings: [], admittedFindings: [] },
   findings: { read: { title: 'Update card', body: '', diffText: 'diff --git a/backlog/5872.md b/backlog/5872.md\n+update\n',
@@ -338,7 +394,7 @@ describe('review-job red-team skip settlement', () => {
             '2026-10-24T00:00:00Z', evidence === 'untrusted' ? 'outsider' : 'web-everything', 'IC_result', 'https://example.test/comment'].join('\t');
           return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 1 } } } } });
         });
-        if (evidence !== 'missing') f.io.redTeamResultVisible = createReviewJobIo({ env: {}, exec }).redTeamResultVisible;
+        if (evidence !== 'missing') f.io.redTeamResultVisible = productionVisibilityReader({ env: {}, exec });
         f.io.settleRedTeamSkip.mockImplementation(input => {
           f.events.push('settle');
           return settleRedTeamSkip({ ...input, io: {
@@ -413,7 +469,7 @@ describe('review-job red-team skip settlement', () => {
       : JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 1 } } } } }));
     const f = fixture({ status: 'ran', comment: { status: 'posted' } });
     f.io.prepareLane = () => ({ head: 'b'.repeat(40) });
-    f.io.redTeamResultVisible = createReviewJobIo({ env: {}, exec }).redTeamResultVisible;
+    f.io.redTeamResultVisible = productionVisibilityReader({ env: {}, exec });
     runReviewJob({ repo, pr }, f.io);
     expect(exec).toHaveBeenCalledTimes(2);
     expect(f.io.settleRedTeamSkip).not.toHaveBeenCalled();

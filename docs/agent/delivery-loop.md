@@ -22,6 +22,8 @@ It never closes #N: closing stays an operator decision. The line counts only on 
 automation or the operator; the same line on a PR from any other account is ignored. Prose such as "#N is superseded by this PR" is not
 read (live: #4532 merged with that prose and `fix-4522` still launched, card 5586).
 
+When a supersede result has `error || blocked`, exclude that repository from subsequent ruling stand-down, orphan-guard, fix, ci-heal, hung-ci, main-red-rebase, missing-run, promote-draft and notes phases for that tick while continuing healthy repositories, and fail the pass if all watched repositories are blocked. Global stuck-fixer maintenance must filter events to the healthy watched repositories before planning or writing (including acknowledgements, session stops, claim releases and verification-wait cleanup); unknown repositories are held too. Blocked repositories retain their events for retry on the next tick, with the supersede diagnostic explaining the hold.
+
 ## You drive it to merged. The human is not a step in this loop.
 
 **An approved item means build it, review it, and land it.** Every step above is yours, including the
@@ -300,6 +302,25 @@ recorded conflict hold it does not invent label/comment evidence. Unknown prose 
 Diff `verdict` between calls: it contains no observation timestamps (the shared CLI envelope still
 carries its normal run identity). This operation explains holds; it never clears, labels, or merges.
 Choosing between rival PRs remains the reading agent's judgment.
+
+Each fix-daemon tick logs one `fix-decision repo=… decision=…` line per visited repo,
+taken only from the dispatcher's typed `decision` field (or `missing` when absent).
+The frozen decision has exactly `{ v: 1, complete, reason, launched }`; `launched` is a
+frozen, ascending, unique array of positive PR numbers. It means a confirmed, unrefused
+fix launch or resume in that tick. It never means handled. A repo or PR that isn't
+listed is unknown; other dispatch phases are outside this fix-only outcome.
+
+`complete:false` carries a reason: `deferred fix read`, `yielded fix for adoption`,
+and/or `deferred fix prs: <ascending PR numbers, comma-separated without spaces>`.
+Yield and PR-deferral reasons join with `; `. Incomplete outcomes retain confirmed
+launches. A complete outcome has `reason:null`, including an unsupported fix stage.
+A launch row must have a positive integer `pr` and either a distinct, nonblank
+`agentId` or `resumed:true` with a nonblank `sessionId`; handles are trimmed and
+`refused:` handles cannot confirm a launch. Own properties `held`, `refused`, `failed`,
+`error`, `ok`, `claim`, `status`, `outcome`, `launched`, or `kind` disqualify a row at
+any value, as does a matching PR in dispatch or reconcile refusals (`pr ?? prNumber`).
+Logging writes no snapshot. A logging failure emits one sanitized line with a
+message capped at 200 characters and never throws.
 
 ## When to stand down instead of iterating
 

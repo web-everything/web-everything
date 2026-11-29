@@ -376,7 +376,7 @@ deprecated `target` alias is authored up front** (the rubric-(5) "shared fixture
 
 ### Investigation correction — the body's "96 files / 36 source behaviors" overcounts
 
-Grounded against the real `fui:` tree (`/Users/nicolasgilbert/workspace/frontierui`):
+Grounded against the real `fui:` tree (`~/workspace/frontierui`):
 
 - **96** files match `.target`, but that conflates **three unrelated `target`s**: the CustomAttribute
   getter (`this.target`, the one #1121 renames), DOM `event.target` (25 files), and **`Injector.target`**

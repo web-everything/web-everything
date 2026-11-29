@@ -3,7 +3,16 @@
  * re-arming, the next round was a restack that by design never touched labels, and the PR then sat `review:changes`
  * with no owner. These fixtures are that thread's real comment shapes.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import * as atomicJson from '../../lib/atomic-json-file.mjs';
+import * as processIdentity from '../../lib/pid-alive.mjs';
+import * as fileLocks from '../../readiness/file-locks.mjs';
+import { acquireLockDir, lockDirFor, readLockEntry } from '../../readiness/file-locks.mjs';
 import {
   planOrphanFixRound, runOrphanFixRoundPass, formatOrphanFixRoundLines, buildOrphanGuardComment, verdictReviewedHead,
   ORPHAN_GUARD_MARKER, CHANGES_VERDICT_PREFIX, DEFAULT_ORPHAN_GRACE_MS, defaultListBounced, defaultRearm, defaultRedispatch,
@@ -20,6 +29,43 @@ import { buildVerdictComment, buildRearmVerdictBinding, rearmVerdictKey, latestC
 import { parseLatestHumanClearedSha } from '../../lib/review-escalation.mjs';
 import { buildOperatorRulingComment, mandatoryReferralReviewer, normalizeFinding, referralFindingKey, renderReferralRecord } from '../../lib/jury-core.mjs';
 import * as referralGate from '../../operations/record-referral-ruling.mjs';
+import * as orphanListing from '../orphan-fix-round.mjs';
+
+const sandbox = await vi.hoisted(async () => {
+  // Native named imports can be cached before a Vitest module mock. Replace the
+  // underlying export before importing the guard, and restore it after this file.
+  const os = (await import('node:os')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const original = os.hostname;
+  os.hostname = () => 'fixture-host';
+  syncBuiltinESMExports();
+  return { root: process.env.TMPDIR, dispatch: null,
+    restoreHost: () => { os.hostname = original; syncBuiltinESMExports(); } };
+});
+afterAll(() => sandbox.restoreHost());
+vi.mock('../reconcile-fix-dispatch.mjs', () => ({ runReconcileFixDispatch: vi.fn(() => {
+  if (sandbox.dispatch instanceof Error) throw sandbox.dispatch;
+  return sandbox.dispatch;
+}) }));
+vi.mock('../reconcile-pass.mjs', () => ({ runReconcilePass: vi.fn(() => ({ dispatch: [], refusals: [] })) }));
+vi.mock('../net-scope.mjs', () => ({ applyNetScopeToReconcile: result => result }));
+vi.mock('../../operations/coordination-root.mjs', () => ({
+  COORDINATION_ROOT_ENV: 'WE_COORDINATION_ROOT', resolveCoordinationRoot: () => `${sandbox.root}/coordination`,
+}));
+vi.mock('../../lib/pid-alive.mjs', async original => ({ ...await original(),
+  pidNamespace: () => 'fixture-namespace',
+  pidIdentityStamp: () => ({ runnerStart: 'fixture-start', runnerArgv: 'fixture-runner' }),
+  pidIdentity: vi.fn(() => ({ alive: null, reason: 'injected-unknown' })),
+}));
+
+// Isolate even pre-existing IO-shell fixtures now that dispatch accounting is durable.
+beforeEach(() => {
+  sandbox.root = mkdtempSync(join(tmpdir(), 'orphan-round-'));
+  sandbox.dispatch = null;
+});
+afterEach(() => {
+  rmSync(sandbox.root, { recursive: true, force: true });
+});
 
 const BOT = { login: 'web-everything' };
 // Never-edited comments, as a live `gh pr view --json comments` read reports them; an unstamped automation-posted
@@ -33,6 +79,519 @@ const BEGIN = c('2026-10-10T15:03:55Z', `${FIX_BEGIN_MARKER}\n\n**Who:** \`fix-4
 const RESTACK = c('2026-10-10T15:21:28Z', '🔁 restack — merged `origin/lane/gh-merge-queue-gate` into this branch.');
 const END = c('2026-10-10T15:21:33Z', `${FIX_END_MARKER}\n\n\`fix-4715\` released the fix claim at \`124e242da\`.`);
 const pr4715 = (comments, extra = {}) => ({ number: 4715, labels: [{ name: 'review:changes' }, { name: 'review-round:1' }], headRefOid: HEAD, isDraft: false, comments, ...extra });
+
+describe('durable orphan redispatch attempts', () => {
+  let attemptRoot;
+  beforeEach(() => {
+    attemptRoot = join(sandbox.root, 'attempts');
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  const history = () => [VERDICT, BEGIN, END];
+  const setup = (extra = {}) => ({
+    env: { WE_COORDINATION_ROOT: join(sandbox.root, 'coordination') }, attemptRoot,
+    repos: [{ key: 'we', slug: 'web-everything/web-everything' }], nowMs: NOW, now: () => NOW,
+    listBounced: () => [pr4715([])], readComments: async () => history(), isOwned: async () => false,
+    resolveProfile: () => ({ capabilities: { fix: true } }), cardReadable: () => false,
+    reconcile: () => ({ dispatch: [], refusals: [] }), redispatch: defaultRedispatch,
+    rearm: vi.fn(async () => ({ ok: true })), escalate: vi.fn(async () => ({ ok: true })),
+    postComment: vi.fn(async () => { throw new Error('marker\u0007\u001b[31m unavailable ' + 'x'.repeat(2200)); }),
+    ...extra,
+  });
+  const ledgers = () => readdirSync(attemptRoot).filter(name => name.endsWith('.json'))
+    .map(name => ({ path: join(attemptRoot, name), ...JSON.parse(readFileSync(join(attemptRoot, name), 'utf8')) }));
+  const noLane = extra => ({ dispatched: [], refusals: [{ pr: 4715, kind: 'no-lane' }], launchUncertain: [], ...extra });
+  const seed = (options, value) => {
+    const verdict = latestChangesVerdict(history());
+    const round = rearmVerdictKey(verdict) ?? createHash('sha256').update(JSON.stringify([Date.parse(verdict.createdAt), verdict.body])).digest('hex');
+    const resource = `orphan-redispatch:web-everything/web-everything:4715:${round}`;
+    mkdirSync(attemptRoot, { recursive: true });
+    const path = join(attemptRoot, `${createHash('sha256').update(resource).digest('hex')}.json`);
+    if (value !== undefined) writeFileSync(path, value);
+    return { path, resource, options };
+  };
+
+  it('a full lane pool keeps a never-launched attempt retryable', async () => {
+    const options = setup();
+    sandbox.dispatch = noLane();
+    expect((await runOrphanFixRoundPass(options)).rows[0].result).toMatch(/^not-done:/);
+    expect(ledgers()).toMatchObject([{ pending: false, confirmed: 0 }]);
+    expect(options.escalate).not.toHaveBeenCalled();
+    sandbox.dispatch = { dispatched: [{ pr: 4715 }], refusals: [], launchUncertain: [] };
+    expect((await runOrphanFixRoundPass(options)).rows[0].result).toMatch(/^re-dispatched/);
+    expect(ledgers()).toMatchObject([{ pending: false, confirmed: 1 }]);
+  });
+  it('caps redispatch at two across restarts when every marker post fails', async () => {
+    const redispatch = vi.fn(async () => ({ ok: true }));
+    for (let pass = 0; pass < 3; pass++) {
+      const options = setup({ redispatch });
+      const result = await runOrphanFixRoundPass(options);
+      expect(result.rows[0].result).toMatch(pass < 2 ? /^re-dispatched/ : /^escalated/);
+      expect(options.escalate).toHaveBeenCalledTimes(pass < 2 ? 0 : 1);
+    }
+    expect(redispatch).toHaveBeenCalledTimes(2);
+    expect(ledgers()).toMatchObject([{ pending: false, confirmed: 2 }]);
+    expect(ledgers()[0].markerError.length).toBeLessThanOrEqual(2000);
+    expect(ledgers()[0].markerError).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+  });
+  it.each([
+    ['no-lane after an unconfirmed resume holds for a person', [4715]],
+    ['missing launchUncertain field holds', undefined],
+    ...[[null], [{}], ['7'], ['invalid'], [1.5], [0], [-1], null, 'invalid'].map(value => [`malformed launchUncertain (${JSON.stringify(value)}) holds`, value]),
+  ])('%s', async (_name, launchUncertain) => {
+    const options = setup();
+    sandbox.dispatch = noLane({ launchUncertain });
+    await runOrphanFixRoundPass(options);
+    expect(ledgers()).toMatchObject([{ pending: true, confirmed: 0 }]);
+    await runOrphanFixRoundPass(options);
+    expect(options.escalate).toHaveBeenCalledOnce();
+    expect(fixDispatch.runReconcileFixDispatch).toHaveBeenCalled();
+  });
+  it('a successful cold dispatch cannot clear an earlier unconfirmed resume reservation', async () => {
+    const options = setup();
+    sandbox.dispatch = { dispatched: [{ pr: 4715 }], refusals: [], launchUncertain: [4715] };
+    const result = await runOrphanFixRoundPass(options);
+    expect(result.rows[0].result).toMatch(/^not-done:/);
+    expect(ledgers()).toMatchObject([{ pending: true, confirmed: 0 }]);
+    expect(options.postComment).not.toHaveBeenCalled();
+    expect(fixDispatch.runReconcileFixDispatch).toHaveBeenCalledOnce();
+    await runOrphanFixRoundPass(options);
+    expect(options.escalate).toHaveBeenCalledOnce();
+    expect(fixDispatch.runReconcileFixDispatch).toHaveBeenCalledOnce();
+  });
+  it('planner-only refusal (reconcileRefusalDetails) stays retryable', async () => {
+    sandbox.dispatch = noLane({ refusals: [{ pr: 9, kind: 'unrelated-secret' }],
+      reconcileRefusalDetails: [{ prNumber: 4715, kind: 'planner-held' }, { prNumber: 9, kind: 'unrelated-secret' }] });
+    const options = setup();
+    const result = await runOrphanFixRoundPass(options);
+    expect(result.rows[0].result).toContain('planner-held');
+    expect(result.rows[0].result).not.toContain('unrelated-secret');
+    expect(ledgers()).toMatchObject([{ pending: false, confirmed: 0 }]);
+    expect(options.escalate).not.toHaveBeenCalled();
+  });
+  it('dispatcher throw leaves the reservation pending', async () => {
+    sandbox.dispatch = new Error('dispatcher timeout');
+    const options = setup();
+    await runOrphanFixRoundPass(options);
+    expect(ledgers()).toMatchObject([{ pending: true, confirmed: 0 }]);
+    await runOrphanFixRoundPass(options);
+    expect(options.escalate).toHaveBeenCalledOnce();
+  });
+  it.each(['unreadable', 'oversized', 'corrupt', 'invalid'])('%s ledger launches nothing', async kind => {
+    const redispatch = vi.fn(async () => ({ ok: true }));
+    const options = setup({ redispatch, ...(kind === 'unreadable' ? { attemptFs: {
+      openSync: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); }, readSync, closeSync,
+    } } : {}) });
+    seed(options, kind === 'oversized' ? ' '.repeat(65537) : kind === 'corrupt' ? '{' : '{}');
+    expect((await runOrphanFixRoundPass(options)).rows[0].result).toMatch(/^escalated:.*human inspection/);
+    expect(redispatch).not.toHaveBeenCalled();
+    expect(options.escalate).toHaveBeenCalledOnce();
+  });
+  it('concurrent passes reserve one attempt; the busy pass defers without escalating', async () => {
+    let finish, entered;
+    const ready = new Promise(resolve => { entered = resolve; });
+    const blocked = new Promise(resolve => { finish = resolve; });
+    const options = setup({ redispatch: vi.fn(async () => { entered(); return blocked; }) });
+    const first = runOrphanFixRoundPass(options);
+    await ready;
+    try {
+      const second = await runOrphanFixRoundPass(options);
+      expect(second.rows[0]).toMatchObject({ decision: 'defer', result: 'deferred: active attempt claim' });
+      expect(second.deferred).toEqual([{ repo: 'web-everything/web-everything', pr: 4715 }]);
+      expect(options.escalate).not.toHaveBeenCalled();
+      expect(options.redispatch).toHaveBeenCalledOnce();
+    } finally { finish({ ok: true }); await first; }
+    expect(ledgers()).toMatchObject([{ pending: false, confirmed: 1 }]);
+  });
+  it('same-pid claim with an unknown token holds', async () => {
+    const options = setup({ redispatch: vi.fn() });
+    const { resource } = seed(options);
+    expect(acquireLockDir(attemptRoot, resource, { owner: resource, path: resource, pid: process.pid,
+      heartbeatAt: new Date(NOW).toISOString(),
+      meta: { token: 'unknown', host: 'fixture-host', namespace: 'fixture-namespace' } })).toBe(true);
+    expect(readLockEntry(attemptRoot, resource)?.meta?.token).toBe('unknown');
+    const result = await runOrphanFixRoundPass(options);
+    expect(result.rows[0].result).toMatch(/^escalated: ambiguous attempt claim/);
+    expect(options.redispatch).not.toHaveBeenCalled();
+  });
+  it.each([true, null, false])('other-pid claim defers only with proven identity (%s)', async alive => {
+    const options = setup({ redispatch: vi.fn() });
+    const { resource } = seed(options);
+    vi.spyOn(processIdentity, 'pidIdentity').mockReturnValue({ alive });
+    expect(hostname()).toBe('fixture-host');
+    expect(processIdentity.pidNamespace()).toBe('fixture-namespace');
+    expect(acquireLockDir(attemptRoot, resource, { owner: resource, path: resource, pid: 999999,
+      heartbeatAt: new Date(NOW).toISOString(),
+      meta: { host: 'fixture-host', namespace: 'fixture-namespace', runnerStart: 'fixture-start', runnerArgv: 'fixture-runner' } })).toBe(true);
+    const result = await runOrphanFixRoundPass(options);
+    expect(readLockEntry(attemptRoot, resource)?.pid).toBe(999999);
+    expect(processIdentity.pidIdentity).toHaveBeenCalledWith(999999, { expectStart: 'fixture-start', expectArgv: 'fixture-runner' });
+    expect(result.rows[0].decision).toBe(alive === true ? 'defer' : 'escalate');
+    expect(options.redispatch).not.toHaveBeenCalled();
+    expect(readdirSync(lockDirFor(attemptRoot, resource))).toContain('lock.json');
+  });
+  it('reservation write failure launches nothing', async () => {
+    vi.spyOn(atomicJson, 'writeJsonAtomic').mockImplementation(() => { throw new Error('ENOSPC'); });
+    const options = setup({ redispatch: vi.fn() });
+    expect((await runOrphanFixRoundPass(options)).rows[0].result).toContain('unreadable attempt ledger: ENOSPC');
+    expect(options.redispatch).not.toHaveBeenCalled();
+    expect(options.escalate).toHaveBeenCalledOnce();
+  });
+  it('a throwing release on PR A still processes PR B', async () => {
+    const options = setup({
+      listBounced: () => [pr4715([]), pr4715([], { number: 4716 })],
+      redispatch: vi.fn(async () => ({ ok: true })), postComment: vi.fn(async () => {}),
+    });
+    const { path, resource } = seed(options);
+    writeFileSync(path, JSON.stringify({ version: 1, resource, confirmed: 2, pending: false }));
+    const release = vi.spyOn(fileLocks, 'releaseLockDir').mockImplementationOnce(() => {
+      throw new Error('fixture release failed');
+    });
+    const result = await runOrphanFixRoundPass(options);
+    expect(result.rows).toMatchObject([
+      { pr: 4715, decision: 'escalate', result: expect.stringMatching(/escalated:.*release failed: fixture release failed/) },
+      { pr: 4716, decision: 'redispatch', result: 're-dispatched' },
+    ]);
+    expect(options.escalate).toHaveBeenCalledOnce();
+    expect(options.escalate).toHaveBeenCalledWith(expect.objectContaining({ pr: 4715 }));
+    expect(options.redispatch).toHaveBeenCalledOnce();
+    expect(options.redispatch).toHaveBeenCalledWith(expect.objectContaining({ pr: 4716 }));
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(readLockEntry(attemptRoot, resource)).not.toBeNull();
+    expect(ledgers().map(record => record.confirmed).sort()).toEqual([1, 2]);
+  });
+  it.each(['read', 'close'])('a %s ENOENT is not proof of a missing ledger', async failure => {
+    const options = setup({ redispatch: vi.fn(async () => ({ ok: true })), attemptFs: {
+      openSync, readSync: (...args) => {
+        if (failure === 'read') throw Object.assign(new Error('read failed'), { code: 'ENOENT' });
+        return readSync(...args);
+      }, closeSync: fd => {
+        closeSync(fd);
+        if (failure === 'close') throw Object.assign(new Error('close failed'), { code: 'ENOENT' });
+      },
+    } });
+    seed(options, '{}');
+    expect((await runOrphanFixRoundPass(options)).rows[0].result).toMatch(/^escalated: unreadable attempt ledger/);
+    expect(options.redispatch).not.toHaveBeenCalled();
+  });
+  it('new trusted verdict resets only its own budget', async () => {
+    const options = setup({ redispatch: vi.fn(async () => ({ ok: true })) });
+    await runOrphanFixRoundPass(options);
+    await runOrphanFixRoundPass(options);
+    const newer = { ...VERDICT, id: 'IC_new', createdAt: '2026-10-10T15:00:00Z' };
+    const result = await runOrphanFixRoundPass({ ...options, readComments: async () => [...history(), newer, END] });
+    expect(result.rows[0].result).toMatch(/^re-dispatched/);
+    expect(ledgers().map(record => record.confirmed).sort()).toEqual([1, 2]);
+  });
+  it('identical legacy verdicts share one ledger', async () => {
+    const options = setup({ redispatch: vi.fn(async () => ({ ok: true })) });
+    await runOrphanFixRoundPass(options);
+    await runOrphanFixRoundPass({ ...options, readComments: async () => [VERDICT, { ...VERDICT }, BEGIN, END] });
+    expect(ledgers()).toMatchObject([{ confirmed: 2 }]);
+  });
+});
+
+describe('ORPHAN-LIST-INCOMPLETE listing boundary', () => {
+  const slug = 'web-everything/web-everything';
+  const rest = number => ({ number, labels: [{ name: 'review:changes' }], head: { sha: HEAD },
+    draft: false, body: '', created_at: '2026-10-09T22:42:48Z' });
+  const fixture = (count = 201) => {
+    let time = 0;
+    const prs = Array.from({ length: count }, (_, i) => rest(count - i));
+    const exec = vi.fn((_cmd, args) => {
+      const page = Number(new URLSearchParams(args[1].split('?')[1]).get('page'));
+      return JSON.stringify(prs.slice((page - 1) * 100, page * 100));
+    });
+    const readComments = vi.fn(async () => [VERDICT]);
+    const write = vi.fn(async () => ({ ok: true }));
+    const now = () => time;
+    const options = { repos: [{ key: 'we', slug }], env: {}, nowMs: NOW, now,
+      readComments, isOwned: async () => false, rearm: write, redispatch: write, escalate: write,
+      postComment: write, cardReadable: () => false, resolveProfile: () => ({ capabilities: { fix: true } }) };
+    return { exec, readComments, write, now, options, setTime: value => { time = value; } };
+  };
+
+  it.each([
+    [300_001, 300_000, 300_000],
+    [600_000, 300_000, 300_000],
+    [600_000, 120_000, 120_000],
+    [600_000, Infinity, 300_000],
+    [1000, Infinity, 1000],
+  ])('bounds a supported %s ms environment timeout by deadline %s', (timeout, deadlineAt, expected) => {
+    const f = fixture(0);
+    vi.stubEnv('WE_CHILD_TIMEOUT_MS', String(timeout));
+    try {
+      const result = orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now, deadlineAt });
+      expect(result).toMatchObject({ complete: true, reason: 'complete', items: [], continuation: null });
+      expect(f.exec).toHaveBeenCalledTimes(1);
+      expect(f.exec.mock.calls[0][2].timeout).toBe(expected);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each([0, -1, NaN, Infinity, '600000'])('rejects an invalid explicit timeout %s before executing', timeoutMs => {
+    const f = fixture(0);
+    expect(orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now, timeoutMs }))
+      .toMatchObject({ complete: false, reason: 'invalid-bound' });
+    expect(f.exec).not.toHaveBeenCalled();
+  });
+
+  it('does not hold an empty repository when the orphan pass uses a ten-minute timeout override', async () => {
+    const f = fixture(0);
+    vi.stubEnv('WE_CHILD_TIMEOUT_MS', '600000');
+    try {
+      const result = await runOrphanFixRoundPass({ ...f.options, deadlineAt: 300_000,
+        listBounced: (repo, input) => orphanListing.readBouncedListing(repo, {
+          ...input, exec: f.exec, now: f.now, deadlineAt: 300_000, timeoutMs: 600_000,
+        }) });
+      expect(result).toMatchObject({ complete: true, reason: 'complete', handled: 0, rows: [], repoCursors: null });
+      expect(f.exec).toHaveBeenCalledTimes(1);
+      expect(f.exec.mock.calls[0][2].timeout).toBe(300_000);
+      expect(f.write).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each(['page-cap', 'listing-deadline'])('a listing cut at the page cap or deadline reaches the daemon as incomplete (%s)', async reason => {
+    const f = fixture();
+    const exec = (...args) => {
+      const out = f.exec(...args);
+      if (reason === 'listing-deadline' && f.exec.mock.calls.length === 2) f.setTime(10);
+      return out;
+    };
+    const result = await runOrphanFixRoundPass({ ...f.options,
+      listBounced: (repo, input) => orphanListing.readBouncedListing(repo, {
+        ...input, exec, now: f.now, timeoutMs: 1000, deadlineAt: 10, maxPages: reason === 'page-cap' ? 2 : 10,
+      }) });
+    expect(result).toMatchObject({ complete: false, reason, handled: 0 });
+    expect(result.listings[slug]).toMatchObject({ complete: false, reason, items: expect.any(Array),
+      continuation: { repo: slug, page: 3, attempt: 1 } });
+    expect(result.listings[slug].items).toHaveLength(200);
+    expect(result.repoCursors[slug]).toEqual(expect.any(String));
+    expect(result.rows).toContainEqual(expect.objectContaining({ repo: slug, decision: 'error',
+      reason: expect.stringMatching(new RegExp(`${reason}.*retry.*operator`, 'i')) }));
+    expect(f.readComments).not.toHaveBeenCalled();
+    expect(f.write).not.toHaveBeenCalled();
+  });
+
+  it('discards orphan-list-v1:null and completes a fresh scan without aborting the pass', async () => {
+    const f = fixture(2);
+    const cursor = { [slug]: 'orphan-list-v1:null' };
+    const listBounced = vi.fn((repo, input) => orphanListing.readBouncedListing(repo, {
+      ...input, exec: f.exec, now: f.now, timeoutMs: 1000,
+    }));
+    const isOwned = vi.fn(async () => true);
+    const result = await runOrphanFixRoundPass({ ...f.options, cursor, listBounced, isOwned });
+    expect(orphanListing.normalizeOrphanCursors(cursor)).toEqual({});
+    expect(listBounced).toHaveBeenCalledTimes(1);
+    expect(listBounced).toHaveBeenCalledWith(slug, { continuation: null });
+    expect(result).toMatchObject({ complete: true, reason: 'complete', handled: 2, rows: [], repoCursors: null });
+    expect(isOwned.mock.calls).toEqual([['we', 1], ['we', 2]]);
+    expect(f.readComments).not.toHaveBeenCalled();
+    expect(f.write).not.toHaveBeenCalled();
+  });
+
+  it('requires a short terminal page after an exact-full page', () => {
+    const f = fixture(200);
+    const result = orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now, timeoutMs: 1000, maxPages: 3 });
+    expect(result).toMatchObject({ complete: true, reason: 'complete', continuation: null });
+    expect(result.items).toHaveLength(200);
+    expect(f.exec).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['throw', 'malformed', 'shape', 'duplicate', 'oversized'])('read-throws / malformed page refuses without losing partial rows (%s)', kind => {
+    const f = fixture();
+    const exec = vi.fn((...args) => {
+      if (exec.mock.calls.length === 1) return f.exec(...args);
+      if (kind === 'throw') throw new Error('HTTP 503');
+      if (kind === 'malformed') return '{';
+      if (kind === 'shape') return '[{"number":1}]';
+      if (kind === 'duplicate') return JSON.stringify([rest(201)]);
+      return JSON.stringify(Array.from({ length: 101 }, (_, i) => rest(101 - i)));
+    });
+    const result = orphanListing.readBouncedListing(slug, { exec, now: f.now, timeoutMs: 1000 });
+    expect(result).toMatchObject({ complete: false, reason: kind === 'throw' ? 'page-failure' : 'invalid-page',
+      continuation: { repo: slug, page: 2 } });
+    expect(result.items).toHaveLength(100);
+    expect(result.action).toMatch(/retry.*operator/i);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([null, {}, { items: [] }, { items: [], complete: 'true' }])('required-evidence-missing: unknown legacy return cannot certify a scan (%j)', listing => {
+    const f = fixture();
+    return runOrphanFixRoundPass({ ...f.options, listBounced: () => listing }).then(result => {
+      expect(result).toMatchObject({ complete: false, reason: 'required-evidence-missing' });
+      expect(result.rows).toContainEqual(expect.objectContaining({ decision: 'error' }));
+      expect(f.write).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    { complete: false, reason: 'complete' },
+    { complete: true, reason: 'page-cap' },
+  ])('fails closed when listing complete=$complete disagrees with reason=$reason', async status => {
+    const f = fixture();
+    const isOwned = vi.fn(async () => false);
+    const result = await runOrphanFixRoundPass({ ...f.options, isOwned,
+      listBounced: () => ({ items: [pr4715([])], ...status, continuation: null }),
+      cursor: { [slug]: 4715 } });
+    expect(result).toMatchObject({ complete: false, reason: 'required-evidence-missing', handled: 0,
+      listings: { [slug]: { complete: false, reason: 'required-evidence-missing' } },
+      repoCursors: { [slug]: 4715 } });
+    expect(result.rows).toContainEqual(expect.objectContaining({ repo: slug, decision: 'error',
+      reason: expect.stringMatching(/required-evidence-missing.*retry.*operator/i) }));
+    expect(f.exec).not.toHaveBeenCalled();
+    expect(isOwned).not.toHaveBeenCalled();
+    expect(f.readComments).not.toHaveBeenCalled();
+    expect(f.write).not.toHaveBeenCalled();
+  });
+
+  it('deadline before listing makes no external call and retains retry evidence', () => {
+    const f = fixture();
+    const result = orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now, timeoutMs: 1000, deadlineAt: 0 });
+    expect(result).toMatchObject({ complete: false, reason: 'listing-deadline', continuation: { page: 1 } });
+    expect(f.exec).not.toHaveBeenCalled();
+  });
+
+  it('rejects a short terminal page returned after the shared deadline', () => {
+    const f = fixture(1);
+    const exec = (...args) => { const out = f.exec(...args); f.setTime(10); return out; };
+    expect(orphanListing.readBouncedListing(slug, { exec, now: f.now, deadlineAt: 10 }))
+      .toMatchObject({ complete: false, reason: 'listing-deadline', items: [{ number: 1 }],
+        continuation: { repo: slug, page: 2, attempt: 1 } });
+    expect(f.exec).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an invalid clock before IO and recovers when the clock becomes healthy', () => {
+    const f = fixture(0);
+    const failed = orphanListing.readBouncedListing(slug, { exec: f.exec, now: () => NaN });
+    expect(failed).toMatchObject({ complete: false, reason: 'invalid-clock' });
+    expect(f.exec).not.toHaveBeenCalled();
+    expect(orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now,
+      continuation: failed.continuation })).toMatchObject({ complete: true, reason: 'complete' });
+  });
+
+  it.each([
+    { repo: 'other/repo', page: 1, attempt: 1 },
+    { repo: slug, page: 0, attempt: 1 },
+    { repo: slug, page: 1.5, attempt: 1 },
+    { repo: slug, page: 1, attempt: 0 },
+    { repo: slug, page: 1, attempt: 4 },
+    { repo: slug, page: 1, attempt: '1' },
+    {},
+  ])('rejects malformed or cross-repo continuation before IO (%j)', continuation => {
+    const f = fixture(0);
+    expect(orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now, continuation }))
+      .toMatchObject({ complete: false, reason: 'invalid-continuation' });
+    expect(f.exec).not.toHaveBeenCalled();
+  });
+
+  it.each(['throw', 'not-done', 'marker', 'yield', 'redispatch-cap'])(
+    'reports incomplete when required processing is deferred or fails (%s)', async kind => {
+      const f = fixture(2);
+      const redispatch = vi.fn(async () => {
+        if (kind === 'throw') throw new Error('dispatch failed');
+        return { ok: kind !== 'not-done' };
+      });
+      const result = await runOrphanFixRoundPass({ ...f.options,
+        listBounced: () => (kind === 'yield' || kind === 'redispatch-cap' ? [1, 2] : [1])
+          .map(number => pr4715([VERDICT, END], { number })),
+        readComments: async () => [VERDICT, END], redispatch,
+        shouldYield: () => kind === 'yield',
+        postComment: () => { if (kind === 'marker') throw new Error('marker failed'); },
+      });
+      expect(result).toMatchObject({ complete: false,
+        reason: kind === 'yield' ? 'processing-yield' : kind === 'redispatch-cap'
+          ? 'redispatch-cap' : 'processing-failure' });
+      expect(redispatch).toHaveBeenCalled();
+    });
+
+  it('preserves a processing resume point across failed listings and serialized retries', async () => {
+    const f = fixture(3);
+    let fail = true;
+    const listBounced = (repo, input) => orphanListing.readBouncedListing(repo, {
+      ...input, now: f.now, exec: (...args) => { if (fail) throw new Error('HTTP 503'); return f.exec(...args); },
+    });
+    const first = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor: { [slug]: 2 } });
+    const second = await runOrphanFixRoundPass({ ...f.options, listBounced,
+      cursor: JSON.parse(JSON.stringify(first.repoCursors)) });
+    expect(JSON.parse(second.repoCursors[slug].slice('orphan-list-v1:'.length))).toMatchObject({ pr: 2 });
+    fail = false;
+    const isOwned = vi.fn(async () => true);
+    const recovered = await runOrphanFixRoundPass({ ...f.options, listBounced, isOwned,
+      cursor: JSON.parse(JSON.stringify(second.repoCursors)) });
+    expect(recovered).toMatchObject({ complete: true, reason: 'complete', repoCursors: null });
+    expect(isOwned.mock.calls.map(([, pr]) => pr)).toEqual([2, 3, 1]);
+  });
+
+  it('retains the processing cursor when a deadline cuts known rows, then completes without duplicate fix dispatch', async () => {
+    const f = fixture(3);
+    const dispatched = new Set();
+    const listBounced = (repo, input) => orphanListing.readBouncedListing(repo, { ...input, exec: f.exec, now: f.now, timeoutMs: 1000 });
+    const redispatch = vi.fn(async ({ pr }) => { dispatched.add(pr); f.setTime(10); return { ok: true }; });
+    const options = { ...f.options, listBounced, redispatch, deadlineAt: 10,
+      isOwned: async (_repo, pr) => dispatched.has(pr), readComments: async () => [VERDICT, END] };
+    const first = await runOrphanFixRoundPass(options);
+    expect(first).toMatchObject({ complete: false, reason: 'processing-deadline', repoCursors: { [slug]: 2 } });
+    f.setTime(0);
+    const second = await runOrphanFixRoundPass({ ...options, cursor: first.repoCursors });
+    f.setTime(0);
+    const third = await runOrphanFixRoundPass({ ...options, cursor: second.repoCursors });
+    f.setTime(0);
+    const last = await runOrphanFixRoundPass({ ...options, cursor: third.repoCursors });
+    expect(last).toMatchObject({ complete: true, reason: 'complete', repoCursors: null });
+    expect(redispatch.mock.calls.map(([row]) => row.pr)).toEqual([1, 2, 3]);
+  });
+
+  it('replays a capped prefix from live page one, retains its cursor across serialization, and recovers past 200 PRs', async () => {
+    const f = fixture();
+    const listBounced = (repo, input) => orphanListing.readBouncedListing(repo, {
+      ...input, exec: f.exec, now: f.now, timeoutMs: 1000, maxPages: 2 });
+    const first = await runOrphanFixRoundPass({ ...f.options, listBounced });
+    expect(first.complete).toBe(false);
+    const cursor = JSON.parse(JSON.stringify(first.repoCursors));
+    const last = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor });
+    expect(last).toMatchObject({ complete: true, reason: 'complete', handled: 201, repoCursors: null });
+    expect(f.exec.mock.calls.map(([, args]) => Number(new URLSearchParams(args[1].split('?')[1]).get('page'))))
+      .toEqual([1, 2, 1, 2, 3]);
+    expect(f.write).not.toHaveBeenCalled();
+  });
+
+  it('recovers after more than three failed passes with a serialized retry cursor', async () => {
+    const f = fixture(0);
+    let failures = 4;
+    const exec = vi.fn((...args) => {
+      if (failures-- > 0) throw new Error('HTTP 503');
+      return f.exec(...args);
+    });
+    const listBounced = (repo, input) => orphanListing.readBouncedListing(repo, {
+      ...input, exec, now: f.now, timeoutMs: 1000, maxPages: 1 });
+    let cursor = null;
+    for (let pass = 0; pass < 4; pass++) {
+      const result = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor });
+      expect(result.complete).toBe(false);
+      cursor = JSON.parse(JSON.stringify(result.repoCursors));
+    }
+    const recovered = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor });
+    expect(exec).toHaveBeenCalledTimes(5);
+    expect(recovered).toMatchObject({ complete: true, reason: 'complete', repoCursors: null });
+  });
+
+  it('persistent caps escalate after three attempts and keep probing with a bounded page budget', async () => {
+    const f = fixture(1000);
+    const listBounced = (repo, input) => orphanListing.readBouncedListing(repo, {
+      ...input, exec: f.exec, now: f.now, timeoutMs: 1000, maxPages: 1 });
+    const first = await runOrphanFixRoundPass({ ...f.options, listBounced });
+    const second = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor: first.repoCursors });
+    const third = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor: second.repoCursors });
+    const fourth = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor: third.repoCursors });
+    expect(fourth).toMatchObject({ complete: false, reason: 'page-cap' });
+    expect(third.rows[0].reason).toMatch(/NEEDS-YOU.*operator.*inspect/i);
+    expect(fourth.rows[0].reason).toMatch(/NEEDS-YOU.*operator.*inspect/i);
+    expect(JSON.parse(fourth.repoCursors[slug].slice('orphan-list-v1:'.length))).toMatchObject({ attempt: 3 });
+    expect(f.exec).toHaveBeenCalledTimes(9);
+    expect(f.write).not.toHaveBeenCalled();
+  });
+});
 
 it('recovers a concurrent same-head send-back after the pinned re-arm marker and operator ruling (PR #5925)', async () => {
   const { default: scenario } = await import('../soak/breaks/pinned-rearm-orphan-marker.mjs');
@@ -48,7 +607,7 @@ it('replays same-second operator rulings and malformed history through the orpha
 
 it('holds failed listings and processes complete listings beyond the 500-PR boundary (PR #7429)', async () => {
   const { default: scenario } = await import('../soak/breaks/orphan-guard-lists-past-200.mjs');
-  const report = await scenario.run({});
+  const report = await scenario.run({ root: join(dirname(fileURLToPath(import.meta.url)), '../../..') });
   expect(scenario.judge(report)).toEqual([]);
 });
 
@@ -935,7 +1494,7 @@ describe('runOrphanFixRoundPass — IO shell', () => {
     const dispatcher = vi.spyOn(fixDispatch, 'runReconcileFixDispatch').mockImplementation(options => {
       expect(options.reconcile({ repo: options.repo })).toEqual({
         dispatch: [{ kind: 'fix', prNumber: 4715 }], refusals: [{ prNumber: 4715 }] });
-      return { dispatched: [{ pr: 4715 }] };
+      return { dispatched: [{ pr: 4715 }], launchUncertain: [] };
     });
     try {
       const result = await runOrphanFixRoundPass(seams([VERDICT, BEGIN, RESTACK, END], { redispatch: defaultRedispatch, reconcile }));

@@ -7,21 +7,29 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID, createHash } from 'node:crypto';
 import { sharedRunsDir } from '../operations/run-store.mjs';
-import { resolveCascade, readPlatformPreferences, formatCascadeSourcesLine } from './policy-cascade.mjs';
+import { resolveCascade, readPlatformPreferences, formatCascadeSourcesLine, PLATFORM_PREFERENCES_PATH, LEGACY_PLATFORM_PREFERENCES_PATHS } from './policy-cascade.mjs';
 import { boundedText } from './host-overload-settings.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
 import { createRunsWriterExclusion, runRecordEligible, loadRunCompletion } from './runs-writer-exclusion.mjs';
 import { readFile } from 'node:fs/promises';
 const exec = promisify(execFile);
 const DAY = 86400000;
-const standard = { runs: { keepDays: 14 }, sessions: { keepDays: 30 }, runsBatchCap: 5000, runsMinAgeDays: 7, driveRoot: join(homedir(), 'Library', 'CloudStorage', 'GoogleDrive-nic.g.gilbert@gmail.com', 'My Drive', 'web-everything-archive') };
+const validDriveRoot = v => typeof v === 'string' && v.length > 0 && isAbsolute(v) && !/[\x00-\x1f\x7f]/.test(v);
+const standard = { runs: { keepDays: 14 }, sessions: { keepDays: 30 }, runsBatchCap: 5000, runsMinAgeDays: 7 };
+const trackedPlatformPaths = new Set([PLATFORM_PREFERENCES_PATH, ...LEGACY_PLATFORM_PREFERENCES_PATHS].map(path => resolve(path)));
 export function archiveSettings({ env = process.env, tool, log = console.error } = {}) {
-  const p = readPlatformPreferences({ env, readFile: path => boundedText(path) });
+  const p = readPlatformPreferences({ env, readFile: path => {
+    const text = boundedText(path);
+    // Reject before merging loses provenance, even if an operator/env value would shadow this leaf.
+    if (trackedPlatformPaths.has(resolve(path)) && Object.hasOwn(JSON.parse(text)?.archive ?? {}, 'driveRoot')) throw Error('invalid archive policy: driveRoot');
+    return text;
+  } });
   if (p.errors.length) throw Error(p.errors.join('; '));
   if (!tool) {
     try { tool = JSON.parse(boundedText(join(dirname(fileURLToPath(import.meta.url)), '../settings/archive-retention.json'))).archive; }
     catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
+  if (tool && Object.hasOwn(tool, 'driveRoot')) throw Error('invalid archive policy: driveRoot');
   const envValues = {};
   for (const kind of ['runs', 'sessions']) {
     const v = env[`WE_ARCHIVE_${kind.toUpperCase()}_KEEP_DAYS`];
@@ -34,7 +42,7 @@ export function archiveSettings({ env = process.env, tool, log = console.error }
     sessions: v => Number.isSafeInteger(v?.keepDays ?? v) && (v?.keepDays ?? v) >= 0,
     runsBatchCap: v => Number.isSafeInteger(v) && v > 0,
     runsMinAgeDays: v => Number.isSafeInteger(v) && v >= 0,
-    driveRoot: v => typeof v === 'string' && v.trim().length > 0 };
+    driveRoot: validDriveRoot };
   // Validate complete blocks too: empty objects must not silently disappear in the cascade.
   for (const layer of [p.prefs.archive, tool, envValues]) if (layer !== undefined) {
     if (!layer || typeof layer !== 'object' || Array.isArray(layer)) throw Error('invalid archive policy');
@@ -104,7 +112,10 @@ export async function archiveRetention(o = {}) {
     if (!['runs', 'sessions'].includes(kind)) throw Error('kind must be runs or sessions');
     const settings = archiveSettings({ env, tool: o.tool, log: o.log ?? (() => {}) });
     out.policy = { value: settings.value, sources: settings.sources };
-    const drive = resolve(o.driveRoot ?? settings.value.driveRoot);
+    const driveRoot = o.driveRoot ?? settings.value.driveRoot;
+    if (driveRoot === undefined) throw Error('archive destination not configured; set WE_ARCHIVE_DRIVE_ROOT or operator platform archive.driveRoot');
+    if (!validDriveRoot(driveRoot)) throw Error('invalid archive policy: driveRoot');
+    const drive = resolve(driveRoot);
     // NEVER create the Drive root: a disconnected mount must leave all originals alone.
     const driveIdentity = await directory(drive);
     const source = resolve(kind === 'runs' ? (o.runsDir ?? env.OPERATION_RUNS_DIR ?? sharedRunsDir(env)) : (o.sessionsDir ?? join(homedir(), '.claude', 'projects')));

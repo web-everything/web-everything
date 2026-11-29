@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import yaml from 'js-yaml';
 import { collectMqFailureEvidence, classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
 import { classifyMqFailureIntake } from '../../conveyor/mq-failure-intake.mjs';
+
+// Load the current producer as raw fixture data through Vitest: 1.6's related walker strips
+// static ?raw queries and would parse YAML as JavaScript. Runtime fs reads stay in the temp repo.
+const { default: workflowSource } = await vi.importActual('../../../.github/workflows/ci.yml?raw');
 
 const removal = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
 const baseHead = 'c'.repeat(40), mergeHead = 'd'.repeat(40);
@@ -18,6 +26,37 @@ function fixture() {
   };
 }
 const collect = (io, limits) => collectMqFailureEvidence({ removal, io, limits });
+
+describe('current CI aggregate messages through hasOnlyUpstreamFailure', () => {
+  it.each([
+    ['coverage-merge', 'Require successful shards', false],
+    ['coverage-merge', 'Require successful shards', true],
+    ['test', 'Gate on shard results', false],
+    ['test', 'Gate on shard results', true],
+  ])('accepts the current %s / %s workflow text (hosted=%s)', async (job, stepName, hosted) => {
+    const root = mkdtempSync(join(tmpdir(), 'mq-workflow-'));
+    try {
+      const workflows = join(root, '.github', 'workflows');
+      mkdirSync(workflows, { recursive: true });
+      const path = join(workflows, 'ci.yml');
+      writeFileSync(path, workflowSource);
+      const workflow = yaml.safeLoad(readFileSync(path, 'utf8'));
+      const step = workflow.jobs[job].steps.find(step => step.name === stepName);
+      expect(step, `${job}: ${stepName}`).toBeDefined();
+      const echo = step.run.match(/^\s*(echo "::error::(Unit shards[^"\n]+)")$/m);
+      expect(echo, `${job}: shard failure echo`).not.toBeNull();
+      const lines = [echo[1], 'exit 1', `##[error]${echo[2]}`,
+        '##[error]Process completed with exit code 1.'];
+      if (hosted) lines.unshift('##[group]Run dependency gate');
+      const io = fixture();
+      io.listJobs.mockResolvedValue({ jobs: [failed, { id: 902, name: job, conclusion: 'failure' }], complete: true, nextPage: null });
+      io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === failed.id ? log : lines.join('\n'), complete: true }));
+      expect((await collect(io)).complete, `${job}: current upstream-only transcript`).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('mq failure evidence', () => {
   it('binds merge_group branch to PR/head, strips ANSI, and extracts job, test and assertion names', async () => {

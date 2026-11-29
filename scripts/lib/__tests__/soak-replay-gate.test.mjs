@@ -150,6 +150,23 @@ describe('filePaths', () => {
 });
 
 describe('evaluateSoakReplayGate — synthetic cases', () => {
+  it('replay-review-job-fix-requires-evidence', () => {
+    expect(evaluateSoakReplayGate({ title: 'fix: isolate daemon IO defaults', body: '',
+      files: ['scripts/operations/review-job.mjs'] })).toMatchObject({ applicable: true, ok: false });
+  });
+
+  it('replay-review-job-fix-with-break-or-waiver', () => {
+    for (const evidence of [
+      { body: 'soak-waiver: child isolation is exercised by the real break with a failing gh sentinel', files: [] },
+      { body: '', files: ['scripts/conveyor/soak/breaks/io-default.mjs'] },
+    ]) expect(evaluateSoakReplayGate({ title: 'fix: isolate daemon IO defaults', ...evidence,
+      files: ['scripts/operations/review-job.mjs', ...evidence.files] })).toMatchObject({ applicable: true, ok: true });
+  });
+
+  it('replay-review-job-non-fix-exempt', () => {
+    expect(evaluateSoakReplayGate({ title: 'Document daemon IO', body: '',
+      files: ['scripts/operations/review-job.mjs'] })).toMatchObject({ applicable: false, ok: true });
+  });
   it('does not apply when no daemon-soak-scope file is touched', () => {
     const v = evaluateSoakReplayGate({ title: 'fix: something', body: '', files: ['README.md'] });
     expect(v.applicable).toBe(false);

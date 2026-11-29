@@ -37,7 +37,7 @@ repo), same place as the #116 change.
 ## Progress
 - **Status:** resolved — the standing guard exists and is green; it re-homed the whole e2e suite too.
 - **Branch:** frontierui working tree (webeverything on docs/standard-authoring-workflow).
-- **Done (all in `/Users/nicolasgilbert/workspace/frontierui`):**
+- **Done (all in `~/workspace/frontierui`):**
   - `fui:demos/lazy-traits-plugged.html` + `fui:demos/lazy-traits-plugged.ts` — a plugged demo whose
     `<ul sortable>` is upgraded through the **global `window.attributes`** that bootstrap creates and
     onto which it ran `registerTraits(window.attributes, traitManifest)`. Deliberately uses no own
