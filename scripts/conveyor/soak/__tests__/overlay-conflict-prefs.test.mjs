@@ -10,6 +10,8 @@ import refusalRetry from '../breaks/overlay-pin-refusal-retry.mjs';
 import carriedBaseRetry from '../breaks/overlay-pin-carried-base-retry.mjs';
 import conflictSkipped from '../breaks/pinned-overlay-conflict-skipped.mjs';
 import { resolveOverlayFollowTip } from '../../../lib/daemon-overlays.mjs';
+import { CACHE_VERSION, defaultCachePath } from '../../../lib/github-app-auth-env.mjs';
+import { sanitizeSpawnEnv } from '../../../lib/gh-app-shim.mjs';
 
 // Exercise only each break's setup against a caller-owned world. No simulator, clones, processes or host IO.
 vi.mock('../soak.mjs', () => ({ runSoak: vi.fn(() => ({ violations: [] })) }));
@@ -50,4 +52,22 @@ describe('OVERLAY-SHA-PIN conflict-recovery soak preferences', () => {
       expect(JSON.parse(readFileSync(prefs, 'utf8')).overlay.followTip).toBe('audited-only');
     },
   );
+
+  it('supplies the fake App-token cache for pinned-conflict smoke after inherited credentials are stripped', async () => {
+    const home = join(dir, 'home');
+    const clone = join(dir, 'clone');
+    mkdirSync(join(clone, 'scripts/lib'), { recursive: true });
+    writeFileSync(join(clone, 'scripts/lib/daemon-rebuild.mjs'), '// fixture mechanism\n');
+    const w = { root: dir, simCloneRoot: clone, env: { HOME: home,
+      GH_TOKEN: 'sim-token-1', WE_PLATFORM_PREFERENCES_FILE: join(dir, 'platform.json') } };
+    writeFileSync(w.env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+    await conflictSkipped.run({ log: vi.fn() });
+    vi.mocked(runSoak).mock.calls[0][0].setup(w);
+
+    expect(sanitizeSpawnEnv(w.env).GH_TOKEN).toBeUndefined();
+    const cached = JSON.parse(readFileSync(defaultCachePath(home), 'utf8'));
+    expect(cached.v).toBe(CACHE_VERSION);
+    expect(cached.token).toBe('sim-token-1');
+    expect(Date.parse(cached.expiresAt)).toBeGreaterThan(Date.now() + 60 * 60_000);
+  });
 });

@@ -21,11 +21,12 @@
  * advance. Driven through the ordinary daemon tick loop, never a hand-called `rebuildClone()`.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runSoak } from '../soak.mjs';
 import { withOverlayAuditOff } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
+import { CACHE_VERSION, defaultCachePath } from '../../../lib/github-app-auth-env.mjs';
 import { rebuildMechanismSource } from '../rebuild-mechanism-source.mjs';
 import { cloneFacts } from '../invariants.mjs';
 import { seedDefaultFleet } from '../fleet.mjs';
@@ -65,6 +66,12 @@ export default {
       setup(w) {
         // Conflict recovery needs moving tips; select follow through an isolated preferences file.
         w.env = withOverlayAuditOff(w.env, { dir: w.root });
+        // Live smoke drops inherited tokens before exercising the dispatched-session gh shim.
+        // Its private cache must supply the fake server's token, just as the daemon's env does.
+        const cache = defaultCachePath(w.env.HOME);
+        mkdirSync(dirname(cache), { recursive: true });
+        writeFileSync(cache, JSON.stringify({ v: CACHE_VERSION, token: 'sim-token-1',
+          expiresAt: '2999-01-01T00:00:00.000Z' }), { mode: 0o600 });
         if (!existsSync(join(w.simCloneRoot, 'scripts/lib/daemon-rebuild.mjs'))) {
           throw new Error('pinned-overlay-conflict-skipped: requires scripts/lib/daemon-rebuild.mjs — not present on this tree');
         }
