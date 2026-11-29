@@ -504,3 +504,21 @@ describe('outbox never-throw helpers', () => {
     expect(readLockEntry(outboxLockRoot(dir), OUTBOX_LOCK_PATH)?.owner).toBe(owner);
   });
 });
+
+describe('S0 local outbox origin round trip', () => {
+  it.each([true, false])('publishes and replays origin-bearing=%s bytes with stable identity', withOrigin => {
+    const row = buildLedgerEvent({ type: 'label-input', repo: REPO, pr: 7, at: '2026-10-22T00:00:00.000Z',
+      source: 'pr-label-mirror', writer: 'fixture', label: 'review:human', change: 'added', sender: 'operator',
+      ...(withOrigin ? { originReasonCodes: ['unknown-origin'] } : {}) });
+    const check = checkLedgerAppendRows([row], REPO);
+    expect(check.ok).toBe(true);
+    const dir = outbox();
+    const name = enqueueOutboxEntry(dir, { path: ledgerGitPath(REPO), repo: REPO, lines: check.lines, ids: check.ids }, { now: () => 1234, log: () => {} });
+    const result = readEntry(dir, name, () => {});
+    expect(result.entry).toBeDefined();
+    const [parsed] = parseLedgerEvents(result.entry.lines.join('\n'));
+    expect(parsed.id).toBe(check.ids[0]);
+    if (withOrigin) expect(parsed.originReasonCodes).toEqual(['unknown-origin']);
+    else expect(parsed).not.toHaveProperty('originReasonCodes');
+  });
+});
