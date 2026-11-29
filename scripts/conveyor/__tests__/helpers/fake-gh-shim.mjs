@@ -462,10 +462,13 @@ function handleLabelCreate(store, rest) {
 function handleOpenPrPage(store, rest) {
   const fields = [...flagValues(rest, '-f'), ...flagValues(rest, '-F')];
   const query = fields.find(v => v?.startsWith('query='))?.slice(6);
-  if (query === 'query($q:String!){search(query:$q,type:ISSUE){issueCount}}') {
+  if (query === 'query($q:String!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){id} search(query:$q,type:ISSUE){issueCount}}') {
     const search = fields.find(v => v.startsWith('q='))?.slice(2);
     const match = search?.match(/^repo:([^\s]+) is:pr is:merged merged:>=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/);
-    if (!match || !Number.isFinite(Date.parse(match[2]))) {
+    const owners = fields.filter(v => v.startsWith('owner=')).map(v => v.slice(6));
+    const names = fields.filter(v => v.startsWith('name=')).map(v => v.slice(5));
+    if (!match || !Number.isFinite(Date.parse(match[2])) || owners.length !== 1 || names.length !== 1
+      || `${owners[0]}/${names[0]}` !== match[1]) {
       return { stderr: 'fake-gh: unsupported merged inventory search\n', exitCode: 1 };
     }
     const repoState = requireRepo(store, match[1]);
@@ -474,7 +477,7 @@ function handleOpenPrPage(store, rest) {
     const lagging = new Set(repoState.searchIndexMissing ?? []);
     const issueCount = Object.values(repoState.prs).filter(pr => pr.state === 'MERGED'
       && !lagging.has(pr.number) && Date.parse(pr.mergedAt) >= Date.parse(match[2])).length;
-    return jsonResult({ data: { search: { issueCount } } });
+    return jsonResult({ data: { repository: { id: match[1] }, search: { issueCount } } });
   }
   const inventoryQuery = 'query($owner:String!,$name:String!,$s:[PullRequestState!]!){repository(owner:$owner,name:$name){pullRequests(states:$s){totalCount}}}';
   if (query === inventoryQuery) {

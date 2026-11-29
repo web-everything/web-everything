@@ -110,10 +110,15 @@ describe('fake GitHub REST pull list used by supersede-watch', () => {
       openPrPure(state, { head: 'fixture', now }).state = 'CLOSED';
       openPrPure(state, { head: 'fixture', now });
     });
-    const count = search => JSON.parse(exec('gh', ['api', 'graphql', '-f',
-      'query=query($q:String!){search(query:$q,type:ISSUE){issueCount}}', '-f', `q=${search}`], { encoding: 'utf8' }));
+    const count = (search, fields = ['owner=web-everything', 'name=web-everything']) => JSON.parse(exec('gh', ['api', 'graphql', '-f',
+      'query=query($q:String!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){id} search(query:$q,type:ISSUE){issueCount}}',
+      ...fields.flatMap(field => ['-f', field]), '-f', `q=${search}`], { encoding: 'utf8' }));
     expect(count(`repo:${repo} is:pr is:merged merged:>=${since}`).data.search.issueCount).toBe(1);
     expect(() => count(`repo:${repo} is:pr is:merged`)).toThrow(/unsupported merged inventory search/);
+    for (const fields of [[], ['owner=frontier-ui', 'name=frontierui'], ['owner=web-everything'],
+      ['owner=web-everything', 'name=web-everything', 'owner=frontier-ui']]) {
+      expect(() => count(`repo:${repo} is:pr is:merged merged:>=${since}`, fields)).toThrow(/unsupported merged inventory search/);
+    }
   });
 
   it('models search-index lag: the count drops lagging merges while the REST list keeps them', () => {
@@ -130,7 +135,8 @@ describe('fake GitHub REST pull list used by supersede-watch', () => {
     });
     const since = new Date(now - 86400000).toISOString();
     const indexed = JSON.parse(exec('gh', ['api', 'graphql', '-f',
-      'query=query($q:String!){search(query:$q,type:ISSUE){issueCount}}', '-f', `q=repo:${repo} is:pr is:merged merged:>=${since}`],
+      'query=query($q:String!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){id} search(query:$q,type:ISSUE){issueCount}}',
+      '-f', 'owner=web-everything', '-f', 'name=web-everything', '-f', `q=repo:${repo} is:pr is:merged merged:>=${since}`],
     { encoding: 'utf8' })).data.search.issueCount;
     expect(indexed).toBe(2);
     // The daemon's default merged reader trusts REST as the inventory and uses search only as a lower bound.

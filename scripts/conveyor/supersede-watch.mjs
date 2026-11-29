@@ -48,7 +48,8 @@ function readPullPages({ repo, state, exec, since, requireComplete = false, conf
   const [owner, name] = slugOf(repo).split('/');
   const readCount = () => {
     const out = since !== undefined ? ghJson(['api', 'graphql', '-f',
-      'query=query($q:String!){search(query:$q,type:ISSUE){issueCount}}',
+      'query=query($q:String!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){id} search(query:$q,type:ISSUE){issueCount}}',
+      '-f', `owner=${owner}`, '-f', `name=${name}`,
       '-f', `q=repo:${slugOf(repo)} is:pr is:merged merged:>=${new Date(since).toISOString()}`], exec) : ghJson(['api', 'graphql', '-f',
       'query=query($owner:String!,$name:String!,$s:[PullRequestState!]!){repository(owner:$owner,name:$name){pullRequests(states:$s){totalCount}}}',
       '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `s[]=${state === 'open' ? 'OPEN' : 'CLOSED'}`,
