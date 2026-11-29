@@ -138,6 +138,8 @@ import { listLeanOpenPrsPaged, useFastDrainContext, readFastDrainContext, readFa
 import { resolveCachedDefaultBranch, createLiveDefaultBranchReader, defaultBranchHold, validDefaultBranch } from './lib/default-branch-cache.mjs';
 import { isTrustedMarkerAuthor, isOperatorAuthored } from './lib/marker-authorship.mjs';
 import { isAiGeneratedPr, hasLabel } from './lib/ai-pr-authorship.mjs';
+import { createHash } from 'node:crypto';
+import { meteredPrCommitsAsync } from './lib/gh-metered-reads.mjs';
 import { OPEN_PR_LIST_LIMIT, isDegradedOpenPrListing, filterOpenPrsByLabel } from './lib/no-search-backed-pr-list.mjs';// #2925/#xkfv491 (we:backlog/fix-review-ciheal-deadlock) — see this file's own re-export note (further down,
 // beside `latestRequiredCheck`) for why `collapseRollupToLatestPerName`/`rollupRowKind` now live in their own
 // dependency-free `./lib/rollup-collapse.mjs` rather than here.
@@ -255,7 +257,7 @@ export { mapWithConcurrency } from './lib/drain-concurrency.mjs';
 import { runLedgerShadow, formatShadowLine } from './lib/drain-ledger-shadow.mjs'; // #5444 — ledger gate in SHADOW beside the labels; journals, never decides
 import { drainReviewGateFact, readDrainLedgerSnapshot, recordDrainLedgerFacts } from './lib/drain-ledger-facts.mjs';
 import { computeOverlapContext, parseOverlapYieldOverrides, isExemptItem, overlapRowKey, readyToMergeLabelTimeMs } from './conveyor/land-overlap-yield.mjs'; // + readyToMergeLabelTimeMs: the drain order's ready-at (same cached label read) // #4308 — the land-time overlap-yield planner (see planLabelDrain's own `overlapContext` param)
-import { filterEnqueueableOverlapRows, resolveOverlapYieldOnlyToEnqueueableSetting, formatOverlapYieldOnlyToEnqueueableSetting, resolveOverlapYieldRequiresLandableSetting, formatOverlapYieldRequiresLandableSetting } from './conveyor/overlap-yield-enqueueable.mjs';
+import { confirmedHeldTargetKey, filterEnqueueableOverlapRows, resolveOverlapYieldOnlyToEnqueueableSetting, formatOverlapYieldOnlyToEnqueueableSetting, resolveOverlapYieldRequiresLandableSetting, formatOverlapYieldRequiresLandableSetting } from './conveyor/overlap-yield-enqueueable.mjs';
 import { rankByDeliveryPriority, resolvePrioritySettings, PRIORITY_CLASSES, PRIORITY_MODES } from './lib/delivery-priority.mjs'; // drain order (2026-10-10): the shared P0-P4 class rule
 import { readDeliveryPrioritySettings } from './conveyor/delivery-priority-shadow.mjs'; // drain order: the shared aging/cap settings (platform preference `deliveryPriority`)
 import { execFileSyncThrottled } from './lib/gh-throttle.mjs'; // drain order: the operator-override labeler read
@@ -922,6 +924,11 @@ export function unlandableStateReason(state) {
   return `merge state ${st} (BEHIND⇒needs rebase, DIRTY/BLOCKED/DRAFT⇒not landable) — left for its author`;
 }
 
+export function drainPinnedCwd(repo, { isLocalRepo, siblingCloneDir }) {
+  if (isLocalRepo(repo)) return undefined;
+  const dir = siblingCloneDir(repo);
+  return typeof dir === 'string' && dir ? dir : undefined;
+}
 /** Unreadable verification defers this pass before any review-label writer runs. */
 export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
   if (readOptions?.workflowOnly && !decideDrainWorkflowEditHold({
@@ -939,13 +946,18 @@ export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
   let files = readOptions?.files;
   // A listing is trusted only with explicit completeness AND a head it was read at (#6021): an omitted flag or SHA
   // (the files-only shape) is unknown evidence and takes the pinned read below, never a default-trusted listing.
+  const pinned = readOptions?.local
+    ? { cwd: readOptions.cwd ?? process.cwd(), base: readOptions.defaultBranch ?? 'main' }
+    : (typeof readOptions?.pinnedCwd === 'string' && readOptions.pinnedCwd
+      && typeof readOptions.defaultBranch === 'string' && readOptions.defaultBranch)
+      ? { cwd: readOptions.pinnedCwd, base: readOptions.defaultBranch } : null;
   let netRead = false;
   let filesComplete = Array.isArray(files) && readOptions?.filesComplete === true
     && typeof readOptions.listedHeadSha === 'string' && !!readOptions.listedHeadSha
     && (!evidence.headSha || readOptions.listedHeadSha.toLowerCase() === evidence.headSha.toLowerCase());
-  if (!filesComplete && readOptions?.workflowEditSetting !== 'off' && readOptions?.local) {
+  if (!filesComplete && readOptions?.workflowEditSetting !== 'off' && pinned) {
     const read = readPinnedChangedFiles({ headSha: evidence.headSha || readOptions.listedHeadSha,
-      base: readOptions.defaultBranch ?? 'main', cwd: readOptions.cwd ?? process.cwd(),
+      base: pinned.base, cwd: pinned.cwd,
       exec: readOptions.exec ?? execFileSync });
     if (read.error) return { action: 'defer', applyLabel: null,
       reason: `workflow-edit change list unreadable — merge deferred this pass: ${read.error}` };
@@ -957,10 +969,10 @@ export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
     headSha: evidence.headSha || readOptions?.listedHeadSha, humanClearedSha: evidence.humanClearedSha, setting: readOptions?.workflowEditSetting });
   // A listing that says "hold" may be stale: after a refresh merge GitHub's file list still shows main's content. Confirm
   // against the NET diff (merge-base...head) at the exact head before parking; unreadable fails closed (defer).
-  if (workflow.hold && !workflow.defer && !netRead && readOptions?.workflowEditSetting !== 'off' && readOptions?.local
+  if (workflow.hold && !workflow.defer && !netRead && readOptions?.workflowEditSetting !== 'off' && pinned
     && typeof readOptions.defaultBranch === 'string' && readOptions.defaultBranch) { // unknown base: keep the listing's hold
     const read = readPinnedChangedFiles({ headSha: evidence.headSha || readOptions.listedHeadSha,
-      base: readOptions.defaultBranch, cwd: readOptions.cwd ?? process.cwd(),
+      base: pinned.base, cwd: pinned.cwd,
       exec: readOptions.exec ?? execFileSync });
     // Unreadable or empty net diff never clears: the listing's hold stands (fail closed, same as before this recheck).
     if (!read.error && read.files.length > 0) {
@@ -2451,7 +2463,7 @@ export function buildDrainVerdicts({ prsByRepo, readOf, repos = [], requiredChec
       // build `remaining`/`plan.ready`/`plan.deferred`, onto each of the six result buckets a caller (the
       // drain-daemon stuck detector) actually reads: toMerge/merged/skipped/parked/deferred/failed — NOT
       // rebased/healed/pendingRebased, which stay plain PR-number arrays (out of this item's scope). Already
-      // in hand — no new `gh` call. The LAST element is the tip because `gh pr view --json commits` returns
+      // in hand — no new `gh` call. The LAST element is the tip because the paged commits reader preserves
       // GitHub's PullRequest.commits connection, which is chronological (oldest-first) by API contract, not an
       // incidental ordering — the same assumption `isAiGeneratedPr` above already leans on implicitly (it
       // never re-sorts `pr.commits` either).
@@ -2714,7 +2726,7 @@ const OVERLAP_FILES_PAGE_CAP = 100;
  * {@link overlapRowKey} on an ALREADY-normalized row — never re-inline the `${repo||''}#${num}` template.
  * @returns {{candidateRows:object[], openPrRows:object[]}}
  */
-export function buildOverlapRows({ candidates, verdicts, openPrContext, mergedPrKeys = new Set(), localSlug = null, requiredCheck = 'test' } = {}) {
+export function buildOverlapRows({ candidates, verdicts, openPrContext, mergedPrKeys = new Set(), localSlug = null, requiredCheck = 'test', heldTargets = new Set() } = {}) {
   const verdictByKey = new Map();
   for (const v of (Array.isArray(verdicts) ? verdicts : [])) verdictByKey.set(overlapRowKey({ repo: v.repo || localSlug, number: v.num }), v);
   const rowsByKey = new Map();
@@ -2749,7 +2761,7 @@ export function buildOverlapRows({ candidates, verdicts, openPrContext, mergedPr
     if (!base) continue; // no raw listing row — should not happen for a candidate drawn from this same listing
     candidateRows.push({ ...base, exempt: isExemptItem(c.item) });
   }
-  return { candidateRows, openPrRows: filterEnqueueableOverlapRows({ openPrRows, verdicts, localSlug, enabled: resolveOverlapYieldOnlyToEnqueueableSetting({ argv, env: process.env }).value, requiresLandable: resolveOverlapYieldRequiresLandableSetting({ argv, env: process.env }).value }) };
+  return { candidateRows, openPrRows: filterEnqueueableOverlapRows({ openPrRows, verdicts, localSlug, heldTargets, enabled: resolveOverlapYieldOnlyToEnqueueableSetting({ argv, env: process.env }).value, requiresLandable: resolveOverlapYieldRequiresLandableSetting({ argv, env: process.env }).value }) };
 }
 
 const overlapNetDiffCache = new Map();
@@ -3201,13 +3213,13 @@ export { OPEN_PR_LIST_LIMIT, isDegradedOpenPrListing };
  *  listing is the overlap-yield planner's ONLY source for a same-based/non-draft/changed-file read on an open PR
  *  that is NOT itself `ready-to-merge` (a label-scoped candidate listing never sees it at all — #4308 Data). The
  *  measured cost of widening it is exactly Task 5's "warm and cold caches" number (this PR's own body). */
-export const CONTEXT_LIST_FIELDS = 'number,title,body,labels,statusCheckRollup,headRefName,headRefOid,baseRefName,isDraft,files';
+export const CONTEXT_LIST_FIELDS = 'number,title,body,labels,statusCheckRollup,headRefName,headRefOid,baseRefName,baseRefOid,isDraft,files';
 
 /** #4108 (converge round 2) — the candidate listing's OWN fields, unwidened. Used verbatim when RECONCILE is
  *  off (a bare `/merge`/`/finish`/`/pr` sweep — no repo's context is ever collected that pass, #xc7p3q9 B3), so
  *  that path never pays {@link SWEEP_LIST_FIELDS}' extra connection fields (`files` prices a GraphQL page) for a
  *  widening it has no reuse to spend it on. */
-const CANDIDATE_ONLY_FIELDS = 'number,title,body,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,labels';
+const CANDIDATE_ONLY_FIELDS = 'number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,labels';
 
 /** #4108 — {@link CANDIDATE_ONLY_FIELDS} (the certification inputs {@link CONTEXT_LIST_FIELDS} doesn't need)
  *  UNION'd with {@link CONTEXT_LIST_FIELDS}. `sweepOnce`'s per-repo candidate listing (`listOne`) requests this
@@ -4751,9 +4763,24 @@ const execFileP = execDrainAsync;
 
 // The ordered pool lives in drain-concurrency.mjs; the public export above remains compatible.
 
+/** v2 commits depend on both pinned oids and both ref names; legacy head-only keys never match. */
+function prCommitsCacheIdentity(p) {
+  return [p?.headRefOid, p?.baseRefOid].every(oid => typeof oid === 'string' && /^[0-9a-f]{40}$/.test(oid))
+    && [p?.headRefName, p?.baseRefName].every(ref => typeof ref === 'string' && ref.length > 0)
+    ? JSON.stringify(['v2', p.headRefOid, p.baseRefOid, p.headRefName, p.baseRefName]) : null;
+}
+
+/** Shared with the disk-cache contract test: versioned kind and full identity digest. */
+export function prCommitsCacheKey(repo, p, localSlug = null) {
+  const identity = prCommitsCacheIdentity(p);
+  return { repo: shaCacheRepo(repo, localSlug), num: p.number,
+    sha: identity ? createHash('sha256').update(identity).digest('hex') : null, kind: 'commits-v2' };
+}
+
 /** Manifest bodies can change at the same head SHA; an unknown body/identity must remain retryable. */
 export function prReadCacheIdentity(p) {
-  return p.headRefOid && typeof p.body === 'string' ? JSON.stringify([p.headRefOid, p.body]) : null;
+  const identity = prCommitsCacheIdentity(p);
+  return identity && typeof p.body === 'string' ? JSON.stringify([identity, p.body]) : null;
 }
 
 /**
@@ -5275,7 +5302,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       log: line => process.stderr.write(`${line}\n`) });
     // The visible reason (decline/accept text with the deciding main run id) replaces the bare hold line.
     const shown = { line: guard.reason ?? guard.line };
-    if (guard.hold) return { enqueued: false, kind: 'mq-same-head-failed', reason: shown.line };
+    if (guard.hold) return { enqueued: false, kind: 'mq-same-head-failed', reason: shown.line,
+      cause: guard.cause === 'head-failed' ? 'head-failed' : 'unknown' };
     const result = mergeStrategy.enqueue(c, sha, { ...options,
       // The early queued bypass authorizes bookkeeping only. If membership disappears during the
       // strategy's other checks, require fresh timeline admission immediately before any mutation.
@@ -5343,12 +5371,15 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const fetchFreshPrForRevalidation = async (repo, num, fields = null) => {
     try {
       const { stdout: raw } = await execFileP('gh', ['pr', 'view', String(num), ...repoFlag(repo),
-        ...(fields ? ['--json', fields.join(',')] : ['--json', 'number,title,body,headRefName,headRefOid,baseRefName,state,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,labels,commits'])],
+        ...(fields ? ['--json', fields.join(',')] : ['--json', 'number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,state,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,labels'])],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       const data = JSON.parse(raw || '{}');
       if (!data || (!fields && data.number !== num)) return null;
       // The nudge's partial response has no identity-bound evidence for state updates.
       if (fields) return data;
+      // gh pr view is metadata only. Authorship always comes from complete, identity-bound pages.
+      const authorship = await fetchPrCommits(repo, data);
+      data.commits = authorship.commits;
       const pruned = pruneStuckUnknown(stuckUnknownMarks, { prs: [{ ...data, repo: repo || localSlug, num }] });
       updateStuckUnknown(pruned);
       attachLiveFixClaim(data, { claimKey: repoKeyForSlug(repo ?? localSlug), readClaim: readLiveFixClaim });
@@ -5501,23 +5532,24 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     warn: (e, repo) => process.stderr.write(`  ⚠ ${repo}: default branch unresolved live (class=${classifyChildFailure(e?.stderr)}) — deferring merge/enqueue; retry on the next pass\n`),
   });
   const verifyDefaultBranch = newDefaultBranchReader();
-  // #2417 review — returns `{ commits, degraded }`. `degraded:true` means the gh read THREW (a swallowed transient
-  // failure): the empty `[]` is a fallback, not a confirmed "no commits", so `fetchPrReadsCached` declines to cache
-  // it and re-fetches next `--watch` pass rather than latching an empty read for the head-SHA lifetime. Behaviour
-  // THIS pass is unchanged — the caller still sees `[]` (⇒ isAiGeneratedPr → false → skipped, never merged on
-  // missing data); a genuinely-empty successful read returns `{ commits: [], degraded: false }` and DOES cache.
-  const fetchPrCommits = async (repo, num, headSha = null) => {
-    // #gh-graphql-budget — a PR's commit list is fixed by its head SHA, and the resident daemon starts a FRESH
-    // process every pass (so the in-process `ctxReadCache`/`sweepReadCache` below start empty each time and
-    // re-read every open PR's commits every 60s). Persist a successful read on disk keyed by (repo, PR, head SHA).
-    const cached = readShaCache({ repo: shaCacheRepo(repo, localSlug), num, sha: headSha, kind: 'commits' });
-    if (Array.isArray(cached)) return { commits: cached, degraded: false };
-    try {
-      const { stdout } = await execFileP('gh', ['pr', 'view', String(num), ...repoFlag(repo), '--json', 'commits'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-      const commits = JSON.parse(stdout.trim() || '{}').commits || [];
-      writeShaCache({ repo: shaCacheRepo(repo, localSlug), num, sha: headSha, kind: 'commits', value: commits });
-      return { commits, degraded: false };
-    } catch { return { commits: [], degraded: true }; } // gh threw → degraded → re-fetch next pass
+  // Only complete paged evidence enters either cache. A degraded read is retried next pass.
+  const fetchPrCommits = async (repo, p) => {
+    const identity = prCommitsCacheIdentity(p);
+    const cacheKey = prCommitsCacheKey(repo, p, localSlug);
+    const cached = identity ? readShaCache(cacheKey) : undefined;
+    if (cached?.complete === true && cached.identity === identity && cached.headOid === p.headRefOid
+      && cached.baseOid === p.baseRefOid && Array.isArray(cached.commits)) return { ...cached, degraded: false };
+    const evidence = identity ? await meteredPrCommitsAsync(repo || localSlug, p.number, {
+      headRefOid: p.headRefOid, baseRefOid: p.baseRefOid,
+    }) : { commits: [], complete: false, reason: 'invalid-expected-identity' };
+    if (!evidence.complete) {
+      process.stderr.write(`  commits-degraded #${p.number}: ${evidence.reason}; retry next pass or inspect PR history manually\n`);
+      return { ...evidence, degraded: true };
+    }
+    if (!writeShaCache({ ...cacheKey, value: { ...evidence, identity } })) {
+      process.stderr.write(`  commits-cache-write-failed #${p.number}: complete evidence retained for this pass; retry cache next pass\n`);
+    }
+    return { ...evidence, degraded: false };
   };
 
   // #2683 — the per-PR IDEMPOTENCY probe for the merge-write critical section. Re-reads the PR's CURRENT state
@@ -5559,7 +5591,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       isDegraded: (v) => !!v?.degraded || !!v?.transient, // #2417 review — an error-path or non-head read is NOT cached
       fetchOne: async ({ repo, p }) => {
         const readCommits = shouldReadContextCommits({ onlyPr, scope: fastDrain.scope, isTarget: isFastDrainTarget(repo, p) });
-        const [manifestRes, commitsRes] = await Promise.all([readPrManifest(repo, p.headRefName, p.body, p.number, prHeadSha(p)), readCommits ? fetchPrCommits(repo, p.number, prHeadSha(p)) : { degraded: false }]);
+        const [manifestRes, commitsRes] = await Promise.all([readPrManifest(repo, p.headRefName, p.body, p.number, prHeadSha(p)), readCommits ? fetchPrCommits(repo, p) : { degraded: false }]);
         return shapeOpenPrRead({ manifestRes, commitsRes, includeCommits: readCommits });
       },
     });
@@ -5899,7 +5931,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   process.stderr.write(`policy · drainWorkflowEditHuman=${workflowEditSetting.value} (${workflowEditSetting.source})\n`);
   const workflowReadOptions = (v) => ({ files: v.listedFiles, filesComplete: v.listedFilesComplete,
     listedHeadSha: v.listedHeadSha, workflowEditSetting: workflowEditSetting.value,
-    local: isLocalRepo(v.repo), defaultBranch: defaultBranchOf(v.repo) });
+    local: isLocalRepo(v.repo), defaultBranch: defaultBranchOf(v.repo), pinnedCwd: drainPinnedCwd(v.repo, { isLocalRepo, siblingCloneDir }) });
   // x2e120n — the pass timer starts at sweepOnce entry, including setup. See pass-timings.mjs's header for the full
   // rationale; the short version: attach `result.timings` + print one unconditional stderr summary line so
   // "why is a pass slow" has a real breakdown instead of a single opaque `ms`.
@@ -6218,7 +6250,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     shaOf: ({ p }) => prReadCacheIdentity(p),
     isDegraded: (v) => !!v?.degraded || !!v?.transient, // #2417 review — an error-path or non-head read is NOT cached
     fetchOne: async ({ repo, p }) => {
-      const [commitsRes, manifestRes] = await Promise.all([fetchPrCommits(repo, p.number, prHeadSha(p)), readPrManifest(repo, p.headRefName, p.body, p.number, prHeadSha(p))]);
+      const [commitsRes, manifestRes] = await Promise.all([fetchPrCommits(repo, p), readPrManifest(repo, p.headRefName, p.body, p.number, prHeadSha(p))]);
       return shapeOpenPrRead({ manifestRes, commitsRes });
     },
   }));
@@ -6272,7 +6304,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   }));
   if (!DRY_RUN) {
     try {
-      const sendBacks = sendBackBlockedGates({ prsByRepo, verdicts, requiredChecksOf: queueRequiredChecksOf, localSlug,
+      const sendBacks = sendBackBlockedGates({ prsByRepo, verdicts, requiredChecksOf: queueRequiredChecksOf, localSlug, defaultBranchOf,
         cwdOf: repo => isLocalRepo(repo) ? undefined : siblingCloneDir(repo),
         ledgerPath: join(dirname(refreshedStatePath()), 'drain-gate-send-backs.json') });
       for (const outcome of sendBacks) process.stderr.write(`  ${repoTag(outcome.repo)}${outcome.num} required-check send-back: ${outcome.sent ? 'review:changes' : 'skipped'}${outcome.reason ? `; ${outcome.reason}` : ''}\n`);
@@ -7354,9 +7386,11 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     lastDrainOrderLog = sig;
     process.stderr.write(`${lines.join('\n')}\n`);
   };
-  const overlapRows0 = buildOverlapRows({ candidates: verdicts, verdicts, openPrContext, mergedPrKeys: new Set(), localSlug, requiredCheck: REQUIRED });
+  const overlapHeldTargets = new Set();
+  const overlapRows0 = buildOverlapRows({ candidates: verdicts, verdicts, openPrContext, mergedPrKeys: new Set(), localSlug, requiredCheck: REQUIRED, heldTargets: overlapHeldTargets });
   const overlapNet0 = refineOverlapRowsToNetDiff({ ...overlapRows0, localSlug, readFiles: readOverlapNetDiff });
   const overlapCtx0 = computeOverlapContext({ candidateRows: overlapNet0.candidateRows, openPrRows: overlapNet0.openPrRows, overrides: overlapYieldOverrides });
+  let previousOverlapContext = overlapCtx0;
   logOverlapYields(overlapCtx0);
   const preparedPass = planDrainPass({
     verdicts,
@@ -7386,9 +7420,20 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     // (openPrContext.prsByRepo is a pass-START snapshot and would otherwise still show a landed PR as open —
     // the same staleness #3004 documents elsewhere in this cascade).
     const mergedPrKeys = new Set(merged.map((m) => overlapRowKey({ repo: m.repo || localSlug, number: m.num })));
-    const rows = buildOverlapRows({ candidates: cands, verdicts, openPrContext, mergedPrKeys, localSlug, requiredCheck: REQUIRED });
+    const rows = buildOverlapRows({ candidates: cands, verdicts, openPrContext, mergedPrKeys, localSlug, requiredCheck: REQUIRED, heldTargets: overlapHeldTargets });
     const netRows = refineOverlapRowsToNetDiff({ ...rows, localSlug, readFiles: readOverlapNetDiff });
     const octx = computeOverlapContext({ candidateRows: netRows.candidateRows, openPrRows: netRows.openPrRows, overrides: overlapYieldOverrides });
+    // Log actual waiter relief after filtering, so a disabled landable policy or a
+    // mismatched listed head cannot claim a release. Each old wait disappears once.
+    for (const [key, wait] of previousOverlapContext.waits) {
+      const target = overlapRows0.openPrRows.find(row => row.number === wait.yieldTo && row.repo === wait.repo);
+      if (target && overlapHeldTargets.has(`${overlapRowKey(target)}@${target.headSha}`)
+        && netRows.candidateRows.some(row => overlapRowKey(row) === key)
+        && octx.waits.get(key)?.yieldTo !== wait.yieldTo) {
+        process.stderr.write(`overlap-yield released: ${key} no longer yields to #${wait.yieldTo} (mq-same-head-failed head-failed at ${target.headSha.slice(0, 12)})\n`);
+      }
+    }
+    previousOverlapContext = octx;
     logOverlapYields(octx);
     const p = planLabelDrain(cands, { landedThisPass, provenOnMain, coupleIncomplete, extraOpenItems: orderExtraOpenItems, ...contextProofFields(openPrContext), strictAbsentHashDependencies: onlyPr != null, isWeRepo: isLocalRepo, overlapContext: octx.waits, overlapSkips: octx.skips, overlapLocalSlug: localSlug, readyOrder: readyOrderCtx() });
     logDrainOrder(p);
@@ -7635,6 +7680,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     const sameCand = (a, b) => a.num === b.num && a.repo === b.repo;
     let staleLandedOpenItems = [];
     for (;;) {
+      const sizeAtIterationStart = overlapHeldTargets.size;
+      const outcomesAtIterationStart = enqueueOutcomes.length;
       // #3004 — RE-DERIVE the negative counter-evidence immediately before every re-plan, from `verdicts`' carriers
       // against the pass-start open-ref snapshot MINUS the refs actually merged so far. This is the only wiring
       // that reaches a live plan: `planDrainPass`'s plan is consumed by the DRY-RUN report, while the live cascade
@@ -7970,7 +8017,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             try { asyncShadow?.recordActual({ repo: c.repo || localSlug, num: c.num, headSha: traceHeadSha }); } catch { /* timing only */ }
           }
           if (landLock.result?.enqueued === false) {
-            recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: landLock.result.kind || 'batching-deferred', reason: landLock.result.reason, healthSmell: !!landLock.result.healthSmell });
+            recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: landLock.result.kind || 'batching-deferred', reason: landLock.result.reason, cause: landLock.result.cause, headSha: traceHeadSha, healthSmell: !!landLock.result.healthSmell });
             if (!AS_JSON) process.stderr.write(`  ⚠ ${repoTag(c.repo)}${c.num} not enqueued: ${landLock.result.kind || 'batching-deferred'}: ${landLock.result.reason || 'admission deferred'} — retried next pass\n`);
           }
           if (mergeStrategy.enqueues(c.repo)) { const cc = remaining.find((x) => sameCand(x, c)); if (cc) cc.decision = 'skip'; continue; } // xtpxusq — queued, not merged: keeps blocking dependents until GitHub merges it
@@ -8035,7 +8082,13 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       }
         },
       });
-      if (!progressed) break; // every ready candidate failed → stop (dependents stay deferred)
+      // Only outcomes recorded this iteration may grant pass-local relief. Held
+      // candidates are already skip, so each key is learned at most once (at most 2N iterations).
+      for (const outcome of enqueueOutcomes.slice(outcomesAtIterationStart)) {
+        const key = confirmedHeldTargetKey(outcome, localSlug);
+        if (key) overlapHeldTargets.add(key);
+      }
+      if (!progressed && overlapHeldTargets.size === sizeAtIterationStart) break; // no new relief; dependents stay deferred
     }
     // required-workflows refusal (ruleset 24930207): one refresh, then await fresh workflow runs.
     if (requiredWorkflowsRefusals.length) {

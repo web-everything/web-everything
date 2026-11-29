@@ -55,8 +55,13 @@ const jobSetupRuns = {
 };
 const fullTestReceipt = 'echo "All assigned tests ran without quarantine exclusions"';
 // Independently pin the invocation and receipt producer; never accept arbitrary new workflow shell text.
-const fullTestInvocation = command => `test_args=(${command})
-"\${test_args[@]}"
+const fullTestInvocation = (command, shardDiagnostics = false) => `test_args=(${command})
+${shardDiagnostics ? `rc=0
+"\${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-\${{ matrix.shard }}.log" || rc=$?
+if [ "$rc" -ne 0 ]; then
+node scripts/ci/shard-failure-summary.mjs --shard=\${{ matrix.shard }} "$RUNNER_TEMP/shard-\${{ matrix.shard }}.log" || true
+exit "$rc"
+fi` : '"${test_args[@]}"'}
 case " \${test_args[*]} " in
 *" --exclude"*|*" --quarantined"*) ;;
 *) echo "full=true" >> "\${GITHUB_OUTPUT:-/dev/null}" ;;
@@ -71,20 +76,22 @@ const mirroredRuns = {
   'test-shard': [
     "echo \"Card-only change; no unit tests required by the changes classifier.\"",
     `
+set -o pipefail
 list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=\${{ matrix.shard }}/9) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
 [ -n "$list" ] || { echo "::error::shard-assign returned an empty file list"; exit 1; }
 files=()
 while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
 echo "unit shard \${{ matrix.shard }}/9: \${#files[@]} files"
-${fullTestInvocation('npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)')}
+${fullTestInvocation('npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)', true)}
 `,
     `
+set -o pipefail
 list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=nocov --shard=1/1) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
 [ -n "$list" ] || { echo "::error::shard-assign returned an empty file list"; exit 1; }
 files=()
 while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
 echo "unit no-coverage group: \${#files[@]} files"
-${fullTestInvocation('npm run test:unit -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)')}
+${fullTestInvocation('npm run test:unit -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)', true)}
 `,
     // Non-failing measurement step (index 3): nproc, memory.peak, wall time. Never gates a shard.
     `
@@ -124,7 +131,7 @@ printf '{"nproc":%s,"memory.peak":"%s","wall_seconds":%s}\\n' "$cpu_count" "$mem
   'coverage-merge': [
     `
 if [ "\${{ needs.test-shard.result }}" != "success" ]; then
-echo "::error::Unit shards did not succeed; refusing incomplete coverage."
+echo "::error::Unit shards did not succeed; refusing incomplete coverage. See the shard annotations for diagnostics."
 exit 1
 fi
 `,
@@ -184,7 +191,7 @@ echo "Card-only PR or merge-queue reuse (CI-MAIN-REUSE-MQ): unit shards and cove
 exit 0
 fi
 if [ "\${{ needs.test-shard.result }}" != "success" ]; then
-echo "::error::Unit shards did not succeed."
+echo "::error::Unit shards did not succeed. See the shard annotations for diagnostics."
 exit 1
 fi
 if [ "\${{ needs.coverage-merge.result }}" != "success" ]; then

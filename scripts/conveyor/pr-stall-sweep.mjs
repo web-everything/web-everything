@@ -11,6 +11,8 @@
  *   `pass`, `would-do`, `would-skip`, `operator`, `intent`, `did`, `error`, and identity-bound `operator-reset`.
  */
 import fs, { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { types } from 'node:util';
+import { own, asText, optText, isoDate, denseArray, plainCopy, label, errText } from '../lib/strict-read.mjs';
 import { runGhSync } from '../lib/gh-throttle.mjs';
 import { homedir, hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -30,7 +32,159 @@ import { classifyStall, JUDGED_STATES, CLASSIFY_DEFAULTS, CLASSIFY_VALID } from 
 import { resolveStallSweepSettings, STALL_SWEEP_DIR_ENV } from './pr-stall-settings.mjs';
 export { resolveStallSweepSettings, STALL_SWEEP_MODES, STALL_SWEEP_MODE_ENV, STALL_SWEEP_DIR_ENV, STALL_SWEEP_DEFAULTS } from './pr-stall-settings.mjs';
 const STALE_RUN_MS = 120 * 60_000;
-const msg = (e) => String(e?.message ?? e).split('\n')[0].slice(0, 200);
+const msg = errText;
+const objectRow = p => p !== null && typeof p === 'object' && !Array.isArray(p);
+const positive = v => Number.isSafeInteger(v) && v > 0;
+const text = (v, max = 262_144, empty = true) => asText(v, { max, empty }).ok;
+const shaValid = v => typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v);
+
+/** Only copied JSON-domain data enters field validation or downstream assessment. */
+function describeCopiedPr(p) {
+  const failures = new Map();
+  const check = (field, value, valid) => {
+    if (!valid && !failures.has(field)) failures.set(field, value == null ? 'missing' : 'invalid');
+  };
+  check('repo', p.repo, text(p.repo, 256, false));
+  check('number', p.number, positive(p.number));
+  check('headRefOid', p.headRefOid, shaValid(p.headRefOid));
+  for (const field of ['updatedAt', 'createdAt', 'headCommittedAt']) check(field, p[field], isoDate(p[field]).ok);
+  check('body', p.body, text(p.body));
+  check('isDraft', p.isDraft, typeof p.isDraft === 'boolean');
+  check('state', p.state, text(p.state, 256, false));
+  for (const field of ['title', 'url']) if (Object.hasOwn(p, field)) check(field, p[field], text(p[field]));
+  if (Object.hasOwn(p, 'headSha')) check('headSha', p.headSha, shaValid(p.headSha));
+  const entries = (field, validate) => {
+    const a = denseArray(p[field]); check(field, p[field], a.ok);
+    if (a.ok) for (let i = 0; i < a.value.length; i++) validate(a.value[i], `${field}[${i}]`);
+  };
+  entries('statusCheckRollup', (c, field) => {
+    if (!objectRow(c)) { check(field, c, false); return; }
+    const name = c.name ?? c.context;
+    check(field, name, text(name, 256));
+    const states = [c.status, c.conclusion, c.state];
+    const valid = states.every(v => optText(v, { max: 256 }).ok) && states.some(v => typeof v === 'string' && v !== '');
+    check(field, states.find(v => v != null), valid);
+    if (typeof c.status === 'string' && c.status.toUpperCase() === 'COMPLETED') check(`${field}.conclusion`, c.conclusion, text(c.conclusion, 256));
+    for (const key of ['completedAt', 'createdAt', 'startedAt']) if (c[key] != null) check(`${field}.${key}`, c[key], isoDate(c[key]).ok);
+  });
+  entries('labels', (l, field) => {
+    const value = typeof l === 'string' ? l : objectRow(l) ? l.name : undefined;
+    check(field, objectRow(l) ? value : l, text(value));
+  });
+  entries('labelEvents', (e, field) => {
+    if (!objectRow(e)) { check(field, e, false); return; }
+    check(`${field}.label`, e.label, text(e.label)); check(`${field}.at`, e.at, isoDate(e.at).ok);
+  });
+  entries('comments', (c, field) => {
+    if (!objectRow(c)) { check(field, c, false); return; }
+    const login = objectRow(c.author) ? c.author.login : undefined;
+    check(`${field}.author.login`, login, text(login));
+    check(`${field}.body`, c.body, text(c.body)); check(`${field}.createdAt`, c.createdAt, isoDate(c.createdAt).ok);
+    for (const key of ['id', 'databaseId']) if (Object.hasOwn(c, key)) check(`${field}.${key}`, c[key], typeof c[key] === 'string' || Number.isSafeInteger(c[key]));
+    if (Object.hasOwn(c, 'url')) check(`${field}.url`, c.url, text(c.url));
+    if (Object.hasOwn(c, 'user')) check(`${field}.user`, c.user, c.user === null || objectRow(c.user) && text(c.user.login, 256, false));
+  });
+  return [...failures].map(([field, reason]) => ({ field, reason }));
+}
+export function describeUnreadablePr(raw) {
+  const copy = plainCopy(raw);
+  if (!copy.ok) return [{ field: '$', reason: copy.reason }];
+  return objectRow(copy.value) ? describeCopiedPr(copy.value) : [{ field: '$', reason: 'not an object' }];
+}
+
+/** Keep the inherited per-row diagnostics, without letting rejected rows prove completeness. */
+function copySweepPrs(value) {
+  const list = denseArray(value);
+  const rows = [], errors = [];
+  if (!list.ok) errors.push(`sweep: pr list unreadable (${list.reason})`);
+  else for (let i = 0; i < list.value.length; i++) {
+    const copy = plainCopy(list.value[i]);
+    if (!copy.ok) { errors.push(`sweep row ${i}: ${copy.reason}`); continue; }
+    const p = copy.value;
+    if (!objectRow(p)) { errors.push(`sweep row ${i}: not an object`); continue; }
+    const issues = describeCopiedPr(p);
+    if (issues.length) errors.push(`sweep ${label(p.repo)}#${label(p.number)}: unreadable PR evidence (${issues.map(({ field, reason }) => `${field}: ${reason}`).join('; ')})`);
+    else rows.push(p);
+  }
+  return { ok: true, value: rows, errors };
+}
+
+/** The only non-JSON envelope value is this explicitly allowed callback. Never invoke accessors. */
+function copySweepHoldOptions(value) {
+  const invalid = reason => ({ ok: false, reason });
+  if (types.isProxy(value) || !objectRow(value)) return invalid('not a plain object');
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== null && proto !== Object.prototype) return invalid('not a plain object');
+    const keys = Reflect.ownKeys(value);
+    if (keys.length > 1) return invalid('unknown keys');
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const copied = Object.create(null);
+    for (const key of keys) {
+      if (key !== 'cardReadable') return invalid('unknown key');
+      const descriptor = descriptors[key];
+      if (!Object.hasOwn(descriptor, 'value')) return invalid('accessor property');
+      const callback = descriptor.value;
+      if (typeof callback !== 'function') return invalid('cardReadable: not a function');
+      copied.cardReadable = callback;
+    }
+    return { ok: true, value: copied };
+  } catch { return invalid('unreadable properties'); }
+}
+
+const repoValid = value => typeof value === 'string' && value.length <= 200
+  && /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9_.-]+$/.test(value)
+  && !['.', '..'].includes(value.split('/')[1]);
+const envelopeField = (required, validate, copy = plainCopy, defaultValue) => Object.freeze({ required, validate, copy, defaultValue });
+const envelopeArray = validate => value => {
+  const array = denseArray(value);
+  return !array.ok ? array.reason : array.value.every(validate) ? null : 'invalid';
+};
+/** Completeness/liveness must be supplied. Only repository selection can mean an absent empty array. */
+export const SWEEP_ENVELOPE_FIELDS = Object.freeze({
+  now: envelopeField(true, v => typeof v === 'number' && Number.isFinite(v) && Number.isFinite(new Date(v).getTime()) ? null : 'invalid'),
+  repos: envelopeField(false, envelopeArray(repoValid), plainCopy, () => []),
+  liveJobs: envelopeField(true, envelopeArray(j => objectRow(j) && text(j.kind, 256, false) && text(j.source, 256, false)
+    && positive(j.pr) && Object.hasOwn(j, 'repo') && (j.repo === null || text(j.repo, 256, false))
+    && (!Object.hasOwn(j, 'startedAt') || typeof j.startedAt === 'number' && Number.isFinite(j.startedAt)))),
+  drainSkips: envelopeField(true, envelopeArray(j => objectRow(j) && positive(j.num) && Object.hasOwn(j, 'repo')
+    && (j.repo === null || text(j.repo, 256, false)) && text(j.kind, 256, false) && text(j.reason))),
+  unreadable: envelopeField(true, envelopeArray(v => text(v, 200, false))),
+  stalledAfterMinutes: envelopeField(false, v => typeof v === 'number' && Number.isFinite(v) && v > 0 ? null : 'invalid'),
+  stalledAfterSource: envelopeField(false, v => text(v, 256, false) ? null : 'invalid'),
+  holdOptions: envelopeField(false, () => null, copySweepHoldOptions),
+  standDownLapse: envelopeField(false, v => v === 'on' || v === 'off' ? null : 'invalid'),
+  prs: envelopeField(true, () => null, copySweepPrs),
+});
+
+/** Read only known own data descriptors, once, before assessment. Missing evidence never proves emptiness. */
+export function readSweepSnapshot(raw) {
+  const fatal = reason => ({ fatal: `snapshot unreadable (${reason})`, rows: [], errors: [] });
+  if (raw === null || raw === undefined) return fatal('now: missing');
+  if (typeof raw !== 'object') return fatal(`now: not an object (${typeof raw})`);
+  if (types.isProxy(raw)) return fatal('now: proxy not allowed');
+  if (!objectRow(raw)) return fatal('not an object');
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== null && proto !== Object.prototype) return fatal('not a plain object');
+  const env = Object.create(null);
+  let rows = [], errors = [];
+  for (const [field, rule] of Object.entries(SWEEP_ENVELOPE_FIELDS)) {
+    const descriptor = Object.getOwnPropertyDescriptor(raw, field);
+    if (descriptor === undefined) {
+      if (rule.required) return fatal(`${field}: missing`);
+      if (rule.defaultValue) env[field] = rule.defaultValue();
+      continue;
+    }
+    if (!Object.hasOwn(descriptor, 'value')) return fatal(`${field}: accessor property`);
+    const copied = rule.copy(descriptor.value);
+    if (!copied.ok) return fatal(`${field}: ${copied.reason}`);
+    const reason = rule.validate(copied.value);
+    if (reason) return fatal(`${field}: ${reason}`);
+    if (field === 'prs') { rows = copied.value; errors = copied.errors; }
+    else env[field] = copied.value;
+  }
+  return { fatal: null, env, rows, errors };
+}
 
 /** Only ESRCH proves absence; unexpected probe failures leave ownership unknown. */
 export function pendingOwnerPidAlive(pid, kill = (p, s) => process.kill(p, s)) {
@@ -81,16 +235,26 @@ const wellFormed = (r) => !!r && typeof r === 'object' && !Array.isArray(r) && t
   && (!['would-do', 'intent', 'did'].includes(r.phase) || (prHeadValid(r.prHead)
     && typeof r.key === 'string' && r.key.startsWith(`${r.prHead}:`) && typeof r.action === 'string' && r.action !== ''));
 /** EVERY audit record (all months: the per-head cap and once-per-head asks are lifetime rules). `complete:false` when a
- *  file or line cannot be read: the caller then plans nothing. @returns {{records:object[], complete:boolean}} */
+ *  file or line cannot be read: the caller then plans nothing. @returns {{records:object[], complete:boolean, issues:string[]}} */
 export function readAuditHistory(dir) {
-  const records = []; let complete = true; let names = [];
-  try { names = readdirSync(dir).filter((n) => /^\d{4}-\d{2}\.jsonl$/.test(n)).sort(); } catch (e) { if (e?.code !== 'ENOENT') complete = false; }
+  const records = []; const issues = []; let complete = true; let names = []; let omitted = 0;
+  const issue = text => { complete = false; if (issues.length < 20) issues.push(text); else omitted++; };
+  try { names = readdirSync(dir).filter((n) => /^\d{4}-\d{2}\.jsonl$/.test(n)).sort(); }
+  catch (e) { if (e?.code !== 'ENOENT') issue('audit directory: unreadable listing'); }
   for (const n of names) {
     let text = '';
-    try { text = readFileSync(join(dir, n), 'utf8'); } catch { complete = false; continue; }
-    for (const l of text.split('\n').filter((x) => x.trim())) { try { const r = JSON.parse(l); if (wellFormed(r)) records.push(r); else complete = false; } catch { complete = false; } }
+    try { text = readFileSync(join(dir, n), 'utf8'); } catch { issue(`${n}: unreadable audit file`); continue; }
+    for (const [index, line] of text.split('\n').entries()) {
+      if (!line.trim()) continue;
+      let r;
+      try { r = JSON.parse(line); } catch { issue(`${n}:${index + 1}: invalid JSON`); continue; }
+      try {
+        if (wellFormed(r)) records.push(r); else issue(`${n}:${index + 1}: invalid audit record`);
+      } catch { issue(`${n}:${index + 1}: invalid audit record`); }
+    }
   }
-  return { records, complete };
+  if (omitted) issues.push(`${omitted} additional corrupt rows; inspect full audit`);
+  return { records, complete, issues };
 }
 export function appendAudit(dir, now, records) {
   if (!records.length) return;
@@ -222,26 +386,22 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
   const failed = (e, context = 'audit log') => {
     // Preflight failures must not write outside the lock or retry an unwritable audit.
     base.errors.push(`${context}: ${msg(e)}`);
-    return { ...base, state: { lastRunAt: now }, items, act: [], held: [], incomplete: true, records: [] };
+    return { ...base, errors: base.errors.slice(0, 5), errorsTotal: base.errors.length, state: { lastRunAt: now }, items, act: [], held: [], incomplete: true, records: [] };
   };
   let raw;
   try { raw = await (read ?? createPrSweepReader({ run: strictGh(gh), readText: strictDrainText() }))({}); }
   catch (e) { return failed(e, 'sweep'); }
+  const shape = readSweepSnapshot(raw);
+  if (shape.fatal) return failed(new Error(shape.fatal), 'sweep');
+  base.errors.push(...shape.errors);
+  let readFailed = shape.errors.length > 0;
+  // Decide readFailed BEFORE filtering: an empty filtered list never proves completeness.
+  raw = { ...shape.env, prs: shape.rows };
   const report = assessPrSweep(raw);
   const prs = new Map(raw.prs.map((p) => [`${p.repo}#${p.number}`, p]));
   const files = readFiles ?? ghFiles(gh);
   const breaks = readConfirmedBreaks({ env }); // {value, source}: the red-team break-class mapping the judge uses
   const judgeCfg = resolveRoundJudgeMode({ env, log: () => {} }); // `rounds.judge.maxGrants`, the judge's own ceiling
-  // Every fetched PR, stalled or not, must carry the evidence the assessment reads: one that does not = incomplete read.
-  const readable = (p) => !!p && typeof p.repo === 'string' && Number.isSafeInteger(p.number) && p.number > 0 && typeof p.headRefOid === 'string'
-    && /^[0-9a-f]{40}$/i.test(p.headRefOid) && Number.isFinite(Date.parse(p.updatedAt)) && Number.isFinite(Date.parse(p.createdAt)) && Number.isFinite(Date.parse(p.headCommittedAt)) && typeof p.body === 'string' && typeof p.isDraft === 'boolean'
-    // A check needs a name and a status or conclusion (CheckRun) / state (StatusContext), as pr-sweep-core reads them.
-    && Array.isArray(p.statusCheckRollup) && p.statusCheckRollup.every((c) => typeof (c?.name ?? c?.context) === 'string' && [c?.status, c?.conclusion, c?.state].some((x) => typeof x === 'string' && x) && (String(c?.status).toUpperCase() !== 'COMPLETED' || typeof c.conclusion === 'string'))
-    && Array.isArray(p.labels) && p.labels.every((l) => typeof (typeof l === 'string' ? l : l?.name) === 'string')
-    && Array.isArray(p.labelEvents) && p.labelEvents.every((e) => typeof e?.label === 'string' && Number.isFinite(Date.parse(e.at)))
-    // Each comment as the reader normalises it (a missing GitHub body becomes '' there, in pr-sweep-io).
-    && Array.isArray(p.comments) && p.comments.every((c) => typeof c?.author?.login === 'string' && typeof c.body === 'string' && Number.isFinite(Date.parse(c.createdAt)));
-  let readFailed = !Array.isArray(raw.prs) || !raw.prs.every(readable);
   const pending = [];
   async function pendingEvidence(row, head) {
     let status; let ownerAlive = null;
@@ -313,7 +473,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
       }
     }
     const context = { row, head, verdict, triggerMismatch, files: list, card: null, settings: classifierSettings(cfg) };
-    const metadata = { repo: row.repo, pr: row.number, head, prHead: `${row.repo}#${row.number}@${head.toLowerCase()}`, state: row.waitingOn, title: String(row.title ?? '').slice(0, 120), verdict: verdict?.verdict ?? null };
+    const metadata = { repo: row.repo, pr: row.number, head, prHead: `${row.repo}#${row.number}@${head.toLowerCase()}`, state: row.waitingOn, title: label(row.title ?? '', 120), verdict: verdict?.verdict ?? null };
     if (fileListFailure) {
       items.push({ ...metadata, lane: 'operator', action: 'ruling-needed', key: `${metadata.prHead}:file-list-over-cap`,
         reason: 'file-list-over-cap: complete file evidence unavailable; operator must inspect the full PR diff', fileList: fileListFailure });
@@ -348,14 +508,29 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
   finally { if (locked) { try { unlinkSync(lock); } catch (e) { failed(e); } } }
   async function commit() {
   // Fail closed: an unreadable PR, file list or audit history means NO action this pass.
-  const { records: history, complete: historyOk } = readAuditHistory(outDir);
-  for (const { context, metadata, status, ownerAlive } of pending) {
+  const { records: history, complete: historyOk, issues } = readAuditHistory(outDir);
+  const suppressed = [];
+  if (historyOk) for (const { context, metadata, status, ownerAlive } of pending) {
     const restarts = spending(afterRestartResets(history)).filter(h => h.prHead === metadata.prHead && h.action === 'restart-red-team');
     const latest = restarts.length ? restarts.reduce((latest, h) => Math.max(latest, Date.parse(h.ts)), -Infinity) : null;
     const c = classifyStall({ ...context, redTeam: { now, ageMinutes: context.row.ageMinutes, status, ownerAlive,
       restarts: restarts.length, minutesSinceLastRestart: latest === null ? null : (now - latest) / 60_000 } });
     if (c?.reason?.startsWith('fail-closed: classifier error')) readFailed = true;
     if (c) items.push({ ...c, ...metadata });
+  }
+  if (!historyOk) {
+    for (const pr of raw.prs) {
+      const head = pr.headRefOid.toLowerCase(); const prHead = `${pr.repo}#${pr.number}@${head}`;
+      const replaced = items.filter(i => i.lane === 'operator' && i.prHead === prHead);
+      suppressed.push(...replaced);
+      for (let i = items.length - 1; i >= 0; i--) if (items[i].lane === 'operator' && items[i].prHead === prHead) items.splice(i, 1);
+      items.push({ repo: pr.repo, pr: pr.number, head, prHead, title: pr.title, lane: 'operator',
+        action: 'repair-audit-history', state: 'audit-history-incomplete', key: `${prHead}:audit-history-incomplete`,
+        reason: 'audit history incomplete; operator must repair, preserve counts, rerun', replaced: replaced.map(i => i.key),
+        evidence: [...issues.slice(0, 3), ...replaced.map(i => `replaced ${i.key}: ${i.reason}`)] });
+    }
+    const safeDir = String(outDir).replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+    base.errors.push(`audit history incomplete: ${issues.join('; ')}; operator must inspect and repair the audit in ${safeDir}, preserving all lifetime action records, then rerun the sweep`);
   }
   let incomplete = raw.unreadable.length > 0 || readFailed || !historyOk;
   const plan = incomplete ? { act: [], held: [] } : planStallActions(items, { history, now, limits: cfg });
@@ -382,11 +557,11 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
   const records = [
     { ts, phase: 'pass', mode: cfg.mode, stalled: items.length, incomplete, historyOk, readFailed, settings: { value: cfg, sources: s.sources },
       // Policies owned by other features' readers, logged with value and source on every pass.
-      inputs: { stalledAfterMinutes: { value: report.stalledAfterMinutes, source: raw.stalledAfterSource ?? stalledAfterSource(env) }, confirmedBreaks: breaks, judgeMaxGrants: { value: judgeCfg.maxGrants, line: judgeCfg.line } }, unreadable: raw.unreadable.slice(0, 5), errors: base.errors.slice(0, 5),
+      inputs: { stalledAfterMinutes: { value: report.stalledAfterMinutes, source: raw.stalledAfterSource ?? stalledAfterSource(env) }, confirmedBreaks: breaks, judgeMaxGrants: { value: judgeCfg.maxGrants, line: judgeCfg.line } }, unreadable: raw.unreadable.slice(0, 5), errorsTotal: base.errors.length, errors: base.errors.slice(0, 5),
       lanes: Object.fromEntries(['system', 'policy', 'operator'].map((l) => [l, items.filter((i) => i.lane === l).length])) },
     ...plan.act.filter(i => !live(i)).map((i) => ({ ts, phase: 'would-do', mode: cfg.mode, ...note, ...i })),
     ...plan.held.map((i) => ({ ts, phase: 'would-skip', mode: cfg.mode, ...i })).filter(fresh),
-    ...items.filter((i) => i.lane === 'operator' && (!incomplete || i.fileList?.state === 'file-list-over-cap'))
+    ...[...items, ...suppressed].filter((i) => i.lane === 'operator' && (!incomplete || i.fileList?.state === 'file-list-over-cap' || i.action === 'repair-audit-history'))
       .map((i) => ({ ts, phase: 'operator', mode: cfg.mode, ...i })).filter(fresh),
   ];
   // An action that is not durably recorded would escape the rate limits next pass: an unwritten log plans nothing.
@@ -411,7 +586,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
       if (readFailed || base.errors.length) {
         incomplete = true;
         record({ ...i, ts, phase: 'would-skip', held: 'red-team status changed or liveness unreadable; operator must inspect' });
-        record({ ...records[0], incomplete: true, readFailed: true, errors: base.errors.slice(0, 5) });
+        record({ ...records[0], incomplete: true, readFailed: true, errorsTotal: base.errors.length, errors: base.errors.slice(0, 5) });
         break;
       }
       if (JSON.stringify(entry?.status) !== assessed?.statusSnapshot) {
@@ -429,7 +604,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
         incomplete = true;
         if (!base.errors.length) base.errors.push(`head ${i.repo}#${i.pr}: unreadable`);
         record({ ...i, ts, phase: 'would-skip', held: 'PR head unreadable; operator must inspect' });
-        record({ ...records[0], incomplete: true, readFailed: true, errors: base.errors.slice(0, 5) });
+        record({ ...records[0], incomplete: true, readFailed: true, errorsTotal: base.errors.length, errors: base.errors.slice(0, 5) });
         break; // An unreadable head stops the pass.
       }
       if (head !== i.head) {
@@ -474,6 +649,6 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
     }
   }
   for (const r of records.filter((x) => x.phase === 'would-do')) log(`pr-stall-sweep (${cfg.mode}) would ${r.action} ${r.prHead} [${r.lane}]: ${r.reason}`);
-  return { ...base, state: { lastRunAt: now }, items, act: plan.act, held: plan.held, incomplete, records };
+  return { ...base, errorsTotal: base.errors.length, state: { lastRunAt: now }, items, act: plan.act, held: plan.held, incomplete, records };
   }
 }

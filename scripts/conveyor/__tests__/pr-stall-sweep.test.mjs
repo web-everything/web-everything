@@ -2,13 +2,16 @@
  * @description Slice 2 of the automatic PR stall sweep: settings + kill switch, the shadow pass and its audit log, the
  *   rate limits, and the hard rule that shadow mode makes ZERO GitHub writes.
  */
+import * as sweepModule from '../pr-stall-sweep.mjs';
+import * as redTeamPolicy from '../../lib/red-team-gate.mjs';
+import * as roundJudgePolicy from '../round-judge-shadow.mjs';
 import { AUTOMATION_LOGINS } from '../../lib/marker-authorship.mjs';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { resolveStallSweepSettings, runStallSweep, planStallActions, stallSweepDir, strictGh, strictDrainText, STALL_SWEEP_DEFAULTS } from '../pr-stall-sweep.mjs';
+import { readAuditHistory, resolveStallSweepSettings, runStallSweep, planStallActions, stallSweepDir, strictGh, strictDrainText, STALL_SWEEP_DEFAULTS } from '../pr-stall-sweep.mjs';
 import { resetCascadeLogForTest } from '../../lib/policy-cascade.mjs';
 import { judgeRound } from '../../lib/round-judge.mjs';
 import { createPrSweepReader } from '../../operations/pr-sweep-io.mjs';
@@ -63,6 +66,10 @@ function fakeGh({ prs = PRS, truncated = false, fileCount = 1, changedFiles = tr
       const page = Number(new URLSearchParams(args.at(-1).split('?')[1]).get('page'));
       const start = (page - 1) * 100;
       return JSON.stringify(Array.from({ length: Math.max(0, Math.min(100, fileCount - start)) }, (_, i) => ({ filename: `scripts/file-${start + i}.mjs` })));
+    }
+    if (args[0] === 'api' && /\/git\/commits\//.test(args[1])) {
+      const pr = prs.find(p => p.commitOid && args[1].endsWith(p.headRefOid)) ?? prs.find(p => args[1].endsWith(p.headRefOid));
+      return JSON.stringify({ sha: pr?.commitOid ?? pr?.headRefOid, committer: { date: old } });
     }
     if (args[0] === 'api') return JSON.stringify([[]]);
     throw new Error(`unexpected gh ${args.join(' ')}`);
@@ -313,7 +320,7 @@ describe('the shadow pass', () => {
       const p = String(args.at(-1));
       if (bad.events && /\/events\?/.test(p)) return JSON.stringify(bad.events);
       if (bad.comments && /\/comments\?/.test(p)) return JSON.stringify(bad.comments);
-      if (bad.commits && args.includes('commits')) return JSON.stringify({ commits: bad.commits });
+      if (bad.commits && (args.includes('commits') || args[0] === 'api' && /\/git\/commits\//.test(args[1]))) return JSON.stringify({ commits: bad.commits });
       return gh(bin, args, o);
     };
     const out = await runStallSweep({ now: NOW, env: {}, settings: shadow(), gh: wrapped, read: reader(strictGh(wrapped)), dir: auditDir(), log: () => {} });
@@ -629,7 +636,7 @@ describe('pending red-team watchdog in the shadow sweep', () => {
     const prs = [pendingPr({ updatedAt: pendingAt, createdAt: pendingAt })];
     const { gh } = fakeGh({ prs });
     const read = vi.fn(input => ({ ...reader(gh)(input),
-      liveJobs: [{ repo: REPO, pr: 11, kind: 'red-team' }] }));
+      liveJobs: [{ repo: REPO, pr: 11, kind: 'red-team', source: 'fixture' }] }));
     const { out, readRedTeamStatus, probe } = await sweep({ prs, read });
     expect(read).toHaveBeenCalledOnce();
     expect(assessPrSweep(read.mock.results[0].value).prs).toMatchObject([
@@ -1328,5 +1335,496 @@ describe('R804 restart-only live acceptance', () => {
     const { dispatchRestart } = await run({ dir });
     expect(dispatchRestart).toHaveBeenCalledTimes(1);
     expect(lines(dir).filter(r => r.phase === 'did' && r.ts === new Date(NOW).toISOString())).toMatchObject([{ key, prHead }]);
+  });
+});
+
+
+describe('audit history repair digest (BLD-8039)', () => {
+  beforeEach(() => {
+    vi.spyOn(redTeamPolicy, 'readConfirmedBreaks').mockReturnValue({ value: {}, source: 'fixture' });
+    vi.spyOn(roundJudgePolicy, 'resolveRoundJudgeMode').mockReturnValue({ maxGrants: 20, line: 'fixture' });
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const prHead = `${REPO}#11@${HEAD}`;
+  const valid = { phase: 'pass', ts: old };
+  const seed = (dir, rows) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '2026-09.jsonl'), rows.map(r => typeof r === 'string' ? r : JSON.stringify(r)).join('\n') + '\n');
+  };
+  const fixtureRead = gh => () => ({ ...reader(gh)({ stalledAfter: 45 }), stalledAfterSource: 'fixture' });
+  const fixture = (rows = [valid, '{"phase":', valid], suffix = '') => {
+    const dir = auditDir() + suffix;
+    seed(dir, rows);
+    const root = join(dir, '..');
+    const opts = { now: NOW, env: {}, feedPath: join(root, 'feed.jsonl'), stateDir: join(root, 'digest'),
+      traceStateDir: join(root, 'trace'), notify: () => ({ ok: true }), enqueue: () => {}, drain: () => {} };
+    const dispatchRestart = vi.fn();
+    const run = async ({ prs = [PRS[0]], ...patch } = {}) => {
+      const { gh } = fakeGh({ prs });
+      const out = await runStallSweep({ now: NOW, env: {}, force: true, settings: shadow(), dir, gh,
+        read: fixtureRead(gh), log: () => {}, judge: () => null, readRedTeamStatus: () => null,
+        readStatusAt: () => NOW, probe: { host: 'fixture', namespace: 'fixture', isAlive: () => false, readPidStart: () => 'fixture' },
+        dispatchRestart, ...patch });
+      return { out, digest: publishStalledDigest(out, opts) };
+    };
+    return { dir, opts, run, dispatchRestart };
+  };
+  const repair = out => out.items.filter(i => i.lane === 'operator');
+  const actionable = digest => expect(digest.lines.join('\n')).toMatch(/audit history incomplete.*operator must.*repair.*rerun/i);
+
+  it('torn audit line preserves valid history and emits actionable incomplete digest', async () => {
+    const f = fixture();
+    expect(readAuditHistory(f.dir)).toEqual({ records: [valid, valid], complete: false, issues: ['2026-09.jsonl:2: invalid JSON'] });
+    const { out, digest } = await f.run({ prs: [{ ...PRS[0], labels: [{ name: 'red-team:pending' }] }],
+      settings: shadow({ maxRedTeamRestartsPerHead: 0, actionModes: { 'restart-red-team': 'on' } }) });
+    expect(out.incomplete).toBe(true);
+    actionable(digest);
+    expect(repair(out).map(i => i.action)).toEqual(['repair-audit-history']);
+    expect(f.dispatchRestart).not.toHaveBeenCalled();
+    expect(out.records.some(r => ['intent', 'did', 'would-do'].includes(r.phase))).toBe(false);
+  });
+  it('malformed interior row keeps history incomplete', () => {
+    const f = fixture([valid, {}, valid]);
+    expect(readAuditHistory(f.dir)).toEqual({ records: [valid, valid], complete: false, issues: ['2026-09.jsonl:2: invalid audit record'] });
+  });
+  it('throwing audit validation preserves subsequent records and fails closed with repair guidance', async () => {
+    const f = fixture([valid, { phase: 'pass', ts: { toString: null } }, valid]);
+    expect(readAuditHistory(f.dir)).toEqual({ records: [valid, valid], complete: false,
+      issues: ['2026-09.jsonl:2: invalid audit record'] });
+    const { out, digest } = await f.run({ prs: [{ ...PRS[0], labels: [{ name: 'red-team:pending' }] }],
+      settings: shadow({ actionModes: { 'restart-red-team': 'on' } }) });
+    expect(out.incomplete).toBe(true);
+    expect(out.act).toEqual([]);
+    actionable(digest);
+    expect(repair(out).map(i => i.action)).toEqual(['repair-audit-history']);
+    expect(f.dispatchRestart).not.toHaveBeenCalled();
+    expect(out.records.some(r => ['intent', 'did', 'would-do'].includes(r.phase))).toBe(false);
+  });
+  it('repair item replaces an independently made operator item on the same head', async () => {
+    const f = fixture();
+    const overCap = fakeGh({ prs: [{ ...PRS[0], labels: [{ name: 'status:at-round-limit' }] }], changedFiles: 3001 });
+    const run = () => f.run({ gh: overCap.gh, read: fixtureRead(overCap.gh) });
+    const first = await run();
+    const replacedKey = `${prHead}:file-list-over-cap`;
+    const suppressed = expect.objectContaining({ phase: 'operator', lane: 'operator', action: 'ruling-needed',
+      key: replacedKey, prHead, fileList: expect.objectContaining({ state: 'file-list-over-cap' }) });
+    expect(first.out.records).toContainEqual(suppressed);
+    expect(lines(f.dir)).toContainEqual(suppressed);
+    expect(repair(first.out)).toHaveLength(1);
+    expect(repair(first.out)[0]).toMatchObject({ repo: REPO, pr: 11, head: HEAD, prHead,
+      action: 'repair-audit-history', key: `${prHead}:audit-history-incomplete`, replaced: [replacedKey],
+      evidence: ['2026-09.jsonl:2: invalid JSON', expect.stringContaining(replacedKey)] });
+    expect(first.out.records.some(r => ['intent', 'did', 'would-do'].includes(r.phase))).toBe(false);
+    actionable(first.digest);
+    seed(f.dir, [valid, valid, valid]);
+    const recovered = await run();
+    expect(repair(recovered.out)).toHaveLength(1);
+    expect(repair(recovered.out)[0].fileList.state).toBe('file-list-over-cap');
+    expect(recovered.out.items.some(i => i.action === 'repair-audit-history')).toBe(false);
+  });
+  it('more than 20 corrupt rows report an omitted count and persist the operator repair record', async () => {
+    const f = fixture(Array(25).fill('{"phase":'));
+    const history = readAuditHistory(f.dir);
+    expect(history.issues).toEqual([...Array.from({ length: 20 }, (_, n) => `2026-09.jsonl:${n + 1}: invalid JSON`),
+      '5 additional corrupt rows; inspect full audit']);
+    const { out, digest } = await f.run();
+    actionable(digest);
+    expect(out.errors.join('; ')).toContain('5 additional corrupt rows; inspect full audit');
+    expect(lines(f.dir)).toContainEqual(expect.objectContaining({ phase: 'operator', action: 'repair-audit-history' }));
+  });
+  it('blank audit rows preserve physical diagnostic line numbers', () => {
+    const f = fixture(['', '', valid, '', ' \t', '{torn', valid]);
+    expect(readAuditHistory(f.dir)).toEqual({ records: [valid, valid], complete: false, issues: ['2026-09.jsonl:6: invalid JSON'] });
+  });
+  it('location strips control characters from repair guidance', async () => {
+    const f = fixture(['{torn'], 'control\n\r\t\x1b\x7f\x85path');
+    const { out } = await f.run();
+    const error = out.errors.find(e => e.startsWith('audit history incomplete:'));
+    expect(error).toContain(f.dir.replace(/[\x00-\x1f\x7f-\x9f]/g, ''));
+    expect(error).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+  });
+  it('repaired history retains lifetime cap', async () => {
+    const spent = { ts: '2026-01-01T00:00:00Z', phase: 'would-do', prHead, key: `${prHead}:old`, action: 'ask-review-daemon' };
+    const f = fixture([spent, '{torn', valid]);
+    expect((await f.run()).out.incomplete).toBe(true);
+    seed(f.dir, [spent, valid, valid]);
+    const { out, digest } = await f.run();
+    expect(out.incomplete).toBe(false);
+    expect(out.act).toEqual([]);
+    expect(out.held).toContainEqual(expect.objectContaining({ held: 'per-PR-head cap' }));
+    expect(repair(out)).toEqual([]);
+    expect(digest.errors).toEqual([]);
+    expect(unacknowledged({ path: f.opts.feedPath })).toEqual([]);
+  });
+  it('two heads get two correctly addressed repair entries', async () => {
+    const f = fixture();
+    const { digest } = await f.run({ prs: PRS });
+    actionable(digest);
+    expect(unacknowledged({ path: f.opts.feedPath })).toHaveLength(2);
+    expect(JSON.parse(readFileSync(sidecarsOf(f.opts.feedPath).state, 'utf8')).openKeys).toEqual([
+      `${prHead}:stalled`, `${REPO}#12@${PRS[1].headRefOid}:stalled`]);
+  });
+  it('missing directory is complete empty history; failed listing and unreadable month are incomplete', () => {
+    const dir = auditDir();
+    expect(readAuditHistory(dir)).toEqual({ records: [], complete: true, issues: [] });
+    writeFileSync(dir, 'not a directory');
+    expect(readAuditHistory(dir)).toEqual({ records: [], complete: false, issues: ['audit directory: unreadable listing'] });
+    rmSync(dir); mkdirSync(join(dir, '2026-09.jsonl'), { recursive: true });
+    expect(readAuditHistory(dir)).toEqual({ records: [], complete: false, issues: ['2026-09.jsonl: unreadable audit file'] });
+  });
+  it('existing operator-queue report entry suppresses the stalled repair entry', async () => {
+    const f = fixture();
+    const sidecar = sidecarsOf(f.opts.feedPath).state;
+    mkdirSync(join(sidecar, '..'), { recursive: true });
+    writeFileSync(sidecar, JSON.stringify({ openKeys: [`${prHead}:needs-you`] }));
+    const { out, digest } = await f.run();
+    expect(out.errors.join('; ')).toMatch(/audit history incomplete/);
+    expect(digest.lines).toEqual([]);
+    expect(out.records).toContainEqual(expect.objectContaining({ phase: 'operator', action: 'repair-audit-history' }));
+  });
+});
+
+
+describe('stall-sweep PR-readability diagnostics (classifier failures excluded)', () => {
+  const valid = () => ({ ...PRS[0], repo: REPO, headCommittedAt: old, comments: [], labelEvents: [] });
+  const snapshot = prs => ({ now: NOW, prs, repos: [REPO], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45, stalledAfterSource: 'fixture' });
+  const run = async (raw, patch = {}) => {
+    const dispatchRestart = vi.fn(); const gh = vi.fn(() => { throw Error('unexpected external call'); });
+    const out = await runStallSweep({ now: NOW, env: {}, settings: shadow(), dir: auditDir(), log: () => {}, gh,
+      read: () => raw, readFiles: () => ['scripts/a.mjs'], judge: () => null, readRedTeamStatus: () => null,
+      dispatchRestart, ...patch });
+    expect(gh).not.toHaveBeenCalled(); expect(dispatchRestart).not.toHaveBeenCalled(); return out;
+  };
+  const pass = out => out.records.filter(r => r.phase === 'pass').at(-1);
+  const closed = out => { expect(out.incomplete).toBe(true); expect(out.act).toEqual([]); expect(out.held).toEqual([]); expect(out.records.filter(r => r.phase === 'operator')).toEqual([]); };
+  beforeEach(() => {
+    vi.spyOn(redTeamPolicy, 'readConfirmedBreaks').mockReturnValue({ value: {}, source: 'fixture' });
+    vi.spyOn(roundJudgePolicy, 'resolveRoundJudgeMode').mockReturnValue({ maxGrants: 20, line: 'fixture' });
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const readLong = (failure = false) => {
+    const gh = vi.fn((_bin, args) => {
+      if (args[1] === 'list') return JSON.stringify([{ ...valid(), labels: [{ name: 'status:at-round-limit' }] }]);
+      if (args[0] === 'api' && args[1].includes('/git/commits/')) {
+        if (failure) throw Error('head date failed'); return JSON.stringify({ sha: HEAD, committer: { date: old } });
+      }
+      if (args.includes('headRefOid')) return JSON.stringify({ headRefOid: HEAD });
+      if (args.includes('commits')) return JSON.stringify({ commits: Array.from({ length: 100 }, (_, i) => ({ oid: String(i).padStart(40, '0'), committedDate: old })) });
+      if (args[0] === 'api') return '[[]]';
+      throw Error('unexpected gh read');
+    });
+    const raw = createPrSweepReader({ run: gh, ps: () => '', readText: () => '', now: () => NOW, settings: () => ({}) })({ repo: REPO, stalledAfter: 45 });
+    return { raw: { ...raw, stalledAfterSource: 'fixture' }, gh };
+  };
+  it('stall-sweep-101-commit-pr-with-head-last-is-readable', async () => {
+    const { raw, gh } = readLong(); const out = await run(raw, { judge: () => ({ verdict: 'escalate', reasons: ['fixture'], evidence: {} }) });
+    expect(raw.prs[0].headCommittedAt).toBe(old); expect(out.incomplete).toBe(false); expect(pass(out).readFailed).toBe(false);
+    expect(out.records.some(r => r.phase === 'operator')).toBe(true);
+    expect(gh.mock.calls.some(c => c[1][1]?.includes('/git/commits/'))).toBe(true);
+  });
+  it('stall-sweep-read-failure-adds-named-error', async () => {
+    const { raw } = readLong(true); expect(raw.prs[0].headCommittedAt).toBeNull();
+    const out = await run(raw); closed(out);
+    expect(out.errors).toEqual([`sweep ${REPO}#11: unreadable PR evidence (headCommittedAt: missing)`]);
+    expect(pass(out)).toMatchObject({ readFailed: true, errors: out.errors, errorsTotal: 1 });
+  });
+  const diagnostics = [
+    ['diag-missing-body', { body: undefined }, 'body: missing'],
+    ['diag-invalid-headRefOid', { headRefOid: 'abc' }, 'headRefOid: invalid'],
+    ...['updatedAt', 'createdAt', 'headCommittedAt'].map(f => [`diag-invalid-${f}`, { [f]: 'bad-date' }, `${f}: invalid`]),
+    ['diag-isDraft-not-boolean', { isDraft: 0 }, 'isDraft: invalid'],
+    ['diag-statusCheckRollup-not-array', { statusCheckRollup: {} }, 'statusCheckRollup: invalid'],
+    ['diag-statusCheckRollup-entry-no-name', { statusCheckRollup: [{ name: 'ok', state: 'PENDING' }, { status: 'PENDING' }] }, 'statusCheckRollup[1]: missing'],
+    ['diag-statusCheckRollup-completed-without-conclusion', { statusCheckRollup: [{ name: 'test', status: 'COMPLETED' }] }, 'statusCheckRollup[0].conclusion: missing'],
+    ['diag-labels-entry-not-string', { labels: [1] }, 'labels[0]: invalid'],
+    ['diag-labelEvents-bad-at', { labelEvents: [{ label: 'x', at: 'bad-date' }] }, 'labelEvents[0].at: invalid'],
+    ['diag-comments-bad-author-or-createdAt', { comments: [{ author: { login: 'x' }, body: '', createdAt: old }, { author: { login: 'x' }, body: '', createdAt: old }, {}] }, 'comments[2]'],
+    ['diag-multiple-fields-one-entry', { body: null, isDraft: 'no' }, 'body: missing; isDraft: invalid'],
+  ];
+  it.each(diagnostics)('%s', async (_n, patch, diagnostic) => {
+    const p = { ...valid(), ...patch }; const out = await run(snapshot([p])); closed(out);
+    expect(out.errors).toHaveLength(1); expect(out.errors[0]).toContain(`sweep ${REPO}#11: unreadable PR evidence (`);
+    expect(out.errors[0]).toContain(diagnostic); expect(pass(out).readFailed).toBe(true);
+  });
+  it('diag-two-prs-two-entries', async () => {
+    const out = await run(snapshot([{ ...valid(), body: null }, { ...valid(), number: 12, headCommittedAt: null }]));
+    expect(out.errors).toEqual([`sweep ${REPO}#11: unreadable PR evidence (body: missing)`, `sweep ${REPO}#12: unreadable PR evidence (headCommittedAt: missing)`]); closed(out);
+  });
+  it.each([
+    ['diag-non-object-row', [null], 'sweep row 0: not an object'],
+    ['structural-null-row-among-valid-rows', [valid(), null], 'sweep row 1: not an object'],
+    ['structural-string-row', ['bad'], 'sweep row 0: not an object'],
+    ['structural-array-row', [[]], 'sweep row 0: not an object'],
+    ['diag-pr-list-not-array', {}, 'sweep: pr list unreadable (not an array (object))'], ['structural-prs-null', null, 'sweep: pr list unreadable (missing)'],
+    ['structural-prs-object', {}, 'sweep: pr list unreadable (not an array (object))'],
+  ])('%s', async (_n, prs, error) => {
+    const out = await run(snapshot(prs)); expect(out.errors).toContain(error); expect(pass(out).readFailed).toBe(true); closed(out);
+  });
+  it.each([
+    ['structural-raw-null', null, 'now: missing'], ['structural-raw-string', 'bad', 'now: not an object (string)'], ['structural-raw-array', [], 'not an object'],
+    ['structural-raw-unreadable-not-array', { ...snapshot([]), unreadable: {} }, 'unreadable: not an array (object)'],
+  ])('%s', async (_n, raw, reason) => {
+    const out = await run(raw); expect(out.errors).toEqual([`sweep: snapshot unreadable (${reason})`]); expect(out.errorsTotal).toBe(1);
+    expect(out.records).toEqual([]); closed(out);
+  });
+  it('failed-early-return-result-has-errors-total', async () => {
+    const out = await run(null); expect(out.errorsTotal).toBe(out.errors.length); expect(out.records).toEqual([]);
+  });
+  it.each(['unreadable-row-filtered-still-readfailed', 'readfailed-not-vacuous-after-filter', 'structural-labelEvents-string-no-throw'])('%s', async () => {
+    const out = await run(snapshot([{ ...valid(), labelEvents: 'bad' }])); closed(out);
+    expect(pass(out).readFailed).toBe(true); expect(out.errors[0]).toContain('labelEvents: invalid');
+  });
+  it('diag-null-prototype-identity-no-throw', async () => {
+    const out = await run(snapshot([{ ...valid(), repo: Object.create(null), number: Object.create(null) }]));
+    expect(out.errors[0]).toBe('sweep <not text (object)>#<not text (object)>: unreadable PR evidence (repo: invalid; number: invalid)'); closed(out);
+  });
+  it('readability-errors-capped-with-total', async () => {
+    const out = await run(snapshot(Array.from({ length: 7 }, (_, i) => ({ ...valid(), number: i + 1, headCommittedAt: null }))));
+    expect(out.errors).toHaveLength(7); expect(pass(out)).toMatchObject({ errorsTotal: 7, errors: out.errors.slice(0, 5) }); closed(out);
+  });
+  it('errors-total-present-when-empty', async () => { const out = await run(snapshot([])); expect(pass(out)).toMatchObject({ errors: [], errorsTotal: 0 }); });
+  it('stall-sweep-readfailed-never-empty-errors (PR-readability only)', async () => {
+    // Classifier failures are deliberately excluded: those existing paths keep their current error behaviour.
+    for (const [, patch] of diagnostics) {
+      const out = await run(snapshot([{ ...valid(), ...patch }])); expect(pass(out).readFailed).toBe(true); expect(pass(out).errors.length).toBeGreaterThan(0);
+    }
+  });
+  const hostileRows = [
+    ['stall-status-toString-42-with-state-success', () => ({ statusCheckRollup: [{ name: 'x', status: { toString() { throw 42; } }, state: 'SUCCESS' }] }), 'statusCheckRollup'],
+    ...[Object.create(null), 1n, Symbol()].map((status, i) => [`stall-status-hostile-${i}`, () => ({ statusCheckRollup: [{ name: 'x', status, state: 'SUCCESS' }] }), 'statusCheckRollup']),
+    ...['statusCheckRollup', 'labels', 'comments', 'labelEvents'].flatMap(field => [
+      [`stall-${field}-sparse`, () => ({ [field]: Array(1) }), field],
+      [`stall-${field}-undefined-entry`, () => ({ [field]: [undefined] }), field],
+      [`stall-${field}-null-entry`, () => ({ [field]: [null] }), field],
+    ]),
+    ...['createdAt', 'updatedAt', 'headCommittedAt'].flatMap(field => [
+      [`stall-date-${field}-toString-object`, () => ({ [field]: { toString: () => old } }), field],
+      [`stall-date-${field}-number`, () => ({ [field]: 2026 }), field],
+      [`stall-date-${field}-Date`, () => ({ [field]: new Date(old) }), field],
+    ]),
+    ['stall-body-over-limit', () => ({ body: 'x'.repeat(262_145) }), 'body'],
+    ...['title', 'state', 'url', 'headSha'].map(field => [`sweep-optional-consumed-field-invalid-${field}`, () => ({ [field]: Object.create(null) }), field]),
+    ...['completedAt', 'createdAt', 'startedAt'].map(field => [`sweep-check-timestamp-object-rejected-${field}`, () => ({ statusCheckRollup: [{ name: 'x', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: old, [field]: {} }] }), field]),
+  ];
+  it.each(hostileRows)('%s', async (_n, patch, reason) => {
+    const out = await run(snapshot([{ ...valid(), ...patch() }])); closed(out);
+    expect(out.errorsTotal).toBe(1); expect(out.errors[0]).toContain(reason);
+  });
+  it.each(['stall-prs-sparse', 'stall-prs-undefined-entry'])('%s', async name => {
+    const out = await run(snapshot(name.endsWith('sparse') ? Array(1) : [undefined])); closed(out);
+    expect(out.errorsTotal).toBe(1); expect(out.errors[0]).toContain('pr list unreadable');
+  });
+  it.each(['stall-row-getter-throws', 'stall-raw-prs-getter'])('%s', async name => {
+    const getter = vi.fn(() => { throw 42; }); const p = valid(), raw = snapshot([p]);
+    Object.defineProperty(name.includes('row') ? p : raw, name.includes('row') ? 'body' : 'prs', { get: getter });
+    const out = await run(raw); closed(out); expect(out.errorsTotal).toBe(1); expect(getter).not.toHaveBeenCalled();
+  });
+  it('stall-row-inherited-object-create', async () => {
+    const out = await run(snapshot([Object.create(valid())])); closed(out); expect(out.errors[0]).toContain('not a plain object');
+  });
+  it('stall-global-proto-pollution', async () => {
+    const previous = Object.getOwnPropertyDescriptor(Object.prototype, 'body');
+    try {
+      Object.defineProperty(Object.prototype, 'body', { value: '', configurable: true, writable: true });
+      const p = valid(); delete p.body; const out = await run(snapshot([p])); closed(out); expect(out.errors[0]).toContain('body: missing');
+    } finally { if (previous) Object.defineProperty(Object.prototype, 'body', previous); else delete Object.prototype.body; }
+  });
+  it.each(['stall-read-throws-toString-42', 'stall-red-team-reader-throws-hostile'])('%s', async name => {
+    const spy = vi.fn(() => { throw 42; }); const error = Object.defineProperty({ toString: spy }, 'message', { get: spy });
+    const out = await run(snapshot([{ ...valid(), labels: [{ name: 'red-team:pending' }] }]),
+      name.includes('red-team') ? { readRedTeamStatus: () => { throw error; } } : { read: () => { throw error; } });
+    closed(out); expect(out.errorsTotal).toBe(1); expect(spy).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['envelope-livejobs-object', { liveJobs: {} }], ['envelope-drainskips-object', { drainSkips: {} }],
+    ['envelope-invalid-clock', { now: NaN }], ['stall-envelope-unreadable-entry-not-string', { unreadable: [{}] }],
+    ['envelope-malformed-job', { liveJobs: [{}] }], ['envelope-malformed-drain-skip', { drainSkips: [{}] }],
+  ])('%s', async (_name, patch) => { const out = await run({ ...snapshot([]), ...patch }); closed(out); expect(out.errorsTotal).toBe(1); });
+  it.each([
+    ['sweep-check-checkrun-only-readable', { name: 'x', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+    ['sweep-check-checkrun-in-progress-null-conclusion-readable', { name: 'x', status: 'IN_PROGRESS', conclusion: null }],
+    ['sweep-check-statuscontext-only-readable', { context: 'x', state: 'SUCCESS' }],
+  ])('%s', async (_n, check) => {
+    const out = await run(snapshot([{ ...valid(), statusCheckRollup: [check] }])); expect(out.incomplete).toBe(false); expect(out.errorsTotal).toBe(0);
+  });
+  it.each([
+    ['sweep-check-all-status-fields-absent-missing', { name: 'x' }, 'missing'],
+    ['sweep-check-status-object-invalid', { name: 'x', status: {}, state: 'SUCCESS' }, 'invalid'],
+    ['sweep-check-state-object-invalid', { name: 'x', status: 'COMPLETED', conclusion: 'SUCCESS', state: {} }, 'invalid'],
+    ['sweep-check-conclusion-object-invalid', { name: 'x', state: 'SUCCESS', conclusion: {} }, 'invalid'],
+    ['sweep-check-all-empty-strings-invalid', { name: 'x', status: '', state: '', conclusion: '' }, 'invalid'],
+  ])('%s', async (_name, check, reason) => {
+    const out = await run(snapshot([{ ...valid(), statusCheckRollup: [check] }])); closed(out);
+    expect(out.errorsTotal).toBe(1); expect(out.errors[0]).toContain(`statusCheckRollup[0]: ${reason}`);
+  });
+  it.each(['title', 'url'])('sweep-%s-null-rejected', async field => {
+    const out = await run(snapshot([{ ...valid(), [field]: null }])); closed(out); expect(out.errorsTotal).toBe(1);
+  });
+  it('sweep-absent-title-url-defaults and valid optional fields preserved', () => {
+    const p = valid(); delete p.title; delete p.url;
+    p.comments = [{ body: '', author: { login: '' }, createdAt: old, id: 0, databaseId: 'id', user: null, url: '' }];
+    const r = sweepModule.readSweepSnapshot(snapshot([p]));
+    expect(r.errors).toEqual([]); expect(r.rows[0]).toEqual(p); expect(Object.getPrototypeOf(r.rows[0])).toBeNull();
+    const assessed = assessPrSweep({ ...r.env, prs: r.rows });
+    expect(assessed.prs[0]).toMatchObject({ title: '', url: `https://github.com/${REPO}/pull/11` });
+  });
+  it('envelope-valid-job-preserved and envelope-valid-drain-skip-preserved', () => {
+    const raw = { ...snapshot([]), liveJobs: [{ kind: 'red-team', source: 'fixture', pr: 11, repo: null, startedAt: NOW }],
+      drainSkips: [{ kind: 'pending', num: 11, repo: REPO, reason: '' }] };
+    const r = sweepModule.readSweepSnapshot(raw); expect(r.fatal).toBeNull();
+    expect(r.env.liveJobs).toEqual(raw.liveJobs); expect(r.env.drainSkips).toEqual(raw.drainSkips);
+    expect(Object.getPrototypeOf(r.env.liveJobs[0])).toBeNull();
+  });
+  it('sweep-schema-boundaries', () => {
+    const raw = snapshot([{ ...valid(), repo: 'x'.repeat(256), body: 'x'.repeat(262_144) }]);
+    expect(sweepModule.readSweepSnapshot(raw).errors).toEqual([]);
+    raw.prs[0].repo += 'x'; expect(sweepModule.readSweepSnapshot(raw).errors[0]).toContain('repo: invalid');
+    const r = sweepModule.readSweepSnapshot({ now: NOW, prs: [], unreadable: [], liveJobs: [], drainSkips: [] });
+    expect(r.fatal).toBeNull(); expect(r.env).toMatchObject({ repos: [], unreadable: [], liveJobs: [], drainSkips: [] });
+  });
+  it('classifier-failclosed-readfailed-unchanged', async () => {
+    const out = await run(snapshot([{ ...valid(), labels: [{ name: 'status:at-round-limit' }] }]), { judge: () => ({ verdict: 'escalate', evidence: { failClosed: true }, reasons: ['fixture'] }) });
+    expect(pass(out).readFailed).toBe(true); expect(out.errors).toEqual([]); closed(out);
+  });
+  it('redteam-and-judge-read-failure-unchanged', async () => {
+    for (const [label, seam, prefix] of [
+      ['red-team:pending', { readRedTeamStatus: () => { throw Error('fixture'); } }, 'red-team'],
+      ['status:at-round-limit', { readFiles: () => { throw Error('fixture'); } }, 'judge'],
+    ]) {
+      const out = await run(snapshot([{ ...valid(), labels: [{ name: label }] }]), seam);
+      expect(pass(out).readFailed).toBe(true); expect(out.errors).toEqual([`${prefix} ${REPO}#11: fixture`]); closed(out);
+    }
+  });
+  it('errors-total-recomputed-after-execute-time-error', async () => {
+    const raw = snapshot([{ ...valid(), labels: [{ name: 'red-team:pending' }] }]);
+    const status = { repo: REPO, pr: 11, head: HEAD, status: 'running', host: 'fixture', pidNamespace: 'fixture', pid: 123, startedAt: old };
+    const readRedTeamStatus = vi.fn().mockReturnValueOnce(status).mockImplementation(() => { throw Error('execute-time unreadable'); });
+    const out = await run(raw, { settings: shadow({ actionModes: { 'restart-red-team': 'on' } }), readRedTeamStatus,
+      probe: { host: 'fixture', namespace: 'fixture', isAlive: () => false, readPidStart: () => 'fixture' }, readPrHead: () => HEAD });
+    expect(readRedTeamStatus).toHaveBeenCalledTimes(2);
+    expect(pass(out)).toMatchObject({ incomplete: true, readFailed: true, errorsTotal: 1, errors: [`red-team ${REPO}#11: execute-time unreadable`] });
+  });
+});
+
+describe('stall-sweep fail-closed envelope', () => {
+  const required = ['prs', 'now', 'unreadable', 'liveJobs', 'drainSkips'];
+  const optional = ['repos', 'stalledAfterMinutes', 'stalledAfterSource', 'holdOptions', 'standDownLapse'];
+  const owner = { host: 'envelope-host', pidNamespace: 'envelope-ns', pid: 123, pidStart: 'fixture-start' };
+  const snapshot = () => ({ now: NOW, prs: [{ ...PRS[0], repo: REPO, headCommittedAt: old,
+    comments: [], labelEvents: [], labels: [{ name: 'red-team:pending' }] }],
+    unreadable: [], liveJobs: [], drainSkips: [], repos: [REPO], stalledAfterSource: 'fixture' });
+  beforeEach(() => {
+    vi.spyOn(redTeamPolicy, 'readConfirmedBreaks').mockReturnValue({ value: {}, source: 'fixture' });
+    vi.spyOn(roundJudgePolicy, 'resolveRoundJudgeMode').mockReturnValue({ maxGrants: 20, line: 'fixture' });
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const run = async raw => {
+    const gh = vi.fn(() => { throw Error('unexpected gh call'); });
+    const dispatchRestart = vi.fn(async () => ({ status: 'dispatched', jobPid: 456 }));
+    const abandonStaleRun = vi.fn(() => ({ ok: true }));
+    const out = await runStallSweep({ now: NOW, env: {}, state: {}, force: true,
+      settings: shadow({ actionModes: { 'restart-red-team': 'on' } }), dir: auditDir(), log: () => {}, gh,
+      read: () => raw, readFiles: () => [], judge: () => null,
+      readRedTeamStatus: () => ({ ...owner, repo: REPO, pr: 11, head: HEAD, status: 'running', startedAt: old }),
+      readStatusAt: () => NOW, readPrHead: () => HEAD,
+      probe: { host: owner.host, namespace: owner.pidNamespace, isAlive: () => false, readPidStart: () => owner.pidStart },
+      abandonStaleRun, planRestartRecovery: () => ({ mode: 'fresh', abandon: false }), dispatchRestart });
+    return { out, gh, dispatchRestart, abandonStaleRun };
+  };
+  const refused = ({ out, gh, dispatchRestart, abandonStaleRun }, field) => {
+    expect(out.incomplete).toBe(true); expect(out.act).toEqual([]);
+    expect(out.errors.join('; ')).toContain(field);
+    expect(gh).not.toHaveBeenCalled(); expect(dispatchRestart).not.toHaveBeenCalled(); expect(abandonStaleRun).not.toHaveBeenCalled();
+  };
+  it('sweep-envelope-actionable-control actually dispatches with complete evidence', async () => {
+    const { out, gh, dispatchRestart, abandonStaleRun } = await run(snapshot());
+    expect(out.errors).toEqual([]); expect(out.incomplete).toBe(false);
+    expect(out.act).toMatchObject([{ action: 'restart-red-team', expectedHead: HEAD }]);
+    expect(dispatchRestart).toHaveBeenCalledOnce(); expect(abandonStaleRun).toHaveBeenCalledOnce(); expect(gh).not.toHaveBeenCalled();
+  });
+  it.each(required)('sweep-envelope-required-invalid-refuses missing-%s', async field => {
+    const raw = snapshot(); delete raw[field];
+    const result = await run(raw); refused(result, field);
+    expect(result.out.errors).toEqual([`sweep: snapshot unreadable (${field}: missing)`]);
+  });
+  it.each(required.flatMap(field => [undefined, null].map(value => [field, value])))
+    ('sweep-envelope-required-invalid-refuses supplied %s=%s', async (field, value) => {
+      const result = await run({ ...snapshot(), [field]: value });
+      refused(result, field === 'prs' ? 'pr list unreadable' : field);
+    });
+  it.each([
+    ['prs', {}], ['prs', Array(1)], ['prs', [{ ...snapshot().prs[0], body: null }]],
+    ['now', 'today'], ['now', NaN], ['now', Infinity], ['now', 8.64e15 + 1],
+    ['unreadable', {}], ['unreadable', Array(1)], ['unreadable', [1]],
+    ['liveJobs', {}], ['liveJobs', Array(1)], ['liveJobs', [{ repo: REPO, pr: 11, source: 'fixture' }]],
+    ['drainSkips', {}], ['drainSkips', Array(1)], ['drainSkips', [{ repo: REPO, num: 11, reason: '' }]],
+  ])('sweep-envelope-required-invalid-refuses invalid %s=%j', async (field, value) => {
+    const result = await run({ ...snapshot(), [field]: value });
+    refused(result, field === 'prs' ? 'unreadable' : field);
+  });
+  it.each(optional.flatMap(field => [undefined, null].map(value => [field, value])))
+    ('sweep-envelope-optional-preservation rejects supplied %s=%s', async (field, value) => {
+      refused(await run({ ...snapshot(), [field]: value }), field);
+    });
+  it.each([
+    ['repos', {}], ['repos', Array(1)], ...['', 1, 'o/n/extra', 'o/.', 'o/..', 'o/n?x=1', 'a_b/n', '.owner/n', '-o/n', 'a-/n', `o/${'n'.repeat(199)}`].map(v => ['repos', [v]]),
+    ...[0, -1, NaN, '30'].map(v => ['stalledAfterMinutes', v]),
+    ...['', 'x'.repeat(257), 1].map(v => ['stalledAfterSource', v]),
+    ...[1, [], { unknown: true }, Object.create({ cardReadable: () => true }), { cardReadable: undefined }, { cardReadable: false }].map(v => ['holdOptions', v]),
+    ...[{}, [], 'yes', 1, true].map(v => ['standDownLapse', v]),
+  ])('sweep-envelope-optional-preservation rejects invalid %s=%j', async (field, value) => {
+    refused(await run({ ...snapshot(), [field]: value }), field);
+  });
+  it('sweep-envelope-optional-preservation keeps absent defaults and copies supplied options', () => {
+    const raw = snapshot(); for (const field of optional) delete raw[field];
+    const absent = sweepModule.readSweepSnapshot(raw);
+    expect(absent.fatal).toBeNull(); expect(absent.env.repos).toEqual([]);
+    expect(assessPrSweep({ ...absent.env, prs: absent.rows }).stalledAfterMinutes).toBe(45);
+    for (const field of optional.filter(f => f !== 'repos')) expect(Object.hasOwn(absent.env, field)).toBe(false);
+    const explicit = sweepModule.readSweepSnapshot({ ...raw, repos: [] }); expect(explicit).toEqual(absent);
+    const cardReadable = vi.fn(() => true);
+    for (const holdOptions of [{}, { cardReadable }, Object.assign(Object.create(null), { cardReadable })]) {
+      const input = { ...raw, repos: ['o/n', 'o/.github', 'a-b/repo_name', `o/${'n'.repeat(198)}`],
+        stalledAfterMinutes: 30, stalledAfterSource: 'fixture', holdOptions, standDownLapse: 'on' };
+      const accepted = sweepModule.readSweepSnapshot(input);
+      expect(accepted.fatal).toBeNull(); expect(accepted.errors).toEqual([]);
+      expect(accepted.env).toMatchObject({ repos: input.repos, stalledAfterMinutes: 30, stalledAfterSource: 'fixture', standDownLapse: 'on' });
+      expect(accepted.env.repos).not.toBe(input.repos); expect(accepted.env.holdOptions).not.toBe(holdOptions);
+      expect(accepted.env.holdOptions.cardReadable).toBe(holdOptions.cardReadable);
+    }
+    expect(sweepModule.readSweepSnapshot({ ...raw, standDownLapse: 'off' }).env.standDownLapse).toBe('off');
+    expect(cardReadable).not.toHaveBeenCalled();
+  });
+  it('sweep-options-hostile-keys refuses without invoking getters', async () => {
+    const getter = vi.fn(() => () => true);
+    const revoked = Proxy.revocable({}, {}); revoked.revoke();
+    const hostile = [
+      revoked.proxy, new Proxy({}, { getPrototypeOf: getter }),
+      { [Symbol('data')]: true },
+      Object.defineProperty({}, Symbol('accessor'), { get: getter }),
+      Object.defineProperty({}, 'cardReadable', { get: getter }),
+      Object.defineProperty({}, 'unknown', { get: getter }),
+    ];
+    for (const holdOptions of hostile) refused(await run({ ...snapshot(), holdOptions }), 'holdOptions');
+    expect(getter).not.toHaveBeenCalled();
+  });
+  it('sweep-envelope-field-table-pinned refuses nonplain envelopes and known accessors', async () => {
+    const fields = sweepModule.SWEEP_ENVELOPE_FIELDS;
+    expect(fields).toBeDefined(); expect(Object.isFrozen(fields)).toBe(true);
+    expect(Object.keys(fields).filter(k => fields[k].required).sort()).toEqual([...required].sort());
+    expect(Object.keys(fields).filter(k => !fields[k].required).sort()).toEqual([...optional].sort());
+    for (const entry of Object.values(fields)) expect(Object.isFrozen(entry)).toBe(true);
+    const getter = vi.fn(() => []);
+    for (const field of [...required, ...optional]) {
+      refused(await run(Object.defineProperty(snapshot(), field, { get: getter })), field);
+    }
+    for (const raw of [null, 'bad', [], Object.assign(Object.create({ inherited: true }), snapshot())]) {
+      refused(await run(raw), 'snapshot unreadable');
+    }
+    expect(getter).not.toHaveBeenCalled();
+    const accepted = sweepModule.readSweepSnapshot(Object.defineProperty({ ...snapshot(), extra: 'discard me' }, 'unknownGetter', { get: getter }));
+    expect(accepted.fatal).toBeNull(); expect(Object.hasOwn(accepted.env, 'extra')).toBe(false);
+    expect(Object.hasOwn(accepted.env, 'unknownGetter')).toBe(false); expect(getter).not.toHaveBeenCalled();
+    expect(sweepModule.readSweepSnapshot(Object.assign(Object.create(null), snapshot())).fatal).toBeNull();
   });
 });

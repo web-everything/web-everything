@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,33 @@ import { join } from 'node:path';
 import { readDrainRedTeamEvidence, recordRedTeamStatus } from '../drain-red-team-evidence.mjs';
 import { planRedTeamStatusLabels, syncRedTeamStatusLabels } from '../red-team-status-labels.mjs';
 import { resolveRedTeamProbes } from '../red-team-gate.mjs';
+import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
+import * as escalatedReview from '../../operations/review-pr.mjs';
+import * as escalatedJury from '../jury-core.mjs';
+import { HEAD as ESC_HEAD, REPO as ESC_REPO, redTeamThread, NOW as ESC_NOW, redTeamFixture } from '../../conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs';
+
+describe('captured #7385 thread', () => {
+  const policyFixture = usePolicyFixture(ESC_NOW);
+
+  it.each(['accept', 'changes'])('a recorded card-queued gate result on the head plans red-team:clear even while a new pass is scheduled (%s)', outcome => {
+    const root = mkdtempSync(join(policyFixture.root, 'escalated-red-team-labels-'));
+    try {
+      const { evidence, env } = redTeamFixture({ review: escalatedReview, jury: escalatedJury, evidence: escalatedEvidence }, root, { outcome });
+      expect(evidence.ok).not.toBe(false);
+      expect(planRedTeamStatusLabels({ repo: ESC_REPO, pr: 7385, head: ESC_HEAD, env,
+        labels: ['red-team:pending'], comments: redTeamThread(), evidence }))
+        .toEqual({ add: 'red-team:clear', remove: ['red-team:pending'] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it('the same scheduled evidence with no head result stays pending', () => {
+    const root = mkdtempSync(join(policyFixture.root, 'escalated-red-team-no-result-'));
+    try {
+      expect(planRedTeamStatusLabels({ repo: ESC_REPO, pr: 7385, head: ESC_HEAD, env: { WE_SHARED_RUNS_DIR: join(root, 'runs') },
+        labels: ['red-team:clear'], comments: [], evidence: { scheduled: true } }))
+        .toEqual({ add: 'red-team:pending', remove: ['red-team:clear'] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
 const head = 'a'.repeat(40);
 const result = (findings = '') => ({ author: { login: 'web-everything' }, body: `<!-- we:red-team-advisory pr=42 rev=${head} -->\n${findings}` });
 const broken = '1. [**confirmed**] (edge-case, broken) `scripts/x.mjs:1` — break';

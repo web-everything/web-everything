@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planMirror, renderPlan, runMirrorReport, runMirrorApply, planLabelInputRows, readLabelTimeline, addApplyLabel, main, readSelfLogin } from '../pr-label-mirror.mjs';
 import { buildDerivedRows } from '../../review-ledger-check.mjs';
-import { buildVerdictRecord, buildLedgerEvent, ledgerEventId } from '../../lib/verdict-ledger.mjs';
+import { buildVerdictRecord, buildLedgerEvent, ledgerEventId, checkLedgerAppendRows, parseLedgerEvents } from '../../lib/verdict-ledger.mjs';
 import { derivePrState } from '../../lib/pr-state.mjs';
 import { deriveReferrals, ledgerFindingKey } from '../../lib/pr-state/referrals.mjs';
 import { RULING_NEEDED_LABEL_META } from '../../lib/ruling-ledger.mjs';
@@ -706,5 +706,64 @@ describe('#5647 single ruling-needed writer', () => {
       && !p.includes('__tests__') && !p.includes('soak/') && !/\.(test|spec)\./.test(p));
     const users = rulingLabelUsers(Object.fromEntries(paths.map(p => [p, readFileSync(join(root, p), 'utf8')])));
     expect(users.filter(p => !Object.hasOwn(allowed, p))).toEqual([]);
+  });
+});
+
+describe('S0 mirror origins and correlation output', () => {
+  const at = '2026-10-12T11:00:00Z';
+  const fixedFacts = { ...FACTS, now: '2026-10-12T12:00:00Z' };
+  const setup = (label, change, actor, actorType = 'User', id) => {
+    const w = world({ verdict: null, labels: change === 'added' ? [label] : ['review:changes'],
+      timeline: { status: 'ok', items: [{ ...tl(label, change, actor, at, actorType), id }] } });
+    w.opts.readFacts = () => fixedFacts;
+    w.opts.buildRows = o => buildDerivedRows({ ...o, readFacts: () => fixedFacts });
+    w.opts.setRulingLabel = async (_repo, pr, wanted) => { w.log.push(`ruling:${pr}:${wanted}`); };
+    w.opts.appendRow = async row => {
+      const check = checkLedgerAppendRows([row], REPO);
+      expect(check.ok).toBe(true);
+      w.rows.push(...parseLedgerEvents(check.lines.join('\n')));
+      return { ok: true };
+    };
+    return w;
+  };
+  it.each([
+    ['operator', 'User', 'timeline:hand'], ['worker[bot]', 'Bot', 'timeline:bot'], [undefined, undefined, undefined],
+  ])('stamps an observed addition by %s and reports exact persisted correlation keys', async (actor, actorType, id) => {
+    const w = setup('review:human', 'added', actor, actorType, id);
+    const out = await runMirrorApply(w.opts);
+    expect(out.failures).toEqual([]);
+    expect(w.rows).toHaveLength(1);
+    const row = w.rows[0];
+    expect(row.originReasonCodes).toEqual(['unknown-origin']);
+    expect(out.rowsAppended).toEqual([{ pr: 7, label: 'review:human', change: 'added', sender: row.sender, at,
+      repo: REPO, timelineEventId: id ?? null, ledgerEventId: row.id, originReasonCodes: ['unknown-origin'] }]);
+    expect(ledgerEventId(row)).toBe(row.id);
+    expect(out.labelsAdded).toEqual([]);
+    expect(w.log).toEqual([]);
+  });
+  it.each([
+    ['review:human', 'removed'], ['review:changes', 'added'], ['review:pending', 'added'], ['advisory:ruling-needed', 'added'],
+  ])('keeps legacy output and omits origin for %s %s', async (label, change) => {
+    const w = setup(label, change, 'operator');
+    const out = await runMirrorApply(w.opts);
+    expect(out.failures).toEqual([]);
+    expect(w.rows).toHaveLength(1);
+    expect(w.rows[0]).not.toHaveProperty('originReasonCodes');
+    expect(out.rowsAppended).toEqual([{ pr: 7, label, change, sender: 'operator', at }]);
+  });
+  it('keeps a raw malformed-origin hold without removing labels, clearing, or reporting failure', async () => {
+    const w = setup('review:human', 'added', 'operator');
+    w.rows.push(...parseLedgerEvents(JSON.stringify({ ...buildLedgerEvent({ type: 'label-input', repo: REPO, pr: 7,
+      at, source: 'fixture', writer: 'fixture', label: 'review:human', sender: 'operator', change: 'added' }), originReasonCodes: ['made-up'] })));
+    w.opts.readTimeline = async () => ({ status: 'ok', items: [] });
+    const out = await runMirrorApply(w.opts);
+    const state = derivePrState(w.rows, { ...fixedFacts, repo: REPO, pr: 7 });
+    expect(state.holds.map(h => h.code)).toContain('label-input:review:human');
+    expect(state.clears).toBe(false);
+    expect(out.failures).toEqual([]);
+    expect(out.labelsRemoved).toEqual([]);
+    expect(out.rowsAppended).toEqual([]);
+    expect(w.rows).toHaveLength(1);
+    expect(w.log).toEqual([]);
   });
 });

@@ -104,7 +104,8 @@
  * Settings: heavyAdmission.remote.clientPath selects an external remote-exec.mjs outside all lane pools.
  * Remove the setting to revert to the bundled client; no environment mapping.
  *
- * REMOTE ROUTING CONTRACT — remote stays disabled by default (heavyAdmission.remote.enabled=false).
+ * REMOTE ROUTING CONTRACT — remote defaults to enabled when canonical platform preferences are valid.
+ * Missing or unreadable canonical preferences require local execution; invalid remote.enabled also disables remote.
  * Only { mode: 'remote', code: <integer 0..254> } exits with that code. Local admission may follow only
  * { mode: 'not-started', terminated: true } or { mode: 'cancelled', terminated: true }. After a timeout,
  * confirmed cancellation or fresh finished telemetry permits local admission. R989 also accepts a late
@@ -252,7 +253,7 @@ export const ADMISSION_POLICY_STANDARD = Object.freeze({
   // main-fix-queue-priority — a red-main repair waiter (P0) is admitted to the next free slot ahead of all others.
   priority: Object.freeze({ mode: 'enforce', repairPatterns: DEFAULT_REPAIR_PATTERNS }),
   // transport (R593): 'rsync' (default, rollback value) | 'git-bundle' (ship a verified git bundle; needs a runner advertising gitBundle:1).
-  remote: Object.freeze({ hosts: DEFAULT_REMOTE_HOSTS, enabled: false, mode: 'above-threshold', loadPerCoreThreshold: 3, clientPath: null, transport: 'rsync', manifest: 'legacy',
+  remote: Object.freeze({ hosts: DEFAULT_REMOTE_HOSTS, enabled: true, mode: 'above-threshold', loadPerCoreThreshold: 3, clientPath: null, transport: 'rsync', manifest: 'legacy',
     // R559: bundle mode needs the Forge mirror's public main fetched within this many minutes (else it falls back to rsync).
     bundle: Object.freeze({ mainMaxAgeMin: 10 }),
     maxConcurrent: 8, slotUnitsByKind: Object.freeze({ FULL: 'auto', soak: 'auto', standards: 'auto' }),
@@ -390,6 +391,7 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
   const sources = {}; const invalid = []; const ignored = [];
   let invalidPlatformManifest = false;
   let invalidRemoteHostsSource;
+  let invalidRemoteEnabledSource;
   for (const [leaf, valid] of Object.entries(ADMISSION_VALID)) {
     let value = admissionLeaf(settings, leaf);
     sources[leaf] = 'standard';
@@ -422,6 +424,7 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
         invalid.push(`${layer}.${leaf}=${leaf === 'remote.clientPath' ? clientPathForLog(v) : oneLine(JSON.stringify(v))}`);
         if (layer === 'platform' && leaf === 'remote.manifest') invalidPlatformManifest = true;
         if (leaf === 'remote.hosts') { value = []; sources[leaf] = layer; invalidRemoteHostsSource = layer; }
+        if (leaf === 'remote.enabled') invalidRemoteEnabledSource = layer;
         if (leaf === 'remote.slotUnitsByKind') { value = {}; sources[leaf] = layer; }
         if (leaf === 'remote.elasticSlots.enabled') { value = false; sources[leaf] = layer; }
         if (leaf === 'remote.autoSlotUnits') { value = 1; sources[leaf] = layer; }
@@ -442,6 +445,11 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
     const target = keys.slice(0, -1).reduce((v, key) => v[key], settings);
     target[keys.at(-1)] = value;
   }
+  // Invalid enablement is a local-only veto, even if a later private layer enables remote.
+  if (invalidRemoteEnabledSource) {
+    settings.remote.enabled = false;
+    sources['remote.enabled'] = `${invalidRemoteEnabledSource} (invalid remote.enabled; local execution required)`;
+  }
   if (invalidPlatformManifest) {
     settings.remote.enabled = false;
     sources['remote.enabled'] = 'platform (invalid remote.manifest; local execution required)';
@@ -450,7 +458,8 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
     settings.remote.enabled = false;
     sources['remote.enabled'] = `${invalidRemoteHostsSource} (invalid remote.hosts; local execution required)`;
   }
-  return { settings, sources, invalid, ignored, ...(invalidPlatformManifest ? { manifestFailClosed: true } : {}) };
+  return { settings, sources, invalid, ignored, ...(invalidPlatformManifest ? { manifestFailClosed: true } : {}),
+    ...(invalidRemoteEnabledSource ? { remoteEnabledFailClosed: true } : {}) };
 }
 
 const admissionPolicyCache = new Map();
@@ -1289,13 +1298,13 @@ function resolveTimeoutCancelWaitMs(env) {
 }
 
 export async function runWithRemoteDecision({
-  argv, policy, cwd, env, host = 'forge', clock = Date.now,
+  argv, policy, cwd, env, host, clock = Date.now,
   lockRoot = admissionLockRoot(cwd, env), readTelemetry,
   timeoutMs = classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env) === 'files'
     ? resolveFastRunTimeoutMs(env)
     : env ? resolveCeilingMs(env) : DEFAULT_ADMISSION_CEILING_MS,
   loadPerCore = () => loadavg()[0] / cpus().length,
-  remoteExec, remoteClientOverride = null, onDecision, targetExec, sshOptions,
+  remoteExec, remoteClientOverride = null, onDecision, targetExec, sshOptions, readCapability = readRunnerBundleCapability,
   log = (line) => process.stderr.write(line), appendEvent = appendClientOverrideEvent,
   // Under test the real host's load must not change routing; tests inject this seam.
   hostOverloaded = () => !isUnderTest(env ?? {}) && hostOverloadedForRemote(env),
@@ -1317,24 +1326,58 @@ export async function runWithRemoteDecision({
   };
   let root = '/srv/forge-exec';
   const hosts = policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS;
-  const customTargets = !isDefaultRemoteHosts(hosts);
+  const defaultTargets = isDefaultRemoteHosts(hosts);
   const externalClient = policy.settings.remote.clientPath != null || remoteClientOverride != null;
+  const remoteRoot = join(dirname(lockRoot), 'remote');
+  const localFallback = (reason, detail = null) => {
+    recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock});
+    log(`heavy-admission: remote unavailable (${oneLine(reason)}) - falling back to local admission\n`);
+    return { handled: false };
+  };
+  // Confinement must precede shared health access; repeat before the existing post-decision path.
+  const confinement = () => {
+    try {
+      mkdirSync(remoteRoot, {recursive:true});
+      const probe = mkdtempSync(join(remoteRoot, '.write-probe-'));
+      rmdirSync(probe);
+    } catch (error) {
+      if (['EPERM', 'EACCES', 'EROFS'].includes(error?.code)) return error.code;
+      // A race or other failure still belongs to the normal remote-health path.
+    }
+    return null;
+  };
+  const route = runnerBundleOk => {
+    let decision = decideRemote({policy,loadPerCore:load,argv,cwd,runnerBundleOk});
+    if (!decision.remote && !decision.needsGit && policy.settings.remote.enabled && policy.settings.remote.mode === 'above-threshold'
+      && Number.isFinite(load) && isOverloaded()) decision = withNeedsGit({remote:true,reason:`${decision.reason}; host overloaded`},argv,cwd,bundleKeepsRemote(policy.settings.remote,runnerBundleOk),policy.settings.remote.manifest);
+    return decision;
+  };
   let targetMissing = false;
-  if (customTargets && policy.settings.remote.enabled
-    && (policy.settings.remote.mode === 'always' || Number.isFinite(load)
-      && (load > policy.settings.remote.loadPerCoreThreshold || isOverloaded()))) {
-    const target = await pickRemoteTarget({hosts, exec:targetExec, cwd, sshOptions});
+  const skipped = [];
+  let decision;
+  // Check eligibility before target IO; read capability only after breaker and probe selection.
+  decision = route(true);
+  if (decision.remote) {
+    const denied = confinement();
+    if (denied) {
+      onDecision?.(decision);
+      log(`heavy-admission: remote (${decision.reason})\n`);
+      return localFallback('confined-local', `${denied} ${oneLine(basename(remoteRoot))}`);
+    }
+    const targetHealth = await import('./forge-remote-health.mjs');
+    const targetHosts = defaultTargets ? [{...hosts[0],alias:host ?? hosts[0].alias}] : hosts;
+    const target = await pickRemoteTarget({hosts:targetHosts,exec:targetExec,cwd,sshOptions,onSkip:entry=>skipped.push(entry),
+      breaker:alias=>targetHealth.peekRemoteBreaker({root:remoteRoot,host:alias,clock}),
+      ...(!defaultTargets ? {
+        admit:({alias})=>targetHealth.checkRemoteHealth({root:remoteRoot,settings:policy.settings.remote,clock,readTelemetry,host:alias}),
+      } : {})});
     targetMissing = !target;
     if (target) {
       host = target.alias; root = target.root;
-      log(`heavy-admission: remote.hosts=${JSON.stringify(hosts)} (${policy.sources['remote.hosts'] ?? 'standard'}); selected=${host} skipped=${JSON.stringify(target.skipped)}\n`);
-    }
+      if (!defaultTargets) log(`heavy-admission: remote.hosts=${JSON.stringify(hosts)} (${policy.sources['remote.hosts'] ?? 'standard'}); selected=${host} skipped=${JSON.stringify(target.skipped)}\n`);
+      decision = route(readCapability({root:remoteRoot,host,clock,unknownOk:!externalClient}));
+    } else decision = {remote:false,reason:'no-healthy-remote'};
   }
-  const runnerBundleOk = readRunnerBundleCapability({ root: join(dirname(lockRoot ?? admissionLockRoot(cwd, env)), 'remote'), host, clock, unknownOk: !externalClient });
-  let decision = decideRemote({ policy, loadPerCore: load, argv, cwd, runnerBundleOk });
-  if (!decision.remote && !decision.needsGit && policy.settings.remote.enabled && policy.settings.remote.mode === 'above-threshold'
-    && Number.isFinite(load) && isOverloaded()) decision = withNeedsGit({ remote: true, reason: `${decision.reason}; host overloaded` }, argv, cwd, bundleKeepsRemote(policy.settings.remote, runnerBundleOk), policy.settings.remote.manifest);
-  if (targetMissing) decision = {remote:false,reason:'no-healthy-remote'};
   onDecision?.(decision);
   log(`heavy-admission: ${decision.remote ? 'remote' : 'local'} (${decision.reason})\n`);
   if (decision.needsGit) recordRemoteFallback({lockRoot, reason: decision.manifestRefusal ?? 'needs-git', cwd, argv, env, clock});
@@ -1343,28 +1386,14 @@ export async function runWithRemoteDecision({
     await logManifestVerdict({env,mode:policy.settings.remote.manifest,error:{code:decision.manifestRefusal}});
   }
   if (targetMissing) {
-    recordRemoteFallback({lockRoot,reason:'no-healthy-remote',cwd,argv,env,clock});
-    log('location=local reason=no-healthy-remote\n');
+    recordRemoteFallback({lockRoot,reason:'no-healthy-remote',detail:JSON.stringify(skipped),cwd,argv,env,clock});
+    log(`location=local reason=no-healthy-remote skipped=${JSON.stringify(skipped)}\n`);
   }
   if (!decision.remote) return { handled: false };
-  const remoteRoot = join(dirname(lockRoot), 'remote');
-  const localFallback = (reason, detail = null) => {
-    recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock});
-    log(`heavy-admission: remote unavailable (${oneLine(reason)}) - falling back to local admission\n`);
-    return { handled: false };
-  };
   // Caller confinement is local evidence, not a Forge health failure. Exercise writes before
   // importing health code so a denied caller cannot mutate the host-shared health state.
-  try {
-    mkdirSync(remoteRoot, {recursive:true});
-    const probe = mkdtempSync(join(remoteRoot, '.write-probe-'));
-    rmdirSync(probe);
-  } catch (error) {
-    if (['EPERM', 'EACCES', 'EROFS'].includes(error?.code)) {
-      return localFallback('confined-local', `${error.code} ${oneLine(basename(remoteRoot))}`);
-    }
-    // A race or other failure still belongs to the normal remote-health path.
-  }
+  const denied = confinement();
+  if (denied) return localFallback('confined-local', `${denied} ${oneLine(basename(remoteRoot))}`);
   // Local heartbeat workers can be terminated during import. Keep Forge's top-level awaits out of
   // that import graph: terminating an evaluating async module can crash Node with SIGTRAP.
   const { checkRemoteHealth, recordRemoteResult, peekRemoteTelemetry } = await import('./forge-remote-health.mjs');
@@ -1601,6 +1630,7 @@ export async function runWithRemoteDecision({
         if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = run;
       } }));
     };
+    log(`heavy-admission: location=remote host=${host}\n`);
     let remote = dispatch();
     let result = await Promise.race([remote, timeout, signalPromise]);
     // forge-busy-wait: an explicit, confirmed non-start (never 'unconfirmed') waits and retries Forge within a total
@@ -3264,7 +3294,7 @@ function parseFlags(argv) {
 }
 
 // @test-only-export-ok: exercise CLI routing through the real decision before slot acquisition.
-export async function main(argv, { remoteExec, readTelemetry, hostAdmission, home } = {}) {
+export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAdmission, home } = {}) {
   // `run`'s command tail lives after a literal `--` and must never be parsed as this CLI's OWN flags (a
   // `--coverage` meant for the wrapped command would otherwise be read as a flag of THIS script).
   const dashDashIdx = argv.indexOf('--');
@@ -3480,7 +3510,7 @@ export async function main(argv, { remoteExec, readTelemetry, hostAdmission, hom
       const remoteStartedAt = Date.now();
       const result = await runWithRemoteDecision({
         argv: remoteArgv, policy, cwd: repo ?? process.cwd(),
-        env: process.env, remoteExec, readTelemetry, lockRoot, remoteClientOverride,
+        env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride,
         onDecision: decision => { reportLocalExecution ||= decision.remote; remoteDecided = decision.remote; localDecisionReason = decision.reason; },
         timeoutMs: runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command, process.env) === 'files' ? resolveFastRunTimeoutMs(process.env) : ceilingMs,
       });
@@ -3523,7 +3553,11 @@ export async function main(argv, { remoteExec, readTelemetry, hostAdmission, hom
     if (useContainer) runOpts.exec = (cmd, o) => execContainerized(cmd, { ...o, nodeModulesVolume: useNodeModulesVolume });
     // A bypass (CI pass-through, held re-entry, admission off) takes no slot and records no duration, so it needs no reason.
     if (!remoteDecided && !bypass) recordLocalReason({ lockRoot, reason: localReasonFor({ useContainer, forceLocal, bypass, decisionReason: localDecisionReason }), detail: localDecisionReason, cwd: repo ?? process.cwd(), argv: argv.slice(dashDashIdx + 1), env: process.env, clock: Date.now });
-    const { exitCode } = await runUnderAdmission(runOpts);
+    const { exitCode, admission } = await runUnderAdmission(runOpts);
+    // Private supervisor pipe, never inherited by executed commands. Stderr and
+    // exit 75 alone cannot distinguish a child failure from a queue deferral.
+    if (flags['urgent-result-fd'] === '4' && admission?.deferred === true && exitCode === ADMISSION_DEFERRED_EXIT)
+      writeFileSync(4, 'admission-deferred\n');
     if (reportLocalExecution) appendVerifyRemoteReport(process.env, { location: 'local-fallback', exitCode });
     process.exit(exitCode);
   }

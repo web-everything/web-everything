@@ -69,6 +69,20 @@ describe('resolveChildTimeoutMs', () => {
 });
 
 describe('runBounded', () => {
+  it.each([0, 3])('throwing_observer_preserves_stdout_and_child_outcome: exit %s', async status => {
+    const events = [];
+    const script = `require('node:fs').writeSync(3, 'diagnostic\\n'); process.stdout.write('original');
+      process.stderr.write('original error'); process.exitCode = ${status};`;
+    const result = runBounded(NODE, ['-e', script], {
+      timeoutMs: 5000, observer: event => { events.push(event.type); throw new Error('observer failed'); },
+    });
+    if (status === 0) await expect(result).resolves.toBe('original');
+    else await expect(result).rejects.toMatchObject({ stdout: 'original', stderr: 'original error', status,
+      message: expect.stringContaining('exited 3: original error') });
+    expect(events).toContain('data');
+    expect(events).toContain('close');
+  });
+
   it('resolves the child stdout', async () => {
     await expect(runBounded(NODE, ['-e', 'process.stdout.write(JSON.stringify({ok:1}))'])).resolves.toBe('{"ok":1}');
   });

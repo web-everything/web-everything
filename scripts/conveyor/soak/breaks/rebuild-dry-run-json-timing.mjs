@@ -49,6 +49,7 @@ const sources = {
   'probe:preview': bindProcess(preview),
   'probe:facade': "export { dryRunRebuild } from 'probe:preview'; export function rebuildClone() { throw new Error('unexpected real rebuild'); }",
   'probe:lock': "export function writeRebuildRequest() { throw new Error('unexpected write'); }",
+  'probe:trace': "export function traceFromEnv() { throw new Error('unexpected rebuild trace in preview'); }",
 };
 const previewImports = {};
 globalThis.__dryRunProbeMocks = mocks;
@@ -69,6 +70,7 @@ const loaderSource = [
   '  } else if (context.parentURL === data.cliUrl) {',
   "    if (specifier === './daemon-rebuild/index.mjs') target = 'probe:facade';",
   "    else if (specifier === './daemon-clone-lock.mjs') target = 'probe:lock';",
+  "    else if (specifier === './rebuild-smoke-trace.mjs') target = 'probe:trace';",
   "    else if (!['node:path', 'node:url'].includes(specifier)) throw new Error('unmocked CLI dependency: ' + specifier);",
   '  }',
   '  if (target || Object.hasOwn(data.sources, specifier)) return { url: target || specifier, shortCircuit: true };',

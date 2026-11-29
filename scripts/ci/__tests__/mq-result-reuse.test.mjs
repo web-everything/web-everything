@@ -479,7 +479,7 @@ describe('mq-result-reuse (forge.merge-queue: reuse only for the exact same sha,
         for (const status of [0, 1]) {
           const output = join(dir, 'output'), argv = join(dir, 'argv'); writeFileSync(output, '');
           const result = spawnSync('bash', ['-e', '-c', script], { cwd: dir, encoding: 'utf8', env: {
-            ...process.env, PATH: `${bin}:${process.env.PATH}`, EXCLUSIONS: exclusions, TEST_STATUS: String(status), GITHUB_OUTPUT: output, ARGV_FILE: argv,
+            ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, EXCLUSIONS: exclusions, TEST_STATUS: String(status), GITHUB_OUTPUT: output, ARGV_FILE: argv,
           } });
           expect(result.status, result.stderr).toBe(status);
           expect(readFileSync(output, 'utf8')).toBe(exclusions === '' && status === 0 ? 'full=true\n' : '');

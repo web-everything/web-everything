@@ -4,6 +4,8 @@
  *   the drain daemon's latest skip reasons, and the live review/fix processes from `ps`. Nothing here writes.
  *   A repo or PR that cannot be read lands in `unreadable` (shown by the table) instead of silently vanishing.
  */
+import { parseJsonStrict, denseArray, asText, isoDate, errText, label } from '../lib/strict-read.mjs';
+import { readHeadCommitDate } from '../conveyor/head-commit-date.mjs';
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -86,7 +88,39 @@ export function tailOf(path, bytes = 4_000_000) {
   } finally { closeSync(fd); }
 }
 
-const jsonGh = (run, args) => JSON.parse(run('gh', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 120_000 }));
+const jsonGh = (run, args) => {
+  const r = parseJsonStrict(run('gh', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 120_000 }));
+  if (!r.ok) throw new Error(r.reason);
+  return r.value;
+};
+const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const required = (r, field) => { if (!r.ok) throw new Error(`${field}: ${r.reason}`); return r.value; };
+const paged = (run, path) => {
+  const pages = required(denseArray(jsonGh(run, ['api', '--paginate', '--slurp', `${path}?per_page=100`])), 'pages');
+  const out = [];
+  for (let i = 0; i < pages.length; i++) {
+    const page = required(denseArray(pages[i]), `page ${i}`);
+    if (out.length + page.length > 10_000) throw new Error('pages: too many items');
+    out.push(...page);
+  }
+  return out;
+};
+const readComment = c => {
+  if (!record(c)) throw new Error('comment: not an object');
+  required(asText(c.body), 'comment body'); required(isoDate(c.created_at), 'comment timestamp');
+  if (!Object.hasOwn(c, 'user') || c.user !== null && !record(c.user)) throw new Error('comment author: missing or invalid');
+  if (c.user !== null) required(asText(c.user.login, { max: 256, empty: false }), 'comment author');
+  return { id: c.node_id ?? c.id, databaseId: c.id, url: c.html_url,
+    author: { login: c.user === null ? '' : c.user.login }, user: c.user, body: c.body, createdAt: c.created_at };
+};
+const readEvent = e => {
+  if (!record(e)) throw new Error('event: not an object');
+  required(asText(e.event, { max: 256, empty: false }), 'event type'); required(isoDate(e.created_at), 'event timestamp');
+  if (e.event === 'labeled' || e.event === 'unlabeled') {
+    required(asText(record(e.label) ? e.label.name : undefined, { empty: false }), 'event label');
+  }
+  return e.event === 'labeled' ? { label: e.label.name, at: e.created_at } : null;
+};
 
 /** The reader `run.mjs` binds. Every dependency is injectable for tests. */
 export function createPrSweepReader({ run = ghSync, now = () => Date.now(), readText = tailOf,
@@ -115,33 +149,38 @@ export function createPrSweepReader({ run = ghSync, now = () => Date.now(), read
         // An explicit --pr is fetched by number, so a PR outside the list cap is never reported as absent.
         list = input.pr !== undefined ? [jsonGh(run, ['pr', 'view', String(input.pr), '-R', repo, '--json', LIST_FIELDS])]
           : jsonGh(run, ['pr', 'list', '-R', repo, '--state', 'open', '--limit', String(LIST_LIMIT), '--json', LIST_FIELDS]);
-      } catch (e) { unreadable.push(`${repo}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
-      if (list.length >= LIST_LIMIT) unreadable.push(`${repo}: open PR list hit the ${LIST_LIMIT} cap; some PRs were not swept`);
-      for (const p of list) {
+      } catch (e) { unreadable.push(`${repo}: ${errText(e)}`); continue; }
+      const dense = denseArray(list);
+      if (!dense.ok) { unreadable.push(`${label(repo, 256)}: pr list ${dense.reason}`); continue; }
+      if (dense.value.length >= LIST_LIMIT) unreadable.push(`${label(repo, 256)}: open PR list hit the ${LIST_LIMIT} cap; some PRs were not swept`);
+      for (let i = 0; i < dense.value.length; i++) {
+        const p = dense.value[i];
+        if (!record(p)) { unreadable.push(`${label(repo, 256)}[${i}]: not an object`); continue; }
+        if (!Number.isSafeInteger(p.number) || p.number <= 0) {
+          unreadable.push(`${label(repo, 256)}[${i}]: PR number invalid`); continue;
+        }
         if (p.state !== 'OPEN') {
-          unreadable.push(`${repo}#${p.number}: PR is ${p.state ?? 'unknown'}, not OPEN`);
+          unreadable.push(`${label(repo, 256)}#${label(p.number)}: PR is ${label(p.state ?? 'unknown')}, not OPEN`);
           continue;
         }
         try {
-          const paged = (path) => JSON.parse(run('gh', ['api', '--paginate', '--slurp', `${path}?per_page=100`], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 120_000 })).flat();
-          const comments = paged(`repos/${repo}/issues/${p.number}/comments`)
-            .map((c) => ({ id: c.node_id ?? c.id, databaseId: c.id, url: c.html_url, author: { login: c.user?.login ?? '' }, user: c.user, body: c.body ?? '', createdAt: c.created_at }));
-          const labelEvents = paged(`repos/${repo}/issues/${p.number}/events`).filter((e) => e.event === 'labeled' && e.label?.name)
-            .map((e) => ({ label: e.label.name, at: e.created_at }));
-          const view = jsonGh(run, ['pr', 'view', String(p.number), '-R', repo, '--json', 'commits']);
-          const commit = (view.commits ?? []).filter((c) => c.oid === p.headRefOid).pop();
-          prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt: commit?.committedDate ?? null }));
-        } catch (e) { unreadable.push(`${repo}#${p.number}: ${String(e?.message ?? e).split('\n')[0]}`); }
+          const comments = paged(run, `repos/${repo}/issues/${p.number}/comments`).map(readComment);
+          const labelEvents = paged(run, `repos/${repo}/issues/${p.number}/events`).map(readEvent).filter(e => e !== null);
+          const h = readHeadCommitDate({ repo, number: p.number, headRefOid: p.headRefOid, exec: run, now });
+          if (!h?.ok) unreadable.push(`${label(repo, 256)}#${label(p.number)}: head commit date unreadable (${h === null ? 'invalid repository' : h.reason})`);
+          const headCommittedAt = h?.ok ? h.value : null;
+          prs.push(annotate({ ...p, repo, comments, labelEvents, headCommittedAt }));
+        } catch (e) { unreadable.push(`${label(repo, 256)}#${label(p.number)}: ${errText(e)}`); }
       }
     }
     let liveJobs = [];
-    try { liveJobs = parseLiveJobs(ps(), now()); } catch (e) { unreadable.push(`ps: ${String(e?.message ?? e).split('\n')[0]}`); }
+    try { liveJobs = parseLiveJobs(ps(), now()); } catch (e) { unreadable.push(`ps: ${errText(e)}`); }
     let drainSkips = [];
     try {
       const parsed = parseDrainSkips(readText(DRAIN_LOG));
       drainSkips = parsed.rows;
       if (parsed.error) unreadable.push(`drain log: ${parsed.error}`);
-    } catch (e) { unreadable.push(`drain log: ${String(e?.message ?? e).split('\n')[0]}`); }
+    } catch (e) { unreadable.push(`drain log: ${errText(e)}`); }
     return { now: now(), repos, prs, liveJobs, drainSkips, unreadable,
       stalledAfterMinutes: resolveStalledAfter({ flag: input.stalledAfter, settings: cfg }) };
   };

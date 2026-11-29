@@ -1,5 +1,6 @@
 import { parseMqFailureRoute } from '../lib/mq-failure-route.mjs';
 import { admitMqFailureRoute } from './mq-failure-intake.mjs';
+import { admitCiHeal } from './ci-heal-admission.mjs';
 import { ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { reviewStartGate, earlyStartShadow, fastChecksFor, REVIEW_TIMING_DEFAULTS, joinedFixDecision, fixReadiness, FIX_TIMING_DEFAULTS } from '../lib/review-timing.mjs';
 import { runEligibilityShadow, eligibilityShadowDeps, reportShadowError } from './dispatch-eligibility-shadow.mjs';
@@ -114,6 +115,7 @@ import { openOperatorSendBacks, operatorSendBackRuling } from '../lib/operator-s
 import { DEFAULT_FIXER_ESCALATION, pickRung } from '../lib/fixer-escalation-policy.mjs';
 import { takeoverMarkers, takeoverReviewCap, takeoverRung, sameHeadSha } from './fix-takeover.mjs';
 import { AUTO_POLICY_ACTOR, activeReferrals, readOperatorRulings, readReferralRecords, referralRecordState } from '../lib/jury-core.mjs';
+import { LIST_COMMENTS_PAGE_SIZE } from './pr-comments-complete.mjs';
 import { planTakeover, notConvergingText, threadMayBeTruncated, openDefects, gateHoldReason } from './takeover-budget.mjs';
 import { takeoverReviewGrant } from './takeover-review.mjs';
 import { decideReviewChurn } from './review-churn.mjs';
@@ -153,7 +155,7 @@ import {
 import { loadFlakeHoldState, pushedLoadFlakeFixOwedRearm } from './load-flake-hold.mjs';
 import { FIX_BEGIN_MARKER, FIX_END_MARKER } from './fix-procedure.mjs';
 // #3850 — a stand-down answer's structured disposition (close-superseded), executed by the conveyor.
-import { answerDisposition, isCloseSupersededExecuted } from './stand-down-answer-core.mjs';
+import { answerDisposition, isCloseSupersededExecuted, isNoCodeRearmAnswer, noCodeRearmPlan } from './stand-down-answer-core.mjs';
 import { isOperatorAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { reviewSessionSlug } from './review-session-slug.mjs';
 // Both dispatcher wrappers delegate to the pure session-slug module.
@@ -235,7 +237,7 @@ import { loadExternalCheckApps, isExternalAppCheck } from './external-check-apps
 // `fix`, so until the wiring slice (#4703 slice 5) lands, a rejected card batch keeps its in-place `fix` dispatch
 // instead of stalling on an entry nobody acts on. That slice flips this to true.
 export const CARD_BATCH_EXTRACT_WIRED = false;
-export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-timeout-rerun', 'convert-advisory', 'promote-draft', 'restore-review-label', 'close-superseded', 'card-batch-extract']);
+export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-timeout-rerun', 'convert-advisory', 'promote-draft', 'restore-review-label', 'close-superseded', 'card-batch-extract', 'rearm-no-code']);
 
 /**
  * we:scripts/conveyor/reconcile-core.mjs#REFUSAL_KINDS — every reason this pass declines to dispatch. Frozen and
@@ -303,6 +305,8 @@ export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-tim
  *   `scope-bloat` / `ruling-dispute` — see the comments on the list below.
  */
 export const REFUSAL_KINDS = Object.freeze([
+  'review-hold', 'main-red', 'no-failing-check', 'x-merge-gate-unreadable',
+  'no-code-rearm-held', 'no-code-rearm-spent',
   'fix-join-wait',
   'review-ci', 'review-referrals-pending', 'advisory-unreadable',
   'stood-down', 'load-flake-hold', 'load-flake-rearm-owed', 'no-findings', 'cap-exhausted',
@@ -2418,7 +2422,7 @@ export function planReconcile({
         caps: { fix: effectiveRoundCap, conflictFix: conflictFixCapHere, advisoryFix: advisoryFixCapHere },
       } } : {}),
       ...(operatorBudget ? { operatorFixBudget: operatorBudget } : {}),
-      ...(operatorAnswer ? { operatorAnswer } : {}),
+      ...(operatorAnswer && !isNoCodeRearmAnswer(operatorAnswer) ? { operatorAnswer } : {}),
       // The red-main fix PR (published priority record): every fix / ci-heal row of it routes to Claude
       // (`fix-slot-borrow.mjs#claudeOnlyReason`), never a codex-first executor or a borrowed codex slot.
       ...(mainFixPriority ? { mainFix: true } : {}),
@@ -2490,8 +2494,8 @@ export function planReconcile({
     // marker after comment 100: the rearm count reads low, a stand-down or a spent takeover reads absent — each one
     // fails OPEN. Nothing is decided for this PR on such a view; the reconcile pass's readers re-read the thread in
     // full and mark it (`takeover-budget.mjs#threadMayBeTruncated`), so this fires only on an unvetted snapshot.
-    if (threadMayBeTruncated(pr)) {
-      refuse('thread-truncated', { why: `the comment list has exactly ${pr.comments.length} comments and was not marked complete by its reader — it may be cut, so the markers after it cannot be counted; nothing is decided on this view` });
+    if (pr.commentsComplete !== true && Array.isArray(pr.comments) && pr.comments.length >= LIST_COMMENTS_PAGE_SIZE) {
+      refuse('thread-truncated', { why: `the comment list has ${pr.comments.length} comments and was not marked complete by its reader — it may be cut, so the markers after it cannot be counted; nothing is decided on this view` });
       continue;
     }
     // xilx617 (epic #4075/#3383) — EVERY `cap-exhausted` refusal EXCEPT the `ci-red` one above (which already
@@ -2972,6 +2976,25 @@ export function planReconcile({
       continue;
     }
 
+    const noCode = isNoCodeRearmAnswer(operatorAnswer)
+      ? noCodeRearmPlan({ comments: pr.comments, headRefOid: pr.headRefOid,
+        labels: Array.isArray(pr.labels) ? pr.labels.map(l => typeof l === 'string' ? l : l?.name) : pr.labels })
+      : { state: 'none' };
+    if (noCode.state === 'ready') {
+      dispatch.push({ ...base, kind: 'rearm-no-code', expectHead: pr.headRefOid, answerId: noCode.answerId, why: noCode.why });
+      continue;
+    }
+    if (noCode.state === 'held' || noCode.state === 'spent') {
+      // Only the original window is held. `none` falls through after a new head,
+      // verdict or fix claim. Same-window exits: clear the named hold, repair
+      // unreadable evidence, or post a replacement answer to the named stand-down.
+      const kind = noCode.state === 'held' ? 'no-code-rearm-held' : 'no-code-rearm-spent';
+      refuse(kind, { why: noCode.why, answerId: noCode.answerId });
+      notes.push({ kind, prNumber, answerId: noCode.answerId,
+        text: `PR #${prNumber}: ${noCode.why} (answer ${noCode.answerId ?? 'unknown'}); a fresh answer is needed` });
+      continue;
+    }
+
     // ── `restore-review-label` (LIVE INCIDENT 2026-10-03/04, PR #3830 — an approval-time prevention-card PR) —
     // an OPEN, GREEN, non-draft `lane/*` PR carrying NO `review:*` label (and no `ready-to-merge` landing-gate
     // label either) is in limbo forever: `classifyPr` reads phase `open` ("no hold recorded"), the generic table
@@ -3240,8 +3263,14 @@ export function planReconcile({
           text: `PR #${prNumber}: ci-heal attempts exhausted (${healAttempts}/${ciHealCap}) — auto-heal cannot clear the CodeQL alert the drain is holding this PR for; a person must take it over. Last failure: CodeQL (drain gate)`,
         });
       } else {
+        const admission = admitCiHeal({ reason: 'codeql', codeqlFailure: pr.codeqlFailure });
+        if (!admission.admitted) {
+          refuse(admission.reason, { ...withPhase, why: admission.why });
+          return;
+        }
+        console.error(`ci-heal admission admitted classes=[${admission.classes.join(',')}] basis=${admission.basis}`);
         dispatch.push({
-          ...base, ...withPhase, ...hold, kind: 'ci-heal', reason: 'codeql', attempts: healAttempts, codeql: pr.codeqlFailure, ciHealBudget: healBudget.log,
+          ...base, ...withPhase, ...hold, admission, kind: 'ci-heal', reason: 'codeql', attempts: healAttempts, codeql: pr.codeqlFailure, ciHealBudget: healBudget.log,
           why: `the drain refuses to land this PR because its CodeQL check failed (${(pr.codeqlFailure.alerts ?? []).length} alert(s)), nothing live is working it, and ${healAttempts} of ${ciHealCap} CI-heal attempts are spent`
             + (hold.owedMainRule ? `; test's hand-picked-NNN errors are drain-assigned (${hold.owedMainRule.nums.map(n => `#${n}`).join(', ')}) and must be left alone` : ''),
         });
@@ -3637,8 +3666,27 @@ export function planReconcile({
             + ` repair this required-check failure any further; a person must take it over. Last failure: ${lastFailureReason}${reported}`,
         });
       } else {
+        const mainState = mainRedWindows.some(window => window.end == null) ? 'red'
+          : pr.mainGreenNow?.red === false ? 'green' : 'unknown';
+        const admission = admitCiHeal({ reason: 'required', failingRequired: failing.required,
+          rollup: pr.statusCheckRollup, mainState });
+        if (!admission.admitted) {
+          if (pr?.codeqlFailure && (admission.reason === 'main-red' || admission.reason === 'x-merge-gate-unreadable')) {
+            if (admission.reason === 'x-merge-gate-unreadable') notes.push({
+              kind: admission.reason, prNumber, text: `PR #${prNumber}: ${admission.why}`,
+            });
+            planCodeqlHeal(owedMainRuleFact);
+            continue;
+          }
+          refuse(admission.reason, { ...withPhase, why: admission.why });
+          if (admission.reason === 'x-merge-gate-unreadable') notes.push({
+            kind: admission.reason, prNumber, text: `PR #${prNumber}: ${admission.why}`,
+          });
+          continue;
+        }
+        console.error(`ci-heal admission admitted classes=[${admission.classes.join(',')}] basis=${admission.basis}`);
         dispatch.push({
-          ...base, ...withPhase, ...refund, ...healFacts, ...owedMainRuleFact, kind: 'ci-heal', attempts: ciHealAttempts,
+          ...base, ...withPhase, ...refund, ...healFacts, ...owedMainRuleFact, admission, kind: 'ci-heal', attempts: ciHealAttempts,
           ...(timeoutRetryFallback ? { timeoutRetryFallback: pr.timeoutRetry.reason } : {}),
           ...(partialFailureInventory ? { partialFailureInventory: true } : {}),
           ...(fixTiming.joinCiAndReview && readiness.reviewFindings ? { reviewFixAttempts: roundAttempts() } : {}),
