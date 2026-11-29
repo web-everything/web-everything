@@ -2817,7 +2817,7 @@ describe('smoke dry-run settings', () => {
     expect(resolveSmokeDryRun({})).toEqual({ ...standard, sources: sources('standard') });
   });
   it('resolves tool settings, env overrides, and zero/off with sources', () => {
-    expect(resolveSmokeDryRun({})).toEqual({ ...standard, sources: sources('tool') });
+    expect(resolveSmokeDryRun({})).toEqual({ ...standard, prSample: 6, sources: sources('tool') });
     expect(resolveSmokeDryRun({ WE_SMOKE_PR_SAMPLE: '5', WE_SMOKE_SNAPSHOT_STALE_OK_MS: '1000', WE_SMOKE_LANE_POOL_LIST_CACHE: 'off' }))
       .toEqual({ prSample: 5, snapshotStaleOkMs: 1000, lanePoolListCache: false, sources: sources('env') });
     expect(resolveSmokeDryRun({ WE_SMOKE_PR_SAMPLE: '0', WE_SMOKE_SNAPSHOT_STALE_OK_MS: '0', WE_SMOKE_LANE_POOL_LIST_CACHE: 'on' }))
