@@ -1,10 +1,10 @@
 import { usePolicyFixture } from '../policy-fixture.mjs';
 import { describe, expect, it } from 'vitest';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import fs, { readFileSync, writeFileSync } from 'node:fs';
+import cp, { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { policyReadKind } from '../policy-isolation.mjs';
+import { policyReadKind, PROCESS_METHODS } from '../policy-isolation.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
 const NOW = Date.parse('2026-11-26T22:10:00Z');
@@ -48,6 +48,20 @@ it('classifies contracts separately from mutable configuration and undeclared JS
 
 describe('shared policy fixture runtime boundaries', () => {
   const fixture = usePolicyFixture(NOW);
+
+  it('guards default exports and dynamic named exports with the same functions', async () => {
+    const namedFs = await import('node:fs');
+    const namedCp = await import('node:child_process');
+    expect(fs.readFileSync).toBe(namedFs.readFileSync);
+    expect(readFileSync).toBe(namedFs.readFileSync);
+    expect(fs.readFileSync(join(ROOT, 'scripts/settings/review.json'), 'utf8')).toBe('{}');
+    for (const method of PROCESS_METHODS) {
+      expect(cp[method]).toBe(namedCp[method]);
+      expect(() => cp[method]('unexpected-process', [])).toThrow('fixture forbids external processes');
+    }
+    expect(fixture.unexpected).toEqual(PROCESS_METHODS.map(method => `child_process.${method}: unexpected-process`));
+    fixture.unexpected.splice(0, PROCESS_METHODS.length);
+  });
 
   it('isolates runtime configuration, cwd and clock while preserving source contracts', () => {
     expect(process.cwd()).toBe(fixture.root);
