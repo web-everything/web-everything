@@ -33,6 +33,7 @@ import { isHumanOperatorComment } from '../lib/operator-identity.mjs';
 import { parseOperatorAnswer, parseNoCodeRearmReceipt } from './stand-down-answer-core.mjs';
 import { standDownComments } from './stand-down.mjs';
 import { parseNoCodeOwedStandDown } from './fix-procedure.mjs';
+import { laterReviewHold } from '../lib/accept-carry-forward.mjs';
 import { REARM_COMMENT_MARKER, SAME_HEAD_WAKE_TRAILER, isFixRoundRearmComment } from './rearm-round-count.mjs';
 
 // we:scripts/conveyor/rearm-review.mjs — re-export the shared narrowing helper on this module's surface so the
@@ -213,6 +214,7 @@ export function rearmWindow(comments) {
   let reviewedHead = null;
   let noCodeHead = null; // first post-answer claim consumes this eligibility
   let resumeHead = null; // answered resume; materialised before any later trusted claim or stand-down
+  let honouredAnswerAt = null;
   let standDownIds = [];
   let rearmed = false;
   let capBlockedId = null;
@@ -222,7 +224,7 @@ export function rearmWindow(comments) {
   const wouldHonour = answer => answer?.disposition === 'rearm-review'
     && standDownIds.length > 0 && answer.standDownId === standDownIds.at(-1)
     && (!rearmed || (answer.noCodeOwed === true && overrideAvailable()));
-  for (const raw of comments) {
+  for (const [index, raw] of comments.entries()) {
     const c = normaliseComment(raw);
     const answer = parseOperatorAnswer(c);
     // An operator rearm-review answer naming the LATEST stand-down of this window (later fix-begins do not forget it: #6748's
@@ -232,6 +234,7 @@ export function rearmWindow(comments) {
     const operatorPoster = answer && (isHumanOperatorComment(c) || AUTOMATION_LOGINS.includes(String(c?.author?.login ?? '').toLowerCase()));
     const capOverride = answer?.noCodeOwed === true && overrideAvailable();
     if (wouldHonour(answer) && operatorPoster) {
+      honouredAnswerAt = index;
       claims = [];
       reviewedHead = null;
       noCodeHead = answer.noCodeOwed === true ? answer.head?.toLowerCase() ?? null : null;
@@ -248,6 +251,7 @@ export function rearmWindow(comments) {
     if (typeof body !== 'string' || !isTrustedMarkerAuthor(c)) continue;
     const text = body.trimStart();
     if (CHANGES_VERDICT_HEADING_RE.test(text)) {
+      honouredAnswerAt = null;
       claims = [];
       reviewedHead = verdictReviewedHead(c);
       noCodeHead = null;
@@ -260,7 +264,7 @@ export function rearmWindow(comments) {
     } else if (text.startsWith(FIX_BEGIN_FIRST_LINE)) {
       if (resumeHead) { claims.push(resumeHead); resumeHead = null; }
       const sha = claimStartSha(body);
-      if (!sha) return { claims: null, reviewedHead: null, standDownIds: [], standDownId: null, rearmed: false, capBlocked: false, wouldHonour: () => false };
+      if (!sha) return { claims: null, reviewedHead: null, honouredAnswerAt: null, standDownIds: [], standDownId: null, rearmed: false, capBlocked: false, wouldHonour: () => false };
       if (noCodeHead && noCodeHead.startsWith(sha)) resumeHead = noCodeHead;
       else claims.push(sha);
       noCodeHead = null;
@@ -277,8 +281,21 @@ export function rearmWindow(comments) {
       }
     }
   }
-  return { claims, reviewedHead, resumeHead, standDownIds, standDownId: standDownIds.at(-1) ?? null, rearmed, wouldHonour,
+  return { claims, reviewedHead, resumeHead, honouredAnswerAt, standDownIds, standDownId: standDownIds.at(-1) ?? null, rearmed, wouldHonour,
     capBlocked: capBlockedId !== null && capBlockedId === standDownIds.at(-1) };
+}
+
+function noCodeReviewHold(reviews) {
+  if (!Array.isArray(reviews) || reviews.length > 1000) return true;
+  const earliest = Date.parse('2000-01-01T00:00:00Z');
+  const latest = Date.parse('9999-12-31T23:59:58Z');
+  if (reviews.some(review => {
+    if (!['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'].includes(review?.state)) return true;
+    if (review.state === 'PENDING') return false;
+    const submittedAt = Date.parse(String(review.submitted_at ?? review.submittedAt ?? ''));
+    return !Number.isFinite(submittedAt) || submittedAt < earliest || submittedAt > latest;
+  })) return true;
+  return laterReviewHold(reviews, '9999-12-31T23:59:59Z');
 }
 
 /** Structured evidence supplements the operator's one-use resume; it never creates authorization. */
@@ -289,16 +306,17 @@ export function noCodeOwedAuthorization({ comments, liveHead, labels, reviews } 
     || comments.some(c => typeof c?.body !== 'string' || c.body.length > 65536)) return held('comments unreadable or oversized; inspect the full thread');
   if (!Array.isArray(labels) || !labels.every(l => typeof l === 'string')) return held('labels unreadable');
   if (!labels.includes('review:changes') || labels.some(l => ['red-team:blocked', 'red-team:pending'].includes(l))) return held('live review labels do not permit a no-code resume');
-  if (!Array.isArray(reviews) || reviews.length > 1000
-    || reviews.some(r => !['APPROVED', 'COMMENTED', 'DISMISSED'].includes(r?.state))) return held('formal reviews unreadable, oversized or still hold the repair');
+  if (noCodeReviewHold(reviews)) return held('formal reviews unreadable, oversized or still hold the repair');
   const thread = comments.map(normaliseComment);
   const window = rearmWindow(thread);
   if (window.resumeHead !== liveHead || window.claims?.length !== 0) return held('no current operator-authorized first resume at this head');
-  const answerAt = thread.findLastIndex(c => parseOperatorAnswer(c));
+  const answerAt = window.honouredAnswerAt;
   const answer = parseOperatorAnswer(thread[answerAt]);
   if (answer?.noCodeOwed !== true || answer.head?.toLowerCase() !== liveHead) return held('no current head-bound operator no-code ruling');
-  if (thread.slice(answerAt + 1).some(c => isTrustedMarkerAuthor({ ...c, viewerDidAuthor: false })
-    && (parseNoCodeRearmReceipt(c) || [REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER].some(m => c.body.trimStart().startsWith(m))))) {
+  const answerId = String(thread[answerAt].id);
+  if (thread.some((c, index) => isTrustedMarkerAuthor({ ...c, viewerDidAuthor: false })
+    && (parseNoCodeRearmReceipt(c)?.answerId === answerId
+      || (index > answerAt && [REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER].some(m => c.body.trimStart().startsWith(m)))))) {
     return held('operator no-code resume already consumed');
   }
   return { allowed: true };

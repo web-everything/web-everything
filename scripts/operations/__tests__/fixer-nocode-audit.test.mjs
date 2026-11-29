@@ -29,9 +29,13 @@ vi.mock('../../lib/policy-cascade.mjs', async original => ({ ...await original()
 import { runFixCli } from '../fix-run.mjs';
 import { buildNoCodeOwedStandDown, parseNoCodeOwedStandDown } from '../../conveyor/fix-procedure.mjs';
 import { buildStandDownComment } from '../../conveyor/stand-down.mjs';
-import { buildOperatorAnswer, NO_CODE_REARM_RECEIPT } from '../../conveyor/stand-down-answer-core.mjs';
-import { decideEmptyFixRound, REARM_COMMENT_MARKER } from '../../conveyor/rearm-review.mjs';
-import rearmReplay from '../../conveyor/soak/breaks/no-code-resume-spent-rearm.mjs';
+import { buildOperatorAnswer, NO_CODE_REARM_RECEIPT, noCodeRearmPlan } from '../../conveyor/stand-down-answer-core.mjs';
+import { decideEmptyFixRound, REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER, noCodeOwedAuthorization, rearmWindow } from '../../conveyor/rearm-review.mjs';
+import rearmReplay, { probeNoCodeRearm as probeRearm } from '../../conveyor/soak/breaks/no-code-resume-spent-rearm.mjs';
+import rearmCliSource from '../../conveyor/rearm-review.mjs?raw';
+
+// Load executable source as a module; replay never reads a live checkout or host state.
+const probeNoCodeRearm = options => probeRearm({ ...options, root: fixture.root, source: rearmCliSource });
 
 const HEAD = 'a'.repeat(40);
 const binding = { repo: 'fixture/example', pr: 7, head: HEAD, runId: 'fixture-run', claimId: 'fixture-holder' };
@@ -94,7 +98,7 @@ function launcher({ comments = [verdict], message = 'Unable to repair the reques
 
 describe('FIXER-NOCODE-TRAILER audit regressions', () => {
   it('production rearm enforces no-code authorization, consumption and live holds', async () => {
-    expect(rearmReplay.judge(await rearmReplay.run())).toEqual([]);
+    expect(rearmReplay.judge(await rearmReplay.run({ source: rearmCliSource }))).toEqual([]);
   });
 
   it('finding 1255: unchanged clean repair failure cannot emit no-code authorization', async () => {
@@ -155,5 +159,184 @@ describe('FIXER-NOCODE-TRAILER audit regressions', () => {
     ['formal changes-requested review', { reviews: [{ state: 'CHANGES_REQUESTED', commit: { oid: HEAD } }] }],
   ])('structured record holds on %s', (_name, snapshot) => {
     expect(decide([...authorized(), record], snapshot).empty).toBe(true);
+  });
+});
+
+
+// R10 acceptance: assert the intended result directly; red cases are not skipped or inverted.
+const authorize = (comments = authorized(), extra = {}) => noCodeOwedAuthorization({
+  comments, liveHead: HEAD, labels: ['review:changes'], reviews: [], ...extra,
+});
+const spentMarkers = [
+  ['NO_CODE_REARM_RECEIPT', NO_CODE_REARM_RECEIPT('answer', HEAD)],
+  ['REARM_COMMENT_MARKER', REARM_COMMENT_MARKER],
+  ['NO_CHANGE_COMMENT_MARKER', NO_CHANGE_COMMENT_MARKER],
+];
+const review = (state, login = 'A', submitted_at = '2026-11-26T12:00:00Z') => ({ state, user: { login }, submitted_at });
+const cr = () => review('CHANGES_REQUESTED');
+const later = (state, login = 'A') => review(state, login, '2026-11-26T13:00:00Z');
+function checkReviews(reviews, allowed) {
+  expect(authorize(authorized(), { reviews }).allowed).toBe(allowed);
+  const replay = probeNoCodeRearm({ snapshot: { reviews } });
+  expect(replay.status).toBe(allowed ? 0 : 1);
+  expect(replay.handoffs).toHaveLength(allowed ? 1 : 0);
+  if (allowed) expect(replay.handoffs[0]).toContain(`--expect-head=${HEAD}`);
+  else expect(replay.output.join('')).toMatch(/no-code evidence withheld.*operator/);
+}
+
+describe('R10 no-code acceptance contract', () => {
+  it.each(spentMarkers)('R10-1 preservation: a trusted %s after the single honoured answer holds', (_name, body) => {
+    expect(authorize([...authorized(), comment('spent', body)])).toMatchObject({
+      allowed: false, reason: expect.stringContaining('operator no-code resume already consumed'),
+    });
+  });
+  it.each(spentMarkers)('R10-1 bypass: a duplicate no-code answer after %s is held', (_name, body) => {
+    const comments = [...authorized(), comment('spent', body), answer('duplicate', 'stop')];
+    expect(authorize(comments).allowed).toBe(false); // RED: last-answer scan reopens the resume.
+    expect(probeNoCodeRearm({ comments }).handoffs).toHaveLength(0);
+  });
+  it('R10-1 preservation: a receipt from an untrusted author does not spend it', () => {
+    expect(authorize([...authorized(), comment('receipt', NO_CODE_REARM_RECEIPT('answer', HEAD), 'outsider')])).toEqual({ allowed: true });
+  });
+  it('R10-1 identity: a trusted receipt for an UNRELATED answerId after the honoured answer does not spend it', () => {
+    expect(authorize([...authorized(), comment('receipt', NO_CODE_REARM_RECEIPT('unrelated', HEAD))])).toEqual({ allowed: true });
+  });
+  it('R10-1: honouredAnswerAt indexes the honoured answer, null after a changes verdict', () => {
+    const comments = [...authorized(), answer('duplicate', 'stop')];
+    expect(rearmWindow(comments).honouredAnswerAt).toBe(3);
+    expect(rearmWindow([...comments, verdict]).honouredAnswerAt).toBeNull();
+  });
+  it('R10-1: an answer-bound receipt before a later marker still spends the resume', () => {
+    const comments = [...authorized().slice(0, 3),
+      comment('receipt', NO_CODE_REARM_RECEIPT('answer', HEAD)),
+      comment('later-marker', NO_CHANGE_COMMENT_MARKER), ...authorized().slice(3)];
+    expect(authorize(comments)).toMatchObject({ allowed: false,
+      reason: expect.stringContaining('operator no-code resume already consumed') });
+  });
+  it('R10-1 receipt identity (fixer path): a trusted receipt with the same answerId at ANOTHER head spends the resume (parity with the executor; green at base, preservation)', () => {
+    expect(authorize([...authorized(), comment('receipt', NO_CODE_REARM_RECEIPT('answer', 'b'.repeat(40)))])).toMatchObject({
+      allowed: false, reason: expect.stringContaining('already consumed'),
+    });
+  });
+  const receiptCases = [
+    ['same answerId at another head', 'answer', 'b'.repeat(40), 'web-everything', true],
+    ['same answerId at the same head', 'answer', HEAD, 'web-everything', true],
+    ['unrelated answerId', 'unrelated', HEAD, 'web-everything', false],
+    ['untrusted author', 'answer', HEAD, 'outsider', false],
+  ];
+  describe.each(receiptCases)('R10-1 receipt-identity parity: %s', (_name, id, head, login, spent) => {
+    const receipt = comment('receipt', NO_CODE_REARM_RECEIPT(id, head), login);
+    it('fixer path', () => {
+      const result = authorize([...authorized(), receipt]);
+      expect(result.allowed).toBe(!spent);
+      if (spent) expect(result.reason).toContain('already consumed');
+    });
+    it('executor path (preservation)', () => {
+      expect(noCodeRearmPlan({ comments: [...authorized().slice(0, -1), receipt],
+        labels: ['review:changes'], headRefOid: HEAD }).state).toBe(spent ? 'spent' : 'ready');
+    });
+  });
+  it('R10-1 receipt-identity parity: lifecycle difference with a post-answer resume claim', () => {
+    expect(noCodeRearmPlan({ comments: [...authorized(), comment('receipt', NO_CODE_REARM_RECEIPT('answer', HEAD))],
+      labels: ['review:changes'], headRefOid: HEAD })).toMatchObject({ state: 'none',
+      why: 'ruling superseded by a later fix claim or changes verdict' });
+  });
+
+  const histories = [
+    ['same reviewer CHANGES_REQUESTED then APPROVED allowed', [cr(), later('APPROVED')], true],
+    ['same reviewer CHANGES_REQUESTED then DISMISSED allowed', [cr(), later('DISMISSED')], true],
+    ['CHANGES_REQUESTED alone held', [cr()], false],
+    ['A CR + B APPROVED held', [cr(), later('APPROVED', 'B')], false],
+    ['A CR, B CR, A APPROVED held', [cr(), review('CHANGES_REQUESTED', 'B'), later('APPROVED')], false],
+    ['dated COMMENTED only allowed', [review('COMMENTED')], true],
+  ];
+  for (const shape of ['REST', 'GraphQL']) {
+    it.each(histories)(`R10-2: %s (${shape})`, (_name, reviews, allowed) => {
+      checkReviews(shape === 'REST' ? reviews : reviews.map(({ user, submitted_at, ...r }) => ({
+        ...r, author: user, submittedAt: submitted_at,
+      })), allowed);
+    });
+  }
+  it.each([
+    ...['APPROVED', 'DISMISSED'].flatMap(state => [
+      [`${state} missing timestamp`, [cr(), { state, user: { login: 'A' } }]],
+      [`${state} invalid timestamp`, [cr(), review(state, 'A', 'invalid')]],
+    ]),
+    ['CHANGES_REQUESTED invalid timestamp', [review('CHANGES_REQUESTED', 'A', 'invalid')]],
+    ...['missing', 'invalid'].flatMap(kind => {
+      const r = { state: 'COMMENTED', user: { login: 'A' }, ...(kind === 'invalid' ? { submitted_at: 'invalid' } : {}) };
+      return [[`COMMENTED ${kind} timestamp only`, [r]], [`COMMENTED ${kind} timestamp after CHANGES_REQUESTED`, [cr(), r]]];
+    }),
+    ['unknown state', [review('UNKNOWN')]], ['{}', [{}]],
+    ['1001 reviews', Array.from({ length: 1001 }, () => review('APPROVED'))],
+    ['unreadable reviews', null],
+  ])('R10-2 refusal: %s', (_name, reviews) => checkReviews(reviews, false));
+  it('R10-2 boundary: COMMENTED at 9999-12-31T23:59:58Z is allowed', () => checkReviews([review('COMMENTED', 'A', '9999-12-31T23:59:58Z')], true));
+  it('R10-2 boundary: COMMENTED at the sentinel 9999-12-31T23:59:59Z holds (out of range)', () => checkReviews([review('COMMENTED', 'A', '9999-12-31T23:59:59Z')], false));
+  it('R10-2 boundary: COMMENTED beyond the sentinel holds', () => checkReviews([review('COMMENTED', 'A', '+010000-01-01T00:00:00Z')], false));
+  it('R10-2 boundary: a timestamp before 2000-01-01 holds', () => checkReviews([review('APPROVED', 'A', '1999-12-31T23:59:59Z')], false));
+  it('R10-2 boundary: a PENDING review with no timestamp, alone or after a dated CHANGES_REQUESTED by another reviewer lifting nothing, neither holds by itself nor lifts a CHANGES_REQUESTED', () => {
+    const pending = { state: 'PENDING', user: { login: 'B' } };
+    checkReviews([pending], true);
+    checkReviews([cr(), pending], false);
+  });
+  it('R10-2 boundary: exactly 1000 dated reviews allowed (1001 held, below)', () => checkReviews(Array.from({ length: 1000 }, () => review('APPROVED')), true));
+  it.each([
+    ['equal timestamps CHANGES_REQUESTED then APPROVED in array order allowed', [cr(), review('APPROVED')], true],
+    ['equal timestamps APPROVED then CHANGES_REQUESTED in array order held', [review('APPROVED'), cr()], false],
+    ['a review with no login does not lift a login-bearing CHANGES_REQUESTED', [cr(), { state: 'APPROVED', submitted_at: '2026-11-26T13:00:00Z' }], false],
+    ['COMMENTED then PENDING after CHANGES_REQUESTED does not lift it', [cr(), later('COMMENTED'), { state: 'PENDING', user: { login: 'A' } }], false],
+  ])('R10-2 order/identity: %s', (_name, reviews, allowed) => checkReviews(reviews, allowed));
+
+  it.each([
+    ['R10-3: a multiline fixer summary still emits the trailer', 'Already repaired.\n\nTests pass.', 'Already repaired. Tests pass.'],
+    ['R10-3 reason limit: 301 truncated to 300', 'x'.repeat(301), 'x'.repeat(300)],
+    ['R11-3: escape controls become spaces before normalization', 'Already\x1brepaired.', 'Already repaired.'],
+    ['R11-3: C1 controls become spaces before normalization', 'Already\x85repaired.', 'Already repaired.'],
+    ['R11-3: every C0, DEL and C1 control becomes a space',
+      `Already${Array.from({ length: 65 }, (_, i) => String.fromCharCode(i < 32 ? i : i + 95)).join('')}repaired.`,
+      'Already repaired.'],
+    ['R11-3: controls are removed before the 300 character cap', `${'x'.repeat(299)}\x1b\x85 y`, `${'x'.repeat(299)} `],
+  ])('%s', async (_name, message, expected) => {
+    const run = launcher({ comments: authorized(), message });
+    expect((await run.execute()).code).toBe(0);
+    const emitted = run.writes.filter(line => line.startsWith('⚠️ conveyor fix — no-code-owed stand-down'));
+    expect(emitted).toHaveLength(1);
+    expect(parseNoCodeOwedStandDown(comment('produced', emitted[0].trimEnd()), binding)).toEqual({ version: 1, ...binding, reason: expected });
+  });
+  it('R10-3 boundary (already green): 300 kept whole, whitespace-only withheld', async () => {
+    for (const message of ['x'.repeat(300), ' \n\t ']) {
+      const run = launcher({ comments: authorized(), message });
+      expect((await run.execute()).code).toBe(0);
+      const emitted = run.writes.filter(line => line.startsWith('⚠️ conveyor fix — no-code-owed stand-down'));
+      expect(emitted).toHaveLength(message.trim() ? 1 : 0);
+      if (message.trim()) expect(parseNoCodeOwedStandDown(comment('produced', emitted[0].trimEnd()), binding)?.reason).toBe(message);
+      else expect(run.writes.join('')).toMatch(/no-code evidence withheld.*operator/);
+    }
+  });
+  it('R11-3: a control-only reason withholds with the standard diagnostic', async () => {
+    const run = launcher({ comments: authorized(), message: '\x00\x1b\x7f\x85\x9f' });
+    expect((await run.execute()).code).toBe(0);
+    expect(run.writes.join('')).not.toContain('<!-- conveyor-no-code-owed:');
+    expect(run.writes.join('')).toMatch(/no-code evidence withheld; operator inspection required/);
+  });
+  function boundaryHeld(extra, reason) {
+    expect(authorize(authorized(), extra)).toEqual({ allowed: false,
+      reason: expect.stringMatching(new RegExp(`no-code evidence withheld; operator inspection required: ${reason}`)) });
+  }
+  it('boundary: comments 1000 allowed, 1001 held', () => {
+    const comments = [...authorized(), ...Array.from({ length: 995 }, (_, i) => comment(`pad-${i}`, 'discussion'))];
+    expect(authorize(comments)).toEqual({ allowed: true });
+    boundaryHeld({ comments: [...comments, comment('overflow', 'discussion')] }, 'comments unreadable or oversized; inspect the full thread');
+  });
+  it('boundary: comment body 65536 allowed, 65537 held', () => {
+    expect(authorize([...authorized(), comment('edge', 'x'.repeat(65536))])).toEqual({ allowed: true });
+    boundaryHeld({ comments: [...authorized(), comment('overflow', 'x'.repeat(65537))] }, 'comments unreadable or oversized; inspect the full thread');
+  });
+  it('boundary: malformed label entries (non-string, null) hold', () => {
+    for (const entry of [42, { name: 'review:changes' }, null]) boundaryHeld({ labels: ['review:changes', entry] }, 'labels unreadable');
+  });
+  it('boundary: invalid liveHead (short, uppercase, non-hex, trailing newline, non-string) holds', () => {
+    for (const liveHead of [HEAD.slice(0, 39), HEAD.toUpperCase(), 'g'.repeat(40), `${HEAD}\n`, null, 42]) boundaryHeld({ liveHead }, 'live head unreadable');
   });
 });

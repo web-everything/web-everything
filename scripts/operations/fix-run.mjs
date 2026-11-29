@@ -1275,7 +1275,8 @@ export async function runFixCli(argv = [], {
           const authorization = noCodeOwedAuthorization({ comments, liveHead: snapshot?.headRefOid,
             labels: snapshot?.labels?.map(l => l?.name), reviews: snapshot?.reviews });
           if (!authorization.allowed) throw new Error(authorization.reason);
-          const emission = emitNoCodeOwedStandDown({ repo, pr: Number(pr), head: before, runId, claimId: holder, reason }, {
+          reason = String(reason ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+          const emission = emitNoCodeOwedStandDown({ repo, pr: Number(pr), head: before, runId, claimId: holder, reason: singleLine(reason) }, {
             readState: () => {
               const state = probeLaneHead({ lanePath, pr, repo: launch.repo, holder, run, readLease });
               return { head: state.laneHead, prHead: state.prHead, clean: state.clean, claimId: state.lease?.holder };
