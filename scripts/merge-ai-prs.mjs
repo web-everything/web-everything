@@ -8404,7 +8404,10 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const ledgerShadow = await runLedgerShadow({ verdicts, localSlug, dryRun: DRY_RUN });
   process.stderr.write(`${formatShadowLine(ledgerShadow)}\n`);
   await mqFailureRoutes.complete(enqueueOutcomes);
-  const skipReasons = buildSkipReasons({ localRepo: localSlug, verdicts, merged, failedMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes });
+  // Internal buckets use null for the local repo. Published rows need a qualified
+  // identity so cross-repo consumers can attribute the hold without guessing.
+  const skipReasons = buildSkipReasons({ localRepo: localSlug, verdicts, merged, failedMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes })
+    .map(row => ({ ...row, repo: row.repo ?? localSlug }));
   process.stderr.write(`merge-ai-prs · pass timings: ${formatTimingsSummary(timingSteps, { total: passTotalMs, order: PASS_STEP_ORDER })} (considered ${verdicts.length}, merged ${merged.length}, ${formatSkipSummary(skipReasons)}; ${formatConcurrencySources(resolvedMergePolicy.policy)})\n`);
   // Card 122 slice 1 — logging only: the machine-readable twin of the summary above (coroner / perf-snapshot read it).
   process.stderr.write(`${formatSkipReasonsLine(skipReasons)}\n`);

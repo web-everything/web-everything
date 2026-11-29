@@ -1,5 +1,7 @@
+// @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import { appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { prestagePorts } from './fixtures/merge-ai-prs-fake-ports.mjs';
 import { runInProcess } from './fixtures/merge-ai-prs-cli-harness.mjs';
 import { createPrestageWorld } from './fixtures/merge-ai-prs-prestage-world.mjs';
@@ -106,11 +108,16 @@ it('route requires refresh authorization at both hold sites', async () => {
       .toBe(allowed ? 'fixer' : 'operator');
   }
 });
-const world = createPrestageWorld((argv, opts) => runInProcess(argv, { ...opts, ports: { ...prestagePorts,
+const world = createPrestageWorld((argv, opts) => runInProcess(argv, { ...opts,
+  env: { ...opts.env, WE_PLATFORM_PREFERENCES_FILE: join(opts.cwd, 'preferences.json') },
+  ports: { ...prestagePorts,
   gh(args, env) {
     const pr = JSON.parse(readFileSync(env.PRESTAGE_PR, 'utf8'));
     if (args.some(a => a.includes('comments{totalCount}'))) return { status: 0,
       stdout: JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: pr.comments.length } } } } }), stderr: '' };
+    // The strategy reads pages with --slurp; shared comment readers request
+    // individual JSON/TSV rows. Preserve both gh output contracts.
+    if (args.includes('--slurp') && args.some(a => a.includes('/comments'))) return prestagePorts.gh(args, env);
     if (args.includes('--paginate') && args.some(a => a.includes('/comments'))) return { status: 0,
       stdout: pr.comments.map((c, i) => args.some(a => a.includes('@tsv'))
         ? [c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\t', '\\t'),
