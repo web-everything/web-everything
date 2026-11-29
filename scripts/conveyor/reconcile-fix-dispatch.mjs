@@ -75,7 +75,7 @@ import { FENCED_DATA_RULE, fenceUntrusted } from '../lib/mandate-fence.mjs';
  */
 import { appendBuildRequirements, resolveBuildPolicy } from '../lib/build-policy.mjs';
 import { repeatedFindingPlan, resolveFixSafety } from './repeated-finding-reset.mjs';
-import { cascadePolicy } from '../lib/policy-cascade.mjs';
+import { cascadePolicy, readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { readDeclaredSettings } from '../lib/settings-files.mjs';
 import { advisorForLaunch, advisorLedgerRow, advisorLogLine, recordAdvisorRun } from '../lib/advisor-trial.mjs';
 import { conflictHelperAllowRules, rearmReviewAllowRules } from '../lib/conflict-helper-allow.mjs';
@@ -91,6 +91,8 @@ import { resolvePrWorkUnit, isSafeFallbackScopeEntry } from './pr-work-unit.mjs'
 import { resolveFixScopePolicy, resolveOperatorPriorityPrs, createRegionReader, createLiveRegionOverlap, createHolderStateReader, landingHolderDecision, stripProseScope } from './fix-scope-policy.mjs';
 import { DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES } from './fix-claim-store.mjs';
 import { execFileSyncThrottled, runGhSync } from '../lib/gh-throttle.mjs';
+import { redTeamEnabled } from '../lib/review-red-team-policy.mjs';
+import { readDrainQueueSafety } from '../lib/drain-queue-safety.mjs';
 import { PUSH_HOLD_LABELS } from '../lib/review-hold-model.mjs';
 import { FIX_HOLD_LABEL, fixDispatchKillFile, hasFixHoldLabel } from './fix-loop-ledger.mjs';
 import { isSmokeSentinelPr } from '../lib/smoke-real-worker.mjs';
@@ -101,28 +103,55 @@ export function isSmokeDryRunPr(pr, env = process.env) {
 }
 
 const PENDING_EXCLUDED_MODES = ['takeover', 'stale-base-rebase', 'stacked-rebase', 'scope-bloat-rebase',
-  'ruling-not-addressed', 'block-ruled-referral', 'mq-failure-recovery'];
+  'ruling-not-addressed', 'mq-failure-recovery'];
+
+/** E6 may waive pending only while the landing checks still require a result on the new head. */
+function referralPendingEnforcementEnabled(env) {
+  try {
+    for (const key of ['WE_REVIEW_RED_TEAM', 'WE_REVIEW_EXTRA_SEATS', 'WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE']) {
+      // Unset uses the existing enabled default; an unrecognized override is unknown evidence.
+      if (env[key] !== undefined && !/^(1|true|on)$/i.test(String(env[key]).trim())) return false;
+    }
+    if (!redTeamEnabled(env)) return false;
+    const declared = readDeclaredSettings();
+    const platform = readPlatformPreferences({ env });
+    if (declared.errors?.length || declared.tainted?.length || platform.errors?.length
+      || declared.duplicates?.some(d => d.path === 'drain' || d.path.startsWith('drain.'))) return false;
+    for (const layer of [declared.settings, platform.prefs]) {
+      if ('drain' in layer && (layer.drain === null || typeof layer.drain !== 'object'
+        || Array.isArray(layer.drain))) return false;
+    }
+    const drain = readDrainQueueSafety({ env, tool: declared.settings.drain ?? {},
+      platform: platform.prefs.drain ?? {}, log: line => console.error(line) });
+    if (drain.invalid?.length) return false;
+    return drain.value.waitForRedTeamBeforeEnqueue === true;
+  } catch { return false; }
+}
 
 /**
  * SHIP-WM-278 + FLOW-DMN-080 — red-team:pending blocks merge, not an eligible fix push. The eligible set is closed:
  * the advisory-fix route (E1), a default-base conflict bounce (E2), a plain review:changes send-back (E3), and an
  * operator send-back with a nonempty verdict id/body, live review:changes, MERGEABLE on main and no conflict (E4),
  * or a joined CI-plus-review repair with valid object evidence bound to the planned/live head, planned/live
- * review:changes, no accepted verdict, mode, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E5).
+ * review:changes, no accepted verdict, mode, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E5),
+ * or a block-ruled-referral repair with identified referral evidence and enabled head-bound enforcement, live review:human/review:changes, no accepted
+ * review/advisory verdict, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E6).
+ * E1-E6 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
+ * relies on head-bound red-team enforcement being enabled.
  * These are launch-only exemptions: they grant nothing at merge or any push-side check. Each route is
  * derived from the planned route plus live labels/mergeable/base/head read at this call. Excluded routes win over
  * any label; any missing or unknown read keeps the hold. (The pre-existing `repair.staleBase` shortcut in
  * readLivePushHold is separate and unchanged.)
  */
-export function pendingExemptRoute(repair, labels, view) {
+export function pendingExemptRoute(repair, labels, view, env = process.env) {
   if (!repair || labels.includes('red-team:blocked')) return false;
   if (PENDING_EXCLUDED_MODES.includes(repair.mode) || repair.takeover || repair.staleBase || repair.scopeBloat
     || (repair.operatorSendBack && repair.mode !== 'operator-send-back') || repair.rulingNotAddressed
-    || repair.restack || repair.blockRuledReferrals?.length) return false;
+    || repair.restack || (repair.blockRuledReferrals?.length && repair.mode !== 'block-ruled-referral')) return false;
   // Bind to the planned head: a repair planned for an older head cannot waive pending on a replacement head.
   // A missing or unreadable head on either side keeps the hold.
   if (!/^[0-9a-f]{40}$/.test(repair.headRefOid ?? '') || repair.headRefOid !== view.headRefOid) return false;
-  // E5 is presence-based: malformed joined evidence must never fall through to E1-E4.
+  // E5 is presence-based: malformed joined evidence must never fall through to E1-E4 or E6.
   if ('joinedInputs' in repair) {
     const ji = repair.joinedInputs;
     return ji !== null && typeof ji === 'object' && !Array.isArray(ji)
@@ -139,6 +168,19 @@ export function pendingExemptRoute(repair, labels, view) {
     && repair.operatorSendBack.verdictId.length > 0 && typeof repair.operatorSendBack.body === 'string'
     && repair.operatorSendBack.body.trim().length > 0 && !repair.mqFailureRecovery && repair.isConflict !== true
     && labels.includes('review:changes') && !labels.includes('merge-status:conflicting')
+    && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+  if (repair.mode === 'block-ruled-referral') return Array.isArray(repair.blockRuledReferrals)
+    && repair.blockRuledReferrals.length > 0
+    && Array.from(repair.blockRuledReferrals).every(referral => referral !== null
+      && typeof referral === 'object' && !Array.isArray(referral)
+      && typeof referral.key === 'string' && referral.key.trim().length > 0)
+    && !repair.mqFailureRecovery && repair.isConflict !== true
+    && (!('openOperatorSendBacks' in repair)
+      || (Array.isArray(repair.openOperatorSendBacks) && repair.openOperatorSendBacks.length === 0))
+    && referralPendingEnforcementEnabled(env)
+    && (labels.includes('review:human') || labels.includes('review:changes'))
+    && !labels.includes('review:accepted') && !labels.includes('advisory:accepted')
+    && !labels.includes('merge-status:conflicting')
     && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
   if (repair.mode === 'advisory-fix') return labels.includes('advisory:changes') && labels.includes('review:human');
   if (repair.mode || typeof view.baseRefName !== 'string' || view.baseRefName !== 'main'
@@ -199,7 +241,7 @@ export function readLivePushHold({ repo, pr, repair }, {
       || (repair.mode === 'advisory-fix' && labels.includes('advisory:changes'))
       || repair.operatorSendBack || repair.rulingNotAddressed || repair.blockRuledReferrals?.length
       || repair.takeover || repair.scopeBloat || repair.staleBase || repair.isConflict);
-  const pendingExempt = pendingExemptRoute(repair, labels, view);
+  const pendingExempt = pendingExemptRoute(repair, labels, view, env);
   const label = labels.find(name => PUSH_HOLD_LABELS.includes(name)
     && !(name === 'review:human' && humanRepair)
     && !(name === 'red-team:pending' && (repair?.staleBase || pendingExempt))
@@ -515,7 +557,7 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
         isConflict: isConflictItemless, body: entry.body ?? null, headRefOid: entry.headRefOid ?? null,
         ...(entry.operatorAnswer ? { operatorAnswer: entry.operatorAnswer } : {}),
         ...(entry.rulingNotAddressed ? { rulingNotAddressed: entry.rulingNotAddressed } : {}),
-        ...(entry.openOperatorSendBacks?.length ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
+        ...('openOperatorSendBacks' in entry ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
         ...(entry.blockRuledReferrals?.length ? { blockRuledReferrals: entry.blockRuledReferrals } : {}),
         ...(entry.scopeBloat ? { scopeBloat: entry.scopeBloat } : {}),
         ...(entry.staleBase ? { staleBase: entry.staleBase } : {}),
@@ -643,7 +685,7 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
       // fix procedure — the saved alt branch of a concurrent-author pause this PR re-armed from, if any.
       ...(entry.operatorAnswer ? { operatorAnswer: entry.operatorAnswer } : {}),
       ...(entry.rulingNotAddressed ? { rulingNotAddressed: entry.rulingNotAddressed } : {}),
-      ...(entry.openOperatorSendBacks?.length ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
+      ...('openOperatorSendBacks' in entry ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
       ...(entry.blockRuledReferrals?.length ? { blockRuledReferrals: entry.blockRuledReferrals } : {}),
       ...(entry.scopeBloat ? { scopeBloat: entry.scopeBloat } : {}),
       ...(entry.staleBase ? { staleBase: entry.staleBase } : {}),
