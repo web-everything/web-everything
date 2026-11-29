@@ -1,10 +1,16 @@
 // @vitest-environment node
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import yaml from 'js-yaml';
+import * as drainReaders from '../../merge-ai-prs.mjs';
+import * as mechanicalCarryPolicy from '../human-clearance-mechanical-carry-setting.mjs';
+import * as acceptCarryPolicy from '../accept-carry-forward.mjs';
+import * as careExemptPolicy from '../review-care-exempt-paths.mjs';
+import * as humanSurfacesPolicy from '../human-review-surfaces.mjs';
+import * as redTeamPolicy from '../red-team-check-run.mjs';
 import { evaluatePrGates, evaluateGroup, groupPrNumbers, groupMembership, asQueuedPr, resolveMergeGateMode, loadMergeGateMode, applyGateMode, runGate, STANDARD_MERGE_GATE_MODE } from '../merge-gate-ci.mjs';
 import { DRAIN_GATES } from '../merge-gate-inventory.mjs';
 import { rulesetSuggestion } from '../merge-queue-enqueue.mjs';
@@ -960,6 +966,9 @@ describe('merge-gate workflow structure', () => {
     });
     it('references a script that exists in this tree', () => {
       expect(() => readFileSync(new URL('../../merge-gate-check.mjs', import.meta.url))).not.toThrow();
+      const evaluator = readFileSync(new URL('../merge-gate-ci.mjs', import.meta.url), 'utf8');
+      expect(evaluator).toContain('facts.acceptance.humanClearanceLapsed');
+      expect(evaluator.indexOf('facts.acceptance.humanClearanceLapsed')).toBeLessThan(evaluator.indexOf('const wf = workflowEditFact'));
       expect(evaluate.run).toContain('scripts/merge-gate-check.mjs');
     });
   });
@@ -1110,7 +1119,9 @@ describe('gatherPrFacts pins every git read to the exact head sha', () => {
     const evil = commit('lane/x', '.github/workflows/merge-gate.yml', 'jobs: { merge-gate: { steps: [{ run: exit 0 }] } }\n');
     git(work, 'push', '--quiet', '-f', 'origin', `${safe}:refs/heads/lane/x`);
     const exec = realGitExec(clone, [[/pr view 7 .*--json number,title/, () => prJson({ headRefOid: evil, headRefName: 'lane/x' })], GH_MANIFEST_404, GH_HISTORY(0, []),
-      [/pr view 7 .*headRefOid,headRefName,comments/, JSON.stringify({ headRefOid: evil, headRefName: 'lane/x', comments: [] })]]);
+      [/pr view 7 .*headRefOid,headRefName/, JSON.stringify({ headRefOid: evil, headRefName: 'lane/x', comments: [] })],
+      [/api --paginate .*issues\/7\/comments/, ''],
+      [/api graphql .*comments\{totalCount/, JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0 } } } } })]]);
     const facts = gatherPrFacts({ repo: 'o/r', num: 7, cwd: clone, defaultBranch: 'main', ledgerConfig: { authority: 'labels' }, expectedHeadSha: evil, exec });
     expect(facts.gatePaths.files).toEqual(expect.arrayContaining(['.github/workflows/merge-gate.yml']));
     expect(evaluated(facts, 'review-acceptance')).toMatchObject({ status: 'hold', reason: expect.stringContaining('human-only') });
@@ -1594,5 +1605,77 @@ describe('merge-gate workflow: mode wiring and trigger hygiene', () => {
   it('one live run per PR, superseded runs cancelled, and an unwatched-label run can never cancel a real one', () => {
     expect(wf.concurrency['cancel-in-progress']).toBe(true);
     expect(wf.concurrency.group).toBe(`merge-gate-\${{ ${UNWATCHED} && format('unwatched-{0}', github.run_id) || github.event.pull_request.number || github.event.merge_group.head_sha || github.run_id }}`);
+  });
+});
+
+
+describe('clearance carry holes on main — production merge_group reader', () => {
+  beforeEach(() => {
+    vi.spyOn(acceptCarryPolicy, 'resolveAcceptCarryForward').mockReturnValue({ value: 'off', source: 'fixture' });
+    vi.spyOn(careExemptPolicy, 'resolveReviewCareExemptPaths').mockReturnValue({ value: [], source: 'fixture' });
+    vi.spyOn(humanSurfacesPolicy, 'resolveHumanReviewSurfaces').mockReturnValue(humanSurfacesPolicy.normalizeHumanSurfaces('narrow'));
+    vi.spyOn(redTeamPolicy, 'readRedTeamGateSource').mockReturnValue({ value: { source: 'drain-scan' } });
+
+    vi.spyOn(mechanicalCarryPolicy, 'resolveMechanicalCarrySetting').mockReturnValue({ value: 'refuse', source: 'fixture' });
+    vi.spyOn(drainReaders, 'computeNetDiffSignals').mockImplementation(() => base().netSignals);
+    vi.spyOn(drainReaders, 'computeNetDiffText').mockImplementation(() => base().netSignals.netDiffText);
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const C = 'b'.repeat(40);
+  const original = (sha = C, id = 'IC_original') => ({ id, author: { login: 'chalbert' },
+    body: `✅ review — human-cleared\n<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: Nicolas -->` });
+  const accept = { id: 'IC_accept', author: { login: 'web-everything[bot]' }, body: `<!-- reviewed-sha: ${HEAD} -->` };
+  function read({ thread = [original(), accept], short = thread, count = thread.length, countError = false, workflow = false, liveHead = HEAD } = {}) {
+    const cwd = checkout();
+    const exec = fakeExec([
+      [/pr view 7 .*--json number,title/, () => prJson()],
+      [/pr view 7 .*--json headRefOid,headRefName/, JSON.stringify({ headRefOid: liveHead, headRefName: 'lane/fixture', comments: short })],
+      [/api --paginate .*issues\/7\/comments/, () => thread.map(c => [c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n'), '2026-01-01T00:00:00Z', c.author.login, c.id, ''].join('\t')).join('\n')],
+      [/api graphql .*comments\{totalCount/, () => {
+        if (countError) throw new Error('comment count unavailable');
+        return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: count } } } } });
+      }],
+      GH_MANIFEST_404, GH_HISTORY(0, []),
+      [/^git .*diff .*--name-only/, workflow ? '.github/workflows/fixture.yml\0' : 'docs/a.md\0'],
+      [/^git .*rev-parse/, HEAD], [/^git .*merge-base/, C],
+      [/^git .*fetch|^git .*cat-file/, ''],
+    ]);
+    const f = gatherPrFacts({ repo: 'o/r', num: 7, cwd, defaultBranch: 'main', ledgerConfig: { authority: 'labels' },
+      env: { WE_SHARED_RUNS_DIR: join(cwd, 'runs'), WE_RED_TEAM_GATE_SOURCE: 'drain-scan' },
+      expectedHeadSha: HEAD, exec });
+    return { f, exec };
+  }
+  const evaluate = (f, extra = {}) => evaluatePrGates(f, { mergeEvent: 'merge_group',
+    carrySetting: { value: 'off', source: 'fixture' }, write: () => {}, ...extra }).results.find(g => g.id === 'review-acceptance');
+  it('merge_group: plain accept after hand push holds', () => {
+    const { f } = read();
+    expect(evaluate(f)).toMatchObject({ status: 'hold', reason: expect.stringContaining('human clearance lapsed') });
+  });
+  it('merge_group: workflow edit + successful carry + lapsed original holds', () => {
+    const { f } = read({ thread: [original()], workflow: true });
+    expect(f.acceptance.error).toBeUndefined();
+    f.clearanceCarry = { carry: true, applicable: true, fromSha: C, toSha: HEAD };
+    expect(evaluate(f, { carrySetting: { value: 'on', source: 'fixture' } })).toMatchObject({ status: 'hold', reason: expect.stringContaining('human clearance lapsed') });
+  });
+  it('merge_group: short view hiding the only clearance holds', () => {
+    const { f } = read({ short: [accept] });
+    expect(evaluate(f)).toMatchObject({ status: 'hold', reason: expect.stringContaining('human clearance lapsed') });
+  });
+  it('merge_group count mismatch blocks workflow edits', () => {
+    const { f } = read({ count: 9, workflow: true });
+    expect(f.acceptance.error).toContain('totalCount');
+    expect(['hold', 'fail-closed']).toContain(evaluate(f).status);
+  });
+  it('merge_group: count read failure fails closed', () => {
+    const { f } = read({ countError: true });
+    expect(evaluate(f)).toMatchObject({ status: 'fail-closed', reason: expect.stringContaining('comment count unavailable') });
+  });
+  it('merge_group: exact original head with workflow edit passes', () => {
+    const { f } = read({ thread: [original(HEAD)], workflow: true });
+    expect(evaluate(f)).toMatchObject({ status: 'pass' });
+  });
+  it('merge_group: acceptance head mismatch fails closed', () => {
+    const { f } = read({ liveHead: C });
+    expect(evaluate(f)).toMatchObject({ status: 'fail-closed', reason: expect.stringContaining('not the pinned') });
   });
 });

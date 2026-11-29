@@ -187,22 +187,27 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
   // the checks that judge it. An AI-reviewable escalation cannot clear that; only a `clear-human` ceremony whose
   // reviewed sha IS the pinned head can. An unread or missing change list fails closed.
   const sig = facts.netSignals;
-  const wf = workflowEditFact({ ...facts, acceptance });
-  if (wf) set('review-acceptance', wf.status, wf.reason);
-  else if (facts.manifest?.error) set('review-acceptance', 'fail-closed', `manifest read failed: ${facts.manifest.error}`);
-  else if (!sig || (!sig.scored && !sig.fallbackFiles)) set('review-acceptance', 'fail-closed', `net diff unreadable: ${sig?.error || 'not computed'}`);
-  else {
-    const score = scoreEscalation({
-      changedFiles: sig.changedFiles, diffLines: sig.diffLines, humanBasisFiles: sig.humanBasisFiles,
-      cumulativeDiffLines: sig.cumulativeDiffLines, dismissedFindings: v.dismissedFindings, crossRepo: v.crossRepo,
-      diffHunks: sig.diffHunks ?? null, basisNarrowed: sig.basisNarrowed, deviation: v.deviation,
-    });
-    const inputs = drainGateInputs({ score, labels, deviation: v.deviation });
-    if (hasReviewLabel(labels, REVIEW_LABELS.accepted) && acceptance?.error) {
-      set('review-acceptance', 'fail-closed', `review acceptance verification unreadable: ${acceptance.error}`);
-    } else {
-      const gate = decideReviewGate({ ...inputs, labels, ...(acceptance && !acceptance.error ? acceptance : {}) });
-      set('review-acceptance', gate.action === 'merge' ? 'pass' : 'hold', `${gate.action}: ${gate.reason || ''}${score.reasons?.length ? ` [${score.reasons.join('; ')}]` : ''}`);
+  if (hasReviewLabel(labels, REVIEW_LABELS.accepted) && facts.acceptance && !facts.acceptance.error
+    && facts.acceptance.humanClearanceLapsed) {
+    set('review-acceptance', 'hold', `human clearance lapsed — ${facts.acceptance.humanClearanceLapseReason}; a re-clear of this head is required`);
+  } else {
+    const wf = workflowEditFact({ ...facts, acceptance });
+    if (wf) set('review-acceptance', wf.status, wf.reason);
+    else if (facts.manifest?.error) set('review-acceptance', 'fail-closed', `manifest read failed: ${facts.manifest.error}`);
+    else if (!sig || (!sig.scored && !sig.fallbackFiles)) set('review-acceptance', 'fail-closed', `net diff unreadable: ${sig?.error || 'not computed'}`);
+    else {
+      const score = scoreEscalation({
+        changedFiles: sig.changedFiles, diffLines: sig.diffLines, humanBasisFiles: sig.humanBasisFiles,
+        cumulativeDiffLines: sig.cumulativeDiffLines, dismissedFindings: v.dismissedFindings, crossRepo: v.crossRepo,
+        diffHunks: sig.diffHunks ?? null, basisNarrowed: sig.basisNarrowed, deviation: v.deviation,
+      });
+      const inputs = drainGateInputs({ score, labels, deviation: v.deviation });
+      if (hasReviewLabel(labels, REVIEW_LABELS.accepted) && acceptance?.error) {
+        set('review-acceptance', 'fail-closed', `review acceptance verification unreadable: ${acceptance.error}`);
+      } else {
+        const gate = decideReviewGate({ ...inputs, labels, ...(acceptance && !acceptance.error ? acceptance : {}) });
+        set('review-acceptance', gate.action === 'merge' ? 'pass' : 'hold', `${gate.action}: ${gate.reason || ''}${score.reasons?.length ? ` [${score.reasons.join('; ')}]` : ''}`);
+      }
     }
   }
 

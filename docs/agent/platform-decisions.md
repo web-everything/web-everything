@@ -5455,7 +5455,21 @@ shape for a boundary.
 tree at ratification and the ruling did not change. Full reasoning and the rejected options:
 [#3056](/backlog/3056-the-judge-spawn-argv-guard-is-a-one-token-denylist-a-flag-sh/).
 
+### Until a verified merge carry exists, a human-cleared PR merges only at the head a human cleared {#human-clearance-numbering-only}
+
+On every acceptance read the merge gate reads the PR's comment thread and proves it complete against
+GitHub's comment count. An unprovable thread defers, or fails closed in merge_group. Once any validated
+human clearance exists, a `review:accepted` PR merges only when its live head equals the head of the latest
+human-original clearance (an operator comment that is not a re-stamp or carry record). This is enforced
+before a workflow-only merge and before the merge_group workflow decision; earlier workflow and carry
+evaluation may run, but cannot override a lapse. Every other head is refused. A covered moved head parks
+`review:human`; an uncovered one keeps the stale park. No record, carry, fingerprint or plain accept restores
+approval. The operator's pass-wide review waiver is outside this rule (WAIVER-HONORS-LAPSE).
+
 ### An approval carries across a push only when the drain replays the merge of main itself and gets the pushed tree; a conflict, a non-merge commit, or main touching the PR's files re-parks {#merge-only-push-approval-carry}
+
+The carry rules below stand for plain accepts. Human clearances are constrained by
+[the exact human-original head rule](#human-clearance-numbering-only), including numbering and merge refreshes.
 
 **Operator amendment, 2026-10-16 (open-PR time-loss fixes):** the existing sanctioned carry writers may
 also carry a recorded approval across a rebase or merge of main when each head's nonempty net diff against
