@@ -288,7 +288,7 @@ describe('rearm-review re-answer supersedes an answered stand-down (#6748 deadlo
     expect(gh.mock.calls.filter(([a]) => a[a.indexOf('--json') + 1] === 'comments,labels,headRefOid')).toHaveLength(1);
     const expected = [['pr', 'view', '3181', '--repo=web-everything/web-everything', '--json', 'comments,labels,headRefOid']];
     if (expectedLookup) expected.push(['api', `repos/web-everything/web-everything/git/commits/${_n === 'last commit is not the live head' ? 'c'.repeat(40) : 'b'.repeat(40)}`]);
-    if (_n === 'head moved after the stand-down') expected.push(['pr', 'view', '3181', '--json', 'headRefOid', '--repo', 'web-everything/web-everything']);
+    if (_n === 'head moved after the stand-down') expected.push(['pr', 'view', '3181', '--json', 'headRefOid', '--repo=web-everything/web-everything']);
     expect(gh).toHaveBeenCalledTimes(expected.length);
     expect(gh.mock.calls.map(([args]) => args)).toEqual(expected);
   };
@@ -867,15 +867,15 @@ describe('direct legacy re-arm head evidence', () => {
     const f = fixture(); expect(f.call()).toBe('posted');
     expect(f.gh.mock.calls.find(([a]) => a[0] === 'api')[0]).toEqual(['api', `repos/web-everything/web-everything/git/commits/${head}`]);
   });
-  it('answer-head-read-forwards-4mib-maxbuffer', async () => {
+  it('answer-head-read-forwards-1mib-maxbuffer', async () => {
     const f = fixture(); expect(f.call()).toBe('posted');
-    expect(f.gh.mock.calls.find(([a]) => a[0] === 'api')[1]).toMatchObject({ maxBuffer: 4 * 1024 * 1024, timeout: 60_000 });
+    expect(f.gh.mock.calls.find(([a]) => a[0] === 'api')[1]).toMatchObject({ maxBuffer: 1_048_576, timeout: 60_000 });
     vi.resetModules(); const fresh = fixture(); const exec = vi.fn((_bin, a, opts) => fresh.gh(a, opts));
     vi.doMock('node:child_process', async importOriginal => { const cp = { ...await importOriginal(), execFileSync: exec, execSync: vi.fn(), spawnSync: vi.fn(), spawn: vi.fn() }; return { ...cp, default: cp }; });
     try {
       const { runStandDownAnswer: run } = await import('../stand-down-answer.mjs');
       expect(run(args)).toBe('posted');
-      expect(exec.mock.calls.find(([, a]) => a[0] === 'api')[2]).toMatchObject({ maxBuffer: 4 * 1024 * 1024, timeout: 60_000 });
+      expect(exec.mock.calls.find(([, a]) => a[0] === 'api')[2]).toMatchObject({ maxBuffer: 1_048_576, timeout: 60_000 });
       expect(exec.mock.calls.find(([, a]) => a[1] === 'view')[2].maxBuffer).toBe(64 * 1024 * 1024);
     } finally { vi.doUnmock('node:child_process'); vi.resetModules(); }
   });

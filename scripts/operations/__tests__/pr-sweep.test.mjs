@@ -534,7 +534,7 @@ describe('io helpers', () => {
       // A failed exact date read keeps the PR; it cannot close any hold or supply readable stall evidence.
       expect(out.prs.map(p => p.number)).toEqual([1, 2]);
       expect(out.prs[0].headCommittedAt).toBeNull();
-      expect(out.unreadable).toEqual([`${REPO}#1: head commit date unreadable`]);
+      expect(out.unreadable).toEqual([`${REPO}#1: head commit date unreadable (gh: commits failed)`]);
       expect(referralHoldOpen([hold], out.prs[0])).not.toBeNull();
     } else {
       expect(out.unreadable).toEqual([`${REPO}#1: ${endpoint} failed`]);
@@ -596,12 +596,13 @@ describe('io helpers', () => {
       if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify([{ number: 9, state: 'OPEN', title: 't', headRefOid: HEAD, labels: [], updatedAt: 'u' }]);
       if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({ sha: HEAD, committer: { date: '2026-10-21T00:00:00Z' } });
       if (args.includes('headRefOid')) return JSON.stringify({ headRefOid: HEAD });
-      if (args[0] === 'api' && /events/.test(args[3])) return JSON.stringify([[{ event: 'labeled', label: { name: 'review:human' }, created_at: '2026-10-21T00:30:00Z' }, { event: 'closed' }]]);
+      if (args[0] === 'api' && /events/.test(args[3])) return JSON.stringify([[{ event: 'labeled', label: { name: 'review:human' }, created_at: '2026-10-21T00:30:00Z' }, { event: 'closed', created_at: '2026-10-21T00:45:00Z' }]]);
       if (args[0] === 'api') return JSON.stringify([[{ id: 1, user: { login: 'chalbert' }, body: 'hi', created_at: '2026-10-21T01:00:00Z' }]]);
       return JSON.stringify({ commits: [{ oid: HEAD, committedDate: '2026-10-21T00:00:00Z' }] });
     };
     const out = createPrSweepReader({ run, ps: () => '', readText: () => '', now: () => NOW, settings: () => ({}) })({ repo: REPO });
-    expect(out.prs[0]).toMatchObject({ number: 9, repo: REPO, headCommittedAt: '2026-10-21T00:00:00Z', comments: [{ author: { login: 'chalbert' }, body: 'hi' }], labelEvents: [{ label: 'review:human', at: '2026-10-21T00:30:00Z' }] });
+    expect(out.unreadable).toEqual([]);
+    expect(out.prs[0]).toMatchObject({ number: 9, repo: REPO, headCommittedAt: '2026-10-21T00:00:00.000Z', comments: [{ author: { login: 'chalbert' }, body: 'hi' }], labelEvents: [{ label: 'review:human', at: '2026-10-21T00:30:00Z' }] });
   });
 });
 
@@ -675,6 +676,7 @@ describe('awaiting-advisory with an unknown clock is overdue, never quiet', () =
 
 describe('exact sweep head evidence on long PRs', () => {
   const date = '2026-10-21T03:00:00Z';
+  const canonicalDate = new Date(date).toISOString();
   const decision = c('web-everything', '2026-10-21T02:30:00Z', '🔔 conveyor — needs your decision\n\nPlease rule.');
   const fixture = ({ failure = false, live = HEAD, dateValue = date, count = 1 } = {}) => {
     const run = vi.fn((_f, args) => {
@@ -699,14 +701,14 @@ describe('exact sweep head evidence on long PRs', () => {
   afterEach(() => vi.restoreAllMocks());
   it('names unreadable exact head evidence in both the snapshot and operator table', () => {
     const { raw } = fixture({ failure: true });
-    const reason = `${REPO}#1: head commit date unreadable`;
+    const reason = `${REPO}#1: head commit date unreadable (gh: head read failed)`;
     expect(raw.prs).toHaveLength(1);
     expect(raw.prs[0].headCommittedAt).toBeNull();
     expect(raw.unreadable).toEqual([reason]);
     expect(renderSweepTable(assessPrSweep(raw)).join('\n')).toContain(`UNREADABLE (not swept): ${reason}`);
   });
   it('pr-sweep-io sets headCommittedAt from the direct head read for a 225-commit PR', () => {
-    const { raw, run } = fixture(); expect(raw.prs[0].headCommittedAt).toBe(date);
+    const { raw, run } = fixture(); expect(raw.prs[0].headCommittedAt).toBe(canonicalDate);
     expect(run.mock.calls.map(x => x[1])).toContainEqual(['api', `repos/${REPO}/git/commits/${HEAD}`]);
   });
   it('sweep-two-head-reads-per-open-PR', () => {
@@ -717,16 +719,16 @@ describe('exact sweep head evidence on long PRs', () => {
     for (const args of calls) if (args.includes('--json')) expect(args[args.indexOf('--json') + 1].split(',')).not.toContain('commits');
   });
   it('sweep-passes-clock-function-not-value', () => {
-    const { clock, raw } = fixture({ count: 2 }); expect(raw.prs.every(p => p.headCommittedAt === date)).toBe(true);
+    const { clock, raw } = fixture({ count: 2 }); expect(raw.prs.every(p => p.headCommittedAt === canonicalDate)).toBe(true);
     expect(clock).toHaveBeenCalledTimes(4); // one per head, ps timestamp, snapshot timestamp
   });
   it('referral-hold-closes-with-restored-head-date-225-commits', () => {
-    const { raw } = fixture(); expect(raw.prs[0].headCommittedAt).toBe(date);
+    const { raw } = fixture(); expect(raw.prs[0].headCommittedAt).toBe(canonicalDate);
     expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).toBeNull();
     expect(assessPrSweep(raw).prs[0].waitingOn).not.toBe('ruling-needed:referral-hold');
   });
   it('needs-decision-note-closes-with-restored-head-date-225-commits', () => {
-    const { raw } = fixture(); expect(raw.prs[0].headCommittedAt).toBe(date);
+    const { raw } = fixture(); expect(raw.prs[0].headCommittedAt).toBe(canonicalDate);
     expect(needsDecisionOpen(raw.prs[0].comments, raw.prs[0])).toBeNull();
   });
   it('unreadable-head-date-preserves-hold-and-note', () => {
@@ -741,9 +743,9 @@ describe('exact sweep head evidence on long PRs', () => {
     expect(raw.prs[0].headCommittedAt).toBeNull();
     expect(referralHoldOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
     expect(needsDecisionOpen(raw.prs[0].comments, raw.prs[0])).not.toBeNull();
-    expect(raw.unreadable).toEqual([`${REPO}#1: head commit date unreadable`]);
+    expect(raw.unreadable).toEqual([`${REPO}#1: head commit date unreadable (gh: head read failed)`]);
     expect(renderSweepTable(assessPrSweep(raw)).join('\n')).toContain(
-      `UNREADABLE (not swept): ${REPO}#1: head commit date unreadable`);
+      `UNREADABLE (not swept): ${REPO}#1: head commit date unreadable (gh: head read failed)`);
   });
   it('cli-head-read-failure-retains-pr-with-null-date', () => {
     const { raw } = fixture({ failure: true }); expect(raw.prs[0]?.headCommittedAt).toBeNull();
@@ -766,7 +768,7 @@ describe('exact sweep head evidence on long PRs', () => {
       const { createPrSweepReader: make } = await import('../pr-sweep-io.mjs');
       const { run } = fixture(); run.mockClear();
       const raw = make({ run, now: () => NOW, ps: () => '', readText: () => '', settings: () => ({}) })({ repo: REPO, stalledAfter: 45 });
-      expect(raw.prs[0].headCommittedAt).toBe(date); expect(forbidden).not.toHaveBeenCalled();
+      expect(raw.prs[0].headCommittedAt).toBe(canonicalDate); expect(forbidden).not.toHaveBeenCalled();
     } finally { vi.doUnmock('../../lib/proc-read.mjs'); vi.doUnmock('../../conveyor/fix-loop-ledger.mjs'); vi.doUnmock('node:child_process'); vi.resetModules(); }
   }, 30_000);
 });

@@ -329,7 +329,7 @@ it('implicit-repo-legacy-head-date-preserved', async () => {
   const head = 'a'.repeat(40), date = '2026-11-25T13:02:59Z';
   const sd = await import('../stand-down.mjs');
   const forbidden = vi.fn(() => { throw Error('real subprocess forbidden'); });
-  const read = vi.fn((_file, args) => args[0] === 'api'
+  const read = vi.fn((_file, args) => args[0] === 'repo' ? 'o/n\n' : args[0] === 'api'
     ? JSON.stringify({ sha: head, committer: { date } }) : JSON.stringify({ headRefOid: head }));
   vi.doMock('node:child_process', async importOriginal => { const cp = { ...await importOriginal(), execFileSync: forbidden, execSync: forbidden, spawn: forbidden, spawnSync: forbidden }; return { ...cp, default: cp }; });
   vi.doMock('../../lib/proc-read.mjs', () => ({ execRead: read }));
@@ -342,9 +342,12 @@ it('implicit-repo-legacy-head-date-preserved', async () => {
     const pr = { number: 225, headRefOid: head, statusCheckRollup: [], comments: [{ author: { login: 'web-everything' },
       createdAt: '2026-11-25T12:51:49Z', body: sd.buildStandDownComment({ reason: 'needs-judgment' }) }] };
     const out = fetch({ repo: null, exec: () => JSON.stringify([pr]), readComments: () => pr.comments });
-    expect(out[0].headChangedAt).toBe(date);
-    expect(read.mock.calls[0][1]).toEqual(['api', `repos/{owner}/{repo}/git/commits/${head}`]);
-    expect(read.mock.calls[1][1]).toEqual(['pr', 'view', '225', '--json', 'headRefOid']);
+    expect(out[0].headChangedAt).toBe(new Date(date).toISOString());
+    expect(read.mock.calls.map(([, args]) => args)).toEqual([
+      ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'],
+      ['api', `repos/o/n/git/commits/${head}`],
+      ['pr', 'view', '225', '--json', 'headRefOid', '--repo=o/n'],
+    ]);
     expect(forbidden).not.toHaveBeenCalled();
   } finally {
     for (const name of ['node:child_process', '../../lib/proc-read.mjs', '../fix-loop-ledger.mjs', '../stand-down.mjs']) vi.doUnmock(name);

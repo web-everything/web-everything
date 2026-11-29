@@ -29,9 +29,12 @@ hold at `status:answered-waiting-fixer` and a readable head date at or before it
 refuse headless targets. Named-head holds keep SHA identity and need no date lookup.
 
 The shared `head-commit-date.mjs` reader requires injected execution and clock functions, a
-positive integer PR number, and either a validated owner/name or gh's implicit repository
-placeholders. It reads `git/commits/{sha}`, verifies the response SHA, then re-reads the PR's live
-head through the same executor. Both calls have a 60-second timeout and a 4 MiB output cap.
+positive integer PR number, and a validated explicit owner/name. Enrichment callers that omit the
+repository resolve the checkout repository before calling the reader. The reader lowercases the
+SHA, reads `git/commits/{sha}`, verifies the response SHA, then re-reads the PR's live head through
+the same executor. Both calls have a 60-second timeout and a 1,048,576-byte output cap. Success is
+`{ ok: true, value }` with a canonical ISO date; failures return `{ ok: false, reason }`, or `null`
+for an invalid repository. Consumers must check `ok` before using the date.
 Unreadable, malformed, mismatched or moved-head evidence means no lapse and no re-arm. A missing
 head date keeps the sweep PR with `headCommittedAt: null`; the stall sweep records the missing
 evidence and makes the whole pass incomplete, with no actions. Operators must inspect unreadable

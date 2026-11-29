@@ -988,6 +988,7 @@ it.each(['on', 'off'])('SH12/SH12b moved head with lapseOnNewHead=%s still refus
 describe('exact head commit date (bounded, injected reads)', () => {
   const head = 'a'.repeat(40);
   const date = '2026-11-25T13:02:59Z';
+  const canonicalDate = new Date(date).toISOString();
   const clock = Date.parse(date);
   const response = { sha: head, committer: { date } };
   const read = async (over = {}, output = response, live = { headRefOid: head }) => {
@@ -1003,32 +1004,29 @@ describe('exact head commit date (bounded, injected reads)', () => {
   };
   it('head-date-exact-sha', async () => {
     const { value, exec } = await read({ headRefOid: head.toUpperCase() });
-    expect(value).toBe(date);
+    expect(value).toEqual({ ok: true, value: canonicalDate });
     expect(exec.mock.calls.map(c => c[1])).toEqual([
-      ['api', `repos/o/n/git/commits/${head.toUpperCase()}`],
-      ['pr', 'view', '225', '--json', 'headRefOid', '--repo', 'o/n'],
+      ['api', `repos/o/n/git/commits/${head}`],
+      ['pr', 'view', '225', '--json', 'headRefOid', '--repo=o/n'],
     ]);
     for (const [file, , opts] of exec.mock.calls) {
       expect(file).toBe('gh');
-      expect(opts).toMatchObject({ encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
+      expect(opts).toMatchObject({ encoding: 'utf8', timeout: 60_000, maxBuffer: 1_048_576 });
     }
   });
-  it.each([undefined, null])('head-date-implicit-repo %s', async repo => {
+  it.each([undefined, null])('head-date-requires-explicit-repo %s', async repo => {
     const { value, exec } = await read({ repo });
-    expect(value).toBe(date);
-    expect(exec.mock.calls.map(c => c[1])).toEqual([
-      ['api', `repos/{owner}/{repo}/git/commits/${head}`], ['pr', 'view', '225', '--json', 'headRefOid'],
-    ]);
-    expect(exec.mock.calls.flat(2)).not.toContain('');
+    expect(value).toBeNull();
+    expect(exec).not.toHaveBeenCalled();
   });
   it.each(['o', 'o/n/x', '../x', './x', 'o/..', 'o/.', 'o/n/', '', {}, 'o/n\n'])('head-date-invalid-repo %j', async repo => {
     const { value, exec } = await read({ repo }); expect(value).toBeNull(); expect(exec).not.toHaveBeenCalled();
   });
   it.each(['not-hex', 'a'.repeat(6), 'a'.repeat(12), 'a'.repeat(41), '../x', '-x'])('head-date-unsafe-sha %s', async headRefOid => {
-    const { value, exec } = await read({ headRefOid }); expect(value).toBeNull(); expect(exec).not.toHaveBeenCalled();
+    const { value, exec } = await read({ headRefOid }); expect(value).toEqual({ ok: false, reason: 'invalid arguments' }); expect(exec).not.toHaveBeenCalled();
   });
   it.each([0, -1, 1.5, '225', null])('head-date-invalid-number %j', async number => {
-    const { value, exec } = await read({ number }); expect(value).toBeNull(); expect(exec).not.toHaveBeenCalled();
+    const { value, exec } = await read({ number }); expect(value).toEqual({ ok: false, reason: 'invalid arguments' }); expect(exec).not.toHaveBeenCalled();
   });
   it.each([
     ['head-date-malformed-json', '{'], ['head-date-missing-date', { sha: head }],
@@ -1037,14 +1035,14 @@ describe('exact head commit date (bounded, injected reads)', () => {
     ['head-date-wrong-returned-sha', { ...response, sha: 'b'.repeat(40) }],
     ['head-date-timeout', Object.assign(new Error('timeout'), { code: 'timeout' })],
   ])('%s', async (_name, output) => {
-    const { value, exec } = await read({}, output); expect(value).toBeNull(); expect(exec).toHaveBeenCalledTimes(1);
+    const { value, exec } = await read({}, output); expect(value).toEqual({ ok: false, reason: expect.any(String) }); expect(exec).toHaveBeenCalledTimes(1);
   });
   it.each([
     ['head-date-head-moved-after-read', { headRefOid: 'b'.repeat(40) }],
     ['head-date-live-head-reread-fails', new Error('head unreadable')],
     ['head-date-live-head-malformed', '{'], ['head-date-live-head-abbreviated', { headRefOid: 'a'.repeat(12) }],
   ])('%s', async (_name, live) => {
-    const { value, exec } = await read({}, response, live); expect(value).toBeNull(); expect(exec).toHaveBeenCalledTimes(2);
+    const { value, exec } = await read({}, response, live); expect(value).toEqual({ ok: false, reason: expect.any(String) }); expect(exec).toHaveBeenCalledTimes(2);
   });
   it.each([
     ['head-date-future-dated-refused', 86_400_000, false], ['head-date-within-skew-tolerance-accepted', 240_000, true],
@@ -1052,23 +1050,24 @@ describe('exact head commit date (bounded, injected reads)', () => {
   ])('%s', async (_name, offset, accepted) => {
     const future = new Date(clock + offset).toISOString();
     const { value, exec } = await read({}, { ...response, committer: { date: future } });
-    expect(value).toBe(accepted ? future : null); expect(exec).toHaveBeenCalledTimes(accepted ? 2 : 1);
+    expect(value).toEqual(accepted ? { ok: true, value: future } : { ok: false, reason: 'head commit date in the future' });
+    expect(exec).toHaveBeenCalledTimes(accepted ? 2 : 1);
   });
   it.each([NaN, Infinity, -Infinity, '1', null])('head-date-invalid-clock %j', async ms => {
-    expect((await read({ now: () => ms })).value).toBeNull();
+    expect((await read({ now: () => ms })).value).toEqual({ ok: false, reason: 'clock unreadable' });
   });
   it.each([NaN, Infinity, -1, '300000', null])('head-date-invalid-tolerance %j', async toleranceMs => {
-    expect((await read({ toleranceMs })).value).toBeNull();
+    expect((await read({ toleranceMs })).value).toEqual({ ok: false, reason: 'invalid arguments' });
   });
   it('head-date-required-injection', async () => {
-    expect((await read({ exec: undefined })).value).toBeNull();
-    expect((await read({ now: undefined })).value).toBeNull();
-    expect((await read({ now: () => { throw Error('clock'); } })).value).toBeNull();
+    expect((await read({ exec: undefined })).value).toEqual({ ok: false, reason: 'invalid arguments' });
+    expect((await read({ now: undefined })).value).toEqual({ ok: false, reason: 'clock unreadable' });
+    expect((await read({ now: () => { throw Error('clock'); } })).value).toEqual({ ok: false, reason: 'clock unreadable' });
   });
   it('head-date-equal-timestamp', async () => {
-    const { value } = await read(); expect(value).toBe(date);
+    const { value } = await read(); expect(value).toEqual({ ok: true, value: canonicalDate });
     const c = { body: buildStandDownComment({ reason: 'needs-judgment' }), author: AUTOMATION, createdAt: date };
-    expect(standDownLapse(c, head, { headChangedAt: value, lapseOnNewHead: 'on' })).toBeNull();
+    expect(standDownLapse(c, head, { headChangedAt: value.value, lapseOnNewHead: 'on' })).toBeNull();
   });
 });
 
