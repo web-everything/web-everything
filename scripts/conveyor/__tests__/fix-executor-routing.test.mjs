@@ -1021,6 +1021,29 @@ describe('a requiresReview decision is marked before every launch path and refus
   });
 
   describe('borrowed first-round repairs carry the review floor', () => {
+    it.each(['patch', 'reset'].flatMap(action => [
+      { action, source: 'borrowed', otherFlag: undefined },
+      { action, source: 'borrowed', otherFlag: false },
+      { action, source: 'executorDecision', otherFlag: undefined },
+      { action, source: 'executorDecision', otherFlag: false },
+    ]))('preserves $source requiresReview on ordinary scope ($action, other=$otherFlag)', async ({ action, source, otherFlag }) => {
+      reviewMarkSafety.resolveFixSafety.mockReturnValue({ value: { resetOnRepeatedFinding: true } });
+      vi.spyOn(reviewMarkSafety, 'repeatedFindingPlan').mockReturnValue({ action });
+      const stampExecutor = vi.fn(await stamp());
+      const incoming = otherFlag === undefined ? {} : { requiresReview: otherFlag };
+      dispatchFix({ ...planned, round: 1 }, { ...options, stampExecutor,
+        executorDecision: { executor: 'codex', mode: 'direct', rung: 'codex', ...incoming,
+          ...(source === 'executorDecision' ? { requiresReview: true } : {}) },
+        borrowed: { executor: 'codex', reason: 'borrowed-build-slot', ...incoming,
+          ...(source === 'borrowed' ? { requiresReview: true } : {}) },
+      });
+      expect(stampExecutor.mock.calls[0][0].decision).toMatchObject({
+        executor: 'codex', source: action === 'patch' ? 'borrow' : 'repeated-finding', requiresReview: true,
+      });
+      expect(post).toHaveBeenCalledOnce();
+      expect(launch).toHaveBeenCalledOnce();
+      before(post, launch);
+    });
     it.each([
       ['critical scope', ['we:scripts/lib/secret-scrub.mjs'], null, true],
       ['incoming flag', ['we:scripts/ordinary.mjs'], decision(true), true],
