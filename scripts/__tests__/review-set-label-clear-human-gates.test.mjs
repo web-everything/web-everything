@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runReviewLabelCli, buildVerdictComment, decideSetLabel, runApprovalPreventionFiling, createLiveGhProvider } from '../review-set-label.mjs';
+import { runReviewLabelCli, buildVerdictComment, decideSetLabel, runApprovalPreventionFiling, createLiveGhProvider, reassertHumanClearance } from '../review-set-label.mjs';
 import * as throttle from '../lib/gh-throttle.mjs';
 import { liveClearHumanGates } from '../lib/clear-human-gates.mjs';
 import { DECLARED_REQUIRED_STATUS_CHECKS, defaultCachePath } from '../lib/required-status-checks.mjs';
@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
-function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = ['review:human'], heads = [], readHead, live = false, lockFailure = false, useDefaultLock = false, comments = [] } = {}) {
+function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = ['review:human'], heads = [], readHead, live = false, lockFailure = false, useDefaultLock = false, comments = [], onSetLabels, reassertClearance } = {}) {
   let locked = false;
   const gateLocks = [], withClearHumanLock = vi.fn((_key, action) => {
     if (lockFailure) throw Error('fixture lock timed out');
@@ -34,7 +34,8 @@ function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = 
   sinks.fileApprovalPrevention.mockReturnValue({ ok: true, num: 9, rel: 'backlog/9-guard.md' });
   const provider = { readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
     readPrState: vi.fn(() => ({ state: 'OPEN', headRefOid: readHead ? readHead() : heads.shift() ?? head, labels, comments, body: '' })),
-    readComments: vi.fn(() => comments), readLabels: () => labels, setLabels: vi.fn(), postComment: vi.fn() };
+    readComments: vi.fn(() => comments), readLabels: () => labels, setLabels: vi.fn(onSetLabels), postComment: vi.fn() };
+  if (reassertClearance) sinks.reassertClearance.mockImplementation(reassertClearance);
   const output = [], readClearHumanGates = vi.fn(input => { gateLocks.push(locked); return gate(input); });
   let exitCode = 0;
   try {
@@ -169,7 +170,32 @@ describe('clear-human gate is a write barrier', () => {
       }
     }
   });
-  it.each(['PR view', 'comments', 'required checks', 'code-scanning', 'PR fetch', 'rev-parse', 'main fetch', 'audit'])('times out closed in %s with zero sinks', stage => {
+  // PR #7668 (review-set-label.mjs head read): keyed on the label swap itself, not on a read count.
+  it.each(['throw', 'changed'].flatMap(failure => [false, true].map(accepted => ({ failure, accepted }))))(
+    'a head read that fails only after setLabels never aborts the clearance ($failure, acceptance live: $accepted)', ({ failure, accepted }) => {
+      const finding = `**Verdict:** accept\nNet basis: \`${'b'.repeat(40)}..${head}\`\n- \`scripts/a.mjs:1\` — issue\n  - _Prevention (OWED — file it):_ add a guard`;
+      let swapped = false, failedReads = 0;
+      const r = run({ labels: accepted ? ['review:human', 'review:accepted'] : ['review:human'],
+        comments: [{ author: { login: 'chalbert' }, body: finding }],
+        onSetLabels: () => { swapped = true; },
+        // The real post-clearance re-check, so a head read really does happen (and fail) after the swap.
+        reassertClearance: reassertHumanClearance,
+        readHead: () => {
+          if (!swapped) return head;
+          failedReads += 1;
+          if (failure === 'throw') throw Error('fixture head read unavailable');
+          return 'c'.repeat(40);
+        } });
+      expect(r.provider.setLabels).toHaveBeenCalledOnce();
+      expect(r.exitCode).toBe(0);
+      expect(r.payload.ok).toBe(true);
+      expect(failedReads > 0).toBe(accepted);
+      expect(r.sinks.signalFix).toHaveBeenCalledOnce();
+      expect(r.sinks.closeConfirmRuns).toHaveBeenCalledWith(expect.objectContaining({ headSha: head }));
+      expect(r.sinks.fileApprovalPrevention).toHaveBeenCalledOnce();
+      expect(r.provider.postComment.mock.calls.some(([, , body]) => body.includes('approval-prevention-filed:'))).toBe(true);
+    });
+  it.each(['PR view', 'comments', 'required checks','code-scanning', 'PR fetch', 'rev-parse', 'main fetch', 'audit'])('times out closed in %s with zero sinks', stage => {
     const timeout = () => { throw Object.assign(Error('fixture timed out'), { code: 'ETIMEDOUT' }); };
     const r = run({ gate: input => liveClearHumanGates({ ...input, provider: undefined,
       exec: (bin, args, opts) => {
