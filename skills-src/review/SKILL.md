@@ -248,8 +248,6 @@ which says in words that this was not an override.
 
 ## An automatic advisory note now posts itself on `review:human` — you don't have to (#xlw02hw)
 
-A `review:human` head in a same-head pause with no active referral finding is eligible for one advisory-only run when it has exactly one completed panel and one counted attempt since wake, a complete readable thread, neither `review:accepted` nor `review:changes`, and auto-resolve enabled with `onClean=resume`. The newest trusted parsed advisory must not cover the head, no headless trusted advisory-marker note may follow the last headed note, and the latest trusted `reviewed-sha` must not name the head. An `advisory:accepted` or `advisory:changes` label without a trusted parsed note still requires label repair or operator inspection. Historical rounds do not consume this one owed advisory; the existing scope-bloat, draft, human-clearance and CI gates still apply. A second counted attempt never gets another review: without a note it stays paused with the write-back-fails diagnostic; a published note belongs to human review, the advisory fixer or a referral ruling. Pre-read failures and quota-only incomplete attempts remain uncounted. The decision lives in `scripts/conveyor/review-referral-hold.mjs#decideReferralHoldAutoResolve`, with dispatch and retry coverage in `scripts/conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs`. A clean trusted advisory accept can still resolve the pause to human review. Resolution never accepts the PR or clears `review:human`; clearing `review:awaiting-advisory` is a separate effect after publication, and conversion accounting remains deferred.
-
 Before this, the ONLY thing that ever posted anything to a PR was `record`, reachable only through a real
 `confirm` answer — and on a `review:human` PR no session running an independent advisory pass (not the human
 ceremony) had a legitimate one to give: `--answer=accept` is refused, `--answer=changes` would be the real
@@ -262,6 +260,8 @@ inside the SAME `node scripts/operations/run.mjs review-pr …` invocation you a
 call anything new. It is unmistakably NOT the real ceremony's comment: no `**Decision:**` line, no `review:*`
 label ever touched, an explicit "advisory only — the human ceremony is still required" statement top and bottom.
 A `review:pending` PR is completely unaffected — the step declares no effect at all for it.
+
+For a same-head pause with **no active referral finding**, only a new push, an explicit re-arm, or a clean advisory accept on the full live head from the held review moves it on (the last hands it to the human `/review` without another panel). When the head's latest head-pinned `review-pr` record proves the pre-escalation race (the panel read the PR without `review:human`, and its `record` label swap was refused before any write by `gate-self: review:human is human-ceremony-only`), the pause names that run and says that an operator re-arm runs the one owed advisory. It does not resume by itself. Automatic recovery is deferred (REVIEW-HUMAN-RACE-AUTO-ADVISORY).
 
 **The `advisory:accepted` / `advisory:changes` label — the operator's at-a-glance signal.** Right after the note,
 `advise` applies one of two machine-maintained labels, so a human-gated PR whose advisory came back clean no longer

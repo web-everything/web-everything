@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,37 +20,10 @@ import { RED_TEAM_UNSEALED_HOLD_PREFIX, RED_TEAM_NO_RESULT_HOLD_PREFIX, statusOw
 import * as escalatedReview from '../../operations/review-pr.mjs';
 import * as escalatedJury from '../jury-core.mjs';
 import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
-import { redTeamFixture } from '../../conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs';
-
-// Runtime policy reads use declared empty configuration in a private fixture, never checkout/host files.
-const policyFixture = vi.hoisted(() => ({ root: null, file: null, unexpected: [] }));
-vi.mock('node:fs', async original => {
-  const fs = await original();
-  return { ...fs, readFileSync(path, ...args) {
-    if (!policyFixture.root) return fs.readFileSync(path, ...args);
-    const name = String(path);
-    if (name.startsWith(policyFixture.root + '/')) return fs.readFileSync(path, ...args);
-    const configuration = name.includes('/scripts/') && name.endsWith('.json')
-      || /\/\.claude\/(?:platform-preferences|operator-overrides)\.json$/.test(name);
-    if (configuration) return fs.readFileSync(policyFixture.file, ...args);
-    policyFixture.unexpected.push(name);
-    throw Error('undeclared fixture read: ' + name);
-  } };
-});
+import { NOW as ESC_NOW, redTeamFixture } from '../../conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs';
 
 describe('#7385 red-team evidence after the owed advisory', () => {
-  beforeEach(() => {
-    policyFixture.root = mkdtempSync(join(tmpdir(), 'escalated-policy-'));
-    policyFixture.file = join(policyFixture.root, 'policy.json');
-    policyFixture.unexpected = [];
-    writeFileSync(policyFixture.file, '{}');
-  });
-  afterEach(() => {
-    const { root, unexpected } = policyFixture;
-    policyFixture.root = null;
-    rmSync(root, { recursive: true, force: true });
-    expect(unexpected).toEqual([]);
-  });
+  const policyFixture = usePolicyFixture(ESC_NOW);
 
   it.each(['accept', 'changes'])('a completed newer advisory supersedes the halted record (%s)', outcome => {
     const root = mkdtempSync(join(policyFixture.root, 'escalated-red-team-'));
@@ -1532,7 +1506,6 @@ it.each([
   expect(planRedTeamStatusLabels({ ...f, labels, comments: [], evidence: { ok: false, reason: 'scan-capped' } })).toEqual(expected);
 });
 
-import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 describe('capped evidence never hides a recorded confirmed break', () => {
   const breakComment = f => ({ author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
     findings: [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }],

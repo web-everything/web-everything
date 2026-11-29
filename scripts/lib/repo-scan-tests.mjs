@@ -45,6 +45,14 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
+    scope: 'full',
+    why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',
+    matches: (f) => ['scripts/conveyor/soak/run.mjs', 'scripts/conveyor/soak/red-green.mjs',
+      'scripts/operations/review-job.mjs', 'scripts/lib/hermetic-tests.mjs', 'scripts/lib/under-test.cjs'].includes(f),
+    inputs: ['scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/authorized-push.test.mjs',
     scope: 'files',
     why: 'joined pending exemption assumes authorized-push has no production importer; importer detection is exercised with an injected fixture tree',

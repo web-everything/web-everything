@@ -115,6 +115,7 @@ export { writeRebuildRequest } from './daemon-clone-lock.mjs';
 import { resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rebuildClone, dryRunRebuild } from './daemon-rebuild/index.mjs';
+import { traceFromEnv } from './rebuild-smoke-trace.mjs';
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────────────────
 // `node scripts/lib/daemon-rebuild.mjs --clone=<path> [--dry-run] [--json] [--ready-only] [--entry=<script>]... [--main-only]`
@@ -157,11 +158,15 @@ async function runCli(argv) {
   // candidate and the clone is never moved; the daemon adopts it at its own tick. `--entry` (repeatable) names the
   // daemon's scripts, `--main-only` builds plain main. Job mode is always off here: this IS the build.
   const entries = argv.filter((a) => a.startsWith('--entry=')).map((a) => a.slice('--entry='.length)).filter(Boolean);
+  const trace = traceFromEnv();
+  trace?.emit('phase-start', { phase: 'build-and-smoke' });
   const result = await rebuildClone({
     root, asJob: false, readyOnly: !!flags['ready-only'], mainOnly: !!flags['main-only'],
     launchedBy: flags['launched-by'],
     ...(entries.length ? { entries } : {}),
   });
+  trace?.emit('phase-end', { phase: 'build-and-smoke' });
+  trace?.finish('success');
   if (flags.json) {
     // Phase timing is intentionally non-enumerable for in-process callers, but the job needs it.
     process.stdout.write(`${JSON.stringify({ ...result, ...(result.timing ? { timing: result.timing } : {}) })}\n`);

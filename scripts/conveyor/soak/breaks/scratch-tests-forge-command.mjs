@@ -19,16 +19,42 @@ export function scratchGitBinding(call) {
 // and tests, while the basic summary counts only typed test tasks.
 export async function scratchTestOutput(files, { summary = true } = {}) {
   const { TapReporter, BasicReporter } = await import('vitest/reporters');
-  const lines = [], tap = new TapReporter(), basic = new BasicReporter();
+  const lines = [], closers = [], tap = new TapReporter();
+  let own = [];
   const ctx = { logger: { log: (...parts) => lines.push(parts.join(' ')) }, getProjectByTaskId: () => ({}),
-    projects: [], config: { root: '.' }, snapshot: { summary: {} } };
-  tap.onInit(ctx);
-  await tap.onFinished(files);
-  if (summary) {
-    basic.ctx = ctx; basic.start = 0; basic.end = 0;
-    await basic.reportTestSummary(files, []);
+    projects: [], config: { root: '.' }, snapshot: { summary: {} }, onClose: fn => closers.push(fn) };
+  try {
+    let basic;
+    const before = process.listeners('unhandledRejection');
+    try { basic = new BasicReporter(); }
+    finally {
+      // The constructor registers before onInit; even a throwing constructor owns
+      // these additions. Account for repeated registrations of the same function.
+      const previous = [...before];
+      own = process.listeners('unhandledRejection').filter(listener => {
+        const index = previous.indexOf(listener);
+        if (index < 0) return true;
+        previous.splice(index, 1);
+        return false;
+      });
+    }
+    tap.onInit(ctx);
+    await tap.onFinished(files);
+    if (summary) {
+      basic.ctx = ctx; basic.start = 0; basic.end = 0;
+      await basic.reportTestSummary(files, []);
+    }
+    return lines.join('\n') + '\n';
+  } finally {
+    try {
+      for (const close of closers) {
+        try { await close(); }
+        catch { /* One broken closer must not strand the remaining cleanup. */ }
+      }
+    } finally {
+      for (const listener of own) process.off('unhandledRejection', listener);
+    }
   }
-  return lines.join('\n') + '\n';
 }
 
 // Real command validation, snapshot construction and receipt verification; only transport is fake.

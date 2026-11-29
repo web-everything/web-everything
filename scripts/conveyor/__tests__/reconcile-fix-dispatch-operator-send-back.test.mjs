@@ -61,7 +61,7 @@ describe('SENDBACK-FIX-ADMISSION E4 launch boundary', () => {
     events = [];
     spawnAgent = vi.fn(() => '');
     acquireClaim = vi.fn(() => { events.push('claim'); return { ok: true }; });
-    releaseClaim = vi.fn(() => events.push('release'));
+    releaseClaim = vi.fn(() => { events.push('release'); return { released: true }; });
     row = { kind: 'fix', prNumber: fixture.pr.number, headRefName: 'topic-e4', headRefOid: fixture.pr.headRefOid,
       mode: 'operator-send-back', operatorSendBack: { verdictId: 'SB1', login: 'chalbert', body: fixture.operatorBody },
       labels: fixture.pr.labels.map(l => l.name), reviewHuman: true, isConflict: false, attempts: 1, cap: 5 };
@@ -83,6 +83,7 @@ describe('SENDBACK-FIX-ADMISSION E4 launch boundary', () => {
     rmSync(root, { recursive: true, force: true });
   });
   const liveHold = (context, extra = {}) => readLivePushHold(context, {
+    env: {}, killFile: join(root, 'fix-dispatch.kill'),
     hermetic: false, run: () => JSON.stringify({ ...fixture.pr, ...extra }),
   });
   function run(extra = {}, rows = [row]) {
@@ -105,7 +106,8 @@ describe('SENDBACK-FIX-ADMISSION E4 launch boundary', () => {
     const result = run({ readPushHold });
     expect(result.refusals).toEqual([]);
     expect(result.dispatched).toHaveLength(1);
-    expect(readPushHold).toHaveBeenCalledTimes(3);
+    // Admission, post-capacity, post-brief, then the provider's actual spawn boundary.
+    expect(readPushHold).toHaveBeenCalledTimes(4);
     expect(spawnAgent).toHaveBeenCalledTimes(1);
     expect(spawnAgent.mock.calls[0][0].at(-1)).toContain('# Operator send-back');
     expect(spawnAgent.mock.calls[0][0].at(-1)).toContain(fixture.operatorBody);
@@ -113,14 +115,49 @@ describe('SENDBACK-FIX-ADMISSION E4 launch boundary', () => {
     expect(fixture.pr.labels.map(l => l.name)).toContain('red-team:pending');
   });
 
-  it('E4 final dispatchFix re-read refuses when red-team:blocked appears: zero spawns, claim released', () => {
-    const readPushHold = vi.fn(context => readPushHold.mock.calls.length < 3 ? liveHold(context)
-      : { code: 'hold-label', reason: 'red-team:blocked' });
+  const expectBlockedAtRead = holdAt => {
+    const readPushHold = vi.fn(context => liveHold(context, readPushHold.mock.calls.length < holdAt ? {}
+      : { labels: [...fixture.pr.labels, { name: 'red-team:blocked' }] }));
     const result = run({ readPushHold });
     expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
-    expect(readPushHold).toHaveBeenCalledTimes(3);
+    expect(readPushHold).toHaveBeenCalledTimes(holdAt);
     expect(spawnAgent).not.toHaveBeenCalled();
     expect(events).toEqual(['claim', 'release']);
+  };
+
+  it('E4 final dispatchFix re-read refuses when red-team:blocked appears: zero spawns, claim released', () => {
+    expectBlockedAtRead(3);
+  });
+
+  it('E4 spawn-boundary re-read refuses when red-team:blocked appears: zero spawns, claim released', () => {
+    expectBlockedAtRead(4);
+  });
+
+  it.each(['label', 'kill'])('E4 operator hold added during launch preparation blocks spawn and clearing it permits retry (%s)', kind => {
+    let labels = fixture.pr.labels;
+    const killFile = join(root, 'fix-dispatch.kill');
+    const readPushHold = vi.fn(context => liveHold(context, { labels }));
+    options.grantConflictHelper = () => {
+      if (kind === 'label') labels = [...labels, { name: 'hold:fix' }];
+      else writeFileSync(killFile, 'stop E4 during preparation');
+    };
+    const result = run({ readPushHold });
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold',
+      why: expect.stringContaining(kind === 'label' ? 'hold:fix' : 'fix-dispatch-killed') }));
+    expect(result.dispatched).toEqual([]);
+    expect(readPushHold).toHaveBeenCalledTimes(4);
+    expect(spawnAgent).not.toHaveBeenCalled();
+    expect(events).toEqual(['claim', 'release']);
+
+    labels = fixture.pr.labels;
+    if (kind === 'kill') rmSync(killFile);
+    options.grantConflictHelper = () => {};
+    const retry = run({ readPushHold });
+    expect(retry.refusals).toEqual([]);
+    expect(retry.dispatched).toHaveLength(1);
+    expect(spawnAgent).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['claim', 'release', 'claim']);
+    expect(labels.map(label => label.name)).toContain('red-team:pending');
   });
 
   it('E4 throwing final dispatchFix hold read refuses unreadable and releases the claim', () => {
