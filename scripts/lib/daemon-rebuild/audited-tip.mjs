@@ -1,6 +1,8 @@
 /** unaudited-tip — fail closed to the adopted head when audit evidence is unavailable. */
 import fs from 'node:fs';
 import { homedir, userInfo } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { resolveOverlayFollowTip } from '../daemon-overlays.mjs';
 import { verifyRev } from './shared.mjs';
 import { readPlatformPreferences } from '../policy-cascade.mjs';
@@ -8,7 +10,8 @@ import { readyEvidence } from '../../operations/prototype-load.mjs';
 
 import { loadRuledWeakened } from '../../operations/prototype-load-io.mjs';
 
-const TOOL_SETTINGS = new URL('../../settings/prototype-load.json', import.meta.url);
+// Resolve as a filesystem path: Vite transforms a literal new URL(..., import.meta.url) into an asset URL.
+const TOOL_SETTINGS = join(dirname(fileURLToPath(import.meta.url)), '../../settings/prototype-load.json');
 
 export function makeAuditedTipGate(env = process.env) {
   if (resolveOverlayFollowTip(env) === 'follow') return null;
