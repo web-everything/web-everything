@@ -1138,9 +1138,14 @@ scoped throttle suites through the host heavy queue; never use live GitHub quota
 Adoption fixtures inject `testOnlyAdoptionCheck` through the separate second argument of
 `acquireGhPointsSync`; production wrappers always use real evidence. Roster holes, malformed
 entries and non-string heads retain compat. Pending-charge repair treats an existing corrupt
-legacy ledger as full for a fresh window unless the journal already records a full window;
-replaying that journal preserves its original expiry. A partial charge can recover from the
-journal alone only when the legacy ledger is absent.
+legacy ledger or a mismatched legacy window as full for a fresh window. Only an explicit
+full-window recovery journal (`pendingLegacy.recovery: true`) can preserve its original expiry
+when replayed over an absent, corrupt or older ledger; an ordinary full charge, including a
+historical unmarked journal, does not prove recovery began. The recovery marker stays in the
+pending journal, never the legacy ledger. A partial charge can recover from the journal alone
+only when the legacy ledger is absent. The hermetic `unmarked-full-journal` regression covers
+both algorithms, corrupt and older ledgers, and fresh, aged and expired charge journals: refusal
+lasts a fresh 60 seconds, adoption cannot reopen it, and the next tick can admit at expiry.
 Every conservative legacy recovery persists that full window under the shared mutex even
 when admission is refused. Retries reuse its start time, and unknown recovery spend clears
 new-build charge attribution so adoption cannot bypass the recovery window. The window

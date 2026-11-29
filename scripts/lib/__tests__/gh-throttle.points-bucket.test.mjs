@@ -307,6 +307,30 @@ describe('pending legacy recovery across algorithm rollback', () => {
     });
   describe.each(['window', 'bucket'])('%s repair', pointsAlgorithm => {
     const attempt = () => recover({ pointsAlgorithm, reserved: true });
+    it.each([
+      ['invalid', 0], ['invalid', 1000], ['invalid', 60000],
+      ['older', 0], ['older', 1000], ['older', 60000],
+    ])('unmarked-full-journal-with-%s-legacy-and-age-%i-starts-a-fresh-full-window', (prior, age) => {
+      const recoveryStart = clock;
+      const windowStartMs = clock - age;
+      save(bucketFile(), state({ tokens: 59, mode: 'bucket', legacyChargedByNew: 300,
+        pendingLegacy: { windowStartMs, spent: 300 } }));
+      if (prior === 'invalid') writeFileSync(legacyFile(), '{');
+      else save(legacyFile(), { windowStartMs: windowStartMs - 1000, spent: 5 });
+      const guardedAttempt = () => recover({ pointsAlgorithm, reserved: true,
+        testOnlyAdoptionCheck: () => true });
+      expect(guardedAttempt()).toMatchObject({ ok: false, timedOut: true });
+      expect(load(legacyFile())).toEqual({ windowStartMs: recoveryStart, spent: 300 });
+      expect(load(bucketFile()).legacyChargedByNew).toBe(0);
+      expect(load(bucketFile()).pendingLegacy).toBeUndefined();
+      if (pointsAlgorithm === 'bucket') expect(load(bucketFile()).mode).toBe('compat');
+      clock = recoveryStart + 59999;
+      expect(guardedAttempt()).toMatchObject({ ok: false, timedOut: true });
+      expect(load(legacyFile())).toEqual({ windowStartMs: recoveryStart, spent: 300 });
+      clock = recoveryStart + 60000;
+      expect(guardedAttempt()).toMatchObject({ ok: true, waitedMs: 0 });
+      expect(load(legacyFile())).toEqual({ windowStartMs: clock, spent: 1 });
+    });
     it.each(['malformed-journal', 'corrupt-legacy', 'full-journal'])(
       'conservative-repair-crash-keeps-window-after-%s', cause => {
         const recoveryStart = clock;
@@ -318,7 +342,7 @@ describe('pending legacy recovery across algorithm rollback', () => {
         expect(() => recover({ pointsAlgorithm: cause === 'corrupt-legacy' ? 'bucket' : pointsAlgorithm,
           reserved: true })).toThrow();
         expect(load(bucketFile())).toMatchObject({ legacyChargedByNew: 0,
-          pendingLegacy: { windowStartMs: recoveryStart, spent: 300 } });
+          pendingLegacy: { windowStartMs: recoveryStart, spent: 300, recovery: true } });
         expect(readdirSync(root).filter(name => name.includes('.tmp-'))).toEqual([]);
         rmSync(legacyFile(), { recursive: true });
         save(legacyFile(), { windowStartMs: recoveryStart - 1000, spent: 5 });
@@ -333,7 +357,8 @@ describe('pending legacy recovery across algorithm rollback', () => {
     it.each(['absent', 'invalid', 'older'])(
       'full-window-journal-replays-verbatim-over-%s-legacy', prior => {
         const pending = { windowStartMs: clock - 1000, spent: 301 };
-        save(bucketFile(), state({ tokens: 59, pendingLegacy: pending }));
+        // A persisted conservative recovery, rather than an ordinary full charge.
+        save(bucketFile(), state({ tokens: 59, pendingLegacy: { ...pending, recovery: true } }));
         if (prior === 'invalid') writeFileSync(legacyFile(), '{');
         if (prior === 'older') save(legacyFile(), { windowStartMs: clock - 2000, spent: 5 });
         expect(attempt()).toMatchObject({ ok: false, timedOut: true });

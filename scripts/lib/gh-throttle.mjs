@@ -1492,9 +1492,10 @@ function repairGhPendingLegacy(s, legacy, { bucketPath, legacyPath, nowMs, budge
   const conservativeLegacy = () => {
     // Unknown spend must not be attributed to this build, even after an interrupted recovery.
     s.legacyChargedByNew = 0;
-    s.pendingLegacy = { windowStartMs: nowMs, spent: budgetPerMin };
+    const recovered = { windowStartMs: nowMs, spent: budgetPerMin };
+    s.pendingLegacy = { ...recovered, recovery: true };
     writeGhPointsAtomic(bucketPath, s);
-    return s.pendingLegacy;
+    return recovered;
   };
   const pending = s.pendingLegacy;
   if (pending) {
@@ -1502,11 +1503,13 @@ function repairGhPendingLegacy(s, legacy, { bucketPath, legacyPath, nowMs, budge
     if (!validLegacyPoints(pending)) { s = resetGhBucket(nowMs); legacy = conservativeLegacy(); }
     else if (validLegacyPoints(legacy) && legacy.windowStartMs === pending.windowStartMs)
       legacy = { windowStartMs: pending.windowStartMs, spent: Math.max(legacy.spent, pending.spent) };
-    else if (pending.spent >= budgetPerMin
+    // Only an explicit recovery journal proves a full quarantine already began.
+    // A full charge (including historical unmarked journals) cannot explain unknown spend.
+    else if (pending.recovery === true && pending.spent >= budgetPerMin
       && (!validLegacyPoints(legacy) || legacy.windowStartMs <= pending.windowStartMs)) {
       s.legacyChargedByNew = 0;
       writeGhPointsAtomic(bucketPath, s);
-      legacy = { ...pending };
+      legacy = { windowStartMs: pending.windowStartMs, spent: pending.spent };
     } else if (!validLegacyPoints(legacy)) {
       // Only an absent ledger can recover a partial charge from the journal alone.
       legacy = existsSync(legacyPath) ? conservativeLegacy() : { ...pending };
