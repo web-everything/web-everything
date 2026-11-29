@@ -247,6 +247,118 @@ it('running-process-observes-window-rollback', () => {
   const r = acquire({ toolFile, sleep: ms => { clock += ms; switched = true; save(toolFile, { ghThrottle: { pointsAlgorithm: 'window' } }); } });
   expect(switched).toBe(true); expect(r.ok).toBe(true); expect(load(bucketFile()).tokens).toBe(-60); expect(load(legacyFile()).spent).toBe(1);
 });
+describe('pending legacy recovery across algorithm rollback', () => {
+  const recover = (extra = {}) => acquire({ pointsAlgorithm: 'window', timeoutMs: 0,
+    toolFile: join(root, 'settings.json'), pid: 1234, isPidAlive: () => true,
+    testOnlyAdoptionCheck: () => false, ...extra });
+  beforeEach(() => {
+    save(join(root, 'settings.json'), { ghThrottle: { pointsAlgorithm: 'window',
+      pointsBucketAdoption: { requiredHead: '', daemons: [] } } });
+  });
+  it('window-repairs-pending-before-spend', () => {
+    save(bucketFile(), state({ tokens: 59, legacyChargedByNew: 300,
+      pendingLegacy: { windowStartMs: clock, spent: 300 } }));
+    save(legacyFile(), { windowStartMs: clock, spent: 299 });
+    expect(recover()).toMatchObject({ ok: false, timedOut: true });
+    expect(load(legacyFile())).toEqual({ windowStartMs: clock, spent: 300 });
+    expect(load(bucketFile()).tokens).toBe(59);
+    expect(load(bucketFile()).pendingLegacy).toBeUndefined();
+  });
+  it('window-repair-idempotent', () => {
+    save(bucketFile(), state({ tokens: 59, legacyChargedByNew: 1,
+      pendingLegacy: { windowStartMs: clock, spent: 1 } }));
+    save(legacyFile(), { windowStartMs: clock, spent: 1 });
+    expect(recover().ok).toBe(true);
+    expect(load(legacyFile())).toEqual({ windowStartMs: clock, spent: 2 });
+    expect(load(bucketFile()).tokens).toBe(59);
+    expect(load(bucketFile()).pendingLegacy).toBeUndefined();
+    const bucket = readFileSync(bucketFile(), 'utf8');
+    expect(recover().ok).toBe(true);
+    expect(load(legacyFile()).spent).toBe(3);
+    expect(readFileSync(bucketFile(), 'utf8')).toBe(bucket);
+  });
+  it('window-without-journal-unchanged-with-no-bucket-file', () => {
+    expect(recover().ok).toBe(true);
+    expect(load(legacyFile())).toEqual({ windowStartMs: clock, spent: 1 });
+    expect(readdirSync(root)).not.toContain('points-bucket-state.json');
+  });
+  it.each([undefined, null, 0, ''])('window-without-journal-unchanged-with-pending-%j', pendingLegacy => {
+    const bucket = JSON.stringify(state({ tokens: 59, pendingLegacy }), null, 2) + '\n';
+    writeFileSync(bucketFile(), bucket);
+    expect(recover().ok).toBe(true);
+    expect(load(legacyFile())).toEqual({ windowStartMs: clock, spent: 1 });
+    expect(readFileSync(bucketFile(), 'utf8')).toBe(bucket);
+  });
+  it.each([{}, [], { windowStartMs: 'invalid', spent: 1 }, { windowStartMs: 1000000, spent: -1 }])(
+    'window-malformed-journal-conservative-%j', pendingLegacy => {
+      const recoveryStart = clock;
+      save(bucketFile(), state({ tokens: 59, pendingLegacy }));
+      save(legacyFile(), { windowStartMs: clock, spent: 1 });
+      expect(recover()).toMatchObject({ ok: false, timedOut: true });
+      expect(load(legacyFile())).toEqual({ windowStartMs: recoveryStart, spent: 300 });
+      expect(load(bucketFile())).toMatchObject({ tokens: -60, mode: 'compat' });
+      expect(load(bucketFile()).pendingLegacy).toBeUndefined();
+      clock = recoveryStart + 59999;
+      expect(recover()).toMatchObject({ ok: false, timedOut: true });
+      expect(load(legacyFile())).toEqual({ windowStartMs: recoveryStart, spent: 300 });
+      clock = recoveryStart + 60000;
+      expect(recover().ok).toBe(true);
+      expect(load(legacyFile())).toEqual({ windowStartMs: clock, spent: 1 });
+    });
+  describe.each(['window', 'bucket'])('%s repair', pointsAlgorithm => {
+    const attempt = () => recover({ pointsAlgorithm, reserved: true });
+    it.each(['malformed-journal', 'corrupt-legacy', 'full-journal'])(
+      'conservative-repair-crash-keeps-window-after-%s', cause => {
+        const recoveryStart = clock;
+        save(bucketFile(), state({ tokens: 59, mode: 'bucket', legacyChargedByNew: 1,
+          ...(cause === 'malformed-journal' ? { pendingLegacy: {} }
+            : cause === 'full-journal' ? { pendingLegacy: { windowStartMs: clock, spent: 300 } } : {}) }));
+        mkdirSync(legacyFile());
+        // The no-journal corrupt-ledger path belongs to bucket mode; rollback follows the crash.
+        expect(() => recover({ pointsAlgorithm: cause === 'corrupt-legacy' ? 'bucket' : pointsAlgorithm,
+          reserved: true })).toThrow();
+        expect(load(bucketFile())).toMatchObject({ legacyChargedByNew: 0,
+          pendingLegacy: { windowStartMs: recoveryStart, spent: 300 } });
+        expect(readdirSync(root).filter(name => name.includes('.tmp-'))).toEqual([]);
+        rmSync(legacyFile(), { recursive: true });
+        save(legacyFile(), { windowStartMs: recoveryStart - 1000, spent: 5 });
+        clock += 1000;
+        expect(attempt()).toMatchObject({ ok: false, timedOut: true });
+        expect(load(legacyFile())).toEqual({ windowStartMs: recoveryStart, spent: 300 });
+        expect(load(bucketFile()).pendingLegacy).toBeUndefined();
+        clock = recoveryStart + 60000;
+        expect(attempt().ok).toBe(true);
+        expect(load(legacyFile())).toEqual({ windowStartMs: clock, spent: 1 });
+      });
+    it.each(['absent', 'invalid', 'older'])(
+      'full-window-journal-replays-verbatim-over-%s-legacy', prior => {
+        const pending = { windowStartMs: clock - 1000, spent: 301 };
+        save(bucketFile(), state({ tokens: 59, pendingLegacy: pending }));
+        if (prior === 'invalid') writeFileSync(legacyFile(), '{');
+        if (prior === 'older') save(legacyFile(), { windowStartMs: clock - 2000, spent: 5 });
+        expect(attempt()).toMatchObject({ ok: false, timedOut: true });
+        expect(load(legacyFile())).toEqual(pending);
+        expect(load(bucketFile()).pendingLegacy).toBeUndefined();
+      });
+    it('full-window-journal-preserves-higher-equal-window-spend', () => {
+      const windowStartMs = clock - 1000;
+      save(bucketFile(), state({ tokens: 59, pendingLegacy: { windowStartMs, spent: 300 } }));
+      save(legacyFile(), { windowStartMs, spent: 305 });
+      expect(attempt()).toMatchObject({ ok: false, timedOut: true });
+      expect(load(legacyFile())).toEqual({ windowStartMs, spent: 305 });
+      expect(load(bucketFile()).pendingLegacy).toBeUndefined();
+    });
+    it('full-window-journal-with-newer-legacy-recovers-conservatively', () => {
+      save(bucketFile(), state({ tokens: 59, legacyChargedByNew: 300,
+        pendingLegacy: { windowStartMs: clock - 2000, spent: 300 } }));
+      save(legacyFile(), { windowStartMs: clock - 1000, spent: 5 });
+      expect(attempt()).toMatchObject({ ok: false, timedOut: true });
+      expect(load(legacyFile())).toEqual({ windowStartMs: clock, spent: 300 });
+      expect(load(bucketFile()).legacyChargedByNew).toBe(0);
+      expect(load(bucketFile()).pendingLegacy).toBeUndefined();
+    });
+  });
+});
 it('crash-between-ledger-writes-does-not-open-admission-or-double-charge', () => {
   save(bucketFile(), state());
   expect(() => acquire({ afterBucketWrite: () => { throw new Error('crash'); } })).toThrow('crash');

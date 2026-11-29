@@ -1107,8 +1107,9 @@ bound `120 + refillRate * intervalSeconds`; uncharged calls are outside it. Miss
 or unreadable bucket state recovers to -60 tokens and a full batch cap for one 60-second
 window, never fresh capacity. Clock rollback neither refills nor expires future entries.
 State writes use a same-directory temporary file and rename. A pending legacy charge is
-persisted before writing that ledger and repaired under the mutex after interruption;
-recovery may overcharge but cannot grant a second spend from that interrupted write.
+persisted before writing that ledger and repaired under the mutex before either algorithm admits;
+conservative recovery keeps its journal until the legacy ledger is written.
+Recovery may overcharge but cannot grant a second spend from that interrupted write.
 Recovery logs `points_state_reset`. With no algorithm switch, charged points over any
 interval of T seconds are at most `120 + (pointsBudgetPerMin / 60) * T`. Uncharged
 overflow, exception and held-lock bypasses are outside that bound and are logged as
@@ -1137,7 +1138,9 @@ scoped throttle suites through the host heavy queue; never use live GitHub quota
 Adoption fixtures inject `testOnlyAdoptionCheck` through the separate second argument of
 `acquireGhPointsSync`; production wrappers always use real evidence. Roster holes, malformed
 entries and non-string heads retain compat. Pending-charge repair treats an existing corrupt
-legacy ledger as full for a fresh window; only an absent ledger can recover from the journal alone.
+legacy ledger as full for a fresh window unless the journal already records a full window;
+replaying that journal preserves its original expiry. A partial charge can recover from the
+journal alone only when the legacy ledger is absent.
 Every conservative legacy recovery persists that full window under the shared mutex even
 when admission is refused. Retries reuse its start time, and unknown recovery spend clears
 new-build charge attribution so adoption cannot bypass the recovery window. The window

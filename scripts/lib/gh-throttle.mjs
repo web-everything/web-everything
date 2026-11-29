@@ -1487,6 +1487,37 @@ function writeGhPointsAtomic(path, state) {
 function readGhPointsJson(path) { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } }
 const validLegacyPoints = s => s && Number.isFinite(s.windowStartMs) && Number.isFinite(s.spent) && s.spent >= 0;
 
+// Called only while holding the shared points-budget mutex, before either algorithm decides.
+function repairGhPendingLegacy(s, legacy, { bucketPath, legacyPath, nowMs, budgetPerMin }) {
+  const conservativeLegacy = () => {
+    // Unknown spend must not be attributed to this build, even after an interrupted recovery.
+    s.legacyChargedByNew = 0;
+    s.pendingLegacy = { windowStartMs: nowMs, spent: budgetPerMin };
+    writeGhPointsAtomic(bucketPath, s);
+    return s.pendingLegacy;
+  };
+  const pending = s.pendingLegacy;
+  if (pending) {
+    // A crash may precede OR follow the legacy rename. Max, never add, is idempotent.
+    if (!validLegacyPoints(pending)) { s = resetGhBucket(nowMs); legacy = conservativeLegacy(); }
+    else if (validLegacyPoints(legacy) && legacy.windowStartMs === pending.windowStartMs)
+      legacy = { windowStartMs: pending.windowStartMs, spent: Math.max(legacy.spent, pending.spent) };
+    else if (pending.spent >= budgetPerMin
+      && (!validLegacyPoints(legacy) || legacy.windowStartMs <= pending.windowStartMs)) {
+      s.legacyChargedByNew = 0;
+      writeGhPointsAtomic(bucketPath, s);
+      legacy = { ...pending };
+    } else if (!validLegacyPoints(legacy)) {
+      // Only an absent ledger can recover a partial charge from the journal alone.
+      legacy = existsSync(legacyPath) ? conservativeLegacy() : { ...pending };
+    } else legacy = conservativeLegacy();
+  } else legacy = conservativeLegacy();
+  writeGhPointsAtomic(legacyPath, legacy);
+  delete s.pendingLegacy;
+  writeGhPointsAtomic(bucketPath, s);
+  return { s, legacy };
+}
+
 /** Same mutex as old builds; pendingLegacy journals a charge before either ledger can authorize another call.
  * The separate second argument is a test-only evidence seam; production wrappers never forward it. */
 export function acquireGhPointsSync({
@@ -1521,6 +1552,9 @@ export function acquireGhPointsSync({
     if (locked.ok) {
       try {
         if (algorithm === 'window') {
+          const s = readGhPointsJson(bucketPath);
+          if (ghRecord(s) && s.pendingLegacy)
+            repairGhPendingLegacy(s, readGhPointsJson(legacyPath), { bucketPath, legacyPath, nowMs, budgetPerMin });
           decision = decideGhPointsSpend({ state: readGhPointsBudgetState(lockRoot), points, nowMs, budgetPerMin, windowMs });
           if (decision.allowed) { writeGhPointsAtomic(legacyPath, decision.nextState); return { ok: true, waitedMs, timedOut: false }; }
         } else {
@@ -1529,33 +1563,11 @@ export function acquireGhPointsSync({
           // Only an existing but unreadable/invalid file is conservative (-60 tokens, batch cap full).
           if (s == null && !existsSync(bucketPath)) s = { ...resetGhBucket(nowMs), tokens: 60, batchLog: [] };
           else if (!bucketStateValid(s)) { s = resetGhBucket(nowMs); log({ outcome: 'points_state_reset' }); }
-          const conservativeLegacy = () => {
-            // Recovery is unknown spend, never a charge attributable to this bucket build.
-            s.legacyChargedByNew = 0;
-            // Clear attribution durably first: a crash after the legacy rename must stay in compat.
-            writeGhPointsAtomic(bucketPath, s);
-            return { windowStartMs: nowMs, spent: budgetPerMin };
-          };
-          if (s.pendingLegacy) {
-            // A crash may precede OR follow the legacy rename. Max, never add, makes repair idempotent.
-            const pending = s.pendingLegacy;
-            if (!validLegacyPoints(pending)) { s = resetGhBucket(nowMs); legacy = conservativeLegacy(); }
-            else if (!validLegacyPoints(legacy)) {
-              // An absent ledger is an interrupted first write. An existing invalid ledger is full,
-              // even if its journal is old: never coerce bad spent values or serialize NaN as null.
-              legacy = existsSync(legacyPath) ? conservativeLegacy() : { ...pending };
-            } else if (legacy.windowStartMs === pending.windowStartMs)
-              legacy = { windowStartMs: pending.windowStartMs, spent: Math.max(legacy.spent, pending.spent) };
-            else legacy = conservativeLegacy();
-            writeGhPointsAtomic(legacyPath, legacy);
-            delete s.pendingLegacy;
-          }
+          if (s.pendingLegacy)
+            ({ s, legacy } = repairGhPendingLegacy(s, legacy, { bucketPath, legacyPath, nowMs, budgetPerMin }));
           const legacyCorrupt = !validLegacyPoints(legacy) && existsSync(legacyPath);
-          if (legacyCorrupt) {
-            legacy = conservativeLegacy();
-            // Persist once even when admission is refused, so retries share an expiring window.
-            writeGhPointsAtomic(legacyPath, legacy);
-          }
+          if (legacyCorrupt)
+            ({ s, legacy } = repairGhPendingLegacy(s, legacy, { bucketPath, legacyPath, nowMs, budgetPerMin }));
           const oldSpend = legacyCorrupt || (validLegacyPoints(legacy) && legacy.spent > 0
             && (legacy.windowStartMs !== s.legacyWindowStartMs || legacy.spent > s.legacyChargedByNew));
           const mode = !oldSpend && adopted ? 'bucket' : 'compat';
