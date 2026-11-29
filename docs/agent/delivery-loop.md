@@ -325,6 +325,10 @@ both validate and post a marker; this accepted residual grants no second fixer a
 The resume belongs to the answer `rearmWindow` honoured and is spent by any trusted answer-bound receipt
 anywhere in the thread or any trusted REARM/NO_CHANGE marker after that answer; a later duplicate answer
 never reopens it.
+Authorization also reads the latest operator answer through the planner's shared reader: any later
+trusted disposition that closes the PR or stops owing no code at this head revokes the resume,
+even when it names an older stand-down; unreadable or ambiguous later dispositions hold for operator
+inspection. Unrelated comments and dispositions from untrusted posters do not change the ruling.
 
 Review history blocks the resume while any reviewer's latest decisive review (APPROVED,
 CHANGES_REQUESTED or DISMISSED) is CHANGES_REQUESTED, with ties broken by array position and each

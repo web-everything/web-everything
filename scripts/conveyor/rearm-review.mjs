@@ -30,7 +30,7 @@ import { AUTOMATION_LOGINS, isTrustedMarkerAuthor } from '../lib/marker-authorsh
 import { reviewedHeadsOf } from './mechanical-round-cap.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 import { isHumanOperatorComment } from '../lib/operator-identity.mjs';
-import { parseOperatorAnswer, parseNoCodeRearmReceipt } from './stand-down-answer-core.mjs';
+import { parseOperatorAnswer, parseNoCodeRearmReceipt, latestOperatorAnswer, isNoCodeRearmAnswer, OPERATOR_ANSWER_MARKER } from './stand-down-answer-core.mjs';
 import { standDownComments } from './stand-down.mjs';
 import { parseNoCodeOwedStandDown } from './fix-procedure.mjs';
 import { laterReviewHold } from '../lib/accept-carry-forward.mjs';
@@ -313,6 +313,22 @@ export function noCodeOwedAuthorization({ comments, liveHead, labels, reviews } 
   const answerAt = window.honouredAnswerAt;
   const answer = parseOperatorAnswer(thread[answerAt]);
   if (answer?.noCodeOwed !== true || answer.head?.toLowerCase() !== liveHead) return held('no current head-bound operator no-code ruling');
+  // A disposition rules this PR even when it answers an older stand-down. Keep the planner's
+  // latest-answer semantics, while retaining the honoured answer's original one-use identity.
+  const latestAnswer = latestOperatorAnswer(thread);
+  if (!isNoCodeRearmAnswer(latestAnswer) || latestAnswer.head?.toLowerCase() !== liveHead) {
+    return held('later operator ruling supersedes the no-code resume');
+  }
+  for (const c of thread.slice(answerAt + 1)) {
+    if (!c.body.trimStart().startsWith(OPERATOR_ANSWER_MARKER)) continue;
+    if (typeof c.author?.login !== 'string' || !c.author.login.trim()) return held('later operator disposition author unreadable');
+    if (!isTrustedMarkerAuthor({ ...c, viewerDidAuthor: false })) continue;
+    const laterAnswer = parseOperatorAnswer(c);
+    if (!laterAnswer) return held('later operator disposition unreadable or ambiguous');
+    if (!isNoCodeRearmAnswer(laterAnswer) || laterAnswer.head?.toLowerCase() !== liveHead) {
+      return held('later operator ruling supersedes the no-code resume');
+    }
+  }
   const answerId = String(thread[answerAt].id);
   if (thread.some((c, index) => isTrustedMarkerAuthor({ ...c, viewerDidAuthor: false })
     && (parseNoCodeRearmReceipt(c)?.answerId === answerId

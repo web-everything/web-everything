@@ -29,7 +29,8 @@ vi.mock('../../lib/policy-cascade.mjs', async original => ({ ...await original()
 import { runFixCli } from '../fix-run.mjs';
 import { buildNoCodeOwedStandDown, parseNoCodeOwedStandDown } from '../../conveyor/fix-procedure.mjs';
 import { buildStandDownComment } from '../../conveyor/stand-down.mjs';
-import { buildOperatorAnswer, NO_CODE_REARM_RECEIPT, noCodeRearmPlan } from '../../conveyor/stand-down-answer-core.mjs';
+import { buildOperatorAnswer, NO_CODE_REARM_RECEIPT, noCodeRearmPlan, latestOperatorAnswer, OPERATOR_ANSWER_MARKER } from '../../conveyor/stand-down-answer-core.mjs';
+import { runStandDownAnswer } from '../../conveyor/stand-down-answer.mjs';
 import { decideEmptyFixRound, REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER, noCodeOwedAuthorization, rearmWindow } from '../../conveyor/rearm-review.mjs';
 import rearmReplay, { probeNoCodeRearm as probeRearm } from '../../conveyor/soak/breaks/no-code-resume-spent-rearm.mjs';
 import rearmCliSource from '../../conveyor/rearm-review.mjs?raw';
@@ -167,6 +168,83 @@ describe('FIXER-NOCODE-TRAILER audit regressions', () => {
 const authorize = (comments = authorized(), extra = {}) => noCodeOwedAuthorization({
   comments, liveHead: HEAD, labels: ['review:changes'], reviews: [], ...extra,
 });
+
+describe('R12 later operator dispositions revoke the no-code resume', () => {
+  const resumed = () => [verdict, claim('initial'), stop('s0'), stop('s1'), answer('answer', 's1'), claim('resume')];
+  const close = standDownId => answer('close', standDownId, {
+    disposition: 'close-superseded', noCodeOwed: undefined, head: undefined,
+  });
+  function checkRevoked(comments) {
+    const authorization = authorize(comments);
+    const replay = probeNoCodeRearm({ comments });
+    expect.soft(authorization).toMatchObject({ allowed: false,
+      reason: expect.stringMatching(/no-code evidence withheld; operator inspection required: .*operator.*(?:ruling|disposition)/) });
+    expect.soft(decide([...comments, record]).empty).toBe(true);
+    expect.soft(replay.status).toBe(1);
+    expect.soft(replay.handoffs).toEqual([]);
+    expect.soft(replay.output.join('')).toMatch(/no-code evidence withheld; operator inspection required/);
+  }
+
+  it('R12 live replay: the answer ceremony closes S0 after the S1 resume; authorization and CLI refuse', () => {
+    const comments = resumed();
+    expect(authorize(comments)).toEqual({ allowed: true });
+    const before = probeNoCodeRearm({ comments });
+    expect(before.handoffs).toEqual([['7567', '--repo=fixture/example', `--expect-head=${HEAD}`]]);
+    const calls = [];
+    const ruling = JSON.parse(runStandDownAnswer(['7567', '--repo=fixture/example', '--actor=chalbert',
+      '--channel=fixture', '--reason=Close as superseded', '--disposition=close-superseded', '--preview'], {
+      gh: args => {
+        calls.push(args);
+        expect(args).toEqual(['pr', 'view', '7567', '--repo=fixture/example', '--json', 'comments,labels,commits,headRefOid']);
+        return JSON.stringify({ comments, headRefOid: HEAD, labels: [{ name: 'review:changes' }], commits: [] });
+      },
+    }));
+    expect(calls).toHaveLength(1);
+    expect(ruling.target).toBe('s0');
+    comments.push(comment('close', ruling.body, 'chalbert'));
+    expect(latestOperatorAnswer(comments).disposition).toBe('close-superseded');
+    expect(noCodeRearmPlan({ comments, labels: ['review:changes'], headRefOid: HEAD }))
+      .toMatchObject({ state: 'none', why: 'no no-code ruling' });
+    checkRevoked(comments);
+  });
+
+  it.each(['s0', 's1'])('close-superseded targeting %s revokes both GraphQL and REST resumes', target => {
+    const comments = [...resumed(), close(target)];
+    checkRevoked(comments);
+    checkRevoked(comments.map(({ author, ...c }) => ({ ...c, user: author, node_id: c.id, id: 123 })));
+  });
+
+  it.each([
+    ['code is owed', { noCodeOwed: false, head: undefined }],
+    ['another head', { head: 'b'.repeat(40) }],
+    ['head is missing', { head: undefined }],
+    ['legacy close ruling', { disposition: undefined, noCodeOwed: undefined, head: undefined, reason: 'Close as superseded.' }],
+  ])('a later answer revokes when %s', (_name, extra) => {
+    checkRevoked([...resumed(), answer('later', 's0', extra)]);
+  });
+
+  it.each([
+    ['malformed trusted record', comment('bad', `${OPERATOR_ANSWER_MARKER}\n<!-- conveyor-stand-down-answer-record:broken -->`, 'chalbert')],
+    ['ambiguous trusted record', { ...close('s0'), body: `${close('s0').body}\n${close('s1').body}` }],
+    ['unreadable author', { id: 'unknown', body: close('s0').body }],
+  ])('an unreadable or ambiguous later disposition holds: %s', (_name, laterComment) => {
+    checkRevoked([...resumed(), laterComment]);
+  });
+
+  it.each([
+    ['unrelated comment', comment('discussion', 'Please examine this PR.', 'chalbert')],
+    ['quoted disposition', comment('quote', `> ${close('s0').body}`, 'chalbert')],
+    ['untrusted disposition', { ...close('s0'), author: { login: 'outsider' }, viewerDidAuthor: true }],
+    ['unchanged duplicate ruling', answer('duplicate', 's1')],
+  ])('preserves the allowed resume after an %s', (_name, laterComment) => {
+    const comments = [...resumed(), laterComment];
+    expect(authorize(comments)).toEqual({ allowed: true });
+    const replay = probeNoCodeRearm({ comments });
+    expect(replay.status).toBe(0);
+    expect(replay.handoffs).toEqual([['7567', '--repo=fixture/example', `--expect-head=${HEAD}`]]);
+  });
+});
+
 const spentMarkers = [
   ['NO_CODE_REARM_RECEIPT', NO_CODE_REARM_RECEIPT('answer', HEAD)],
   ['REARM_COMMENT_MARKER', REARM_COMMENT_MARKER],
