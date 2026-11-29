@@ -12,7 +12,7 @@ export function readHeadCommitDate({ repo, number, headRefOid, exec, now, tolera
   try { at = typeof now === 'function' ? now() : NaN; } catch { return fail('clock unreadable'); }
   if (!Number.isFinite(at) || !Number.isFinite(at + toleranceMs)) return fail('clock unreadable');
   const sha = headRefOid.toLowerCase();
-  const opts = { encoding: 'utf8', timeout: 120_000, maxBuffer: 1_048_576 };
+  const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 1_048_576 };
   const read = args => {
     let output;
     try { output = exec('gh', args, opts); } catch (e) { return fail(`gh: ${errText(e)}`); }

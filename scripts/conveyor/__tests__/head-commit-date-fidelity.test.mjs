@@ -11,7 +11,19 @@ it('head-reader-timeout-buffer-boundary and lowercase exact argv', () => {
   const { result, exec } = fixture({ over: { headRefOid: sha.toUpperCase() } });
   expect(result).toEqual({ ok: true, value: date });
   expect(exec.mock.calls.map(c => c[1])).toEqual([['api', `repos/o/n/git/commits/${sha}`], ['pr', 'view', '1', '--json', 'headRefOid', '--repo=o/n']]);
-  for (const [file, , opts] of exec.mock.calls) { expect(file).toBe('gh'); expect(opts).toMatchObject({ timeout: 120_000, maxBuffer: 1_048_576 }); }
+  for (const [file, , opts] of exec.mock.calls) { expect(file).toBe('gh'); expect(opts).toMatchObject({ timeout: 60_000, maxBuffer: 1_048_576 }); }
+});
+it('keeps the existing 60-second cap on both reads and refuses either timeout without retrying', () => {
+  for (const timeoutAt of [1, 2]) {
+    const exec = vi.fn((_file, args) => {
+      if (exec.mock.calls.length === timeoutAt) throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+      return JSON.stringify(args[0] === 'api' ? commit : { headRefOid: sha });
+    });
+    const result = readHeadCommitDate({ repo: 'o/n', number: 1, headRefOid: sha, exec, now: () => clock });
+    expect(result).toEqual({ ok: false, reason: 'gh: timeout' });
+    expect(exec).toHaveBeenCalledTimes(timeoutAt);
+    expect(exec.mock.calls.map(([, , opts]) => opts.timeout)).toEqual(Array(timeoutAt).fill(60_000));
+  }
 });
 it.each([undefined, null, '-o/n', 'a/..', 'a/.', 'o/n\n', {}, 'o', 'o/n/x'])('head-reader-repo-grammar %s', repo => {
   const r = fixture({ over: { repo } }); expect(r.result).toBeNull(); expect(r.exec).not.toHaveBeenCalled();
