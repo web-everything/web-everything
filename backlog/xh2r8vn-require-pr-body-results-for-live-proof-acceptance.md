@@ -25,6 +25,17 @@ The OVERLAY-SHA-PIN PR body points to prep Acceptance and Test plan sections but
 - [A3] Exercise the real open-PR operation wiring: missing or unreadable Acceptance evidence refuses before creating a PR; the complete mapping permits the existing path. Cover repeated item labels from different source cards, an empty result, and a failed evidence read so omissions cannot silently disappear.
 - [A4] Run `npm run test:unit --` with the test file `we:scripts/operations/__tests__/open-pr.test.mjs` (strip the repo qualifier in argv) and record red/green receipts. Include an OVERLAY-SHA-PIN-shaped fixture with item 4(c) missing and then explicitly recorded; do not invent host observations for the historical PR.
 
+## Planned Acceptance-to-test manifest
+
+These are planned cases, not implemented tests. Every case belongs in `we:scripts/operations/__tests__/open-pr.test.mjs`.
+
+| Item | Planned case name | Observable assertions |
+| --- | --- | --- |
+| A1 | `requires every live-proof item result` | Multiple live items with one or all results missing refuse and list every missing source-scoped identity; prep/test-plan pointers alone refuse; a complete mapping passes. |
+| A2 | `rejects incomplete or substituted live proof` | Parameterize missing item identity, command/method, outcome and evidence location, plus empty results. Each refuses with its missing field; blocked/unavailable observations remain incomplete, and unit-only results never count as live proof. A complete observed result passes. |
+| A3 | `validates scoped evidence before PR creation` | Invoke the operation with a create-PR spy: missing, unreadable or truncated Acceptance sources refuse with zero creates; repeated labels in distinct cards require distinct results; quoted examples cannot substitute. Re-read changed body/source evidence; a complete mapping creates exactly once. |
+| A4 | `requires the OVERLAY-SHA-PIN item 4(c) observation` | The historical-shaped fixture refuses when 4(c) is missing and accepts an explicitly recorded synthetic observation; fixtures are labelled synthetic and claim no historical host proof. Record red/green receipts for the named A1–A3 cases. |
+
 ## Non-goals
 
 - [N1] Do not run live probes automatically or infer their success from green CI. The gate checks recorded coverage and exposes incomplete proof; reviewers still assess the evidence.
@@ -40,4 +51,4 @@ The OVERLAY-SHA-PIN PR body points to prep Acceptance and Test plan sections but
 
 ## Related work
 
-Card #6752 concerns card lint and Acceptance-to-test manifests. This item covers the distinct PR-body requirement to record results of live-proof Acceptance items.
+Card #6752 concerns card lint and Acceptance-to-test manifests. Its owed deterministic gate must require each executable behavioral Acceptance guarantee to map to a repository-qualified test file, concrete planned case name and observable assertions, including every required field and failure variant (not only result completeness). This item covers the distinct PR-body requirement to record results of live-proof Acceptance items.

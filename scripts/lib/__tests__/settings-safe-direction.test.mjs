@@ -4,6 +4,7 @@ import { readPlatformPreferences, PLATFORM_PREFERENCES_PATH } from '../policy-ca
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { userInfo } from 'node:os';
 
 describe('overlay preferences selector trust boundary', () => {
   const selected = '/fixture/env-selected.json';
@@ -28,6 +29,36 @@ describe('overlay preferences selector trust boundary', () => {
 
   it('preserves an explicit trusted follow preference', () => {
     expect(read('{}', { overlay: { followTip: 'follow' } }).overlay.followTip).toBe('follow');
+  });
+
+  it.each([
+    ['account audited-only beats repo follow with a selector set', 'audited-only', 'follow'],
+    ['account follow is honoured with a selector set', 'follow', 'audited-only'],
+  ])('%s', (_name, accountMode, repoMode) => {
+    const accountPath = join(userInfo().homedir, '.claude', 'platform-preferences.json');
+    const { prefs, errors } = readPlatformPreferences({
+      env: { WE_PLATFORM_PREFERENCES_FILE: selected }, warn: () => {},
+      readFile: () => '{}',
+      readTrustedFile: path => JSON.stringify({ overlay: {
+        followTip: path === accountPath ? accountMode : repoMode,
+      } }),
+    });
+    expect(prefs.overlay.followTip).toBe(accountMode);
+    expect(errors).toEqual([]);
+  });
+
+  it('reports an unreadable account preferences file with a selector set', () => {
+    const accountPath = join(userInfo().homedir, '.claude', 'platform-preferences.json');
+    const { prefs, errors } = readPlatformPreferences({
+      env: { WE_PLATFORM_PREFERENCES_FILE: selected }, warn: () => {},
+      readFile: () => '{"overlay":{"followTip":"follow"}}',
+      readTrustedFile: path => {
+        if (path === accountPath) throw Object.assign(new Error('account read denied'), { code: 'EACCES' });
+        return '{"overlay":{"followTip":"audited-only"}}';
+      },
+    });
+    expect(prefs.overlay.followTip).toBe('audited-only');
+    expect(errors).toEqual([`${accountPath}: account read denied`]);
   });
 
   it('keeps protected overlay reads out of a separate selected-content collector', () => {
