@@ -1524,6 +1524,53 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
       expect.soft(decide(`gh api '${endpoint}' -X GET -f state=open`), endpoint).toBeNull();
     }
   });
+  it.each(['-X=POST', '-iX=POST', '-isX=POST', '-X="POST"', "'-X=POST'", '-X=PO"ST"', '-X\\=POST'])(
+    'denies REST creation with short-option equals syntax: %s', (method) => {
+      const command = `gh api repos/a/b/pulls ${method} -f title=t -f head=feature -f base=main`;
+      expect(decide(command)).toMatch(/authored-by-actor/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    });
+  it.each(['-f=', '-F=', '-if=', '-sF=', '-isf='])(
+    'inspects GraphQL short-option equals fields: %s', (flag) => {
+      const command = `gh api graphql ${flag}'query=mutation {\n createPullRequest(input: {}) { id }\n}'`;
+      expect(decide(command)).toMatch(/authored-by-actor/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+      expect(decide(`gh api graphql ${flag}'query=query { viewer { login } }'`)).toBeNull();
+      expect(decide(`gh api graphql ${flag}'query=query { search(query: "createPullRequest") { issueCount } }'`)).toBeNull();
+    });
+  it.each(['-f=query=@query.graphql', '-F=query=@query.graphql', '-f=query="$QUERY"', '-F=query="$QUERY"'])(
+    'fails closed on opaque GraphQL short-option equals fields: %s', (field) => {
+      const command = `PR_BODY_STAMP_OK=1 gh api graphql ${field}`;
+      expect(decide(command)).toMatch(/expansion/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    });
+  it.each(['-f=', '-F=', '-if=', '-sF=', '--field='])(
+    'preserves the independent body-file guard with equals fields: %s', (flag) => {
+      const command = `RAW_PR_CREATE_OK=1 gh api graphql ${flag}query=@query.graphql`;
+      expect(decide(command)).toMatch(/PR_BODY_STAMP_OK=1/);
+      expect(decide(`PR_BODY_STAMP_OK=1 ${command}`)).toBeNull();
+    });
+  it('preserves read methods, empty values and literal leading equals in API values', () => {
+    for (const method of ['-X=GET', '-isX=GET', '-X==POST', '--method==POST', '-X =POST']) {
+      expect.soft(decide(`gh api repos/a/b/pulls ${method} -f state=open`), method).toBeNull();
+    }
+    expect(decide('gh api -X= repos/a/b/pulls')).toBeNull();
+    expect(decide('gh api -X= repos/a/b/pulls -f head=feature')).toMatch(/authored-by-actor/);
+    for (const field of ['-f==query=', '--raw-field==query=', '-f =query=']) {
+      expect.soft(decide(`gh api graphql ${field}'mutation { createPullRequest(input: {}) { id } }'`), field).toBeNull();
+    }
+  });
+  it.each([
+    'gh api repos/a/b/pulls -X=POST -f title=t -f head=feature -f base=main',
+    "gh api graphql -f='query=mutation { createPullRequest(input: {}) { id } }'",
+  ])('denies short-option equals creation through the hook stdin boundary: %s', (command) => {
+    const output = execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
+      input: JSON.stringify({ tool_input: { command } }), encoding: 'utf8', timeout: 10000,
+    });
+    expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/RAW_PR_CREATE_OK=1/),
+    });
+  });
   it('reads API endpoints after preview and clustered value flags and fails closed on bad encoding', () => {
     for (const command of ['gh api -p nebula repos/a/b/pulls -X POST',
       'gh api -iH "Accept: application/json" repos/a/b/pulls -X POST',
@@ -1866,6 +1913,15 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
     blockedMerge('bash -c "gh api repos/acme/web-everything/pulls/1234/merge -X PUT"'); // disguised too
   });
 
+  it.each(['-X=PUT', '-iX=PUT', '-isX=PUT', '-X="PUT"'])(
+    'blocks the sibling REST merge equals method: %s', (method) => {
+      const command = `gh api repos/a/b/pulls/1/merge ${method}`;
+      blockedMerge(command);
+      allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
+      expect(mergeBreakGlassUsed(`WE_MERGE_BREAK_GLASS=1 ${command}`)).toBe(true);
+      allowed(command.replace('PUT', 'GET'));
+      allowed(command.replace('PUT', '=PUT'));
+    });
   it('does NOT block a read-only `gh api …/pulls/<n>/merge` (no mutating method — checks merged status)', () => {
     allowed('gh api repos/acme/web-everything/pulls/1234/merge');
     allowed('gh api repos/acme/web-everything/pulls/1234/merge -X GET');

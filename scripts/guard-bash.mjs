@@ -4586,7 +4586,9 @@ function rawPrCreation(head) {
     const arg = words[k];
     const option = /^(--[\w-]+)(?:=(.*))?$|^-[is]*([XfFRHqtp])(.+)?$/s.exec(arg);
     const flag = option ? option[1] ?? `-${option[3]}` : arg;
-    const inline = option ? option[2] ?? option[4] : undefined;
+    // pflag accepts -XPOST and -X=POST (also in clusters). Strip only the short
+    // option separator; a second '=' belongs to the value, as does an empty value.
+    const inline = option ? option[2] ?? option[4]?.replace(/^=/, '') : undefined;
     const takesValue = ['-X', '--method', '-f', '-F', '--field', '--raw-field', '--input',
       '-R', '--repo', '--hostname', '-H', '--header', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview'].includes(flag);
     if (takesValue) {
@@ -4848,7 +4850,7 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
     // a file and is the same hole by another spelling.
     if (atCommand(/^gh\s+api\b/)
       && (/\bpulls\/\d+/.test(s) || /(?:^|\s)graphql\b/.test(s))
-      && /(?:^|\s)(?:--input\b|-{1,2}[a-zA-Z-]*\s*[\w.]+=@)/.test(s))
+      && /(?:^|\s)(?:--input\b|-{1,2}[a-zA-Z-]*=?\s*[\w.]+=@)/.test(s))
       return 'a `gh api` call whose payload comes from a FILE (`--input`, or a `field=@file` value) cannot be inspected by this guard, and it may rewrite a PR body — which drops the `authored-by-actor` stamp. Refused on shape. Use `node scripts/pr-body-edit.mjs`, or prefix `PR_BODY_STAMP_OK=1` if the payload genuinely does not touch a body.';
   }
 
@@ -4934,7 +4936,7 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
       const isPut = (t) => /^put$/i.test(t);
       const hasPutMethod = toks.some((t, i) => {
         if (/^-x$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
-        if (/^-xput$/i.test(t.text)) return true;
+        if (/^-[is]*x=?put$/i.test(t.text)) return true;
         if (/^--method$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
         const eq = t.text.match(/^--method=(.+)$/i);
         return eq ? isPut(eq[1]) : false;
