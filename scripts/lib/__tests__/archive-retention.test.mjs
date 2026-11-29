@@ -1,9 +1,12 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtemp, mkdir, writeFile, utimes, access, readdir, rm, rename, symlink, appendFile, readFile, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { archiveRetention, archiveSettings } from '../archive-retention.mjs';
 import { runArchiveRetentionTick } from '../../conveyor/archive-retention-tick.mjs';
+import trackedTool from '../../settings/archive-retention.json';
+import trackedPlatform from '../delivery-platform-preferences.json';
+import trackedLegacyPlatform from '../delivery-priority-settings.json';
 let root, drive, runs, sessions, stateDir;
 const now = Date.now(), old = new Date(now - 45 * 86400000);
 beforeEach(async () => {
@@ -18,6 +21,89 @@ async function exists(p) { return access(p).then(() => true, () => false); }
 // Tests with live/uncoordinated writers explicitly remove it.
 const fixtureWriterExclusion = async (_path, criticalSection) => criticalSection();
 const run = (extra = {}) => archiveRetention({ withSourceWriterExclusion: fixtureWriterExclusion, runEligible: () => true, kind: 'runs', driveRoot: drive, runsDir: runs, sessionsDir: sessions, stateDir, now, emit: () => {}, env: { WE_PLATFORM_PREFERENCES_FILE: join(root, 'policy.json') }, ...extra });
+it('archive_standard_has_no_destination', async () => {
+  const policy = join(root, 'empty-platform.json');
+  await writeFile(policy, '{}');
+  const settings = archiveSettings({ env: { WE_PLATFORM_PREFERENCES_FILE: policy }, tool: {}, log: () => {} });
+  expect(Object.hasOwn(settings.value, 'driveRoot')).toBe(false);
+  expect(Object.hasOwn(settings.sources, 'driveRoot')).toBe(false);
+});
+describe('operator archive destination', () => {
+  const clock = Date.parse('2030-06-01T12:00:00Z');
+  async function fixture(platform = {}) {
+    const policy = join(root, 'operator-platform.json');
+    await writeFile(policy, JSON.stringify(platform));
+    const source = await file(join(runs, 'destination-case.json'), new Date(clock - 45 * 86400000));
+    return { source, env: { WE_PLATFORM_PREFERENCES_FILE: policy } };
+  }
+  const invoke = extra => run({ now: clock, tool: {}, driveRoot: undefined, ...extra });
+  async function retained(out, source, error) {
+    expect(out.status).toBe('skipped');
+    expect(out.errors).toEqual([error]);
+    expect(out.filesArchived).toBe(0);
+    expect(out.bundles).toEqual([]);
+    expect(await readFile(source, 'utf8')).toBe('record');
+    expect(await readdir(runs)).toEqual(['destination-case.json']);
+    await expect(access(stateDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readdir(drive)).toEqual([]);
+  }
+  it('archive_missing_destination_retains', async () => {
+    const { source, env } = await fixture();
+    await retained(await invoke({ env }), source, 'archive destination not configured; set WE_ARCHIVE_DRIVE_ROOT or operator platform archive.driveRoot');
+  });
+  it.each(['', 'relative/archive', `/${String.fromCharCode(0)}invalid`, `/${String.fromCharCode(31)}invalid`, `/${String.fromCharCode(127)}invalid`])('archive_invalid_destination_retains (%j)', async value => {
+    const { source, env } = await fixture();
+    const out = await invoke({ env: { ...env, WE_ARCHIVE_DRIVE_ROOT: value } });
+    await retained(out, source, 'invalid archive policy: driveRoot');
+    if (value) expect(out.errors.join()).not.toContain(value);
+  });
+  it.each([null, 42, {}, [], 'relative/archive', `/${String.fromCharCode(10)}invalid`])('archive_invalid_platform_destination_retains (%j)', async driveRoot => {
+    const { source, env } = await fixture({ archive: { driveRoot } });
+    await retained(await invoke({ env }), source, 'invalid archive policy: driveRoot');
+  });
+  it('archive_invalid_platform_destination_does_not_fall_through_to_env', async () => {
+    const { source, env } = await fixture({ archive: { driveRoot: 'relative/archive' } });
+    await retained(await invoke({ env: { ...env, WE_ARCHIVE_DRIVE_ROOT: drive } }), source, 'invalid archive policy: driveRoot');
+  });
+  it.each(['missing', 'malformed', 'unreadable'])('archive_unreadable_platform_retains (%s)', async mode => {
+    const { source, env } = await fixture();
+    const policy = env.WE_PLATFORM_PREFERENCES_FILE;
+    if (mode === 'missing') await rm(policy);
+    else if (mode === 'malformed') await writeFile(policy, '{');
+    else { await rm(policy); await mkdir(policy); }
+    const out = await invoke({ env });
+    expect(out.errors).toHaveLength(1);
+    await retained(out, source, out.errors[0]);
+    expect(out.errors[0]).toMatch(mode === 'missing' ? /archive destination not configured/ : /operator-platform\.json/);
+  });
+  it.each([false, true])('archive_tool_layer_destination_refuses (env configured: %s)', async configured => {
+    const { source, env } = await fixture();
+    if (configured) env.WE_ARCHIVE_DRIVE_ROOT = drive;
+    await retained(await invoke({ env, tool: { driveRoot: drive } }), source, 'invalid archive policy: driveRoot');
+  });
+  it('archive_relative_override_destination_retains', async () => {
+    const { source, env } = await fixture();
+    await retained(await invoke({ env, driveRoot: 'relative/archive' }), source, 'invalid archive policy: driveRoot');
+  });
+  it.each(['env', 'platform'])('archive_%s_destination_archives', async layer => {
+    const { source, env } = await fixture(layer === 'platform' ? { archive: { driveRoot: drive } } : {});
+    if (layer === 'env') env.WE_ARCHIVE_DRIVE_ROOT = drive;
+    const out = await invoke({ env });
+    expect(out.status).toBe('archived');
+    expect(out.errors).toEqual([]);
+    expect(out.filesArchived).toBe(1);
+    expect(out.policy.sources.driveRoot).toBe(layer);
+    await expect(access(source)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readdir(join(drive, 'runs'))).toHaveLength(1);
+  });
+  it('archive_tracked_layers_have_no_destination', () => {
+    // Static JSON module dependencies: no repo scan or runtime checkout/host reads.
+    for (const declaration of [trackedTool, trackedPlatform, trackedLegacyPlatform]) {
+      expect(Object.hasOwn(declaration.archive ?? {}, 'driveRoot')).toBe(false);
+    }
+    expect(trackedTool.archive).toEqual({ runsBatchCap: 5000 });
+  });
+});
 it('missing Drive keeps every original and reports skipped', async () => {
   const p = await file(join(runs, 'a.json'));
   expect((await run({ driveRoot: join(root, 'missing') })).status).toBe('skipped');

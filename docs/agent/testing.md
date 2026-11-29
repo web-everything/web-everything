@@ -3688,7 +3688,7 @@ zero pushes until delivery and a subsequent re-mark, then a push of the follow-u
 legacy migration; `OPERATION_RUNS_DIR` wins. Tests use temporary source, Drive and stamp roots.
 Run the archive-retention and archive-retention-tick fixtures through heavy admission. Real `tar`
 creation/listing proves the happy path; injected post-bundle changes prove truncation, size/count
-mismatch and concurrent-source protection. The Drive root must already exist. Never create a local
+mismatch and concurrent-source protection. The archive destination has no built-in default: it must come from WE_ARCHIVE_DRIVE_ROOT or archive.driveRoot in the operator-owned platform preferences file, be an absolute, control-free path to an existing real directory, and a missing, invalid or tracked-layer destination retains every source with zero archive, state or source writes. Never create a local
 fallback archive or remove originals when Drive verification fails. An oversized scan retains all
 sources and asks the operator to split the source or inspect and raise the scan bound. Stale lock
 recovery requires operator inspection, never automatic lock stealing. Archives have no expiry.
