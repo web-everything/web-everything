@@ -137,6 +137,14 @@ describe('clear-human exact-head five-gate decider', () => {
     ['test', 'merge-gate', ''], ['test', 'merge-gate '], ['test', 'merge-gate\n']].map(requiredChecks => ({ requiredChecks })))(
     'still refuses invalid live requirements beside hold checks $requiredChecks', ({ requiredChecks }) => refused({ requiredChecks }, /CI/));
   it('unions the live and declared sets', () => refused({ requiredChecks: [...required, 'new-required'] }, /new-required/));
+  it.each(['merge-gate-v2', 'pre-review-gate', 'deploy-gate'])('requires live-only near-miss hold check %s', name => {
+    const requiredChecks = [...required, name];
+    expect(required).not.toContain(name);
+    refused({ requiredChecks }, /CI/);
+    refused({ requiredChecks, rollup: [...rows, { name, status: 'COMPLETED', conclusion: 'FAILURE' }] }, /CI/);
+    expect(decideClearHumanGates(green({ requiredChecks,
+      rollup: [...rows, { name, status: 'COMPLETED', conclusion: 'SUCCESS' }] }))).toEqual({ ok: true, missing: [] });
+  });
   it('refuses undeclared repositories', () => refused({ repo: 'unknown/repo' }, /undeclared/));
   it.each([undefined, null, {}, [{ number: 1 }]])('refuses unreadable or open code-scanning %j', codeScanning => refused({ codeScanning }, /security/));
   it.each([undefined, [], ['']])('refuses undeclared or invalid security checks %j', securityChecks => refused({ securityChecks }, /security/));
