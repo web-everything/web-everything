@@ -338,6 +338,27 @@ it('show-ref-pin-matches-push-gate-lint-and-allowlist', async () => {
   expect(findRawPushes(changed, file)).toHaveLength(8);
   expect(() => findRawPushes(changed, file, entry.commands)).toThrow(/not pinned/);
 });
+it('historical-scan-rev-list-pin-matches-bounded-command-and-rejects-flag-drift', async () => {
+  const { scanPublicGitIdentities } = await import('../scan-public-git-identities.mjs');
+  const file = 'scripts/scan-public-git-identities.mjs', source = scanPublicGitIdentities.toString();
+  const entry = allowlist.entries[file];
+  // The lint normalizes a template interpolation to ${}; keep both literal flags in the pin.
+  expect(entry.commands).toContainEqual(['rev-list', '--max-count=${}', '--stdin']);
+  expect(entry.commands).not.toContainEqual(['rev-list']);
+  expect(findRawPushes(source, file, entry.commands)).toHaveLength(entry.sites);
+  const command = "'rev-list', `--max-count=${MAX_COMMITS + 1}`, '--stdin'";
+  for (const replacement of [
+    "'rev-list', '--stdin'",
+    "'rev-list', `--max-count=${MAX_COMMITS + 1}`",
+    "'rev-list', `--max-age=${MAX_COMMITS + 1}`, '--stdin'",
+    "'rev-list', `--max-count=${MAX_COMMITS + 1}`, '--all'",
+  ]) {
+    const changed = source.replace(command, replacement);
+    expect(changed).not.toBe(source);
+    expect(findRawPushes(changed, file)).toHaveLength(entry.sites);
+    expect(() => findRawPushes(changed, file, entry.commands)).toThrow(/not pinned/);
+  }
+});
 it.each(['author', 'committer', 'coauthor'])(
   'long-whitespace-run-1mib-commit-finishes-under-the-time-limit-or-fails-closed: %s', field => {
     const f = boundedFixture();
