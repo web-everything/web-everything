@@ -19,6 +19,119 @@ async function fixture(sink) {
   return { mod, trace, records, advance: ms => { time += ms; } };
 }
 
+async function collectorFixture() {
+  const f = await fixture();
+  const observations = [], sequences = new Map();
+  const collector = f.mod.collectChildTrace({ trace: f.trace, identity, now: () => 100, startedMs: 0,
+    onRecord: (...args) => observations.push(args) });
+  const send = (producer, kind, fields = {}) => {
+    const seq = fields.seq ?? (sequences.get(producer) ?? 0) + 1;
+    sequences.set(producer, seq);
+    collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify({
+      v: 1, ...identity, producer, seq, monoMs: 50, kind, ...fields,
+    }) + '\n') });
+  };
+  const end = (producer, fields = {}) => send(producer, 'trace-end', {
+    missingEnd: false, activeSteps: 0, dropped: 0, truncated: 0, ...fields,
+  });
+  const close = () => {
+    collector.observe({ type: 'close', code: 0 });
+    return { childEnd: f.records.findLast(r => r.kind === 'child-end'), status: observations.at(-1) };
+  };
+  return { ...f, collector, send, end, close };
+}
+
+describe('collector completeness and terminal reserve', () => {
+  it.each([
+    ['trace-incomplete', { reason: 'missing-terminal-record' }],
+    ['child-end', { missingEnd: true, invalid: 0 }],
+    ['child-end', { missingEnd: false, invalid: 1 }],
+    ['step-interrupted', { sourceProducer: 'nested', stepId: 1, lowerBoundMs: 10 }],
+  ])('relayed_nested_incompleteness_marks_incomplete_keeps_root_union: %s %j', async (kind, fields) => {
+    const f = await collectorFixture();
+    f.send('root', 'producer-start');
+    f.send('root', kind, fields); f.send('root', kind, fields);
+    f.end('root');
+    const { childEnd, status } = f.close();
+    expect(childEnd).toMatchObject({ incomplete: true, missingEnd: false, invalid: 0 });
+    expect(status).toEqual([null, true, false]);
+    expect(f.records.filter(r => r.reason === 'nested-incomplete')).toHaveLength(1);
+  });
+
+  it.each([['root', 3], ['root', 2], ['nested', 3], ['nested', 2]])(
+    'root_sequence_gap_nulls_union_relayed_gap_marks_incomplete: %s starts at %i', async (producer, first) => {
+      const f = await collectorFixture();
+      f.send('root', 'producer-start', producer === 'root' && first === 3 ? { seq: first } : {});
+      if (producer === 'nested') f.send(producer, 'producer-start', { seq: first === 3 ? 3 : 1 });
+      f.send(producer, 'gh-checkpoint', { seq: first === 3 ? 5 : 3 });
+      f.end(producer);
+      if (producer !== 'root') f.end('root');
+      const { childEnd, status } = f.close();
+      expect(childEnd.incomplete).toBe(true);
+      expect(status).toEqual([null, producer !== 'root', false]);
+      expect(f.records.filter(r => r.reason === 'sequence-gap')).toHaveLength(1);
+    });
+
+  it.each([['root', 'dropped'], ['root', 'truncated'], ['nested', 'dropped'], ['nested', 'truncated']])(
+    'producer_drop_or_truncation_marks_incomplete: %s %s', async (producer, counter) => {
+      const f = await collectorFixture();
+      f.send('root', 'producer-start');
+      if (producer !== 'root') f.send(producer, 'producer-start');
+      f.end(producer, { [counter]: 1 });
+      if (producer !== 'root') f.end('root');
+      const { childEnd, status } = f.close();
+      expect(childEnd).toMatchObject({ incomplete: true, missingEnd: producer === 'root' });
+      expect(status).toEqual([null, producer !== 'root', false]);
+      expect(f.records.filter(r => r.reason === 'producer-missing-terminal')).toHaveLength(1);
+    });
+
+  it.each([false, true])('trace_end_with_open_steps_is_not_terminal: missingEnd=%s', async missingEnd => {
+    const f = await collectorFixture();
+    f.send('root', 'producer-start');
+    f.end('root', { activeSteps: 1, missingEnd });
+    const { childEnd } = f.close();
+    expect(childEnd).toMatchObject({ missingEnd: true, incomplete: true });
+    expect(f.records.filter(r => r.reason === 'missing-terminal-record')).toHaveLength(1);
+  });
+
+  it('every_observed_producer_needs_clean_trace_end', async () => {
+    const f = await collectorFixture();
+    f.send('root', 'producer-start');
+    f.send('nested-one', 'producer-start'); f.send('nested-two', 'producer-start');
+    f.end('root');
+    const { childEnd, status } = f.close();
+    expect(childEnd).toMatchObject({ missingEnd: false, incomplete: true });
+    expect(status).toEqual([null, true, false]);
+    expect(f.records.filter(r => r.reason === 'producer-missing-terminal')).toHaveLength(1);
+  });
+
+  it('relayed_terminals_never_spend_reserved_capacity', async () => {
+    const { mod, trace, records } = await fixture();
+    for (let n = 0; n < mod.TRACE_LIMITS.records; n++) trace.emit('gh-checkpoint');
+    for (let n = 0; n < 10; n++) trace.relay({ ...identity, producer: 'nested', seq: n + 1, monoMs: 0, kind: 'trace-end' });
+    for (let n = 0; n < 5; n++) trace.relay({ ...identity, producer: 'nested', seq: n + 11, monoMs: 0, kind: 'step-interrupted' });
+    trace.finish('success');
+    trace.emit('job-end', { outcome: 'success' }, true);
+    expect(records.filter(r => r.producer === 'nested')).toEqual([]);
+    expect(records.at(-2)).toMatchObject({ kind: 'trace-end', producer: 'producer-fixture' });
+    expect(records.at(-1)).toMatchObject({ kind: 'job-end', producer: 'producer-fixture' });
+    expect(trace.stats().records).toBeLessThanOrEqual(mod.TRACE_LIMITS.records);
+  });
+
+  it('normal_traces_stay_complete', async () => {
+    const f = await collectorFixture();
+    f.send('root', 'producer-start'); f.send('nested', 'producer-start');
+    f.end('nested', { outcome: 'failure' });
+    f.send('root', 'child-checkpoint', { incomplete: true });
+    f.send('root', 'child-end', { outcome: 'interrupted', missingEnd: false, invalid: 0 });
+    f.end('root');
+    const { childEnd, status } = f.close();
+    expect(childEnd).toMatchObject({ missingEnd: false, incomplete: false });
+    expect(status).toEqual([null, true, true]);
+    expect(f.records.filter(r => r.kind === 'trace-incomplete')).toEqual([]);
+  });
+});
+
 describe('bounded correlated rebuild smoke records', () => {
   it('command vocabulary preserves every telemetry operation and rejects unknown commands', async () => {
     for (const command of ['pr', 'run', 'repo', 'auth', 'unknown-command']) {

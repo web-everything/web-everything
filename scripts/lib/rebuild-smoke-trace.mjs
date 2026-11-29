@@ -28,7 +28,8 @@ const operations = new Set(['api.graphql', 'api.other', 'api.ci-logs', 'api.ci',
 const numericFields = ['stepId', 'parentStepId', 'startMs', 'endMs', 'elapsedMs', 'lowerBoundMs', 'observedRecords',
   'invalid', 'activeSteps', 'jobElapsedMs', 'checkUnionMs', 'unattributedMs', 'dropped', 'truncated'];
 const reasons = new Set(['malformed-record', 'identity-or-schema-mismatch', 'producer-limit', 'unaligned-monotonic-clock',
-  'sequence-replay', 'record-limit', 'truncated-record', 'missing-terminal-record', 'transport-error', 'active-step-limit', 'pass-byte-limit', 'pass-record-limit']);
+  'sequence-replay', 'sequence-gap', 'nested-incomplete', 'producer-missing-terminal',
+  'record-limit', 'truncated-record', 'missing-terminal-record', 'transport-error', 'active-step-limit', 'pass-byte-limit', 'pass-record-limit']);
 function projectRecord(r) {
   const out = { v: 1, ...identityOf(r), producer: id(r.producer), seq: r.seq, monoMs: r.monoMs, kind: r.kind };
   for (const key of numericFields) if (r[key] === null || nonnegative(r[key])) out[key] = r[key];
@@ -162,7 +163,7 @@ export function createSmokeTrace({ identity, producer = randomUUID(), now = mono
   };
   const trace = {
     identity: context, now, emit, stats, gh: observation,
-    relay: record => send(record, record.kind === 'trace-end' || record.kind === 'job-end'),
+    relay: record => send(record, false),
     startStep(step) {
       const token = { step: id(step) ?? 'unknown', stepId: ++stepSeq, startMs: now(), parentStepId: active.at(-1)?.stepId ?? null };
       if (active.length < TRACE_LIMITS.activeSteps) active.push(token); else truncated++;
@@ -199,9 +200,12 @@ export function traceFromEnv(env = process.env) {
 /** Independent parent boundary: parses one bounded line at a time, never child stdout/stderr. */
 export function collectChildTrace({ trace, identity, now = monotonicMs, startedMs = now(), onRecord = () => {} } = {}) {
   const expected = identityOf(identity), active = new Map(), sequences = new Map();
-  let partial = '', discarding = false, invalid = 0, terminal = false, lastGh = null, received = 0, rootProducer = null;
+  let partial = '', discarding = false, invalid = 0, lastGh = null, received = 0, rootProducer = null;
+  let nestedIncomplete = false;
   let inputBytes = 0, inputRecords = 0, exhausted = false, closed = false;
   const incomplete = reason => { invalid++; trace.emit('trace-incomplete', { reason, invalid }); onRecord(null, false); };
+  const cleanTraceEnd = r => r.kind === 'trace-end' && r.missingEnd !== true && r.activeSteps === 0
+    && r.dropped === 0 && r.truncated === 0;
   function line(text) {
     if (++inputRecords > TRACE_LIMITS.records) { exhausted = true; incomplete('pass-record-limit'); return; }
     let r;
@@ -218,12 +222,18 @@ export function collectChildTrace({ trace, identity, now = monotonicMs, startedM
       if (sequences.size >= TRACE_LIMITS.producers) { incomplete('producer-limit'); return; }
       if (!nonnegative(startedMs) || r.monoMs < startedMs || r.monoMs > now()) { incomplete('unaligned-monotonic-clock'); return; }
     }
-    if ((sequences.get(r.producer) ?? 0) >= r.seq) { incomplete('sequence-replay'); return; }
-    sequences.set(r.producer, r.seq);
+    const sequence = sequences.get(r.producer) ?? { last: 0, gap: false, terminal: false };
+    if (sequence.last >= r.seq) { incomplete('sequence-replay'); return; }
+    sequence.gap ||= r.seq !== sequence.last + 1;
+    sequence.last = r.seq;
+    if (r.kind === 'trace-end') sequence.terminal = cleanTraceEnd(r);
+    sequences.set(r.producer, sequence);
     // Original producer identity survives relays. No shared global sequence is invented.
     r = projectRecord(r);
     received++; rootProducer ??= r.producer; if (r.gh) lastGh = r;
-    trace.relay(r); onRecord(r, invalid === 0);
+    nestedIncomplete ||= r.kind === 'trace-incomplete' || r.kind === 'step-interrupted'
+      || (r.kind === 'child-end' && (r.missingEnd === true || r.invalid > 0));
+    trace.relay(r); onRecord(r, invalid === 0 && !sequences.get(rootProducer).gap);
     const key = `${r.producer}:${r.stepId}`;
     if (r.kind === 'step-start') {
       if (active.size < TRACE_LIMITS.activeSteps) active.set(key, { ...r, receipt: now() });
@@ -231,7 +241,6 @@ export function collectChildTrace({ trace, identity, now = monotonicMs, startedM
     }
     if (r.kind === 'step-end') active.delete(key);
     if (r.kind === 'step-interrupted') active.delete(`${r.sourceProducer}:${r.stepId}`);
-    if (r.kind === 'trace-end' && r.producer === rootProducer) terminal = true;
   }
   const observe = event => {
     if (closed) return;
@@ -261,11 +270,21 @@ export function collectChildTrace({ trace, identity, now = monotonicMs, startedM
     } else if (event.type === 'close' || event.type === 'error') {
       closed = true;
       if (partial || discarding) incomplete('truncated-record');
+      const producers = [...sequences.values()], root = sequences.get(rootProducer);
+      const terminal = root?.terminal === true;
       if (!terminal) incomplete('missing-terminal-record');
+      // Root check boundaries can remain aligned even when a relayed descendant is partial.
+      const rootIntact = invalid === 0 && root?.gap === false;
+      const complete = rootIntact && !nestedIncomplete && active.size === 0
+        && producers.every(p => !p.gap && p.terminal);
+      if (producers.some(p => p.gap)) trace.emit('trace-incomplete', { reason: 'sequence-gap' });
+      if (nestedIncomplete) trace.emit('trace-incomplete', { reason: 'nested-incomplete' });
+      if (producers.some(p => !p.terminal)) trace.emit('trace-incomplete', { reason: 'producer-missing-terminal' });
       for (const r of active.values()) trace.emit('step-interrupted', { ...identityOf(r), step: r.step, stepId: r.stepId,
-        sourceProducer: r.producer, lowerBoundMs: elapsed(r.receipt, now()), incomplete: true }, true);
+        sourceProducer: r.producer, lowerBoundMs: elapsed(r.receipt, now()), incomplete: true });
       trace.emit('child-end', { ...expected, missingEnd: !terminal, observedRecords: received, invalid,
-        outcome: event.code === 0 && !event.timedOut ? 'success' : 'interrupted' }, true);
+        incomplete: !complete, outcome: event.code === 0 && !event.timedOut ? 'success' : 'interrupted' });
+      onRecord(null, rootIntact, complete);
     }
   };
   return { observe };

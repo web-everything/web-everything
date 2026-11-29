@@ -15,16 +15,21 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+vi.mock('../daemon-jobs-runtime.mjs', async importOriginal => ({
+  ...await importOriginal(), runJob: vi.fn(),
+}));
+
 import {
   rebuildClone, readRebuildState, readReadyCandidate,
 } from '../daemon-rebuild.mjs';
 import {
-  resolveRebuildAsJob, rebuildCloneAsJob, rebuildChildArgs, parseRebuildChildOutput, REBUILD_JOB_KIND, RESULT_SUFFIX,
+  resolveRebuildAsJob, rebuildCloneAsJob, rebuildChildArgs, parseRebuildChildOutput, REBUILD_JOB_KIND, RESULT_SUFFIX, jobMain,
 } from '../daemon-rebuild/rebuild-job.mjs';
 import { readRebuildStarvation, writeRebuildStarvation } from '../daemon-rebuild/lease.mjs';
 import { writeReadyCandidate } from '../daemon-rebuild/state.mjs';
 import * as rebuildLease from '../daemon-rebuild/lease.mjs';
-import { createJobStore, enqueueJob } from '../daemon-jobs-runtime.mjs';
+import { createJobStore, enqueueJob, runJob } from '../daemon-jobs-runtime.mjs';
+import { collectChildTrace, createSmokeTrace } from '../rebuild-smoke-trace.mjs';
 import { acquireRead, releaseRead } from '../daemon-clone-lock.mjs';
 import { markSucceeded } from '../daemon-jobs.mjs';
 
@@ -84,6 +89,93 @@ const head = (dir) => gitOk(dir, ['rev-parse', 'HEAD']).trim();
 const LOCK_OPTS = { waitMs: 1500, pollMs: 20 };
 const PASS = { verdict: 'pass', attempts: 1, smoke: { results: [] } };
 const quietLog = { error: () => {}, warn: () => {}, log: () => {} };
+
+describe('job trace completeness independent of root interval accounting', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-28T00:00:00.000Z'));
+    vi.spyOn(process, 'exit').mockImplementation(() => {});
+    vi.spyOn(process, 'on').mockReturnValue(process);
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); runJob.mockReset(); });
+
+  async function runTraceJob(produce, { throws = false } = {}) {
+    const root = mktemp('trace-completeness-'), records = [];
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    const env = { OPERATION_RUNS_DIR: root };
+    const input = { root, entries: ['fixture.mjs'] };
+    let time = 0;
+    runJob.mockImplementation(async ({ steps }) => {
+      await steps[0].run({ jobId: 'fixture-job', input });
+      return { outcome: 'succeeded' };
+    });
+    const stopped = new Error('fixture child stopped');
+    const runChild = async ({ trace, onTraceRecord }) => {
+      const collector = collectChildTrace({ trace, identity: trace.identity, now: () => time, startedMs: 0, onRecord: onTraceRecord });
+      const seqs = new Map();
+      const send = (producer, kind, fields = {}) => {
+        const seq = fields.seq ?? (seqs.get(producer) ?? 0) + 1;
+        seqs.set(producer, seq);
+        collector.observe({ type: 'data', chunk: Buffer.from(JSON.stringify({ v: 1, ...trace.identity,
+          producer, seq, monoMs: time, smoke: 'smoke-fixture', check: 'required', kind, ...fields }) + '\n') });
+      };
+      const end = producer => send(producer, 'trace-end', { activeSteps: 0, missingEnd: false, dropped: 0, truncated: 0 });
+      send('root', 'producer-start');
+      time = 10; send('root', 'check-start');
+      time = 20;
+      produce({ trace, collector, send, end, setTime: value => { time = value; }, now: () => time });
+      time = 80; send('root', 'check-end');
+      end('root');
+      time = 100; collector.observe({ type: 'close', code: throws ? 1 : 0 });
+      if (throws) throw stopped;
+      return { reason: 'smoke-rejected', readyRecorded: false };
+    };
+    const run = jobMain({ runChild, reportTimeout: () => null, env, ppid: 1, host: 'fixture-host',
+      traceNow: () => time, traceWall: () => new Date().toISOString(),
+      traceSink: line => { records.push(JSON.parse(line)); return true; } });
+    if (throws) await expect(run).rejects.toBe(stopped); else await run;
+    return { records, jobEnd: records.find(r => r.kind === 'job-end') };
+  }
+
+  it.each([false, true])('relayed_nested_incompleteness_marks_incomplete_keeps_root_union: throws=%s', async throws => {
+    const { jobEnd } = await runTraceJob(({ send }) => {
+      send('root', 'trace-incomplete', { reason: 'missing-terminal-record' });
+    }, { throws });
+    expect(jobEnd).toMatchObject({ incomplete: true, checkUnionMs: 70, unattributedMs: 30,
+      outcome: throws ? 'failure' : 'success' });
+  });
+
+  it.each(['root', 'nested'])('root_sequence_gap_nulls_union_relayed_gap_marks_incomplete: %s', async producer => {
+    const { jobEnd } = await runTraceJob(({ send, end }) => {
+      send(producer, 'gh-checkpoint', { seq: 4 });
+      if (producer !== 'root') end(producer);
+    });
+    expect(jobEnd).toMatchObject({ incomplete: true, checkUnionMs: producer === 'root' ? null : 70 });
+  });
+
+  it('normal_traces_stay_complete: nested failure and checkpoints; killed child retains numeric union and lower bound', async () => {
+    for (const killed of [false, true]) {
+      const { records, jobEnd } = await runTraceJob(({ trace, collector, now, setTime }) => {
+        const root = createSmokeTrace({ identity: trace.identity, producer: 'nested-root', now, wall: trace.wall,
+          sink: line => { collector.observe({ type: 'data', chunk: Buffer.from(line) }); return true; } });
+        const nested = collectChildTrace({ trace: root, identity: trace.identity, now, startedMs: now() });
+        const child = createSmokeTrace({ identity: trace.identity, producer: 'nested-child', now, wall: trace.wall,
+          sink: line => { nested.observe({ type: 'data', chunk: Buffer.from(line) }); return true; } });
+        const step = child.startStep('read-prs');
+        setTime(50); nested.observe({ type: 'checkpoint' });
+        if (!killed) { child.finishStep(step, 'failure'); child.finish('failure'); }
+        setTime(60); nested.observe({ type: 'close', code: killed ? null : 1, timedOut: killed });
+        root.finish('success');
+      });
+      expect(jobEnd).toMatchObject({ incomplete: killed, checkUnionMs: 70, unattributedMs: 30 });
+      expect(records.find(r => r.kind === 'child-checkpoint')).toMatchObject({ incomplete: true });
+      if (killed) expect(records.find(r => r.kind === 'step-interrupted')).toMatchObject({ lowerBoundMs: 40 });
+      else expect(records.find(r => r.kind === 'child-end' && r.producer === 'nested-root')).toMatchObject({
+        outcome: 'interrupted', incomplete: false, missingEnd: false });
+    }
+  });
+});
 
 it('aligned_interval_union_and_missing_terminal; independent_clock_origins_and_sequence_collisions', async () => {
   const { summarizeJobIntervals } = await import('../rebuild-smoke-trace.mjs');

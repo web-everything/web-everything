@@ -496,10 +496,11 @@ export async function jobMain({
         const trace = createSmokeTrace({ identity: { job: jobId, attempt: randomUUID(),
           candidate: /^[a-f0-9]{40,64}$/.test(input.target ?? '') ? input.target : null }, now: traceNow, wall: traceWall, sink: traceSink });
         const started = traceNow(), intervals = [];
-        let aligned = true, seen = false, setup = true;
+        let aligned = true, seen = false, setup = true, complete = false;
         const pending = new Map();
-        const onTraceRecord = (record, validAlignment) => {
-          aligned &&= validAlignment;
+        const onTraceRecord = (record, rootIntact, childComplete) => {
+          aligned &&= rootIntact;
+          if (typeof childComplete === 'boolean') complete = childComplete;
           if (record?.kind === 'phase-start' && record.phase === 'build-and-smoke' && setup) {
             setup = false;
             trace.emit('phase-end', { phase: 'setup', startMs: started, endMs: record.monoMs });
@@ -524,14 +525,14 @@ export async function jobMain({
         let r;
         try { r = await runChild({ input, env: childEnv, trace, onTraceRecord, onChild: (c) => { child = c; } }); }
         catch (error) {
-          trace.emit('job-end', { wall: traceWall(), outcome: 'failure', ...summarizeJobIntervals({ startMs: started, endMs: traceNow(),
+          trace.emit('job-end', { wall: traceWall(), outcome: 'failure', incomplete: !complete, ...summarizeJobIntervals({ startMs: started, endMs: traceNow(),
             intervals, aligned: aligned && seen && pending.size === 0 }) }, true);
           throw error;
         }
         const timeout = reportTimeout({ root: input.root, env, r });
         const result = buildRebuildJobResult(input, r, timeout);
         writeJsonAtomic(join(dir, `${jobId}${RESULT_SUFFIX}`), result);
-        trace.emit('job-end', { wall: traceWall(), outcome: 'success', ...summarizeJobIntervals({ startMs: started, endMs: traceNow(),
+        trace.emit('job-end', { wall: traceWall(), outcome: 'success', incomplete: !complete, ...summarizeJobIntervals({ startMs: started, endMs: traceNow(),
           intervals, aligned: aligned && seen && pending.size === 0 }), unobservedPhases: ['retry', 'fallback', 'cleanup'] }, true);
         process.stderr.write(`[rebuild-job ${jobId}] ${new Date().toISOString()} done: ${result.reason}${result.mutation ? ` (${result.mutation})` : ''}${result.readyRecorded ? ' (ready candidate recorded)' : ''}\n`);
         return { reason: result.reason, readyRecorded: result.readyRecorded };
