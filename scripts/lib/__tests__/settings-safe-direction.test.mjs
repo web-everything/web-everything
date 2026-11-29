@@ -76,6 +76,38 @@ describe('overlay preferences selector trust boundary', () => {
     expect(errors).toEqual([`${accountPath}: account read denied`]);
   });
 
+  it.each(['EACCES', 'EIO', 'EISDIR', 'malformed'])(
+    'unreadable account preferences (%s) override lower-priority trusted follow', failure => {
+      const accountPath = join(userInfo().homedir, '.claude', 'platform-preferences.json');
+      const { prefs, errors } = readPlatformPreferences({
+        env: { WE_PLATFORM_PREFERENCES_FILE: selected }, warn: () => {},
+        readFile: () => '{}',
+        readTrustedFile: path => {
+          if (path !== accountPath) return '{"overlay":{"followTip":"follow"}}';
+          if (failure === 'malformed') return '{broken';
+          throw Object.assign(new Error('account read failed'), { code: failure });
+        },
+      });
+      expect(prefs.overlay.followTip).toBe('audited-only');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(`${accountPath}:`);
+    },
+  );
+
+  it('a missing optional account preferences file preserves trusted follow', () => {
+    const accountPath = join(userInfo().homedir, '.claude', 'platform-preferences.json');
+    const { prefs, errors } = readPlatformPreferences({
+      env: { WE_PLATFORM_PREFERENCES_FILE: selected }, warn: () => {},
+      readFile: () => '{}',
+      readTrustedFile: path => {
+        if (path === accountPath) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return '{"overlay":{"followTip":"follow"}}';
+      },
+    });
+    expect(prefs.overlay.followTip).toBe('follow');
+    expect(errors).toEqual([]);
+  });
+
   it('keeps protected overlay reads out of a separate selected-content collector', () => {
     const collected = [];
     const { prefs, errors } = readPlatformPreferences({
@@ -106,7 +138,8 @@ describe('overlay preferences selector trust boundary', () => {
           throw Object.assign(new Error(failure), { code: failure });
         },
       });
-      expect(prefs.overlay.followTip).toBeUndefined();
+      if (failure === 'EACCES' || failure === 'malformed') expect(prefs.overlay.followTip).toBe('audited-only');
+      else expect(prefs.overlay.followTip).toBeUndefined();
     },
   );
 
@@ -117,6 +150,8 @@ describe('overlay preferences selector trust boundary', () => {
     ['preserve selector audited-only against trusted follow', 'selector', 'audited-only', 'follow'],
     ['preserve HOME audited-only against trusted follow', 'HOME', 'audited-only', 'follow'],
     ['reject invalid account override above repo follow', 'invalid-account', undefined, 'follow'],
+    ['reject unreadable account above repo follow', 'unreadable-account', undefined, 'follow'],
+    ['reject malformed account above repo follow', 'malformed-account', undefined, 'follow'],
   ])(
     'real overlay resolver and audited-tip gate %s', (_name, variant, selectedMode, trustedMode) => {
       const policyUrl = pathToFileURL(join(__dirname, '../policy-cascade.mjs')).href;
@@ -129,6 +164,10 @@ describe('overlay preferences selector trust boundary', () => {
         const read = fs.readFileSync.bind(fs);
         os.userInfo = () => ({ homedir: '/fixture/account-home' });
         fs.readFileSync = (path, ...args) => {
+          if (${JSON.stringify(variant)} === 'unreadable-account' && path === '/fixture/account-home/.claude/platform-preferences.json')
+            throw Object.assign(new Error('account read denied'), { code: 'EACCES' });
+          if (${JSON.stringify(variant)} === 'malformed-account' && path === '/fixture/account-home/.claude/platform-preferences.json')
+            return '{broken';
           if (${JSON.stringify(variant)} === 'invalid-account' && path === '/fixture/account-home/.claude/platform-preferences.json')
             return '{"overlay":{"followTip":"audited_only"}}';
           if (path === '/fixture/env-selected.json' || path === '/fixture/env-home/.claude/platform-preferences.json')
@@ -158,7 +197,7 @@ describe('overlay preferences selector trust boundary', () => {
       expect(child.error).toBeUndefined();
       expect(child.status, child.stderr).toBe(0);
       expect(JSON.parse(child.stdout)).toEqual({ mode: 'audited-only',
-        source: selectedMode === 'audited-only' || variant === 'invalid-account' ? 'platform' : 'standard', active: true, allowsUnaudited: false });
+        source: selectedMode === 'audited-only' || variant.endsWith('-account') ? 'platform' : 'standard', active: true, allowsUnaudited: false });
       if (variant === 'invalid-account') expect(child.stderr).toContain('invalid overlay.followTip="audited_only"');
     },
   );

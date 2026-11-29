@@ -23,7 +23,8 @@
  *   the line lands in the daemon's log) or when `WE_POLICY_CASCADE_LOG=1` — never into a short CLI's stderr that a caller may parse.
  *   `WE_POLICY_CASCADE_LOG=0` turns it off; silent under test unless `=1`.
  *
- *   Never throws. A missing platform file is "layer not set"; an unreadable one is skipped and named in `errors`.
+ *   Never throws. A missing platform file is "layer not set"; an unreadable one is named in `errors`
+ *   and skipped except for overlay.followTip, which falls back to audited-only at that layer.
  */
 import fs, { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
@@ -111,7 +112,11 @@ export function readPlatformPreferences({ env = process.env, readFile = fs.readF
           }
         }
       } catch (e) {
-        if (e?.code !== 'ENOENT') errors.push(`${path}: ${String(e?.message ?? e).split('\n')[0]}`);
+        if (e?.code !== 'ENOENT') {
+          // An unreadable higher-priority file must not leave a lower-priority follow active.
+          followTip = 'audited-only';
+          errors.push(`${path}: ${String(e?.message ?? e).split('\n')[0]}`);
+        }
       }
     }
     // Both an explicit selector and HOME redirection may tighten a trusted follow preference.
