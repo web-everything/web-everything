@@ -355,7 +355,7 @@ function mqRefreshChecksGreen(checks, exec, opts) {
   });
 }
 
-function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow }) {
+function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false }) {
   const key = `${repo}#${pr}@${head}`;
   const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
   const prefix = `mq-same-head-refresh: #${safe(pr)} head ${safe(head)} — `;
@@ -376,6 +376,10 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow }) {
     const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), '--repo', repo,
       '--json', 'mergeStateStatus,headRefOid,statusCheckRollup'], opts));
     if (mqOid(live?.headRefOid) !== head) { skip('head moved'); return; }
+    if (routeFirstFailure && live.mergeStateStatus === 'CLEAN') {
+      skip('first real failure offered to the recovery route');
+      return;
+    }
     // UNSTABLE = GitHub says every REQUIRED check passes and only non-required checks (e.g. a stale
     // review-gate / red-team run) fail; the rollup scan would wrongly treat those as blocking (#6774).
     const unstable = live.mergeStateStatus === 'UNSTABLE';
@@ -1227,7 +1231,7 @@ function mqRetryDeclineReasonBase(evidence, holdLine) {
   return 'retry conditions not met';
 }
 
-export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, dryRun = false, now = Date.now(),
+export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, routeFirstFailure = false, dryRun = false, now = Date.now(),
   // Hermetic under test: the live ops/quarantine branch is only consulted when a test injects a reader.
   readFreeze = readSharedFreeze,
   quarantine = { readList: process.env.VITEST || process.env.WE_UNDER_TEST ? null : () => readQuarantine() } } = {}) {
@@ -1260,12 +1264,18 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     event?.__typename === 'RemovedFromMergeQueueEvent'
     && mqFailureReasons.has(mqRemovalReason(event))
     && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
+  const removals = (Array.isArray(timeline?.nodes) ? timeline.nodes : []).filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
+    && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
+  const removalIndex = timeline?.nodes?.indexOf(removals[0]) ?? -1;
+  const routeShape = decision.hold === true && confirmed === true && decision.line?.endsWith(' — failed_checks') === true
+    && removals.length === 1 && !timeline.nodes.slice(removalIndex + 1).some(event => event?.__typename === 'AddedToMergeQueueEvent');
   if (!decision.hold && decision.line) log(decision.line);
   if (decision.hold) {
     log(decision.line);
     if (timelineHasFailedChecks(timeline, currentHead))
       log(`mq-same-head-retry-declined: #${String(pr).replace(/\D/g, '')} head ${currentHead} — ${mqRetryDeclineReason(retryEvidence, decision.line)}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.derivedNames?.length && retryEvidence.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`);
-    if (refresh && confirmed) mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh });
+    if (refresh && confirmed) mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh,
+      routeFirstFailure: routeFirstFailure === true && routeShape });
   }
   // Keep the historical enumerable hold/line shape for existing callers. Outcome producers
   // explicitly forward reason so catch-up logs retain the explanation and deciding main run.
@@ -1274,6 +1284,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     : decision.line;
   Object.defineProperties(decision, {
     cause: { value: decision.hold ? (confirmed ? 'head-failed' : 'unknown') : null },
+    routeShape: { value: routeShape },
     reason: { value: reason }, mainRunId: { value: retryEvidence?.mainRunId ?? null },
   });
   return decision;

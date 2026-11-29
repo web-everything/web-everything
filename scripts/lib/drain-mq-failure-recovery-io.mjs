@@ -1,7 +1,7 @@
 /** Production adapter for a drain's held same-head MQ failure. No work runs at import time. */
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { ciJobLogApiArgs } from './gh-ci-log.mjs';
-import { createMqLiveReader, readMqTimeline, decideMqSameHead } from './drain-queue-safety.mjs';
+import { createMqLiveReader, readMqTimeline, decideMqSameHead, sendBackReason, redTeamLabelHoldReason } from './drain-queue-safety.mjs';
 import { collectMqFailureEvidence } from './mq-failure-evidence.mjs';
 import { createMqFailureLedger } from './mq-failure-ledger.mjs';
 import { drainMqFailureRecovery } from './drain-mq-failure-recovery.mjs';
@@ -48,7 +48,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
     ledger,
     forRoute: () => createDrainMqFailureRecoveryIo({ exec, ledger, maxCalls: limit }),
     readTimeline: ({ repo, pr }) => readMqTimeline({ repo, pr, exec: request }),
-    readPr: ({ repo, pr }) => json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,mergeStateStatus,baseRefName']),
+    readPr: ({ repo, pr }) => json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,mergeStateStatus,baseRefName,state,isDraft']),
     readLabels({ repo, pr }) {
       const data = json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,labels']);
       const complete = oid(data?.headRefOid) && Array.isArray(data?.labels) && data.labels.length < 100
@@ -91,7 +91,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
 export const productionIo = createDrainMqFailureRecoveryIo();
 
 /** Called by a drain when mqSameHeadGuard holds. Always retain the guard; routing is best-effort. */
-export async function routeMqFailureOnHold({ repo, pr, head, guard,
+export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
   // Same default as the reconcile dispatcher: an omitted argument inherits DRY_RUN, so no caller can write by omission.
   dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true',
   log = () => {}, io = productionIo } = {}) {
@@ -104,6 +104,10 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard,
     const identity = { repo, pr, head };
     if (!validIdentity(identity) || guard?.hold !== true || typeof guard.line !== 'string'
       || !guard.line.startsWith('mq-same-head-failed:')) return finish(false, 'No eligible same-head MQ hold');
+    if (typeof authorize !== 'function') return finish(false, 'Authorization missing; operator inspection required');
+    try {
+      if (await authorize() !== true) return finish(false, 'Authorization refused; operator inspection required');
+    } catch { return finish(false, 'Authorization unreadable; operator inspection required'); }
     const active = io.forRoute ? io.forRoute() : io;
     const timeline = await active.readTimeline({ repo, pr });
     if (timeline?.error || timeline?.hasPreviousPage !== false || !Array.isArray(timeline?.nodes)
@@ -120,13 +124,22 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard,
     if (removals.length !== 1 || !oid(event?.beforeCommit?.oid)
       || !Number.isFinite(Date.parse(event?.createdAt))) return finish(false, 'Unbound removal evidence; operator inspection required');
     const live = await active.readPr({ repo, pr });
-    if (live?.headRefOid !== head || live.mergeStateStatus !== 'CLEAN' || live.baseRefName !== 'main')
+    if (live?.headRefOid !== head || live.mergeStateStatus !== 'CLEAN' || live.baseRefName !== 'main'
+      || live.state !== 'OPEN' || live.isDraft !== false)
       return finish(false, 'Live head or CLEAN main-base evidence unavailable; operator inspection required');
     const removal = { ...identity, mergeGroupHead: event.beforeCommit.oid };
-    const currentHead = async () => {
+    const labelsSafe = labels => labels?.complete === true && labels.head === head
+      && Array.isArray(labels.labels) && labels.labels.length < 100
+      && labels.labels.every(label => typeof label === 'string' && label.trim().length > 0)
+      && !sendBackReason(labels.labels) && !redTeamLabelHoldReason(labels.labels);
+    const beforeWrite = async () => {
+      if (await authorize() !== true) throw new Error('Authorization refused; operator inspection required');
       const current = await active.readPr({ repo, pr });
-      if (current?.headRefOid !== head || current.mergeStateStatus !== 'CLEAN' || current.baseRefName !== 'main')
+      if (current?.headRefOid !== head || current.mergeStateStatus !== 'CLEAN' || current.baseRefName !== 'main'
+        || current.state !== 'OPEN' || current.isDraft !== false)
         throw new Error('Head or merge state changed; operator inspection required');
+      const labels = await active.readLabels({ repo, pr });
+      if (!labelsSafe(labels)) throw new Error('Live labels incomplete, moved or blocking; operator inspection required');
     };
     const result = await drainMqFailureRecovery({ removal,
       hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
@@ -135,13 +148,48 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard,
         collectEvidence: args => active.collectEvidence(args),
         async readLabels(args) {
           const labels = await active.readLabels(args);
-          return { ...labels, complete: labels?.complete === true && labels.head === head };
+          return { ...labels, complete: labelsSafe(labels) };
         },
-        async postComment(args) { await currentHead(); return active.postComment(args); },
-        async addLabel(args) { await currentHead(); return active.addLabel(args); },
+        async postComment(args) { await beforeWrite(); return active.postComment(args); },
+        async addLabel(args) { await beforeWrite(); return active.addLabel(args); },
       },
     });
     return finish(result.action === 'routed', result.note ?? (result.action === 'routed'
       ? 'Real MQ failure routed for recovery' : 'MQ hold retained; operator inspection required'));
   } catch { return finish(false, 'MQ recovery evidence or IO unavailable; operator inspection required'); }
+}
+
+/** One pass's offers, with a process-local cursor retained by reset across watch sweeps. */
+export function createMqFailureRouteQueue({ route = routeMqFailureOnHold, log = () => {} } = {}) {
+  const entries = new Map();
+  let cursor = null;
+  const keyFor = ({ repo, pr, head }) => `${repo}\0${String(pr).padStart(16, '0')}\0${head}`;
+  return {
+    reset() { entries.clear(); },
+    add(entry) {
+      if (entry?.dryRun !== false || entry.guard?.hold !== true || entry.guard.cause !== 'head-failed'
+        || entry.guard.routeShape !== true || typeof entry.authorize !== 'function' || !validIdentity(entry)) return false;
+      const key = keyFor(entry);
+      if (entries.has(key)) return false;
+      entries.set(key, entry);
+      return true;
+    },
+    async complete() {
+      const sorted = [...entries.keys()].sort();
+      const successor = cursor === null ? 0 : sorted.findIndex(key => key > cursor);
+      const start = successor < 0 ? 0 : successor;
+      const keys = [...sorted.slice(start), ...sorted.slice(0, start)];
+      const pass = new Map(entries);
+      entries.clear();
+      for (const [index, key] of keys.entries()) {
+        const entry = pass.get(key);
+        if (index >= 3) {
+          log(safe(`mq-failure-recovery: #${entry.pr} route cap reached; retry next pass`));
+          continue;
+        }
+        cursor = key;
+        await route({ ...entry, log });
+      }
+    },
+  };
 }

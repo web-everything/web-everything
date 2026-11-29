@@ -512,3 +512,96 @@ describe('real drain pre-stage path', () => {
     expect(next.calls.some(a => a[0] === 'pr' && a[1] === 'list' || a.some(x => x.includes('pullRequests(')))).toBe(true);
   }));
 });
+
+
+// Use the real entrypoint, injected subprocess ports, a temp HOME/cwd/coordination root and a fixed clock.
+const routeEntrypointWorld = createPrestageWorld((argv, options) => runInProcess(argv, {
+  ...options, ports: prestagePorts,
+  prepareModules: async () => {
+    const locks = await import('../readiness/drain-lock.mjs');
+    const sleep = vi.spyOn(locks, 'sleepSyncMs').mockImplementation(ms => vi.setSystemTime(new Date(Date.now() + ms)));
+    const lock = vi.spyOn(locks, 'withLandWriteLock').mockImplementation(fn => ({
+      result: fn(), ran: true, held: true, contended: false, heldBy: null, reason: 'fixture-serialized',
+    }));
+    return () => { sleep.mockRestore(); lock.mockRestore(); };
+  },
+}));
+async function routeWorld(test) {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-28T18:00:00Z'));
+  try {
+    await routeEntrypointWorld(async context => {
+      const preferences = join(context.dir, 'route-preferences.json');
+      writeFileSync(preferences, '{}');
+      vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+      vi.stubEnv('WE_MERGE_QUEUE_SKIP_REBASE_APPROVED_HUMAN_SURFACE', 'off');
+      vi.stubEnv('WE_DRAIN_MQ_REFRESH_STATE_PATH', join(context.dir, 'refresh.json'));
+      context.pr.mergeStateStatus = 'CLEAN';
+      await test(context);
+    }, { slug: 'web-everything/web-everything' });
+  } finally { vi.unstubAllEnvs(); vi.useRealTimers(); }
+}
+function failFirst(pr) {
+  pr.statusCheckRollup = [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: sha }];
+  pr.mqTimeline = [{ __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks', createdAt: '2026-11-28T17:00:00Z',
+    beforeCommit: { oid: 'b'.repeat(40), parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: sha }] } } }];
+  pr.mqActions = { runs: [{ id: 701, event: 'merge_group', conclusion: 'failure', head_sha: 'b'.repeat(40),
+    head_branch: `gh-readonly-queue/main/pr-42-${'c'.repeat(40)}` }],
+    jobs: [{ id: 901, name: 'unit', status: 'completed', conclusion: 'failure' }],
+    log: 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected true' };
+}
+function publications(dir) {
+  return JSON.parse(readFileSync(join(dir, 'pr.json.mq-publications'), 'utf8'));
+}
+describe('production first-failure routing', () => {
+  it('normal drain pass routes a first real failure and completes before the skip-reasons row', () => routeWorld(async ({ pr, run, dir }) => {
+    failFirst(pr);
+    const next = await run();
+    expect(next.report.enqueueOutcomes).toMatchObject([{ num: 42, kind: 'mq-same-head-failed', cause: 'head-failed' }]);
+    expect(next.stderr).toContain('mq-failure-recovery: #42 Real MQ failure routed for recovery');
+    expect(next.stderr.indexOf('Real MQ failure routed for recovery')).toBeLessThan(next.stderr.indexOf('skip-reasons:'));
+    expect(next.stderr).toContain('first real failure offered to the recovery route');
+    expect(next.calls.some(a => a.includes('PUT') || a.some(x => x.includes('enqueuePullRequest')))).toBe(false);
+    const saved = publications(dir);
+    expect(saved.comments).toEqual([expect.objectContaining({ body: expect.stringContaining('<!-- mq-failure-recovery:v1') })]);
+    expect(saved.labels).toEqual(['mq-failure-recovery']);
+    for (const _pass of [1, 2]) {
+      const later = await run();
+      expect(later.stderr).toContain('Already routed this head');
+      expect(publications(dir)).toEqual(saved);
+    }
+  }));
+  it('prestage pass completes the queued route before returning', () => routeWorld(async ({ pr, run, dir }) => {
+    expect((await run()).stderr).toContain('eligible=true');
+    failFirst(pr);
+    const next = await run(true);
+    expect(next.report).toMatchObject({ prestaged: true, enqueueOutcomes: [{ kind: 'mq-same-head-failed', outcome: 'not-enqueued' }] });
+    expect(next.stderr).toContain('Real MQ failure routed for recovery');
+    expect(publications(dir).labels).toEqual(['mq-failure-recovery']);
+    expect(publications(dir).comments).toHaveLength(1);
+  }));
+  it('admission-callback hold keeps main refresh and queues no route', () => routeWorld(async ({ pr, run, dir }) => {
+    failFirst(pr); pr.inQueue = true; pr.loseQueueAfterAdmission = true;
+    const next = await run();
+    expect(next.calls.filter(a => a.includes('PUT'))).toHaveLength(1);
+    expect(next.stderr).not.toContain('mq-failure-recovery:');
+    expect(next.calls.some(a => a.includes('--body-file') || a.includes('POST'))).toBe(false);
+    expect(readdirSync(dir)).not.toContain('pr.json.mq-publications');
+  }));
+  it('watch passes reset the route queue', () => routeWorld(async ({ pr, run, dir }) => {
+    failFirst(pr);
+    const next = await run(false, { args: ['--watch', '--max-idle=2', '--interval=0'] });
+    expect(next.stderr.match(/mq-failure-recovery: #42 /g)).toHaveLength(2);
+    expect(next.stderr).toContain('Already routed this head');
+    expect(publications(dir).comments).toHaveLength(1);
+    expect(publications(dir).labels).toEqual(['mq-failure-recovery']);
+  }));
+  it('dry-run leaves first-failure comments labels and route evidence untouched', () => routeWorld(async ({ pr, run, dir }) => {
+    failFirst(pr);
+    const next = await run(false, { args: ['--dry-run'] });
+    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')))).toHaveLength(0);
+    expect(next.calls.some(a => a.some(x => x.includes('/actions/runs?event=merge_group&head_sha=')))).toBe(false);
+    expect(next.calls.some(a => a.includes('--body-file') || a.includes('POST'))).toBe(false);
+    expect(readdirSync(dir)).not.toContain('pr.json.mq-publications');
+  }));
+});

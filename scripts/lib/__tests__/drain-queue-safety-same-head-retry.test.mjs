@@ -1067,3 +1067,38 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
     expect(f.log.mock.calls[0][0]).toMatch(/^mq-same-head-retry: #6903 head \w+ — failed_checks infra retry 2\/2/);
   }));
 });
+
+
+describe('primary first-failure refresh suppression', () => {
+  it.each(['CLEAN', 'UNSTABLE', 'two removals', 'spent retry', 'unknown', 'incomplete'])(
+    'routeFirstFailure suppresses refresh only for route-shape CLEAN holds: %s', kind => causePreferences(() => fixture(f => {
+      f.list = { ok: false, error: 'fixture no retry' }; f.checks = [];
+      if (kind === 'two removals') f.events.push(removed());
+      if (kind === 'spent retry') f.events.push(added);
+      const shape = !['two removals', 'spent retry', 'unknown', 'incomplete'].includes(kind);
+      const log = vi.fn(), claim = vi.fn(() => true), allow = vi.fn(() => true);
+      const live = { headRefOid: head, mergeStateStatus: kind === 'UNSTABLE' ? 'UNSTABLE' : 'CLEAN',
+        statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+      const exec = vi.fn((file, args, options) => {
+        if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return JSON.stringify(live);
+        if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: ['ready-to-merge'] });
+        if (args.includes('--required')) return JSON.stringify([{ name: 'test', bucket: 'pass' }]);
+        if (args.includes('PUT')) return '{}';
+        if (kind === 'unknown' && args.some(a => a.includes('isInMergeQueue'))) throw new Error('fixture queue unreadable');
+        if (kind === 'incomplete' && args.some(a => a.includes('timelineItems')))
+          return JSON.stringify({ data: { repository: { pullRequest: { timelineItems: { nodes: f.events, pageInfo: { hasPreviousPage: true } } } } } });
+        return f.exec(file, args, options);
+      });
+      const result = mqSameHeadGuard({ repo, pr, head, exec, log, now: NOW, readFreeze: () => null,
+        quarantine: { readList: () => f.list, now: () => NOW }, routeFirstFailure: true,
+        refresh: { store: { has: () => false, claim }, allow } });
+      expect(result.hold).toBe(true);
+      expect(result.routeShape).toBe(shape);
+      expect(Object.keys(result)).toEqual(['hold', 'line']);
+      const refresh = !['CLEAN', 'unknown', 'incomplete'].includes(kind);
+      expect(exec.mock.calls.filter(([, args]) => args.includes('PUT'))).toHaveLength(refresh ? 1 : 0);
+      expect(claim).toHaveBeenCalledTimes(refresh ? 1 : 0);
+      expect(allow).toHaveBeenCalledTimes(refresh ? 1 : 0);
+      if (kind === 'CLEAN') expect(log).toHaveBeenCalledWith(expect.stringContaining('first real failure offered to the recovery route'));
+    })));
+});

@@ -252,6 +252,44 @@ unfinished runs are outside this newest-100 contract. The deciding main run must
 green and fresh. Unreadable, incomplete, oversized or budget-exhausted evidence holds for
 operator inspection and manual enqueue; the ten-job caps and two-retry budget stay unchanged.
 
+## Same-head real failure: route to the fixer
+
+Only the drain's primary admission hold is offered to the recovery router. Route shape means a
+confirmed head-failed hold with the plain first-failure suffix (` — failed_checks`), exactly one
+head-bound `failed_checks` removal, and no queue re-entry after that removal. The non-enumerable
+`routeShape` field carries this distinction without changing hold outcomes or skip rows.
+
+Publication requires live head H, CLEAN, base `main`, OPEN, not draft, unspent retries and proven
+real failure evidence. Spent retries, repeated removals, UNSTABLE, unknown or incomplete history,
+and unproven evidence retain the hold for operator inspection. Routing never grants admission:
+the drain never enqueues or updates the branch at H. The primary hold suppresses mechanical
+refresh only when it has route shape and refresh's own live read sees CLEAN. Every other hold,
+including the strategy's admission-callback hold, retains the existing refresh rules. A declined
+route does not fall back to refresh; refresh fallback is separate work.
+
+Authorization is required, with no permissive default or cached result: the refresh's `allow()`
+must return exactly `true` before any route read (A0), before the comment (W1), and before adding
+an absent recovery label (W2). Each write wrapper runs authorization, reads the live PR, reads
+complete head-bound labels with no send-back or red-team hold, then writes directly. A failed
+check stops publication. The atomic per-repo/PR/H claim is spent before the first write and
+retained after a refusal or write failure: the attempt is consumed and requires operator inspection.
+
+At most three routes run per pass. Remaining entries log `route cap reached; retry next pass`
+without route reads or claims. Selection sorts by repo/PR/head and resumes strictly after the
+last selected identity, wrapping at the end; a disappeared identity resumes at its sorted
+successor. Every selection advances the cursor, including declined or already-claimed attempts.
+Reset clears pass entries first on each sweep but retains the cursor across watch passes.
+Process restarts reset fairness. Each route retains the existing 128-call bound, 30-second
+per-call timeout (60 seconds for timeline reads), and one throttle attempt. No wall-clock route
+deadline is promised; throttle waits and authorization's nested reads are outside those bounds.
+
+The existing throttle wait inside a write still follows the final live checks. A PR can become
+UNSTABLE at the same head during that wait and receive the marker or label; reconcile can then
+dispatch recovery from its authenticated current-head marker. This accepted window is pinned
+by regression coverage; closing it belongs to MQ-ROUTE-DEADLINE-PROPAGATION. Dry-run performs
+no route reads, claims or writes. Ownership and skip rows stay unchanged. Reconcile dispatches
+the fixer from the authenticated current-head marker.
+
 ## Rollback
 
 Freeze the drain for the whole rollback, for the same reason as above: between the settings revert and the

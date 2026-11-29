@@ -13,6 +13,10 @@ const number = Number((a[0] === 'pr' && a[1] === 'view' ? a[2] : null)
   || /pullRequest\(number:\s*(\d+)/.exec(query)?.[1]);
 const commitHead = /\/commits\/([a-f0-9]{40})\//i.exec(a.join(' '))?.[1];
 const pr = prs.find(p => p.number === number || p.headRefOid === commitHead) || primary;
+const publicationPath = process.env.PRESTAGE_PR + (pr.number === primary.number ? '' : '.' + pr.number) + '.mq-publications';
+const publication = fs.existsSync(publicationPath) ? JSON.parse(fs.readFileSync(publicationPath, 'utf8')) : { comments: [], labels: [] };
+pr.comments = [...pr.comments, ...publication.comments];
+pr.labels = [...pr.labels, ...publication.labels.filter(name => !pr.labels.some(label => label.name === name)).map(name => ({ name }))];
 const queuedPath = process.env.PRESTAGE_PR + (pr.number === primary.number ? '' : '.' + pr.number) + '.queued';
 fs.appendFileSync(process.env.PRESTAGE_LOG, JSON.stringify(a) + '\n');
 // Synchronous writes: an async pipe write past 8KB would be cut off by the exit.
@@ -25,13 +29,45 @@ if (a[0] === 'pr' && ['list', 'view'].includes(a[1]) && a.includes('--repo') && 
 if (a[0] === 'pr' && a[1] === 'list' && a.includes('--base')) out(pr.stacked || []);
 if (a[0] === 'pr' && a[1] === 'list') out(prs);
 if (a[0] === 'pr' && a[1] === 'view') out(pr);
+if (a[0] === 'pr' && a[1] === 'comment' && a.includes('--body-file')) {
+  const body = process.input ?? fs.readFileSync(0, 'utf8');
+  publication.comments.push({ body, author: { login: 'chalbert' }, createdAt: '2026-11-28T18:00:00Z' });
+  fs.writeFileSync(publicationPath, JSON.stringify(publication));
+  out('');
+}
 if (a[0] === 'api') {
   if (a[1] === 'user') out('chalbert');
   const path = a.find(x => x.startsWith('repos/')) || '';
+  if (path.endsWith('/labels') && a.includes('POST')) {
+    const body = JSON.parse(process.input ?? fs.readFileSync(0, 'utf8'));
+    publication.labels.push(...body.labels);
+    fs.writeFileSync(publicationPath, JSON.stringify(publication));
+    out(body.labels.map(name => ({ name })));
+  }
+  if (path.includes('/actions/runs?event=merge_group')) {
+    const runs = pr.mqActions?.runs ?? [], pageNumber = Number(new URL('https://fixture/' + path).searchParams.get('page'));
+    out({ total_count: runs.length, workflow_runs: runs.slice((pageNumber - 1) * 100, pageNumber * 100) });
+  }
+  if (/\/actions\/runs\/\d+\/jobs\?/.test(path)) {
+    const jobs = pr.mqActions?.jobs ?? [], pageNumber = Number(new URL('https://fixture/' + path).searchParams.get('page'));
+    out({ total_count: jobs.length, jobs: jobs.slice((pageNumber - 1) * 100, pageNumber * 100) });
+  }
+  if (/\/actions\/jobs\/\d+\/logs$/.test(path)) {
+    if (typeof pr.mqActions?.log !== 'string') { fs.writeSync(2, 'fixture missing job log'); process.exit(1); }
+    out(pr.mqActions.log);
+  }
+  if (path.includes('/compare/')) out({ status: 'ahead', behind_by: 0 });
   if (path.includes('/rules/branches/')) out(a.includes('--slurp') ? [[{type:'required_status_checks',parameters:{required_status_checks:[{context:'test'}]}}]] : [{type:'required_status_checks',parameters:{required_status_checks:[{context:'test'}]}}]);
   if (path.endsWith('/branches/main')) out({ protected:false });
   if (path.endsWith('/events')) out([{ event:'labeled', label:{name:'ready-to-merge'}, created_at:pr.readyAt }]);
-  if (path.includes('/comments')) out([pr.comments]);
+  if (path.includes('/comments')) {
+    if (a.includes('--jq') && a[a.indexOf('--jq') + 1].includes('@tsv')) {
+      const escape = value => String(value ?? '').replaceAll('\\', '\\\\').replaceAll('\t', '\\t').replaceAll('\r', '\\r').replaceAll('\n', '\\n');
+      out(pr.comments.map((comment, index) => [comment.body, comment.createdAt, comment.author.login,
+        comment.id ?? `IC_fixture_${index}`, comment.url ?? `https://fixture/comments/${index}`].map(escape).join('\t')).join('\n'));
+    }
+    out([pr.comments]);
+  }
   if (path.includes('/reviews')) out([[]]);
   if (path.includes('/files')) out([pr.files.map(f => ({filename:f.path,status:'modified',additions:f.additions ?? 1,deletions:f.deletions ?? 0}))]);
   if (pr.unreadableCheckRows && path.includes('/' + pr.unreadableCheckRows + '?')) out([{}]);
@@ -42,6 +78,7 @@ if (a[0] === 'api') {
   if (path.includes('/status?')) out([{total_count:statusRows.length,statuses:statusRows}]);
   if (a[1] === 'graphql') {
     const q = a.find(x => x.startsWith('query=')) || '';
+    if (q.includes('comments{totalCount}')) out({ data: { repository: { pullRequest: { comments: { totalCount: pr.comments.length } } } } });
     if (q.includes('pullRequest(number:') && q.includes('commits(first:100')) {
       const [owner, name] = process.env.PRESTAGE_REPO.split('/');
       const target = a.includes('owner=' + owner) && a.includes('name=' + name) && prs.find(p => p.number === number);
@@ -109,21 +146,24 @@ process.stdout.write('[]');
 process.exit(0);
 }
 
-function capture(port, args, env) {
+function capture(port, args, env, options = {}) {
   let stdout = '', stderr = '';
   const stopped = {};
   let status = 0;
   const write = value => { stdout += String(value); return true; };
-  const process = { argv: ['node', 'fixture', ...args], env, stdout: { write },
+  const process = { argv: ['node', 'fixture', ...args], env, input: options.input, stdout: { write },
     exit(code = 0) { status = code; throw stopped; } };
-  try { port(process, { ...fs, writeSync(fd, value) {
+  try { port(process, { ...fs, readFileSync(file, ...options) {
+    if (file === 0) throw new Error('Fixture subprocess stdin was not injected');
+    return fs.readFileSync(file, ...options);
+  }, writeSync(fd, value) {
     if (fd === 2) { stderr += String(value); return Buffer.byteLength(value); }
     if (fd !== 1) throw new Error(`Unexpected fixture fd ${fd}`);
     write(value); return Buffer.byteLength(value);
   } }, openPrPageFixture, drainScoredGit); } catch (error) { if (error !== stopped) throw error; }
   return { status, stdout, stderr };
 }
-const port = fn => (args, env) => capture(fn, args, env);
+const port = fn => (args, env, options) => capture(fn, args, env, options);
 export const prestagePorts = { gh: port(prestageGh), git: port(prestageGit) };
 export const listingPorts = { gh: port(listingGh), git: args => {
   // The original throwaway repo has no origin and no commits.

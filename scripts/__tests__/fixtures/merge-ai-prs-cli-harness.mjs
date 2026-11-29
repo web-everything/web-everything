@@ -33,7 +33,7 @@ function dispatch(file, args = [], options = {}) {
     active.unexpected.push(error);
     throw error;
   }
-  return port(args, options.env ?? process.env);
+  return port(args, options.env ?? process.env, options);
 }
 function spawnSync(file, args, options = {}) {
   const result = dispatch(file, args, options);
@@ -81,12 +81,12 @@ export const childProcessMock = {
 childProcessMock.default = childProcessMock;
 
 /** Sequential per file: restore ambient IO even on an exception or an injected exit. */
-export async function runInProcess(argv, { cwd, env, ports, mainCalls = 1 }) {
+export async function runInProcess(argv, { cwd, env, ports, mainCalls = 1, prepareModules }) {
   if (active) throw new Error('Concurrent CLI harness runs are unsupported');
   const savedEnv = process.env;
   const savedArgv = process.argv;
   const stopped = {};
-  let stdout = '', stderr = '', status = 0;
+  let stdout = '', stderr = '', status = 0, restoreModules;
   const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
   const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(value => { stderr += String(value); return true; });
   process.env = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined));
@@ -95,6 +95,7 @@ export async function runInProcess(argv, { cwd, env, ports, mainCalls = 1 }) {
   try {
     // Recreate module-scoped paths, caches and settings just as a fresh CLI process would.
     vi.resetModules();
+    restoreModules = await prepareModules?.();
     const throttle = await import('../../lib/gh-throttle.mjs');
     active.throttle = throttle.runGhCliPassthrough;
     active.runGhSync = throttle.runGhSync;
@@ -108,6 +109,7 @@ export async function runInProcess(argv, { cwd, env, ports, mainCalls = 1 }) {
     if (active.unexpected.length) throw new AggregateError(active.unexpected, 'Unported CLI subprocess');
     return { status, stdout, stderr };
   } finally {
+    restoreModules?.();
     active = null;
     process.env = savedEnv; process.argv = savedArgv;
     stderrSpy.mockRestore(); cwdSpy.mockRestore();
