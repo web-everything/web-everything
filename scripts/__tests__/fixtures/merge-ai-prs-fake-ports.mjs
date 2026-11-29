@@ -2,8 +2,9 @@
 import * as fs from 'node:fs';
 import { drainScoredGit } from './drain-scored-git.mjs';
 import { openPrPageFixture } from './open-pr-page-fixture.mjs';
+import { completeCommentReadFixture } from './complete-comment-read-fixture.mjs';
 
-function prestageGh(process, fs, page) {
+function prestageGh(process, fs, page, scoredGit, commentRead) {
 const a = process.argv.slice(2), primary = JSON.parse(fs.readFileSync(process.env.PRESTAGE_PR, 'utf8'));
 const prs = [primary, ...(primary.peers || [])];
 const query = a.find(x => x.startsWith('query=')) || '';
@@ -17,6 +18,8 @@ const queuedPath = process.env.PRESTAGE_PR + (pr.number === primary.number ? '' 
 fs.appendFileSync(process.env.PRESTAGE_LOG, JSON.stringify(a) + '\n');
 // Synchronous writes: an async pipe write past 8KB would be cut off by the exit.
 const out = x => { if (a.includes('-i')) fs.writeSync(1, 'HTTP/2 200 OK\n\n'); fs.writeSync(1, typeof x === 'string' ? x : JSON.stringify(x)); process.exit(0); };
+const comments = commentRead(prs, a);
+if (comments !== undefined) out(comments);
 if (a[0] === 'repo') {
   if (process.env.PRESTAGE_FAIL_BRANCH === '1') { fs.writeSync(2, 'fixture live default branch unreadable'); process.exit(1); }
   out(process.env.PRESTAGE_DEFAULT_BRANCH ?? 'main');
@@ -120,7 +123,7 @@ function capture(port, args, env) {
     if (fd === 2) { stderr += String(value); return Buffer.byteLength(value); }
     if (fd !== 1) throw new Error(`Unexpected fixture fd ${fd}`);
     write(value); return Buffer.byteLength(value);
-  } }, openPrPageFixture, drainScoredGit); } catch (error) { if (error !== stopped) throw error; }
+  } }, openPrPageFixture, drainScoredGit, completeCommentReadFixture); } catch (error) { if (error !== stopped) throw error; }
   return { status, stdout, stderr };
 }
 const port = fn => (args, env) => capture(fn, args, env);
@@ -130,7 +133,7 @@ export const listingPorts = { gh: port(listingGh), git: args => {
   return { status: 128, stdout: '', stderr: 'fatal: no origin or revision' };
 } };
 const scriptFor = fn => `#!/usr/bin/env node
-(${fn.toString()})(process, require('node:fs'), ${openPrPageFixture.toString()}, ${drainScoredGit.toString()});
+(${fn.toString()})(process, require('node:fs'), ${openPrPageFixture.toString()}, ${drainScoredGit.toString()}, ${completeCommentReadFixture.toString()});
 `;
 export const fakeGh = scriptFor(prestageGh);
 export const fakeGit = scriptFor(prestageGit);
