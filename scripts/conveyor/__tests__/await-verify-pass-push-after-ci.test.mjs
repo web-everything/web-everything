@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -449,8 +449,8 @@ const freezeNegatives = [
 
 describe.each([true, false])('freeze-only previous-head handoff (pushBeforeGate=%s)', early => {
   let fixtureRoot;
-  beforeEach(() => { fixtureRoot = mkdtempSync(join(tmpdir(), 'freeze-handoff-')); });
-  afterEach(() => { rmSync(fixtureRoot, { recursive: true, force: true }); });
+  beforeEach(() => { fixtureRoot = mkdtempSync(join(tmpdir(), 'freeze-handoff-')); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0); });
+  afterEach(() => { vi.useRealTimers(); rmSync(fixtureRoot, { recursive: true, force: true }); });
   function setup({ enabled = true } = {}) {
     const h = harness({ early, enabled }), evidence = freezeEvidence(), calls = { verdict: 0, run: 0, logical: [] }, writes = [];
     h.io.writeRecord({ ...h.record(), repo: 'fixture/repo', lane: fixtureRoot, ref: 'lane/fixture-freeze' });
@@ -468,9 +468,13 @@ describe.each([true, false])('freeze-only previous-head handoff (pushBeforeGate=
       return evidence.verdict;
     };
     h.io.readMergeGateRun = () => { calls.run++; calls.logical.push('run'); return evidence.run; };
+    const currentFreeze = { mainSha: 'd'.repeat(40), frozen: true, reason: 'main CI red since bb1a87709' };
+    h.io.readCurrentMainFreeze = vi.fn(() => structuredClone(currentFreeze));
+    h.io.readSelfReview = () => null;
+    h.io.deliveredStalePolicy = () => ({ ms: 30 * 60_000, source: 'fixture' });
     const tick = (elapsed = 0) => h.tick(elapsed, { retryPolicy: { value: {} }, ttlMs: 24 * 60 * 60_000, resumedUnclearable: new Set() });
     const ready = () => (h.record() ?? h.state.cleared.at(-1))?.previousCi?.ready;
-    return { ...h, evidence, calls, writes, tick, ready };
+    return { ...h, evidence, calls, writes, tick, ready, currentFreeze };
   }
   const handoff = h => {
     expect(h.state.pushes).toHaveLength(0);
@@ -479,12 +483,139 @@ describe.each([true, false])('freeze-only previous-head handoff (pushBeforeGate=
       detailsUrl: h.evidence.row.details_url ?? null }]);
   };
 
+  it('audit: freeze-only permits the push while keeping the failed entry and its proof visible', async () => {
+    const h = setup(), checks = structuredClone(h.state.checks);
+    const out = await h.tick();
+    expect(h.ready().ciFailures).toEqual([{ ...h.evidence.ciEntry, freezeOnly: true,
+      freezeEvidence: { ...h.evidence, mainSha: h.currentFreeze.mainSha } }]);
+    expect(h.state.pushes).toHaveLength(1);
+    expect(h.state.resumes.some(r => r.prompt.includes('previous PR head'))).toBe(false);
+    expect(out.rows).toContainEqual(expect.objectContaining({ action: 'push-ci-gate', result: 'push allowed' }));
+    expect(h.state.checks).toEqual(checks);
+    expect(h.state.checks[0].conclusion).toBe('failure');
+    expect(h.io.readCurrentMainFreeze).toHaveBeenCalledTimes(2);
+    if (!early) expect(h.record()).toBeNull();
+  });
+
+  it('audit: freeze-only plus another failure stays visible and withholds even after the fixer re-marks', async () => {
+    const h = setup();
+    h.state.checks.push({ name: 'test', status: 'completed', conclusion: 'failure' });
+    h.state.required.push('test');
+    await h.tick();
+    expect(h.ready().ciFailures).toHaveLength(2);
+    expect(h.ready().ciFailures[0]).toMatchObject({ ...h.evidence.ciEntry, freezeOnly: true });
+    expect(h.record().pendingResume.kind).toBe('previous-ci');
+    expect(h.state.resumes[0].prompt).toContain('"name":"test"');
+    expect(h.state.resumes[0].prompt).not.toContain('merge-gate');
+    expect(h.remark()).toBe(0);
+    await h.tick(30_000);
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.ready().ciFailures).toHaveLength(2);
+  });
+
+  it.each(['missing reader', 'throw', 'error', 'null', 'malformed head', 'changed main', 'cleared', 'changed reason',
+    'missing proof', 'malformed proof', 'wrong proof head'])('audit: persisted freeze-only with %s withholds the push', async mode => {
+    const h = setup();
+    h.io.push = () => ({ ok: false, transient: true, reason: 'fixture offline' });
+    await h.tick();
+    const ready = h.ready(), inventory = structuredClone(ready.ciFailures);
+    expect(inventory[0]).toMatchObject({ freezeOnly: true, freezeEvidence: expect.any(Object) });
+    if (mode === 'missing reader') delete h.io.readCurrentMainFreeze;
+    if (mode === 'throw') h.io.readCurrentMainFreeze = () => { throw new Error('fixture timeout'); };
+    if (mode === 'error') h.io.readCurrentMainFreeze = () => ({ error: 'fixture unreadable' });
+    if (mode === 'null') h.io.readCurrentMainFreeze = () => null;
+    if (mode === 'malformed head') h.currentFreeze.mainSha = '?';
+    if (mode === 'changed main') h.currentFreeze.mainSha = 'e'.repeat(40);
+    if (mode === 'cleared') h.currentFreeze.frozen = false;
+    if (mode === 'changed reason') h.currentFreeze.reason = 'different freeze';
+    if (mode === 'missing proof') delete ready.ciFailures[0].freezeEvidence;
+    if (mode === 'malformed proof') ready.ciFailures[0].freezeEvidence.job = null;
+    if (mode === 'wrong proof head') ready.ciFailures[0].freezeEvidence.headSha = SHA;
+    const expected = structuredClone(ready.ciFailures);
+    h.io.push = args => { h.state.pushes.push(args); return { ok: true }; };
+    const out = await h.tick(30_000);
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.ready().ciFailures).toEqual(expected);
+    expect(JSON.stringify(out.rows)).toContain('freeze-only push withheld');
+    expect(JSON.stringify(out.rows)).toContain('operator recovery');
+  });
+
+  it('audit: an unreadable initial freeze cannot fall through to a later readable result', async () => {
+    const h = setup(); let reads = 0;
+    h.io.readCurrentMainFreeze = () => ({ ...h.currentFreeze, ...(reads++ === 0 ? { error: 'fixture timeout' } : {}) });
+    await h.tick();
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.ready().ciFailures[0]).toMatchObject({ freezeOnly: true, freezeEvidence: { mainSha: null } });
+  });
+
+  it.each(['main', 'marker'])('audit: rechecks %s immediately before the push', async change => {
+    const h = setup(); let reads = 0;
+    h.io.readCurrentMainFreeze = () => {
+      if (++reads === 2) {
+        if (change === 'main') h.currentFreeze.mainSha = 'e'.repeat(40);
+        else h.state.status = 'red';
+      }
+      return structuredClone(h.currentFreeze);
+    };
+    await h.tick();
+    expect(h.state.pushes).toHaveLength(0);
+    if (change === 'marker') expect(h.state.resumes[0].prompt).toContain('RED');
+  });
+
+  it('retains an unreadable freeze-only failure for the withheld-push guard without a fixer handoff', async () => {
+    const h = setup();
+    h.currentFreeze.error = 'fixture unreadable';
+    const out = await h.tick();
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.state.resumes).toHaveLength(0);
+    expect(h.record().pendingResume).toBeUndefined();
+    expect(h.record().previousCi.failuresHandedOff).toBeUndefined();
+    expect(h.ready().ciFailures).toEqual([{ ...h.evidence.ciEntry, freezeOnly: true,
+      freezeEvidence: { ...h.evidence, mainSha: null } }]);
+    expect(out.rows).toContainEqual(expect.objectContaining({ action: 'wait',
+      reason: 'previous-head CI: freeze-only push withheld; operator recovery required' }));
+    const counts = structuredClone(h.calls);
+    await h.tick(30_000);
+    await h.tick(120_000);
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.state.resumes).toHaveLength(0);
+    expect(h.record().pendingResume).toBeUndefined();
+    expect(h.ready().ciFailures).toEqual([{ ...h.evidence.ciEntry, freezeOnly: true,
+      freezeEvidence: { ...h.evidence, mainSha: null } }]);
+    expect(h.calls).toEqual(counts);
+  });
+
+  it('keeps a non-freeze failure in the inventory and the fixer handoff with the push withheld', async () => {
+    const h = setup();
+    h.evidence.verdict.results[0] = { id: 'test-gaming', status: 'hold', reason: 'suspected' };
+    await h.tick();
+    handoff(h);
+    expect(h.ready().reason).toBe('ci-complete');
+    expect(h.ready().ciFailures).toEqual([h.evidence.ciEntry]);
+    expect(h.state.resumes).toHaveLength(1);
+    expect(h.state.resumes[0].prompt).toContain(JSON.stringify([h.evidence.ciEntry]));
+  });
+
+  it('retains freeze-only evidence while handing off a repairable failure and withholding the push', async () => {
+    const h = setup(), test = { name: 'test', status: 'completed', conclusion: 'failure', details_url: 'https://example.test/test' };
+    h.state.checks.push(test); h.state.required.push('test');
+    await h.tick();
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.record().pendingResume.kind).toBe('previous-ci');
+    expect(h.ready().ciFailures).toEqual([{ ...h.evidence.ciEntry, freezeOnly: true,
+      freezeEvidence: { ...h.evidence, mainSha: h.currentFreeze.mainSha } },
+      { name: 'test', conclusion: 'failure', detailsUrl: test.details_url }]);
+    expect(h.state.resumes[0].prompt).toContain('"name":"test"');
+    expect(h.state.resumes[0].prompt).not.toContain('merge-gate');
+  });
+
   it('freeze-only previous-head merge-gate is excused and the push proceeds', async () => {
     const h = setup(), checks = structuredClone(h.state.checks);
     const out = await h.tick();
     expect(h.state.pushes).toHaveLength(1);
     expect(h.state.resumes.some(r => r.prompt.includes('previous PR head'))).toBe(false);
-    expect(h.ready().ciFailures).toEqual([]);
+    expect(h.ready().ciFailures).toEqual([{ ...h.evidence.ciEntry, freezeOnly: true,
+      freezeEvidence: { ...h.evidence, mainSha: h.currentFreeze.mainSha } }]);
     expect(h.ready().excused).toEqual([{ name: 'merge-gate', kind: 'red-main-freeze', jobId: 137436063022,
       runId: 45086083740, headSha: PREVIOUS }]);
     expect(out.rows).toContainEqual(expect.objectContaining({ action: 'push-ci-gate',
@@ -528,7 +659,9 @@ describe.each([true, false])('freeze-only previous-head handoff (pushBeforeGate=
     await h.tick();
     expect(h.state.pushes).toHaveLength(0);
     expect(h.record().pendingResume.kind).toBe('previous-ci');
-    expect(h.ready().ciFailures).toEqual([{ name: 'test', conclusion: 'failure', detailsUrl: test.details_url }]);
+    expect(h.ready().ciFailures).toEqual([{ ...h.evidence.ciEntry, freezeOnly: true,
+      freezeEvidence: { ...h.evidence, mainSha: h.currentFreeze.mainSha } },
+      { name: 'test', conclusion: 'failure', detailsUrl: test.details_url }]);
     expect(h.state.resumes[0].prompt).toContain('"name":"test"');
     expect(h.state.resumes[0].prompt).not.toContain('merge-gate');
     expect(h.ready().excused[0].name).toBe('merge-gate');
@@ -560,7 +693,8 @@ describe.each([true, false])('freeze-only previous-head handoff (pushBeforeGate=
     const h = setup(), push = h.io.push;
     h.io.push = () => ({ ok: false, transient: true, reason: 'offline' });
     await h.tick();
-    expect(h.ready().ciFailures).toEqual([]);
+    expect(h.ready().ciFailures).toEqual([{ ...h.evidence.ciEntry, freezeOnly: true,
+      freezeEvidence: { ...h.evidence, mainSha: h.currentFreeze.mainSha } }]);
     const counts = structuredClone(h.calls);
     await h.tick(30_000);
     expect(h.calls).toEqual(counts);
@@ -598,5 +732,6 @@ describe.each([true, false])('freeze-only previous-head handoff (pushBeforeGate=
     await h.tick();
     expect(h.calls).toEqual({ verdict: 0, run: 0, logical: [] });
     expect(h.state.pushes).toHaveLength(mode === 'newer pending' ? 0 : 1);
+    expect(h.io.readCurrentMainFreeze).not.toHaveBeenCalled();
   });
 });

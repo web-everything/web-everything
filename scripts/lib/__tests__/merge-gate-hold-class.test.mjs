@@ -5,12 +5,16 @@ import { isCandidacyHold, deferCandidacyHoldsOnPrEvent, loadMergeGateHoldSetting
 import { formatPrResult, workflowEditFact } from '../merge-gate-ci.mjs';
 import { runDraftPromotionStep } from '../../conveyor/draft-promotion-loop.mjs';
 import { readReviewCiGate, readReviewHeadAndLabels } from '../review-ci-gate-io.mjs';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parsePrResultTable as rawParse, classifyMergeGateHold, excuseMergeGateRows, resolveMergeGateHoldSetting, readMergeGateVerdict } from '../merge-gate-hold-class.mjs';
 import { runReconcilePass } from '../../conveyor/reconcile-pass.mjs';
 import { defaultReadHeadCheckState } from '../../operations/promote-draft-pr-dispatch.mjs';
 
 import * as holdClass from '../merge-gate-hold-class.mjs';
+import { readCurrentMainFreeze } from '../../conveyor/await-verify-pass.mjs';
 import { reviewHoldGatesOnlyRed } from '../../conveyor/reconcile-core.mjs';
 import { realRequiredFailures } from '../../conveyor/exhausted-retry.mjs';
 import { summarize } from '../check-state-predicate.mjs';
@@ -998,5 +1002,69 @@ describe('readMergeGateRun', () => {
     const runGh = () => { if (mode === 'throw') throw new Error('offline');
       return ({ 'unparseable JSON': '{', null: 'null', array: '[]', string: '"run"' })[mode]; };
     expect(holdClass.readMergeGateRun({ repo: 'fixture/repo', runId: 45086083740, runGh }).error).toBeTruthy();
+  });
+});
+
+describe('readCurrentMainFreeze', () => {
+  let board;
+  beforeEach(() => { board = mkdtempSync(join(tmpdir(), 'push-freeze-reader-')); });
+  afterEach(() => { rmSync(board, { recursive: true, force: true }); });
+  function fixture() {
+    const mainSha = 'd'.repeat(40), calls = [];
+    const state = { mainSha, freeze: { frozen: false }, main: { runs: [
+      { databaseId: 42, headSha: mainSha, status: 'completed', conclusion: 'failure', event: 'push',
+        createdAt: '2026-11-29T12:00:00Z', updatedAt: '2026-11-29T12:01:00Z' },
+      { databaseId: 41, headSha: 'e'.repeat(40), status: 'completed', conclusion: 'success', event: 'push',
+        createdAt: '2026-11-29T11:00:00Z', updatedAt: '2026-11-29T11:01:00Z' },
+    ] } };
+    const read = () => readCurrentMainFreeze({ repo: 'fixture/repo', board,
+      runGh: (args, options) => {
+        calls.push(args);
+        expect(args).toEqual(['api', 'repos/fixture/repo/git/ref/heads/main']);
+        expect(options).toMatchObject({ timeout: 30_000, maxBuffer: 1024 * 1024, throttle: { repo: 'fixture/repo' } });
+        if (state.throw) throw new Error('fixture timeout');
+        return state.raw ?? JSON.stringify({ object: { sha: state.mainSha } });
+      },
+      readMain: args => { expect(args.repo).toBe('fixture/repo'); return state.main; },
+      readFreeze: args => {
+        expect(args).toMatchObject({ board, readsSource: 'api', slug: 'fixture/repo' });
+        if (state.move) state.mainSha = 'f'.repeat(40);
+        return state.freeze;
+      } });
+    return { state, calls, read };
+  }
+  it('reads a live main freeze and rechecks the head with bounded throttled IO', () => {
+    const h = fixture();
+    expect(h.read()).toEqual({ mainSha: h.state.mainSha, frozen: true, reason: 'main CI red since ddddddddd' });
+    expect(h.calls).toHaveLength(2);
+  });
+  it.each(['throw', 'bad JSON', 'null head', 'malformed head', 'main error', 'missing runs', 'empty runs',
+    'pending main', 'wrong main', 'bad run', 'freeze error', 'missing freeze', 'malformed freeze', 'moved head',
+    'oversized runs', 'unknown conclusion', 'unknown event', 'malformed run head'])
+  ('holds unreadable or ambiguous current main freeze: %s', mode => {
+    const h = fixture();
+    if (mode === 'throw') h.state.throw = true;
+    if (mode === 'bad JSON') h.state.raw = '{';
+    if (mode === 'null head') h.state.raw = 'null';
+    if (mode === 'malformed head') h.state.mainSha = '?';
+    if (mode === 'main error') h.state.main = { error: 'fixture offline' };
+    if (mode === 'missing runs') h.state.main = {};
+    if (mode === 'empty runs') h.state.main.runs = [];
+    if (mode === 'pending main') h.state.main.runs[0].status = 'in_progress';
+    if (mode === 'wrong main') h.state.main.runs[0].headSha = 'f'.repeat(40);
+    if (mode === 'bad run') h.state.main.runs[0].createdAt = '?';
+    if (mode === 'freeze error') h.state.freeze = { error: 'fixture offline' };
+    if (mode === 'missing freeze') h.state.freeze = null;
+    if (mode === 'malformed freeze') h.state.freeze = { frozen: 'true' };
+    if (mode === 'moved head') h.state.move = true;
+    if (mode === 'oversized runs') h.state.main.runs = Array.from({ length: 31 }, () => ({ ...h.state.main.runs[0] }));
+    if (mode === 'unknown conclusion') h.state.main.runs[0].conclusion = 'neutral';
+    if (mode === 'unknown event') h.state.main.runs[0].event = 'pull_request';
+    if (mode === 'malformed run head') h.state.main.runs[1].headSha = '?';
+    expect(h.read()).toMatchObject({ error: expect.any(String) });
+  });
+  it('a readable green main is not freeze evidence', () => {
+    const h = fixture(); h.state.main.runs[0].conclusion = 'success';
+    expect(h.read()).toEqual({ mainSha: h.state.mainSha, frozen: false, reason: null });
   });
 });

@@ -53,6 +53,10 @@ import { loadFixPushPolicy, formatFixPushPolicyLine } from '../lib/fix-push-poli
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
 import { fixPushGate } from '../lib/review-timing.mjs';
 import { latestFailingMergeGate, freezeOnlyMergeGateHold, readMergeGateVerdict, readMergeGateRun } from '../lib/merge-gate-hold-class.mjs';
+import { readMainCiRuns } from '../lib/main-ci-reader.mjs';
+import { mainRedState } from './main-ci-red-core.mjs';
+import { readSharedFreeze } from '../lib/red-main-freeze-shared.mjs';
+import { runGhSync } from '../lib/gh-throttle.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { readReviewHead, readReviewChecks } from '../lib/review-ci-gate-io.mjs';
 import { getRequiredStatusChecks } from '../lib/required-status-checks.mjs';
@@ -247,7 +251,7 @@ function buildAwaitVerifyTask({ kind, record, marker = null, detail = '' }) {
   if (isNoPushRecord(record) && ['green', 'red', 'escalate', 'infra', 'void'].includes(kind)) return buildNoPushResumePrompt({ kind, record, marker, detail, head, next });
   switch (kind) {
     case 'previous-ci':
-      return `${head}\n\nThe previous PR head's CI completed with failures. The harness has withheld this push. Repair these failures in the same lane, commit, run \`verify-lane.mjs request\`, then ${next.charAt(0).toLowerCase()}${next.slice(1)} Do not push ${record.ref} yourself.\n\nPrevious-head CI failures:\n${FENCED_DATA_RULE}\n${fenceUntrusted('material', JSON.stringify(record.previousCi.ready.ciFailures))}`;
+      return `${head}\n\nThe previous PR head's CI completed with failures. The harness has withheld this push. Repair these failures in the same lane, commit, run \`verify-lane.mjs request\`, then ${next.charAt(0).toLowerCase()}${next.slice(1)} Do not push ${record.ref} yourself.\n\nPrevious-head CI failures:\n${FENCED_DATA_RULE}\n${fenceUntrusted('material', JSON.stringify(record.previousCi.ready.ciFailures.filter(c => c.freezeOnly !== true)))}`;
     case 'ci-red': {
       const c = record.pendingResume?.ciRed ?? {};
       return `${head}\n\nLocal verify failed only on infrastructure (no test verdict), but the required CI check on this same head (${c.sha ?? record.sha}) FAILED for real (CI run ${c.runId}). The harness has stopped re-requesting local verify. ${c.escalate ? `This is attempt ${record.attempt} (limit ${AWAIT_VERIFY_LIMITS.maxReds}): do not attempt another repair. Take your ${brief(record)}'s gate-red exit (stand-down --reason=gate-red with the failing jobs below, completion report, fix-end).` : `Repair these failing jobs in the same lane, commit, run \`verify-lane.mjs request\`, then ${next.charAt(0).toLowerCase()}${next.slice(1)} Do not push ${record.ref} yourself.`}\n\nFailing CI jobs (run ${c.runId}):\n${FENCED_DATA_RULE}\n${fenceUntrusted('material', JSON.stringify(c.failures ?? []))}${c.escalate ? '' : earlyRed}`;
@@ -470,16 +474,67 @@ async function previousCiPushGate({ io, record, nowMs, policy, persist }) {
         const job = cache.get(`${record.repo}/${jobId}`)?.job;
         const run = await io.readMergeGateRun({ repo: record.repo, runId });
         const proof = freezeOnlyMergeGateHold({ row, ciEntry, job, run, verdict, prNumber: Number(record.pr), headSha: state.headSha });
-        if (proof.excused) decision = { ...decision,
-          ciFailures: decision.ciFailures.filter(c => c.name !== 'merge-gate'),
-          reason: `ci-complete; excused: red-main-freeze (merge-gate job ${jobId})`,
-          excused: [{ name: 'merge-gate', kind: 'red-main-freeze', jobId, runId, headSha: state.headSha }] };
+        if (proof.excused) {
+          const freeze = await io.readCurrentMainFreeze?.({ repo: record.repo });
+          const mainSha = freeze?.error == null && freeze?.frozen === true && typeof freeze.mainSha === 'string' && SHA_RE.test(freeze.mainSha)
+            && verdict.results.filter(r => r.status === 'hold').every(r => r.reason === `main is RED (freeze: ${freeze.reason})`) ? lower(freeze.mainSha) : null;
+          const freezeEvidence = structuredClone({ row, ciEntry, job, run, verdict, prNumber: Number(record.pr), headSha: state.headSha, mainSha });
+          decision = { ...decision,
+            ciFailures: decision.ciFailures.map(c => c.name === 'merge-gate' ? { ...c, freezeOnly: true, freezeEvidence } : c),
+            reason: `ci-complete; excused: red-main-freeze (merge-gate job ${jobId})`,
+            excused: [{ name: 'merge-gate', kind: 'red-main-freeze', jobId, runId, headSha: state.headSha }] };
+        }
       }
     } catch { /* Unreadable proof retains the original ci-complete handoff, persisted below without retries. */ }
   }
   state = { ...state, lastReadAt: nowMs, ...(decision.action === 'push' ? { ready: decision } : {}) };
   if (!persist({ ...record, previousCi: state })) return { action: 'wait', reason: 'persist-failed' };
   return decision;
+}
+
+/** A persisted flag never authorizes a push: revalidate its proof against the live main freeze. */
+async function freezeOnlyPushAllowed({ io, record, readiness }) {
+  const failures = readiness?.ciFailures;
+  if (!failures?.some(c => c.freezeOnly === true)) return true;
+  if (!failures.every(c => c.freezeOnly === true && c.conclusion === 'failure')) return false;
+  try {
+    const freeze = await io.readCurrentMainFreeze?.({ repo: record.repo });
+    return freeze?.error == null && freeze?.frozen === true && typeof freeze.mainSha === 'string' && SHA_RE.test(freeze.mainSha)
+      && failures.every(ciEntry => {
+        const e = ciEntry.freezeEvidence;
+        return e?.headSha === record.previousCi?.headSha && e?.mainSha === freeze.mainSha
+          && freezeOnlyMergeGateHold({ ...e, ciEntry, headSha: record.previousCi.headSha, prNumber: Number(record.pr) }).excused
+          && e.verdict.results.filter(r => r.status === 'hold').every(r => r.reason === `main is RED (freeze: ${freeze.reason})`);
+      });
+  } catch { return false; } // The caller logs a named hold and operator fallback; no alternative push path.
+}
+
+/** Fresh freeze evidence for the push guard only; never changes a merge/check input. */
+export function readCurrentMainFreeze({ repo, board, runGh = runGhSync, readMain = readMainCiRuns, readFreeze = readSharedFreeze } = {}) {
+  try {
+    const head = () => {
+      const sha = JSON.parse(runGh(['api', `repos/${repo}/git/ref/heads/main`], { encoding: 'utf8', timeout: 30_000,
+        maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { op: 'push-freeze-main', repo } }))?.object?.sha;
+      if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) throw Error('main head unreadable');
+      return sha.toLowerCase();
+    };
+    const mainSha = head(), main = readMain({ repo, exec: (command, args, options) => {
+      if (command !== 'gh') throw Error('unexpected main freeze reader command');
+      return runGh(args, { ...options, throttle: { op: 'push-freeze-main-ci', repo } });
+    } });
+    if (main?.error != null || !Array.isArray(main?.runs) || !main.runs.length || main.runs.length > 30
+      || main.runs[0]?.headSha?.toLowerCase() !== mainSha || main.runs[0]?.status !== 'completed'
+      || main.runs.some(r => !r || !/^[0-9a-f]{40}$/i.test(r.headSha ?? '') || r.event !== 'push'
+        || !Number.isFinite(Date.parse(r.createdAt)) || !['success', 'failure', 'timed_out', 'action_required', 'startup_failure'].includes(r.conclusion))) throw Error('current main CI unreadable, pending or oversized; operator recovery required');
+    const state = mainRedState(main.runs), freeze = readFreeze({ board, readsSource: 'api', slug: repo });
+    if (state.status === 'unknown' || (state.latestRed ?? state.latestGreen)?.sha?.toLowerCase() !== mainSha
+      || freeze?.error != null || typeof freeze?.frozen !== 'boolean'
+      || (freeze.frozen && (typeof freeze.reason !== 'string' || !freeze.reason.trim()))) throw Error('current freeze unreadable');
+    if (head() !== mainSha) throw Error('main changed during freeze read');
+    const reason = freeze.frozen ? `${freeze.kind === 'auto' ? 'automatic red-main' : 'manual'} freeze: ${freeze.reason}`
+      : state.status === 'red' ? `main CI red since ${state.firstRed.sha.slice(0, 9)}` : null;
+    return { mainSha, frozen: reason !== null, reason };
+  } catch (e) { return { error: String(e?.message ?? e) }; }
 }
 
 /** verify.infraFallbackToCi: standard ON; WE_VERIFY_INFRA_FALLBACK_TO_CI=0|false|off, else the tool layer's `verify.infraFallbackToCi`. */
@@ -601,7 +656,7 @@ export async function runAwaitVerifyPass({
   // fix.pushBeforeGate (we:scripts/lib/fix-push-policy.mjs): an injected policy wins; else the IO's own; else OFF (today's flow).
   const policy = pushPolicy ?? (typeof io.pushPolicy === 'function' ? io.pushPolicy() : null);
   const recovery = retryPolicy ?? io.retryPolicy?.() ?? loadVerifyRecoverySettings();
-  const deliveredStale = readDeliveredStale(process.env, limits.deliveredStaleMs ?? AWAIT_VERIFY_LIMITS.deliveredStaleMs);
+  const deliveredStale = io.deliveredStalePolicy?.() ?? readDeliveredStale(process.env, limits.deliveredStaleMs ?? AWAIT_VERIFY_LIMITS.deliveredStaleMs);
   const deliveredStaleMs = deliveredStale.ms;
   for (const { key, record: stored } of io.listRecords()) {
     let record = stored;
@@ -661,6 +716,7 @@ export async function runAwaitVerifyPass({
       let earlyOwed = !(record?.infraRetry?.scheduled && d.action === 'wait') && isEarlyPushOwed({ record, decision: d, policy, limits });
       const ciReadiness = earlyOwed || d.action === 'push'
         ? await previousCiPushGate({ io, record, nowMs, policy: timing, persist }) : null;
+      const freezePushAllowed = await freezeOnlyPushAllowed({ io, record, readiness: ciReadiness });
       if (timing?.pushAfterCi && record.kind === 'fix' && ciReadiness?.action === 'push') {
         // CI reads can outlast the local gate or an agent edit. Re-prove the lane and
         // verdict before either push path; a newly red or moved lane takes precedence.
@@ -672,13 +728,14 @@ export async function runAwaitVerifyPass({
       }
       if (ciReadiness && timing?.pushAfterCi && record.kind === 'fix') {
         rows.push({ ...row, action: 'push-ci-gate', reason: ciReadiness.reason,
-          result: ciReadiness.action === 'wait' ? `held until ${ciReadiness.deadline ?? 'state is persisted'}; bound fallback is push` : 'push allowed' });
+          result: ciReadiness.action === 'wait' ? `held until ${ciReadiness.deadline ?? 'state is persisted'}; bound fallback is push`
+            : !freezePushAllowed ? 'freeze-only push withheld; operator recovery required' : 'push allowed' });
       }
       if (d.action === 'push' && ciReadiness?.action === 'wait') {
         Object.assign(row, { action: 'wait', reason: `previous-head CI: ${ciReadiness.reason}` });
         rows.push(row); continue;
       }
-      if (timing?.pushAfterCi && record.kind === 'fix' && ciReadiness?.ciFailures?.length
+      if (timing?.pushAfterCi && record.kind === 'fix' && ciReadiness?.ciFailures?.some(c => c.freezeOnly !== true)
         && !record.previousCi?.failuresHandedOff && (earlyOwed || d.action === 'push')) {
         // Save both the inventory and the pending delivery before waking the fixer. A busy/failed
         // resume must retry this message, rather than bypassing it because the handoff is marked.
@@ -688,6 +745,14 @@ export async function runAwaitVerifyPass({
         earlyOwed = false;
         Object.assign(row, { action: d.action, reason: d.reason });
       }
+      // Keep every failure visible; only this push guard can accept a current, freeze-only inventory.
+      if (!freezePushAllowed && (earlyOwed || d.action === 'push')) {
+        rows.push({ ...row, action: 'wait', reason: 'previous-head CI: freeze-only push withheld; operator recovery required' });
+        continue;
+      }
+      // No fixer work remains in this proven inventory; keep the red while allowing normal retirement after push.
+      if (freezePushAllowed && (earlyOwed || d.action === 'push') && ciReadiness?.ciFailures?.some(c => c.freezeOnly === true) && !record.previousCi.failuresHandedOff
+        && !persist({ ...record, previousCi: { ...record.previousCi, failuresHandedOff: true } })) { rows.push(row); continue; }
       // Keep processing local verify recovery while an early push is held by CI.
       // A handoff marker records intent. Its pending resume blocks early pushes until delivery
       // completes and the fixer re-marks, including on ticks after a busy/paused/failed resume.
@@ -1163,6 +1228,7 @@ export async function defaultAwaitVerifyIo({
     readPreviousRequired: getRequiredStatusChecks,
     readMergeGateVerdict,
     readMergeGateRun,
+    readCurrentMainFreeze: ({ repo }) => readCurrentMainFreeze({ repo, board: weRoot }),
     retryPolicy: () => loadVerifyRecoverySettings({ env }),
     infraFallbackToCi: () => { let tool; try { tool = readSettings()?.verify; } catch { /* absent tool layer */ } return resolveInfraFallbackToCi({ env, tool }); },
     loadHigh: () => {
