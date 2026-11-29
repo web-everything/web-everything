@@ -20,8 +20,9 @@ dispatches run all eight shards. The replay gate continues to consume the legacy
 The workflow extracts legacy paths directly from its bounded NUL-framed raw diff
 using shell builtins, independently of the head selector's `--paths` output.
 Changes under `scripts/conveyor/soak/` or `.github/`, or to
-`scripts/lib/daemon-soak-scope.mjs`, force all shards before running any checkout
-code, including the selector self-test and history-fetch helper. Missing shallow
+`scripts/lib/daemon-soak-scope.mjs`, force all shards before running the selector
+or its self-test. The blobless main fetch runs immediately after checkout, before
+scope reads Git history. Missing shallow
 history, malformed framing, excess records and tool errors also force all shards.
 Narrowing requires the inline self-test before the selector; the unconditional
 self-test after scope also covers full runs.

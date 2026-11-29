@@ -685,6 +685,10 @@ jobs:
         with:
           fetch-depth: 50
 
+      - name: Fetch main history (blobless)
+        timeout-minutes: 4
+        run: sh scripts/ci/fetch-main-history.sh
+
       - name: Does this PR touch daemon code?
         id: scope
         shell: bash
@@ -792,12 +796,6 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo 'shards=[1]' >> "$GITHUB_OUTPUT"
           fi
-
-      # Scope uses only the shallow checkout; unavailable history fails to full.
-      # Checkout-owned commands must follow the independent shell decision.
-      - name: Fetch main history (blobless)
-        timeout-minutes: 4
-        run: sh scripts/ci/fetch-main-history.sh
 
       # Keep the required self-test even when scope has already selected all shards.
       - name: Check soak scope safeguards (Node builtins only)

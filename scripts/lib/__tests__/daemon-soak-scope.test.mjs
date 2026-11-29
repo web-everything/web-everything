@@ -33,6 +33,7 @@ describe('daemon-soak-scope', () => {
     expect(isDaemonSoakScopePath('scripts/lane-pool.mjs')).toBe(true);
     expect(isDaemonSoakScopePath('scripts/lane-pool-anything.mjs')).toBe(true);
     expect(isDaemonSoakScopePath('scripts/review-set-label.mjs')).toBe(true);
+    expect(isDaemonSoakScopePath('scripts/operations/dispatch-lane.mjs')).toBe(true);
     expect(isDaemonSoakScopePath('scripts/operations/reconcile-dispatch.mjs')).toBe(true);
     expect(isDaemonSoakScopePath('scripts/operations/fix-dispatch-cli.mjs')).toBe(true);
     expect(isDaemonSoakScopePath('vitest.soak.config.ts')).toBe(true);
@@ -76,9 +77,13 @@ const scopeStep = scopeJob.steps.find(step => step.id === 'scope');
 const base = 'a'.repeat(40), head = 'b'.repeat(40), mb = 'c'.repeat(40);
 const ALL = 'run=true\nshards=[1,2,3,4,5,6,7,8]';
 const ONE = 'run=false\nshards=[1]';
+const legacyPaths = ['skills-src/conveyor/SKILL.md', 'scripts/conveyor/drain.mjs', 'scripts/lib/daemon-rebuild.mjs',
+  'scripts/lib/gh-app-shim.mjs', 'scripts/lib/main-staleness.mjs', 'scripts/lane-pool.mjs',
+  'scripts/review-set-label.mjs', 'scripts/operations/dispatch-lane.mjs', 'scripts/operations/reconcile-dispatch.mjs',
+  'scripts/operations/review-job.mjs', 'vitest.soak.config.ts'];
 function runScope({ event = 'merge_group', input = raw('docs/a.md'), activeBase = base, activeHead = head,
   mergeBase = mb + '\n', fail = '', selector = 'real', prefixes = ['docs/'], stepText = scopeStep.run,
-  hostileSelector = false } = {}) {
+  hostileSelector = false, grepTarget = 'policy' } = {}) {
   const root = fixture(); write(root, 'docs/a.md');
   write(root, 'scripts/conveyor/soak/soak-scope.mjs', selectorSource);
   write(root, 'scripts/conveyor/soak/inert-docs.json', JSON.stringify({ prefixes }));
@@ -102,16 +107,30 @@ if (process.env.FAIL === 'timeout') process.exit(124);
 const result = cp.spawnSync(args[1], args.slice(2), { stdio: 'inherit', timeout: 2000 });
 if (result.error || result.signal) process.exit(93); process.exit(result.status);`);
   const substitutions = [];
-  if (fail === 'grep') substitutions.push('grep() { return 2; }');
+  if (fail === 'grep') substitutions.push(`grep() {
+    case "$2" in
+      '^(scripts/conveyor/soak/'*) kind=policy ;;
+      '^(skills-src/conveyor/'*) kind=legacy ;;
+      *) return 94 ;;
+    esac
+    printf '"%s"\\n' "$kind" >> grep-calls
+    if [ "$kind" = "$GREP_TARGET" ]; then return 2; fi
+    command grep "$@"
+  }`);
   if (fail === 'extract') substitutions.push('node() { return 1; }');
   if (selector !== 'real') substitutions.push(`node() {
-    if [ "\u0024{2:-}" = '--paths' ]; then command node "\u0024@"; return; fi
+    if [ "\u0024{2:-}" = '--self-test' ]; then
+      printf '%s\\n' '["--self-test"]' >> node-stub-calls
+    else
+      printf '%s\\n' '[]' >> node-stub-calls
+    fi
+    if [ "\u0024{2:-}" = '--paths' ] || [ "\u0024{2:-}" = '--self-test' ]; then command node "\u0024@"; return; fi
     ${selector === 'crash' ? 'return 1' : `printf '%s\\n' '${selector}'`}
   }`);
   const shell = substitutions.join('\n') + '\n' + stepText.replace(/\$\{\{\s*github.event_name\s*\}\}/g, event);
   const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', shell], {
     cwd: root, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024,
-    env: { ...isolatedEnv(root), PATH: `${join(root, 'bin')}:${isolatedEnv(root).PATH}`, FAIL: fail,
+    env: { ...isolatedEnv(root), PATH: `${join(root, 'bin')}:${isolatedEnv(root).PATH}`, FAIL: fail, GREP_TARGET: grepTarget,
       BASE_SHA: event === 'pull_request' ? activeBase : '', HEAD_SHA: event === 'pull_request' ? activeHead : '',
       MQ_BASE_SHA: event === 'merge_group' ? activeBase : '', MQ_HEAD_SHA: event === 'merge_group' ? activeHead : '',
       GITHUB_OUTPUT: join(root, 'output') },
@@ -120,7 +139,21 @@ if (result.error || result.signal) process.exit(93); process.exit(result.status)
   const log = file => { try { return readFileSync(join(root, file), 'utf8').trim().split('\n').map(JSON.parse); }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; } };
   return { ...result, output: readFileSync(join(root, 'output'), 'utf8').trim(), git: log('git-calls'),
-    timeout: log('timeout-calls'), selectorCalls: log('selector-calls') };
+    timeout: log('timeout-calls'), selectorCalls: log('selector-calls'), nodeCalls: log('node-stub-calls'),
+    grepCalls: log('grep-calls') };
+}
+function assertLegacyShellPath(path, stepText = scopeStep.run) {
+  const result = runScope({ input: raw(path), hostileSelector: true, stepText });
+  expect(result.output).toBe(ALL);
+  expect(result.stdout).toContain(path);
+  expect(result.selectorCalls).not.toContainEqual(['--paths']);
+}
+function assertGrepFailure(grepTarget, stepText = scopeStep.run) {
+  const result = runScope({ fail: 'grep', grepTarget, hostileSelector: true, stepText });
+  expect(result.output).toBe(ALL);
+  expect(result.stderr).toContain(`soak-scope: ${grepTarget}-grep-failed; selecting all shards`);
+  expect(result.grepCalls).toEqual(grepTarget === 'policy' ? ['policy'] : ['policy', 'legacy']);
+  expect(result.selectorCalls).toEqual([]);
 }
 function assertSelfTestWiring(scopeJob, source = selectorSource) {
   const scopeStep = scopeJob.steps.find(step => step.id === 'scope');
@@ -143,9 +176,14 @@ function assertSelfTestWiring(scopeJob, source = selectorSource) {
 }
 
 describe('bounded contribution workflow', () => {
-  it('the workflow decides scope before running any checkout-owned command', () => {
-    const firstCheckoutCommand = scopeJob.steps.find(step => step.run?.includes('scripts/'));
-    expect(firstCheckoutCommand).toBe(scopeStep);
+  it('the workflow fetches main history before scope reads Git and decides scope before running the selector', () => {
+    const checkoutCommands = scopeJob.steps.filter(step => step.run?.includes('scripts/'));
+    expect(checkoutCommands[0].name).toBe('Fetch main history (blobless)');
+    expect(checkoutCommands[0].run).toBe('sh scripts/ci/fetch-main-history.sh');
+    expect(checkoutCommands[1]).toBe(scopeStep);
+    expect(scopeStep.shell).toBe('bash');
+    expect(scopeStep).not.toHaveProperty('if');
+    expect(scopeStep).not.toHaveProperty('continue-on-error');
     const forced = scopeStep.run.indexOf('policy-changed; selecting all shards');
     const selfTest = scopeStep.run.indexOf('node scripts/conveyor/soak/soak-scope.mjs --self-test');
     const selector = scopeStep.run.indexOf('node scripts/conveyor/soak/soak-scope.mjs <');
@@ -160,16 +198,15 @@ describe('bounded contribution workflow', () => {
       expect(result.selectorCalls).toEqual([]);
       expect(result.stdout + result.stderr).toMatch(/policy.*all shards/);
     });
-  it.each(['skills-src/conveyor/SKILL.md', 'scripts/conveyor/drain.mjs', 'scripts/lib/daemon-rebuild.mjs',
-    'scripts/lib/gh-app-shim.mjs', 'scripts/lib/main-staleness.mjs', 'scripts/lane-pool.mjs',
-    'scripts/review-set-label.mjs', 'scripts/operations/reconcile-dispatch.mjs',
-    'scripts/operations/review-job.mjs', 'vitest.soak.config.ts'])(
+  it.each(legacyPaths)(
     'legacy shell independently forces all for %s even when the selector hides every path', path => {
-      const result = runScope({ input: raw(path), hostileSelector: true });
-      expect(result.output).toBe(ALL);
-      expect(result.stdout).toContain(path);
-      expect(result.selectorCalls).not.toContainEqual(['--paths']);
+      assertLegacyShellPath(path);
     });
+  it('mutation control: requiring a prefix before dispatch makes a legacy shell assertion red', () => {
+    const weakened = scopeStep.run.replace('[^/]*dispatch', '[^/]+dispatch');
+    expect(weakened).not.toBe(scopeStep.run);
+    expect(() => legacyPaths.forEach(path => assertLegacyShellPath(path, weakened))).toThrow(/expected/);
+  });
   it.each(['', raw('docs/a.md').slice(0, -1), raw('docs/a.md') + '\0',
     raw('docs/a.md') + ':partial', raw('docs/a.md', { status: 'R100' }),
     raw('docs/a.md', { oldsha: 'z'.repeat(40) }), raw('docs/a.md', { status: 'A', oldsha: 'a'.repeat(40) }),
@@ -203,12 +240,37 @@ describe('bounded contribution workflow', () => {
   it.each(['merge-base', 'timeout', 'diff', 'grep', 'extract'])('%s failure selects all shards', fail => {
     const result = runScope({ fail }); expect(result.output).toBe(ALL); expect(result.stderr).toMatch(/soak-scope:/);
   });
+  it.each(['policy', 'legacy'])('%s grep error reaches its own fail-closed branch before the selector', grepTarget => {
+    assertGrepFailure(grepTarget);
+  });
+  it('mutation control: swallowing a legacy grep error makes its all-shards assertion red', () => {
+    const legacyLine = scopeStep.run.split('\n').find(line => line.startsWith('hits="$(grep -E '));
+    expect(legacyLine).toBeTruthy();
+    const weakened = scopeStep.run.replace(legacyLine, legacyLine.replace(' || {', ' || true || {'));
+    expect(weakened).not.toBe(scopeStep.run);
+    expect(() => assertGrepFailure('legacy', weakened)).toThrow(/expected/);
+    expect(runScope({ fail: 'grep', grepTarget: 'legacy', stepText: weakened }).output).toBe(ONE);
+  });
   it('diff overflow refuses before either selector invocation', () => {
     const result = runScope({ input: Buffer.alloc(262145, 120), selector: 'run=false' });
     expect(result.output).toBe(ALL); expect(result.stderr).toMatch(/diff-size/);
   });
   it.each(['crash', '', 'run=maybe', 'run=false\nrun=false', 'run=false\n', 'run=true\n'])('selector failure or ambiguous output %j selects all shards', selector => {
     expect(runScope({ selector }).output).toBe(ALL);
+  });
+  it('a crashing selector is invoked after its successful self-test', () => {
+    const result = runScope({ selector: 'crash' });
+    expect(result.output).toBe(ALL);
+    expect(result.nodeCalls).toEqual([['--self-test'], []]);
+  });
+  it('mutation control: a false fallback after a selector crash makes its all-shards assertion red', () => {
+    const selectorLine = 'node scripts/conveyor/soak/soak-scope.mjs < "$scope_tmp/diff" > "$scope_tmp/selector"';
+    const weakened = scopeStep.run.replace(selectorLine, `${selectorLine} || printf 'run=false\\n' > "$scope_tmp/selector"`);
+    expect(weakened).not.toBe(scopeStep.run);
+    const result = runScope({ selector: 'crash', stepText: weakened });
+    expect(() => expect(result.output).toBe(ALL)).toThrow(/expected/);
+    expect(result.output).toBe(ONE);
+    expect(result.nodeCalls).toEqual([['--self-test'], []]);
   });
   it('review-job-pattern-red-green: legacy OR overrides an explicitly false selector', () => {
     const result = runScope({ input: raw('scripts/operations/review-job.mjs'), selector: 'run=false' });
