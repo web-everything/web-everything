@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
@@ -243,7 +243,7 @@ describe('rearm-review re-answer supersedes an answered stand-down (#6748 deadlo
     ...over,
   });
   const run = (snapshot, extra = ['--disposition=rearm-review']) => {
-    const gh = vi.fn((args) => args[1] === 'view' ? JSON.stringify(snapshot) : 'posted');
+    const gh = vi.fn((args) => args[0] === 'api' ? JSON.stringify({ sha: snapshot.commits?.at(-1)?.oid ?? snapshot.headRefOid, committer: { date: snapshot.commits?.at(-1)?.committedDate } }) : args[1] === 'view' ? JSON.stringify(snapshot) : 'posted');
     return { gh, call: () => runStandDownAnswer([...argv, ...extra], { gh }) };
   };
   it.each([
@@ -255,6 +255,7 @@ describe('rearm-review re-answer supersedes an answered stand-down (#6748 deadlo
     const snapshot = view();
     if (!alreadyAnswered) snapshot.comments.pop();
     const gh = vi.fn((args) => {
+      if (args[0] === 'api') return JSON.stringify({ sha: snapshot.commits?.at(-1)?.oid, committer: { date: snapshot.commits?.at(-1)?.committedDate } });
       if (args[1] === 'view') return JSON.stringify(snapshot);
       // The documented relay inherits automation credentials; --actor names the operator, not the poster.
       snapshot.comments.push({ ...trusted(args[args.indexOf('--body') + 1], 'IC_relay'), author: { login } });
@@ -274,10 +275,32 @@ describe('rearm-review re-answer supersedes an answered stand-down (#6748 deadlo
   it('succeeds on an answered stand-down at answered-waiting-fixer on the same head and records the supersede', () => {
     const { gh, call } = run(view());
     expect(call()).toBe('posted');
-    const args = gh.mock.calls[1][0];
+    const args = gh.mock.calls.find(([a]) => a[1] === 'comment')[0];
     const body = args[args.indexOf('--body') + 1];
     expect(parseOperatorAnswer(trusted(body))).toMatchObject({ standDownId: record.standDownId, disposition: 'rearm-review', supersedes: 'IC_answer' });
     expect(body).toContain('IC_answer');
+  });
+  const assertRefusalCalls = (gh, _n) => {
+    const lookups = gh.mock.calls.filter(([a]) => a[0] === 'api');
+    const expectedLookup = ['head moved after the stand-down', 'commit date unreadable', 'last commit is not the live head'].includes(_n);
+    expect(lookups).toHaveLength(expectedLookup ? 1 : 0);
+    expect(gh.mock.calls.filter(([a]) => a[1] === 'comment')).toHaveLength(0);
+    expect(gh.mock.calls.filter(([a]) => a[a.indexOf('--json') + 1] === 'comments,labels,headRefOid')).toHaveLength(1);
+    const expected = [['pr', 'view', '3181', '--repo=web-everything/web-everything', '--json', 'comments,labels,headRefOid']];
+    if (expectedLookup) expected.push(['api', `repos/web-everything/web-everything/git/commits/${_n === 'last commit is not the live head' ? 'c'.repeat(40) : 'b'.repeat(40)}`]);
+    if (_n === 'head moved after the stand-down') expected.push(['pr', 'view', '3181', '--json', 'headRefOid', '--repo', 'web-everything/web-everything']);
+    expect(gh).toHaveBeenCalledTimes(expected.length);
+    expect(gh.mock.calls.map(([args]) => args)).toEqual(expected);
+  };
+  it('refusal trace rejects unexpected commands including non-comment GitHub writes', () => {
+    const { gh, call } = run(view({ labels: [{ name: 'review:changes' }] }));
+    expect(call).toThrow('no unresolved stand-down');
+    assertRefusalCalls(gh, 'no label');
+    for (const unexpected of [['pr', 'edit', '3181', '--add-label', 'review:clear'], ['pr', 'merge', '3181']]) {
+      gh(unexpected);
+      expect(() => assertRefusalCalls(gh, 'no label')).toThrow();
+      gh.mock.calls.pop();
+    }
   });
   it.each([
     ['no label', { labels: [{ name: 'review:changes' }] }],
@@ -293,7 +316,7 @@ describe('rearm-review re-answer supersedes an answered stand-down (#6748 deadlo
   ])('refuses when %s', (_n, over) => {
     const { gh, call } = run(view(over));
     expect(call).toThrow('no unresolved stand-down');
-    expect(gh).toHaveBeenCalledTimes(1);
+    assertRefusalCalls(gh, _n);
   });
   it.each([[[]], [['--disposition=close-superseded']]])('any other disposition (%j) still needs an unresolved stand-down', (extra) => {
     const { gh, call } = run(view(), extra.length ? extra : []);
@@ -313,19 +336,19 @@ describe('#6748 real sequence at the CLI: 106 -> answer 108 -> fix-begin 110 -> 
     commits: [{ oid: HEAD, committedDate: '2026-11-14T17:41:22Z' }],
   });
   const post = (snapshot) => {
-    const gh = vi.fn((args) => args[1] === 'view' ? JSON.stringify(snapshot) : 'posted');
+    const gh = vi.fn((args) => args[0] === 'api' ? JSON.stringify({ sha: snapshot.commits?.at(-1)?.oid ?? snapshot.headRefOid, committer: { date: snapshot.commits?.at(-1)?.committedDate } }) : args[1] === 'view' ? JSON.stringify(snapshot) : 'posted');
     return { gh, call: () => runStandDownAnswer([...argv, '--disposition=rearm-review'], { gh }) };
   };
   it('posts a rearm-review answer that targets 106 and supersedes 108', () => {
     const { gh, call } = post(snap());
     expect(call()).toBe('posted');
-    const args = gh.mock.calls[1][0];
+    const args = gh.mock.calls.find(([a]) => a[1] === 'comment')[0];
     expect(parseOperatorAnswer(trusted(args[args.indexOf('--body') + 1]))).toMatchObject({ standDownId: 'IC_106', supersedes: 'IC_108', disposition: 'rearm-review' });
   });
   it('the guard accepts exactly the answer the CLI posts', () => {
     const { gh, call } = post(snap());
     call();
-    const args = gh.mock.calls[1][0];
+    const args = gh.mock.calls.find(([a]) => a[1] === 'comment')[0];
     const posted = { ...trusted(args[args.indexOf('--body') + 1], 'IC_new'), author: { login: 'chalbert' } };
     expect(decideEmptyFixRound({ comments: [...snap().comments, posted], liveHead: HEAD }).empty).toBe(false);
   });
@@ -367,9 +390,9 @@ describe('rearm-review on an UNRESOLVED stand-down goes through the same guard w
     const snapshot = { comments, labels: [{ name: 'status:answered-waiting-fixer' }],
       headRefOid: 'b'.repeat(40), commits: [{ oid: 'b'.repeat(40), committedDate: '2026-11-14T09:00:00Z' }] };
     snapshot.comments = comments.map(c => ({ ...c, createdAt: '2026-11-14T10:00:00Z' }));
-    const gh = vi.fn(args => args[1] === 'view' ? JSON.stringify(snapshot) : 'posted');
+    const gh = vi.fn(args => args[0] === 'api' ? JSON.stringify({ sha: snapshot.commits?.at(-1)?.oid, committer: { date: snapshot.commits?.at(-1)?.committedDate } }) : args[1] === 'view' ? JSON.stringify(snapshot) : 'posted');
     expect(runStandDownAnswer([...argv, '--disposition=rearm-review'], { gh })).toBe('posted');
-    const posted = trusted(gh.mock.calls[1][0].at(-1), 'IC_new');
+    const posted = trusted(gh.mock.calls.find(([a]) => a[1] === 'comment')[0].at(-1), 'IC_new');
     expect(parseOperatorAnswer(posted)).toMatchObject({ standDownId: later.id, disposition: 'rearm-review',
       ...(alreadyAnswered ? { supersedes: 'IC_non_rearm' } : {}) });
     expect(decideEmptyFixRound({ comments: [...comments, posted], liveHead: 'b'.repeat(40) }).empty).toBe(false);
@@ -799,5 +822,85 @@ process.stdout.write(fs.readFileSync(__dirname + '/snapshot.json', 'utf8'));
     expect(errors).toHaveLength(2);
     expect(errors[0]).toMatch(message);
     expect(errors[1]).toBe(errors[0]);
+  });
+});
+
+
+describe('direct legacy re-arm head evidence', () => {
+  const head = 'b'.repeat(40), date = '2026-11-14T09:00:00Z', at = '2026-11-14T10:00:00Z';
+  const fixedNow = Date.parse('2026-11-15T00:00:00Z');
+  const begin = trusted(`🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${head.slice(0, 9)}\`\n<!-- fix-claim who=fix-1 -->`, 'IC_begin');
+  const snapshot = (named = false) => ({ headRefOid: head, labels: [{ name: 'status:answered-waiting-fixer' }],
+    comments: [{ ...begin, createdAt: '2026-11-14T08:00:00Z' }, { ...stop, createdAt: at,
+      ...(named ? { body: buildStandDownComment({ reason: 'needs-judgment', head }) } : {}) }, answer],
+    commits: Array.from({ length: 100 }, (_, i) => ({ oid: String(i).padStart(40, '0'), committedDate: date })),
+  });
+  const args = [...argv, '--disposition=rearm-review'];
+  const fixture = ({ dateValue = date, failure = false, heads = [head, head], named = false } = {}) => {
+    let reads = 0; const snap = snapshot(named);
+    const gh = vi.fn((a, opts) => {
+      if (a[0] === 'api') { if (failure) throw Error('head failed'); return JSON.stringify({ sha: head, committer: { date: dateValue } }); }
+      if (a[a.indexOf('--json') + 1] === 'headRefOid') {
+        const value = heads[reads++]; if (value instanceof Error) throw value; return JSON.stringify({ headRefOid: value });
+      }
+      if (a[1] === 'view') return JSON.stringify(snap);
+      if (a[1] === 'comment') return 'posted';
+      throw Error(`unexpected gh ${a}`);
+    });
+    return { gh, call: (extra = []) => runStandDownAnswer([...args, ...extra], { gh }) };
+  };
+  const count = (gh, pred) => gh.mock.calls.filter(([a]) => pred(a)).length;
+  const writes = gh => count(gh, a => a[1] === 'comment');
+  const dates = gh => count(gh, a => a[0] === 'api');
+  const heads = gh => count(gh, a => a[a.indexOf('--json') + 1] === 'headRefOid');
+  beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(fixedNow));
+  afterEach(() => vi.restoreAllMocks());
+  it('stand-down-answer legacy re-arm works on a 225-commit PR', () => {
+    const f = fixture(); expect(f.call()).toBe('posted'); expect(writes(f.gh)).toBe(1); expect(dates(f.gh)).toBe(1);
+  });
+  it('legacy-rearm-equal-timestamp-succeeds', () => { const f = fixture({ dateValue: at }); expect(f.call()).toBe('posted'); expect(writes(f.gh)).toBe(1); });
+  it.each([['failed', { failure: true }, 0], ['newer', { dateValue: '2026-11-14T11:00:00Z' }, 1],
+    ['future', { dateValue: new Date(fixedNow + 86_400_000).toISOString() }, 0]])('legacy-answer-refuses-%s-head-date', (_n, opts, rereads) => {
+    const f = fixture(opts); expect(f.call).toThrow('no unresolved'); expect(writes(f.gh)).toBe(0); expect(dates(f.gh)).toBe(1); expect(heads(f.gh)).toBe(rereads);
+  });
+  it('answer-uses-injected-gh', () => {
+    const f = fixture(); expect(f.call()).toBe('posted');
+    expect(f.gh.mock.calls.find(([a]) => a[0] === 'api')[0]).toEqual(['api', `repos/web-everything/web-everything/git/commits/${head}`]);
+  });
+  it('answer-head-read-forwards-4mib-maxbuffer', async () => {
+    const f = fixture(); expect(f.call()).toBe('posted');
+    expect(f.gh.mock.calls.find(([a]) => a[0] === 'api')[1]).toMatchObject({ maxBuffer: 4 * 1024 * 1024, timeout: 60_000 });
+    vi.resetModules(); const fresh = fixture(); const exec = vi.fn((_bin, a, opts) => fresh.gh(a, opts));
+    vi.doMock('node:child_process', async importOriginal => { const cp = { ...await importOriginal(), execFileSync: exec, execSync: vi.fn(), spawnSync: vi.fn(), spawn: vi.fn() }; return { ...cp, default: cp }; });
+    try {
+      const { runStandDownAnswer: run } = await import('../stand-down-answer.mjs');
+      expect(run(args)).toBe('posted');
+      expect(exec.mock.calls.find(([, a]) => a[0] === 'api')[2]).toMatchObject({ maxBuffer: 4 * 1024 * 1024, timeout: 60_000 });
+      expect(exec.mock.calls.find(([, a]) => a[1] === 'view')[2].maxBuffer).toBe(64 * 1024 * 1024);
+    } finally { vi.doUnmock('node:child_process'); vi.resetModules(); }
+  });
+  it('answer-snapshot-drops-commits-field', () => {
+    const f = fixture({ named: true }); f.call(); const a = f.gh.mock.calls[0][0];
+    expect(a[a.indexOf('--json') + 1].split(',')).toEqual(['comments', 'labels', 'headRefOid']);
+  });
+  it('named-head-answer-makes-no-date-lookup', () => {
+    const f = fixture({ named: true }); f.call(['--preview']); expect(dates(f.gh)).toBe(0); expect(heads(f.gh)).toBe(0); expect(f.gh).toHaveBeenCalledTimes(1);
+  });
+  it('legacy-answer-makes-one-date-lookup', () => {
+    const f = fixture(); f.call(); expect(dates(f.gh)).toBe(1); expect(heads(f.gh)).toBe(2); expect(writes(f.gh)).toBe(1);
+    for (const [a] of f.gh.mock.calls) if (a.includes('--json')) expect(a[a.indexOf('--json') + 1].split(',')).not.toContain('commits');
+  });
+  it.each([['moves', 'c'.repeat(40)], ['fails', new Error('pre-post read failed')]])('legacy-answer-head-%s-before-post', (_n, live) => {
+    for (const extra of [[], ['--preview']]) {
+      const f = fixture({ heads: [head, live] }); expect(() => f.call(extra)).toThrow(/head/); expect(writes(f.gh)).toBe(0); expect(heads(f.gh)).toBe(2);
+    }
+  });
+  it('legacy-answer-head-unmoved-posts-once', () => { const f = fixture(); f.call(); expect(heads(f.gh)).toBe(2); expect(writes(f.gh)).toBe(1); });
+  it('nocode-owed-headless-target-still-refused-unchanged', () => {
+    const f = fixture(); expect(() => f.call(['--no-code-owed'])).toThrow(/no head/); expect(dates(f.gh)).toBe(0); expect(writes(f.gh)).toBe(0);
+  });
+  it('answer-passes-date-now', () => {
+    const f = fixture({ dateValue: new Date(fixedNow + 86_400_000).toISOString() }); expect(f.call).toThrow(); expect(writes(f.gh)).toBe(0);
+    expect(Date.now).toHaveBeenCalled();
   });
 });

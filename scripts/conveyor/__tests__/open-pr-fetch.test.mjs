@@ -322,3 +322,32 @@ it.each(['SUCCESS', 'FAILURE', 'PENDING', 'empty'])(
     expect(resolveRequiredChecks({ head, rowsHead: pr.rowsHead, rowsComplete: pr.rowsComplete,
       rows: pr.statusCheckRollup, requiredNames: ['gate'], rosterSource: 'live' }).state).toBe('unknown');
   });
+
+
+it('implicit-repo-legacy-head-date-preserved', async () => {
+  vi.resetModules();
+  const head = 'a'.repeat(40), date = '2026-11-25T13:02:59Z';
+  const sd = await import('../stand-down.mjs');
+  const forbidden = vi.fn(() => { throw Error('real subprocess forbidden'); });
+  const read = vi.fn((_file, args) => args[0] === 'api'
+    ? JSON.stringify({ sha: head, committer: { date } }) : JSON.stringify({ headRefOid: head }));
+  vi.doMock('node:child_process', async importOriginal => { const cp = { ...await importOriginal(), execFileSync: forbidden, execSync: forbidden, spawn: forbidden, spawnSync: forbidden }; return { ...cp, default: cp }; });
+  vi.doMock('../../lib/proc-read.mjs', () => ({ execRead: read }));
+  vi.doMock('../fix-loop-ledger.mjs', () => ({ readFixLoopRows: () => [], fixLoopConfig: () => ({}), fixLoopRedMainLapse: () => null }));
+  vi.doMock('../stand-down.mjs', () => ({ ...sd, resolveStandDownHoldsAcrossHeads: () => ({ value: false }),
+    annotateLapsedStandDowns: (pr, opts) => sd.annotateLapsedStandDowns(pr, { ...opts, lapseOnNewHead: 'on', onLapse: () => {} }) }));
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-27T00:00:00Z'));
+  try {
+    const { defaultFetchOpenPrs: fetch } = await import('../open-pr-fetch.mjs');
+    const pr = { number: 225, headRefOid: head, statusCheckRollup: [], comments: [{ author: { login: 'web-everything' },
+      createdAt: '2026-11-25T12:51:49Z', body: sd.buildStandDownComment({ reason: 'needs-judgment' }) }] };
+    const out = fetch({ repo: null, exec: () => JSON.stringify([pr]), readComments: () => pr.comments });
+    expect(out[0].headChangedAt).toBe(date);
+    expect(read.mock.calls[0][1]).toEqual(['api', `repos/{owner}/{repo}/git/commits/${head}`]);
+    expect(read.mock.calls[1][1]).toEqual(['pr', 'view', '225', '--json', 'headRefOid']);
+    expect(forbidden).not.toHaveBeenCalled();
+  } finally {
+    for (const name of ['node:child_process', '../../lib/proc-read.mjs', '../fix-loop-ledger.mjs', '../stand-down.mjs']) vi.doUnmock(name);
+    vi.restoreAllMocks(); vi.resetModules();
+  }
+});

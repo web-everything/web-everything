@@ -32,6 +32,17 @@ it('keeps every scanned source repo-explicit or specifically allowlisted', () =>
   expect(violations).toEqual([]);
 });
 
+it.runIf(!scope || scope.has('scripts/conveyor/head-commit-date.mjs'))('head-date-requires-no-repo-exemption', () => {
+  const file = 'scripts/conveyor/head-commit-date.mjs';
+  const entries = JSON.parse(readScanned('scripts/lib/we-only-checks.json'));
+  expect(entries.filter(entry => entry.file === file)).toEqual([]);
+  expect(scanMultiRepo(sources.get(file))).toEqual([]);
+  for (const other of ['scripts/conveyor/stand-down.mjs', 'scripts/conveyor/pr-comments-complete.mjs',
+    'scripts/operations/pr-sweep-io.mjs', 'scripts/conveyor/stand-down-answer.mjs', 'scripts/conveyor/pr-stall-sweep.mjs']) {
+    expect(entries.some(entry => entry.file === other), other).toBe(false);
+  }
+});
+
 it('is included in test:unit without adding a standards gate', () => {
   // xaipsbs — test:unit runs through the heavy-admission wrapper; the command it wraps is still plain `vitest run`.
   expect(JSON.parse(read('package.json')).scripts['test:unit']).toBe('node scripts/readiness/heavy-admission.mjs run -- vitest run');
