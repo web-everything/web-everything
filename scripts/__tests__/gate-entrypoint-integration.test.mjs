@@ -145,9 +145,9 @@ if (a[0] === 'pr' && a[1] === 'view') {
   // requested field in one reply, so the shim now ACCUMULATES matching fields into one response object instead
   // of returning the first match alone, matching real gh for any field combination a caller asks for.
   const resp = {};
-  // Heavy hydration pins the page identity; preserve the listed head here so
-  // _headRefOid still models a later push at the existing merge revalidation read.
-  if (fieldList.includes('baseRefOid')) {
+  // Heavy hydration requests updatedAt and pins the page identity. Fresh merge
+  // revalidation also requests baseRefOid, but must receive the later live head.
+  if (fieldList.includes('updatedAt')) {
     const listed = listedRows().find(p => p.number === pr.number);
     for (const key of fieldList) if (Object.hasOwn(listed, key)) resp[key] = listed[key];
     out(resp);

@@ -5,6 +5,7 @@ import { runInProcess } from './fixtures/merge-ai-prs-cli-harness.mjs';
 import { daemonAppEnv } from './fixtures/daemon-app-env.mjs';
 import { createPrestageWorld } from './fixtures/merge-ai-prs-prestage-world.mjs';
 import { prestagePorts } from './fixtures/merge-ai-prs-fake-ports.mjs';
+import { openPrPageFixture } from './fixtures/open-pr-page-fixture.mjs';
 
 vi.mock('node:child_process', async () => (await import('./fixtures/merge-ai-prs-cli-harness.mjs')).childProcessMock);
 const fixture = await vi.hoisted(async () => {
@@ -99,6 +100,7 @@ afterAll(() => rmSync(fixture.root, { recursive: true, force: true }));
 async function drain({ response = pages(), rows = history, seedOuter = false, body = '', outerVersion = 'v1', cachedBody = '', prOverrides = {} } = {}) {
   const calls = [];
   const pr = { number: 1, title: 'fixture', body, headRefName: 'lane/fixture', headRefOid: HEAD,
+    updatedAt: '2026-11-27T21:00:00Z',
     baseRefName: 'main', baseRefOid: BASE, isDraft: true, labels: [{ name: 'ready-to-merge' }], files: [], statusCheckRollup: [], ...prOverrides };
   const seeded = new Set();
   if (seedOuter) {
@@ -119,10 +121,8 @@ async function drain({ response = pages(), rows = history, seedOuter = false, bo
     if (args[0] === 'pr' && args[1] === 'list') return { status: 0, stdout: JSON.stringify([pr]) };
     if (args[0] === 'pr' && args[1] === 'view') return { status: 0, stdout: JSON.stringify({ ...pr, commits: rows.slice(0, 100) }) };
     const query = args.find(a => a.startsWith('query=')) ?? '';
-    if (query.includes('pullRequests(') && !query.includes('repository(owner:"fixture",name:"repo")')) return { status: 0, stdout: JSON.stringify({ data: { repository: { pullRequests: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }) };
-    if (query.includes('pullRequests(')) return { status: 0, stdout: JSON.stringify({ data: { repository: { pullRequests: {
-      totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ ...pr, labels: { nodes: pr.labels }, commits: { nodes: [] } }],
-    } } } }) };
+    if (query.includes('pullRequests(')) return { status: 0, stdout: JSON.stringify(openPrPageFixture(
+      query.includes('repository(owner:"fixture",name:"repo")') ? [pr] : [], query)) };
     if (args.some(a => a.includes('/check-runs?'))) return { status: 0, stdout: JSON.stringify([{ total_count: 1, check_runs: [{ id: 1, name: 'test', head_sha: HEAD, status: 'completed', conclusion: 'success' }] }]) };
     if (args.some(a => a.includes('/status?'))) return { status: 0, stdout: JSON.stringify([{ total_count: 0, statuses: [] }]) };
     if (args[0] === 'api' && args[1] === 'graphql') {
@@ -275,9 +275,16 @@ it.each([
 });
 it('a drain listing without baseRefOid refuses authorship without calling GitHub or writing a cache', async () => {
   const result = await drain({ prOverrides: { baseRefOid: undefined } });
+  expect(result.cli.status, result.cli.stderr).toBe(0);
   expect(result.apiCalls).toEqual([]);
   expect(result.writes).toEqual([]);
-  expect(result.cli.stderr).toContain('invalid-expected-identity');
+  expect(result.calls.filter(a => a[0] === 'pr' && a[1] === 'view')).toEqual([]);
+  const report = JSON.parse(result.cli.stdout.trim().split('\n').at(-1));
+  expect(report.skipped).toEqual(expect.arrayContaining([
+    expect.objectContaining({ num: 1, reason: expect.stringContaining('heavy PR evidence row-invalid') }),
+  ]));
+  expect(result.reads).toHaveLength(2);
+  for (const read of result.reads) expect(read).toMatchObject({ cached: false, value: { degraded: true } });
   expectObservedClassification(result, false);
 });
 it('outer body-sensitive invalidation survives v2 identities', () => {
