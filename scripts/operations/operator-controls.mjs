@@ -68,8 +68,15 @@ export function planOperatorControl(name, read, input) {
     if (read.queueError || typeof read.inQueue !== 'boolean') throw new Error(`hold: queue state unreadable: ${read.queueError ?? 'missing membership'}; inspect the PR before retrying`);
     undo = 'a person removes the label in GitHub; PR-HOLD-RELEASE will provide a sanctioned release operation';
     if (read.state === 'MERGED') why = 'merged-before-hold';
-    else if (read.labels.includes(OPERATOR_HOLD_LABEL) && !read.labels.includes(READY_TO_MERGE_LABEL) && !read.inQueue) why = 'operator hold already standing and not queued';
-    else {
+    else if (read.labels.includes(OPERATOR_HOLD_LABEL) && !read.labels.includes(READY_TO_MERGE_LABEL) && !read.inQueue) {
+      const recorded = parseOperatorActions(read.comments).some(record => record.op === 'hold'
+        && record.repo === input.repo && record.pr === input.pr && record.details?.head === read.head
+        && record.actor === attribution.actor && record.channel === attribution.channel && record.reason === attribution.reason);
+      if (recorded) why = 'operator hold already standing and not queued';
+      // The label edit may have succeeded before the comment failed. Re-verify the standing
+      // hold in the sink and resume attribution without another label edit or dequeue.
+      else steps.push('verify the standing operator hold and queue absence; resume its missing attribution record');
+    } else {
       steps.push(`ensure ${OPERATOR_HOLD_LABEL}; add it and strip ${READY_TO_MERGE_LABEL}; re-read and verify both`);
       if (read.inQueue) steps.push('dequeueSentBack with reason operator hold; confirm isInMergeQueue=false');
     }

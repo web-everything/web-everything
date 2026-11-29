@@ -57,6 +57,27 @@ describe('operator controls', () => {
       expect(await duplicate(p)).toMatchObject({ action: 'noop' });
       expect(mutate).toHaveBeenCalledTimes(1);
     });
+    it(`${name}: retry reaches recorded state after the record lands but confirmation fails`, async () => {
+      const p = plan(name), records = [];
+      let state = structuredClone(contexts[name]);
+      const mutate = vi.fn(async () => {
+        if (name === 'hold') state.labels = ['hold:operator'];
+        else if (name === 'unpark') state.labels = [];
+        else if (name === 'retry-prepare') { state.holds = []; state.failures = []; }
+        else if (name === 'rearm') state.labels = ['review:pending'];
+        else if (name === 'refresh') { state.head = 'new'; state.containsMain = true; }
+        else if (name === 'clear-claim') state.claims = [];
+        else if (name === 'ci-heal-reset') state.awaitVerify[0].record.resumeFailures = 0;
+      });
+      const sink = createOperatorControlsSinks({ ...holdPorts(), readContext: () => state,
+        mutate, verify: () => true, readRecords: () => records,
+        writeRecord: record => { records.push(record); throw Error('record confirmation failed'); },
+      })['operator.control'];
+      await expect(sink(p)).rejects.toThrow('record confirmation failed');
+      expect(await sink(p)).toMatchObject({ action: 'noop', why: 'operator action key already recorded' });
+      expect(records).toEqual(p.records);
+      expect(mutate).toHaveBeenCalledOnce();
+    });
   }
   it('noop rows and specific refusals', () => {
     for (const [name, read] of Object.entries({ unpark: { labels: [] }, 'retry-prepare': { holds: [], failures: [] }, rearm: { labels: ['review:pending'] }, refresh: { state: 'CLOSED' }, 'clear-claim': { claims: [] } })) expect(planOperatorControl(name, read, args(name)).action).toBe('noop');
@@ -375,7 +396,7 @@ function holdFixture(options = {}) {
     if (argv[0] === 'label') { if (options.createFails) throw Error('create failed'); return ''; }
     if (argv[0] === 'pr' && argv[1] === 'edit') {
       if (options.editFails) throw Error('edit failed');
-      if (!options.editUnconfirmed) state.labels = [...state.labels.filter(l => l !== 'ready-to-merge'), 'hold:operator'];
+      if (!options.editUnconfirmed) state.labels = [...state.labels.filter(l => options.keepReady || l !== 'ready-to-merge'), 'hold:operator'];
       return '';
     }
     throw Error(`unexpected gh: ${argv}`);
@@ -416,14 +437,57 @@ describe('sticky operator hold control', () => {
     expect(f.calls).toHaveLength(2);
     expect(f.records).toHaveLength(1);
   });
-  it('preview and an already standing hold make zero writes', async () => {
+  it('preview makes zero writes and an unattributed standing hold resumes only its record', async () => {
     const f = holdFixture();
     await f.sink(planOperatorControl('hold', f.state, { ...input, preview: true }));
     expect(f.calls).toEqual([]);
     const held = holdFixture({ initial: { labels: ['hold:operator'] } });
-    expect(await held.run()).toMatchObject({ action: 'noop' });
+    expect(await held.run()).toMatchObject({ ok: true, status: 'held' });
     expect(held.calls).toEqual([]);
-    expect(held.writeRecord).not.toHaveBeenCalled();
+    expect(held.writeRecord).toHaveBeenCalledOnce();
+    expect(await held.run()).toMatchObject({ action: 'noop' });
+  });
+  it('refuses a partial label edit that adds hold but retains ready-to-merge without recording', async () => {
+    const f = holdFixture({ keepReady: true });
+    expect(await f.run()).toMatchObject({ ok: false, labelState: 'applied', reason: expect.stringMatching(/label edit failed or unconfirmed/) });
+    expect(f.state.labels).toEqual(expect.arrayContaining(['hold:operator', 'ready-to-merge']));
+    expect(f.writeRecord).not.toHaveBeenCalled();
+    expect(f.dequeue).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('retry after record failure reaches recorded hold without repeating mutations (queued=%s)', async inQueue => {
+    const options = { recordFails: true, initial: { inQueue } };
+    const f = holdFixture(options);
+    expect(await f.run()).toMatchObject({ ok: false, labelState: 'applied', reason: expect.stringMatching(/record.*label stands/) });
+    const mutations = f.calls.length, dequeues = f.dequeue.mock.calls.length;
+    options.recordFails = false;
+    expect(await f.run()).toMatchObject({ ok: true, status: 'held' });
+    expect(f.calls).toHaveLength(mutations);
+    expect(f.dequeue).toHaveBeenCalledTimes(dequeues);
+    expect(f.records).toHaveLength(1);
+    expect(parseOperatorActions(f.state.comments)).toEqual(f.records);
+    expect(await f.run()).toMatchObject({ action: 'noop' });
+  });
+  it.each(['untrusted', 'repo', 'pr', 'head', 'actor', 'channel', 'reason', 'op'])('resumes a standing hold when its existing record mismatches %s', async field => {
+    const record = structuredClone(plan('hold').record);
+    if (field === 'head') record.details.head = 'b'.repeat(40);
+    else if (field === 'pr') record.pr = 8;
+    else if (field === 'op') record.op = 'rearm';
+    else if (field !== 'untrusted') record[field] = 'other';
+    const f = holdFixture({ initial: { labels: ['hold:operator'], comments: [
+      { body: buildOperatorActionComment(record), author: { login: field === 'untrusted' ? 'stranger' : 'chalbert' } },
+    ] } });
+    expect(await f.run()).toMatchObject({ ok: true, status: 'held' });
+    expect(f.calls).toEqual([]);
+    expect(f.records).toHaveLength(1);
+    expect(await f.run()).toMatchObject({ action: 'noop' });
+  });
+  it('record-only recovery rechecks the head and refuses drift before writing', async () => {
+    const f = holdFixture({ initial: { labels: ['hold:operator'] }, onRead: state => {
+      if (f.readContext.mock.calls.length === 4) state.head = 'b'.repeat(40);
+    } });
+    expect(await f.run()).toMatchObject({ ok: false, labelState: 'applied', reason: expect.stringMatching(/head changed/) });
+    expect(f.writeRecord).not.toHaveBeenCalled();
+    expect(f.calls).toEqual([]);
   });
   it('dequeues a queued held PR and confirms before recording', async () => {
     const f = holdFixture({ initial: { inQueue: true } });

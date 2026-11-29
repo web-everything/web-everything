@@ -57,6 +57,13 @@ will provide a release operation. Dispatched sessions with raw `gh` can remove t
 code cannot prevent that, though review and health sessions already deny `gh` wholesale.
 A person's edits in GitHub are outside this rule. Placement reports `held`,
 `held-dequeued`, `merged-before-hold`, or not-ok with the observed label state; a fully
-held, unqueued PR without `ready-to-merge` is a zero-write noop. If queue confirmation,
-recording, or the per-PR lock fails, inspect the PR and lock before retrying; never assume
+held, unqueued PR without `ready-to-merge` is a zero-write noop once a trusted hold
+record matches the PR, head, actor, channel and reason. If that record is missing,
+retrying verifies the standing label and queue absence and writes only attribution.
+If queue confirmation, recording, or the per-PR lock fails, inspect the PR and lock before retrying; never assume
 that a failed command means the hold label was not applied.
+
+When reviewing control changes, require a named negative test for each clause of a
+compound verification check. Exercise partial label edits independently of total edit
+failure, and retry after a record failure following a successful mutation, including
+when the record landed but its confirmation failed.

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDrainMergeStrategy } from '../../../lib/drain-merge-strategy.mjs';
 import { hasUnclearedReviewLabel } from '../../../lib/review-escalation.mjs';
+import { readDrainQueueSafety } from '../../../lib/drain-queue-safety.mjs';
 
 const HEAD = 'a'.repeat(40), PR = 7655, REPO = 'fixture/project';
 export default {
@@ -15,7 +16,7 @@ export default {
   async run({ log = () => {} } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'operator-hold-soak-'));
     try {
-      const violations = [], calls = [], lines = [], removals = [];
+      const violations = [], calls = [], lines = [], removals = [], queueReads = [];
       let labels = ['review:accepted', 'hold:operator'], queued = false;
       const stored = { pending: [], followedUp: [] };
       const exec = (command, args) => {
@@ -25,7 +26,10 @@ export default {
         if (args[0] === 'pr' && args[1] === 'comment') { lines.push(args.at(-1)); return ''; }
         if (args[0] === 'api' && args[1] === 'graphql') {
           const query = args.find(a => a.startsWith('query=')) ?? '';
-          if (query.includes('isInMergeQueue')) return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: queued, headRefOid: HEAD } } } });
+          if (query.includes('isInMergeQueue')) {
+            queueReads.push(queued);
+            return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: queued, headRefOid: HEAD } } } });
+          }
           if (query.includes('mergeQueue(branch:')) return JSON.stringify({ data: { repository: { mergeQueue: { entries: {
             pageInfo: { hasNextPage: false }, nodes: queued ? [{ id: 'E', state: 'AWAITING_CHECKS', enqueuedAt: '2026-11-29T18:00:00Z', headCommit: null,
               pullRequest: { id: 'PR_FIXTURE', number: PR, headRefName: 'lane/fixture', headRefOid: HEAD } }] : [],
@@ -37,7 +41,8 @@ export default {
       const strategy = createDrainMergeStrategy({ exec, cwd: root, localSlug: REPO, isLocalRepo: () => true,
         env: { WE_RED_TEAM_GATE_SOURCE: 'both' }, now: () => Date.parse('2026-11-29T18:01:00Z'),
         resolved: { policy: { strategy: 'github-merge-queue' }, note: null },
-        queueSafety: { value: { dequeueOnSendBack: true, waitForRedTeamBeforeEnqueue: true, queueRebuildMax: 3 } },
+        // Empty preference layers exercise the production standard defaults without host settings.
+        queueSafety: readDrainQueueSafety({ env: {}, tool: {}, platform: {}, log: line => lines.push(line) }),
         redTeamDeadline: { value: { deadlineAction: 'hold' } },
         statePath: join(root, 'queue.json'), readFile: () => JSON.stringify(stored), writeFile: () => {},
         writeState: (_path, state) => Object.assign(stored, structuredClone(state)), withLock: fn => ({ ran: true, result: fn() }),
@@ -55,11 +60,11 @@ export default {
       labels = ['review:accepted', 'hold:operator', 'ready-to-merge']; queued = true;
       strategy.dequeueSendBacks([{ number: PR, labels }]);
       const dequeues = calls.filter(c => c.some(a => a.includes('dequeuePullRequest')));
-      if (dequeues.length !== 1 || queued) violations.push('queued pass did not dequeue and confirm exactly once');
+      if (dequeues.length !== 1 || queued || queueReads.at(-1) !== false) violations.push('queued pass did not dequeue and confirm exactly once');
       if (!lines.some(l => l.includes('Removed from the merge queue: state is hold:operator.'))) violations.push('dequeue reason did not identify operator hold');
       if (unsafe().length) violations.push('queued pass attempted enqueue or merge');
       if (removals.includes('hold:operator') || !labels.includes('hold:operator')) violations.push('operator hold was removed');
-      return { violations, calls, removals };
+      return { violations, calls, removals, lines, queued, queueReads, dequeues: dequeues.length };
     } finally { rmSync(root, { recursive: true, force: true }); }
   },
   judge: report => report.violations,

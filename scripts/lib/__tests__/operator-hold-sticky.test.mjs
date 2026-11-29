@@ -1,7 +1,38 @@
 // @vitest-environment node
 // @repo-scanning-test scope=files
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { hasUnclearedReviewLabel } from '../review-escalation.mjs';
+import { runReviewLabelCli, buildVerdictComment } from '../../review-set-label.mjs';
+
+it('accepting an operator-held PR preserves the hold', () => {
+  const head = 'a'.repeat(40), comments = [], output = [];
+  let labels = ['hold:operator', 'review:changes', 'other'];
+  const setLabels = vi.fn((_repo, _pr, { add, remove }) => {
+    labels = [...new Set([...labels.filter(label => !remove.includes(label)), add])];
+  });
+  const provider = {
+    readPrState: () => ({ state: 'OPEN', headRefOid: head, labels: [...labels], comments: [...comments], body: '' }),
+    readComments: () => [...comments], readLabels: () => [...labels], setLabels,
+    postComment: (_repo, _pr, body) => { comments.push({ body, author: { login: 'web-everything' } }); },
+  };
+  const stopped = new Error('fixture CLI exit');
+  let code;
+  const exit = vi.spyOn(process, 'exit').mockImplementation(value => { code = value; throw stopped; });
+  try {
+    runReviewLabelCli({ argv: ['7', '--repo=fixture/project', '--to=accepted'], defaultActor: 'test', usage: 'test', provider,
+      buildComment: buildVerdictComment, successResult: result => ({ ok: true, ...result }),
+      refusalResult: result => ({ ok: false, ...result }), emit: line => output.push(JSON.parse(line)),
+      appendLedgerVerdict: () => ({ ok: true }), readGrantScope: () => null,
+      fileApprovalPrevention: () => { throw Error('unexpected prevention filing'); }, findFiledApprovalPrevention: () => null,
+    });
+  } catch (error) { if (error !== stopped) throw error; }
+  finally { exit.mockRestore(); }
+  expect(code, JSON.stringify(output)).toBe(0);
+  expect(setLabels).toHaveBeenCalledOnce();
+  expect(labels).toEqual(['hold:operator', 'other', 'review:accepted']);
+  expect(comments.some(comment => comment.body.includes(`<!-- reviewed-sha: ${head} -->`))).toBe(true);
+  expect(hasUnclearedReviewLabel(labels)).toBe(true);
+});
 
 describe('operator hold merge refusal', () => {
   for (const objects of [false, true]) for (const allowPending of [false, true]) {
