@@ -54,7 +54,12 @@ const routePorts = {
     return prestagePorts.git(args, env);
   },
 };
-const prestageWorld = createPrestageWorld((argv, options) => runInProcess(argv, { ...options, ports: routePorts }));
+const prestageWorld = createPrestageWorld((argv, options) => runInProcess(argv, {
+  ...options, ports: routePorts,
+  // Keep recovery evidence reads observable independently of the per-pass obsolete-run
+  // sweep, which also lists merge_group runs and has its own dedicated tests.
+  env: { ...options.env, WE_MERGE_QUEUE_CANCEL_OBSOLETE_RUNS: 'off' },
+}));
 const world = (fn, options) => prestageWorld(fn, { slug: 'web-everything/web-everything', ...options });
 
 async function overlapWorld(fn) {
