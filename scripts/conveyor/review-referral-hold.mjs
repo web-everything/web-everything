@@ -686,8 +686,8 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
   if (hold.cause) return stay(`the verdict ledger cannot answer for this PR (${hold.cause})`);
   if (!Array.isArray(pr.comments)) return stay('the comment thread is unreadable; read the full thread before resuming');
   if ((pr.comments.length >= GH_LIST_COMMENT_CAP && pr.commentsComplete !== true) || pr.commentsComplete === false) return stay('the comment thread may be truncated; read the full thread before resuming');
-  // A clean advisory releases to its existing owner. One pre-escalation panel with no current advisory or
-  // recorded verdict may instead owe one advisory-only run; a second counted attempt keeps the pause.
+  // Only a clean current-head advisory releases to its existing owner. Retry accounting is diagnostic;
+  // missing or untrusted publication evidence never authorizes another review.
   const noFinding = why => {
     if (hold.kind !== 'same-head') return stay(why);
     // The newest advisory comment itself must carry exactly one outcome line, and it must be `accept`: parseAdvisories
@@ -722,7 +722,7 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
     if (!clean) {
       // Match the planner's advisoryHeadState predicates exactly: latest parsed coverage uses time/index;
       // headed vs headless marker notes and reviewed-sha use thread order. A lost pre-escalation verdict
-      // owes one advisory, while any published current advisory or conversion remains with its existing owner.
+      // is diagnosed separately, while a published current advisory or conversion retains its existing owner.
       let lastHeaded = -1;
       let lastHeadless = -1;
       trusted.forEach((c, i) => {
@@ -734,15 +734,14 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
       // the advisory never ran. Keep the pause until its publication evidence is reconciled.
       const unexplainedLabel = labels.find(label => label === 'advisory:accepted' || label === 'advisory:changes');
       if (human && unexplainedLabel && !latestAdvisory(trusted)) return stay(`${why}, and no clean advisory accept names the full live head; ${unexplainedLabel} has no trusted parsed advisory; label repair or operator inspection is required`);
-      const owed = human && readable && !labels.includes('review:accepted') && !labels.includes('review:changes')
+      const missingPublication = human && readable && !labels.includes('review:accepted') && !labels.includes('review:changes')
         && !advisoryCoversHead(latestAdvisory(trusted), head) && lastHeadless <= lastHeaded
         && parseReviewedSha(pr.comments) !== head && policy.onClean === 'resume';
-      if (!owed) return stay(`${why}, and no clean advisory accept names the full live head`);
+      if (!missingPublication) return stay(`${why}, and no clean advisory accept names the full live head`);
       if (hold.count !== 1 || hold.attemptsSinceWake !== 1) return stay(`${why}; ${Number.isInteger(hold.attemptsSinceWake)
         ? `head reviewed ${hold.attemptsSinceWake} time(s) and the PR still carries no advisory for it: the review's write-back fails`
         : 'the pause does not say how many review attempts ran on this head (ledger hold), so the review is not resumed'}`);
-      return { outcome: 'resume', head, findings: [], counts: {}, advisoryOwed: true,
-        why: `no referral finding and no trusted advisory or reviewed-sha names head ${head.slice(0, 9)}; a review:human head is eligible for one advisory run` };
+      return stay(`${why}, and no clean advisory accept names the full live head; a new push or explicit operator re-arm is required`);
     }
     if (policy.onClean !== 'resume') return stay(`no referral finding exists, but referralHoldAutoResolve.onClean=${policy.onClean} (source: ${source('onClean')}) keeps the pause`);
     return { outcome: 'resume', head, findings: [], counts: {},
