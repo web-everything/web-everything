@@ -5358,6 +5358,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       const data = JSON.parse(raw || '{}');
       if (!data || (!fields && data.number !== num)) return null;
+      // REVERT-7626 guard: gh returns at most 100 commits, so a list of 100+ cannot prove authorship of every commit; refuse (fail closed).
+      if (Array.isArray(data.commits) && data.commits.length >= 100) return null;
       // The nudge's partial response has no identity-bound evidence for state updates.
       if (fields) return data;
       const pruned = pruneStuckUnknown(stuckUnknownMarks, { prs: [{ ...data, repo: repo || localSlug, num }] });
@@ -5522,10 +5524,12 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     // process every pass (so the in-process `ctxReadCache`/`sweepReadCache` below start empty each time and
     // re-read every open PR's commits every 60s). Persist a successful read on disk keyed by (repo, PR, head SHA).
     const cached = readShaCache({ repo: shaCacheRepo(repo, localSlug), num, sha: headSha, kind: 'commits' });
-    if (Array.isArray(cached)) return { commits: cached, degraded: false };
+    // REVERT-7626 guard: 100+ commits may be truncated by gh, so authorship is unproven; report degraded (fail closed, never cached as complete).
+    if (Array.isArray(cached)) return { commits: cached, degraded: cached.length >= 100 };
     try {
       const { stdout } = await execFileP('gh', ['pr', 'view', String(num), ...repoFlag(repo), '--json', 'commits'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
       const commits = JSON.parse(stdout.trim() || '{}').commits || [];
+      if (commits.length >= 100) return { commits, degraded: true };
       writeShaCache({ repo: shaCacheRepo(repo, localSlug), num, sha: headSha, kind: 'commits', value: commits });
       return { commits, degraded: false };
     } catch { return { commits: [], degraded: true }; } // gh threw → degraded → re-fetch next pass
