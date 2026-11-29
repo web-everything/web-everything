@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { URL as NodeURL } from 'node:url';
 import { decideClearHumanGates, liveClearHumanGates, liveRedTeam as gateRedTeam } from '../clear-human-gates.mjs';
 import { liveRedTeam, evaluateEligibility } from '../../conveyor/delegated-clear-human.mjs';
 import { DECLARED_REQUIRED_STATUS_CHECKS } from '../required-status-checks.mjs';
 import { checkCanonicalAuditForOpen } from '../../operations/canonical-audit-gate.mjs';
 import { QUESTION_HASH } from '../../operations/codex-audit.mjs';
 import { createGhProvider } from '../review-label-provider.mjs';
+import { renderNetBasisLine, renderAdvisoryNote } from '../../operations/review-pr.mjs';
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-29T00:00:00Z')); });
 afterEach(() => { vi.useRealTimers(); });
@@ -23,6 +26,14 @@ const refused = (extra, reason) => {
   expect(result.ok).toBe(false);
   expect(result.missing.join('; ')).toMatch(reason);
 };
+function assertNonCompletedChecks(decide) {
+  for (const status of ['IN_PROGRESS', 'QUEUED']) {
+    for (const name of [required[0], 'CodeQL', 'extra']) {
+      const input = green({ rollup: [...rows.filter(row => row.name !== name), { name, status, conclusion: 'SUCCESS' }] });
+      expect(decide(input).ok, `${name}: ${status}`).toBe(false);
+    }
+  }
+}
 
 describe('clear-human exact-head five-gate decider', () => {
   it('admits all five gates', () => expect(decideClearHumanGates(green())).toEqual({ ok: true, missing: [] }));
@@ -60,14 +71,57 @@ describe('clear-human exact-head five-gate decider', () => {
     refused({ comments: [{ ...comment, author: { login: 'attacker' } }] }, /review/));
   it('refuses a newer malformed trusted advisory beside an older accept', () =>
     refused({ comments: [advisory(), { ...advisory(), body: '**Verdict:** accept\nNet basis: corrupt' }] }, /malformed.*advisory/));
-  it('refuses malformed trusted advisories at any age', () =>
-    refused({ comments: [{ ...advisory(), body: 'Net basis: corrupt' }, advisory()] }, /malformed.*advisory/));
+  it('an exact-head advisory remedies a malformed trusted advisory', () => {
+    const corrupt = { ...advisory(), body: 'Net basis: corrupt' };
+    refused({ comments: [corrupt] }, /malformed.*advisory/);
+    expect(decideClearHumanGates(green({ comments: [corrupt, advisory()] })).ok).toBe(true);
+  });
+  it.each([[base, head], [null, head], [base, null], [null, null]])('accepts or ignores producer basis shapes base=%s rev=%s', (base, rev) => {
+    const read = { repo, pr: 7, disposition: 'needs-human', netBasis: { base, rev }, netChangedFiles: [] };
+    const bodies = [
+      `**Verdict:** 🚦 human review required\n**Advisory outcome:** accept\n${renderNetBasisLine(read)}`,
+      renderAdvisoryNote({ read, verdict: { verdict: 'accept', findings: [], lensVerdicts: { correctness: 'accept', security: 'accept' } } }),
+    ];
+    for (const body of bodies) {
+      const note = { ...advisory(), body };
+      const result = decideClearHumanGates(green({ comments: [note] }));
+      expect(result.missing.join('; ')).not.toMatch(/malformed/);
+      if (base === null || rev === null) expect(result.ok).toBe(false);
+      expect(decideClearHumanGates(green({ comments: [note, advisory()] })).ok).toBe(true);
+    }
+  });
+  it.each(['ref-unresolved', 'diff-failed'])('ignores the producer degraded advisory basis: %s', degradedReason => {
+    const body = renderAdvisoryNote({ read: { repo, pr: 7, disposition: 'needs-human', degraded: true, degradedReason },
+      verdict: { verdict: 'accept', findings: [] } });
+    const note = { ...advisory(), body };
+    const result = decideClearHumanGates(green({ comments: [note] }));
+    expect(result.ok).toBe(false); expect(result.missing.join('; ')).not.toMatch(/malformed/);
+    expect(decideClearHumanGates(green({ comments: [note, advisory()] })).ok).toBe(true);
+    refused({ comments: [advisory(), note] }, /newest trusted advisory/);
+  });
   it('reads a blocking advisory at comment 101', () => refused({ labels: ['advisory:accepted'],
     comments: [advisory(), ...Array.from({ length: 99 }, () => ({ author: { login: 'attacker' }, body: 'noise' })), advisory(head, 'changes')] }, /review/));
   it.each([undefined, false, 'clear', { roundCapped: true }])('refuses red team %j', redTeamClear =>
     refused({ redTeamClear }, /red team.*record-red-team-ruling/));
   it.each(['PENDING', 'FAILURE', 'NEUTRAL', 'SKIPPED', ''])('requires SUCCESS for required and security rows: %s', conclusion => {
     for (const name of [required[0], 'CodeQL']) refused({ rollup: rows.map(r => r.name === name ? { ...r, conclusion } : r) }, /CI|security/);
+  });
+  it.each(['IN_PROGRESS', 'QUEUED'])('refuses non-completed checks despite SUCCESS: %s', status => {
+    for (const name of [required[0], 'CodeQL', 'extra']) {
+      refused({ rollup: [...rows.filter(row => row.name !== name), { name, status, conclusion: 'SUCCESS' }] }, /CI/);
+    }
+  });
+  it('the non-completed-check contract fails when the status guard is removed', async () => {
+    // A module held in memory only: never edit the working tree's admission guard.
+    const url = new NodeURL('../clear-human-gates.mjs', import.meta.url);
+    const source = readFileSync(url, 'utf8');
+    const guard = "(row.status !== undefined && row.status !== 'COMPLETED')";
+    expect(source.split(guard)).toHaveLength(2);
+    const mutant = source.replace(guard, 'false').replace(/from '(\.[^']+)'/g,
+      (_match, specifier) => `from '${new NodeURL(specifier, url).href}'`);
+    const module = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(mutant).toString('base64')}`);
+    assertNonCompletedChecks(decideClearHumanGates);
+    expect(() => assertNonCompletedChecks(module.decideClearHumanGates)).toThrow();
   });
   it.each([[], null, {}, Array.from({ length: 100 }, () => rows[0])])('refuses missing or truncated rollup %j', rollup => refused({ rollup }, /CI/));
   it.each([required[0], 'CodeQL'])('refuses missing check %s', name => refused({ rollup: rows.filter(r => r.name !== name) }, /CI|security/));

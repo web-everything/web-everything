@@ -20,6 +20,11 @@ const validChecks = value => Array.isArray(value) && value.length > 0 && value.e
   typeof name === 'string' && name.trim() === name && name.length > 0 && name.length <= 200 && !holdCheck.test(name) && !/[\x00-\x1f\x7f]/.test(name));
 // Evidence text never enters a refusal. Only bounded, inert check names are included.
 const safeName = value => String(value).replace(/[^a-zA-Z0-9 .:/()_-]/g, '?').slice(0, 100);
+// review-pr emits '?' for an unresolved endpoint. It is a legible unpinned
+// review, never an acceptance record and never corrupt evidence.
+const unpinnedBasis = body => /^Net basis: `(?:[a-f0-9]{40}|\?)\.\.(?:[a-f0-9]{40}|\?)`/im.test(body)
+  && /^Net basis: `[^`]*\?[^`]*`/im.test(body);
+const degradedBasis = body => /^⚠️ DEGRADED BASIS \(`[^`\r\n]+`\) — the net diff vs current main could not be resolved,/m.test(body);
 
 export function decideClearHumanGates({ repo, headSha, labels, comments, rollup, requiredChecks,
   securityChecks, codeScanning, redTeamClear, audit } = {}) {
@@ -38,9 +43,15 @@ export function decideClearHumanGates({ repo, headSha, labels, comments, rollup,
   if (!commentsValid) missing.push('review: comments unreadable');
   else {
     const trusted = trustedAdvisoryComments(comments);
-    if (trusted.some(comment => /^(?:\*\*Verdict:\*\*|Net basis:)/m.test(comment.body) && parseAdvisories([comment]).length !== 1))
+    // Include unparsable notes in chronology so a new bad note cannot expose an
+    // older accept. A fresh exact-head review supersedes the bad/unpinned note.
+    const newest = trusted.map((comment, index) => ({ comment, index, time: Date.parse(comment.createdAt) || 0 }))
+      .filter(({ comment }) => /^(?:\*\*Verdict:\*\*|Net basis:)/m.test(comment.body))
+      .sort((a, b) => b.time - a.time || b.index - a.index)[0];
+    const malformed = newest && parseAdvisories([newest.comment]).length !== 1;
+    if (malformed && !unpinnedBasis(newest.comment.body) && !degradedBasis(newest.comment.body))
       missing.push('review: malformed trusted advisory; dispatch an exact-head advisory review');
-    const advisory = latestAdvisory(trusted);
+    const advisory = malformed ? undefined : latestAdvisory(trusted);
     const advisoryAtHead = !!head && fullSha(advisory?.head) && advisory.head.toLowerCase() === head;
     // The shared parser's legacy fallback treats every non-changes verdict as accept.
     // Admission needs positive evidence instead; an outcome line, if present, owns the decision.

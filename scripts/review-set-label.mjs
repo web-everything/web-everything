@@ -7,7 +7,6 @@ import { referralSeatDisabled } from './operations/review-seat-policy.mjs';
 import { readReviewRunEvidence } from './conveyor/review-referral-hold.mjs';
 import { liveClearHumanGates } from './lib/clear-human-gates.mjs';
 import { withFileLock } from './lib/atomic-json-file.mjs';
-import { createFreshGh } from './lib/red-team-status-labels.mjs';
 import { resolveCoordinationRoot } from './operations/coordination-root.mjs';
 /**
  * review-set-label.mjs — swap a PR's review label, INVARIANT-2 guarded (#2470, increment 2 of 2). Also the
@@ -1171,9 +1170,9 @@ export function closeConfirmRunsAfterClearance({ repo, pr, headSha, ids, dir = r
 
 // Only the real gh-backed provider may trigger the live merge-gate refresh; an injected (test/fake) provider never does.
 const liveGhProviders = new WeakSet();
-const createLiveGhProvider = () => {
-  const p = createGhProvider({ exec: createFreshGh((args, opts) => execFileSyncThrottled('gh', args,
-    { ...opts, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' })) });
+export const createLiveGhProvider = () => {
+  const p = createGhProvider({ exec: (args, opts) => execFileSyncThrottled('gh', args,
+    { ...opts, encoding: 'utf8' }) });
   liveGhProviders.add(p); return p;
 };
 
@@ -1694,12 +1693,15 @@ export function runReviewLabelCli({
   }
 
   const afterDecision = () => {
+  let clearanceWritten = false;
   // R1035: there is no actor or configuration exemption. An injected forge still
   // uses the live gate unless the caller explicitly supplies its evidence reader.
   const assertClearHumanGates = ({ preview = false } = {}) => {
-    if (to !== 'clear-human') return;
+    // The successful label swap commits clearance. Follow-up records must finish
+    // even if its label event starts new checks or a later read would time out.
+    if (to !== 'clear-human' || clearanceWritten) return;
     let gates;
-    try { gates = readClearHumanGates({ repo, pr: Number(pr), headSha, cwd, provider }); }
+    try { gates = readClearHumanGates({ repo, pr: Number(pr), headSha, cwd }); }
     catch (error) { if (error instanceof ReviewLabelExit) throw error;
       if (error?.code === 'CLEAR_HUMAN_HEAD_CHANGED') fail('live head differs from --expect-head', 2);
       gates = { ok: false, missing: ['clear-human gates unreadable'] };
@@ -2291,6 +2293,7 @@ export function runReviewLabelCli({
     try {
       assertClearHumanGates();
       provider.setLabels(repo, pr, { add: decision.addLabel, remove: removals });
+      if (to === 'clear-human') clearanceWritten = true;
     } catch (e) { if (e instanceof ReviewLabelExit) throw e;
       fail(ghErr(e, 'gh pr edit failed'), 1);
     }
@@ -2412,16 +2415,14 @@ export function runReviewLabelCli({
   const refreshFn = refreshGate ?? (liveGhProviders.has(provider) ? refreshMergeGateAfterRestamp : null);
   const gateRefresh = to === 'restamp' && refreshFn
     ? refreshFn({ repo, pr, head: headSha, restampedAtMs: restampedAt }) : null;
-  assertClearHumanGates();
   signalFix({ repo, pr, label: decision.addLabel });
   // PR #5273: labels have no conditional write. A re-park that read before this clearance can land its
   // `review:human` after the swap. When the comment went last, read once more after it and undo only that park.
   // (Comment-first order needs no extra read: the swap's own fresh read already follows the comment.)
   // The re-park re-reads after its own write too, so at least one side sees the other.
-  if (to === 'clear-human' && acceptanceAlreadyLive) { assertClearHumanGates(); reassertClearance({ provider, repo, pr, headSha }); }
+  if (to === 'clear-human' && acceptanceAlreadyLive) reassertClearance({ provider, repo, pr, headSha });
   if (to === 'clear-human') {
     try {
-      assertClearHumanGates();
       const r = closeConfirmRuns({ repo, pr, headSha });
       if (r.closed.length || r.failed.length) process.stderr.write(`review-set-label: confirm runs abstained ${JSON.stringify(r.closed)} failed ${JSON.stringify(r.failed)}\n`);
     } catch (error) { if (error instanceof ReviewLabelExit) throw error; /* best effort: the clearance stands */ }
@@ -2433,10 +2434,8 @@ export function runReviewLabelCli({
   // guard just avoids the wasted call). Strictly AFTER the write-order loop above: the approval is already
   // durable by this line, so nothing below can ever cost it (see that function's own header).
   if (to === 'accepted' || to === 'clear-human') {
-    assertClearHumanGates();
     runApprovalPreventionFiling({
       to, repo, pr, headSha, commentBody, prComments, provider, fileApprovalPrevention, findFiledApprovalPrevention,
-      beforeWrite: to === 'clear-human' ? assertClearHumanGates : undefined,
     });
   }
 
@@ -2505,7 +2504,6 @@ export function runReviewLabelCli({
           } catch (e) { if (e instanceof ReviewLabelExit) throw e;
             process.stderr.write(`review-set-label: could not read PR #${pr}'s changed files (non-fatal, changedFiles stays null) — ${String(e?.message ?? e).split('\n')[0]}\n`);
           }
-          assertClearHumanGates();
           const logged = logTrialFn({
             provider: delegation.provider,
             model: delegation.model,

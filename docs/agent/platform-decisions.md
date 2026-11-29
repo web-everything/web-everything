@@ -4421,8 +4421,15 @@ advisory's `accept` with `advisory:accepted`, or a trusted reviewed-sha at this 
 Advisory acceptance must be explicit: one `Advisory outcome: accept` line, or, for a legacy note
 without an outcome line, the exact verdict `accept` or `✅ pass — no blocking findings`.
 Unknown or inconclusive legacy verdicts never imply acceptance; dispatch an exact-head advisory review.
-Malformed trusted advisory records refuse at any age. No env var, flag or actor disables any gate;
-the posting-identity check still applies.
+The newest trusted advisory-shaped record must be usable; a fresh exact-head advisory supersedes
+an older malformed note. Producer notes with an unresolved (`?`) endpoint or a degraded basis are
+unpinned evidence, never acceptance records. Dispatching an exact-head advisory repairs either case.
+No env var, flag or actor disables any gate; the posting-identity check still applies.
+
+The gate reads comments freshly through its own paginated, count-checked gh reader, independently
+of an injected label provider. Its bounded transport applies only to gate evidence reads. A successful
+label swap commits clearance: subsequent gate changes must not revoke the reported success or skip
+fix signaling, reassertion, confirm-run closure or owed prevention filing.
 
 `--dry-run` is valid only for clear-human and answers the precondition and gate question without
 running later carry checks or write sinks. Its only permitted data mutations are the same bounded
