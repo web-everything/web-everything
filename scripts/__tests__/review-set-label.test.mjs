@@ -49,7 +49,9 @@ import { parseClearerActorId, parseAuthorActorId, readAuthorActorStamps } from '
 import { REVIEW_LABELS, READY_TO_MERGE_LABEL } from '../lib/review-escalation.mjs';
 import { ADVISORY_LABELS, parseAdvisories } from '../lib/advisory-labels.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
-import { REARM_COMMENT_MARKER, countRearmComments } from '../conveyor/rearm-review.mjs';
+import { buildStandDownComment } from '../conveyor/stand-down.mjs';
+import { buildOperatorAnswer } from '../conveyor/stand-down-answer-core.mjs';
+import { noCodeOwedAuthorization, REARM_COMMENT_MARKER, countRearmComments } from '../conveyor/rearm-review.mjs';
 import { planOrphanFixRound, ORPHAN_GUARD_MARKER } from '../conveyor/orphan-fix-round.mjs';
 import { FIX_END_MARKER } from '../conveyor/fix-procedure.mjs';
 
@@ -3670,6 +3672,83 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
     const marker = { body: REARM_COMMENT_MARKER + buildRearmVerdictBinding(verdict),
       createdAt: verdict.createdAt, author: verdict.author };
     const options = { comments: [verdict], buildComment: () => REARM_COMMENT_MARKER };
+
+    it('R10 writer interleaving: two pinned rearm consumers that both validated before either swap', () => {
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(ledgerDir);
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-26T14:00:00Z'));
+      try {
+        for (const humanHeld of [false, true]) {
+          const head = 'a'.repeat(40);
+          let labels = ['review:changes', ...(humanHeld ? ['review:human'] : [])];
+          const trusted = (id, body) => ({ id, body, author: { login: 'web-everything' } });
+          const claim = id => trusted(id, `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${head}\``);
+          const comments = [verdict, claim('initial'), trusted('stop', buildStandDownComment({
+            reason: 'needs-judgment', detail: 'Is code owed?', head,
+          })), { id: 'answer', author: { login: 'chalbert' }, body: buildOperatorAnswer({
+            standDownId: 'stop', actor: 'chalbert', channel: 'fixture', reason: 'No code owed',
+            disposition: 'rearm-review', noCodeOwed: true, head,
+          }) }, claim('resume')];
+          const timeline = [], posted = [], exits = {};
+          let startedA = false;
+          const state = () => ({ labels: labels.map(name => ({ name })), comments: [...comments],
+            headRefOid: head, headRefName: 'lane/x', state: 'OPEN', isDraft: false, body: '' });
+          function consume(consumer) {
+            const provider = {
+              name: 'interleaving-fixture', currentRepo: () => 'o/n',
+              readPrState: () => { timeline.push(`${consumer}:read`); return state(); },
+              readComments: () => [...comments], readLabels: () => labels.map(name => ({ name })),
+              setLabels: (_repo, _pr, spec) => {
+                // B reached the actual mutation port, so its pre-swap validation has completed.
+                // Complete A before B applies its already-validated swap: no shared lock or CAS.
+                if (consumer === 'B' && !startedA) {
+                  startedA = true;
+                  timeline.push('B:validated');
+                  consume('A');
+                }
+                timeline.push(`${consumer}:swap`);
+                labels = [...new Set([...labels.filter(name => !spec.remove.includes(name)),
+                  ...(spec.add ? spec.add.split(',') : [])])];
+              },
+              postComment: (_repo, _pr, body) => {
+                timeline.push(`${consumer}:marker`);
+                posted.push(body);
+                comments.push(trusted(`marker-${consumer}`, body));
+              },
+            };
+            const realExit = process.exit;
+            process.exit = code => { const error = new Error('fixture exit'); error.exitCode = code; throw error; };
+            exits[consumer] = 0;
+            try {
+              runReviewLabelCliRaw({ defaultActor: 'test', usage: 'test', fixedTo: 'rearm',
+                buildComment: () => REARM_COMMENT_MARKER,
+                successResult: o => ({ ok: true, ...o }), refusalResult: ({ decision }) => ({ reason: decision.reason }),
+                emit: () => {}, provider, argv, rearmRetrySleep: () => { throw Error('unexpected retry'); },
+                appendLedgerVerdict: () => ({ ok: true }),
+              });
+            } catch (error) {
+              if (typeof error.exitCode !== 'number') throw error;
+              exits[consumer] = error.exitCode;
+            } finally { process.exit = realExit; }
+          }
+          consume('B');
+          expect(exits).toEqual({ B: 0, A: 0 });
+          expect(timeline.filter(event => /validated|swap|marker/.test(event))).toEqual([
+            'B:validated', 'A:swap', 'A:marker', 'B:swap', 'B:marker',
+          ]);
+          expect(posted).toEqual([marker.body, marker.body]); // Exactly TWO markers: accepted residual.
+          expect(labels).toEqual(humanHeld ? ['review:human'] : ['review:pending']);
+          expect(labels).not.toContain('review:changes');
+          expect(labels).not.toContain('review:accepted');
+          const third = liveLabels => noCodeOwedAuthorization({ comments, liveHead: head, labels: liveLabels, reviews: [] });
+          expect(third(labels)).toMatchObject({ allowed: false,
+            reason: expect.stringContaining('live review labels do not permit a no-code resume') });
+          // Restoring changes is a separate fixture: it reaches consumption instead of the labels guard.
+          expect(third([...labels, 'review:changes'])).toMatchObject({ allowed: false,
+            reason: expect.stringContaining('operator no-code resume already consumed') });
+        }
+      } finally { cwd.mockRestore(); vi.useRealTimers(); }
+    });
 
     it('rolls back the exact pre-swap labels after three HTTP 503 comment failures', () => {
       const labels = [REVIEW_LABELS.changes, READY_TO_MERGE_LABEL, REVIEW_LABELS.redteamAccepted, 'unrelated'];
