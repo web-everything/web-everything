@@ -18,10 +18,9 @@ Missing target probe scripts fail preflight even with `--gate=none`. Warn record
 failure and continues; enforce starts neither the builder nor its gate. The probe has
 its own transcript and final-message file, preserving the builder thread through repairs.
 
-Inject `ps` output in both the test process and detached CLI preloads. Keep PID identity
-fixtures stable across launcher and waiter processes; process-table permissions must not
-decide test outcomes. Resolve subprocess imports from `import.meta.url`, including inline
-Node programs, so a temporary runner cwd cannot change the module being exercised.
+Launcher suites require real `ps` access and must run outside the sandbox. Keep the
+default liveness check in detached CLI fixtures; do not mock process probes to make
+sandboxed runs pass. The detached metadata fixture may record a null `pidStart`.
 
 Successful preflight transports include one identified command completion and a terminal
 `turn.completed`. A failed probe uses command status `failed` and exit 1 inside a successful
