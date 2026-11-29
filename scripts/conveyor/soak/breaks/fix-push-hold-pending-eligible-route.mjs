@@ -1,4 +1,4 @@
-/** SHIP-WM-278 + FLOW-DMN-080 (re-cited from SHIP-WM-296, the size rule): E1-E5 are launch-only exemptions; staleBase remains separate. Four PRs (#7453, #7491, #7497, #7515) deadlocked because red-team:pending refused every repair push. */
+/** SHIP-WM-278 + FLOW-DMN-080 (re-cited from SHIP-WM-296, the size rule): E1-E6 are launch-only exemptions; staleBase remains separate. Four PRs (#7453, #7491, #7497, #7515) deadlocked because red-team:pending refused every repair push. */
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -36,6 +36,17 @@ const CASES = [
   ['mixed advisory-fix plus operatorSendBack stays held', { mode: 'advisory-fix',
     operatorSendBack: { verdictId: 'SB1', body: 'fix A4' }, labels: ['review:human'] },
     { labels: ['review:human', 'advisory:changes', 'red-team:pending'] }, 'red-team:pending'],
+  ['E6 block-ruled-referral launches through pending', { mode: 'block-ruled-referral',
+    blockRuledReferrals: [{}], labels: ['review:human', 'advisory:changes'] },
+    { labels: ['review:human', 'advisory:changes', 'red-team:pending'], mergeable: 'MERGEABLE', baseRefName: 'main' }, null],
+  ['E6 with review:accepted stays held', { mode: 'block-ruled-referral',
+    blockRuledReferrals: [{}], labels: ['review:human', 'advisory:changes'] },
+    { labels: ['review:human', 'advisory:changes', 'red-team:pending', 'review:accepted'],
+      mergeable: 'MERGEABLE', baseRefName: 'main' }, 'red-team:pending'],
+  ['E6 with advisory:accepted stays held', { mode: 'block-ruled-referral',
+    blockRuledReferrals: [{}], labels: ['review:human', 'advisory:changes'] },
+    { labels: ['review:human', 'advisory:changes', 'red-team:pending', 'advisory:accepted'],
+      mergeable: 'MERGEABLE', baseRefName: 'main' }, 'red-team:pending'],
 ];
 
 /** Hermetic E5 launch matrix, shared with the unit probe. No host evidence. */

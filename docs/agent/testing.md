@@ -690,7 +690,7 @@ The existing label provider provisions the known metadata and writes the mutuall
 `red-team:pending`, `red-team:clear`, and `red-team:blocked` labels. They describe scheduling
 and the recorded disposition on the live head, never grant clearance.
 `red-team:pending` blocks merge and never blocks a fix LAUNCH for the closed route set
-E1-E5, or for the separate pre-existing stale-base exception (`repair.staleBase`, unchanged);
+E1-E6, or for the separate pre-existing stale-base exception (`repair.staleBase`, unchanged);
 every other route stays held. E5 is a joined CI-plus-review repair with a valid `joinedInputs`
 object (non-null, non-array, lowercase 40-hex `head`, array `ciFailures`, nonempty array
 `reviewFindings`), no repair mode, conflict, MQ recovery or open operator send-back, and no
@@ -699,10 +699,27 @@ operatorSendBack). Its joined, planned and live heads must match; planned and li
 must carry `review:changes`; live labels must carry none of `review:accepted`,
 `red-team:blocked` or `merge-status:conflicting`; the live PR must be MERGEABLE on `main`.
 Presence of malformed `joinedInputs`, including explicit falsy values, refuses E5 without
-falling through to E3. Independent human and mechanical holds still apply. The exemption
+falling through to E3 or E6. Independent human and mechanical holds still apply. The exemption
 is evaluated at launch only and grants nothing at the merge gate or any push-side check.
-Concurrent red-team execution on the old head remains an accepted compute cost: landing
-requires a valid result on the new head.
+E6 is a block-ruled-referral repair: planned mode `block-ruled-referral` with a nonempty
+array `blockRuledReferrals`. Shared exclusions run first, as for E1-E5: live `red-team:blocked`,
+any other excluded mode, `takeover`, `staleBase`, `scopeBloat`, `restack`, `rulingNotAddressed`,
+`operatorSendBack` outside E4, or block-ruled referrals carried on any mode other than
+`block-ruled-referral`. Planned and live heads must be equal lowercase 40-hex. Presence of
+`joinedInputs`, even malformed or falsy, judges the row as E5 only, with no fallthrough to E6.
+E6 must carry no MQ recovery, no conflict and no open operator send-back. Live labels must
+include `review:human` or `review:changes` and none of `review:accepted`, `advisory:accepted`
+or `merge-status:conflicting`. The live PR must be MERGEABLE on `main`.
+E6 is evaluated at launch only and grants nothing at the merge gate or any push-side check;
+the human, mechanical, kill-file and fix-hold rules retain their existing authority.
+Concurrent red-team execution on the old head remains an accepted compute cost. Missing
+acceptance does not prove that no red team is running. Landing safety relies on head-bound
+red-team enforcement being enabled: `WE_REVIEW_RED_TEAM`, `WE_REVIEW_EXTRA_SEATS` and
+`WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE` must remain on. With that enforcement, an old-head
+result cannot admit a new head without its own result; the legacy kill-switch bypass is unchanged.
+E6 plus pending allows launch; acceptance, an excluded flag or unknown evidence refuses it.
+For `staleBase`, `pendingExemptRoute` returns false, while the separate, unchanged
+`readLivePushHold` stale-base exception still returns null through pending.
 The conveyor's existing
 label sweep removes stale head labels and repairs missed status writes. Re-arm removes merge
 readiness and stale status labels atomically; missing-only re-arm preserves readiness only

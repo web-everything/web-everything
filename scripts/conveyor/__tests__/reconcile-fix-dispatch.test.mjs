@@ -3405,6 +3405,234 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
     const E2L = ['review:changes', 'red-team:pending'];
     const CONF = { mergeable: 'CONFLICTING', baseRefName: 'main' };
 
+    describe('FIX-HOLD-REFERRAL-DEADLOCK E6', () => {
+      const repair = { mode: 'block-ruled-referral', blockRuledReferrals: [{}],
+        labels: ['review:human', 'advisory:changes'], headRefOid: H };
+      const labels = ['review:human', 'advisory:changes', 'status:sent-back-review', 'red-team:pending'];
+      const live = { state: 'OPEN', headRefOid: H, labels: labels.map(name => ({ name })),
+        mergeable: 'MERGEABLE', baseRefName: 'main' };
+      let root, externalCalls;
+      beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'e6-holds-'));
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+        vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [], tainted: [], sources: {} });
+        vi.spyOn(policyCascade, 'platformPreference').mockReturnValue({});
+        vi.spyOn(policyCascade, 'readPlatformPreferences').mockReturnValue({ prefs: {} });
+        vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((_policy, tool, options) => ({
+          ...policyCascade.resolveCascade({ ...options, tool, platform: {}, operatorOverride: {}, log: () => {} }),
+          layered: {},
+        }));
+        vi.spyOn(conflictWakes, 'readOverlayConflictWakes').mockReturnValue(new Map());
+        externalCalls = [
+          vi.spyOn(ghThrottle, 'execFileSyncThrottled').mockImplementation(() => { throw Error('unexpected external call'); }),
+          vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('unexpected gh call'); }),
+        ];
+      });
+      afterEach(() => {
+        try { for (const call of externalCalls) expect(call).not.toHaveBeenCalled(); }
+        finally {
+          vi.restoreAllMocks(); vi.useRealTimers();
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+      const withLabels = names => ({ ...live, labels: names.map(name => ({ name })) });
+      const readOptions = (view = live) => ({ hermetic: false, env: {},
+        killFile: join(root, 'fix-dispatch.kill'), stat: lstatSync, run: () => JSON.stringify(view) });
+      const read = (row = repair, view = live) => readLivePushHold({ repo: 'we', pr: 7493, repair: row }, readOptions(view));
+      const row = (extra = {}) => ({ kind: 'fix', prNumber: 7493, headRefName: 'lane/3438-fixture',
+        files: ['scripts/fixture.mjs'], ...repair, ...extra });
+      const run = (extra = {}, planned = row()) => runReconcileFixDispatch({
+        root, repo: 'we', dryRun: false, reconcile: () => ({ dispatch: [planned], refusals: [] }),
+        checkStaleness: FRESH, findItemFn: findItemStub, loadItems: () => [], pickFreeLanes: () => [4],
+        resolveProfile: () => ({ capabilities: { fix: true, ciHeal: true }, lanePoolRepo: root }),
+        fetchItemlessDiffPaths: () => ['scripts/fixture.mjs'], resolveFallbackScope: () => [], resolveCardScopeAtRef: () => [],
+        listBuildClaims: () => [], listFixClaims: () => [], netScope: null, prStack: null, prStackSettings: {}, writeStacks: null,
+        priorityShadow: null, landingBlockedState: null, notesDryRun: true, readMainRedPriorityRecord: () => null,
+        fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 }, loadLadder: () => [],
+        readPrComments: () => [], postQueueCapComment: () => ({ ok: true }), notifyQueueCapOperator: () => ({ ok: true }),
+        now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
+        tryResume: () => ({ resumed: false }), tryResumeRound: null,
+        readPushHold: context => readLivePushHold(context, readOptions()), ...extra,
+      });
+
+      it('E6 block-ruled-referral on review:human launches through pending, at admission and at the launch re-read (#7493 shape)', () => {
+        expect(read()).toEqual(null);
+        const dispatch = vi.fn(p => ({ sessionId: 'fixture-session', pr: p.pr }));
+        const readPushHold = vi.fn(context => readLivePushHold(context, readOptions()));
+        const result = run({ dispatch, readPushHold });
+        expect(result.refusals).toEqual([]);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(readPushHold).toHaveBeenCalledTimes(2);
+      });
+
+      const assertHeld = (planned = repair, view = live, expected = HELD) => {
+        expect(read(planned, view)).toEqual(expected);
+        const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+        const result = run({ dispatch, tryResume, tryResumeRound,
+          // This matrix exercises already-planned, deliberately mixed repair contexts. Restack is
+          // attached after planning; raw MQ hints are authenticated/removed before planning. Supply
+          // those fixture-owned fields at the admission seam, without changing the planner contract.
+          readPushHold: context => readLivePushHold({ ...context, repair: { ...context.repair, ...planned } },
+            readOptions(view)) }, row(planned));
+        expect(result.dispatched).toEqual([]);
+        expect(result.refusals).toEqual([expect.objectContaining({ pr: 7493, kind: 'push-hold',
+          why: expect.stringContaining(`${expected.code} (${expected.reason})`) })]);
+        for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+      };
+      const changesLive = withLabels(['review:changes', 'red-team:pending']);
+
+      it('E6 block-ruled-referral on review:changes launches through pending', () => {
+        const planned = { ...repair, labels: ['review:changes'] };
+        expect(read(planned, changesLive)).toEqual(null);
+        const dispatch = vi.fn(() => ({ sessionId: 'fixture-session' }));
+        const result = run({ dispatch, readPushHold: context => readLivePushHold(context, readOptions(changesLive)) }, row(planned));
+        expect(result.refusals).toEqual([]);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      });
+      it('E6 resume path carries mode, blockRuledReferrals and headRefOid into the resume hold read', () => {
+        const dispatch = vi.fn();
+        const tryResumeRound = vi.fn(() => ({ resumed: true, result: { sessionId: 'fixture-session' } }));
+        const readPushHold = vi.fn(context => readLivePushHold(context, readOptions()));
+        const result = run({ dispatch, tryResumeRound, readPushHold }, row({ attempts: 1 }));
+        expect(result.refusals).toEqual([]);
+        expect(tryResumeRound).toHaveBeenCalledTimes(1);
+        expect(readPushHold).toHaveBeenCalledTimes(2);
+        expect(readPushHold.mock.calls[1][0].repair).toMatchObject(repair);
+        expect(tryResumeRound.mock.calls[0][0]).toMatchObject(repair);
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+      it.each([false, true])(
+        'E6 review:accepted appearing between admission and launch refuses at the re-read (resume=%s)', resume => {
+          const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+          const readPushHold = vi.fn(context => readLivePushHold(context,
+            readOptions(readPushHold.mock.calls.length === 1 ? live : withLabels([...labels, 'review:accepted']))));
+          const result = run({ dispatch, tryResume, tryResumeRound: resume ? tryResumeRound : null, readPushHold },
+            row({ attempts: resume ? 1 : 0 }));
+          expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, HELD]);
+          expect(result.dispatched).toEqual([]);
+          expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold',
+            why: expect.stringContaining('hold-label (red-team:pending)') })]);
+          for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+        });
+      it('E6 resume refused when the inner re-read adds review:accepted: releases the claim with no spawn or cold start', () => {
+        const cwd = join(root, 'previous-fixer');
+        mkdirSync(cwd);
+        const sessionId = '33333333-3333-4333-8333-333333333333';
+        let claimed = false;
+        const acquireClaim = vi.fn(() => { expect(claimed).toBe(false); claimed = true; return { ok: true }; });
+        const releaseClaim = vi.fn(() => { expect(claimed).toBe(true); claimed = false; return { released: true }; });
+        const spawnAgent = vi.fn(), dispatch = vi.fn(), listAgentsAll = vi.fn(() => []);
+        const readPushHold = vi.fn(context => {
+          const inner = readPushHold.mock.calls.length === 3;
+          expect(claimed).toBe(inner);
+          return readLivePushHold(context, readOptions(inner ? withLabels([...labels, 'review:accepted']) : live));
+        });
+        const resume = vi.fn((planned, options) => tryResumeRoundFix(planned, {
+          ...options, scratchRoot: root, realpath: p => p, wrapFix: false,
+          fixSettings: { resumeAcrossRounds: 'on', strongerModelFromRound: 3 },
+          loadLadder: () => [], readCompletion: () => null, readHistoryInputs: () => null,
+          isolateSession: () => ({ hooks: { ok: true }, write: { ok: true } }), postNotice: () => {}, listAgentsAll,
+          readInputs: () => ({ prior: { sessionId, name: 'fix-7493', state: 'done', cwd },
+            job: { template: 'bg', respawnFlags: ['--model', 'sonnet'] }, transcript: true,
+            lane: { lane: 4, path: join(root, 'lane-4'), held: 'free', head: H, sessionHead: H },
+            base: { rebased: false } }),
+          resumeOptions: { claimOwner: 'fixture-owner', claimRoot: join(root, 'claims'), acquireClaim, releaseClaim,
+            spawnAgent, ensureSessionCwd: p => p, stop: vi.fn(), wait: vi.fn() },
+        }));
+        const result = run({ dispatch, readPushHold, tryResumeRound: resume }, row({ attempts: 1 }));
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
+        expect(resume.mock.results[0].value).toMatchObject({ resumed: false, refused: true, outcome: 'push-hold', hold: HELD });
+        expect(acquireClaim).toHaveBeenCalledTimes(1);
+        expect(releaseClaim).toHaveBeenCalledTimes(1);
+        expect(releaseClaim).toHaveBeenCalledWith({ repo: 'we', pr: 7493, kind: 'fix', owner: 'fixture-owner', lockRoot: join(root, 'claims') });
+        expect(claimed).toBe(false);
+        expect(result.dispatched).toEqual([]);
+        expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold',
+          why: expect.stringContaining('hold-label (red-team:pending)') })]);
+        for (const launch of [spawnAgent, dispatch, listAgentsAll]) expect(launch).not.toHaveBeenCalled();
+      });
+      it.each(['review:accepted', 'advisory:accepted', 'merge-status:conflicting'])(
+        'E6 with live %s is held', label => assertHeld(repair, withLabels([...labels, label])));
+      it.each([false, true])('E6 with live red-team:blocked is held (carried=%s)', carried => {
+        const names = ['red-team:blocked', ...labels];
+        assertHeld({ ...repair, labels: carried ? names : repair.labels }, withLabels(names),
+          carried ? HELD : { code: 'hold-label', reason: 'red-team:blocked' });
+      });
+      it.each(['CONFLICTING', 'UNKNOWN', undefined])('E6 with mergeable %s is held', mergeable =>
+        assertHeld(repair, { ...live, mergeable }));
+      it.each(['other', undefined])('E6 with base %s is held', baseRefName =>
+        assertHeld(repair, { ...live, baseRefName }));
+      it.each([undefined, 'b'.repeat(40)])('E6 with missing or moved live head %s is held', headRefOid =>
+        assertHeld(repair, { ...live, headRefOid }));
+      it.each([null, 'A'.repeat(40)])('E6 with null or uppercase planned head %s is held', headRefOid =>
+        assertHeld({ ...repair, headRefOid }));
+      it('E6 with neither review:human nor review:changes live is held', () =>
+        assertHeld(repair, withLabels(['red-team:pending'])));
+      it.each([[], {}, { length: 1 }, null, undefined, false, 'referral'])(
+        'E6 with empty or non-array blockRuledReferrals %j is held', blockRuledReferrals =>
+          assertHeld({ ...repair, blockRuledReferrals }, changesLive));
+      it('E6 with empty referrals and review:human without review:changes retains the human hold', () =>
+        assertHeld({ ...repair, blockRuledReferrals: [] }, live, { code: 'hold-label', reason: 'review:human' }));
+      it.each([{}, [], null, false, '', undefined])('E6 with joinedInputs present (%j) is held without fallthrough', joinedInputs =>
+        assertHeld({ ...repair, joinedInputs }, changesLive));
+      it.each(['takeover', 'scopeBloat', 'restack', 'rulingNotAddressed', 'operatorSendBack', 'mqFailureRecovery'])(
+        'E6 combined with %s is held', flag => assertHeld({ ...repair, [flag]: {} }, changesLive));
+      it('E6 combined with isConflict:true is held', () => assertHeld({ ...repair, isConflict: true }, changesLive));
+      it('E6 combined with openOperatorSendBacks:[{}] is held', () =>
+        assertHeld({ ...repair, openOperatorSendBacks: [{}] }, changesLive));
+      it('E6 with staleBase keeps the independent stale-base exception', () => {
+        const planned = { ...repair, staleBase: {} };
+        expect(pendingExemptRoute(planned, labels, live)).toBe(false);
+        expect(read(planned)).toEqual(null);
+      });
+      it('directed takeover row with blockRuledReferrals stays held', () =>
+        assertHeld({ ...repair, mode: 'takeover', takeover: {} }, changesLive));
+      it.each(['advisory-fix', undefined])('blockRuledReferrals on mode %s stays held', mode =>
+        assertHeld({ ...repair, mode, labels: ['review:changes', 'review:human'] },
+          withLabels(['review:changes', ...labels])));
+      it.each([false, true])('E6 preserves the outer held-mechanical exception (carried=%s)', carried => {
+        const names = ['review:human', 'review:changes', 'review:held-mechanical', 'red-team:pending'];
+        const planned = { ...repair, labels: carried ? names : repair.labels };
+        if (carried) expect(read(planned, withLabels(names))).toEqual(null);
+        else assertHeld(planned, withLabels(names), { code: 'hold-label', reason: 'review:held-mechanical' });
+      });
+      it('E6 carried mechanical hold without live review:changes stays held', () =>
+        assertHeld({ ...repair, labels: [...repair.labels, 'review:held-mechanical'] },
+          withLabels(['review:human', 'review:held-mechanical', 'red-team:pending']),
+          { code: 'hold-label', reason: 'review:held-mechanical' }));
+      it.each(['label', 'kill'])('E6 retains operator hold authority and permits retry after it is cleared (%s)', kind => {
+        const killFile = join(root, 'fix-dispatch.kill');
+        const heldLive = kind === 'label' ? withLabels([...labels, 'hold:fix']) : live;
+        if (kind === 'kill') writeFileSync(killFile, 'operator stop');
+        assertHeld(repair, heldLive, kind === 'label' ? { code: 'hold-label', reason: 'hold:fix' }
+          : { code: 'fix-dispatch-killed', reason: 'fix-dispatch.kill is present; operator must clear it before retrying' });
+        if (kind === 'kill') rmSync(killFile);
+        const dispatch = vi.fn(() => ({ sessionId: 'fixture-session' }));
+        const retry = run({ dispatch });
+        expect(retry.refusals).toEqual([]);
+        expect(retry.dispatched).toHaveLength(1);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      });
+      it.each([{ labels: null }, { labels: [{}] }, { state: 'UNKNOWN' }])(
+        'E6 incomplete live evidence %j fails closed', patch => assertHeld(repair, { ...live, ...patch },
+          { code: 'unreadable', reason: 'Incomplete PR labels/state evidence; restore evidence before retrying' }));
+      it.each(['timeout', 'malformed JSON'])(
+        'E6 %s fails closed at admission without resume or dispatch', kind => {
+          const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+          const result = run({ dispatch, tryResume, tryResumeRound, readPushHold: context => readLivePushHold(context, {
+            ...readOptions(), run: () => { if (kind === 'timeout') throw Error('fixture timeout'); return '{'; },
+          }) });
+          expect(result.dispatched).toEqual([]);
+          expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold',
+            why: expect.stringContaining('unreadable (Cannot read live labels/push authority; restore evidence before retrying)') })]);
+          for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+        });
+    });
+
     it('E1 advisory-fix launches through pending, at admission and at the launch re-read', () => {
       const labels = ['review:human', 'advisory:changes', 'red-team:pending'];
       expect(read(E1, labels)).toBeNull();
