@@ -1,5 +1,5 @@
 import { runGhSync } from '../gh-throttle.mjs';
-import { redTeamForHead, redTeamMarker, redTeamGateMarker, liveResultGateState } from '../red-team-gate.mjs';
+import { cappedMoveEligible, redTeamForHead, redTeamMarker, redTeamGateMarker, liveResultGateState } from '../red-team-gate.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
 import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
 import { withFileLock, writeJsonAtomic } from '../atomic-json-file.mjs';
@@ -3325,6 +3325,30 @@ describe('fresh full review after a capped head move', () => {
     expect(existsSync(join(redTeamStatusDir(f.env), 'capped-move'))).toBe(false);
     f.tick(); expect(f.options.dispatch).toHaveBeenCalledTimes(1);
     expect(JSON.parse(readFileSync(f.ledger, 'utf8')).heads).toHaveLength(1);
+  }));
+  it('a cap superseded by an authenticated grant and send-back retains the blocked hold without a ledger claim', () => withCapped(f => {
+    f.raw.comments.push({ author: { login: 'chalbert' }, createdAt: '2026-11-29T10:01:00.000Z',
+      body: buildRoundExtensionComment({ repo, pr: cappedPr, by: 1, actor: 'chalbert', channel: 'fixture',
+        reason: 'another repair round', at: '2026-11-29T10:01:00.000Z' }) },
+    { author: { login: 'web-everything' }, createdAt: '2026-11-29T10:02:00.000Z',
+      body: redTeamGateMarker(cappedPr, cappedR, 'sent-back') });
+    const state = liveResultGateState(f.raw.comments, cappedPr, cappedR, repo);
+    expect(state.outcomes.has('round-cap')).toBe(true);
+    expect(state).toMatchObject({ sendBackOutcome: 'sent-back', reopened: false });
+    expect(cappedMoveEligible({ comments: f.raw.comments, pr: cappedPr, head: cappedH, repo })).toBe(false);
+    expectCappedHeld(f);
+    expect(existsSync(f.ledger)).toBe(false);
+  }));
+  it('a subsequent operator-block retains the blocked hold without a ledger claim', () => withCapped(f => {
+    const resultId = liveResultGateState(f.raw.comments, cappedPr, cappedR, repo).resultId;
+    f.raw.comments.push({ author: { login: 'chalbert' }, createdAt: '2026-11-29T10:01:00.000Z',
+      body: `${redTeamGateMarker(cappedPr, cappedR, 'operator-block', resultId)}\n- 1 confirmed break(s) sent back to the fixer (#1).` });
+    const state = liveResultGateState(f.raw.comments, cappedPr, cappedR, repo);
+    expect(state).toMatchObject({ sendBackOutcome: 'round-cap', reopened: false });
+    expect(state.outcomes.has('operator-block')).toBe(true);
+    expect(cappedMoveEligible({ comments: f.raw.comments, pr: cappedPr, head: cappedH, repo })).toBe(false);
+    expectCappedHeld(f);
+    expect(existsSync(f.ledger)).toBe(false);
   }));
   it.each(['card-queued', 'sent-back', 'untrusted cap', 'reopened', 'live result', 'review:changes', 'review:human',
     'review:pending', 'red-team:pending', 'malformed label', 'review-status:unknown', 'formal hold', 'malformed reviews', 'unreadable reviews', 'disabled', 'later verdict', 'stranded numbering'])

@@ -2,6 +2,13 @@
 
 When a PR's newest trusted red-team result was parked at the round cap on another head, and the live head has no result, the already-reviewed-head recovery may dispatch exactly one full review on the live head despite `red-team:blocked`. The dispatch is claimed atomically per (PR, head) before it starts. The review job binds every carry and the model run to that pinned head, and refuses before any of them if the head has moved. That run's own result alone decides the live head; no verdict, result or ruling is carried.
 
+The ancestor's effective send-back outcome must still be `round-cap`, with no
+unconsumed authenticated round grant and no `operator-block` outcome for that
+result. A historical cap superseded by a grant and send-back cannot authorize
+the dispatch. Either a superseding send-back or an operator block preserves the
+hold for operator inspection, without claiming the ledger or publishing a clear
+result. Each refusal has a hermetic regression in the on-skip planner tests.
+
 The canonical ledger lives under the red-team-status directory in `capped-move/`.
 Unknown fields, invalid dates, duplicate heads, read errors other than ENOENT,
 busy claims and failed writes hold the PR and escalate for operator inspection.

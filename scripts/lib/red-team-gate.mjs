@@ -605,7 +605,8 @@ export function cappedMoveEligible({ comments, pr, head, repo, standingRuling = 
   const rev = latestRedTeamResultRev(comments, pr);
   if (!rev || rev === head || liveResultGateState(comments, pr, head, repo, standingRuling).result) return false;
   const state = liveResultGateState(comments, pr, rev, repo, standingRuling);
-  return state.outcomes.has('round-cap') && state.reopened === false;
+  return state.sendBackOutcome === GATE_OUTCOMES.ROUND_CAP && state.reopened === false
+    && !state.outcomes.has('operator-block');
 }
 
 /** The newest trusted red-team result for this PR and head among the records, or null. PURE. */
