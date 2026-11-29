@@ -195,8 +195,12 @@ describe('R12 later operator dispositions revoke the no-code resume', () => {
       '--channel=fixture', '--reason=Close as superseded', '--disposition=close-superseded', '--preview'], {
       gh: args => {
         calls.push(args);
-        expect(args).toEqual(['pr', 'view', '7567', '--repo=fixture/example', '--json', 'comments,labels,commits,headRefOid']);
-        return JSON.stringify({ comments, headRefOid: HEAD, labels: [{ name: 'review:changes' }], commits: [] });
+        // Main's exact-head reader removed commits from this snapshot; support both checkout versions.
+        const fields = args[5];
+        expect(['comments,labels,commits,headRefOid', 'comments,labels,headRefOid']).toContain(fields);
+        expect(args).toEqual(['pr', 'view', '7567', '--repo=fixture/example', '--json', fields]);
+        const snapshot = { comments, headRefOid: HEAD, labels: [{ name: 'review:changes' }], commits: [] };
+        return JSON.stringify(Object.fromEntries(fields.split(',').map(field => [field, snapshot[field]])));
       },
     }));
     expect(calls).toHaveLength(1);
