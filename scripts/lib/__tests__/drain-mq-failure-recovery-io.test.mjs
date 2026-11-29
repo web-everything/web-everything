@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDrainMqFailureRecoveryIo, routeMqFailureOnHold } from '../drain-mq-failure-recovery-io.mjs';
+import { createDrainMqFailureRecoveryIo, routeMqFailureOnHold, createMqFailureRouteQueue } from '../drain-mq-failure-recovery-io.mjs';
 import { createMqFailureLedger } from '../mq-failure-ledger.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
 import { admitMqFailureRoute } from '../../conveyor/mq-failure-intake.mjs';
@@ -33,8 +33,8 @@ function fixture(mode = 'real', jobLog = failureLog) {
       timelineItems: { nodes: events, pageInfo: { hasPreviousPage: mode === 'incomplete timeline' } },
     } } } });
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: mode === 'stale head' ? 'd'.repeat(40) : identity.head,
-      mergeStateStatus: mode === 'conflict' ? 'DIRTY' : 'CLEAN', baseRefName: 'main',
-      labels: mode === 'unknown labels' ? null : [] });
+      mergeStateStatus: mode === 'conflict' ? 'DIRTY' : 'CLEAN', baseRefName: 'main', state: 'OPEN', isDraft: false,
+      labels: mode === 'unknown labels' ? null : [{ name: 'ready-to-merge' }] });
     const endpoint = args.find(arg => arg.startsWith(`repos/${identity.repo}/`));
     if (args[0] === 'pr' && args[1] === 'comment') { expect(typeof options.input).toBe('string'); return ''; }
     if (args.includes('POST')) {
@@ -66,7 +66,7 @@ function fixture(mode = 'real', jobLog = failureLog) {
   });
   const io = createDrainMqFailureRecoveryIo({ exec, ledger });
   const log = vi.fn();
-  const options = { ...identity, guard, dryRun: false, log, io };
+  const options = { ...identity, guard, dryRun: false, authorize: () => true, log, io };
   return { options, exec, log, writes: () => exec.mock.calls.filter(([, args]) => args.includes('POST') || (args[0] === 'pr' && args[1] === 'comment')) };
 }
 
@@ -211,5 +211,133 @@ describe('drain production ancestry proof', () => {
       const f = fixture(mode);
       expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false });
       expect(f.writes()).toEqual([]);
+    });
+});
+
+
+describe('route authorization and publication boundary', () => {
+  function tracked() {
+    const f = fixture();
+    const order = [];
+    const active = f.options.io.forRoute();
+    const claim = vi.spyOn(active.ledger, 'claim');
+    const mutable = { state: 'OPEN', isDraft: false, baseRefName: 'main' };
+    let blocked = false;
+    const io = { ...active, forRoute: undefined,
+      readPr: async args => { order.push('readPr'); return { ...await active.readPr(args), ...mutable }; },
+      readLabels: async args => { order.push('readLabels'); const labels = await active.readLabels(args);
+        return blocked ? { ...labels, labels: [...labels.labels, 'review:human'] } : labels; },
+      postComment: args => { order.push('comment'); return active.postComment(args); },
+      addLabel: args => { order.push('label'); return active.addLabel(args); },
+    };
+    return { ...f, claim, order, mutable, block: () => { blocked = true; },
+      options: { ...f.options, io, authorize: () => { order.push('authorize'); return true; } } };
+  }
+  it.each([undefined, null, true, 'yes'])('missing or non-function authorize declines before any read: %j', async authorize => {
+    const f = tracked();
+    expect(await routeMqFailureOnHold({ ...f.options, authorize })).toMatchObject({ routed: false });
+    expect(f.exec).not.toHaveBeenCalled(); expect(f.claim).not.toHaveBeenCalled();
+  });
+  it.each([0, 1, 2].flatMap(stage => ['throws', 'false', 'undefined', 'truthy'].map(mode => [stage, mode])))(
+    'authorize refuses at A0/W1/W2 stage %i with %s', async (stage, mode) => {
+      const f = tracked(); let calls = 0;
+      const authorize = () => {
+        if (calls++ !== stage) return true;
+        if (mode === 'throws') throw Error('authorization unavailable');
+        return mode === 'false' ? false : mode === 'truthy' ? 1 : undefined;
+      };
+      expect(await routeMqFailureOnHold({ ...f.options, authorize })).toMatchObject({ routed: false });
+      expect(calls).toBe(stage + 1);
+      expect(f.claim).toHaveBeenCalledTimes(stage === 0 ? 0 : 1);
+      expect(f.writes()).toHaveLength(stage === 2 ? 1 : 0);
+      if (stage === 0) expect(f.exec).not.toHaveBeenCalled();
+    });
+  it('blocking label added during authorization prevents the comment', async () => {
+    const f = tracked(); let calls = 0;
+    const authorize = () => { if (++calls === 2) f.block(); return true; };
+    expect(await routeMqFailureOnHold({ ...f.options, authorize })).toMatchObject({ routed: false });
+    expect(f.claim).toHaveBeenCalledTimes(1); expect(f.writes()).toHaveLength(0);
+  });
+  it('final live checks immediately precede each write', async () => {
+    const f = tracked();
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
+    for (const write of ['comment', 'label']) {
+      const at = f.order.indexOf(write);
+      expect(f.order.slice(at - 3, at + 1)).toEqual(['authorize', 'readPr', 'readLabels', write]);
+    }
+  });
+  it.each([1, 2].flatMap(stage => [{ state: 'CLOSED' }, { isDraft: true }, { baseRefName: 'release' }].map(mutation => [stage, mutation])))(
+    'closed draft or retargeted PR refuses write %i: %j', async (stage, mutation) => {
+      const f = tracked(); let calls = 0;
+      const authorize = () => { if (calls++ === stage) Object.assign(f.mutable, mutation); return true; };
+      expect(await routeMqFailureOnHold({ ...f.options, authorize })).toMatchObject({ routed: false });
+      expect(f.writes()).toHaveLength(stage - 1);
+    });
+  it('route request timeouts preserve the 60 second timeline and 30 second default', async () => {
+    const f = fixture();
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
+    for (const [, args, opts] of f.exec.mock.calls) {
+      expect(opts.timeout).toBe(args.includes('graphql') ? 60_000 : 30_000);
+      expect(opts.throttle.maxAttempts).toBe(1);
+    }
+  });
+});
+
+describe('pass-local MQ route FIFO', () => {
+  const offer = (overrides = {}) => ({ ...identity, guard: { ...guard, cause: 'head-failed', routeOffered: true },
+    dryRun: false, authorize: () => true, ...overrides });
+  function queue(result = () => ({ routed: true })) {
+    const events = []; let active = 0;
+    const route = vi.fn(async input => {
+      expect(++active).toBe(1); events.push(`start:${input.repo}#${input.pr}@${input.head}`);
+      try { return await result(input); }
+      finally { events.push(`end:${input.repo}#${input.pr}@${input.head}`); active--; }
+    });
+    const log = vi.fn();
+    return { route, log, events, q: createMqFailureRouteQueue({ route, cap: 3, log }) };
+  }
+  it('overflow is dropped at beginPass and runs only when re-offered', async () => {
+    const f = queue(); const offers = [1, 2, 3, 4].map(pr => offer({ pr }));
+    f.q.beginPass(); offers.forEach(o => expect(f.q.add(o)).toBe(true)); await f.q.complete();
+    expect(f.route.mock.calls.map(([o]) => o.pr)).toEqual([1, 2, 3]);
+    expect(f.log.mock.calls.filter(([s]) => /overflow/.test(s))).toHaveLength(1);
+    f.q.beginPass(); offers.forEach(o => f.q.add(o)); await f.q.complete();
+    expect(f.route.mock.calls.map(([o]) => o.pr)).toEqual([1, 2, 3, 4]);
+    f.q.beginPass(); offers.forEach(o => f.q.add(o)); await f.q.complete(); expect(f.route).toHaveBeenCalledTimes(4);
+    expect(f.events.map(s => s.split(':')[0])).toEqual(['start', 'end', 'start', 'end', 'start', 'end', 'start', 'end']);
+  });
+  it('repeated offers in one pass run once', async () => {
+    const f = queue(); expect(f.q.add(offer())).toBe(true); expect(f.q.add(offer())).toBe(false);
+    await f.q.complete(); expect(f.route).toHaveBeenCalledTimes(1);
+  });
+  it('a changed head is a new attempt', async () => {
+    const f = queue(); f.q.add(offer()); await f.q.complete(); f.q.beginPass();
+    f.q.add(offer({ head: 'd'.repeat(40) })); await f.q.complete(); expect(f.route).toHaveBeenCalledTimes(2);
+  });
+  it('the same PR number in two repositories is two attempts', async () => {
+    const f = queue(); f.q.add(offer()); f.q.add(offer({ repo: 'acme/other' })); await f.q.complete();
+    expect(f.route).toHaveBeenCalledTimes(2);
+  });
+  it('a throwing route is logged, counted as attempted and does not stop the next', async () => {
+    const f = queue(o => { if (o.pr === 1) throw Error('unreadable'); return { routed: true }; });
+    [1, 2, 3].forEach(pr => f.q.add(offer({ pr })));
+    await expect(f.q.complete()).resolves.toBeUndefined(); expect(f.route).toHaveBeenCalledTimes(3);
+    expect(f.log).toHaveBeenCalledWith('mq-failure-recovery: #1 route threw; hold retained');
+    f.q.beginPass(); expect(f.q.add(offer({ pr: 1 }))).toBe(false); await f.q.complete(); expect(f.route).toHaveBeenCalledTimes(3);
+  });
+  it('a declined route is never retried in this process', async () => {
+    const f = queue(() => ({ routed: false })); f.q.add(offer()); await f.q.complete();
+    f.q.beginPass(); expect(f.q.add(offer())).toBe(false); await f.q.complete(); expect(f.route).toHaveBeenCalledTimes(1);
+  });
+  it('add during complete is dropped', async () => {
+    let release; const f = queue(() => new Promise(resolve => { release = resolve; }));
+    f.q.add(offer()); const done = f.q.complete();
+    expect(f.q.add(offer({ pr: 43 }))).toBe(false); await f.q.complete();
+    release({ routed: true }); await done; expect(f.route).toHaveBeenCalledTimes(1);
+  });
+  it.each([{ dryRun: true }, { dryRun: undefined }, { guard: { ...guard, cause: 'unknown', routeOffered: true } },
+    { guard: { ...guard, cause: 'head-failed' } }, { authorize: null }, { head: null }])(
+    'queue ignores dry-run, unknown-cause and non-offered holds: %j', async overrides => {
+      const f = queue(); expect(f.q.add(offer(overrides))).toBe(false); await f.q.complete(); expect(f.route).not.toHaveBeenCalled();
     });
 });
