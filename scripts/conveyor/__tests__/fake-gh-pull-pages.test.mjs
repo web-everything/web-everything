@@ -66,9 +66,9 @@ describe('fake GitHub REST pull list used by supersede-watch', () => {
     const tick = () => runSupersedeWatch({ repo, now, settings: { hold: true, lookbackDays: 7 }, exec });
     expect(tick()).toEqual({ repo, holds: [], applied: [] });
     gh.fault({ verb: 'api', kind: '5xx', times: 1 });
-    // The watch reports the failed command's first line, before the child stderr/status.
+    // Keep the cause and status, without the failed command's argv.
     expect(tick()).toMatchObject({ blocked: true,
-      error: expect.stringContaining('Command failed: gh api graphql') });
+      error: 'gh failed (exit 1): HTTP 502: Bad Gateway' });
     expect(tick()).toEqual({ repo, holds: [], applied: [] });
   });
 
@@ -80,9 +80,9 @@ describe('fake GitHub REST pull list used by supersede-watch', () => {
       openPrPure(state, { head: 'fixture', now }).state = 'CLOSED';
       openPrPure(state, { head: 'fixture', now }).state = 'MERGED';
     });
-    const query = 'query($o:String!,$n:String!,$s:[PullRequestState!]!){repository(owner:$o,name:$n){pullRequests(states:$s){totalCount}}}';
+    const query = 'query($owner:String!,$name:String!,$s:[PullRequestState!]!){repository(owner:$owner,name:$name){pullRequests(states:$s){totalCount}}}';
     const count = (states, text = query) => JSON.parse(exec('gh', ['api', 'graphql',
-      '-f', `query=${text}`, '-f', 'o=web-everything', '-f', 'n=web-everything',
+      '-f', `query=${text}`, '-f', 'owner=web-everything', '-f', 'name=web-everything',
       ...states.flatMap(state => ['-f', `s[]=${state}`])], { encoding: 'utf8' }))
       .data.repository.pullRequests.totalCount;
     expect(count(['OPEN'])).toBe(1);
@@ -110,10 +110,15 @@ describe('fake GitHub REST pull list used by supersede-watch', () => {
       openPrPure(state, { head: 'fixture', now }).state = 'CLOSED';
       openPrPure(state, { head: 'fixture', now });
     });
-    const count = search => JSON.parse(exec('gh', ['api', 'graphql', '-f',
-      'query=query($q:String!){search(query:$q,type:ISSUE){issueCount}}', '-f', `q=${search}`], { encoding: 'utf8' }));
+    const count = (search, fields = ['owner=web-everything', 'name=web-everything']) => JSON.parse(exec('gh', ['api', 'graphql', '-f',
+      'query=query($q:String!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){id} search(query:$q,type:ISSUE){issueCount}}',
+      ...fields.flatMap(field => ['-f', field]), '-f', `q=${search}`], { encoding: 'utf8' }));
     expect(count(`repo:${repo} is:pr is:merged merged:>=${since}`).data.search.issueCount).toBe(1);
     expect(() => count(`repo:${repo} is:pr is:merged`)).toThrow(/unsupported merged inventory search/);
+    for (const fields of [[], ['owner=frontier-ui', 'name=frontierui'], ['owner=web-everything'],
+      ['owner=web-everything', 'name=web-everything', 'owner=frontier-ui']]) {
+      expect(() => count(`repo:${repo} is:pr is:merged merged:>=${since}`, fields)).toThrow(/unsupported merged inventory search/);
+    }
   });
 
   it('models search-index lag: the count drops lagging merges while the REST list keeps them', () => {
@@ -130,7 +135,8 @@ describe('fake GitHub REST pull list used by supersede-watch', () => {
     });
     const since = new Date(now - 86400000).toISOString();
     const indexed = JSON.parse(exec('gh', ['api', 'graphql', '-f',
-      'query=query($q:String!){search(query:$q,type:ISSUE){issueCount}}', '-f', `q=repo:${repo} is:pr is:merged merged:>=${since}`],
+      'query=query($q:String!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){id} search(query:$q,type:ISSUE){issueCount}}',
+      '-f', 'owner=web-everything', '-f', 'name=web-everything', '-f', `q=repo:${repo} is:pr is:merged merged:>=${since}`],
     { encoding: 'utf8' })).data.search.issueCount;
     expect(indexed).toBe(2);
     // The daemon's default merged reader trusts REST as the inventory and uses search only as a lower bound.

@@ -4,7 +4,7 @@
  *   real dispatch, no real timers): injected effects, so the tick/backoff/stop-condition decision is tested
  *   with fakes exactly like runner.mjs's own `runLoop` is.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as dispatchAbort from '../../../scripts/operations/dispatch-abort.mjs';
@@ -23,6 +23,7 @@ import {
   defaultTagDispatchStatus, withFixDispatchClaimRefresh, defaultReadNotesForRepo, runReconcileNotesAllRepos,
   buildAwaitVerifyStep, buildFixThrottle, buildDaemonExits, fixQueueLengthOf,
   resolveFixPassBudgets, formatPassPhaseTiming, createPassCallRecorder,
+  loadFixPassCursors, saveFixPassCursors,
 } from '../reconcile-fix-dispatch-daemon.mjs';
 import { CONSTELLATION_REPOS } from '../../../scripts/lib/constellation-repos.mjs';
 import { assertMainNotStale } from '../../../scripts/lib/main-staleness.mjs';
@@ -48,6 +49,228 @@ import * as resourceGate from '../../../scripts/lib/resource-gate.mjs';
 import * as unsupportedRepo from '../../../scripts/conveyor/unsupported-repo.mjs';
 import * as rulingStandDown from '../../../scripts/conveyor/ruling-resolved-stand-down.mjs';
 import { FIX_END_MARKER } from '../../../scripts/conveyor/fix-procedure.mjs';
+import * as reviewSettings from '../../../scripts/lib/review-settings.mjs';
+import * as fixBorrow from '../../../scripts/lib/fix-slot-borrow.mjs';
+import * as executorChains from '../../../scripts/lib/fix-executor-chain.mjs';
+import * as aiRouting from '../../../scripts/lib/ai-routing.mjs';
+import * as fixSafety from '../../../scripts/conveyor/repeated-finding-reset.mjs';
+import * as verdictSettings from '../../../scripts/conveyor/ci-heal-verdict-recheck.mjs';
+
+describe('supersede repository isolation and diagnostics', () => {
+  const we = 'web-everything/web-everything', fui = 'frontier-ui/frontierui';
+  const failures = [{ error: 'repository unreadable' }, { blocked: true }, { blocked: true, error: 'repository unreadable' }];
+  const quiet = () => ({ dispatched: [], refusals: [], dispatch: [], applied: [], rows: [], notes: [], prsByNumber: new Map() });
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'supersede-isolation-'));
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(reviewSettings, 'resolveReviewSettings').mockReturnValue({ rulingResolvesStandDown: false });
+    vi.spyOn(reviewSettings, 'resolveReviewSettingSource').mockReturnValue('fixture');
+    vi.spyOn(fixBorrow, 'resolveFixExecutorSetting').mockReturnValue({ value: 'claude', source: 'fixture' });
+    vi.spyOn(executorChains, 'resolveRepairExecutorChains').mockReturnValue({ fix: ['claude'], 'ci-heal': ['claude'] });
+    vi.spyOn(aiRouting, 'resolveAiRouting').mockReturnValue({ value: {} });
+    vi.spyOn(aiRouting, 'aiRoutingInputs').mockReturnValue({});
+    vi.spyOn(fixSafety, 'resolveFixSafety').mockReturnValue({ value: { alertAtRoundCap: false }, sources: { alertAtRoundCap: 'fixture' } });
+    vi.spyOn(verdictSettings, 'resolveCiHealVerdictSettings').mockReturnValue({ voidNeedsHumanWhenCiGreen: false });
+    vi.spyOn(recovery, 'resolveApplyBudgetMs').mockReturnValue(1000);
+    vi.spyOn(recovery, 'createFileApplyLedger').mockReturnValue({});
+    vi.spyOn(fixFacts, 'warmFixFacts').mockResolvedValue({});
+    vi.spyOn(heavyAdmission, 'resolveLiveQueueBaseline').mockReturnValue({ bypassed: 'fixture' });
+    vi.spyOn(resourceGate, 'createResourceFixThrottle').mockReturnValue(null);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const fixture = (failure, blockedRepo = fui) => {
+    // Keep realTick true so the actual orphan-guard fan-out runs. Every owner of external IO is injected.
+    const phases = {
+      fix: vi.spyOn(fixDispatch, 'runReconcileFixDispatch').mockImplementation(quiet),
+      ciHeal: vi.spyOn(ciHealDispatch, 'runReconcileCiHealDispatch').mockImplementation(async () => quiet()),
+      hungCi: vi.spyOn(recovery, 'sweepHungCiRecovery').mockImplementation(quiet),
+      mainRedRebase: vi.spyOn(recovery, 'sweepCiRedRecovery').mockImplementation(quiet),
+      missingRun: vi.spyOn(recovery, 'sweepMissingRunRecovery').mockImplementation(quiet),
+      promoteDraft: vi.spyOn(promoteDispatch, 'runReconcilePromoteDraftDispatch').mockImplementation(quiet),
+      rulingStandDown: vi.fn(quiet), notes: vi.fn(quiet),
+    };
+    const orphanRepos = [];
+    const supersedeTick = vi.fn(({ repo }) => ({ repo, holds: [], applied: [], ...(repo === blockedRepo ? failure : {}) }));
+    const stuck = vi.spyOn(stuckReclaim, 'runFixerStuckReclaimPass').mockResolvedValue({ rows: [] });
+    const options = {
+      repos: [we, fui], now: () => Date.parse('2026-11-28T12:00:00Z'),
+      fixSettings: { skipEmptySteps: false, standDownAutoProceed: false },
+      passBudgets: resolveFixPassBudgets({ env: {}, file: {} }), budgetRotation: {}, prCursors: {}, orphanSettled: new Map(),
+      reuseReconcilePlan: false, notesDryRun: true, notesTick: phases.notes, rulingStandDownTick: phases.rulingStandDown,
+      authGateOverride: () => ({ paused: false, reason: null }), awaitVerifyTick: vi.fn(quiet),
+      supersedeTick, orphanGuardTick: vi.fn(({ repos }) => {
+        orphanRepos.push(...Array.from(repos, repo => repo.slug));
+        return { rows: [] };
+      }), listBouncedPrs: vi.fn(() => []), log: vi.fn(),
+    };
+    const log = { error: vi.fn() };
+    const effects = buildCliDaemonEffects({ owner: 'fixture', log, handoffDir: root });
+    const tick = async () => {
+      const result = await runTickAllRepos(options);
+      effects.onTick(result);
+      return result;
+    };
+    return { options, phases, orphanRepos, supersedeTick, stuck, log, tick };
+  };
+
+  it.each(failures)('isolates blocked repos across phases and orphan guard: %j', async failure => {
+    // Exercise both sides: ruling stand-down only owns WE, while all other phases own both repos.
+    for (const blockedRepo of [we, fui]) {
+      const f = fixture(failure, blockedRepo);
+      const result = await f.tick();
+      const healthy = blockedRepo === we ? fui : we;
+      for (const [name, phase] of Object.entries(f.phases)) {
+        expect(phase.mock.calls.map(([options]) => options.repo), name).toEqual(name === 'rulingStandDown' && healthy !== we ? [] : [healthy]);
+        phase.mockClear();
+      }
+      expect(f.orphanRepos).toEqual([healthy]);
+      expect(f.options.orphanGuardTick).toHaveBeenCalledOnce();
+      expect(result.supersede.repos.map(r => r.repo)).toEqual([we, fui]);
+      expect(f.supersedeTick.mock.calls.map(([options]) => options.repo)).toEqual([we, fui]);
+      expect(f.log.error).toHaveBeenCalledWith(expect.stringContaining(`supersede-watch ${blockedRepo} — evidence unreadable; dispatch blocked`));
+    }
+  });
+
+  it('logs a reason for blocked without error', async () => {
+    const f = fixture({ blocked: true });
+    await f.tick();
+    expect(f.log.error).toHaveBeenCalledWith(`reconcile-fix-dispatch-daemon: supersede-watch ${fui} — evidence unreadable; dispatch blocked (retried next tick): unreadable evidence`);
+  });
+
+  it.each(failures)('refuses all blocked repos: %j', async failure => {
+    const f = fixture(failure);
+    f.options.supersedeTick = ({ repo }) => ({ repo, holds: [], applied: [], ...failure });
+    await expect(f.tick()).rejects.toThrow(`supersede dispatch blocked for ${we}; retry next tick: ${failure.error ?? 'unreadable evidence'}`);
+    for (const phase of Object.values(f.phases)) expect(phase).not.toHaveBeenCalled();
+    expect(f.options.orphanGuardTick).not.toHaveBeenCalled();
+  });
+
+  it('logs every blocked repo before all-blocked throw', async () => {
+    const f = fixture({ blocked: true });
+    f.options.supersedeTick = ({ repo }) => ({ repo, holds: [], applied: [], ...(repo === we ? { error: 'offline' } : { blocked: true }) });
+    await expect(f.tick()).rejects.toThrow(`supersede dispatch blocked for ${we}`);
+    expect(f.options.log.mock.calls.map(([line]) => line)).toEqual([
+      `reconcile-fix-dispatch-daemon: supersede-watch ${we} — evidence unreadable; dispatch blocked (retried next tick): offline`,
+      `reconcile-fix-dispatch-daemon: supersede-watch ${fui} — evidence unreadable; dispatch blocked (retried next tick): unreadable evidence`,
+    ]);
+  });
+
+  it.each(failures)('recovers a repo on the next tick: %j', async failure => {
+    const f = fixture(failure);
+    await f.tick();
+    f.supersedeTick.mockImplementation(({ repo }) => ({ repo, holds: [], applied: [] }));
+    for (const phase of Object.values(f.phases)) phase.mockClear();
+    f.orphanRepos.length = 0;
+    await f.tick();
+    for (const [name, phase] of Object.entries(f.phases)) {
+      expect(phase.mock.calls.map(([options]) => options.repo), name).toEqual(name === 'rulingStandDown' ? [we] : [we, fui]);
+    }
+    expect(f.orphanRepos).toEqual([we, fui]);
+  });
+
+  it('continues every phase for healthy-only inputs', async () => {
+    const f = fixture({});
+    await f.tick();
+    for (const [name, phase] of Object.entries(f.phases)) {
+      expect(phase.mock.calls.map(([options]) => options.repo), name).toEqual(name === 'rulingStandDown' ? [we] : [we, fui]);
+    }
+    expect(f.orphanRepos).toEqual([we, fui]);
+    expect(f.log.error.mock.calls.flat().join('\n')).not.toContain('dispatch blocked');
+  });
+
+  it('allows global stuck-fixer maintenance for blocked repos', async () => {
+    const f = fixture({ blocked: true });
+    f.stuck.mockResolvedValue({ rows: [{ repo: fui, pr: 7, action: 'reclaimed' }] });
+    const result = await f.tick();
+    expect(f.stuck).toHaveBeenCalledOnce();
+    expect(f.stuck.mock.calls[0][0]).not.toHaveProperty('repos');
+    expect(result.stuckFixers.rows).toContainEqual({ repo: fui, pr: 7, action: 'reclaimed' });
+  });
+
+  it('holds blocked and unknown stuck-fixer events without writes, then retries recovered repositories', async () => {
+    const reclaim = stuckReclaim.runFixerStuckReclaimPass;
+    const f = fixture({ error: 'unreadable supersede evidence' });
+    const events = ['we', 'frontierui', fui, 'unknown'].map((repo, i) => ({
+      type: 'session-watchdog.fixer-stuck', key: `event-${i}`, repo, pr: i + 1,
+      at: '2026-11-28T10:00:00Z', classification: 'waiting-loop',
+      session: { name: `fix-${i}`, sessionId: `session-${i}` },
+    }));
+    vi.spyOn(stuckReclaim, 'readJsonl').mockReturnValue(events);
+    const stop = vi.fn(() => ({ stopped: true }));
+    const endFix = vi.fn(() => ({ ok: true }));
+    const releaseDispatch = vi.fn(() => ({ released: ['claim'] }));
+    const clearAwait = vi.fn(() => true);
+    const appendAck = vi.fn();
+    f.stuck.mockImplementation(options => reclaim({
+      ...options, env: {}, nowMs: f.options.now(),
+      readEvents: options.readEvents ?? (() => events), readAcked: () => new Set(),
+      listClaims: () => events.map(e => ({ meta: { repo: e.repo, pr: e.pr, sessionId: e.session.sessionId } })),
+      awaitFor: () => ({ kind: 'fix', requestedAt: '2026-11-28T09:00:00Z', sha: 'abc' }),
+      prHeadFor: () => 'abc', readComments: async () => [],
+      stopSession: stop, endFix, releaseDispatch, clearAwait, appendAck,
+    }));
+    const result = await f.tick();
+    expect(result.stuckFixers.rows.map(r => r.repo)).toEqual(['we']);
+    expect(stop.mock.calls).toEqual([[{ handle: 'session-0' }]]);
+    expect(endFix.mock.calls.map(([o]) => o.repo)).toEqual(['we']);
+    expect(releaseDispatch.mock.calls.map(([o]) => o.repo)).toEqual(['we']);
+    expect(clearAwait.mock.calls).toEqual([['session-0', 'fix-0']]);
+    expect(appendAck.mock.calls.map(([o]) => o.key)).toEqual(['event-0']);
+    f.supersedeTick.mockImplementation(({ repo }) => ({ repo, holds: [], applied: [] }));
+    const recovered = await f.tick();
+    expect(recovered.stuckFixers.rows.map(r => r.repo)).toEqual(['we', 'frontierui', fui]);
+    expect(appendAck.mock.calls.map(([o]) => o.key)).toEqual(['event-0', 'event-0', 'event-1', 'event-2']);
+  });
+
+  const diagnostic = async error => {
+    vi.stubEnv('GH_TOKEN', 'fixture-opaque-credential');
+    const f = fixture({});
+    const exec = vi.fn(() => { throw error; });
+    f.options.supersedeTick = ({ repo }) => repo === fui ? supersedeWatch.runSupersedeWatch({
+      repo, now: f.options.now(), settings: { hold: true, lookbackDays: 14 }, exec,
+    }) : { repo, holds: [], applied: [] };
+    const result = await f.tick();
+    const text = result.supersede.repos.find(r => r.repo === fui).error;
+    expect(exec).toHaveBeenCalledOnce();
+    expect(text.length).toBeLessThanOrEqual(521);
+    expect(text).not.toMatch(/fixture-opaque-credential|Command failed:|gh api graphql|private-argv/);
+    expect(f.log.error.mock.calls.flat().join('\n')).not.toMatch(/fixture-opaque-credential|Command failed:|gh api graphql|private-argv/);
+    expect(f.log.error).toHaveBeenCalledWith(expect.stringContaining(text));
+    return text;
+  };
+  const spawnError = (extra = {}) => Object.assign(new Error('Command failed: gh api graphql private-argv GH_TOKEN=fixture-opaque-credential'),
+    { status: 1, stderr: Buffer.from(`${'noise '.repeat(150)}GH_TOKEN=fixture-opaque-credential Could not resolve to a Repository`), ...extra });
+
+  it('logs bounded sanitized watcher stderr', async () => {
+    const text = await diagnostic(spawnError());
+    expect(text).toContain('gh failed (exit 1)');
+    expect(text).toContain('Could not resolve to a Repository');
+    expect(text).toContain('<redacted');
+  });
+  it('bounds a long status prefix after redaction', async () => {
+    await diagnostic(spawnError({ signal: 'S'.repeat(2000) }));
+  });
+  it.each(['signal', 'code'])('redacts credentials in signal and code: %s', async key => {
+    const text = await diagnostic(spawnError({ status: null, [key]: 'GH_TOKEN=fixture-opaque-credential', stderr: 'Could not resolve to a Repository' }));
+    expect(text).toContain('<redacted');
+  });
+  it('handles empty stderr without exposing argv', async () => {
+    expect(await diagnostic(spawnError({ stderr: Buffer.from('') }))).toContain('gh failed (exit 1): no output');
+  });
+  it('bounds oversized plain errors', async () => {
+    const text = await diagnostic(new Error(`inventory unreadable GH_TOKEN=fixture-opaque-credential ${'x'.repeat(2000)}`));
+    expect(text).toContain('inventory unreadable');
+  });
+  it('retains and sanitizes the first line of a multiline plain error', async () => {
+    expect(await diagnostic(new Error('inventory unreadable GH_TOKEN=fixture-opaque-credential\nsecond line: private-argv')))
+      .toBe('inventory unreadable GH_TOKEN=<redacted-env>');
+  });
+});
 
 describe('R242 fixDispatch.skipEmptySteps policy cascade', () => {
   it.each([
@@ -2186,6 +2409,107 @@ describe('runTickAllRepos — one reconcile plan per repo per pass', () => {
         readPlanClaimSet: () => { elapsed += 5; return new Set(); } },
     };
   };
+
+  it.each(['page-cap', 'page-failure', 'listing-deadline', 'required-evidence-missing'])(
+    'real orphan producer holds the daemon fix caller on incomplete evidence (%s)', async reason => {
+      const f = productionFixture();
+      vi.spyOn(rulingStandDown, 'runRulingResolvesStandDownPass').mockResolvedValue({ rows: [] });
+      const fix = vi.mocked(fixDispatch.runReconcileFixDispatch).mockReturnValue({ dispatched: [], refusals: [] });
+      let time = 0;
+      const unexpected = vi.fn(() => { throw new Error('partial evidence reached PR processing'); });
+      const result = await realRunTickAllRepos({ ...f.options, now: () => time,
+        budgetRotation: {}, prCursors: {},
+        orphanGuardTick: options => orphanFixRound.runOrphanFixRoundPass({ ...options,
+          listBounced: (repo, input) => reason === 'required-evidence-missing'
+            ? { items: [], complete: false, reason: 'complete', continuation: null }
+            : orphanFixRound.readBouncedListing(repo, { ...input, now: () => time,
+              deadlineAt: 10, maxPages: reason === 'page-cap' ? 1 : 10,
+              exec: (_cmd, args) => {
+                const page = Number(new URLSearchParams(args[1].split('?')[1]).get('page'));
+                if (reason === 'page-failure') throw new Error('HTTP 503');
+                if (reason === 'listing-deadline') time = 10;
+                return JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
+                  number: 201 - (page - 1) * 100 - i, labels: [], head: { sha: 'abc' }, draft: false,
+                })));
+              } }),
+          isOwned: unexpected, readComments: unexpected, redispatch: unexpected, postComment: unexpected }),
+      });
+      expect(result.orphanGuard).toMatchObject({ complete: false, reason, handled: 0 });
+      expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'orphan-guard-deferred' }));
+      expect(fix).not.toHaveBeenCalled();
+      expect(f.dispatch).not.toHaveBeenCalled();
+      expect(unexpected).not.toHaveBeenCalled();
+    });
+
+  it('daemon recovers 201 PRs after a late terminal page and N+1 failures across cursor save/load without duplicate fixes', async () => {
+    const f = productionFixture();
+    vi.spyOn(rulingStandDown, 'runRulingResolvesStandDownPass').mockResolvedValue({ rows: [] });
+    const fix = vi.mocked(fixDispatch.runReconcileFixDispatch).mockReturnValue({ dispatched: [], refusals: [] });
+    const root = mkdtempSync(join(tmpdir(), 'orphan-daemon-recovery-'));
+    const path = join(root, 'fix-pass-cursors.json');
+    const slug = CONSTELLATION_REPOS.we.slug;
+    let time = Date.parse('2026-10-10T16:00:00Z'), cut = true, failures = 0, calls = 0;
+    let state = { rotation: {}, prCursors: {} };
+    const dispatched = new Set();
+    const comment = body => ({ body, createdAt: '2026-10-09T12:00:00Z', includesCreatedEdit: false,
+      author: { login: 'web-everything' } });
+    const comments = [comment(orphanFixRound.CHANGES_VERDICT_PREFIX), comment(FIX_END_MARKER)];
+    const redispatch = vi.fn(async ({ pr }) => { dispatched.add(pr); return { ok: true }; });
+    const exec = vi.fn((_cmd, args) => {
+      calls++;
+      if (failures > 0) { failures--; throw new Error('HTTP 503'); }
+      const page = Number(new URLSearchParams(args[1].split('?')[1]).get('page'));
+      if (cut && page === 3) time += 10;
+      return JSON.stringify(Array.from({ length: 201 }, (_, i) => ({ number: 201 - i,
+        labels: i >= 199 ? [{ name: 'review:changes' }] : [], head: { sha: 'abc' }, draft: false,
+      })).slice((page - 1) * 100, page * 100));
+    });
+    const tick = async (useDaemonState = false) => {
+      const result = await realRunTickAllRepos({ ...f.options, now: () => time,
+        ...(useDaemonState ? {} : { budgetRotation: state.rotation, prCursors: state.prCursors }),
+        cursorPersistence: { path }, orphanSettled: new Map(),
+        orphanGuardTick: options => orphanFixRound.runOrphanFixRoundPass({ ...options, env: {},
+          listBounced: (repo, input) => orphanFixRound.readBouncedListing(repo, {
+            ...input, exec, now: () => time, deadlineAt: time + 10, maxPages: cut ? 2 : 3 }),
+          isOwned: async (_repo, pr) => dispatched.has(pr), readComments: async () => comments,
+          resolveProfile: () => ({ capabilities: { fix: true } }), cardReadable: () => false,
+          redispatch, postComment: () => {} }),
+      });
+      // The initial process uses the daemon's automatic save path. Later processes use the reloaded state.
+      if (!useDaemonState) await saveFixPassCursors({ path, rotation: state.rotation, prCursors: state.prCursors });
+      expect(JSON.parse(readFileSync(path, 'utf8')).version).toBe(1);
+      state = loadFixPassCursors({ path });
+      return result;
+    };
+    try {
+      // Page cap first expands the bounded replay so the next pass reaches the short third page.
+      expect((await tick(true)).orphanGuard.reason).toBe('page-cap');
+      expect((await tick()).orphanGuard).toMatchObject({ complete: false, reason: 'listing-deadline' });
+      expect(state.prCursors['orphan-guard'][slug]).toEqual(expect.stringContaining('orphan-list-v1:'));
+      cut = false;
+      failures = 4;
+      for (let pass = 0; pass < 4; pass++) {
+        const before = calls;
+        const result = await tick();
+        expect(result.orphanGuard.complete).toBe(false);
+        expect(calls - before).toBe(1);
+        expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'orphan-guard-deferred' }));
+      }
+      expect(fix).not.toHaveBeenCalled();
+      expect(redispatch).not.toHaveBeenCalled();
+      const recovered = await tick();
+      expect(recovered.orphanGuard).toMatchObject({ complete: false, reason: 'redispatch-cap' });
+      expect(state.prCursors['orphan-guard']).toEqual({ [slug]: 2 });
+      expect((await tick()).orphanGuard).toMatchObject({ complete: true, reason: 'complete' });
+      expect(state.prCursors['orphan-guard']).toBeUndefined();
+      // The original process also recovers its saved retry state and automatically clears it on disk.
+      expect((await tick(true)).orphanGuard.complete).toBe(true);
+      expect(state.prCursors['orphan-guard']).toBeUndefined();
+      expect(redispatch.mock.calls.map(([row]) => row.pr)).toEqual([1, 2]);
+      expect(fix).toHaveBeenCalled();
+      expect(f.dispatch).not.toHaveBeenCalled();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 
   it('marks guard redispatches touched only in their repository when PR numbers collide', async () => {
     const f = productionFixture();
