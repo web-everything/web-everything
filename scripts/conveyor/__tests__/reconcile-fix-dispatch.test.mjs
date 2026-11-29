@@ -1557,6 +1557,7 @@ describe('runReconcileFixDispatch — read reconcile-pass, plan, assign a lane, 
       expect(result).toEqual({
         handled: 0, deferred: [], nextCursor: null,
         dispatched: [], refusals: [], scopeRanks: [], reconcileRefusals: 0, reconcileRefusalDetails: [],
+        decision: { v: 1, phase: 'fix', complete: true, reasons: [], launches: [], refusals: [], notes: [] },
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

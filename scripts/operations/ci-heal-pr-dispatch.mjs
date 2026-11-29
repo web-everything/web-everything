@@ -36,6 +36,7 @@ import { renderNoPromptCommandRules, assertBriefTaskContent } from '../lib/no-pr
  * would have been re-planned every tick. Threading `repo` through here is what makes the two sides agree.
  */
 import { safeAdoptYield } from '../lib/daemon-rebuild/adopt-yield.mjs';
+import { decisionOutcome } from '../lib/decision-outcome.mjs';
 import { appendBuildRequirements, resolveBuildPolicy } from '../lib/build-policy.mjs';
 import { isUnderTest } from '../lib/under-test.mjs';
 import { pollHealAttempts } from './probation-heal-run.mjs';
@@ -468,7 +469,8 @@ export async function runReconcileCiHealDispatch({
   let owedFlush = {}, timeoutFollowups = [];
   const deadlineResult = () => (flushSkippedRepos.add(repoKey), { handled: 0, deferred: cursor == null ? [] : [cursor],
     nextCursor: cursor ?? null, ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), ...(cursor == null ? { deadlineSkipped: true } : {}),
-    dispatched: [], refusals: [], reconcileRefusals: 0, reconcileRefusalDetails: [], owedFlush, timeoutFollowups });
+    dispatched: [], refusals: [], reconcileRefusals: 0, reconcileRefusalDetails: [], owedFlush, timeoutFollowups,
+    decision: decisionOutcome({ phase: 'ci-heal', complete: false, reasons: [yieldedForAdoption ? 'yielded-for-adoption' : 'deferred ci-heal deadline'] }) });
   if (pastDeadline()) return deadlineResult();
   // #x1rr9rh (multi-repo slice 2) — guards the DISPATCHING checkout (this WE checkout's own import path), not
   // the target repo; see `runReconcileFixDispatch`'s identical note for why this runs for every repo.
@@ -487,7 +489,8 @@ export async function runReconcileCiHealDispatch({
   if (reconciled?.deferred === true) {
     const readDeferred = String(reconciled.message ?? reconciled.reason ?? 'deferred').split('\n')[0];
     console.error(`ci-heal-pr-dispatch: open-PR read deferred — owed unknown, skipping this tick: ${readDeferred}`);
-    return { handled: 0, deferred: [], nextCursor: null, dispatched: [], refusals: [], readDeferred, timeoutFollowups, reconcileRefusals: 0, reconcileRefusalDetails: [], owedFlush };
+    return { handled: 0, deferred: [], nextCursor: null, dispatched: [], refusals: [], readDeferred, timeoutFollowups, reconcileRefusals: 0, reconcileRefusalDetails: [], owedFlush,
+      decision: decisionOutcome({ phase: 'ci-heal', complete: false, reasons: ['deferred ci-heal read'] }) };
   }
   let ciHealEntries = orderCiHealEntriesOldestFirst((reconciled.dispatch ?? []).filter((entry) => entry.kind === 'ci-heal'));
   if (cursor != null) {
@@ -519,6 +522,8 @@ export async function runReconcileCiHealDispatch({
     handled: 0, deferred: [], nextCursor: null, dispatched: timeoutResults.filter((r) => r.status === 'requested'),
     refusals: timeoutResults.filter((r) => r.status !== 'requested'), timeoutFollowups,
     reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, owedFlush,
+    decision: decisionOutcome({ phase: 'ci-heal', complete: true, dispatched: timeoutResults.filter(r => r.status === 'requested'),
+      refusals: timeoutResults.filter(r => r.status !== 'requested'), reconcileRefusals: reconciled.refusals }),
   };
   if (assertCapability(repoKey, 'ciHeal', { resolveProfile: () => profile })) {
     const refusals = (reconciled.dispatch ?? []).filter((entry) => entry.kind === 'ci-heal').map((entry) => ({
@@ -526,7 +531,9 @@ export async function runReconcileCiHealDispatch({
       why: 'CI-heal dispatch requires a repo-specific brief and gate; the existing worker is WE-only.',
     }));
     recordUnsupported({ repo: repoKey, rows: [...otherRows, ...refusals], path: unsupportedPath });
-    return { handled: refusals.length, deferred: [], nextCursor: null, dispatched: timeoutResults.filter(r => r.status === 'requested'), refusals: [...refusals, ...timeoutResults.filter(r => r.status !== 'requested')], timeoutFollowups, reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, owedFlush };
+    return { handled: refusals.length, deferred: [], nextCursor: null, dispatched: timeoutResults.filter(r => r.status === 'requested'), refusals: [...refusals, ...timeoutResults.filter(r => r.status !== 'requested')], timeoutFollowups, reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, owedFlush,
+      decision: decisionOutcome({ phase: 'ci-heal', complete: true, dispatched: timeoutResults.filter(r => r.status === 'requested'),
+        refusals: [...refusals, ...timeoutResults.filter(r => r.status !== 'requested')], reconcileRefusals: reconciled.refusals }) };
   }
   // `ci-heal` IS supported here — clear any stale `ci-heal` unsupported rows, preserving `fix`/`review` rows.
   recordUnsupported({ repo: repoKey, rows: otherRows, path: unsupportedPath });
@@ -804,7 +811,11 @@ export async function runReconcileCiHealDispatch({
 
   return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched: [...dispatched, ...timeoutResults.filter((r) => r.status === 'requested')],
     refusals: [...refusals, ...timeoutResults.filter((r) => r.status !== 'requested')], timeoutFollowups,
-    reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, owedFlush };
+    reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, owedFlush,
+    decision: decisionOutcome({ phase: 'ci-heal', complete: !yieldedForAdoption && !deferred.length,
+      reasons: [...(yieldedForAdoption ? ['yielded-for-adoption'] : []), ...(deferred.length ? ['deferred ci-heal'] : [])],
+      dispatched: [...dispatched, ...timeoutResults.filter(r => r.status === 'requested')],
+      refusals: [...refusals, ...timeoutResults.filter(r => r.status !== 'requested')], reconcileRefusals: reconciled.refusals }) };
 }
 
 const IS_CLI = process.argv[1] && new URL(import.meta.url).pathname === process.argv[1];

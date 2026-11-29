@@ -303,6 +303,21 @@ Diff `verdict` between calls: it contains no observation timestamps (the shared 
 carries its normal run identity). This operation explains holds; it never clears, labels, or merges.
 Choosing between rival PRs remains the reading agent's judgment.
 
+After each completed fix-dispatch tick, the daemon atomically replaces
+`.conveyor/fix-dispatch-decisions.json` in its own checkout. Fix, CI-heal and notes
+each report a typed v1 outcome per configured repository; the snapshot reads only
+those outcomes and the typed tick outcome. Missing, misplaced or malformed outcomes,
+excluded repositories, recorded refusals or holds from excluded phases (including
+orphan-guard holds), and partial, deferred or plan-cache-filtered notes reads make
+the record incomplete with a named reason.
+
+`dispatched` records a typed, confirmed launch. Refusals and notes take precedence
+over that observation. A missing row means unknown, never handled; `queued` stays
+null. `complete` is true exactly when `reasons` is empty and every repository is ok.
+Skipped ticks and tick errors leave the file untouched. Write failures log
+`decision-snapshot write failed`; retain prior evidence and investigate before
+using an incomplete or stale record to decide whether work is handled.
+
 ## When to stand down instead of iterating
 
 Three rounds on one defect **class** without convergence is the signal — not three rounds total, which is

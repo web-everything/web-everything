@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { safeAdoptYield } from '../../scripts/lib/daemon-rebuild/adopt-yield.mjs';
+import { decisionOutcome } from '../../scripts/lib/decision-outcome.mjs';
+import { buildFixDecisionSnapshot } from './fix-decision-snapshot.mjs';
+import { writeJsonAtomic } from '../../scripts/lib/atomic-json-file.mjs';
 /**
  * @file skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs
  * @description #3870 (epic #3383) — the FIRST daemon pulled out of the single conveyor runner.mjs: a
@@ -192,6 +195,17 @@ export async function runDaemonLoop({
  *  refusal + ledger write run and are recorded for them instead of being skipped silently. */
 export const FIX_DISPATCH_DAEMON_REPOS = Object.values(CONSTELLATION_REPOS).map((r) => r.slug);
 
+export function resolveDecisionSnapshotPath({ repoRoot = DAEMON_REPO_ROOT } = {}) {
+  return join(repoRoot, '.conveyor/fix-dispatch-decisions.json');
+}
+
+// Fan-outs bind repo identity, never trust a producer's payload to choose another repo.
+function phaseDecisions(perRepo, phase) {
+  return perRepo.flatMap(entry => entry.error
+    ? [{ repo: entry.repo, decision: decisionOutcome({ phase, complete: false, reasons: [`failed ${phase}: ${entry.error}`] }) }]
+    : entry.result?.decision === undefined ? [] : [{ repo: entry.repo, decision: entry.result.decision }]);
+}
+
 /**
  * Run {@link runReconcileFixDispatch} once per watched repo via the shared {@link forEachRepo} helper,
  * isolating one repo's failure from the rest — the same discipline
@@ -224,7 +238,7 @@ export function runReconcileFixDispatchAllRepos({ repos = FIX_DISPATCH_DAEMON_RE
     for (const r of (result.reconcileRefusalDetails ?? [])) reconcileRefusals.push({ ...r, repo });
   }
   return {
-    repos: perRepo, dispatched, refusals, reconcileRefusals,
+    repos: perRepo, dispatched, refusals, reconcileRefusals, decisions: phaseDecisions(perRepo, 'fix'),
   };
 }
 
@@ -278,7 +292,7 @@ export async function runReconcileCiHealDispatchAllRepos({ repos = FIX_DISPATCH_
     for (const r of (result.reconcileRefusalDetails ?? [])) reconcileRefusals.push({ ...r, repo });
   }
   return {
-    repos: perRepo, dispatched, refusals, reconcileRefusals,
+    repos: perRepo, dispatched, refusals, reconcileRefusals, decisions: phaseDecisions(perRepo, 'ci-heal'),
   };
 }
 
@@ -348,11 +362,24 @@ export function runPromoteDraftDispatchAllRepos({ repos = FIX_DISPATCH_DAEMON_RE
  * @param {{repo:string, reconcile?:Function, readPrs?:Function}} o
  * @returns {{notes:Array<object>, prsByNumber:Map<number,object>}}
  */
+function partialNotesRows(rows) {
+  return !Array.isArray(rows) || !!rows.discoveryIncomplete || !!rows.sampled || rows.some(pr => !pr
+    || pr.discoveryIncomplete || pr.deferred || pr.readFailed || pr['read-failed']
+    || ['deferred-low-budget', 'read-failed'].includes(pr.outcome));
+}
+
+function notesReadEvidence(plan, readPartial) {
+  if (!plan || typeof plan !== 'object' || !Array.isArray(plan.notes)) return { readUnverified: 'unverified malformed notes read' };
+  return readPartial || plan?.readPartial || plan?.filteredPrs
+    ? { readUnverified: 'unverified partial or filtered notes read' } : {};
+}
+
 export function defaultReadNotesForRepo({ repo, reconcile = runReconcilePass, readPrs = defaultReadPrs, excuseMergeGateHolds = excusePrMergeGateHolds, enrichCodeQL = enrichPrsWithCodeQL } = {}) {
   let capturedPrs = [];
+  let readPartial = false;
   const result = reconcile({
     repo,
-    readPrs: (o) => { capturedPrs = readPrs(o); return capturedPrs; },
+    readPrs: (o) => { capturedPrs = readPrs(o); readPartial ||= partialNotesRows(capturedPrs); return capturedPrs; },
     // Retain hydrated, excused rows: the original read remains red for candidacy/freeze holds.
     excuseMergeGateHolds: (prs, options) => {
       capturedPrs = excuseMergeGateHolds(prs, options);
@@ -364,9 +391,14 @@ export function defaultReadNotesForRepo({ repo, reconcile = runReconcilePass, re
       return capturedPrs;
     },
   });
+  if (result?.deferred === true) return {
+    notes: [], prsByNumber: new Map((Array.isArray(capturedPrs) ? capturedPrs : []).map(pr => [pr.number, pr])),
+    readUnverified: 'deferred: ' + String(result.message ?? result.reason ?? 'deferred').split('\n')[0],
+  };
   return {
     notes: Array.isArray(result?.notes) ? result.notes : [],
     prsByNumber: new Map((Array.isArray(capturedPrs) ? capturedPrs : []).map((pr) => [pr.number, pr])),
+    ...notesReadEvidence(result, readPartial),
   };
 }
 
@@ -450,15 +482,22 @@ export function runReconcileNotesAllRepos({
   const refusals = [];
   const comments = [];
   const autoGrants = [];
+  const decisions = [];
   for (const entry of readRepos()) {
     if (entry.error) {
       refusals.push({ repo: entry.repo, prNumber: null, kind: 'tick-failed', why: entry.error });
+      decisions.push({ repo: entry.repo, decision: decisionOutcome({ phase: 'notes', complete: false, reasons: [`failed notes: ${entry.error}`] }) });
       continue;
     }
     const { repo, result } = entry;
     const prsByNumber = result?.prsByNumber ?? new Map();
     if (result?.deadlineSkipped) deadlineSkipped = true;
-    let repoNotes = result?.notes ?? [];
+    const evidenceNotes = Array.isArray(result?.notes) ? [...result.notes] : Object.hasOwn(result ?? {}, 'notes') ? result.notes : [];
+    const reasons = [];
+    if (!result || typeof result !== 'object' || Array.isArray(result) || !Object.hasOwn(result, 'notes')) reasons.push('unverified notes read');
+    if (Object.hasOwn(result ?? {}, 'readUnverified')) reasons.push(`readUnverified ${String(result.readUnverified)}`);
+    if (result?.deadlineSkipped) reasons.push('notes-deadline');
+    let repoNotes = Array.isArray(evidenceNotes) ? evidenceNotes : [];
     if (cursor != null) {
       const start = repoNotes.findIndex(note => noteMatchesCursor(note, cursor));
       if (start > 0) repoNotes = [...repoNotes.slice(start), ...repoNotes.slice(0, start)];
@@ -471,12 +510,14 @@ export function runReconcileNotesAllRepos({
       if (repoHandled > 0 && pastDeadline()) {
         deferred = repoNotes.slice(repoHandled).map(note => note.prNumber);
         nextCursorKey = noteCursorKey(repoNotes[repoHandled]);
+        reasons.push('notes-deadline');
         break;
       }
       repoHandled += 1;
       handled += 1;
       const tagged = { ...n, repo };
       notes.push(tagged);
+      if (n == null) continue;
       const pr = prsByNumber.get(n.prNumber);
       // The operator's standing ruling (2026-10-19, confirmed 2026-10-20): a card-only PR at its round cap gets +1
       // round automatically, capped per PR (we:scripts/conveyor/auto-round-grant.mjs). A grant raises the cap, so
@@ -556,22 +597,24 @@ export function runReconcileNotesAllRepos({
     // needs-you event (published even though the grant's own pass suppressed it; the feed dedups per head). A PR
     // whose note a grant made moot is checked too, so a suppressed stale note can never hide a stuck PR.
     if (!dryRun && safety.value.alertAtRoundCap) {
-      const noted = new Set((result?.notes ?? []).map((n) => n.prNumber).filter((number) => !graceNotes.has(number)));
+      const noted = new Set(repoNotes.map((n) => n?.prNumber).filter((number) => !graceNotes.has(number)));
       for (const pr of prsByNumber.values()) {
         if (noted.has(pr?.number)) continue;
         let reason = null;
         try { reason = stuckAfterGrant({ repo, pr }); } catch (e) { reason = null; process.stderr.write(`auto-round-grant stuck check ${repo}#${pr?.number}: ${redactedFirstLine(e)}\n`); }
         if (!reason) continue;
         autoGrants.push({ repo, prNumber: pr.number, action: 'stuck', why: reason });
+        if (Array.isArray(evidenceNotes)) evidenceNotes.push({ prNumber: pr.number, kind: 'at-round-limit', text: reason });
         process.stderr.write(`auto-round-grant ${repo}#${pr.number}: stuck — ${reason}\n`);
         try { publish({ repo: CONSTELLATION_REPOS[repo]?.slug ?? repo, pr: pr.number, head: pr.headRefOid ?? '', kind: 'at-round-limit', reason }); }
         catch (e) { process.stderr.write(`needs-you publication failed: ${redactedFirstLine(e)}\n`); }
       }
     }
+    decisions.push({ repo, decision: decisionOutcome({ phase: 'notes', complete: reasons.length === 0, reasons, notes: evidenceNotes }) });
     if (deferred.length) break;
   }
   return { handled, deferred, nextCursor: nextCursorKey ?? deferred[0] ?? null, ...(deadlineSkipped ? { deadlineSkipped: true } : {}),
-    repos: perRepo, notes, refusals, comments, autoGrants };
+    repos: perRepo, notes, refusals, comments, autoGrants, decisions };
 }
 
 /** The repo's live required-check set (branch protection, cached) — the SAME reader `reconcile-pass.mjs` uses. */
@@ -889,6 +932,7 @@ export function createReconcilePlanCache({ reconcile = (input) => runReconcilePa
   const probe = (repo) => ({ prs: timedRead('fingerprints', repo, () => readFingerprints(repo)),
     claims: timedRead('claims', repo, () => readClaims()) });
   const filterRows = (plan, stale) => {
+    if (stale === 'all' || stale.size > 0) plan.filteredPrs = true;
     for (const key of ['dispatch', 'notes', 'owedTriggers']) if (Array.isArray(plan[key])) {
       plan[key] = plan[key].filter(row => stale !== 'all' && !stale.has(row?.prNumber ?? row?.pr));
     }
@@ -941,7 +985,8 @@ export function createReconcilePlanCache({ reconcile = (input) => runReconcilePa
       let baseline = null;
       try { baseline = probe(repo); } catch { baseline = null; }
       let captured = [];
-      const tap = (fn, fallback) => (...args) => { captured = (fn ?? fallback)(...args); return captured; };
+      let readPartial = false;
+      const tap = (fn, fallback) => (...args) => { captured = (fn ?? fallback)(...args); readPartial ||= partialNotesRows(captured); return captured; };
       // Always plan from a DIRECT read taken AFTER the baseline probe. A caller-supplied `readPrs` (the pass's earlier
       // discovery snapshot) and the host-shared PR snapshot (valid ~75 s) can both predate the baseline, which would let
       // a newer probe certify older evidence. A wrapper `exec` makes the default reader skip the shared snapshot; the
@@ -954,6 +999,7 @@ export function createReconcilePlanCache({ reconcile = (input) => runReconcilePa
         readPrs: (...args) => timedRead('open-pr-read', repo, () => readOpenPrs(...args)),
         excuseMergeGateHolds: tap(input.excuseMergeGateHolds, excusePrMergeGateHolds),
         enrichCodeQL: tap(input.enrichCodeQL, enrichPrsWithCodeQL) }), touched.get(repo) ?? new Set());
+      if (readPartial) plan.readPartial = true;
       try { log(`reconcile-fix-dispatch-daemon: prelude-read kind=plan repo=${repo} ms=${now() - planStart} cache=miss startedAt=${new Date(planStart).toISOString()}`); } catch { /* best-effort */ }
       try { if (baseline && cacheable) entries.set(repo, { at: now(), baseline, allowStandDownAutoProceed,
         plan: structuredClone(plan), captured: structuredClone(captured) }); }
@@ -964,8 +1010,13 @@ export function createReconcilePlanCache({ reconcile = (input) => runReconcilePa
     notes(repo) {
       const hit = read(repo);
       if (!hit) return null;
+      if (hit.plan.deferred === true) return {
+        notes: [], prsByNumber: new Map((Array.isArray(hit.captured) ? hit.captured : []).map(pr => [pr.number, pr])),
+        readUnverified: 'deferred: ' + String(hit.plan.message ?? hit.plan.reason ?? 'deferred').split('\n')[0],
+      };
       return { notes: Array.isArray(hit.plan.notes) ? hit.plan.notes : [],
-        prsByNumber: new Map((Array.isArray(hit.captured) ? hit.captured : []).map((pr) => [pr.number, pr])) };
+        prsByNumber: new Map((Array.isArray(hit.captured) ? hit.captured : []).map((pr) => [pr.number, pr])),
+        ...notesReadEvidence(hit.plan, partialNotesRows(hit.captured)) };
     },
     /** Record PRs a phase acted on this pass; later phases will not reuse plan rows for them. */
     markTouched(results) {
@@ -1184,6 +1235,7 @@ export async function runTickAllRepos({
   let completedRepo = false;
   const shouldYield = () => (yieldedForAdoption ||= safeAdoptYield(adoptYieldProbe));
   const passStart = now();
+  const declared = [...repos];
   const anyTickInjected = [fixTick, ciHealTick, hungCiTick, mainRedRebaseTick, missingRunTick,
     promoteDraftTick, notesTick, awaitVerifyTick, stuckFixerTick, supersedeTick, rulingStandDownTick].some(Boolean);
   const planCache = (reuseReconcilePlan ?? !anyTickInjected)
@@ -1224,6 +1276,7 @@ export async function runTickAllRepos({
     else delete budgetRotation[phase];
   }
   const phaseMs = {}, phaseStarts = {}, phasePrCounts = {};
+  const phaseEvidence = new Map();
   // Wrap both sync and async ticks without changing the synchronous fan-outs.
   const boundedPrTick = (phase, tick) => options => {
     const cursors = prCursors[phase] ??= {};
@@ -1251,8 +1304,8 @@ export async function runTickAllRepos({
   };
   const observe = (name, fn) => withCommandTiming({ now,
     record: (command, args, ms) => callRecorder.record(name, command, args, ms) }, fn);
-  const timed = (name, fn) => { const t = phaseStarts[name] = now(); try { return observe(name, fn); } finally { finishPhase(name, t); } };
-  const timedAsync = async (name, fn) => { const t = phaseStarts[name] = now(); try { return await observe(name, fn); } finally { finishPhase(name, t); } };
+  const timed = (name, fn) => { const t = phaseStarts[name] = now(); try { const result = observe(name, fn); phaseEvidence.set(name, result); return result; } finally { finishPhase(name, t); } };
+  const timedAsync = async (name, fn) => { const t = phaseStarts[name] = now(); try { const result = await observe(name, fn); phaseEvidence.set(name, result); return result; } finally { finishPhase(name, t); } };
   // card x5kagse (epic #4075/#3383) — computed ONCE per tick, shared by both dispatching halves below. Real IO
   // (`planClaudeAuthDispatchGate`'s own `claude agents --json --all` read + health read + cheap probe) runs
   // ONLY for a genuine production tick — mirrors `queueAdmission`'s own "only read when a real tick runs" rule
@@ -1300,9 +1353,10 @@ export async function runTickAllRepos({
       return { rows: [{ repo: CONSTELLATION_REPOS.we.slug, pr: null, action: 'error', why: String(e?.message ?? e) }], setting, settingSource };
     }
   });
-  const pausedDispatchResult = () => ({
+  const pausedDispatchResult = (phase, cause) => ({
     repos: repos.map((repo) => ({ repo, result: { dispatched: [], refusals: [] } })),
     dispatched: [], refusals: [], reconcileRefusals: [],
+    decisions: repos.map(repo => ({ repo, decision: decisionOutcome({ phase, complete: false, reasons: [cause] }) })),
   });
   // Card xkyw1x4 — the live heavy-test queue gate: ONE baseline read and ONE budget per daemon pass, shared by
   // every repo's fix and CI-heal dispatch, so each dispatch in the pass sees the demand of the ones before it.
@@ -1512,7 +1566,7 @@ export async function runTickAllRepos({
     }
   }
   const guardedFixRepos = stepRepos.get('fix').filter(repo => !orphanGuardDeferred.includes(repo));
-  const fix = stepTimed('fix', () => (authGate.paused ? pausedDispatchResult()
+  const fix = stepTimed('fix', () => (authGate.paused ? pausedDispatchResult('fix', 'auth-paused')
     : runReconcileFixDispatchAllRepos({ repos: budgetRepos('fix', guardedFixRepos), allowStandDownAutoProceed,
       tick: boundedPrTick('fix', options => sharedTick('fix', fixTick ?? runReconcileFixDispatch)({ ...options,
         ...(requireOrphanGuard ? { excludePrs: entry => orphanGuardHeldPrs.get(repoKeyForSlug(options.repo))?.has(entry.prNumber),
@@ -1527,6 +1581,11 @@ export async function runTickAllRepos({
         repo, prNumber, kind: 'orphan-guard-deferred',
         why: 'orphan-cap guard did not settle this PR; fix deferred until next pass',
       });
+      const decision = fix.decisions?.find(entry => entry.repo === repo)?.decision;
+      if (decision && Array.isArray(decision.refusals)) {
+        const refusal = fix.refusals.find(row => row.repo === repo && row.prNumber === prNumber);
+        if (refusal) decision.refusals.push(...decisionOutcome({ phase: 'fix', complete: true, refusals: [refusal] }).refusals);
+      }
     }
   }
   for (const row of fix.dispatched ?? []) {
@@ -1564,11 +1623,11 @@ export async function runTickAllRepos({
   // ordering, and notes must write from fresh evidence, even on an empty snapshot.
   // Neither step participates in snapshot sharing or empty-work skipping.
   const ciHeal = await timedAsync('ci-heal', async () => {
-    if (authGate.paused || ciHealInline === false) return pausedDispatchResult();
+    if (authGate.paused || ciHealInline === false) return pausedDispatchResult('ci-heal', authGate.paused ? 'auth-paused' : 'inline-disabled');
     const heal = () => runReconcileCiHealDispatchAllRepos({ repos: budgetRepos('ci-heal', repos), tick: boundedPrTick('ci-heal', ciHealTick ?? routedCiHealTick), ...(ciHealTick ? {} : { queueAdmission, dispatchThrottle }),
       ...(planCache ? { reconcile: planCache.reconcile } : {}) });
     const result = ciHealLock ? await withCiHealLock(heal) : await heal();
-    return result?.skipped === 'busy' ? { ...pausedDispatchResult(), skipped: 'busy' } : result;
+    return result?.skipped === 'busy' ? { ...pausedDispatchResult('ci-heal', 'ci-heal-busy'), skipped: 'busy' } : result;
   });
   ciHeal.budgetSkipped = budgets['ci-heal'].skipped;
   planCache?.markTouched(ciHeal);
@@ -1594,6 +1653,7 @@ export async function runTickAllRepos({
   planCache?.markTouched(promoteDraft);
   // #4191: surface notes after the dispatch/promote steps. With plan reuse, notes read the pass's cached plan minus
   // every PR an earlier phase acted on (fail closed); a missing or too-old plan falls back to a fresh read.
+  const notesDeadlineRepos = new Set();
   const notes = timed('notes', () => {
     // Bound the complete note effects, not just the reader, so deferred notes keep their PR cursor.
     const tick = boundedPrTick('notes', ({ repo, ...options }) => runReconcileNotesAllRepos({
@@ -1601,9 +1661,10 @@ export async function runTickAllRepos({
       tick: notesTick ?? (planCache ? o => planCache.notes(o.repo) ?? defaultReadNotesForRepo(o) : defaultReadNotesForRepo),
       ...(notesDryRun == null ? {} : { dryRun: notesDryRun }),
     }));
-    const result = { repos: [], notes: [], refusals: [], comments: [], autoGrants: [] };
+    const result = { repos: [], notes: [], refusals: [], comments: [], autoGrants: [], decisions: [] };
     for (const repo of budgetRepos('notes', repos)) {
       const part = tick({ repo });
+      if (part.deadlineSkipped) notesDeadlineRepos.add(repo);
       for (const key of Object.keys(result)) result[key].push(...part[key]);
     }
     return result;
@@ -1646,7 +1707,68 @@ export async function runTickAllRepos({
   if (persistCursors && JSON.stringify([budgetRotation, prCursors]) !== cursorsBefore) {
     await saveFixPassCursors({ ...cursorPersistence, rotation: budgetRotation, prCursors });
   }
+  const decisionReasons = [];
+  const repoReasons = new Map(declared.map(repo => [repo, []]));
+  const recordRepoReason = (repo, reason) => {
+    const key = repoKeyForSlug(repo);
+    const slug = key ? CONSTELLATION_REPOS[key].slug : null;
+    if (repoReasons.has(slug)) repoReasons.get(slug).push(reason);
+    else decisionReasons.push(reason);
+  };
+  if (yieldedForAdoption) decisionReasons.push('yielded-for-adoption');
+  for (const phase of ['fix', 'ci-heal', 'notes', 'orphan-guard']) {
+    if (budgets[phase].hit) decisionReasons.push(`budget-hit ${phase}`);
+  }
+  for (const [phase, counts] of Object.entries(phasePrCounts)) if (counts.deferred) decisionReasons.push(`deferred ${phase}`);
+  for (const repo of blocked) recordRepoReason(repo, 'supersede-blocked');
+  for (const [key, prs] of orphanGuardHeldPrs) for (const pr of prs) recordRepoReason(key, `orphan-guard-held pr=${pr}`);
+  for (const repo of orphanGuardDeferred) recordRepoReason(repo, 'orphan-guard-deferred');
+  // Collect at the phase boundary so a future excluded phase automatically participates.
+  // Fan-out refusal arrays already carry repo identity; supersede/guard rows inherit their parent.
+  for (const [phase, evidence] of phaseEvidence) {
+    if (['fix', 'ci-heal', 'notes'].includes(phase) || !evidence || typeof evidence !== 'object') continue;
+    const veto = (kind, row, parent) => recordRepoReason(row?.repo ?? parent, `excluded-phase-${kind} ${phase}`);
+    const inspect = (node, parent) => {
+      if (!node || typeof node !== 'object') return;
+      const repo = node.repo ?? parent;
+      for (const key of ['refusals', 'reconcileRefusals', 'reconcileRefusalDetails', 'holds']) {
+        if (!Object.hasOwn(node, key)) continue;
+        if (!Array.isArray(node[key])) { veto(key === 'holds' ? 'hold' : 'refusal', null, repo); continue; }
+        for (const row of node[key]) veto(key === 'holds' ? 'hold' : 'refusal', row, repo);
+      }
+      const signals = [node.action, node.status, node.outcome, node.result, node.decision];
+      const hold = node.held || node.blocked || signals.some(value => ['held', 'hold', 'deferred'].includes(value));
+      if (hold || node.error || node.refused || node.failed || signals.some(value => ['refused', 'error', 'failed'].includes(value))) {
+        veto(hold ? 'hold' : 'refusal', node, repo);
+      }
+      // These arrays contain records with their own repo, or a per-repo parent (supersede).
+      for (const key of ['repos', 'rows', 'applied', 'dispatched', 'deferred']) {
+        if (!Array.isArray(node[key])) continue;
+        for (const row of node[key]) {
+          if (key === 'deferred') veto('hold', row, repo);
+          else inspect(row, repo);
+        }
+      }
+    };
+    inspect(evidence);
+  }
+  const fillDecisions = (phase, list) => {
+    const decisions = [...(list ?? [])];
+    for (const repo of declared) {
+      if (decisions.some(entry => entry.repo === repo)) continue;
+      const causes = [];
+      if (blocked.has(repo)) causes.push('supersede-blocked');
+      if (phase === 'fix' && orphanGuardDeferred.includes(repo)) causes.push('orphan-guard-deferred');
+      if (budgets[phase].skipped.includes(repo)) causes.push('budget-skipped');
+      if (phase === 'notes' && notesDeadlineRepos.has(repo)) causes.push('notes-deadline');
+      if (causes.length) decisions.push({ repo, decision: decisionOutcome({ phase, complete: false, reasons: causes }) });
+    }
+    return decisions;
+  };
+  const passMs = now() - passStart;
   return {
+    decisionPhases: { fix: fillDecisions('fix', fix.decisions), ciHeal: fillDecisions('ci-heal', ciHeal.decisions), notes: fillDecisions('notes', notes.decisions) },
+    decisionTick: { v: 1, passMs, declared, reasons: [...new Set(decisionReasons)], repos: [...repoReasons].map(([repo, reasons]) => ({ repo, reasons: [...new Set(reasons)] })) },
     repos: repos.map(repo => fix.repos.find(entry => entry.repo === repo)
       ?? { repo, result: { dispatched: [], refusals: [] }, skipped: true }),
     dispatched: [...fix.dispatched, ...ciHeal.dispatched, ...hungCi.dispatched, ...mainRedRebase.dispatched, ...missingRun.dispatched, ...promoteDraft.dispatched],
@@ -1671,7 +1793,7 @@ export async function runTickAllRepos({
     ...(realTick ? { factsWarm, factsStats: takeFixReadStats() } : {}), // perf C1d — where this tick's PR facts came from
     ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}),
     phasePrCounts, budgets, phaseSlowestCalls: callRecorder.snapshot(), passBudgetSettings: passBudgets,
-    skippedSteps, phaseMs, passMs: now() - passStart, // how long each half of this pass took (see formatPassTiming)
+    skippedSteps, phaseMs, passMs, // how long each half of this pass took (see formatPassTiming)
   };
 }
 
@@ -1879,7 +2001,7 @@ export function formatPassPhaseTiming(result) {
 /** Build the real effects for {@link runDaemonLoop}: a real tick of {@link runTickAllRepos} (`fix` +
  *  `ci-heal`, #xngv3vn), a real interval sleep, and a real keyed lease heartbeat. Kept as its own factory
  *  (mirroring `buildCliTickEffects` in runner.mjs) so `main()` stays a thin wire-up. */
-export function buildCliDaemonEffects({ owner, intervalMs = DEFAULT_INTERVAL_MS, log = console, handoffDir, ciHealLoop } = {}) {
+export function buildCliDaemonEffects({ owner, intervalMs = DEFAULT_INTERVAL_MS, log = console, handoffDir, ciHealLoop, decisionSnapshot = {} } = {}) {
   let heapPass = 0;
   let adoptYieldProbe;
   return {
@@ -1975,6 +2097,19 @@ export function buildCliDaemonEffects({ owner, intervalMs = DEFAULT_INTERVAL_MS,
       for (const t of statusTags) {
         if (t?.error) log.error(`reconcile-fix-dispatch-daemon: ${t.repo}#${t.pr} review-status tag failed (non-fatal): ${t.error}`);
         else if (t?.changed) log.error(`reconcile-fix-dispatch-daemon: ${t.repo}#${t.pr} tagged ${t.label} at dispatch`);
+      }
+      // Synchronous completion: the next tick cannot replace a half-written observation.
+      if (result?.skipped || (process.env.VITEST && !decisionSnapshot.path)) return;
+      try {
+        const path = decisionSnapshot.path ?? resolveDecisionSnapshotPath(decisionSnapshot);
+        const { record, counts } = buildFixDecisionSnapshot(result, { ...decisionSnapshot,
+          declaredRepos: decisionSnapshot.declaredRepos ?? FIX_DISPATCH_DAEMON_REPOS, intervalMs });
+        (decisionSnapshot.mkdir ?? mkdirSync)(dirname(path), { recursive: true });
+        (decisionSnapshot.write ?? writeJsonAtomic)(path, record);
+        log.error(`reconcile-fix-dispatch-daemon: decision-snapshot completed tickId=${record.tickId} complete=${record.complete} ${JSON.stringify(counts)}`);
+      } catch (error) {
+        const reason = String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 500);
+        log.error(`reconcile-fix-dispatch-daemon: decision-snapshot write failed — ${reason}; retain prior evidence and investigate`);
       }
     },
     onTickError: (error) => {
