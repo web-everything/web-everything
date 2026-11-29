@@ -93,7 +93,7 @@ context to carry — can pick this up and build it properly.
 A follow-on session (same day) picked this back up and built five pieces toward the target shape
 above, all individually unit-tested and smoke-tested against real subprocesses (not mocks) —
 `check:standards` clean, 1300+ tests green as of last verification. Nothing below is landed to
-`main`; it sits committed in lane-11 (`/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-11`,
+`main`; it sits committed in lane-11 (`~/workspace/.lanes/web-everything/lane-11`,
 5 commits behind `origin/main` as of this update), deliberately, per this card's own "How to build
 it" section above.
 
@@ -958,7 +958,7 @@ here so they aren't lost:**
    assumes a dispatch always runs current code.
 2. **The primary checkout's trust had drifted** (flagged at THIS session's own startup hook, never acted on
    until a background review agent stalled on it hours later — "every Bash command touching
-   `/Users/nicolasgilbert/workspace/webeverything` is auto-denied... that checkout is one of the 45 not yet
+   `~/workspace/webeverything` is auto-denied... that checkout is one of the 45 not yet
    trusted"). Fixed with the existing remedy, `npm run bootstrap install`. Not a new gap — the detection
    already existed — but a reminder that a `drift` line at startup is a real, actionable warning, not FYI to
    skip past.

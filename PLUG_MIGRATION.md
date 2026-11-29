@@ -10,7 +10,7 @@ This document provides comprehensive instructions for migrating polyfill impleme
 
 ## Source Material
 
-**Plateau Repository**: `/Users/nicolasgilbert/workspace/plateau/src/plugs/`
+**Plateau Repository**: `~/workspace/plateau/src/plugs/`
 
 ### Key Files to Reference
 
