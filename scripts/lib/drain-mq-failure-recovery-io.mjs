@@ -1,7 +1,7 @@
 /** Production adapter for a drain's held same-head MQ failure. No work runs at import time. */
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { ciJobLogApiArgs } from './gh-ci-log.mjs';
-import { createMqLiveReader, readMqTimeline, decideMqSameHead } from './drain-queue-safety.mjs';
+import { createMqLiveReader, readMqTimeline, decideMqSameHead, sendBackReason, redTeamLabelHoldReason } from './drain-queue-safety.mjs';
 import { collectMqFailureEvidence } from './mq-failure-evidence.mjs';
 import { createMqFailureLedger } from './mq-failure-ledger.mjs';
 import { drainMqFailureRecovery } from './drain-mq-failure-recovery.mjs';
@@ -15,14 +15,18 @@ const safe = text => String(text).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '
  * Inject exec and ledger for hermetic fixtures. Limits are hard ceilings, not policy settings.
  */
 export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
-  ledger = createMqFailureLedger(), maxCalls = 128 } = {}) {
+  ledger = createMqFailureLedger(), maxCalls = 128, now = Date.now, deadline = Infinity, onExpiry = () => {} } = {}) {
   const limit = Number.isSafeInteger(maxCalls) && maxCalls > 0 ? Math.min(maxCalls, 128) : 128;
   const liveExec = createMqLiveReader(exec);
   let calls = 0;
   const request = (file, args, options = {}) => {
+    const remaining = Math.floor(deadline - now());
+    if (!(remaining >= 1)) { onExpiry(); throw new Error('MQ route timeout; operator inspection required'); }
     if (++calls > limit) throw new Error('MQ evidence call bound reached; operator inspection required');
-    return liveExec(file, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024,
-      stdio: ['pipe', 'pipe', 'pipe'], ...options, throttle: { maxAttempts: 1 } });
+    const timeout = Math.min(options.timeout ?? 30000, remaining);
+    if (!(Number.isFinite(timeout) && timeout >= 1)) throw new Error('Invalid MQ request timeout; operator inspection required');
+    return liveExec(file, args, { encoding: 'utf8', maxBuffer: 1024 * 1024,
+      stdio: ['pipe', 'pipe', 'pipe'], ...options, timeout, throttle: { maxAttempts: 1 } });
   };
   const json = args => JSON.parse(request('gh', args));
   const pageStates = new Map();
@@ -46,9 +50,9 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
     { input: JSON.stringify(body) }));
   return {
     ledger,
-    forRoute: () => createDrainMqFailureRecoveryIo({ exec, ledger, maxCalls: limit }),
+    forRoute: bounds => createDrainMqFailureRecoveryIo({ exec, ledger, maxCalls: limit, now, deadline, onExpiry, ...bounds }),
     readTimeline: ({ repo, pr }) => readMqTimeline({ repo, pr, exec: request }),
-    readPr: ({ repo, pr }) => json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,mergeStateStatus,baseRefName']),
+    readPr: ({ repo, pr }) => json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,mergeStateStatus,baseRefName,state,isDraft']),
     readLabels({ repo, pr }) {
       const data = json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,labels']);
       const complete = oid(data?.headRefOid) && Array.isArray(data?.labels) && data.labels.length < 100
@@ -94,8 +98,10 @@ export const productionIo = createDrainMqFailureRecoveryIo();
 export async function routeMqFailureOnHold({ repo, pr, head, guard,
   // Same default as the reconcile dispatcher: an omitted argument inherits DRY_RUN, so no caller can write by omission.
   dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true',
-  log = () => {}, io = productionIo } = {}) {
+  log = () => {}, io = productionIo, authorize, now = Date.now, deadline } = {}) {
+  let expired = false, claimed = false;
   const finish = (routed, reason) => {
+    if (expired) { routed = false; reason = claimed ? 'timeout; attempt consumed, operator inspection required' : 'timeout'; }
     try { log(safe(`mq-failure-recovery: #${pr} ${reason}`)); } catch { /* Logging cannot interrupt the drain. */ }
     return { routed, reason };
   };
@@ -104,7 +110,26 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard,
     const identity = { repo, pr, head };
     if (!validIdentity(identity) || guard?.hold !== true || typeof guard.line !== 'string'
       || !guard.line.startsWith('mq-same-head-failed:')) return finish(false, 'No eligible same-head MQ hold');
-    const active = io.forRoute ? io.forRoute() : io;
+    const started = now();
+    deadline = Math.min(deadline ?? started + 30000, started + 30000);
+    const boundary = () => {
+      const time = now();
+      if (!Number.isFinite(time) || !Number.isFinite(deadline) || time >= deadline) {
+        expired = true; throw new Error('MQ route timeout; operator inspection required');
+      }
+    };
+    const allowed = async () => {
+      boundary();
+      let value;
+      try { value = typeof authorize === 'function' ? await authorize() : false; }
+      catch { value = false; }
+      // Nested authorization IO is not preempted. Its completion must still be in budget.
+      boundary();
+      return value === true;
+    };
+    if (!(await allowed())) return finish(false, 'Authorization refused or unreadable; operator inspection required');
+    const active = io.forRoute ? io.forRoute({ now, deadline, onExpiry: () => { expired = true; } }) : io;
+    boundary();
     const timeline = await active.readTimeline({ repo, pr });
     if (timeline?.error || timeline?.hasPreviousPage !== false || !Array.isArray(timeline?.nodes)
       || timeline.nodes.length > 100) return finish(false, 'Incomplete timeline; operator inspection required');
@@ -119,29 +144,76 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard,
     const event = removals[0];
     if (removals.length !== 1 || !oid(event?.beforeCommit?.oid)
       || !Number.isFinite(Date.parse(event?.createdAt))) return finish(false, 'Unbound removal evidence; operator inspection required');
+    boundary();
     const live = await active.readPr({ repo, pr });
-    if (live?.headRefOid !== head || live.mergeStateStatus !== 'CLEAN' || live.baseRefName !== 'main')
+    if (live?.headRefOid !== head || live.mergeStateStatus !== 'CLEAN' || live.baseRefName !== 'main'
+      || live.state !== 'OPEN' || live.isDraft !== false)
       return finish(false, 'Live head or CLEAN main-base evidence unavailable; operator inspection required');
     const removal = { ...identity, mergeGroupHead: event.beforeCommit.oid };
+    const labelsAllowed = labels => labels?.complete === true && labels.head === head
+      && Array.isArray(labels.labels) && labels.labels.length < 100
+      && labels.labels.every(name => typeof name === 'string' && name.trim().length > 0 && name === name.trim())
+      && new Set(labels.labels).size === labels.labels.length
+      && !sendBackReason(labels.labels) && !redTeamLabelHoldReason(labels.labels);
     const currentHead = async () => {
+      boundary();
       const current = await active.readPr({ repo, pr });
-      if (current?.headRefOid !== head || current.mergeStateStatus !== 'CLEAN' || current.baseRefName !== 'main')
+      if (current?.headRefOid !== head || current.mergeStateStatus !== 'CLEAN' || current.baseRefName !== 'main'
+        || current.state !== 'OPEN' || current.isDraft !== false)
         throw new Error('Head or merge state changed; operator inspection required');
+      boundary();
+      if (!labelsAllowed(await active.readLabels({ repo, pr }))) throw new Error('Blocking or unreadable labels; operator inspection required');
+    };
+    const writeAllowed = async () => {
+      boundary();
+      await currentHead();
+      if (!(await allowed())) throw new Error('Authorization refused or unreadable; operator inspection required');
+      boundary();
     };
     const result = await drainMqFailureRecovery({ removal,
       hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
-      dryRun: false, ledger: active.ledger,
-      io: {
-        collectEvidence: args => active.collectEvidence(args),
-        async readLabels(args) {
-          const labels = await active.readLabels(args);
-          return { ...labels, complete: labels?.complete === true && labels.head === head };
+      dryRun: false, ledger: {
+        async claim(args) {
+          boundary();
+          const result = await active.ledger.claim(args);
+          if (result?.claimed === true) claimed = true;
+          return result;
         },
-        async postComment(args) { await currentHead(); return active.postComment(args); },
-        async addLabel(args) { await currentHead(); return active.addLabel(args); },
+      },
+      io: {
+        collectEvidence: args => { boundary(); return active.collectEvidence(args); },
+        async readLabels(args) {
+          boundary();
+          const labels = await active.readLabels(args);
+          return { ...labels, complete: labelsAllowed(labels) };
+        },
+        async postComment(args) { await writeAllowed(); return active.postComment(args); },
+        async addLabel(args) { await writeAllowed(); return active.addLabel(args); },
       },
     });
     return finish(result.action === 'routed', result.note ?? (result.action === 'routed'
       ? 'Real MQ failure routed for recovery' : 'MQ hold retained; operator inspection required'));
   } catch { return finish(false, 'MQ recovery evidence or IO unavailable; operator inspection required'); }
+}
+
+/** One queue per drain process; reset at pass entry so stale evidence never runs. */
+export function createMqFailureRouteQueue({ dryRun, log = () => {}, io = productionIo, now = Date.now } = {}) {
+  const pending = new Map();
+  return {
+    reset() { pending.clear(); },
+    add({ repo, pr, head, guard, authorize }) {
+      if (dryRun !== false || guard?.hold !== true || guard.cause !== 'head-failed'
+        || guard.routeShape !== true || typeof authorize !== 'function') return;
+      const key = JSON.stringify([repo, pr, head]);
+      if (!pending.has(key)) pending.set(key, { repo, pr, head, guard, authorize });
+    },
+    async complete() {
+      const passDeadline = now() + 60000;
+      const work = [...pending.values()];
+      pending.clear();
+      for (const item of work) {
+        await routeMqFailureOnHold({ ...item, dryRun: false, log, io, now, deadline: passDeadline });
+      }
+    },
+  };
 }

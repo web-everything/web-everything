@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/__tests__/merge-ai-prs-mq-failure-route-hook.test.mjs',
+    scope: 'files',
+    why: 'pins reset and completion placement in the single statically imported drain source',
+    matches: (f) => f === 'scripts/merge-ai-prs.mjs',
+    inputs: ['scripts/__tests__/merge-ai-prs-mq-failure-route-hook.test.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/authorized-push.test.mjs',
     scope: 'files',
     why: 'joined pending exemption assumes authorized-push has no production importer; importer detection is exercised with an injected fixture tree',

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import * as queueSafety from '../drain-queue-safety.mjs';
+import { createMqFailureRouteQueue } from '../drain-mq-failure-recovery-io.mjs';
 import { assertCapability } from '../repo-profile.mjs';
 import { readDrainQueueSafety, redTeamEnqueueHold, dequeueSentBack, sendBackReason, decideMqSameHead, readMqTimeline, mqSameHeadGuard, createMqSameHeadRefreshStore, createMqSameHeadRefreshOptions, mqSameHeadRefreshStatePath } from '../drain-queue-safety.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
@@ -111,7 +112,7 @@ describe('merge-queue same-head failure admission', () => {
       f.requests = () => f.exec.mock.calls.filter(([, args]) => args.includes('PUT'));
       try { test(f); } finally { rmSync(dir, { recursive: true, force: true }); }
     }
-    it.each(['unsupported repo', 'capability off repo', 'allowed', 'moved base/head', 'unreadable evidence', 'red-team hold', 'workflow hold', 'license disabled', 'approval hold'])(
+    it.each(['unsupported repo', 'capability off repo', 'allowed', 'allowed, UNSTABLE required-green', 'moved base/head', 'unreadable evidence', 'red-team hold', 'workflow hold', 'license disabled', 'approval hold'])(
       'whole production refresh path ignores seeded stale memo: %s', outcome => fixture(f => {
         // Dispatch now admits before recovery; use a real supported profile for the positive cases.
         const repo = 'web-everything/web-everything';
@@ -123,7 +124,15 @@ describe('merge-queue same-head failure admission', () => {
         const previous = process.env.WE_GH_READ_MEMO_DIR;
         process.env.WE_GH_READ_MEMO_DIR = memoDir;
         f.live.statusCheckRollup = [runCheck(100, 'FAILURE', '00'), runCheck(101, 'SUCCESS', '05')];
-        const calls = [], stages = [];
+        if (outcome === 'allowed, UNSTABLE required-green') {
+          f.live.mergeStateStatus = 'UNSTABLE';
+          f.live.statusCheckRollup = [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' },
+            { name: 'red-team', status: 'COMPLETED', conclusion: 'FAILURE' }];
+        }
+        const calls = [], stages = [], queued = [];
+        const routeIo = { readTimeline: vi.fn(() => ({ error: 'fixture stops before evidence' })) };
+        const queue = createMqFailureRouteQueue({ dryRun: false, io: routeIo, now: () => 1000 });
+        const mqFailureRoutes = { ...queue, add(work) { queued.push(work); queue.add(work); } };
         const original = f.exec.getMockImplementation();
         const exec = vi.fn((file, args, opts) => {
           if (file === 'git') {
@@ -173,7 +182,7 @@ describe('merge-queue same-head failure admission', () => {
           source.slice(holdStart, holdEnd) + '\nreturn approvedHeadHold;')(...Object.values(dependencies));
         const start = source.indexOf('  function enqueueWithSameHeadGuard(');
         const end = source.indexOf('  // xym8nt4 — post-approval', start);
-        const wiring = { ...dependencies, assertCapability, DRY_RUN: false, mqSameHeadRefreshStore: f.store,
+        const wiring = { ...dependencies, assertCapability, DRY_RUN: false, mqSameHeadRefreshStore: f.store, mqFailureRoutes,
           execFileSyncThrottled: exec, createMqLiveReader: (reader = exec) => queueSafety.createMqLiveReader(reader),
           readCompletePrComments, readPinnedChangedFiles,
           readDrainQueueSafety: () => ({ value: { waitForRedTeamBeforeEnqueue: true } }),
@@ -213,18 +222,22 @@ describe('merge-queue same-head failure admission', () => {
             return;
           }
           expect(enqueue({ repo, num: pr }, head, {}, approvedHeadHold).kind).toBe('mq-same-head-failed');
+          expect(queued).toHaveLength(1);
+          const allowed = queued[0].authorize();
+          expect(allowed).toBe(outcome.startsWith('allowed'));
+          expect(routeIo.readTimeline).not.toHaveBeenCalled();
           expect(calls.length).toBeGreaterThan(3);
           expect(calls.filter(({ args }) => args.some(arg => /actions\/runs\/(100|101)$/.test(arg))))
-            .toHaveLength(2);
+            .toHaveLength(0);
           for (const { opts, cached } of calls) {
             expect(cached).toBeUndefined();
             expect(opts.env).not.toHaveProperty('WE_GH_READ_MEMO_DIR');
             expect(opts.throttle.env).not.toHaveProperty('WE_GH_READ_MEMO_DIR');
           }
           expect(stages).toContain('red-team');
-          if (outcome === 'allowed') {
+          if (outcome.startsWith('allowed')) {
             expect(stages).toEqual(expect.arrayContaining(['head/base', 'workflow setting', 'license setting', 'approval', 'standing ruling']));
-            expect(calls.filter(c => c.args.includes('PUT'))).toHaveLength(1);
+            expect(calls.filter(c => c.args.includes('PUT'))).toHaveLength(outcome === 'allowed, UNSTABLE required-green' ? 1 : 0);
           } else {
             expect(calls.filter(c => c.args.includes('PUT'))).toHaveLength(0);
             expect(existsSync(f.path)).toBe(false);

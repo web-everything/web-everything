@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { prestagePorts } from './fixtures/merge-ai-prs-fake-ports.mjs';
 import { runInProcess } from './fixtures/merge-ai-prs-cli-harness.mjs';
 import { createPrestageWorld } from './fixtures/merge-ai-prs-prestage-world.mjs';
@@ -18,7 +18,43 @@ import { createAsyncShadow } from '../lib/drain-async-shadow.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'merge-ai-prs.mjs');
 const sha = 'a'.repeat(40);
-const prestageWorld = createPrestageWorld((argv, options) => runInProcess(argv, { ...options, ports: prestagePorts }));
+// Supply complete authorization/evidence ports only for the MQ scenarios. Every other
+// command retains the established fixture's fail-closed behaviour.
+const routePorts = {
+  ...prestagePorts,
+  gh(args, env) {
+    const pr = JSON.parse(readFileSync(env.PRESTAGE_PR, 'utf8'));
+    const endpoint = args.find(a => a.startsWith('repos/')) ?? '';
+    const query = args.find(a => a.startsWith('query=')) ?? '';
+    let value;
+    if (pr.mqTimeline?.length) {
+      if (endpoint.includes('/comments') && args.includes('--paginate')) value = pr.comments.map((c, i) =>
+        `${c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\t', '\\t')}\t${c.createdAt}\t${c.author.login}\tIC_${i}\thttps://example.test/${i}\n`).join('');
+      if (query.includes('comments{totalCount}')) value = { data: { repository: { pullRequest: { comments: { totalCount: pr.comments.length } } } } };
+    }
+    if (pr.routeEvidence) {
+      if (endpoint.includes('/actions/runs?event=merge_group')) value = { total_count: 1, workflow_runs: [{ id: 701, event: 'merge_group',
+        head_sha: 'b'.repeat(40), head_branch: `gh-readonly-queue/main/pr-42-${'c'.repeat(40)}`, conclusion: 'failure' }] };
+      if (endpoint.includes('/compare/')) value = { status: 'ahead', behind_by: 0 };
+      if (endpoint.includes('/actions/runs/701/jobs?')) value = { total_count: 1, jobs: [{ id: 901, name: 'unit', status: 'completed', conclusion: 'failure' }] };
+      if (endpoint.endsWith('/actions/jobs/901/logs')) value = 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected true';
+      if (args[0] === 'pr' && args[1] === 'comment') value = '';
+      if (endpoint.endsWith('/issues/42/labels') && args.includes('POST')) value = [];
+    }
+    if (value === undefined) return prestagePorts.gh(args, env);
+    writeFileSync(env.PRESTAGE_LOG, JSON.stringify(args) + '\n', { flag: 'a' });
+    return { status: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' };
+  },
+  git(args, env) {
+    const pr = JSON.parse(readFileSync(env.PRESTAGE_PR, 'utf8'));
+    if (pr.mqTimeline?.length && args.includes('ls-tree') && args.includes(sha)) {
+      writeFileSync(env.PRESTAGE_LOG, JSON.stringify(['git', ...args]) + '\n', { flag: 'a' });
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    return prestagePorts.git(args, env);
+  },
+};
+const prestageWorld = createPrestageWorld((argv, options) => runInProcess(argv, { ...options, ports: routePorts }));
 const world = (fn, options) => prestageWorld(fn, { slug: 'web-everything/web-everything', ...options });
 
 async function overlapWorld(fn) {
@@ -42,14 +78,83 @@ async function overlapWorld(fn) {
   } finally { vi.useRealTimers(); }
 }
 
+let waitClock;
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-27T19:00:00Z'));
+  // The watch and throttle use synchronous waits. Advance their injected clock so
+  // rolling windows expire without reading the host clock or sleeping on the host.
+  waitClock = vi.spyOn(Atomics, 'wait').mockImplementation((_buffer, _index, _value, ms) => {
+    vi.setSystemTime(Date.now() + Math.max(1, ms)); return 'timed-out';
+  });
+});
+afterEach(() => { waitClock.mockRestore(); vi.useRealTimers(); });
+
+const realFailure = pr => {
+  pr.routeEvidence = true; pr.mergeStateStatus = 'CLEAN';
+  pr.statusCheckRollup[0] = { name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: sha };
+  pr.mqTimeline = [{ __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks', createdAt: '2026-11-27T18:30:00Z',
+    beforeCommit: { oid: 'b'.repeat(40), parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: sha }] } } }];
+};
+// Recovery publishes the marker through stdin. Other drain notices use body text or a file.
+const publications = next => next.calls.filter(a => a[0] === 'pr' && a[1] === 'comment'
+  && a.includes('--body-file') && a[a.indexOf('--body-file') + 1] === '-');
+
 describe('real drain pre-stage path', () => {
+  it('normal drain pass routes a first real failure and completes before the skip-reasons row', () => world(async ({ pr, run }) => {
+    realFailure(pr); const next = await run();
+    expect(publications(next), next.stderr).toHaveLength(1);
+    expect(next.calls.filter(a => a.includes('POST') && a.some(x => x.endsWith('/issues/42/labels')))).toHaveLength(1);
+    const routed = next.stderr.indexOf('mq-failure-recovery: #42 Real MQ failure routed for recovery');
+    expect(routed).toBeGreaterThanOrEqual(0); expect(routed).toBeLessThan(next.stderr.indexOf('merge-ai-prs · skip-reasons:'));
+    expect(next.calls.some(a => a.some(x => x.includes('enqueuePullRequest') || x.includes('update-branch')))).toBe(false);
+    expect(next.report.enqueueOutcomes).toMatchObject([{ num: 42, kind: 'mq-same-head-failed', cause: 'head-failed', outcome: 'not-enqueued' }]);
+    expect(next.report.skipReasons).toEqual([{ num: 42, repo: null, kind: 'mq-same-head-failed',
+      reason: next.report.enqueueOutcomes[0].reason, source: 'enqueueOutcomes' }]);
+  }));
+  it('prestage pass completes the queued route before returning', () => world(async ({ pr, run }) => {
+    expect((await run()).stderr).toContain('eligible=true'); realFailure(pr);
+    const next = await run(true); expect(next.report.prestaged, next.stderr).toBe(true);
+    expect(publications(next)).toHaveLength(1); expect(next.stderr).toContain('Real MQ failure routed for recovery');
+    expect(next.calls.some(a => a.some(x => x.includes('enqueuePullRequest') || x.includes('update-branch')))).toBe(false);
+  }));
+  it('admission-callback hold keeps main refresh and queues no route', () => world(async ({ pr, run }) => {
+    realFailure(pr); pr.inQueue = true; pr.loseQueueAfterAdmission = true;
+    const next = await run(); expect(publications(next)).toHaveLength(0);
+    expect(next.calls.filter(a => a.some(x => x.includes('/actions/runs?event=merge_group')))).toHaveLength(0);
+    expect(next.calls.filter(a => a.some(x => x.includes('update-branch')))).toHaveLength(1);
+    expect(next.report.enqueueOutcomes).toMatchObject([{ kind: 'mq-same-head-failed' }]);
+  }));
+  it('two successful watch passes do not repeat publication', () => world(async ({ pr, run }) => {
+    realFailure(pr); const next = await run(false, { args: ['--watch', '--interval=1', '--max-idle=2'] });
+    expect(next.report.passes, next.stderr).toBe(2); expect(publications(next)).toHaveLength(1);
+    expect(next.stderr).toContain('Already routed this head');
+  }));
+  it('escaping watch pass failure terminates without publication', async () => {
+    let resets = 0;
+    vi.doMock('../lib/drain-mq-failure-recovery-io.mjs', async importOriginal => {
+      const original = await importOriginal();
+      return { ...original, createMqFailureRouteQueue(options) {
+        const queue = original.createMqFailureRouteQueue(options);
+        return { ...queue, reset() { resets++; queue.reset(); }, complete() { throw Error('fixture failure before completion'); } };
+      } };
+    });
+    try {
+      await world(async ({ pr, run, dir }) => {
+        realFailure(pr);
+        await expect(run(false, { args: ['--watch', '--interval=1', '--max-idle=2'] })).rejects.toThrow('fixture failure before completion');
+        const calls = readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+        expect(publications({ calls })).toHaveLength(0); expect(resets).toBe(1);
+      });
+    } finally { vi.doUnmock('../lib/drain-mq-failure-recovery-io.mjs'); }
+  });
+
   it('a confirmed same-head hold releases its overlap waiter in the same pass', () => overlapWorld(async ({ run }) => {
     const next = await run();
     expect(next.report.enqueueOutcomes, next.stderr).toMatchObject([
       {num:42,kind:'mq-same-head-failed',cause:'head-failed',headSha:sha}, {num:43,outcome:'enqueued'},
     ]);
     expect(next.report.deferred).toEqual([]);
-    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')) && a.includes('number=42'))).toHaveLength(1);
+    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')) && a.includes('number=42'))).toHaveLength(2);
     expect(next.calls.filter(a => a.some(x => x.includes('enqueuePullRequest')))).toHaveLength(1);
     expect(next.stderr.split('\n').filter(line => line.includes('overlap-yield released:'))).toEqual([
       expect.stringContaining(`#43 no longer yields to #42 (mq-same-head-failed head-failed at ${sha.slice(0,12)})`),
@@ -206,7 +311,7 @@ describe('real drain pre-stage path', () => {
     const line = `mq-same-head-failed: #42 head ${sha} — failed_checks`;
     expect(next.calls.some(a => a.some(x => x.includes('enqueuePullRequest')))).toBe(false);
     expect(next.stderr).toContain(line);
-    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')))).toHaveLength(1);
+    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')))).toHaveLength(2);
   }));
   it.each([false, true])('manual removal permits re-enqueue through the cascade/prestage path (green event: %s)', green => world(async ({pr,run}) => {
     if (green) expect((await run()).stderr).toContain('eligible=true');

@@ -1067,3 +1067,40 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
     expect(f.log.mock.calls[0][0]).toMatch(/^mq-same-head-retry: #6903 head \w+ — failed_checks infra retry 2\/2/);
   }));
 });
+
+
+describe('first-failure refresh suppression', () => {
+  for (const enabled of [true, false]) {
+    it.each(['CLEAN', 'UNSTABLE', 'two removals', 'invalid oid', 'invalid timestamp', 'spent retries'])(
+      `routeFirstFailure=${enabled} suppresses refresh only for route-shape CLEAN holds: %s`, scenario => causePreferences(() => {
+        const events = [removed()];
+        if (scenario === 'two removals') events.push(removed());
+        if (scenario === 'invalid oid') events[0].beforeCommit.oid = 'invalid';
+        if (scenario === 'invalid timestamp') events[0].createdAt = 'invalid';
+        if (scenario === 'spent retries') events.push(added, removed(), added);
+        const state = scenario === 'UNSTABLE' ? 'UNSTABLE' : 'CLEAN';
+        const store = { has: vi.fn(() => false), claim: vi.fn(() => true) }, allow = vi.fn(() => true), log = vi.fn();
+        const exec = vi.fn((file, args) => {
+          expect(file).toBe('gh');
+          if (args.some(a => a.includes('isInMergeQueue'))) return JSON.stringify({ data: { repository: { pullRequest: { headRefOid: head, isInMergeQueue: false } } } });
+          if (args.some(a => a.includes('timelineItems'))) return JSON.stringify({ data: { repository: { pullRequest: { timelineItems: { nodes: events, pageInfo: { hasPreviousPage: false } } } } } });
+          if (args.includes('mergeStateStatus,headRefOid')) return JSON.stringify({ headRefOid: head, mergeStateStatus: state });
+          if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return JSON.stringify({ headRefOid: head, mergeStateStatus: state,
+            statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+          if (args.includes('--required')) return JSON.stringify([{ name: 'test', bucket: 'pass' }]);
+          if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+          if (args.includes('PUT')) return '{}';
+          if (args.some(a => a.includes('/check-runs'))) return JSON.stringify({ total_count: 0, check_runs: [] });
+          throw Error('unreadable fixture retry evidence');
+        });
+        const decision = mqSameHeadGuard({ repo, pr, head, exec, log, now: NOW, readFreeze: () => null,
+          quarantine: { readList: () => ({ ok: false }) }, refresh: { store, allow }, ...(enabled ? { routeFirstFailure: true } : {}) });
+        const shape = ['CLEAN', 'UNSTABLE'].includes(scenario);
+        expect(decision.routeShape).toBe(shape); expect(Object.keys(decision)).toEqual(['hold', 'line']);
+        const suppressed = enabled && scenario === 'CLEAN';
+        expect(exec.mock.calls.filter(([, a]) => a.includes('PUT'))).toHaveLength(suppressed ? 0 : 1);
+        expect(store.claim).toHaveBeenCalledTimes(suppressed ? 0 : 1); expect(allow).toHaveBeenCalledTimes(suppressed ? 0 : 1);
+        if (suppressed) expect(exec.mock.calls.some(([, a]) => a.includes('labels,headRefOid'))).toBe(false);
+      }));
+  }
+});

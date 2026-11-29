@@ -252,6 +252,44 @@ unfinished runs are outside this newest-100 contract. The deciding main run must
 green and fresh. Unreadable, incomplete, oversized or budget-exhausted evidence holds for
 operator inspection and manual enqueue; the ten-job caps and two-retry budget stay unchanged.
 
+## Same-head real failure: route to the fixer
+
+Only the drain's primary admission hold is offered to recovery. A route-shape hold is a
+confirmed head-failed hold ending ` — failed_checks`, with a complete timeline containing
+exactly one head-bound failed removal, a valid merge-group OID and parseable creation time,
+and no re-entry after it. Publication additionally requires the live head to be CLEAN on
+`main`, unspent retries and proven-real failure evidence. Spent retries, repeated removals,
+UNSTABLE, incomplete history and unproven evidence stay held for operator inspection.
+
+Routing grants no admission. With `routeFirstFailure` enabled at the primary admission site,
+a route-shape CLEAN hold skips the guard's mechanical branch refresh before checks,
+authorization, labels or claim. All other holds retain the existing refresh rules, including
+UNSTABLE with required checks green. The admission callback retains its existing behaviour.
+A declined CLEAN route remains held; restoring a refresh after refusal is separate work.
+
+Publication requires the existing refresh authorization (red-team evidence, workflow and
+human-only licence, and strict approved-head check), with no default or cached answer.
+It runs before any route read, immediately before the comment and immediately before an
+absent label is added. The adapter independently checks live head, CLEAN state, main base,
+OPEN state, non-draft status and complete nonblocking labels before claim, and re-reads live
+state and head-bound labels before each write. Refusal after claim stops further writes
+and consumes the attempt; the operator must inspect it.
+
+The route budget is 30 seconds and the pass budget is 60 seconds from completion start.
+Deadlines are checked at step boundaries, including after authorization. No claim or write
+is initiated by the adapter after expiry; each subprocess timeout is positive and bounded
+by remaining time. Expiry after a claim retains the attempt. Nested authorization reads,
+licence git reads and standing-ruling reads are not preempted; throttle budget/slot waits
+can launch a submitted write after expiry. Launch-boundary deadline propagation remains
+separate work (MQ-ROUTE-DEADLINE-PROPAGATION).
+
+The synchronous per-pass queue deduplicates repo/PR/head, executes serially, and completes
+before prestage returns or total timings and skip reasons are emitted. Each watch pass
+resets leftover work without reading stale guard evidence. Publication is attempted once
+per repo/PR/head, with an atomic ledger claim retained on publication failure. Dry-run makes
+no route reads, claims or writes. Skip rows and operator ownership are unchanged; existing
+reconcile intake dispatches the fixer from the authenticated current-head marker.
+
 ## Rollback
 
 Freeze the drain for the whole rollback, for the same reason as above: between the settings revert and the
