@@ -1633,6 +1633,7 @@ describe('positive human-race publication refusal (#7385)', () => {
     const { pr, projected } = replay({ comments: [threadComment(REARM_COMMENT_MARKER, raw.stepTimings[0].startedAt)] });
     expect(projected[0].startedAt).toBe(Date.parse(pr.comments[0].createdAt));
     expect(pr.referralHold).toMatchObject({ publicationRefused: { runId: raw.id, head: ESC_HEAD } });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD,
+      why: `no referral record names the live head, and no clean advisory accept names the full live head; run ${raw.id} read head ${ESC_HEAD.slice(0, 9)} without review:human and its verdict publication was refused by the human-ceremony gate; an operator re-arm runs the one owed advisory` });
   });
 });

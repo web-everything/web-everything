@@ -1,4 +1,4 @@
-/** #7385: the panel finished before review:human, but record was refused; one advisory is still owed.
+/** #7385: the panel finished before review:human, but record was refused; an operator re-arm is required.
  * Fixtures are reduced raw records, projected by the production reader. Unknown full SHAs use synthetic suffixes.
  */
 import { execFileSync } from 'node:child_process';
@@ -140,8 +140,12 @@ export function exercise(api) {
   const first = scenario(api, CAPTURED_OPTIONS);
   check(first.roundCap === 5 && first.attempts === 1, 'roundCap=5 and one historical advisory');
   check(first.pr.referralHold?.count === 1 && first.pr.referralHold?.attemptsSinceWake === 1, 'fixture must project one counted panel');
-  check(first.plan.dispatch.length === 1 && first.plan.dispatch[0].kind === 'review'
-    && first.plan.dispatch[0].advisoryReview?.reason === 'head-moved-advisory', 'tick 1 owes exactly one head-move advisory');
+  check(first.plan.dispatch.length === 0, 'tick 1 must not dispatch before an operator re-arm');
+  check(first.plan.refusals.some(row => row.kind === 'review-referrals-pending'), 'tick 1 must refuse review-referrals-pending');
+  check(first.pr.referralHoldAutoResolve?.outcome === 'stay'
+    && first.pr.referralHoldAutoResolve.why.includes('review-pr-pr7385-332540e3')
+    && first.pr.referralHoldAutoResolve.why.includes('an operator re-arm runs the one owed advisory'),
+  'tick 1 must stay paused and name the refused run and operator re-arm');
   for (const outcome of ['accept', 'changes', 'pending-referral']) {
     const notes = [advisory(api, outcome), ...(outcome === 'pending-referral' ? [pendingReferral(api)] : [])];
     for (const partial of [false, true]) {
@@ -206,13 +210,13 @@ process.stdout.write(JSON.stringify(report));
 `;
 
 export default {
-  id: 'review-human-escalated-head-no-advisory', title: 'one halted pre-escalation panel owes one advisory, bounded by counted attempts',
+  id: 'review-human-escalated-head-no-advisory', title: 'a refused pre-escalation publication stays paused and names the operator re-arm',
   card: 'REVIEW-REARM-REDTEAM-PENDING.S1.1 (#7385; conversion #246 deferred)',
   // Pin after the wrapper creates the implementation commit; this task leaves the tree uncommitted.
   fixedBy: { sha: 'pending', where: 'lane/review-rearm-redteam-pending-m2', paths: [HOLD] },
   fixPresent(root) {
     const source = readFileSync(join(root, HOLD), 'utf8');
-    return source.includes('humanRaceRecordRefused') && source.includes('one advisory-only run is owed');
+    return source.includes('humanRaceRecordRefused') && source.includes('an operator re-arm runs the one owed advisory');
   },
   async run({ sourceRoot = ROOT, api } = {}) {
     if (api) return exercise(api);

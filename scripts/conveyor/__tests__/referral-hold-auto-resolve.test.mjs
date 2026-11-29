@@ -785,6 +785,7 @@ describe('positive human-race publication refusal (#7385)', () => {
   const replay = options => scenario(api, options);
 
   const G = 'no referral record names the live head, and no clean advisory accept names the full live head';
+  const refusalDiagnostic = `${G}; run ${run().id} read head ${ESC_HEAD.slice(0, 9)} without review:human and its verdict publication was refused by the human-ceremony gate; an operator re-arm runs the one owed advisory`;
   const missingAnchor = `${G}; no run record proves the head's review was refused by the human-ceremony gate, so it resumes on a new push or an explicit re-arm`;
   const counterFailure = n => `${G}; head reviewed ${n} time(s) and the PR still carries no advisory for it: the review's write-back fails`;
   const oldNote = () => note('accept', OLD_HEAD, '2026-11-24T08:21:00Z');
@@ -802,17 +803,16 @@ describe('positive human-race publication refusal (#7385)', () => {
       { repo: ESC_REPO, env: {}, settings, cardReadable: () => false });
   };
 
-  it("#7385 shape: review:human mechanical head whose one panel's record was refused by the human-ceremony gate resumes and plans exactly one head-move advisory", () => {
+  it('#7385 shape: a positively anchored human-race head stays paused, names its refused run and the operator re-arm, and dispatches nothing', () => {
     const { pr, plan, attempts, roundCap } = replay(CAPTURED_OPTIONS);
     expect({ attempts, roundCap }).toEqual({ attempts: 1, roundCap: 5 });
     expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1 });
-    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', head: ESC_HEAD, advisoryOwed: true, findings: [], counts: {},
-      publicationRefused: pr.referralHold.publicationRefused });
-    expect(pr.referralHoldAutoResolve.why).toContain(run().id);
-    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review', labels: expect.arrayContaining(['review:human']),
-      advisoryReview: { reason: 'head-moved-advisory', head: ESC_HEAD } })]);
-    expect(plan.notes).toContainEqual(expect.objectContaining({ text: expect.stringContaining('resumed once (advisory only') }));
-    expect(plan.refusals.map(r => r.kind)).not.toContain('review-referrals-pending');
+    expect(pr.referralHold.publicationRefused).toEqual({ runId: run().id, head: ESC_HEAD, reason: 'human-race-record-refused' });
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic });
+    expect(pr.referralHoldAutoResolve.advisoryOwed).toBeUndefined();
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals).toContainEqual(expect.objectContaining({ kind: 'review-referrals-pending',
+      referralHoldAutoResolve: { outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic } }));
   });
 
   it.each(['accept', 'changes', 'pending-referral'])('after the advisory run the head is never re-reviewed: %s', outcome => {
@@ -918,9 +918,10 @@ describe('positive human-race publication refusal (#7385)', () => {
       holdApi.decideReferralHoldAutoResolve(changed, pr.referralHold, { repo: ESC_REPO, env: {}, settings: SETTINGS, cardReadable: () => false }) }] } });
     noReview(plan);
   });
-  it('onClean pause gives step 7 only after proving the anchor; disabled gives null', () => {
+  it('onClean has no effect on the anchored diagnostic stay; disabled gives null', () => {
     const settings = { value: { ...SETTINGS.value, onClean: 'pause' }, sources: { onClean: 'env' } };
-    stay({ settings }, `${G}; referralHoldAutoResolve.onClean=pause (source: env) keeps the pause`);
+    stay({ settings }, refusalDiagnostic);
+    stay({ settings: SETTINGS }, refusalDiagnostic);
     expect(pure({}, {}, { value: { ...SETTINGS.value, enabled: false } })).toBeNull();
     expect(pure({ publicationRefused: undefined }, {}, settings).why).toBe(missingAnchor);
   });
@@ -941,11 +942,11 @@ describe('positive human-race publication refusal (#7385)', () => {
     ['untrusted head after trusted other', () => [threadComment(buildReviewedShaMarker(OLD_HEAD)), threadComment(buildReviewedShaMarker(ESC_HEAD))], true],
     ['untrusted other after trusted head', () => [threadComment(buildReviewedShaMarker(ESC_HEAD)), threadComment(buildReviewedShaMarker(OLD_HEAD))], false],
     ['untrusted headless after trusted headed', () => [oldNote(), threadComment(`${ADVISORY_NOTE_MARKER}\nunpinned`)], true],
-  ])('trusted markers decide eligibility: %s', (_name, makeComments, resumes) => {
+  ])('trusted markers decide the diagnostic: %s', (_name, makeComments, anchorVisible) => {
     const comments = makeComments(); comments.at(-1).author = { login: 'attacker' };
     const { pr, plan } = replay({ comments });
-    expect(pr.referralHoldAutoResolve.outcome).toBe(resumes ? 'resume' : 'stay');
-    expect(plan.dispatch.filter(r => r.kind === 'review')).toHaveLength(resumes ? 1 : 0);
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD, why: anchorVisible ? refusalDiagnostic : G });
+    expect(plan.dispatch).toEqual([]);
   });
 
   const verdictNotes = () => [
@@ -965,8 +966,8 @@ describe('positive human-race publication refusal (#7385)', () => {
   it('an untrusted verdict naming the head is ignored', () => {
     const c = verdictNotes()[0]; c.author = { login: 'attacker' };
     const { pr, plan } = replay({ comments: [oldNote(), c] });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
-    expect(plan.dispatch.filter(r => r.kind === 'review')).toHaveLength(1);
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic });
+    expect(plan.dispatch).toEqual([]);
   });
 
   it.each([true, false])('counter failures take precedence over the anchor: newer counted attempt incomplete=%s', incomplete => {
@@ -991,7 +992,7 @@ describe('positive human-race publication refusal (#7385)', () => {
     expect(pure({ publicationRefused })).toMatchObject({ outcome: 'stay', why: missingAnchor });
   });
 
-  it.each(['pre-read', 'quota-only'])('uncounted attempts are the named residual (REVIEW-ATTEMPT-PRE-READ-ACCOUNTING): %s', kind => {
+  it.each(['pre-read', 'quota-only'])('an uncounted failure after the anchor never dispatches again: %s', kind => {
     const failed = run({ id: 'review-pr-uncounted', second: true, incomplete: true });
     if (kind === 'pre-read') delete failed.findings.read.netBasis;
     else {
@@ -1002,7 +1003,9 @@ describe('positive human-race publication refusal (#7385)', () => {
     if (kind === 'pre-read') expect(holdApi.reviewRunEvidence(failed)).toBeNull();
     const { pr, plan } = replay({ runs: [run(), failed] });
     expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1, publicationRefused: { runId: run().id } });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
-    expect(plan.dispatch.filter(r => r.kind === 'review')).toHaveLength(1);
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic });
+    expect(pr.referralHoldAutoResolve.advisoryOwed).toBeUndefined();
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals.map(row => row.kind)).toContain('review-referrals-pending');
   });
 });

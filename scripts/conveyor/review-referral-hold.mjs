@@ -697,7 +697,7 @@ const findingLoc = f => `${f?.file ?? 'no file'}${Number.isInteger(f?.line) ? `:
  * `seatDisabled` (importing the seat policy closes a cycle): an unruled finding of a since-disabled seat keeps the
  * pause, the conservative side. Outcomes:
  * - `send-back`: some live-head finding is ruled `block` (operator or policy or reviewer) and none is pending.
- * - `resume`: every live-head finding is ruled `card` or `not-real`, or a same-head hold has no referral finding.
+ * - `resume`: every live-head finding is ruled `card` or `not-real`, or a same-head hold has a clean advisory accept.
  * - `stay` (fail closed, with `why`): anything unreadable, pending, missing, malformed, or not on the live head.
  * Never accepts and never touches `review:human`: the caller acts on the outcome.
  * @returns {null | {outcome:'send-back'|'resume'|'stay', head:string|null, why:string,
@@ -717,8 +717,8 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
   if (hold.cause) return stay(`the verdict ledger cannot answer for this PR (${hold.cause})`);
   if (!Array.isArray(pr.comments)) return stay('the comment thread is unreadable; read the full thread before resuming');
   if ((pr.comments.length >= GH_LIST_COMMENT_CAP && pr.commentsComplete !== true) || pr.commentsComplete === false) return stay('the comment thread may be truncated; read the full thread before resuming');
-  // A clean advisory still hands off to the human. Otherwise only a head-bound run-store refusal can prove
-  // one pre-escalation panel owes its advisory; missing publication evidence keeps the pause.
+  // A clean advisory still hands off to the human. Otherwise positive refusal evidence is diagnostic only:
+  // the pause still needs a new push or an explicit re-arm.
   const noFinding = why => {
     if (hold.kind !== 'same-head') return stay(why);
     // The newest advisory comment itself must carry exactly one outcome line, and it must be `accept`: parseAdvisories
@@ -775,9 +775,7 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
     if (hold.count !== 1 || hold.attemptsSinceWake !== 1) return stay(`${G}; head reviewed ${hold.attemptsSinceWake} time(s) and the PR still carries no advisory for it: the review's write-back fails`);
     if (hold.publicationRefused?.reason !== 'human-race-record-refused' || !isValidRunId(hold.publicationRefused.runId)
       || hold.publicationRefused.head !== head) return stay(`${G}; no run record proves the head's review was refused by the human-ceremony gate, so it resumes on a new push or an explicit re-arm`);
-    if (policy.onClean !== 'resume') return stay(`${G}; referralHoldAutoResolve.onClean=${policy.onClean} (source: ${source('onClean')}) keeps the pause`);
-    return { outcome: 'resume', head, findings: [], counts: {}, advisoryOwed: true, publicationRefused: hold.publicationRefused,
-      why: `head ${head.slice(0, 9)}'s one review (run ${hold.publicationRefused.runId}) read it without review:human and its verdict publication was refused by the human-ceremony gate; one advisory-only run is owed` };
+    return stay(`${G}; run ${hold.publicationRefused.runId} read head ${head.slice(0, 9)} without review:human and its verdict publication was refused by the human-ceremony gate; an operator re-arm runs the one owed advisory`);
   };
   let live;
   try { live = liveReferralState(pr, { repo, pr: Number(pr.number), cardReadable }); }
