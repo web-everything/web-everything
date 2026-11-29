@@ -85,6 +85,9 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
  *  contend with each other. */
 export function passDaemonLeaseKey(passName) { return `<conveyor:pass-daemon:${passName}-lease>`; }
 
+/** Reader fairness belongs to each manifest pass, and survives a process restart. */
+export function passDaemonReaderKey(passName) { return `reader:pass-daemon.mjs#${passName}`; }
+
 /** The env var that turns self-sync ON for this generic daemon (xdpemd4). UNLIKE `review-daemon.mjs`'s own
  *  unconditional self-sync, this one stays OPT-IN: six resident launchd jobs already run this exact file
  *  (`lane-pool-health-watch`/`parked-pr-conflict-watch`) with no expectation their clone ever advances on its
@@ -604,6 +607,20 @@ export function spawnPassOnce(entry, ports = {}) {
   return runPassAsTimedJob({ passName: ports.passName ?? entry.script, repo, entry }, ports);
 }
 
+/** Build the per-pass runner with the same context self-sync pins for each child spawn. */
+export function makePassRunner({
+  entry, passName, passEnv, mainOnly, selfSyncEnv, onRestart,
+  enabled = passDaemonSelfSyncEnabled(), withSelfSync: wrap = withSelfSync, spawn = spawnPassOnce,
+}) {
+  // Card 89 S5: pin the child to this tick's version even if the clone switches mid-tick.
+  const tickContext = {};
+  return enabled
+    ? wrap({ tickOnce: () => spawn(entry, { passName, env: passEnv(), root: tickContext.tickRoot ?? REPO_ROOT }) }, {
+      root: REPO_ROOT, onRestart, mainOnly, env: selfSyncEnv, tickContext, readerKey: passDaemonReaderKey(passName),
+    }).tickOnce
+    : () => spawn(entry, { passName, env: passEnv() });
+}
+
 async function main(argv) {
   installDaemonLog(); // item 68a: ISO-stamp every log line (WE_DAEMON_LOG_TIMESTAMPS=0 turns it off)
   const flags = {};
@@ -685,17 +702,13 @@ async function main(argv) {
   // `process.env.PATH` right before each spawn. A snapshot taken here, before the first refresh, never had it, so
   // every pass child ran gh on the operator's PERSONAL stored login for the daemon's whole life.
   const passEnv = () => passEnvFor(passName);
-  // Card 89 S5: on a versioned clone withSelfSync sets `tickContext.tickRoot` to the version folder this tick is
-  // pinned to, and the pass child spawns from THERE (a switch mid-tick never moves a running child's tree).
-  const tickContext = {};
-  const runPassSelfSynced = passDaemonSelfSyncEnabled()
-    ? withSelfSync({ tickOnce: () => spawnPassOnce(entry, { passName, env: passEnv(), root: tickContext.tickRoot ?? REPO_ROOT }) }, {
-      root: REPO_ROOT, onRestart: restartOntoNewCode, mainOnly, env: selfSyncEnv, tickContext,
-    }).tickOnce
-    : () => spawnPassOnce(entry, { passName, env: passEnv() });
+  const runPassSelfSynced = makePassRunner({
+    entry, passName, passEnv, mainOnly, selfSyncEnv, onRestart: restartOntoNewCode,
+  });
 
   const failureAlertAfter = resolveFailureAlertAfter(entry, process.env);
   console.error(`pass-daemon: started "${passName}" (${entry.script}) on interval ${intervalMs}ms, heartbeat every ${heartbeatIntervalMs}ms.`);
+  console.error(`pass-daemon: reader key ${passDaemonReaderKey(passName)}`);
   const { stoppedReason } = await runPassDaemonLoop({
     runPass: () => (activePass = runPassSelfSynced()),
     sleep: passSleepFor(passName, { ...entry, intervalMs }),

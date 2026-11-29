@@ -5862,7 +5862,10 @@ clauses:
    per-clone reader/writer lock: each tick holds a shared hold, the one process that moves the clone holds an
    exclusive one, so the tree never moves under a running tick and never has two movers (narrowed 2026-09-25
    by [#daemon-jobs](#daemon-jobs): the shared hold covers a tick and a tree-changing job, not a read-only job,
-   which runs from a pinned code snapshot); (iii) **pinned state
+   which runs from a pinned code snapshot). Each pass daemon supplies
+   `reader:pass-daemon.mjs#<manifest-pass-name>` as the reader key to every self-sync read acquisition,
+   stable across process restarts. Daemons with their own entry file keep the default
+   `reader:<entry basename>`; (iii) **pinned state
    paths** — state found by script location (the `.conveyor/` queue, the tracked scorecard file, the overlay
    list) lives at a root given by env or flag, per
    [#state-lives-where-its-nature-dictates](#state-lives-where-its-nature-dictates); (iv) the restart floor.
