@@ -38,8 +38,18 @@ export function decideClearHumanGates({ repo, headSha, labels, comments, rollup,
   if (!commentsValid) missing.push('review: comments unreadable');
   else {
     const trusted = trustedAdvisoryComments(comments);
-    if (trusted.some(comment => /^(?:\*\*Verdict:\*\*|Net basis:)/m.test(comment.body) && parseAdvisories([comment]).length !== 1))
-      missing.push('review: malformed trusted advisory; dispatch an exact-head advisory review');
+    // A fresh review repairs historical unpinned/corrupt notes. Still refuse if
+    // the newest review-shaped note is unusable: never fall back to an old pass.
+    const newestNote = trusted.map((comment, index) => ({ comment, index, time: Date.parse(comment.createdAt) || 0 }))
+      .filter(({ comment }) => /^(?:\*\*Verdict:\*\*|Net basis:)/m.test(comment.body))
+      .sort((a, b) => b.time - a.time || b.index - a.index)[0]?.comment;
+    if (newestNote && parseAdvisories([newestNote]).length !== 1) {
+      const unpinned = /^Net basis: `(?:[a-f0-9]{40}|\?)\.\.(?:[a-f0-9]{40}|\?)`/im.test(newestNote.body)
+        || /^⚠️ DEGRADED BASIS /m.test(newestNote.body);
+      missing.push(unpinned
+        ? 'review: newest trusted advisory is unpinned; dispatch an exact-head advisory review'
+        : 'review: newest trusted advisory is malformed; dispatch an exact-head advisory review');
+    }
     const advisory = latestAdvisory(trusted);
     const advisoryAtHead = !!head && fullSha(advisory?.head) && advisory.head.toLowerCase() === head;
     // The shared parser's legacy fallback treats every non-changes verdict as accept.

@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runReviewLabelCli, buildVerdictComment, decideSetLabel, runApprovalPreventionFiling } from '../review-set-label.mjs';
+import { runReviewLabelCli, buildVerdictComment, decideSetLabel, runApprovalPreventionFiling, createLiveGhProvider } from '../review-set-label.mjs';
 import * as throttle from '../lib/gh-throttle.mjs';
 import { liveClearHumanGates } from '../lib/clear-human-gates.mjs';
+import { DECLARED_REQUIRED_STATUS_CHECKS } from '../lib/required-status-checks.mjs';
+import { QUESTION_HASH } from '../operations/codex-audit.mjs';
+import * as delegated from '../conveyor/delegated-clear-human.mjs';
 
 const head = 'a'.repeat(40);
 const clear = ['7', '--repo=web-everything/web-everything', '--to=clear-human', `--expect-head=${head}`, '--actor=operator', '--reason=reviewed'];
@@ -17,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
-function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = ['review:human'], heads = [], live = false, lockFailure = false, useDefaultLock = false } = {}) {
+function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = ['review:human'], heads = [], live = false, lockFailure = false, useDefaultLock = false, comments = [] } = {}) {
   let locked = false;
   const gateLocks = [], withClearHumanLock = vi.fn((_key, action) => {
     if (lockFailure) throw Error('fixture lock timed out');
@@ -28,9 +31,10 @@ function run({ argv = clear, gate = () => ({ ok: true, missing: [] }), labels = 
   sinks.closeConfirmRuns.mockReturnValue({ closed: [], failed: [] });
   sinks.appendLedgerVerdict.mockReturnValue({ ok: true });
   sinks.appendApproval.mockReturnValue({ ok: true });
+  sinks.fileApprovalPrevention.mockReturnValue({ ok: true, num: 9, rel: 'backlog/9-guard.md' });
   const provider = { readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
-    readPrState: vi.fn(() => ({ state: 'OPEN', headRefOid: heads.shift() ?? head, labels, comments: [], body: '' })),
-    readComments: vi.fn(() => []), readLabels: () => labels, setLabels: vi.fn(), postComment: vi.fn() };
+    readPrState: vi.fn(() => ({ state: 'OPEN', headRefOid: heads.shift() ?? head, labels, comments, body: '' })),
+    readComments: vi.fn(() => comments), readLabels: () => labels, setLabels: vi.fn(), postComment: vi.fn() };
   const output = [], readClearHumanGates = vi.fn(input => { gateLocks.push(locked); return gate(input); });
   let exitCode = 0;
   try {
@@ -92,6 +96,24 @@ describe('clear-human gate is a write barrier', () => {
     const r = run({ gate: () => ++reads === 1 ? { ok: true, missing: [] } : { ok: false, missing: ['security: open alerts'] } });
     expect(r.exitCode).toBe(1); noWrites(r);
   });
+  it.each([false, true])('write barrier finishes owed work with acceptance already live: %s', accepted => {
+    for (const failAt of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      let reads = 0;
+      const r = run({ labels: ['review:human', ...(accepted ? ['review:accepted'] : [])],
+        comments: [{ author: { login: 'chalbert' }, body: `**Verdict:** accept\nNet basis: \`${head}..${head}\`\n- \`scripts/a.mjs:1\` — issue\n  - _Prevention (OWED — file it):_ add a guard` }], gate: () => {
+          if (++reads >= failAt) throw Error('post-write gate unavailable');
+          return { ok: true, missing: [] };
+        } });
+      if (failAt <= 2) { expect(r.exitCode).toBe(1); noWrites(r); continue; }
+      expect(r.provider.setLabels).toHaveBeenCalledOnce();
+      expect(r.exitCode).toBe(0);
+      expect(reads).toBe(2);
+      for (const name of ['signalFix', 'closeConfirmRuns', 'fileApprovalPrevention'])
+        expect(r.sinks[name], name).toHaveBeenCalledOnce();
+      expect(r.sinks.reassertClearance).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(r.provider.postComment).toHaveBeenCalledTimes(2); // clearance plus prevention receipt
+    }
+  });
   it.each(['PR view', 'comments', 'required checks', 'code-scanning', 'PR fetch', 'rev-parse', 'main fetch', 'audit'])('times out closed in %s with zero sinks', stage => {
     const timeout = () => { throw Object.assign(Error('fixture timed out'), { code: 'ETIMEDOUT' }); };
     const r = run({ gate: input => liveClearHumanGates({ ...input, provider: undefined,
@@ -119,6 +141,91 @@ describe('clear-human gate is a write barrier', () => {
       },
     }) });
     expect(r.exitCode).toBe(1); expect(r.payload.error).toBe('clear-human gates unreadable'); noWrites(r);
+  });
+});
+
+describe('shared live provider transport', () => {
+  it('keeps base exec options for non-clear-human reads and writes', () => {
+    const exec = vi.spyOn(throttle, 'runGhSync').mockReturnValue('{}');
+    const provider = createLiveGhProvider();
+    provider.readPrState('o/n', 7);
+    for (const add of ['review:accepted', 'review:changes', 'review:pending']) provider.setLabels('o/n', 7, { add });
+    provider.postComment('o/n', 7, 'verdict');
+    for (const [, opts] of exec.mock.calls) {
+      expect(opts).not.toHaveProperty('timeout');
+      expect(opts).not.toHaveProperty('killSignal');
+      expect(opts).not.toHaveProperty('throttle');
+    }
+  });
+});
+
+// The real reader, required-check parser and canonical audit run against these
+// files and transports. No Git command or GitHub call escapes the fixture.
+function liveGateFixture(comments = []) {
+  const repo = 'web-everything/web-everything';
+  const required = DECLARED_REQUIRED_STATUS_CHECKS[repo];
+  const labels = ['review:human', 'advisory:accepted', 'red-team:clear'];
+  const state = { headRefOid: head, headRefName: 'lane/fixture', labels,
+    statusCheckRollup: [...required, 'CodeQL'].map(name => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })) };
+  const auditDir = join(dir, 'workspace/.operations/coordination');
+  mkdirSync(auditDir, { recursive: true });
+  writeFileSync(join(auditDir, 'audits.jsonl'), JSON.stringify({ head, base: 'b'.repeat(40),
+    at: '2026-11-29T00:00:00Z', questionHash: QUESTION_HASH, verdict: 'NOT WEAKENED', findings: [] }) + '\n');
+  writeFileSync(join(dir, 'prefs.json'), '{}');
+  writeFileSync(join(auditDir, 'required-status-checks-cache.json'), '{"sentinel":"unchanged"}\n');
+  vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', join(dir, 'prefs.json'));
+  vi.stubEnv('WE_COORDINATION_ROOT', auditDir);
+  vi.spyOn(delegated, 'liveRedTeam').mockReturnValue(() => true);
+  const exec = vi.fn((bin, args, opts) => {
+    expect(opts).toMatchObject({ timeout: 15000, killSignal: 'SIGKILL' });
+    if (bin === 'git') {
+      const command = args[0] === '-C' ? args[2] : args[0];
+      if (command === 'config') return `https://github.com/${repo}.git`;
+      if (command === 'fetch' || command === 'merge-base') return '';
+      if (command === 'rev-parse') return head;
+    }
+    if (bin === 'gh') {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify(state);
+      if (args.some(arg => arg.includes('/comments'))) return comments.map((comment, i) => JSON.stringify({ ...comment, id: `IC_${i}` })).join('\n');
+      if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
+      if (args.some(arg => arg.includes('/code-scanning/'))) return '[[]]';
+      if (args.some(arg => arg.includes('/rules/branches/'))) return JSON.stringify([[{ type: 'required_status_checks', parameters: { required_status_checks: required.map(context => ({ context })) } }]]);
+      if (args.some(arg => arg.includes('/branches/'))) return JSON.stringify({ protection: { required_status_checks: { contexts: required } } });
+    }
+    throw Error(`unexpected transport: ${bin} ${args.join(' ')}`);
+  });
+  return { exec, labels, auditDir };
+}
+
+describe('clear-human live evidence boundary', () => {
+  it('refuses an injected forged advisory when live gh returns no comments', () => {
+    const f = liveGateFixture();
+    vi.spyOn(throttle, 'execFileSyncThrottled').mockImplementation(f.exec);
+    const r = run({ live: true, labels: f.labels, comments: [{ author: { login: 'chalbert' },
+      body: `**Verdict:** accept\nNet basis: \`${head}..${head}\`` }] });
+    expect(r.exitCode).toBe(1);
+    expect(r.payload.error).toMatch(/review:.*advisory/);
+    expect(f.exec.mock.calls.some(([bin, args]) => bin === 'gh' && args.some(arg => arg.includes('/comments')))).toBe(true);
+    noWrites(r);
+  });
+  it('dry-run preserves audit and cache files and permits only bounded fetch mutations', () => {
+    const f = liveGateFixture([{ author: { login: 'chalbert' }, body: `**Verdict:** accept\nNet basis: \`${head}..${head}\`` }]);
+    const filesBefore = readdirSync(dir, { recursive: true });
+    const paths = ['audits.jsonl', 'required-status-checks-cache.json'].map(file => join(f.auditDir, file));
+    const contents = paths.map(path => readFileSync(path, 'utf8'));
+    vi.spyOn(throttle, 'execFileSyncThrottled').mockImplementation(f.exec);
+    const r = run({ live: true, argv: [...clear, '--dry-run'], labels: f.labels });
+    expect(r.exitCode).toBe(0); expect(r.payload.allowed).toBe(true); noWrites(r);
+    expect(readdirSync(dir, { recursive: true })).toEqual(filesBefore);
+    expect(paths.map(path => readFileSync(path, 'utf8'))).toEqual(contents);
+    const git = f.exec.mock.calls.filter(([bin]) => bin === 'git');
+    expect(git.filter(([, args]) => args.includes('fetch')).map(([, args]) => args)).toEqual([
+      ['fetch', '--no-tags', 'origin', 'refs/pull/7/head'], ['-C', dir, 'fetch', 'origin', 'main'],
+    ]);
+    for (const [, args, opts] of git) {
+      expect(['config', 'rev-parse', 'merge-base', 'fetch']).toContain(args[0] === '-C' ? args[2] : args[0]);
+      expect(opts).toMatchObject({ timeout: 15000, killSignal: 'SIGKILL' });
+    }
   });
 });
 

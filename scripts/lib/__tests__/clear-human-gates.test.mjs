@@ -5,6 +5,10 @@ import { DECLARED_REQUIRED_STATUS_CHECKS } from '../required-status-checks.mjs';
 import { checkCanonicalAuditForOpen } from '../../operations/canonical-audit-gate.mjs';
 import { QUESTION_HASH } from '../../operations/codex-audit.mjs';
 import { createGhProvider } from '../review-label-provider.mjs';
+import { renderNetBasisLine, renderAdvisoryNote } from '../../operations/review-pr.mjs';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { scanClearHumanRefusalRemedies } from '../../check-standards-rules.mjs';
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-29T00:00:00Z')); });
 afterEach(() => { vi.useRealTimers(); });
@@ -60,14 +64,58 @@ describe('clear-human exact-head five-gate decider', () => {
     refused({ comments: [{ ...comment, author: { login: 'attacker' } }] }, /review/));
   it('refuses a newer malformed trusted advisory beside an older accept', () =>
     refused({ comments: [advisory(), { ...advisory(), body: '**Verdict:** accept\nNet basis: corrupt' }] }, /malformed.*advisory/));
-  it('refuses malformed trusted advisories at any age', () =>
-    refused({ comments: [{ ...advisory(), body: 'Net basis: corrupt' }, advisory()] }, /malformed.*advisory/));
+  it('dispatching a fresh exact-head advisory repairs an older malformed note', () => {
+    const malformed = { ...advisory(), body: 'Net basis: corrupt' };
+    refused({ comments: [malformed] }, /malformed.*dispatch an exact-head advisory review/);
+    expect(decideClearHumanGates(green({ comments: [malformed, advisory()] })).ok).toBe(true);
+  });
+  it.each([[base, head], [null, head], [base, null], [null, null]])('accepts a fresh review after producer basis %s..%s', (baseSha, revSha) => {
+    const read = { netBasis: { base: baseSha, rev: revSha }, netChangedFiles: [], repo, pr: 7, disposition: 'needs-human' };
+    for (const body of [`**Verdict:** 🚦 human review required\n${renderNetBasisLine(read)}`,
+      renderAdvisoryNote({ read, verdict: { verdict: 'accept', findings: [], lensVerdicts: { correctness: 'accept', security: 'accept' } } })]) {
+      const alone = decideClearHumanGates(green({ comments: [reviewed(head), { ...advisory(), body }] }));
+      expect(alone.missing.join('; ')).not.toContain('malformed');
+      expect(alone.ok).toBe(baseSha !== null && revSha !== null);
+      expect(decideClearHumanGates(green({ comments: [{ ...advisory(), body }, advisory()] }))).toEqual({ ok: true, missing: [] });
+    }
+  });
+  it('explicitly ignores a producer degraded basis once a fresh advisory is posted', () => {
+    const body = renderAdvisoryNote({ read: { repo, pr: 7, disposition: 'needs-human', degraded: true,
+      degradedReason: 'ref-unresolved', netBasis: { base, rev: null }, netChangedFiles: [] },
+      verdict: { verdict: 'needs-human', findings: [] } });
+    const comments = [{ ...advisory(), body }];
+    const alone = decideClearHumanGates(green({ comments }));
+    expect(alone.ok).toBe(false); expect(alone.missing.join('; ')).toContain('unpinned');
+    expect(alone.missing.join('; ')).not.toContain('malformed');
+    expect(decideClearHumanGates(green({ comments: [...comments, advisory()] })).ok).toBe(true);
+  });
   it('reads a blocking advisory at comment 101', () => refused({ labels: ['advisory:accepted'],
     comments: [advisory(), ...Array.from({ length: 99 }, () => ({ author: { login: 'attacker' }, body: 'noise' })), advisory(head, 'changes')] }, /review/));
   it.each([undefined, false, 'clear', { roundCapped: true }])('refuses red team %j', redTeamClear =>
     refused({ redTeamClear }, /red team.*record-red-team-ruling/));
   it.each(['PENDING', 'FAILURE', 'NEUTRAL', 'SKIPPED', ''])('requires SUCCESS for required and security rows: %s', conclusion => {
     for (const name of [required[0], 'CodeQL']) refused({ rollup: rows.map(r => r.name === name ? { ...r, conclusion } : r) }, /CI|security/);
+  });
+  it.each(['IN_PROGRESS', 'QUEUED'])('refuses non-completed checks despite SUCCESS: %s', status => {
+    for (const name of [required[0], 'CodeQL', 'extra']) {
+      const rollup = [...rows, { name: 'extra', conclusion: 'SUCCESS' }].map(row => row.name === name ? { ...row, status } : row);
+      refused({ rollup }, /CI|security/);
+    }
+  });
+  it('the non-completed SUCCESS cases kill removal of the status guard', () => {
+    const moduleUrl = new URL('../clear-human-gates.mjs', import.meta.url).href;
+    const source = readFileSync(new URL(moduleUrl), 'utf8');
+    const condition = "(row.status !== undefined && row.status !== 'COMPLETED')\n        || ";
+    expect(source).toContain(condition);
+    // Mutate a memory-only module; the production source is never weakened.
+    const mutant = source.replace(condition, '').replace(/from (['"])(\.[^'"]+)\1/g,
+      (_match, _quote, specifier) => `from ${JSON.stringify(new URL(specifier, moduleUrl).href)}`);
+    const fixtures = ['IN_PROGRESS', 'QUEUED'].map(status => green({ rollup: rows.map(row => ({ ...row, status })) }));
+    const script = `const {decideClearHumanGates} = await import(${JSON.stringify('data:text/javascript;base64,' + Buffer.from(mutant).toString('base64'))});
+      console.log(JSON.stringify(${JSON.stringify(fixtures)}.map(input => decideClearHumanGates(input).ok)));`;
+    expect(JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script],
+      { encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024 }))).toEqual([true, true]);
+    for (const input of fixtures) expect(decideClearHumanGates(input).ok).toBe(false);
   });
   it.each([[], null, {}, Array.from({ length: 100 }, () => rows[0])])('refuses missing or truncated rollup %j', rollup => refused({ rollup }, /CI/));
   it.each([required[0], 'CodeQL'])('refuses missing check %s', name => refused({ rollup: rows.filter(r => r.name !== name) }, /CI|security/));
@@ -91,6 +139,38 @@ describe('clear-human exact-head five-gate decider', () => {
     expect(evaluateEligibility({ headRefOid: head, labels: ['review:human', 'review:accepted', 'red-team:clear'], statusCheckRollup: rollup },
       { scoreNet: () => ({ scored: true, humanRequired: false }), redTeamClearAtHead: () => true, requiredChecks: required }).failed).toEqual([]);
     refused({ rollup }, /CodeQL/);
+  });
+});
+
+// Each actionable refusal has a recovery case. check:standards checks these
+// literal messages against the producer, so a new remedy needs coverage here.
+const remedyCases = [
+  ['review: newest trusted advisory is malformed; dispatch an exact-head advisory review',
+    { comments: [{ ...advisory(), body: '**Verdict:** accept\nNet basis: corrupt' }] }],
+  ['review: newest trusted advisory is unpinned; dispatch an exact-head advisory review',
+    { comments: [{ ...advisory(), body: `**Verdict:** accept\nNet basis: \`${base}..?\`` }] }],
+  ['review: newest trusted advisory must name the exact full head; dispatch an advisory review', { comments: [advisory(base)] }],
+  ['red team: clear not proven at the head; round-capped breaks require record-red-team-ruling', { redTeamClear: false }],
+  ['CI: rollup unreadable, empty or possibly truncated; obtain complete check evidence', { rollup: null }],
+  ['security: open code-scanning alerts; resolve alerts before retrying', { codeScanning: [{ number: 1 }] }],
+  ['audit: exact-head canonical audit missing, unreadable or WEAKENED; run codex-audit or record an exact-ref ruling', { audit: null }],
+];
+describe('clear-human refusal remedies', () => {
+  it.each(remedyCases)('following the remedy turns the gate green: %s', (message, broken) => {
+    const before = green(broken);
+    expect(decideClearHumanGates(before).missing).toContain(message);
+    const repaired = { ...before };
+    // Only the evidence named by this case is repaired; historical comments stay.
+    for (const field of Object.keys(broken)) repaired[field] = field === 'comments'
+      ? [...broken.comments, advisory()] : green()[field];
+    expect(decideClearHumanGates(repaired)).toEqual({ ok: true, missing: [] });
+  });
+  it('standards requires a recovery case for every actionable refusal', () => {
+    const source = readFileSync(new URL('../clear-human-gates.mjs', import.meta.url), 'utf8');
+    const testSource = readFileSync(new URL(import.meta.url), 'utf8');
+    expect(scanClearHumanRefusalRemedies({ source, testSource })).toEqual([]);
+    expect(scanClearHumanRefusalRemedies({ source, testSource: '' })).toHaveLength(remedyCases.length);
+    expect(scanClearHumanRefusalRemedies({ source: source + "\nmissing.push('review: new evidence unavailable; dispatch another review');", testSource })).toHaveLength(1);
   });
 });
 

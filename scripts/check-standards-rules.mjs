@@ -34,6 +34,26 @@ import { validateDeliveryTarget } from './lib/poc-branches.mjs';
 
 const requireCjs = createRequire(import.meta.url);
 
+/** Clear-human remedies must have a named recovery test, rather than strand a PR. */
+export function scanClearHumanRefusalRemedies({ source, testSource }) {
+  const ts = requireCjs('typescript');
+  const strings = content => {
+    const found = new Set();
+    const tree = ts.createSourceFile('clear-human.mjs', content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const visit = node => {
+      if (ts.isStringLiteralLike(node)) found.add(node.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(tree); return found;
+  };
+  const covered = strings(testSource);
+  return [...strings(source)].filter(message => /; (?:dispatch |round-capped breaks require |obtain |resolve |run )/.test(message)
+    && !covered.has(message)).map(message => ({
+    message: `clear-human refusal remedy lacks a recovery test: ${message}`,
+    descriptor: { id: 'clear-human-refusal-remedy', file: 'scripts/lib/clear-human-gates.mjs' },
+  }));
+}
+
 /** The drain uses paged commit evidence; a capped --json commits field has no valid use here. */
 export function scanCappedCommitViews(docs) {
   const ts = requireCjs('typescript');

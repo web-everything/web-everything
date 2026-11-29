@@ -4430,6 +4430,13 @@ PR-head and main fetches as a real gate read, in the cwd checkout whose origin m
 Required-check caches and the audit record remain read-only. Refusals name the missing gates;
 repair the evidence, run the exact-head audit locally, or record the required ruling, then retry.
 
+Gate admission is checked under the clearance lock before its first durable record. After that
+write boundary, gate reads cannot retroactively refuse clearance or skip confirm-run closure and
+owed prevention filing. Gate evidence uses fresh bounded reads independently of the write
+provider; other review targets retain their existing transport options. A fresh exact-head
+advisory supersedes historical unpinned or malformed notes; a newest unusable note still refuses.
+Every actionable gate refusal has a recovery test checked by `check:standards`.
+
 ### A proven self-authored `review:pending` PR clears through `clear-operator` — `clear-human`'s twin one tier down, gated to a proven self-clear {#clear-operator-proven-self-clear-only}
 
 **Ratified 2026-09-21 by the operator (Nicolas Gilbert), Fork 1(a) approved as prepared, no amendment
