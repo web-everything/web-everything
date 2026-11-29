@@ -1976,6 +1976,16 @@ export function buildCliDaemonEffects({ owner, intervalMs = DEFAULT_INTERVAL_MS,
         if (t?.error) log.error(`reconcile-fix-dispatch-daemon: ${t.repo}#${t.pr} review-status tag failed (non-fatal): ${t.error}`);
         else if (t?.changed) log.error(`reconcile-fix-dispatch-daemon: ${t.repo}#${t.pr} tagged ${t.label} at dispatch`);
       }
+      for (const entry of repos) {
+        try {
+          log.error(`fix-decision repo=${entry.repo} decision=${JSON.stringify(entry.result?.decision) ?? 'missing'}`);
+        } catch (error) {
+          try {
+            const message = String(error?.message ?? error).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').slice(0, 200);
+            log.error(`fix-decision log failed — ${message}`);
+          } catch { /* The diagnostic sink must never fail the tick. */ }
+        }
+      }
     },
     onTickError: (error) => {
       log.error(`reconcile-fix-dispatch-daemon: tick failed (non-fatal): ${String((error && error.message) || error).split('\n')[0]}`);
