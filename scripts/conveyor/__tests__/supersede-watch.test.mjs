@@ -6,6 +6,7 @@ import { buildSupersededStandDownComment } from '../stand-down.mjs';
 import { setMarkdownLoader } from '../supersede-rule.mjs';
 import { runSupersedeWatch, formatSupersedeLines, defaultReadMergedPrs, defaultReadOpenNumbers, defaultReadBodyEdit, validateSnapshot } from '../supersede-watch.mjs';
 import { runTickAllRepos, runSupersedeAllRepos } from '../../../skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs';
+import { ownerFromGhArgv } from '../../lib/github-app-installations.mjs';
 
 const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures/supersede/pr4522-2026-10-09.json'), 'utf8'));
 const repo = 'web-everything/web-everything';
@@ -28,6 +29,29 @@ const fakes = () => { const options = ({ repo, now: legacyNow, settings: { hold:
 };
 
 describe('runSupersedeWatch', () => {
+  it('routes all three GraphQL reads to the requested owner', () => {
+    const argvs = [];
+    const exec = vi.fn((command, argv) => {
+      expect(command).toBe('gh');
+      if (argv[1] !== 'graphql') return '[]';
+      argvs.push(argv);
+      return JSON.stringify({ data: { repository: {
+        pullRequests: { totalCount: 0 }, pullRequest: { lastEditedAt: null, editor: null },
+      }, search: { issueCount: 0 } } });
+    });
+    const target = 'frontier-ui/frontierui';
+    expect(defaultReadOpenNumbers({ repo: target, exec, requireComplete: true })).toEqual([]);
+    expect(defaultReadMergedPrs({ repo: target, exec, requireComplete: true, now: legacyNow, lookbackDays: 14 })).toEqual([]);
+    expect(defaultReadBodyEdit({ repo: target, pr: 123, exec })).toEqual({ lastEditedAt: null, editor: null });
+    expect(argvs).toHaveLength(7); // four open counts, two merged searches, then the body-edit query
+    expect(argvs.some(argv => argv.some(arg => arg.includes('pullRequests(')))).toBe(true);
+    expect(argvs.some(argv => argv.some(arg => arg.includes('pullRequest(')))).toBe(true);
+    expect(argvs.filter(argv => argv.some(arg => arg.includes('search(query:$q,type:ISSUE){issueCount}')))).toHaveLength(2);
+    for (const argv of argvs) {
+      expect(ownerFromGhArgv(argv)).toBe('frontier-ui');
+      expect(argv).toEqual(expect.arrayContaining(['owner=frontier-ui', 'name=frontierui']));
+    }
+  });
   it.each([true, false])('plans the real incident with apply=%s', (apply) => {
     const opts = fakes();
     const result = runSupersedeWatch({ ...opts, apply });

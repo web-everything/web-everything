@@ -4,9 +4,19 @@
  * single-run lock; `off` spawns nothing; every exit path stops the child; a child `error` is retried.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { runTickAllRepos, buildCliDaemonEffects, buildDaemonExits } from '../reconcile-fix-dispatch-daemon.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runTickAllRepos, buildCliDaemonEffects, buildDaemonExits, withFixDispatchClaimRefresh, resolveFixPassBudgets } from '../reconcile-fix-dispatch-daemon.mjs';
 import { superviseAwaitVerifyLoop } from '../../../scripts/conveyor/await-verify-loop.mjs';
-import { resolveCiHealLoopEnabled, resolveCiHealLoop, spawnCiHealLoop, createCiHealLoopController } from '../../../scripts/conveyor/ci-heal-loop.mjs';
+import { resolveCiHealLoopEnabled, resolveCiHealLoop, spawnCiHealLoop, createCiHealLoopController, runCiHealTick } from '../../../scripts/conveyor/ci-heal-loop.mjs';
+import * as reviewSettings from '../../../scripts/lib/review-settings.mjs';
+import * as fixBorrow from '../../../scripts/lib/fix-slot-borrow.mjs';
+import * as executorChains from '../../../scripts/lib/fix-executor-chain.mjs';
+import * as aiRouting from '../../../scripts/lib/ai-routing.mjs';
+import * as fixSafety from '../../../scripts/conveyor/repeated-finding-reset.mjs';
+import * as verdictSettings from '../../../scripts/conveyor/ci-heal-verdict-recheck.mjs';
+import * as recovery from '../../../scripts/conveyor/ci-red-recovery-watch.mjs';
 
 const noOverride = () => ({ ok: false, reason: 'not-set' });
 const quiet = () => ({ dispatched: [], refusals: [], actions: [], notes: [], rows: [] });
@@ -21,6 +31,45 @@ const passOptions = (extra = {}) => ({
 });
 
 describe('ci-heal child loop wiring (async slice s2)', () => {
+  it('runCiHealTick isolates a blocked repo and dispatches a healthy repo', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ci-heal-isolation-'));
+    try {
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      vi.spyOn(reviewSettings, 'resolveReviewSettings').mockReturnValue({ rulingResolvesStandDown: false });
+      vi.spyOn(reviewSettings, 'resolveReviewSettingSource').mockReturnValue('fixture');
+      vi.spyOn(fixBorrow, 'resolveFixExecutorSetting').mockReturnValue({ value: 'claude', source: 'fixture' });
+      vi.spyOn(executorChains, 'resolveRepairExecutorChains').mockReturnValue({ fix: ['claude'], 'ci-heal': ['claude'] });
+      vi.spyOn(aiRouting, 'resolveAiRouting').mockReturnValue({ value: {} });
+      vi.spyOn(aiRouting, 'aiRoutingInputs').mockReturnValue({});
+      vi.spyOn(fixSafety, 'resolveFixSafety').mockReturnValue({ value: { alertAtRoundCap: false }, sources: { alertAtRoundCap: 'fixture' } });
+      vi.spyOn(verdictSettings, 'resolveCiHealVerdictSettings').mockReturnValue({ voidNeedsHumanWhenCiGreen: false });
+      vi.spyOn(recovery, 'resolveApplyBudgetMs').mockReturnValue(1000);
+      vi.spyOn(recovery, 'createFileApplyLedger').mockReturnValue({});
+      const blocked = 'frontier-ui/frontierui', healthy = 'web-everything/web-everything';
+      const ciHealTick = vi.fn(async () => ({ dispatched: [{ pr: 7, kind: 'ci-heal' }], refusals: [] }));
+      const tag = vi.fn();
+      const daemon = { withFixDispatchClaimRefresh, defaultTagDispatchStatus: tag,
+        // Exercise the actual child driver and daemon core; replace only external IO/policy and the heal effect.
+        runTickAllRepos: options => runTickAllRepos({ ...passOptions(), ...options, repos: [blocked, healthy], ciHealTick,
+          now: () => Date.parse('2026-11-28T12:00:00Z'), reuseReconcilePlan: false,
+          fixSettings: { skipEmptySteps: false, standDownAutoProceed: false },
+          passBudgets: resolveFixPassBudgets({ env: {}, file: {} }), budgetRotation: {}, prCursors: {},
+        }),
+      };
+      const watch = vi.fn(({ repo }) => ({ repo, holds: [], applied: [], ...(repo === blocked ? { blocked: true, error: 'offline' } : {}) }));
+      const result = await runCiHealTick({ daemon, supersedeWatch: watch,
+        planAuth: () => ({ paused: false, reason: null }), refresh: async () => ({ checked: 0, refreshed: [] }), log: { error: vi.fn() },
+      });
+      expect(watch.mock.calls.map(([options]) => options.repo)).toEqual([blocked, healthy]);
+      expect(ciHealTick.mock.calls.map(([options]) => options.repo)).toEqual([healthy]);
+      expect(result.ciHeal.dispatched).toEqual([{ repo: healthy, pr: 7, kind: 'ci-heal' }]);
+      expect(result.refusals).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('a live child skips the inline ci-heal step', async () => {
     const opts = passOptions({ ciHealInline: false });
     await runTickAllRepos(opts);

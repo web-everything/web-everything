@@ -20,6 +20,7 @@ import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { isTrustedSupersedeAuthor, parseSupersedes, planSupersedeHolds, resolveSupersedeSettings, supersedeCandidates } from './supersede-rule.mjs';
 import { supersedeHoldsOn } from './stand-down.mjs';
 import { readCompletePrComments } from './pr-comments-complete.mjs';
+import { describeSpawnFailure, redactSpawnText } from '../lib/describe-spawn-failure.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STAND_DOWN_CLI = join(HERE, 'stand-down.mjs');
@@ -47,10 +48,11 @@ function readPullPages({ repo, state, exec, since, requireComplete = false, conf
   const [owner, name] = slugOf(repo).split('/');
   const readCount = () => {
     const out = since !== undefined ? ghJson(['api', 'graphql', '-f',
-      'query=query($q:String!){search(query:$q,type:ISSUE){issueCount}}',
+      'query=query($q:String!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){id} search(query:$q,type:ISSUE){issueCount}}',
+      '-f', `owner=${owner}`, '-f', `name=${name}`,
       '-f', `q=repo:${slugOf(repo)} is:pr is:merged merged:>=${new Date(since).toISOString()}`], exec) : ghJson(['api', 'graphql', '-f',
-      'query=query($o:String!,$n:String!,$s:[PullRequestState!]!){repository(owner:$o,name:$n){pullRequests(states:$s){totalCount}}}',
-      '-f', `o=${owner}`, '-f', `n=${name}`, '-f', `s[]=${state === 'open' ? 'OPEN' : 'CLOSED'}`,
+      'query=query($owner:String!,$name:String!,$s:[PullRequestState!]!){repository(owner:$owner,name:$name){pullRequests(states:$s){totalCount}}}',
+      '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `s[]=${state === 'open' ? 'OPEN' : 'CLOSED'}`,
       ...(state === 'closed' ? ['-f', 's[]=MERGED'] : [])], exec);
     const count = since !== undefined ? out?.data?.search?.issueCount : out?.data?.repository?.pullRequests?.totalCount;
     if (out?.errors?.length || !Number.isSafeInteger(count) || count < 0) throw incomplete('unreadable count proof');
@@ -115,8 +117,8 @@ export function defaultReadMergedPrs({ repo, lookbackDays, now = Date.now(), exe
  */
 export function defaultReadBodyEdit({ repo, pr, exec = execFileSync }) {
   const [owner, name] = slugOf(repo).split('/');
-  const out = ghJson(['api', 'graphql', '-f', 'query=query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){id number body state author{login} mergedAt updatedAt headRefOid lastEditedAt editor{login}}}}',
-    '-f', `o=${owner}`, '-f', `n=${name}`, '-F', `p=${Number(pr)}`], exec);
+  const out = ghJson(['api', 'graphql', '-f', 'query=query($owner:String!,$name:String!,$p:Int!){repository(owner:$owner,name:$name){pullRequest(number:$p){id number body state author{login} mergedAt updatedAt headRefOid lastEditedAt editor{login}}}}',
+    '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `p=${Number(pr)}`], exec);
   if (out?.errors?.length) throw new Error(`GraphQL body-edit read failed for #${pr}`);
   const node = out?.data?.repository?.pullRequest;
   if (!node) throw new Error(`no pull request #${pr} in ${slugOf(repo)}`);
@@ -262,7 +264,11 @@ export function runSupersedeWatch({
     }) : [];
     return { repo, holds, applied, ...(evidence.length ? { evidence } : {}), ...(bodyEditFailures ? { bodyEditFailures } : {}) };
   } catch (e) {
-    return { repo, holds: [], applied: [], blocked: true, error: String(e?.message || e).split('\n')[0] };
+    const diagnostic = e && typeof e === 'object' && 'stderr' in e
+      ? describeSpawnFailure(e, { label: 'gh', maxChars: 500 }) : String(e?.message || e).split('\n')[0];
+    // The helper bounds/redacts stderr; status fields and plain errors also need redaction BEFORE the total bound.
+    const safe = redactSpawnText(diagnostic).replace(/\s*\r?\n\s*/g, ' | ');
+    return { repo, holds: [], applied: [], blocked: true, error: safe.length > 521 ? `${safe.slice(0, 520)}…` : safe };
   }
 }
 
@@ -270,7 +276,7 @@ export function runSupersedeWatch({
 export function formatSupersedeLines(result) {
   const lines = [];
   for (const r of result?.repos ?? []) {
-    if (r.error) lines.push(`supersede-watch ${r.repo} — evidence unreadable; dispatch blocked (retried next tick): ${r.error}`);
+    if (r.error || r.blocked) lines.push(`supersede-watch ${r.repo} — evidence unreadable; dispatch blocked (retried next tick): ${r.error || 'unreadable evidence'}`);
     if (r.bodyEditFailures) lines.push(`supersede-watch ${r.repo} — ${r.bodyEditFailures} merged-PR body-edit read(s) failed; those PRs' Supersedes lines are ignored this tick (retried next tick)`);
     const applied = new Map((r.applied ?? []).map((a) => [a.pr, a]));
     for (const h of r.holds ?? []) {
