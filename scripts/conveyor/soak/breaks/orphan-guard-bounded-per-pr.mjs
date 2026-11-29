@@ -121,7 +121,7 @@ export function probe(checkout) {
         escalate: async ({ pr }) => { escalated.push(pr); return { ok: true }; },
         redispatch: async () => {
           try {
-            dispatchFix({ pr: 1, lane: 9, itemNum: '3438', laneRef: 'lane/3438-fixture', scope: [] }, {
+            dispatchFix({ pr: 1, lane: 9, itemNum: '3438', laneRef: 'lane/3438-fixture', scope: ['we:scripts/x.mjs'] }, {
               root: scratch, repo: 'we', readBrief: () => 'fix {{PR_NUM}}',
               executorDecision: { executor: 'claude', policyRoute: { model: 'sonnet', effort: 'high' } },
               mintSessionId: () => '11111111-1111-4111-8111-111111111111', claimOwner: 'fixture',
