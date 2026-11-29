@@ -88,6 +88,7 @@ import {
   scanPublishSecrets,
   scanHarnessScaffolding,
   scanUnauthenticatedCommentMarkerParsers,
+  scanCappedCommitViews,
   findHandMaintainedRegistryIndex, REGISTRY_DISCOVERY_INDEX_FILES,
   findUnjournaledLaneMutations, LANE_MUTATION_FILES,
   findImplicitShortLaneTtls, findUnsafeLaneLeaseTakes,
@@ -1663,6 +1664,7 @@ mark("6f-i-b. HARNESS-SCAFFOLDING leak sweep on the committed corpus (#3448)");
     && !/__tests__|\.test\./.test(file) && existsSync(join(ROOT, file)))
     .map(file => ({ file, content: readFileSync(join(ROOT, file), 'utf8') }));
   for (const finding of scanUnauthenticatedCommentMarkerParsers(docs)) err(finding.message, finding.descriptor);
+  for (const finding of scanCappedCommitViews(docs)) err(finding.message, finding.descriptor);
 }
 // ── 6f-i-c. REGISTRY-DISCOVERY anti-regression guard (#3729-style conflict prevention) ────────────
 // `soak/breaks/index.mjs` and `health-smells/index.mjs` build their registry by discovering every module file
