@@ -16,6 +16,16 @@ function fixture(extra = {}) {
   const queue = createMqFailureRouteQueue({ io, dryRun: false, now: () => 1000, log, ...extra });
   return { io, log, queue };
 }
+function assertNormalPassCompletion(source) {
+  const prestageBranch = source.indexOf('if (!fast.fallback)');
+  const prestageReturn = source.indexOf('return { result, merged: []', prestageBranch);
+  const completion = source.lastIndexOf('await mqFailureRoutes.complete();');
+  const reporting = source.indexOf('const passTotalMs =');
+  expect(prestageBranch).toBeGreaterThanOrEqual(0);
+  expect(prestageReturn).toBeGreaterThan(prestageBranch);
+  expect(completion).toBeGreaterThan(prestageReturn);
+  expect(completion).toBeLessThan(reporting);
+}
 describe('per-pass MQ failure route queue', () => {
   it('routes execute serially', async () => {
     const f = fixture(), order = []; let release, entered;
@@ -53,9 +63,18 @@ describe('per-pass MQ failure route queue', () => {
     expect(source).toMatch(/const sweepOnce = async \(\) => \{\s*mqFailureRoutes\.reset\(\);/);
     expect(source.indexOf('await mqFailureRoutes.complete();', source.indexOf('if (!fast.fallback)')))
       .toBeLessThan(source.indexOf('return { result, merged: []', source.indexOf('if (!fast.fallback)')));
-    expect(source.lastIndexOf('await mqFailureRoutes.complete();')).toBeLessThan(source.indexOf('const passTotalMs ='));
+    assertNormalPassCompletion(source);
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it('completion placement rejects missing normal-pass completion even when prestage completion remains', () => {
+    const completion = 'await mqFailureRoutes.complete();';
+    const normalCompletion = source.lastIndexOf(completion);
+    expect(normalCompletion).toBeGreaterThan(source.indexOf(completion));
+    const missingNormal = source.slice(0, normalCompletion) + source.slice(normalCompletion + completion.length);
+    const missingBoth = source.replaceAll(completion, '');
+    expect(() => assertNormalPassCompletion(missingNormal)).toThrow();
+    expect(() => assertNormalPassCompletion(missingBoth)).toThrow();
   });
   it.each([
     ['dry-run never enters the route queue', { dryRun: true }, {}],
