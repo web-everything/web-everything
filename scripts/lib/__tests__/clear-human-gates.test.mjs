@@ -127,6 +127,15 @@ describe('clear-human exact-head five-gate decider', () => {
   it.each([required[0], 'CodeQL'])('refuses missing check %s', name => refused({ rollup: rows.filter(r => r.name !== name) }, /CI|security/));
   it('refuses a superseded failure beside a success', () => refused({ rollup: [...rows, { name: 'extra', conclusion: 'FAILURE' }, { name: 'extra', conclusion: 'SUCCESS' }] }, /CI/));
   it.each([[], null, {}, [''], ['review-gate']])('refuses invalid live required set %j', requiredChecks => refused({ requiredChecks }, /CI/));
+  it.each(['merge-gate', 'review-gate', 'MERGE-GATE', 'REVIEW-GATE'])('excludes the hold check %s from live requirements', name => {
+    const requiredChecks = [...required, name];
+    expect(decideClearHumanGates(green({ requiredChecks }))).toEqual({ ok: true, missing: [] });
+    expect(decideClearHumanGates(green({ requiredChecks, rollup: [...rows, { name, conclusion: 'FAILURE' }] })).ok).toBe(true);
+    refused({ requiredChecks, rollup: rows.filter(row => row.name !== required[0]) }, /CI/);
+  });
+  it.each([['merge-gate'], ['merge-gate', 'review-gate'], ['test', 'merge-gate', null],
+    ['test', 'merge-gate', ''], ['test', 'merge-gate '], ['test', 'merge-gate\n']].map(requiredChecks => ({ requiredChecks })))(
+    'still refuses invalid live requirements beside hold checks $requiredChecks', ({ requiredChecks }) => refused({ requiredChecks }, /CI/));
   it('unions the live and declared sets', () => refused({ requiredChecks: [...required, 'new-required'] }, /new-required/));
   it('refuses undeclared repositories', () => refused({ repo: 'unknown/repo' }, /undeclared/));
   it.each([undefined, null, {}, [{ number: 1 }]])('refuses unreadable or open code-scanning %j', codeScanning => refused({ codeScanning }, /security/));
@@ -167,6 +176,27 @@ function liveFixture(overrides = {}) {
   return { state, deps, exec, run: () => liveClearHumanGates(deps) };
 }
 describe('live clear-human reader', () => {
+  it('admits the reported main ruleset including merge-gate through the real required-check reader', () => {
+    // Required-status-check contexts recorded by the PR #7668 review on 2026-11-29.
+    const rules = [{ type: 'required_status_checks', parameters: { required_status_checks: [
+      { context: 'test' }, { context: 'smoke' }, { context: 'daemon-soak' },
+      { context: 'soak-replay-gate' }, { context: 'merge-gate' },
+    ] } }];
+    const f = liveFixture({ readRequiredChecks: undefined });
+    const exec = f.deps.exec;
+    f.deps.exec = vi.fn((bin, args, opts) => {
+      if (bin === 'gh' && args.includes(`repos/${repo}/rules/branches/main?per_page=100`)) return JSON.stringify([rules]);
+      if (bin === 'gh' && args.includes(`repos/${repo}/branches/main`)) return JSON.stringify({ protected: true,
+        protection: { required_status_checks: { contexts: ['review-gate', 'classic-required'] } } });
+      return exec(bin, args, opts);
+    });
+    const checkNames = [...new Set([...required, ...rules[0].parameters.required_status_checks.map(check => check.context), 'CodeQL', 'classic-required'])];
+    f.state.statusCheckRollup = checkNames.map(name => ({ name, status: 'COMPLETED', conclusion: name === 'merge-gate' ? 'FAILURE' : 'SUCCESS' }));
+    expect(f.run()).toEqual({ ok: true, missing: [] });
+    expect(f.deps.exec.mock.calls.some(([, args]) => args.includes(`repos/${repo}/rules/branches/main?per_page=100`))).toBe(true);
+    f.state.statusCheckRollup = f.state.statusCheckRollup.filter(row => row.name !== 'classic-required');
+    expect(f.run().missing).toContain('CI: classic-required missing');
+  });
   it('forces fresh GitHub evidence even when the caller has a tick memo', () => {
     const f = liveFixture({ env: { WE_GH_READ_MEMO_DIR: '/fixture-stale-memo' } });
     expect(f.run().ok).toBe(true);

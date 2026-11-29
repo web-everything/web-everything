@@ -68,6 +68,10 @@ export function decideClearHumanGates({ repo, headSha, labels, comments, rollup,
       missing.push('review: no full-head record with its live acceptance label');
   }
   if (redTeamClear !== true) missing.push('red team: clear not proven at the head; round-capped breaks require record-red-team-ruling');
+  // Live protection includes review holds that this ceremony clears. Exclude only
+  // exact hold names; preserve malformed entries for the fail-closed validation.
+  if (Array.isArray(requiredChecks)) requiredChecks = requiredChecks.filter(name =>
+    !(typeof name === 'string' && name.trim() === name && holdCheck.test(name)));
   const declared = DECLARED_REQUIRED_STATUS_CHECKS[repo];
   if (!validChecks(declared)) missing.push('CI: required checks undeclared');
   if (!validChecks(requiredChecks)) missing.push('CI: live required checks unreadable or invalid');
