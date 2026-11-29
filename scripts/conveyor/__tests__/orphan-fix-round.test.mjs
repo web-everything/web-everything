@@ -195,6 +195,77 @@ describe('ORPHAN-LIST-INCOMPLETE listing boundary', () => {
     expect(f.exec).not.toHaveBeenCalled();
   });
 
+  it('rejects a short terminal page returned after the shared deadline', () => {
+    const f = fixture(1);
+    const exec = (...args) => { const out = f.exec(...args); f.setTime(10); return out; };
+    expect(orphanListing.readBouncedListing(slug, { exec, now: f.now, deadlineAt: 10 }))
+      .toMatchObject({ complete: false, reason: 'listing-deadline', items: [{ number: 1 }],
+        continuation: { repo: slug, page: 2, attempt: 1 } });
+    expect(f.exec).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an invalid clock before IO and recovers when the clock becomes healthy', () => {
+    const f = fixture(0);
+    const failed = orphanListing.readBouncedListing(slug, { exec: f.exec, now: () => NaN });
+    expect(failed).toMatchObject({ complete: false, reason: 'invalid-clock' });
+    expect(f.exec).not.toHaveBeenCalled();
+    expect(orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now,
+      continuation: failed.continuation })).toMatchObject({ complete: true, reason: 'complete' });
+  });
+
+  it.each([
+    { repo: 'other/repo', page: 1, attempt: 1 },
+    { repo: slug, page: 0, attempt: 1 },
+    { repo: slug, page: 1.5, attempt: 1 },
+    { repo: slug, page: 1, attempt: 0 },
+    { repo: slug, page: 1, attempt: 4 },
+    { repo: slug, page: 1, attempt: '1' },
+    {},
+  ])('rejects malformed or cross-repo continuation before IO (%j)', continuation => {
+    const f = fixture(0);
+    expect(orphanListing.readBouncedListing(slug, { exec: f.exec, now: f.now, continuation }))
+      .toMatchObject({ complete: false, reason: 'invalid-continuation' });
+    expect(f.exec).not.toHaveBeenCalled();
+  });
+
+  it.each(['throw', 'not-done', 'marker', 'yield', 'redispatch-cap'])(
+    'reports incomplete when required processing is deferred or fails (%s)', async kind => {
+      const f = fixture(2);
+      const redispatch = vi.fn(async () => {
+        if (kind === 'throw') throw new Error('dispatch failed');
+        return { ok: kind !== 'not-done' };
+      });
+      const result = await runOrphanFixRoundPass({ ...f.options,
+        listBounced: () => (kind === 'yield' || kind === 'redispatch-cap' ? [1, 2] : [1])
+          .map(number => pr4715([VERDICT, END], { number })),
+        readComments: async () => [VERDICT, END], redispatch,
+        shouldYield: () => kind === 'yield',
+        postComment: () => { if (kind === 'marker') throw new Error('marker failed'); },
+      });
+      expect(result).toMatchObject({ complete: false,
+        reason: kind === 'yield' ? 'processing-yield' : kind === 'redispatch-cap'
+          ? 'redispatch-cap' : 'processing-failure' });
+      expect(redispatch).toHaveBeenCalled();
+    });
+
+  it('preserves a processing resume point across failed listings and serialized retries', async () => {
+    const f = fixture(3);
+    let fail = true;
+    const listBounced = (repo, input) => orphanListing.readBouncedListing(repo, {
+      ...input, now: f.now, exec: (...args) => { if (fail) throw new Error('HTTP 503'); return f.exec(...args); },
+    });
+    const first = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor: { [slug]: 2 } });
+    const second = await runOrphanFixRoundPass({ ...f.options, listBounced,
+      cursor: JSON.parse(JSON.stringify(first.repoCursors)) });
+    expect(JSON.parse(second.repoCursors[slug].slice('orphan-list-v1:'.length))).toMatchObject({ pr: 2 });
+    fail = false;
+    const isOwned = vi.fn(async () => true);
+    const recovered = await runOrphanFixRoundPass({ ...f.options, listBounced, isOwned,
+      cursor: JSON.parse(JSON.stringify(second.repoCursors)) });
+    expect(recovered).toMatchObject({ complete: true, reason: 'complete', repoCursors: null });
+    expect(isOwned.mock.calls.map(([, pr]) => pr)).toEqual([2, 3, 1]);
+  });
+
   it('retains the processing cursor when a deadline cuts known rows, then completes without duplicate fix dispatch', async () => {
     const f = fixture(3);
     const dispatched = new Set();
@@ -228,7 +299,27 @@ describe('ORPHAN-LIST-INCOMPLETE listing boundary', () => {
     expect(f.write).not.toHaveBeenCalled();
   });
 
-  it('persistent caps stop after three bounded attempts with an operator repair action', async () => {
+  it('recovers after more than three failed passes with a serialized retry cursor', async () => {
+    const f = fixture(0);
+    let failures = 4;
+    const exec = vi.fn((...args) => {
+      if (failures-- > 0) throw new Error('HTTP 503');
+      return f.exec(...args);
+    });
+    const listBounced = (repo, input) => orphanListing.readBouncedListing(repo, {
+      ...input, exec, now: f.now, timeoutMs: 1000, maxPages: 1 });
+    let cursor = null;
+    for (let pass = 0; pass < 4; pass++) {
+      const result = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor });
+      expect(result.complete).toBe(false);
+      cursor = JSON.parse(JSON.stringify(result.repoCursors));
+    }
+    const recovered = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor });
+    expect(exec).toHaveBeenCalledTimes(5);
+    expect(recovered).toMatchObject({ complete: true, reason: 'complete', repoCursors: null });
+  });
+
+  it('persistent caps escalate after three attempts and keep probing with a bounded page budget', async () => {
     const f = fixture(1000);
     const listBounced = (repo, input) => orphanListing.readBouncedListing(repo, {
       ...input, exec: f.exec, now: f.now, timeoutMs: 1000, maxPages: 1 });
@@ -236,9 +327,11 @@ describe('ORPHAN-LIST-INCOMPLETE listing boundary', () => {
     const second = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor: first.repoCursors });
     const third = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor: second.repoCursors });
     const fourth = await runOrphanFixRoundPass({ ...f.options, listBounced, cursor: third.repoCursors });
-    expect(fourth).toMatchObject({ complete: false, reason: 'retry-exhausted' });
-    expect(fourth.rows[0].reason).toMatch(/operator.*(reset|repair|inspect)/i);
-    expect(f.exec).toHaveBeenCalledTimes(6);
+    expect(fourth).toMatchObject({ complete: false, reason: 'page-cap' });
+    expect(third.rows[0].reason).toMatch(/NEEDS-YOU.*operator.*inspect/i);
+    expect(fourth.rows[0].reason).toMatch(/NEEDS-YOU.*operator.*inspect/i);
+    expect(JSON.parse(fourth.repoCursors[slug].slice('orphan-list-v1:'.length))).toMatchObject({ attempt: 3 });
+    expect(f.exec).toHaveBeenCalledTimes(9);
     expect(f.write).not.toHaveBeenCalled();
   });
 });

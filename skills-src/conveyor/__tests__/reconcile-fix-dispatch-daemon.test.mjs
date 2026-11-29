@@ -23,6 +23,7 @@ import {
   defaultTagDispatchStatus, withFixDispatchClaimRefresh, defaultReadNotesForRepo, runReconcileNotesAllRepos,
   buildAwaitVerifyStep, buildFixThrottle, buildDaemonExits, fixQueueLengthOf,
   resolveFixPassBudgets, formatPassPhaseTiming, createPassCallRecorder,
+  loadFixPassCursors, saveFixPassCursors,
 } from '../reconcile-fix-dispatch-daemon.mjs';
 import { CONSTELLATION_REPOS } from '../../../scripts/lib/constellation-repos.mjs';
 import { assertMainNotStale } from '../../../scripts/lib/main-staleness.mjs';
@@ -2186,6 +2187,107 @@ describe('runTickAllRepos — one reconcile plan per repo per pass', () => {
         readPlanClaimSet: () => { elapsed += 5; return new Set(); } },
     };
   };
+
+  it.each(['page-cap', 'page-failure', 'listing-deadline', 'required-evidence-missing'])(
+    'real orphan producer holds the daemon fix caller on incomplete evidence (%s)', async reason => {
+      const f = productionFixture();
+      vi.spyOn(rulingStandDown, 'runRulingResolvesStandDownPass').mockResolvedValue({ rows: [] });
+      const fix = vi.mocked(fixDispatch.runReconcileFixDispatch).mockReturnValue({ dispatched: [], refusals: [] });
+      let time = 0;
+      const unexpected = vi.fn(() => { throw new Error('partial evidence reached PR processing'); });
+      const result = await realRunTickAllRepos({ ...f.options, now: () => time,
+        budgetRotation: {}, prCursors: {},
+        orphanGuardTick: options => orphanFixRound.runOrphanFixRoundPass({ ...options,
+          listBounced: (repo, input) => reason === 'required-evidence-missing'
+            ? { items: [], complete: false, reason: 'complete', continuation: null }
+            : orphanFixRound.readBouncedListing(repo, { ...input, now: () => time,
+              deadlineAt: 10, maxPages: reason === 'page-cap' ? 1 : 10,
+              exec: (_cmd, args) => {
+                const page = Number(new URLSearchParams(args[1].split('?')[1]).get('page'));
+                if (reason === 'page-failure') throw new Error('HTTP 503');
+                if (reason === 'listing-deadline') time = 10;
+                return JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
+                  number: 201 - (page - 1) * 100 - i, labels: [], head: { sha: 'abc' }, draft: false,
+                })));
+              } }),
+          isOwned: unexpected, readComments: unexpected, redispatch: unexpected, postComment: unexpected }),
+      });
+      expect(result.orphanGuard).toMatchObject({ complete: false, reason, handled: 0 });
+      expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'orphan-guard-deferred' }));
+      expect(fix).not.toHaveBeenCalled();
+      expect(f.dispatch).not.toHaveBeenCalled();
+      expect(unexpected).not.toHaveBeenCalled();
+    });
+
+  it('daemon recovers 201 PRs after a late terminal page and N+1 failures across cursor save/load without duplicate fixes', async () => {
+    const f = productionFixture();
+    vi.spyOn(rulingStandDown, 'runRulingResolvesStandDownPass').mockResolvedValue({ rows: [] });
+    const fix = vi.mocked(fixDispatch.runReconcileFixDispatch).mockReturnValue({ dispatched: [], refusals: [] });
+    const root = mkdtempSync(join(tmpdir(), 'orphan-daemon-recovery-'));
+    const path = join(root, 'fix-pass-cursors.json');
+    const slug = CONSTELLATION_REPOS.we.slug;
+    let time = Date.parse('2026-10-10T16:00:00Z'), cut = true, failures = 0, calls = 0;
+    let state = { rotation: {}, prCursors: {} };
+    const dispatched = new Set();
+    const comment = body => ({ body, createdAt: '2026-10-09T12:00:00Z', includesCreatedEdit: false,
+      author: { login: 'web-everything' } });
+    const comments = [comment(orphanFixRound.CHANGES_VERDICT_PREFIX), comment(FIX_END_MARKER)];
+    const redispatch = vi.fn(async ({ pr }) => { dispatched.add(pr); return { ok: true }; });
+    const exec = vi.fn((_cmd, args) => {
+      calls++;
+      if (failures > 0) { failures--; throw new Error('HTTP 503'); }
+      const page = Number(new URLSearchParams(args[1].split('?')[1]).get('page'));
+      if (cut && page === 3) time += 10;
+      return JSON.stringify(Array.from({ length: 201 }, (_, i) => ({ number: 201 - i,
+        labels: i >= 199 ? [{ name: 'review:changes' }] : [], head: { sha: 'abc' }, draft: false,
+      })).slice((page - 1) * 100, page * 100));
+    });
+    const tick = async (useDaemonState = false) => {
+      const result = await realRunTickAllRepos({ ...f.options, now: () => time,
+        ...(useDaemonState ? {} : { budgetRotation: state.rotation, prCursors: state.prCursors }),
+        cursorPersistence: { path }, orphanSettled: new Map(),
+        orphanGuardTick: options => orphanFixRound.runOrphanFixRoundPass({ ...options, env: {},
+          listBounced: (repo, input) => orphanFixRound.readBouncedListing(repo, {
+            ...input, exec, now: () => time, deadlineAt: time + 10, maxPages: cut ? 2 : 3 }),
+          isOwned: async (_repo, pr) => dispatched.has(pr), readComments: async () => comments,
+          resolveProfile: () => ({ capabilities: { fix: true } }), cardReadable: () => false,
+          redispatch, postComment: () => {} }),
+      });
+      // The initial process uses the daemon's automatic save path. Later processes use the reloaded state.
+      if (!useDaemonState) await saveFixPassCursors({ path, rotation: state.rotation, prCursors: state.prCursors });
+      expect(JSON.parse(readFileSync(path, 'utf8')).version).toBe(1);
+      state = loadFixPassCursors({ path });
+      return result;
+    };
+    try {
+      // Page cap first expands the bounded replay so the next pass reaches the short third page.
+      expect((await tick(true)).orphanGuard.reason).toBe('page-cap');
+      expect((await tick()).orphanGuard).toMatchObject({ complete: false, reason: 'listing-deadline' });
+      expect(state.prCursors['orphan-guard'][slug]).toEqual(expect.stringContaining('orphan-list-v1:'));
+      cut = false;
+      failures = 4;
+      for (let pass = 0; pass < 4; pass++) {
+        const before = calls;
+        const result = await tick();
+        expect(result.orphanGuard.complete).toBe(false);
+        expect(calls - before).toBe(1);
+        expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'orphan-guard-deferred' }));
+      }
+      expect(fix).not.toHaveBeenCalled();
+      expect(redispatch).not.toHaveBeenCalled();
+      const recovered = await tick();
+      expect(recovered.orphanGuard).toMatchObject({ complete: false, reason: 'redispatch-cap' });
+      expect(state.prCursors['orphan-guard']).toEqual({ [slug]: 2 });
+      expect((await tick()).orphanGuard).toMatchObject({ complete: true, reason: 'complete' });
+      expect(state.prCursors['orphan-guard']).toBeUndefined();
+      // The original process also recovers its saved retry state and automatically clears it on disk.
+      expect((await tick(true)).orphanGuard.complete).toBe(true);
+      expect(state.prCursors['orphan-guard']).toBeUndefined();
+      expect(redispatch.mock.calls.map(([row]) => row.pr)).toEqual([1, 2]);
+      expect(fix).toHaveBeenCalled();
+      expect(f.dispatch).not.toHaveBeenCalled();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 
   it('marks guard redispatches touched only in their repository when PR numbers collide', async () => {
     const f = productionFixture();

@@ -186,13 +186,14 @@ export function buildOrphanGuardComment({ decision, reason, prNumber }) {
 const ghOpts = () => ({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 });
 const LISTING_CURSOR_PREFIX = 'orphan-list-v1:';
 const LISTING_ATTEMPTS = 3;
-const listingAction = 'retry next pass; after three attempts an operator must inspect the listing failure and reset the orphan listing cursor';
+const listingAction = 'retry next pass; after three attempts an operator must inspect persistent listing failures; bounded probes continue automatically';
 const message = error => stripVTControlCharacters(String(error?.message ?? error)).replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 300);
 
 /** Explicit listing boundary used by the daemon pass. Partial rows are diagnostic evidence only.
  * Continuations replay page one with a bounded, increasing page budget: mutable REST page offsets
  * cannot safely authorize effects from a saved prefix. No comments, claims or action verdicts are cached.
- * Three unsuccessful attempts require operator repair/reset; every request shares the time/output bounds.
+ * Three unsuccessful attempts escalate to an operator while live probes continue at the maximum page budget.
+ * Every pass shares the time/output bounds and replays page one, including after a persisted failure.
  * The older defaultListBounced API below retains its array/throw contract for existing clients.
  */
 export function readBouncedListing(slug, { exec = execFileSync, now = Date.now, deadlineAt = Infinity,
@@ -200,18 +201,15 @@ export function readBouncedListing(slug, { exec = execFileSync, now = Date.now, 
   const items = [];
   let page = 1, attempt = 1;
   const incomplete = (reason, detail = '') => ({ items, complete: false, reason, detail,
-    continuation: { repo: slug, page, attempt }, action: listingAction });
+    continuation: { repo: slug, page, attempt }, action: attempt === LISTING_ATTEMPTS
+      ? 'retry next pass; NEEDS-YOU: operator must inspect persistent listing failures; bounded probes continue automatically'
+      : listingAction });
   if (continuation !== null) {
     if (continuation?.repo !== slug || !Number.isSafeInteger(continuation?.page) || continuation.page < 1
       || !Number.isSafeInteger(continuation?.attempt) || continuation.attempt < 1 || continuation.attempt > LISTING_ATTEMPTS) {
       return incomplete('invalid-continuation', 'operator must repair a malformed or cross-repo continuation');
     }
-    attempt = continuation.attempt + 1;
-    if (attempt > LISTING_ATTEMPTS) {
-      attempt = LISTING_ATTEMPTS;
-      page = continuation.page;
-      return incomplete('retry-exhausted', 'operator must inspect the failure and reset the orphan listing cursor');
-    }
+    attempt = Math.min(continuation.attempt + 1, LISTING_ATTEMPTS);
   }
   if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 100
     || !Number.isFinite(timeoutMs) || timeoutMs <= 0
