@@ -203,22 +203,34 @@ export function projectDeliveryMilestones(input) {
       for (const code of namespaceIssues.get(ns) ?? []) result.codes.add(code);
     }
   }
-  function traverse(node, active, visited, result) {
-    if (active.has(node.id)) { result.known = false; result.codes.add('evidence_conflict'); return; }
-    if (visited.has(node.id)) return;
-    active.add(node.id);
-    pathEvidence({ unknown: false, namespaces: [node.ns], diagnostics: [] }, result);
-    for (const origin of node.originPaths) pathEvidence(origin, result);
-    if (node.invalidAfter) { result.known = false; result.codes.add('evidence_invalid'); }
-    for (const dependency of node.edges) {
+  function traverse(root, result) {
+    const active = new Set();
+    const visited = new Set();
+    // Keep DFS frames on the heap so valid dependency depth cannot exhaust the call stack.
+    const stack = [{ node: root, nextEdge: 0 }];
+    while (stack.length) {
+      const frame = stack.at(-1);
+      const { node } = frame;
+      if (frame.nextEdge === 0) {
+        active.add(node.id);
+        pathEvidence({ unknown: false, namespaces: [node.ns], diagnostics: [] }, result);
+        for (const origin of node.originPaths) pathEvidence(origin, result);
+        if (node.invalidAfter) { result.known = false; result.codes.add('evidence_invalid'); }
+      }
+      if (frame.nextEdge === node.edges.length) {
+        active.delete(node.id); visited.add(node.id); stack.pop();
+        continue;
+      }
+      const dependency = node.edges[frame.nextEdge++];
       pathEvidence(dependency, result);
-      if (dependency.node) traverse(dependency.node, active, visited, result);
+      if (!dependency.node) continue;
+      if (active.has(dependency.node.id)) { result.known = false; result.codes.add('evidence_conflict'); }
+      else if (!visited.has(dependency.node.id)) stack.push({ node: dependency.node, nextEdge: 0 });
     }
-    active.delete(node.id); visited.add(node.id);
   }
   const rows = publicNodes.map(node => {
     const result = { known: true, codes: new Set() };
-    traverse(node, new Set(), new Set(), result);
+    traverse(node, result);
     for (const code of result.codes) codes.add(code);
     const dependencies = new Map(node.edges.filter(edge => edge.node).map(edge => [edge.node.id, publicEndpoint(edge.node)]));
     return { ...publicEndpoint(node), topology: result.known ? 'known' : 'unknown', dependencies: [...dependencies.values()].sort(compareIds) };

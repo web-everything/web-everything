@@ -157,6 +157,22 @@ describe('delivery milestone dependency projection', () => {
   it('omitted after is known empty', () => { const f = bare(); delete f.plans.dlv.data.flow.steps[0].after; expect(project(f)).toEqual(output()); });
   it('unresolved endpoint is unknown', () => { const f = bare(); f.plans.dlv.data.flow.steps[0].after = ['absent']; expect(project(f)).toEqual(output([row('work-1', 'unknown')], missing)); });
   it('transitive failure is unknown', () => { const f = fixture(); f.plans.ext.data.flow.steps[0].after = ['absent']; expect(project(f)).toEqual(output([row('work-1', 'unknown', [dep('ext', 'gate-1', 'gate')])], missing)); });
+  it.each(['complete', 'cycle', 'missing', 'invalid', 'shared'])('deep dependency chain: %s', ending => {
+    const f = bare();
+    // Exceed the call stack even when the test runner has warmed up traversal.
+    const depth = 12000;
+    const steps = Array.from({ length: depth }, (_, i) => task(`s${i}`, i < depth - 1 ? [`s${i + 1}`] : []));
+    refs(f, 'dlv').external = endpoint('ext', 's0');
+    f.plans.dlv.data.flow.steps[0].after = ['external'];
+    if (ending === 'cycle') steps.at(-1).after = ['s0'];
+    if (ending === 'missing') steps.at(-1).after = ['absent'];
+    if (ending === 'invalid') steps.at(-1).after = {};
+    // The root's second edge revisits a completed subtree, which is not a cycle.
+    if (ending === 'shared') steps[0].after.push(`s${depth - 1}`);
+    f.plans.ext = plan(steps);
+    const diagnostics = { complete: [], cycle: conflict, missing, invalid, shared: [] }[ending];
+    expect(project(f)).toEqual(output([row('work-1', diagnostics.length ? 'unknown' : 'known', [dep('ext', 's0')])], diagnostics));
+  });
   it('cycle is unknown', () => { const f = bare(); f.plans.dlv.data.flow.steps[0].after = ['work-1']; expect(project(f)).toEqual(output([row('work-1', 'unknown', [dep('dlv', 'work-1')])], conflict)); });
   it('unrelated sidecar failure does not affect row', () => { const f = bare(); f.registry.data.sidecars = [{ id: 'no', applicableNamespaces: ['other'] }]; f.sidecars.no = fail(); expect(project(f)).toEqual(output()); });
   it('opaque ID vectors', () => {
