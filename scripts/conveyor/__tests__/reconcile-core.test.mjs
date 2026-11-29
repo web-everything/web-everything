@@ -74,7 +74,7 @@ import * as escalatedCoreApi from '../reconcile-core.mjs';
 import * as escalatedReviewApi from '../../operations/review-pr.mjs';
 import * as escalatedJuryApi from '../../lib/jury-core.mjs';
 import { planConvertSupersededVerdict } from '../../lib/review-escalation.mjs';
-import { HEAD as ESC_HEAD, NOW as ESC_NOW, OLD_HEAD, CAPTURED_OPTIONS, scenario as escalatedScenario, comment as escalatedComment, advisory as escalatedNote, pendingReferral as escalatedReferral } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
+import { HEAD as ESC_HEAD, NOW as ESC_NOW, OLD_HEAD, CAPTURED_OPTIONS, scenario as escalatedScenario, comment as escalatedComment, advisory as escalatedNote } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
 import { reviewedHeadsOf as escalatedReviewedHeads } from '../mechanical-round-cap.mjs';
 import { advisoryCoversHead as escalatedCoversHead, latestAdvisory as escalatedLatest, trustedAdvisoryComments as escalatedTrusted } from '../../lib/advisory-labels.mjs';
 
@@ -114,16 +114,18 @@ describe('same-head advisory evidence after a halted pre-escalation review', () 
   });
 
   const api = { hold: escalatedHoldApi, core: escalatedCoreApi, review: escalatedReviewApi, jury: escalatedJuryApi };
-  it.each([5, 6, 12])('keeps the same-head pause with %s older-head advisory rounds', count => {
+  it.each([5, 6, 12])('resumes exactly one content-changing-head advisory above %s older-head advisory rounds', count => {
     const comments = Array.from({ length: count }, (_, i) => escalatedNote(api, 'accept', OLD_HEAD,
       `2026-11-24T${String(10 + i).padStart(2, '0')}:00:00Z`));
     const { pr, plan } = escalatedScenario(api, { comments, change: {
       commits: [{ oid: ESC_HEAD, messageHeadline: 'Fix regression', parents: [{ oid: OLD_HEAD }] }],
     } });
-    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay' });
-    expect(plan.dispatch).toEqual([]);
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review',
+      advisoryReview: { head: ESC_HEAD, reason: 'referral-hold-resumed' } })]);
+    expect(plan.notes).toContainEqual(expect.objectContaining({ kind: 'referral-hold-auto-resolved', next: 'advisory-review' }));
     expect(pr.labels).toContain('review:human');
-    expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
+    expect(plan.refusals.map(row => row.kind)).not.toContain('review-referrals-pending');
   });
   it.each([
     ['missing attempt count', { attemptsSinceWake: undefined }],
@@ -143,23 +145,25 @@ describe('same-head advisory evidence after a halted pre-escalation review', () 
   it('the captured review-gate failure is waivable only with complete green CI evidence', () => {
     const { pr, plan } = escalatedScenario(api, CAPTURED_OPTIONS);
     expect(escalatedCoreApi.reviewHoldCiWaivable({ pr, requiredChecks: ['test', 'red-team', 'review-gate'] })).toBe(true);
-    expect(plan.dispatch).toEqual([]);
-    expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review' })]);
+    expect(plan.refusals.map(row => row.kind)).not.toContain('review-referrals-pending');
   });
-  it('the pre-pass keeps the hold and preserves the human ceremony', () => {
+  it('the pre-pass clears the hold once and preserves the human ceremony', () => {
     const { plan } = escalatedScenario(api, CAPTURED_OPTIONS);
-    expect(plan.dispatch).toEqual([]);
-    expect(plan.notes).toEqual([]);
-    expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review',
+      advisoryReview: { head: ESC_HEAD, reason: 'head-moved-advisory' },
+      labels: expect.arrayContaining(['review:human']) })]);
+    expect(plan.notes).toContainEqual(expect.objectContaining({ kind: 'referral-hold-auto-resolved', next: 'advisory-review' }));
+    expect(plan.refusals.map(row => row.kind)).not.toContain('review-referrals-pending');
   });
-  it.each(['no current advisory', 'different full advisory head', 'untrusted advisory author'])('%s keeps the hold and refuses another advisory review', kind => {
+  it.each(['no current advisory', 'different full advisory head', 'untrusted advisory author'])('%s clears the hold and plans one advisory review', kind => {
     const note = escalatedNote(api, 'accept', kind === 'different full advisory head' ? OLD_HEAD : ESC_HEAD);
     if (kind === 'untrusted advisory author') note.author = { login: 'attacker' };
     const { pr, plan } = escalatedScenario(api, { comments: kind === 'no current advisory' ? [] : [note] });
-    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay' });
-    expect(plan.dispatch).toEqual([]);
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review' })]);
     expect(pr.referralHold).toMatchObject({ kind: 'same-head' });
-    expect(plan.notes).toEqual([]);
+    expect(plan.notes).toContainEqual(expect.objectContaining({ kind: 'referral-hold-auto-resolved', next: 'advisory-review' }));
   });
   it.each([false, true])('planner and eligibility agree on marker-leading reviewed-head evidence (headed=%s)', headed => {
     const old = escalatedNote(api, 'accept', OLD_HEAD);
@@ -167,7 +171,8 @@ describe('same-head advisory evidence after a halted pre-escalation review', () 
     expect(escalatedReviewedHeads(malformed).length).toBe(headed ? 1 : 0);
     const { pr, plan } = escalatedScenario(api, { comments: [old, malformed] });
     expect(escalatedCoreApi.advisoryHeadMoveState(pr)).toMatchObject(headed ? { owed: true } : { owed: false, unreadable: true });
-    expect(plan.dispatch).toEqual([]);
+    expect(pr.referralHoldAutoResolve.outcome).toBe(headed ? 'resume' : 'stay');
+    expect(plan.dispatch).toEqual(headed ? [expect.objectContaining({ kind: 'review' })] : []);
   });
   it.each([
     ['head then other', [ESC_HEAD, OLD_HEAD]], ['other then head', [OLD_HEAD, ESC_HEAD]],
@@ -176,8 +181,8 @@ describe('same-head advisory evidence after a halted pre-escalation review', () 
     const comments = heads.map(head => escalatedComment(buildReviewedShaMarker(head)));
     if (kind === 'untrusted head') comments[0].author = { login: 'attacker' };
     const { pr, plan } = escalatedScenario(api, { comments });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('stay');
-    expect(plan.dispatch).toEqual([]);
+    expect(pr.referralHoldAutoResolve.outcome).toBe(kind === 'other then head' ? 'stay' : 'resume');
+    expect(plan.dispatch).toEqual(kind === 'other then head' ? [] : [expect.objectContaining({ kind: 'review' })]);
   });
   it.each(['newer other', 'equal dates current', 'invalid date current'])('planner advisoryIsCurrent uses the same latest-advisory ordering: %s', kind => {
     const current = escalatedNote(api, 'accept', ESC_HEAD, kind === 'invalid date current' ? 'invalid' : '2026-11-25T20:00:00Z');
@@ -186,31 +191,21 @@ describe('same-head advisory evidence after a halted pre-escalation review', () 
     const { pr, plan } = escalatedScenario(api, { comments });
     const isCurrent = escalatedCoversHead(escalatedLatest(escalatedTrusted(comments)), ESC_HEAD);
     expect(isCurrent).toBe(kind === 'equal dates current');
-    expect(pr.referralHoldAutoResolve.outcome).toBe('stay');
-    expect(plan.dispatch).toEqual([]);
+    expect(pr.referralHoldAutoResolve.outcome).toBe(isCurrent ? 'stay' : 'resume');
+    expect(plan.dispatch).toEqual(isCurrent ? [] : [expect.objectContaining({ kind: 'review' })]);
   });
   it.each([
     ['draft', { change: { isDraft: true } }, 'draft'],
     ['CI', { change: { statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: OLD_HEAD }] } }, 'review-ci'],
     ['scope-bloat', { change: { scopeBloat: { stale: true, why: 'fixture bloat' } } }, 'scope-bloat'],
   ])('after resume the existing %s gate still refuses', (_gate, options, kind) => {
-    // A fully ruled live-head referral still releases legitimately without a prior advisory.
-    // Exercise the downstream guards through that path, rather than relying on the removed retry exception.
-    const at = '2026-11-25T20:00:00Z';
-    const referral = { ...escalatedReferral(api), createdAt: at };
-    const record = escalatedJuryApi.readReferralRecords([referral]).records[0];
-    const ruling = { ...escalatedComment(escalatedJuryApi.buildOperatorRulingComment({ version: 1,
-      repo: record.repo, pr: record.pr, head: ESC_HEAD,
-      rulings: [{ runId: record.runId, key: record.referrals[0].key, result: 'not-real' }],
-      actor: 'chalbert', channel: 'test', reason: 'fixture finding is not real', at, clearerId: '' }), at),
-      author: { login: 'chalbert' }, authorAssociation: 'OWNER' };
-    const { pr, plan } = escalatedScenario(api, { ...options, comments: [referral, ruling] });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
+    const { pr, plan } = escalatedScenario(api, options);
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
     expect(plan.dispatch).toEqual([]);
     expect(plan.refusals.map(row => row.kind)).toContain(kind);
   });
   it('a human clearance arriving after enrichment still refuses already-reviewed-head at dispatch', () => {
-    const { pr } = escalatedScenario(api, { comments: [escalatedNote(api)] });
+    const { pr } = escalatedScenario(api);
     expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
     const clearance = { ...escalatedComment(`✅ review — accepted\n<!-- reviewed-sha: ${ESC_HEAD} -->\n${buildClearedHumanMarker('chalbert')}`), author: { login: 'chalbert' }, authorAssociation: 'OWNER' };
     const { plan } = escalatedScenario(api, { planOptions: { prs: [{ ...pr, comments: [...pr.comments, clearance] }] } });

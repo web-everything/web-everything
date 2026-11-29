@@ -52,7 +52,7 @@ describe('review-human-escalated-head-no-advisory', () => {
     expect(hold.reviewRunEvidence(record).repo).toBe(REPO);
   });
 
-  it('exercises historical caps on both head kinds, both ticks, partial publication, counted failures and conversion deferral', async () => {
+  it('dispatches exactly one owed advisory across historical caps, then stops after publication or a second counted attempt', async () => {
     const report = await b.run({ api: { hold, core, review, jury } });
     expect(b.judge(report)).toEqual([]);
   });

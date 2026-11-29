@@ -1,4 +1,4 @@
-/** #7385: the panel finished before review:human, but record was refused; missing current-head evidence keeps the same-head pause.
+/** #7385: the panel finished before review:human, but record was refused; one advisory is still owed.
  * Fixtures are reduced raw records, projected by the production reader. Unknown full SHAs use synthetic suffixes.
  */
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
@@ -128,8 +128,13 @@ export function exercise(api) {
   const check = (ok, why) => { if (!ok) violations.push(why); };
   const first = scenario(api, CAPTURED_OPTIONS);
   check(first.pr.referralHold?.count === 1 && first.pr.referralHold?.attemptsSinceWake === 1, 'fixture must project one counted panel');
-  check(first.plan.dispatch.length === 0 && first.plan.refusals.some(row => row.kind === 'review-referrals-pending'),
-    'tick 1 must retain the same-head pause without a clean current-head advisory');
+  check(first.pr.referralHoldAutoResolve?.outcome === 'resume' && first.pr.referralHoldAutoResolve.advisoryOwed === true,
+    'tick 1 must resume with an advisory owed');
+  check(first.plan.dispatch.length === 1 && first.plan.dispatch[0].kind === 'review'
+    && first.plan.dispatch[0].advisoryReview?.reason === 'head-moved-advisory'
+    && first.plan.notes.some(row => row.kind === 'referral-hold-auto-resolved' && row.next === 'advisory-review')
+    && !first.plan.refusals.some(row => row.kind === 'review-referrals-pending'),
+    'tick 1 must dispatch exactly one head-move advisory');
   for (const historicalCount of [5, 6]) {
     const comments = Array.from({ length: historicalCount }, (_, i) =>
       advisory(api, 'accept', OLD_HEAD, `2026-11-24T${String(10 + i).padStart(2, '0')}:00:00Z`));
@@ -138,9 +143,10 @@ export function exercise(api) {
         commits: [{ oid: HEAD, messageHeadline: 'Fix regression', parents: [{ oid: OLD_HEAD }] }],
       };
       const { pr, plan } = scenario(api, { comments, change });
-      check(pr.referralHoldAutoResolve?.outcome === 'stay', `history=${historicalCount} mechanical=${mechanical}: older-head advisory keeps the pause`);
-      check(plan.dispatch.length === 0 && plan.refusals.some(row => row.kind === 'review-referrals-pending'),
-        `history=${historicalCount} mechanical=${mechanical}: historical rounds cannot authorize another review`);
+      check(pr.referralHoldAutoResolve?.outcome === 'resume', `history=${historicalCount} mechanical=${mechanical}: older-head advisory leaves one advisory owed`);
+      check(plan.dispatch.length === 1 && plan.dispatch[0].kind === 'review'
+        && plan.dispatch[0].advisoryReview?.reason === (mechanical ? 'head-moved-advisory' : 'referral-hold-resumed'),
+        `history=${historicalCount} mechanical=${mechanical}: exactly one advisory must bypass historical rounds`);
       check(pr.labels.includes('review:human'), 'the bounded advisory retains the human gate');
       for (const incomplete of [false, true]) {
         const failed = scenario(api, { comments, change,
@@ -172,11 +178,12 @@ export function exercise(api) {
 }
 
 export default {
-  id: 'review-human-escalated-head-no-advisory', title: 'a halted pre-escalation panel stays paused without clean current-head evidence',
+  id: 'review-human-escalated-head-no-advisory', title: 'a halted pre-escalation panel gets exactly one owed advisory',
   card: 'REVIEW-REARM-REDTEAM-PENDING.S1.1 (#7385; conversion #246 deferred)',
-  // Pin after the wrapper creates the implementation commit; this task leaves the tree uncommitted.
-  fixedBy: { sha: 'pending', where: 'lane/review-rearm-redteam-pending-m1', paths: [HOLD, CORE] },
-  fixPresent(root) { return readFileSync(join(root, HOLD), 'utf8').includes('a new push or explicit operator re-arm is required')
+  // The historical-cap dispatch implementation is independently necessary: reverting it must make
+  // the content-changing-head scenarios red even with the resume producer present.
+  fixedBy: { sha: '95effc63cbd81dd50f7c1cbff1bafd9f87395413', where: 'lane/review-rearm-redteam-pending-m1', paths: [HOLD, CORE] },
+  fixPresent(root) { return readFileSync(join(root, HOLD), 'utf8').includes('advisoryOwed: true')
     && readFileSync(join(root, CORE), 'utf8').includes("reason: 'referral-hold-resumed'"); },
   async run({ sourceRoot = ROOT, api } = {}) { return exercise(api ?? await loadApi(sourceRoot)); },
   judge: report => report.violations,

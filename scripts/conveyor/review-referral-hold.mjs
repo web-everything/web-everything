@@ -670,7 +670,7 @@ const findingLoc = f => `${f?.file ?? 'no file'}${Number.isInteger(f?.line) ? `:
  * - `stay` (fail closed, with `why`): anything unreadable, pending, missing, malformed, or not on the live head.
  * Never accepts and never touches `review:human`: the caller acts on the outcome.
  * @returns {null | {outcome:'send-back'|'resume'|'stay', head:string|null, why:string,
- *   findings?:Array<object>, blocked?:Array<object>, counts?:Record<string, number>}}
+ *   findings?:Array<object>, blocked?:Array<object>, counts?:Record<string, number>, advisoryOwed?:boolean}}
  */
 export function decideReferralHoldAutoResolve(pr, hold, { repo,
   cardReadable = ref => referralCardReadable(ref, REPO_ROOT), env = process.env,
@@ -686,8 +686,8 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
   if (hold.cause) return stay(`the verdict ledger cannot answer for this PR (${hold.cause})`);
   if (!Array.isArray(pr.comments)) return stay('the comment thread is unreadable; read the full thread before resuming');
   if ((pr.comments.length >= GH_LIST_COMMENT_CAP && pr.commentsComplete !== true) || pr.commentsComplete === false) return stay('the comment thread may be truncated; read the full thread before resuming');
-  // Only a clean current-head advisory releases to its existing owner. Retry accounting is diagnostic;
-  // missing or untrusted publication evidence never authorizes another review.
+  // A clean current-head advisory releases to its existing owner. A single halted review with no
+  // publication can instead resume once for an advisory, subject to the planner's existing gates.
   const noFinding = why => {
     if (hold.kind !== 'same-head') return stay(why);
     // The newest advisory comment itself must carry exactly one outcome line, and it must be `accept`: parseAdvisories
@@ -722,7 +722,7 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
     if (!clean) {
       // Match the planner's advisoryHeadState predicates exactly: latest parsed coverage uses time/index;
       // headed vs headless marker notes and reviewed-sha use thread order. A lost pre-escalation verdict
-      // is diagnosed separately, while a published current advisory or conversion retains its existing owner.
+      // gets one advisory, while a published current advisory or conversion retains its existing owner.
       let lastHeaded = -1;
       let lastHeadless = -1;
       trusted.forEach((c, i) => {
@@ -741,7 +741,8 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
       if (hold.count !== 1 || hold.attemptsSinceWake !== 1) return stay(`${why}; ${Number.isInteger(hold.attemptsSinceWake)
         ? `head reviewed ${hold.attemptsSinceWake} time(s) and the PR still carries no advisory for it: the review's write-back fails`
         : 'the pause does not say how many review attempts ran on this head (ledger hold), so the review is not resumed'}`);
-      return stay(`${why}, and no clean advisory accept names the full live head; a new push or explicit operator re-arm is required`);
+      return { outcome: 'resume', head, findings: [], counts: {}, advisoryOwed: true,
+        why: `no referral finding and no trusted advisory or reviewed-sha names head ${head.slice(0, 9)}; a review:human head is eligible for one advisory run` };
     }
     if (policy.onClean !== 'resume') return stay(`no referral finding exists, but referralHoldAutoResolve.onClean=${policy.onClean} (source: ${source('onClean')}) keeps the pause`);
     return { outcome: 'resume', head, findings: [], counts: {},

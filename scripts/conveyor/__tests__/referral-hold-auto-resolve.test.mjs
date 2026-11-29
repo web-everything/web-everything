@@ -465,14 +465,15 @@ describe('review:human escalated after its only panel (#7385)', () => {
     return decide(pr, { ...pr.referralHold, ...change }, { settings: SETTINGS });
   };
 
-  it('fails closed without a clean trusted current-head advisory even within the retry budget', () => {
+  it('resumes one unadvised attempt and releases a clean advisory to human review', () => {
     for (const comments of [[], [note('accept', OLD_HEAD)],
       [{ ...note('accept'), author: { login: 'untrusted-contributor' }, authorAssociation: 'NONE' }]]) {
       const { pr, plan } = scenario(api, { comments });
       expect(pr.referralHold).toMatchObject({ kind: 'same-head', count: 1, attemptsSinceWake: 1 });
-      expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay', why: expect.stringMatching(/no clean advisory accept/) });
-      expect(plan.dispatch).toEqual([]);
-      expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
+      expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
+      expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review' })]);
+      expect(plan.notes).toContainEqual(expect.objectContaining({ kind: 'referral-hold-auto-resolved', next: 'advisory-review' }));
+      expect(plan.refusals.map(row => row.kind)).not.toContain('review-referrals-pending');
       expect(pr.labels).toContain('review:human');
     }
     const clean = scenario(api, { comments: [note('accept')] });
@@ -483,19 +484,20 @@ describe('review:human escalated after its only panel (#7385)', () => {
 
   it('the captured test and red-team successes leave only the review-owned CI hold', () => {
     const { pr, plan } = scenario(api, CAPTURED_OPTIONS);
-    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay' });
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
     expect(coreApi.reviewHoldOnlyRed(pr.statusCheckRollup, ['test', 'red-team', 'review-gate'], ESC_HEAD)).toBe(true);
-    expect(plan.dispatch).toEqual([]);
-    expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review' })]);
+    expect(plan.refusals.map(row => row.kind)).not.toContain('review-referrals-pending');
   });
 
-  it('#7385 shape: review:human mechanical head whose one halted review left no verdict and no advisory stays paused without a current-head advisory', () => {
+  it('#7385 shape: review:human mechanical head whose one halted review left no verdict and no advisory resumes and plans exactly one head-move advisory', () => {
     const { pr, plan } = scenario(api, CAPTURED_OPTIONS);
     expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1 });
-    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay', head: ESC_HEAD });
-    expect(plan.dispatch).toEqual([]);
-    expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
-    expect(plan.notes).toEqual([]);
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', head: ESC_HEAD, advisoryOwed: true });
+    expect(plan.dispatch).toHaveLength(1);
+    expect(plan.dispatch[0]).toMatchObject({ kind: 'review', advisoryReview: { reason: 'head-moved-advisory' } });
+    expect(plan.notes).toContainEqual(expect.objectContaining({ kind: 'referral-hold-auto-resolved', next: 'advisory-review' }));
+    expect(plan.refusals.map(row => row.kind)).not.toContain('review-referrals-pending');
     expect(pr.labels).toContain('review:human');
   });
 
@@ -535,26 +537,27 @@ describe('review:human escalated after its only panel (#7385)', () => {
     else expect(repair.remove).toContain('review:awaiting-advisory');
   });
 
-  // Missing trusted current-head coverage keeps the pause, even within the former retry budget.
+  // No note, an older-head note, and an untrusted note all leave the single advisory owed.
   it.each([
     ['no current advisory', () => []],
     ['different full advisory head', () => [note('accept', OLD_HEAD)]],
     ['untrusted advisory author', () => [{ ...note('accept'), author: { login: 'untrusted-contributor' }, authorAssociation: 'NONE' }]],
-  ])('%s stays paused through the planner', (_why, comments) => {
+  ])('%s resumes through the planner', (_why, comments) => {
     const { pr, plan } = scenario(api, { comments: comments() });
-    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay' });
-    expect(plan.dispatch).toEqual([]);
-    expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review' })]);
+    expect(plan.notes).toContainEqual(expect.objectContaining({ kind: 'referral-hold-auto-resolved', next: 'advisory-review' }));
+    expect(plan.refusals.map(row => row.kind)).not.toContain('review-referrals-pending');
   });
 
-  it.each([false, true])('marker-leading note coverage cannot release a same-head pause (headed=%s)', headed => {
+  it.each([false, true])('marker-leading note coverage permits only headed evidence (headed=%s)', headed => {
     const body = headed ? note('accept', OLD_HEAD).body.replace(/^\*\*Verdict:\*\*.*$/m, '') : `${ADVISORY_NOTE_MARKER}\nunreadable note`;
     const c = threadComment(body, '2026-11-26T22:05:00Z');
     expect(reviewedHeadsOf(c).length).toBe(headed ? 1 : 0);
     const { pr, plan } = scenario(api, { comments: [note('accept', OLD_HEAD), c] });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('stay');
+    expect(pr.referralHoldAutoResolve.outcome).toBe(headed ? 'resume' : 'stay');
     expect(coreApi.advisoryHeadMoveState(pr)).toMatchObject(headed ? { owed: true } : { owed: false, unreadable: true });
-    expect(plan.dispatch).toEqual([]);
+    expect(plan.dispatch).toEqual(headed ? [expect.objectContaining({ kind: 'review' })] : []);
   });
 
   it('an unreadable untrusted comment keeps an otherwise eligible head paused', () => {
@@ -564,12 +567,12 @@ describe('review:human escalated after its only panel (#7385)', () => {
     expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
   });
 
-  it('a later older-head advisory supersedes a headless marker but cannot release the pause', () => {
+  it('a later older-head advisory supersedes a headless marker and permits resume', () => {
     const headless = threadComment(`${ADVISORY_NOTE_MARKER}\nunpinned`);
     const { pr, plan } = scenario(api, { comments: [headless, note('accept', OLD_HEAD)] });
-    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay' });
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
     expect(coreApi.advisoryHeadMoveState(pr)).toMatchObject({ owed: true });
-    expect(plan.dispatch).toEqual([]);
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review' })]);
   });
 
   it.each(['review:accepted', 'review:changes'])('a conflicting verdict label %s keeps the pause', verdict => {
@@ -596,15 +599,22 @@ describe('review:human escalated after its only panel (#7385)', () => {
     }
   });
 
-  it.each(['advisory:accepted', 'advisory:changes'])('%s with a trusted older-head advisory keeps the review pause and preserves the advisory fixer', label => {
+  it.each(['advisory:accepted', 'advisory:changes'])('%s with a trusted older-head advisory permits resume while preserving advisory-fix ownership', label => {
     const { pr, plan } = scenario(api, { comments: [note('accept', OLD_HEAD)], change: { labels: ['review:human', label] } });
-    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay' });
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
     expect(plan.dispatch).toEqual(label === 'advisory:changes'
-      ? [expect.objectContaining({ kind: 'fix', mode: 'advisory-fix' })] : []);
+      ? [expect.objectContaining({ kind: 'fix', mode: 'advisory-fix' })]
+      : [expect.objectContaining({ kind: 'review' })]);
   });
 
   it('an unadvised non-human head stays paused', () => {
     expect(scenario(api, { change: { labels: [] } }).pr.referralHoldAutoResolve.outcome).toBe('stay');
+  });
+
+  it('a non-human head with an unexplained advisory label retains the generic hold reason', () => {
+    const { pr } = scenario(api, { comments: [], change: { labels: ['advisory:accepted'] } });
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay',
+      why: 'no referral record names the live head, and no clean advisory accept names the full live head' });
   });
 
   it('onClean=pause holds and enabled=false returns no decision for an owed advisory', () => {
@@ -620,22 +630,22 @@ describe('review:human escalated after its only panel (#7385)', () => {
   });
 
   it.each([
-    ['head then another head', [ESC_HEAD, OLD_HEAD]],
-    ['another head then head', [OLD_HEAD, ESC_HEAD]],
-    ['no marker', []],
-  ])('latest trusted reviewed-sha: %s', (_why, heads) => {
+    ['head then another head', [ESC_HEAD, OLD_HEAD], true],
+    ['another head then head', [OLD_HEAD, ESC_HEAD], false],
+    ['no marker', [], true],
+  ])('latest trusted reviewed-sha: %s', (_why, heads, resume) => {
     const comments = heads.map(h => threadComment(buildReviewedShaMarker(h)));
     const { pr, plan } = scenario(api, { comments });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('stay');
-    expect(plan.dispatch).toEqual([]);
+    expect(pr.referralHoldAutoResolve.outcome).toBe(resume ? 'resume' : 'stay');
+    expect(plan.dispatch).toHaveLength(resume ? 1 : 0);
     expect(plan.dispatch.every(row => row.kind === 'review')).toBe(true);
   });
   it('an untrusted reviewed-sha naming the head is ignored', () => {
     const { plan } = scenario(api, { comments: [{ ...threadComment(buildReviewedShaMarker(ESC_HEAD)), author: { login: 'attacker' } }] });
-    expect(plan.dispatch).toEqual([]);
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review' })]);
   });
 
-  it.each(['pre-read failure', 'quota-only incomplete'])('%s is uncounted: the counted same-head hold still requires a current advisory', kind => {
+  it.each(['pre-read failure', 'quota-only incomplete'])('%s is uncounted: the head stays eligible for one advisory', kind => {
     const extra = kind === 'pre-read failure' ? run({ findings: {} }) : run({ id: 'review-pr-quota', second: true, incomplete: true,
       seatTimings: [{ seat: 'security', verdict: 'error', finishedAt: '2026-11-26T22:01:00Z' }],
       telemetry: [{ step: 'security', failureKind: 'provider-quota' }] });
@@ -644,8 +654,8 @@ describe('review:human escalated after its only panel (#7385)', () => {
     else expect(projected).toMatchObject({ incomplete: true, quotaOnly: true });
     const { pr, plan } = scenario(api, { runs: [run(), extra] });
     expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1 });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('stay');
-    expect(plan.dispatch).toEqual([]);
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
+    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review' })]);
   });
 
   it.each([
@@ -654,9 +664,9 @@ describe('review:human escalated after its only panel (#7385)', () => {
     ['invalid date sorts at zero', () => [note('accept', OLD_HEAD), note('accept', ESC_HEAD, 'invalid')], true],
   ])('newest trusted advisory ordering: %s', (_why, comments, resume) => {
     const { pr, plan } = scenario(api, { comments: comments() });
-    expect(pr.referralHoldAutoResolve.outcome).toBe('stay');
+    expect(pr.referralHoldAutoResolve.outcome).toBe(resume ? 'resume' : 'stay');
     expect(advisoryCoversHead(latestAdvisory(trustedAdvisoryComments(pr.comments)), ESC_HEAD)).toBe(!resume);
-    expect(plan.dispatch).toEqual([]);
+    expect(plan.dispatch).toEqual(resume ? [expect.objectContaining({ kind: 'review' })] : []);
   });
 });
 
