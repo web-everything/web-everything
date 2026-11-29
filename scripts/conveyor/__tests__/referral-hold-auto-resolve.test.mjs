@@ -565,6 +565,31 @@ describe('review:human escalated after its only panel (#7385)', () => {
     expect(plan.dispatch.filter(row => row.kind === 'review')).toEqual([]);
   });
 
+  it.each(['advisory:accepted', 'advisory:changes'].flatMap(label => [
+    [label, 'missing', () => []],
+    [label, 'untrusted', () => [{ ...note('accept'), author: { login: 'untrusted-contributor' }, authorAssociation: 'NONE' }]],
+  ]))('%s with %s advisory evidence keeps the same-head pause until label repair or operator inspection', (label, _kind, comments) => {
+    const { pr, plan } = scenario(api, { comments: comments(), change: { labels: ['review:human', label] } });
+    expect(pr.referralHold).toMatchObject({ kind: 'same-head', count: 1, attemptsSinceWake: 1 });
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay', why: expect.stringContaining(
+      `${label} has no trusted parsed advisory; label repair or operator inspection is required`) });
+    if (label === 'advisory:accepted') {
+      expect(plan.dispatch).toEqual([]);
+      expect(plan.refusals.map(row => row.kind)).toEqual(['review-referrals-pending']);
+    } else {
+      // The advisory fixer remains an independent owner; the pause must prevent another panel.
+      expect(plan.dispatch.filter(row => row.kind === 'review')).toEqual([]);
+      expect(plan.dispatch.every(row => row.kind === 'fix' && row.mode === 'advisory-fix')).toBe(true);
+    }
+  });
+
+  it.each(['advisory:accepted', 'advisory:changes'])('%s with a trusted older-head advisory releases to its existing planner owner', label => {
+    const { pr, plan } = scenario(api, { comments: [note('accept', OLD_HEAD)], change: { labels: ['review:human', label] } });
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'resume', advisoryOwed: true });
+    expect(plan.dispatch).toEqual([expect.objectContaining(label === 'advisory:changes'
+      ? { kind: 'fix', mode: 'advisory-fix' } : { kind: 'review' })]);
+  });
+
   it('an unadvised non-human head stays paused', () => {
     expect(scenario(api, { change: { labels: [] } }).pr.referralHoldAutoResolve.outcome).toBe('stay');
   });

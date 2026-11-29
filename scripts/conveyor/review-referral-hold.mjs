@@ -730,6 +730,10 @@ export function decideReferralHoldAutoResolve(pr, hold, { repo,
         if (latestAdvisory([c]) || reviewedHeadsOf(c).length) lastHeaded = i; else lastHeadless = i;
       });
       const labels = (Array.isArray(pr.labels) ? pr.labels : []).map(l => typeof l === 'string' ? l : l?.name);
+      // A published outcome label without readable trusted note evidence is ambiguous, not proof that
+      // the advisory never ran. Keep the pause until its publication evidence is reconciled.
+      const unexplainedLabel = labels.find(label => label === 'advisory:accepted' || label === 'advisory:changes');
+      if (human && unexplainedLabel && !latestAdvisory(trusted)) return stay(`${why}, and no clean advisory accept names the full live head; ${unexplainedLabel} has no trusted parsed advisory; label repair or operator inspection is required`);
       const owed = human && readable && !labels.includes('review:accepted') && !labels.includes('review:changes')
         && !advisoryCoversHead(latestAdvisory(trusted), head) && lastHeadless <= lastHeaded
         && parseReviewedSha(pr.comments) !== head && policy.onClean === 'resume';
