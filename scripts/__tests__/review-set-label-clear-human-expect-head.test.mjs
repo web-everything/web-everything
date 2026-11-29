@@ -33,7 +33,7 @@ describe('clear-human mandatory head binding', () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     let exitCode = 0;
     try {
-      runReviewLabelCli({
+      runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }),
         argv: ['7', '--repo=o/n', '--to=clear-human', '--actor=operator', '--reason=reviewed', ...extraArgv],
         appendLedgerVerdict, appendApproval,
         allowClearHuman: true, defaultActor: 'test', usage: 'test', provider,

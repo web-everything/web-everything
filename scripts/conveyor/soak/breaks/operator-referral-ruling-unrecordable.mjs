@@ -24,6 +24,9 @@ import { join } from 'node:path';
 import { CONSTELLATION_REPOS } from '../../../lib/constellation-repos.mjs';
 import { mandatoryReferralReviewer, normalizeFinding, referralFindingKey, renderReferralRecord } from '../../../lib/jury-core.mjs';
 import { runSoak } from '../soak.mjs';
+import { QUESTION_HASH } from '../../../operations/codex-audit.mjs';
+import { DECLARED_REQUIRED_STATUS_CHECKS } from '../../../lib/required-status-checks.mjs';
+import { createLabelPure } from '../../__tests__/helpers/fake-gh.mjs';
 
 const WE_SLUG = CONSTELLATION_REPOS.we.slug;
 const CARD_FILE = 'backlog/5999-soak-follow-up-card.md';
@@ -34,7 +37,7 @@ function cli(w, args) {
     return { ok: true, out: execFileSync(process.execPath, args, { cwd: w.simCloneRoot, env: { ...process.env, ...w.env, FAKE_GH_ACTOR: 'chalbert' },
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 }) };
   } catch (e) {
-    return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.split('\n').filter(Boolean).slice(-3).join(' | ') || String(e.message) };
+    return { ok: false, out: [String(e.stdout ?? '').trim(), ...String(e.stderr ?? '').split('\n').filter(Boolean).slice(-3)].filter(Boolean).join(' | ') || String(e.message) };
   }
 }
 
@@ -67,6 +70,25 @@ export default {
         w.git.createBranch('we', head, { from: 'main', files: { 'soak/operator-ruling.txt': 'a PR held by a referral\n' } });
         const pr = w.gh.openPr({ repo: 'we', head, base: 'main', title: 'soak: referral held for the operator', labels: ['review:human'], body: 'No backlog item.' });
         const sha = w.gh.pr('we', pr).headRefOid;
+        const git = (...args) => execFileSync('git', args, { cwd: w.simCloneRoot, env: w.env, encoding: 'utf8', timeout: 15000 });
+        // The transport stays local while the configured origin identifies the actual repository.
+        git('remote', 'set-url', 'origin', `https://github.com/${WE_SLUG}.git`);
+        git('config', `url.${w.repos.we.originPath}.insteadOf`, `https://github.com/${WE_SLUG}.git`);
+        const required = DECLARED_REQUIRED_STATUS_CHECKS[WE_SLUG];
+        w.gh.setRequiredChecks('we', required);
+        w.gh.setChecks('we', pr, [...required, 'CodeQL'].map(name => ({ name, conclusion: 'SUCCESS' })));
+        const store = JSON.parse(readFileSync(w.env.FAKE_GH_STORE, 'utf8'));
+        store.repos[WE_SLUG].codeScanningAlerts = [];
+        createLabelPure(store.repos[WE_SLUG], 'red-team:clear', { force: true });
+        writeFileSync(w.env.FAKE_GH_STORE, JSON.stringify(store));
+        w.gh.comment('we', pr, `**Verdict:** accept\nNet basis: \`${sha}..${sha}\``, { author: 'web-everything' });
+        w.gh.comment('we', pr, `<!-- we:red-team-advisory pr=${pr} rev=${sha} -->\nAdvisory only: complete · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.`, { author: 'web-everything' });
+        w.gh.addLabels('we', pr, ['advisory:accepted', 'red-team:clear']);
+        const auditDir = join(w.home, 'workspace', '.operations', 'coordination');
+        mkdirSync(auditDir, { recursive: true });
+        writeFileSync(join(auditDir, 'audits.jsonl'), JSON.stringify({ head: sha,
+          base: git('rev-parse', 'origin/main').trim(), questionHash: QUESTION_HASH,
+          at: new Date(w.clock.now()).toISOString(), verdict: 'NOT WEAKENED', findings: [] }) + '\n');
         const original = { summary: 'protected list misses edits', file: 'scripts/x.mjs', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
         const seat = 'judgeCorrectnessAdvisory';
         const runId = 'review-pr-soak-referral';
@@ -84,6 +106,11 @@ export default {
         const ruled = cli(w, ['scripts/operations/run.mjs', 'record-referral-ruling', `--pr=${pr}`, `--repo=${WE_SLUG}`,
           '--finding=all-open', '--ruling=card', `--card=we:${CARD_FILE}`, '--actor=chalbert', '--channel=soak', '--reason=Accept']);
         if (!ruled.ok || /refused|error/i.test(ruled.out)) api.violation('operator-ruling-unrecordable', `record-referral-ruling: ${ruled.out}`);
+        // The review daemon just exercised the unresolved referral. After the operator records its ruling,
+        // the fixture supplies the fresh accepting advisory required by R1035, on this unchanged head.
+        const reviewedHead = w.gh.pr('we', ctx.pr).headRefOid;
+        w.gh.comment('we', ctx.pr, `**Verdict:** accept\nNet basis: \`${reviewedHead}..${reviewedHead}\``, { author: 'web-everything' });
+        w.gh.addLabels('we', ctx.pr, ['advisory:accepted']);
         const cleared = cli(w, ['scripts/review-set-label.mjs', pr, `--repo=${WE_SLUG}`, '--to=clear-human', `--expect-head=${w.gh.pr('we', ctx.pr).headRefOid}`, '--actor=chalbert',
           '--channel=soak', '--reason=Accept (operator): rule card on the remaining finding']);
         const labels = (w.gh.pr('we', ctx.pr).labels ?? []).map((l) => (typeof l === 'string' ? l : l.name));

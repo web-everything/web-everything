@@ -448,7 +448,7 @@ describe('runApprovalPreventionFiling wired end-to-end through runReviewLabelCli
     const prevGitDir = process.env.GIT_DIR;
     process.env.GIT_DIR = netDiffGitDir();
     try {
-      runReviewLabelCli({
+      runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }),
         defaultActor: 'test',
         usage: 'usage: test',
         buildComment: () => OWED_BODY,

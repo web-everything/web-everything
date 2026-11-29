@@ -7,11 +7,60 @@ import { assertMandatoryReferralsCleared } from '../review-set-label.mjs';
  *   against fixtures, no network.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { QUESTION_HASH } from '../operations/codex-audit.mjs';
+import { checkCanonicalAuditForOpen } from '../operations/canonical-audit-gate.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, readFileSync, readdirSync, existsSync, realpathSync, symlinkSync, copyFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+// Real subprocess clearance fixtures own their repository, audit, HOME and all GitHub evidence.
+function seedClearHumanSubprocess(dir, pr) {
+  const repo = join(dir, 'repo'), home = join(dir, 'home');
+  mkdirSync(repo); mkdirSync(home);
+  const env = { ...process.env, HOME: home, GIT_DIR: undefined, GIT_WORK_TREE: undefined,
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+    WE_PLATFORM_PREFERENCES_FILE: join(dir, 'prefs.json'), WE_COORDINATION_ROOT: join(dir, 'coordination'),
+    WE_VERDICT_LEDGER_DIR: join(dir, 'ledger'), WE_VERDICT_LEDGER_STORE: '', WE_VERDICT_LEDGER_BOARD: '',
+    WE_GH_THROTTLE_LOCK_ROOT: join(dir, 'throttle'), WE_DAEMON_STATE_DIR: join(dir, 'daemon-state') };
+  writeFileSync(env.GIT_CONFIG_GLOBAL, ''); writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8', stdio: 'pipe', timeout: 15000 });
+  git('init', '-q', '-b', 'main'); writeFileSync(join(repo, 'f'), 'fixture\n'); git('add', 'f');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture', '--no-gpg-sign');
+  const base = git('rev-parse', 'HEAD').trim();
+  git('checkout', '-qb', 'lane/x'); writeFileSync(join(repo, 'f'), 'fixture change\n'); git('add', 'f');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'change', '--no-gpg-sign');
+  const sha = git('rev-parse', 'HEAD').trim();
+  git('update-ref', `refs/pull/${pr}/head`, sha); git('update-ref', 'refs/heads/lane/x', sha);
+  git('remote', 'add', 'origin', 'https://github.com/web-everything/web-everything.git');
+  git('config', `url.${repo}.insteadOf`, 'https://github.com/web-everything/web-everything.git');
+  const audit = join(home, 'workspace', '.operations', 'coordination', 'audits.jsonl');
+  mkdirSync(dirname(audit), { recursive: true });
+  writeFileSync(audit, JSON.stringify({ head: sha, base, questionHash: QUESTION_HASH,
+    at: '2026-01-01T00:00:00Z', verdict: 'NOT WEAKENED', findings: [] }) + '\n');
+  const auditGate = checkCanonicalAuditForOpen({ repo, sha, ref: 'lane/x', env, refreshMain: true,
+    exec: (bin, args, opts) => execFileSync(bin, args, { ...opts, env, timeout: 15000, killSignal: 'SIGKILL' }) });
+  git('merge-base', '--is-ancestor', base, 'origin/main');
+  if (!auditGate.ok) throw Error(`fixture audit: ${auditGate.message}`);
+  const comments = [
+    { id: 'IC_advisory', author: { login: 'chalbert' }, body: `**Verdict:** accept\nNet basis: \`${sha}..${sha}\``, createdAt: '2026-11-29T00:00:00Z' },
+    { id: 'IC_redteam', author: { login: 'chalbert' }, body: `<!-- we:red-team-advisory pr=${pr} rev=${sha} -->\nAdvisory only: complete · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.`, createdAt: '2026-11-29T00:00:01Z' },
+  ];
+  return { repo, sha, env: { ...env, GH_GATE_COMMENTS: JSON.stringify(comments) } };
+}
+const CLEAR_HUMAN_FAKE_READS = `
+const comments = [...JSON.parse(process.env.GH_GATE_COMMENTS), ...(fs.existsSync(process.env.GH_COMMENT_BODY)
+  ? [{ id: 'IC_clearance', author: { login: 'chalbert' }, body: fs.readFileSync(process.env.GH_COMMENT_BODY, 'utf8'), createdAt: '2026-11-29T00:00:02Z' }] : [])];
+if (a[0] === 'api' && a[1] !== 'user') {
+  if (a.includes('graphql')) fs.writeFileSync(1, JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } }));
+  else if (a.some(v => v.includes('/comments'))) fs.writeFileSync(1, comments.map(c => JSON.stringify(c)).join('\\n'));
+  else if (a.some(v => v.includes('/code-scanning/'))) fs.writeFileSync(1, '[[]]');
+  else if (a.some(v => v.includes('/rules/branches/'))) fs.writeFileSync(1, JSON.stringify([[{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }] } }]]));
+  else if (a.some(v => v.endsWith('/branches/main'))) fs.writeFileSync(1, JSON.stringify({ protected: true, protection: { enabled: true, required_status_checks: { contexts: ['test'] } } }));
+  else process.exit(1);
+  process.exit(0);
+}
+`;
 const OUTSIDE_EVERY_ROOT = '/etc';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -530,7 +579,7 @@ describe('runReviewLabelCli — the clear-human preconditions (#2895)', () => {
     let threw = null;
     // #3061 — collect through the injected emitter; the CLI drains through `fs.writeSync(1, …)`, which a
     // `process.stdout.write` patch cannot observe.
-    try { runReviewLabelCli({ ...CFG, emit: (line) => { chunks.push(String(line)); }, ...cfg }); }
+    try { runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), ...CFG, emit: (line) => { chunks.push(String(line)); }, ...cfg }); }
     catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else threw = e; }
     finally { process.stdout.write = realWrite; process.exit = realExit; }
     if (threw) throw threw;
@@ -1282,7 +1331,7 @@ process.exit(0);
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let exitCode = null;
     try {
-      runReviewLabelCli({
+      runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }),
         argv: ['1048', '--repo=o/n', '--to=clear-human', `--expect-head=${'f'.repeat(40)}`, '--actor=op', '--reason=operator said clear it'],
         allowClearHuman: true,
         defaultActor: 'test',
@@ -1316,7 +1365,8 @@ process.exit(0);
 // (`xsfp7k0` is the general rule this instantiates.) They double as the size pre-flight's missing NEGATIVE
 // CONTROL: a body that FITS must be let through, or the guard above could pass its tests by refusing everything.
 describe('clear-human drives the swap END-TO-END (#2895, PR #1056 C3)', () => {
-  const SHA = 'abf7d85700a3336a0ec77d94ab455162d4b8e00d';
+  let SHA;
+  let clearanceWorld;
   const ACTOR = 'Nicolas Gilbert';
   const REASON = 'operator in-session: "read the panel, clear 1048"';
   /** #2844 — the pinned clearing-actor session id for this block (see `env()`). */
@@ -1329,16 +1379,17 @@ describe('clear-human drives the swap END-TO-END (#2895, PR #1056 C3)', () => {
 const fs = require('fs');
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.GH_CALL_LOG, JSON.stringify(a) + '\\n');
+${CLEAR_HUMAN_FAKE_READS}
 if (a[0] === 'api' && a[1] === 'user') {
-  const routedAway = process.env.GH_REPO !== 'o/n' || process.env.WE_GH_THROTTLE_PERSONAL_ROUTE === '1';
-  process.stdout.write(JSON.stringify({ login: process.env.GH_TOKEN === 'fixture-automation-token' && !routedAway ? 'web-everything' : 'chalbert', type: 'User' }));
+  const routedAway = process.env.GH_REPO !== 'web-everything/web-everything' || process.env.WE_GH_THROTTLE_PERSONAL_ROUTE === '1';
+  fs.writeFileSync(1, JSON.stringify({ login: process.env.GH_TOKEN === 'fixture-automation-token' && !routedAway ? 'web-everything' : 'chalbert', type: 'User' }));
   process.exit(0);
 }
 if (a[0] === 'pr' && a[1] === 'view') {
   const labels = fs.existsSync(process.env.GH_EDIT_FLAG)
     ? [{ name: 'review:accepted' }, { name: 'ready-to-merge' }]
-    : [{ name: 'review:human' }, { name: 'review:pending' }, { name: 'ready-to-merge' }];
-  process.stdout.write(JSON.stringify({ labels, comments: [], headRefOid: process.env.GH_HEAD_SHA, state: 'OPEN' }));
+    : [{ name: 'review:human' }, { name: 'review:pending' }, { name: 'advisory:accepted' }, { name: 'red-team:clear' }, { name: 'ready-to-merge' }];
+  fs.writeFileSync(1, JSON.stringify({ labels, comments, headRefName: 'lane/x', statusCheckRollup: ['test','smoke','daemon-soak','soak-replay-gate','CodeQL'].map(name => ({ name, conclusion: 'SUCCESS' })), headRefOid: process.env.GH_HEAD_SHA, state: 'OPEN' }));
   process.exit(0);
 }
 if (a[0] === 'pr' && a[1] === 'edit') { fs.writeFileSync(process.env.GH_EDIT_FLAG, '1'); process.exit(0); }
@@ -1355,6 +1406,7 @@ process.exit(0);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'review-label-success-'));
+    clearanceWorld = seedClearHumanSubprocess(dir, 1048); SHA = clearanceWorld.sha;
     writeFileSync(join(dir, 'gh'), FAKE_GH);
     chmodSync(join(dir, 'gh'), 0o755);
   });
@@ -1366,7 +1418,7 @@ process.exit(0);
   });
 
   const env = () => ({
-    ...process.env,
+    ...process.env, ...clearanceWorld.env,
     PATH: `${dir}:${process.env.PATH}`,
     GH_CALL_LOG: join(dir, 'gh-calls.log'),
     GH_EDIT_FLAG: join(dir, 'edited'),
@@ -1377,14 +1429,16 @@ process.exit(0);
     // size projection — the exact kind of environment-dependent length the cap test below must not float on.
     CLAUDE_CODE_SESSION_ID: CLEARER,
   });
+  const gateReadCalls = () => ['pr view', 'api --paginate', 'api graphql', 'api --paginate',
+    'api repos/web-everything/web-everything/branches/main', 'api --paginate'];
   /** Every recorded call as its full argv array. */
   const calls = () => (existsSync(join(dir, 'gh-calls.log'))
     ? readFileSync(join(dir, 'gh-calls.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
     : []);
   /** The values that FOLLOW each occurrence of `flag` in an argv array (adjacency, not mere presence). */
   const valuesOf = (argv, flag) => argv.flatMap((a, i) => (a === flag ? [argv[i + 1]] : []));
-  const runClear = (extra, overrides = {}) => spawnSync('node', [script, '1048', '--repo=o/n', '--to=clear-human', `--expect-head=${SHA}`,
-    `--actor=${ACTOR}`, `--reason=${REASON}`, ...extra], { encoding: 'utf8', env: { ...env(), GH_TOKEN: '', GITHUB_TOKEN: '', ...overrides } });
+  const runClear = (extra, overrides = {}) => spawnSync('node', [script, '1048', '--repo=web-everything/web-everything', '--to=clear-human', `--expect-head=${SHA}`,
+    `--actor=${ACTOR}`, `--reason=${REASON}`, ...extra], { cwd: clearanceWorld.repo, encoding: 'utf8', env: { ...env(), GH_TOKEN: '', GITHUB_TOKEN: '', ...overrides } });
 
   it.each([
     ['GH_TOKEN identifies the automation poster', {}],
@@ -1405,7 +1459,7 @@ process.exit(0);
     const r = runClear([`--body-file=${bodyPath}`]);
 
     // 1. The payload is a SUCCESS, not a refusal — the assertion the whole suite was missing.
-    expect(r.status).toBe(0);
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     const payload = JSON.parse(r.stdout.trim().split('\n').filter(Boolean).pop());
     expect(payload).toMatchObject({ ok: true, pr: 1048, to: 'clear-human' });
     expect(payload.labels).toContain(REVIEW_LABELS.accepted);
@@ -1427,7 +1481,13 @@ process.exit(0);
       // carries `review:human`/`review:pending` and NOT `review:accepted`, so the durable record (with its
       // marker) goes first, where an orphan is inert. The dedicated ordering suite below owns that property; the
       // pin is kept here so a silent re-flip cannot pass this end-to-end test. The views pin the head initially and immediately before the verdict, approval and comment writes.
-      .toEqual(['api user', 'pr view', 'pr view', 'pr view', 'pr view', 'pr view', 'pr comment', 'pr view', 'pr edit', 'pr view']);
+      .toEqual([
+        'api user', 'pr view', ...gateReadCalls(),
+        'pr view', 'pr view', ...gateReadCalls(),
+        'pr view', ...gateReadCalls(), 'pr view', ...gateReadCalls(),
+        'pr comment', 'pr view', ...gateReadCalls(), 'pr edit',
+        ...gateReadCalls(), ...gateReadCalls(), ...gateReadCalls(), 'pr view',
+      ]);
 
     // 3. The durable comment — the honesty tax as it is actually posted, not as the module describes it.
     const comment = readFileSync(join(dir, 'comment.md'), 'utf8');
@@ -1454,7 +1514,7 @@ process.exit(0);
     writeFileSync(bodyPath, body, 'utf8');
 
     const r = runClear([`--body-file=${bodyPath}`]);
-    expect(r.status).toBe(0);
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(JSON.parse(r.stdout.trim().split('\n').filter(Boolean).pop()).ok).toBe(true);
     expect(calls().map((c) => c.slice(0, 2).join(' '))).toContain('pr comment');
     expect(readFileSync(join(dir, 'comment.md'), 'utf8').length).toBeLessThanOrEqual(GH_COMMENT_MAX);
@@ -1467,7 +1527,7 @@ process.exit(0);
   // failure. The class is "a package.json wrapper around a JSON-contract CLI is never exercised as documented".
   it('the documented `npm run --silent review:clear` wrapper puts ONLY JSON on stdout', () => {
     const r = spawnSync('npm', ['run', '--silent', 'review:clear', '--',
-      '1048', '--repo=o/n', `--expect-head=${SHA}`, `--actor=${ACTOR}`], { cwd: repoRoot, encoding: 'utf8', env: env() });
+      '1048', '--repo=web-everything/web-everything', `--expect-head=${SHA}`, `--actor=${ACTOR}`], { cwd: repoRoot, encoding: 'utf8', env: env() });
     expect(r.status).not.toBe(0);
     // The WHOLE of stdout must parse — a banner line ahead of the payload is exactly what this catches.
     const payload = JSON.parse(r.stdout);
@@ -1659,7 +1719,7 @@ exit 0
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let status = null;
     try {
-      runReviewLabelCli({
+      runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }),
         argv: argvFor(opts),
         defaultActor: 'test',
         usage: 'usage: test',
@@ -1876,7 +1936,8 @@ describe('#xmnl36p — clear-human stamps a clearance the re-score reader can fi
 describe('#2844 — the review-set-label CLI refuses a self-cleared verdict (end-to-end)', () => {
   const AUTHOR = 'session-author-3f9c';
   const REVIEWER = 'session-reviewer-a71b';
-  const SHA = 'abf7d85700a3336a0ec77d94ab455162d4b8e00d';
+  let SHA;
+  let clearanceWorld;
   // A PR body exactly as `pr-land.mjs` leaves it: the human summary plus the author stamp.
   const BODY = `Resolve #1: something real.\n\n<!-- authored-by-actor: ${AUTHOR} -->\n`;
 
@@ -1884,14 +1945,15 @@ describe('#2844 — the review-set-label CLI refuses a self-cleared verdict (end
 const fs = require('fs');
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.GH_CALL_LOG, JSON.stringify(a) + '\\n');
+${CLEAR_HUMAN_FAKE_READS}
 if (a[0] === 'api' && a[1] === 'user') {
-  process.stdout.write(JSON.stringify({ login: 'chalbert', type: 'User' }));
+  fs.writeFileSync(1, JSON.stringify({ login: 'chalbert', type: 'User' }));
   process.exit(0);
 }
 if (a[0] === 'pr' && a[1] === 'view') {
-  process.stdout.write(JSON.stringify({
+  fs.writeFileSync(1, JSON.stringify({
     labels: JSON.parse(process.env.GH_PR_LABELS).map((name) => ({ name })),
-    comments: [], headRefOid: process.env.GH_HEAD_SHA,
+    comments, statusCheckRollup: ['test','smoke','daemon-soak','soak-replay-gate','CodeQL'].map(name => ({ name, conclusion: 'SUCCESS' })), headRefOid: process.env.GH_HEAD_SHA,
     headRefName: 'lane/x',
     state: 'OPEN',
     body: process.env.GH_PR_BODY,
@@ -1911,6 +1973,7 @@ process.exit(0);
   let dir;
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'review-label-independence-'));
+    clearanceWorld = seedClearHumanSubprocess(dir, 1099); SHA = clearanceWorld.sha;
     writeFileSync(join(dir, 'gh'), FAKE_GH);
     chmodSync(join(dir, 'gh'), 0o755);
   });
@@ -1924,11 +1987,11 @@ process.exit(0);
   // Drive the REAL CLI with the recording fake `gh`. `labels` is what the fake PR carries, so the same harness
   // covers the ordinary parked PR AND the `review:human` gate-self one the clear-human ceremony needs.
   const runCli = (args, { sessionId, prBody = BODY, labels = ['review:pending', 'ready-to-merge'], createdAt = '' }) => spawnSync(
-    'node', [script, '1099', '--repo=o/n', ...args],
+    'node', [script, '1099', '--repo=web-everything/web-everything', ...args],
     {
-      encoding: 'utf8',
+      cwd: clearanceWorld.repo, encoding: 'utf8',
       env: {
-        ...process.env,
+        ...process.env, ...clearanceWorld.env,
         PATH: `${dir}:${process.env.PATH}`,
         GH_CALL_LOG: join(dir, 'gh-calls.log'),
         GH_COMMENT_BODY: join(dir, 'comment.md'),
@@ -1937,7 +2000,7 @@ process.exit(0);
         GH_PR_LABELS: JSON.stringify(labels),
         GH_PR_CREATED_AT: createdAt,
         CLAUDE_CODE_SESSION_ID: sessionId,
-        ...netDiffFixtureEnv(), // hermetic: git reads a throwaway repo, never the real checkout's origin/*
+        GIT_DIR: undefined, // hermetic: git reads a throwaway repo, never the real checkout's origin/*
       },
     },
   );
@@ -2034,7 +2097,7 @@ process.exit(0);
   // as a self-clear. The first cut refused `clear-human` on that basis too (`stampsAcceptance` gated the refusal),
   // which meant NOTHING could be cleared through the sanctioned path, including the PR that introduced the guard.
   // These drive the REAL CLI on a REAL `review:human` PR and pin the exemption, its record, and its limits.
-  const HUMAN_LABELS = ['review:human', 'review:pending', 'ready-to-merge'];
+  const HUMAN_LABELS = ['review:human', 'review:pending', 'advisory:accepted', 'red-team:clear', 'ready-to-merge'];
   const clearHuman = (sessionId, labels = HUMAN_LABELS) => runCli(
     ['--to=clear-human', `--expect-head=${SHA}`, '--actor=Nicolas', '--reason=clear it, I have reviewed it'],
     { sessionId, labels },
@@ -2042,7 +2105,7 @@ process.exit(0);
 
   it('THE BLOCKER: the author\'s OWN session may run --to=clear-human on a review:human PR — ALLOWED', () => {
     const r = clearHuman(AUTHOR);
-    expect(r.status).toBe(0);
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     const payload = JSON.parse(r.stdout.trim().split('\n').filter(Boolean).pop());
     expect(payload.ok).toBe(true);
     // It actually swapped the label and posted the record — not a silent no-op dressed as success.
@@ -2127,7 +2190,7 @@ describe('runReviewLabelCli — a changes verdict must carry its findings (#xd6m
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let exitCode = null;
     let threw = null;
-    try { runReviewLabelCli({ ...CFG, emit: (line) => { chunks.push(String(line)); }, ...cfg }); }
+    try { runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), ...CFG, emit: (line) => { chunks.push(String(line)); }, ...cfg }); }
     catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else threw = e; }
     finally { process.exit = realExit; process.env.PATH = savedPath; }
     if (threw) throw threw;
@@ -2215,7 +2278,7 @@ describe('the write arc and its #2964 ordering', () => {
     const realExit = process.exit.bind(process);
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let exitCode = 0;
-    try { runReviewLabelCli({ ...CFG, emit: (l) => chunks.push(String(l)), provider, argv, ...config }); }
+    try { runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), ...CFG, emit: (l) => chunks.push(String(l)), provider, argv, ...config }); }
     catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
     finally { process.exit = realExit; }
     return { exitCode, payload: JSON.parse(chunks.join('') || '{}') };
@@ -3031,7 +3094,7 @@ describe('runReviewLabelCli — restamp stamps the CALLER-asserted --new-head, n
     const realExit = process.exit.bind(process);
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let exitCode = 0;
-    try { runReviewLabelCli({ ...CFG, emit: (l) => chunks.push(String(l)), provider, argv }); }
+    try { runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), ...CFG, emit: (l) => chunks.push(String(l)), provider, argv }); }
     catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
     finally { process.exit = realExit; }
     return { exitCode, payload: JSON.parse(chunks.join('') || '{}') };
@@ -3223,7 +3286,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let exitCode = 0;
     try {
-      runReviewLabelCli({
+      runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }),
         defaultActor: 'test', usage: 'usage: test', fixedTo: 'rearm', buildComment,
         successResult: (o) => ({ ok: true, ...o }), refusalResult: ({ decision }) => ({ ok: false, reason: decision.reason }),
         emit: (l) => chunks.push(String(l)), provider, argv, rearmRetrySleep,
@@ -4274,7 +4337,7 @@ describe('#3334 route 1/3 — the direct CLI refuses a reasonless bounce and wri
     const realExit = process.exit.bind(process);
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let exitCode = 0;
-    try { runReviewLabelCli({ ...CFG, emit: (l) => chunks.push(String(l)), provider, argv, verdictBody }); }
+    try { runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), ...CFG, emit: (l) => chunks.push(String(l)), provider, argv, verdictBody }); }
     catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
     finally { process.exit = realExit; }
     return { exitCode, payload: JSON.parse(chunks.join('') || '{}') };
@@ -4333,7 +4396,7 @@ describe('#3334 route 1/3 — the direct CLI refuses a reasonless bounce and wri
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let exitCode = 0;
     try {
-      runReviewLabelCli({
+      runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }),
         ...CFG, emit: (l) => chunks.push(String(l)), provider: p, argv: ['1593', '--repo=o/n'], fixedTo: 'rearm',
       });
     } catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
@@ -4390,7 +4453,7 @@ describe('F4 — review-set-label honours a clearing ledger write miss', () => {
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     process.stderr.write = () => true;
     let exitCode = 0;
-    try { runReviewLabelCli({ ...CFG, emit: (l) => chunks.push(String(l)), provider, argv, verdictBody: 'prose verdict' }); }
+    try { runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), ...CFG, emit: (l) => chunks.push(String(l)), provider, argv, verdictBody: 'prose verdict' }); }
     catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
     finally { process.exit = realExit; process.stderr.write = realErr; }
     return { exitCode, payload: JSON.parse(chunks.join('') || '{}') };
@@ -4471,7 +4534,7 @@ describe('#3334 route 2/3 — review-pr\'s record step, whose argv carries the r
     const realExit = process.exit.bind(process);
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     let exitCode = 0;
-    try { runReviewLabelCli({ ...CFG, emit: (l) => chunks.push(String(l)), provider, argv, verdictBody }); }
+    try { runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), ...CFG, emit: (l) => chunks.push(String(l)), provider, argv, verdictBody }); }
     catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
     finally { process.exit = realExit; }
     return { exitCode, payload: JSON.parse(chunks.join('') || '{}'), calls };
@@ -4586,7 +4649,7 @@ describe('#4315 direct acceptance boundary', () => {
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
     const output = [];
     try {
-      expect(() => runReviewLabelCli({ argv: ['7', '--repo=o/r', `--to=${to}`, ...(to === 'clear-human' ? [`--expect-head=${state.headRefOid}`] : []), '--actor=operator', '--reason=generic clearance'],
+      expect(() => runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), argv: ['7', '--repo=o/r', `--to=${to}`, ...(to === 'clear-human' ? [`--expect-head=${state.headRefOid}`] : []), '--actor=operator', '--reason=generic clearance'],
         allowClearHuman: true, defaultActor: 'operator', emit: x => output.push(x),
         provider: { readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }), readPrState: () => state, postComment: () => writes.push('post'), setLabels: () => writes.push('label') },
         buildComment: () => 'accept', successResult: x => x, refusalResult: x => x,
@@ -4940,7 +5003,7 @@ describe('#5649 — approval rows at the label home', () => {
     process.exit = (code) => { const e = new Error('process.exit'); e.exitCode = code; throw e; };
     process.stderr.write = () => true;
     let exitCode = 0;
-    try { runReviewLabelCli({ ...CFG, ...extra, emit: (l) => chunks.push(String(l)), provider, argv, verdictBody: 'prose verdict' }); }
+    try { runReviewLabelCli({ readClearHumanGates: () => ({ ok: true, missing: [] }), ...CFG, ...extra, emit: (l) => chunks.push(String(l)), provider, argv, verdictBody: 'prose verdict' }); }
     catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
     finally { process.exit = realExit; process.stderr.write = realErr; }
     return { exitCode, payload: JSON.parse(chunks.join('') || '{}') };

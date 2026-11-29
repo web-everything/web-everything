@@ -4338,6 +4338,9 @@ The `review:pending` rule above is unchanged.
 
 ### `clear-human` refuses unless an independent advisory review has already posted for the PR's current head {#clear-human-requires-current-head-advisory-review}
 
+Superseded in part by [#clear-human-gates-fail-closed](#clear-human-gates-fail-closed).
+
+
 **Ratified 2026-09-14 by the operator (Nicolas Gilbert) (#3589).** PR #2011 (`WE #3174`, a ratify+codify
 touching the declarative-leash/statute surface) was parked `review:human` by the escalation rubric; the
 operator said "I approve 2011", the session ran `we:scripts/review-set-label.mjs --to=clear-human` (the
@@ -4396,6 +4399,33 @@ human-only). Implementation follow-on: the guard clause in `we:scripts/review-se
 the same lane it was filed from), numbered on land.
 
 ---
+
+
+### clear-human passes only when every R1035 gate holds at the exact live head {#clear-human-gates-fail-closed}
+
+**Authority: R1035; CLEAR-HUMAN-GATES-FAIL-CLOSED (2026-11-29).**
+`review-set-label --to=clear-human` writes nothing unless all five gates hold at the exact full
+40-hex live head pinned by `--expect-head`: a trusted accepted review record, red team clear,
+every declared and live required check and every declared security check `SUCCESS`, zero open
+code-scanning alerts for the PR ref, and a canonical audit NOT WEAKENED or ruled for the PR's
+`headRefName` and exact head. A passing parent audit carried across a merge from main does not count.
+An absent, unreadable, malformed, timed-out, ambiguous or possibly truncated input refuses.
+An undeclared repository's required checks or security evidence refuses. Round-capped red-team
+breaks require `record-red-team-ruling`; clear-human is no longer a red-team ruling.
+
+This supersedes these clauses of [#clear-human-requires-current-head-advisory-review](#clear-human-requires-current-head-advisory-review):
+"keeps full authority to clear over real findings", "note only has to have posted", and the
+Config posture env-var exemption. It keeps the current-head advisory-note requirement, now exact-head:
+the newest trusted advisory must parse and name this full head. Acceptance requires either that
+advisory's `accept` with `advisory:accepted`, or a trusted reviewed-sha at this head with `review:accepted`.
+Malformed trusted advisory records refuse at any age. No env var, flag or actor disables any gate;
+the posting-identity check still applies.
+
+`--dry-run` is valid only for clear-human and answers the precondition and gate question without
+running later carry checks or write sinks. Its only permitted data mutations are the same bounded
+PR-head and main fetches as a real gate read, in the cwd checkout whose origin must match `--repo`.
+Required-check caches and the audit record remain read-only. Refusals name the missing gates;
+repair the evidence, run the exact-head audit locally, or record the required ruling, then retry.
 
 ### A proven self-authored `review:pending` PR clears through `clear-operator` — `clear-human`'s twin one tier down, gated to a proven self-clear {#clear-operator-proven-self-clear-only}
 

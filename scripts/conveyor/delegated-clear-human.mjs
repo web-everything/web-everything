@@ -22,6 +22,8 @@ import { ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { appendDaemonEvent } from '../lib/daemon-events.mjs';
 import { hasReviewLabel, REVIEW_LABELS, scoreEscalation } from '../lib/review-escalation.mjs';
 import { DECLARED_REQUIRED_STATUS_CHECKS } from '../lib/required-status-checks.mjs';
+import { readDrainRedTeamEvidence } from '../lib/drain-red-team-evidence.mjs';
+import { planRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
 
 export const R11_REASON = 'Standing delegation R11 (operator chalbert, Claude Code chat 2026-10-21 21:50 ET): "Ok, I allow you to approve any of those until this is changed"';
 export const MODES = Object.freeze(['off', 'shadow', 'on']);
@@ -156,9 +158,7 @@ export async function liveReaders({ cwd = process.cwd(), repo = ghRepoSlug('we')
   };
 }
 
-export async function liveRedTeam({ repo }) {
-  const { readDrainRedTeamEvidence } = await import('../lib/drain-red-team-evidence.mjs');
-  const { planRedTeamStatusLabels } = await import('../lib/red-team-status-labels.mjs');
+export function liveRedTeam({ repo }) {
   return (pr, head) => {
     const evidence = readDrainRedTeamEvidence({ repo, pr: pr.number, head });
     const plan = planRedTeamStatusLabels({ labels: pr.labels, comments: pr.comments, repo, pr: pr.number, head, evidence });

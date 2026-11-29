@@ -646,6 +646,16 @@ function handleApi(store, rest) {
     // with the checks of the open PR whose CURRENT head it is. Any other sha (e.g. a main commit) stays
     // UNSUPPORTED, exactly as before this route existed, so main-side readers keep their "no evidence" path.
     // `?check_name=X` filters by name, as real GitHub does.
+    // Clear-human requires an explicit security evidence fixture; an unset list is unreadable.
+    if ((m = path.match(/^repos\/([^/]+)\/([^/]+)\/code-scanning\/alerts\?(.*)$/))) {
+      const repoState = requireRepo(store, `${m[1]}/${m[2]}`);
+      const query = new URLSearchParams(m[3]);
+      const number = /^refs\/pull\/(\d+)\/head$/.exec(query.get('ref') ?? '')?.[1];
+      if (!number || query.get('state') !== 'open' || !Array.isArray(repoState.codeScanningAlerts))
+        return { stderr: 'fake-gh: code-scanning evidence not declared\n', exitCode: 1 };
+      requirePr(repoState, Number(number));
+      return jsonResult(hasFlag(rest, '--slurp') ? [repoState.codeScanningAlerts] : repoState.codeScanningAlerts, jq);
+    }
     if ((m = path.match(/^repos\/([^/]+)\/([^/]+)\/commits\/([0-9a-f]{7,40})\/check-runs(?:\?(.*))?$/))) {
       const slug = `${m[1]}/${m[2]}`; const sha = m[3];
       const checkName = new URLSearchParams(m[4] ?? '').get('check_name');

@@ -5,6 +5,10 @@ import { signalFixDispatch } from './lib/fix-handoff.mjs';
 import { mandatoryReferralState, readReferralRecords, referralRecordState } from './lib/jury-core.mjs';
 import { referralSeatDisabled } from './operations/review-seat-policy.mjs';
 import { readReviewRunEvidence } from './conveyor/review-referral-hold.mjs';
+import { liveClearHumanGates } from './lib/clear-human-gates.mjs';
+import { withFileLock } from './lib/atomic-json-file.mjs';
+import { createFreshGh } from './lib/red-team-status-labels.mjs';
+import { resolveCoordinationRoot } from './operations/coordination-root.mjs';
 /**
  * review-set-label.mjs — swap a PR's review label, INVARIANT-2 guarded (#2470, increment 2 of 2). Also the
  * SINGLE HOME of the shared review-label CLI harness (#2644): a PURE `decideSetLabel` decides the swap for a
@@ -61,7 +65,7 @@ import { readReviewRunEvidence } from './conveyor/review-referral-hold.mjs';
  * label strings.
  */
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolveRunsDir } from './operations/run-store.mjs';
 import { tmpdir } from 'node:os';
@@ -452,7 +456,7 @@ export function decideSetLabel({ to, currentLabels, findingCount = null, reason 
   // durable comment, so misuse takes a written lie rather than a silent label add) and the explicit-instruction
   // rule in `we:skills-src/review/SKILL.md`. The `allowClearHuman` opt-in is a much smaller thing than either —
   // it binds importers only, and today it binds none (see its doc on `runReviewLabelCli`). None of the three is
-  // a barrier.
+  // an actor barrier. R1035 gates in runReviewLabelCli are now a separate, mandatory evidence barrier.
   if (to === 'clear-human') {
     // The operator may also clear the drain's mechanical park by hand (it is a hold a human resolves when no carry can).
     if (!isHuman && !isHeldMechanical && !humanOnlyHold && !redTeamRulingHold) {
@@ -999,6 +1003,7 @@ export function findApprovalPreventionCardOnDisk(key, { root = process.cwd() } =
 export function runApprovalPreventionFiling({
   to, repo, pr, headSha, commentBody, prComments, provider, fileApprovalPrevention,
   findFiledApprovalPrevention = findApprovalPreventionCardOnDisk,
+  beforeWrite,
 }) {
   const selection = selectApprovalPreventionFindings({ to, commentBody, prComments, headSha });
   if (!selection) return;
@@ -1006,6 +1011,7 @@ export function runApprovalPreventionFiling({
   const subject = `${repo}#${pr}`;
   const key = buildApprovalPreventionKey({ repo, pr, headSha });
   const existing = findFiledApprovalPrevention(key);
+  if (!existing) beforeWrite?.();
   const filed = existing
     ? { ok: true, num: existing.num, rel: existing.rel, error: null }
     : fileApprovalPrevention({
@@ -1040,6 +1046,7 @@ export function runApprovalPreventionFiling({
   const jobMarker = filed.session ? buildApprovalPreventionJobMarker(filed.session) : '';
   const noteBody = `${marker}${jobMarker ? ` ${jobMarker}` : ''}\nFiled the prevention guard(s) owed by ${subject}'s independent review, `
     + `mechanically, on approval (operator rule, 2026-09-27) — ${landedDesc}.`;
+  beforeWrite?.();
   try {
     provider.postComment(repo, pr, noteBody);
   } catch (e) {
@@ -1164,7 +1171,16 @@ export function closeConfirmRunsAfterClearance({ repo, pr, headSha, ids, dir = r
 
 // Only the real gh-backed provider may trigger the live merge-gate refresh; an injected (test/fake) provider never does.
 const liveGhProviders = new WeakSet();
-const createLiveGhProvider = () => { const p = createGhProvider(); liveGhProviders.add(p); return p; };
+const createLiveGhProvider = () => {
+  const p = createGhProvider({ exec: createFreshGh((args, opts) => execFileSyncThrottled('gh', args,
+    { ...opts, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' })) });
+  liveGhProviders.add(p); return p;
+};
+
+// Unwind before process.exit so withFileLock always releases, on refusals as well as success.
+class ReviewLabelExit extends Error {
+  constructor(code) { super(`review-label exit ${code}`); this.exitCode = code; }
+}
 
 export function runReviewLabelCli({
   argv = process.argv.slice(2),
@@ -1177,6 +1193,14 @@ export function runReviewLabelCli({
   refusalResult,
   allowClearHuman = false,
   readHumanOnlyHold = defaultReadHumanOnlyHold,
+  readClearHumanGates = liveClearHumanGates,
+  cwd = process.cwd(),
+  withClearHumanLock = ({ repo, pr }, action) => {
+    const dir = join(resolveCoordinationRoot(), 'clear-human');
+    mkdirSync(dir, { recursive: true });
+    return withFileLock(join(dir, `${encodeURIComponent(repo)}-${pr}.lock`), action, { timeoutMs: 15000 });
+  },
+  reassertClearance = reassertHumanClearance,
   // The findings write-up, so this function can REFUSE an empty bounce (see the `--to=changes` guard below).
   // The rendered comment still gets its body from the caller's `buildComment` closure — this is the same text,
   // handed over separately so the refusal lives with the other pre-flight validation instead of in one CLI
@@ -1216,7 +1240,9 @@ export function runReviewLabelCli({
   // Shadows the module-level `fail` so EVERY refusal inside this function goes to the
   // injected emitter too. Without this the guards print past an in-process caller's collector (#3061); the
   // module-level one stays for the CLI bootstrap below, which owns fd 1 for real.
-  const fail = (message, code = 2) => { emit(`${JSON.stringify({ error: message })}\n`); process.exit(code); };
+  const stop = code => { throw new ReviewLabelExit(code); };
+  const fail = (message, code = 2) => { emit(`${JSON.stringify({ error: message })}\n`); stop(code); };
+  try {
   let repo = (argv.find((a) => a.startsWith('--repo=')) || '').slice('--repo='.length);
   const actorArg = (argv.find((a) => a.startsWith('--actor=')) || '').slice('--actor='.length);
   const actor = actorArg || defaultActor;
@@ -1227,6 +1253,9 @@ export function runReviewLabelCli({
   const channelArg = (argv.find((a) => a.startsWith('--channel=')) || '').slice('--channel='.length);
   const pr = argv.find((a) => /^\d+$/.test(a));
   const to = fixedTo || (argv.find((a) => a.startsWith('--to=')) || '').slice('--to='.length);
+  if (argv.some(a => a.startsWith('--dry-run='))) fail('--dry-run accepts no value; use --dry-run with --to=clear-human');
+  const dryRun = argv.includes('--dry-run');
+  if (dryRun && to !== 'clear-human') fail('--dry-run is only valid with --to=clear-human');
   // #x9krtkb (bug 2) — `restamp`'s ONE caller (`restampAcceptance`, `we:scripts/merge-ai-prs.mjs`) already knows
   // the exact new head: it is the drain's OWN `git push`, computed locally, not a re-read. Before this it threw
   // that value away past `--reason`'s free text and let `runReviewLabelCli` re-derive the head from a fresh
@@ -1335,7 +1364,7 @@ export function runReviewLabelCli({
       fail(`invalid --approval-kind — expected one of ${APPROVAL_KINDS.join(', ')}; nothing was changed`);
     }
     if (delegationFlag) {
-      try { approvalDelegation = JSON.parse(delegationFlag.slice('--delegation-json='.length)); } catch {
+      try { approvalDelegation = JSON.parse(delegationFlag.slice('--delegation-json='.length)); } catch (error) { if (error instanceof ReviewLabelExit) throw error;
         fail('--delegation-json is not valid JSON; nothing was changed');
       }
       if (approvalDelegation == null) fail('--delegation-json must be an object {by, scope, expires (ISO time)}; nothing was changed');
@@ -1344,7 +1373,7 @@ export function runReviewLabelCli({
     try {
       buildLedgerEvent({ type: EVENT_TYPES.APPROVAL, repo: 'o/n', pr: 1, at: new Date().toISOString(), source: 'review-set-label',
         approval: approvalKind, delegation: approvalDelegation });
-    } catch { fail('--delegation-json must be an object {by, scope, expires (ISO time)} and fit the approval kind; nothing was changed'); }
+    } catch (error) { if (error instanceof ReviewLabelExit) throw error; fail('--delegation-json must be an object {by, scope, expires (ISO time)} and fit the approval kind; nothing was changed'); }
   }
   // A BOUNCE WITH NO FINDINGS IS UNACTIONABLE, so it is refused (#xd6moh1). `review:changes` tells the author
   // to fix something; the findings are the only place that says WHAT. Without them the PR is parked behind a
@@ -1383,7 +1412,7 @@ export function runReviewLabelCli({
   if (repoOptional && !repo) {
     try {
       repo = provider.currentRepo();
-    } catch (e) {
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e;
       fail(ghErr(e, 'gh repo view failed (pass --repo=<owner/name> explicitly)'), 1);
     }
     if (!REPO_RE.test(repo)) {
@@ -1394,7 +1423,7 @@ export function runReviewLabelCli({
   if (to === 'clear-human') {
     let identity;
     try { identity = provider.readPostingIdentity(repo); }
-    catch (e) { fail(`--to=clear-human could not read the posting identity: ${ghErr(e, 'identity unavailable')}; nothing was changed`); }
+    catch (e) { if (e instanceof ReviewLabelExit) throw e; fail(`--to=clear-human could not read the posting identity: ${ghErr(e, 'identity unavailable')}; nothing was changed`); }
     if (!isHumanOperatorComment({ author: identity })) {
       fail('--to=clear-human requires the posting identity to be an allowlisted human operator; authenticate gh as the operator and remove automation GH_TOKEN/GITHUB_TOKEN overrides; nothing was changed');
     }
@@ -1444,7 +1473,7 @@ export function runReviewLabelCli({
     // conditional read here would be the second copy of "which targets need comments" for no reason.
     prCommentsReadable = Array.isArray(parsed.comments);
     prComments = prCommentsReadable ? parsed.comments : [];
-  } catch (e) {
+  } catch (e) { if (e instanceof ReviewLabelExit) throw e;
     fail(ghErr(e, 'gh pr view failed'), pinnedClearHuman ? 2 : 1);
   }
 
@@ -1452,7 +1481,7 @@ export function runReviewLabelCli({
     emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision: {
       allowed: false, reason,
     } }))}\n`);
-    process.exit(1);
+    stop(1);
   };
   if (to === 'rearm' && !prCommentsReadable) refuseRearm('comments unreadable — cannot prove no human clearance');
   if (to === 'rearm' && !/^[0-9a-f]{7,40}$/i.test(headSha.trim())) refuseRearm('head unreadable — cannot prove no human clearance');
@@ -1530,7 +1559,7 @@ export function runReviewLabelCli({
       // One stateless rule: the merge path's own reader (redTeamQueueReason without the label check).
       const d = readRedTeamDisposition({ comments: thread, pr, head, repo, standingRuling });
       return d.outcome === GATE_OUTCOMES.SENT_BACK && d.sendBack.length > 0;
-    } catch {
+    } catch (error) { if (error instanceof ReviewLabelExit) throw error;
       // Unknown evidence must never erase a send-back. Retry the read or push the fix.
       return true;
     }
@@ -1594,7 +1623,7 @@ export function runReviewLabelCli({
   const fullThread = (page = prComments, threadHead = headSha, refuse = refuseRearm) => {
     if (page.length < PR_COMMENTS_PAGE_SIZE) return page;
     let comments;
-    try { comments = provider.readComments(repo, pr); } catch (e) {
+    try { comments = provider.readComments(repo, pr); } catch (e) { if (e instanceof ReviewLabelExit) throw e;
       if (to === 'rearm') return refuse('comments unreadable — cannot prove no human clearance');
       return fail(ghErr(e, 'complete comment thread unreadable'), 1);
     }
@@ -1656,13 +1685,38 @@ export function runReviewLabelCli({
     if (coveringRearm(rearmThread, rearmVerdict)) {
       emit(`${JSON.stringify(successResult({ pr: Number(pr), to, decision,
         labels: currentLabels.map(l => typeof l === 'string' ? l : l.name) }))}\n`);
-      process.exit(0);
+      stop(0);
     }
   }
   if (!decision.allowed && !restampAcrossHold) {
     emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision }))}\n`);
-    process.exit(1);
+    stop(1);
   }
+
+  const afterDecision = () => {
+  // R1035: there is no actor or configuration exemption. An injected forge still
+  // uses the live gate unless the caller explicitly supplies its evidence reader.
+  const assertClearHumanGates = ({ preview = false } = {}) => {
+    if (to !== 'clear-human') return;
+    let gates;
+    try { gates = readClearHumanGates({ repo, pr: Number(pr), headSha, cwd, provider }); }
+    catch (error) { if (error instanceof ReviewLabelExit) throw error;
+      if (error?.code === 'CLEAR_HUMAN_HEAD_CHANGED') fail('live head differs from --expect-head', 2);
+      gates = { ok: false, missing: ['clear-human gates unreadable'] };
+    }
+    if (!gates || typeof gates.ok !== 'boolean' || !Array.isArray(gates.missing)
+      || !gates.missing.every(reason => typeof reason === 'string' && reason.trim())
+      || gates.ok !== (gates.missing.length === 0)) gates = { ok: false, missing: ['clear-human gates unreadable'] };
+    if (preview) {
+      emit(`${JSON.stringify({ dryRun: true, pr: Number(pr), head: headSha, allowed: gates.ok, missing: gates.missing })}\n`);
+      stop(gates.ok ? 0 : 1);
+    }
+    if (!gates.ok) {
+      emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision: { allowed: false, reason: gates.missing.join('; ') } }))}\n`);
+      stop(1);
+    }
+  };
+  assertClearHumanGates({ preview: dryRun });
 
   // #x169fqe — capture the DIFF this verdict is being formed against, so the accept records WHAT was reviewed
   // and not merely WHICH COMMIT carried it. Without this the drain's own content-preserving rebase (the
@@ -1717,7 +1771,7 @@ export function runReviewLabelCli({
         : null;
       diffScored = !!net?.scored;
       reviewedDiff = diffScored ? net.text : '';
-    } catch { reviewedDiff = ''; /* miss → no marker → SHA-identity fallback (the stricter path) */ }
+    } catch (error) { if (error instanceof ReviewLabelExit) throw error; reviewedDiff = ''; /* miss → no marker → SHA-identity fallback (the stricter path) */ }
   }
   // A pinned accept FAILS CLOSED, unlike the fail-soft stamp above: it exists to accept exactly the compared diff, so an
   // unscored basis or a different net diff is a refusal (no label, no comment), never a fall-back to an unpinned accept.
@@ -1755,7 +1809,7 @@ export function runReviewLabelCli({
       }
       reviews = provider.readPrReviews(repo, pr);
       if (!Array.isArray(reviews)) reviews = null;
-    } catch { reviews = null; }
+    } catch (error) { if (error instanceof ReviewLabelExit) throw error; reviews = null; }
     evidenceRead = { comments, reviews };
     return evidenceRead;
   };
@@ -1774,7 +1828,7 @@ export function runReviewLabelCli({
       try {
         const old = readNetDiffAtHead({ exec: execFileSyncThrottled, headSha: record.sha, headRef: record.sha });
         if (old.scored) record = { ...record, diff: normalizeDiffFingerprint(old.text) }; else proofReadMissed = true;
-      } catch { proofReadMissed = true; }
+      } catch (error) { if (error instanceof ReviewLabelExit) throw error; proofReadMissed = true; }
     }
     let humanCarry = decideAcceptCarryForward({
       setting: resolveAcceptCarryForward().value,
@@ -1834,7 +1888,7 @@ export function runReviewLabelCli({
       // PR #5273: the same read-then-write race as the human-surface park. Read for a concurrent clear-human of this
       // head after the write; clear-human recognises this park by its marker for the mirror-image case.
       if (!overridesLiveClearance) withdrawParkOnLiveClearance({ provider, repo, pr, headSha });
-    } catch (e) {
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e;
       handOffRetryable = true;
       process.stderr.write(`review-set-label: mechanical-hold hand-off failed (retryable) — ${String((e && e.message) || e).split('\n')[0]}\n`);
     }
@@ -1860,7 +1914,7 @@ export function runReviewLabelCli({
       if (!humanCarry.retryable) handMechanicalHoldToOperator(humanCarry.reason, { overridesLiveClearance });
       if (humanCarry.retryable || handOffRetryable) decision = { ...decision, retryable: true };
       emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision }))}\n`);
-      process.exit(1);
+      stop(1);
     }
     // R728: the label-level record (`latestAcceptRecord`) reads any `cleared-human` marker, but the shared scan is the
     // proof. With no citable source (an unproven carrier ended the chain) the clearance cannot be carried, so the lift
@@ -1870,7 +1924,7 @@ export function runReviewLabelCli({
       const reason = 'the clearance has no proven carry chain to this head (an unproven carrier ended it), so a human must re-clear';
       handMechanicalHoldToOperator(reason, { overridesLiveClearance: true });
       emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision: { allowed: false, reason, ...(handOffRetryable ? { retryable: true } : {}) } }))}\n`);
-      process.exit(1);
+      stop(1);
     }
     carriedHumanClearance = clearance;
     clearReason = `carried from ${humanCarry.from} to ${humanCarry.to}: ${humanCarry.reason}. ${clearReason}`.trim();
@@ -1922,7 +1976,7 @@ export function runReviewLabelCli({
       // the operator's clearance for good (the #4535 symptom) on what is only a read miss. Refuse, retryable, nothing written.
       if (derived.reviewsUnreadable) {
         emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision: { allowed: false, reason: derived.humanCarry.reason, retryable: true } }))}\n`);
-        process.exit(1);
+        stop(1);
       }
       humanClearance = derived.clearance;
     }
@@ -1944,7 +1998,7 @@ export function runReviewLabelCli({
           ? `the PR's formal reviews could not be read; a standing changes-requested review is unproven absent, so ${carried} is not carried`
           : `a formal GitHub changes-requested review stands on this PR; ${carried} is not carried (a review of the head is owed)`;
         emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision: { allowed: false, reason, ...(stands === null ? { retryable: true } : {}) } }))}\n`);
-        process.exit(1);
+        stop(1);
       }
     }
   }
@@ -1999,7 +2053,7 @@ export function runReviewLabelCli({
       if (restampAcrossHold) handMechanicalHoldToOperator(why);
       emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision: { allowed: false, reason: why,
         ...(restampAcrossHold && handOffRetryable ? { retryable: true } : {}) } }))}\n`);
-      process.exit(1);
+      stop(1);
     }
   }
 
@@ -2049,13 +2103,13 @@ export function runReviewLabelCli({
         throw new Error('review verdict changed before CI-heal carry');
       }
       assertMandatoryReferralsCleared(fresh, { repo, pr, ...referralOptions });
-    } catch (e) { fail(ghErr(e, 'CI-heal carry state unreadable'), 1); }
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e; fail(ghErr(e, 'CI-heal carry state unreadable'), 1); }
   }
   // A pinned accept (held item 177) or clear-human (#7332) re-reads the head BEFORE the first durable write too — the shadow ledger row below
   // is a write — so a push after the first read leaves no ledger row and no comment, not only no label.
   if (pinnedAccept || pinnedClearHuman) {
     let live = null;
-    try { live = provider.readPrState(repo, pr).headRefOid; } catch (e) { fail(ghErr(e, 'gh pr view failed'), pinnedClearHuman ? 2 : 1); }
+    try { live = provider.readPrState(repo, pr).headRefOid; } catch (e) { if (e instanceof ReviewLabelExit) throw e; fail(ghErr(e, 'gh pr view failed'), pinnedClearHuman ? 2 : 1); }
     if (live !== expectedHead) fail(pinnedClearHuman ? 'live head differs from --expect-head' : 'live head differs from --expect-head; nothing written', pinnedClearHuman ? 2 : 1);
   }
 
@@ -2072,7 +2126,7 @@ export function runReviewLabelCli({
     try {
       fresh = provider.readPrState(repo, pr);
       assertPinnedRearmHead(fresh);
-    } catch (e) { return readError(e); }
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e; return readError(e); }
     if (!Array.isArray(fresh.comments)) refuse('comments unreadable — cannot prove no human clearance');
     if (typeof fresh.headRefOid !== 'string' || !/^[0-9a-f]{7,40}$/i.test(fresh.headRefOid.trim())) refuse('head unreadable — cannot prove no human clearance');
     const freshComments = fullThread(fresh.comments, fresh.headRefOid, refuse).filter(isTrustedMarkerAuthor);
@@ -2108,12 +2162,12 @@ export function runReviewLabelCli({
       fresh = provider.readPrState(repo, pr);
       if (fresh.headRefOid !== headSha) throw new Error('head changed before acceptance; hold retained');
       assertMandatoryReferralsCleared(fresh, { repo, pr, ...referralOptions });
-    } catch (e) { fail(ghErr(e, 'acceptance evidence unreadable'), 1); }
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e; fail(ghErr(e, 'acceptance evidence unreadable'), 1); }
     const freshDecision = decideSetLabel({ to, currentLabels: fresh.labels,
       sentBackSameHead: sameHeadSendBack(fresh.comments, fresh.headRefOid) });
     if (!freshDecision.allowed) {
       emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision: freshDecision }))}\n`);
-      process.exit(1);
+      stop(1);
     }
   }
 
@@ -2121,8 +2175,9 @@ export function runReviewLabelCli({
     if (pinnedClearHuman && provider.readPrState(repo, pr).headRefOid !== expectedHead) {
       throw new Error('live head differs from --expect-head');
     }
+    assertClearHumanGates();
   };
-  try { assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+  try { assertClearHumanHead(); } catch (e) { if (e instanceof ReviewLabelExit) throw e; fail(ghErr(e, 'gh pr view failed'), 2); }
 
   const ledgerVerdict = verdictForLabelTarget(to);
   let clearingLedgerMiss = false;
@@ -2176,14 +2231,14 @@ export function runReviewLabelCli({
           channel: normalizeChannel(channelArg),
           source: 'review-set-label',
         }));
-      } catch (e) { approval = { ok: false, errors: [String((e && e.message) || e).split('\n')[0]] }; }
+      } catch (e) { if (e instanceof ReviewLabelExit) throw e; approval = { ok: false, errors: [String((e && e.message) || e).split('\n')[0]] }; }
       if (!approval?.ok) {
         process.stderr.write(`review-set-label: approval-ledger append REFUSED (#5649) — ${(approval?.errors ?? []).join('; ')}\n`);
         clearingLedgerMiss = true;
         clearingLedgerError = approval?.git?.error ?? approval?.errors?.join('; ');
       }
     }
-  } catch (e) {
+  } catch (e) { if (e instanceof ReviewLabelExit) throw e;
     if (to === 'clear-human') {
       clearingLedgerMiss = true;
       clearingLedgerError = String((e && e.message) || e).split('\n')[0];
@@ -2217,7 +2272,7 @@ export function runReviewLabelCli({
           removals = [...removals, REVIEW_LABELS.human];
         }
       }
-    } catch (e) {
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e;
       fail(ghErr(e, 'gh pr edit failed'), 1);
     }
     recheckMissingRearm();
@@ -2234,8 +2289,9 @@ export function runReviewLabelCli({
       }
     }
     try {
+      assertClearHumanGates();
       provider.setLabels(repo, pr, { add: decision.addLabel, remove: removals });
-    } catch (e) {
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e;
       fail(ghErr(e, 'gh pr edit failed'), 1);
     }
   };
@@ -2245,7 +2301,7 @@ export function runReviewLabelCli({
   // (and `reviewed-diff`) marker the #2409 staleness gate reads.
   let restampedAt;
   const postComment = () => {
-    try { assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+    try { assertClearHumanHead(); } catch (e) { if (e instanceof ReviewLabelExit) throw e; fail(ghErr(e, 'gh pr view failed'), 2); }
     let commentFailure;
     for (let attempt = 0; attempt < (pinnedPlainRearm ? 3 : 1); attempt++) {
       // Keep pin failures outside the provider retry catch: a moved head must
@@ -2259,13 +2315,13 @@ export function runReviewLabelCli({
         if (rearmVerdictKey(verdict) !== rearmVerdictKey(rearmVerdict)) fail('latest changes verdict changed before marker write — retry the pinned re-arm', 1);
         if (coveringRearm(freshComments, verdict)) return;
       } else {
-        try { assertPinnedRearmHead(); } catch (e) { fail(ghErr(e, 'gh pr comment failed'), 1); }
+        try { assertPinnedRearmHead(); } catch (e) { if (e instanceof ReviewLabelExit) throw e; fail(ghErr(e, 'gh pr comment failed'), 1); }
       }
       try {
         restampedAt = Date.now();
         provider.postComment(repo, pr, commentBody);
         return;
-      } catch (e) { commentFailure = ghErr(e, 'gh pr comment failed'); }
+      } catch (e) { if (e instanceof ReviewLabelExit) throw e; commentFailure = ghErr(e, 'gh pr comment failed'); }
       if (pinnedPlainRearm && attempt < 2) rearmRetrySleep(1000);
     }
     if (!pinnedPlainRearm) fail(commentFailure, 1);
@@ -2295,7 +2351,7 @@ export function runReviewLabelCli({
         add: removals.filter(label => preSwapLabels.includes(label)).join(','),
         remove: decision.addLabel && !preSwapLabels.includes(decision.addLabel) ? [decision.addLabel] : [],
       });
-    } catch (e) {
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e;
       fail(`${commentFailure}; rollback failed: ${ghErr(e, 'gh pr edit failed')}; review:pending without a marker may remain — inspect the current review state before retrying the pinned re-arm`, 1);
     }
     fail(`${commentFailure}; pre-swap labels restored — no re-arm attempt consumed; retry the pinned re-arm`, 1);
@@ -2356,17 +2412,19 @@ export function runReviewLabelCli({
   const refreshFn = refreshGate ?? (liveGhProviders.has(provider) ? refreshMergeGateAfterRestamp : null);
   const gateRefresh = to === 'restamp' && refreshFn
     ? refreshFn({ repo, pr, head: headSha, restampedAtMs: restampedAt }) : null;
+  assertClearHumanGates();
   signalFix({ repo, pr, label: decision.addLabel });
   // PR #5273: labels have no conditional write. A re-park that read before this clearance can land its
   // `review:human` after the swap. When the comment went last, read once more after it and undo only that park.
   // (Comment-first order needs no extra read: the swap's own fresh read already follows the comment.)
   // The re-park re-reads after its own write too, so at least one side sees the other.
-  if (to === 'clear-human' && acceptanceAlreadyLive) reassertHumanClearance({ provider, repo, pr, headSha });
+  if (to === 'clear-human' && acceptanceAlreadyLive) { assertClearHumanGates(); reassertClearance({ provider, repo, pr, headSha }); }
   if (to === 'clear-human') {
     try {
+      assertClearHumanGates();
       const r = closeConfirmRuns({ repo, pr, headSha });
       if (r.closed.length || r.failed.length) process.stderr.write(`review-set-label: confirm runs abstained ${JSON.stringify(r.closed)} failed ${JSON.stringify(r.failed)}\n`);
-    } catch { /* best effort: the clearance stands */ }
+    } catch (error) { if (error instanceof ReviewLabelExit) throw error; /* best effort: the clearance stands */ }
   }
 
   // #4258-shape — THE APPROVAL-TIME PREVENTION-FILING DEFAULT (operator, 2026-09-27). Runs ONLY for the two
@@ -2375,8 +2433,10 @@ export function runReviewLabelCli({
   // guard just avoids the wasted call). Strictly AFTER the write-order loop above: the approval is already
   // durable by this line, so nothing below can ever cost it (see that function's own header).
   if (to === 'accepted' || to === 'clear-human') {
+    assertClearHumanGates();
     runApprovalPreventionFiling({
       to, repo, pr, headSha, commentBody, prComments, provider, fileApprovalPrevention, findFiledApprovalPrevention,
+      beforeWrite: to === 'clear-human' ? assertClearHumanGates : undefined,
     });
   }
 
@@ -2442,9 +2502,10 @@ export function runReviewLabelCli({
           let changedFiles = null;
           try {
             changedFiles = typeof provider.readPrFiles === 'function' ? provider.readPrFiles(repo, pr) : null;
-          } catch (e) {
+          } catch (e) { if (e instanceof ReviewLabelExit) throw e;
             process.stderr.write(`review-set-label: could not read PR #${pr}'s changed files (non-fatal, changedFiles stays null) — ${String(e?.message ?? e).split('\n')[0]}\n`);
           }
+          assertClearHumanGates();
           const logged = logTrialFn({
             provider: delegation.provider,
             model: delegation.model,
@@ -2462,7 +2523,7 @@ export function runReviewLabelCli({
           if (logged === null) throw new Error('could not write trial to the scorecard store');
         }
       }
-    } catch (e) {
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e;
       process.stderr.write(`review-set-label: delegation trial append failed (#3690/#3949, non-fatal) — ${String((e && e.message) || e).split('\n')[0]}\n`);
     }
   }
@@ -2478,12 +2539,12 @@ export function runReviewLabelCli({
       newLabels = after.labels.map(l => typeof l === 'string' ? l : l.name);
       if (!newLabels.includes(REVIEW_LABELS.pending) || newLabels.some(l => l.startsWith('review:') && l !== REVIEW_LABELS.pending)
         || decision.removeLabels.some(l => newLabels.includes(l))) throw new Error('label transition was not observed');
-    } catch (e) { fail(`missing review handoff could not be verified: ${e.message}`, 1); }
+    } catch (e) { if (e instanceof ReviewLabelExit) throw e; fail(`missing review handoff could not be verified: ${e.message}`, 1); }
   } else try {
     const readback = provider.readLabels(repo, pr).map((l) => (typeof l === 'string' ? l : l && l.name));
     newLabels = readback.filter(Boolean);
     labelsObserved = readback.every(l => typeof l === 'string' && l.trim().length > 0);
-  } catch {
+  } catch (error) { if (error instanceof ReviewLabelExit) throw error;
     const names = (Array.isArray(currentLabels) ? currentLabels : [])
       .map((l) => (typeof l === 'string' ? l : l && l.name)).filter(Boolean)
       .filter((n) => !removals.includes(n));
@@ -2493,7 +2554,22 @@ export function runReviewLabelCli({
   emit(`${JSON.stringify({ ...successResult({ pr: Number(pr), to, decision, labels: newLabels }),
     ...(labelsObserved ? { labelsObserved: true } : {}),
     ...(gateRefresh ? { gateRefresh } : {}) })}\n`);
-  process.exit(0);
+  stop(0);
+  };
+  if (to !== 'clear-human' || dryRun) return afterDecision();
+  let entered = false;
+  try {
+    return withClearHumanLock({ repo, pr: Number(pr), cwd }, () => { entered = true; return afterDecision(); });
+  } catch (error) {
+    if (entered) throw error;
+    emit(`${JSON.stringify(refusalResult({ pr: Number(pr), decision: { allowed: false,
+      reason: 'clear-human lock unavailable; retry when the active clearance finishes or repair the lock directory' } }))}\n`);
+    stop(1);
+  }
+  } catch (error) {
+    if (error instanceof ReviewLabelExit) { process.exit(error.exitCode); return; }
+    throw error;
+  }
 }
 
 /**
