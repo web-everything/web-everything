@@ -22,7 +22,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
   const request = (file, args, options = {}) => {
     if (++calls > limit) throw new Error('MQ evidence call bound reached; operator inspection required');
     return liveExec(file, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024,
-      stdio: ['pipe', 'pipe', 'pipe'], ...options, throttle: { maxAttempts: 1 } });
+      stdio: ['pipe', 'pipe', 'pipe'], ...options, throttle: { ...options.throttle, maxAttempts: 1 } });
   };
   const json = args => JSON.parse(request('gh', args));
   const pageStates = new Map();
@@ -42,8 +42,13 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
     pageStates.set(endpoint, state);
     return { [field]: rows, complete: true, nextPage: state.ids.size < total ? page + 1 : null };
   };
-  const write = (endpoint, body) => JSON.parse(request('gh', ['api', '--method', 'POST', endpoint, '--input', '-'],
-    { input: JSON.stringify(body) }));
+  const publicationOptions = beforePublish => ({ throttle: { execOptions(options) {
+    if (typeof beforePublish !== 'function') throw new Error('Publication revalidation missing; operator inspection required');
+    beforePublish();
+    return options;
+  } } });
+  const write = (endpoint, body, beforePublish) => JSON.parse(request('gh', ['api', '--method', 'POST', endpoint, '--input', '-'],
+    { ...publicationOptions(beforePublish), input: JSON.stringify(body) }));
   return {
     ledger,
     forRoute: () => createDrainMqFailureRecoveryIo({ exec, ledger, maxCalls: limit }),
@@ -83,8 +88,8 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
         },
       } });
     },
-    postComment: ({ repo, pr, body }) => { request('gh', ['pr', 'comment', String(pr), '--repo', repo, '--body-file', '-'], { input: body }); return { ok: true }; },
-    addLabel: ({ repo, pr, label }) => write(`repos/${repo}/issues/${pr}/labels`, { labels: [label] }),
+    postComment: ({ repo, pr, body, beforePublish }) => { request('gh', ['pr', 'comment', String(pr), '--repo', repo, '--body-file', '-'], { ...publicationOptions(beforePublish), input: body }); return { ok: true }; },
+    addLabel: ({ repo, pr, label, beforePublish }) => write(`repos/${repo}/issues/${pr}/labels`, { labels: [label] }, beforePublish),
   };
 }
 
@@ -141,6 +146,21 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
       const labels = await active.readLabels({ repo, pr });
       if (!labelsSafe(labels)) throw new Error('Live labels incomplete, moved or blocking; operator inspection required');
     };
+    // gh-throttle invokes this synchronously after all write admission waits. Never
+    // treat a pending async result as authority at this subprocess boundary.
+    const beforePublish = () => {
+      const allowed = authorize();
+      if (allowed !== true) {
+        if (allowed && typeof allowed.catch === 'function') allowed.catch(() => {});
+        throw new Error('Publication authorization unavailable; operator inspection required');
+      }
+      const current = active.readPr({ repo, pr });
+      if (current?.headRefOid !== head || current.mergeStateStatus !== 'CLEAN' || current.baseRefName !== 'main'
+        || current.state !== 'OPEN' || current.isDraft !== false)
+        throw new Error('Publication head or merge state changed; operator inspection required');
+      if (!labelsSafe(active.readLabels({ repo, pr })))
+        throw new Error('Publication labels unavailable or blocking; operator inspection required');
+    };
     const result = await drainMqFailureRecovery({ removal,
       hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
       dryRun: false, ledger: active.ledger,
@@ -150,8 +170,8 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
           const labels = await active.readLabels(args);
           return { ...labels, complete: labelsSafe(labels) };
         },
-        async postComment(args) { await beforeWrite(); return active.postComment(args); },
-        async addLabel(args) { await beforeWrite(); return active.addLabel(args); },
+        async postComment(args) { await beforeWrite(); return active.postComment({ ...args, beforePublish }); },
+        async addLabel(args) { await beforeWrite(); return active.addLabel({ ...args, beforePublish }); },
       },
     });
     return finish(result.action === 'routed', result.note ?? (result.action === 'routed'

@@ -283,10 +283,12 @@ Process restarts reset fairness. Each route retains the existing 128-call bound,
 per-call timeout (60 seconds for timeline reads), and one throttle attempt. No wall-clock route
 deadline is promised; throttle waits and authorization's nested reads are outside those bounds.
 
-The existing throttle wait inside a write still follows the final live checks. A PR can become
-UNSTABLE at the same head during that wait and receive the marker or label; reconcile can then
-dispatch recovery from its authenticated current-head marker. This accepted window is pinned
-by regression coverage; closing it belongs to MQ-ROUTE-DEADLINE-PROPAGATION. Dry-run performs
+After write-throttle admission, each publication rechecks authorization, live head H, CLEAN,
+base `main`, OPEN, not draft, and complete head-bound labels before launching the subprocess.
+These boundary checks are synchronous; pending or unreadable evidence refuses publication.
+A change to UNSTABLE during admission retains the hold without publishing a recovery marker.
+The spent claim remains retained for operator inspection, and the throttle releases its slot.
+Dry-run performs
 no route reads, claims or writes. Ownership and skip rows stay unchanged. Reconcile dispatches
 the fixer from the authenticated current-head marker.
 

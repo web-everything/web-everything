@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDrainMqFailureRecoveryIo, routeMqFailureOnHold } from '../drain-mq-failure-recovery-io.mjs';
+import { acquireGhSlotSync, releaseGhSlotSync, execFileSyncThrottled } from '../gh-throttle.mjs';
 import { createMqFailureLedger } from '../mq-failure-ledger.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
 import { admitMqFailureRoute } from '../../conveyor/mq-failure-intake.mjs';
@@ -406,40 +407,54 @@ it('route requests reject the 129th call and preserve the timeline timeout overr
   }
 });
 
-it('same-head UNSTABLE during write throttle wait can dispatch recovery', async () => {
+it('same-head UNSTABLE during write throttle wait prevents publication and fixer dispatch', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mq-route-throttle-'));
   const previous = process.env;
   const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
   try {
     writeFileSync(join(root, 'preferences.json'), '{}');
-    process.env = { VITEST: 'true', HOME: root, TMPDIR: root, WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') };
+    process.env = { VITEST: 'true', HOME: root, TMPDIR: root, WE_GH_THROTTLE_COST_HEADERS: '0', WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') };
     const routedIdentity = { ...identity, repo: 'web-everything/web-everything' };
     const f = fixture('real', failureLog, routedIdentity), baseExec = f.exec.getMockImplementation();
     let state = 'CLEAN', comment;
+    const lockRoot = join(root, 'throttle');
+    expect(acquireGhSlotSync({ lockRoot, cap: 1, owner: 'occupied' }).ok).toBe(true);
+    const waited = vi.fn(() => {
+      expect(state).toBe('CLEAN');
+      state = 'UNSTABLE';
+      releaseGhSlotSync({ lockRoot, cap: 1, owner: 'occupied' });
+    });
     const exec = vi.fn((file, args, opts) => {
       if (args[0] === 'pr' && args[1] === 'view') {
         const live = JSON.parse(baseExec(file, args, opts)); live.mergeStateStatus = state;
         return JSON.stringify(live);
       }
       if (args[0] === 'pr' && args[1] === 'comment') {
-        // Model the existing internal throttle wait: after final checks, before subprocess launch.
-        expect(state).toBe('CLEAN'); state = 'UNSTABLE'; comment = opts.input;
+        return execFileSyncThrottled(file, args, { ...opts, throttle: { ...opts.throttle,
+          lockRoot, cap: 1, sleep: waited,
+          execFileSync: (_file, argv, options) => { comment = options.input; return baseExec(file, argv, options); },
+        } });
       }
       return baseExec(file, args, opts);
     });
     const io = createDrainMqFailureRecoveryIo({ exec, ledger: f.options.io.ledger });
     expect(await routeMqFailureOnHold({ ...f.options, repo: routedIdentity.repo, io })).toMatchObject({ routed: false });
-    // The comment was launched at H after the state changed; the following label check refuses UNSTABLE.
-    expect(comment).toContain('<!-- mq-failure-recovery:v1');
+    expect(waited).toHaveBeenCalledTimes(1);
+    expect(state).toBe('UNSTABLE');
+    expect(comment).toBeUndefined();
+    // A refused write releases its slot and retains the spent recovery claim.
+    expect(acquireGhSlotSync({ lockRoot, cap: 1, owner: 'after-refusal' }).ok).toBe(true);
+    releaseGhSlotSync({ lockRoot, cap: 1, owner: 'after-refusal' });
+    expect(await routeMqFailureOnHold({ ...f.options, repo: routedIdentity.repo, io }))
+      .toMatchObject({ routed: false });
     expect(exec.mock.calls.filter(([, args]) => args.includes('POST'))).toHaveLength(0);
     const { planReconcile } = await import('../../conveyor/reconcile-core.mjs');
     const plan = planReconcile({ repo: 'we', now: 1800000000000, agents: [], durableCounts: {}, prs: [{
       number: 42, state: 'OPEN', isDraft: false, headRefOid: identity.head, headRefName: 'lane/fixture',
       labels: [{ name: 'review:accepted' }, { name: 'ready-to-merge' }], mergeStateStatus: state,
       statusCheckRollup: [{ name: 'test', status: 'completed', conclusion: 'success' }],
-      comments: [{ body: comment, author: { login: 'chalbert' } }], files: [{ path: 'src/unrelated.mjs' }], filesComplete: true,
+      comments: comment ? [{ body: comment, author: { login: 'chalbert' } }] : [], files: [{ path: 'src/unrelated.mjs' }], filesComplete: true,
     }] });
-    expect(plan.refusals).toEqual([]);
-    expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'fix', mode: 'mq-failure-recovery' })]);
+    expect(plan.dispatch).toEqual([]);
   } finally { process.env = previous; cwd.mockRestore(); rmSync(root, { recursive: true, force: true }); }
 });
