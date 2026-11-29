@@ -13,7 +13,8 @@ import { basename, resolve, sep } from 'node:path';
 const hostFixture = vi.hoisted(() => { vi.resetModules(); return { home: process.env.TMPDIR }; });
 vi.mock('node:os', async original => {
   const real = await original();
-  const injected = { hostname: () => 'fixture-host', homedir: () => hostFixture.home };
+  const injected = { hostname: () => 'fixture-host', homedir: () => hostFixture.home,
+    userInfo: () => ({ ...real.userInfo(), homedir: hostFixture.home }) };
   return { ...real, ...injected, default: { ...real.default, ...injected } };
 });
 
@@ -46,6 +47,7 @@ import { rebuildClone } from '../daemon-rebuild/rebuild.mjs';
 import { acquireSmokeSlot } from '../daemon-smoke-slots.mjs';
 import { withWriteLock } from '../daemon-clone-lock.mjs';
 import { writeRebuildState, rebuildStatePath, readRebuildState } from '../daemon-rebuild/state.mjs';
+import { LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH } from '../policy-cascade.mjs';
 
 const NOW = Date.parse('2026-11-27T20:00:00Z');
 const temps = [];
@@ -132,8 +134,13 @@ function fixture(adoption = 'valid') {
   const forbidden = detail => { violations.push(detail); throw new Error(detail); };
   vi.spyOn(os, 'hostname').mockReturnValue('fixture-host');
   vi.spyOn(os, 'homedir').mockReturnValue(dir);
+  vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: dir });
+  const platformPaths = new Set([...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH]);
   vi.spyOn(fs, 'readFileSync').mockImplementation((path, ...options) => {
     if (inside(path)) return read(path, ...options);
+    // Overlay policy now consults these fixed paths even when the selector is fixture-local.
+    // Supply empty platform evidence without opening any checkout or host preference file.
+    if (platformPaths.has(path)) return options[0] === 'utf8' ? '{}' : Buffer.from('{}');
     // The module loader reads code (including lazy CommonJS dependencies) and its temp cache.
     // These are executable test inputs, never daemon evidence or fixture data.
     const name = String(path);

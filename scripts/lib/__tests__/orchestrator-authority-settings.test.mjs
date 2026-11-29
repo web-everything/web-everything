@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { resolveOrchestratorAuthority } from '../orchestrator-authority-settings.mjs';
 import { addEntries, removeEntries, pruneOnGreen } from '../red-main-quarantine.mjs';
@@ -9,6 +9,8 @@ import { readDeclaredSettings, readSettingsChecked } from '../settings-files.mjs
 import { LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH, operatorPreferencesPath } from '../policy-cascade.mjs';
 
 const checkedReader = readSettingsChecked;
+// The overlay leaf also reads the account-owned path, independently of HOME and the selector.
+const accountPreferencesPath = join(userInfo().homedir, '.claude', 'platform-preferences.json');
 const scratch = [];
 afterEach(() => {
   vi.restoreAllMocks();
@@ -28,6 +30,7 @@ const platformFiles = operator => {
       if (operator instanceof Error) throw operator;
       return operator;
     }
+    if (path === accountPreferencesPath) return '{}';
     throw new Error(`unexpected preferences path: ${path}`);
   });
 };
@@ -55,15 +58,18 @@ describe('orchestrator authority settings', () => {
   it('reads the default platform grant without an environment path override', () => {
     const readFile = platformFiles(JSON.stringify({ orchestrator: block(true) }));
     expect(resolveOrchestratorAuthority({ env: {}, tool: block(false), readFile })).toEqual({ redMainQuarantine: true });
+    expect(readFile).toHaveBeenCalledWith(accountPreferencesPath, 'utf8');
   });
   it('accepts current platform grant when optional legacy files are absent', () => {
     const readFile = vi.fn(path => {
       if (LEGACY_PLATFORM_PREFERENCES_PATHS.includes(path)) throw Object.assign(new Error('missing legacy file'), { code: 'ENOENT' });
       if (path === PLATFORM_PREFERENCES_PATH) return JSON.stringify({ orchestrator: block(true) });
       if (path === operatorPreferencesPath({})) return '{}';
+      if (path === accountPreferencesPath) return '{}';
       throw new Error(`unexpected preferences path: ${path}`);
     });
     expect(resolveOrchestratorAuthority({ env: {}, tool: block(false), readFile })).toEqual({ redMainQuarantine: true });
+    expect(readFile).toHaveBeenCalledWith(accountPreferencesPath, 'utf8');
     for (const path of LEGACY_PLATFORM_PREFERENCES_PATHS) expect(readFile).toHaveBeenCalledWith(path, 'utf8');
   });
   describe.each([...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH, operatorPreferencesPath({})])('raw authority evidence in %s', path => {

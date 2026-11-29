@@ -1274,13 +1274,14 @@ describe('OVERLAY-SHA-PIN — the environment cannot loosen the audited-tip gate
     const child = spawnSync(process.execPath, ['--input-type=module', '-e',
       `import os from 'node:os'; import fs from 'node:fs'; import { join } from 'node:path';
        import { syncBuiltinESMExports } from 'node:module';
+       const fixtureHome = ${JSON.stringify(home)};
        const read = fs.readFileSync.bind(fs);
        fs.readFileSync = (path, ...args) => {
          if (path === ${JSON.stringify(PLATFORM_PREFERENCES_PATH)}) return read(process.env.WE_PLATFORM_PREFERENCES_FILE, ...args);
-         if (path === join(process.env.HOME, '.claude', 'platform-preferences.json')) return '{}';
+         if (path === join(fixtureHome, '.claude', 'platform-preferences.json')) return '{}';
          return read(path, ...args);
        };
-       os.userInfo = () => ({ homedir: process.env.HOME }); syncBuiltinESMExports();
+       os.userInfo = () => ({ homedir: fixtureHome }); syncBuiltinESMExports();
        const m = await import(${JSON.stringify(pathToFileURL(join(__dirname, '../daemon-overlays.mjs')).href)});
        process.stdout.write(m.resolveOverlayFollowTip(process.env, ${JSON.stringify(noTool())}));`],
       { cwd: f.dir, env: { PATH: process.env.PATH, HOME: home, WE_PLATFORM_PREFERENCES_FILE: off.WE_PLATFORM_PREFERENCES_FILE },
