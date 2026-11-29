@@ -2076,6 +2076,23 @@ describe('runRemoteCli', () => {
 });
 
 describe('explicit remote CLI decision', () => {
+  it.each(['false', 'true', '', ' false ', 0, 1, null, [], {}].map(value => [value]))(
+    'invalid platform remote.enabled=%j prevents explicit CLI dispatch', async enabled => {
+      const home = join(cwd, 'home');
+      mkdirSync(join(home, '.claude'), { recursive: true });
+      writeFileSync(join(home, '.claude', 'platform-preferences.json'),
+        JSON.stringify({ heavyAdmission: { remote: { enabled, mode: 'always' } } }));
+      const targetExec = vi.fn(async () => ({ code: 0 }));
+      const remoteExec = vi.fn(async () => ({ mode: 'remote', code: 0 }));
+      const local = vi.fn(async () => 7), log = vi.fn();
+      expect(await remoteCliMain({ argv, cwd, home, env: {}, lockRoot: join(cwd, 'heavy'),
+        targetExec, remoteExec, local, log })).toBe(7);
+      expect(targetExec).not.toHaveBeenCalled();
+      expect(remoteExec).not.toHaveBeenCalled();
+      expect(local).toHaveBeenCalledWith(argv);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('invalid remote.enabled; local execution required'));
+    });
+
   it.each([
     ['unconfirmed', {mode:'unconfirmed', reason:'ambiguous-result'}, 124],
     ['malformed', {mode:'remote', code:'0'}, 124],

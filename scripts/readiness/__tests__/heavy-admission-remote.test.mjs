@@ -5,7 +5,7 @@ import { execSync, spawnSync } from 'node:child_process';
 import { readdirSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, existsSync, rmSync, readFileSync, utimesSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { main, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
+import { main, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
 import { remoteHealthFile } from '../forge-remote-health.mjs';
 import { DEFAULT_REMOTE_HOSTS } from '../remote-target.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
@@ -57,6 +57,69 @@ function expectDecision(result, remote) {
   expect(result).toEqual({ remote, reason: expect.any(String) });
   expect(result.reason.trim()).not.toBe('');
 }
+
+describe('remote enablement fails closed', () => {
+  const malformed = ['false', 'true', '', ' false ', 0, 1, null, [], {}];
+  it.each(['platform', 'tool'].flatMap(layer => malformed.map(value => [layer, value])))(
+    'invalid %s remote.enabled=%j disables dispatch', async (layer, enabled) => {
+      const f = fixture();
+      const env = { LANE_POOL_ROOT: join(f.lockRoot, 'private') };
+      f.policy = resolveAdmissionPolicy({
+        platform: { remote: { enabled: true, mode: 'always', ...(layer === 'platform' ? { enabled } : {}) } },
+        ...(layer === 'tool' ? { tool: { remote: { enabled } } } : {}), env,
+      });
+      expect(f.policy.settings.remote.enabled).toBe(false);
+      expect(f.policy.remoteEnabledFailClosed).toBe(true);
+      expect(f.policy.invalid).toContain(`${layer}.remote.enabled=${JSON.stringify(enabled)}`);
+      expect(f.policy.sources['remote.enabled']).toBe(`${layer} (invalid remote.enabled; local execution required)`);
+      expect(formatAdmissionPolicy(f.policy)).toContain('invalid remote.enabled; local execution required');
+      expectDecision(decideRemote({ ...f, env, loadPerCore: 10 }), false);
+      f.targetExec = vi.fn();
+      expect(await runWithRemoteDecision({ ...f, env })).toEqual({ handled: false });
+      expect(f.targetExec).not.toHaveBeenCalled();
+      expect(f.remoteExec).not.toHaveBeenCalled();
+      expect(f.log).toHaveBeenCalledWith(expect.stringContaining('local (remote.enabled=false'));
+    });
+
+  it.each(malformed.map(value => [value]))('private tool enablement cannot undo invalid platform remote.enabled=%j', enabled => {
+    const f = fixture();
+    const policy = resolveAdmissionPolicy({ platform: { remote: { enabled, mode: 'always' } },
+      tool: { remote: { enabled: true } }, env: { LANE_POOL_ROOT: join(f.lockRoot, 'private') } });
+    expect(policy.settings.remote.enabled).toBe(false);
+    expect(policy.sources['remote.enabled']).toBe('platform (invalid remote.enabled; local execution required)');
+  });
+
+  it.each(malformed.map(value => [value]))('shared pools ignore malformed tool enablement %j', enabled => {
+    const policy = resolveAdmissionPolicy({ tool: { remote: { enabled } }, env: {} });
+    expect(policy.settings.remote.enabled).toBe(true);
+    expect(policy.sources['remote.enabled']).toBe('standard');
+    expect(policy.invalid).toEqual([]);
+    expect(policy.ignored).toContainEqual(expect.stringContaining('tool.remote.enabled='));
+  });
+
+  it.each(malformed.map(value => [value]))('loaded platform remote.enabled=%j cannot ship a checkout', async enabled => {
+    const f = fixture();
+    const home = join(f.lockRoot, 'home');
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'platform-preferences.json'),
+      JSON.stringify({ heavyAdmission: { remote: { enabled, mode: 'always' } } }));
+    f.policy = loadAdmissionPolicy({ home, repoRoot: f.lockRoot, env: {} });
+    expect(f.policy.settings.remote.enabled).toBe(false);
+    expect(f.policy.sources['remote.enabled']).toBe('platform (invalid remote.enabled; local execution required)');
+    f.targetExec = vi.fn();
+    expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
+    expect(f.targetExec).not.toHaveBeenCalled();
+    expect(f.remoteExec).not.toHaveBeenCalled();
+  });
+
+  it('an empty home requires local execution despite the enabled resolver default', () => {
+    const f = fixture();
+    const policy = loadAdmissionPolicy({ home: join(f.lockRoot, 'empty-home'), repoRoot: f.lockRoot, env: {} });
+    expect(resolveAdmissionPolicy({}).settings.remote.enabled).toBe(true);
+    expect(policy.settings.remote.enabled).toBe(false);
+    expect(policy.sources['remote.enabled']).toBe('platform (canonical remote.manifest unavailable; local execution required)');
+  });
+});
 
 function fixture({ remote = {}, load = 4, result = { mode: 'remote', code: 0 } } = {}) {
   const root=mkdtempSync(join(process.env.TMPDIR,'admission-remote-'));testRoots.push(root);

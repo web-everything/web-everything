@@ -1829,7 +1829,7 @@ export async function main(options = {}) {
   const { runWithRemoteDecision, loadAdmissionPolicy, adaptLegacyRemoteResult } = await import('./heavy-admission.mjs');
   const loaded = loadAdmissionPolicy({env:options.env,checkoutRoot:options.cwd,home:options.home});
   const policy = {...loaded,settings:{...loaded.settings,remote:{...loaded.settings.remote}},sources:{...loaded.sources}};
-  if (!loaded.manifestFailClosed) {
+  if (!loaded.manifestFailClosed && !loaded.remoteEnabledFailClosed) {
     Object.assign(policy.settings.remote,{enabled:true,mode:'always'});
     policy.sources['remote.enabled'] = 'explicit remote CLI request';
     policy.sources['remote.mode'] = 'explicit remote CLI request';

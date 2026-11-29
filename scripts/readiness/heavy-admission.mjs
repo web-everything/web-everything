@@ -104,7 +104,8 @@
  * Settings: heavyAdmission.remote.clientPath selects an external remote-exec.mjs outside all lane pools.
  * Remove the setting to revert to the bundled client; no environment mapping.
  *
- * REMOTE ROUTING CONTRACT — remote is enabled by default (heavyAdmission.remote.enabled=true).
+ * REMOTE ROUTING CONTRACT — remote defaults to enabled when canonical platform preferences are valid.
+ * Missing or unreadable canonical preferences require local execution; invalid remote.enabled also disables remote.
  * Only { mode: 'remote', code: <integer 0..254> } exits with that code. Local admission may follow only
  * { mode: 'not-started', terminated: true } or { mode: 'cancelled', terminated: true }. After a timeout,
  * confirmed cancellation or fresh finished telemetry permits local admission. R989 also accepts a late
@@ -390,6 +391,7 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
   const sources = {}; const invalid = []; const ignored = [];
   let invalidPlatformManifest = false;
   let invalidRemoteHostsSource;
+  let invalidRemoteEnabledSource;
   for (const [leaf, valid] of Object.entries(ADMISSION_VALID)) {
     let value = admissionLeaf(settings, leaf);
     sources[leaf] = 'standard';
@@ -422,6 +424,7 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
         invalid.push(`${layer}.${leaf}=${leaf === 'remote.clientPath' ? clientPathForLog(v) : oneLine(JSON.stringify(v))}`);
         if (layer === 'platform' && leaf === 'remote.manifest') invalidPlatformManifest = true;
         if (leaf === 'remote.hosts') { value = []; sources[leaf] = layer; invalidRemoteHostsSource = layer; }
+        if (leaf === 'remote.enabled') invalidRemoteEnabledSource = layer;
         if (leaf === 'remote.slotUnitsByKind') { value = {}; sources[leaf] = layer; }
         if (leaf === 'remote.elasticSlots.enabled') { value = false; sources[leaf] = layer; }
         if (leaf === 'remote.autoSlotUnits') { value = 1; sources[leaf] = layer; }
@@ -442,6 +445,11 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
     const target = keys.slice(0, -1).reduce((v, key) => v[key], settings);
     target[keys.at(-1)] = value;
   }
+  // Invalid enablement is a local-only veto, even if a later private layer enables remote.
+  if (invalidRemoteEnabledSource) {
+    settings.remote.enabled = false;
+    sources['remote.enabled'] = `${invalidRemoteEnabledSource} (invalid remote.enabled; local execution required)`;
+  }
   if (invalidPlatformManifest) {
     settings.remote.enabled = false;
     sources['remote.enabled'] = 'platform (invalid remote.manifest; local execution required)';
@@ -450,7 +458,8 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
     settings.remote.enabled = false;
     sources['remote.enabled'] = `${invalidRemoteHostsSource} (invalid remote.hosts; local execution required)`;
   }
-  return { settings, sources, invalid, ignored, ...(invalidPlatformManifest ? { manifestFailClosed: true } : {}) };
+  return { settings, sources, invalid, ignored, ...(invalidPlatformManifest ? { manifestFailClosed: true } : {}),
+    ...(invalidRemoteEnabledSource ? { remoteEnabledFailClosed: true } : {}) };
 }
 
 const admissionPolicyCache = new Map();
