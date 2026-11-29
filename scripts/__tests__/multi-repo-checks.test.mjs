@@ -189,3 +189,14 @@ it('the pending-overdue soak resolves its registered repository and preserves th
   const { default: scenario } = await import('../conveyor/soak/breaks/red-team-pending-overdue.mjs');
   expect(scenario.judge(await scenario.run())).toEqual([]);
 }, 30_000);
+
+it('the session-review-floor soak resolves its registered repository and preserves both reviewer tiers', async () => {
+  const file = 'scripts/conveyor/soak/breaks/session-review-floor-lost-at-loop.mjs';
+  expect(scanMultiRepo(read(file))).toEqual([]);
+  const { default: scenario } = await import('../conveyor/soak/breaks/session-review-floor-lost-at-loop.mjs');
+  const report = await scenario.run();
+  expect(scenario.judge(report)).toEqual([]);
+  expect(report.observations).toHaveLength(12);
+  expect(report.observations.filter(row => row.endsWith(': opus'))).toHaveLength(8);
+  expect(report.observations.filter(row => row.endsWith(': sonnet'))).toHaveLength(4);
+}, 30_000);
