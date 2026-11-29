@@ -5,13 +5,14 @@ import { basisLineOf, isReviewVerdictComment, reviewedHeadsOf } from '../conveyo
 import { rereviewMode, reviewMustVoid } from '../lib/review-timing.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
 import { readReviewCiGate, readReviewHead } from '../lib/review-ci-gate-io.mjs';
-import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { isSecurityClass, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { CARD_REF_RE } from '../lib/referral-card-readable.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { normalizeFinding, referralRecordState, referralFindingKey, mandatoryReferralReviewer, validateReferralRecord,
   readReferralRecords, mandatoryReferralState, renderReferralRecord, readOperatorRulings,
   findCarriedOperatorRuling, findCarriedReviewerRuling, findSameHeadSiblingRuling, judgeSameGapPairs, exactCitedPath, REFERRAL_CARRY_REASON, activeReferrals, liveReferrals, referralRecheck, findSupersedingNotReal, REFERRAL_SUPERSEDE_REASON, REFERRAL_DROP_REASON,
   findingIdentityTable, findingIdOf, findingIdentityPromptRows, sameAsLinkAllowed, FINDING_ID_PATTERN, FINDING_SAME_AS_MANDATE,
-  requiresMandatoryReferral, REFERRAL_VERIFY_OUTCOMES, foldVerifyReason, verifierEvidenceCitesClaim } from '../lib/jury-core.mjs';
+  requiresMandatoryReferral, REFERRAL_VERIFY_OUTCOMES, foldVerifyReason, verifierEvidenceCitesClaim, isSecurityClassFinding } from '../lib/jury-core.mjs';
 import { judgeSpawn } from '../lib/judge-spawn.mjs';
 import { loadDaemonVersionsSettingsFile, resolveDaemonVersionsSettings } from '../lib/daemon-versions-settings.mjs';
 import { appendJuryEvent } from '../lib/jury-ledger.mjs';
@@ -970,6 +971,47 @@ const PRE_WRITE_REFUSALS = Object.freeze([
 const referralHash = (text) => createHash('sha256').update(text).digest('hex');
 /** Parks a re-ask of a carried finding whose backing was withdrawn: it is asked once, then held for a person. */
 const WITHDRAWN_CARRY_REASK = 'withdrawn carry: the reviewer was asked once more for a carried finding whose backing no longer stands';
+const UNREADABLE_CARD_REASK = 'UNREADABLE_CARD_REASK: the reviewer was asked once more for an unreadable card; incomplete answers require human review';
+
+/** Select a single fresh ask of the assigned reviewer, never a clearance. Pure with an injected card reader. */
+export function unreadableCardReaskKeys(thread, { repo, pr, root = REPO_ROOT,
+  cardReadable = ref => referralCardReadable(ref, root) } = {}) {
+  if (!Array.isArray(thread?.comments) || !/^[a-f0-9]{40}$/.test(thread?.headRefOid ?? '')) return [];
+  const options = { repo, pr, head: thread.headRefOid, body: typeof thread.body === 'string' ? thread.body : '',
+    createdAt: thread.createdAt, cardReadable, stampPolicy: 'refuse' };
+  const parsed = readReferralRecords(thread.comments, options);
+  const operator = readOperatorRulings(thread.comments, options);
+  if (parsed.malformed || operator.malformed) return [];
+  const weakening = /weaken|bypass|disabl\w* (?:the )?(?:guard|gate|check)/i;
+  const excluded = finding => {
+    if (isSecurityClassFinding(finding) || /security/i.test(finding.category)
+      || finding.securityReachableToday === true || weakening.test(finding.summary ?? '')) return true;
+    if (finding.alsoClasses !== undefined && !Array.isArray(finding.alsoClasses)) return true;
+    const classes = [finding.findingClass, ...(finding.alsoClasses ?? [])].filter(c => c !== undefined);
+    return classes.some(c => typeof c !== 'string' || isSecurityClass(c) || weakening.test(c));
+  };
+  const keys = [];
+  for (const record of parsed.records) {
+    if (record.repo !== repo || record.pr !== pr || record.head !== options.head
+      || record.attempted !== true || record.failure !== undefined) continue;
+    const initialState = referralRecordState(record, { ...options, records: parsed.records, operatorRulings: operator.rulings });
+    if (initialState.independence?.status !== 'independent' || initialState.independence.fallback) continue;
+    for (const f of activeReferrals(record)) {
+      if (!initialState.pending.includes(f.key) || /security/i.test(f.seat) || excluded(f.finding) || excluded(f.original)
+        || (record.carried ?? []).some(c => c.key === f.key)
+        || initialState.rulings.some(r => r.key === f.key && r.linked)
+        || operator.rulings.some(o => o.repo === repo && o.pr === pr && o.head === record.head
+          && o.runId === record.runId && o.key === f.key)) continue;
+      const rulings = record.rulings.filter(r => r.key === f.key);
+      if (rulings.length !== 1) continue;
+      const ruling = rulings[0];
+      if (ruling.result !== 'card' || ruling.supersedes !== undefined || !CARD_REF_RE.test(ruling.card ?? '')
+        || cardReadable(ruling.card) !== false) continue;
+      keys.push({ runId: record.runId, key: f.key, cardRulingId: ruling.id, card: ruling.card });
+    }
+  }
+  return keys;
+}
 function boundedReferral(original, source) {
   const bounded = { ...original };
   for (const [field, value] of Object.entries(original)) {
@@ -1566,12 +1608,20 @@ export function createReviewPrSinks({
           }
         }
         // Persist the attempt before dispatch. A crash or timeout spends this set's single automated attempt.
-        for (const initial of existing) {
+        for (const snapshot of existing) {
           // A record already attempted (or parked on a failure) is never re-asked wholesale; only a carried finding
-          // whose backing was withdrawn since (below) is asked again, once.
-          if (initial.attempted && (initial.failure || !(initial.carried ?? []).length)) continue;
+          // whose backing was withdrawn, or its reviewer's single unreadable card, is asked again, once.
+          state = fresh();
+          const parsed = readReferralRecords(state.comments, context(state));
+          if (parsed.malformed) throw new Error('mandatory referral: malformed live records; hold retained');
+          const records = parsed.records;
+          const initial = records.find(r => r.repo === snapshot.repo && r.pr === snapshot.pr
+            && r.head === snapshot.head && r.runId === snapshot.runId);
+          if (!initial) throw new Error('mandatory referral: live record unavailable; hold retained');
+          const unreadableCards = new Map(unreadableCardReaskKeys(state, { repo: read.repo, pr: read.pr, root, cardReadable })
+            .filter(r => r.runId === initial.runId).map(r => [r.key, r]));
+          if (initial.attempted && (initial.failure || (!(initial.carried ?? []).length && !unreadableCards.size))) continue;
           if (!liveReferrals(initial).length && !(initial.carried ?? []).length) continue;
-          const records = readReferralRecords(state.comments, context(state)).records;
           const initialState = referralRecordState(initial, { ...context(state), records,
             // #4979 — an operator ruling already settled these findings; never spend the automated attempt on them.
             operatorRulings: readOperatorRulings(state.comments, context(state)).rulings });
@@ -1582,7 +1632,7 @@ export function createReviewPrSinks({
           const withdrawn = new Set((initial.carried ?? [])
             .filter(c => initialState.pending.includes(c.key) && !initial.rulings.some(r => r.key === c.key)).map(c => c.key));
           const reask = initial.attempted;
-          const askable = liveReferrals(initial, { withdrawn }).filter(f => !reask || withdrawn.has(f.key));
+          const askable = liveReferrals(initial, { withdrawn }).filter(f => !reask || withdrawn.has(f.key) || unreadableCards.has(f.key));
           // #76b — one ruling per finding per head: a finding whose id already holds a counted block on this head is
           // blocked by that ruling (`linkedBlockedFindingIds`), so the reviewer is never asked about it again. The rest
           // go out with their own `findingId` and the PR's identity table, so the reviewer can link a re-wording.
@@ -1590,6 +1640,7 @@ export function createReviewPrSinks({
           const linkedKeys = new Set(initialState.rulings.filter(r => r.linked).map(r => r.key));
           const ask = askable.filter(f => !linkedKeys.has(f.key))
             .map(f => ({ ...f, ...(rechecks.has(f.key) ? { recheck: rechecks.get(f.key) } : {}),
+              ...(unreadableCards.has(f.key) ? { note: `Your earlier ruling cited \`${unreadableCards.get(f.key).card}\` as the card for this finding. That card is not readable on main, so the ruling did not count. A card that only this PR carries is not a durable card. Rule this finding afresh against the live net diff: not-real if the live code handles the claim, block if it is real, or card citing a card that already exists on main.` } : {}),
               findingId: findingIdOf(identityTable, { head: initial.head, runId: initial.runId, key: f.key }) }));
           if (!ask.length) continue;
           for (const f of ask) if (f.recheck) {
@@ -1604,8 +1655,10 @@ export function createReviewPrSinks({
 
           // A re-ask of a withdrawn carry spends its single attempt the same way, with a durable marker (cleared when
           // the reviewer answers): a crash or an omitted ruling leaves the record parked, never asked again.
-          let record = { ...initial, attempted: true, ...(reask ? { failure: WITHDRAWN_CARRY_REASK } : {}) };
+          const reaskFailure = unreadableCards.size ? UNREADABLE_CARD_REASK : WITHDRAWN_CARRY_REASK;
+          let record = { ...initial, attempted: true, ...(reask ? { failure: reaskFailure } : {}) };
           state = persist(record);
+          if (unreadableCards.size) out(`${UNREADABLE_CARD_REASK} (${unreadableCards.size} key(s))`);
           // Hold before dispatch too: an exhausted or interrupted worker must leave a visible owner.
           if (!labelNames(state.labels).includes('review:human')) {
             labelProvider.setLabels(read.repo, read.pr, { add: 'review:pending',
@@ -1646,13 +1699,19 @@ export function createReviewPrSinks({
             // makes the whole record invalid and the answer is lost.
             const takenIds = new Set(record.rulings.map(r => r.id));
             let nextId = 0;
-            const rulings = (answer.value?.rulings ?? []).map(({ sameAs, ...r }) => {
+            const rulings = (answer.value?.rulings ?? []).filter(r => {
+              if (ask.some(f => f.key === r.key)) return true;
+              out('mandatory referral: unasked-answer-dropped; no ruling stored for an un-asked key');
+              return false;
+            }).map(({ sameAs, ...r }) => {
               const link = sameAsFor(r.key, sameAs);
               if (link) out(`referral linked: ${r.key} sameAs ${link}`);
               while (takenIds.has(`${record.runId}:${nextId}`)) nextId++;
               const id = `${record.runId}:${nextId}`;
               takenIds.add(id);
-              return { ...r, ...(link ? { sameAs: link } : {}), id, reviewerId: record.reviewer.id, lens: record.reviewer.lens };
+              return { ...r, ...(link ? { sameAs: link } : {}),
+                ...(unreadableCards.has(r.key) ? { supersedes: [unreadableCards.get(r.key).cardRulingId] } : {}),
+                id, reviewerId: record.reviewer.id, lens: record.reviewer.lens };
             });
             const completed = { ...record, rulings: [...record.rulings, ...rulings] };
             if (!validateReferralRecord(completed)) throw new Error('incomplete or malformed mandatory rulings');
@@ -1663,16 +1722,17 @@ export function createReviewPrSinks({
               if (renderReferralRecord(candidate).length <= commentBudget - 2000) record = candidate;
               else {
                 const reason = overflow(`ruling ${ruling.id} for key sha256:${referralHash(ruling.key)} exceeds ${commentBudget} characters; ruling sha256:${referralHash(JSON.stringify(ruling))} withheld, key remains pending`);
-                record = { ...record, failure: reason };
+                record = { ...record, failure: unreadableCards.size ? `${UNREADABLE_CARD_REASK}: ${reason}` : reason };
               }
             }
           } catch (error) {
             // The attempted record is already durable; no second automatic dispatch on resume.
-            record = { ...record, failure: String(error.message).slice(0, 400) };
+            record = { ...record, failure: (unreadableCards.size ? `${UNREADABLE_CARD_REASK}: ${error.message}` : String(error.message)).slice(0, 400) };
             out(`Mandatory referral review parked: ${error.message}`);
           }
           // The re-ask marker only parks a re-ask that produced no ruling: an answered one leaves no failure behind.
-          if (record.failure === WITHDRAWN_CARRY_REASK && ask.every(f => record.rulings.some(r => r.key === f.key))) {
+          if (record.failure === reaskFailure && ask.every(f => record.rulings.some(r => r.key === f.key
+            && (!unreadableCards.has(f.key) || r.supersedes?.includes(unreadableCards.get(f.key).cardRulingId))))) {
             const { failure, ...answered } = record;
             record = answered;
           }

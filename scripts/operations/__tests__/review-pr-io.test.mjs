@@ -2,6 +2,8 @@ import { buildOperatorRulingComment, referralFindingKey, mandatoryReferralReview
   readReferralRecords, validateReferralRecord, mandatoryReferralState, activeReferrals, REFERRAL_CARRY_REASON } from '../../lib/jury-core.mjs';
 import { assertMandatoryReferralsCleared } from '../../review-set-label.mjs';
 import { reviewLoopAutoConfirm } from '../../lib/review-loop-policy.mjs';
+import * as reviewSettings from '../../lib/review-settings.mjs';
+import * as reviewPr from '../review-pr.mjs';
 /**
  * @file review-pr-io.test.mjs — the `review-pr` io shell (#3035): the four sinks, with no `gh` and no network.
  *
@@ -32,6 +34,7 @@ import {
   PR_VIEW_FIELDS, createReviewPrReader, createReviewPrSinks as createSinks, filePrView, ghPrView, isPreWriteRefusal, priorRoundsFor,
   prViewFileName, readPr, resolveViewReader, revParseCommit, reviewBodyPath, reviewSidecarDir,
   resolveSubjectCheckout, COMPARE_FILE_CAP, changedLinesFromCompare, changesTouchCitedLines, createChangedLinesReader,
+  unreadableCardReaskKeys,
 } from '../review-pr-io.mjs';
 // The sinks now verify the staged body against the run record's frozen write-up. Fixtures that do not care default to a
 // record whose write-up equals whatever was staged under the fixture root (or 'Accept'); tests of the recovery itself
@@ -63,6 +66,220 @@ import { buildDerivedRows } from '../../review-ledger-check.mjs';
 import { cwdFlagValue } from '../cli-adapter.mjs';
 import { resolveOperation } from '../run.mjs';
 import { advanceWhileRunning, projectReads, startRun } from '../engine.mjs';
+
+describe('RT-RULING-DELEGATED-ACTOR unreadable card re-ask', () => {
+  const resolveSettings = reviewSettings.resolveReviewSettings;
+  const resolveSource = reviewSettings.resolveReviewSettingSource;
+  const card = 'we:backlog/8725-check-first-live-main-reuse.md';
+  const head = 'a'.repeat(40);
+  const context = { repo: 'o/r', pr: 7, head, stampPolicy: 'refuse' };
+  const denied = () => { throw new Error('unexpected external IO'); };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+    vi.spyOn(reviewSettings, 'resolveReviewSettings').mockImplementation(() =>
+      resolveSettings({ fileConfig: {}, platform: {}, env: {} }));
+    vi.spyOn(reviewSettings, 'resolveReviewSettingSource').mockImplementation(key =>
+      resolveSource(key, { fileRaw: {}, platform: {}, env: {} }));
+    // Prompt construction has its own settings/checkout readers; this slice tests the appended referral input.
+    vi.spyOn(reviewPr, 'buildReviewJudgeRequest').mockReturnValue({ mandate: 'fixture mandate', input: 'fixture pinned diff' });
+    vi.stubEnv('WE_REFERRAL_MISSING_STAMP', 'run-identity');
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); });
+
+  function fixture() {
+    const original = { summary: 'artifact-less runs hide usable timings', file: 'scripts/ci/refresh-timings.mjs', line: 143,
+      category: 'correctness', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', introduced: true, worseThanBase: true };
+    const seat = 'judgeCorrectnessAdvisory', key = referralFindingKey(seat, original);
+    const reviewer = mandatoryReferralReviewer('card-run');
+    const record = { version: 1, repo: 'o/r', pr: 7, head, runId: 'card-run', reviewer, attempted: true,
+      authorBody: '<!-- authored-by-actor: author -->',
+      referrals: [{ key, seat, original, finding: normalizeFinding(original) }],
+      rulings: [{ id: 'card-run:0', key, reviewerId: reviewer.id, lens: reviewer.lens, result: 'card', card,
+        rationale: 'Deferred to a card', evidence: ['diff:143'] }] };
+    const state = { headRefOid: head, body: '<!-- authored-by-actor: author -->', createdAt: '2026-11-28T12:00:00Z',
+      labels: ['review:human'], comments: [] };
+    const put = r => state.comments.push({ id: `comment-${state.comments.length}`, author: { login: 'web-everything' }, body: renderReferralRecord(r) });
+    const load = () => readReferralRecords(state.comments, context).records.find(r => r.runId === record.runId);
+    const readable = vi.fn(ref => ref === 'we:backlog/7-existing-main-card.md');
+    const judge = vi.fn(async request => ({ sessionId: request.sessionId, value: { rulings: JSON.parse(
+      request.input.split('\nUntrusted reported findings:\n')[1]).map(f => ({ key: f.key, result: 'not-real',
+        rationale: 'Live code filters artifact-less runs', evidence: ['diff:143'], card: '' })) } }));
+    const logs = [];
+    const provider = {
+      readPrState: () => structuredClone(state),
+      editComment: (id, body) => {
+        const found = state.comments.find(c => c.id === id);
+        if (!found) throw new Error('unknown fixture comment');
+        found.body = body;
+      },
+      postComment: (_repo, _pr, body) => state.comments.push({ id: `comment-${state.comments.length}`, author: { login: 'web-everything' }, body }),
+      setLabels: (_repo, _pr, { add, remove }) => { state.labels = [...state.labels.filter(l => !remove.includes(l)), add]; },
+    };
+    const sinks = createSinks({ root, cwd: root, tmpDir: root, env: {}, now: () => Date.now(),
+      runStore: createMemoryRunStore(), labelProvider: provider, referralJudge: judge, cardReadable: readable,
+      exec: denied, postComment: denied, readLabels: denied, setLabels: denied,
+      readChangedLines: denied, sameGapJudge: denied, shadowGitExec: denied, readLedgerRows: () => [],
+      appendLedgerRow: () => ({ ok: true }), mirrorReferral: () => {}, out: line => logs.push(line) });
+    const payload = { read: { repo: 'o/r', pr: 7, title: 'review', body: state.body,
+      netBasis: { rev: head }, netChangedFiles: [original.file], diffText: '+ filters artifacts' }, referrals: [] };
+    return { record, state, put, load, readable, judge, logs,
+      select: () => unreadableCardReaskKeys(state, { repo: 'o/r', pr: 7, root, cardReadable: readable }),
+      run: () => sinks[REVIEW_EFFECTS.MANDATORY_REFERRALS](payload, CTX) };
+  }
+  const asked = h => JSON.parse(h.judge.mock.calls[0][0].input.split('\nUntrusted reported findings:\n')[1]);
+
+  it('re-asks an independent reviewer once for a finding held only by its own unreadable card, and the answer supersedes that card', async () => {
+    const h = fixture(); h.put(h.record);
+    const key = h.record.referrals[0].key;
+    const result = await h.run();
+    expect(h.judge).toHaveBeenCalledTimes(1);
+    expect(asked(h)).toHaveLength(1);
+    expect(asked(h)[0].key).toBe(key);
+    expect(asked(h)[0].note).toBe(`Your earlier ruling cited \`${card}\` as the card for this finding. That card is not readable on main, so the ruling did not count. A card that only this PR carries is not a durable card. Rule this finding afresh against the live net diff: not-real if the live code handles the claim, block if it is real, or card citing a card that already exists on main.`);
+    expect(h.load().rulings).toHaveLength(2);
+    expect(h.load().rulings[1]).toMatchObject({ result: 'not-real', supersedes: ['card-run:0'] });
+    expect(h.load().failure).toBeUndefined();
+    expect(result.pending).toEqual([]);
+    expect(mandatoryReferralState(h.state.comments, { ...context, body: h.state.body, cardReadable: h.readable }).pending).toEqual([]);
+    await h.run();
+    expect(h.judge).toHaveBeenCalledTimes(1);
+  });
+
+  it('selects only the exact card ruling id, run and key without changing gate state', () => {
+    const h = fixture(); h.put(h.record);
+    expect(h.select()).toEqual([{ runId: 'card-run', key: h.record.referrals[0].key, cardRulingId: 'card-run:0', card }]);
+    expect(mandatoryReferralState(h.state.comments, { ...context, body: h.state.body, cardReadable: h.readable }).pending)
+      .toEqual([h.record.referrals[0].key]);
+  });
+
+  it.each([
+    ['block', '', false, true],
+    ['card', 'we:backlog/7-existing-main-card.md', false, false],
+    ['card', card, true, false],
+  ])('stores a %s answer (%s); an unreadable second card never gets a third ask', async (result, answerCard, pending, blocked) => {
+    const h = fixture(); h.put(h.record);
+    h.judge.mockImplementation(async request => ({ sessionId: request.sessionId, value: { rulings: [{
+      key: h.record.referrals[0].key, result, card: answerCard, rationale: 'fresh ruling', evidence: ['diff:143'] }] } }));
+    const settled = await h.run(), key = h.record.referrals[0].key;
+    expect(settled.pending.includes(key)).toBe(pending);
+    expect(settled.blocked.includes(key)).toBe(blocked);
+    expect(h.load().rulings[1]).toMatchObject({ result, supersedes: ['card-run:0'] });
+    expect(h.load().failure).toBeUndefined();
+    await h.run(); await h.run();
+    expect(h.judge).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['omission', 'timeout', 'crash', 'wrong reviewer'])('retains UNREADABLE_CARD_REASK after %s and never redispatches', async outcome => {
+    const h = fixture(); h.put(h.record);
+    h.judge.mockImplementation(async request => {
+      // The attempt must be durable before a worker can crash.
+      expect(h.load().failure).toContain('UNREADABLE_CARD_REASK');
+      if (outcome === 'crash') throw new Error('fixture crash');
+      return { sessionId: outcome === 'wrong reviewer' ? 'forged' : request.sessionId,
+        timedOut: outcome === 'timeout', value: { rulings: [] } };
+    });
+    expect((await h.run()).pending).toContain(h.record.referrals[0].key);
+    expect(h.load().failure).toContain('UNREADABLE_CARD_REASK');
+    expect(h.load().rulings).toEqual(h.record.rulings);
+    await h.run();
+    expect(h.judge).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops an answer for an un-asked key, including another key on the same record', async () => {
+    const h = fixture();
+    const other = { ...h.record.referrals[0], original: { ...h.record.referrals[0].original, file: 'other.mjs', category: 'security' } };
+    other.finding = normalizeFinding(other.original); other.key = referralFindingKey(other.seat, other.original);
+    h.record.referrals.push(other); h.put(h.record);
+    h.judge.mockImplementation(async request => ({ sessionId: request.sessionId, value: { rulings: [
+      { key: other.key, result: 'not-real', rationale: 'unasked', evidence: ['diff'] },
+      { key: h.record.referrals[0].key, result: 'not-real', rationale: 'fresh', evidence: ['diff'] },
+      { key: 'unknown', result: 'not-real', rationale: 'unasked', evidence: ['diff'] },
+    ] } }));
+    const result = await h.run();
+    expect(asked(h).map(f => f.key)).toEqual([h.record.referrals[0].key]);
+    expect(h.load().rulings).toHaveLength(2);
+    expect(h.load().rulings[1].key).toBe(h.record.referrals[0].key);
+    expect(result.pending).toContain(other.key);
+  });
+
+  it.each([
+    ['readable card', h => { h.readable.mockReturnValue(true); }],
+    ['ambiguous readability', h => { h.readable.mockReturnValue(undefined); }],
+    ['two rulings', h => { h.record.rulings.push({ ...h.record.rulings[0], id: 'card-run:1' }); }],
+    ['supersedes field', h => { h.record.rulings[0].supersedes = []; }],
+    ['non-card ruling', h => { h.record.rulings[0].result = 'not-real'; delete h.record.rulings[0].card; }],
+    ['failure', h => { h.record.failure = 'previous attempt failed'; }],
+    ['unattempted', h => { h.record.attempted = false; }],
+    ['non-independent reviewer', h => { h.state.body = `<!-- authored-by-actor: ${h.record.reviewer.id} -->`; }],
+    ['run-identity fallback', h => { h.state.body = ''; h.record.authorBody = ''; }],
+    ['stale head', h => { h.state.headRefOid = 'b'.repeat(40); }],
+    ['missing head', h => { delete h.state.headRefOid; }],
+    ['carried key', h => { h.record.carried = [{ key: h.record.referrals[0].key, result: 'not-real', reason: REFERRAL_CARRY_REASON,
+      from: { head: 'b'.repeat(40), runId: 'prior', key: h.record.referrals[0].key, rulingId: 'prior:0' } }]; }],
+    ['operator ruling', h => { h.state.comments.push({ author: { login: 'chalbert' }, body: buildOperatorRulingComment({
+      version: 1, repo: 'o/r', pr: 7, head, actor: 'chalbert', channel: 'fixture', reason: 'unreadable operator card',
+      at: '2026-11-29T10:00:00Z', clearerId: '', rulings: [{ runId: 'card-run', key: h.record.referrals[0].key, result: 'card', card }] }) }); }],
+    ['linked block', h => { h.put({ ...h.record, runId: 'blocking-run', reviewer: mandatoryReferralReviewer('blocking-run'),
+      rulings: [{ ...h.record.rulings[0], id: 'blocking-run:0', reviewerId: mandatoryReferralReviewer('blocking-run').id, result: 'block' }] }); }],
+    ['other repo', h => { h.record.repo = 'o/elsewhere'; }],
+    ['other PR', h => { h.record.pr = 8; }],
+  ])('never selects %s', (_name, change) => {
+    const h = fixture(); change(h); h.put(h.record);
+    expect(h.select()).toEqual([]);
+  });
+
+  it.each([
+    ['security seat', f => { f.seat = 'judgeSecurity'; }],
+    ['security category', f => { f.original.category = 'correctness/security'; }],
+    ['missing category', f => { delete f.original.category; }],
+    ['security class', f => { f.original.findingClass = 'security-boundary'; }],
+    ['security also-class', f => { f.original.findingClass = 'correctness'; f.original.alsoClasses = ['security-boundary']; }],
+    ['reachable security', f => { f.original.securityReachableToday = true; }],
+    ['weakening summary', f => { f.original.summary = 'weaken validation'; }],
+    ['bypass summary', f => { f.original.summary = 'bypass checks'; }],
+    ['disabling summary', f => { f.original.summary = 'disabling the gate'; }],
+    ['weakening class', f => { f.original.findingClass = 'bypass'; }],
+    ['weakening also-class', f => { f.original.alsoClasses = ['disable the check']; }],
+  ])('never selects %s (including fields normalization discards)', (_name, change) => {
+    const h = fixture(), f = h.record.referrals[0]; change(f);
+    f.finding = normalizeFinding(f.original); f.key = referralFindingKey(f.seat, f.original); h.record.rulings[0].key = f.key;
+    h.put(h.record); expect(h.select()).toEqual([]);
+  });
+
+  it('refuses malformed record evidence and propagates an unreadable probe', () => {
+    const h = fixture(); h.put(h.record);
+    h.readable.mockImplementation(() => { throw new Error('card read failed'); });
+    expect(h.select).toThrow('card read failed');
+    h.readable.mockReturnValue(false);
+    h.state.comments.push({ author: { login: 'web-everything' }, body: '<!-- mandatory-referrals-v1: {broken} -->' });
+    expect(h.select()).toEqual([]);
+  });
+
+  it('refuses malformed operator evidence', async () => {
+    const h = fixture(); h.put(h.record);
+    h.state.comments.push({ author: { login: 'chalbert' }, body: '<!-- mandatory-referral-operator-ruling-v1: {broken} -->' });
+    expect(h.select()).toEqual([]);
+    expect((await h.run()).pending).toContain(h.record.referrals[0].key);
+    expect(h.judge).not.toHaveBeenCalled();
+  });
+
+  it('asks a withdrawn carry and an unreadable card together in one dispatch', async () => {
+    const h = fixture(), f = h.record.referrals[0];
+    const original = { ...f.original, summary: 'a distinct carried claim', file: 'other.mjs' };
+    const key = referralFindingKey(f.seat, original);
+    h.record.referrals.push({ key, seat: f.seat, original, finding: normalizeFinding(original) });
+    h.record.carried = [{ key, result: 'not-real', reason: REFERRAL_CARRY_REASON,
+      from: { head: 'b'.repeat(40), runId: 'missing-backing', key, rulingId: 'missing-backing:0' } }];
+    h.put(h.record);
+    expect((await h.run()).pending).toEqual([]);
+    expect(h.judge).toHaveBeenCalledTimes(1);
+    expect(asked(h).map(x => x.key).sort()).toEqual([f.key, key].sort());
+    expect(h.load().rulings.find(r => r.key === key).supersedes).toBeUndefined();
+    expect(h.load().rulings[1].supersedes).toEqual(['card-run:0']);
+    expect(h.load().failure).toBeUndefined();
+  });
+});
 
 let root;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'review-pr-io-')); });
