@@ -3146,6 +3146,12 @@ never directly to acceptance. An unavailable review or red repair gate stops pub
 conveyor converge path; Codex skips the extra review. `finalGate=none` keeps Codex ungated and
 leaves conveyor's existing verification selection in place; `related` requests diff selection.
 Codex `--ephemeral` requires self-review disabled, since an ephemeral builder cannot be resumed.
+Every `reviewBuildDiff` reviewer invocation explicitly requests `SELF_REVIEW_EFFORT = 'medium'`.
+It preserves routed model selection and the default 30-minute parent timeout, with no explicit model
+or timeout override. Reviewer tasks remain read-only and ephemeral. `build-safeguards.test.mjs`
+pins this with **self-review effort policy is literal medium** and **self-review adapter requests
+policy effort and preserves reviewer options**. Live proof captures the spawned model, medium effort,
+`--ephemeral`, successful process completion and returned verdict; ephemeral reviews have no persisted rollout.
 The self-review adapter accepts at most 512 KiB of UTF-8 diff text. An oversized diff skips the
 cheap review and repairs, then opens with an explicit incomplete-review note requiring human
 review of the full diff. It is never reported as clear. Unknown input and failed reviewers still
