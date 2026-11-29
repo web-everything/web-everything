@@ -106,7 +106,7 @@ export function loadHostOverloadSettings({ env = process.env, log = (s) => proce
     }
   };
   const canonical = {};
-  const p = readPlatformPreferences({ env, readFile: (path) => {
+  const p = readPlatformPreferences({ env, readTrustedFile: readPrefs, readFile: (path) => {
     const text = readPrefs(path);
     // Preserve sibling leaves across the canonical reader's legacy/default files too.
     // Validate each file before merging, so later overrides cannot conceal invalid policy.

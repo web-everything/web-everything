@@ -61,12 +61,14 @@ function mergeLeaves(base, over) {
  * IO: every platform preference, keyed by policy. routingOverrides and findingClasses are operator-only;
  * repo platform copies are ignored with a warning. overlay.followTip always comes from the fixed platform
  * files and account-owned preferences; an environment-selected replacement may only select audited-only.
+ * readTrustedFile defaults to readFile; content-collecting callers can supply a separate bounded reader
+ * so protected-leaf reads do not enter their selected-file collection.
  * Never throws.
  * @returns {{prefs:object, errors:string[]}}
  */
 // Resolve the IO port at call time: transformed test modules can snapshot named built-in imports before
 // a trusted-file fixture installs its reader. Native ESM and explicit readFile injection use the same port.
-export function readPlatformPreferences({ env = process.env, readFile = fs.readFileSync, warn = message => console.error(message) } = {}) {
+export function readPlatformPreferences({ env = process.env, readFile = fs.readFileSync, readTrustedFile = readFile, warn = message => console.error(message) } = {}) {
   const override = String(env?.[PLATFORM_PREFERENCES_ENV] ?? '').trim();
   const paths = override ? [override] : [...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH, operatorPreferencesPath(env)];
   const prefs = {};
@@ -99,14 +101,14 @@ export function readPlatformPreferences({ env = process.env, readFile = fs.readF
     catch { /* no operator path: retain the shipped preference or the reader's audited-only default */ }
     for (const path of [...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH, ...(operatorPath ? [operatorPath] : [])]) {
       try {
-        const value = JSON.parse(String(readFile(path, 'utf8')))?.overlay?.followTip;
+        const value = JSON.parse(String(readTrustedFile(path, 'utf8')))?.overlay?.followTip;
         if (value === 'audited-only' || value === 'follow') followTip = value;
       } catch (e) {
         if (e?.code !== 'ENOENT') errors.push(`${path}: ${String(e?.message ?? e).split('\n')[0]}`);
       }
     }
-    // An environment-selected file can still tighten a trusted follow preference.
-    if (override && prefs.overlay?.followTip === 'audited-only') followTip = 'audited-only';
+    // Both an explicit selector and HOME redirection may tighten a trusted follow preference.
+    if (prefs.overlay?.followTip === 'audited-only') followTip = 'audited-only';
     if (followTip !== undefined) prefs.overlay = { ...(isObj(prefs.overlay) ? prefs.overlay : {}), followTip };
     else if (isObj(prefs.overlay)) delete prefs.overlay.followTip;
   }

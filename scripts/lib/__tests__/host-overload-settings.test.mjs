@@ -10,6 +10,8 @@ vi.mock('../operator-override-reader.mjs', async importOriginal => {
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resolveHostOverloadSettings, loadHostOverloadSettings, boundedText } from '../host-overload-settings.mjs';
 
@@ -52,6 +54,48 @@ describe('R559 snapshot maximum freshness policy', () => {
 
 /** Platform preference size is independent of the boundedText default used by host-load. */
 describe('platform preference read bounds', () => {
+  it.each(['selector', 'HOME'])('preserves %s host limits despite conflicting trusted overlay files', variant => {
+    const moduleUrl = pathToFileURL(join(__dirname, '../host-overload-settings.mjs')).href;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import os from 'node:os';
+      import { syncBuiltinESMExports } from 'node:module';
+      const read = fs.readFileSync.bind(fs);
+      const open = fs.openSync.bind(fs);
+      const trustedPath = ${JSON.stringify(join(operatorRoot, 'trusted.json'))};
+      const selectedPath = ${JSON.stringify(join(operatorRoot, 'selected.json'))};
+      fs.writeFileSync(trustedPath, JSON.stringify({ overlay: { followTip: 'follow' },
+        host: { maxLoadPerCore: 8, minMemoryHeadroomMb: 1 } }));
+      fs.writeFileSync(selectedPath, JSON.stringify({ overlay: { followTip: 'audited-only' },
+        host: { maxLoadPerCore: 1, minMemoryHeadroomMb: 4096 } }));
+      os.userInfo = () => ({ homedir: '/fixture/account-home' });
+      const redirect = path => {
+        if (path === '/fixture/env-home/.claude/platform-preferences.json') return selectedPath;
+        if (String(path).endsWith('/delivery-platform-preferences.json') ||
+            String(path).endsWith('/delivery-priority-settings.json') ||
+            path === '/fixture/account-home/.claude/platform-preferences.json') return trustedPath;
+        return path;
+      };
+      fs.readFileSync = (path, ...args) => read(redirect(path), ...args);
+      fs.openSync = (path, ...args) => open(redirect(path), ...args);
+      syncBuiltinESMExports();
+      const { loadHostOverloadSettings } = await import(${JSON.stringify(moduleUrl)});
+      const result = loadHostOverloadSettings({ env: process.env,
+        toolPath: ${JSON.stringify(join(operatorRoot, 'missing-tool.json'))}, log() {} });
+      process.stdout.write(JSON.stringify({ host: result.settings.host, sources: result.sources }));
+    `], { env: { PATH: process.env.PATH, HOME: '/fixture/env-home',
+      WE_PLATFORM_PREFERENCES: join(operatorRoot, 'selected.json'),
+      ...(variant === 'selector' ? { WE_PLATFORM_PREFERENCES_FILE: join(operatorRoot, 'selected.json') } : {}),
+    }, encoding: 'utf8', timeout: 15_000, maxBuffer: 65536 });
+    expect(child.error).toBeUndefined();
+    expect(child.status, child.stderr).toBe(0);
+    const result = JSON.parse(child.stdout);
+    expect(result.host.maxLoadPerCore).toBe(1);
+    expect(result.host.minMemoryHeadroomMb).toBe(4096);
+    expect(result.sources['host.maxLoadPerCore']).toBe('platform');
+    expect(result.sources['host.minMemoryHeadroomMb']).toBe('platform');
+  });
+
   const load = (body, extra = {}) => {
     const path = join(operatorRoot, 'platform.json');
     writeFileSync(path, body);

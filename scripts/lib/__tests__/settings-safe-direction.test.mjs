@@ -30,6 +30,20 @@ describe('overlay preferences selector trust boundary', () => {
     expect(read('{}', { overlay: { followTip: 'follow' } }).overlay.followTip).toBe('follow');
   });
 
+  it('keeps protected overlay reads out of a separate selected-content collector', () => {
+    const collected = [];
+    const { prefs, errors } = readPlatformPreferences({
+      env: { WE_PLATFORM_PREFERENCES_FILE: selected }, warn: () => {},
+      readFile: path => { collected.push(path); return '{"host":{"maxLoadPerCore":1}}'; },
+      readTrustedFile: path => path === PLATFORM_PREFERENCES_PATH
+        ? '{"overlay":{"followTip":"audited-only"},"host":{"maxLoadPerCore":8}}' : '{}',
+    });
+    expect(collected).toEqual([selected]);
+    expect(prefs.host.maxLoadPerCore).toBe(1);
+    expect(prefs.overlay.followTip).toBe('audited-only');
+    expect(errors).toEqual([]);
+  });
+
   it('an environment-selected audited-only preference may tighten trusted follow', () => {
     expect(read('{"overlay":{"followTip":"audited-only"}}', { overlay: { followTip: 'follow' } })
       .overlay.followTip).toBe('audited-only');
@@ -50,8 +64,14 @@ describe('overlay preferences selector trust boundary', () => {
     },
   );
 
-  it.each(['selector', 'HOME', 'selector-with-test-flags'])(
-    'real overlay resolver and audited-tip gate reject %s redirection', variant => {
+  it.each([
+    ['reject selector redirection', 'selector', 'follow', undefined],
+    ['reject HOME redirection', 'HOME', 'follow', undefined],
+    ['reject selector-with-test-flags redirection', 'selector-with-test-flags', 'follow', undefined],
+    ['preserve selector audited-only against trusted follow', 'selector', 'audited-only', 'follow'],
+    ['preserve HOME audited-only against trusted follow', 'HOME', 'audited-only', 'follow'],
+  ])(
+    'real overlay resolver and audited-tip gate %s', (_name, variant, selectedMode, trustedMode) => {
       const policyUrl = pathToFileURL(join(__dirname, '../policy-cascade.mjs')).href;
       const overlayUrl = pathToFileURL(join(__dirname, '../daemon-overlays.mjs')).href;
       const gateUrl = pathToFileURL(join(__dirname, '../daemon-rebuild/audited-tip.mjs')).href;
@@ -63,11 +83,12 @@ describe('overlay preferences selector trust boundary', () => {
         os.userInfo = () => ({ homedir: '/fixture/account-home' });
         fs.readFileSync = (path, ...args) => {
           if (path === '/fixture/env-selected.json' || path === '/fixture/env-home/.claude/platform-preferences.json')
-            return '{"overlay":{"followTip":"follow"}}';
+            return ${JSON.stringify(JSON.stringify({ overlay: { followTip: selectedMode } }))};
+          if (String(path).endsWith('/daemon-rebuild-settings.json')) return '{}';
           if (String(path).endsWith('/delivery-platform-preferences.json') ||
               String(path).endsWith('/delivery-priority-settings.json') ||
-              String(path).endsWith('/daemon-rebuild-settings.json') ||
-              path === '/fixture/account-home/.claude/platform-preferences.json') return '{}';
+              path === '/fixture/account-home/.claude/platform-preferences.json')
+            return ${JSON.stringify(JSON.stringify({ overlay: { followTip: trustedMode } }))};
           return read(path, ...args);
         };
         syncBuiltinESMExports();
@@ -87,7 +108,8 @@ describe('overlay preferences selector trust boundary', () => {
       }, encoding: 'utf8', timeout: 15_000, maxBuffer: 65536 });
       expect(child.error).toBeUndefined();
       expect(child.status, child.stderr).toBe(0);
-      expect(JSON.parse(child.stdout)).toEqual({ mode: 'audited-only', source: 'standard', active: true, allowsUnaudited: false });
+      expect(JSON.parse(child.stdout)).toEqual({ mode: 'audited-only',
+        source: selectedMode === 'audited-only' ? 'platform' : 'standard', active: true, allowsUnaudited: false });
     },
   );
 });
