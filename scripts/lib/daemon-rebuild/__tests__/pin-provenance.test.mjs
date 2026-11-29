@@ -6,10 +6,12 @@ import { makeAuditedTipGate, revokedAppliedTips } from '../audited-tip.mjs';
 import { readReadyCandidateStrict as readReadyRecord, assertReadyCandidatePins, readyCandidatePath, writeRebuildState, rebuildStatePath } from '../state.mjs';
 import { overlayFilePath } from '../../daemon-overlays.mjs';
 import { REBUILD_IDENTITY_ENV } from '../shared.mjs';
+import { installReadyEvidenceFixture, restoreReadyEvidenceFixtures } from '../../__tests__/helpers/audited-evidence.mjs';
 
 const ref = 'lane/pin', sha = 'a'.repeat(40), pin = 'b'.repeat(40), head = 'c'.repeat(40), main = 'd'.repeat(40);
 const invalid = ['arbitrary', 'e'.repeat(40), pin.toUpperCase(), 'b'.repeat(39), 'b'.repeat(41), true, 7, null, {}, [pin]];
 const roots = [];
+afterEach(restoreReadyEvidenceFixtures);
 // Exercise schema plus the adoption proof; admission intentionally checks only schema.
 function readProvenReadyCandidate(root, env, read, options) {
   const ready = readReadyRecord(root, env, read);
@@ -22,6 +24,7 @@ function fixture(pinnedFrom = pin) {
     WE_FIX_READY_PATH: join(root, 'audited.jsonl'), WE_PLATFORM_PREFERENCES_FILE: join(root, 'platform.json'),
     WE_DAEMON_OVERLAY_FOLLOW_TIP: 'audited-only' };
   writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+  installReadyEvidenceFixture(env.WE_FIX_READY_PATH);
   writeFileSync(env.WE_FIX_READY_PATH, JSON.stringify({ ref, sha: pin, tests: 'green', audit: 'NOT WEAKENED' }) + '\n');
   writeFileSync(overlayFilePath(root, env), JSON.stringify({ clone: root, overlays: [{ ref, pr: 42 }] }));
   const ready = { prevHead: head, tree: 'tree', passedAt: new Date(0).toISOString(), kind: 'candidate', forced: false,

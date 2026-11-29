@@ -19,9 +19,11 @@ import { appendEntry, storePath } from '../../operations/ruled-weakened-store.mj
 import { readRebuildState } from '../daemon-rebuild/state.mjs';
 import { withOverlayAuditOff, withShippedPrefs, restoreOverlayPrefsReader } from './helpers/overlay-audit-off.mjs';
 import { LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH } from '../policy-cascade.mjs';
+import { installReadyEvidenceFixture, restoreReadyEvidenceFixtures } from './helpers/audited-evidence.mjs';
 
 // Same temp/Git helpers as overlay-pin; local tracking refs avoid network IO entirely.
 const temps = [];
+afterEach(() => { restoreReadyEvidenceFixtures(); restoreOverlayPrefsReader(); });
 afterEach(() => { for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const mktemp = () => { const d = mkdtempSync(join(tmpdir(), 'we-unaudited-tip-')); temps.push(d); return d; };
 const gitOk = (cwd, args) => {
@@ -35,6 +37,7 @@ const record = (sha, extra = {}) => ({ ref, sha, tests: 'green', audit: 'NOT WEA
 function evidence() {
   const dir = mktemp();
   const path = join(dir, 'fix-ready.jsonl');
+  installReadyEvidenceFixture(path);
   const platform = join(dir, 'platform.json');
   writeFileSync(platform, '{}');
   return { path, dir, env: {
@@ -1014,9 +1017,11 @@ describe('unaudited-tip evidence and policy', () => {
     expect(gate(ref, 'abc')).toBe(true);
     f.save(record('def'));
     expect(gate(ref, 'def')).toBe(false);
-    const closed = makeAuditedTipGate({ ...f.env, WE_FIX_READY_PATH: f.dir });
+    installReadyEvidenceFixture(f.dir);
+    const closed = makeAuditedTipGate(f.env);
     expect(closed(ref, 'abc')).toBe(false);
-    expect(makeAuditedTipGate({ ...f.env, WE_FIX_READY_PATH: join(f.dir, 'missing') })(ref, 'abc')).toBe(false);
+    installReadyEvidenceFixture(join(f.dir, 'missing'));
+    expect(makeAuditedTipGate(f.env)(ref, 'abc')).toBe(false);
   });
 });
 
@@ -1183,6 +1188,7 @@ describe('OVERLAY-SHA-PIN — the environment cannot loosen the audited-tip gate
       const platformPaths = new Set(${JSON.stringify([...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH])});
       fs.readFileSync = (path, ...args) => {
         const name = typeof path === 'string' ? path : fileURLToPath(path);
+        if (name.endsWith('/settings/prototype-load.json')) return JSON.stringify({ readyRecordPath: process.env.WE_FIX_READY_PATH });
         if (tools.has(name) || platformPaths.has(name)) return '{}';
         if (name.startsWith(dir + '/')) return read(path, ...args);
         unexpected.push(name);
@@ -1292,6 +1298,7 @@ describe('OVERLAY-SHA-PIN — the environment cannot loosen the audited-tip gate
   });
 
   it('trusted-file fixture reads stay separate across two environments, fail closed after deletion, and restore IO', () => {
+    restoreReadyEvidenceFixtures();
     restoreOverlayPrefsReader();
     const originalRead = fs.readFileSync;
     const off = withOverlayAuditOff(f.env, { dir: f.dir });

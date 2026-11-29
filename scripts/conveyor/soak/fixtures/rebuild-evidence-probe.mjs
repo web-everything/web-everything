@@ -18,6 +18,7 @@ import { acquireRead, releaseRead } from '../../../lib/daemon-clone-lock.mjs';
 import { claimBuildLease, releaseBuildLease } from '../../../lib/daemon-rebuild/lease.mjs';
 import { watchPath, readForceWatch } from '../../../lib/daemon-force-adopt.mjs';
 import { withOverlayAuditOff, restoreOverlayPrefsReader } from '../../../lib/__tests__/helpers/overlay-audit-off.mjs';
+import { installReadyEvidenceFixture, restoreReadyEvidenceFixtures } from '../../../lib/__tests__/helpers/audited-evidence.mjs';
 
 /** Pre-upgrade JSON through strict job admission and the production adoption matcher; no Git writes. */
 export async function probeLegacyReadyAdmission(kind = 'candidate') {
@@ -180,6 +181,7 @@ export async function probeStalePinnedReady({ auditedOnly = false, fastForward =
     if (auditedOnly) {
       env.WE_DAEMON_OVERLAY_FOLLOW_TIP = 'audited-only';
       env.WE_FIX_READY_PATH = join(dir, 'fix-ready.jsonl');
+      installReadyEvidenceFixture(env.WE_FIX_READY_PATH);
       env.WE_PLATFORM_PREFERENCES_FILE = join(dir, 'platform.json');
       writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
       writeFileSync(env.WE_FIX_READY_PATH, ['lane/moving', 'lane/blocker'].map(ref => JSON.stringify({
@@ -216,7 +218,7 @@ export async function probeStalePinnedReady({ auditedOnly = false, fastForward =
       readyCleared: readReadyCandidate(root, env) === null,
       freshHead: git(root, ['rev-parse', 'HEAD']) !== ready.adopt.finalSha,
       heldTipExcluded: readFileSync(join(root, 'moving.txt'), 'utf8') === 'old\n' };
-  } finally { restoreOverlayPrefsReader(); releaseRead(root, lock); rmSync(dir, { recursive: true, force: true }); }
+  } finally { restoreReadyEvidenceFixtures(); restoreOverlayPrefsReader(); releaseRead(root, lock); rmSync(dir, { recursive: true, force: true }); }
 }
 
 export async function probeRebuildEvidence() {

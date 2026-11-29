@@ -21,7 +21,7 @@ export const SAFE_DIRECTION = Object.freeze({
   'drain.mqEjectAfterFailures': { kind: 'safety', safe: 'min' },
   'redTeam.recheckReadsRepo': { kind: 'safety', safe: 'true' },
   'redTeam.skipCardOnly': { kind: 'safety', safe: 'false' },
-    // OVERLAY-SHA-PIN: env must never loosen the gate; policy-cascade also excludes the env-selected prefs file.
+  // OVERLAY-SHA-PIN: env must never loosen this preference; policy-cascade also excludes env-selected follow.
   'overlay.followTip': { kind: 'safety', safe: 'enum:audited-only,follow' },
 });
 

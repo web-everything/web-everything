@@ -24,6 +24,7 @@ export default {
     const root = sourceRoot ?? resolve(fileURLToPath(import.meta.url), '../../../../..');
     const { makeAuditedTipGate } = await import(pathToFileURL(join(root, 'scripts/lib/daemon-rebuild/audited-tip.mjs')).href);
     const { appendEntry, storePath } = await import(pathToFileURL(join(root, 'scripts/operations/ruled-weakened-store.mjs')).href);
+    const { installReadyEvidenceFixture, restoreReadyEvidenceFixtures } = await import(pathToFileURL(join(root, 'scripts/lib/__tests__/helpers/audited-evidence.mjs')).href);
     const dir = mkdtempSync(join(tmpdir(), 'soak-audited-tip-ops-waiver-'));
     try {
       const env = {
@@ -35,6 +36,7 @@ export default {
       const ref = 'lane/soak-ops-waiver', sha = 'b'.repeat(40);
       const ruling = 'R907', findings = ['finding'];
       writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+      installReadyEvidenceFixture(env.WE_FIX_READY_PATH);
       writeFileSync(env.WE_FIX_READY_PATH, `${JSON.stringify({
         ref, sha, tests: 'green', audit: 'WEAKENED', auditRuling: ruling, auditDisclosed: findings,
       })}\n`);
@@ -43,6 +45,7 @@ export default {
       return { violations: gate(ref, sha) === true
         ? [] : ['audited-tip rejected exact WEAKENED evidence waived in the ops store'] };
     } finally {
+      restoreReadyEvidenceFixtures();
       rmSync(dir, { recursive: true, force: true });
     }
   },

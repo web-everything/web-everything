@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeAuditedTipGate, revokedAppliedTips } from '../../../lib/daemon-rebuild/audited-tip.mjs';
+import { installReadyEvidenceFixture, restoreReadyEvidenceFixtures } from '../../../lib/__tests__/helpers/audited-evidence.mjs';
 
 const SOURCE = 'scripts/lib/daemon-rebuild/audited-tip.mjs';
 const ref = 'lane/pin', sha = 'a'.repeat(40), pin = 'b'.repeat(40);
@@ -20,9 +21,10 @@ export default {
         WE_DAEMON_OVERLAY_FOLLOW_TIP: 'audited-only' };
       writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
       writeFileSync(env.WE_FIX_READY_PATH, '');
+      installReadyEvidenceFixture(env.WE_FIX_READY_PATH);
       return revokedAppliedTips({ applied: [{ ref, sha, pinnedFrom: 'arbitrary' }],
         auditedTip: makeAuditedTipGate(env), auditAdopted: [ref] }).length === 1;
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { restoreReadyEvidenceFixtures(); rmSync(dir, { recursive: true, force: true }); }
   },
   run() {
     const dir = mkdtempSync(join(tmpdir(), 'soak-pinnedfrom-'));
@@ -33,13 +35,14 @@ export default {
       writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
       writeFileSync(env.WE_FIX_READY_PATH, JSON.stringify({ ref, sha: pin, tests: 'green', audit: 'NOT WEAKENED' }) + '\n');
       const held = [{ detail: { ref, newTip: pin } }];
+      installReadyEvidenceFixture(env.WE_FIX_READY_PATH);
       const check = (pinnedFrom) => revokedAppliedTips({ applied: [{ ref, sha, pinnedFrom }],
         auditedTip: makeAuditedTipGate(env), auditAdopted: [ref], held });
       if (check('arbitrary').length !== 1) violations.push('an arbitrary pinnedFrom exempted a held tip');
       if (check('e'.repeat(40)).length !== 1) violations.push('an unaudited 40-hex pinnedFrom exempted a held tip');
       if (check(pin).length !== 1) violations.push('an audited pinnedFrom exempted an applied sha with no evidence');
       return { violations };
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { restoreReadyEvidenceFixtures(); rmSync(dir, { recursive: true, force: true }); }
   },
   judge(report) { return report.violations; },
 };

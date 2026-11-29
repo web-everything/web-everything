@@ -22,6 +22,7 @@ export function probe(checkout) {
       const state = await import(url('daemon-rebuild/state.mjs'));
       const { REBUILD_IDENTITY_ENV } = await import(url('daemon-rebuild/shared.mjs'));
       const { overlayFilePath } = await import(url('daemon-overlays.mjs'));
+      const { installReadyEvidenceFixture } = await import(url('__tests__/helpers/audited-evidence.mjs'));
       const repo = join(dir, 'repo');
       mkdirSync(repo);
       const g = (...a) => { const r = spawnSync('git', a, { cwd: repo, encoding: 'utf8', env: { ...process.env,
@@ -36,6 +37,7 @@ export function probe(checkout) {
       const env = { WE_DAEMON_STATE_DIR: dir, WE_DAEMON_OVERLAY_DIR: dir, WE_FIX_READY_PATH: join(dir, 'audited.jsonl'),
         WE_PLATFORM_PREFERENCES_FILE: join(dir, 'platform.json'), WE_DAEMON_OVERLAY_FOLLOW_TIP: 'audited-only' };
       writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+      installReadyEvidenceFixture(env.WE_FIX_READY_PATH);
       writeFileSync(env.WE_FIX_READY_PATH, JSON.stringify({ ref, sha: pinSha, tests: 'green', audit: 'NOT WEAKENED' }) + '\\n');
       writeFileSync(overlayFilePath(dir, env), JSON.stringify({ clone: dir, overlays: [{ ref, pr: 42 }] }));
       const head = 'c'.repeat(40), main = 'd'.repeat(40);

@@ -102,7 +102,14 @@ export function readPlatformPreferences({ env = process.env, readFile = fs.readF
     for (const path of [...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH, ...(operatorPath ? [operatorPath] : [])]) {
       try {
         const value = JSON.parse(String(readTrustedFile(path, 'utf8')))?.overlay?.followTip;
-        if (value === 'audited-only' || value === 'follow') followTip = value;
+        if (value !== undefined) {
+          followTip = value === 'follow' ? 'follow' : 'audited-only';
+          if (value !== 'follow' && value !== 'audited-only') {
+            const message = `${path}: invalid overlay.followTip=${JSON.stringify(value)}; using audited-only`;
+            errors.push(message);
+            warn(`policy-cascade: ${message}`);
+          }
+        }
       } catch (e) {
         if (e?.code !== 'ENOENT') errors.push(`${path}: ${String(e?.message ?? e).split('\n')[0]}`);
       }

@@ -3,12 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeAuditedTipGate, revokedAppliedTips } from '../daemon-rebuild/audited-tip.mjs';
+import { installReadyEvidenceFixture, restoreReadyEvidenceFixtures } from './helpers/audited-evidence.mjs';
 
 // A pinnedFrom only exempts an applied tip from audit revocation when it is an exact lowercase 40-hex sha
 // that the canonical audit evidence accepts for that ref. Anything else is judged by the normal audit.
 const ref = 'lane/pin', sha = 'a'.repeat(40), pin = 'b'.repeat(40);
 const invalid = ['arbitrary', 'e'.repeat(40), pin.toUpperCase(), 'b'.repeat(39), 'b'.repeat(41), true, 7, {}, [pin]];
 const roots = [];
+afterEach(restoreReadyEvidenceFixtures);
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function env({ rows = [{ ref, sha: pin, tests: 'green', audit: 'NOT WEAKENED' }], ledger = true } = {}) {
@@ -16,6 +18,7 @@ function env({ rows = [{ ref, sha: pin, tests: 'green', audit: 'NOT WEAKENED' }]
   const e = { WE_FIX_READY_PATH: join(root, 'audited.jsonl'), WE_PLATFORM_PREFERENCES_FILE: join(root, 'platform.json'),
     WE_DAEMON_OVERLAY_FOLLOW_TIP: 'audited-only' };
   writeFileSync(e.WE_PLATFORM_PREFERENCES_FILE, '{}');
+  installReadyEvidenceFixture(e.WE_FIX_READY_PATH);
   if (ledger) writeFileSync(e.WE_FIX_READY_PATH, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
   return e;
 }
@@ -52,6 +55,7 @@ describe('pinnedFrom never exempts; the applied sha is judged on its own audit e
   });
   it('fails closed when the audited set is unreadable', () => {
     const e = env(); e.WE_FIX_READY_PATH = join(e.WE_FIX_READY_PATH, 'not-a-file');
+    installReadyEvidenceFixture(e.WE_FIX_READY_PATH);
     expect(revoked(pin, e)).toEqual([ref]);
   });
 });

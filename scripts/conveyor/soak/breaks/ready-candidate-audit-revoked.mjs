@@ -7,6 +7,7 @@ import { matchReadyCandidate } from '../../../lib/daemon-rebuild/adopt.mjs';
 import { makeAuditedTipGate } from '../../../lib/daemon-rebuild/audited-tip.mjs';
 import { planRebuild } from '../../../lib/daemon-rebuild/plan.mjs';
 import { makeGit } from '../../../lib/daemon-rebuild/shared.mjs';
+import { installReadyEvidenceFixture, restoreReadyEvidenceFixtures } from '../../../lib/__tests__/helpers/audited-evidence.mjs';
 
 /** R928: a failed identity write cannot erase the live plan's audit hold. */
 async function checkHoldWriteFailure(dir, violations) {
@@ -77,6 +78,7 @@ export default {
       const platform = join(dir, 'platform.json');
       writeFileSync(platform, '{}');
       const env = { WE_DAEMON_OVERLAY_FOLLOW_TIP: 'audited-only', WE_FIX_READY_PATH: path, WE_PLATFORM_PREFERENCES_FILE: platform };
+      installReadyEvidenceFixture(path);
       const ref = 'lane/moving';
       const row = (sha, tests = 'green') => JSON.stringify({ ref, sha, tests, audit: 'NOT WEAKENED' }) + '\n';
       const built = { finalSha: 'build-B', mainSha: 'M2', inputsKey: 'B', applied: [{ ref, sha: 'B' }] };
@@ -108,7 +110,7 @@ export default {
       }
       await checkHoldWriteFailure(dir, violations);
       return { violations };
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { restoreReadyEvidenceFixtures(); rmSync(dir, { recursive: true, force: true }); }
   },
   judge(report) { return report.violations.map(v => `[${v.invariant}] ${v.detail}`); },
 };

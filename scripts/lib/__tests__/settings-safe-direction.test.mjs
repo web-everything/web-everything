@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { classify, directionFor, isLoosening } from '../settings-safe-direction.mjs';
-import { readPlatformPreferences, PLATFORM_PREFERENCES_PATH } from '../policy-cascade.mjs';
+import { SAFE_DIRECTION, classify, directionFor, isLoosening } from '../settings-safe-direction.mjs';
+import { readPlatformPreferences, PLATFORM_PREFERENCES_PATH, resolveCascade } from '../policy-cascade.mjs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,6 +30,21 @@ describe('overlay preferences selector trust boundary', () => {
   it('preserves an explicit trusted follow preference', () => {
     expect(read('{}', { overlay: { followTip: 'follow' } }).overlay.followTip).toBe('follow');
   });
+
+  it.each(['audited_only', 'Audited-Only', ' follow ', '', null, false, true, 0, {}, [], { mode: 'follow' }])(
+    'invalid higher account followTip %j tightens repo follow and is reported', value => {
+      const accountPath = join(userInfo().homedir, '.claude', 'platform-preferences.json');
+      const warnings = [];
+      const { prefs, errors } = readPlatformPreferences({
+        env: { WE_PLATFORM_PREFERENCES_FILE: selected }, readFile: () => '{}',
+        readTrustedFile: path => JSON.stringify({ overlay: { followTip: path === accountPath ? value : 'follow' } }),
+        warn: message => warnings.push(message),
+      });
+      expect(prefs.overlay.followTip).toBe('audited-only');
+      expect(errors).toContain(`${accountPath}: invalid overlay.followTip=${JSON.stringify(value)}; using audited-only`);
+      expect(warnings.join('\n')).toContain('invalid overlay.followTip=');
+    },
+  );
 
   it.each([
     ['account audited-only beats repo follow with a selector set', 'audited-only', 'follow'],
@@ -101,6 +116,7 @@ describe('overlay preferences selector trust boundary', () => {
     ['reject selector-with-test-flags redirection', 'selector-with-test-flags', 'follow', undefined],
     ['preserve selector audited-only against trusted follow', 'selector', 'audited-only', 'follow'],
     ['preserve HOME audited-only against trusted follow', 'HOME', 'audited-only', 'follow'],
+    ['reject invalid account override above repo follow', 'invalid-account', undefined, 'follow'],
   ])(
     'real overlay resolver and audited-tip gate %s', (_name, variant, selectedMode, trustedMode) => {
       const policyUrl = pathToFileURL(join(__dirname, '../policy-cascade.mjs')).href;
@@ -113,6 +129,8 @@ describe('overlay preferences selector trust boundary', () => {
         const read = fs.readFileSync.bind(fs);
         os.userInfo = () => ({ homedir: '/fixture/account-home' });
         fs.readFileSync = (path, ...args) => {
+          if (${JSON.stringify(variant)} === 'invalid-account' && path === '/fixture/account-home/.claude/platform-preferences.json')
+            return '{"overlay":{"followTip":"audited_only"}}';
           if (path === '/fixture/env-selected.json' || path === '/fixture/env-home/.claude/platform-preferences.json')
             return ${JSON.stringify(JSON.stringify({ overlay: { followTip: selectedMode } }))};
           if (String(path).endsWith('/daemon-rebuild-settings.json')) return '{}';
@@ -140,12 +158,23 @@ describe('overlay preferences selector trust boundary', () => {
       expect(child.error).toBeUndefined();
       expect(child.status, child.stderr).toBe(0);
       expect(JSON.parse(child.stdout)).toEqual({ mode: 'audited-only',
-        source: selectedMode === 'audited-only' ? 'platform' : 'standard', active: true, allowsUnaudited: false });
+        source: selectedMode === 'audited-only' || variant === 'invalid-account' ? 'platform' : 'standard', active: true, allowsUnaudited: false });
+      if (variant === 'invalid-account') expect(child.stderr).toContain('invalid overlay.followTip="audited_only"');
     },
   );
 });
 
 describe('settings safe direction', () => {
+  it.each(Object.entries(SAFE_DIRECTION).filter(([, entry]) => entry.kind === 'safety'))(
+    '%s rejects an invalid higher environment layer', (key, entry) => {
+      const split = key.lastIndexOf('.'), policy = key.slice(0, split), leaf = key.slice(split + 1);
+      const baseline = entry.safe.startsWith('enum:') ? entry.safe.slice(5).split(',')[0]
+        : entry.safe === 'subset' ? [] : ['min', 'max'].includes(entry.safe) ? 1 : entry.safe === 'true';
+      const result = resolveCascade({ policy, standard: { [leaf]: baseline }, envValues: { [leaf]: null }, log() {} });
+      expect(result.value[leaf]).toEqual(baseline);
+      expect(result.invalid.join(' ')).toContain(`env.${leaf}=null`);
+    },
+  );
   it('overlay.followTip is a safety enum: follow loosens, audited-only tightens, equal is not loosening', () => {
     expect(classify('overlay', 'followTip')).toBe('safety');
     const direction = directionFor('overlay', 'followTip');

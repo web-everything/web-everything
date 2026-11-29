@@ -1,6 +1,6 @@
 /** unaudited-tip — fail closed to the adopted head when audit evidence is unavailable. */
-import fs, { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import fs from 'node:fs';
+import { homedir, userInfo } from 'node:os';
 import { resolveOverlayFollowTip } from '../daemon-overlays.mjs';
 import { verifyRev } from './shared.mjs';
 import { readPlatformPreferences } from '../policy-cascade.mjs';
@@ -18,11 +18,13 @@ export function makeAuditedTipGate(env = process.env) {
     if (snapshot === undefined) {
       snapshot = { records: [], ruledWeakened: [] };
       try {
-        let tool = {};
-        try { tool = JSON.parse(readFileSync(TOOL_SETTINGS, 'utf8')); } catch { /* an explicit env path still works */ }
-        const path = env.WE_FIX_READY_PATH || tool.readyRecordPath;
-        const expanded = path === '~' ? homedir() : path.replace(/^~\//, `${homedir()}/`);
-        for (const line of readFileSync(expanded, 'utf8').split('\n')) {
+        // Evidence provenance is fixed by trusted settings, never WE_FIX_READY_PATH or test flags.
+        // Resolve ~ through the account database as HOME is also environment-controlled.
+        const tool = JSON.parse(fs.readFileSync(TOOL_SETTINGS, 'utf8'));
+        const path = tool.readyRecordPath;
+        const home = userInfo().homedir;
+        const expanded = path === '~' ? home : path.replace(/^~\//, `${home}/`);
+        for (const line of fs.readFileSync(expanded, 'utf8').split('\n')) {
           try { snapshot.records.push(JSON.parse(line)); } catch { /* Bad JSONL lines supply no evidence. */ }
         }
         // The operator allowlist is the same union prototype-load uses; a WEAKENED record is only ever evidence
