@@ -55,6 +55,74 @@ import * as executorChains from '../../../scripts/lib/fix-executor-chain.mjs';
 import * as aiRouting from '../../../scripts/lib/ai-routing.mjs';
 import * as fixSafety from '../../../scripts/conveyor/repeated-finding-reset.mjs';
 import * as verdictSettings from '../../../scripts/conveyor/ci-heal-verdict-recheck.mjs';
+import * as daemonHeap from '../../../scripts/lib/daemon-heap-log.mjs';
+
+describe('UNHANDLED-PR-DISPATCH-S1 — fix decision logging', () => {
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'fix-decision-log-'));
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+    vi.spyOn(daemonHeap, 'logDaemonHeap').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const decision = { v: 1, complete: true, reason: null, launched: [7] };
+  const linesFor = (repos, log = { error: vi.fn() }) => {
+    const effects = buildCliDaemonEffects({ owner: 'fixture-owner', log, handoffDir: root });
+    expect(() => effects.onTick({ repos })).not.toThrow();
+    return log.error.mock.calls.map(([line]) => line).filter(line => line.startsWith('fix-decision'));
+  };
+  it('log-line-per-repo', () => {
+    const incomplete = { v: 1, complete: false, reason: 'deferred fix prs: 3', launched: [] };
+    expect(linesFor([{ repo: 'fixture/a', result: { decision } }, { repo: 'fixture/b', result: { decision: incomplete } }]))
+      .toEqual([`fix-decision repo=fixture/a decision=${JSON.stringify(decision)}`,
+        `fix-decision repo=fixture/b decision=${JSON.stringify(incomplete)}`]);
+  });
+  it('log-missing-decision', () => {
+    expect(linesFor([{ repo: 'fixture/a', result: {} }, { repo: 'fixture/b', error: 'tick failed' }]))
+      .toEqual(['fix-decision repo=fixture/a decision=missing', 'fix-decision repo=fixture/b decision=missing']);
+  });
+  it('log-failure-one-line', () => {
+    const message = `broken\r\n\u2028\u001b${'x'.repeat(250)}`;
+    const unreadable = Object.defineProperty({}, 'decision', { get() { throw Error(message); } });
+    expect(linesFor([{ repo: 'fixture/a', result: unreadable }, { repo: 'fixture/b', result: { decision } }]))
+      .toEqual([`fix-decision log failed — ${`broken${'x'.repeat(250)}`.slice(0, 200)}`,
+        `fix-decision repo=fixture/b decision=${JSON.stringify(decision)}`]);
+  });
+  it('log-failure-one-line when serialization fails', () => {
+    const circular = {}; circular.self = circular;
+    const lines = linesFor([{ repo: 'fixture/a', result: { decision: circular } }]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^fix-decision log failed — Converting circular structure to JSON/);
+    expect(lines[0]).not.toMatch(/[\r\n\u2028\u2029]/);
+    expect(lines[0].length).toBeLessThanOrEqual('fix-decision log failed — '.length + 200);
+  });
+  it('log-failure-one-line when the decision sink throws', () => {
+    const log = { error: vi.fn(line => { if (line.startsWith('fix-decision repo=')) throw Error('sink\nfailed'); }) };
+    expect(linesFor([{ repo: 'fixture/a', result: { decision } }], log))
+      .toEqual([`fix-decision repo=fixture/a decision=${JSON.stringify(decision)}`, 'fix-decision log failed — sinkfailed']);
+  });
+  it('log-failure never throws when the fallback sink also fails', () => {
+    const log = { error: vi.fn(line => { if (line.startsWith('fix-decision')) throw Error('sink failed'); }) };
+    expect(linesFor([{ repo: 'fixture/a', result: { decision } }], log))
+      .toEqual([`fix-decision repo=fixture/a decision=${JSON.stringify(decision)}`, 'fix-decision log failed — sink failed']);
+  });
+  it('log-reads-only-decision', () => {
+    const result = { decision };
+    const getters = ['refusals', 'notes', 'budgets', 'passMs'].map(key => {
+      const get = vi.fn(() => { throw Error(`unexpected ${key} read`); });
+      Object.defineProperty(result, key, { get });
+      return get;
+    });
+    expect(linesFor([{ repo: 'fixture/a', result }]))
+      .toEqual([`fix-decision repo=fixture/a decision=${JSON.stringify(decision)}`]);
+    for (const get of getters) expect(get).not.toHaveBeenCalled();
+  });
+});
 
 describe('supersede repository isolation and diagnostics', () => {
   const we = 'web-everything/web-everything', fui = 'frontier-ui/frontierui';

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { canonicalAuditEvidence, validSha } from './prototype-load.mjs';
-import { loadRuledWeakened } from './prototype-load-io.mjs';
+import { loadRuledWeakened } from './ruled-weakened-reader.mjs';
 import { readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { readAuditSettings, resolveAuditRecordPath } from './codex-audit-io.mjs';
 import { netDiffFingerprint } from '../lib/net-diff-fingerprint.mjs';

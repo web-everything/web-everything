@@ -303,6 +303,25 @@ Diff `verdict` between calls: it contains no observation timestamps (the shared 
 carries its normal run identity). This operation explains holds; it never clears, labels, or merges.
 Choosing between rival PRs remains the reading agent's judgment.
 
+Each fix-daemon tick logs one `fix-decision repo=… decision=…` line per visited repo,
+taken only from the dispatcher's typed `decision` field (or `missing` when absent).
+The frozen decision has exactly `{ v: 1, complete, reason, launched }`; `launched` is a
+frozen, ascending, unique array of positive PR numbers. It means a confirmed, unrefused
+fix launch or resume in that tick. It never means handled. A repo or PR that isn't
+listed is unknown; other dispatch phases are outside this fix-only outcome.
+
+`complete:false` carries a reason: `deferred fix read`, `yielded fix for adoption`,
+and/or `deferred fix prs: <ascending PR numbers, comma-separated without spaces>`.
+Yield and PR-deferral reasons join with `; `. Incomplete outcomes retain confirmed
+launches. A complete outcome has `reason:null`, including an unsupported fix stage.
+A launch row must have a positive integer `pr` and either a distinct, nonblank
+`agentId` or `resumed:true` with a nonblank `sessionId`; handles are trimmed and
+`refused:` handles cannot confirm a launch. Own properties `held`, `refused`, `failed`,
+`error`, `ok`, `claim`, `status`, `outcome`, `launched`, or `kind` disqualify a row at
+any value, as does a matching PR in dispatch or reconcile refusals (`pr ?? prNumber`).
+Logging writes no snapshot. A logging failure emits one sanitized line with a
+message capped at 200 characters and never throws.
+
 ## When to stand down instead of iterating
 
 Three rounds on one defect **class** without convergence is the signal — not three rounds total, which is

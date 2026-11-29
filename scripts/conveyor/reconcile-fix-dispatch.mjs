@@ -2176,7 +2176,7 @@ export function runReconcileFixDispatch({
   if (reconciledRaw?.deferred === true) {
     const readDeferred = String(reconciledRaw.message ?? reconciledRaw.reason ?? 'deferred').split('\n')[0];
     console.error(`reconcile-fix-dispatch: open-PR read deferred — owed unknown, skipping this tick: ${readDeferred}`);
-    return { handled: 0, deferred: [], nextCursor: null, dispatched: [], refusals: [], launchUncertain: [], readDeferred, reconcileRefusals: 0, reconcileRefusalDetails: [] };
+    return { handled: 0, deferred: [], nextCursor: null, dispatched: [], refusals: [], launchUncertain: [], readDeferred, reconcileRefusals: 0, reconcileRefusalDetails: [], decision: fixDispatchDecision({ readDeferred: true }) };
   }
   let reconciled = reconciledRaw;
   // Only a bounced no-findings refusal can spend this bounded recovery read. The normal
@@ -2268,7 +2268,7 @@ export function runReconcileFixDispatch({
     const refusals = [...guardRefusals, ...fixRefusals, ...ciHealRefusals];
     const reviews = readUnsupported({ path: unsupportedPath }).filter((row) => row.repo === repoKey && row.action === 'review');
     recordUnsupported({ repo: repoKey, rows: [...reviews, ...fixRefusals, ...ciHealRefusals], path: unsupportedPath });
-    return { handled: fixRefusals.length, deferred: [], nextCursor: null, dispatched: [], refusals, launchUncertain: [], reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals };
+    return { handled: fixRefusals.length, deferred: [], nextCursor: null, dispatched: [], refusals, launchUncertain: [], reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, decision: fixDispatchDecision() };
   }
   // `fix` IS supported here — still durably record any ci-heal refusals (a separate capability, possibly still
   // off), preserving prior `review` rows exactly as above.
@@ -2699,7 +2699,29 @@ export function runReconcileFixDispatch({
   }
 
   if (restackMemoryChanged && writeStacks) writeStacks(root, nextRemembered(stacks));
-  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, launchUncertain: [...launchUncertain], refusals: classifyEnvFaultRefusals(refusals), scopeRanks: scopeFilter.ranks, ...(priorityShadowResult ? { priorityShadow: priorityShadowResult } : {}), ...(terminalHoldsReleased.length ? { terminalHoldsReleased } : {}), reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals };
+  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, launchUncertain: [...launchUncertain], refusals: classifyEnvFaultRefusals(refusals), scopeRanks: scopeFilter.ranks, ...(priorityShadowResult ? { priorityShadow: priorityShadowResult } : {}), ...(terminalHoldsReleased.length ? { terminalHoldsReleased } : {}), reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals,
+    decision: fixDispatchDecision({ dispatched, refusals, reconcileRefusalDetails: reconciled.refusals, yieldedForAdoption, deferred }) };
+}
+
+// Fix-only evidence for this return. A requested session or a refusal-shaped row
+// never confirms a launch, even when it also carries an agent handle.
+function fixDispatchDecision({ dispatched = [], refusals = [], reconcileRefusalDetails = [],
+  readDeferred = false, yieldedForAdoption = false, deferred = [] } = {}) {
+  const forbidden = ['held', 'refused', 'failed', 'error', 'ok', 'claim', 'status', 'outcome', 'launched', 'kind'];
+  const refused = new Set([...refusals, ...reconcileRefusalDetails].map(row => row.pr ?? row.prNumber));
+  const handle = value => typeof value === 'string' ? value.trim() : '';
+  const launched = Object.freeze([...new Set(dispatched.filter(row => {
+    if (!row || typeof row !== 'object' || !Number.isInteger(row.pr) || row.pr <= 0
+      || forbidden.some(key => Object.hasOwn(row, key)) || refused.has(row.pr)) return false;
+    const agentId = handle(row.agentId), sessionId = handle(row.sessionId);
+    return (agentId !== '' && !agentId.startsWith('refused:') && agentId !== sessionId)
+      || (row.resumed === true && sessionId !== '' && !sessionId.startsWith('refused:'));
+  }).map(row => row.pr))].sort((a, b) => a - b));
+  const reasons = [];
+  if (readDeferred) reasons.push('deferred fix read');
+  if (yieldedForAdoption) reasons.push('yielded fix for adoption');
+  if (deferred.length) reasons.push(`deferred fix prs: ${[...new Set(deferred)].sort((a, b) => a - b).join(',')}`);
+  return Object.freeze({ v: 1, complete: reasons.length === 0, reason: reasons.length ? reasons.join('; ') : null, launched });
 }
 
 /** Card xkyw1x4 — a `queueAdmission` option may be a queue BUDGET already (`createQueueBudget`'s object — the
