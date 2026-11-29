@@ -15,8 +15,8 @@ const statuses = new Set(['added', 'removed', 'modified', 'renamed', 'copied', '
 export function approvalRequired({ changedFiles, guardConfigPaths } = {}) {
   if (!pathsValid(guardConfigPaths)) return unknown('invalid guardConfigPaths');
   if (!Array.isArray(changedFiles) || changedFiles.length >= 300) return unknown('file list missing or incomplete (300-file cap)');
-  if (Array.from(changedFiles).some(file => !object(file) || typeof file.filename !== 'string' || !statuses.has(file.status)
-    || (('previous_filename' in file || file.status === 'renamed' || file.status === 'copied') && typeof file.previous_filename !== 'string')))
+  if (Array.from(changedFiles).some(file => !object(file) || typeof file.filename !== 'string' || file.filename.length === 0 || !statuses.has(file.status)
+    || (('previous_filename' in file || file.status === 'renamed' || file.status === 'copied') && (typeof file.previous_filename !== 'string' || file.previous_filename.length === 0))))
     return unknown('invalid file row');
   const guards = new Set([REQUIRED_SELF_PATH, ...guardConfigPaths]);
   const matched = [...new Set(changedFiles.flatMap(file => [file.filename, file.previous_filename]).filter(path => guards.has(path)))].sort();

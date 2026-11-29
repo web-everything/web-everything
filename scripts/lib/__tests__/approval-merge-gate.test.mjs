@@ -35,6 +35,20 @@ it.each([
   ['guard then missing filename', [row(GUARD), {}], [GUARD], unknown], ['guard then malformed rename', [row(GUARD), row(PLAIN, 'renamed')], [GUARD], unknown],
   ['non-array guards', [], {}, unknown], ['empty-string guard', [], [''], unknown], ['non-string guard', [], [null], unknown],
 ])('%s', (_name, changedFiles, guardConfigPaths, expected) => expect(approvalRequired({ changedFiles, guardConfigPaths })).toEqual(expected));
+it('fails closed on empty current or previous filenames before matching guard paths', () => {
+  const malformed = [
+    row(''), row('', 'renamed', { previous_filename: PLAIN }),
+    row(PLAIN, 'modified', { previous_filename: '' }),
+    row(PLAIN, 'renamed', { previous_filename: '' }),
+    row(PLAIN, 'copied', { previous_filename: '' }),
+  ];
+  for (const file of malformed) {
+    for (const changedFiles of [[file], [row(GUARD), file]]) {
+      expect.soft(approvalRequired({ changedFiles, guardConfigPaths: [GUARD] }))
+        .toEqual({ required: true, why: 'unknown: invalid file row' });
+    }
+  }
+});
 it.each(['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged'])('accepts validated %s status', status => expect(approvalRequired({ changedFiles: [row(PLAIN, status, { previous_filename: GUARD })], guardConfigPaths: [GUARD] })).toEqual(guarded(GUARD)));
 it('reordered rows give sorted, deduplicated why text', () => { const files = [row(SELF), row(GUARD), row(SELF)]; for (const changedFiles of [files, [...files].reverse()]) expect(approvalRequired({ changedFiles, guardConfigPaths: [GUARD, SELF] })).toEqual(guarded(GUARD, SELF)); });
 it.each([null, '', 'short', HEAD + '\n', 4])('non-40-hex head %j makes zero reads', headSha => run({ input: { ...input, headSha } }, unknown, 0));
