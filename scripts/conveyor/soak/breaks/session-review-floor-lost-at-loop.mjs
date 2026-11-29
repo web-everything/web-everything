@@ -1,10 +1,11 @@
 /** PR #7604: the session supervisor was Opus while both mandatory reviewers stayed Sonnet. */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
+// Keep Node filesystem paths out of Vite's browser asset URL transform.
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const DISPATCH = 'scripts/operations/review-dispatch.mjs';
 const BRIEF = 'skills-src/review/review-agent-brief.md';
 
