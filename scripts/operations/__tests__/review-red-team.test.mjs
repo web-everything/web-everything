@@ -260,6 +260,24 @@ describe('x00g3tt — evidence, Claude re-check and confirmed misses', () => {
     expect(ACCEPTING_SEAT_MODEL).toBe(JUDGE_MODEL);
   });
 
+  it('pins the security miss model to the security request model', async () => {
+    const { ACCEPTING_SECURITY_SEAT_MODEL } = await import('../review-extra-seats.mjs');
+    const { SECURITY_JUDGE_MODEL } = await import('../review-pr.mjs');
+    expect(ACCEPTING_SECURITY_SEAT_MODEL).toBe('opus');
+    expect(ACCEPTING_SECURITY_SEAT_MODEL).toBe(SECURITY_JUDGE_MODEL);
+  });
+
+  it('stamps confirmed security misses Opus and correctness misses Sonnet', () => {
+    const rows = buildMissRows({
+      pr: 5, repo: REPO, rev: REV, runCallId: 'security-model-miss', redTeamProvider: 'codex', redTeamModel: 'm',
+      builder: { provider: 'claude', model: 'claude-opus-5.5', source: 'co-authored-by' },
+      confirmed: [{ ...HOLE, confirmedByRecheck: true }, { ...BREAK, confirmedByRecheck: true }],
+    });
+    expect(rows.filter(r => r.missRole === 'accepting-review').map(r => [r.claudeSeat, r.model])).toEqual([
+      ['judgeSecurity', 'opus'], ['judge', 'sonnet'],
+    ]);
+  });
+
   it('a break Claude does NOT confirm records no miss, and the accept stands', async () => {
     const { io, rows, trials } = fakeIo({ runRecheck: async () => ({ checks: [{ index: 0, confirmed: false, reason: 'n is validated upstream' }] }) });
     const r = await runRedTeam({ pr: 5, repo: REPO, lanePath: '/lane', loopPayload: payload('accept'), env: {} }, io);

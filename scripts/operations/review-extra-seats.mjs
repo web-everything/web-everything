@@ -1329,13 +1329,15 @@ export const RED_TEAM_MODELS = Object.freeze({
   'agy-claude': Object.freeze({ model: REVIEW_SEAT_MODELS['agy-claude'].model, effort: 'high' }),
   'agy-gemini': Object.freeze({ model: REVIEW_SEAT_MODELS['agy-gemini'].model, effort: 'high' }),
 });
-/** The Claude re-check: a fresh, read-only juror (same model as review-pr's mandatory seats). */
+/** The Claude re-check: a fresh, read-only juror (same model as review-pr's correctness seat). */
 export const RECHECK_MODEL = 'sonnet';
 export const RECHECK_EFFORT = 'high';
 export const RECHECK_BUDGET_USD = 1.0;
-/** The model review-pr's mandatory Claude seats run on (`review-pr.mjs#JUDGE_MODEL`; a test pins the two equal —
+/** The model review-pr's Claude correctness seat runs on (`review-pr.mjs#JUDGE_MODEL`; a test pins the two equal —
  *  not imported, so this module and the review job never load review-pr's whole step graph). */
 export const ACCEPTING_SEAT_MODEL = 'sonnet';
+/** The Claude security seat's model (`review-pr.mjs#SECURITY_JUDGE_MODEL`; equality is tested). */
+export const ACCEPTING_SECURITY_SEAT_MODEL = 'opus';
 /** The accepting Claude seats, by the `category` a red-team finding carries. */
 export const CLAUDE_SEAT_FOR_CATEGORY = Object.freeze({ security: 'judgeSecurity' });
 const CLAUDE_SEAT_LENS = Object.freeze({ judge: 'correctness', judgeSecurity: 'security' });
@@ -1583,7 +1585,7 @@ export function buildMissRows({ pr, repo, rev, runCallId, redTeamProvider, redTe
   for (const f of confirmed) bySeat.set(claudeSeatForFinding(f), [...(bySeat.get(claudeSeatForFinding(f)) ?? []), f]);
   for (const [seat, list] of bySeat) {
     rows.push({
-      ...base, provider: 'claude', model: ACCEPTING_SEAT_MODEL,
+      ...base, provider: 'claude', model: seat === 'judgeSecurity' ? ACCEPTING_SECURITY_SEAT_MODEL : ACCEPTING_SEAT_MODEL,
       missRole: 'accepting-review', claudeSeat: seat, taskType: `red-team-miss:${reviewSeatTaskType(CLAUDE_SEAT_LENS[seat])}`,
       missCount: list.length, findings: summarize(list),
     });
