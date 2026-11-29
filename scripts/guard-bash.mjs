@@ -2895,8 +2895,12 @@ function shellWords(s, splitRedirections = false) {
     if (splitRedirections && !quote && !tick && depth === 0 && '<>&'.includes(ch)) {
       const redirect = /^(?:&>>?|<<<|<<-?|<>|>>|[<>][&|]?)/.exec(s.slice(i));
       if (redirect) {
-        if (start < i) words.push(s.slice(start, i));
-        words.push(redirect[0]);
+        const prefix = s.slice(start, i);
+        // Keep an attached, unquoted fd with its operator: rejoining `2` and `>` with a
+        // space turns the descriptor into argv and can hide a later creation command.
+        const descriptor = ch !== '&' && /^[0-9]+$/.test(prefix);
+        if (prefix && !descriptor) words.push(prefix);
+        words.push((descriptor ? prefix : '') + redirect[0]);
         i += redirect[0].length - 1;
         start = -1;
         continue;

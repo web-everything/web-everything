@@ -1413,6 +1413,20 @@ describe('guard-bash — differential write-shape table (#2108 review r5)', () =
 });
 
 describe('guard-bash — raw PR creation loses the author stamp', () => {
+  it.each(['2>/dev/null', '2>>"$LOG"', '0</dev/null', '3<>/dev/null',
+    '2>&1', '0<&3', '10>/dev/null', '2>|/dev/null'].flatMap(redirect => [
+    `gh ${redirect} pr create`, `gh pr ${redirect} new`,
+    `gh api ${redirect} repos/a/b/pulls -X POST`,
+    `env ${redirect} gh pr create`,
+  ]))('denies creation with attached file descriptors between command words: %s', command => {
+    expect(decide(command)).toEqual(expect.stringMatching(/authored-by-actor/));
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each(['gh 2 > /dev/null pr create', 'gh "2">/dev/null pr create',
+    "gh '2'>/dev/null pr create", 'gh 2\\>/dev/null pr create'])(
+    'preserves numeric argv that is separate from or quoted beside a redirect: %s', command => {
+      expect(decide(command)).toBeNull();
+    });
   it.each(['>', '>>', '<', '&>', '&>>', '>&', '>|'].flatMap(operator =>
     ['', ' '].flatMap(space => ['create', 'new'].flatMap(action =>
       ['gh pr', 'gh -R a/b pr'].map(prefix => `${prefix} ${action}${space}${operator}/dev/null`)))))
