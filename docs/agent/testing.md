@@ -702,12 +702,15 @@ Presence of malformed `joinedInputs`, including explicit falsy values, refuses E
 falling through to E3 or E6. Independent human and mechanical holds still apply. The exemption
 is evaluated at launch only and grants nothing at the merge gate or any push-side check.
 E6 is a block-ruled-referral repair: planned mode `block-ruled-referral` with a nonempty
-array `blockRuledReferrals`. Shared exclusions run first, as for E1-E5: live `red-team:blocked`,
+array `blockRuledReferrals`, with a nonblank string `key` identifying every finding (including
+no null, empty or sparse entries). Shared exclusions run first, as for E1-E5: live `red-team:blocked`,
 any other excluded mode, `takeover`, `staleBase`, `scopeBloat`, `restack`, `rulingNotAddressed`,
 `operatorSendBack` outside E4, or block-ruled referrals carried on any mode other than
 `block-ruled-referral`. Planned and live heads must be equal lowercase 40-hex. Presence of
 `joinedInputs`, even malformed or falsy, judges the row as E5 only, with no fallthrough to E6.
-E6 must carry no MQ recovery, no conflict and no open operator send-back. Live labels must
+E6 must carry no MQ recovery, no conflict and no open operator send-back. An explicitly
+present `openOperatorSendBacks` must be an empty array; malformed evidence stays held and
+is preserved by both planning paths. Live labels must
 include `review:human` or `review:changes` and none of `review:accepted`, `advisory:accepted`
 or `merge-status:conflicting`. The live PR must be MERGEABLE on `main`.
 E6 is evaluated at launch only and grants nothing at the merge gate or any push-side check;
@@ -715,7 +718,11 @@ the human, mechanical, kill-file and fix-hold rules retain their existing author
 Concurrent red-team execution on the old head remains an accepted compute cost. Missing
 acceptance does not prove that no red team is running. Landing safety relies on head-bound
 red-team enforcement being enabled: `WE_REVIEW_RED_TEAM`, `WE_REVIEW_EXTRA_SEATS` and
-`WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE` must remain on. With that enforcement, an old-head
+`WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE` must remain on. E6 checks those switches and the
+effective drain policy on every admission/launch/resume read; disabled, invalid or unreadable
+evidence retains pending. Restore enforcement/evidence before retrying. The three named E6
+regressions in `reconcile-fix-dispatch.test.mjs` cover enforcement, unidentified referrals and
+malformed operator send-backs. With that enforcement, an old-head
 result cannot admit a new head without its own result; the legacy kill-switch bypass is unchanged.
 E6 plus pending allows launch; acceptance, an excluded flag or unknown evidence refuses it.
 For `staleBase`, `pendingExemptRoute` returns false, while the separate, unchanged

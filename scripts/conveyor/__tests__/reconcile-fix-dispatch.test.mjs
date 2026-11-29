@@ -3406,7 +3406,7 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
     const CONF = { mergeable: 'CONFLICTING', baseRefName: 'main' };
 
     describe('FIX-HOLD-REFERRAL-DEADLOCK E6', () => {
-      const repair = { mode: 'block-ruled-referral', blockRuledReferrals: [{}],
+      const repair = { mode: 'block-ruled-referral', blockRuledReferrals: [{ key: 'fixture:block-finding' }],
         labels: ['review:human', 'advisory:changes'], headRefOid: H };
       const labels = ['review:human', 'advisory:changes', 'status:sent-back-review', 'red-team:pending'];
       const live = { state: 'OPEN', headRefOid: H, labels: labels.map(name => ({ name })),
@@ -3468,21 +3468,70 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         expect(readPushHold).toHaveBeenCalledTimes(2);
       });
 
-      const assertHeld = (planned = repair, view = live, expected = HELD) => {
-        expect(read(planned, view)).toEqual(expected);
+      const assertHeld = (planned = repair, view = live, expected = HELD, env = {}) => {
+        expect(readLivePushHold({ repo: 'we', pr: 7493, repair: planned },
+          { ...readOptions(view), env })).toEqual(expected);
         const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
         const result = run({ dispatch, tryResume, tryResumeRound,
           // This matrix exercises already-planned, deliberately mixed repair contexts. Restack is
           // attached after planning; raw MQ hints are authenticated/removed before planning. Supply
           // those fixture-owned fields at the admission seam, without changing the planner contract.
           readPushHold: context => readLivePushHold({ ...context, repair: { ...context.repair, ...planned } },
-            readOptions(view)) }, row(planned));
+            { ...readOptions(view), env }) }, row(planned));
         expect(result.dispatched).toEqual([]);
         expect(result.refusals).toEqual([expect.objectContaining({ pr: 7493, kind: 'push-hold',
           why: expect.stringContaining(`${expected.code} (${expected.reason})`) })]);
         for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
       };
       const changesLive = withLabels(['review:changes', 'red-team:pending']);
+
+      it('E6 fails closed when head-bound red-team enforcement is disabled or unknown', () => {
+        for (const key of ['WE_REVIEW_RED_TEAM', 'WE_REVIEW_EXTRA_SEATS', 'WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE']) {
+          for (const value of ['0', 'off', 'false', 'unknown']) {
+            assertHeld(repair, changesLive, HELD, { [key]: value });
+          }
+        }
+        for (const drain of [{ waitForRedTeamBeforeEnqueue: false },
+          { waitForRedTeamBeforeEnqueue: 'unknown' }, null, [], false]) {
+          settingsFiles.readDeclaredSettings.mockReturnValue({ settings: { drain }, errors: [], duplicates: [] });
+          assertHeld(repair, changesLive);
+        }
+        settingsFiles.readDeclaredSettings.mockReturnValue({ settings: {}, errors: ['unreadable'] });
+        assertHeld(repair, changesLive);
+        settingsFiles.readDeclaredSettings.mockReturnValue({ settings: {}, errors: [], duplicates: [] });
+        for (const resume of [false, true]) {
+          const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+          const readPushHold = vi.fn(context => readLivePushHold(context, {
+            ...readOptions(changesLive), env: readPushHold.mock.calls.length === 1 ? {} : { WE_REVIEW_RED_TEAM: '0' },
+          }));
+          const result = run({ dispatch, tryResume, tryResumeRound: resume ? tryResumeRound : null, readPushHold },
+            row({ attempts: resume ? 1 : 0 }));
+          expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, HELD]);
+          expect(result.dispatched).toEqual([]);
+          expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold' })]);
+          for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+        }
+      });
+
+      it('E6 refuses every referral array that contains an unidentified finding', () => {
+        for (const blockRuledReferrals of [[null], [{}], [{ key: '' }], [{ key: ' ' }],
+          [{ key: 1 }], [repair.blockRuledReferrals[0], null], new Array(1)]) {
+          assertHeld({ ...repair, blockRuledReferrals }, changesLive);
+        }
+      });
+
+      it('E6 refuses malformed open operator send-back evidence instead of treating it as absent', () => {
+        for (const openOperatorSendBacks of [{}, { length: 0 }, null, undefined, false, '', 0]) {
+          assertHeld({ ...repair, openOperatorSendBacks }, changesLive);
+        }
+        expect(read({ ...repair, openOperatorSendBacks: [] }, changesLive)).toEqual(null);
+        // Exercise the real planner too: malformed evidence must survive into the hold read.
+        const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+        const result = run({ dispatch, tryResume, tryResumeRound }, row({ openOperatorSendBacks: {} }));
+        expect(result.dispatched).toEqual([]);
+        expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold' })]);
+        for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+      });
 
       it('E6 block-ruled-referral on review:changes launches through pending', () => {
         const planned = { ...repair, labels: ['review:changes'] };
