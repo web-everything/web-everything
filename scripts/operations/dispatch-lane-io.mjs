@@ -1383,6 +1383,10 @@ export function isPreSpawnRefusal(error) {
  */
 const TRUST_REFUSAL_PATTERN = /Workspace not trusted/;
 export function isTrustRefusal(error) {
+  // Interrupted CLI output is not proof that no session started. Preserve that error through
+  // defaultSpawnAgent instead of retrying and replacing it with a later, definite refusal.
+  // The same rule keeps callers from releasing reservations on interrupted trust stderr.
+  if (error?.signal || error?.killed || error?.code === 'ETIMEDOUT') return false;
   return TRUST_REFUSAL_PATTERN.test(String(error?.stderr ?? ''));
 }
 
@@ -2053,8 +2057,8 @@ export const WRAPPABLE_LAUNCH_KINDS = Object.freeze(['fix', 'ci-heal']);
  * touching the real filesystem or a real clock. NEVER retries for any OTHER failure — a real ENOENT/EACCES or a
  * genuine CLI error is unrelated to trust and re-granting cannot fix it; retrying it would only double a
  * failure that already proves nothing started, or worse, double a request that might already be in flight.
- * If the retry ALSO throws a trust refusal, that final error still carries the same text — `isTrustRefusal`
- * classifies it at the call site as definite-not-started/retryable, never as UNKNOWN.
+ * Only an uninterrupted trust refusal permits the retry. If either call is interrupted, its error is
+ * propagated unchanged; trust stderr cannot classify an interrupted launch as definite-not-started.
  *
  * @param {string[]} argv
  * @param {object} [opts]

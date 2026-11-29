@@ -25,8 +25,7 @@ export default {
     const p = join(root, 'scripts/conveyor/stand-down-answer-core.mjs');
     return existsSync(p) && /rearm-review/.test(readFileSync(p, 'utf8'));
   },
-  async run() {
-    const root = REPO_ROOT;
+  async run({ root = REPO_ROOT } = {}) {
     const { decideEmptyFixRound } = await import(pathToFileURL(join(root, 'scripts/conveyor/rearm-review.mjs')).href);
     const { buildOperatorAnswer, latestUnresolvedStandDown } = await import(pathToFileURL(join(root, 'scripts/conveyor/stand-down-answer-core.mjs')).href);
     const { runStandDownAnswer } = await import(pathToFileURL(join(root, 'scripts/conveyor/stand-down-answer.mjs')).href);
@@ -56,11 +55,14 @@ export default {
     for (const [alreadyAnswered, login] of [[false, 'web-everything'], [true, 'web-everything'],
       [false, 'web-everything[bot]'], [true, 'web-everything[bot]']]) {
       const comments = [begin, stop, ...(alreadyAnswered ? [{ id: 'IC_prior', author: BOT, body: buildOperatorAnswer({ standDownId: stop.id, reason: 'Earlier ruling', actor: 'chalbert', channel: 'chat' }) }] : [])];
-      const snapshot = { comments, labels: [{ name: 'status:answered-waiting-fixer' }], headRefOid: HEAD,
-        commits: [{ oid: HEAD, committedDate: '2026-11-14T09:00:00Z' }] };
+      const snapshot = { comments, labels: [{ name: 'status:answered-waiting-fixer' }], headRefOid: HEAD };
       let posts = 0;
       const gh = (args) => {
+        if (args[0] === 'api' && args[1] === `repos/o/r/git/commits/${HEAD}`) {
+          return JSON.stringify({ sha: HEAD, committer: { date: '2026-11-14T09:00:00Z' } });
+        }
         if (args[1] === 'view') return JSON.stringify(snapshot);
+        if (args[0] !== 'pr' || args[1] !== 'comment') throw new Error(`unexpected fixture call: ${JSON.stringify(args)}`);
         posts += 1;
         comments.push({ id: 'IC_relay', author: { login }, body: args[args.indexOf('--body') + 1] });
         return 'posted';

@@ -48,7 +48,7 @@ export default {
     try {
       const source = readFileSync(join(root, DISPATCH), 'utf8');
       return source.includes('const humanRepair =') && source.includes('const admissionHold =')
-        && source.includes('if (pushHoldRefused) return pushHoldRefused;');
+        && source.includes('if (pushHoldRefused) return { ...pushHoldRefused, notStarted: !launchAttempted };');
     } catch { return false; }
   },
   async run({ sourceRoot = ROOT, log } = {}) {

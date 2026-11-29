@@ -56,6 +56,21 @@ export const REPO_SCAN_TESTS = Object.freeze([
       'scripts/operations/review-loop-cli.mjs', 'scripts/conveyor/run-scorecard-store.mjs'],
   },
   {
+    test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
+    scope: 'full',
+    why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',
+    matches: (f) => ['scripts/conveyor/soak/run.mjs', 'scripts/conveyor/soak/red-green.mjs',
+      'scripts/operations/review-job.mjs', 'scripts/lib/hermetic-tests.mjs', 'scripts/lib/under-test.cjs'].includes(f),
+    inputs: ['scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs'],
+  },
+  {
+    test: 'scripts/lib/__tests__/authorized-push.test.mjs',
+    scope: 'files',
+    why: 'joined pending exemption assumes authorized-push has no production importer; importer detection is exercised with an injected fixture tree',
+    matches: (f) => f.startsWith('scripts/') && SOURCE_EXT.test(f) && !skipped(f) && !f.includes('/soak/'),
+    inputs: ['scripts/lib/__tests__/authorized-push.test.mjs'],
+  },
+  {
     test: 'scripts/__tests__/pr-workflows-cancel-superseded.test.mjs',
     scope: 'files',
     why: 'retired runner labels are scoped to changed workflows; existing concurrency prefix invariants retain their whole-workflow check',

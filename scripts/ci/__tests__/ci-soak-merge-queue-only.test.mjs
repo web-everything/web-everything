@@ -9,7 +9,8 @@ import yaml from 'js-yaml';
 import unitConfig from '../../../vitest.config.ts';
 import soakConfig from '../../../vitest.soak.config.ts';
 import { shardFiles } from '../../conveyor/soak/shard-files.mjs';
-import { computeSoakClosure } from '../../conveyor/soak/soak-scope.mjs';
+import { fixture } from '../../conveyor/soak/__tests__/scope-fixtures.mjs';
+import { soakScopeRun } from '../../conveyor/soak/soak-scope.mjs';
 
 const { jobs } = yaml.load(readFileSync(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
 
@@ -39,11 +40,11 @@ describe('slow real-git matrices retain merge-queue coverage', () => {
       const original = `scripts/__tests__/${name}.test.mjs`;
       const entry = `scripts/conveyor/soak/breaks/${name}.soak.test.mjs`;
       expect(unitConfig.test.exclude).toContain(original);
-      expect(computeSoakClosure().has(original)).toBe(true);
+      expect(soakScopeRun({ root: fixture(), input: Buffer.from(`:100644 100644 ${'a'.repeat(40)} ${'b'.repeat(40)} M\0${original}\0`), prefixes: ['docs/'], diagnostic: () => {} })).toBe(true);
       expect(soakConfig.test.include).toContain('scripts/conveyor/soak/**/*.soak.test.mjs');
       expect(readFileSync(new URL(`../../../${entry}`, import.meta.url), 'utf8'))
         .toContain(`import '../../../__tests__/${name}.test.mjs';`);
-      // The matrix is now a scope expression. These closure members select the full
+      // The matrix is now a scope expression. These source paths select the full
       // eight-shard run; producer behaviour is exercised in soak-scope.test.mjs.
       expect(jobs['soak-shard'].strategy.matrix.shard)
         .toBe('${{ fromJSON(needs.daemon-soak-scope.outputs.shards) }}');

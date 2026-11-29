@@ -13,7 +13,7 @@
  * instead (see the last test below), sidestepping that pool difference entirely.
  */
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -50,6 +50,25 @@ function loadBreaks(dir) {
 }
 
 describe('soak/breaks/index.mjs — directory discovery', () => {
+  it('every discovered break with an injected-api wrapper also registers default-path proof', () => {
+    const unchecked = discoverModuleFiles(REAL_BREAKS_DIR).filter(file => {
+      const path = join(REAL_BREAKS_DIR, file.replace(/\.mjs$/, '.soak.test.mjs'));
+      if (!existsSync(path)) return false; // This guard covers wrappers that bypass default run through api injection.
+      const wrapper = readFileSync(path, 'utf8');
+      return /\.run\(\{\s*api\s*:/.test(wrapper) && !/defineBreakTest\(\w+\)/.test(wrapper);
+    });
+    expect(unchecked).toEqual([]);
+  });
+
+  it('human-race break runs its default CLI path without injected api', () => {
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import b from './review-human-escalated-head-no-advisory.mjs';
+      const report = await b.run({});
+      process.stdout.write(JSON.stringify(b.judge(report)));
+    `], { cwd: REAL_BREAKS_DIR, encoding: 'utf8', timeout: 40_000, maxBuffer: 1024 * 1024 });
+    expect(JSON.parse(out)).toEqual([]);
+  }, 45_000);
+
   it('picks up a new module file dropped into the directory with NO index edit', async () => {
     const dir = tempDir();
     try {
@@ -122,5 +141,6 @@ describe('soak/breaks/index.mjs — directory discovery', () => {
     expect(ids).toHaveLength(files.length);
     expect(ids.filter(id => id === 'clone-object-maintenance-borrowed-or-busy')).toHaveLength(1);
     expect(ids.filter(id => id === 'ready-candidate-adopted-across-overlay-churn')).toHaveLength(1);
+    expect(ids.filter(id => id === 'supersede-count-token-by-owner')).toHaveLength(1);
   });
 });

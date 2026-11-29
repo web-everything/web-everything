@@ -418,6 +418,7 @@ function fetchPinnedPrHead({ lanePath, repo, pr, head, headChangedError, env, ex
 
 /** The real effects, each one command. `root` is the checkout the arc runs from (the daemon's clone). */
 export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = reviewJobsDir(env, root), readFile = readFileSync, exec = execReadRaw, spawnNode = spawnSync, readConfig = spawnSync, spawnPack = spawnSync, readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readEvidence = readDrainRedTeamEvidence,
+  readComments: injectedReadComments, redTeamResultVisible,
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
@@ -439,9 +440,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     env: { ...env, ...(actorId ? { [ACTOR_ENV]: actorId } : {}), ...(extraEnv ?? {}) },
     ...(timeoutMs ? { timeout: timeoutMs, killSignal: 'SIGKILL' } : {}),
   });
-  const readComments = ({ repo, pr }) => readCompletePrComments(Number(pr), {
+  const readComments = injectedReadComments ?? (({ repo, pr }) => readCompletePrComments(Number(pr), {
     repo, exec: (file, args, options) => exec(file, args, { ...options, cwd: root, env }),
-  });
+  }));
   const provider = createGhProvider({ exec: (args, options) => exec('gh', args,
     { ...options, cwd: root, env, timeout: 60_000 }) });
   const postComment = ({ repo, pr, body }) => exec('gh', [
@@ -449,7 +450,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   ], { input: body, cwd: root, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
   return {
     restoreRedTeamAdmission: restoreAdmission,
-    redTeamResultVisible: ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head)),
+    redTeamResultVisible: redTeamResultVisible ?? (isUnderTest(env) || isUnderTest(process.env) ? () => false :
+      ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head))),
     settleRedTeamSkip: input => settleRedTeamSkip({ ...input, io: {
       env,
       log: line => process.stderr.write(`${line}\n`),

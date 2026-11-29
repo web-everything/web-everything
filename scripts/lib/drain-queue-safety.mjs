@@ -1371,7 +1371,7 @@ export function dequeueSentBack({ repo, pr, reason, exec = execFileSync, log = (
   if (!before.inQueue) return { dequeued: false };
   const { id } = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'id']);
   if (!id) throw new Error('dequeue: missing PR node id');
-  const query = 'mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}';
+  const query = 'mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}';
   const r = readJson(['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`]);
   if (r.errors?.length || !r.data?.dequeuePullRequest) throw new Error(`dequeue refused: ${JSON.stringify(r.errors ?? r)}`);
   const after = readMergeQueueState({ repo, pr, readJson });

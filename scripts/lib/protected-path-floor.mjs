@@ -60,6 +60,10 @@ const AUDITOR_IMPORTS = Object.freeze(['scripts/lib/protected-path-floor.mjs',
   'scripts/lib/settings-safe-direction.mjs']);
 /** Modules the review authorization family imports directly (the source-scan test pins this list complete). */
 const REVIEW_AUTH_IMPORTS = Object.freeze([
+  // verdict-ledger.mjs validates hold-origin metadata through this helper.
+  'scripts/lib/hold-reasons.mjs',
+  'scripts/lib/pr-comment-policy.mjs', 'scripts/conveyor/reconcile-note-comment.mjs',
+  'scripts/conveyor/exhausted-retry-recovered-comment.mjs',
   'scripts/lib/github-app-identity.mjs', 'scripts/lib/approval-prevention-notice.mjs', 'scripts/lib/review-verdict-carried-marker.mjs',
   'scripts/lib/rebase-drop-manifest.mjs', 'scripts/lib/settings-files.mjs', 'scripts/lib/review-label-provider.mjs',
   'scripts/backlog/id.mjs', 'scripts/lib/review-seat-settings.mjs',
@@ -105,6 +109,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
  * form (`'settings/x.json'`, `join(dir, 'settings', 'x.json')`, a file next to the module), onto the floor.
  */
 const FLOOR_SETTINGS = Object.freeze([
+  'scripts/pr-comments-settings.json',
   // The invariant enforcer catalogue is also named by the protected POC registry module.
   'scripts/lib/invariant-catalogue.json',
   'scripts/settings/build-priority-scope.json',
@@ -249,7 +254,9 @@ export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', '
   // The runtime build-priority writer serializes installs with an exclusive `wx` lock file.
   'scripts/operations/build-priority-set-io.mjs',
   // The freeze last-good cache writer reserves its temp file with an exclusive `wx` create before the rename.
-  'scripts/lib/freeze-last-good.mjs']);
+  'scripts/lib/freeze-last-good.mjs',
+  // The host credential-cutover inventory writer (an exclusive create and a lock directory over its evidence sinks).
+  'scripts/operations/host-credential-cutover.mjs']);
 /** The imported names that take, renew or give up a hold (`withFileLock`, `withAddGuardLock`, `acquireFixDispatchClaim`,
  *  `tryLease`, …). */
 export const LOCK_API = /^(?:reserve|(?:with|acquire|release|refresh|heartbeat|reserve|try)\w*(?:Claim|Lease|Lock|Hold|Slot|Mutex|Reservation)\w*)$/;
@@ -284,6 +291,8 @@ export const LOCK_USERS = Object.freeze([
   'scripts/conveyor/build-dispatch-hold-router.mjs', 'scripts/conveyor/build-dispatch-orphan-adopt.mjs',
   // The CI-heal child reserves its cycle lock through file-locks.mjs.
   'scripts/conveyor/ci-heal-loop.mjs',
+  // The orphan guard reserves its durable redispatch budget through file-locks.mjs.
+  'scripts/conveyor/orphan-fix-round.mjs',
   'scripts/conveyor/fix-claim-store.mjs', 'scripts/conveyor/fix-dispatch-claim.mjs',
   'scripts/conveyor/fix-procedure.mjs', 'scripts/conveyor/fixer-stuck-reclaim.mjs',
   'scripts/conveyor/health-responder.mjs', 'scripts/conveyor/land-overlap-yield.mjs',
