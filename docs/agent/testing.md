@@ -1081,7 +1081,12 @@ list, or a wrapped record was unreadable) as unknown, not gone: cover it with a 
 Each GitHub attempt costs one point by default; `throttle.points` may supply an integer
 from 1 to 60. Invalid or oversized costs refuse execution; split larger work into bounded
 attempts. The host bucket refills at `pointsBudgetPerMin / 60` points per second (300/minute
-by default), holds at most 60 points, and shares the existing `points-budget` mutex.
+by default). Hosts may raise the refill with the operator leaf
+`gh.throttle.pointsBudgetPerMin` (1-600, read on every call). The primary host runs 400
+since 2026-11-29, because batch smoke callers waited 16-20 s per call at 300 (host spend
+306/min). Batch classification and its safety rules are unchanged. Revert by removing
+the leaf; it takes effect on the next call. The bucket holds at most 60 points and shares
+the existing `points-budget` mutex.
 Priority (writes, critical callers, reserved reads) retains a floor of 0; standard retains
 10; batch retains 30, reduced to 10 after a ticket at 20 seconds. For ticketed batch costs
 above 50, the reserve reduces further to `60 - cost`, so every valid batch cost can fit
