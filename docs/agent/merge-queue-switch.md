@@ -258,9 +258,15 @@ A complete, trustworthy timeline selects the latest eligible `failed_checks` rem
 head H, in timeline order. Its merge-group run and second-parent H must prove a real failure;
 infra, unknown, incomplete or unbound history retains the hold for operator inspection. Live
 main-base PRs at H in CLEAN or UNSTABLE are eligible even when queue retries are spent.
+UNSTABLE additionally requires a nonempty, bounded, readable list of required checks, all
+passing or skipping. Recheck those checks inside the publication lock before each write;
+missing, red, pending or malformed evidence retains the hold for operator inspection.
 
 Both drain admission hold sites retain the hold and suppress guard-driven refresh. They never
 enqueue or update-branch H. Routing publishes failed job names and available test paths;
+at either hold site it first requires the existing refresh authorization, including fresh
+red-team, workflow/human licence and strict approved-head checks. A refusal or unreadable
+authorization prevents route reads, claims and publication and requires operator inspection.
 proven real evidence may have incomplete paths. Claim once per repo/PR/H before publication,
 and retain that claim after any failed or partial write. Recheck live head, base, merge state
 and complete labels inside the publication lock before each write. Add an absent recovery

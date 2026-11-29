@@ -5287,7 +5287,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       log: line => process.stderr.write(`${line}\n`) });
     // The visible reason (decline/accept text with the deciding main run id) replaces the bare hold line.
     const shown = { line: guard.reason ?? guard.line };
-    mqFailureRoutes.add({ repo: c.repo ?? localSlug, pr: c.num, head: sha, guard });
+    mqFailureRoutes.add({ repo: c.repo ?? localSlug, pr: c.num, head: sha, guard,
+      authorize: () => refresh?.allow() === true });
     if (guard.hold) return { enqueued: false, kind: 'mq-same-head-failed', reason: shown.line,
       cause: guard.cause === 'head-failed' ? 'head-failed' : 'unknown' };
     const result = mergeStrategy.enqueue(c, sha, { ...options,
@@ -5296,7 +5297,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       sameHeadAdmission: () => {
         const liveGuard = mqSameHeadGuard({ repo: c.repo ?? localSlug, pr: c.num, head: sha,
           allowAlreadyQueued: false, refresh, suppressRefreshOnHeadFailure: true, dryRun: DRY_RUN, log: line => process.stderr.write(`${line}\n`) });
-        mqFailureRoutes.add({ repo: c.repo ?? localSlug, pr: c.num, head: sha, guard: liveGuard });
+        mqFailureRoutes.add({ repo: c.repo ?? localSlug, pr: c.num, head: sha, guard: liveGuard,
+          authorize: () => refresh?.allow() === true });
         return liveGuard;
       } });
     if (result?.enqueued === true) {

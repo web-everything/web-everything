@@ -71,6 +71,65 @@ function fixture(mode = 'real', jobLog = failureLog) {
   return { options, exec, log, writes: () => exec.mock.calls.filter(([, args]) => args.includes('POST') || (args[0] === 'pr' && args[1] === 'comment')) };
 }
 
+it('UNSTABLE publishes only with readable all-green required checks', async () => {
+  for (const required of [[], new Error('required checks unreadable'), 'malformed', null,
+    [{ name: 'test', bucket: 'fail' }], [{ name: 'test', bucket: 'pending' }],
+    [{ name: 'test', bucket: 'pass' }, { name: 'optional', bucket: 'skipping' }], 'red before comment', 'red before label']) {
+    const f = fixture(), base = f.exec.getMockImplementation();
+    const claim = vi.spyOn(f.options.io.ledger, 'claim');
+    let locked = false, requiredReads = 0;
+    f.exec.mockImplementation((file, args, opts) => {
+      if (args.includes('--required')) {
+        expect(opts.timeout).toBeLessThanOrEqual(30_000);
+        expect(opts.throttle.deadlineMs).toBe(31_000);
+        if (++requiredReads > 1) expect(locked).toBe(true);
+        if (required instanceof Error) throw required;
+        if (typeof required === 'string' && required.startsWith('red before')) return JSON.stringify([{
+          name: 'test', bucket: requiredReads >= (required === 'red before comment' ? 2 : 3) ? 'fail' : 'pass',
+        }]);
+        return required === 'malformed' ? '{' : JSON.stringify(required);
+      }
+      const result = base(file, args, opts);
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ ...JSON.parse(result), mergeStateStatus: 'UNSTABLE' });
+      return result;
+    });
+    const io = createDrainMqFailureRecoveryIo({ exec: f.exec, ledger: f.options.io.ledger, now: () => 1000,
+      withLock: fn => { locked = true; try { return { ran: true, result: fn() }; } finally { locked = false; } } });
+    const result = await routeMqFailureOnHold({ ...f.options, io });
+    const green = Array.isArray(required) && required.length === 2;
+    const partial = typeof required === 'string' && required.startsWith('red before');
+    expect(result.recoveryOutcome.status).toBe(green ? 'published' : partial ? 'partial' : 'declined');
+    expect(claim).toHaveBeenCalledTimes(green || partial ? 1 : 0);
+    expect(f.writes()).toHaveLength(green ? 2 : required === 'red before label' ? 1 : 0);
+    if (!green) expect(result.reason).toMatch(/operator inspection required/i);
+    expect(requiredReads).toBe(green || required === 'red before label' ? 3 : required === 'red before comment' ? 2 : 1);
+  }
+});
+
+it('repeated head-bound failures publish at most once per head', async () => {
+  for (const unknown of [null, { __typename: 'FutureMergeQueueEvent' }, { reason: 'future_reason' }]) {
+    const f = fixture(), base = f.exec.getMockImplementation();
+    const claim = vi.spyOn(f.options.io.ledger, 'claim');
+    f.exec.mockImplementation((file, args, opts) => {
+      const result = base(file, args, opts);
+      if (!args.includes('graphql')) return result;
+      const data = JSON.parse(result), nodes = data.data.repository.pullRequest.timelineItems.nodes;
+      const removal = nodes[0];
+      nodes.push(structuredClone(removal), structuredClone(removal));
+      if (unknown) nodes.splice(1, 0, { ...structuredClone(removal), ...unknown });
+      return JSON.stringify(data);
+    });
+    const first = await routeMqFailureOnHold(f.options);
+    expect(first.recoveryOutcome.status).toBe(unknown ? 'declined' : 'published');
+    expect(f.writes()).toHaveLength(unknown ? 0 : 2);
+    const second = await routeMqFailureOnHold(f.options);
+    expect(second.recoveryOutcome.status).toBe('declined');
+    expect(second.reason).toMatch(/operator inspection required/i);
+    expect(f.writes()).toHaveLength(unknown ? 0 : 2);
+    expect(claim).toHaveBeenCalledTimes(unknown ? 0 : 2);
+  }
+});
+
 describe('drain MQ failure production adapter', () => {
   it('real failure derives the timeline removal and emits comment plus label once per head', async () => {
     const f = fixture();
@@ -222,7 +281,7 @@ it('claims once per head and rechecks before each publication', async () => {
     const ledger = { claim: vi.fn(async () => { if (claimed) return { claimed: false }; claimed = true; return { claimed: true }; }) };
     const event = { __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks', createdAt: '2026-11-28T18:00:00Z', beforeCommit: {
       oid: mergeHead, parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: identity.head }] } } };
-    const io = { ledger,
+    const io = { ledger, assertRequiredChecks: vi.fn(() => {}),
       readTimeline: vi.fn(async () => ({ nodes: [event, { __typename: 'AddedToMergeQueueEvent' }, event,
         { __typename: 'AddedToMergeQueueEvent' }, event], hasPreviousPage: false })),
       readPr: vi.fn(async () => ({ headRefOid: (++liveReads >= (failure === 'move before comment' ? 2 : 3)
@@ -309,6 +368,7 @@ it.each(['comment', 'label'])('production publication rechecks head inside the l
 it('passes measured completeness, live merge state and spent retries to the lower contract', async () => {
   const f = fixture('retry exhausted'), base = f.exec.getMockImplementation();
   f.exec.mockImplementation((file, args, opts) => {
+    if (args.includes('--required')) return JSON.stringify([{ name: 'test', bucket: 'pass' }]);
     const result = base(file, args, opts);
     if (args.includes('graphql')) {
       const data = JSON.parse(result), nodes = data.data.repository.pullRequest.timelineItems.nodes;

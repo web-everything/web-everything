@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { prestagePorts } from './fixtures/merge-ai-prs-fake-ports.mjs';
 import { runInProcess } from './fixtures/merge-ai-prs-cli-harness.mjs';
 import { createPrestageWorld } from './fixtures/merge-ai-prs-prestage-world.mjs';
@@ -8,6 +8,7 @@ import { buildSkipReasons, formatSkipReasonsLine } from '../lib/drain-skip-reaso
 import { parseDrainSkips } from '../operations/pr-sweep-io.mjs';
 import { assessPrSweep } from '../operations/pr-sweep-core.mjs';
 import { classifyStall } from '../conveyor/pr-stall-classify.mjs';
+import { createMqSameHeadRefreshOptions } from '../lib/drain-queue-safety.mjs';
 vi.mock('node:child_process', async () => (await import('./fixtures/merge-ai-prs-cli-harness.mjs')).childProcessMock);
 vi.setConfig({ testTimeout: 120_000 });
 const head = 'a'.repeat(40), group = 'b'.repeat(40), repo = 'web-everything/web-everything';
@@ -15,8 +16,106 @@ const event = { __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks
   beforeCommit: { oid: group, parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: head }] } } };
 const guard = { hold: true, cause: 'head-failed', line: 'mq-same-head-failed: #42 held' };
 let routeMode = 'published';
+
+async function holdSiteFixture(callback, authorization = 'allowed', sharedIo) {
+  const { main } = await import('../merge-ai-prs.mjs');
+  const helper = main.toString().match(/  function enqueueWithSameHeadGuard[^]*?\n  }/)[0].trim().replace(/__vite_ssr_import_\d+__\./g, '');
+  let claimed = false, guardReads = 0;
+  const io = sharedIo ?? {
+    ledger: { claim: vi.fn(() => { if (claimed) return { claimed: false }; claimed = true; return { claimed: true }; }) },
+    readTimeline: vi.fn(() => ({ nodes: [event, { __typename: 'AddedToMergeQueueEvent' }, event,
+      { __typename: 'AddedToMergeQueueEvent' }, event], hasPreviousPage: false })),
+    readPr: vi.fn(() => ({ headRefOid: head, baseRefName: 'main', mergeStateStatus: 'CLEAN' })),
+    collectEvidence: vi.fn(() => ({ complete: true, failedJobs: ['soak'], testFiles: ['scripts/conveyor/soak/route.test.mjs'],
+      assertions: ['FAIL scripts/conveyor/soak/route.test.mjs > routes', 'AssertionError: expected true'] })),
+    readLabels: vi.fn(() => ({ head, complete: true, labels: [] })),
+    postComment: vi.fn(() => ({ ok: true })), addLabel: vi.fn(() => ({ ok: true })),
+  };
+  const enqueueAllowed = vi.fn(() => {
+    if (authorization === 'unreadable comments') throw Error('comments unreadable');
+    return !['red-team enqueue hold', 'unlicensed human-only workflow edit'].includes(authorization);
+  });
+  const approvedHeadHold = vi.fn((_candidate, _head, options) => {
+    expect(options).toEqual({ strict: true });
+    return authorization === 'strict approved-head hold';
+  });
+  const enqueue = vi.fn(() => ({ enqueued: true }));
+  const strategy = { enqueue: vi.fn((_candidate, _head, options) => {
+    const decision = options.sameHeadAdmission();
+    if (decision.hold) return { enqueued: false, kind: 'mq-same-head-failed', cause: decision.cause, reason: decision.line };
+    return enqueue();
+  }) };
+  const queue = createMqFailureRouteQueue({ io, localRepo: repo, dryRun: false, now: () => 1000 });
+  const refresh = vi.fn(args => createMqSameHeadRefreshOptions({ ...args, enqueueAllowed }));
+  const run = new Function('DRY_RUN', 'assertCapability', 'localSlug', 'createMqSameHeadRefreshOptions',
+    'mqSameHeadRefreshStore', 'mqSameHeadGuard', 'mqFailureRoutes', 'mergeStrategy', 'process', `return (${helper});`)(
+    false, () => null, repo, refresh, { claim: vi.fn() }, () => {
+      if (callback && ++guardReads % 2 === 1) return { hold: false };
+      return guard;
+    }, queue, strategy, { stderr: { write: vi.fn() } });
+  return { io, enqueueAllowed, approvedHeadHold, enqueue, strategy, queue,
+    run: () => run({ num: 42 }, head, {}, approvedHeadHold) };
+}
+
+it('spent-retry route publishes once and never releases the hold', async () => {
+  for (const callback of [false, true]) {
+    let f = await holdSiteFixture(callback);
+    for (const pass of [0, 1]) {
+      if (pass) f = await holdSiteFixture(callback, 'allowed', f.io);
+      const outcome = f.run();
+      expect(outcome).toMatchObject({ enqueued: false, kind: 'mq-same-head-failed', cause: 'head-failed' });
+      const rows = [{ ...outcome, repo, num: 42, headSha: head, outcome: 'not-enqueued' }];
+      await f.queue.complete(rows);
+      expect(rows[0].recoveryOutcome.status).toBe(pass === 0 ? 'published' : 'declined');
+      const skips = buildSkipReasons({ verdicts: [{ repo, num: 42, decision: 'merge' }], enqueueOutcomes: rows });
+      const owner = assessPrSweep({ now: 1000, prs: [{ repo, number: 42, headRefOid: head,
+        labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }], comments: [] }], drainSkips: skips }).prs[0];
+      expect(owner.actor).toBe(pass === 0 ? 'fixer' : 'operator');
+      expect(f.io.postComment).toHaveBeenCalledTimes(1);
+      expect(f.io.addLabel).toHaveBeenCalledTimes(1);
+      expect(f.enqueue).not.toHaveBeenCalled();
+      expect(f.strategy.enqueue).toHaveBeenCalledTimes(callback ? 1 : 0);
+    }
+    // Only the named hermetic read/write ports exist; no update-branch port is available.
+    expect(f.io.ledger.claim).toHaveBeenCalledTimes(2);
+  }
+});
+
+it('route requires refresh authorization at both hold sites', async () => {
+  for (const callback of [false, true]) for (const authorization of ['red-team enqueue hold',
+    'unlicensed human-only workflow edit', 'strict approved-head hold', 'unreadable comments', 'allowed']) {
+    const f = await holdSiteFixture(callback, authorization);
+    const outcome = f.run();
+    expect(outcome).toMatchObject({ enqueued: false, kind: 'mq-same-head-failed' });
+    expect(f.enqueueAllowed).toHaveBeenCalledTimes(1); // synchronous, when the hold is added
+    expect(f.approvedHeadHold).toHaveBeenCalledTimes(['strict approved-head hold', 'allowed'].includes(authorization) ? 1 : 0);
+    const rows = [{ ...outcome, repo, num: 42, headSha: head, outcome: 'not-enqueued' }];
+    await f.queue.complete(rows);
+    const allowed = authorization === 'allowed';
+    expect(rows[0].recoveryOutcome.status).toBe(allowed ? 'published' : 'declined');
+    if (!allowed) expect(rows[0].reason).toContain('refresh authorization refused or unreadable (red-team, workflow/human licence or approved-head); hold retained; operator inspection required');
+    expect(f.io.readTimeline).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(f.io.readPr).toHaveBeenCalledTimes(allowed ? 3 : 0);
+    expect(f.io.ledger.claim).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(f.io.postComment).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(f.io.addLabel).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(f.enqueue).not.toHaveBeenCalled();
+    const skips = buildSkipReasons({ verdicts: [{ repo, num: 42, decision: 'merge' }], enqueueOutcomes: rows });
+    expect(assessPrSweep({ now: 1000, prs: [{ repo, number: 42, headRefOid: head,
+      labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }], comments: [] }], drainSkips: skips }).prs[0].actor)
+      .toBe(allowed ? 'fixer' : 'operator');
+  }
+});
 const world = createPrestageWorld((argv, opts) => runInProcess(argv, { ...opts, ports: { ...prestagePorts,
   gh(args, env) {
+    const pr = JSON.parse(readFileSync(env.PRESTAGE_PR, 'utf8'));
+    if (args.some(a => a.includes('comments{totalCount}'))) return { status: 0,
+      stdout: JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: pr.comments.length } } } } }), stderr: '' };
+    if (args.includes('--paginate') && args.some(a => a.includes('/comments'))) return { status: 0,
+      stdout: pr.comments.map((c, i) => args.some(a => a.includes('@tsv'))
+        ? [c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\t', '\\t'),
+          c.createdAt, c.author.login, `IC_fixture_${i}`, `https://example.test/comment/${i}`].join('\t')
+        : JSON.stringify({ ...c, id: `IC_fixture_${i}`, url: `https://example.test/comment/${i}` })).join('\n'), stderr: '' };
     const endpoint = args.find(a => a.startsWith('repos/')) || '';
     let result;
     if (endpoint.includes('/actions/runs?event=merge_group')) result = { total_count: 1, workflow_runs: [{ id: 701, event: 'merge_group', head_sha: group,
@@ -37,6 +136,10 @@ const world = createPrestageWorld((argv, opts) => runInProcess(argv, { ...opts, 
       return { status: 0, stdout: typeof result === 'string' ? result : JSON.stringify(result), stderr: '' };
     }
     return prestagePorts.gh(args, env);
+  },
+  git(args, env) {
+    if (args.includes('ls-tree') && args.includes('.lane-manifest.json')) return { status: 0, stdout: '', stderr: '' };
+    return prestagePorts.git(args, env);
   },
 } }));
 
@@ -125,7 +228,7 @@ it('the extracted helper injects guard, route work, refresh options and strategy
     }) };
     const run = new Function('DRY_RUN', 'assertCapability', 'localSlug', 'createMqSameHeadRefreshOptions',
       'mqSameHeadRefreshStore', 'mqSameHeadGuard', 'mqFailureRoutes', 'mergeStrategy', 'process', `return (${helper});`)(
-      false, () => null, repo, () => ({ refresh: refreshed }), {}, guardRead, queue, strategy, { stderr: { write: log } });
+      false, () => null, repo, () => ({ refresh: refreshed, allow: () => true }), {}, guardRead, queue, strategy, { stderr: { write: log } });
     const result = run({ num: 42, repo }, head, {}, () => false);
     expect(result).toMatchObject({ enqueued: false, kind: 'mq-same-head-failed', cause });
     expect(strategy.enqueue).toHaveBeenCalledTimes(callback ? 1 : 0);

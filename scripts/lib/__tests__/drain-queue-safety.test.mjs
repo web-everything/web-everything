@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { main } from '../../merge-ai-prs.mjs';
+import { createMqFailureRouteQueue } from '../drain-mq-failure-recovery-io.mjs';
 import { homedir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import * as queueSafety from '../drain-queue-safety.mjs';
@@ -69,7 +71,7 @@ describe('merge-queue same-head failure admission', () => {
     ? queueResponse() : read(command, args));
 
   describe('once-per-head refresh', () => {
-    function fixture(test) {
+    async function fixture(test) {
       const dir = mkdtempSync(join(process.env.TMPDIR, 'mq-refresh-'));
       const path = join(dir, 'state.json');
       const store = createMqSameHeadRefreshStore({ path });
@@ -109,10 +111,10 @@ describe('merge-queue same-head failure admission', () => {
             enqueueAllowed: f.enqueueAllowed, repo, pr, head, ...identity }) });
       };
       f.requests = () => f.exec.mock.calls.filter(([, args]) => args.includes('PUT'));
-      try { test(f); } finally { rmSync(dir, { recursive: true, force: true }); }
+      try { return await test(f); } finally { rmSync(dir, { recursive: true, force: true }); }
     }
-    it.each(['unsupported repo', 'capability off repo', 'allowed', 'moved base/head', 'unreadable evidence', 'red-team hold', 'workflow hold', 'license disabled', 'approval hold'])(
-      'whole production refresh path ignores seeded stale memo: %s', outcome => fixture(f => {
+    async function productionFixture(outcome, check, { callback = false, defaultCaller = false } = {}) {
+      return fixture(async f => {
         // Dispatch now admits before recovery; use a real supported profile for the positive cases.
         const repo = 'web-everything/web-everything';
         const memoDir = mkdtempSync(join(process.env.TMPDIR, 'refresh-memo-'));
@@ -152,20 +154,25 @@ describe('merge-queue same-head failure admission', () => {
           if (args.some(a => a.includes('lastEditedAt'))) return JSON.stringify({ data: { repository: { pullRequest: {
             comments: { nodes: [], pageInfo: { hasNextPage: false } },
           } } } });
+          if (args.includes('--paginate') && outcome === 'unreadable comments') throw Error('comments unreadable');
           if (args.includes('--paginate')) return `<!-- reviewed-sha: ${outcome === 'workflow hold' ? prior : head} -->\\n<!-- cleared-human: operator -->\t2026-11-01T12:00:00Z\tchalbert\tIC_fixture\thttps://example.test/comment\n` + (outcome === 'red-team hold' ? '' : `${redTeamMarker(pr, head)}\\nRed team not required on this head: card-only diff.\t2026-11-01T12:01:00Z\tweb-everything\tIC_proof\thttps://example.test/proof\n`);
           if (args.some(a => a.includes('comments{totalCount}'))) return JSON.stringify({
             data: { repository: { pullRequest: { comments: { totalCount: outcome === 'red-team hold' ? 1 : 2 } } } },
           });
           return original(file, args, opts);
         });
-        const source = readFileSync(new URL('../../merge-ai-prs.mjs', import.meta.url), 'utf8');
+        const source = main.toString().replace(/__vite_ssr_import_\d+__\./g, '');
         const holdStart = source.indexOf('  const approvedHeadHold = ');
         const holdEnd = source.indexOf('  const prestageSetting = ', holdStart);
         const dependencies = {
           approvedHeadSetting: { value: 'on', source: 'settings' },
-          mergeStrategy: { queueOwnsFreshness: () => true }, isLocalRepo: () => true,
+          mergeStrategy: { queueOwnsFreshness: () => true, enqueue: vi.fn((_c, _h, opts) => {
+            const held = opts.sameHeadAdmission();
+            if (!held.hold) throw Error('fixture must retain the hold');
+            return { enqueued: false, kind: 'mq-same-head-failed', cause: held.cause, reason: held.line };
+          }) }, isLocalRepo: () => true,
           siblingCloneDir: () => null, readApprovedHumanSurfaceHold, AS_JSON: false,
-          process: { cwd: () => '/fixture', stderr: { write: vi.fn() } },
+          process: { cwd: () => dirname(f.path), stderr: { write: vi.fn() } },
           repoTag: () => '', localSlug: repo, readGh: (args, opts) => exec('gh', args, opts),
           execFileSync: exec, ...queueSafety,
         };
@@ -174,8 +181,18 @@ describe('merge-queue same-head failure admission', () => {
         const start = source.indexOf('  function enqueueWithSameHeadGuard(');
         const end = source.indexOf('  // xym8nt4 — post-approval', start);
         let refreshOptions;
-        const wiring = { ...dependencies, mqFailureRoutes: { add: vi.fn() },
-          createMqSameHeadRefreshOptions: args => (refreshOptions = queueSafety.createMqSameHeadRefreshOptions(args)), assertCapability, DRY_RUN: false, mqSameHeadRefreshStore: f.store,
+        const io = {
+          ledger: { claim: vi.fn(() => ({ claimed: true })) },
+          readTimeline: vi.fn(() => timeline(removed())),
+          readPr: vi.fn(() => ({ headRefOid: head, baseRefName: 'main', mergeStateStatus: 'CLEAN' })),
+          collectEvidence: vi.fn(() => ({ complete: true, failedJobs: ['test'], testFiles: ['tests/fixture.test.mjs'],
+            assertions: ['FAIL tests/fixture.test.mjs > case', 'AssertionError: expected true'] })),
+          readLabels: vi.fn(() => ({ head, complete: true, labels: [] })),
+          postComment: vi.fn(() => ({ ok: true })), addLabel: vi.fn(() => ({ ok: true })),
+        };
+        const mqFailureRoutes = createMqFailureRouteQueue({ io, localRepo: repo, dryRun: false, now: () => 1000, log: f.log });
+        const wiring = { ...dependencies, mqFailureRoutes,
+          createMqSameHeadRefreshOptions: args => { refreshOptions = args; return queueSafety.createMqSameHeadRefreshOptions(args); }, assertCapability, DRY_RUN: false, mqSameHeadRefreshStore: f.store,
           execFileSyncThrottled: exec, createMqLiveReader: (reader = exec) => queueSafety.createMqLiveReader(reader),
           readCompletePrComments, readPinnedChangedFiles,
           readDrainQueueSafety: () => ({ value: { waitForRedTeamBeforeEnqueue: true } }),
@@ -200,11 +217,28 @@ describe('merge-queue same-head failure admission', () => {
           decideDrainWorkflowEditHold, parseLatestHumanClearedSha, workflowEditHold,
           resolveApprovalLicensesEnqueue: () => { stages.push('license setting'); return { value: outcome !== 'license disabled', source: 'settings' }; },
           proveHumanOnlyLicense,
-          mqSameHeadGuard: opts => mqSameHeadGuard({ ...opts, exec, log: f.log }),
+          mqSameHeadGuard: opts => defaultCaller ? { hold: true, cause: 'unknown', line: 'mq-same-head-failed: fixture' } : callback && opts.allowAlreadyQueued !== false
+            ? { hold: false } : mqSameHeadGuard({ ...opts, exec, log: f.log }),
         };
         try {
           const enqueue = new Function(...Object.keys(wiring), source.slice(start, end)
             + '\nreturn enqueueWithSameHeadGuard;')(...Object.values(wiring));
+          const result = await check({ enqueue, approvedHeadHold, f, repo, io, mqFailureRoutes, wiring, calls, stages, exec,
+            memoPath, stale, memoDir, captureRefresh: () => refreshOptions });
+          expect(JSON.parse(readFileSync(memoPath, 'utf8'))).toEqual(stale);
+          expect(process.env.WE_GH_READ_MEMO_DIR).toBe(memoDir);
+          return result;
+        } finally {
+          if (previous === undefined) delete process.env.WE_GH_READ_MEMO_DIR;
+          else process.env.WE_GH_READ_MEMO_DIR = previous;
+          rmSync(memoDir, { recursive: true, force: true });
+        }
+      });
+    }
+    it.each(['unsupported repo', 'capability off repo', 'allowed', 'moved base/head', 'unreadable evidence', 'red-team hold', 'workflow hold', 'license disabled', 'approval hold'])(
+      'default callers keep production refresh authorization and ignore stale memo: %s', outcome => productionFixture(outcome,
+        ({ enqueue, approvedHeadHold, f, repo, wiring, calls, stages, exec, captureRefresh }) => {
+          if (!['unsupported repo', 'capability off repo'].includes(outcome)) enqueue({ repo, num: pr }, head, {}, approvedHeadHold);
           if (['unsupported repo', 'capability off repo'].includes(outcome)) {
             expect(enqueue({ repo: outcome === 'unsupported repo' ? 'unknown/repo' : 'longshore', num: pr }, head, {}, approvedHeadHold)).toMatchObject({
               enqueued: false, kind: 'unsupported-repo', reason: expect.stringContaining('operator must enable'),
@@ -214,13 +248,9 @@ describe('merge-queue same-head failure admission', () => {
             expect(existsSync(f.path)).toBe(false);
             return;
           }
-          expect(enqueue({ repo, num: pr }, head, {}, approvedHeadHold).kind).toBe('mq-same-head-failed');
-          expect(calls.filter(c => c.args.includes('PUT'))).toHaveLength(0);
-          expect(wiring.mqFailureRoutes.add).toHaveBeenCalled();
-          // The drain now suppresses refresh. Exercise the existing guarded refresh independently,
-          // keeping every authorization assertion below for default callers.
-          calls.length = 0;
-          mqSameHeadGuard({ repo, pr, head, exec, log: f.log, refresh: refreshOptions });
+          mqSameHeadGuard({ repo, pr, head, exec, log: f.log, refresh: wiring.createMqSameHeadRefreshOptions({
+            store: f.store, approvedHeadHold, repo, pr, head, enqueueAllowed: captureRefresh().enqueueAllowed,
+          }) });
           expect(calls.length).toBeGreaterThan(3);
           expect(calls.filter(({ args }) => args.some(arg => /actions\/runs\/(100|101)$/.test(arg))))
             .toHaveLength(2);
@@ -237,14 +267,28 @@ describe('merge-queue same-head failure admission', () => {
             expect(calls.filter(c => c.args.includes('PUT'))).toHaveLength(0);
             expect(existsSync(f.path)).toBe(false);
           }
-          expect(JSON.parse(readFileSync(memoPath, 'utf8'))).toEqual(stale);
-          expect(process.env.WE_GH_READ_MEMO_DIR).toBe(memoDir);
-        } finally {
-          if (previous === undefined) delete process.env.WE_GH_READ_MEMO_DIR;
-          else process.env.WE_GH_READ_MEMO_DIR = previous;
-          rmSync(memoDir, { recursive: true, force: true });
-        }
-      }));
+        }, { defaultCaller: true }));
+
+    it('production hold route enforces refresh authorization fixtures', async () => {
+      for (const callback of [false, true]) for (const outcome of ['allowed', 'moved base/head', 'unreadable evidence',
+        'red-team hold', 'workflow hold', 'license disabled', 'approval hold', 'unreadable comments']) {
+        await productionFixture(outcome, async ({ enqueue, approvedHeadHold, f, repo, io, mqFailureRoutes, calls }) => {
+          const held = enqueue({ num: pr }, head, {}, approvedHeadHold);
+          expect(held).toMatchObject({ enqueued: false, kind: 'mq-same-head-failed', cause: 'head-failed' });
+          const outcomes = [{ ...held, num: pr, headSha: head, outcome: 'not-enqueued' }];
+          await mqFailureRoutes.complete(outcomes);
+          const allowed = outcome === 'allowed';
+          expect(outcomes[0].recoveryOutcome.status, outcome).toBe(allowed ? 'published' : 'declined');
+          if (!allowed) expect(outcomes[0].reason).toContain('refresh authorization refused or unreadable');
+          for (const spy of [io.readTimeline, io.ledger.claim, io.postComment, io.addLabel])
+            expect(spy, outcome).toHaveBeenCalledTimes(allowed ? 1 : 0);
+          expect(io.readPr).toHaveBeenCalledTimes(allowed ? 3 : 0);
+          expect(calls.filter(c => c.args.includes('PUT'))).toHaveLength(0);
+          expect(existsSync(f.path)).toBe(false);
+        }, { callback });
+      }
+    });
+
     it.each([undefined, null, '', '   ', 'future_failure', 'ALREADY_MERGED'])(
       'unconfirmed removal reason %s stays operator-only without refresh or ledger spend', reason => fixture(f => {
         const event = { ...removed(), reason };

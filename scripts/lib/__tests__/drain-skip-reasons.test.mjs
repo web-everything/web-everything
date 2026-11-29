@@ -90,3 +90,22 @@ it('malformed full-head outcomes never transfer MQ recovery ownership', async ()
     expect(mqRecoveryPublished({ version: 1, head, status: 'published' }, head)).toBe(false);
   }
 });
+
+it('held local row keeps verdict identity for landed and first-bucket precedence', () => {
+  const recoveryOutcome = { version: 1, head: 'a'.repeat(40), status: 'published' };
+  const verdict = { num: 42, decision: 'merge' };
+  const input = { localRepo: 'fixture/local', verdicts: [verdict], enqueueOutcomes: [{
+    num: 42, outcome: 'not-enqueued', kind: 'mq-same-head-failed', reason: 'held', recoveryOutcome,
+    repo: null, unrelated: 'must not overwrite verdict identity',
+  }] };
+  expect(buildSkipReasons({ ...input, merged: [{ num: 42 }] })).toEqual([]);
+  expect(buildSkipReasons({ ...input, pendingRebased: [42] })).toEqual([{
+    num: 42, repo: null, kind: 'rebuilt-pending-ci', source: 'pendingRebased',
+    reason: 'rebuilt onto main this pass; checks re-running, lands on a later pass',
+  }]);
+  expect(buildSkipReasons(input)).toEqual([{
+    num: 42, repo: null, kind: 'mq-same-head-failed', reason: 'held', source: 'enqueueOutcomes', recoveryOutcome,
+  }]);
+  const { recoveryOutcome: _outcome, ...held } = input.enqueueOutcomes[0];
+  expect(buildSkipReasons({ ...input, enqueueOutcomes: [held] })[0]).not.toHaveProperty('recoveryOutcome');
+});

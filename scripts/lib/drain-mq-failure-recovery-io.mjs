@@ -43,6 +43,13 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
     return result;
   };
   const json = args => JSON.parse(request('gh', args));
+  const assertRequiredChecks = ({ repo, pr }) => {
+    const checks = json(['pr', 'checks', String(pr), '--repo', repo, '--required', '--json', 'name,bucket']);
+    if (!Array.isArray(checks) || checks.length === 0 || checks.length > 1000
+      || !checks.every(check => typeof check?.name === 'string' && check.name.trim()
+        && ['pass', 'skipping'].includes(check.bucket)))
+      throw new Error('Required checks unavailable or not green; hold retained; operator inspection required');
+  };
   const pageStates = new Map();
   const countPage = (endpoint, field, page) => {
     if (!Number.isSafeInteger(page) || page < 1 || page > 10) throw new Error('Invalid MQ evidence page');
@@ -70,6 +77,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
       if (live?.headRefOid !== args.head || live.baseRefName !== 'main' || !['CLEAN', 'UNSTABLE'].includes(live.mergeStateStatus)
         || !Array.isArray(live.labels) || live.labels.length >= 100 || !live.labels.every(l => typeof l?.name === 'string' && l.name))
         throw new Error('Live publication evidence unavailable or changed; operator inspection required');
+      if (live.mergeStateStatus === 'UNSTABLE') assertRequiredChecks(args);
       checkDeadline();
       return action(live.labels.map(l => l.name));
     });
@@ -77,7 +85,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
     return locked.result;
   };
   return {
-    ledger, checkDeadline,
+    ledger, checkDeadline, assertRequiredChecks,
     forRoute: ({ deadlineMs: routeDeadline, now: routeNow } = {}) => createDrainMqFailureRecoveryIo({ exec, ledger, maxCalls: limit,
       now: routeNow ?? now, deadlineMs: routeDeadline ?? deadlineMs, withLock }),
     readTimeline: ({ repo, pr }) => readMqTimeline({ repo, pr, exec: request }),
@@ -166,6 +174,11 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard,
       return current;
     };
     const live = await currentHead();
+    if (live.mergeStateStatus === 'UNSTABLE') {
+      if (typeof active.assertRequiredChecks !== 'function') throw new Error('Required checks unavailable; operator inspection required');
+      await active.assertRequiredChecks({ repo, pr });
+      checkDeadline();
+    }
     const result = await drainMqFailureRecovery({ removal,
       hold: { reason: 'mq-same-head-failed', historyComplete, mergeState: live.mergeStateStatus, retriesExhausted },
       dryRun: false, ledger: { async claim(args) { checkDeadline(); const result = await active.ledger.claim(args); checkDeadline(); return result; } },
@@ -196,7 +209,16 @@ export function createMqFailureRouteQueue({ now = Date.now, dryRun = process.env
   return {
     add(input) {
       if (dryRun || input.guard?.hold !== true || input.guard.cause !== 'head-failed') return;
-      if (!pending.has(key(input))) pending.set(key(input), { input });
+      if (pending.has(key(input))) return;
+      let authorized = true;
+      if (Object.hasOwn(input, 'authorize')) {
+        try { authorized = input.authorize() === true; } catch { authorized = false; }
+      }
+      pending.set(key(input), { input, ...(!authorized ? { result: {
+        routed: false,
+        reason: 'refresh authorization refused or unreadable (red-team, workflow/human licence or approved-head); hold retained; operator inspection required',
+        recoveryOutcome: { version: 1, head: input.head, status: 'declined' },
+      } } : {}) });
     },
     async complete(outcomes) {
       deadlineMs ??= now() + 60_000; // one budget for the recovery phase, including every synchronous route
