@@ -118,6 +118,9 @@ import { isStaleMainRefusalMessage } from '../../scripts/lib/main-staleness.mjs'
 import { installDaemonLog } from './daemon-log.mjs';
 import { logDaemonHeap } from '../../scripts/lib/daemon-heap-log.mjs'; // R368 per-pass heap line (`WE_DAEMON_HEAP_LOG=0` = off)
 import { warmFixFacts, takeFixReadStats, formatFixReadStats } from '../../scripts/lib/fix-facts.mjs'; // perf C1d (`WE_FIX_FACTS=0` = off)
+import { writeJsonAtomic } from '../../scripts/lib/atomic-json-file.mjs';
+import { loadInformationalNoteKinds } from '../../scripts/lib/pr-comment-policy.mjs';
+import { buildFixDecisionSnapshot } from './fix-decision-snapshot.mjs';
 
 /** This daemon's own lease key — distinct from the Dispatcher's default sentinel and from the Verify
  *  daemon's own key (#3878), so none of the three ever contend on the same lock dir (#3877). */
@@ -1335,8 +1338,10 @@ export async function runTickAllRepos({
   // R242: share discovery only. Do not speculatively reconcile/hydrate active
   // PRs: their owners still need those reads, and notes needs post-dispatch evidence.
   const snapshots = new Map();
+  const decisionDiscovery = { required: false, repos: [] };
   const skipEmptySteps = fixSettings.skipEmptySteps ?? resolveFixDispatchSettings().skipEmptySteps;
   if (skipEmptySteps && (readPrs || realTick)) {
+    decisionDiscovery.required = true;
     timed('snapshot', () => {
       for (const repo of repos) {
         try {
@@ -1358,7 +1363,12 @@ export async function runTickAllRepos({
             && Array.isArray(pr.labels) && Array.isArray(pr.statusCheckRollup)
             && Array.isArray(pr.comments) && Array.isArray(pr.files));
           if (complete) snapshots.set(repo, { rows });
-        } catch { /* Unknown discovery runs the historical paths. */ }
+          decisionDiscovery.repos.push({ repo, ok: complete,
+            ...(!complete ? { error: 'shared discovery incomplete or empty work unverified' } : {}) });
+        } catch (error) {
+          // Historical dispatch paths still run; the snapshot cannot call this complete discovery.
+          decisionDiscovery.repos.push({ repo, ok: false, error: `shared discovery failed: ${String(error?.message ?? error)}` });
+        }
       }
     });
   }
@@ -1551,7 +1561,8 @@ export async function runTickAllRepos({
   // ordering, and notes must write from fresh evidence, even on an empty snapshot.
   // Neither step participates in snapshot sharing or empty-work skipping.
   const ciHeal = await timedAsync('ci-heal', async () => {
-    if (authGate.paused || ciHealInline === false) return pausedDispatchResult();
+    if (authGate.paused || ciHealInline === false) return { ...pausedDispatchResult(),
+      ...(ciHealInline === false ? { inlineDisabled: true } : {}) };
     const heal = () => runReconcileCiHealDispatchAllRepos({ repos: budgetRepos('ci-heal', repos), tick: boundedPrTick('ci-heal', ciHealTick ?? routedCiHealTick), ...(ciHealTick ? {} : { queueAdmission, dispatchThrottle }),
       ...(planCache ? { reconcile: planCache.reconcile } : {}) });
     const result = ciHealLock ? await withCiHealLock(heal) : await heal();
@@ -1650,6 +1661,8 @@ export async function runTickAllRepos({
     notes: notes.notes, // #4191 — every surfaced note this tick saw, repo-tagged
     noteComments: notes.comments, // #4191 — one row per note: posted / would-post (dryRun) / already-posted
     autoRoundGrants: notes.autoGrants ?? [], // standing-ruling card-only round grants this tick decided
+    decisionPhases: { fix, ciHeal, hungCi, mainRedRebase, missingRun, promoteDraft, notes },
+    decisionDiscovery,
     statusTags, // #3383 follow-up — one row per dispatch-time `review-status:*` tag attempt this tick made
     awaitVerify, // #5137 — one row per recorded verify wait this tick read (wait / push / rerequest / resume)
     orphanGuard,
@@ -1866,7 +1879,13 @@ export function formatPassPhaseTiming(result) {
 /** Build the real effects for {@link runDaemonLoop}: a real tick of {@link runTickAllRepos} (`fix` +
  *  `ci-heal`, #xngv3vn), a real interval sleep, and a real keyed lease heartbeat. Kept as its own factory
  *  (mirroring `buildCliTickEffects` in runner.mjs) so `main()` stays a thin wire-up. */
-export function buildCliDaemonEffects({ owner, intervalMs = DEFAULT_INTERVAL_MS, log = console, handoffDir, ciHealLoop } = {}) {
+export function resolveDecisionSnapshotPath({ repoRoot = DAEMON_REPO_ROOT } = {}) {
+  return resolve(repoRoot, '.conveyor/fix-dispatch-decisions.json');
+}
+
+export function buildCliDaemonEffects({ owner, intervalMs = DEFAULT_INTERVAL_MS, log = console, handoffDir, ciHealLoop,
+  decisionSnapshot = {}, tickObservations,
+} = {}) {
   let heapPass = 0;
   let adoptYieldProbe;
   return {
@@ -1962,6 +1981,23 @@ export function buildCliDaemonEffects({ owner, intervalMs = DEFAULT_INTERVAL_MS,
       for (const t of statusTags) {
         if (t?.error) log.error(`reconcile-fix-dispatch-daemon: ${t.repo}#${t.pr} review-status tag failed (non-fatal): ${t.error}`);
         else if (t?.changed) log.error(`reconcile-fix-dispatch-daemon: ${t.repo}#${t.pr} tagged ${t.label} at dispatch`);
+      }
+      // runDaemonLoop does not await onTick. Keep the build/mkdir/atomic replacement synchronous,
+      // after all historical logging. A skipped tick and a thrown tick preserve the last observation.
+      if (result?.skipped || (process.env.VITEST && !decisionSnapshot.path)) return;
+      try {
+        const path = decisionSnapshot.path ?? resolveDecisionSnapshotPath(decisionSnapshot);
+        const { record, counts } = buildFixDecisionSnapshot(tickObservations ? tickObservations(result) : result, {
+          repoSlugs: Object.fromEntries(Object.entries(CONSTELLATION_REPOS).map(([key, meta]) => [key, meta.slug])),
+          informationalKinds: decisionSnapshot.informationalKinds ?? loadInformationalNoteKinds(),
+          ...decisionSnapshot, intervalMs,
+        });
+        (decisionSnapshot.mkdir ?? mkdirSync)(dirname(path), { recursive: true });
+        (decisionSnapshot.write ?? writeJsonAtomic)(path, record);
+        log.error(`reconcile-fix-dispatch-daemon: decision-snapshot completed tickId=${record.tickId} complete=${record.complete} ${JSON.stringify(counts)}`);
+      } catch (error) {
+        const reason = String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 500);
+        log.error(`reconcile-fix-dispatch-daemon: decision-snapshot write failed — ${reason}; retain prior evidence and investigate`);
       }
     },
     onTickError: (error) => {

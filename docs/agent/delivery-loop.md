@@ -301,6 +301,35 @@ Diff `verdict` between calls: it contains no observation timestamps (the shared 
 carries its normal run identity). This operation explains holds; it never clears, labels, or merges.
 Choosing between rival PRs remains the reading agent's judgment.
 
+After each completed fix-dispatch tick, the daemon synchronously and atomically replaces
+`.conveyor/fix-dispatch-decisions.json` in its own checkout (independent of cwd). Schema v1 records
+the observed union of ranked PRs, actual fix/inline CI-heal results, dispatch/reconcile refusals,
+and actionable notes, keyed by canonical repository and positive integer PR number. It does not
+enumerate every open PR or cover the independent CI-heal loop. Missing rows are unknown.
+Only a confirmed launch or resume sets `dispatched`; merged mechanical actions and minted session
+names do not. A rank sets `queued` only with affirmative admission to a pending fix queue; otherwise
+it is null. Refusals and unresolved operator asks are preserved alongside launches and take precedence
+when interpreting them. Informational/status notes, moot CI escalations, and round-cap notes covered
+by a granted, already-granted or deferred automatic grant are excluded from asks.
+
+The record includes a fresh UUID `tickId`, integer Unix-ms `completedAt`, `staleAfterMs` equal to
+`3 * intervalMs + passMs`, `complete`, repository health, and PR evidence. Missing, malformed,
+stale, incomplete or repository-invalid evidence is unknown. Required phases are fix, inline CI-heal,
+hung-CI, main-red-rebase, missing-run, promote-draft and notes, including their discovery dependencies.
+Failures, omitted phases, disabled/busy/separate inline healing, auth pauses, budget skips, deferred
+PRs, deadline skips and adoption yields make the record incomplete while retaining observations.
+Identifiable repository failures also set that repository's `ok:false`; unknown identities never
+invent a repository. Skipped ticks and tick errors leave the previous snapshot untouched.
+
+Sort and deduplicate before bounding: at most 500 PRs, 100 repositories, 32 refusals and 32 asks
+per PR, and 500 Unicode code points per string. Any truncation or invalid input makes the record
+incomplete. The actual indented UTF-8 encoding including its newline is capped at 1 MiB, dropping
+PRs from the sorted end before repositories. One completion log keyed by `tickId` reports raw,
+deduplicated and retained evidence counts so operators can distinguish observations from admissions.
+Incomplete/truncated evidence requires a fresh daemon observation or operator investigation; it
+never establishes that a PR is handled. Snapshot write failures log `decision-snapshot write failed`
+and leave the daemon running. Tests persist only to an explicitly injected temporary path.
+
 ## When to stand down instead of iterating
 
 Three rounds on one defect **class** without convergence is the signal — not three rounds total, which is
