@@ -57,7 +57,7 @@ export function readCiGhostRerunSettings({ env = process.env, platform, tool, lo
         try { return readFileSync(...args); } catch (error) {
           // The shared reader ignores missing optional files. An explicit selector
           // must refuse recovery until the operator restores a readable file.
-          if (error?.code === 'ENOENT' && String(env?.[PLATFORM_PREFERENCES_ENV] ?? '').trim()) {
+          if (error?.code === 'ENOENT' && args[0] === String(env?.[PLATFORM_PREFERENCES_ENV] ?? '').trim()) {
             invalid.push('platform.read');
           }
           throw error;

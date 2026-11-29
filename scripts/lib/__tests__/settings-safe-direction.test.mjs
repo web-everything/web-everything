@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { classify, directionFor, isLoosening } from '../settings-safe-direction.mjs';
 import { readPlatformPreferences, PLATFORM_PREFERENCES_PATH } from '../policy-cascade.mjs';
 import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 describe('overlay preferences selector trust boundary', () => {
   const selected = '/fixture/env-selected.json';
@@ -50,9 +52,9 @@ describe('overlay preferences selector trust boundary', () => {
 
   it.each(['selector', 'HOME', 'selector-with-test-flags'])(
     'real overlay resolver and audited-tip gate reject %s redirection', variant => {
-      const policyUrl = new URL('../policy-cascade.mjs', import.meta.url).href;
-      const overlayUrl = new URL('../daemon-overlays.mjs', import.meta.url).href;
-      const gateUrl = new URL('../daemon-rebuild/audited-tip.mjs', import.meta.url).href;
+      const policyUrl = pathToFileURL(join(__dirname, '../policy-cascade.mjs')).href;
+      const overlayUrl = pathToFileURL(join(__dirname, '../daemon-overlays.mjs')).href;
+      const gateUrl = pathToFileURL(join(__dirname, '../daemon-rebuild/audited-tip.mjs')).href;
       const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
         import fs from 'node:fs';
         import os from 'node:os';

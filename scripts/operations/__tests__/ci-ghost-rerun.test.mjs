@@ -897,6 +897,23 @@ describe('settings cascade', () => {
       .toEqual({ thresholdMin: 25, maxPerWindow: 1, maxPerHead: 1, windowHours: 2, cancelWaitSec: 60 });
   });
 
+  it('missing optional audit preferences do not invalidate a readable explicit selection', () => {
+    const f = fixture();
+    const file = join(f.dir, 'preferences.json');
+    const optional = join(f.dir, 'absent-optional.json');
+    writeFileSync(file, JSON.stringify({ ciGhostRerun: { thresholdMin: 25 } }));
+    const reads = [];
+    const settings = readCiGhostRerunSettings({ env: { WE_PLATFORM_PREFERENCES_FILE: ` ${file} ` }, tool: {},
+      readPlatform: ({ env, readFile }) => readPlatformPreferences({ env, readFile: (path, ...args) => {
+        reads.push(path);
+        return readFile(path === file ? file : optional, ...args);
+      } }),
+    });
+    expect(reads[0]).toBe(file);
+    expect(reads.length).toBeGreaterThan(1);
+    expect(settings).toEqual({ thresholdMin: 25, maxPerWindow: 1, maxPerHead: 1, windowHours: 2, cancelWaitSec: 60 });
+  });
+
   it.each(['EACCES', 'ENOENT', 'ENOTDIR', 'EIO'])(
     'fails closed on settings directory %s even when the shared reader would return valid defaults', async code => {
       const f = fixture();

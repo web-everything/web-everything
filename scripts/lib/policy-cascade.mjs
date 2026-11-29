@@ -25,7 +25,7 @@
  *
  *   Never throws. A missing platform file is "layer not set"; an unreadable one is skipped and named in `errors`.
  */
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +64,9 @@ function mergeLeaves(base, over) {
  * Never throws.
  * @returns {{prefs:object, errors:string[]}}
  */
-export function readPlatformPreferences({ env = process.env, readFile = readFileSync, warn = message => console.error(message) } = {}) {
+// Resolve the IO port at call time: transformed test modules can snapshot named built-in imports before
+// a trusted-file fixture installs its reader. Native ESM and explicit readFile injection use the same port.
+export function readPlatformPreferences({ env = process.env, readFile = fs.readFileSync, warn = message => console.error(message) } = {}) {
   const override = String(env?.[PLATFORM_PREFERENCES_ENV] ?? '').trim();
   const paths = override ? [override] : [...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH, operatorPreferencesPath(env)];
   const prefs = {};
