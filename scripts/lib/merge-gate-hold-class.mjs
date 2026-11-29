@@ -165,6 +165,46 @@ export function latestFailingMergeGate(rows) {
     && FAILING_CONCLUSIONS.includes(String(row.conclusion).toLowerCase()) ? row : null;
 }
 
+/** Previous-head fixer handoff only: prove the row, job, workflow run and freeze-only verdict in order. */
+export function freezeOnlyMergeGateHold({ row, ciEntry, job, run, verdict, prNumber, headSha } = {}) {
+  const kept = why => ({ excused: false, why });
+  const ids = typeof row?.details_url === 'string' && /\/actions\/runs\/(\d+)\/job\/(\d+)$/.exec(row.details_url);
+  const runId = Number(ids?.[1]), jobId = Number(ids?.[2]);
+  if (!ids || !Number.isSafeInteger(jobId) || jobId <= 0 || !Number.isSafeInteger(runId) || runId <= 0
+    || row.id !== jobId || row.name !== 'merge-gate' || String(row.status).toLowerCase() !== 'completed'
+    || row.conclusion !== 'failure' || row.app?.slug !== 'github-actions'
+    || ciEntry?.name !== 'merge-gate' || row.details_url !== ciEntry.detailsUrl) return kept('a');
+  const sameHead = value => typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value)
+    && typeof headSha === 'string' && /^[0-9a-f]{40}$/i.test(headSha) && value.toLowerCase() === headSha.toLowerCase();
+  if (job?.name !== 'merge-gate' || job.status !== 'completed' || job.conclusion !== 'failure'
+    || !sameHead(job.head_sha) || job.run_id !== runId || !Array.isArray(job.steps) || !job.steps.length
+    || job.steps.some(s => s?.status !== 'completed' || !['success', 'failure', 'skipped'].includes(s.conclusion))) return kept('b');
+  const failed = job.steps.filter(s => s.conclusion === 'failure'), evaluator = "Evaluate the drain's merge gates";
+  if (failed.length !== 1 || failed[0].name !== evaluator || job.steps.filter(s => s.name === evaluator).length !== 1) return kept('b');
+  if (run?.error || run?.id !== runId || run.path !== '.github/workflows/merge-gate.yml'
+    || run.event !== 'pull_request_target' || !sameHead(run.head_sha)) return kept('c');
+  if (!verdict || verdict.error || !Number.isSafeInteger(prNumber) || prNumber <= 0 || verdict.num !== prNumber
+    || !sameHead(verdict.head_sha) || verdict.ok !== false || verdict.workflowEditProtection === true
+    || !Array.isArray(verdict.results) || !verdict.results.length
+    || verdict.results.some(r => !r || !statuses.has(r.status) || !gates.has(r.id))) return kept('d');
+  const holds = verdict.results.filter(blocking);
+  if (!holds.length || holds.some(r => r.id !== 'red-main-freeze' || r.status !== 'hold'
+    || typeof r.reason !== 'string' || !/^main is RED \(freeze: .+\)$/.test(r.reason))) return kept('d');
+  return { excused: true, jobId, runId };
+}
+
+/** Read-only producer binding for a completed merge-gate job; malformed or failed reads stay unknown. */
+export function readMergeGateRun({ repo, runId, runGh = runGhSync } = {}) {
+  try {
+    const run = JSON.parse(runGh(['api', `repos/${repo}/actions/runs/${runId}`], {
+      encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'], throttle: { op: 'merge-gate-run', repo },
+    }));
+    if (!run || typeof run !== 'object' || Array.isArray(run)) throw new Error('invalid merge-gate run document');
+    return run;
+  } catch (e) { return { error: String(e?.message ?? e) }; }
+}
+
 /** Pure except injected readers. A lazy freeze reader lets an entire pass share one fresh read. */
 export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdict, freeze, setting } = {}) {
   const unchanged = { rows, excused: false };

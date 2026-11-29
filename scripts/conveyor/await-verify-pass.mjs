@@ -52,6 +52,7 @@ import { loadVerifyRecoverySettings } from '../lib/verify-recovery-settings.mjs'
 import { loadFixPushPolicy, formatFixPushPolicyLine } from '../lib/fix-push-policy.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
 import { fixPushGate } from '../lib/review-timing.mjs';
+import { latestFailingMergeGate, freezeOnlyMergeGateHold, readMergeGateVerdict, readMergeGateRun } from '../lib/merge-gate-hold-class.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { readReviewHead, readReviewChecks } from '../lib/review-ci-gate-io.mjs';
 import { getRequiredStatusChecks } from '../lib/required-status-checks.mjs';
@@ -455,8 +456,27 @@ async function previousCiPushGate({ io, record, nowMs, policy, persist }) {
       checks = await io.readPreviousChecks({ repo: record.repo, headSha: state.headSha });
     } catch { /* Incomplete evidence remains held until the bound. */ }
   }
-  const decision = state.headSha === lower(record.sha) ? { action: 'push', reason: 'already-on-remote' }
+  let decision = state.headSha === lower(record.sha) ? { action: 'push', reason: 'already-on-remote' }
     : fixPushGate({ previousHeadChecks: checks, requiredChecks: required, firstHeldAt: state.firstHeldAt, now: nowMs, policy });
+  if (decision.action === 'push' && decision.reason === 'ci-complete' && decision.ciFailures?.some(c => c.name === 'merge-gate')
+    && checks?.rowsComplete === true && checks.rowsHead === state.headSha
+    && typeof io.readMergeGateVerdict === 'function' && typeof io.readMergeGateRun === 'function') {
+    try {
+      const row = latestFailingMergeGate(checks), ciEntry = decision.ciFailures.find(c => c.name === 'merge-gate');
+      const ids = typeof row?.details_url === 'string' && /\/actions\/runs\/(\d+)\/job\/(\d+)$/.exec(row.details_url);
+      const jobId = Number(ids?.[2]), runId = Number(ids?.[1]), cache = new Map();
+      if (Number.isSafeInteger(jobId) && jobId > 0 && Number.isSafeInteger(runId) && runId > 0) {
+        const verdict = await io.readMergeGateVerdict({ repo: record.repo, jobId, prNumber: Number(record.pr), cache });
+        const job = cache.get(`${record.repo}/${jobId}`)?.job;
+        const run = await io.readMergeGateRun({ repo: record.repo, runId });
+        const proof = freezeOnlyMergeGateHold({ row, ciEntry, job, run, verdict, prNumber: Number(record.pr), headSha: state.headSha });
+        if (proof.excused) decision = { ...decision,
+          ciFailures: decision.ciFailures.filter(c => c.name !== 'merge-gate'),
+          reason: `ci-complete; excused: red-main-freeze (merge-gate job ${jobId})`,
+          excused: [{ name: 'merge-gate', kind: 'red-main-freeze', jobId, runId, headSha: state.headSha }] };
+      }
+    } catch { /* Unreadable proof retains the original ci-complete handoff, persisted below without retries. */ }
+  }
   state = { ...state, lastReadAt: nowMs, ...(decision.action === 'push' ? { ready: decision } : {}) };
   if (!persist({ ...record, previousCi: state })) return { action: 'wait', reason: 'persist-failed' };
   return decision;
@@ -1141,6 +1161,8 @@ export async function defaultAwaitVerifyIo({
     readPreviousHead: readReviewHead,
     readPreviousChecks: readReviewChecks,
     readPreviousRequired: getRequiredStatusChecks,
+    readMergeGateVerdict,
+    readMergeGateRun,
     retryPolicy: () => loadVerifyRecoverySettings({ env }),
     infraFallbackToCi: () => { let tool; try { tool = readSettings()?.verify; } catch { /* absent tool layer */ } return resolveInfraFallbackToCi({ env, tool }); },
     loadHigh: () => {

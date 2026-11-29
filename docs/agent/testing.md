@@ -3692,6 +3692,7 @@ across busy/failed resumes and same-session re-marks until the repair push succe
 resume waits for a new mark; exhausted delivery retains the record for operator recovery.
 Exercise busy, paused and failed delivery across multiple ticks with both push policies:
 zero pushes until delivery and a subsequent re-mark, then a push of the follow-up commit.
+A completed previous-head merge-gate failure is omitted only from the fixer handoff when its PR-bound, head-bound merge-gate workflow job on pull_request_target proves that every blocking result is a red-main-freeze hold; checks, labels and merge decisions remain unchanged.
 
 ## Archive-only host retention (R217)
 

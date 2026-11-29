@@ -875,3 +875,128 @@ describe('merge-gate CI-heal admission annotation', () => {
     }
   });
 });
+
+
+// Synthetic evidence: each test owns its objects and all readers are injected.
+function freezeEvidence() {
+  const headSha = 'b'.repeat(40), jobId = 137436063022, runId = 45086083740;
+  const detailsUrl = `https://github.com/fixture/repo/actions/runs/${runId}/job/${jobId}`;
+  return { headSha, prNumber: 6085,
+    row: { name: 'merge-gate', id: jobId, status: 'completed', conclusion: 'failure',
+      app: { slug: 'github-actions' }, details_url: detailsUrl },
+    ciEntry: { name: 'merge-gate', conclusion: 'failure', detailsUrl },
+    job: { name: 'merge-gate', status: 'completed', conclusion: 'failure', head_sha: headSha, run_id: runId,
+      steps: [{ name: 'Install', status: 'completed', conclusion: 'success' },
+        { name: "Evaluate the drain's merge gates", status: 'completed', conclusion: 'failure' }] },
+    run: { id: runId, path: '.github/workflows/merge-gate.yml', event: 'pull_request_target', head_sha: headSha },
+    verdict: { num: 6085, head_sha: headSha, ok: false,
+      results: [{ id: 'red-main-freeze', status: 'hold', reason: 'main is RED (freeze: main CI red since bb1a87709)' }] } };
+}
+const freezeNegatives = [
+  ['a conclusion cancelled', e => { e.row.conclusion = 'cancelled'; }],
+  ['a conclusion uppercase', e => { e.row.conclusion = 'FAILURE'; }],
+  ['a app other', e => { e.row.app.slug = 'other'; }],
+  ['a app missing', e => { delete e.row.app; }],
+  ['a details_url missing', e => { delete e.row.details_url; }],
+  ...['no-job', '0', '-1', 'abc', '9007199254740992'].map(id => [`a job id ${id}`, e => {
+    e.row.details_url = `https://github.com/fixture/repo/actions/runs/45086083740/${id === 'no-job' ? '' : `job/${id}`}`;
+  }]),
+  ['a row id differs', e => { e.row.id++; }],
+  ['a ciFailures detailsUrl differs', e => { e.ciEntry.detailsUrl += '/other'; }],
+  ['b name other', e => { e.job.name = 'other'; }],
+  ['b name missing', e => { delete e.job.name; }],
+  ['b status in_progress', e => { e.job.status = 'in_progress'; }],
+  ...['success', 'cancelled'].map(c => [`b conclusion ${c}`, e => { e.job.conclusion = c; }]),
+  ['b head differs', e => { e.job.head_sha = 'c'.repeat(40); }],
+  ['b head malformed', e => { e.job.head_sha = 'z'.repeat(40); }],
+  ['b head missing', e => { delete e.job.head_sha; }],
+  ['b run_id differs', e => { e.job.run_id++; }],
+  ['b run_id missing', e => { delete e.job.run_id; }],
+  ['b steps missing', e => { delete e.job.steps; }],
+  ['b steps empty', e => { e.job.steps = []; }],
+  ['b step incomplete', e => { e.job.steps[0].status = 'in_progress'; }],
+  ['b step conclusion unknown', e => { e.job.steps[0].conclusion = 'neutral'; }],
+  ['b zero failed steps', e => { e.job.steps[1].conclusion = 'success'; }],
+  ['b two failed steps', e => { e.job.steps[0].conclusion = 'failure'; }],
+  ['b failed Install', e => { e.job.steps[1].name = 'Install'; }],
+  ['b duplicate evaluator', e => { e.job.steps[0].name = e.job.steps[1].name; }],
+  ['c run error', e => { e.run = { error: 'offline' }; }],
+  ['c run id differs', e => { e.run.id++; }],
+  ['c path other', e => { e.run.path = '.github/workflows/forged.yml'; }],
+  ['c path missing', e => { delete e.run.path; }],
+  ...['pull_request', 'merge_group'].map(event => [`c event ${event}`, e => { e.run.event = event; }]),
+  ['c head differs', e => { e.run.head_sha = 'c'.repeat(40); }],
+  ['c head malformed', e => { e.run.head_sha = 'z'.repeat(40); }],
+  ['d verdict error', e => { e.verdict = { error: 'offline' }; }],
+  ['d verdict null', e => { e.verdict = null; }],
+  ['d num differs', e => { e.verdict.num++; }],
+  ['d head differs', e => { e.verdict.head_sha = 'c'.repeat(40); }],
+  ['d head malformed', e => { e.verdict.head_sha = 'z'.repeat(40); }],
+  ['d ok true', e => { e.verdict.ok = true; }],
+  ['d ok missing', e => { delete e.verdict.ok; }],
+  ['d workflowEditProtection true', e => { e.verdict.workflowEditProtection = true; }],
+  ['d results missing', e => { delete e.verdict.results; }],
+  ['d results empty', e => { e.verdict.results = []; }],
+  ['d null result', e => { e.verdict.results.push(null); }],
+  ['d unknown status', e => { e.verdict.results.push({ id: 'codeql', status: 'unknown' }); }],
+  ['d unknown gate id', e => { e.verdict.results.push({ id: 'unknown', status: 'pass' }); }],
+  ['d no blocking row', e => { e.verdict.results[0].status = 'pass'; }],
+  ['d freeze plus test-gaming', e => { e.verdict.results.push({ id: 'test-gaming', status: 'hold', reason: 'suspected' }); }],
+  ['d freeze plus red-team pending', e => { e.verdict.results.push({ id: 'red-team', status: 'hold', reason: 'red-team check run in progress or incomplete' }); }],
+  ['d fail-closed freeze', e => { e.verdict.results[0].status = 'fail-closed'; }],
+  ['d reason mismatch', e => { e.verdict.results[0].reason = 'no freeze'; }],
+  ['b null step', e => { e.job.steps.push(null); }],
+  ['c run null', e => { e.run = null; }],
+];
+
+describe('freezeOnlyMergeGateHold', () => {
+  it('excuses only a proven freeze hold without rewriting evidence', () => {
+    const e = freezeEvidence(), before = structuredClone(e);
+    expect(holdClass.freezeOnlyMergeGateHold(e)).toEqual({ excused: true, jobId: 137436063022, runId: 45086083740 });
+    expect(e).toEqual(before);
+  });
+  it('accepts case-insensitive 40-hex heads', () => {
+    const e = freezeEvidence();
+    for (const doc of [e.job, e.run, e.verdict]) doc.head_sha = e.headSha.toUpperCase();
+    expect(holdClass.freezeOnlyMergeGateHold(e).excused).toBe(true);
+  });
+  it.each(freezeNegatives)('keeps merge-gate: %s', (name, mutate) => {
+    const e = freezeEvidence(); mutate(e);
+    expect(holdClass.freezeOnlyMergeGateHold(e)).toEqual({ excused: false, why: name[0] });
+  });
+  it.each(['freeze', 'test-gaming', 'missing footer'])('synthetic ANSI log through the real verdict reader: %s', mode => {
+    const e = freezeEvidence(), calls = [], cache = new Map(), repo = 'fixture/repo';
+    const heldId = mode === 'test-gaming' ? 'test-gaming' : 'red-main-freeze';
+    const log = [`#${e.prNumber}: HOLD`, ...GATE_IDS.map(id => id === heldId
+      ? `\u001b[31m  hold ${id} ${id === 'red-main-freeze' ? e.verdict.results[0].reason : 'test-gaming suspected'}\u001b[0m`
+      : `  pass ${id} fixture`), ...(mode === 'missing footer' ? [] : ['merge-gate: HOLD — held'])].join('\n');
+    const runGh = (args, options) => {
+      calls.push(args);
+      expect(options.timeout).toBe(30_000);
+      expect(options.maxBuffer).toBeGreaterThan(0);
+      if (args.includes(`repos/${repo}/actions/jobs/${e.row.id}/logs`)) {
+        expect(args).toContain('--allow-escape-sequences'); return log;
+      }
+      expect(args).toEqual(['api', `repos/${repo}/actions/jobs/${e.row.id}`]);
+      return JSON.stringify(e.job);
+    };
+    e.verdict = readMergeGateVerdict({ repo, jobId: e.row.id, prNumber: e.prNumber, cache, runGh });
+    e.job = cache.get(`${repo}/${e.row.id}`).job;
+    expect(calls).toHaveLength(2);
+    expect(holdClass.freezeOnlyMergeGateHold(e).excused).toBe(mode === 'freeze');
+    if (mode === 'missing footer') expect(e.verdict.error).toMatch(/missing/);
+  });
+});
+describe('readMergeGateRun', () => {
+  it('reads the immutable run with bounded, throttled gh IO', () => {
+    const runGh = vi.fn(() => JSON.stringify(freezeEvidence().run));
+    expect(holdClass.readMergeGateRun({ repo: 'fixture/repo', runId: 45086083740, runGh })).toEqual(freezeEvidence().run);
+    expect(runGh).toHaveBeenCalledWith(['api', 'repos/fixture/repo/actions/runs/45086083740'], expect.objectContaining({
+      encoding: 'utf8', timeout: 30_000, maxBuffer: expect.any(Number), throttle: { op: 'merge-gate-run', repo: 'fixture/repo' } }));
+  });
+  it.each(['unparseable JSON', 'throw', 'null', 'array', 'string'])('returns an error for %s', mode => {
+    const runGh = () => { if (mode === 'throw') throw new Error('offline');
+      return ({ 'unparseable JSON': '{', null: 'null', array: '[]', string: '"run"' })[mode]; };
+    expect(holdClass.readMergeGateRun({ repo: 'fixture/repo', runId: 45086083740, runGh }).error).toBeTruthy();
+  });
+});

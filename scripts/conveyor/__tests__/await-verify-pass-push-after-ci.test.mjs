@@ -1,4 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as holdClass from '../../lib/merge-gate-hold-class.mjs';
 import { runAwaitVerifyPass, defaultAwaitVerifyIo } from '../await-verify-pass.mjs';
 import { main as markAwaitVerify } from '../await-verify.mjs';
 import ciBreak from '../soak/breaks/claude-fix-push-after-ci.mjs';
@@ -366,5 +370,233 @@ describe('Claude verify harness honors fix.pushAfterCi', () => {
 
   it('replays the supported Claude path as a daemon soak break', async () => {
     expect(ciBreak.judge(await ciBreak.run())).toEqual([]);
+  });
+});
+
+
+
+// Synthetic evidence: each test owns its objects and all readers are injected.
+function freezeEvidence() {
+  const headSha = 'b'.repeat(40), jobId = 137436063022, runId = 45086083740;
+  const detailsUrl = `https://github.com/fixture/repo/actions/runs/${runId}/job/${jobId}`;
+  return { headSha, prNumber: 6085,
+    row: { name: 'merge-gate', id: jobId, status: 'completed', conclusion: 'failure',
+      app: { slug: 'github-actions' }, details_url: detailsUrl },
+    ciEntry: { name: 'merge-gate', conclusion: 'failure', detailsUrl },
+    job: { name: 'merge-gate', status: 'completed', conclusion: 'failure', head_sha: headSha, run_id: runId,
+      steps: [{ name: 'Install', status: 'completed', conclusion: 'success' },
+        { name: "Evaluate the drain's merge gates", status: 'completed', conclusion: 'failure' }] },
+    run: { id: runId, path: '.github/workflows/merge-gate.yml', event: 'pull_request_target', head_sha: headSha },
+    verdict: { num: 6085, head_sha: headSha, ok: false,
+      results: [{ id: 'red-main-freeze', status: 'hold', reason: 'main is RED (freeze: main CI red since bb1a87709)' }] } };
+}
+const freezeNegatives = [
+  ['a conclusion cancelled', e => { e.row.conclusion = 'cancelled'; }],
+  ['a conclusion uppercase', e => { e.row.conclusion = 'FAILURE'; }],
+  ['a app other', e => { e.row.app.slug = 'other'; }],
+  ['a app missing', e => { delete e.row.app; }],
+  ['a details_url missing', e => { delete e.row.details_url; }],
+  ...['no-job', '0', '-1', 'abc', '9007199254740992'].map(id => [`a job id ${id}`, e => {
+    e.row.details_url = `https://github.com/fixture/repo/actions/runs/45086083740/${id === 'no-job' ? '' : `job/${id}`}`;
+  }]),
+  ['a row id differs', e => { e.row.id++; }],
+  ['a ciFailures detailsUrl differs', e => { e.ciEntry.detailsUrl += '/other'; }],
+  ['b name other', e => { e.job.name = 'other'; }],
+  ['b name missing', e => { delete e.job.name; }],
+  ['b status in_progress', e => { e.job.status = 'in_progress'; }],
+  ...['success', 'cancelled'].map(c => [`b conclusion ${c}`, e => { e.job.conclusion = c; }]),
+  ['b head differs', e => { e.job.head_sha = 'c'.repeat(40); }],
+  ['b head malformed', e => { e.job.head_sha = 'z'.repeat(40); }],
+  ['b head missing', e => { delete e.job.head_sha; }],
+  ['b run_id differs', e => { e.job.run_id++; }],
+  ['b run_id missing', e => { delete e.job.run_id; }],
+  ['b steps missing', e => { delete e.job.steps; }],
+  ['b steps empty', e => { e.job.steps = []; }],
+  ['b step incomplete', e => { e.job.steps[0].status = 'in_progress'; }],
+  ['b step conclusion unknown', e => { e.job.steps[0].conclusion = 'neutral'; }],
+  ['b zero failed steps', e => { e.job.steps[1].conclusion = 'success'; }],
+  ['b two failed steps', e => { e.job.steps[0].conclusion = 'failure'; }],
+  ['b failed Install', e => { e.job.steps[1].name = 'Install'; }],
+  ['b duplicate evaluator', e => { e.job.steps[0].name = e.job.steps[1].name; }],
+  ['c run error', e => { e.run = { error: 'offline' }; }],
+  ['c run id differs', e => { e.run.id++; }],
+  ['c path other', e => { e.run.path = '.github/workflows/forged.yml'; }],
+  ['c path missing', e => { delete e.run.path; }],
+  ...['pull_request', 'merge_group'].map(event => [`c event ${event}`, e => { e.run.event = event; }]),
+  ['c head differs', e => { e.run.head_sha = 'c'.repeat(40); }],
+  ['c head malformed', e => { e.run.head_sha = 'z'.repeat(40); }],
+  ['d verdict error', e => { e.verdict = { error: 'offline' }; }],
+  ['d verdict null', e => { e.verdict = null; }],
+  ['d num differs', e => { e.verdict.num++; }],
+  ['d head differs', e => { e.verdict.head_sha = 'c'.repeat(40); }],
+  ['d head malformed', e => { e.verdict.head_sha = 'z'.repeat(40); }],
+  ['d ok true', e => { e.verdict.ok = true; }],
+  ['d ok missing', e => { delete e.verdict.ok; }],
+  ['d workflowEditProtection true', e => { e.verdict.workflowEditProtection = true; }],
+  ['d results missing', e => { delete e.verdict.results; }],
+  ['d results empty', e => { e.verdict.results = []; }],
+  ['d null result', e => { e.verdict.results.push(null); }],
+  ['d unknown status', e => { e.verdict.results.push({ id: 'codeql', status: 'unknown' }); }],
+  ['d unknown gate id', e => { e.verdict.results.push({ id: 'unknown', status: 'pass' }); }],
+  ['d no blocking row', e => { e.verdict.results[0].status = 'pass'; }],
+  ['d freeze plus test-gaming', e => { e.verdict.results.push({ id: 'test-gaming', status: 'hold', reason: 'suspected' }); }],
+  ['d freeze plus red-team pending', e => { e.verdict.results.push({ id: 'red-team', status: 'hold', reason: 'red-team check run in progress or incomplete' }); }],
+  ['d fail-closed freeze', e => { e.verdict.results[0].status = 'fail-closed'; }],
+  ['d reason mismatch', e => { e.verdict.results[0].reason = 'no freeze'; }],
+  ['b null step', e => { e.job.steps.push(null); }],
+  ['c run null', e => { e.run = null; }],
+];
+
+describe.each([true, false])('freeze-only previous-head handoff (pushBeforeGate=%s)', early => {
+  let fixtureRoot;
+  beforeEach(() => { fixtureRoot = mkdtempSync(join(tmpdir(), 'freeze-handoff-')); });
+  afterEach(() => { rmSync(fixtureRoot, { recursive: true, force: true }); });
+  function setup({ enabled = true } = {}) {
+    const h = harness({ early, enabled }), evidence = freezeEvidence(), calls = { verdict: 0, run: 0, logical: [] }, writes = [];
+    h.io.writeRecord({ ...h.record(), repo: 'fixture/repo', lane: fixtureRoot, ref: 'lane/fixture-freeze' });
+    h.state.status = early ? 'running' : 'green';
+    h.state.required = ['merge-gate'];
+    h.state.checks = Object.assign([evidence.row], { rowsComplete: true, rowsHead: PREVIOUS });
+    const write = h.io.writeRecord;
+    h.io.writeRecord = next => { writes.push(structuredClone(next)); return write(next); };
+    h.io.readMergeGateVerdict = ({ repo, jobId, prNumber, cache }) => {
+      calls.verdict++;
+      expect({ repo, jobId, prNumber }).toEqual({ repo: 'fixture/repo', jobId: evidence.row.id, prNumber: 6085 });
+      expect(cache.size).toBe(0);
+      cache.set(`${repo}/${jobId}`, { job: evidence.job });
+      calls.logical.push('job', 'log');
+      return evidence.verdict;
+    };
+    h.io.readMergeGateRun = () => { calls.run++; calls.logical.push('run'); return evidence.run; };
+    const tick = (elapsed = 0) => h.tick(elapsed, { retryPolicy: { value: {} }, ttlMs: 24 * 60 * 60_000, resumedUnclearable: new Set() });
+    const ready = () => (h.record() ?? h.state.cleared.at(-1))?.previousCi?.ready;
+    return { ...h, evidence, calls, writes, tick, ready };
+  }
+  const handoff = h => {
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.record().pendingResume.kind).toBe('previous-ci');
+    expect(h.ready().ciFailures).toEqual([{ name: 'merge-gate', conclusion: h.evidence.row.conclusion,
+      detailsUrl: h.evidence.row.details_url ?? null }]);
+  };
+
+  it('freeze-only previous-head merge-gate is excused and the push proceeds', async () => {
+    const h = setup(), checks = structuredClone(h.state.checks);
+    const out = await h.tick();
+    expect(h.state.pushes).toHaveLength(1);
+    expect(h.state.resumes.some(r => r.prompt.includes('previous PR head'))).toBe(false);
+    expect(h.ready().ciFailures).toEqual([]);
+    expect(h.ready().excused).toEqual([{ name: 'merge-gate', kind: 'red-main-freeze', jobId: 137436063022,
+      runId: 45086083740, headSha: PREVIOUS }]);
+    expect(out.rows).toContainEqual(expect.objectContaining({ action: 'push-ci-gate',
+      reason: 'ci-complete; excused: red-main-freeze (merge-gate job 137436063022)' }));
+    expect(h.calls.logical).toEqual(['job', 'log', 'run']);
+    expect(h.state.checks).toEqual(checks);
+  });
+  it.each(freezeNegatives)('keeps merge-gate: %s', async (name, mutate) => {
+    const h = setup();
+    if (name === 'a ciFailures detailsUrl differs') {
+      // The check row changes while reading evidence, after fixPushGate captured the original URL.
+      const reader = h.io.readMergeGateVerdict;
+      h.io.readMergeGateVerdict = args => { const v = reader(args); h.evidence.row.details_url += '/other'; return v; };
+    } else mutate(h.evidence);
+    await h.tick();
+    if (name === 'a ciFailures detailsUrl differs') h.evidence.row.details_url = h.evidence.row.details_url.replace('/other', '');
+    handoff(h);
+    expect(h.ready().excused).toBeUndefined();
+  });
+  it.each(['incomplete', 'wrong head', 'missing head'])('keeps merge-gate: a rows %s', async mode => {
+    const h = setup();
+    if (mode === 'incomplete') h.state.checks.rowsComplete = false;
+    if (mode === 'wrong head') h.state.checks.rowsHead = SHA;
+    if (mode === 'missing head') delete h.state.checks.rowsHead;
+    await h.tick(); handoff(h);
+  });
+  it.each(['readMergeGateVerdict', 'readMergeGateRun'])('keeps merge-gate: missing %s', async key => {
+    const h = setup(); delete h.io[key]; await h.tick(); handoff(h);
+  });
+  it.each(['readMergeGateVerdict', 'readMergeGateRun'])('keeps merge-gate: throwing %s', async key => {
+    const h = setup(); h.io[key] = () => { throw new Error('offline'); }; await h.tick(); handoff(h);
+  });
+  it('keeps merge-gate: c run JSON unparseable', async () => {
+    const h = setup();
+    h.io.readMergeGateRun = args => holdClass.readMergeGateRun({ ...args, runGh: () => '{' });
+    await h.tick(); handoff(h);
+  });
+  it('freeze-only merge-gate plus failed test hands off only test', async () => {
+    const h = setup(), test = { name: 'test', status: 'completed', conclusion: 'failure', details_url: 'https://example.test/test' };
+    h.state.checks.push(test); h.state.required.push('test');
+    await h.tick();
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.record().pendingResume.kind).toBe('previous-ci');
+    expect(h.ready().ciFailures).toEqual([{ name: 'test', conclusion: 'failure', detailsUrl: test.details_url }]);
+    expect(h.state.resumes[0].prompt).toContain('"name":"test"');
+    expect(h.state.resumes[0].prompt).not.toContain('merge-gate');
+    expect(h.ready().excused[0].name).toBe('merge-gate');
+  });
+  it('a verdict read error persists the unexcused decision and never retries', async () => {
+    const h = setup(); h.evidence.verdict = { error: 'offline' };
+    await h.tick(); handoff(h);
+    const counts = structuredClone(h.calls);
+    await h.tick(30_000); handoff(h);
+    expect(h.calls).toEqual(counts);
+    expect(h.ready().reason).toBe('ci-complete');
+  });
+  it('a failed write of the filtered ready pushes nothing and re-evaluates', async () => {
+    const h = setup(), write = h.io.writeRecord;
+    h.io.writeRecord = next => next.previousCi?.ready ? { ok: false } : write(next);
+    const out = await h.tick();
+    expect(JSON.stringify(out.rows)).toContain('persist-failed');
+    expect(h.state.pushes).toHaveLength(0);
+    expect(h.record().previousCi.ready).toBeUndefined();
+    expect(h.calls.logical).toEqual(['job', 'log', 'run']);
+    expect(h.writes.filter(w => w.previousCi?.headSha)).toHaveLength(1);
+    h.io.writeRecord = write;
+    await h.tick(30_000);
+    expect(h.calls).toMatchObject({ verdict: 2, run: 2 });
+    expect(h.calls.logical).toHaveLength(6);
+    expect(h.state.pushes).toHaveLength(1);
+  });
+  it('an excused ready is reused across another tick and same-session re-mark', async () => {
+    const h = setup(), push = h.io.push;
+    h.io.push = () => ({ ok: false, transient: true, reason: 'offline' });
+    await h.tick();
+    expect(h.ready().ciFailures).toEqual([]);
+    const counts = structuredClone(h.calls);
+    await h.tick(30_000);
+    expect(h.calls).toEqual(counts);
+    expect(h.remark()).toBe(0);
+    h.io.push = push;
+    await h.tick(60_000);
+    expect(h.calls).toEqual(counts);
+    expect(h.state.pushes).toHaveLength(1);
+  });
+  it('a pre-existing ready naming merge-gate is not re-classified', async () => {
+    const h = setup();
+    h.io.writeRecord({ ...h.record(), previousCi: { firstHeldAt: T0, headSha: PREVIOUS,
+      ready: { action: 'push', reason: 'ci-complete', ciFailures: [h.evidence.ciEntry] } } });
+    await h.tick(); handoff(h);
+    expect(h.calls).toEqual({ verdict: 0, run: 0, logical: [] });
+  });
+  it.each(['head', 'red'])('lane change during evidence reads blocks the push: %s', async change => {
+    const h = setup(), reader = h.io.readMergeGateVerdict;
+    h.io.readMergeGateVerdict = args => {
+      const v = reader(args);
+      if (change === 'head') h.state.sha = 'd'.repeat(40); else h.state.status = 'red';
+      return v;
+    };
+    await h.tick();
+    expect(h.state.pushes).toHaveLength(0);
+    if (change === 'red') expect(h.state.resumes[0].prompt).toContain('RED');
+  });
+  it.each(['no merge-gate', 'off', 'newer success', 'newer pending', 'already remote', 'bound'])('makes zero verdict reads: %s', async mode => {
+    const h = setup({ enabled: mode !== 'off' });
+    if (mode === 'no merge-gate') { h.state.required = ['test']; h.state.checks = [{ name: 'test', status: 'completed', conclusion: 'success' }]; }
+    if (mode.startsWith('newer')) h.state.checks.push({ ...h.evidence.row, id: h.evidence.row.id + 1,
+      status: mode === 'newer pending' ? 'in_progress' : 'completed', conclusion: mode === 'newer pending' ? null : 'success' });
+    if (mode === 'already remote') h.state.head = SHA;
+    if (mode === 'bound') h.io.writeRecord({ ...h.record(), previousCi: { firstHeldAt: T0 - 120_000 } });
+    await h.tick();
+    expect(h.calls).toEqual({ verdict: 0, run: 0, logical: [] });
+    expect(h.state.pushes).toHaveLength(mode === 'newer pending' ? 0 : 1);
   });
 });
