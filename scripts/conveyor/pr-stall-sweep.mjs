@@ -11,6 +11,7 @@
  *   `pass`, `would-do`, `would-skip`, `operator`, `intent`, `did`, `error`, and identity-bound `operator-reset`.
  */
 import fs, { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { own, asText, optText, isoDate, denseArray, plainCopy, label, errText } from '../lib/strict-read.mjs';
 import { runGhSync } from '../lib/gh-throttle.mjs';
 import { homedir, hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -30,68 +31,108 @@ import { classifyStall, JUDGED_STATES, CLASSIFY_DEFAULTS, CLASSIFY_VALID } from 
 import { resolveStallSweepSettings, STALL_SWEEP_DIR_ENV } from './pr-stall-settings.mjs';
 export { resolveStallSweepSettings, STALL_SWEEP_MODES, STALL_SWEEP_MODE_ENV, STALL_SWEEP_DIR_ENV, STALL_SWEEP_DEFAULTS } from './pr-stall-settings.mjs';
 const STALE_RUN_MS = 120 * 60_000;
-const msg = (e) => String(e?.message ?? e).split('\n')[0].slice(0, 200);
-
-/** Stall-sweep diagnostic invariant: each fetched unreadable PR contributes exactly one named error
- * listing every failing field (missing/invalid). It still makes the whole pass incomplete: empty plan,
- * operator records suppressed. Classifier-error readFailed paths remain separate and add no new errors.
- * Diagnostic acceptance matches the historical readable predicate, including Date.parse coercion and sparse arrays.
- */
+const msg = errText;
 const objectRow = p => p !== null && typeof p === 'object' && !Array.isArray(p);
-const safeText = value => { try { return String(value).slice(0, 40); } catch { return '?'; } };
-const finiteDate = value => { try { return Number.isFinite(Date.parse(value)); } catch { return false; } };
-export function describeUnreadablePr(p) {
+const positive = v => Number.isSafeInteger(v) && v > 0;
+const text = (v, max = 262_144, empty = true) => asText(v, { max, empty }).ok;
+const shaValid = v => typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v);
+
+/** Only copied JSON-domain data enters field validation or downstream assessment. */
+function describeCopiedPr(p) {
   const failures = new Map();
   const check = (field, value, valid) => {
     if (!valid && !failures.has(field)) failures.set(field, value == null ? 'missing' : 'invalid');
   };
-  check('repo', p?.repo, typeof p?.repo === 'string');
-  check('number', p?.number, Number.isSafeInteger(p?.number) && p.number > 0);
-  check('headRefOid', p?.headRefOid, typeof p?.headRefOid === 'string' && /^[0-9a-f]{40}$/i.test(p.headRefOid));
-  for (const field of ['updatedAt', 'createdAt', 'headCommittedAt']) check(field, p?.[field], finiteDate(p?.[field]));
-  check('body', p?.body, typeof p?.body === 'string');
-  check('isDraft', p?.isDraft, typeof p?.isDraft === 'boolean');
-  check('statusCheckRollup', p?.statusCheckRollup, Array.isArray(p?.statusCheckRollup));
-  if (Array.isArray(p?.statusCheckRollup)) p.statusCheckRollup.forEach((c, i) => {
-    const field = `statusCheckRollup[${i}]`;
-    check(field, c?.name ?? c?.context, typeof (c?.name ?? c?.context) === 'string');
-    const states = [c?.status, c?.conclusion, c?.state];
-    check(field, states.find(v => v != null), states.some(v => typeof v === 'string' && v));
-    if (String(c?.status).toUpperCase() === 'COMPLETED') check(`${field}.conclusion`, c?.conclusion, typeof c?.conclusion === 'string');
+  check('repo', p.repo, text(p.repo, 256, false));
+  check('number', p.number, positive(p.number));
+  check('headRefOid', p.headRefOid, shaValid(p.headRefOid));
+  for (const field of ['updatedAt', 'createdAt', 'headCommittedAt']) check(field, p[field], isoDate(p[field]).ok);
+  check('body', p.body, text(p.body));
+  check('isDraft', p.isDraft, typeof p.isDraft === 'boolean');
+  check('state', p.state, text(p.state, 256, false));
+  for (const field of ['title', 'url']) if (Object.hasOwn(p, field)) check(field, p[field], text(p[field]));
+  if (Object.hasOwn(p, 'headSha')) check('headSha', p.headSha, shaValid(p.headSha));
+  const entries = (field, validate) => {
+    const a = denseArray(p[field]); check(field, p[field], a.ok);
+    if (a.ok) for (let i = 0; i < a.value.length; i++) validate(a.value[i], `${field}[${i}]`);
+  };
+  entries('statusCheckRollup', (c, field) => {
+    if (!objectRow(c)) { check(field, c, false); return; }
+    const name = c.name ?? c.context;
+    check(field, name, text(name, 256));
+    const states = [c.status, c.conclusion, c.state];
+    const valid = states.every(v => optText(v, { max: 256 }).ok) && states.some(v => typeof v === 'string' && v !== '');
+    check(field, states.find(v => v != null), valid);
+    if (typeof c.status === 'string' && c.status.toUpperCase() === 'COMPLETED') check(`${field}.conclusion`, c.conclusion, text(c.conclusion, 256));
+    for (const key of ['completedAt', 'createdAt', 'startedAt']) if (c[key] != null) check(`${field}.${key}`, c[key], isoDate(c[key]).ok);
   });
-  check('labels', p?.labels, Array.isArray(p?.labels));
-  if (Array.isArray(p?.labels)) p.labels.forEach((l, i) => {
-    const value = typeof l === 'string' ? l : l?.name;
-    check(`labels[${i}]`, objectRow(l) ? value : l, typeof value === 'string');
+  entries('labels', (l, field) => {
+    const value = typeof l === 'string' ? l : objectRow(l) ? l.name : undefined;
+    check(field, objectRow(l) ? value : l, text(value));
   });
-  check('labelEvents', p?.labelEvents, Array.isArray(p?.labelEvents));
-  if (Array.isArray(p?.labelEvents)) p.labelEvents.forEach((e, i) => {
-    const field = `labelEvents[${i}]`;
-    if (e == null) { check(field, e, false); return; }
-    check(`${field}.label`, e.label, typeof e.label === 'string');
-    check(`${field}.at`, e.at, finiteDate(e.at));
+  entries('labelEvents', (e, field) => {
+    if (!objectRow(e)) { check(field, e, false); return; }
+    check(`${field}.label`, e.label, text(e.label)); check(`${field}.at`, e.at, isoDate(e.at).ok);
   });
-  check('comments', p?.comments, Array.isArray(p?.comments));
-  if (Array.isArray(p?.comments)) p.comments.forEach((c, i) => {
-    const field = `comments[${i}]`;
-    if (c == null) { check(field, c, false); return; }
-    check(`${field}.author.login`, c.author?.login, typeof c.author?.login === 'string');
-    check(`${field}.body`, c.body, typeof c.body === 'string');
-    check(`${field}.createdAt`, c.createdAt, finiteDate(c.createdAt));
+  entries('comments', (c, field) => {
+    if (!objectRow(c)) { check(field, c, false); return; }
+    const login = objectRow(c.author) ? c.author.login : undefined;
+    check(`${field}.author.login`, login, text(login));
+    check(`${field}.body`, c.body, text(c.body)); check(`${field}.createdAt`, c.createdAt, isoDate(c.createdAt).ok);
+    for (const key of ['id', 'databaseId']) if (Object.hasOwn(c, key)) check(`${field}.${key}`, c[key], typeof c[key] === 'string' || Number.isSafeInteger(c[key]));
+    if (Object.hasOwn(c, 'url')) check(`${field}.url`, c.url, text(c.url));
+    if (Object.hasOwn(c, 'user')) check(`${field}.user`, c.user, c.user === null || objectRow(c.user) && text(c.user.login, 256, false));
   });
   return [...failures].map(([field, reason]) => ({ field, reason }));
 }
-const readable = p => describeUnreadablePr(p).length === 0;
+export function describeUnreadablePr(raw) {
+  const copy = plainCopy(raw);
+  if (!copy.ok) return [{ field: '$', reason: copy.reason }];
+  return objectRow(copy.value) ? describeCopiedPr(copy.value) : [{ field: '$', reason: 'not an object' }];
+}
 
-/** Validate before any assessment or map dereferences a row. Returned bad snapshots never reach a writer. */
-export function validateSweepShape(raw) {
-  if (!objectRow(raw) || !Array.isArray(raw.unreadable)) return { fatal: true, rows: [], errors: [] };
+/** Read every consumed envelope field once, before assessment. Failures never reach a gate. */
+export function readSweepSnapshot(raw) {
+  const fatal = reason => ({ fatal: `snapshot unreadable (${reason})`, rows: [], errors: [] });
+  const env = Object.create(null);
+  for (const field of ['now', 'repos', 'liveJobs', 'drainSkips', 'unreadable', 'stalledAfterMinutes', 'stalledAfterSource', 'holdOptions', 'standDownLapse']) {
+    const r = own(raw, field);
+    if (!r.ok) return fatal(`${field}: ${r.reason}`);
+    if (r.value === undefined) continue;
+    const copied = plainCopy(r.value);
+    if (!copied.ok) return fatal(`${field}: ${copied.reason}`);
+    env[field] = copied.value;
+  }
+  if (!objectRow(raw)) return fatal('not an object');
+  if (typeof env.now !== 'number' || !Number.isFinite(env.now) || !Number.isFinite(new Date(env.now).getTime())) return fatal('now: invalid');
+  for (const field of ['repos', 'liveJobs', 'drainSkips', 'unreadable']) {
+    if (!Object.hasOwn(env, field)) env[field] = [];
+    const a = denseArray(env[field]); if (!a.ok) return fatal(`${field}: ${a.reason}`);
+  }
+  if (!env.repos.every(v => text(v, 256, false))) return fatal('repos: invalid');
+  if (!env.unreadable.every(v => text(v, 200, false))) return fatal('unreadable: invalid');
+  if (!env.liveJobs.every(j => objectRow(j) && text(j.kind, 256, false) && text(j.source, 256, false)
+    && positive(j.pr) && Object.hasOwn(j, 'repo') && (j.repo === null || text(j.repo, 256, false))
+    && (!Object.hasOwn(j, 'startedAt') || typeof j.startedAt === 'number' && Number.isFinite(j.startedAt)))) return fatal('liveJobs: invalid');
+  if (!env.drainSkips.every(j => objectRow(j) && positive(j.num) && Object.hasOwn(j, 'repo')
+    && (j.repo === null || text(j.repo, 256, false)) && text(j.kind, 256, false) && text(j.reason))) return fatal('drainSkips: invalid');
+  if (Object.hasOwn(env, 'stalledAfterMinutes') && (typeof env.stalledAfterMinutes !== 'number'
+    || !Number.isFinite(env.stalledAfterMinutes) || env.stalledAfterMinutes <= 0)) return fatal('stalledAfterMinutes: invalid');
+  if (Object.hasOwn(env, 'stalledAfterSource') && !text(env.stalledAfterSource, 256, false)) return fatal('stalledAfterSource: invalid');
+  const prs = own(raw, 'prs');
+  const list = prs.ok ? denseArray(prs.value) : prs;
   const rows = [], errors = [];
-  if (!Array.isArray(raw.prs)) errors.push('sweep: pr list unreadable');
-  else raw.prs.forEach((p, index) => {
-    if (objectRow(p)) rows.push(p); else errors.push(`sweep row ${index}: not an object`);
-  });
-  return { fatal: false, rows, errors };
+  if (!list.ok) errors.push(`sweep: pr list unreadable (${list.reason})`);
+  else for (let i = 0; i < list.value.length; i++) {
+    const copy = plainCopy(list.value[i]);
+    if (!copy.ok) { errors.push(`sweep row ${i}: ${copy.reason}`); continue; }
+    const p = copy.value;
+    if (!objectRow(p)) { errors.push(`sweep row ${i}: not an object`); continue; }
+    const issues = describeCopiedPr(p);
+    if (issues.length) errors.push(`sweep ${label(p.repo)}#${label(p.number)}: unreadable PR evidence (${issues.map(({ field, reason }) => `${field}: ${reason}`).join('; ')})`);
+    else rows.push(p);
+  }
+  return { fatal: null, env, rows, errors };
 }
 
 /** Only ESRCH proves absence; unexpected probe failures leave ownership unknown. */
@@ -294,23 +335,17 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
   const failed = (e, context = 'audit log') => {
     // Preflight failures must not write outside the lock or retry an unwritable audit.
     base.errors.push(`${context}: ${msg(e)}`);
-    return { ...base, errorsTotal: base.errors.length, state: { lastRunAt: now }, items, act: [], held: [], incomplete: true, records: [] };
+    return { ...base, errors: base.errors.slice(0, 5), errorsTotal: base.errors.length, state: { lastRunAt: now }, items, act: [], held: [], incomplete: true, records: [] };
   };
   let raw;
   try { raw = await (read ?? createPrSweepReader({ run: strictGh(gh), readText: strictDrainText() }))({}); }
   catch (e) { return failed(e, 'sweep'); }
-  const shape = validateSweepShape(raw);
-  if (shape.fatal) return failed(new Error('snapshot unreadable'), 'sweep');
+  const shape = readSweepSnapshot(raw);
+  if (shape.fatal) return failed(new Error(shape.fatal), 'sweep');
   base.errors.push(...shape.errors);
   let readFailed = shape.errors.length > 0;
-  for (const p of shape.rows) {
-    const issues = describeUnreadablePr(p);
-    if (!issues.length) continue;
-    readFailed = true;
-    base.errors.push(`sweep ${safeText(p.repo)}#${safeText(p.number)}: unreadable PR evidence (${issues.map(({ field, reason }) => `${field}: ${reason}`).join('; ')})`);
-  }
-  // Decide readFailed BEFORE filtering: an empty filtered list is never proof of a complete read.
-  raw = { ...raw, prs: shape.rows.filter(readable) };
+  // Decide readFailed BEFORE filtering: an empty filtered list never proves completeness.
+  raw = { ...shape.env, prs: shape.rows };
   const report = assessPrSweep(raw);
   const prs = new Map(raw.prs.map((p) => [`${p.repo}#${p.number}`, p]));
   const files = readFiles ?? ghFiles(gh);
@@ -387,7 +422,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
       }
     }
     const context = { row, head, verdict, triggerMismatch, files: list, card: null, settings: classifierSettings(cfg) };
-    const metadata = { repo: row.repo, pr: row.number, head, prHead: `${row.repo}#${row.number}@${head.toLowerCase()}`, state: row.waitingOn, title: String(row.title ?? '').slice(0, 120), verdict: verdict?.verdict ?? null };
+    const metadata = { repo: row.repo, pr: row.number, head, prHead: `${row.repo}#${row.number}@${head.toLowerCase()}`, state: row.waitingOn, title: label(row.title ?? '', 120), verdict: verdict?.verdict ?? null };
     if (fileListFailure) {
       items.push({ ...metadata, lane: 'operator', action: 'ruling-needed', key: `${metadata.prHead}:file-list-over-cap`,
         reason: 'file-list-over-cap: complete file evidence unavailable; operator must inspect the full PR diff', fileList: fileListFailure });
@@ -433,7 +468,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
     if (c) items.push({ ...c, ...metadata });
   }
   if (!historyOk) {
-    for (const pr of raw.prs.filter(readable)) {
+    for (const pr of raw.prs) {
       const head = pr.headRefOid.toLowerCase(); const prHead = `${pr.repo}#${pr.number}@${head}`;
       const replaced = items.filter(i => i.lane === 'operator' && i.prHead === prHead);
       suppressed.push(...replaced);
@@ -563,6 +598,6 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
     }
   }
   for (const r of records.filter((x) => x.phase === 'would-do')) log(`pr-stall-sweep (${cfg.mode}) would ${r.action} ${r.prHead} [${r.lane}]: ${r.reason}`);
-  return { ...base, state: { lastRunAt: now }, items, act: plan.act, held: plan.held, incomplete, records };
+  return { ...base, errorsTotal: base.errors.length, state: { lastRunAt: now }, items, act: plan.act, held: plan.held, incomplete, records };
   }
 }

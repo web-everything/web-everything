@@ -636,7 +636,7 @@ describe('pending red-team watchdog in the shadow sweep', () => {
     const prs = [pendingPr({ updatedAt: pendingAt, createdAt: pendingAt })];
     const { gh } = fakeGh({ prs });
     const read = vi.fn(input => ({ ...reader(gh)(input),
-      liveJobs: [{ repo: REPO, pr: 11, kind: 'red-team' }] }));
+      liveJobs: [{ repo: REPO, pr: 11, kind: 'red-team', source: 'fixture' }] }));
     const { out, readRedTeamStatus, probe } = await sweep({ prs, read });
     expect(read).toHaveBeenCalledOnce();
     expect(assessPrSweep(read.mock.results[0].value).prs).toMatchObject([
@@ -1555,16 +1555,16 @@ describe('stall-sweep PR-readability diagnostics (classifier failures excluded)'
     ['structural-null-row-among-valid-rows', [valid(), null], 'sweep row 1: not an object'],
     ['structural-string-row', ['bad'], 'sweep row 0: not an object'],
     ['structural-array-row', [[]], 'sweep row 0: not an object'],
-    ['diag-pr-list-not-array', {}, 'sweep: pr list unreadable'], ['structural-prs-null', null, 'sweep: pr list unreadable'],
-    ['structural-prs-object', {}, 'sweep: pr list unreadable'],
+    ['diag-pr-list-not-array', {}, 'sweep: pr list unreadable (not an array (object))'], ['structural-prs-null', null, 'sweep: pr list unreadable (missing)'],
+    ['structural-prs-object', {}, 'sweep: pr list unreadable (not an array (object))'],
   ])('%s', async (_n, prs, error) => {
     const out = await run(snapshot(prs)); expect(out.errors).toContain(error); expect(pass(out).readFailed).toBe(true); closed(out);
   });
   it.each([
-    ['structural-raw-null', null], ['structural-raw-string', 'bad'], ['structural-raw-array', []],
-    ['structural-raw-unreadable-not-array', { ...snapshot([]), unreadable: {} }],
-  ])('%s', async (_n, raw) => {
-    const out = await run(raw); expect(out.errors).toEqual(['sweep: snapshot unreadable']); expect(out.errorsTotal).toBe(1);
+    ['structural-raw-null', null, 'now: missing'], ['structural-raw-string', 'bad', 'now: not an object (string)'], ['structural-raw-array', [], 'not an object'],
+    ['structural-raw-unreadable-not-array', { ...snapshot([]), unreadable: {} }, 'unreadable: not an array (object)'],
+  ])('%s', async (_n, raw, reason) => {
+    const out = await run(raw); expect(out.errors).toEqual([`sweep: snapshot unreadable (${reason})`]); expect(out.errorsTotal).toBe(1);
     expect(out.records).toEqual([]); closed(out);
   });
   it('failed-early-return-result-has-errors-total', async () => {
@@ -1576,7 +1576,7 @@ describe('stall-sweep PR-readability diagnostics (classifier failures excluded)'
   });
   it('diag-null-prototype-identity-no-throw', async () => {
     const out = await run(snapshot([{ ...valid(), repo: Object.create(null), number: Object.create(null) }]));
-    expect(out.errors[0]).toBe('sweep ?#?: unreadable PR evidence (repo: invalid; number: invalid)'); closed(out);
+    expect(out.errors[0]).toBe('sweep <not text (object)>#<not text (object)>: unreadable PR evidence (repo: invalid; number: invalid)'); closed(out);
   });
   it('readability-errors-capped-with-total', async () => {
     const out = await run(snapshot(Array.from({ length: 7 }, (_, i) => ({ ...valid(), number: i + 1, headCommittedAt: null }))));
@@ -1589,36 +1589,98 @@ describe('stall-sweep PR-readability diagnostics (classifier failures excluded)'
       const out = await run(snapshot([{ ...valid(), ...patch }])); expect(pass(out).readFailed).toBe(true); expect(pass(out).errors.length).toBeGreaterThan(0);
     }
   });
-  const oldReadable = (p) => !!p && typeof p.repo === 'string' && Number.isSafeInteger(p.number) && p.number > 0 && typeof p.headRefOid === 'string'
-    && /^[0-9a-f]{40}$/i.test(p.headRefOid) && Number.isFinite(Date.parse(p.updatedAt)) && Number.isFinite(Date.parse(p.createdAt)) && Number.isFinite(Date.parse(p.headCommittedAt)) && typeof p.body === 'string' && typeof p.isDraft === 'boolean'
-    // A check needs a name and a status or conclusion (CheckRun) / state (StatusContext), as pr-sweep-core reads them.
-    && Array.isArray(p.statusCheckRollup) && p.statusCheckRollup.every((c) => typeof (c?.name ?? c?.context) === 'string' && [c?.status, c?.conclusion, c?.state].some((x) => typeof x === 'string' && x) && (String(c?.status).toUpperCase() !== 'COMPLETED' || typeof c.conclusion === 'string'))
-    && Array.isArray(p.labels) && p.labels.every((l) => typeof (typeof l === 'string' ? l : l?.name) === 'string')
-    && Array.isArray(p.labelEvents) && p.labelEvents.every((e) => typeof e?.label === 'string' && Number.isFinite(Date.parse(e.at)))
-    // Each comment as the reader normalises it (a missing GitHub body becomes '' there, in pr-sweep-io).
-    && Array.isArray(p.comments) && p.comments.every((c) => typeof c?.author?.login === 'string' && typeof c.body === 'string' && Number.isFinite(Date.parse(c.createdAt)));
-
-  it('readable-equivalence-matrix', () => {
-    const rows = [valid(), ...diagnostics.map(([, patch]) => ({ ...valid(), ...patch }))];
-    const values = [undefined, null, '', 0, 1700000000000, NaN, new Date(old), [], {}, '2026-01-01'];
-    for (const field of ['updatedAt', 'createdAt', 'headCommittedAt']) for (const value of values) rows.push({ ...valid(), [field]: value });
-    for (const value of values) {
-      rows.push({ ...valid(), labelEvents: [{ label: '', at: value }] });
-      rows.push({ ...valid(), comments: [{ author: { login: '' }, body: '', createdAt: value }] });
-    }
-    for (const check of [{ name: '', status: 'PENDING' }, { context: '', state: 'PENDING' }, { name: '', status: 'COMPLETED', conclusion: '' },
-      { name: '', status: '', conclusion: '', state: '' }, { name: '', status: null }, { name: '', status: 1 }, { name: 'x', status: 'COMPLETED', conclusion: 1 }]) rows.push({ ...valid(), statusCheckRollup: [check] });
-    rows.push({ ...valid(), labels: [''] }, { ...valid(), labels: [{ name: '' }] });
-    // The old predicate checks fields, including on array objects; diagnostics must not add a new type restriction.
-    rows.push({ ...valid(), labelEvents: [Object.assign([], { label: '', at: old })] },
-      { ...valid(), comments: [Object.assign([], { author: { login: '' }, body: '', createdAt: old })] });
-    for (const field of ['statusCheckRollup', 'labels', 'labelEvents', 'comments']) rows.push({ ...valid(), [field]: Array(1) });
-    for (const p of rows) expect(sweepModule.describeUnreadablePr(p).length === 0).toBe(!!oldReadable(p));
+  const hostileRows = [
+    ['stall-status-toString-42-with-state-success', () => ({ statusCheckRollup: [{ name: 'x', status: { toString() { throw 42; } }, state: 'SUCCESS' }] }), 'statusCheckRollup'],
+    ...[Object.create(null), 1n, Symbol()].map((status, i) => [`stall-status-hostile-${i}`, () => ({ statusCheckRollup: [{ name: 'x', status, state: 'SUCCESS' }] }), 'statusCheckRollup']),
+    ...['statusCheckRollup', 'labels', 'comments', 'labelEvents'].flatMap(field => [
+      [`stall-${field}-sparse`, () => ({ [field]: Array(1) }), field],
+      [`stall-${field}-undefined-entry`, () => ({ [field]: [undefined] }), field],
+      [`stall-${field}-null-entry`, () => ({ [field]: [null] }), field],
+    ]),
+    ...['createdAt', 'updatedAt', 'headCommittedAt'].flatMap(field => [
+      [`stall-date-${field}-toString-object`, () => ({ [field]: { toString: () => old } }), field],
+      [`stall-date-${field}-number`, () => ({ [field]: 2026 }), field],
+      [`stall-date-${field}-Date`, () => ({ [field]: new Date(old) }), field],
+    ]),
+    ['stall-body-over-limit', () => ({ body: 'x'.repeat(262_145) }), 'body'],
+    ...['title', 'state', 'url', 'headSha'].map(field => [`sweep-optional-consumed-field-invalid-${field}`, () => ({ [field]: Object.create(null) }), field]),
+    ...['completedAt', 'createdAt', 'startedAt'].map(field => [`sweep-check-timestamp-object-rejected-${field}`, () => ({ statusCheckRollup: [{ name: 'x', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: old, [field]: {} }] }), field]),
+  ];
+  it.each(hostileRows)('%s', async (_n, patch, reason) => {
+    const out = await run(snapshot([{ ...valid(), ...patch() }])); closed(out);
+    expect(out.errorsTotal).toBe(1); expect(out.errors[0]).toContain(reason);
   });
-  it('sparse-array-hole-still-readable', () => {
-    for (const field of ['statusCheckRollup', 'labels', 'labelEvents', 'comments']) {
-      const p = { ...valid(), [field]: Array(1) }; expect(oldReadable(p)).toBe(true); expect(sweepModule.describeUnreadablePr(p)).toEqual([]);
-    }
+  it.each(['stall-prs-sparse', 'stall-prs-undefined-entry'])('%s', async name => {
+    const out = await run(snapshot(name.endsWith('sparse') ? Array(1) : [undefined])); closed(out);
+    expect(out.errorsTotal).toBe(1); expect(out.errors[0]).toContain('pr list unreadable');
+  });
+  it.each(['stall-row-getter-throws', 'stall-raw-prs-getter'])('%s', async name => {
+    const getter = vi.fn(() => { throw 42; }); const p = valid(), raw = snapshot([p]);
+    Object.defineProperty(name.includes('row') ? p : raw, name.includes('row') ? 'body' : 'prs', { get: getter });
+    const out = await run(raw); closed(out); expect(out.errorsTotal).toBe(1); expect(getter).not.toHaveBeenCalled();
+  });
+  it('stall-row-inherited-object-create', async () => {
+    const out = await run(snapshot([Object.create(valid())])); closed(out); expect(out.errors[0]).toContain('not a plain object');
+  });
+  it('stall-global-proto-pollution', async () => {
+    const previous = Object.getOwnPropertyDescriptor(Object.prototype, 'body');
+    try {
+      Object.defineProperty(Object.prototype, 'body', { value: '', configurable: true, writable: true });
+      const p = valid(); delete p.body; const out = await run(snapshot([p])); closed(out); expect(out.errors[0]).toContain('body: missing');
+    } finally { if (previous) Object.defineProperty(Object.prototype, 'body', previous); else delete Object.prototype.body; }
+  });
+  it.each(['stall-read-throws-toString-42', 'stall-red-team-reader-throws-hostile'])('%s', async name => {
+    const spy = vi.fn(() => { throw 42; }); const error = Object.defineProperty({ toString: spy }, 'message', { get: spy });
+    const out = await run(snapshot([{ ...valid(), labels: [{ name: 'red-team:pending' }] }]),
+      name.includes('red-team') ? { readRedTeamStatus: () => { throw error; } } : { read: () => { throw error; } });
+    closed(out); expect(out.errorsTotal).toBe(1); expect(spy).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['envelope-livejobs-object', { liveJobs: {} }], ['envelope-drainskips-object', { drainSkips: {} }],
+    ['envelope-invalid-clock', { now: NaN }], ['stall-envelope-unreadable-entry-not-string', { unreadable: [{}] }],
+    ['envelope-malformed-job', { liveJobs: [{}] }], ['envelope-malformed-drain-skip', { drainSkips: [{}] }],
+  ])('%s', async (_name, patch) => { const out = await run({ ...snapshot([]), ...patch }); closed(out); expect(out.errorsTotal).toBe(1); });
+  it.each([
+    ['sweep-check-checkrun-only-readable', { name: 'x', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+    ['sweep-check-checkrun-in-progress-null-conclusion-readable', { name: 'x', status: 'IN_PROGRESS', conclusion: null }],
+    ['sweep-check-statuscontext-only-readable', { context: 'x', state: 'SUCCESS' }],
+  ])('%s', async (_n, check) => {
+    const out = await run(snapshot([{ ...valid(), statusCheckRollup: [check] }])); expect(out.incomplete).toBe(false); expect(out.errorsTotal).toBe(0);
+  });
+  it.each([
+    ['sweep-check-all-status-fields-absent-missing', { name: 'x' }, 'missing'],
+    ['sweep-check-status-object-invalid', { name: 'x', status: {}, state: 'SUCCESS' }, 'invalid'],
+    ['sweep-check-state-object-invalid', { name: 'x', status: 'COMPLETED', conclusion: 'SUCCESS', state: {} }, 'invalid'],
+    ['sweep-check-conclusion-object-invalid', { name: 'x', state: 'SUCCESS', conclusion: {} }, 'invalid'],
+    ['sweep-check-all-empty-strings-invalid', { name: 'x', status: '', state: '', conclusion: '' }, 'invalid'],
+  ])('%s', async (_name, check, reason) => {
+    const out = await run(snapshot([{ ...valid(), statusCheckRollup: [check] }])); closed(out);
+    expect(out.errorsTotal).toBe(1); expect(out.errors[0]).toContain(`statusCheckRollup[0]: ${reason}`);
+  });
+  it.each(['title', 'url'])('sweep-%s-null-rejected', async field => {
+    const out = await run(snapshot([{ ...valid(), [field]: null }])); closed(out); expect(out.errorsTotal).toBe(1);
+  });
+  it('sweep-absent-title-url-defaults and valid optional fields preserved', () => {
+    const p = valid(); delete p.title; delete p.url;
+    p.comments = [{ body: '', author: { login: '' }, createdAt: old, id: 0, databaseId: 'id', user: null, url: '' }];
+    const r = sweepModule.readSweepSnapshot(snapshot([p]));
+    expect(r.errors).toEqual([]); expect(r.rows[0]).toEqual(p); expect(Object.getPrototypeOf(r.rows[0])).toBeNull();
+    const assessed = assessPrSweep({ ...r.env, prs: r.rows });
+    expect(assessed.prs[0]).toMatchObject({ title: '', url: `https://github.com/${REPO}/pull/11` });
+  });
+  it('envelope-valid-job-preserved and envelope-valid-drain-skip-preserved', () => {
+    const raw = { ...snapshot([]), liveJobs: [{ kind: 'red-team', source: 'fixture', pr: 11, repo: null, startedAt: NOW }],
+      drainSkips: [{ kind: 'pending', num: 11, repo: REPO, reason: '' }] };
+    const r = sweepModule.readSweepSnapshot(raw); expect(r.fatal).toBeNull();
+    expect(r.env.liveJobs).toEqual(raw.liveJobs); expect(r.env.drainSkips).toEqual(raw.drainSkips);
+    expect(Object.getPrototypeOf(r.env.liveJobs[0])).toBeNull();
+  });
+  it('sweep-schema-boundaries', () => {
+    const raw = snapshot([{ ...valid(), repo: 'x'.repeat(256), body: 'x'.repeat(262_144) }]);
+    expect(sweepModule.readSweepSnapshot(raw).errors).toEqual([]);
+    raw.prs[0].repo += 'x'; expect(sweepModule.readSweepSnapshot(raw).errors[0]).toContain('repo: invalid');
+    const r = sweepModule.readSweepSnapshot({ now: NOW, prs: [] });
+    expect(r.fatal).toBeNull(); expect(r.env).toMatchObject({ repos: [], unreadable: [], liveJobs: [], drainSkips: [] });
   });
   it('classifier-failclosed-readfailed-unchanged', async () => {
     const out = await run(snapshot([{ ...valid(), labels: [{ name: 'status:at-round-limit' }] }]), { judge: () => ({ verdict: 'escalate', evidence: { failClosed: true }, reasons: ['fixture'] }) });

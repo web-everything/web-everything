@@ -47,7 +47,7 @@ async function sweep({ ageMinutes = 90, start = 'original-owner', status = 'runn
   host = 'local-host', namespace = 'local-ns', dir, now = NOW, readStatus, probePatch, peer = false, incomplete = false } = {}) {
   if (!dir) { dir = mkdtempSync(join(tmpdir(), 'red-team-guards-')); roots.push(dir); }
   const at = new Date(NOW - ageMinutes * 60_000).toISOString();
-  const pr = { repo: REPO, number: 11, headRefOid: HEAD, title: 'pending head', body: '', isDraft: false,
+  const pr = { repo: REPO, number: 11, headRefOid: HEAD, title: 'pending head', state: 'OPEN', body: '', isDraft: false,
     updatedAt: at, createdAt: at, headCommittedAt: at, labels: ['red-team:pending'], labelEvents: [],
     comments: [], statusCheckRollup: [] };
   const probe = { host: 'local-host', namespace: 'local-ns', isAlive: vi.fn(() => true), readPidStart: vi.fn(() => start), ...probePatch };

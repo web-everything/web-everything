@@ -353,6 +353,7 @@ describe('direct legacy stand-down head evidence', async () => {
   const comment = { author: { login: 'web-everything' }, createdAt: at, body: sd.buildStandDownComment({ reason: 'needs-judgment' }) };
   const pr = { number: 225, headRefOid: head, comments: [comment] };
   const transport = (dateValue = date, live = head) => vi.fn((_f, args) => {
+    if (args[0] === 'repo') return 'o/n\n';
     if (args[0] === 'api') return JSON.stringify({ sha: head, committer: { date: dateValue } });
     if (args.includes('commits')) return JSON.stringify({ commits: Array.from({ length: 100 }, (_, i) => ({ oid: String(i).padStart(40, '0'), committedDate: at })) });
     return JSON.stringify({ headRefOid: live });
@@ -362,7 +363,7 @@ describe('direct legacy stand-down head evidence', async () => {
   const lapse = result => sd.standDownLapse(comment, head, { lapseOnNewHead: 'on', headChangedAt: sd.standDownHeadChangeAt(result) });
   it('enrichStandDownHeadChange lapses a 225-commit PR whose head commit post-dates the stand-down', () => {
     const exec = transport(); const result = enrichStandDownHeadChange(pr, { repo: 'o/n', exec, now });
-    expect(sd.standDownHeadChangeAt(result)).toBe(date); expect(lapse(result)?.lapse).toBe('head-changed-after-comment');
+    expect(sd.standDownHeadChangeAt(result)).toBe(new Date(date).toISOString()); expect(lapse(result)?.lapse).toBe('head-changed-after-comment');
     expect(exec.mock.calls[0][1]).toEqual(['api', `repos/o/n/git/commits/${head}`]);
   });
   it('enrich does not lapse when the head commit pre-dates the stand-down', () => {
@@ -373,13 +374,35 @@ describe('direct legacy stand-down head evidence', async () => {
     expect(result).toBe(pr); expect(lapse(result)).toBeNull();
   });
   it.each([undefined, null])('implicit-repo-legacy-head-date-preserved %s', repo => {
-    const exec = transport(); expect(enrichStandDownHeadChange(pr, { repo, exec, now }).headChangedAt).toBe(date);
-    expect(exec.mock.calls[0][1]).toEqual(['api', `repos/{owner}/{repo}/git/commits/${head}`]);
-    expect(exec.mock.calls[1][1]).toEqual(['pr', 'view', '225', '--json', 'headRefOid']);
+    const exec = transport(); expect(enrichStandDownHeadChange(pr, { repo, exec, now }).headChangedAt).toBe(new Date(date).toISOString());
+    expect(exec.mock.calls.map(call => call[1])).toEqual([
+      ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'],
+      ['api', `repos/o/n/git/commits/${head}`],
+      ['pr', 'view', '225', '--json', 'headRefOid', '--repo=o/n'],
+    ]);
   });
   it.each(['', 'o', '../x'])('explicit-invalid-repo-still-null %s', repo => {
     const exec = transport(); expect(enrichStandDownHeadChange(pr, { repo, exec, now })).toBe(pr); expect(exec).not.toHaveBeenCalled();
   });
+  it('omitted repo resolves checkout repository and lapses the legacy hold', () => {
+    const exec = transport();
+    const result = enrichStandDownHeadChange(pr, { exec, now });
+    expect(result.headChangedAt).toBe(new Date(date).toISOString());
+    expect(lapse(result)?.lapse).toBe('head-changed-after-comment');
+    expect(exec).toHaveBeenCalledTimes(3);
+    expect(exec.mock.calls[0]).toEqual(['gh',
+      ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'],
+      { encoding: 'utf8', timeout: 120_000, maxBuffer: 1024 }]);
+    expect(exec.mock.calls[1][1]).toEqual(['api', `repos/o/n/git/commits/${head}`]);
+    expect(exec.mock.calls[2][1]).toContain('--repo=o/n');
+  });
+  it.each(['', 'invalid', 'o/n/extra', 'x'.repeat(257), null, {}])(
+    'unusable checkout repository retains the hold without reading head evidence: %j', resolved => {
+      const exec = vi.fn(() => resolved);
+      const result = enrichStandDownHeadChange(pr, { exec, now });
+      expect(result).toBe(pr); expect(lapse(result)).toBeNull();
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
   it('enrich-force-push-away-no-lapse', () => {
     const result = enrichStandDownHeadChange(pr, { exec: transport(date, 'b'.repeat(40)), now });
     expect(result).toBe(pr); expect(lapse(result)).toBeNull();
@@ -411,7 +434,7 @@ describe('direct legacy stand-down head evidence', async () => {
     vi.doMock('../stand-down.mjs', () => ({ ...sd, resolveStandDownHoldsAcrossHeads: () => ({ value: false }) }));
     try {
       const { enrichStandDownHeadChange: enrich } = await import('../pr-comments-complete.mjs');
-      const exec = transport(); expect(enrich(pr, { repo: 'o/n', exec, now }).headChangedAt).toBe(date);
+      const exec = transport(); expect(enrich(pr, { repo: 'o/n', exec, now }).headChangedAt).toBe(new Date(date).toISOString());
       expect(exec).toHaveBeenCalledTimes(2); expect(defaultRead).not.toHaveBeenCalled(); expect(spawn).not.toHaveBeenCalled();
     } finally {
       vi.doUnmock('node:child_process'); vi.doUnmock('../../lib/proc-read.mjs'); vi.doUnmock('../stand-down.mjs'); vi.resetModules();

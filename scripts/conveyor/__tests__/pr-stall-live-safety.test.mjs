@@ -129,7 +129,7 @@ const records = dir => {
   const path = join(dir, '2026-10.jsonl');
   return fs.existsSync(path) ? fs.readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
 };
-const pr = number => ({ repo: REPO, number, headRefOid: HEAD, title: 'pending review', body: '', isDraft: false,
+const pr = number => ({ repo: REPO, number, headRefOid: HEAD, title: 'pending review', state: 'OPEN', body: '', isDraft: false,
   updatedAt: OLD, createdAt: OLD, headCommittedAt: OLD, labels: ['red-team:pending'], labelEvents: [],
   comments: [], statusCheckRollup: [] });
 
