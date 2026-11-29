@@ -1,10 +1,11 @@
+// @vitest-environment node
 /** Repository resolution must not spend a git spawn discovering an explicitly supplied branch. */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { laneGitHardeningEnv, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
-import { findPrimaryForPool, poolNameFromLanePath } from '../lib/lane-alternates.mjs';
+import { poolNameFromLanePath } from '../lib/lane-alternates.mjs';
 
 // Exercise the actual resolver without running the pool CLI or mutating git state.
 const source = readFileSync(new URL('../lane-pool.mjs', import.meta.url), 'utf8');
@@ -16,7 +17,7 @@ function resolveWith(branch, remoteHead) {
   const repo = runInNewContext(`${resolver}\nresolveRepo();`, {
     flags: { reference: '/reference', origin: '/origin.git', branch },
     cmd: 'acquire',
-    process: { cwd: () => '/checkout' },
+    process: { cwd: () => '/checkout', env: {} },
     CWD_TOP_LEVEL: '/checkout', CHECKOUT_ROOT: '/checkout', POOL_ROOT: '/pool',
     LOCAL_GIT_TIMEOUT_MS: 1000,
     expandHome: (path) => path,
@@ -60,7 +61,8 @@ function resolveOrigin({ command = 'reclaim', cwd = '/pool/project/lane-1', flag
     process: { cwd: () => cwd, env }, CWD_TOP_LEVEL: cwd, CHECKOUT_ROOT: cwd, POOL_ROOT: '/pool',
     LOCAL_GIT_TIMEOUT_MS: 1000, expandHome: p => p,
     resolve, basename, dirname, join, sep, resolveReal: p => realPaths[p] || resolve(p), laneGitHardeningEnv, scrubGitRepoEnv,
-    findPrimaryForPool, poolNameFromLanePath,
+    // No fixture primary exists. Never search the host filesystem for one.
+    findPrimaryForPool: () => null, poolNameFromLanePath,
     fail: message => { throw new Error(message); },
     tryGit: (args, dir, options) => {
       calls.push({ args, dir, options });
