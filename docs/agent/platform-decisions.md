@@ -5466,6 +5466,9 @@ evaluation may run, but cannot override a lapse. Every other head is refused. A 
 `review:human`; an uncovered one keeps the stale park. No record, carry, fingerprint or plain accept restores
 approval. The operator's pass-wide review waiver is outside this rule (WAIVER-HONORS-LAPSE).
 
+On the PR event, a lapse must preserve the workflow edit's `human-only:` hold; candidacy deferral may
+never skip it. With lapsed clearance, an unreadable pinned head or change list fails closed.
+
 ### An approval carries across a push only when the drain replays the merge of main itself and gets the pushed tree; a conflict, a non-merge commit, or main touching the PR's files re-parks {#merge-only-push-approval-carry}
 
 The carry rules below stand for plain accepts. Human clearances are constrained by

@@ -189,7 +189,11 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
   const sig = facts.netSignals;
   if (hasReviewLabel(labels, REVIEW_LABELS.accepted) && facts.acceptance && !facts.acceptance.error
     && facts.acceptance.humanClearanceLapsed) {
-    set('review-acceptance', 'hold', `human clearance lapsed — ${facts.acceptance.humanClearanceLapseReason}; a re-clear of this head is required`);
+    // A lapse cannot supply workflow clearance, even through a carry. Preserve the human-only verdict so
+    // PR-event candidacy deferral cannot turn a workflow hold into a passing required check.
+    const wf = workflowEditFact({ ...facts, acceptance: null });
+    const lapseReason = `human clearance lapsed — ${facts.acceptance.humanClearanceLapseReason}; a re-clear of this head is required`;
+    set('review-acceptance', wf?.status ?? 'hold', wf ? `${wf.reason}; ${lapseReason}` : lapseReason);
   } else {
     const wf = workflowEditFact({ ...facts, acceptance });
     if (wf) set('review-acceptance', wf.status, wf.reason);
