@@ -274,6 +274,10 @@ a new head or repository is a new key. A throwing route logs
 `mq-failure-recovery: #N route threw; hold retained` and the next route still runs.
 Skip rows, kinds, causes and ownership stay unchanged.
 
+Load the recovery adapter inside `main()`, after the drain module graph evaluates.
+A static import can race the stack planner's deferred claim-reader import and leave
+concurrent Vite imports unresolved; the intake regression exercises that import order.
+
 Routing requires uncached `authorize: () => refresh.allow() === true`: missing,
 throwing or non-true authorization declines before any read. Immediately before each
 comment or label write, the route authorizes again, reads the live PR (head H, CLEAN,

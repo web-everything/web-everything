@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createMqFailureRouteQueue } from './lib/drain-mq-failure-recovery-io.mjs';
 import { readReviewChecks } from './lib/review-ci-gate-io.mjs';
 import { classifyChildFailure } from './lib/child-failure-class.mjs';
 import { assertCapability } from './lib/repo-profile.mjs';
@@ -5249,6 +5248,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const mainFixFrom = (sig) => new Set(sig?.red ? (sig.fixPrs || []).map(Number).filter(Number.isInteger) : []);
   const mergeStrategy = createDrainMergeStrategy({ resolved: resolvedMergePolicy, dryRun: DRY_RUN, quiet: AS_JSON, isLocalRepo, localSlug, isMainFix,
     withLock: (fn) => withLandWriteLock(fn, { runUnlockedOnContention: false }), primary: resolvePrimaryPath(process.cwd(), { flag: flags.primary, env: env.WE_PRIMARY }) }); // xtpxusq — logs strategy + source once per pass
+  // Load after the drain graph evaluates: a static edge races pr-stack's deferred
+  // claim-reader import and leaves concurrent Vite imports unresolved.
+  const { createMqFailureRouteQueue } = await import('./lib/drain-mq-failure-recovery-io.mjs');
   const mqFailureRoutes = createMqFailureRouteQueue({ log: line => process.stderr.write(`${line}\n`) });
   const prestageCache = createPrestageCache();
   function enqueueWithSameHeadGuard(c, sha, options, approvedHeadHold, shadow, routeQueue) {

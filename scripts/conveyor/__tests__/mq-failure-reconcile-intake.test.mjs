@@ -19,6 +19,20 @@ const route = { ...identity, version: 1, failedJobs: ['unit (node 22)'],
 const changedFiles = { ...identity, files: ['src/unrelated.mjs'], complete: true };
 const classify = (overrides = {}) => classifyMqFailureIntake({ ...identity, route: structuredClone(route), changedFiles: structuredClone(changedFiles), ...overrides });
 
+it('initializes MQ dispatch while the stack planner is importing', async () => {
+  vi.resetModules();
+  const [stack, dispatch] = await Promise.all([
+    import('../pr-stack.mjs'),
+    import('../reconcile-fix-dispatch.mjs'),
+  ]);
+  expect(stack.detectStacks([], { isAncestor: () => false, now: () => 1_800_000_000_000 }).pairs).toEqual([]);
+  const state = { headRefOid: identity.head, state: 'OPEN', isDraft: false,
+    mergeStateStatus: 'CLEAN', baseRefName: 'main', labels: [] };
+  const run = vi.fn(() => JSON.stringify(state));
+  expect(dispatch.readMqRouteLiveStateLive({ repo: identity.repo, pr: identity.pr, run })).toEqual(state);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
 // Reconcile-facing helpers consume an already authenticated parsed route. They
 // must retain fix admission/evidence even when their executor hint is refresh.
 describe('mq failure reconcile intake', () => {
