@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as fs from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { reserve, lockDirFor, readLockEntry } from '../file-locks.mjs';
@@ -124,7 +124,7 @@ describe('sandbox rename authority', () => {
 
 
 describe('launcher sandbox boundary', () => {
-  function harness({ change, spawnError, errorEvent = false, timeoutMs = 0, review = false, repair = false, resumeThreadId, missingProbe = false, gate = 'standards', closeGraceMs, holdOpen = false } = {}) {
+  function harness({ change, spawnError, errorEvent = false, timeoutMs = 0, review = false, repair = false, resumeThreadId, missingProbe = false, gate = 'standards', closeGraceMs, holdOpen = false, workerProbe = false } = {}) {
     const { dir, root } = fixture();
     const cwd = join(dir, 'checkout'); fs.mkdirSync(cwd);
     const env = { LANE_POOL_ROOT: join(dir, 'pool'), CODEX_HOME: join(dir, 'codex-home'), HOME: dir, PATH: '', VITEST: 'true', WE_BUILD_SANDBOX_PREFLIGHT: 'enforce', REPAIR: repair ? '1' : '0' };
@@ -133,6 +133,7 @@ describe('launcher sandbox boundary', () => {
     const gateExecFn = vi.fn(async () => 'gate');
     const execFn = vi.fn((_bin, args) => args.includes('--absolute-git-dir') ? join(cwd, '.git') : args.includes('rev-parse') ? 'sha' : args.includes('diff') ? 'change' : '');
     const spawnFn = vi.fn((_bin, argv, options) => {
+      if (workerProbe && !fixtures.includes(options.env.TMPDIR)) fixtures.push(options.env.TMPDIR);
       const preflight = argv[argv.indexOf('-o') + 1].includes('codex-sandbox-preflight-');
       calls.push({ preflight, argv, options });
       if (preflight && spawnError && !errorEvent) throw spawnError;
@@ -142,7 +143,10 @@ describe('launcher sandbox boundary', () => {
         if (preflight && spawnError && errorEvent) { child.emit('error', spawnError); return; }
         if (preflight) {
           expect(prompt).toContain('node scripts/readiness/heavy-admission.mjs sandbox-preflight');
-          const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(success(root)) + '\n' };
+          const result = workerProbe
+            ? probe({ root: resolve(options.cwd, admission.admissionLockRoot(options.cwd, options.env)) })
+            : success(root);
+          const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight', status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' };
           const transport = { events: [{ type: 'item.completed', item }, { type: 'turn.completed' }], code: 0 };
           change?.(transport, probes);
           // Keep the mutable command at index zero for fault injection, then wrap it in the worker lifecycle.
@@ -246,6 +250,31 @@ describe('launcher sandbox boundary', () => {
     expect(roots[0]).toEqual(roots[1]); expect(roots[0][1]).toBe(h.root);
     expect(h.calls[0].options.env).toEqual(h.calls[1].options.env);
   });
+  it.each(['.pool', '../pool override', './nested/../.pool', '.', '~/.pool', '<absolute>'])(
+    'resolves pool override %s from the worker checkout for initial, resumed and repair runs', async override => {
+      for (const resumeThreadId of [undefined, 'resumed-thread']) {
+        const h = harness({ workerProbe: true, repair: true, resumeThreadId });
+        const pool = override === '<absolute>' ? h.env.LANE_POOL_ROOT : override;
+        h.env.LANE_POOL_ROOT = pool;
+        const expectedPool = pool === '~/.pool' ? join(h.env.HOME, '.pool') : resolve(h.cwd, pool);
+        const expectedRoot = join(expectedPool, '.admission', 'heavy');
+        const report = await h.run();
+        expect(report.sandboxPreflights).toEqual([
+          expect.objectContaining({ success: true }), expect.objectContaining({ success: true }),
+        ]);
+        expect(h.calls.map(c => c.preflight)).toEqual([true, false, true, false]);
+        for (const c of h.calls) {
+          const roots = JSON.parse(c.argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).slice('sandbox_workspace_write.writable_roots='.length));
+          expect(roots.slice(1, 3)).toEqual([expectedRoot, join(expectedPool, '.admission', 'remote')]);
+          expect(c.options.env.LANE_POOL_ROOT).toBe(expectedPool);
+        }
+        expect(h.gateExecFn).toHaveBeenCalledTimes(2);
+        for (const [, , options] of h.gateExecFn.mock.calls) expect(options.env.LANE_POOL_ROOT).toBe(expectedPool);
+        expect(h.env.LANE_POOL_ROOT).toBe(pool); // Do not mutate the caller's environment.
+        expect(fs.readdirSync(expectedRoot)).toEqual([]);
+      }
+    },
+  );
   it('repair preflight preserves builder transcript and thread', async () => {
     const h = harness({ repair: true }); const report = await h.run();
     expect(report.lastMessage).toBe('builder-2');

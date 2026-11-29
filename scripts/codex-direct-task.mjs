@@ -1414,7 +1414,10 @@ async function runCodexDirectTask({
   // The remote admission root sits beside the heavy lock root, exactly as heavy-admission derives it
   // (`join(dirname(lockRoot), 'remote')`). Without it the sandbox cannot read remote health or take a
   // remote slot, so every Codex-run gate silently fell back to local admission on this host.
-  const heavyLockRoot = review ? undefined : resolve(admissionLockRoot(resolve(targetDir), env));
+  const heavyLockRoot = review ? undefined : resolve(targetDir, admissionLockRoot(resolve(targetDir), env));
+  // Relative pool overrides belong to the worker checkout. Freeze the expanded absolute pool for
+  // probes, builders, resumed repairs and gates so none reinterprets it against a different cwd.
+  if (!review && env.LANE_POOL_ROOT) env = { ...env, LANE_POOL_ROOT: dirname(dirname(heavyLockRoot)) };
   const writableRoots = review ? [] : [gitDir, heavyLockRoot, join(dirname(heavyLockRoot), 'remote'), tempRoot];
   const sandboxPreflights = [];
   const preflight = async () => {

@@ -9,6 +9,13 @@ Resolve CLI entrypoints relative to the test module so the full file runs from a
 cwd. Pin detached worker homes, platform preferences and coordination roots to the fixture;
 pin admission's ambient cwd as well as its explicit command cwd.
 
+Relative pool overrides resolve from the target checkout before grants are built. Forward
+the expanded absolute pool to probes, builders, resumed repairs and gates without mutating
+the caller's environment. The launcher-boundary regression runs the real resolver and
+filesystem probe from the worker cwd for dot paths, parent paths, spaces, normalized path
+segments, home expansion and an absolute-path control; do not fabricate the reported root
+from the launcher's writable grants.
+
 Protocol v1 carries ordered `cleanupErrors`: source before destination. Test both errors
 following a primary rename failure, and cleanup-only failure independently. Collision
 fixtures retain existing contents and symlinks; the stale-reclaim regression injects
