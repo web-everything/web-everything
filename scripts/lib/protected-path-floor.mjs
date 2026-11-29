@@ -267,6 +267,8 @@ export const LOCK_API = /^(?:reserve|(?:with|acquire|release|refresh|heartbeat|r
  * user fails the test.
  */
 export const LOCK_USERS = Object.freeze([
+  // Human clearance serializes the gate checks and label swap with withFileLock.
+  'scripts/review-set-label.mjs',
   // Main-red alert publication serializes durable deduplication with withFileLock.
   'scripts/conveyor/health-watch-main-red.mjs',
   // The fast review pass owns both its singleton lease and the ordinary dispatch lease.

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { CONSTELLATION_REPOS } from '../../../lib/constellation-repos.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
 const head = 'a'.repeat(40);
@@ -39,7 +40,7 @@ export default {
             setLabels: sink('labels'),
           };
           try {
-            runReviewLabelCli({ argv: ['7', '--repo=web-everything/web-everything', '--to=clear-human',
+            runReviewLabelCli({ argv: ['7', `--repo=${CONSTELLATION_REPOS.we.slug}`, '--to=clear-human',
               `--expect-head=${head}`, '--actor=operator', '--reason=reviewed'], cwd: dir, provider,
               allowClearHuman: true, defaultActor: 'test', usage: 'soak',
               withClearHumanLock: (_key, action) => action(),

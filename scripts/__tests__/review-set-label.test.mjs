@@ -1486,7 +1486,8 @@ process.exit(0);
         'pr view', 'pr view', ...gateReadCalls(),
         'pr view', ...gateReadCalls(), 'pr view', ...gateReadCalls(),
         'pr comment', 'pr view', ...gateReadCalls(), 'pr edit',
-        ...gateReadCalls(), ...gateReadCalls(), ...gateReadCalls(), 'pr view',
+        // The swap commits clearance; finish follow-ups without re-running admission.
+        'pr view',
       ]);
 
     // 3. The durable comment — the honesty tax as it is actually posted, not as the module describes it.
