@@ -28,7 +28,9 @@ export function isLintedScript(path) {
 }
 
 /** One site per shell match or argv call; unreadable or unparsable evidence requires manual inspection.
- * Optional commands pins require each site's literal normalized Git subcommand/flags to match exactly. */
+ * Optional commands pins require each site's literal argv prefix after global options to match exactly.
+ * Any spread in that prefix, including a global-option value slot, makes the command unknown and refuses it.
+ * Shell execution and unknown options cannot supply a command pin. */
 export function findRawPushes(source, filename = 'scripts/source.mjs', commands) {
   if (typeof source !== 'string') throw new Error(`${filename}: unreadable source; inspect manually`);
   const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true,
@@ -117,7 +119,11 @@ export function findRawPushes(source, filename = 'scripts/source.mjs', commands)
       const word = staticText(args[i]);
       if (word === undefined) return null;
       if (!word.startsWith('-')) break;
-      if (valued.has(word)) { i += 2; continue; }
+      if (valued.has(word)) {
+        if (!args[i + 1] || ts.isSpreadElement(args[i + 1])) return null;
+        i += 2;
+        continue;
+      }
       if (GLOBAL_FLAGS.has(word) || /^(?:--(?:git-dir|work-tree|namespace|config-env|exec-path)=|-C.|-c.)/.test(word)) { i++; continue; }
       return null;
     }

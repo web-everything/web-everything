@@ -17,6 +17,8 @@ import { redTeamForHead, isPublishableRedTeamResult, readRedTeamDisposition, rea
 import { readQuarantine } from './red-main-quarantine-io.mjs';
 import { activeEntries, parseVitestFailures, QUARANTINE_SAFETY_NET_DEFAULTS } from './red-main-quarantine.mjs';
 
+export const MQ_SAME_HEAD_CAUSES = Object.freeze(['head-failed', 'unknown']);
+
 const mqOid = value => typeof value === 'string' && /^[a-f0-9]{40}(?![\s\S])/i.test(value) ? value.toLowerCase() : null;
 // Explicit failure reasons only; future enum values require operator inspection.
 const MQ_MERGE_CONFLICT_RETRY_CAP = 3;
@@ -49,6 +51,59 @@ function pendingFreezeLogComplete(log, pr) {
   const blocking = [...seen].filter(([, status]) => status === 'hold' || status === 'fail-closed');
   return blocking.length === 1 && blocking[0][0] === 'red-main-freeze' && blocking[0][1] === 'fail-closed';
 }
+// Code-owned and read only by the pending-freeze proof; ordinary aggregates keep their own registry.
+export const MQ_FREEZE_SUMMARY_NEEDS = {
+  integration: { step: 'Gate on integration results', needs: {
+    changes: { allow: ['success'] },
+    'integration-part': { members: ['scan-chain', 'sim-scenarios', 'lane-pool-a', 'lane-pool-b', 'parallel'], allow: ['success', 'cancelled'] },
+  } },
+  'coverage-merge': { step: 'Require successful shards', needs: {
+    changes: { allow: ['success'] },
+    'test-shard': { members: Array.from({ length: 10 }, (_, i) => String(i + 1)), allow: ['success', 'cancelled'] },
+  } },
+  test: { step: 'Gate on shard results', needs: {
+    changes: { allow: ['success'] },
+    'test-shard': { members: Array.from({ length: 10 }, (_, i) => String(i + 1)), allow: ['success', 'cancelled'] }, integration: { allow: ['success', 'cancelled'] },
+    standards: { allow: ['success', 'cancelled'] }, 'coverage-merge': { allow: ['success', 'cancelled'] },
+    'host-paths': { allow: ['success', 'cancelled'] },
+  } },
+};
+
+function provePendingFreezeSummary({ check, repo, oid, read, readJobs }) {
+  const proof = Object.hasOwn(MQ_FREEZE_SUMMARY_NEEDS, localJob(check.name))
+    ? MQ_FREEZE_SUMMARY_NEEDS[localJob(check.name)] : null;
+  if (!proof || check.conclusion !== 'failure') return false;
+  const url = new URL(check.details_url);
+  const match = /^\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9][0-9]*)\/job\/([1-9][0-9]*)$/.exec(url.pathname);
+  if (url.origin !== 'https://github.com' || url.search || url.hash || !match
+    || `${match[1]}/${match[2]}` !== repo) return false;
+  const runId = Number(match[3]), jobId = Number(match[4]);
+  if (!Number.isSafeInteger(runId) || !Number.isSafeInteger(jobId)) return false;
+  const job = read(`repos/${repo}/actions/jobs/${jobId}`);
+  if (job?.id !== jobId || job.name !== check.name || job.run_id !== runId
+    || mqOid(job.head_sha) !== oid || job.status !== 'completed' || job.conclusion !== 'failure'
+    || !Number.isSafeInteger(job.run_attempt) || job.run_attempt < 1
+    || !Array.isArray(job.steps) || job.steps.length === 0
+    || job.steps.filter(s => s?.name === proof.step && s.conclusion === 'failure').length !== 1
+    || !job.steps.every(s => typeof s?.name === 'string' && (['success', 'skipped', 'neutral'].includes(s.conclusion)
+      || s.name === proof.step && s.conclusion === 'failure'))) return false;
+  const run = read(`repos/${repo}/actions/runs/${runId}`);
+  if (run?.id !== runId || run.path !== '.github/workflows/ci.yml'
+    || run.event !== 'merge_group' || mqOid(run.head_sha) !== oid) return false;
+  const jobs = readJobs(`repos/${repo}/actions/runs/${runId}/attempts/${job.run_attempt}/jobs`);
+  if (jobs.some(j => j.run_id !== runId || j.run_attempt !== job.run_attempt || mqOid(j.head_sha) !== oid)
+    || jobs.filter(j => j.id === jobId && j.name === job.name && j.status === 'completed' && j.conclusion === 'failure').length !== 1) return false;
+  let cancelled = false;
+  for (const [name, need] of Object.entries(proof.needs)) {
+    const expected = need.members ? need.members.map(m => `${name} (${m})`) : [name];
+    const found = jobs.filter(j => j.name === name || j.name?.startsWith(`${name} (`));
+    if (found.length !== expected.length || expected.some(n => found.filter(j => j.name === n).length !== 1)
+      || found.some(j => j.status !== 'completed' || !need.allow.includes(j.conclusion))) return false;
+    cancelled ||= found.some(j => j.conclusion === 'cancelled');
+  }
+  return cancelled;
+}
+
 const MQ_AGGREGATE_JOBS = ['test', 'coverage-merge'];
 const MQ_AGGREGATE_SUMMARY_STEPS = new Map([
   ['test', 'Gate on shard results'], ['coverage-merge', 'Require successful shards'],
@@ -154,7 +209,7 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     return hold(`repeated merge_conflict ejection (${mergeConflictRemovals} times); operator must inspect history and enqueue manually`);
   if (mergeConflictRemovals > 0 && mergeState !== 'CLEAN')
     return hold(`merge_conflict removal and the PR is not CLEAN (${String(mergeState ?? 'unknown')}); not re-enqueuing`);
-  const retryDetails = `${retryEvidence?.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}`;
+  const retryDetails = `${retryEvidence?.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.shadow ?? ''}`;
   return { hold: false, line: failedChecksRemovals > 0
     ? hold((cancelledRetry ? `failed_checks cancelled/regroup retry ${reenqueuedAfterFailure + 1}/${cancelledMax} (no failed required job; cancelled: ${retryEvidence.cancelledNames.join(', ')}; aggregate derived: ${retryEvidence.derivedNames.join(', ') || 'none'}; PR CLEAN)`
       : quarantineRetry ? 'failed_checks quarantine retry 1/1 (every failing test quarantined, PR CLEAN)'
@@ -731,10 +786,11 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     if (!oid || !Number.isFinite(removedAt)) return null;
     // Reserve two calls for deciding main CI even when job evidence exhausts its allowance.
     let budget = 30;
-    const readPages = (endpoint, key) => {
+    const readPages = (endpoint, key, beforeRead = () => {}) => {
       const items = [], ids = new Set();
       let total;
       for (let page = 1; page <= 5; page++) {
+        beforeRead();
         if (budget-- <= 0) throw new Error('retry evidence budget exhausted');
         const result = JSON.parse(exec('gh', ['api', `${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${page}`],
           { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
@@ -763,7 +819,14 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         && retryPolicy.mqAggregateJobs.includes(localJob(check.name)))
       && rawFailed.every(check => cancelled(check) || check.conclusion === 'failure'
         && retryPolicy.mqAggregateJobs.includes(localJob(check.name)));
-    const attempts = inspectMqReruns({ checks: rawChecks, repo, commit: oid, removedAt });
+    const ejectAfter = retryPolicy.mqEjectAfterFailures ?? 1;
+    const attempts = inspectMqReruns({ checks: rawChecks, repo, commit: oid, removedAt, maxFailures: ejectAfter });
+    // Shadow: what the validator would say at 3, so the live evidence exists before the setting is raised.
+    const verdict = a => a.confirmed ? 'confirmed' : a.reason ? 'hold' : a.candidates.length ? 'rerun' : 'pending';
+    const shadow = ejectAfter === 1 ? (() => {
+      const at3 = inspectMqReruns({ checks: rawChecks, repo, commit: oid, removedAt, maxFailures: 3 });
+      return !at3.failures ? '' : `; mq-flake-shadow: actual=${verdict(attempts)} at3=${verdict(at3)} failures=${at3.failures ?? 0}`;
+    })() : '';
     if (cancelledRegroup) {
       if (rawFailed.length > MQ_INFRA_MAX_JOBS)
         return { logReason: `failed-job count exceeds ${MQ_INFRA_MAX_JOBS}-job limit; operator must inspect failed jobs and enqueue manually` };
@@ -807,7 +870,10 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     // `blocked`: the gate log or shared freeze could not prove the failure main-caused. No fallback may authorize a retry.
     let blocked = false;
     let freezeProven = false, freezePending = false, freezeRunId = NaN, freezeAttempt = NaN;
-    if (gates.length === 1 && failed.every(check => check === gates[0] || cancelledOnly(check)) && budget > 2) {
+    const freezeOriginalSet = failed.every(check => check === gates[0] || cancelledOnly(check));
+    const freezeSummarySet = failed.every(check => check === gates[0] || cancelledOnly(check)
+      || check.conclusion === 'failure' && Object.hasOwn(MQ_FREEZE_SUMMARY_NEEDS, localJob(check.name)));
+    if (gates.length === 1 && (freezeOriginalSet || freezeSummarySet) && budget > 2) {
       try {
         const jobPath = /^\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9][0-9]*)\/job\/([1-9][0-9]*)$/.exec(new URL(gates[0].details_url).pathname);
         if (jobPath && `${jobPath[1]}/${jobPath[2]}` === repo && new URL(gates[0].details_url).origin === 'https://github.com') {
@@ -822,8 +888,10 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           freezeProven = holds.length === 1
             && /^\S+\s+(?:hold\s{2,}red-main-freeze\s+main is RED \(freeze:|fail-closed\s{2,}red-main-freeze\s+red-main freeze unreadable: main CI run ([1-9][0-9]*) is being re-run \(attempt ([1-9][0-9]*)\) — verdict pending\s*$)/.test(holds[0]);
           freezePending = freezeProven && /fail-closed/.test(holds[0]);
+          if (!freezePending && !freezeOriginalSet) freezeProven = false;
           if (freezePending && !pendingFreezeLogComplete(log, pr)) { freezeProven = freezePending = false; blocked = true; }
           if (freezePending) {
+            if (budget <= 2) throw new Error('retry evidence budget exhausted');
             // Bind the log to the expected merge_group run: workflow "Merge gate", job merge-gate, the merge-group commit.
             budget--;
             const job = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/jobs/${Number(jobPath[4])}`], {
@@ -834,6 +902,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
             else if (!(() => {
               // Display names are not identity: the run itself must be the merge-gate workflow's merge_group run for this commit.
               if (!Number.isSafeInteger(job.run_id) || job.run_id !== Number(jobPath[3])) return false;
+              if (budget <= 2) throw new Error('retry evidence budget exhausted');
+              budget--;
               const run = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${job.run_id}`], {
                 encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
               return run?.id === job.run_id && run.path === '.github/workflows/merge-gate.yml' && run.event === 'merge_group' && mqOid(run.head_sha) === oid;
@@ -847,10 +917,30 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           if (freezePending) {
             const named = /main CI run ([1-9][0-9]*) is being re-run \(attempt ([1-9][0-9]*)\)/.exec(holds[0]);
             freezeRunId = Number(named?.[1]); freezeAttempt = Number(named?.[2]);
+            const reserveMain = () => { if (budget <= 2) throw new Error('retry evidence budget exhausted'); };
+            const read = endpoint => {
+              reserveMain(); budget--;
+              return JSON.parse(exec('gh', ['api', endpoint], { encoding: 'utf8', timeout: 60_000,
+                maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+            };
+            try {
+              for (const check of failed.filter(check => check !== gates[0] && !cancelledOnly(check))) {
+                if (!provePendingFreezeSummary({ check, repo, oid, read,
+                  readJobs: endpoint => readPages(endpoint, 'jobs', reserveMain) }))
+                  throw new Error('pending freeze summary proof incomplete');
+              }
+            } catch {
+              return { logReason: 'pending freeze summary evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
+            }
           }
         }
       } catch { blocked = true; /* unreadable gate log: the hold stays */ }
     }
+    // A failed P-map summary rides only on a fully proven pending freeze: any other outcome (unrecognized log,
+    // invalid gate URL, skipped block) must hold, never reach the main-red fallback.
+    if (gates.length === 1 && freezeSummarySet && !freezeOriginalSet && !freezePending) blocked = true;
+    if (!freezeOriginalSet && blocked)
+      return { logReason: 'pending freeze evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
     const noLogInfra = failed.every(cancelledOnly) || freezeProven;
     let logReason = null;
     const unreadable = new Set();
@@ -1076,17 +1166,42 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         if (!flaky && headGreen && !flakeReason) flakeReason = 'per-test pass proof missing, unreadable, expired or not from this shard (fails closed)';
       } catch { flaky = false; }
     }
-    // A pending-rerun freeze proof needs main settled: any unfinished main run keeps the verdict unknown.
-    return { mainGreen: !!deciding && !stale && deciding.conclusion === 'success'
-        && !(freezePending && (newest.some(run => run.status !== 'completed')
-          || !newest.some(run => run.id === freezeRunId && run.run_attempt === freezeAttempt && run.status === 'completed' && run.conclusion === 'success'))),
+    // P settles the named run's latest attempt; the historical named attempt need only be completed.
+    let settledGreen = true, freezeMainReason = null;
+    if (freezePending) {
+      settledGreen = false;
+      const entries = newest.filter(run => run.id === freezeRunId), latest = entries[0];
+      freezeMainReason = `freeze run ${freezeRunId} named attempt ${freezeAttempt}; latest attempt ${Number.isSafeInteger(latest?.run_attempt) ? latest.run_attempt : 'unknown'} concluded ${conclusions.has(latest?.conclusion) ? latest.conclusion : 'unknown'}; evidence incomplete or unsettled; operator must inspect main CI before retrying`;
+      try {
+        if (!Number.isSafeInteger(freezeRunId) || !Number.isSafeInteger(freezeAttempt) || freezeAttempt < 1
+          || entries.length !== 1 || latest.status !== 'completed' || latest.conclusion !== 'success'
+          || !Number.isSafeInteger(latest.run_attempt) || latest.run_attempt < freezeAttempt || !mqOid(latest.head_sha))
+          throw new Error('named run missing, regressed or not green');
+        const read = endpoint => {
+          if (budget <= 0) throw new Error('retry evidence budget exhausted');
+          budget--;
+          return JSON.parse(exec('gh', ['api', endpoint], { encoding: 'utf8', timeout: 60_000,
+            maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+        };
+        const live = read(`repos/${repo}/actions/runs/${freezeRunId}`);
+        if (live?.id !== freezeRunId || live.path !== '.github/workflows/ci.yml' || live.event !== 'push'
+          || live.head_branch !== 'main' || live.status !== 'completed' || live.run_attempt !== latest.run_attempt
+          || live.conclusion !== latest.conclusion || mqOid(live.head_sha) !== mqOid(latest.head_sha))
+          throw new Error('latest attempt mismatch');
+        const named = read(`repos/${repo}/actions/runs/${freezeRunId}/attempts/${freezeAttempt}`);
+        settledGreen = named?.id === freezeRunId && named.run_attempt === freezeAttempt && named.status === 'completed'
+          && !newest.some(run => run.status !== 'completed');
+      } catch { /* Unknown evidence leaves P held, with the named and latest attempt in the decline. */ }
+    }
+    return { mainGreen: !!deciding && !stale && deciding.conclusion === 'success' && settledGreen,
       mainRunId: deciding?.id ?? null,
-      mainGreenReason: !deciding ? 'no completed run in latest 100 runs; operator must inspect main CI before retrying'
+      mainGreenReason: freezePending && !settledGreen ? freezeMainReason
+        : !deciding ? 'no completed run in latest 100 runs; operator must inspect main CI before retrying'
         : `newest completed run ${deciding.id} ${stale ? 'stale (older than 2h); wait for fresh main CI before retrying' : `concluded ${deciding.conclusion}`}`,
       failedNames,
       derivedNames,
       infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && mainRed ? 'main-red' : null,
-      logReason,
+      logReason, shadow,
       flakeReason: flaky ? null : flakeReason,
       mergeState };
   } catch { return null; }
@@ -1095,7 +1210,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
 /** Why a same-head failed_checks retry was declined, so a held PR is never silent. */
 function mqRetryDeclineReason(evidence, holdLine) {
   const base = mqRetryDeclineReasonBase(evidence, holdLine);
-  return evidence?.flakeReason ? `${base}; flake evidence: ${evidence.flakeReason}` : base;
+  return (evidence?.flakeReason ? `${base}; flake evidence: ${evidence.flakeReason}` : base) + (evidence?.shadow ?? '');
 }
 function mqRetryDeclineReasonBase(evidence, holdLine) {
   if (evidence?.infra === 'cancelled-regroup' && /already spent/.test(holdLine ?? ''))
@@ -1133,23 +1248,23 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
           ? readMqRetryEvidence({ repo, pr, head: currentHead, timeline, exec, rerunScope, dryRun, quarantine, now, readFreeze,
             retryPolicy: readDrainQueueSafety().value }) : undefined),
         mergeState: timelineHasConflict(timeline) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
+  // Unknown/incomplete history cannot authorize recovery. Require a failed removal bound to H.
+  const confirmed = !timeline?.error && timeline?.hasPreviousPage === false
+    && Array.isArray(timeline.nodes) && timeline.nodes.every(event =>
+      event?.__typename === 'AddedToMergeQueueEvent' || event?.__typename === 'HeadRefForcePushedEvent'
+      || (event?.__typename === 'RemovedFromMergeQueueEvent'
+        && (['manual', 'merged'].includes(mqRemovalReason(event))
+          || (mqFailureReasons.has(mqRemovalReason(event))
+            && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid)))))
+    && timeline.nodes.some(event =>
+    event?.__typename === 'RemovedFromMergeQueueEvent'
+    && mqFailureReasons.has(mqRemovalReason(event))
+    && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
   if (!decision.hold && decision.line) log(decision.line);
   if (decision.hold) {
     log(decision.line);
     if (timelineHasFailedChecks(timeline, currentHead))
       log(`mq-same-head-retry-declined: #${String(pr).replace(/\D/g, '')} head ${currentHead} — ${mqRetryDeclineReason(retryEvidence, decision.line)}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.derivedNames?.length && retryEvidence.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`);
-    // Unknown/incomplete history cannot authorize recovery. Require a failed removal bound to H.
-    const confirmed = !timeline?.error && timeline?.hasPreviousPage === false
-      && Array.isArray(timeline.nodes) && timeline.nodes.every(event =>
-        event?.__typename === 'AddedToMergeQueueEvent' || event?.__typename === 'HeadRefForcePushedEvent'
-        || (event?.__typename === 'RemovedFromMergeQueueEvent'
-          && (['manual', 'merged'].includes(mqRemovalReason(event))
-            || (mqFailureReasons.has(mqRemovalReason(event))
-              && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid)))))
-      && timeline.nodes.some(event =>
-      event?.__typename === 'RemovedFromMergeQueueEvent'
-      && mqFailureReasons.has(mqRemovalReason(event))
-      && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
     if (refresh && confirmed) mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh });
   }
   // Keep the historical enumerable hold/line shape for existing callers. Outcome producers
@@ -1158,6 +1273,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     ? `${decision.line}; ${mqRetryDeclineReason(retryEvidence, decision.line)}${mqDerivedDetails(retryEvidence)}${retryEvidence?.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`
     : decision.line;
   Object.defineProperties(decision, {
+    cause: { value: decision.hold ? (confirmed ? 'head-failed' : 'unknown') : null },
     reason: { value: reason }, mainRunId: { value: retryEvidence?.mainRunId ?? null },
   });
   return decision;
@@ -1174,9 +1290,9 @@ export function readDrainQueueSafety({ env = process.env, tool, platform, log = 
   }
   const positive = v => typeof v === 'number' && Number.isFinite(v) && v > 0;
   const r = cascadePolicy('drain', tool ?? (env.VITEST || env.WE_UNDER_TEST ? {} : readSettings().drain), {
-    env, platform, standard: { mqAggregateJobs: MQ_AGGREGATE_JOBS, mqCancelledRetryMax: 2, queueRebuildMax: 3, waitForRedTeamBeforeEnqueue: true, dequeueOnSendBack: true, redTeamPendingBackoffSec: 300, redTeamPendingMaxMin: 45 },
-    valid: { mqAggregateJobs: validMqAggregateJobs, mqCancelledRetryMax: v => Number.isSafeInteger(v) && v >= 1 && v <= 2, queueRebuildMax: v => Number.isSafeInteger(v) && v > 0, waitForRedTeamBeforeEnqueue: v => typeof v === 'boolean', dequeueOnSendBack: v => typeof v === 'boolean', redTeamPendingBackoffSec: positive, redTeamPendingMaxMin: positive },
-    envValues: { mqAggregateJobs, mqCancelledRetryMax: numberEnv('WE_DRAIN_MQ_CANCELLED_RETRY_MAX'), queueRebuildMax: numberEnv('WE_DRAIN_QUEUE_REBUILD_MAX'), waitForRedTeamBeforeEnqueue: booleanEnv('WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE'), dequeueOnSendBack: booleanEnv('WE_DRAIN_DEQUEUE_ON_SEND_BACK'), redTeamPendingBackoffSec: numberEnv('WE_DRAIN_RED_TEAM_PENDING_BACKOFF_SEC'), redTeamPendingMaxMin: numberEnv('WE_DRAIN_RED_TEAM_PENDING_MAX_MIN') },
+    env, platform, standard: { mqAggregateJobs: MQ_AGGREGATE_JOBS, mqCancelledRetryMax: 2, mqEjectAfterFailures: 1, queueRebuildMax: 3, waitForRedTeamBeforeEnqueue: true, dequeueOnSendBack: true, redTeamPendingBackoffSec: 300, redTeamPendingMaxMin: 45 },
+    valid: { mqAggregateJobs: validMqAggregateJobs, mqCancelledRetryMax: v => Number.isSafeInteger(v) && v >= 1 && v <= 2, mqEjectAfterFailures: v => Number.isSafeInteger(v) && v >= 1 && v <= 3, queueRebuildMax: v => Number.isSafeInteger(v) && v > 0, waitForRedTeamBeforeEnqueue: v => typeof v === 'boolean', dequeueOnSendBack: v => typeof v === 'boolean', redTeamPendingBackoffSec: positive, redTeamPendingMaxMin: positive },
+    envValues: { mqAggregateJobs, mqCancelledRetryMax: numberEnv('WE_DRAIN_MQ_CANCELLED_RETRY_MAX'), mqEjectAfterFailures: numberEnv('WE_DRAIN_MQ_EJECT_AFTER_FAILURES'), queueRebuildMax: numberEnv('WE_DRAIN_QUEUE_REBUILD_MAX'), waitForRedTeamBeforeEnqueue: booleanEnv('WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE'), dequeueOnSendBack: booleanEnv('WE_DRAIN_DEQUEUE_ON_SEND_BACK'), redTeamPendingBackoffSec: numberEnv('WE_DRAIN_RED_TEAM_PENDING_BACKOFF_SEC'), redTeamPendingMaxMin: numberEnv('WE_DRAIN_RED_TEAM_PENDING_MAX_MIN') },
   });
   log(formatCascadeSourcesLine('drain', r));
   // Retired: this switch let the drain enqueue an owed head with NO red-team result once the deadline passed. It is no
@@ -1255,7 +1371,7 @@ export function dequeueSentBack({ repo, pr, reason, exec = execFileSync, log = (
   if (!before.inQueue) return { dequeued: false };
   const { id } = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'id']);
   if (!id) throw new Error('dequeue: missing PR node id');
-  const query = 'mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}';
+  const query = 'mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}';
   const r = readJson(['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`]);
   if (r.errors?.length || !r.data?.dequeuePullRequest) throw new Error(`dequeue refused: ${JSON.stringify(r.errors ?? r)}`);
   const after = readMergeQueueState({ repo, pr, readJson });
