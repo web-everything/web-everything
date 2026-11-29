@@ -15,6 +15,7 @@ export function probe(checkout) {
   try {
     child = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { deepStrictEqual, strictEqual, ok } from 'node:assert';
+    import { readdirSync, readFileSync } from 'node:fs';
     import { join } from 'node:path';
     import { pathToFileURL } from 'node:url';
     const [checkout, repo, scratch] = process.argv.slice(1);
@@ -102,6 +103,61 @@ export function probe(checkout) {
     deepStrictEqual(timed.calls, [1, 2]);
     deepStrictEqual(timed.reads, [1, 2]);
     deepStrictEqual(resumed.deferred, [at(3), at(1)]);
+
+    // PR #7601: an interrupted trust refusal must survive the internal spawn retry boundary.
+    // Drive the real spawner and dispatch catch, then inspect the durable guard across two passes.
+    {
+      const { defaultSpawnAgent } = await import(pathToFileURL(join(checkout, 'scripts/operations/dispatch-lane-io.mjs')));
+      const { dispatchFix } = await import(pathToFileURL(join(checkout, 'scripts/conveyor/reconcile-fix-dispatch.mjs')));
+      const { FIX_SETTINGS_DEFAULTS } = await import(pathToFileURL(join(checkout, 'scripts/conveyor/fix-takeover.mjs')));
+      const interrupted = fixture();
+      const escalated = [];
+      let calls = 0;
+      let observedError;
+      const firstError = Object.assign(new Error('launch interrupted'), {
+        code: 'ETIMEDOUT', signal: 'SIGTERM', stderr: 'Workspace not trusted',
+      });
+      const options = { ...interrupted.options, listBounced: () => [prs[1]],
+        escalate: async ({ pr }) => { escalated.push(pr); return { ok: true }; },
+        redispatch: async () => {
+          try {
+            dispatchFix({ pr: 1, lane: 9, itemNum: '3438', laneRef: 'lane/3438-fixture', scope: [] }, {
+              root: scratch, repo: 'we', readBrief: () => 'fix {{PR_NUM}}',
+              executorDecision: { executor: 'claude', policyRoute: { model: 'sonnet', effort: 'high' } },
+              mintSessionId: () => '11111111-1111-4111-8111-111111111111', claimOwner: 'fixture',
+              acquireClaim: () => ({ ok: true }), releaseClaim: () => {}, stampExecutor: () => {},
+              readFixClaim: () => null, postNotice: () => {}, wrapFix: false,
+              sessionCwdFor: () => scratch, ensureSessionCwd: cwd => cwd,
+              grantConflictHelper: () => {}, isolateSession: () => ({}), healTrust: () => {},
+              resolveSettingsEnv: () => ({}), advisorFor: () => null, recordAdvisor: () => {},
+              fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 },
+              readHistoryInputs: () => null, loadLadder: () => ({}), readPushHold: () => null,
+              home: scratch, checkoutExists: () => true, readPackageJson: () => ({}),
+              spawnAgent: (argv, opts) => defaultSpawnAgent(argv, opts, {
+                grantTrust: () => {}, exec: () => {
+                  if (++calls === 1) throw firstError;
+                  throw Object.assign(new Error('retry refused'), { status: 1, stderr: 'Workspace not trusted' });
+                },
+              }),
+            });
+            return { ok: true };
+          } catch (error) {
+            observedError = error;
+            return { ok: false, launchNotStarted: error.launchNotStarted === true };
+          }
+        },
+      };
+      await runOrphanFixRoundPass(options);
+      strictEqual(observedError, firstError, 'dispatch must preserve the original interrupted launch');
+      const ledgerFile = readdirSync(options.attemptRoot).find(name => name.endsWith('.json'));
+      ok(ledgerFile, 'the uncertain launch must have a durable reservation');
+      const ledger = JSON.parse(readFileSync(join(options.attemptRoot, ledgerFile), 'utf8'));
+      strictEqual(ledger.pending, true, 'trust retry must not release an earlier uncertain launch');
+      strictEqual(ledger.confirmed, 0);
+      await runOrphanFixRoundPass(options);
+      strictEqual(calls, 1, 'a pending launch must block internal and later guard retries');
+      deepStrictEqual(escalated, [1], 'pending launch must be surfaced for human inspection');
+    }
 
     // PR #7330 red-team: repo discovery spends each pass's budget, so the daemon reaches one repo per pass and
     // persists the cursor the pass returns. A capped orphan behind a no-op PR must still escalate in BOTH repos.

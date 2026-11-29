@@ -22,7 +22,7 @@ import {
 } from '../reconcile-fix-dispatch.mjs';
 import { CONFLICT_LABEL } from '../parked-pr-conflict-watch.mjs';
 import { resolvePrWorkUnit } from '../pr-work-unit.mjs';
-import { DISPATCHED_AGENT_SYSTEM_PROMPT_FILE, dispatchSessionCwd } from '../../operations/dispatch-lane-io.mjs';
+import { DISPATCHED_AGENT_SYSTEM_PROMPT_FILE, defaultSpawnAgent, dispatchSessionCwd } from '../../operations/dispatch-lane-io.mjs';
 import { buildAuthorActorMarker } from '../../lib/review-independence.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -196,6 +196,47 @@ describe('launchUncertain reports only provably-unlaunched refusals', () => {
       expect(result).toMatchObject({ launchUncertain: [7], dispatched: [], refusals: [{ kind: 'dispatch-failed' }] });
       expect(healTrust).not.toHaveBeenCalled();
     }
+  });
+  it.each([
+    { code: 'ETIMEDOUT', signal: 'SIGTERM' },
+    { code: 'ETIMEDOUT' }, { signal: 'SIGTERM' }, { killed: true },
+  ])('the real spawner preserves interrupted trust launch evidence (%j)', termination => {
+    const first = Object.assign(new Error('launch interrupted'), {
+      status: 1, stderr: 'Workspace not trusted', ...termination,
+    });
+    const exec = vi.fn()
+      .mockImplementationOnce(() => { throw first; })
+      .mockImplementation(() => { throw Object.assign(new Error('trust retry refused'), {
+        status: 1, stderr: 'Workspace not trusted',
+      }); });
+    const grantTrust = vi.fn();
+    const result = run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
+      spawnAgent: (argv, opts) => defaultSpawnAgent(argv, opts, { exec, grantTrust }),
+    }) });
+    expect(result).toMatchObject({ launchUncertain: [7], dispatched: [], refusals: [{ kind: 'dispatch-failed' }] });
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(grantTrust).not.toHaveBeenCalled();
+    expect(first.launchNotStarted).toBe(false);
+  });
+  it.each(['success', 'refusal', 'timeout'])('a clean trust refusal still permits one retry ending in %s', outcome => {
+    const exec = vi.fn()
+      .mockImplementationOnce(() => { throw Object.assign(new Error('trust refused'), {
+        status: 1, stderr: 'Workspace not trusted',
+      }); })
+      .mockImplementation(() => {
+        if (outcome === 'success') return 'Backgrounded agent: fixture';
+        throw Object.assign(new Error('retry failed'), {
+          status: 1, stderr: 'Workspace not trusted', ...(outcome === 'timeout' ? { code: 'ETIMEDOUT' } : {}),
+        });
+      });
+    const grantTrust = vi.fn();
+    const result = run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
+      spawnAgent: (argv, opts) => defaultSpawnAgent(argv, opts, { exec, grantTrust }),
+    }) });
+    expect(result.launchUncertain).toEqual(outcome === 'timeout' ? [7] : []);
+    expect(result.dispatched).toHaveLength(outcome === 'success' ? 1 : 0);
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(grantTrust).toHaveBeenCalledTimes(1);
   });
   it('dispatchFix push-hold before launch leaves the PR out', () => {
     const result = run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
