@@ -122,6 +122,56 @@ it.each([
 it('applied-effect-duplicate-key-holds', () => {
   const r = record({ effects: [effect('applied'), effect('applied')] }); tombstone(r.id); expect(neverReviewed()).toBe(false);
 });
+const jurorSteps = ['judge', 'judgeSecurity', 'judgeAdvisory', 'judgeCorrectnessAdvisory',
+  'judgeAntigravityReview', 'judgeAgyCorrectness', 'futureSeat'];
+const partialAnswers = [
+  ['rejection', { verdict: 'changes', findings: [{ summary: 'blocker', impactIfUnfixed: 'broken' }] }],
+  ['blocking-finding', { findings: [{ summary: 'blocker', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' }] }],
+  ['unknown-verdict', { verdict: 'unrecognised', findings: [] }],
+  ['unreadable-findings', { findings: 'blocker' }],
+  ['null', null], ['string', 'changes'], ['empty', {}],
+  ['unreduced-accept', { findings: [], summary: 'No findings' }],
+];
+it.each(jurorSteps)('reader-holds-partial-juror-rejection %s', step => {
+  record(); const complete = evidence().settleBounds.completeHeadRead;
+  const r = record({ findings: { read: { netBasis: { rev: head } }, [step]: partialAnswers[0][1] } });
+  tombstone(r.id);
+  expect(neverReviewed()).toBe(false);
+  expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
+  expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: true });
+  expect(abandoned.isReapedReviewSnapshot(r, r.id, dir, fs.statSync(runPath(r.id, dir)))).toBe(false);
+});
+it.each(partialAnswers)('reader-holds-partial-juror-answer %s with older-same-head-accept', (_, answer) => {
+  record(); const complete = evidence().settleBounds.completeHeadRead;
+  record({ pending: null, verdict: { verdict: 'accept' },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 9 * HOUR).toISOString() }],
+    findings: { read: { netBasis: { rev: head } }, confirm: 'accept' } }, 'review-pr-older-accept', 8 * HOUR);
+  const r = record({ findings: { read: { netBasis: { rev: head } }, judge: answer },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 7 * HOUR).toISOString() }] });
+  tombstone(r.id);
+  expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
+  expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: true });
+});
+it.each(partialAnswers)('writer-holds-partial-juror-answer %s', async (_, answer) => {
+  const r = record({ findings: { read: { netBasis: { rev: head } }, judge: answer } });
+  const result = await sweep();
+  expect(result.reaped).toEqual([]);
+  expect(result.kept['recorded-answer']).toEqual([r.id]);
+  expect(fs.existsSync(abandoned.abandonedPath(r.id, dir))).toBe(false);
+});
+it.each(['judge', 'null'])('reader-holds-partial-juror-rejection through legacy abandonment and newer comment, pending=%s', kind => {
+  record(); const complete = evidence().settleBounds.completeHeadRead;
+  const r = record({ pending: kind === 'null' ? null : { kind: 'judge', step: 'judgeAdvisory', stepIndex: 1 },
+    findings: { read: { netBasis: { rev: head } }, judge: partialAnswers[1][1] },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 7 * HOUR).toISOString() }] });
+  // No tombstone: the pre-existing quiet-terminal fallback must preserve the answer too.
+  expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
+  expect(evidence().settleBounds.unfinishedUndecided).toBe(false);
+  expect(complete({ pr, head, at: now - HOUR })).toEqual({ complete: true, blocked: true });
+  tombstone(r.id);
+  expect(evidence()).toMatchObject({ ok: false, reason: 'review-unfinished' });
+  expect(complete({ pr, head, at: now - HOUR })).toEqual({ complete: true, blocked: true });
+});
 it('snapshot-race', () => {
   const r = record(); tombstone(r.id); let reads = 0;
   expect(neverReviewed({ read: (id, d) => { const old = readRun(id, d); if (++reads === 1) record({ verdict: { verdict: 'changes' } }); return old; } })).toBe(false);

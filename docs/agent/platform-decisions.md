@@ -5971,6 +5971,9 @@ Invalid cascade values are reported and ignored; unreadable preferences and inva
 Red-team readers honor only version-bound tombstones by `reap-dead-review-runs`, using a single
 stat/payload/tombstone/stat snapshot. The complete `validateRunRecord` must pass; no verdict or refused
 outcome is allowed; pending is null or judge; effects are an array, empty or all schema-valid applied.
+Only the initial `findings.read` may be discarded: any other recorded finding keeps the run held
+in both the writer and readers, including unreduced, malformed or clean juror answers and unknown
+step names. An existing tombstone cannot erase these answers or expose an older same-head accept.
 Suspended answers (pending options array, own `asks` or `of`), mandatory referrals (pending or any
 effect's step), and resumed runs remain held. Legacy/unbound or other-producer sidecars are re-probed
 and atomically replaced; valid tombstones are preserved. Every first unfinished refusal publishes

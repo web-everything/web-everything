@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { runFileEntries, tryReadRun, runPath, isRunRecordTerminal, sharedRunsDir } from '../operations/run-store.mjs';
-import { isReaperTombstone, markRunAbandoned, runRecordVersion as version } from './run-abandoned.mjs';
+import { hasRecordedReviewAnswer, isReaperTombstone, markRunAbandoned, runRecordVersion as version } from './run-abandoned.mjs';
 import { reviewJobsDir, readJobRecordStrict } from '../operations/review-job-store.mjs';
 import { parseJobHandle } from '../operations/job-record.mjs';
 import { pidIdentity } from './pid-alive.mjs';
@@ -112,6 +112,7 @@ export async function reapDeadReviewRuns({ env = process.env, dir: explicitDir, 
     result.scanned++;
     if (io.isRunRecordTerminal(record)) { keep('terminal', id); continue; }
     if (record.verdict != null) { keep('verdict-present', id); continue; }
+    if (hasRecordedReviewAnswer(record)) { keep('recorded-answer', id); continue; }
     if (isReaperTombstone(id, dir)) { keep('abandoned', id); continue; }
     if (record.resumeOf != null || record.resumedAt != null) { keep('resumed-run', id); continue; }
     if (!identityOf(record.input ?? {})) { keep('identity-unreadable', id); continue; }

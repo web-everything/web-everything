@@ -93,10 +93,19 @@ export function isReaperTombstone(id, dir, { fs = nodeFs, recordStat } = {}) {
   } catch { return false; }
 }
 
-/** Structural and semantic permission to ignore evidence; a tombstone never erases a verdict/effect. */
+/**
+ * Only the initial read is disposable. Any later finding can contain an unreduced juror answer;
+ * keep even clean/malformed answers and unknown step names rather than duplicate the verdict reducer.
+ */
+export function hasRecordedReviewAnswer(record) {
+  return Object.keys(record.findings).some(step => step !== 'read');
+}
+
+/** Structural and semantic permission to ignore evidence; a tombstone never erases an answer/verdict/effect. */
 export function reaperReviewShape(record) {
   if (!validateRunRecord(record).ok || record.op !== 'review-pr' || record.verdict != null
-    || record.outcome === 'refused' || record.resumeOf != null || record.resumedAt != null) return false;
+    || record.outcome === 'refused' || record.resumeOf != null || record.resumedAt != null
+    || hasRecordedReviewAnswer(record)) return false;
   const p = record.pending;
   return (p == null || p.kind === 'judge')
     && !(p && (Array.isArray(p.options) || Object.hasOwn(p, 'asks') || Object.hasOwn(p, 'of')))
