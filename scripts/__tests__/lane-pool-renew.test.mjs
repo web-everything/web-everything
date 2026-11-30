@@ -3,7 +3,8 @@ import * as fs from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renewLeaseMarker } from '../lane-pool.mjs';
+import ts from 'typescript';
+import { renewLeaseMarker, lockLaneLeaseMutation, releaseLaneLeaseMutation } from '../lib/lane-lease.mjs';
 import { leasePool } from '../conveyor/soak/breaks/lease-keeps-while-renewed.mjs';
 
 // leasePool's bootstrap Git calls that omit cwd must also stay inside the fixture.
@@ -44,6 +45,257 @@ function refused(result, before, reason) {
 const git = (args) => execFileSync('git', args, {
   cwd: pool.dir, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
 }).trim();
+
+it('auto-pick acquire skips a lane whose mutation lock is held', () => {
+  const other = join(dirname(pool.dir), 'lane-2');
+  const lock = join(dirname(pool.dir), `.${basename(pool.dir)}.lease-mutation-lock`);
+  fs.rmSync(pool.marker);
+  execFileSync('git', ['clone', '-q', pool.origin, other], { cwd: scratch, env, timeout: 10_000 });
+  fs.mkdirSync(lock);
+  try {
+    const result = run('acquire', ['--session=taker', '--no-reset', '--no-reap', '--no-free-list', '--wait-ms=0']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(other);
+    expect(result.stderr).not.toMatch(/ELEASEMUTATIONLOCKED|at writeLeaseAtomic/);
+    expect(bytes()).toBeNull();
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+    fs.rmSync(other, { recursive: true, force: true });
+  }
+});
+
+it.each(['release', 'trim'])('%s refuses a held mutation lock without a stack trace', command => {
+  if (command === 'trim') seed({ ...initial, acquiredAt: '2020-01-01T00:00:00Z' });
+  const before = bytes();
+  const lock = join(dirname(pool.dir), `.${basename(pool.dir)}.lease-mutation-lock`);
+  fs.mkdirSync(lock);
+  try {
+    const result = run(command, command === 'release' ? ['--lane=1', '--session=holder-one'] : ['--max=0', '--json']);
+    expect(result.status, result.stderr).toBe(command === 'release' ? 1 : 0);
+    expect(result.stderr).toMatch(/lease mutation lock.*held/);
+    expect(result.stderr).not.toMatch(/ELEASEMUTATIONLOCKED|at lockLaneLeaseMutation/);
+    expect(bytes()).toBe(before);
+    expect(fs.existsSync(pool.dir)).toBe(true);
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+});
+
+it('importing renewLeaseMarker performs no repository probes or command dispatch', () => {
+  const library = new URL('../lib/lane-lease.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import cp from 'node:child_process';
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const calls = [];
+    const blocked = name => () => { calls.push(name); throw new Error('unexpected import probe: ' + name); };
+    for (const name of ['execFileSync', 'execSync', 'spawnSync', 'spawn', 'exec', 'execFile', 'fork']) cp[name] = blocked(name);
+    for (const name of ['statSync', 'lstatSync', 'readFileSync', 'readdirSync', 'writeFileSync', 'mkdirSync']) fs[name] = blocked(name);
+    process.exit = blocked('exit');
+    process.argv = ['node', 'forwarder.mjs', 'acquire', '--lane=invalid'];
+    syncBuiltinESMExports();
+    const imported = await import(${JSON.stringify(library)});
+    if (typeof imported.renewLeaseMarker !== 'function' || calls.length) throw new Error(JSON.stringify(calls));
+    process.stdout.write('import-only');
+  `], { cwd: scratch, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4096 });
+  expect(result.error).toBeUndefined(); expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toBe('import-only'); expect(result.stderr).toBe('');
+});
+
+// Structural standards rule: every raw marker write/removal must be inside the shared mutex.
+// This covers low-frequency recovery branches without depending on their liveness/Git preconditions.
+it.each(['recloneLane', 'claimLaneForRemoval', 'cmdReclaim', 'cmdReclaimSalvage',
+  'restoreLeaseAfterRefusedClaim', 'cmdAdopt', 'takeMarkerIf', 'writeLeaseAtomic'])(
+  '%s keeps all raw lease marker mutations inside the shared mutex and never exits under it', name => {
+    const source = ts.createSourceFile(script, fs.readFileSync(script, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const fn = source.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name);
+    expect(fn, name).toBeDefined();
+    const aliases = new Set(name === 'writeLeaseAtomic' ? ['file'] : []);
+    const walk = (node, visit) => { visit(node); ts.forEachChild(node, child => walk(child, visit)); };
+    walk(fn, node => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+        && ts.isCallExpression(node.initializer) && node.initializer.expression.getText(source) === 'LEASE_MARKER') aliases.add(node.name.text);
+    });
+    const locked = node => {
+      for (let p = node.parent; p && p !== fn; p = p.parent) {
+        if (ts.isCallExpression(p) && p.expression.getText(source) === 'withLaneLeaseMutation') return true;
+      }
+      return false;
+    };
+    const markerPath = node => node && (ts.isIdentifier(node) && aliases.has(node.text)
+      || ts.isCallExpression(node) && node.expression.getText(source) === 'LEASE_MARKER');
+    const mutations = [];
+    walk(fn, node => {
+      if (!ts.isCallExpression(node)) return;
+      const callee = node.expression.getText(source);
+      if (locked(node)) expect(['fail', 'process.exit', 'cloneLane']).not.toContain(callee);
+      if (['writeFileSync', 'rmSync', 'unlinkSync', 'renameSync', 'linkSync'].includes(callee)
+        && node.arguments.some(markerPath)) {
+        mutations.push(node);
+        expect(locked(node), `${name}: ${node.getText(source)}`).toBe(true);
+      }
+    });
+    expect(mutations.length, `${name}: rule must cover a mutation`).toBeGreaterThan(0);
+  });
+
+it('records mutation lock ownership and reports live PID/host contention', () => {
+  const lock = lockLaneLeaseMutation(pool.marker);
+  try {
+    const owner = JSON.parse(fs.readFileSync(join(lock, 'owner.json'), 'utf8'));
+    expect(owner.pid).toBe(process.pid); expect(owner.host).toBeTruthy();
+    expect(() => lockLaneLeaseMutation(pool.marker)).toThrow(`pid=${owner.pid} host=${owner.host}`);
+  } finally { releaseLaneLeaseMutation(lock); }
+  expect(fs.existsSync(lock)).toBe(false);
+});
+
+it('renew recovers the recorded mutex of an exited local mutator through the real CLI', () => {
+  const library = new URL('../lib/lane-lease.mjs', import.meta.url).href;
+  const r = spawnSync(process.execPath, [preload, '--input-type=module', '-e',
+    `import { lockLaneLeaseMutation } from ${JSON.stringify(library)};
+     lockLaneLeaseMutation(${JSON.stringify(pool.marker)});`], {
+    cwd: scratch, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4096,
+  });
+  expect(r.error).toBeUndefined(); expect(r.status, r.stderr).toBe(0);
+  const lock = join(dirname(pool.dir), `.${basename(pool.dir)}.lease-mutation-lock`);
+  try {
+    expect(fs.existsSync(lock)).toBe(true);
+    const result = renew();
+    expect(result.status, result.stderr).toBe(0);
+    expect(marker().renewedAt).toBeDefined();
+    expect(fs.existsSync(lock)).toBe(false);
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+});
+
+it.each(['local-dead', 'local-live', 'foreign-dead', 'unknown', 'extra-files'])('mutation lock recovery is conservative for %s owners', kind => {
+  const lock = join(dirname(pool.dir), `.${basename(pool.dir)}.lease-mutation-lock`);
+  fs.mkdirSync(lock);
+  if (kind !== 'unknown') fs.writeFileSync(join(lock, 'owner.json'), JSON.stringify({
+    host: kind === 'foreign-dead' ? 'other-host' : 'test-host', pid: 123, token: 'old-owner',
+  }));
+  if (kind === 'extra-files') fs.writeFileSync(join(lock, 'unexpected'), 'preserve unknown evidence');
+  const before = bytes();
+  try {
+    if (kind === 'local-dead') {
+      const acquired = lockLaneLeaseMutation(pool.marker, fs, { host: 'test-host', isDead: () => true });
+      const owner = JSON.parse(fs.readFileSync(join(acquired, 'owner.json'), 'utf8'));
+      expect(owner.pid).toBe(process.pid); expect(owner.token).not.toBe('old-owner');
+      releaseLaneLeaseMutation(acquired);
+    } else {
+      expect(() => lockLaneLeaseMutation(pool.marker, fs, {
+        host: 'test-host', isDead: () => kind !== 'local-live',
+      })).toThrow(/lease mutation lock held/);
+      expect(fs.existsSync(lock)).toBe(true);
+    }
+    expect(bytes()).toBe(before);
+    expect(fs.readdirSync(dirname(pool.dir)).some(name => name.includes('.dead-'))).toBe(false);
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+});
+
+it('a delayed dead-lock reaper preserves a new owner after obtaining its claim', () => {
+  const lock = join(dirname(pool.dir), `.${basename(pool.dir)}.lease-mutation-lock`);
+  fs.mkdirSync(lock);
+  const old = { host: 'test-host', pid: 123, token: 'old' };
+  const replacement = { host: 'test-host', pid: process.pid, token: 'new' };
+  fs.writeFileSync(join(lock, 'owner.json'), JSON.stringify(old));
+  const io = { ...fs, mkdirSync: (path, ...args) => {
+    if (path === join(lock, '.reaping')) fs.writeFileSync(join(lock, 'owner.json'), JSON.stringify(replacement));
+    return fs.mkdirSync(path, ...args);
+  } };
+  try {
+    expect(() => lockLaneLeaseMutation(pool.marker, io, { host: 'test-host', isDead: pid => pid === old.pid })).toThrow(/lock held/);
+    expect(JSON.parse(fs.readFileSync(join(lock, 'owner.json'), 'utf8'))).toEqual(replacement);
+    expect(fs.existsSync(join(lock, '.reaping'))).toBe(false);
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+});
+
+it('failed dead-lock rename preserves owner evidence and permits a later recovery', () => {
+  const lock = join(dirname(pool.dir), `.${basename(pool.dir)}.lease-mutation-lock`);
+  fs.mkdirSync(lock);
+  const owner = JSON.stringify({ host: 'test-host', pid: 123, token: 'old' });
+  fs.writeFileSync(join(lock, 'owner.json'), owner);
+  try {
+    expect(() => lockLaneLeaseMutation(pool.marker, { ...fs, renameSync: () => { throw new Error('fixture rename failure'); } }, {
+      host: 'test-host', isDead: () => true,
+    })).toThrow(/lock held/);
+    expect(fs.readFileSync(join(lock, 'owner.json'), 'utf8')).toBe(owner);
+    expect(fs.existsSync(join(lock, '.reaping'))).toBe(false);
+    const acquired = lockLaneLeaseMutation(pool.marker, fs, { host: 'test-host', isDead: () => true });
+    releaseLaneLeaseMutation(acquired);
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+});
+
+it('release refuses a concurrent owner check and keeps its ownership evidence for retry', () => {
+  const lock = lockLaneLeaseMutation(pool.marker);
+  const owner = fs.readFileSync(join(lock, 'owner.json'), 'utf8');
+  fs.mkdirSync(join(lock, '.reaping'));
+  try {
+    expect(() => releaseLaneLeaseMutation(lock)).toThrow(/lock held/);
+    expect(fs.readFileSync(join(lock, 'owner.json'), 'utf8')).toBe(owner);
+  } finally { fs.rmdirSync(join(lock, '.reaping')); releaseLaneLeaseMutation(lock); }
+});
+
+it('a new mutator can acquire after release renames its private lock generation', () => {
+  const lock = lockLaneLeaseMutation(pool.marker);
+  let replacement;
+  const io = { ...fs, renameSync: (from, to) => {
+    fs.renameSync(from, to);
+    replacement = lockLaneLeaseMutation(pool.marker);
+  } };
+  try {
+    releaseLaneLeaseMutation(lock, io);
+    expect(replacement).toBe(lock);
+    expect(JSON.parse(fs.readFileSync(join(lock, 'owner.json'), 'utf8')).pid).toBe(process.pid);
+  } finally { if (replacement) releaseLaneLeaseMutation(replacement); }
+});
+
+it.each(['oversized', 'malformed', 'directory'])('refuses %s owner evidence without reaping the lock', kind => {
+  const lock = join(dirname(pool.dir), `.${basename(pool.dir)}.lease-mutation-lock`);
+  fs.mkdirSync(lock);
+  const owner = join(lock, 'owner.json');
+  if (kind === 'directory') fs.mkdirSync(owner);
+  else fs.writeFileSync(owner, kind === 'oversized' ? 'x'.repeat(4097) : '{bad json');
+  try {
+    expect(() => lockLaneLeaseMutation(pool.marker, fs, { isDead: () => true })).toThrow(/lock held.*inspect/);
+    expect(fs.existsSync(owner)).toBe(true);
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+});
+
+it.each(['exit', 'signal'])('reclone interrupted by %s at the clone boundary holds no mutex and preserves the old lane', kind => {
+  const dir = join(dirname(pool.dir), 'lane-2');
+  const lock = join(dirname(pool.dir), '.lane-2.lease-mutation-lock');
+  const lease = join(dir, '.git/.lane-lease');
+  const observed = join(scratch, `clone-boundary-${kind}`);
+  execFileSync('git', ['clone', '-q', pool.origin, dir], { cwd: scratch, env, timeout: 10_000 });
+  fs.writeFileSync(lease, JSON.stringify(initial));
+  fs.writeFileSync(join(dir, '.git/index'), 'broken index');
+  fs.writeFileSync(join(dir, '.git/refs/heads/main'), '1'.repeat(40) + '\n');
+  const hook = `import cp from 'node:child_process'; import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const exec = cp.execFileSync;
+    cp.execFileSync = (command, args, options) => {
+      if ((command === 'git' || args.some(arg => String(arg).endsWith('/git-bounded.mjs'))) && args.includes('clone')) {
+        fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ locked: fs.existsSync(${JSON.stringify(lock)}) }));
+        ${kind === 'exit' ? 'process.exit(17);' : "process.kill(process.pid, 'SIGTERM');"}
+      }
+      return exec(command, args, options);
+    }; syncBuiltinESMExports();`;
+  try {
+    const r = spawnSync(process.execPath, [preload, `--import=data:text/javascript,${encodeURIComponent(hook)}`,
+      script, 'acquire', ...pool.args, `--repo=${pool.reference}`, '--lane=2', `--session=${initial.session}`, '--no-reap'], {
+      cwd: scratch, env, encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024,
+    });
+    expect(r.error, r.stderr).toBeUndefined();
+    expect(fs.existsSync(observed), r.stderr).toBe(true);
+    expect(JSON.parse(fs.readFileSync(observed, 'utf8'))).toEqual({ locked: false });
+    if (kind === 'exit') expect(r.status).toBe(17); else expect(r.signal).toBe('SIGTERM');
+    expect(fs.existsSync(lock)).toBe(false);
+    expect(fs.readFileSync(lease, 'utf8')).toBe(JSON.stringify(initial));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(lock, { recursive: true, force: true });
+    for (const name of fs.readdirSync(dirname(pool.dir)).filter(name => name.startsWith('.reclone-'))) {
+      fs.rmSync(join(dirname(pool.dir), name), { recursive: true, force: true });
+    }
+  }
+});
 
 beforeAll(() => {
   scratch = fs.mkdtempSync(join(process.env.TMPDIR, 'renew-test-'));
@@ -269,6 +521,7 @@ it('fsyncs a same-directory temporary lease before atomically renaming it over t
     writeSync: (...args) => { events.push('write'); return fs.writeSync(...args); },
     fsyncSync: fd => { events.push('fsync'); fs.fsyncSync(fd); },
     renameSync: (from, to) => {
+      if (to !== pool.marker) return fs.renameSync(from, to);
       events.push('rename');
       expect(from).not.toBe(pool.marker); expect(dirname(from)).toBe(dirname(pool.marker)); expect(to).toBe(pool.marker);
       expect(bytes()).toBe(before);
@@ -284,7 +537,10 @@ it('fsyncs a same-directory temporary lease before atomically renaming it over t
 it.each(['fsyncSync', 'renameSync'])('refuses %s failure without modifying the original marker or leaving a temporary file', operation => {
   const before = bytes(), files = fs.readdirSync(dirname(pool.marker));
   const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
-    fs: { ...fs, [operation]: () => { throw new Error(`fixture ${operation} failed`); } }, now: () => nowMs,
+    fs: { ...fs, [operation]: (...args) => {
+      if (operation === 'renameSync' && args[1] !== pool.marker) return fs.renameSync(...args);
+      throw new Error(`fixture ${operation} failed`);
+    } }, now: () => nowMs,
   });
   expect(r.ok).toBe(false); expect(r.reason).toContain(`fixture ${operation} failed`);
   expect(bytes()).toBe(before); expect(marker()).toEqual(initial);
@@ -295,6 +551,7 @@ it('preserves a replacement lease immediately before rename', () => {
   const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
     now: () => nowMs,
     fs: { ...fs, renameSync: (from, to) => {
+      if (to !== pool.marker) return fs.renameSync(from, to);
       release = run('release', ['--lane=1', '--session=holder-one']);
       if (release.status === 0) {
         acquisition = run('acquire', ['--lane=1', '--session=replacement', '--no-reset', '--no-reap']);
@@ -322,6 +579,7 @@ it('does not recreate a marker released immediately before rename', () => {
   const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
     now: () => nowMs,
     fs: { ...fs, renameSync: (from, to) => {
+      if (to !== pool.marker) return fs.renameSync(from, to);
       release = run('release', ['--lane=1', '--session=holder-one']);
       fs.renameSync(from, to);
     } },
@@ -343,6 +601,7 @@ it.each(['acquire', 'adopt'])('blocks %s at the renewal rename boundary', comman
   const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
     now: () => nowMs,
     fs: { ...fs, renameSync: (from, to) => {
+      if (to !== pool.marker) return fs.renameSync(from, to);
       mutation = run(command, ['--lane=1', ...(command === 'acquire'
         ? [`--session=${initial.session}`, '--no-reset', '--no-reap'] : ['--force'])]);
       fs.renameSync(from, to);
@@ -469,4 +728,31 @@ it('renew from a dirty lane leaves HEAD, index and working tree unchanged and ru
   } finally {
     fs.writeFileSync(tracked, original); git(['add', 'backlog/9999-item.md']); fs.unlinkSync(join(pool.dir, 'dirty.txt'));
   }
+});
+
+it('writeLeaseAtomic callers that switch on error codes handle mutation lock contention', () => {
+  const source = ts.createSourceFile(script, fs.readFileSync(script, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const walk = (node, visit) => { visit(node); ts.forEachChild(node, child => walk(child, visit)); };
+  let callers = 0;
+  walk(source, node => {
+    if (!ts.isCallExpression(node) || node.expression.getText(source) !== 'writeLeaseAtomic') return;
+    callers++;
+    let caught;
+    for (let parent = node.parent; parent; parent = parent.parent) {
+      if (ts.isTryStatement(parent) && parent.catchClause
+        && parent.tryBlock.pos <= node.pos && parent.tryBlock.end >= node.end) {
+        caught = parent.catchClause; break;
+      }
+    }
+    expect(caught, `uncaught marker writer: ${node.getText(source)}`).toBeDefined();
+    let switchesOnCode = false, handlesContention = false;
+    const errorName = caught.variableDeclaration?.name.getText(source);
+    walk(caught.block, part => {
+      if (ts.isPropertyAccessExpression(part) && part.name.text === 'code'
+        && part.expression.getText(source) === errorName) switchesOnCode = true;
+      if (ts.isStringLiteral(part) && part.text === 'ELEASEMUTATIONLOCKED') handlesContention = true;
+    });
+    if (switchesOnCode) expect(handlesContention, caught.getText(source)).toBe(true);
+  });
+  expect(callers).toBeGreaterThanOrEqual(5);
 });
