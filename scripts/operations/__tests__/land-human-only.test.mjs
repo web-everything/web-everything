@@ -6,10 +6,12 @@
  *   (we:scripts/operations/land-human-only-io.mjs).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import recordedHandoff from './fixtures/land-drain-handoff-job-cap.json';
+import reviewPolicyContract from '../../lib/review-policy.contract.json';
 vi.mock('../../lib/marker-authorship.mjs', async (original) => ({
   ...await original(), OPERATOR_LOGINS: ['chalbert', 'another-operator'],
 }));
@@ -707,6 +709,181 @@ describe('land-human-only — drain handoff', () => {
       verdict: planLandHumanOnly(context(), input()),
     });
     expect(out).toMatchObject({ queued: true, ok: true, commentError: 'audit unavailable' });
+  });
+
+  it('refuses a second manual enqueue on the same PR head, including a resumed plan and a new sink', async () => {
+    const verdict = planLandHumanOnly(context(), input());
+    const { exec, calls } = scriptedExec();
+    const options = { lockRoot: root, exec, credential: cred, interactive: () => true, readHandoff: () => handoff() };
+    expect((await createLandHumanOnlySinks(options)[LAND_HUMAN_ONLY_EFFECT]({ verdict })).queued).toBe(true);
+    const firstCalls = calls.length;
+    await expect(createLandHumanOnlySinks(options)[LAND_HUMAN_ONLY_EFFECT]({ verdict: JSON.parse(JSON.stringify(verdict)) }))
+      .rejects.toThrow(/manual enqueue already used.*head.*changes/i);
+    expect(order(calls.slice(firstCalls))).toEqual(['pr view']);
+    expect(calls.filter(c => c.args.some(a => a.includes('enqueuePullRequest')))).toHaveLength(1);
+  });
+
+  it.each(['enqueue refusal', 'enqueue exception', 'verification refusal', 'verification exception'])(
+    'reservation survives %s and a fresh sink cannot enqueue again', async boundary => {
+      const verdict = planLandHumanOnly(context(), input());
+      const path = join(root, `mq-manual-enqueue-o%2Fr-7-${head}.json`);
+      const first = scriptedExec({
+        enqueueErrors: boundary === 'enqueue refusal' ? [{ message: 'fixture enqueue refused' }] : null,
+        inQueue: boundary !== 'verification refusal',
+      });
+      const enqueue = args => args.some(a => a.includes('enqueuePullRequest'));
+      const verify = args => args.some(a => a.includes('isInMergeQueue'));
+      const exec = (bin, args, opts) => {
+        if (boundary === 'enqueue exception' && enqueue(args)
+          || boundary === 'verification exception' && verify(args)) {
+          first.calls.push({ bin, args });
+          throw new Error(`fixture ${boundary}`);
+        }
+        return first.exec(bin, args, opts);
+      };
+      const options = { lockRoot: root, credential: cred, interactive: () => true, readHandoff: () => handoff() };
+      const outcome = await createLandHumanOnlySinks({ ...options, exec })[LAND_HUMAN_ONLY_EFFECT]({ verdict });
+      expect(outcome).toMatchObject({ outcome: 'failed', ok: false, queued: false });
+      expect(outcome.error).toContain(boundary === 'verification refusal' ? 'isInMergeQueue is false'
+        : boundary === 'verification exception' ? 'fixture verification exception'
+          : boundary === 'enqueue exception' ? 'fixture enqueue exception' : 'fixture enqueue refused');
+      const reservation = readFileSync(path, 'utf8');
+      expect(JSON.parse(reservation)).toMatchObject({ repo, pr: 7, head, actor: verdict.actor, reason: verdict.reason });
+      expect(first.calls.filter(c => enqueue(c.args))).toHaveLength(1);
+      const retry = scriptedExec();
+      await expect(createLandHumanOnlySinks({ ...options, exec: retry.exec })[LAND_HUMAN_ONLY_EFFECT]({
+        verdict: JSON.parse(JSON.stringify(verdict)),
+      })).rejects.toThrow(/manual enqueue already used.*head.*changes/i);
+      expect(order(retry.calls)).toEqual(['pr view']);
+      expect(retry.calls.filter(c => enqueue(c.args))).toHaveLength(0);
+      expect(readFileSync(path, 'utf8')).toBe(reservation);
+    });
+
+  it('reservation survives a process crash immediately after creation and a fresh sink cannot enqueue after lock inspection', async () => {
+      const verdict = planLandHumanOnly(context(), input());
+      const path = join(root, `mq-manual-enqueue-o%2Fr-7-${head}.json`);
+      const lockPath = join(root, 'land-human-only-o%2Fr-7.lock');
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs';
+        import childProcess from 'node:child_process';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { fileURLToPath } from 'node:url';
+        const [moduleUrl, lockModuleUrl, fixtureJson] = process.argv.slice(1);
+        const f = JSON.parse(fixtureJson);
+        Date.now = () => f.now;
+        // Only the test-owned writer runs: gh, git, ps/pgrep and launchctl must never escape the injected IO.
+        for (const name of ['execSync', 'execFileSync', 'spawnSync', 'exec', 'execFile', 'spawn'])
+          childProcess[name] = () => { throw new Error('unexpected child process IO: ' + name); };
+        // Import implementation code, while refusing reads of checkout/host data outside the fixture.
+        const checkedRead = original => (path, ...args) => {
+          const p = path instanceof URL ? fileURLToPath(path) : String(path);
+          if (p.endsWith('/review-policy.contract.json')) return f.reviewPolicyText;
+          if (p !== f.root && !p.startsWith(f.root + '/') && !p.includes('/node_modules/')
+            && !/\\.(?:mjs|cjs|js|ts)$/.test(p))
+            throw new Error('fixture-only filesystem read: ' + p);
+          return original(path, ...args);
+        };
+        for (const name of ['readFileSync', 'readFile', 'readdirSync', 'readdir', 'statSync', 'lstatSync'])
+          fs[name] = checkedRead(fs[name]);
+        const exists = fs.existsSync;
+        fs.existsSync = path => {
+          const p = path instanceof URL ? fileURLToPath(path) : String(path);
+          // This fixture contains no host binaries, launch agents, checkouts or user settings.
+          return (p === f.root || p.startsWith(f.root + '/')) && exists(path);
+        };
+        fs.promises.readFile = checkedRead(fs.promises.readFile.bind(fs.promises));
+        syncBuiltinESMExports();
+        const { reserveMqManualEnqueue } = await import(moduleUrl);
+        const { withFileLock } = await import(lockModuleUrl);
+        withFileLock(f.lockPath, () => {
+          reserveMqManualEnqueue(f.record, { root: f.root });
+          process.kill(process.pid, 'SIGKILL');
+        }, { timeoutMs: 0, probeHolderLiveness: () => 'alive' });
+        throw new Error('writer unexpectedly survived');
+      `, new URL('../../lib/drain-queue-safety.mjs', import.meta.url).href,
+      new URL('../../lib/atomic-json-file.mjs', import.meta.url).href,
+      JSON.stringify({ root, lockPath, now: recordedHandoff.now,
+        record: { repo, pr: 7, head, actor: verdict.actor, reason: verdict.reason, holdReason: handoff().reason,
+          evidence: { handoff: handoff(), base: 'main', labels: [{ name: 'ready-to-merge' }], gates: verdict.gates } },
+        reviewPolicyText: JSON.stringify(reviewPolicyContract) })], {
+        cwd: root, env: { HOME: root, TMPDIR: root, PATH: '', DEVELOPER_DIR: root, WE_COORDINATION_ROOT: root,
+          WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') },
+        encoding: 'utf8', timeout: 10_000, maxBuffer: 256 * 1024,
+      });
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBeNull();
+      expect(result.signal, result.stderr).toBe('SIGKILL');
+      const reservation = readFileSync(path, 'utf8');
+      expect(JSON.parse(reservation)).toMatchObject({ repo, pr: 7, head, actor: verdict.actor, reason: verdict.reason });
+      // The operator inspects and removes only the abandoned fixture lock, preserving the audit/reservation.
+      expect(existsSync(lockPath)).toBe(true);
+      rmSync(lockPath);
+      const retry = scriptedExec();
+      await expect(createLandHumanOnlySinks({ lockRoot: root, exec: retry.exec, credential: cred,
+        interactive: () => true, readHandoff: () => handoff() })[LAND_HUMAN_ONLY_EFFECT]({
+        verdict: JSON.parse(JSON.stringify(verdict)),
+      })).rejects.toThrow(/manual enqueue already used.*head.*changes/i);
+      expect(order(retry.calls)).toEqual(['pr view']);
+      expect(retry.calls.some(c => c.args.some(a => a.includes('enqueuePullRequest')))).toBe(false);
+      expect(readFileSync(path, 'utf8')).toBe(reservation);
+    }, 15_000);
+
+  it.each(['job-cap', 'derived-only'])('records the actor, reason, PR, head, overridden hold and live evidence before a %s enqueue even if the comment fails', async logCode => {
+    const liveHandoff = handoff({ logCode });
+    const verdict = planLandHumanOnly(context({ drainHandoff: liveHandoff }), input());
+    const transport = scriptedExec({ commentError: 'audit unavailable' });
+    const path = join(root, `mq-manual-enqueue-o%2Fr-7-${head}.json`);
+    const exec = (bin, args, opts) => {
+      if (args.some(a => a.includes('enqueuePullRequest'))) {
+        const record = JSON.parse(readFileSync(path, 'utf8'));
+        expect(record).toMatchObject({ repo, pr: 7, head, actor: 'chalbert', reason: input().reason,
+          holdReason: liveHandoff.reason, evidence: { handoff: liveHandoff, base: 'main',
+            labels: [{ name: 'ready-to-merge' }], gates: verdict.gates } });
+      }
+      return transport.exec(bin, args, opts);
+    };
+    const out = await createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true,
+      readHandoff: () => liveHandoff })[LAND_HUMAN_ONLY_EFFECT]({ verdict });
+    expect(out).toMatchObject({ queued: true, commentError: 'audit unavailable' });
+    expect(JSON.parse(readFileSync(path, 'utf8')).head).toBe(head);
+  });
+
+  it.each(['', '{', '{}'])('refuses an unreadable or malformed existing manual-enqueue record (%j) without GitHub writes', async bytes => {
+    const path = join(root, `mq-manual-enqueue-o%2Fr-7-${head}.json`);
+    writeFileSync(path, bytes);
+    const { exec, calls } = scriptedExec();
+    await expect(createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true,
+      readHandoff: () => handoff() })[LAND_HUMAN_ONLY_EFFECT]({ verdict: planLandHumanOnly(context(), input()) }))
+      .rejects.toThrow(/manual enqueue.*(unreadable|inspect)/i);
+    expect(order(calls)).toEqual(['pr view']);
+    expect(readFileSync(path, 'utf8')).toBe(bytes);
+  });
+
+  it('holds the head in the drain after a manual enqueue, then allows a new head its own manual attempt', async () => {
+    vi.stubEnv('WE_COORDINATION_ROOT', root);
+    const verdict = planLandHumanOnly(context(), input());
+    const transport = scriptedExec();
+    const options = { lockRoot: root, exec: transport.exec, credential: cred, interactive: () => true, readHandoff: () => handoff() };
+    await createLandHumanOnlySinks(options)[LAND_HUMAN_ONLY_EFFECT]({ verdict });
+    const log = vi.fn();
+    const decision = mqSameHeadGuard({ repo, pr: 7, head, exec: transport.exec, log, now: recordedHandoff.now,
+      allowAlreadyQueued: false, dryRun: true, readFreeze: () => ({ frozen: false }), quarantine: { readList: () => null } });
+    expect(decision).toMatchObject({ hold: true, handoff: { owner: 'none' } });
+    expect(decision.reason).toMatch(/manual enqueue already used.*head.*changes/i);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/manual enqueue already used/i));
+    const newHead = 'b'.repeat(40);
+    const next = scriptedExec({ liveHead: newHead });
+    const nextVerdict = planLandHumanOnly(context({ head: newHead, drainHandoff: handoff({ head: newHead }) }), input());
+    expect((await createLandHumanOnlySinks({ ...options, exec: next.exec,
+      readHandoff: () => handoff({ head: newHead }) })[LAND_HUMAN_ONLY_EFFECT]({ verdict: nextVerdict })).queued).toBe(true);
+  });
+
+  it('refuses an oversized audit record before any GitHub write and names operator inspection', async () => {
+    const { exec, calls } = scriptedExec();
+    const verdict = planLandHumanOnly(context(), input({ reason: 'x'.repeat(70_000) }));
+    await expect(createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true,
+      readHandoff: () => handoff() })[LAND_HUMAN_ONLY_EFFECT]({ verdict })).rejects.toThrow(/manual enqueue.*limit.*inspect/i);
+    expect(order(calls)).toEqual(['pr view']);
   });
 
   it('revalidates and writes inside the same lock', async () => {

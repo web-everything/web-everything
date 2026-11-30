@@ -305,8 +305,9 @@ says `operator`. This requires complete failure history bound to this head
 (`cause: head-failed`) and one of five admission patterns:
 
 - A spent retry limit: `cancelled-retries-spent`, `removals-over-cap` or
-  `infra-retries-spent`. History alone decides these holds, whatever the evidence state,
-  including discarded or unreadable evidence.
+  `infra-retries-spent`. History decides the drain's handoff classification. The manual
+  command still reads current evidence, even when the automatic reader discards it
+  after reaching its retry limit; unreadable or incomplete evidence refuses.
 - A `first-failure` hold with evidence code `job-cap` or `derived-only`.
 
 Every other hold refuses, including unknown history, uncoded holds,
@@ -339,12 +340,24 @@ refuse with nothing written. A handoff is a current state: changed check attempt
 release a job-cap hold back to the drain. The command then refuses. A manual add
 **uses this head's same-head retry**, as its plan and comment disclose.
 
+Manual admission is limited to **one attempt per repo/PR/head**. Inside the same PR
+write lock, before labelling or enqueueing, the sink exclusively creates a durable
+`mq-manual-enqueue-<encoded-repo>-<pr>-<head>.json` reservation in the shared
+coordination root. It records the actor, instruction, PR, full head SHA, overridden
+hold reason and live handoff evidence, base, labels and gate reads. Audit records
+are limited to 64 KiB; oversized, unreadable or malformed records require operator
+inspection and refuse without enqueueing. A failed audit write refuses too.
+The reservation survives enqueue/verification/comment failures and process crashes.
+Neither the command nor the drain may enqueue that head again; a changed head gets
+its own attempt. Operators must preserve these records across checkouts.
+
 The sink holds one shared per-repo/PR write lock across revalidation and all writes.
 Contention refuses immediately; an abandoned lock requires operator inspection before
 retrying. Writes remain label → enqueue → verify → comment. Only the enqueue uses the resolved
 real operator `gh` binary and token. Label and comment use the operator terminal's
 ambient `gh`; handoff reads use the guard's live reader. The audit comment names the
-admission, codes, decline reason, actor and instruction. It is best-effort: a comment
+admission, codes, decline reason, actor and instruction. The comment is best-effort: a comment
 failure leaves the enqueue outcome intact and prints `commentError` in the terminal.
+The pre-enqueue audit reservation is mandatory for drain-handoff admission.
 The guard logs one operator hint per held head per pass, including a command only
 when repo, PR and head are safe command arguments.

@@ -29,7 +29,7 @@ import { readSettings } from '../lib/settings-files.mjs';
 import { GATE_IDS } from '../lib/merge-gate-inventory.mjs';
 import { personalGhToken } from '../lib/gh-throttle.mjs';
 import { resolveRealGhBinary } from '../lib/gh-app-shim.mjs';
-import { readDrainHandoff } from '../lib/drain-queue-safety.mjs';
+import { readDrainHandoff, reserveMqManualEnqueue } from '../lib/drain-queue-safety.mjs';
 export { readDrainHandoff } from '../lib/drain-queue-safety.mjs';
 import { MQ_FAILURE_RECOVERY_LABEL } from '../lib/drain-mq-failure-recovery.mjs';
 import { withFileLock } from '../lib/atomic-json-file.mjs';
@@ -288,8 +288,10 @@ export function createLandHumanOnlySinks({ exec = execFileSync, credential = () 
           if (!validOperatorHandoff(verdict.handoff, head) || !validOperatorHandoff(handoff, head)
             || handoff.code !== verdict.handoff.code || handoff.logCode !== verdict.handoff.logCode
             || !validLabels(live?.labels) || labelNames(live).includes(MQ_FAILURE_RECOVERY_LABEL)) {
-            throw new Error(`drain handoff changed since the plan (${handoff?.error ?? `${handoff?.owner ?? 'unreadable'} ${handoff?.code ?? 'null'}/${handoff?.logCode ?? 'null'}`}); nothing written`);
+            throw new Error(`drain handoff changed since the plan (${handoff?.error ?? handoff?.reason ?? `${handoff?.owner ?? 'unreadable'} ${handoff?.code ?? 'null'}/${handoff?.logCode ?? 'null'}`}); nothing written`);
           }
+          reserveMqManualEnqueue({ repo, pr, head, actor: verdict.actor, reason: verdict.reason,
+            holdReason: handoff.reason, evidence: { handoff, base: live.baseRefName, labels: live.labels, gates: verdict.gates } }, { root: lockRoot });
         } else if (!validLabels(live?.labels)) {
           throw new Error('PR labels unreadable since the plan; nothing written');
         }

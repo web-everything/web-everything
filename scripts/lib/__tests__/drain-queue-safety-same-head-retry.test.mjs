@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import recordedHandoff from '../../operations/__tests__/fixtures/land-drain-handoff-job-cap.json';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
-import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
+import { mqSameHeadGuard, readDrainHandoff } from '../drain-queue-safety.mjs';
 
 // A merge-queue failed_checks removal whose ONLY failing tests are in the active red-main quarantine
 // earns exactly one retry per head. Everything else (and anything unreadable) stays declined.
@@ -179,6 +179,37 @@ describe('merge-queue same-head retry for unreadable failed-job logs', () => {
         steps: [{ name: 'Gate on shard results', conclusion: 'failure' }] };
     };
     const hint = f => f.log.mock.calls.map(([line]) => line).filter(line => line.startsWith('mq-same-head-operator-handoff:'));
+    it.each(['missing log', 'malformed checks', 'timed-out checks', 'invalid job URL', 'mismatched live head', 'uncomputed merge state'])(
+      'manual enqueue refuses unreadable evidence even after the history retry limit: %s', scenario => setup(f => {
+        f.events = [removed(), added, removed(), added, removed()];
+        const base = f.exec;
+        if (scenario === 'invalid job URL') f.checks[0].details_url = 'not-a-job-url';
+        if (scenario === 'mismatched live head' || scenario === 'uncomputed merge state') {
+          f.logs[31] = logOf([FILE, NAME]);
+          if (scenario === 'mismatched live head') f.live.headRefOid = prior;
+          else f.live.mergeStateStatus = 'UNKNOWN';
+        }
+        f.exec = vi.fn((bin, args, opts) => {
+          if (args.some(a => a.includes('/check-runs'))) {
+            if (scenario === 'malformed checks') return '{';
+            if (scenario === 'timed-out checks') throw new Error('fixture evidence timed out');
+          }
+          return base(bin, args, opts);
+        });
+        const result = readDrainHandoff({ repo, pr, head }, { exec: f.exec, capability: () => null,
+          guard: options => probe(f, options) });
+        expect(result).toMatchObject({ error: expect.stringMatching(/evidence unreadable or incomplete/i) });
+        expect(f.exec.mock.calls.some(([, args]) => args.some(a => a.includes('mutation') || a.includes('/rerun')))).toBe(false);
+      }));
+    it('manual enqueue refuses malformed aggregate metadata instead of falling through to readable logs', () => setup(f => {
+      f.events = [removed(), added, removed(), added, removed()];
+      derivedOnly(f);
+      f.aggregateJob = {};
+      f.logs[32] = AGG;
+      const result = readDrainHandoff({ repo, pr, head }, { exec: f.exec, capability: () => null,
+        guard: options => probe(f, options) });
+      expect(result).toMatchObject({ error: expect.stringMatching(/evidence unreadable or incomplete/i) });
+    }));
     it('a first failed_checks hold over the 10-job cap hands the head to the operator and logs the command with --repo', () => setup(f => {
       jobCap(f);
       const transport = f.exec;

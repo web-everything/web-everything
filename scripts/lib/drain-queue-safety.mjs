@@ -6,7 +6,7 @@ import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs'
 import { execFileSync } from 'node:child_process';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { ciJobLogApiArgs } from './gh-ci-log.mjs';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, lstatSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { stripVTControlCharacters } from 'node:util';
@@ -18,8 +18,59 @@ import { readMergeQueueState } from './merge-queue-enqueue.mjs';
 import { redTeamForHead, isPublishableRedTeamResult, readRedTeamDisposition, readRedTeamProbes, redTeamHoldPendingOnly } from './red-team-gate.mjs';
 import { readQuarantine } from './red-main-quarantine-io.mjs';
 import { activeEntries, parseVitestFailures, QUARANTINE_SAFETY_NET_DEFAULTS } from './red-main-quarantine.mjs';
+import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 
 export const MQ_SAME_HEAD_CAUSES = Object.freeze(['head-failed', 'unknown']);
+
+const MQ_MANUAL_AUDIT_MAX_BYTES = 64 * 1024;
+function mqManualEnqueuePath({ repo, pr, head }, root) {
+  // The filename is encoded, independently of whether GitHub accepts this slug or a hint can print it.
+  if (typeof repo !== 'string' || !repo.trim() || repo.length > 256
+    || !Number.isSafeInteger(pr) || pr < 1 || !mqOid(head))
+    throw new Error('manual enqueue identity unreadable; inspect repo, PR and head');
+  return join(root, `mq-manual-enqueue-${encodeURIComponent(repo)}-${pr}-${mqOid(head)}.json`);
+}
+const validMqManualRecord = (record, key) => record?.version === 1
+  && record.repo === key.repo && record.pr === key.pr && record.head === mqOid(key.head)
+  && [record.actor, record.reason, record.holdReason].every(v => typeof v === 'string' && v.trim())
+  && record.evidence && typeof record.evidence === 'object' && record.evidence.handoff
+  && Array.isArray(record.evidence.labels) && Array.isArray(record.evidence.gates)
+  && typeof record.evidence.base === 'string' && !!record.evidence.base;
+
+/** An absent reservation is not an admission: the writer must exclusively create it before any enqueue. */
+export function readMqManualEnqueue(key, { root = resolveCoordinationRoot() } = {}) {
+  try {
+    const path = mqManualEnqueuePath(key, root);
+    let info;
+    try { info = lstatSync(path); }
+    catch (e) { if (e.code === 'ENOENT') return { used: false }; throw e; }
+    if (!info.isFile() || info.size > MQ_MANUAL_AUDIT_MAX_BYTES) throw new Error('record exceeds the 64 KiB limit or is not a file');
+    const record = JSON.parse(readFileSync(path, 'utf8'));
+    if (!validMqManualRecord(record, key)) throw new Error('malformed audit record');
+    return { used: true, record };
+  } catch (e) { return { error: `manual enqueue record unreadable (${String(e.message).slice(0, 200)}); operator must inspect; nothing written` }; }
+}
+
+/** Permanent head-bound audit/reservation. Failed or uncertain attempts consume it too; never reopen on a crash. */
+export function reserveMqManualEnqueue(record, { root = resolveCoordinationRoot() } = {}) {
+  const path = mqManualEnqueuePath(record, root);
+  const audit = { ...record, version: 1 };
+  if (!validMqManualRecord(audit, record)) throw new Error('manual enqueue audit evidence unreadable; operator must inspect; nothing written');
+  const bytes = `${JSON.stringify(audit)}\n`;
+  if (Buffer.byteLength(bytes) > MQ_MANUAL_AUDIT_MAX_BYTES)
+    throw new Error('manual enqueue audit exceeds the 64 KiB limit; operator must inspect the full evidence; nothing written');
+  mkdirSync(root, { recursive: true });
+  try { writeFileSync(path, bytes, { encoding: 'utf8', flag: 'wx', mode: 0o600, flush: true }); }
+  catch (e) {
+    if (e.code === 'EEXIST') {
+      const prior = readMqManualEnqueue(record, { root });
+      if (prior.error || prior.used !== true) throw new Error(prior.error ?? 'manual enqueue record unreadable; operator must inspect; nothing written');
+      throw new Error('manual enqueue already used for this PR head; held until the head changes; nothing written');
+    }
+    throw new Error(`manual enqueue audit write failed (${String(e.message).slice(0, 200)}); operator must inspect; nothing enqueued`);
+  }
+  if (readFileSync(path, 'utf8') !== bytes) throw new Error('manual enqueue audit verification failed; operator must inspect; nothing enqueued');
+}
 
 const mqOid = value => typeof value === 'string' && /^[a-f0-9]{40}(?![\s\S])/i.test(value) ? value.toLowerCase() : null;
 // Explicit failure reasons only; future enum values require operator inspection.
@@ -731,6 +782,9 @@ function readMqExactTestEvidence({ repo, pr, head, timeline, exec, now }) {
  */
 function readMqRetryEvidence(options) {
   const { timeline, head, now = Date.now() } = options;
+  // Manual admission must inspect current evidence even when automatic history limits are exhausted.
+  // It cannot fall through to an alternative proof after an unreadable base read.
+  if (options.requireReadableEvidence) return readMqBaseRetryEvidence({ ...options, now });
   const removals = timeline.nodes.filter(e => e?.__typename === 'RemovedFromMergeQueueEvent'
     && mqRemovalReason(e) === 'failed_checks' && mqOid(e.beforeCommit?.parents?.nodes?.[1]?.oid) === head);
   if (removals.length !== 2) return readMqBaseRetryEvidence({ ...options, now });
@@ -776,9 +830,9 @@ function readMqRetryEvidence(options) {
 /** At most ten failed jobs, with metadata, logs, reruns and main pages sharing a 30-call budget.
  * Incomplete evidence leaves the historical hold in place for operator inspection.
  */
-function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, dryRun = false, quarantine, retryPolicy, readFreeze, now = Date.now() }) {
+function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, dryRun = false, quarantine, retryPolicy, readFreeze, now = Date.now(), requireReadableEvidence = false }) {
   let logReason = null, logCode = null;
-  const setLog = (reason, code = null) => { logReason = reason; logCode = code; return { logReason, logCode }; };
+  const setLog = (reason, code = null) => { logReason = reason; logCode = code; return { logReason, logCode, evidenceReadable: code === 'job-cap' }; };
   try {
     const removals = timeline.nodes.filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
       && mqFailureReasons.has(mqRemovalReason(event))
@@ -849,7 +903,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         return setLog(regroupAttempts.reason || 'job attempt evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually');
     }
     // Other evidence kinds retain their historical removal and re-enqueue limits.
-    if (!cancelledRegroup && (removals.length > 2 || timeline.nodes.filter(event => event?.__typename === 'AddedToMergeQueueEvent'
+    if (!requireReadableEvidence && !cancelledRegroup && (removals.length > 2 || timeline.nodes.filter(event => event?.__typename === 'AddedToMergeQueueEvent'
       && timeline.nodes.indexOf(event) > timeline.nodes.indexOf(removals[0])).length >= 2)) return null;
     const checks = attempts.checks;
     const infraConclusions = new Set(['cancelled', 'timed_out', 'startup_failure']);
@@ -866,7 +920,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     // readQuarantineCover validates the aggregators itself (positive evidence, no uncovered failure), so a
     // quarantined shard failure still earns its single retry when `test`/`coverage-merge` fail with it.
     if (!cancelledRegroup && failed.length <= MQ_INFRA_MAX_JOBS && readQuarantineCover({ repo, commit: oid, failed, exec, quarantine }))
-      return { mainGreen: false, mainRunId: null, infra: 'quarantined', failedNames, mergeState: readMqMergeState({ repo, pr, head, exec }) };
+      return { mainGreen: false, mainRunId: null, infra: 'quarantined', failedNames, evidenceReadable: true, mergeState: readMqMergeState({ repo, pr, head, exec }) };
     const summaryInfra = check => infraConclusions.has(check.conclusion);
     // Infra proof without logs: every failed job was cancelled/never ran, or the only real failure is the
     // merge-gate's own red-main-freeze HOLD (caused by main, not by this PR). A real failing job never qualifies.
@@ -964,12 +1018,12 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         // Actions job IDs and check-run IDs are separate namespaces. Use only the job
         // ID from an Actions details URL validated against this repository.
         let url;
-        try { url = new URL(check.details_url); } catch { continue; }
+        try { url = new URL(check.details_url); } catch (e) { if (requireReadableEvidence) throw e; continue; }
         const jobPath = /^\/([^/]+)\/([^/]+)\/actions\/runs\/[1-9][0-9]*\/job\/([1-9][0-9]*)$/.exec(url.pathname);
         if (url.origin !== 'https://github.com' || url.search || url.hash || !jobPath
-          || `${jobPath[1]}/${jobPath[2]}` !== repo) continue;
+          || `${jobPath[1]}/${jobPath[2]}` !== repo) { if (requireReadableEvidence) throw new Error('job identity unreadable'); continue; }
         const jobId = Number(jobPath[3]);
-        if (!Number.isSafeInteger(jobId) || jobId <= 0) continue;
+        if (!Number.isSafeInteger(jobId) || jobId <= 0) { if (requireReadableEvidence) throw new Error('job identity unreadable'); continue; }
         if (summaryStep) {
           try {
             if (budget <= 2) throw new Error('retry evidence budget exhausted');
@@ -987,7 +1041,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
               derived.add(check.id);
               continue;
             }
-          } catch { /* Unknown metadata requires ordinary log evidence below. */ }
+            if (requireReadableEvidence) throw new Error('aggregate metadata unreadable or incomplete');
+          } catch (e) { if (requireReadableEvidence) throw e; /* Unknown metadata requires ordinary log evidence below. */ }
         }
         if (cancelledRegroup) continue; // Only validated dependency failures qualify; logs cannot substitute.
         if (budget <= 2) throw new Error('retry evidence budget exhausted');
@@ -1016,7 +1071,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
       return { infra: 'cancelled-regroup', mqCancelledRetryMax: retryPolicy.mqCancelledRetryMax,
         cancelledNames: failed.filter(cancelled).map(check => String(check.name ?? 'unnamed')
           .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ')),
-        derivedNames, mergeState: readMqMergeState({ repo, pr, head, exec }) };
+        derivedNames, evidenceReadable: true, mergeState: readMqMergeState({ repo, pr, head, exec }) };
     }
     if (!intrinsic.length && !noLogInfra)
       setLog('only derived aggregate failures; operator must inspect failed jobs and enqueue manually', 'derived-only');
@@ -1076,7 +1131,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           { encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }))?.object?.sha);
         const forHead = newest.filter(run => mainHead && mqOid(run.head_sha) === mainHead);
         if (mainHead && forHead[0]?.id === deciding.id) stale = false;
-      } catch { /* unreadable main head: keep the age rule */ }
+      } catch (e) { if (requireReadableEvidence) throw e; /* unreadable main head: keep the age rule */ }
     }
     const mergeState = readMqMergeState({ repo, pr, head, exec });
     if (attempts.confirmed && mergeState !== 'CLEAN')
@@ -1170,7 +1225,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           } } }) === true;
         }
         if (!flaky && headGreen && !flakeReason) flakeReason = 'per-test pass proof missing, unreadable, expired or not from this shard (fails closed)';
-      } catch { flaky = false; }
+      } catch (e) { if (requireReadableEvidence) throw e; flaky = false; }
     }
     // P settles the named run's latest attempt; the historical named attempt need only be completed.
     let settledGreen = true, freezeMainReason = null;
@@ -1197,7 +1252,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         const named = read(`repos/${repo}/actions/runs/${freezeRunId}/attempts/${freezeAttempt}`);
         settledGreen = named?.id === freezeRunId && named.run_attempt === freezeAttempt && named.status === 'completed'
           && !newest.some(run => run.status !== 'completed');
-      } catch { /* Unknown evidence leaves P held, with the named and latest attempt in the decline. */ }
+      } catch (e) { if (requireReadableEvidence) throw e; /* Unknown evidence leaves P held, with the named and latest attempt in the decline. */ }
     }
     if (overlongLine && !blocked && !infra && !flaky && !hasAggregateCandidates && !logReason && mainRed)
       setLog(`non-infrastructure job log within ${MQ_INFRA_LINE_CHARS}-character line scan limit; operator must inspect failed jobs and enqueue manually`);
@@ -1210,6 +1265,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
       derivedNames,
       infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && !overlongLine && mainRed ? 'main-red' : null,
       logReason, logCode,
+      evidenceReadable: !blocked && unreadable.size === 0,
       shadow,
       flakeReason: flaky ? null : flakeReason,
       mergeState };
@@ -1237,6 +1293,7 @@ function mqRetryDeclineReasonBase(evidence, holdLine) {
 }
 
 export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, dryRun = false, now = Date.now(),
+  requireReadableEvidence = false, readManualEnqueue = readMqManualEnqueue,
   // Hermetic under test: the live ops/quarantine branch is only consulted when a test injects a reader.
   readFreeze = readSharedFreeze,
   quarantine = { readList: process.env.VITEST || process.env.WE_UNDER_TEST ? null : () => readQuarantine() } } = {}) {
@@ -1245,17 +1302,28 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   // at enqueuePr's mutation boundary, even if another reader still reports the PR as queued.
   const rerunScope = exec;
   exec = createMqLiveReader(exec);
+  let evidenceReadError = null;
+  if (requireReadableEvidence) {
+    const liveExec = exec;
+    exec = (file, args, opts) => {
+      try { return liveExec(file, args, opts); }
+      catch (e) { evidenceReadError = e; throw e; }
+    };
+  }
   const queue = readMergeQueueState({ repo, pr, readJson: args => JSON.parse(exec('gh', args,
     { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })) });
   const currentHead = mqOid(head);
+  const manual = currentHead ? readManualEnqueue({ repo, pr: Number(pr), head: currentHead }) : { error: 'manual enqueue head unreadable' };
   let timeline, retryEvidence;
   const decision = queue.error || !currentHead || mqOid(queue.head) !== currentHead
     ? mqSameHeadHold({ pr, head }, 'unreadable or mismatched live merge-queue state; inspect queue before retrying')
     : allowAlreadyQueued && queue.inQueue === true ? { hold: false, line: null }
+      : manual.error || manual.used !== false ? mqSameHeadHold({ pr, head }, manual.error
+        ?? 'manual enqueue already used for this PR head; held until the head changes')
       : decideMqSameHead({ pr, head, timeline: (timeline = readMqTimeline({ repo, pr, exec })),
         retryEvidence: (retryEvidence = timelineHasFailedChecks(timeline, currentHead)
           ? readMqRetryEvidence({ repo, pr, head: currentHead, timeline, exec, rerunScope, dryRun, quarantine, now, readFreeze,
-            retryPolicy: readDrainQueueSafety().value }) : undefined),
+            requireReadableEvidence, retryPolicy: readDrainQueueSafety().value }) : undefined),
         mergeState: timelineHasConflict(timeline) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
   // Unknown/incomplete history cannot authorize recovery. Require a failed removal bound to H.
   const confirmed = !timeline?.error && timeline?.hasPreviousPage === false
@@ -1286,6 +1354,12 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   Object.defineProperties(decision, {
     cause: { value: cause }, handoff: { value: handoff },
     reason: { value: reason }, mainRunId: { value: retryEvidence?.mainRunId ?? null },
+    ...(requireReadableEvidence ? {
+      evidence: { value: { timeline, retryEvidence } },
+      evidenceError: { value: handoff.owner === 'operator' && (evidenceReadError || !retryEvidence?.evidenceReadable
+        || Object.hasOwn(retryEvidence, 'mergeState') && !['BEHIND', 'BLOCKED', 'CLEAN', 'DIRTY', 'DRAFT', 'HAS_HOOKS', 'UNSTABLE'].includes(retryEvidence.mergeState))
+        ? 'manual enqueue evidence unreadable or incomplete; operator must inspect failed jobs; nothing written' : null },
+    } : {}),
   });
   if (handoff.owner === 'operator') {
     const safePr = String(pr).replace(/\D/g, '');
@@ -1408,8 +1482,10 @@ export function readDrainHandoff({ repo, pr, head }, { exec, capability = assert
   try {
     const refusal = capability(repo, 'review');
     if (refusal !== null) throw new Error(refusal?.why ?? 'review capability unreadable');
-    const decision = guard({ repo, pr, head, ...(exec ? { exec } : {}), dryRun: true, allowAlreadyQueued: false, log: () => {} });
+    const decision = guard({ repo, pr, head, ...(exec ? { exec } : {}), dryRun: true, allowAlreadyQueued: false,
+      requireReadableEvidence: true, log: () => {} });
     if (!decision?.handoff) throw new Error('drain handoff unreadable');
-    return { ...decision.handoff, reason: decision.reason };
+    if (decision.evidenceError) throw new Error(decision.evidenceError);
+    return { ...decision.handoff, reason: decision.reason, ...(decision.evidence ? { evidence: decision.evidence } : {}) };
   } catch (e) { return { error: String(e?.stderr || e?.message || e).trim().split('\n').pop().slice(0, 300) }; }
 }
