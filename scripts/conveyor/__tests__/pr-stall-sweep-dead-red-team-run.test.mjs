@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { planStallActions, runStallSweep } from '../pr-stall-sweep.mjs';
+import * as prSweep from '../../operations/pr-sweep-core.mjs';
 import { deadRunFixture } from '../soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
 vi.mock('node:os', async original => ({ ...await original(), hostname: () => 'fixture-host' }));
 vi.mock('../../lib/pid-alive.mjs', async original => ({ ...await original(), pidNamespace: () => 'fixture-ns', pidStartTime: () => 'fixture-start' }));
@@ -213,6 +214,48 @@ it('an operator-only fixing state cannot auto-settle', async () => {
   await runStallSweep(f.options);
   expect(f.options.settleDeadRun).not.toHaveBeenCalled();
   expect(f.records()).toContainEqual(expect.objectContaining({ phase: 'operator', state: 'fixing', reason: expect.stringContaining('stateLanes.fixing=operator') }));
+});
+it('a null mergeability-wait classification cannot bypass an operator-only state lane', async () => {
+  const f = await fixture(), read = f.options.read;
+  const recent = new Date(f.options.now - 10 * 60_000).toISOString();
+  Object.assign(f.row, { createdAt: recent, updatedAt: recent, headCommittedAt: recent });
+  f.options.read = () => ({ ...read(), stalledAfterMinutes: 5 });
+  f.options.settings.value.stateLanes = { 'drain-skip:unknown-mergeability': 'operator' };
+  // Exercise the real classifier's null wait independently of upstream label precedence.
+  const assess = prSweep.assessPrSweep;
+  const assessed = vi.spyOn(prSweep, 'assessPrSweep').mockImplementation(raw => {
+    const report = assess(raw);
+    return { ...report, prs: report.prs.map(row => ({ ...row, waitingOn: 'drain-skip:unknown-mergeability', actor: 'drain' })) };
+  });
+  f.options.settleDeadRun = vi.fn();
+  const out = await runStallSweep(f.options);
+  expect(assessed).toHaveReturnedWith(expect.objectContaining({ prs: [expect.objectContaining({ stalled: true, ageMinutes: 10 })] }));
+  expect(out.incomplete).toBe(false);
+  expect(out.act).toEqual([]);
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(state(f).status).toBe('running');
+  expect(settles(f)).toEqual([]);
+});
+
+it('an unreadable assessment snapshot blocks settlement for every PR in the pass', async () => {
+  const first = await fixture(), second = await fixture({ pr: 7665 }), read = first.options.read;
+  const { readStatusSnapshot } = await import('../../lib/red-team-dead-run-settle.mjs');
+  fs.writeFileSync(first.path, '{');
+  first.options.read = () => ({ ...read(), prs: [first.row, second.row] });
+  const snapshots = vi.fn(key => readStatusSnapshot(key.pr === first.key.pr ? first.key : second.key));
+  first.options.readStatusSnapshot = snapshots;
+  first.options.readWitness = key => ({ newest: { ...(key.pr === first.key.pr ? first.run : second.run), pending: null } });
+  first.options.settleDeadRun = vi.fn(() => ({ published: false }));
+  const out = await runStallSweep(first.options);
+  expect(snapshots).toHaveBeenCalledTimes(2);
+  expect(out.incomplete).toBe(true);
+  expect(out.act).toEqual([]);
+  expect(first.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(out.records).toContainEqual(expect.objectContaining({ phase: 'pass', incomplete: true, readFailed: true,
+    errors: expect.arrayContaining([expect.stringContaining(`${first.key.repo}#${first.key.pr}`)]) }));
+  expect(out.records.some(record => ['would-do', 'intent', 'did'].includes(record.phase))).toBe(false);
+  expect(fs.readFileSync(first.path, 'utf8')).toBe('{');
+  expect(state(second).status).toBe('running');
 });
 it.each([
   ['failClosed', { verdict: 'escalate', reasons: ['incomplete evidence'], evidence: { failClosed: true } }, true],

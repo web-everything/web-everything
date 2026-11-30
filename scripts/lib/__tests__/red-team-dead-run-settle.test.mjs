@@ -123,6 +123,20 @@ it('older unfinished changes plus a newer headless undecided review never settle
   expect(deadRunOwed({ snapshot: readStatusSnapshot(f.key), witness, head: f.key.head, labels: [], runs: [f.run, newer] }).owed).toBeNull();
 });
 
+it('a real unfinished-review exception awaiting human confirmation cannot prove not-owed', async () => {
+  const f = await fixture(), r = { ...f.run, verdict: { verdict: 'needs-human' },
+    findings: { read: f.run.findings.read }, pending: { kind: 'confirm', step: 'confirm', stepIndex: 1 }, effects: [] };
+  const path = join(f.key.env.OPERATION_RUNS_DIR, `${r.id}.json`);
+  fs.writeFileSync(path, JSON.stringify(r));
+  fs.utimesSync(path, (now - 90 * 60_000) / 1000, (now - 90 * 60_000) / 1000);
+  const witness = readRecoveryWitness({ ...f.key, now, scanSettings: { file: {}, platform: {}, env: {}, log: () => {} }, readScorecards: () => [] });
+  expect(witness).toMatchObject({ unfinishedReviewException: true, newest: { pending: { kind: 'confirm' }, verdict: { verdict: 'needs-human' } } });
+  const proof = candidate => deadRunOwed({ snapshot: readStatusSnapshot(f.key), witness: candidate, head: f.key.head, labels: [] });
+  expect(proof(witness)).toMatchObject({ owed: null, why: expect.stringContaining('operator must inspect') });
+  expect(proof({ ...witness, unfinishedReviewException: false }).owed).toBeNull();
+  expect(proof({ ...witness, newest: { ...r, pending: null } }).owed).toBeNull();
+});
+
 it('malformed raw ps output holds instead of proving no process', () => {
   expect(planDeadRedTeamRun({ ...base(), psText: 'not a process table' })).toMatchObject({ kind: 'wait', reason: expect.stringContaining('unreadable') });
 });

@@ -49,6 +49,9 @@ export function deadRunOwed({ snapshot, witness, head, labels, runs }) {
       || (witness && witness.ok !== false && witness.newest && redTeamOwedFor(witness.newest))
       || labels.includes('review:accepted')) return { owed: true };
     if (labels.includes('review:pending')) return unknown('review pending; operator must inspect');
+    if (witness?.unfinishedReviewException === true || witness?.newest?.pending?.kind === 'confirm') {
+      return unknown('review confirmation undecided; operator must inspect');
+    }
     if (witness && witness.ok !== false && witness.newest && revOf(witness.newest) === head
       && object(witness.newest.verdict) && knownVerdict(witness.newest.verdict.verdict)) return { owed: false };
     const bounds = witness?.settleBounds, hit = bounds?.unfinishedHit;

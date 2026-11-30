@@ -22,6 +22,8 @@ filtered liveJob field. Foreign owners retain the existing 120-minute stale rule
 An empty, whitespace-only or header-only ps listing proves nothing: at least one
 well-formed process row is required. A not-owed witness must use the known jury
 verdict vocabulary; an unknown verdict or unfinished confirmation is no proof.
+The recovery reader's unfinished-review exception and a pending human confirmation
+remain unknown, even when the witness otherwise has the success shape.
 
 The existing restart-red-team system switch and action mode control settlement.
 Shadow keys end in :shadow. A live key binds the stranded snapshot digest; an
@@ -29,9 +31,11 @@ interrupted intent or error raises red-team-dead-run-interrupted and is never
 retried automatically. Sweep, hour and shared per-head budgets all apply,
 including a zero per-head allowance; settlement consumes the shared allowance.
 The classifier's evidence checks and operator-only state lanes also apply before
-settlement. A terminal status or an unmet dead-run condition leaves the normal
-stall classification visible. Unreadable evidence at execution marks the whole
-pass incomplete and stops later candidates under the same audit lock.
+settlement; a null classification retains its wait. A terminal status or an unmet
+dead-run condition leaves the normal stall classification visible. An unreadable
+status snapshot at assessment marks the whole pass incomplete and plans no action
+for any PR. Unreadable evidence at execution marks the whole pass incomplete and
+stops later candidates under the same audit lock.
 Owed or unknown heads require
 red-team-dead-run-owed or red-team-dead-run-unknown operator inspection.
 

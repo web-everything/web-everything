@@ -537,10 +537,14 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
     // Settlement must pass the same evidence checks and state-lane policy as every other action.
     if (c?.reason?.startsWith('fail-closed: classifier error') || c?.action === 'unreadable-evidence' || verdict?.evidence?.failClosed) readFailed = true;
     const labels = pr.labels.map(l => typeof l === 'string' ? l : l.name);
-    if (c?.lane !== 'operator' && !verdict?.evidence?.failClosed && labels.includes('red-team:pending')) {
+    if (c && c.lane !== 'operator' && !verdict?.evidence?.failClosed && labels.includes('red-team:pending')) {
       const key = { repo: row.repo, pr: row.number, head, env };
       let snapshot;
       try { snapshot = await readStatusSnapshot(key); } catch (error) { snapshot = { unreadable: msg(error) }; }
+      if (snapshot?.unreadable || !snapshot?.parsed || !/^[0-9a-f]{64}$/.test(snapshot.sha256 ?? '')) {
+        readFailed = true;
+        base.errors.push(`red-team ${row.repo}#${row.number}: status snapshot unreadable (${msg(snapshot?.unreadable ?? 'missing snapshot or digest')}); operator must inspect`);
+      }
       const entry = snapshot?.parsed ? await pendingEvidence(row, head, snapshot) : { ownerAlive: null };
       if (assessPs === undefined) {
         try { assessPs = { text: await readLiveJobs() }; } catch (error) { assessPs = { unreadable: msg(error) }; }
