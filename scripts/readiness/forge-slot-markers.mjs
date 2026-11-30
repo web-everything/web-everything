@@ -289,7 +289,7 @@ function ownerGone(root, index, file, liveness, selfPid) {
  * until an operator confirms remote cleanup and removes it. Local owner death alone cannot settle remote work.
  */
 export function createMarkerReaper({root, host, clock = Date.now, liveness = probePidLiveness, selfPid = process.pid,
-  graceMs = MARKER_GRACE_MS, log = () => {}, fs = {readdirSync, statSync, unlinkSync}, finishRun,
+  graceMs = MARKER_GRACE_MS, log = () => {}, fs = {readdirSync, statSync, unlinkSync}, finishRun, retired,
   signal = () => {}, idleConfirmMs = 30_000, stuckMinSlots = 2, stuckAgeMs = 600_000, signalEveryMs = 600_000}) {
   const signalledAt = new Map();
   // Every runWithRemoteDecision call builds its own reaper, so per-run finish state is shared per remote root: in this
@@ -355,7 +355,7 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
     try { writeFileSync(idleFile(file), JSON.stringify({key, sampledAt}), {mode: 0o600}); } catch { /* advisory only */ }
     return sampledAt;
   }
-  function claimAndRemove(entry) {
+  function claimAndRemove(entry, prove = () => true) {
     const held = entry.index;
     const tomb = `${entry.file}.held-${randomBytes(8).toString('hex')}`; // a held name still blocks its slot
     try { renameSync(entry.file, tomb); } catch { return false; }
@@ -363,7 +363,7 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
     try {
       const seen = statSync(tomb);
       judged = seen.ino === entry.ino && seen.mtimeMs === entry.mtimeMs
-        && ownerGone(root, held, tomb, liveness, selfPid);
+        && ownerGone(root, held, tomb, liveness, selfPid) && prove(tomb);
     } catch { /* unreadable claim: treat as not judged */ }
     if (judged) {
       // The tombstone still blocks the slot here, so no successor can have written its own sidecar yet.
@@ -380,6 +380,12 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
     return false;
   }
   const forget = (file, key) => { firstDead.delete(key); firstIdle.delete(key); try { unlinkSync(sidecar(file)); } catch { /* absent */ } try { unlinkSync(idleFile(file)); } catch { /* absent */ } };
+  const retirementProvesFinished = (marker, mtimeMs, now, run = marker.run) =>
+    !marker.unreadable && !marker.legacy && host !== undefined && marker.host === host
+    && typeof run === 'string' && RUN.test(run)
+    && Number.isFinite(retired?.decommissionedAtMs) && Number.isFinite(marker.at)
+    && marker.at < retired.decommissionedAtMs && now >= retired.decommissionedAtMs
+    && now - mtimeMs >= graceMs;
   return {
     async step(getTelemetry, now = clock()) {
       let names;
@@ -393,6 +399,10 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
         let mtimeMs, ino;
         try { ({mtimeMs, ino} = fs.statSync(file)); } catch { continue; }
         const marker = readMarker(file), index = Number(m[1]);
+        // Retired aliases never consult telemetry, even for ambiguous or unreadable markers. Old holds
+        // remain visible for operator inspection, including owners whose death cannot yet be proved.
+        const trace = {pid: marker.pid, caller: marker.caller ?? null, lane: marker.lane ?? null, pr: marker.pr ?? null, exit: marker.exit ?? 'no-exit-record'};
+        if (retired !== undefined && now - mtimeMs >= stuckAgeMs) held.push({name, run: marker.run, ...trace});
         if (marker.unreadable) continue;
         if (marker.run && marker.owner !== undefined && host !== undefined && marker.host === host) { // only this Forge host's own markers claim runs
           if (!boundRuns.has(marker.run)) boundRuns.set(marker.run, new Set());
@@ -400,9 +410,29 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
         }
         const gone = ownerGone(root, index, file, liveness, selfPid);
         // Only an old marker whose owner is provably gone is "stuck": a live owner is a long-running job, not a leak.
-        const trace = {pid: marker.pid, caller: marker.caller ?? null, lane: marker.lane ?? null, pr: marker.pr ?? null, exit: marker.exit ?? 'no-exit-record'};
-        if (gone && now - mtimeMs >= stuckAgeMs) held.push({name, run: marker.run, ...trace});
+        if (retired === undefined && gone && now - mtimeMs >= stuckAgeMs) held.push({name, run: marker.run, ...trace});
         const key = `${name}:${ino}:${mtimeMs}`; // a replacement marker never inherits a predecessor's death stamp
+        if (retired !== undefined) {
+          if (!gone || !retirementProvesFinished(marker, mtimeMs, now)) continue;
+          const entry = {file, index, ino, mtimeMs, owner: marker.owner, run: marker.run};
+          if (!claimAndRemove(entry, tomb => {
+            const current = readMarker(tomb);
+            // The atomic claim keeps sidecars at their original path. Re-read their owner binding there.
+            const run = current.run ?? (current.owner !== undefined ? sidecarRun(file, current.owner)?.run : null);
+            return current.owner === marker.owner && current.pid === marker.pid && current.at === marker.at
+              && run === marker.run && retirementProvesFinished(current, mtimeMs, clock(), run);
+          })) continue;
+          forget(file, key);
+          reaped.push(name);
+          const releaseEvidence = Object.fromEntries(Object.entries({caller: marker.caller, lane: marker.lane, pr: marker.pr,
+            exit: marker.exit === 'no-exit-record' ? undefined : marker.exit}).filter(([, value]) => value != null));
+          if (Object.keys(releaseEvidence).length && marker.pid != null) releaseEvidence.pid = marker.pid;
+          try {
+            log(`heavy-admission: released unconfirmed remote slot ${JSON.stringify({slot: index, runId: marker.run,
+              verdict: 'retired-host', decommissionedAt: new Date(retired.decommissionedAtMs).toISOString(), ...releaseEvidence})}\n`);
+          } catch { /* release is committed; a failed advisory logger cannot undo it */ }
+          continue;
+        }
         if (marker.legacy) {
           // Neither a missing/dead local lock holder nor this host's telemetry proves an unbound job stopped.
           continue;
@@ -519,7 +549,11 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
       }
       const stuck = held.filter(h => !reaped.includes(h.name));
       if (stuck.length >= stuckMinSlots) raise('stuck-slots', {slots: stuck.map(h => h.name), markers: stuck, minAgeMs: stuckAgeMs}, now);
-      if (reaped.length) log(`heavy-admission: reaped stale remote slot marker(s) ${reaped.join(', ')} (owner dead; its Forge run is finished${finishedStillActive ? ' (still listed active)' : ''} or absent)\n`);
+      if (reaped.length) {
+        const line = `heavy-admission: reaped stale remote slot marker(s) ${reaped.join(', ')} (owner dead; its Forge run is finished${finishedStillActive ? ' (still listed active)' : ''} or absent)\n`;
+        if (retired !== undefined) { try { log(line); } catch { /* retired release already committed */ } }
+        else log(line);
+      }
       return reaped;
     },
   };

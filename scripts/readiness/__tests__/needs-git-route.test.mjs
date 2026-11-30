@@ -4,6 +4,124 @@ import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { sourceNeedsGit, testFilterArgs, routeNeedsGit, selectionUnproven, NEEDS_GIT_REASON } from '../needs-git-route.mjs';
 
+describe('transitive bundle git proof', () => {
+  const cwd = '/fixture';
+  const scan = (files, selected = ['entry.test.mjs'], extra = {}) => {
+    const reads = [];
+    const readFile = p => {
+      reads.push(p);
+      if (!(p in files)) throw Object.assign(new Error('absent fixture'), {code: 'ENOENT'});
+      return files[p];
+    };
+    const options = {cwd, argv: ['vitest', 'run', ...selected], readFile, listFiles: () => Object.keys(files), ...extra};
+    return {unproven: selectionUnproven(options), local: routeNeedsGit(options), reads};
+  };
+  const gitModule = "import 'node:child_process'; execute('git', []);";
+  it.each([
+    "import {run} from './git.mjs';",
+    "import './git.mjs';",
+    "export {run} from './git.mjs';",
+    "import('./git.mjs');",
+    "require('./git.mjs');",
+  ])('follows the relative import form %s', source => {
+    expect(scan({'entry.test.mjs': source, 'git.mjs': gitModule}).unproven).toBe(true);
+  });
+  it('finds three hops without changing local routing', () => {
+    const result = scan({'entry.test.mjs': "import './lint.mjs';", 'lint.mjs': "import './proc.mjs';",
+      'proc.mjs': "import './throttle.mjs'; execute('git', []);", 'throttle.mjs': "import 'node:child_process';"});
+    expect(result.unproven).toBe(true);
+    expect(result.local).toEqual({local: false});
+  });
+  it.each(["execute('git', []);", "import 'node:child_process';"])(
+    'needs both executable and reachable process module: %s', source => {
+      expect(scan({'entry.test.mjs': "import './helper.mjs';", 'helper.mjs': source}).unproven).toBe(false);
+    });
+  it('does not combine a sibling git literal with a sibling process import', () => {
+    expect(scan({'entry.test.mjs': "import './literal.mjs'; import './process.mjs';",
+      'literal.mjs': "execute('git', []);", 'process.mjs': "import 'node:child_process';"}).unproven).toBe(false);
+  });
+  it('uses exact, extension and directory precedence', () => {
+    const files = {'entry.test.mjs': "import './x'; import './dir';", x: 'export {};', 'x.mjs': gitModule,
+      'x.js': gitModule, 'dir/index.mjs': 'export {};'};
+    expect(scan(files).unproven).toBe(false);
+    delete files.x;
+    files['x.mjs'] = 'export {};';
+    const result = scan(files);
+    expect(result.unproven).toBe(false);
+    expect(result.reads).toContain('x.mjs');
+    expect(result.reads).not.toContain('x.js');
+    expect(result.reads).toContain('dir/index.mjs');
+  });
+  it.each(['import(target)', 'require(target)', "import('./' + target)"])(
+    'ships the bundle for nonliteral dependency %s', source => {
+      expect(scan({'entry.test.mjs': "import './helper.mjs';", 'helper.mjs': source}).unproven).toBe(true);
+    });
+  it('ignores comments and does not follow bare or node specifiers', () => {
+    const result = scan({'entry.test.mjs': "// import './missing.mjs';\n/* require(target) */\nimport 'a-package'; import 'node:fs';"});
+    expect(result.unproven).toBe(false);
+    expect(result.reads).toEqual(['entry.test.mjs', 'entry.test.mjs']);
+  });
+  it('propagates process reachability around a cycle shared by two selected tests', () => {
+    const files = {'entry.test.mjs': "import './a.mjs';", 'second.test.mjs': "import './b.mjs';",
+      'a.mjs': "import './b.mjs'; import 'node:child_process';", 'b.mjs': "import './a.mjs'; execute('git', []);"};
+    expect(scan(files).unproven).toBe(true);
+    expect(scan(files, ['second.test.mjs']).unproven).toBe(true);
+    expect(scan(files, ['entry.test.mjs', 'second.test.mjs']).unproven).toBe(true);
+    files['b.mjs'] = "import './a.mjs';";
+    const result = scan(files, ['entry.test.mjs', 'second.test.mjs']);
+    expect(result.unproven).toBe(false);
+    expect(result.reads.filter(p => p === 'a.mjs')).toHaveLength(1);
+  });
+  const chain = (count, prefix = 'm') => Object.fromEntries(Array.from({length: count}, (_, i) =>
+    [`${prefix}${i}.mjs`, i + 1 === count ? 'export {};' : `import './${prefix}${i + 1}.mjs';`]));
+  it('proves 400 distinct modules and bundles the 401st with a bounded scan', () => {
+    expect(scan(chain(400), ['m0.mjs']).unproven).toBe(false);
+    const result = scan(chain(401), ['m0.mjs']);
+    expect(result.unproven).toBe(true);
+    expect(result.reads.length).toBeLessThanOrEqual(402);
+  });
+  it('shares the 400 module budget across selected and substring-matched files', () => {
+    const files = {...chain(200, 'a'), ...chain(201, 'b')};
+    expect(scan(files, ['a0.mjs', 'b0.mjs']).unproven).toBe(true);
+    files['prefix-a0.mjs'] = "import './b0.mjs';";
+    expect(scan(files, ['a0.mjs']).unproven).toBe(true);
+  });
+  it.each(["import './missing';", "import '../outside.mjs';"])(
+    'bundles unresolved or escaped dependency %s', source => {
+      expect(scan({'entry.test.mjs': source, '../outside.mjs': 'export {};'}).unproven).toBe(true);
+    });
+  it('stops resolution on a non-ENOENT read error instead of trying a later extension', () => {
+    const reads = [];
+    const result = scan({}, ['entry.test.mjs'], {readFile: p => {
+      reads.push(p);
+      if (p === 'entry.test.mjs') return "import './blocked';";
+      if (p === 'blocked') throw Object.assign(new Error('denied'), {code: 'EACCES'});
+      return 'export {};';
+    }});
+    expect(result.unproven).toBe(true);
+    expect(reads).not.toContain('blocked.mjs');
+  });
+  it('uses normalized identities for injected reads', () => {
+    const result = scan({'entry.test.mjs': "import './nested/../x.mjs'; import './x.mjs';", 'x.mjs': 'export {};'});
+    expect(result.unproven).toBe(false);
+    expect(result.reads.filter(p => p === 'x.mjs')).toHaveLength(1);
+  });
+  it.each(['symlink escape', 'oversized module', 'directory'])('refuses a real fixture %s', kind => {
+    const root = mkdtempSync(join(tmpdir(), 'git-graph-'));
+    const cwd = join(root, 'repo');
+    mkdirSync(cwd);
+    try {
+      writeFileSync(join(cwd, 'entry.test.mjs'), "import './helper.mjs';");
+      if (kind === 'symlink escape') {
+        writeFileSync(join(root, 'outside.mjs'), 'export {};');
+        symlinkSync(join(root, 'outside.mjs'), join(cwd, 'helper.mjs'));
+      } else if (kind === 'directory') mkdirSync(join(cwd, 'helper.mjs'));
+      else writeFileSync(join(cwd, 'helper.mjs'), ' '.repeat(1024 * 1024 + 1));
+      expect(selectionUnproven({cwd, argv: ['vitest', 'run', 'entry.test.mjs'], listFiles: () => ['entry.test.mjs']})).toBe(true);
+    } finally { rmSync(root, {recursive: true, force: true}); }
+  });
+});
+
 describe('sourceNeedsGit', () => {
   it('detects direct git spawns', () => {
     const cp = "import * as cp from 'node:child_process';\n";

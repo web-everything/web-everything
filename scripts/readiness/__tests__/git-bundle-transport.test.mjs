@@ -266,6 +266,16 @@ describe('R593 bundle ingest on the runner', () => {
 });
 
 describe('R593 client and routing', () => {
+  it('detects a transitive git fixture for the bundle without routing it local', async () => {
+    const cwd = join(root, 'transitive');
+    await fs.mkdir(cwd);
+    const files = {'entry.test.mjs': "import './lint.mjs';", 'lint.mjs': "import './proc.mjs';",
+      'proc.mjs': "import './throttle.mjs'; execute('git', []);", 'throttle.mjs': "import 'node:child_process';"};
+    for (const [file, text] of Object.entries(files)) await fs.writeFile(join(cwd, file), text);
+    const options = {cwd, argv: ['npx', 'vitest', 'run', 'entry.test.mjs']};
+    expect(detectTestNeedsGit(options)).toBe(true);
+    expect(routeNeedsGit(options)).toEqual({local: false});
+  });
   it('defaults to rsync and only an exact git-bundle selects the bundle', () => {
     expect(resolveTransport(undefined)).toBe('rsync'); expect(resolveTransport('bundle')).toBe('rsync');
     expect(resolveTransport('git-bundle')).toBe('git-bundle');

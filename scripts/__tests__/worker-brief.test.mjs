@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { main, renderWorkerBrief, renderScopeFlags, readForgeAllowlist } from '../worker-brief.mjs';
 import { resolveBuildPolicy } from '../lib/build-policy.mjs';
+import * as testsFirstPolicy from '../lib/tests-first-policy.mjs';
 import { renderBriefHeader } from '../lib/brief-header.mjs';
 import { slotVerdict } from '../lib/prep-block.mjs';
 import { decide as decidePrep } from '../guard-prep.mjs';
@@ -70,6 +71,15 @@ const defaultProof = 'Prove the change on the live case with before/after eviden
 const io = () => ({ stdout: { write: vi.fn() }, stderr: { write: vi.fn() }, writeFile: vi.fn(), newOwner: () => 'tok12345' });
 
 describe('renderWorkerBrief', () => {
+  it('reserves --local for a named local-only proof', () => {
+    const rule = vi.spyOn(testsFirstPolicy, 'testsFirstWorkerRule').mockReturnValue('fixture tests-first rule');
+    try {
+      const policy = {finalGate: 'related', selfReview: {enabled: false}, reviewerExpectations: {enabled: false}};
+      const brief = renderWorkerBrief({...params, policy, freeScope: {staleAfterMinutes: 40}});
+      expect(brief).toContain('Do not add `--local` to heavy-admission or verify. Git-needing tests are routed automatically. Use `--local` only when this brief names a local-only proof.');
+      expect(brief).not.toContain('run --local');
+    } finally { rule.mockRestore(); }
+  });
   // Every operation added to the brief needs a rendered command assertion here.
   it('requires the declared await-checks operation for CI waits and refuses raw watch', () => {
     const brief = renderWorkerBrief(params);

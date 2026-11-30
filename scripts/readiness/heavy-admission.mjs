@@ -146,7 +146,7 @@
  *     fresh resource snapshot permits it. Status and release scan every slot that scaling may hand out.
  */
 import '../lib/tools-root-guard.mjs';
-import { DEFAULT_REMOTE_HOSTS, validRemoteHosts, pickRemoteTarget } from './remote-target.mjs';
+import { DEFAULT_REMOTE_HOSTS, RETIRED_REMOTE_HOSTS, validRemoteHosts, pickRemoteTarget } from './remote-target.mjs';
 import { pinDeveloperDir } from '../lib/lane-git-hardening.mjs';
 pinDeveloperDir();
 import { constants, rmSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
@@ -1439,14 +1439,18 @@ export async function runWithRemoteDecision({
       } catch { /* Unknown markers retain their slots; they never select an SSH target. */ }
     }
     for (const markerHost of markerHosts) {
+      // Reusing a retired alias in configuration revokes retirement. Removed aliases alone never prove retirement.
+      const retirement = hosts.some(target => target.alias === markerHost) ? undefined
+        : RETIRED_REMOTE_HOSTS.find(target => target.alias === markerHost && target.distinctMachine === true);
       let reaper = markerReapers.get(markerHost);
       if (!reaper) {
-        reaper = createMarkerReaper({root:remoteRoot,host:markerHost,clock,log,finishRun:createRunFinisher({host:markerHost}),
+        reaper = createMarkerReaper({root:remoteRoot,host:markerHost,clock,log,
+          ...(retirement ? {retired:{decommissionedAtMs:Date.parse(retirement.decommissionedAt)}} : {finishRun:createRunFinisher({host:markerHost})}),
           stuckMinSlots:stuck.stuckMinSlots,stuckAgeMs:stuck.stuckAgeMs,signalEveryMs:stuck.stuckSignalEveryMs,
           signal:({kind,detail})=>{void appendEvent({kind:'forge-slots-stuck',daemon:'heavy-admission',detail:{reason:kind,host:markerHost,...detail}});}});
         markerReapers.set(markerHost,reaper);
       }
-      await reaper.step(async()=>{
+      await reaper.step(retirement ? () => { throw new Error('retired-host-telemetry-forbidden'); } : async()=>{
         const state = await checkRemoteHealth({root:remoteRoot,settings:policy.settings.remote,clock,readTelemetry,host:markerHost});
         return state.ok ? peekRemoteTelemetry({root:remoteRoot,host:markerHost}) : null;
       },nowMs).catch(()=>[]);

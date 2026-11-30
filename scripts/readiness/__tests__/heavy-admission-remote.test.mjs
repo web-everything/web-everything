@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { main, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
 import { remoteHealthFile } from '../forge-remote-health.mjs';
+import * as remoteHealth from '../forge-remote-health.mjs';
 import { DEFAULT_REMOTE_HOSTS } from '../remote-target.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
 import { heldTombstone } from '../forge-slot-markers.mjs';
@@ -143,6 +144,51 @@ function dispatchFixture() {
     remoteExec:vi.fn(async()=>({mode:'remote',code:0})),log:vi.fn()};
 }
 const locationLines = log => log.mock.calls.flat().filter(line=>line.includes('location=remote'));
+
+describe('retired marker reaper wiring', () => {
+  it.each([false, true])('uses retirement only when Forge is not configured (configured=%s)', async configured => {
+    const f = dispatchFixture();
+    f.env = {};
+    f.policy.settings.remote.hosts = [{alias: 'mesa-01', root: '/srv/forge-exec'},
+      ...(configured ? [{alias: 'forge', root: '/srv/forge-exec'}] : [])];
+    f.policy.settings.remote.maxConcurrent = 2;
+    const root = join(f.cwd, 'remote'), file = join(root, 'slot-0.unconfirmed');
+    const now = f.clock(), retiredAt = Date.parse('2026-11-26T18:46:00-05:00');
+    mkdirSync(root);
+    writeFileSync(file, markerContent({owner: 'old-owner', pid: 111, nowMs: retiredAt - 1,
+      host: 'forge', run: 'r-' + 'c'.repeat(32)}));
+    utimesSync(file, (now - 600_000) / 1000, (now - 600_000) / 1000);
+    const st = statSync(file);
+    writeFileSync(file + '.dead', JSON.stringify({key: `slot-0.unconfirmed:${st.ino}:${st.mtimeMs}`, at: now - 120_000}));
+    const actual = await vi.importActual('../forge-slot-markers.mjs');
+    const options = [];
+    vi.mocked(createMarkerReaper).mockImplementation(o => {
+      options.push(o);
+      return actual.createMarkerReaper({...o, selfPid: 999, liveness: () => 'dead'});
+    });
+    const health = vi.spyOn(remoteHealth, 'checkRemoteHealth');
+    const finishCallsBefore = createRunFinisher.mock.calls.length;
+    try {
+      expect(await runWithRemoteDecision(f)).toMatchObject({handled: true, exitCode: 0});
+      const forge = options.find(o => o.host === 'forge');
+      expect(forge).toBeDefined();
+      if (configured) {
+        expect(forge.retired).toBeUndefined();
+        expect(health.mock.calls.some(([o]) => o.host === 'forge')).toBe(true);
+      } else {
+        expect(forge.retired).toEqual({decommissionedAtMs: retiredAt});
+        expect(health.mock.calls.some(([o]) => o.host === 'forge')).toBe(false);
+        expect(f.readTelemetry.mock.calls.some(([o]) => o.host === 'forge')).toBe(false);
+        expect(f.log.mock.calls.flat().some(line => line.includes('"verdict":"retired-host"'))).toBe(true);
+        expect(createRunFinisher.mock.calls.slice(finishCallsBefore).some(([o]) => o.host === 'forge')).toBe(false);
+      }
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      health.mockRestore();
+      vi.mocked(createMarkerReaper).mockImplementation(actual.createMarkerReaper);
+    }
+  });
+});
 
 describe('remote dispatch location', () => {
   it('location=remote host=mesa-01 is logged exactly once, before remoteExec', async () => {

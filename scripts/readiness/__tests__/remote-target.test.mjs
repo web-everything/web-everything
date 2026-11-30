@@ -3,6 +3,17 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_REMOTE_HOSTS, pickRemoteTarget, probeRemoteHosts } from '../remote-target.mjs';
+import * as remoteTarget from '../remote-target.mjs';
+
+describe('declared retired remote hosts', () => {
+  it('deep freezes the distinct cloud Forge retirement and its timestamp', () => {
+    const hosts = remoteTarget.RETIRED_REMOTE_HOSTS;
+    expect(hosts).toEqual([{alias: 'forge', decommissionedAt: '2026-11-26T18:46:00-05:00', distinctMachine: true}]);
+    expect(Object.isFrozen(hosts)).toBe(true);
+    expect(Object.isFrozen(hosts[0])).toBe(true);
+    expect(Number.isFinite(Date.parse(hosts[0].decommissionedAt))).toBe(true);
+  });
+});
 import { resolveAdmissionPolicy, runWithRemoteDecision, formatAdmissionPolicy } from '../heavy-admission.mjs';
 import { runRemote, defaultExec } from '../remote-exec.mjs';
 import {keepAliveScript} from '../../lib/test-keepalive.mjs';

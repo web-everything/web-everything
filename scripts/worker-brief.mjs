@@ -194,6 +194,7 @@ cannot collide, and free-scope never counts other PRs' new cards against \`backl
 5. **Red-green tests through the heavy queue.** Write the failing test first, then the fix.
    ${testsFirstWorkerRule()}
    Run tests with \`npm run test:unit -- <test files>\`. Running vitest directly is denied.
+   Do not add \`--local\` to heavy-admission or verify. Git-needing tests are routed automatically. Use \`--local\` only when this brief names a local-only proof.
    If the card size is >= 8, ask for a split plan up front, before any build.
    After the first Codex round and before verify/converge, run
    \`node scripts/operations/run.mjs pr-size --checkout=<lane>\`.

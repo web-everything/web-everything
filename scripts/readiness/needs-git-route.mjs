@@ -2,7 +2,7 @@
 // ("fatal: not a git repository") and turn verify red for unrelated PRs. Pure and side-effect free; the caller
 // supplies readFile. Wiring into heavy-admission's decideRemote is a separate one-line follow-up.
 import { readFileSync, statSync, realpathSync, readdirSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep, posix } from 'node:path';
 
 export const NEEDS_GIT_REASON = 'needs-git';
 const MAX_BYTES = 1024 * 1024;
@@ -104,6 +104,72 @@ export function listCodeFiles(cwd) {
 const fold = (s) => s.normalize('NFC').toLowerCase();
 const ROOT_OPTIONS = new Set(['--dir', '--root', '-r', '--workspace', '--project', '--config', '-c']);
 const movesRoot = (argv) => argv.some((a) => typeof a === 'string' && a.startsWith('-') && ROOT_OPTIONS.has(a.split('=')[0]));
+
+// Bundle-only graph proof. Each git literal must reach child_process through its OWN dependencies;
+// sibling modules cannot supply each other's evidence. Reverse edges propagate status through cycles.
+function transitiveGitScan({cwd, readFile, helpers}) {
+  const root = readFile ? resolve(cwd) : realpathSync(cwd);
+  const modules = new Map();
+  const resolveModule = p => {
+    let id, text;
+    if (readFile) {
+      id = posix.normalize(relative(root, resolve(root, p)).split(sep).join('/'));
+    } else {
+      const real = realpathSync(resolve(root, p));
+      id = relative(root, real).split(sep).join('/');
+    }
+    if (!id || id === '..' || id.startsWith('../') || isAbsolute(id)) throw new Error('outside-root');
+    if (modules.has(id)) return modules.get(id);
+    if (readFile) text = readFile(id);
+    else {
+      const file = resolve(root, id), st = statSync(file);
+      if (!st.isFile() || st.size > MAX_BYTES) throw new Error('not-readable-file');
+      text = readFileSync(file, 'utf8');
+    }
+    if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_BYTES) throw new Error('not-readable-file');
+    if (modules.size >= 400) throw new Error('import-scan-too-large');
+    return {id, text};
+  };
+  const dependency = (importer, specifier) => {
+    const path = posix.join(posix.dirname(importer), specifier);
+    for (const candidate of [path, ...['.mjs', '.js', '.cjs', '.ts'].map(ext => path + ext), posix.join(path, 'index.mjs')]) {
+      try { return resolveModule(candidate); }
+      catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    }
+    throw new Error('import-unresolved');
+  };
+  const visit = resolved => {
+    if (modules.has(resolved.id)) return modules.get(resolved.id);
+    const code = stripComments(resolved.text);
+    const node = {...resolved, parents: new Set(), child: CHILD.test(code), git: GIT_LITERAL.test(code),
+      direct: sourceNeedsGit(resolved.text, {helpers})};
+    modules.set(node.id, node); // visiting set also breaks cycles
+    const specifiers = [];
+    for (const match of code.matchAll(/\b(?:import|export)\s+[^;'"`]*?\bfrom\s*(['"])([^'"\n]+)\1|\bimport\s*(['"])([^'"\n]+)\3/g)) {
+      specifiers.push(match[2] ?? match[4]);
+    }
+    for (const match of code.matchAll(/\b(?:import|require)\s*\(\s*([^)]*)\)/g)) {
+      const literal = /^(['"])([^'"\n]*)\1\s*$/.exec(match[1]);
+      if (!literal) throw new Error('import-nonliteral');
+      specifiers.push(literal[2]);
+    }
+    for (const specifier of specifiers) {
+      if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
+      visit(dependency(node.id, specifier)).parents.add(node);
+    }
+    return node;
+  };
+  return file => {
+    visit(resolveModule(file));
+    const queue = [...modules.values()].filter(node => node.child);
+    for (let i = 0; i < queue.length; i++) {
+      for (const parent of queue[i].parents) {
+        if (!parent.child) { parent.child = true; queue.push(parent); }
+      }
+    }
+    return [...modules.values()].some(node => node.direct || node.git && node.child);
+  };
+}
 // A caller that injects readFile is exercising a fake file system, so it supplies its own listFiles (default: none).
 export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFiles, helpers = [] } = {}) {
   const files = testFilterArgs(argv);
@@ -112,7 +178,8 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
   if (argv.includes('related')) return true; // the filters are sources, not the tests they select
   if (argv.some((a) => typeof a === 'string' && (a === '--changed' || a.startsWith('--changed=')))) return true; // selected by a git diff, which the snapshot cannot compute
   if (!files.length) return true;
-  const read = readFile ?? containedRead(cwd);
+  let scan;
+  try { scan = transitiveGitScan({cwd, readFile, helpers}); } catch { return true; }
   // Fail closed: an unreadable name (including an absent one) is a vitest substring filter that may select a git-using
   // test elsewhere, so it is unproven. (routeNeedsGit keeps absent plain names remote: it routes local, this only bundles.)
   if (movesRoot(argv)) return true;
@@ -122,11 +189,11 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
   const list = () => (all ??= (listFiles ?? (readFile ? () => [] : () => listCodeFiles(cwd)))(cwd).map((p) => [p, fold(p)]));
   return files.some((f) => {
     try {
-      if (sourceNeedsGit(read(f), { helpers })) return true;
+      if (scan(f)) return true;
       const rebased = relative(resolve(cwd), resolve(cwd, f)).split(sep).join('/');
       const needles = [fold(f), fold(rebased)].filter((n) => !n.startsWith('..'));
       if (needles.some((n) => !n)) return true;
-      return list().some(([p, folded]) => needles.some((n) => folded.includes(n)) && sourceNeedsGit(read(p), { helpers }));
+      return list().some(([p, folded]) => needles.some((n) => folded.includes(n)) && scan(p));
     } catch { return true; }
   });
 }

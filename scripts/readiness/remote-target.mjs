@@ -1,5 +1,7 @@
 /** Ordered SSH runner discovery. No job, credentials or remote writes are involved. */
 export const DEFAULT_REMOTE_HOSTS = Object.freeze([Object.freeze({alias:'mesa-01',root:'/srv/forge-exec'})]);
+// Operator cancellation, 2026-11-26 18:46 ET: Mesa takes Forge's role; the distinct cloud Forge is decommissioned.
+export const RETIRED_REMOTE_HOSTS = Object.freeze([Object.freeze({alias:'forge',decommissionedAt:'2026-11-26T18:46:00-05:00',distinctMachine:true})]);
 export function validRemoteHosts(hosts) {
   return Array.isArray(hosts) && hosts.length > 0 && hosts.length <= 32 && hosts.every(host =>
     host && typeof host.alias === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*(?![\s\S])/.test(host.alias)

@@ -28,6 +28,103 @@ const going = (runId, startedMs = NOW - 700_000) => ({runId, startedAtET: iso(st
 const liveness = dead => pid => (dead.includes(pid) ? 'dead' : 'alive');
 const names = root => ['0', '1', '2'].filter(i => existsSync(join(root, `slot-${i}.unconfirmed`)));
 
+describe('declared retired-host marker recovery', () => {
+  const decommissionedAtMs = Date.parse('2026-11-26T18:46:00-05:00');
+  const now = decommissionedAtMs + 86_400_000;
+  function retiredFixture({marker = {}, state = 'dead', ageMs = 600_000, retired = {decommissionedAtMs}, fs, log} = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'retired-marker-')); roots.push(root);
+    const file = join(root, 'slot-0.unconfirmed');
+    writeFileSync(file, typeof marker === 'string' ? marker : JSON.stringify({v: 1, host: 'forge', owner: 'old-owner',
+      pid: 111, run: RUN_A, at: decommissionedAtMs - 1, ...marker}));
+    utimesSync(file, (now - ageMs) / 1000, (now - ageMs) / 1000);
+    const lines = [], events = [];
+    let telemetryCalls = 0;
+    const getTelemetry = async () => { telemetryCalls++; throw new Error('retired telemetry forbidden'); };
+    const reaper = createMarkerReaper({root, host: 'forge', retired, clock: () => now, selfPid: 999,
+      liveness: () => state, log: log ?? (line => lines.push(line)), signal: event => events.push(event),
+      stuckMinSlots: 1, stuckAgeMs: 1, ...(fs ? {fs: fs(file)} : {})});
+    return {root, file, lines, events, getTelemetry, calls: () => telemetryCalls, reaper};
+  }
+  it('releases an old run with dead owner and grace, without telemetry, removing its sidecars', async () => {
+    const f = retiredFixture();
+    expect(recordMarkerRun(f.file, {owner: 'old-owner', run: RUN_A, nonce: 'd'.repeat(32), slot: 'forge-exec-1'})).toBe(true);
+    writeFileSync(f.file + '.dead', '{}');
+    writeFileSync(f.file + '.exit', JSON.stringify({owner: 'old-owner', code: 124, signal: null, at: now - 1000}));
+    expect(await f.reaper.step(f.getTelemetry)).toEqual(['slot-0.unconfirmed']);
+    expect(f.calls()).toBe(0);
+    expect(blockedSlots(f.root, 1)).toEqual(new Set());
+    for (const suffix of ['', '.run', '.dead', '.exit']) expect(existsSync(f.file + suffix)).toBe(false);
+    const line = f.lines.find(line => line.startsWith('heavy-admission: released unconfirmed remote slot '));
+    const record = JSON.parse(line.slice(line.indexOf('{')));
+    expect(record).toMatchObject({slot: 0, runId: RUN_A, verdict: 'retired-host',
+      decommissionedAt: new Date(decommissionedAtMs).toISOString()});
+    expect(record).not.toHaveProperty('activeRuns');
+    expect(record).not.toHaveProperty('sampledAtET');
+  });
+  it.each([
+    ['alive owner', {state: 'alive'}], ['unknown owner', {state: 'unknown'}],
+    ['at decommission', {marker: {at: decommissionedAtMs}}], ['after decommission', {marker: {at: decommissionedAtMs + 1}}],
+    ['missing at', {marker: {at: undefined}}], ['missing run', {marker: {run: undefined}}],
+    ['legacy', {marker: 'remote termination unconfirmed\n'}], ['other host', {marker: {host: 'mesa-01'}}],
+    ['invalid run', {marker: {run: 'invalid'}}], ['malformed marker', {marker: '{broken'}],
+    ['invalid retirement', {retired: {decommissionedAtMs: NaN}}],
+    ['grace minus one', {ageMs: 119_999}],
+  ])('keeps %s without consulting telemetry and reports the held slot', async (_label, options) => {
+    const f = retiredFixture(options);
+    expect(await f.reaper.step(f.getTelemetry)).toEqual([]);
+    expect(f.calls()).toBe(0);
+    expect(existsSync(f.file)).toBe(true);
+    expect(f.events).toContainEqual(expect.objectContaining({kind: 'stuck-slots', detail: expect.objectContaining({slots: ['slot-0.unconfirmed']})}));
+  });
+  it('releases at the exact mtime grace boundary', async () => {
+    const f = retiredFixture({ageMs: 120_000});
+    expect(await f.reaper.step(f.getTelemetry)).toEqual(['slot-0.unconfirmed']);
+    expect(f.calls()).toBe(0);
+  });
+  it('omits unavailable exit evidence from the retired release record', async () => {
+    const f = retiredFixture();
+    expect(await f.reaper.step(f.getTelemetry)).toEqual(['slot-0.unconfirmed']);
+    const line = f.lines.find(line => line.startsWith('heavy-admission: released unconfirmed remote slot '));
+    expect(JSON.parse(line.slice(line.indexOf('{')))).not.toHaveProperty('exit');
+  });
+  it('restores a successor inode swapped between scan and claim', async () => {
+    let successor;
+    const f = retiredFixture({fs: file => ({readdirSync, statSync: path => {
+      const before = statSync(path);
+      renameSync(file, file + '.original');
+      writeFileSync(file, JSON.stringify({v: 1, host: 'forge', owner: 'successor', pid: 111, run: RUN_B, at: decommissionedAtMs - 1}));
+      successor = readFileSync(file, 'utf8');
+      return before;
+    }})});
+    expect(await f.reaper.step(f.getTelemetry)).toEqual([]);
+    expect(readFileSync(f.file, 'utf8')).toBe(successor);
+    expect(readdirSync(f.root).some(name => name.includes('.held-'))).toBe(false);
+    expect(f.calls()).toBe(0);
+  });
+  it('rechecks liveness while claiming the marker', async () => {
+    const f = retiredFixture();
+    let probes = 0;
+    const reaper = createMarkerReaper({root: f.root, host: 'forge', retired: {decommissionedAtMs},
+      clock: () => now, selfPid: 999, liveness: () => ++probes < 2 ? 'dead' : 'alive'});
+    expect(await reaper.step(f.getTelemetry)).toEqual([]);
+    expect(existsSync(f.file)).toBe(true);
+    expect(f.calls()).toBe(0);
+  });
+  it('finishes release even when logging throws', async () => {
+    const f = retiredFixture({log: () => { throw new Error('logger unavailable'); }});
+    expect(await f.reaper.step(f.getTelemetry)).toEqual(['slot-0.unconfirmed']);
+    expect(existsSync(f.file)).toBe(false);
+    expect(f.calls()).toBe(0);
+  });
+  it('retains the normal fail-closed path for unreadable telemetry', async () => {
+    const f = retiredFixture({retired: undefined});
+    const reaper = createMarkerReaper({root: f.root, host: 'forge', clock: () => now, selfPid: 999, liveness: () => 'dead'});
+    expect(await reaper.step(f.getTelemetry)).toEqual([]);
+    expect(existsSync(f.file)).toBe(true);
+    expect(f.calls()).toBe(1);
+  });
+});
+
 describe('R1017 run-less dead-owner recovery', () => {
   function fixture({minutes = 15, state = 'dead', change = () => {}} = {}) {
     const root = setup({0: {pid: 111}}), file = join(root, 'slot-0.unconfirmed');
