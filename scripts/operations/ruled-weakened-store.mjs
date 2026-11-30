@@ -32,7 +32,7 @@ const isoTime = at => typeof at === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(at) ? Date.parse(at) : NaN;
 
 /** Admission-time revocations for every waiver layer. Unreadable evidence revokes all waivers. */
-export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn } = {}) {
+export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = console.warn, scopeRef, warnOther = console.warn, onDamage } = {}) {
   // Use the same HOME validation as the store; never fall back to an ambient home.
   storePath(env);
   const path = join(env.HOME, 'workspace/.operations/handoff/waiver-requests.jsonl');
@@ -48,7 +48,11 @@ export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = co
   const withdrawn = new Map();
   const lines = body.split(/\r?\n/);
   // A damaged line only blocks when it names scopeRef or its ref cannot be read (fail closed); others use warnOther.
-  const damaged = (i, count, request) => {
+  const damaged = (i, count, request, rejoined) => {
+    try {
+      onDamage?.({ source: 'waiver-requests', line: i + 1, endLine: i + count,
+        kind: request === undefined ? 'syntax' : rejoined ? 'split-record' : 'invalid-record', blocking: true });
+    } catch { warn('WARNING: waiver damage observer failed'); }
     const named = request && typeof request === 'object' && !Array.isArray(request) && nonblank(request.ref) && !/[\r\n]/.test(request.ref);
     const other = scopeRef !== undefined && named && bareRef(request.ref) !== bareRef(scopeRef);
     const span = count > 1 ? `lines ${i + 1}-${i + count}` : `line ${i + 1}`;
@@ -80,7 +84,7 @@ export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = co
       if (request.ruling !== 'WITHDRAWN') continue;
       const key = revocationKey(request), time = isoTime(request.at);
       withdrawn.set(key, Math.max(withdrawn.get(key) ?? -Infinity, Number.isFinite(time) ? time : Infinity));
-    } catch { damaged(first, count, parsed); }
+    } catch { damaged(first, count, parsed, rejoined); }
   }
   return entry => {
     const time = withdrawn.get(revocationKey(entry));
