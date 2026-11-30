@@ -2562,6 +2562,36 @@ describe('CI-heal brief evidence, FIXER-L2-LOG-PACKER', () => {
     expect(context.split('### Failed log')[0]).not.toContain(hold);
     expect(context).toContain('unit (unfiltered context only)\n<material>');
   });
+  it('preserves failures after 40 distinct HOLD rows through staging and rendering', async () => {
+    const holds = Array.from({ length: 40 }, (_, i) => `gate ${i}: HOLD held #${i}`);
+    const diagnostics = ['FAIL scripts/example.test.mjs > preserves failure evidence', 'AssertionError: expected true to be false'];
+    const text = longLog([...holds, ...diagnostics]);
+    for (const filtered of [false, true]) {
+      const inputs = await read(async () => ({ ok: true, filtered, text }));
+      const context = renderCiHealContext(inputs);
+      for (const [log, maxBytes, maxLines] of [[inputs.jobs[0].log, 16000, 400], [payload(context), 2000, 120]]) {
+        const excerpt = log.split('… [log tail truncated')[0];
+        for (const diagnostic of diagnostics) expect(excerpt).toContain(diagnostic);
+        expect(excerpt).toContain(holds[0]);
+        expect(excerpt.indexOf(diagnostics[0])).toBeLessThan(excerpt.indexOf(diagnostics[1]));
+        expect(excerpt.indexOf(diagnostics[1])).toBeLessThan(excerpt.indexOf(holds[0]));
+        expect(excerpt.trimEnd().split('\n').length).toBeLessThanOrEqual(40);
+        expect(Buffer.byteLength(excerpt)).toBeLessThanOrEqual(8000);
+        expect(Buffer.byteLength(log)).toBeLessThanOrEqual(maxBytes);
+        expect(log.split('\n').length).toBeLessThanOrEqual(maxLines);
+        expect(log).toContain('inspect the full job log');
+        expect(log).toContain('ok');
+      }
+      const failureList = context.split('### Failed log')[0];
+      expect(failureList).not.toContain('HOLD');
+      if (filtered) expect(failureList).toContain('- scripts/example.test.mjs');
+      else {
+        expect(failureList).toContain('unknown (unfiltered log)');
+        expect(failureList).not.toContain('scripts/example.test.mjs');
+        expect(failureList).not.toContain(diagnostics[1]);
+      }
+    }
+  });
   it('unreadable log is labelled, not fenced', async () => {
     const inputs = await read(async () => ({ ok: false, reason: 'log-unreadable', detail: 'secret stderr' }));
     expect(inputs.jobs[0]).toMatchObject({ log: '', readError: 'log-unreadable', filtered: false });

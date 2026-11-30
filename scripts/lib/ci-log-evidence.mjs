@@ -1,28 +1,34 @@
 import { stripVTControlCharacters } from 'node:util';
 
 /** The failing test lines a vitest / node log names, de-duplicated in log order.
- * includeErrors also retains diagnostics for context, without asserting step attribution. */
+ * includeErrors also retains diagnostics, then HOLD-only context within the remaining budget,
+ * without asserting step attribution. */
 export function extractFailedTests(log, max = 12, { includeErrors = false, maxBytes = Infinity } = {}) {
   const out = [], seen = new Set();
   let bytes = 0;
-  for (const raw of stripVTControlCharacters(String(log ?? '')).split('\n')) {
-    if (out.length >= max || bytes >= maxBytes) break;
-    const line = raw.replace(/^.*?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').trim();
-    if (!/^(FAIL|❯ .*\.test\.|×|✗|✕)\s/.test(line)
-      && !(includeErrors && /AssertionError|Error:|##\[error\]|(^|[^A-Za-z])HOLD([^A-Za-z]|$)/.test(line))) continue;
-    // Preserve the extractor's per-line cap without splitting a surrogate pair.
-    const clipped = line.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
-    if (seen.has(clipped)) continue;
-    seen.add(clipped);
-    const room = maxBytes - bytes - (out.length ? 1 : 0);
-    if (room <= 0) break;
-    const buffer = Buffer.from(clipped);
-    let end = Math.min(buffer.length, room);
-    while (end > 0 && (buffer[end] & 0xc0) === 0x80) end--;
-    if (!end) break;
-    const excerpt = buffer.subarray(0, end).toString('utf8');
-    bytes += Buffer.byteLength(excerpt) + (out.length ? 1 : 0);
-    out.push(excerpt);
+  const lines = stripVTControlCharacters(String(log ?? '')).split('\n');
+  // Failure evidence gets the existing budget first; HOLD context must not displace it.
+  for (const holdOnly of includeErrors ? [false, true] : [false]) {
+    for (const raw of lines) {
+      if (out.length >= max || bytes >= maxBytes) return out;
+      const line = raw.replace(/^.*?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').trim();
+      const failure = /^(FAIL|❯ .*\.test\.|×|✗|✕)\s/.test(line)
+        || (includeErrors && /AssertionError|Error:|##\[error\]/.test(line));
+      if (holdOnly ? failure || !/(^|[^A-Za-z])HOLD([^A-Za-z]|$)/.test(line) : !failure) continue;
+      // Preserve the extractor's per-line cap without splitting a surrogate pair.
+      const clipped = line.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
+      if (seen.has(clipped)) continue;
+      seen.add(clipped);
+      const room = maxBytes - bytes - (out.length ? 1 : 0);
+      if (room <= 0) return out;
+      const buffer = Buffer.from(clipped);
+      let end = Math.min(buffer.length, room);
+      while (end > 0 && (buffer[end] & 0xc0) === 0x80) end--;
+      if (!end) return out;
+      const excerpt = buffer.subarray(0, end).toString('utf8');
+      bytes += Buffer.byteLength(excerpt) + (out.length ? 1 : 0);
+      out.push(excerpt);
+    }
   }
   return out;
 }

@@ -6946,8 +6946,10 @@ The CI-heal brief keeps gate HOLD rows as diagnostics, labels each unread job lo
 evidence with a fixed reason code and never infers a cause from it, shows the PR head at launch,
 and stays within its bound by dropping whole job sections, never part of a fence.
 
-Only the case-sensitive word `HOLD` is a diagnostic; retained unfiltered rows remain context,
-not proof of a failing test. An unread log carries the reader's lowercase hyphenated reason
+Only the case-sensitive word `HOLD` is a diagnostic. Failure rows and error diagnostics receive
+the existing diagnostic line and byte budget first; HOLD-only rows use the remainder, so they
+cannot displace failure evidence during staging or rendering. Retained unfiltered rows remain
+context, not proof of a failing test. An unread log carries the reader's lowercase hyphenated reason
 code (1–40 characters), `log-read-failed` for an invalid or absent reason, or `log-read-threw`
 for a thrown read. Reader detail and stderr stay out of the brief. A successful empty log
 keeps its empty fence. The launch head is a 40-digit hexadecimal SHA or `unknown`; it does
