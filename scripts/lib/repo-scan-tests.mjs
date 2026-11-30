@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/lib/__tests__/mq-operator-handoff.test.mjs',
+    scope: 'files',
+    why: 'every code-owned same-head hold needs a handoff ruling; scan the imported candidate function in an injected temporary tree',
+    matches: (f) => f === 'scripts/lib/drain-queue-safety.mjs',
+    inputs: ['scripts/lib/mq-operator-handoff.mjs', 'scripts/lib/__tests__/mq-operator-handoff.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
     scope: 'full',
     why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',

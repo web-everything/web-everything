@@ -12,7 +12,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,12 @@ import { readSettings } from '../lib/settings-files.mjs';
 import { GATE_IDS } from '../lib/merge-gate-inventory.mjs';
 import { personalGhToken } from '../lib/gh-throttle.mjs';
 import { resolveRealGhBinary } from '../lib/gh-app-shim.mjs';
-import { LAND_HUMAN_ONLY_EFFECT, READY_LABEL, buildLandComment } from './land-human-only.mjs';
+import { mqSameHeadGuard } from '../lib/drain-queue-safety.mjs';
+import { assertCapability } from '../lib/repo-profile.mjs';
+import { MQ_FAILURE_RECOVERY_LABEL } from '../lib/drain-mq-failure-recovery.mjs';
+import { withFileLock } from '../lib/atomic-json-file.mjs';
+import { resolveCoordinationRoot } from './coordination-root.mjs';
+import { LAND_HUMAN_ONLY_EFFECT, READY_LABEL, buildLandComment, validOperatorHandoff } from './land-human-only.mjs';
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -148,7 +153,20 @@ export function cloneFor(repo, options = {}) {
   return locateClone(repo, options).dir;
 }
 
-const labelNames = (pr) => (pr?.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name));
+const validLabels = labels => Array.isArray(labels)
+  && labels.every(l => l && typeof l.name === 'string' && l.name.trim().length > 0);
+const labelNames = (pr) => validLabels(pr?.labels) ? pr.labels.map(l => l.name) : [];
+
+/** Read-only admission from the drain's own live evidence; failures remain explicit refusals. */
+export function readDrainHandoff({ repo, pr, head }, { exec, capability = assertCapability, guard = mqSameHeadGuard } = {}) {
+  try {
+    const refusal = capability(repo, 'review');
+    if (refusal !== null) throw new Error(refusal?.why ?? 'review capability unreadable');
+    const decision = guard({ repo, pr, head, ...(exec ? { exec } : {}), dryRun: true, allowAlreadyQueued: false, log: () => {} });
+    if (!decision?.handoff) throw new Error('drain handoff unreadable');
+    return { ...decision.handoff, reason: decision.reason };
+  } catch (e) { return { error: errLine(e) }; }
+}
 
 /**
  * The `read` finding. Every gate's facts, read on the head the PR shows at read time. IO is injectable.
@@ -156,6 +174,7 @@ const labelNames = (pr) => (pr?.labels ?? []).map((l) => (typeof l === 'string' 
 export function createLandHumanOnlyReader({ exec = execFileSync, credential = () => resolveOperatorCredential(),
   clone = (repo) => locateClone(repo, { exec }), gather = fromMergeGate('gatherPrFacts'), evaluate = fromMergeGate('evaluatePrGates'),
   requiredChecks = readQueueRequiredChecks, warn = (m) => process.stderr.write(`${m}\n`),
+  readHandoff = args => readDrainHandoff(args, { exec }),
   // The merge-gate CLI's own fact sources, injectable so tests never reach git or GitHub through them.
   loadPolicy = () => loadMergeDeliveryPolicy({ toolSettings: readSettings(), knownGates: GATE_IDS }),
   redMainOf = fromMergeGate('readRedMainFact'), mainCiOf = fromMergeGate('readMainCiFact'), ledgerConfigOf = fromMergeGate('readLedgerConfig'),
@@ -170,8 +189,11 @@ export function createLandHumanOnlyReader({ exec = execFileSync, credential = ()
     const cred = credential();
     const queue = readMergeQueueState({ repo, pr: num, readJson });
     const queueError = queue.error || (queue.head !== head ? 'PR head moved since the initial read; re-run' : null);
+    const labelsError = validLabels(live?.labels) ? null : 'labels unreadable: expected an array of named labels';
+    const recoveryLabel = labelsError ? null : labelNames(live).includes(MQ_FAILURE_RECOVERY_LABEL);
     const labelPresent = labelNames(live).includes(READY_LABEL);
-    const labelDecision = labelPresent ? { label: false, reason: null } : labelOnGreenVerdict(live, { requiredCheck: 'test', label: READY_LABEL });
+    const labelDecision = labelsError ? { label: false, reason: labelsError } : labelPresent ? { label: false, reason: null }
+      : labelOnGreenVerdict(live, { requiredCheck: 'test', label: READY_LABEL });
 
     const located = clone(repo);
     const cwd = typeof located === 'string' ? located : located?.dir ?? null;
@@ -196,6 +218,11 @@ export function createLandHumanOnlyReader({ exec = execFileSync, credential = ()
         gateRows = result.results;
       }
     }
+    let drainHandoff = null;
+    if (surface.hold === false) {
+      try { drainHandoff = readHandoff({ repo, pr: num, head }); }
+      catch (e) { drainHandoff = { error: errLine(e) }; }
+    }
     const names = requiredChecks({ repo, branch: defaultBranch || 'main' });
     let ci = { names: Array.isArray(names) ? names : null, allowed: false };
     if (Array.isArray(names) && names.length) {
@@ -211,7 +238,7 @@ export function createLandHumanOnlyReader({ exec = execFileSync, credential = ()
       pr: { state: live?.state, isDraft: live?.isDraft === true, baseRefName: live?.baseRefName, mergeable: live?.mergeable, mergeStateStatus: live?.mergeStateStatus },
       operatorLogin: cred.login ?? null, ...(cred.error ? { credentialError: cred.error } : {}),
       inMergeQueue: !queueError && queue.inQueue === true, ...(queueError ? { queueError } : {}),
-      labelPresent, labelDecision, surface, gateRows, gateRowsError, requiredChecks: ci,
+      labelPresent, labelDecision, labelsError, recoveryLabel, drainHandoff, surface, gateRows, gateRowsError, requiredChecks: ci,
     };
   };
 }
@@ -221,7 +248,22 @@ export function createLandHumanOnlyReader({ exec = execFileSync, credential = ()
  * throws before anything is written; an enqueue or verify failure is recorded on the PR and returned `failed`.
  */
 export function createLandHumanOnlySinks({ exec = execFileSync, credential = () => resolveOperatorCredential({ exec }),
-  interactive = operatorTerminalPresent } = {}) {
+  interactive = operatorTerminalPresent, readHandoff = args => readDrainHandoff(args, { exec }),
+  lockRoot = resolveCoordinationRoot(), lockWrite = ({ repo, pr }, fn) => {
+    let entered = false;
+    try {
+      mkdirSync(lockRoot, { recursive: true });
+      const path = join(lockRoot, `land-human-only-${encodeURIComponent(repo)}-${encodeURIComponent(pr)}.lock`);
+      return withFileLock(path, () => { entered = true; return fn(); }, {
+        timeoutMs: 0,
+        // Never steal an operator's lock on a slow GitHub call; abandoned locks need inspection.
+        probeHolderLiveness: () => 'alive',
+      });
+    } catch (e) {
+      if (entered) throw e;
+      throw new Error(`land-human-only write lock unavailable (${errLine(e)}); operator must inspect the write lock before retrying; nothing written`);
+    }
+  } } = {}) {
   const readJson = ghJsonWith(exec);
   const gh = (args) => exec('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
   const comment = (repo, pr, body) => {
@@ -237,34 +279,52 @@ export function createLandHumanOnlySinks({ exec = execFileSync, credential = () 
       // Check here as well as at credential resolution: a resumed run or another adapter may supply a saved plan.
       if (!interactive()) throw new Error(TERMINAL_REQUIRED);
       const { repo, pr, head } = verdict;
-      const live = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'id,headRefOid,labels']);
-      if (live?.headRefOid !== head) throw new Error(`PR #${pr}'s head moved to ${live?.headRefOid} since the plan (${head}); nothing written — re-run against the new head`);
-      const cred = credential();
-      const login = String(cred.login ?? '').trim().toLowerCase();
-      if (!cred.token || login !== verdict.operatorLogin || login !== verdict.actor) {
-        throw new Error(`the operator credential changed since the plan (${cred.login ?? cred.error ?? 'none'} vs ${verdict.operatorLogin}); nothing written`);
-      }
-      let labelled = false;
-      if (!labelNames(live).includes(READY_LABEL)) { gh(['pr', 'edit', String(pr), '--repo', repo, '--add-label', READY_LABEL]); labelled = true; }
-      let error = null;
-      try {
-        const out = requestOperatorQueueEntry({ nodeId: live.id, headSha: head, bin: cred.bin, env: operatorEnv(cred.token), exec });
-        const errs = Array.isArray(out?.errors) ? out.errors.map((x) => x?.message).join('; ') : '';
-        if (errs && !isAlreadyQueuedError(errs)) error = errs;
-      } catch (e) { if (!isAlreadyQueuedError(errLine(e))) error = errLine(e); }
-      if (!error) {
-        const q = readMergeQueueState({ repo, pr, readJson });
-        if (q.error) error = `isInMergeQueue unreadable: ${q.error}`;
-        else if (q.head !== head) error = 'PR head moved during enqueue verification; the planned head is not confirmed queued';
-        else if (!q.inQueue) error = 'enqueue returned but isInMergeQueue is false';
-      }
-      const queued = !error;
-      let commentUrl = null, commentError = null;
-      try { commentUrl = comment(repo, pr, buildLandComment(verdict, { queued, error })); }
-      catch (e) { commentError = errLine(e); }
-      const audit = { commentUrl, ...(commentError ? { commentError } : {}) };
-      return queued ? { outcome: 'applied', ok: true, queued, labelled, ...audit }
-        : { outcome: 'failed', ok: false, queued, labelled, ...audit, error };
+      return lockWrite({ repo, pr }, () => {
+        if (!['human-only-surface', 'drain-handoff'].includes(verdict.admission))
+          throw new Error('admission missing or unknown in the saved plan; nothing written — re-run the plan');
+        const live = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'id,headRefOid,labels,baseRefName']);
+        if (live?.headRefOid !== head) throw new Error(`PR #${pr}'s head moved to ${live?.headRefOid} since the plan (${head}); nothing written — re-run against the new head`);
+        if (!verdict.base || live?.baseRefName !== verdict.base)
+          throw new Error(`PR base changed since the plan (${live?.baseRefName ?? 'unreadable'} vs ${verdict.base ?? 'missing'}); nothing written`);
+        const cred = credential();
+        const login = String(cred.login ?? '').trim().toLowerCase();
+        if (!cred.token || login !== verdict.operatorLogin || login !== verdict.actor) {
+          throw new Error(`the operator credential changed since the plan (${cred.login ?? cred.error ?? 'none'} vs ${verdict.operatorLogin}); nothing written`);
+        }
+        if (verdict.admission === 'drain-handoff') {
+          let handoff;
+          try { handoff = readHandoff({ repo, pr, head }); }
+          catch (e) { handoff = { error: errLine(e) }; }
+          if (!validOperatorHandoff(verdict.handoff, head) || !validOperatorHandoff(handoff, head)
+            || handoff.code !== verdict.handoff.code || handoff.logCode !== verdict.handoff.logCode
+            || !validLabels(live?.labels) || labelNames(live).includes(MQ_FAILURE_RECOVERY_LABEL)) {
+            throw new Error(`drain handoff changed since the plan (${handoff?.error ?? `${handoff?.owner ?? 'unreadable'} ${handoff?.code ?? 'null'}/${handoff?.logCode ?? 'null'}`}); nothing written`);
+          }
+        } else if (!validLabels(live?.labels)) {
+          throw new Error('PR labels unreadable since the plan; nothing written');
+        }
+        let labelled = false;
+        if (!labelNames(live).includes(READY_LABEL)) { gh(['pr', 'edit', String(pr), '--repo', repo, '--add-label', READY_LABEL]); labelled = true; }
+        let error = null;
+        try {
+          const out = requestOperatorQueueEntry({ nodeId: live.id, headSha: head, bin: cred.bin, env: operatorEnv(cred.token), exec });
+          const errs = Array.isArray(out?.errors) ? out.errors.map((x) => x?.message).join('; ') : '';
+          if (errs && !isAlreadyQueuedError(errs)) error = errs;
+        } catch (e) { if (!isAlreadyQueuedError(errLine(e))) error = errLine(e); }
+        if (!error) {
+          const q = readMergeQueueState({ repo, pr, readJson });
+          if (q.error) error = `isInMergeQueue unreadable: ${q.error}`;
+          else if (q.head !== head) error = 'PR head moved during enqueue verification; the planned head is not confirmed queued';
+          else if (!q.inQueue) error = 'enqueue returned but isInMergeQueue is false';
+        }
+        const queued = !error;
+        let commentUrl = null, commentError = null;
+        try { commentUrl = comment(repo, pr, buildLandComment(verdict, { queued, error })); }
+        catch (e) { commentError = errLine(e); }
+        const audit = { commentUrl, ...(commentError ? { commentError } : {}) };
+        return queued ? { outcome: 'applied', ok: true, queued, labelled, ...audit }
+          : { outcome: 'failed', ok: false, queued, labelled, ...audit, error };
+      });
     },
   };
 }

@@ -1,7 +1,7 @@
 /**
  * @file scripts/operations/land-human-only.mjs
  * @description THE `land-human-only` DECLARATION (card 334) — the operator's sanctioned way to land an approved PR
- *   whose diff touches a workflow or action file, which only a person may land.
+ *   whose diff touches a workflow/action file or whose same-head hold the drain hands to an operator.
  *
  * WHY. The drain refuses to enqueue a PR that changes `.github/workflows/` or `.github/actions/`
  * (`we:scripts/lib/merge-queue-enqueue.mjs#workflowEditHold`: "only a person may land"), and it never adds
@@ -21,7 +21,7 @@
  *   - an actor that is not a registered operator login, a blank `--reason`, a blank or multi-line `--channel`;
  *   - an operator credential that does not resolve, is not an operator's, or does not match the actor;
  *   - a PR that is not open, is a draft, or does not target the default branch;
- *   - a PR whose pinned change list touches no workflow or action file (the drain lands those);
+ *   - a PR with neither a human-only surface nor a current code-owned drain handoff;
  *   - any `hold` or `fail-closed` row from the drain's own merge-time gates on the exact head
  *     (`we:scripts/lib/merge-gate-ci.mjs#evaluatePrGates`) — this includes review acceptance, which for this
  *     kind of PR needs the clear-human ceremony at this exact head. The only allowance: when `ready-to-merge` is
@@ -44,6 +44,7 @@ import { op } from './registry.mjs';
 import { compute, effect as effectStep } from './step-kinds.mjs';
 import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
+import { classifyMqHandoff } from '../lib/mq-operator-handoff.mjs';
 
 export const LAND_HUMAN_ONLY_OP = 'land-human-only';
 export const LAND_HUMAN_ONLY_EFFECT = 'github.land-human-only';
@@ -56,6 +57,15 @@ const PASSING_ROW_STATUSES = new Set(['pass', 'queue', 'enqueue', 'skipped-by-po
 
 const isOperator = (login) => OPERATOR_LOGINS.includes(String(login ?? '').trim().toLowerCase());
 const short = (sha) => String(sha ?? '').slice(0, 9);
+
+/** A missing field in a saved plan is unknown evidence, including an absent nullable logCode. */
+export function validOperatorHandoff(handoff, head) {
+  return !!handoff && !handoff.error && handoff.owner === 'operator' && handoff.head === head
+    && typeof handoff.code === 'string' && Object.hasOwn(handoff, 'logCode')
+    && (handoff.logCode === null || typeof handoff.logCode === 'string')
+    && classifyMqHandoff({ hold: true, cause: 'head-failed', code: handoff.code, logCode: handoff.logCode }).owner === 'operator';
+}
+const handoffCodes = h => `${h?.code ?? 'null'}/${h?.logCode ?? 'null'}`;
 
 /**
  * The gates, in order. Each is `{id, ok, detail}`. PURE over the `read` finding.
@@ -81,9 +91,14 @@ export function evaluateLandGates(read) {
 
   const surface = r.surface ?? {};
   const surfaceOk = surface.hold === true && surface.humanOnly === true;
-  add('human-only-surface', surfaceOk, surfaceOk ? `touches ${(surface.paths ?? []).join(', ')}`
+  const h = r.drainHandoff;
+  const handoffOk = surface.hold === false && validOperatorHandoff(h, r.head)
+    && r.labelsError === null && r.recoveryLabel === false;
+  add('admission', surfaceOk || handoffOk, surfaceOk ? `human-only-surface: touches ${(surface.paths ?? []).join(', ')}`
     : surface.hold === true ? `change list unreadable: ${surface.error ?? 'unknown'}`
-      : 'the pinned diff touches no workflow or action file — not a human-only PR; the drain lands it');
+      : `${handoffOk ? 'drain-handoff' : 'not a human-only PR; drain-handoff refused'}: ${handoffCodes(h)} — ${h?.error ?? h?.reason ?? 'handoff unreadable'}`
+        + (r.labelsError ? `; ${r.labelsError}` : r.recoveryLabel !== false ? '; mq-failure-recovery label present or unreadable' : '')
+        + (handoffOk ? "; uses this head's same-head retry" : ''));
 
   const labelOk = r.labelPresent === true || r.labelDecision?.label === true;
   add('ready-to-merge-label', labelOk, r.labelPresent ? `${READY_LABEL} present`
@@ -128,7 +143,10 @@ export function planLandHumanOnly(read, input) {
   const repo = String(read.repo ?? input.repo ?? DEFAULT_REPO);
   const pr = Number(read.number ?? input.pr);
   const gates = evaluateLandGates(read);
-  const base = { repo, pr, head: read.head, actor: actorLogin, channel: String(channel).trim(),
+  const admission = read.surface?.hold === true && read.surface?.humanOnly === true ? 'human-only-surface' : 'drain-handoff';
+  const base = { repo, pr, head: read.head, base: read.pr?.baseRefName, admission,
+    ...(admission === 'drain-handoff' && read.drainHandoff ? { handoff: { ...read.drainHandoff } } : {}),
+    actor: actorLogin, channel: String(channel).trim(),
     reason: String(reason), operatorLogin: credentialLogin || null, dryRun: input['dry-run'] === true, gates };
   if (read.inMergeQueue === true && !read.queueError) return { ...base, noop: true, plan: [], summary: `${repo}#${pr} is already in the merge queue — nothing to do` };
   const failed = gates.filter((g) => !g.ok);
@@ -143,14 +161,17 @@ export function planLandHumanOnly(read, input) {
     'comment on the PR naming the actor and the instruction',
   ];
   return { ...base, noop: false, addLabel: !read.labelPresent, plan,
-    summary: `${repo}#${pr} passes every gate at ${short(read.head)}${base.dryRun ? ' — dry run, nothing written' : ''}` };
+    summary: `${repo}#${pr} passes every gate at ${short(read.head)}${admission === 'drain-handoff' ? "; uses this head's same-head retry" : ''}${base.dryRun ? ' — dry run, nothing written' : ''}` };
 }
 
 /** The durable PR comment. PURE. `outcome`: `{queued:boolean, error?:string}`. */
 export function buildLandComment(verdict, outcome) {
   const quote = String(verdict.reason).split('\n').map((l) => `> ${l}`).join('\n');
   const status = outcome?.queued ? `✅ queued on GitHub's merge queue (\`isInMergeQueue\` confirmed)` : `✗ not queued: ${outcome?.error ?? 'unknown error'}`;
-  return `${LAND_HUMAN_ONLY_MARKER}\n🧑 **Landed on an operator instruction (human-only surface)**\n\n`
+  const admission = verdict.admission === 'drain-handoff'
+    ? `drain hold handed to the operator — ${handoffCodes(verdict.handoff)}` : 'human-only surface';
+  return `${LAND_HUMAN_ONLY_MARKER}\n🧑 **Landed on an operator instruction (${admission})**\n\n`
+    + (verdict.admission === 'drain-handoff' ? `Drain decline: ${verdict.handoff.reason}\nThis add uses this head's same-head retry.\n\n` : '')
     + `Actor: \`${verdict.actor}\` · channel: ${verdict.channel} · head: \`${verdict.head}\` · enqueued as \`${verdict.operatorLogin}\`\n\n`
     + `Instruction:\n${quote}\n\n`
     + `Gates (the drain's own reads on this exact head):\n${verdict.gates.map((g) => `- ${g.ok ? '✓' : '✗'} \`${g.id}\` — ${g.detail}`).join('\n')}\n\n`

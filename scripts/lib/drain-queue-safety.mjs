@@ -1,5 +1,6 @@
 /** Queue admission and removal share this policy and head-bound red-team evidence. */
 import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
+import { classifyMqHandoff } from './mq-operator-handoff.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
@@ -140,7 +141,7 @@ function mqSameHeadHold({ pr, head }, reason) {
 
 /** Only the merge-group commit's second parent identifies the tested PR head. */
 export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence } = {}) {
-  const hold = reason => mqSameHeadHold({ pr, head }, reason);
+  const hold = (reason, code = null) => Object.defineProperty(mqSameHeadHold({ pr, head }, reason), 'code', { value: code });
   const currentHead = mqOid(head);
   if (!currentHead) return hold('missing or invalid head');
   if (timeline?.error || !Array.isArray(timeline?.nodes) || typeof timeline.hasPreviousPage !== 'boolean')
@@ -184,11 +185,11 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
   if (cancelledRegroup && (!Number.isSafeInteger(cancelledMax) || cancelledMax < 1 || cancelledMax > 2))
     return hold('invalid cancellation retry bound; operator must inspect history and enqueue manually');
   if (cancelledRegroup && reenqueuedAfterFailure >= cancelledMax)
-    return hold(`failed_checks (cancelled/regroup retries already spent: ${reenqueuedAfterFailure}/${cancelledMax}); operator must inspect history and enqueue manually`);
+    return hold(`failed_checks (cancelled/regroup retries already spent: ${reenqueuedAfterFailure}/${cancelledMax}); operator must inspect history and enqueue manually`, 'cancelled-retries-spent');
   if (failedChecksRemovals > 2)
-    return hold(`failed_checks (${failedChecksRemovals} removals on this head); operator must inspect history and enqueue manually`);
+    return hold(`failed_checks (${failedChecksRemovals} removals on this head); operator must inspect history and enqueue manually`, 'removals-over-cap');
   if (!cancelledRegroup && failedChecksRemovals > 0 && reenqueuedAfterFailure >= 2)
-    return hold('failed_checks (the two infrastructure retries were already spent); operator must inspect history and enqueue manually');
+    return hold('failed_checks (the two infrastructure retries were already spent); operator must inspect history and enqueue manually', 'infra-retries-spent');
   // Every failing test is in the active red-main quarantine: a known flake, not a head failure.
   const quarantineRetry = retryEvidence?.infra === 'quarantined' && retryEvidence.mergeState === 'CLEAN';
   // Evidence-backed flake: the same failing test(s) passed on the PR head's CI and on a later main run. Once per head.
@@ -200,11 +201,13 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     && ['infra', 'main-red', 'rerun-green'].includes(retryEvidence.infra) && retryEvidence.mergeState === 'CLEAN'))
     // A re-entry after a failed removal never authorizes the author-recovery route (it ends differently
     // from a plain "— failed_checks" hold), so a spent first retry stays with the operator.
-    return hold(failedChecksRemovals === 2 && reenqueuedAfterFailure === 1
-      ? 'failed_checks (exact-test proof missing, unreadable or incomplete); operator must inspect history and enqueue manually'
-      : reenqueuedAfterFailure > 0
-      ? 'failed_checks (re-queued after the failed removal without retry evidence); operator must inspect history and enqueue manually'
-      : 'failed_checks');
+    {
+      if (failedChecksRemovals === 2 && reenqueuedAfterFailure === 1)
+        return hold('failed_checks (exact-test proof missing, unreadable or incomplete); operator must inspect history and enqueue manually', 'exact-test-unproven');
+      if (reenqueuedAfterFailure > 0)
+        return hold('failed_checks (re-queued after the failed removal without retry evidence); operator must inspect history and enqueue manually', 'requeued-without-evidence');
+      return hold('failed_checks', 'first-failure');
+    }
   if (mergeConflictRemovals >= MQ_MERGE_CONFLICT_RETRY_CAP)
     return hold(`repeated merge_conflict ejection (${mergeConflictRemovals} times); operator must inspect history and enqueue manually`);
   if (mergeConflictRemovals > 0 && mergeState !== 'CLEAN')
@@ -773,6 +776,8 @@ function readMqRetryEvidence(options) {
  * Incomplete evidence leaves the historical hold in place for operator inspection.
  */
 function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, dryRun = false, quarantine, retryPolicy, readFreeze, now = Date.now() }) {
+  let logReason = null, logCode = null;
+  const setLog = (reason, code = null) => { logReason = reason; logCode = code; return { logReason, logCode }; };
   try {
     const removals = timeline.nodes.filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
       && mqFailureReasons.has(mqRemovalReason(event))
@@ -829,7 +834,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     })() : '';
     if (cancelledRegroup) {
       if (rawFailed.length > MQ_INFRA_MAX_JOBS)
-        return { logReason: `failed-job count exceeds ${MQ_INFRA_MAX_JOBS}-job limit; operator must inspect failed jobs and enqueue manually` };
+        return setLog(`failed-job count exceeds ${MQ_INFRA_MAX_JOBS}-job limit; operator must inspect failed jobs and enqueue manually`, 'job-cap');
       // Apply the failure validator to cancellations too, without changing ordinary retry evidence.
       // This binds each cancelled/startup_failure original and its reruns to the head and Actions run.
       const regroupAttempts = inspectMqReruns({
@@ -840,7 +845,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
       // Every non-passing check must have a validated original candidate, or confirmed green reruns.
       if (regroupAttempts.reason || regroupAttempts.confirmed !== true
         && regroupAttempts.candidates.length !== rawFailed.length)
-        return { logReason: regroupAttempts.reason || 'job attempt evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
+        return setLog(regroupAttempts.reason || 'job attempt evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually');
     }
     // Other evidence kinds retain their historical removal and re-enqueue limits.
     if (!cancelledRegroup && (removals.length > 2 || timeline.nodes.filter(event => event?.__typename === 'AddedToMergeQueueEvent'
@@ -930,7 +935,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
                   throw new Error('pending freeze summary proof incomplete');
               }
             } catch {
-              return { logReason: 'pending freeze summary evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
+              return setLog('pending freeze summary evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually');
             }
           }
         }
@@ -940,15 +945,15 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     // invalid gate URL, skipped block) must hold, never reach the main-red fallback.
     if (gates.length === 1 && freezeSummarySet && !freezeOriginalSet && !freezePending) blocked = true;
     if (!freezeOriginalSet && blocked)
-      return { logReason: 'pending freeze evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
+      return setLog('pending freeze evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually');
     const noLogInfra = failed.every(cancelledOnly) || freezeProven;
-    let logReason = null, overlongLine = false;
+    let overlongLine = false;
     const unreadable = new Set();
     const derived = new Set();
     if (noLogInfra) {
       // No log reads: the job conclusions themselves are the evidence.
     } else if (failed.length > MQ_INFRA_MAX_JOBS) {
-      logReason = `failed-job count exceeds ${MQ_INFRA_MAX_JOBS}-job limit; operator must inspect failed jobs and enqueue manually`;
+      setLog(`failed-job count exceeds ${MQ_INFRA_MAX_JOBS}-job limit; operator must inspect failed jobs and enqueue manually`, 'job-cap');
     } else {
       for (const check of failed) {
         if (check.conclusion !== 'failure' && (cancelledRegroup || !hasAggregateCandidates)) continue;
@@ -1013,14 +1018,14 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         derivedNames, mergeState: readMqMergeState({ repo, pr, head, exec }) };
     }
     if (!intrinsic.length && !noLogInfra)
-      logReason = 'only derived aggregate failures; operator must inspect failed jobs and enqueue manually';
+      setLog('only derived aggregate failures; operator must inspect failed jobs and enqueue manually', 'derived-only');
     if (unreadable.size > 0)
-      logReason = 'job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually';
+      setLog('job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually');
     let infra = !logReason && !overlongLine && (noLogInfra || intrinsic.every(check => !hasAggregateCandidates && summaryInfra(check)));
     const rerun = requestMqReruns({ attempts, repo, exec, scope: rerunScope,
       eligible: !infra && !logReason && !hasAggregateCandidates && unreadable.size === 0, dryRun,
       spend: () => { if (budget <= 2) throw new Error('retry evidence budget exhausted'); budget--; } });
-    if (rerun.reason) logReason = rerun.reason;
+    if (rerun.reason) setLog(rerun.reason);
     if (attempts.reason) infra = false;
     else if (!logReason && attempts.confirmed) infra = true;
     // These queries need only their first page, regardless of the workflow's history size.
@@ -1074,7 +1079,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     }
     const mergeState = readMqMergeState({ repo, pr, head, exec });
     if (attempts.confirmed && mergeState !== 'CLEAN')
-      logReason = `PR is not CLEAN (${typeof mergeState === 'string' && /^[A-Z_]{1,32}$/.test(mergeState) ? mergeState : 'unknown'})`;
+      setLog(`PR is not CLEAN (${typeof mergeState === 'string' && /^[A-Z_]{1,32}$/.test(mergeState) ? mergeState : 'unknown'})`);
     // Evidence-backed flake: every failing test passed on the PR head's own CI AND on a main run created after
     // the ejection, the PR is CLEAN, and this is the head's first removal. One retry only (decideMqSameHead).
     let flaky = false, flakeReason = null;
@@ -1193,6 +1198,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           && !newest.some(run => run.status !== 'completed');
       } catch { /* Unknown evidence leaves P held, with the named and latest attempt in the decline. */ }
     }
+    if (overlongLine && !blocked && !infra && !flaky && !hasAggregateCandidates && !logReason && mainRed)
+      setLog(`non-infrastructure job log within ${MQ_INFRA_LINE_CHARS}-character line scan limit; operator must inspect failed jobs and enqueue manually`);
     return { mainGreen: !!deciding && !stale && deciding.conclusion === 'success' && settledGreen,
       mainRunId: deciding?.id ?? null,
       mainGreenReason: freezePending && !settledGreen ? freezeMainReason
@@ -1201,9 +1208,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
       failedNames,
       derivedNames,
       infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && !overlongLine && mainRed ? 'main-red' : null,
-      logReason: overlongLine && !blocked && !infra && !flaky && !hasAggregateCandidates && !logReason && mainRed
-        ? `non-infrastructure job log within ${MQ_INFRA_LINE_CHARS}-character line scan limit; operator must inspect failed jobs and enqueue manually`
-        : logReason,
+      logReason, logCode,
       shadow,
       flakeReason: flaky ? null : flakeReason,
       mergeState };
@@ -1275,10 +1280,19 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   const reason = decision.hold && timelineHasFailedChecks(timeline, currentHead)
     ? `${decision.line}; ${mqRetryDeclineReason(retryEvidence, decision.line)}${mqDerivedDetails(retryEvidence)}${retryEvidence?.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`
     : decision.line;
+  const cause = decision.hold ? (confirmed ? 'head-failed' : 'unknown') : null;
+  const handoff = { ...classifyMqHandoff({ hold: decision.hold, cause, code: decision.code, logCode: retryEvidence?.logCode }), head: currentHead };
   Object.defineProperties(decision, {
-    cause: { value: decision.hold ? (confirmed ? 'head-failed' : 'unknown') : null },
+    cause: { value: cause }, handoff: { value: handoff },
     reason: { value: reason }, mainRunId: { value: retryEvidence?.mainRunId ?? null },
   });
+  if (handoff.owner === 'operator') {
+    const safePr = String(pr).replace(/\D/g, '');
+    const command = typeof repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$(?![\s\S])/.test(repo)
+      && /^[0-9]+$/.test(String(pr)) && currentHead
+      ? `; a person may land this head: node scripts/operations/run.mjs land-human-only --repo=${repo} --pr=${safePr} --actor=<login> --channel=<where> --reason='<why>' --dry-run` : '';
+    log(`mq-same-head-operator-handoff: #${safePr} head ${currentHead} — ${handoff.code}${handoff.logCode ? `/${handoff.logCode}` : ''}${command}`);
+  }
   return decision;
 }
 

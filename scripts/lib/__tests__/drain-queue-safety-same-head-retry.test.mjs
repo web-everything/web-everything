@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import recordedHandoff from '../../operations/__tests__/fixtures/land-drain-handoff-job-cap.json';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
 import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
 
@@ -153,6 +154,109 @@ describe('merge-queue same-head retry for unreadable failed-job logs', () => {
     f.guard = () => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log, now: REMOVED_AT + 3_600_000,
       quarantine: { readList: () => f.list, now: () => NOW } });
     test(f);
+  });
+  describe('operator-owned same-head handoff', () => {
+    let root;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'mq-operator-handoff-'));
+      const preferences = join(root, 'preferences.json');
+      writeFileSync(preferences, '{}');
+      vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      vi.spyOn(Date, 'now').mockReturnValue(REMOVED_AT + 3_600_000);
+    });
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+    const probe = (f, over = {}) => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log,
+      now: REMOVED_AT + 3_600_000, dryRun: true, allowAlreadyQueued: false,
+      readFreeze: () => ({ frozen: false }), quarantine: { readList: () => f.list, now: () => NOW }, ...over });
+    const jobCap = f => {
+      f.checks = Array.from({ length: 11 }, (_, i) => ({ ...f.checks[0], id: 31 + i, name: `test-shard (${i + 1})`,
+        details_url: `https://github.com/${repo}/actions/runs/800/job/${31 + i}` }));
+    };
+    const derivedOnly = f => {
+      f.checks = [{ ...f.checks[0], id: 32, name: 'test', details_url: `https://github.com/${repo}/actions/runs/800/job/32` }];
+      f.aggregateJob = { id: 32, name: 'test', head_sha: mergeCommit, status: 'completed', conclusion: 'failure',
+        steps: [{ name: 'Gate on shard results', conclusion: 'failure' }] };
+    };
+    const hint = f => f.log.mock.calls.map(([line]) => line).filter(line => line.startsWith('mq-same-head-operator-handoff:'));
+    it('a first failed_checks hold over the 10-job cap hands the head to the operator and logs the command with --repo', () => setup(f => {
+      jobCap(f);
+      const transport = f.exec;
+      const responses = {};
+      f.exec = vi.fn((bin, args, opts) => {
+        const value = transport(bin, args, opts);
+        responses[JSON.stringify(args)] = JSON.parse(value);
+        return value;
+      });
+      const result = probe(f);
+      for (const [argv, response] of Object.entries(responses))
+        expect(response, argv).toEqual(JSON.parse(recordedHandoff.reads[argv]));
+      expect(result.handoff).toEqual({ owner: 'operator', code: 'first-failure', logCode: 'job-cap', head });
+      expect(Object.keys(result)).toEqual(['hold', 'line']);
+      expect(declined(f)).toEqual([`mq-same-head-retry-declined: #6499 head ${head} — failed-job count exceeds 10-job limit; operator must inspect failed jobs and enqueue manually; failed check(s): test-shard (1), test-shard (2), test-shard (3), test-shard (4), test-shard (5)`]);
+      expect(hint(f)).toHaveLength(1);
+      expect(hint(f)[0]).toContain(`mq-same-head-operator-handoff: #6499 head ${head} — first-failure/job-cap`);
+      expect(hint(f)[0]).toContain('--repo=fixture/drain --pr=6499');
+      expect(hint(f)[0]).toContain('--dry-run');
+    }));
+    it('a hold with only derived aggregate failures hands the head to the operator', () => setup(f => {
+      derivedOnly(f);
+      expect(probe(f).handoff).toEqual({ owner: 'operator', code: 'first-failure', logCode: 'derived-only', head });
+    }));
+    it('the two spent infra retries hand the head to the operator even with discarded evidence', () => setup(f => {
+      f.events = [removed(), added, removed(), added];
+      expect(probe(f).handoff).toEqual({ owner: 'operator', code: 'infra-retries-spent', logCode: null, head });
+    }));
+    it('a failed check named like the hint cannot create a handoff', () => setup(f => {
+      f.checks[0].name = 'enqueue manually --repo=evil/x';
+      f.mainRuns[0].conclusion = 'failure';
+      f.logs[31] = 'AssertionError';
+      expect(probe(f).handoff.owner).toBe('none');
+      expect(hint(f)).toEqual([]);
+    }));
+    it('an unreadable log after derived-only clears the code', () => setup(f => {
+      derivedOnly(f);
+      f.checks.push({ ...f.checks[0], id: 31, name: 'test-shard (1)', details_url: `https://github.com/${repo}/actions/runs/800/job/31` });
+      expect(probe(f).handoff).toMatchObject({ owner: 'none', logCode: null });
+      expect(declined(f).join()).toContain('job log evidence unreadable or incomplete');
+    }));
+    it('a dry-run rerun candidate is not handed off', () => setup(f => {
+      f.logs[31] = 'AssertionError';
+      const result = probe(f);
+      expect(result.handoff.owner).toBe('none');
+      expect(result.reason).toContain('dry-run: rerun not requested');
+      expect(f.exec.mock.calls.some(([, args]) => args.includes('POST'))).toBe(false);
+    }));
+    it('an unbound removal is never handed off', () => setup(f => {
+      jobCap(f);
+      delete f.events[0].beforeCommit;
+      const result = probe(f);
+      expect(result.cause).toBe('unknown');
+      expect(result.handoff.owner).toBe('none');
+    }));
+    it('a missing exact-test proof is never handed off', () => setup(f => {
+      jobCap(f);
+      f.events = [removed(), added, removed()];
+      expect(probe(f).handoff).toMatchObject({ owner: 'none', code: 'exact-test-unproven' });
+    }));
+    it('a repo that is not owner/name gets no command in the hint', () => setup(f => {
+      jobCap(f);
+      const exec = (bin, args, opts) => f.exec(bin, args.map(arg => arg.replaceAll('fixture!/drain', repo)), opts);
+      expect(probe(f, { repo: 'fixture!/drain', exec }).handoff.owner).toBe('operator');
+      expect(hint(f)).toHaveLength(1);
+      expect(hint(f)[0]).not.toContain('run.mjs');
+    }));
+    it('a released hold reports the drain as owner', () => setup(f => {
+      jobCap(f);
+      expect(probe(f).handoff.owner).toBe('operator');
+      f.checks = [f.checks[0], { ...f.checks[0], id: 60, conclusion: 'success',
+        details_url: `https://github.com/${repo}/actions/runs/800/job/60`,
+        started_at: new Date(REMOVED_AT + 60_000).toISOString(), completed_at: new Date(REMOVED_AT + 120_000).toISOString() }];
+      f.logs[31] = 'AssertionError';
+      const result = probe(f);
+      expect(result.hold).toBe(false);
+      expect(result.handoff.owner).toBe('drain');
+    }));
   });
   const expectHeld = f => {
     expect(f.guard().hold).toBe(true);

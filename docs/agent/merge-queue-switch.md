@@ -296,3 +296,55 @@ The same precondition applies (no published red).
    (`node scripts/readiness/red-main-remediation.mjs unfreeze`) and confirm the next pass logs
    `strategy=drain-direct`. If it still logs `github-merge-queue`, freeze again and re-check the clones. Then
    restart the conveyor.
+
+
+## Operator handoff for a same-head hold
+
+A drain same-head hold passes to a person only while the guard's code-owned handoff
+says `operator`. This requires complete failure history bound to this head
+(`cause: head-failed`) and one of five admission patterns:
+
+- A spent retry limit: `cancelled-retries-spent`, `removals-over-cap` or
+  `infra-retries-spent`. History alone decides these holds, whatever the evidence state,
+  including discarded or unreadable evidence.
+- A `first-failure` hold with evidence code `job-cap` or `derived-only`.
+
+Every other hold refuses, including unknown history, uncoded holds,
+`exact-test-unproven`, `requeued-without-evidence`, and first failures with unreadable
+logs, real failures or pending reruns. Rendered decline text and check names never
+identify a handoff. Evidence codes are cleared when later unreadable-log or rerun
+reasons replace their evidence.
+
+A person may use the existing command from an interactive operator terminal:
+
+```bash
+node scripts/operations/run.mjs land-human-only --repo=<owner/name> --pr=<number> --actor=<login> --channel=<where> --reason='<why>' --dry-run
+```
+
+For a pinned, readable diff with no workflow or action file, `drain-handoff` admission
+also requires readable named labels, no `mq-failure-recovery` label (the author owns
+that failure), and the repo's `review` capability. Workflow/action-file PRs retain
+`human-only-surface` admission without reading the handoff. Both admissions retain
+operator credentials, agent/CI-session refusal, open/default-branch, queue-state,
+ready-to-merge, every drain gate (including review acceptance and red team on the
+exact head), required green checks and conflict checks.
+
+The plan pins the head and base branch. Immediately before the first write, including
+when resuming a saved plan, the sink re-reads both, validates the live label array,
+and re-checks the operator credential. A
+`drain-handoff` plan additionally re-reads the guard's handoff and live labels: owner
+must still be `operator`, head/code/logCode must match the plan, labels must be valid,
+and `mq-failure-recovery` must still be absent. Missing, changed or unreadable inputs
+refuse with nothing written. A handoff is a current state: changed check attempts can
+release a job-cap hold back to the drain. The command then refuses. A manual add
+**uses this head's same-head retry**, as its plan and comment disclose.
+
+The sink holds one shared per-repo/PR write lock across revalidation and all writes.
+Contention refuses immediately; an abandoned lock requires operator inspection before
+retrying. Writes remain label → enqueue → verify → comment. Only the enqueue uses the resolved
+real operator `gh` binary and token. Label and comment use the operator terminal's
+ambient `gh`; handoff reads use the guard's live reader. The audit comment names the
+admission, codes, decline reason, actor and instruction. It is best-effort: a comment
+failure leaves the enqueue outcome intact and prints `commentError` in the terminal.
+The guard logs one operator hint per held head per pass, including a command only
+when repo, PR and head are safe command arguments.

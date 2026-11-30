@@ -5,8 +5,11 @@
  *   effect plan, and the sink order: head re-check → label → enqueue as the operator → verify → comment
  *   (we:scripts/operations/land-human-only-io.mjs).
  */
-import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import recordedHandoff from './fixtures/land-drain-handoff-job-cap.json';
 vi.mock('../../lib/marker-authorship.mjs', async (original) => ({
   ...await original(), OPERATOR_LOGINS: ['chalbert', 'another-operator'],
 }));
@@ -14,12 +17,13 @@ vi.mock('../../lib/marker-authorship.mjs', async (original) => ({
 import {
   evaluateLandGates, planLandHumanOnly, landHumanOnlyOperation, buildLandComment, finishLandOutcome, LAND_HUMAN_ONLY_EFFECT, LAND_HUMAN_ONLY_MARKER,
 } from '../land-human-only.mjs';
-import { cloneFor, locateClone, readCanonicalSlug, createLandHumanOnlySinks, createLandHumanOnlyReader, resolveOperatorCredential, operatorEnv, operatorTerminalPresent } from '../land-human-only-io.mjs';
+import { cloneFor, locateClone, readCanonicalSlug, createLandHumanOnlySinks, createLandHumanOnlyReader, readDrainHandoff, resolveOperatorCredential, operatorEnv, operatorTerminalPresent } from '../land-human-only-io.mjs';
 import { driveRun, renderOutcome } from '../cli-adapter.mjs';
 import { createRegistry } from '../registry.mjs';
 import { startRun } from '../engine.mjs';
 import { evaluatePrGates } from '../../lib/merge-gate-ci.mjs';
 import { readDrainAcceptance } from '../../merge-ai-prs.mjs';
+import { mqSameHeadGuard } from '../../lib/drain-queue-safety.mjs';
 
 const head = 'a'.repeat(40);
 const repo = 'o/r';
@@ -170,7 +174,7 @@ describe('land-human-only — the plan', () => {
   });
 
   it('every gate id is reported', () => {
-    expect(evaluateLandGates(read()).map((g) => g.id)).toEqual(['operator-credential', 'merge-queue-state', 'open-on-default-branch', 'human-only-surface',
+    expect(evaluateLandGates(read()).map((g) => g.id)).toEqual(['operator-credential', 'merge-queue-state', 'open-on-default-branch', 'admission',
       'ready-to-merge-label', 'drain-gates', 'required-checks-green', 'not-conflicting']);
   });
 
@@ -197,12 +201,12 @@ describe('land-human-only — the plan', () => {
 });
 
 // A scripted `exec`: records every call, answers by argv shape.
-function scriptedExec({ liveHead = head, queueHead = liveHead, labels = [{ name: 'ready-to-merge' }], inQueue = true, enqueueErrors = null, commentError = null } = {}) {
+function scriptedExec({ liveHead = head, queueHead = liveHead, baseRefName = 'main', labels = [{ name: 'ready-to-merge' }], inQueue = true, enqueueErrors = null, commentError = null } = {}) {
   const calls = [];
   const exec = (bin, args, opts = {}) => {
     calls.push({ bin, args, env: opts.env });
     const a = args.join(' ');
-    if (a.startsWith('pr view')) return JSON.stringify({ id: 'PR_node', headRefOid: liveHead, labels });
+    if (a.startsWith('pr view')) return JSON.stringify({ id: 'PR_node', headRefOid: liveHead, labels, baseRefName });
     if (a.includes('isInMergeQueue')) return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: inQueue, headRefOid: queueHead } } } });
     if (a.includes('enqueuePullRequest')) return JSON.stringify(enqueueErrors ? { errors: enqueueErrors } : { data: { enqueuePullRequest: { mergeQueueEntry: { id: 'E', position: 1, state: 'QUEUED' } } } });
     if (a.startsWith('pr comment')) {
@@ -583,5 +587,249 @@ describe('land-human-only — the reader', () => {
       evaluate: (facts) => { evaluatedLabels = facts.pr.labels.map((l) => l.name); return { results: [] }; } })({ repo, pr: 7 });
     expect(evaluatedLabels).toEqual(['review:accepted', 'ready-to-merge']);
     expect(r2.surface).toMatchObject({ hold: true, humanOnly: true });
+  });
+});
+
+
+// MQ-MANUAL-ENQUEUE-CMD: all live dependencies are injected; no host checkout or credential reads.
+describe('land-human-only — drain handoff', () => {
+  let root;
+  const handoff = (over = {}) => ({ owner: 'operator', code: 'first-failure', logCode: 'job-cap', head,
+    reason: 'failed-job count exceeds 10-job limit; operator must inspect failed jobs and enqueue manually', ...over });
+  const context = (over = {}) => read({ surface: { hold: false }, labelsError: null, recoveryLabel: false,
+    drainHandoff: handoff(), ...over });
+  const order = calls => calls.map(c => c.args[0] === 'api'
+    ? c.args.join(' ').includes('enqueuePullRequest') ? 'enqueue' : 'verify' : c.args.slice(0, 2).join(' '));
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'land-handoff-'));
+    const preferences = join(root, 'preferences.json');
+    writeFileSync(preferences, '{}');
+    vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.spyOn(Date, 'now').mockReturnValue(recordedHandoff.now);
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+
+  it('admits a drain-held PR whose drain handoff is operator-owned and plans label → enqueue → verify → comment', () => {
+    const v = planLandHumanOnly(context({ labelPresent: false, labelDecision: { label: true } }), input());
+    expect(v).toMatchObject({ admission: 'drain-handoff', base: 'main', handoff: handoff() });
+    expect(v.gates.find(g => g.id === 'admission')).toMatchObject({ ok: true,
+      detail: expect.stringContaining('drain-handoff') });
+    expect(v.gates.find(g => g.id === 'admission').detail).toContain('first-failure/job-cap');
+    expect(v.gates.find(g => g.id === 'admission').detail).toContain(handoff().reason);
+    expect(v.plan).toEqual(['label ready-to-merge', `enqueue o/r#7 expectedHeadOid=${head} as chalbert`,
+      'verify isInMergeQueue', 'comment on the PR naming the actor and the instruction']);
+    expect(v.summary).toContain("uses this head's same-head retry");
+  });
+  it.each([
+    ['the handoff owner is none', { drainHandoff: handoff({ owner: 'none' }) }],
+    ['the handoff owner is drain', { drainHandoff: handoff({ owner: 'drain' }) }],
+    ['the handoff head differs from the read head', { drainHandoff: handoff({ head: 'b'.repeat(40) }) }],
+    ['the mq-failure-recovery label is present', { recoveryLabel: true }],
+    ['the labels are not an array of named labels', { labelsError: 'malformed labels' }],
+    ['the handoff is unreadable', { drainHandoff: { error: 'offline' } }],
+    ['the repo lacks the review capability', { drainHandoff: { error: 'review capability unavailable' } }],
+    ['the handoff code is missing', { drainHandoff: handoff({ code: undefined }) }],
+    ['the handoff logCode is missing', { drainHandoff: handoff({ logCode: undefined }) }],
+  ])('refuses admission (b) when %s', (_name, over) => {
+    expect(() => planLandHumanOnly(context(over), input())).toThrow(/✗ admission:.*not a human-only PR/);
+  });
+  it('(b) with ready-to-merge absent and a refusing label decision refuses', () => {
+    expect(() => planLandHumanOnly(context({ labelPresent: false, labelDecision: { label: false } }), input())).toThrow(/ready-to-merge-label/);
+  });
+  it.each(['review-acceptance', 'red-team'])('(b) retains the %s gate', id => {
+    expect(() => planLandHumanOnly(context({ gateRows: [{ id, status: 'hold', reason: 'held' }] }), input())).toThrow(new RegExp(id + ' hold'));
+  });
+  it('readDrainHandoff uses the real capability check to refuse an unregistered repo', () => {
+    const guard = vi.fn();
+    expect(readDrainHandoff({ repo: 'fixture/drain', pr: 6499, head }, { exec: vi.fn(), guard })).toMatchObject({ error: expect.stringContaining('review capability') });
+    expect(guard).not.toHaveBeenCalled();
+  });
+  it('readDrainHandoff uses the read-only guard options and forwards exec', () => {
+    const exec = vi.fn(), capability = vi.fn(() => null);
+    const guard = vi.fn(() => ({ handoff: handoff(), reason: handoff().reason }));
+    expect(readDrainHandoff({ repo, pr: 7, head }, { exec, capability, guard })).toEqual(handoff());
+    expect(capability).toHaveBeenCalledWith(repo, 'review');
+    expect(guard).toHaveBeenCalledWith(expect.objectContaining({ repo, pr: 7, head, exec, dryRun: true, allowAlreadyQueued: false }));
+    expect(guard.mock.calls[0][0]).not.toHaveProperty('refresh');
+  });
+  it.each(['guard', 'capability'])('readDrainHandoff reports a throwing %s as unreadable', dependency => {
+    const options = { exec: vi.fn(), capability: () => null, guard: () => ({ handoff: handoff() }) };
+    options[dependency] = () => { throw new Error('fixture failure'); };
+    expect(readDrainHandoff({ repo, pr: 7, head }, options)).toEqual({ error: 'fixture failure' });
+  });
+
+  const changed = [
+    ['owner none', { live: handoff({ owner: 'none' }) }], ['owner drain', { live: handoff({ owner: 'drain' }) }],
+    ['head', { live: handoff({ head: 'b'.repeat(40) }) }], ['code', { live: handoff({ code: 'infra-retries-spent' }) }],
+    ['logCode', { live: handoff({ logCode: 'derived-only' }) }], ['error', { live: { error: 'offline' } }],
+    ['throw', { throws: true }], ...['code', 'logCode', 'head'].map(key => ['missing ' + key, { missing: key }]),
+    ['recovery label', { labels: [{ name: 'mq-failure-recovery' }] }],
+    ...[null, {}, ['ready-to-merge'], [{}], [{ name: '' }]].map(labels => ['malformed labels ' + JSON.stringify(labels), { labels }]),
+  ];
+  it.each(changed)('refuses when the handoff changed since the plan, with zero writes: %s', async (_name, change) => {
+    for (const resumed of [false, true]) {
+      let verdict = planLandHumanOnly(context(), input());
+      if (change.missing) delete verdict.handoff[change.missing];
+      if (resumed) verdict = JSON.parse(JSON.stringify(verdict));
+      const { exec, calls } = scriptedExec(Object.hasOwn(change, 'labels') ? { labels: change.labels } : {});
+      const readHandoff = vi.fn(() => { if (change.throws) throw new Error('offline'); return change.live ?? handoff(); });
+      await expect(createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true, readHandoff })[LAND_HUMAN_ONLY_EFFECT]({ verdict }))
+        .rejects.toThrow(/drain handoff changed/);
+      expect(order(calls)).toEqual(['pr view']);
+    }
+  });
+  it.each(['human-only-surface', 'drain-handoff'])('a same-head retarget since the plan refuses before any write: %s', async admission => {
+    const verdict = planLandHumanOnly(admission === 'drain-handoff' ? context() : read(), input());
+    const { exec, calls } = scriptedExec({ baseRefName: 'release' });
+    const readHandoff = vi.fn(() => handoff());
+    await expect(createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true, readHandoff })[LAND_HUMAN_ONLY_EFFECT]({ verdict }))
+      .rejects.toThrow(/PR base changed/);
+    expect(order(calls)).toEqual(['pr view']);
+    expect(readHandoff).not.toHaveBeenCalled();
+  });
+  it('admission (b) reads the handoff once, before the enqueue', async () => {
+    const { exec, calls } = scriptedExec();
+    const readHandoff = vi.fn(() => { expect(order(calls)).toEqual(['pr view']); return handoff(); });
+    const verdict = planLandHumanOnly(context(), input());
+    const out = await createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true, readHandoff })[LAND_HUMAN_ONLY_EFFECT]({ verdict });
+    expect(out.queued).toBe(true);
+    expect(readHandoff).toHaveBeenCalledTimes(1);
+    expect(order(calls)).toEqual(['pr view', 'enqueue', 'verify', 'pr comment']);
+    expect(calls.at(-1).body).toContain('drain hold handed to the operator');
+    expect(calls.at(-1).body).toContain('first-failure/job-cap');
+    expect(calls.at(-1).body).toContain(handoff().reason);
+    expect(calls.at(-1).body).toContain("uses this head's same-head retry");
+  });
+  it('admission (b) keeps the enqueue outcome when the audit comment throws', async () => {
+    const { exec } = scriptedExec({ commentError: 'audit unavailable' });
+    const out = await createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true, readHandoff: () => handoff() })[LAND_HUMAN_ONLY_EFFECT]({
+      verdict: planLandHumanOnly(context(), input()),
+    });
+    expect(out).toMatchObject({ queued: true, ok: true, commentError: 'audit unavailable' });
+  });
+
+  it('revalidates and writes inside the same lock', async () => {
+    let held = false;
+    const transport = scriptedExec();
+    const exec = (...args) => { expect(held).toBe(true); return transport.exec(...args); };
+    const lockWrite = vi.fn((_key, fn) => { held = true; try { return fn(); } finally { held = false; } });
+    const readHandoff = () => { expect(held).toBe(true); return handoff(); };
+    const out = await createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true, readHandoff, lockWrite })[LAND_HUMAN_ONLY_EFFECT]({
+      verdict: planLandHumanOnly(context(), input()),
+    });
+    expect(out.queued).toBe(true);
+    expect(lockWrite).toHaveBeenCalledTimes(1);
+    expect(held).toBe(false);
+  });
+  it('a held write lock refuses before any live read or write and names operator inspection', async () => {
+    const { exec, calls } = scriptedExec();
+    const lockWrite = () => { throw new Error('held by another process; operator must inspect the write lock'); };
+    await expect(createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true, lockWrite })[LAND_HUMAN_ONLY_EFFECT]({
+      verdict: planLandHumanOnly(context(), input()),
+    })).rejects.toThrow(/operator must inspect/);
+    expect(calls).toEqual([]);
+  });
+  it.each([null, {}, ['ready-to-merge'], [{}], [{ name: '' }]])('workflow admission refuses unreadable live labels before any write: %j', async labels => {
+    const { exec, calls } = scriptedExec({ labels });
+    const verdict = planLandHumanOnly(read(), input());
+    await expect(createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true })[LAND_HUMAN_ONLY_EFFECT]({ verdict }))
+      .rejects.toThrow(/labels unreadable/);
+    expect(order(calls)).toEqual(['pr view']);
+  });
+  it('the real write lock refuses a held or abandoned lock without probing the host or writing', async () => {
+    const path = join(root, 'land-human-only-o%2Fr-7.lock');
+    writeFileSync(path, 'fixture-holder\n');
+    const old = new Date(recordedHandoff.now - 3_600_000);
+    utimesSync(path, old, old);
+    const { exec, calls } = scriptedExec();
+    await expect(createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true,
+      readHandoff: () => handoff() })[LAND_HUMAN_ONLY_EFFECT]({ verdict: planLandHumanOnly(context(), input()) }))
+      .rejects.toThrow(/write lock unavailable.*operator must inspect/);
+    expect(calls).toEqual([]);
+    expect(readFileSync(path, 'utf8')).toBe('fixture-holder\n');
+  });
+  it('the real write lock covers revalidation and all writes and releases afterwards', async () => {
+    const path = join(root, 'land-human-only-o%2Fr-7.lock');
+    const transport = scriptedExec();
+    const exec = (...args) => { expect(existsSync(path)).toBe(true); return transport.exec(...args); };
+    const readHandoff = () => { expect(existsSync(path)).toBe(true); return handoff(); };
+    const out = await createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true, readHandoff })[LAND_HUMAN_ONLY_EFFECT]({
+      verdict: planLandHumanOnly(context(), input()),
+    });
+    expect(out.queued).toBe(true);
+    expect(existsSync(path)).toBe(false);
+  });
+  it('a saved plan with no admission refuses before writing', async () => {
+    const verdict = planLandHumanOnly(context(), input());
+    delete verdict.admission;
+    const { exec, calls } = scriptedExec();
+    await expect(createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true })[LAND_HUMAN_ONLY_EFFECT]({ verdict }))
+      .rejects.toThrow(/admission/);
+    expect(calls.some(c => c.args[1] === 'edit' || c.args[1] === 'comment' || c.args.join(' ').includes('enqueuePullRequest'))).toBe(false);
+  });
+
+  function readerFixture({ paths = ['scripts/example.mjs'], labels = [{ name: 'ready-to-merge' }], readHandoff = () => handoff() } = {}) {
+    const transport = scriptedExec({ labels, inQueue: false });
+    const exec = (bin, args, opts) => args[0] === 'repo' ? JSON.stringify({ defaultBranchRef: { name: 'main' } })
+      : args[0] === 'pr' ? JSON.stringify({ ...read().pr, headRefOid: head, labels }) : transport.exec(bin, args, opts);
+    return createLandHumanOnlyReader({ exec, credential: cred, clone: () => root,
+      gather: () => ({ pr: { labels }, gatePaths: { files: paths } }), evaluate: () => ({ results: read().gateRows }),
+      requiredChecks: () => [], readHandoff, loadPolicy: () => null, redMainOf: () => null, mainCiOf: () => null,
+      ledgerConfigOf: () => null, blockOnCodeQLOf: () => true });
+  }
+  it('a workflow-file PR still takes admission (a) and never reads the handoff', () => {
+    const readHandoff = vi.fn();
+    const found = readerFixture({ paths: ['.github/workflows/ci.yml'], readHandoff })({ repo, pr: 7 });
+    expect(planLandHumanOnly({ ...found, requiredChecks: read().requiredChecks }, input()).admission).toBe('human-only-surface');
+    expect(readHandoff).not.toHaveBeenCalled();
+  });
+  it.each([null, {}, ['ready-to-merge'], [{}], [{ name: '' }]])('reader refuses malformed labels %j', labels => {
+    const found = readerFixture({ labels })({ repo, pr: 7 });
+    expect(found.labelsError).toMatch(/labels/);
+    expect(() => planLandHumanOnly({ ...found, requiredChecks: read().requiredChecks }, input())).toThrow(/admission/);
+  });
+  it('reader detects the recovery label', () => {
+    const found = readerFixture({ labels: [{ name: 'ready-to-merge' }, { name: 'mq-failure-recovery' }] })({ repo, pr: 7 });
+    expect(found.recoveryLabel).toBe(true);
+    expect(() => planLandHumanOnly({ ...found, requiredChecks: read().requiredChecks }, input())).toThrow(/admission/);
+  });
+  it('real reader and real readDrainHandoff over recorded gh reads admit (b) and make no write call', async () => {
+    const calls = [];
+    let writing = false;
+    const exec = (bin, args) => {
+      calls.push(args);
+      // The body-file path is ephemeral; its bytes and argv prefix are pinned separately.
+      const key = JSON.stringify(args[0] === 'pr' && args[1] === 'comment' ? args.slice(0, -1).concat('<body-file>') : args);
+      const table = writing ? { ...recordedHandoff.reads, ...recordedHandoff.sink } : recordedHandoff.reads;
+      if (!Object.hasOwn(table, key)) throw new Error(`unrecorded ${bin} ${key}`);
+      if (args[1] === 'comment') expect(readFileSync(args.at(-1), 'utf8')).toContain('first-failure/job-cap');
+      return table[key];
+    };
+    const readHandoff = vi.fn(args => readDrainHandoff(args, { exec, capability: () => null,
+      guard: options => mqSameHeadGuard({ ...options, now: recordedHandoff.now,
+        readFreeze: () => ({ frozen: false }),
+        quarantine: { readList: () => ({ ok: false, error: 'synthetic no quarantine' }), now: () => recordedHandoff.now } }),
+    }));
+    const reader = createLandHumanOnlyReader({ exec, credential: cred, clone: () => root, readHandoff,
+      gather: () => ({ gatePaths: { files: ['scripts/example.mjs'] } }), evaluate: () => ({ results: read().gateRows }),
+      requiredChecks: () => ['test'], loadPolicy: () => null, redMainOf: () => null, mainCiOf: () => null,
+      ledgerConfigOf: () => null, blockOnCodeQLOf: () => true });
+    const args = { repo: 'fixture/drain', pr: 6499 };
+    const found = reader(args);
+    expect(found.drainHandoff).toMatchObject({ owner: 'operator', code: 'first-failure', logCode: 'job-cap', head: recordedHandoff.head });
+    const verdict = planLandHumanOnly(found, input(args));
+    expect(verdict.admission).toBe('drain-handoff');
+    const isWrite = argv => argv[0] === 'pr' && ['edit', 'comment'].includes(argv[1]) || argv.some(a => a.includes('enqueuePullRequest'));
+    expect(calls.some(isWrite)).toBe(false);
+    writing = true;
+    const out = await createLandHumanOnlySinks({ lockRoot: root, exec, credential: cred, interactive: () => true, readHandoff })[LAND_HUMAN_ONLY_EFFECT]({ verdict });
+    expect(out.queued).toBe(true);
+    expect(readHandoff).toHaveBeenCalledTimes(2);
+    const firstWrite = calls.findIndex(isWrite);
+    const lastHandoffCall = readHandoff.mock.results[1];
+    expect(lastHandoffCall.value.owner).toBe('operator');
+    const lastEvidence = calls.findLastIndex(a => a.includes('mergeStateStatus,headRefOid'));
+    expect(firstWrite).toBe(lastEvidence + 1);
   });
 });

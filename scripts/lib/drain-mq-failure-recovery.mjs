@@ -1,6 +1,8 @@
 import { classifyMqFailureEvidence } from './mq-failure-evidence.mjs';
 import { buildMqFailureRoute } from './mq-failure-route.mjs';
 
+export const MQ_FAILURE_RECOVERY_LABEL = 'mq-failure-recovery';
+
 export async function drainMqFailureRecovery({ removal, hold, ledger, io, dryRun = false }) {
   const skip = note => ({ action: 'skip', note });
   if (dryRun || hold?.reason !== 'mq-same-head-failed' || hold.historyComplete !== true
@@ -22,7 +24,7 @@ export async function drainMqFailureRecovery({ removal, hold, ledger, io, dryRun
   } catch { return skip('Ledger unreadable; operator inspection required'); }
   try {
     await io.postComment({ repo: removal.repo, pr: removal.pr, body });
-    if (!labels.labels.includes('mq-failure-recovery')) await io.addLabel({ repo: removal.repo, pr: removal.pr, label: 'mq-failure-recovery' });
+    if (!labels.labels.includes(MQ_FAILURE_RECOVERY_LABEL)) await io.addLabel({ repo: removal.repo, pr: removal.pr, label: MQ_FAILURE_RECOVERY_LABEL });
     return { action: 'routed' };
   } catch { return skip('Route publication incomplete; attempt consumed, operator inspection required'); }
 }
