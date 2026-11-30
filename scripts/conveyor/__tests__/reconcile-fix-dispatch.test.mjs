@@ -3676,14 +3676,15 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         readPushHold: context => readLivePushHold(context, readOptions()), ...extra,
       });
 
-      it('E6 block-ruled-referral on review:human launches through pending, at admission and at the launch re-read (#7493 shape)', () => {
+      it('E6 block-ruled-referral on review:human launches through pending, at pre-read, admission and launch (#7493 shape)', () => {
         expect(read()).toEqual(null);
         const dispatch = vi.fn(p => ({ sessionId: 'fixture-session', pr: p.pr }));
         const readPushHold = vi.fn(context => readLivePushHold(context, readOptions()));
         const result = run({ dispatch, readPushHold });
         expect(result.refusals).toEqual([]);
         expect(dispatch).toHaveBeenCalledTimes(1);
-        expect(readPushHold).toHaveBeenCalledTimes(2);
+        expect(readPushHold).toHaveBeenCalledTimes(3);
+        expect(readPushHold.mock.calls.every(([context]) => context.repair.mode === repair.mode)).toBe(true);
       });
 
       const assertHeld = (planned = repair, view = live, expected = HELD, env = {}) => {
@@ -3720,11 +3721,12 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         for (const resume of [false, true]) {
           const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
           const readPushHold = vi.fn(context => readLivePushHold(context, {
-            ...readOptions(changesLive), env: readPushHold.mock.calls.length === 1 ? {} : { WE_REVIEW_RED_TEAM: '0' },
+            // Planning and admission stay eligible; enforcement changes at the launch read.
+            ...readOptions(changesLive), env: readPushHold.mock.calls.length <= 2 ? {} : { WE_REVIEW_RED_TEAM: '0' },
           }));
           const result = run({ dispatch, tryResume, tryResumeRound: resume ? tryResumeRound : null, readPushHold },
             row({ attempts: resume ? 1 : 0 }));
-          expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, HELD]);
+          expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
           expect(result.dispatched).toEqual([]);
           expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold' })]);
           for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
@@ -3766,8 +3768,8 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         const result = run({ dispatch, tryResumeRound, readPushHold }, row({ attempts: 1 }));
         expect(result.refusals).toEqual([]);
         expect(tryResumeRound).toHaveBeenCalledTimes(1);
-        expect(readPushHold).toHaveBeenCalledTimes(2);
-        expect(readPushHold.mock.calls[1][0].repair).toMatchObject(repair);
+        expect(readPushHold).toHaveBeenCalledTimes(3);
+        for (const [context] of readPushHold.mock.calls) expect(context.repair).toMatchObject(repair);
         expect(tryResumeRound.mock.calls[0][0]).toMatchObject(repair);
         expect(dispatch).not.toHaveBeenCalled();
       });
@@ -3775,10 +3777,10 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         'E6 review:accepted appearing between admission and launch refuses at the re-read (resume=%s)', resume => {
           const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
           const readPushHold = vi.fn(context => readLivePushHold(context,
-            readOptions(readPushHold.mock.calls.length === 1 ? live : withLabels([...labels, 'review:accepted']))));
+            readOptions(readPushHold.mock.calls.length <= 2 ? live : withLabels([...labels, 'review:accepted']))));
           const result = run({ dispatch, tryResume, tryResumeRound: resume ? tryResumeRound : null, readPushHold },
             row({ attempts: resume ? 1 : 0 }));
-          expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, HELD]);
+          expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
           expect(result.dispatched).toEqual([]);
           expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold',
             why: expect.stringContaining('hold-label (red-team:pending)') })]);
@@ -3793,7 +3795,8 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         const releaseClaim = vi.fn(() => { expect(claimed).toBe(true); claimed = false; return { released: true }; });
         const spawnAgent = vi.fn(), dispatch = vi.fn(), listAgentsAll = vi.fn(() => []);
         const readPushHold = vi.fn(context => {
-          const inner = readPushHold.mock.calls.length === 3;
+          // Pre-read, admission and outer resume read precede the claim-protected inner read.
+          const inner = readPushHold.mock.calls.length === 4;
           expect(claimed).toBe(inner);
           return readLivePushHold(context, readOptions(inner ? withLabels([...labels, 'review:accepted']) : live));
         });
@@ -3811,7 +3814,7 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         }));
         const result = run({ dispatch, readPushHold, tryResumeRound: resume }, row({ attempts: 1 }));
         expect(resume).toHaveBeenCalledTimes(1);
-        expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
+        expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, HELD]);
         expect(resume.mock.results[0].value).toMatchObject({ resumed: false, refused: true, outcome: 'push-hold', hold: HELD });
         expect(acquireClaim).toHaveBeenCalledTimes(1);
         expect(releaseClaim).toHaveBeenCalledTimes(1);
@@ -4100,8 +4103,8 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         const dispatch = vi.fn(p => ({ sessionId: 'fixture', pr: p.pr }));
         let reads = 0;
         const result = e4Run({ dispatch, readPushHold: context => readLivePushHold(context, { hermetic: false,
-          run: () => view(E4L, { ...OKV, headRefOid: ++reads === 1 || !moved ? H : 'b'.repeat(40) }) }) });
-        expect(reads).toBe(2);
+          run: () => view(E4L, { ...OKV, headRefOid: ++reads <= 2 || !moved ? H : 'b'.repeat(40) }) }) });
+        expect(reads).toBe(3);
         if (moved) {
           expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
           expect(dispatch).not.toHaveBeenCalled();
@@ -4116,8 +4119,8 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         let reads = 0;
         const result = e4Run({ dispatch, tryResumeRound, fixExecutorRoute: () => ({ executor: 'claude' }),
           readPushHold: context => readLivePushHold(context, { hermetic: false,
-            run: () => view(++reads > 1 && blocked ? [...E4L, 'red-team:blocked'] : E4L, OKV) }) });
-        expect(reads).toBe(2);
+            run: () => view(++reads > 2 && blocked ? [...E4L, 'red-team:blocked'] : E4L, OKV) }) });
+        expect(reads).toBe(3);
         expect(dispatch).not.toHaveBeenCalled();
         if (blocked) {
           expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
@@ -4188,7 +4191,7 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
     expect(result.refusals).toEqual([]);
     expect(result.dispatched).toHaveLength(1);
     expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(liveRead).toHaveBeenCalledTimes(2);
+    expect(liveRead).toHaveBeenCalledTimes(3);
     // Repair admission is read-only: human review remains owed before landing.
     expect(pr.labels.map(label => label.name)).toEqual(labels);
   });
@@ -4429,8 +4432,8 @@ describe('FIX-HOLD-PENDING-JOINED E5', () => {
     const result = run({ dispatch, readPushHold, tryResumeRound }, { ...entry, attempts: 1 });
     expect(result.refusals).toEqual([]);
     expect(tryResumeRound).toHaveBeenCalledTimes(1);
-    expect(readPushHold).toHaveBeenCalledTimes(2);
-    expect(readPushHold.mock.calls[1][0].repair).toMatchObject({ joinedInputs, headRefOid: H });
+    expect(readPushHold).toHaveBeenCalledTimes(3);
+    for (const [context] of readPushHold.mock.calls) expect(context.repair).toMatchObject({ joinedInputs, headRefOid: H });
     expect(dispatch).not.toHaveBeenCalled();
   });
   it.each(['reader throws', 'malformed JSON'])('%s fails closed at the dispatch boundary', kind => {

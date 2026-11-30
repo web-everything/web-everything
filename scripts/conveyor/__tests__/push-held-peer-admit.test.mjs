@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as subject from '../reconcile-fix-dispatch.mjs';
+import { PUSH_HOLD_LABELS } from '../../lib/review-hold-model.mjs';
+import { FIX_HOLD_LABEL } from '../fix-loop-ledger.mjs';
 
 const ports = vi.hoisted(() => ({ policy: null, stackPlan: null, restackPr: null, external: [], ioActive: false, root: null }));
 vi.mock('node:fs', async importOriginal => {
@@ -180,6 +182,44 @@ describe('push-held same-pass peer admission', () => {
     expect(decision(result).why).not.toContain('push-held');
     expect(result.heldPeersBypassed ?? []).toEqual([]);
   });
+  it('a planned push-held peer with a live fix claim still blocks its waiter', () => {
+    const result = filter({}, rows(), [], [
+      { heartbeatAt: new Date(NOW).toISOString(), meta: { pr: 526, scope: ['we:a.mjs'] } },
+    ]);
+    expect(result.planned.map(e => e.pr)).toEqual([526]);
+    expect(result.refusals).toEqual([expect.objectContaining({ pr: 688, kind: 'scope-overlap',
+      why: expect.stringContaining('fix PR #526') })]);
+    expect(result.scopeDecisions.find(d => d.pr === 688 && d.holder === 526 && d.decision === 'blocked').why)
+      .not.toContain('push-held');
+    expect(result.heldPeersBypassed).toEqual([]);
+  });
+  it.each([29, 30])('aging admission remains unchanged with a push-held peer (waited %i minutes)', minutes => {
+    const peer = { ...row(526), waitingSince: new Date(NOW - 31 * 60000).toISOString() };
+    const waiter = { ...row(688, ['we:a.mjs', 'we:b.mjs']), waitingSince: new Date(NOW - minutes * 60000).toISOString() };
+    const claims = [{ heartbeatAt: new Date(NOW).toISOString(), meta: { pr: 900, scope: ['we:b.mjs'] } }];
+    const result = filter({ maxWaitMinutes: 30 }, [peer, waiter], [], claims);
+    const ordinary = filter({ maxWaitMinutes: 30 }, [waiter], [], claims);
+    expect(result.planned.filter(e => e.pr === 688)).toEqual(ordinary.planned);
+    expect(result.refusals).toEqual(ordinary.refusals);
+    expect(result.agedAdmits).toEqual(ordinary.agedAdmits);
+    if (minutes < 30) {
+      expect(result.planned.map(e => e.pr)).toEqual([526]);
+      expect(result.refusals).toEqual([expect.objectContaining({ pr: 688, kind: 'scope-overlap' })]);
+      expect(result.agedAdmits).toBeUndefined();
+      expect(result.heldPeersBypassed).toEqual([]);
+    } else {
+      expect(result.planned.map(e => e.pr)).toEqual([526, 688]);
+      expect(result.refusals).toEqual([]);
+      expect(result.agedAdmits).toEqual([{ pr: 688, waitedMinutes: 30, maxWaitMinutes: 30, bypassed: ['fix PR #900'] }]);
+      expect(result.heldPeersBypassed).toEqual([526]);
+    }
+    const retained = filter({ maxWaitMinutes: 30, regionOverlap: () => ({ overlap: true, failedClosed: true }) },
+      [peer, waiter], [], claims);
+    expect(retained.planned.map(e => e.pr)).toEqual([526]);
+    expect(retained.refusals).toEqual([expect.objectContaining({ pr: 688, kind: 'scope-overlap' })]);
+    expect(retained.agedAdmits).toBeUndefined();
+    expect(retained.heldPeersBypassed).toEqual([]);
+  });
   it('a waiter blocked by another holder does not remove its candidate peer', () => {
     const result = filter({}, [row(526), row(688, ['we:a.mjs', 'we:b.mjs'])], [],
       [{ heartbeatAt: new Date(NOW).toISOString(), meta: { pr: 900, scope: ['we:b.mjs'] } }]);
@@ -253,6 +293,35 @@ const passed = run => {
 };
 
 describe('runner push-hold pre-read', () => {
+  it.each([...PUSH_HOLD_LABELS, FIX_HOLD_LABEL])('runner: a peer carrying %s is pre-read and passed', label => {
+    const run = runner({ entries: [inputRow(526, ['review:changes', label]), inputRow(688, ['review:changes'])] });
+    passed(run);
+    expect(run.prereads).toEqual([526]);
+    expect(run.readPushHold.mock.calls[0][0].repair).toBe(ports.stackPlan[0]);
+  });
+  it('runner: pre-read carries the planned repair context so an exempt red-team:pending peer remains eligible', () => {
+    const entries = [inputRow(526), inputRow(688, ['review:changes'])];
+    const gh = vi.fn(args => {
+      const entry = entries.find(e => e.prNumber === Number(args[2]));
+      return JSON.stringify({ state: 'OPEN', labels: entry.labels.map(name => ({ name })),
+        headRefOid: entry.headRefOid, mergeable: 'MERGEABLE', baseRefName: 'main' });
+    });
+    const holds = [];
+    const run = runner({ entries, reader: (_pr, _count, context) => {
+      const hold = subject.readLivePushHold(context, { hermetic: false, env: {}, run: gh,
+        killFile: join(root, 'fix-dispatch.kill'),
+        stat: () => { throw Object.assign(new Error('absent fixture sentinel'), { code: 'ENOENT' }); } });
+      holds.push(hold); return hold;
+    } });
+    expect(run.prereads).toEqual([526]);
+    expect(run.readPushHold.mock.calls[0][0].repair).toBe(ports.stackPlan[0]);
+    expect(holds).toEqual([null, null, null]);
+    expect(gh).toHaveBeenCalledTimes(3);
+    expect(run.dispatch.mock.calls.map(([entry]) => entry.pr)).toEqual([526]);
+    expect(peerRefusals(run)).toEqual([]);
+    expect(run.result.refusals).toEqual([expect.objectContaining({ pr: 688, kind: 'scope-overlap' })]);
+    expect(run.scopeLogs.join('\n')).not.toContain('admitted past #526');
+  });
   it('runner: a passed peer is refused once and never dispatched; the waiter gets its live read', () => {
     const run = runner(); passed(run);
     expect(run.readPushHold.mock.calls.every(([, opts]) => opts.fixture === true)).toBe(true);
