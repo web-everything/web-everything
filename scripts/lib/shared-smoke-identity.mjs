@@ -322,6 +322,8 @@ export function sharedSmokeFsIdentity(options = {}) {
         if (entries > limits.entries) fail('cap-entries', diagnostic);
         if (classification.reason) fail(classification.reason, diagnostic);
         const { type } = classification;
+        const consumer = rootKind === 'snapshot' && SHARED_SMOKE_MARKER_READERS.consumers.find((r) => rel.equals(Buffer.from(r.relPath)));
+        if (consumer && type !== 'F') fail('marker-consumer-drift', diagnostic);
         let payload = EMPTY;
         if (type === 'D') {
           obs.names ??= names(obs, 'B');
@@ -333,7 +335,6 @@ export function sharedSmokeFsIdentity(options = {}) {
         else if (type === 'F') {
           const content = read(obs, false, 'B', 'vanished');
           bytes += Number(obs.stat.size);
-          const consumer = rootKind === 'snapshot' && SHARED_SMOKE_MARKER_READERS.consumers.find((r) => rel.equals(Buffer.from(r.relPath)));
           if (consumer && content.oid !== consumer.oid) fail('marker-consumer-drift', diagnostic);
           const mention = rootKind === 'snapshot' && SHARED_SMOKE_MARKER_READERS.mentionOnly.some((r) => rel.equals(Buffer.from(r)));
           if (content.marker && !consumer && !mention) fail('marker-reader-unlisted', diagnostic);

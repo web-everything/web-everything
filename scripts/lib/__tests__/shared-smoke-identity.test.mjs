@@ -304,6 +304,23 @@ describe('closed-root identity', () => {
     fs.appendFileSync(path, ' ');
     refused(identity(f), 'marker-consumer-drift');
   });
+  it('marker-consumer-non-file-drift-null', () => {
+    for (const [index, { relPath }] of SHARED_SMOKE_MARKER_READERS.consumers.entries()) {
+      for (const type of ['symlink', 'directory']) {
+        const f = fixture(`consumer-${index}-${type}`);
+        const consumer = join(f.snapshot, relPath);
+        const ordinary = `${consumer}.replacement`;
+        if (type === 'symlink') {
+          put(join(dirname(ordinary), 'replacement-target.mjs'), 'export default 1;\n');
+          fs.symlinkSync('replacement-target.mjs', ordinary);
+        } else fs.mkdirSync(ordinary, { recursive: true });
+        expect(identity(f).ok).toBe(true);
+        expect(fs.existsSync(consumer)).toBe(false);
+        fs.renameSync(ordinary, consumer);
+        refused(identity(f), 'marker-consumer-drift', relPath);
+      }
+    }
+  });
   it('marker-consumer-disk-drift-null', () => {
     const f = fixture();
     const path = join(f.snapshot, 'scripts/lib/daemon-job-snapshots.mjs');
