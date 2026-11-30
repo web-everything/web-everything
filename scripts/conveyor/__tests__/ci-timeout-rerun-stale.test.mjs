@@ -1,7 +1,9 @@
+// @vitest-environment node
+// node: the mutation gate imports a copy from the OS temp dir, which the DOM environments' file serving refuses.
 import { describe, it, expect } from 'vitest';
-import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planReconcile } from '../reconcile-core.mjs';
 import { loadExternalCheckApps, isExternalAppCheck } from '../external-check-apps.mjs';
@@ -69,8 +71,10 @@ describe('a stale or unrelated live check does not defer the CI re-run forever (
       }
     }
   });
-  // Targeted mutation gate: load independent sibling copies so relative imports keep
-  // working without ever changing the production module or nesting a test runner.
+  // Targeted mutation gate: load independent copies without ever changing the production
+  // module or nesting a test runner. The copy lives OUTSIDE the checkout: tree-scanning
+  // tests list then read scripts/conveyor in parallel, and a short-lived file there makes
+  // them fail with ENOENT (main red at 1be96cbee).
   // Import failures happen outside toThrow; only the no-rerun assertion kills a mutant.
   it.each([
     { name: 'rollupIncomplete refusal', find: "if (pr?.rollupIncomplete === true) return ['<rollup incomplete>'];", replace: '',
@@ -82,9 +86,15 @@ describe('a stale or unrelated live check does not defer the CI re-run forever (
     const conveyorDir = join(dirname(fileURLToPath(import.meta.url)), '..');
     const source = readFileSync(join(conveyorDir, 'reconcile-core.mjs'), 'utf8');
     expect(source.split(find)).toHaveLength(2);
-    const mutant = join(conveyorDir, `reconcile-core.boundary-mutant-${randomUUID()}.mjs`);
-    writeFileSync(mutant, source.replace(find, () => replace), { flag: 'wx' });
+    const mutantDir = mkdtempSync(join(tmpdir(), 'we-boundary-mutant-'));
+    const mutant = join(mutantDir, 'reconcile-core.mjs');
     try {
+      const checkout = join(conveyorDir, '..', '..');
+      expect(relative(checkout, mutant).startsWith('..'), `mutant written inside the checkout: ${mutant}`).toBe(true);
+      // Relative imports are pinned to the real modules, so only the mutated file is a copy.
+      writeFileSync(mutant, source.replace(find, () => replace)
+        .replace(/(\bfrom\s+)'(\.\.?\/[^']+)'/g, (_, from, spec) => `${from}${JSON.stringify(join(conveyorDir, spec))}`),
+      { flag: 'wx' });
       const { planReconcile: mutatedPlan } = await import(/* @vite-ignore */ mutant);
       for (const variant of rerunVariants) {
         for (const check of exemptChecks) {
@@ -95,7 +105,7 @@ describe('a stale or unrelated live check does not defer the CI re-run forever (
         }
       }
     } finally {
-      unlinkSync(mutant);
+      rmSync(mutantDir, { recursive: true, force: true });
     }
   });
   it('re-runs when the only live check is a non-required check of another workflow', () => {

@@ -112,7 +112,7 @@ import { admissionLockRoot, resolveCap, resolveTimeoutMs, acquireSlotBlocking, r
 import { SHARD_RUN_SCRIPT, checkoutHasRetryableTestUnit, scanRetryCommand, localPhaseReason, localPhaseShape, localPhaseBypassDetail, phaseAdmissionPlan, shouldConfirmRemoteRed, decidePhaseRemote, readRemoteReport, phaseRunLocation, mergeRunLocation, overallRunLocation, remoteInfrastructureFailure, REMOTE_TERMINATION_UNCONFIRMED } from './lib/verify-remote-routing.mjs';
 import { SHARD_LOCAL_ENV } from './lib/verify-shard-run.mjs';
 import { SCAN_FILES_ENV, SCAN_ROOT_ENV } from './lib/repo-scan-tests.mjs';
-import { startTreeWatchdog } from './lib/tree-watchdog.mjs';
+import { startTreeWatchdog, markTreeKillUnverified } from './lib/tree-watchdog.mjs';
 import { shellQuote, isShardWrapperCommand } from './lib/verify-lane-gate.mjs';
 import { randomBytes } from 'node:crypto';
 import { summarizeSelection, selectionNotice, verdictNotice } from './lib/verify-selection-log.mjs';
@@ -832,6 +832,7 @@ const PHASE_TIMEOUT_MS = verifySetting('phaseTimeoutMs', process.env);
 const PHASE_TIMEOUT_SOURCE = verifySettingSource('phaseTimeoutMs', process.env);
 process.stderr.write(`verify-lane: phase timeout ${PHASE_TIMEOUT_MS}ms (phaseTimeoutMs, ${PHASE_TIMEOUT_SOURCE})\n`);
 let phaseTimeout = null;
+let treeKillUnverified = false;
 // Last 200 scrubbed output lines of the first phase that timed out or was killed (persisted on the infrastructure record).
 let killedOutputTail = null;
 // Named per verify-lane process, so a nested verify-lane (a test of this file) adds its own marker instead of replacing ours.
@@ -914,7 +915,7 @@ async function runGate(command, args, { forgeDispatch = false } = {}) {
     const announce = () => {
       if (announced) return;
       announced = true;
-      process.stderr.write(`\n✗ verify-lane: phase exceeded phaseTimeoutMs=${PHASE_TIMEOUT_MS} (${PHASE_TIMEOUT_SOURCE}) — killed its process tree (pid ${child.pid}); recorded as a timeout, not a test verdict\n`);
+      process.stderr.write(`\n✗ verify-lane: phase exceeded phaseTimeoutMs=${PHASE_TIMEOUT_MS} (${PHASE_TIMEOUT_SOURCE}) — stopping its process tree (pid ${child.pid}); recorded as a timeout, not a test verdict\n`);
     };
     const finish = (code, closeSignal) => {
       if (settled) return;
@@ -926,7 +927,14 @@ async function runGate(command, args, { forgeDispatch = false } = {}) {
       const result = { exitCode: Number.isFinite(code) ? code : 2, signal: timedOut ? 'SIGKILL' : closeSignal || null, ...(timedOut ? { timedOut: true } : {}) };
       // The tree can close before the escape sweeps finish (an escapee that holds no pipe): the phase, and with it the
       // slot, is not over until they ran.
-      if (timedOut && watchdog) Promise.all([watchdog.settled(), stopped]).then(() => resolveGate(result));
+      if (timedOut && watchdog) Promise.all([watchdog.settled(), stopped]).then(() => {
+        const unverified = watchdog.treeKillUnverified();
+        if (unverified) treeKillUnverified = true;
+        process.stderr.write(unverified
+          ? `✗ verify-lane: tree kill UNVERIFIED (pid ${child.pid}): the process list could not be read in full; descendants may still be running\n`
+          : `✗ verify-lane: killed its process tree (pid ${child.pid})\n`);
+        resolveGate(result);
+      });
       else Promise.resolve(stopped).then(() => resolveGate(result));
     };
     const watchdog = Number.isInteger(child.pid) ? startTreeWatchdog({
@@ -1412,8 +1420,9 @@ const retryDetail = describeIsolatedRetry(retryAudit);
 // Item 99 — why the gate was red (also when a flaky failure outside the diff went green alone), with the files.
 const infrastructureBase = verificationInfrastructureFailure({ exitCode, signal, failureDetails, ...(phaseTimeout ? { timedOutPhase: phaseTimeout.phase, ceilingMs: phaseTimeout.ceilingMs, killer: 'verify-lane' } : {}) })
   ?? (remoteUnconfirmed ? { ...REMOTE_TERMINATION_UNCONFIRMED } : null);
-const infrastructure = infrastructureBase && killedOutputTail && ['verify-timeout', 'verify-signal'].includes(infrastructureBase.reason)
+const infrastructureWithOutput = infrastructureBase && killedOutputTail && ['verify-timeout', 'verify-signal'].includes(infrastructureBase.reason)
   ? { ...infrastructureBase, outputTail: killedOutputTail } : infrastructureBase;
+const infrastructure = treeKillUnverified ? markTreeKillUnverified(infrastructureWithOutput) : infrastructureWithOutput;
 // The gate's own diff plus whatever was edited while it queued or ran (the same set the isolated retry judges against).
 const diffFiles = Array.isArray(resolvedGate?.decision?.changedFiles) ? [...new Set([...resolvedGate.decision.changedFiles, ...editedDuringRun])] : resolvedGate?.decision?.changedFiles;
 // An UNEDITED failing test that imports the edited source is the change's own regression (`testReachesChanged`).

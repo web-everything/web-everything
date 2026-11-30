@@ -106,8 +106,14 @@ export function cloneNodeModulesInstaller(sourceRoot, { exec = execFileSync, fal
     let same = false;
     try { same = readFileSync(join(sourceRoot, 'package-lock.json'), 'utf8') === readFileSync(join(into, 'package-lock.json'), 'utf8'); } catch { same = false; }
     if (same && existsSync(src)) {
-      try { exec('cp', ['-cR', src, join(into, 'node_modules')], { stdio: 'ignore', timeout: 5 * 60_000 }); return; } catch { /* no clonefile here */ }
-      exec('cp', ['-R', src, join(into, 'node_modules')], { stdio: 'ignore', timeout: 10 * 60_000 });
+      // Copy the resolved directory so destination cleanup cannot follow a source-root symlink.
+      const copySource = realpathSync(src);
+      try { exec('cp', ['-cR', copySource, join(into, 'node_modules')], { stdio: 'ignore', timeout: 5 * 60_000 }); } catch { // no clonefile
+        rmSync(join(into, 'node_modules'), { recursive: true, force: true });
+        exec('cp', ['-R', copySource, join(into, 'node_modules')], { stdio: 'ignore', timeout: 10 * 60_000 });
+      }
+      // New clone-copy stores omit only the copied .vite cache; source and completed stores stay untouched.
+      rmSync(join(into, 'node_modules', '.vite'), { recursive: true, force: true });
       return;
     }
     fallback(into);

@@ -201,10 +201,10 @@ export function requestOperatorQueueEntry({ nodeId, headSha, bin, env, exec = ex
 
 /** Read queue membership and its head together; missing or malformed membership is never `false`. */
 export function readMergeQueueState({ repo, pr, readJson }) {
-  const [o, n] = String(repo).split('/');
-  const query = 'query($o:String!,$n:String!,$pr:Int!){repository(owner:$o,name:$n){pullRequest(number:$pr){isInMergeQueue headRefOid}}}';
+  const [owner, name] = String(repo).split('/');
+  const query = 'query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isInMergeQueue headRefOid}}}';
   try {
-    const d = readJson(['api', 'graphql', '-f', `query=${query}`, '-f', `o=${o}`, '-f', `n=${n}`, '-F', `pr=${pr}`]);
+    const d = readJson(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `pr=${pr}`]);
     const p = d?.data?.repository?.pullRequest;
     if (d?.errors?.length || typeof p?.isInMergeQueue !== 'boolean') return { error: 'merge queue state unreadable' };
     return { inQueue: p.isInMergeQueue, head: p.headRefOid ?? null };

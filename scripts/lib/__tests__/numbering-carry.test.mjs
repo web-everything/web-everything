@@ -1232,9 +1232,9 @@ describe('numbering acceptance restamp', () => {
         const exec = () => JSON.stringify({ headRefOid: TO, headRefName: 'lane/numbering', comments: thread });
         const spawned = [];
         const reconcile = reconcileDrainReviewPending({ currentLabels: ['review:pending', 'review:accepted'], pr: 5025, repo: 'o/n',
-          exec, readReviews: () => [] }, { spawn: (o) => { spawned.push(o); return { ok: true }; } });
+          exec, readComments: () => thread, readReviews: () => [] }, { spawn: (o) => { spawned.push(o); return { ok: true }; } });
         return { record: latestAcceptRecord(thread), clearance: latestHumanClearance(thread),
-          drain: readDrainAcceptance({ pr: 5025, repo: 'o/n', exec, readReviews: () => [] }), reconcile, spawned };
+          drain: readDrainAcceptance({ pr: 5025, repo: 'o/n', exec, readComments: () => thread, readReviews: () => [] }), reconcile, spawned };
       };
       it.each([
         ['an operator objection', (thread) => thread.push({ ...objection, id: 'IC_objection' })],
@@ -1552,9 +1552,9 @@ describe('#5414 human clearance through the drain gate', () => {
     });
     return { result, posted, views, from: r.base, head };
   }
-  it.each([false, true])('carries clear-human across numbering (workflow: %s)', workflow => {
+  it.each([false, true])('records clear-human carry across numbering but parks the moved head (workflow: %s)', workflow => {
     const r = replay({ workflow });
-    expect(r.result, r.result.reason).toMatchObject({ action: 'merge' });
+    expect(r.result, r.result.reason).toMatchObject({ action: 'park', applyLabel: 'review:human' });
     expect(r.views).toBeGreaterThan(1);
     expect(r.posted).toHaveLength(1);
     expect(r.posted[0]).toContain('<!-- cleared-human: chalbert -->');
@@ -1568,7 +1568,7 @@ describe('#5414 human clearance through the drain gate', () => {
   });
   it('carries a SHA-only human clearance using the exact numbering proof', () => {
     const r = replay({ fingerprint: false });
-    expect(r.result, r.result.reason).toMatchObject({ action: 'merge' });
+    expect(r.result, r.result.reason).toMatchObject({ action: 'park', applyLabel: 'review:human' });
     expect(r.posted).toHaveLength(1);
   });
   it('refuses numbering plus any other byte', () => {

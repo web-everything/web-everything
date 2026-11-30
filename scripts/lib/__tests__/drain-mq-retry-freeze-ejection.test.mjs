@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
+import * as policyCascade from '../policy-cascade.mjs';
 
 const repo = 'fixture/drain', pr = 6665;
 const head = 'a'.repeat(40), mergeCommit = 'b'.repeat(40);
@@ -279,7 +280,7 @@ function pendingFixture(edit = () => {}) {
     if (job) return JSON.stringify(job);
     throw new Error(`unexpected read ${endpoint}`);
   });
-  return { state, calls, log, guard: () => mqSameHeadGuard({ repo, pr: n, head, now, exec, log,
+  return { state, calls, exec, log, guard: () => mqSameHeadGuard({ repo, pr: n, head, now, exec, log,
     quarantine: { readList: null }, readFreeze: () => state.freeze }) };
 }
 
@@ -368,7 +369,12 @@ describe('pending freeze beside a summary failed only by cancelled needs (#7496)
     expect(result.hold).toBe(true);
     expect(f.log.mock.calls.flat().join('\n')).not.toContain('infra retry');
   });
-  it('on branch R a failed integration still holds, as today', () => holdPending(s => { s.log = FREEZE; }));
+  it('on branch R a proven failed integration with 29 failed or cancelled jobs retries', () => {
+    const f = redSummaryFixture();
+    expect(f.state.checks.filter(c => c.conclusion !== 'success')).toHaveLength(29);
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
+  });
   it.each(['incomplete log', 'gate job', 'gate run', 'shared freeze', 'stale main', 'unfinished run', 'not CLEAN'])(
     'P guards: %s', value => holdPending(s => {
       if (value === 'incomplete log') s.log = s.log.split('\n').slice(1).join('\n');
@@ -427,6 +433,208 @@ function summaries(s, count) {
     s.checks.push({ ...j, details_url: `https://github.com/${repo}/actions/runs/45637335054/job/${j.id}` });
   }
 }
+
+// Synthetic R+S cases reuse the injected #7496 reader, clock, repo and head.
+function redSummaryFixture(edit = () => {}) {
+  const f = pendingFixture(s => {
+    s.log = fullLog({ pr: 7496, rows: { 'red-main-freeze': FREEZE } });
+    // API check-runs and attempt-jobs are independent responses, not aliased objects.
+    s.jobs = s.jobs.map(j => j === s.summary ? j : structuredClone(j));
+    edit(s);
+  });
+  const guard = f.guard;
+  f.guard = () => {
+    // Exercise the real resolver with explicit empty layers; never consult checkout
+    // preferences, the operator store, ambient settings or ~/.claude.
+    const cascade = policyCascade.cascadePolicy;
+    const spy = vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((name, tool, options) =>
+      cascade(name, tool, { ...options, platform: {}, operatorOverride: {}, env: {}, log: () => {} }));
+    try { return guard(); } finally { spy.mockRestore(); }
+  };
+  return f;
+}
+
+const RS = 'pending freeze evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually';
+function expectRedSummaryHold(edit, reason = RS) {
+  const f = redSummaryFixture(edit);
+  expect(f.guard().hold).toBe(true);
+  const lines = f.log.mock.calls.flat();
+  const decline = lines.find(line => line.startsWith('mq-same-head-retry-declined:'));
+  expect(decline?.split(' — ')[1].split('; failed check(s):')[0]).toBe(reason);
+  expect(lines.some(line => line.startsWith('mq-same-head-retry:'))).toBe(false);
+  return f;
+}
+
+function redSummaryKind(s, name) {
+  s.summary.name = name; s.checks[1].name = name;
+  s.summary.steps[1].name = name === 'test' ? 'Gate on shard results' : 'Require successful shards';
+  const bound = { run_id: 45637335054, run_attempt: 1, head_sha: mergeCommit, status: 'completed' };
+  s.jobs = [s.summary, { ...bound, id: 199, name: 'changes', conclusion: 'success' },
+    ...Array.from({ length: 10 }, (_, i) => ({ ...bound, id: 400 + i, name: `test-shard (${i + 1})`, conclusion: 'cancelled' }))];
+  if (name === 'test') s.jobs.push(...['integration', 'standards', 'coverage-merge', 'host-paths'].map((n, i) =>
+    ({ ...bound, id: 500 + i, name: n, conclusion: 'success' })));
+}
+
+function secondRedSummary(s, bad = false) {
+  // A separate CI run: integration itself is a failed summary in the first run,
+  // so it cannot be a successful/cancelled need of test in that same attempt.
+  const second = structuredClone(s);
+  redSummaryKind(second, 'test');
+  const group = 45637335055;
+  second.summary.id = 139288907317;
+  for (const j of second.jobs) { j.run_id = group; }
+  if (bad) second.jobs.find(j => j.name === 'test-shard (3)').conclusion = 'failure';
+  s.checks.push({ ...second.summary, details_url: `https://github.com/${repo}/actions/runs/${group}/job/${second.summary.id}` });
+  s.overrides.set(`repos/${repo}/actions/jobs/${second.summary.id}`, second.summary);
+  s.overrides.set(`repos/${repo}/actions/runs/${group}`, { ...s.groupRun, id: group });
+  s.overrides.set(`repos/${repo}/actions/runs/${group}/attempts/1/jobs?per_page=100&page=1`,
+    { total_count: second.jobs.length, jobs: second.jobs });
+}
+
+describe('main-is-red freeze beside a summary failed only by cancelled needs (#7697 shape)', () => {
+  it('R+S retries with a proven integration above the ten-failed-job log-scan limit', () => {
+    const f = redSummaryFixture();
+    expect(f.state.checks.filter(c => c.conclusion !== 'success')).toHaveLength(29);
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
+  });
+  it('R+S uses R\'s completed green main rule while a newer main run is in progress', () => {
+    const f = redSummaryFixture(s => {
+      s.main.push({ ...s.latest, id: 77, created_at: '2026-11-11T21:50:00Z',
+        updated_at: '2026-11-11T21:50:00Z', status: 'in_progress', conclusion: null });
+    });
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
+  });
+  it('R+S retries the reported 30-check shape with 28 cancellations and two failures', () => {
+    // Reconstructed shape only: this does not replace the required captured-input replay.
+    const f = redSummaryFixture(s => {
+      s.checks = s.checks.filter(check => check.conclusion !== 'success');
+      s.checks.push({ id: 999, name: 'cancelled-27', status: 'completed', conclusion: 'cancelled' });
+      s.atRemoval = redAtRemoval[1];
+      s.main.push({ ...s.latest, id: 77, created_at: '2026-11-11T21:50:00Z',
+        updated_at: '2026-11-11T21:50:00Z', status: 'in_progress', conclusion: null });
+    });
+    expect(f.state.checks).toHaveLength(30);
+    expect(f.state.checks.filter(check => check.conclusion === 'cancelled')).toHaveLength(28);
+    expect(f.state.checks.filter(check => check.conclusion === 'failure')).toHaveLength(2);
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
+    const logReads = f.calls.filter(call => call.endsWith('/logs'));
+    expect(logReads).toEqual([`repos/${repo}/actions/jobs/50/logs`]);
+  });
+  it.each(['header removed', 'final removed', 'row missing', 'row duplicated'])(
+    'R+S holds an incomplete gate log: %s', value => expectRedSummaryHold(s => {
+      const lines = s.log.split('\n');
+      if (value === 'header removed') lines.shift();
+      if (value === 'final removed') lines.pop();
+      if (value === 'row missing') lines.splice(1, 1);
+      if (value === 'row duplicated') lines.splice(1, 0, lines[1]);
+      s.log = lines.join('\n');
+    }));
+  it('R+S holds a second blocking row inside the table', () => expectRedSummaryHold(s => {
+    s.log = s.log.replace(/pass(\s+codeql\s+)/, 'hold$1');
+  }));
+  it('R+S holds an extra hold row outside the table', () => expectRedSummaryHold(s => {
+    s.log += `\n${TS}   hold              codeql                 failure`;
+  }));
+  it('R+S holds an oversized gate log', () => expectRedSummaryHold(s => {
+    s.log = `${'x'.repeat(4 * 1024 * 1024)}\n${s.log}`;
+  }));
+  it('R+S holds a malformed freeze row', () => expectRedSummaryHold(s => {
+    s.log = s.log.replace(FREEZE, FREEZE.replace('hold', 'fail-closed'));
+  }));
+  it('R+S holds an unreadable gate log', () => expectRedSummaryHold(s => {
+    s.overrides.set(`repos/${repo}/actions/jobs/50/logs`, new Error('timeout'));
+  }));
+  it('R+S holds a gate job on another commit', () => expectRedSummaryHold(s => { s.gateJob.head_sha = head; }));
+  it('R+S holds a gate run with event push', () => expectRedSummaryHold(s => { s.gateRun.event = 'push'; }));
+  it('R+S holds a gate run from another workflow path', () => expectRedSummaryHold(s => {
+    s.gateRun.path = '.github/workflows/ci.yml';
+  }));
+  it('R+S holds an unreadable shared freeze', () => expectRedSummaryHold(s => { s.freeze = { error: 'unreadable' }; }));
+  it('R+S holds an active shared freeze', () => expectRedSummaryHold(s => { s.freeze = { frozen: true }; }));
+  it('R+S holds a summary with an extra failed step', () => expectRedSummaryHold(s => {
+    s.summary.steps.push({ name: 'Install', conclusion: 'failure' });
+  }));
+  it.each(['failed', 'skipped', 'missing'])('R+S holds an integration-part need that was %s', value => expectRedSummaryHold(s => {
+    const index = s.jobs.findIndex(j => j.name === 'integration-part (parallel)');
+    if (value === 'missing') s.jobs.splice(index, 1);
+    else s.jobs[index].conclusion = value === 'failed' ? 'failure' : value;
+  }));
+  it('R+S holds a cancelled changes need', () => expectRedSummaryHold(s => { s.jobs[1].conclusion = 'cancelled'; }));
+  it('R+S holds all needs successful', () => expectRedSummaryHold(s => {
+    s.jobs.slice(2).forEach(j => { j.conclusion = 'success'; });
+  }));
+  it.each(['run_id', 'run_attempt'])(
+    'R+S holds a summary job whose %s differs from the jobs list', key => expectRedSummaryHold(s => {
+      s.jobs[0] = { ...s.summary, [key]: 99 };
+      s.overrides.set(`repos/${repo}/actions/jobs/${s.summary.id}`, s.summary);
+    }));
+  it.each(['total_count mismatch', 'duplicate id'])(
+    'R+S holds malformed attempt-jobs pagination: %s', value => expectRedSummaryHold(s => {
+      if (value === 'duplicate id') s.jobs.push({ ...s.jobs[1] });
+      else s.overrides.set(`repos/${repo}/actions/runs/45637335054/attempts/1/jobs?per_page=100&page=1`,
+        { total_count: 1, jobs: s.jobs });
+    }));
+  it('R+S holds when the budget runs out before the summary proof', () => {
+    const f = expectRedSummaryHold(s => summaries(s, 9));
+    expect(f.calls).toHaveLength(28);
+    expect(f.calls.some(c => c.includes('/workflows/ci.yml/runs?'))).toBe(false);
+  });
+  it('an unmapped failure next to the freeze stays on the ordinary route', () => expectRedSummaryHold(s => {
+    Object.assign(s.checks.find(c => c.name === 'cancelled-5'), { name: 'soak-shard (1)', conclusion: 'failure' });
+  }, 'failed-job count exceeds 10-job limit; operator must inspect failed jobs and enqueue manually'));
+  it('a real failing test-shard next to the freeze stays on the ordinary route, compact fixture', () => expectRedSummaryHold(s => {
+    s.checks[0].name = 'merge-gate';
+    s.checks = [s.checks[0], s.checks[1], { ...shard(3, 'failure'), name: 'test-shard (3)',
+      details_url: `https://github.com/${repo}/actions/runs/45637335054/job/103` }];
+    s.overrides.set(`repos/${repo}/actions/jobs/${s.summary.id}/logs`, 'AssertionError: expected 1 to be 2\n');
+    s.overrides.set(`repos/${repo}/actions/jobs/103/logs`, 'AssertionError: expected 1 to be 2\n');
+    s.overrides.set(`repos/${repo}/commits/${head}/check-runs?filter=all&per_page=100&page=1`, new Error('head checks unreadable'));
+  }, 'non-infrastructure failed check(s): merge-gate, integration, test-shard (3); main was not red at removal'));
+  it.each(['failure', 'stale'])('R+S holds while main is not green or stale: %s', value => expectRedSummaryHold(s => {
+    if (value === 'stale') {
+      s.latest.updated_at = '2026-11-11T18:00:00Z';
+      s.overrides.set(`repos/${repo}/git/ref/heads/main`, { object: { sha: head } });
+    } else s.latest.conclusion = value;
+  }, `main CI is not green (newest completed run 45625379144 ${value === 'stale'
+    ? 'stale (older than 2h); wait for fresh main CI before retrying' : 'concluded failure'})`));
+  it('R+S holds a PR that is not CLEAN', () => expectRedSummaryHold(s => { s.clean = 'BLOCKED'; }, 'PR is not CLEAN (BLOCKED)'));
+  it('R+S holds a third failed removal', () => expectRedSummaryHold(s => {
+    s.events.push({ ...removal(), createdAt: '2026-11-11T21:12:00Z' }, { ...removal(), createdAt: '2026-11-11T21:13:00Z' });
+  }, 'retry bound reached (this head already had its single retry)'));
+  it.each(['coverage-merge', 'test'])('R+S retries with %s as the proven summary', name => {
+    const f = redSummaryFixture(s => redSummaryKind(s, name));
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
+  });
+  it('R+S retries with integration and test both proven', () => {
+    const f = redSummaryFixture(s => secondRedSummary(s));
+    expect(f.guard().hold).toBe(false);
+    expect(f.calls.filter(c => c.includes('/attempts/1/jobs?'))).toHaveLength(2);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
+  });
+  it('R+S holds when one of two summaries fails its proof', () => expectRedSummaryHold(s => secondRedSummary(s, true)));
+  it('R+S takes retry 2/2 after a second R+S removal', () => {
+    const f = redSummaryFixture(s => {
+      s.events.push({ __typename: 'AddedToMergeQueueEvent', createdAt: '2026-11-11T21:12:00Z' },
+        { ...removal(), createdAt: '2026-11-11T21:13:00Z' });
+    });
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 2/2 (main green, PR CLEAN, infra)');
+    expect(f.exec.mock.calls.at(-1)[1]).toEqual(['pr', 'view', '7496', '--repo', repo, '--json', 'mergeStateStatus,headRefOid']);
+    expect(f.exec.mock.calls.filter(([, args]) => args.includes('mergeStateStatus,headRefOid'))).toHaveLength(2);
+    expect(f.calls.filter(c => c.includes('/attempts/1/jobs?'))).toHaveLength(1);
+  });
+  it('R+S applies the R main rule without P-only named-run reads', () => {
+    const f = redSummaryFixture(s => { s.main = greenAtRemoval; });
+    expect(f.guard().hold).toBe(false);
+    expect(f.calls).not.toContain(`repos/${repo}/actions/runs/45625379144`);
+    expect(f.exec.mock.calls.every(([command]) => command === 'gh')).toBe(true);
+  });
+});
+
 describe('budget', () => {
   it('#7496 path makes the exact call list', () => {
     const f = pendingFixture();

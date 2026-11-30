@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  OWNER_INSTALLATIONS, installationForOwner, installationMap, ownerFromGhArgv, ownerFromRemoteUrl,
+  OWNER_INSTALLATIONS, installationForOwner, installationMap, ownerFromGhArgv, ownerFromRemoteUrl, canonicalOwner,
   installationCachePath, remapLegacyInstallationId, LEGACY_PERSONAL_INSTALLATION_ID,
 } from '../github-app-installations.mjs';
 import { renderGhShimScript } from '../gh-app-shim.mjs';
@@ -38,6 +38,49 @@ describe('owner -> installation selection', () => {
     expect(ownerFromGhArgv(['auth', 'status'])).toBeNull();
   });
   it.each([
+    ['-f', 'o=frontier-ui', '-f', 'n=frontier-ui'],
+    ['-F', 'r=x'],
+    ['--field', 'o=x'],
+    ['--raw-field=r=x'],
+    ['--raw-field', 'o=x'],
+    ['--field=r=x'],
+    ['-fo=x'],
+    ['-f=o=frontier-ui', '-f=r=frontierui'],
+    ['-F=o=frontier-ui', '-F=r=frontierui'],
+    ['-if=o=frontier-ui', '-iF=r=frontierui'],
+    ['-f=o'],
+    ['-F=r='],
+    ['-iFo=x'],
+    ['-if', 'r=x'],
+    ['-f', 'o'],
+    ['-f', 'o='],
+    ['-F', 'r'],
+    ['-F', 'r='],
+    ['-f', 'o=x', '-f', 'owner=frontier-ui', '-f', 'name=frontierui'],
+    ['-f', 'owner=frontier-ui', '-f', 'name=frontierui', '-f', 'o=x'],
+    ['-f', 'o=x', '-f', 'owner=frontier-ui', '-f', 'name=frontierui', '--repo', 'a/b'],
+    ['--repo', 'a/b', '-f', 'r=x'],
+  ])('abbreviated graphql repo fields refuse: %j', (...fields) => {
+    expect(ownerFromGhArgv(['api', 'graphql', ...fields])).toBe(false);
+  });
+  it('graphql repo resolution is otherwise unchanged', () => {
+    const fields = ['-f', 'owner=Frontier-UI', '-f', 'name=frontierui'];
+    const expected = canonicalOwner('Frontier-UI', 'frontierui');
+    for (const extra of [
+      ['-F', 'n=7'],
+      ['-f', 'query=query($o:String!,$r:String!){repository(owner:$o,name:$r){id}}'],
+      ['-H', 'o: r'],
+      ['-f', 'org=x'],
+      ['--repo', 'a/b'],
+    ]) expect(ownerFromGhArgv(['api', 'graphql', ...fields, ...extra])).toBe(expected);
+    expect(ownerFromGhArgv(['api', 'graphql', '-f', 'owner=Frontier-UI', '-f', 'repo=frontierui'])).toBe(expected);
+    expect(ownerFromGhArgv(['api', 'graphql', '--repo', 'frontier-ui/frontierui'])).toBe('frontier-ui');
+    expect(ownerFromGhArgv(['api', 'graphql'])).toBeNull();
+    expect(ownerFromGhArgv(['api', 'graphql', '-f', 'owner=frontier-ui'])).toBe(false);
+    expect(ownerFromGhArgv(['pr', 'view', '-R', 'o/r'])).toBe('o');
+    expect(ownerFromGhArgv(['api', 'repos/frontier-ui/frontierui', '-f', 'o=x', '-F', 'r=x'])).toBe('frontier-ui');
+  });
+  it.each([
     [['-iH', 'Accept: x', 'repos/plateauapp/plateau-app'], 'plateauapp'],
     [['-XPOST', '--cache=1h', 'repos/plateauapp/plateau-app'], 'plateauapp'],
     [['--template', 'repos/plateauapp/plateau-app', 'user'], null],
@@ -46,7 +89,12 @@ describe('owner -> installation selection', () => {
     [['graphql', '-fquery=owner=wrong', '-Fowner=chalbert', '--field=name=plateau-app'], 'plateauapp'],
     [['graphql', '--template', 'owner=wrong', '-fowner=plateauapp', '-fname=plateau-app'], 'plateauapp'],
     [['graphql', '--template', '--field=owner=x'], null],
-    [['graphql', '-f=owner', '-fquery=anything'], null],
+    [['graphql', '-f=owner', '-fquery=anything'], false],
+    [['graphql', '-f=owner=frontier-ui', '-F=name=frontierui'], 'frontier-ui'],
+    [['graphql', '-iF=owner=frontier-ui', '-if=repo=frontierui'], 'frontier-ui'],
+    [['graphql', '-R=frontier-ui/frontierui'], 'frontier-ui'],
+    [['graphql', '-f==o=frontier-ui'], null],
+    [['graphql', '-f', '=o=frontier-ui'], null],
     [['graphql', '-fowner=plateauapp', '-fname=plateau-app', '-Frepo=other'], false],
     [['graphql', '-fowner=plateauapp', '-Frepo=other', '-fname=plateau-app'], false],
     [['graphql', '-Fowner=@owner.txt', '-Fname=plateau-app'], false],
@@ -119,9 +167,9 @@ describe('generated shim picks the token by repo owner', () => {
     }
     const shim = join(dir, 'shim.js');
     writeFileSync(shim, renderGhShimScript({ realGhPath: fakeGh, cachePath, ghThrottleCliPath: join(dir, 'missing-throttle.mjs') }));
-    const run = (args) => spawnSync(process.execPath, [shim, ...args], { encoding: 'utf8', cwd: dir, env: { ...process.env, GH_TOKEN: '', GH_REPO: '', HOME: dir,
+    const run = (args, env = {}) => spawnSync(process.execPath, [shim, ...args], { encoding: 'utf8', cwd: dir, env: { ...process.env, GH_TOKEN: '', GH_REPO: '', HOME: dir,
       // A daemon-run verify inherits these markers, which put the shim in refuse mode.
-      WE_GH_DAEMON_CALLER: undefined, XPC_SERVICE_NAME: undefined, WE_GH_AUTH_PERSONAL_FALLBACK: undefined } });
+      WE_GH_DAEMON_CALLER: undefined, XPC_SERVICE_NAME: undefined, WE_GH_AUTH_PERSONAL_FALLBACK: undefined, ...env } });
     return { run, cachePath };
   };
   it.each([
@@ -131,6 +179,14 @@ describe('generated shim picks the token by repo owner', () => {
   ])('uses the %s installation token', (slug, expected) => {
     const { run } = setup();
     expect(run(['pr', 'list', '--repo', slug]).stdout).toContain(`token=${expected}`);
+  });
+  it.each(['-f=', '-F=', '-if=', '-iF='])('refuses abbreviated fields joined with %s before using ambient credentials', (flag) => {
+    const { run } = setup();
+    const result = run(['api', 'graphql', '-f', 'query=query($o:String!,$r:String!){repository(owner:$o,name:$r){id}}',
+      `${flag}o=frontier-ui`, `${flag}r=frontierui`], { GH_REPO: 'web-everything/web-everything' });
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('token=');
+    expect(result.stderr).toContain('REFUSING personal-auth fallback: unresolved GraphQL owner/name/repo fields');
   });
   it.each([
     ['--preview', 'cors'], ['-p', 'cors'], ['--preview=cors'], ['-pcors'], ['-ip', 'cors'],

@@ -8,7 +8,7 @@
  *       lock root, proving mkdir is the race gate and reserve applies the decision end-to-end.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, utimesSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, utimesSync, readdirSync, readFileSync, writeFileSync, renameSync, symlinkSync, lstatSync, readlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -433,6 +433,123 @@ describe('reclaim never destroys a lock another owner has taken since', () => {
   });
 });
 
+
+describe('optional in-root reclaim tombstones', () => {
+  let parent, root, tombDir;
+  beforeEach(() => {
+    parent = mkdtempSync(join(tmpdir(), 'we-lock-tombs-'));
+    root = join(parent, 'locks');
+    tombDir = join(root, '.gone');
+    mkdirSync(root);
+    expect(acquireLockDir(root, 'p', makeLockEntry('old', 'p', iso(T0)))).toBe(true);
+  });
+  afterEach(() => rmSync(parent, { recursive: true, force: true }));
+  const reclaim = (root, fsDeps) => reserve(root, 'p', 'new', T0 + LEASE_MS + 1,
+    iso(T0 + LEASE_MS + 1), null, 'unknown', DEFAULT_LEASE_MINUTES, null, false, fsDeps);
+
+  it('tombDir reclaim stays inside lock root', () => {
+    const rename = vi.fn((source, destination) => {
+      expect(dirname(destination)).toBe(tombDir);
+      expect(destination.slice(tombDir.length + 1)).toMatch(/^[a-f0-9]+$/);
+      renameSync(source, destination);
+    });
+    expect(reclaim(root, { tombDir, rename })).toMatchObject({ ok: true, reason: 'lease-expired' });
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(readdirSync(parent)).toEqual(['locks']);
+    expect(readdirSync(tombDir)).toEqual([]);
+    expect(readLockEntry(root, 'p').owner).toBe('new');
+  });
+
+  it('tombDir mismatch restores the lock', () => {
+    const expected = readLockEntry(root, 'p');
+    const replacement = makeLockEntry('replacement', 'p', iso(T0 + 1));
+    const rename = vi.fn((source, destination) => {
+      if (source === lockDirFor(root, 'p')) {
+        writeFileSync(join(source, 'lock.json'), JSON.stringify(replacement));
+        expect(dirname(destination)).toBe(tombDir);
+      }
+      renameSync(source, destination);
+    });
+    expect(releaseLockDirIf(root, 'p', expected, { tombDir, rename })).toBe(false);
+    expect(rename).toHaveBeenCalledTimes(2);
+    expect(rename.mock.calls[1]).toEqual([rename.mock.calls[0][1], lockDirFor(root, 'p')]);
+    expect(readLockEntry(root, 'p')).toEqual(replacement);
+    expect(readdirSync(tombDir)).toEqual([]);
+    expect(readdirSync(parent)).toEqual(['locks']);
+  });
+
+  it.each(['EPERM', 'EACCES'])('tombDir create %s leaves slot untouched', code => {
+    const file = join(lockDirFor(root, 'p'), 'lock.json');
+    const original = readFileSync(file, 'utf8');
+    const failure = Object.assign(new Error(`mkdir ${code}`), { code });
+    const mkdir = vi.fn(() => { throw failure; });
+    const rename = vi.fn();
+    expect(() => reclaim(root, { tombDir, mkdir, rename })).toThrow(failure);
+    expect(mkdir).toHaveBeenCalledTimes(1);
+    expect(mkdir).toHaveBeenCalledWith(tombDir, { recursive: true });
+    expect(rename).not.toHaveBeenCalled();
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    expect(existsSync(tombDir)).toBe(false);
+    expect(readdirSync(parent)).toEqual(['locks']);
+  });
+
+  it('tombDir name held by a regular file', () => {
+    writeFileSync(tombDir, 'keep file');
+    const original = readLockEntry(root, 'p');
+    const rename = vi.fn();
+    expect(() => reclaim(root, { tombDir, rename })).toThrow(expect.objectContaining({ code: expect.stringMatching(/^(EEXIST|ENOTDIR)$/) }));
+    expect(rename).not.toHaveBeenCalled();
+    expect(readLockEntry(root, 'p')).toEqual(original);
+    expect(readFileSync(tombDir, 'utf8')).toBe('keep file');
+  });
+
+  it('tombDir preserves another tombstone', () => {
+    mkdirSync(join(tombDir, 'aabbcc'), { recursive: true });
+    writeFileSync(join(tombDir, 'aabbcc', 'marker'), 'other reclaimer');
+    expect(reclaim(root, { tombDir })).toMatchObject({ ok: true });
+    expect(readdirSync(tombDir)).toEqual(['aabbcc']);
+    expect(readFileSync(join(tombDir, 'aabbcc', 'marker'), 'utf8')).toBe('other reclaimer');
+  });
+
+  it.each(['outside', 'inside'])('tombDir symlink %s lock root is refused', location => {
+    const target = join(location === 'outside' ? parent : root, 'target');
+    mkdirSync(target);
+    writeFileSync(join(target, 'marker'), 'keep target');
+    symlinkSync(target, tombDir);
+    const original = readLockEntry(root, 'p');
+    const rename = vi.fn();
+    expect(() => reclaim(root, { tombDir, rename })).toThrow('tomb-dir-escapes-lock-root');
+    expect(rename).not.toHaveBeenCalled();
+    expect(readLockEntry(root, 'p')).toEqual(original);
+    expect(lstatSync(tombDir).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(tombDir)).toBe(target);
+    expect(readdirSync(target)).toEqual(['marker']);
+    expect(readFileSync(join(target, 'marker'), 'utf8')).toBe('keep target');
+  });
+
+  it.each(['sibling', 'nested'])('tombDir %s directory is refused before moving the lock', location => {
+    const destination = location === 'sibling' ? join(parent, 'outside') : join(root, 'nested', '.gone');
+    mkdirSync(destination, { recursive: true });
+    const original = readLockEntry(root, 'p');
+    const rename = vi.fn();
+    expect(() => reclaim(root, { tombDir: destination, rename })).toThrow('tomb-dir-escapes-lock-root');
+    expect(rename).not.toHaveBeenCalled();
+    expect(readLockEntry(root, 'p')).toEqual(original);
+    expect(readdirSync(destination)).toEqual([]);
+  });
+
+  it('no tombDir keeps sibling tombstone', () => {
+    const rename = vi.fn((source, destination) => {
+      expect(destination).toMatch(new RegExp(`^${root}\\.gone-[a-f0-9]+$`));
+      renameSync(source, destination);
+    });
+    expect(reclaim(root, { rename })).toMatchObject({ ok: true });
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(existsSync(tombDir)).toBe(false);
+    expect(readdirSync(parent)).toEqual(['locks']);
+    expect(readLockEntry(root, 'p').owner).toBe('new');
+  });
+});
 
 describe('claim sidecar audit regressions', () => {
   let root;

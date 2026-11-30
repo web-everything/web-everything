@@ -9,12 +9,31 @@ import { classifyStartupFailureGate, handleStaleMergeGate, staleMergeGateRefresh
 import { refreshStalePr as refreshRealStalePr } from '../merge-queue-hook.mjs';
 import { execFileSyncThrottled } from '../gh-throttle.mjs';
 import { reserve, releaseLockDirIf, readLockEntry } from '../../readiness/file-locks.mjs';
+import { readMergeQueueState } from '../merge-queue-enqueue.mjs';
+import { ownerFromGhArgv } from '../github-app-installations.mjs';
 
 vi.mock('../gh-throttle.mjs', async importOriginal => ({
   ...await importOriginal(), execFileSyncThrottled: vi.fn(() => { throw new Error('unexpected GitHub IO'); }),
 }));
 
 const HEAD = 'a'.repeat(40);
+
+it('readMergeQueueState graphql fields bind the repository', () => {
+  const calls = [];
+  const state = readMergeQueueState({ repo: 'frontier-ui/frontierui', pr: 7, readJson: argv => {
+    calls.push(argv);
+    return { data: { repository: { pullRequest: { isInMergeQueue: true, headRefOid: HEAD } } } };
+  } });
+  expect(state).toEqual({ inQueue: true, head: HEAD });
+  expect(calls).toHaveLength(1);
+  const [argv] = calls;
+  expect(ownerFromGhArgv(argv)).toBe('frontier-ui');
+  const query = argv.find(arg => arg.startsWith('query=')).slice(6);
+  const declared = [...query.matchAll(/\$(\w+)\s*:/g)].map(match => match[1]);
+  const fields = argv.filter((arg, i) => ['-f', '-F'].includes(argv[i - 1]) && !arg.startsWith('query='));
+  expect(fields.map(field => field.split('=')[0]).sort()).toEqual(declared.sort());
+  expect(fields).toEqual(expect.arrayContaining(['owner=frontier-ui', 'name=frontierui', 'pr=7']));
+});
 
 const startupRun = (extra = {}) => ({ id: 123, head_sha: HEAD, event: 'pull_request_target', path: '.github/workflows/merge-gate.yml', status: 'completed', conclusion: 'startup_failure', ...extra });
 const nonStaleRuns = [

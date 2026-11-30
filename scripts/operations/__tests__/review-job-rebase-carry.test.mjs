@@ -1,7 +1,19 @@
 // @vitest-environment node
 // (node: the carried-check writer reads its App id setting through a file: URL, as the daemon does.)
-import { describe, it, expect, vi } from 'vitest';
-import { runReviewJob } from '../review-job.mjs';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { runReviewJob, createReviewJobIo } from '../review-job.mjs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { buildCarryRecordBody } from '../../lib/human-clearance-carry.mjs';
+import { normalizeDiffFingerprint, parseLatestHumanClearedSha } from '../../lib/review-escalation.mjs';
+import { latestAcceptRecord } from '../../lib/accept-carry-forward.mjs';
+import { redTeamResultCommentForHead } from '../../lib/red-team-gate.mjs';
+import { renderRedTeamComment } from '../review-extra-seats.mjs';
+import { planRedTeamOnSkip } from '../../lib/review-red-team-on-skip.mjs';
+import { resolveCarryAcrossClearedHead } from '../../lib/rebase-verdict-carry.mjs';
+import { redTeamStatusDir } from '../../lib/drain-red-team-evidence.mjs';
+import * as mechanicalCarrySetting from '../../lib/human-clearance-mechanical-carry-setting.mjs';
 import { parseVerdictCarriedMarker } from '../../lib/rebase-verdict-carry.mjs';
 import { gateOutcomesForHead, parseRedTeamComment, redTeamGateMarker, redTeamResultId } from '../../lib/red-team-gate.mjs';
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
@@ -224,5 +236,191 @@ describe('human clearance remains owned by restamp', () => {
     const io = fixture(); io.contributionPatchId = ({ sha }) => sha === a ? p : b;
     runReviewJob({ pr: 1, repo: 'web-everything/web-everything' }, io);
     expect(io.restampVerdict).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('cleared-head carry (#7675)', () => {
+  let dir, mechanicalSetting;
+  const repo = 'web-everything/web-everything';
+  const diff = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n';
+  const fingerprint = normalizeDiffFingerprint(diff);
+  const record = (id, body) => ({ id, author: { login: 'chalbert' }, body });
+  const clear = sha => record(`IC_clear_${sha}`, `<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${fingerprint} -->\n<!-- cleared-human: chalbert -->`);
+  const advisory = () => renderRedTeamComment({ pr: 1, rev: a, provider: 'codex', model: 'fixture', findings: [],
+    recheckStatus: 'complete', foldedVerdict: 'accept', findingClasses: {} });
+  const thread = () => [record('IC_accept', `<!-- reviewed-sha: ${a} -->`), record('IC_advisory', advisory()), clear(a),
+    { ...record('IC_carrier', buildCarryRecordBody({ fromSha: a, toSha: b, fingerprint, actor: 'chalbert', headDiffText: diff, sourceId: `IC_clear_${a}` })),
+      author: { login: 'web-everything' } }];
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cleared-head-'));
+    vi.stubEnv('WE_HUMAN_CLEARANCE_MECHANICAL_CARRY', 'refuse');
+    vi.stubEnv('WE_TELEMETRY', 'off');
+    mechanicalSetting = vi.spyOn(mechanicalCarrySetting, 'resolveMechanicalCarrySetting').mockReturnValue({ value: 'refuse', source: 'fixture' });
+  });
+  afterEach(() => { mechanicalSetting.mockRestore(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
+  const run = (io, opts = {}) => runReviewJob({ pr: 1, repo, pid: 123, loopTimeoutMs: 1000, ...opts }, io);
+  function clearedFixture() {
+    const io = fixture();
+    Object.assign(io, { root: dir, acquireLane: () => ({ lanePath: join(dir, 'lane-fixture') }),
+      prepareLane: () => ({ head: b }), carryAcrossClearedHeadSetting: () => ({ value: 'on', source: 'fixture' }),
+      readCarryEvidence: vi.fn(() => ({ headSha: b, comments: thread() })),
+      readCarryReviews: vi.fn(() => []), readSourceRedTeamStatus: vi.fn(() => null) });
+    return io;
+  }
+  function normal(io, opts) {
+    expect(run(io, opts).outcome).not.toBe('carried');
+    expect(io.runLoop).toHaveBeenCalledTimes(1);
+    for (const key of ['restampVerdict', 'markCarriedCheckOwed', 'postCarryComment', 'publishCarriedCheck']) expect(io[key]).not.toHaveBeenCalled();
+    expect(io.log).toHaveBeenCalledWith(expect.stringContaining('cleared-head carry not applied ('));
+  }
+  it('J1 dark default runs the normal path and logs off (default)', () => {
+    const io = clearedFixture();
+    io.carryAcrossClearedHeadSetting = () => resolveCarryAcrossClearedHead({ env: {}, readFile: () => '{}' });
+    normal(io);
+    expect(io.log).toHaveBeenCalledWith('review-job: carryAcrossClearedHead=off (default)');
+  });
+  it('J2 carries once in outbox/post/publish order, preserves clearance and runs no review seats', () => {
+    const io = clearedFixture();
+    expect(run(io)).toMatchObject({ outcome: 'carried', via: 'cleared-head', fromSha: a, headSha: b, checkPublished: true });
+    for (const key of ['restampVerdict', 'runLoop', 'runExtraSeats', 'runRedTeam', 'startSpeculativeRedTeam']) expect(io[key]).not.toHaveBeenCalled();
+    expect(io.postCarryComment).toHaveBeenCalledTimes(1);
+    expect(io.markCarriedCheckOwed.mock.invocationCallOrder[0]).toBeLessThan(io.postCarryComment.mock.invocationCallOrder[0]);
+    expect(io.postCarryComment.mock.invocationCallOrder[0]).toBeLessThan(io.publishCarriedCheck.mock.invocationCallOrder[0]);
+    const body = io.postCarryComment.mock.calls[0][0].body;
+    expect(body).not.toMatch(/we:red-team-gate|reviewed-sha/);
+    const comments = [...thread(), record('IC_carried', body)];
+    expect(parseLatestHumanClearedSha(comments)).toBe(b);
+    expect(redTeamResultCommentForHead(comments, 1, b).carriedFrom).toBe(a);
+    expect(latestAcceptRecord(comments)).toMatchObject({ sha: b, laterVerdict: false, laterBodyDerivedHold: false });
+    expect(io.log).toHaveBeenCalledWith(expect.stringMatching(/red-team result carried .*under the live head's human clearance.*no restamp, no review/));
+    expect(io.readCarryEvidence).toHaveBeenCalledTimes(2);
+    expect(io.readSourceRedTeamStatus).toHaveBeenCalledTimes(2);
+  });
+  it('J3 the outer rebase flag still controls creation', () => {
+    const io = clearedFixture(); io.carryAcrossRebaseSetting = () => ({ value: 'off', source: 'fixture' });
+    expect(run(io).outcome).not.toBe('carried');
+    expect(io.runLoop).toHaveBeenCalledOnce(); expect(io.postCarryComment).not.toHaveBeenCalled();
+  });
+  it('ordinary carry has priority even with the cleared-head flag on', () => {
+    const io = clearedFixture();
+    io.readCarryEvidence = () => ({ headSha: b, comments: [trusted(`<!-- reviewed-sha: ${a} -->`), trusted(clearA), trusted(gateA)] });
+    expect(run(io)).toMatchObject({ outcome: 'carried' });
+    expect(io.restampVerdict).toHaveBeenCalledOnce(); expect(io.readSourceRedTeamStatus).not.toHaveBeenCalled();
+  });
+  const statuses = [undefined, {}, { status: 'queued' }, { status: 'running' }, { status: 'failed' },
+    { status: 'finished', result: 'ran' }, { status: 'finished', result: { status: 'ran', comment: 'withheld' } },
+    { status: 'finished', result: { status: 'ran', comment: 'error' } }, 'throws', 'changes', 'allowed value changes'];
+  it.each(statuses)('J4 refuses unfinished, unpublished or changing source status: %j', status => {
+    const io = clearedFixture();
+    io.readSourceRedTeamStatus.mockImplementation(() => {
+      if (status === 'throws') throw Error('corrupt source status');
+      return status;
+    });
+    if (status === 'changes') io.readSourceRedTeamStatus.mockReset().mockReturnValueOnce(null).mockReturnValue({ status: 'running' });
+    if (status === 'allowed value changes') io.readSourceRedTeamStatus.mockReset().mockReturnValueOnce(null).mockReturnValue({ status: 'finished' });
+    normal(io);
+  });
+  it.each([null, { status: 'finished' }, { status: 'finished', result: { status: 'ran', comment: 'posted' } }])('J4 allows finished and published source status %j', status => {
+    const io = clearedFixture(); io.readSourceRedTeamStatus.mockReturnValue(status);
+    expect(run(io).outcome).toBe('carried');
+  });
+  it('J4b outbox failure refuses before comment or publication', () => {
+    const io = clearedFixture(); io.markCarriedCheckOwed.mockImplementation(() => { throw Error('EACCES'); });
+    expect(run(io).outcome).not.toBe('carried'); expect(io.runLoop).toHaveBeenCalledOnce();
+    expect(io.postCarryComment).not.toHaveBeenCalled(); expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+    expect(io.log).toHaveBeenCalledWith(expect.stringMatching(/cleared-head carry not applied .*EACCES/));
+  });
+  it.each(['unequal', 'null', 'throws'])('J5 refuses patch-id %s', kind => {
+    const io = clearedFixture(); io.contributionPatchId = ({ sha }) => {
+      if (kind === 'throws') throw Error('git failed');
+      return kind === 'null' ? null : sha === a ? p : a;
+    }; normal(io);
+  });
+  it.each(['head moved', 'plain accept', 'newer source', 'source id changed', 'source index changed', 'review hold', 'reviews throw', 'reviews non-array', 'comments unreadable'])('J6 boundary refuses %s before any write', kind => {
+    const io = clearedFixture();
+    const changed = thread();
+    if (kind === 'plain accept') changed.push(record('IC_plain', `<!-- reviewed-sha: ${b} -->`));
+    if (kind === 'newer source') changed.push(record('IC_newer', advisory()));
+    if (kind === 'source id changed') changed[1].id = 'IC_replaced';
+    if (kind === 'source index changed') changed.unshift(record('IC_prefix', '<!-- reviewed-sha: ' + a + ' -->'));
+    io.readCarryEvidence.mockReturnValueOnce({ headSha: b, comments: thread() }).mockReturnValue({ headSha: kind === 'head moved' ? p : b,
+      comments: kind === 'comments unreadable' ? null : changed });
+    if (kind === 'review hold') io.readCarryReviews.mockReturnValue([{ state: 'CHANGES_REQUESTED', user: { login: 'human' } }]);
+    if (kind === 'reviews throw') io.readCarryReviews.mockImplementation(() => { throw Error('reviews unreadable'); });
+    if (kind === 'reviews non-array') io.readCarryReviews.mockReturnValue(undefined);
+    normal(io);
+  });
+  it('J7 refuses a mismatched dispatch head', () => { normal(clearedFixture(), { expectedHead: p }); });
+  it.each([true, false])('J8 an ambiguous post is carried only when the exact body is visible (%s)', present => {
+    const io = clearedFixture(); const comments = thread();
+    io.readCarryEvidence.mockImplementation(() => ({ headSha: b, comments: [...comments] }));
+    io.postCarryComment.mockImplementation(({ body }) => { if (present) comments.push(record('IC_post', body)); throw Error('timeout'); });
+    const out = run(io);
+    if (present) {
+      expect(out).toMatchObject({ outcome: 'carried', checkPublished: false, via: 'cleared-head' });
+      expect(io.runLoop).not.toHaveBeenCalled();
+    } else { expect(out.outcome).not.toBe('carried'); expect(io.runLoop).toHaveBeenCalledOnce(); }
+    expect(io.readCarryEvidence).toHaveBeenCalledTimes(3);
+    expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+  });
+  it.each(['throws', 'refuses'])('J9 failed publication %s stays carried with the outbox owed', kind => {
+    const io = clearedFixture(); io.publishCarriedCheck.mockImplementation(() => {
+      if (kind === 'throws') throw Error('check failed'); return { ok: false, reason: 'check refused' };
+    });
+    expect(run(io)).toMatchObject({ outcome: 'carried', checkPublished: false });
+    expect(io.markCarriedCheckOwed).toHaveBeenCalledOnce(); expect(io.runLoop).not.toHaveBeenCalled();
+    expect(io.log).toHaveBeenCalledWith(expect.stringMatching(/carried check not published/));
+  });
+  it.each(['untrusted copy', 'different body', 'unreadable recovery'])('J8 refuses an ambiguous post with %s', kind => {
+    const io = clearedFixture(); let attempted = false, body;
+    io.postCarryComment.mockImplementation(input => { attempted = true; body = input.body; throw Error('post timeout'); });
+    io.readCarryEvidence.mockImplementation(() => {
+      if (attempted && kind === 'unreadable recovery') throw Error('comments unreadable');
+      const comments = thread();
+      if (attempted) comments.push({ ...record('IC_copy', kind === 'different body' ? `${body}\nchanged` : body),
+        author: { login: kind === 'untrusted copy' ? 'stranger' : 'chalbert' } });
+      return { headSha: b, comments };
+    });
+    expect(run(io).outcome).not.toBe('carried'); expect(io.runLoop).toHaveBeenCalledOnce();
+    expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+  });
+  it.each([true, false])('J10 next tick republishes an owed carried check or skips (%s)', owed => {
+    const io = clearedFixture(); run(io);
+    const comments = [...thread(), record('IC_post', io.postCarryComment.mock.calls[0][0].body)];
+    const decisions = planRedTeamOnSkip({ repo, refusals: [{ kind: 'already-reviewed-head', prNumber: 1 }],
+      rawPrs: [{ number: 1, headRefOid: b, comments, labels: ['review:accepted'] }], now: 1000, env: {},
+      readEvidence: () => null, readStatus: () => null, readSeal: null, setting: { enabled: true }, readCarriedCheck: () => owed,
+      headNeverReviewed: () => false, readReviewRuns: () => [], lastDispatch: new Map() });
+    expect(decisions[0].action).toBe(owed ? 'publish-carried-check' : 'skip');
+    if (!owed) expect(decisions[0].why).toBe('red-team result already on head');
+  });
+  it('J11 production source status wiring uses the injected env and rejects corrupt/foreign files', () => {
+    const env = { WE_SHARED_RUNS_DIR: join(dir, 'runs') };
+    const io = createReviewJobIo({ root: dir, env, exec: () => { throw Error('unexpected exec'); }, readFile: () => '{}' });
+    const key = { repo, pr: 1, head: a };
+    expect(io.readSourceRedTeamStatus(key)).toBeNull();
+    mkdirSync(redTeamStatusDir(env), { recursive: true });
+    const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-1-${a}.json`);
+    writeFileSync(path, 'corrupt'); expect(() => io.readSourceRedTeamStatus(key)).toThrow();
+    writeFileSync(path, JSON.stringify({ ...key, head: b })); expect(() => io.readSourceRedTeamStatus(key)).toThrow(/identity/);
+    writeFileSync(path, JSON.stringify({ ...key, status: 'finished' })); expect(io.readSourceRedTeamStatus(key)).toMatchObject({ status: 'finished' });
+    expect(io.carryAcrossClearedHeadSetting()).toEqual({ value: 'off', source: 'default' });
+    const readStatus = vi.fn(() => null);
+    createReviewJobIo({ root: dir, env, readStatus }).readSourceRedTeamStatus(key);
+    expect(readStatus).toHaveBeenCalledWith({ ...key, env });
+  });
+  it.each(['empty', 'unreadable', 'oversized', 'capped'])('J11 production complete reviews wiring is bounded: %s', kind => {
+    const env = { WE_SHARED_RUNS_DIR: join(dir, 'runs') };
+    const exec = vi.fn((file, args, options) => {
+      expect(file).toBe('gh'); expect(args[1]).toMatch(/repos\/web-everything\/web-everything\/pulls\/1\/reviews\?/);
+      expect(options).toMatchObject({ cwd: dir, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
+      if (kind === 'unreadable') throw Error('unreadable');
+      return kind === 'oversized' ? ' '.repeat(1024 * 1024 + 1) : JSON.stringify(kind === 'capped' ? Array(100).fill({ state: 'APPROVED' }) : []);
+    });
+    const io = createReviewJobIo({ root: dir, env, exec, readFile: () => '{}' });
+    if (kind === 'empty') expect(io.readCarryReviews({ repo, pr: 1 })).toEqual([]);
+    else expect(() => io.readCarryReviews({ repo, pr: 1 })).toThrow();
+    expect(exec.mock.calls.length).toBe(kind === 'capped' ? 10 : 1);
   });
 });
