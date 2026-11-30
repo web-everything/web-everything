@@ -677,3 +677,34 @@ export function laneHoldVerdict(facts, settings = BUILT_IN_LANE_HOLD_SETTINGS) {
   }
   return allow('no hold signal');
 }
+
+/** Pure renewal authorization. Only an explicitly asserted current holder may extend this hold.
+ * Legacy markers without a holder use session; ownerSession and occupancy confer no renewal right.
+ * An expired marker still belongs to its holder until another acquire replaces it.
+ */
+export function leaseRenewalDecision(lease, { session, ttlMinutes, exactTtl = false, force = false, nowMs } = {}) {
+  const refuse = reason => ({ ok: false, reason });
+  if (force) return refuse('renew refuses --force; only the current holder may renew');
+  if (typeof session !== 'string' || !session.trim()) return refuse('renew requires explicit --session=<holder>');
+  if (!isPlainRecord(lease)) return refuse('renew requires an existing lease marker containing an object');
+  if (lease.reserved) return refuse('reserved leases cannot be renewed');
+  if (typeof lease.acquiredAt !== 'string' || !Number.isFinite(Date.parse(lease.acquiredAt))) {
+    return refuse('lease acquiredAt is not parseable; inspect the marker before retrying');
+  }
+  if (Object.hasOwn(lease, 'ttlMinutes') && (!Number.isFinite(lease.ttlMinutes) || lease.ttlMinutes <= 0)) {
+    return refuse('stored ttlMinutes must be a finite number greater than 0; inspect the marker before retrying');
+  }
+  const holder = Object.hasOwn(lease, 'holder') ? lease.holder : lease.session;
+  if (typeof holder !== 'string' || !holder.trim()) return refuse('lease holder/session is malformed; inspect the marker before retrying');
+  if (session !== holder) return refuse(`renew refused: current holder is ${holder}`);
+  let ttl = lease.ttlMinutes ?? DEFAULT_LEASE_TTL_MINUTES;
+  if (ttlMinutes !== undefined) {
+    const requested = typeof ttlMinutes === 'string' && ttlMinutes.trim() ? Number(ttlMinutes) : NaN;
+    if (!Number.isFinite(requested) || requested <= 0 || requested > 1440) {
+      return refuse('--ttl-minutes must be a finite number greater than 0 and at most 1440');
+    }
+    ttl = exactTtl ? requested : Math.max(DEFAULT_LEASE_TTL_MINUTES, requested);
+  }
+  if (!Number.isFinite(nowMs) || !Number.isFinite(new Date(nowMs).getTime())) return refuse('renew clock is unreadable or invalid');
+  return { ok: true, ttlMinutes: ttl, wasExpired: isLeaseStale(lease, nowMs) };
+}
