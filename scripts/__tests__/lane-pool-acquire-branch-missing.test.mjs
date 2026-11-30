@@ -135,6 +135,24 @@ describe('acquire with an unpinned integration branch', () => {
     expect(remoteCalls()).toHaveLength(1);
     untouched(before);
   });
+  it('explicit --branch=main still probes the branch before acquiring', () => {
+    const tip = git(['rev-parse', 'refs/heads/main'], origin);
+    const result = run('acquire', ['--branch=main', '--lane=1', '--wait-ms=0', '--json']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ branch: 'main', lane: 1 });
+    expect(git(['rev-parse', 'HEAD'], lanes[0])).toBe(tip);
+    expect(remoteCalls()).toHaveLength(1);
+    expect(remoteCalls()[0].args.at(-1)).toBe('refs/heads/main');
+  }, 30000);
+  it('explicit --branch=main probe failure refuses before any lane is touched', () => {
+    gitShim("if (args.includes('ls-remote')) process.exit(128);");
+    const before = snapshot(), result = acquire(['--branch=main'], { reap: true });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain('could not check origin for main (ls-remote failed); nothing was touched, retry');
+    expect(remoteCalls()).toHaveLength(1);
+    expect(remoteCalls()[0].args.at(-1)).toBe('refs/heads/main');
+    untouched(before);
+  });
   it('expect-holder mismatch keeps precedence and never probes origin', () => {
     const before = snapshot(), result = acquire(['--lane=2', '--expect-holder=wrong']);
     expect(result.status, result.stderr).toBe(1);
@@ -158,7 +176,8 @@ describe('acquire with an unpinned integration branch', () => {
   it('no --branch still acquires with no extra branch ls-remote', () => {
     const result = run('acquire', ['--lane=1', '--wait-ms=0', '--json']);
     expect(result.status, result.stderr).toBe(0);
-    expect(remoteCalls().filter(c => c.args.some(a => a.startsWith('refs/heads/')))).toEqual([]);
+    expect(JSON.parse(result.stdout)).toMatchObject({ branch: 'main', lane: 1 });
+    expect(remoteCalls()).toEqual([]);
   }, 30000);
 });
 

@@ -48,7 +48,9 @@ function runPool(args, extraEnv = {}) {
   return { code: r.status ?? 1, out: String(r.stdout || ''), err: String(r.stderr || '') };
 }
 
-const REPO = () => [`--origin=${originDir}`, `--reference=${referenceDir}`, '--name=growacq', '--branch=main', '--no-install'];
+// Exercise ordinary acquire on the fixture's default main branch. Explicit --branch has its own
+// preflight before the scan/growth paths tested here (lane-pool-acquire-branch-missing.test.mjs).
+const REPO = () => [`--origin=${originDir}`, `--reference=${referenceDir}`, '--name=growacq', '--no-install'];
 
 function listLanes(args = []) {
   const r = runPool(['list', '--json', ...REPO(), ...args]);

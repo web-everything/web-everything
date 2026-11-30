@@ -34,7 +34,9 @@ function git(args, cwd) {
 
 let base, originDir, referenceDir, poolRoot, shimDir, traceLog;
 
-const REPO = () => [`--origin=${originDir}`, `--reference=${referenceDir}`, '--name=acqcache', '--branch=main', '--no-install', '--no-reap'];
+// Measure ordinary default-branch acquire; explicit --branch adds a separate live preflight,
+// covered by lane-pool-acquire-branch-missing.test.mjs rather than this shared-scan budget.
+const REPO = () => [`--origin=${originDir}`, `--reference=${referenceDir}`, '--name=acqcache', '--no-install', '--no-reap'];
 const pool = () => join(poolRoot, 'acqcache');
 const lanePath = (n) => join(pool(), `lane-${n}`);
 // Measure the shared scan alone; recovery intentionally performs additional preservation probes.
@@ -177,5 +179,6 @@ describe('#3383 acquire auto-pick shares the single-flight scan under concurrenc
     // #3383 — growth left ON here on purpose: a scan that merely ran out of time is not a full pool (all 8
     // lanes are free), so acquire must never clone new lanes because the scan was slow.
     expect(r.err).not.toMatch(/growing by up to|grew pool/);
+    expect(trace().filter(c => c.args.includes('ls-remote'))).toEqual([]);
   }, 30_000);
 });

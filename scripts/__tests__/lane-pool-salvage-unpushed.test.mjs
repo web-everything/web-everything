@@ -92,7 +92,9 @@ process.stdout.write(process.env.TEST_CWDS || '');`, { mode: 0o755 });
     VITEST: 'true', WE_TEST_HOST_LOAD1: '0', WE_TEST_HOST_MEMORY_MB: '999999',
     WE_HOST_CAPACITY_SIGNAL: 'load', WE_LANE_SALVAGE_QUIET_MIN: '0', PATH: bin + ':' + process.env.PATH, LANE_POOL_ROOT: pool,
     TEST_GIT_LOG: join(root, 'git-log'), LANE_POOL_AUTO_RECOVER: '0', LANE_POOL_NO_RECOVER: '1' };
-  common = [`--origin=${origin}`, `--reference=${primary}`, '--name=salvage-test', '--branch=main', '--no-install'];
+  // Keep the R903 acquire assertions on the ordinary default-main path. Explicit --branch now
+  // requests a live preflight, covered separately in lane-pool-acquire-branch-missing.test.mjs.
+  common = [`--origin=${origin}`, `--reference=${primary}`, '--name=salvage-test', '--no-install'];
   const provision = run('provision', ['--count=2']);
   expect(provision.status, provision.stderr).toBe(0);
   lane = join(pool, 'salvage-test', 'lane-1');
@@ -278,6 +280,7 @@ describe('lane-pool salvage-unpushed', () => {
   it('acquire never lists or verification-fetches the canonical origin (R903 tick bound)', () => {
     const result = run('acquire', ['--no-reap', '--no-free-list', '--no-cache', '--json']);
     expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).branch).toBe('main');
     const log = events();
     expect(log.some(e => e.args.includes('ls-remote'))).toBe(false);
     expect(log.some(e => e.args.some(arg => String(arg).includes(':refs/release-verify/')))).toBe(false);
@@ -293,6 +296,7 @@ describe('lane-pool salvage-unpushed', () => {
     const result = run('acquire', ['--no-reap', '--no-free-list', '--no-cache', '--json']);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).lane).toBe(1);
+    expect(JSON.parse(result.stdout).branch).toBe('main');
     expect(git(['rev-parse', 'HEAD'], lane)).toBe(advanced);
     const log = events();
     // The ordinary fetch fills the objects and refreshes the tracking refs the pre-reset check reads: no `ls-remote`.
