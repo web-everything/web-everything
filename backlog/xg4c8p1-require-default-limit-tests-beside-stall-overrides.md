@@ -1,7 +1,7 @@
 ---
 kind: task
 status: open
-scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/conveyor/__tests__/"]
+scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/conveyor/pr-stall-sweep.mjs", "we:scripts/conveyor/__tests__/"]
 dateOpened: "2026-11-30"
 tags: [testing, prevention]
 ---
