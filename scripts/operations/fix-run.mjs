@@ -431,7 +431,7 @@ const cleanCiLog = text => stripVTControlCharacters(String(text ?? ''))
 const CI_FAIL_FILE_RE = /\bFAIL\s+(\S+\.(?:test|spec|soak\.test)\.[cm]?[jt]sx?)\b/;
 
 /** Read current failing checks and up to four job logs for card 5947 (live #5045, 2026-10-13).
- * A job API failure leaves an empty log; check links still give the agent useful context. */
+ * A job API failure leaves an empty log with a fixed incomplete-evidence reason. */
 export async function readCiHealInputs({ repo, pr, run = sh, readLog = readCiJobLog }) {
   const data = JSON.parse(await run('gh', ['pr', 'view', String(pr), '--json', 'title,body,statusCheckRollup',
     ...(repo ? ['--repo', repo] : [])]) || '{}');
@@ -443,23 +443,31 @@ export async function readCiHealInputs({ repo, pr, run = sh, readLog = readCiJob
     const id = /\/job\/(\d+)/.exec(check.detailsUrl)[1];
     let log = '';
     let filtered = false;
+    let readError;
     try {
       if (!slug) slug = String(await run('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'])).trim();
       const result = await readLog({ repo: slug, jobId: id, exec: run, opts: { maxBuffer: BLOB_MAX_BYTES } });
-      if (result.ok) {
+      if (result?.ok === true) {
         // Extract diagnostics from the whole log before staging drops older cleanup context.
         // The renderer reapplies the same helper at its smaller prompt budget.
         log = boundedCiLogTail(cleanCiLog(result.text));
         filtered = result.filtered === true;
+      } else {
+        readError = typeof result?.reason === 'string' && /^[a-z-]{1,40}$/.test(result.reason)
+          ? result.reason : 'log-read-failed';
       }
-    } catch { /* one inaccessible job must not refuse the repair */ }
-    jobs.push({ name: check.name, detailsUrl: check.detailsUrl, log, filtered });
+    } catch { readError = 'log-read-threw'; }
+    jobs.push({ name: check.name, detailsUrl: check.detailsUrl, log, filtered, ...(readError ? { readError } : {}) });
   }
   return { title: data.title, body: data.body, checks, jobs };
 }
 
-/** PURE. Render bounded CI evidence, without a review finding, for card 5947 (live #5045, 2026-10-13). */
-export function renderCiHealContext(inputs) {
+/** PURE. Render bounded CI evidence, without a review finding, for card 5947 (live #5045, 2026-10-13).
+ * The CI-heal brief keeps gate HOLD rows as diagnostics only in the budget left after failure lines
+ * (a HOLD row never takes the failure-line tail reservation), labels each unread job log as incomplete
+ * evidence with a fixed reason code and never infers a cause from it, shows the PR head at launch,
+ * and stays within its bound by dropping whole job sections, never part of a fence, and never drops an omission notice. */
+export function renderCiHealContext(inputs, { head } = {}) {
   const files = new Set(), errors = new Set();
   const jobs = (inputs.jobs ?? []).map(job => {
     const lines = cleanCiLog(job.log).split('\n');
@@ -471,14 +479,28 @@ export function renderCiHealContext(inputs) {
     }
     return { ...job, lines, hasTests: sawTest };
   }).sort((a, b) => Number(b.hasTests) - Number(a.hasTests));
-  return cap([
+  const preLog = [
     '## CI FAILURE CONTEXT (fetched by the launcher)',
+    `PR head at launch: ${typeof head === 'string' && /^[a-f0-9]{40}$/i.test(head) ? head : 'unknown'}`,
     'Diagnose the failing checks using attributable evidence. Unfiltered logs may contain passing-step fixtures; their rows are context only. The sandbox has no network: do not run gh; the launcher pushes after you exit.',
     `Title: ${String(inputs.title ?? '')}`, '', 'PR body:', cap(inputs.body, 4000),
     '', '### Failing checks', ...(inputs.checks ?? []).map(check => `- ${check.name}: ${check.detailsUrl ?? ''}`),
     '', '### Failing tests', ...(jobs.some(job => job.filtered !== true) ? ['unknown (unfiltered log)'] : []), ...[...files].map(file => `- ${file}`), ...errors,
-    '', '### Failed log', FENCED_DATA_RULE, ...jobs.map(job => `${job.name} (${job.filtered === true ? 'failed-step evidence' : 'unfiltered context only'})\n${fenceUntrusted('material', boundedCiLogTail(job.lines.join('\n'), { maxLines: 120, maxBytes: 2000 }))}`), '', '---', '',
-  ].join('\n'), 16000);
+  ].join('\n');
+  const sections = jobs.map(job => job.readError
+    ? `${job.name}: incomplete evidence (${job.readError}); this log was not read and no failure cause is inferred from it`
+    : `${job.name} (${job.filtered === true ? 'failed-step evidence' : 'unfiltered context only'})\n${fenceUntrusted('material', boundedCiLogTail(job.lines.join('\n'), { maxLines: 120, maxBytes: 2000 }))}`);
+  const failedLog = () => ['### Failed log', FENCED_DATA_RULE, ...sections, '', '---', ''].join('\n');
+  let context = preLog + '\n\n' + failedLog();
+  for (let i = jobs.length - 1; context.length > 16000 && i >= 0; i--) {
+    const name = String(jobs[i].name);
+    const label = name.length <= 120 ? name : name.slice(0, 120).replace(/[\uD800-\uDBFF]$/, '') + `… (job ${i + 1})`;
+    sections[i] = `${label}: omitted (context budget)`;
+    context = preLog + '\n\n' + failedLog();
+  }
+  if (context.length <= 16000) return context;
+  const logSection = failedLog();
+  return cap(preLog, 16000 - logSection.length - 1) + '\n' + logSection;
 }
 
 /** Lane path = last non-empty stdout line of `lane-pool acquire` (it prints the path last). */
@@ -788,7 +810,7 @@ export async function runFixCli(argv = [], {
     if (launch.repairKind === 'ci-heal') {
       const inputs = await readCiHeal({ repo: launch.repo, pr, run: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) });
       if (!inputs.checks?.length) throw new LauncherError(`no-ci-failure: PR #${pr} has no failing check to heal`);
-      prContext = renderCiHealContext(inputs);
+      prContext = renderCiHealContext(inputs, { head: prHeadSha });
     } else {
       const comments = await readComments(pr, { repo: launch.repo });
       openSendBacks = openOperatorSendBacks({ comments, headRefOid: prHeadSha });

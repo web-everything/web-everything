@@ -138,6 +138,8 @@ what a read of the PR shows: `landed` (this attempt's verdict comment and the ta
 present), `not-landed` (complete reads show no comment from this attempt), or `unknown` with a reason.
 It only reads: it never writes a run record, a label or a comment, and its verdict is evidence, not a settlement.
 
+An accept that the label home refuses before any CLI write, because a same-head red-team send-back stands or its evidence is unreadable, is recorded `failed`, never UNKNOWN; the sink trusts only the CLI's structured refusal (boolean `refused: true`, the exact reason, `to` accepted), never the text, because the same text can follow a posted comment.
+
 The operation reads the PR, judges the diff, reduces to a verdict, and then **suspends** for the decision.
 On `review:human` it also attempts the automatic advisory note described below; a VM write halt needs the
 recovery above before continuing. Present its `verdict` (the findings and the reduced verdict), its `findings.read` (the escalation

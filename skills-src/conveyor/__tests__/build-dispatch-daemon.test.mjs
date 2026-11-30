@@ -1253,7 +1253,9 @@ describe('cliRetryInfraBlocked — bounds the child so a slow retry can never st
 
   it('a retry well under the bound completes normally and is unaffected', () => {
     const exec = fakeExecRespectingTimeout(10);
-    const result = cliRetryInfraBlocked({ readEntries: () => [{ num: '7', groupMembers: [] }], exec, env: {}, home: '/x', timeoutMs: 50 });
+    // Frozen `now`: the child gets the whole 50ms, so a host stall before it spawns cannot eat the budget
+    // and time out this 10ms child (main red @ 59a2333da).
+    const result = cliRetryInfraBlocked({ now: () => 0, readEntries: () => [{ num: '7', groupMembers: [] }], exec, env: {}, home: '/x', timeoutMs: 50 });
     expect(result).toEqual({ retried: [], resumed: [], surfaced: [], waiting: [], failed: [], rearmed: [] });
     expect(result.timedOut).toBeUndefined();
   });
