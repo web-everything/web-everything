@@ -7,7 +7,7 @@ import { fileURLToPath, URL as NodeURL } from 'node:url';
 import { readPlatformPreferences } from './policy-cascade.mjs';
 import { readAuditSettings, resolveAuditRecordPath } from '../operations/codex-audit-io.mjs';
 import { readStore, storePath, validateEntry, withdrawnRevocations } from '../operations/ruled-weakened-store.mjs';
-import { jsonLines, canonicalAuditEvidence, mergeRuledWeakened } from '../operations/prototype-load.mjs';
+import { jsonLines, canonicalAuditEvidence, mergeRuledWeakened, safeRegistrationRef } from '../operations/prototype-load.mjs';
 import { QUESTION_HASH, findAudit, isAcceptedQuestionHash, resolvePriorQuestionHashes } from '../operations/codex-audit.mjs';
 
 const fullSha = value => typeof value === 'string' && /^[a-f0-9]{40}(?![\s\S])/i.test(value);
@@ -87,11 +87,14 @@ export function auditEvidenceFor(sha, { auditRecords = [], waivers = [], auditEr
 }
 
 // A present settings value of the wrong shape may hide a shadowing waiver: it is damage, never an empty layer.
+// So is an entry whose ref, SHA or ruling cannot be read exactly: it cannot say which lower waiver it shadows.
 const isSection = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const identifiable = entry => isSection(entry) && safeRegistrationRef(entry.ref) && fullSha(entry.sha)
+  && typeof entry.ruling === 'string' && /^[\x21-\x7e]+(?![\s\S])/.test(entry.ruling);
 function waiverList(section) {
   if (!isSection(section)) throw new TypeError('waiver settings section is not an object');
-  const list = section.ruledWeakened ?? [];
-  if (!Array.isArray(list)) throw new TypeError('ruledWeakened is not an array');
+  const list = section.ruledWeakened === undefined ? [] : section.ruledWeakened;
+  if (!Array.isArray(list) || !list.every(identifiable)) throw new TypeError('ruledWeakened is not a list of identifiable entries');
   return list;
 }
 
@@ -125,14 +128,14 @@ export function loadAuditEvidence({ env = process.env, fs = { readFileSync }, cw
         if (error?.code !== 'ENOENT') throw error;
       }
       const toolList = waiverList(toolSettings);
-      // `??` would also excuse a null layer; only an unset one is absent.
+      // Only an unset layer is absent; a null one is damage.
       const platformList = waiverList(platform.prefs.prototypeLoad === undefined ? {} : platform.prefs.prototypeLoad);
       const merged = mergeRuledWeakened(platformList, toolList, console.warn);
       // Keep the loader's tool > platform > store precedence for the same ref/SHA/ruling. Shadowing uses
       // EVERY higher-priority entry as written, including ones the merge drops as malformed, so an invalid or
       // revoked one shadows the lower layer instead of unlocking it.
       const key = entry => JSON.stringify([entry.ref, String(entry.sha).toLowerCase(), entry.ruling]);
-      const seen = new Set([...toolList, ...platformList].filter(isSection).map(key));
+      const seen = new Set([...toolList, ...platformList].map(key));
       waivers = merged.filter(entry => (!Object.hasOwn(entry, 'at') || validTime(entry.at, now)) && !revoked(entry));
       if (!store.error) waivers = [...waivers, ...store.entries.filter(entry => validTime(entry.at, now) && !revoked(entry) && !seen.has(key(entry)))];
     }

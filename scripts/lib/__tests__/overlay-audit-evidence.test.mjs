@@ -321,7 +321,7 @@ const loadLayers = ({ toolDoc = {}, prefs = {} }) => {
 };
 
 test('control: absent or empty settings layers leave the store waiver usable', () => {
-  for (const layers of [{}, { toolDoc: { ruledWeakened: null } }, { toolDoc: { ruledWeakened: [] } },
+  for (const layers of [{}, { toolDoc: { ruledWeakened: [] } },
     { prefs: { prototypeLoad: { ruledWeakened: [] } } }, { prefs: { prototypeLoad: {} } }]) {
     assert.equal(loadLayers(layers).result.kind, 'waiver', JSON.stringify(layers));
   }
@@ -354,4 +354,28 @@ for (const [name, patch] of [
     const { result } = loadLayers({ prefs: { prototypeLoad: { ruledWeakened: [{ ...waiver, ...patch }] } } });
     assert.equal(result.ok, false);
   });
+}
+
+// An entry whose ref, SHA or ruling cannot be read exactly cannot say which lower waiver it shadows.
+for (const layer of ['tool', 'platform']) {
+  for (const [name, list] of [
+    ['null list', null],
+    ['null item', [null]],
+    ['string item', [JSON.stringify(waiver)]],
+    ['nested array item', [[waiver]]],
+    ['no ref or sha', [{ ruling: waiver.ruling, findings: ['x'] }]],
+    ['no sha', [{ ...waiver, sha: undefined }]],
+    ['padded sha', [{ ...waiver, sha: `${sha} ` }]],
+    ['padded ref', [{ ...waiver, ref: `${ref} ` }]],
+    ['invisible character in ref', [{ ...waiver, ref: `${ref}​` }]],
+    ['padded ruling', [{ ...waiver, ruling: `${waiver.ruling} ` }]],
+    ['no ruling', [{ ...waiver, ruling: undefined }]],
+  ]) {
+    test(`an unidentifiable ${layer} entry cannot unlock a lower-priority waiver: ${name}`, () => {
+      const { evidence, result } = loadLayers(layer === 'tool' ? { toolDoc: { ruledWeakened: list } }
+        : { prefs: { prototypeLoad: { ruledWeakened: list } } });
+      assert.equal(result.kind, 'damaged');
+      assert.deepEqual(evidence.waivers, []);
+    });
+  }
 }
