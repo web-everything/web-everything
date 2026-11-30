@@ -15,6 +15,7 @@ export const SHARED_SMOKE_MARKER_READERS = Object.freeze({
   mentionOnly: Object.freeze([
     'scripts/conveyor/__tests__/health-watch-jobs.test.mjs',
     'scripts/lib/__tests__/daemon-deps-job.test.mjs',
+    'scripts/lib/__tests__/store-no-vite.test.mjs',
     'scripts/operations/__tests__/needs-you-feed.test.mjs',
     'scripts/lib/shared-smoke-identity.mjs',
     'scripts/lib/__tests__/shared-smoke-identity.test.mjs',
