@@ -659,6 +659,13 @@ no policy-clear. Unknown evidence stays skipped for operator inspection. The **u
 head move — fresh full review** replay covers the planner and effects boundary; **plain recovery
 dispatch spawns an ordinary job and runs its full loop plus red team** proves accepted labels do not
 require a dispatcher bypass option.
+An accepted head move covered by an active, proven human-clearance receipt carries the source
+head's direct, completed zero-finding “no break found” advisory when the contribution patch-id
+is identical. The verdict-carry envelope contains no gate markers or `reviewed-sha`; the real
+acceptance reader must prove it leaves no later verdict or hold. Revalidate the live evidence
+under the writer lock before effects, then record the outbox, post, publish the carried check
+and sync labels. Unproven evidence or a failed carry keeps today's full-review/guard path;
+persisted posts recover through carried-check retry, and failed label sync retries per cooldown.
 Full-review recovery requires readable formal reviews independently of acceptance comments.
 It applies `laterReviewHold` without a timestamp floor; an unreadable channel or formal
 hold stays skipped for operator inspection. The same replay pins both refusals with

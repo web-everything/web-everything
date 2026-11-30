@@ -1,7 +1,7 @@
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, mkdirSync } from 'node:fs';
 import { assertReviewRunEvidence, readNamedCandidates } from './review-run-index.mjs';
 import { listRunIds, readRun, sharedRunsDir } from '../operations/run-store.mjs';
 import { assertRunRecord, isValidRunId } from '../operations/run-record.mjs';
@@ -16,8 +16,11 @@ import { writeJsonAtomic } from './atomic-json-file.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
-  readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
-import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision } from './red-team-gate.mjs';
+  readCarriedCheckUnpublished, createCarriedCheckPublisher, markCarriedCheckUnpublished } from './drain-red-team-evidence.mjs';
+import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision,
+  isPublishableRedTeamResult, redTeamResultId, gateOutcomesForHead } from './red-team-gate.mjs';
+import { buildVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
+import { contributionPatchId } from './rebase-verdict-carry.mjs';
 import { redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -33,7 +36,9 @@ import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat } fro
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { isLaterVerdictBody, latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
 import { restampRecord, strandedNumberingRecords } from './numbering-carry.mjs';
-import { parseClearedHumanProse } from './review-escalation.mjs';
+import { parseClearedHumanProse, parseReviewedShaMarker, parseReviewedDiff, parseLatestHumanClearedSha,
+  latestHumanClearanceComment, latestHumanClearanceSourceId, headEverHumanCleared } from './review-escalation.mjs';
+import { isHumanOperatorComment } from './operator-identity.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
 import { syncRedTeamStatusLabels } from './red-team-status-labels.mjs';
 import { RED_TEAM_STATUS_LABELS } from './red-team-status-label-meta.mjs';
@@ -521,6 +526,55 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
   return null;
 }
 
+const redTeamCarryKey = (repo, pr, head) => `${repo}#${pr}@${head}#red-team-carry`;
+const redTeamCarryLabelsKey = (repo, pr, head) => `${repo}#${pr}@${head}#red-team-carry-labels`;
+
+/** A receipt proves the move; the shared clearance and acceptance readers still own its authority. */
+function humanClearanceRedTeamCarry({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus }) {
+  try {
+    const { comments, reviews, labels } = rawPr;
+    if (parseLatestHumanClearedSha(comments) !== head || !latestHumanClearanceSourceId(comments)
+      || labels.some(l => (typeof l === 'string' ? l : l?.name) === 'red-team:pending')) return null;
+    for (let i = comments.length - 1; i >= 0; i--) {
+      const c = comments[i], text = c?.body;
+      if (!isTrustedMarkerAuthor(c) || isHumanOperatorComment(c) || parseReviewedShaMarker(text) !== head) continue;
+      const receipts = [...text.matchAll(/<!--\s*human-clearance-carried:[^>]*-->/g)];
+      const receipt = receipts.length === 1
+        ? /^<!-- human-clearance-carried: from=([0-9a-f]{40}) to=([0-9a-f]{40}) diff=([0-9a-f]{64}) -->$/.exec(receipts[0][0]) : null;
+      if (!receipt || receipt[2] !== head || receipt[1] === head || receipt[3] !== parseReviewedDiff([c])
+        || latestHumanClearanceComment(comments.slice(0, i + 1)) !== c) continue;
+      const from = receipt[1];
+      if (comments.slice(i + 1).some(later => isTrustedMarkerAuthor(later)
+        && [...later.body.matchAll(/<!--\s*reviewed-sha:\s*([0-9a-f]{40})\s*-->/gi)].some(m => m[1].toLowerCase() !== head))
+        || !headEverHumanCleared(comments, from)) return null;
+      const source = redTeamResultCommentForHead(comments, pr, from);
+      if (!source || source.carriedFrom !== undefined || source.comment.id == null
+        || !source.parsed.completedReview || source.parsed.policyClear || source.parsed.findings.length
+        || !isPublishableRedTeamResult(source.parsed)
+        || [...gateOutcomesForHead(comments, pr, from)].some(outcome => outcome !== 'no-send-back')) return null;
+      // Bound copied input; oversized/unknown prose takes the ordinary full review, never a partial carry.
+      if (source.comment.body.length > 16_384 || source.comment.body.split('\n').length !== 6
+        || /reviewed-sha|we:red-team-gate/.test(source.comment.body)) return null;
+      const patchId = patchIdOf({ sha: from });
+      if (!/^[0-9a-f]{40}$/.test(patchId ?? '') || patchIdOf({ sha: head }) !== patchId) return null;
+      const advisory = source.comment.body.replace(redTeamMarker(pr, from), redTeamMarker(pr, head));
+      if (!isPublishableRedTeamResult(parseRedTeamComment(advisory))) return null;
+      const body = `${buildVerdictCarriedMarker({ fromSha: from, toSha: head, patchId })}\nReview verdict carried across an identical contribution.\n${advisory}`;
+      const author = typeof postingAuthor === 'function' ? postingAuthor() : postingAuthor;
+      if (!author?.login || !isTrustedMarkerAuthor({ author })) return null;
+      const acceptance = latestAcceptRecord([...comments, { body, author }], reviews);
+      if (!acceptance || acceptance.laterVerdict || acceptance.laterBodyDerivedHold) return null;
+      for (const sha of [from, head]) {
+        if (storedSealRefusal({ repo, pr, head: sha, env, readSeal, readStatus })) return null;
+      }
+      return { action: 'carry-red-team', from, patchId, body, sourceResultId: redTeamResultId(source.parsed),
+        sourceCommentId: source.comment.id, sourceBodyHash: createHash('sha256').update(source.comment.body).digest('hex'),
+        why: 'head move proven by human-clearance carry' };
+    }
+  } catch { /* An unreadable carry proof always keeps the guarded full-review decision. */ }
+  return null;
+}
+
 /**
  * PURE: readers are injected; each refusal produces one decision, including unreadable evidence.
  *
@@ -532,7 +586,8 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
 export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, readStatus, now, env = process.env,
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
-  headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false }) {
+  headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false,
+  patchIdOf = () => null, postingAuthor = null }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
     const rawPr = (rawPrs ?? []).find(p => Number(p?.number) === pr);
@@ -743,7 +798,15 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         if (laterReviewHold(reviews)) return skip('formal review hold prevents full review; inspect formal reviews');
         return dispatchDecision({ action: 'review', why });
       };
-      if (needsReview) return fullReviewDecision('unprovable head move needs a full review');
+      if (needsReview) {
+        const ordinary = fullReviewDecision('unprovable head move needs a full review');
+        if (lastDispatch.get(redTeamCarryKey(repo, pr, head))?.postOutcomeUnknown) {
+          return skip('red-team carry post outcome unreadable; inspect the PR thread');
+        }
+        if (ordinary.action !== 'review' || lastDispatch.has(redTeamCarryKey(repo, pr, head))) return ordinary;
+        const carry = humanClearanceRedTeamCarry({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus });
+        return carry ? dispatchDecision(carry) : ordinary;
+      }
       if (verdict === VERDICTS.NEEDS_HUMAN && storedHead === head) {
         let ruled = false;
         try {
@@ -915,6 +978,23 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     : readBacklogOnlyNetFiles(key),
   exec = execFileSync, cwd = process.cwd(), mainRef = 'origin/main',
   proveMove = move => proveCardOnlyHeadMove({ ...move, exec, cwd, mainRef }),
+  patchIdOf = ({ sha }) => contributionPatchId({ sha, base: mainRef,
+    exec: (file, args, options) => exec(file, args, { ...options, cwd, timeout: 60_000 }) }),
+  postingAuthor = () => {
+    const out = JSON.parse(runGhSync(['api', 'graphql', '-f', 'query={viewer{login}}'],
+      { env, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024 }));
+    if (out.errors || !out.data?.viewer?.login) throw Error('posting identity unreadable; ordinary review required');
+    return { login: out.data.viewer.login };
+  },
+  probe = recoveryProbe(),
+  withCarryLock = ({ repo, pr, head }, fn) => {
+    const dir = redTeamStatusDir(env);
+    mkdirSync(dir, { recursive: true });
+    return withRedTeamStatusClaim(join(dir, `${encodeURIComponent(repo)}-${Number(pr)}-${head}.json`), fn);
+  },
+  markCarriedCheck = key => markCarriedCheckUnpublished({ ...key, env }),
+  postCarryComment = ({ pr, body }) => runGhSync(['pr', 'comment', String(pr), `--repo=${repo}`, '--body-file', '-'],
+    { input: body, env, timeout: 60_000, maxBuffer: 1024 * 1024 }),
   readWitness = readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
     ? key => readRecoveryWitness({ ...key, env }) : null,
   headNeverReviewed = key => headNeverReviewedFromRuns({ ...key, env }),
@@ -981,6 +1061,19 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     const reviewsByPr = new Map();
     const planningPrs = (rawPrs ?? []).map(rawPr => {
       const pr = Number(rawPr?.number), head = rawPr?.headRefOid;
+      const failedKey = redTeamCarryKey(repo, pr, head), pending = history.get(failedKey);
+      if (pending?.postOutcomeUnknown) {
+        // Resolve an ambiguous POST against a NEW complete read, never the daemon's pre-post snapshot.
+        try {
+          const comments = readComments({ repo, pr });
+          if (!Array.isArray(comments) || comments.some(c => typeof c?.body !== 'string')) throw Error('thread unreadable');
+          if (!dryRun) {
+            if (comments.some(c => c.body === pending.body && isTrustedMarkerAuthor(c))) history.delete(failedKey);
+            else history.set(failedKey, at);
+          }
+          rawPr = { ...rawPr, comments };
+        } catch { return { ...rawPr, comments: null }; }
+      }
       if (!resolved.enabled || Array.isArray(rawPr?.reviews) || !isRealHead(head)
         || !refusals.some(r => r?.kind === 'already-reviewed-head' && Number(r.prNumber) === pr
           && (r.headSha == null || r.headSha === head))
@@ -1000,8 +1093,8 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     });
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
-      now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
-      recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
+      now: at, setting: resolved, lastDispatch: history, proveMove, patchIdOf, postingAuthor, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
+      recoveryOptions: { now: at, probe, deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
       try {
@@ -1018,7 +1111,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       delete row.settle;
       escalateRow(row);
     };
-    const freshSettlement = row => {
+    const freshSettlement = (row, { carriedBody = null } = {}) => {
       const live = provider.readPrState(repo, row.prNumber);
       const comments = readComments({ repo, pr: row.prNumber });
       const reviews = readCompleteReviews ? readCompleteReviews({ repo, pr: row.prNumber })
@@ -1039,22 +1132,66 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
         || !acceptance && comments.some(comment => isLaterVerdictBody(comment.body))) {
         throw Error('evidence changed before settlement');
       }
-      const rawPr = { ...live, number: row.prNumber, comments, reviews };
+      // After posting, replan the same proof without our own known envelope. Any other new comment still participates.
+      if (carriedBody && !comments.some(c => c.body === carriedBody && isTrustedMarkerAuthor(c))) {
+        throw Error('carried comment missing before publication');
+      }
+      const rawPr = { ...live, number: row.prNumber,
+        comments: carriedBody ? comments.filter(c => !(c.body === carriedBody && isTrustedMarkerAuthor(c))) : comments, reviews };
       const refusal = refusals.find(r => r.kind === 'already-reviewed-head' && Number(r.prNumber) === row.prNumber);
       const [fresh] = planRedTeamOnSkip({ ...planningOptions, refusals: refusal ? [refusal] : [],
         rawPrs: [rawPr], now: now() });
       if (fresh?.why === 'review-unfinished' && fresh.escalate) {
+        if (row.action === 'carry-red-team') throw Error('evidence changed before red-team carry');
         holdUnfinishedReview(row);
         return null;
       }
-      if (fresh?.action !== row.action || fresh.settle !== row.settle || fresh.head !== row.head) {
+      if (fresh?.action !== row.action || fresh.settle !== row.settle || fresh.head !== row.head
+        || row.action === 'carry-red-team' && ['from', 'patchId', 'sourceResultId', 'sourceCommentId', 'sourceBodyHash', 'body']
+          .some(key => fresh[key] !== row[key])) {
         throw Error('evidence changed before settlement');
       }
       return rawPr;
     };
+    const syncCarryLabels = row => {
+      const key = redTeamCarryLabelsKey(repo, row.prNumber, row.head);
+      // Result-on-head and carried-check recovery do not otherwise retry a failed label write.
+      history.set(key, at);
+      const live = provider.readPrState(repo, row.prNumber), comments = readComments({ repo, pr: row.prNumber });
+      const reviews = readCompleteReviews ? readCompleteReviews({ repo, pr: row.prNumber })
+        : readCompletePrReviews({ repo, pr: row.prNumber, env });
+      if (live?.headRefOid !== row.head || !Array.isArray(live.labels) || !Array.isArray(comments) || !Array.isArray(reviews)
+        || !redTeamResultCommentForHead(comments, row.prNumber, row.head)?.carriedFrom) throw Error('carry label evidence changed; retry after cooldown');
+      const acceptance = latestAcceptRecord(comments, reviews);
+      const refusal = publishableClearGuard({ labels: live.labels, comments, reviews, acceptance, settlesPending: true });
+      if (!acceptance || acceptance.laterVerdict || acceptance.laterBodyDerivedHold || laterReviewHold(reviews) || refusal) {
+        throw Error(refusal ?? 'carry label acceptance changed; operator must inspect the thread');
+      }
+      const result = redTeamResultCommentForHead(comments, row.prNumber, row.head);
+      for (const head of [result.carriedFrom, row.head]) {
+        const sealRefusal = storedSealRefusal({ repo, pr: row.prNumber, head, env, readSeal, readStatus });
+        if (sealRefusal) throw Error(sealRefusal);
+      }
+      const proof = humanClearanceRedTeamCarry({ repo, pr: row.prNumber, head: row.head,
+        rawPr: { ...live, comments: comments.filter((_, i) => i !== result.commentIndex), reviews },
+        patchIdOf, postingAuthor, env, readSeal, readStatus });
+      if (!proof || proof.body !== comments[result.commentIndex].body) throw Error('carry label proof changed; operator must inspect the thread');
+      const out = syncLabels({ repo, pr: row.prNumber, head: row.head, env, log: note });
+      if (out?.skipped || out?.error || out?.ok === false) throw Error(`carry labels not settled: ${out.skipped ?? out.error ?? out.reason ?? 'unknown error'}`);
+      history.delete(key);
+    };
     const publicationAttempts = new Set();
     for (const row of rows) {
       if (row.settleError) note(`review-daemon: ${repo}#${row.prNumber} ${row.settleError}`);
+      const labelRetry = history.get(redTeamCarryLabelsKey(repo, row.prNumber, row.head));
+      if (!dryRun && labelRetry != null && at - labelRetry >= resolved.retryCooldownMin * 60_000) {
+        try { withCarryLock({ repo, pr: row.prNumber, head: row.head }, () => syncCarryLabels(row)); }
+        catch (error) {
+          history.set(redTeamCarryLabelsKey(repo, row.prNumber, row.head), at);
+          row.labelSyncError = safeErrorText(error);
+          note(`review-daemon: ${repo}#${row.prNumber} red-team carry label sync failed: ${row.labelSyncError}`);
+        }
+      }
       if (row.action === 'publish-result' && !dryRun) {
         const identity = `${row.prNumber}@${row.head}`;
         if (!publicationAttempts.has(identity)) {
@@ -1130,6 +1267,61 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
             row.escalationContext = `carried check not published: ${safeErrorText(out?.reason ?? 'unknown error')}`;
             escalateRow(row);
           }
+        }
+      }
+      if (row.action === 'carry-red-team') {
+        if (dryRun) row.why = 'dry run (red-team carry)';
+        else {
+          const key = { repo, pr: row.prNumber, head: row.head };
+          try {
+            withCarryLock(key, () => {
+              const refresh = () => {
+                try { if (freshSettlement(row)) return true; }
+                catch { /* A changed snapshot is replanned next tick, not recorded as a failed carry. */ }
+                row.action = 'skip'; row.why = 'evidence changed before red-team carry';
+                return false;
+              };
+              if (!refresh()) return;
+              for (const head of [row.from, row.head]) {
+                const refusal = storedSealRefusal({ repo, pr: row.prNumber, head, env, readSeal, readStatus });
+                if (refusal) throw Error(refusal);
+              }
+              markCarriedCheck(key);
+              if (!refresh()) return;
+              try { postCarryComment({ ...key, body: row.body }); }
+              catch (error) {
+                // A response can be lost after GitHub persisted the post. Only a readable, absent post fails the carry.
+                let comments;
+                try { comments = readComments({ repo, pr: row.prNumber }); }
+                catch (readError) { note(`review-daemon: ${repo}#${row.prNumber} carry post thread unreadable: ${safeErrorText(readError)}`); }
+                if (!Array.isArray(comments) || comments.some(c => typeof c?.body !== 'string')) {
+                  history.set(redTeamCarryKey(repo, row.prNumber, row.head), { postOutcomeUnknown: true, body: row.body });
+                  history.set(redTeamCarryLabelsKey(repo, row.prNumber, row.head), at);
+                  row.action = 'skip'; row.why = 'red-team carry post outcome unreadable; inspect the PR thread'; return;
+                }
+                if (!comments.some(c => c.body === row.body && isTrustedMarkerAuthor(c))) throw error;
+                row.checkError = `carry post response lost: ${safeErrorText(error)}; carried-check retry owns recovery`;
+                history.set(redTeamCarryLabelsKey(repo, row.prNumber, row.head), at);
+                return;
+              }
+              try {
+                if (!freshSettlement(row, { carriedBody: row.body })) throw Error('evidence changed before carried check');
+                for (const head of [row.from, row.head]) {
+                  const refusal = storedSealRefusal({ repo, pr: row.prNumber, head, env, readSeal, readStatus });
+                  if (refusal) throw Error(refusal);
+                }
+                const out = publishCarriedCheck?.({ pr: row.prNumber, headSha: row.head });
+                if (out?.ok !== true) throw Error(out?.reason ?? 'carried check publisher unavailable; operator must republish');
+              } catch (error) { row.checkError = safeErrorText(error); }
+              try { syncCarryLabels(row); }
+              catch (error) { row.labelSyncError = safeErrorText(error); }
+            });
+          } catch (error) {
+            history.set(redTeamCarryKey(repo, row.prNumber, row.head), at);
+            row.action = 'skip'; row.why = `red-team carry failed: ${safeErrorText(error)}`;
+          }
+          if (row.checkError) note(`review-daemon: ${repo}#${row.prNumber} red-team carry check failed: ${row.checkError}`);
+          if (row.labelSyncError) note(`review-daemon: ${repo}#${row.prNumber} red-team carry label sync failed: ${row.labelSyncError}`);
         }
       }
       if (row.action === 'carry') {
@@ -1234,7 +1426,9 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
         }
         if (!started) { row.action = 'skip'; notStarted.push({ prNumber: row.prNumber, reason: row.why }); }
       }
-      if (started && row.action === 'review') {
+      if (row.action === 'carry-red-team' && !dryRun) {
+        note(`review-daemon: ${repo}#${row.prNumber} already-reviewed-head — head move proven by human-clearance carry; red-team result carried from ${row.from.slice(0, 12)}, no fresh review`);
+      } else if (started && row.action === 'review') {
         note(`review-daemon: ${repo}#${row.prNumber} already-reviewed-head — fresh review dispatched for unprovable head move ${String(row.head).slice(0, 12)}`);
       } else note(`review-daemon: ${repo}#${row.prNumber} already-reviewed-head — red team ${started ? `dispatched (${row.mode})` : ['clear', 'carry'].includes(row.action) && !dryRun ? 'cleared' : 'not dispatched'} for head ${String(row.head ?? 'unknown').slice(0, 12)}: ${row.why}`);
     }

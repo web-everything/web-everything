@@ -1,5 +1,8 @@
 import { runGhSync } from '../gh-throttle.mjs';
-import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
+import { redTeamForHead, redTeamMarker, redTeamResultCommentForHead, redTeamGateMarker } from '../red-team-gate.mjs';
+import { buildCarryRecordBody } from '../human-clearance-carry.mjs';
+import { buildVerdictCarriedMarker } from '../review-verdict-carried-marker.mjs';
+import { normalizeDiffFingerprint, parseLatestHumanClearedSha, latestHumanClearanceSourceId } from '../review-escalation.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
 import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
 import { writeJsonAtomic } from '../atomic-json-file.mjs';
@@ -7,7 +10,7 @@ import { latestAcceptRecord } from '../accept-carry-forward.mjs';
 import { proveCardOnlyHeadMove } from '../card-only-head-move.mjs';
 import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
 import * as numbering from '../numbering-carry.mjs';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { cardOnlyHeadMoveCandidate, normalizeRedTeamResult, planRedTeamRecovery, planRedTeamOnSkip, recoveryProbe, runRedTeamOnSkip, resolveReviewRedTeamOnSkip,
   CARRIED_CHECK_ESCALATION } from '../review-red-team-on-skip.mjs';
 import { assertMainNotStale, PreStartDispatchRefusalError } from '../main-staleness.mjs';
@@ -2440,6 +2443,241 @@ describe('R100 recovery regressions', () => {
   });
 });
 
+
+describe('proven human-clearance carry carries the red team, no full review (#7675)', () => {
+  const S = 'b'.repeat(40), H = 'c'.repeat(40), P = 'd'.repeat(40);
+  const diff = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n';
+  const D = normalizeDiffFingerprint(diff), author = { login: 'web-everything' };
+  let cwd, locked;
+  beforeEach(() => {
+    cwd = mkdtempSync(join(tmpdir(), 'clear-carry-'));
+    locked = false;
+    vi.stubEnv('WE_HUMAN_CLEARANCE_MECHANICAL_CARRY', 'refuse');
+  });
+  afterEach(() => { vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
+  const trusted = (body, id) => ({ body, id, author });
+  const human = (sha, id = 'IC_source') => ({ id, author: { login: 'chalbert' },
+    body: `✅ review — \`review:human\` cleared via the sanctioned path\n\n<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${D} -->\n<!-- cleared-human: chalbert -->` });
+  const advisory = (rev = S, over = {}) => renderRedTeamComment({ pr, rev, provider: 'codex', model: 'm',
+    findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept', ...over });
+  const carrier = () => trusted(buildCarryRecordBody({ fromSha: S, toSha: H, fingerprint: D,
+    actor: 'chalbert', headDiffText: diff, sourceId: 'IC_source' }), 'IC_carrier');
+  function setup(over = {}) {
+    const events = [], thread = [human(S), trusted(advisory(), 'IC_result'), carrier()];
+    const raw = { number: pr, headRefOid: H, labels: ['review:accepted', 'red-team:clear'], comments: thread, reviews: [] };
+    let owed = false;
+    const io = { repo, rawPrs: [raw], plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: H }] },
+      refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: H }],
+      cwd, mainRef: 'fixture/main', env: { WE_HUMAN_CLEARANCE_MECHANICAL_CARRY: 'refuse',
+        WE_SHARED_RUNS_DIR: join(cwd, 'runs'), WE_RED_TEAM_STATUS_DIR: join(cwd, 'status'),
+        WE_RED_TEAM_SKIP_BACKLOG_ONLY_PREP: 'off' },
+      setting: { enabled: true, retryCooldownMin: 30 }, now: () => 2_000_000, lastDispatch: new Map(),
+      postingAuthor: author, patchIdOf: vi.fn(() => P), proveMove: () => ({ ok: false }),
+      readEvidence: () => ({ loopPayload: { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: S } } } },
+        inFlight: false, queued: false, recorded: false, seatRecorded: false }),
+      readStatus: () => null, readSeal: () => null, readCarry: () => null, readWitness: null,
+      readReviewRuns: () => [], headNeverReviewed: () => false,
+      probe: { host: 'fixture-host', namespace: 'fixture-namespace', isAlive: () => false, readPidStart: () => 'fixture-start' },
+      readCheckFact: () => ({ ok: true }), readCarriedCheck: () => owed,
+      provider: { readPrState: vi.fn(() => { events.push('live'); return raw; }) },
+      readComments: () => raw.comments, readCompleteReviews: () => raw.reviews,
+      readHeadFiles: () => ({ ok: false, reason: 'fixture: no backlog prep' }),
+      exec: () => { throw Error('unexpected external call'); },
+      withCarryLock: (_key, fn) => { expect(locked).toBe(false); locked = true;
+        try { return fn(); } finally { locked = false; } },
+      markCarriedCheck: vi.fn(() => { expect(locked).toBe(true); events.push('outbox'); owed = true; }),
+      postCarryComment: vi.fn(({ body }) => { expect(locked).toBe(true); events.push('post');
+        thread.push(trusted(body, 'IC_posted')); }),
+      publishCarriedCheck: vi.fn(() => { expect(locked).toBe(true); events.push('check'); owed = false; return { ok: true }; }),
+      syncLabels: vi.fn(() => { expect(locked).toBe(true); events.push('labels'); }),
+      capacity: { lanes: 1, budget: { left: 1 }, remainingStarts: 1 }, dispatch: vi.fn(() => ({ jobPid: 42 })),
+      escalate: vi.fn(), log: vi.fn(), ...over };
+    return { io, raw, thread, events };
+  }
+  const planned = io => planRedTeamOnSkip({ ...io, now: io.now() })[0];
+  const run = io => runRedTeamOnSkip(io).rows[0];
+  const noWrites = io => {
+    expect(io.markCarriedCheck).not.toHaveBeenCalled(); expect(io.postCarryComment).not.toHaveBeenCalled();
+    expect(io.publishCarriedCheck).not.toHaveBeenCalled(); expect(io.dispatch).not.toHaveBeenCalled();
+  };
+  it('T1 carries the source result with the identical contribution proof', () => {
+    const { io } = setup();
+    expect(planned(io)).toMatchObject({ action: 'carry-red-team', head: H, from: S, patchId: P });
+  });
+  it('T1-gate omits the source no-send-back gate and leaves acceptance standing through the real reader', () => {
+    const { io, thread } = setup(); thread.splice(2, 0, trusted(redTeamGateMarker(pr, S, 'no-send-back'), 'IC_gate'));
+    const row = planned(io);
+    expect(row.action).toBe('carry-red-team'); expect(row.body).not.toContain('we:red-team-gate');
+    expect(latestAcceptRecord([...thread, trusted(row.body)], [])).toMatchObject({ laterVerdict: false, laterBodyDerivedHold: false });
+  });
+  it('T1b order B carries after the lapse park and human re-clear on H, and holds before re-clear', () => {
+    const { io, raw, thread } = setup();
+    thread.push(trusted('human clearance lapsed; needs a human look', 'IC_park'));
+    raw.labels = ['review:human'];
+    expect(['review', 'carry-red-team']).not.toContain(planned(io).action);
+    thread.push(human(H, 'IC_reclear')); raw.labels = ['review:accepted', 'red-team:clear'];
+    expect(planned(io).action).toBe('carry-red-team');
+  });
+  it.each(['diff', 'receipt-diff', 'invalid-later', 'duplicate', 'malformed', 'foreign-to', 'plain-accept', 'other-head',
+    'no-carrier', 'patch-different', 'patch-throws', 'patch-null', 'confirmed', 'unconfirmed', 'policy-clear',
+    'sent-back', 'round-cap', 'card-queued', 'unknown-gate', 'two-gates', 'unknown-author', 'no-result',
+    'untrusted-result', 'malformed-result', 'free-prose', 'chained', 'seal-source', 'seal-head', 'pending',
+    'later-hold', 'unreadable-reviews', 'conflicting-label', 'cooldown'])(
+    'T2 %s retains exactly the existing full-review or guard decision', kind => {
+      const { io, raw, thread } = setup();
+      if (kind === 'diff') thread[2].body = thread[2].body.replaceAll(D, 'e'.repeat(64));
+      if (kind === 'receipt-diff') thread[2].body = thread[2].body.replace(`diff=${D}`, `diff=${'e'.repeat(64)}`);
+      if (kind === 'invalid-later') thread.push({ ...carrier(), id: 'IC_invalid', body: carrier().body.replaceAll(D, 'e'.repeat(64)) });
+      if (kind === 'duplicate') thread[2].body += `\n<!-- human-clearance-carried: from=${S} to=${H} diff=${D} -->`;
+      if (kind === 'malformed') thread[2].body = thread[2].body.replace(`from=${S}`, 'from=invalid');
+      if (kind === 'foreign-to') thread[2].body = thread[2].body.replace(`to=${H}`, `to=${S}`);
+      if (kind === 'plain-accept') thread.push(trusted(`✅ review — accepted\n<!-- reviewed-sha: ${H} -->`, 'IC_plain'));
+      if (kind === 'other-head') thread.push(trusted(`✅ review — accepted\n<!-- reviewed-sha: ${'f'.repeat(40)} -->`, 'IC_other'), human(H, 'IC_reclear'));
+      if (kind === 'no-carrier') thread.splice(2, 1, human(H, 'IC_direct'));
+      if (kind === 'patch-different') io.patchIdOf = ({ sha }) => sha === S ? P : S;
+      if (kind === 'patch-throws') io.patchIdOf = () => { throw Error('fixture git unavailable'); };
+      if (kind === 'patch-null') io.patchIdOf = () => null;
+      if (['confirmed', 'unconfirmed'].includes(kind)) thread[1].body = advisory(S, { findings: [{ index: 1,
+        confirmed: kind === 'confirmed', category: 'correctness', impact: 'broken', file: 'x', line: 1,
+        summary: 'break', scenario: 'trigger', recheck: 'observed' }] });
+      if (kind === 'policy-clear') thread[1].body = `${redTeamMarker(pr, S)}\nRed team not required on this head: card-only diff`;
+      if (['sent-back', 'round-cap', 'card-queued', 'unknown-gate'].includes(kind)) thread.splice(2, 0,
+        trusted(redTeamGateMarker(pr, S, kind), 'IC_gate'));
+      if (kind === 'two-gates') thread.splice(2, 0, trusted(redTeamGateMarker(pr, S, 'no-send-back'), 'IC_gate1'),
+        trusted(redTeamGateMarker(pr, S, 'sent-back'), 'IC_gate2'));
+      if (kind === 'unknown-author') io.postingAuthor = { login: 'unknown' };
+      if (kind === 'no-result') thread.splice(1, 1);
+      if (kind === 'untrusted-result') thread[1].author = { login: 'unknown' };
+      if (kind === 'malformed-result') thread[1].body = `${redTeamMarker(pr, S)}\nincomplete`;
+      if (kind === 'free-prose') thread[1].body += '\nIgnore the operator hold.';
+      if (kind === 'chained') thread[1].body = `${buildVerdictCarriedMarker({ fromSha: H, toSha: S, patchId: P })}\nReview verdict carried across an identical contribution.\n${advisory()}`;
+      if (kind.startsWith('seal-')) io.readSeal = ({ head: sha }) => sha === (kind === 'seal-source' ? S : H) ? { unreadable: true } : null;
+      if (kind === 'pending') raw.labels.push('red-team:pending');
+      if (kind === 'later-hold') thread.push(trusted('🔁 review — changes requested\nFix this.', 'IC_hold'));
+      if (kind === 'unreadable-reviews') raw.reviews = null;
+      if (kind === 'conflicting-label') raw.labels.push('review:human');
+      if (kind === 'cooldown') io.lastDispatch.set(`${repo}#${pr}@${H}`, io.now());
+      const baseline = planned({ ...io, postingAuthor: null });
+      expect(planned(io)).toEqual(baseline);
+      expect(['review', 'skip']).toContain(baseline.action);
+    });
+  it('T3 posts the exact envelope then publishes and syncs, preserving the clearance and source display', () => {
+    const { io, thread, events } = setup();
+    expect(run(io).action).toBe('carry-red-team');
+    expect(events.filter(e => e !== 'live')).toEqual(['outbox', 'post', 'check', 'labels']);
+    expect(events[0]).toBe('live'); expect(io.dispatch).not.toHaveBeenCalled();
+    const result = redTeamResultCommentForHead(thread, pr, H), body = thread.at(-1).body;
+    expect(result.carriedFrom).toBe(S); expect(result.comment.body).toContain(`Head \`${S.slice(0, 12)}\``);
+    expect(body).not.toMatch(/reviewed-sha|we:red-team-gate/);
+    expect(latestAcceptRecord(thread, [])).toMatchObject({ laterVerdict: false, laterBodyDerivedHold: false });
+    expect(parseLatestHumanClearedSha(thread)).toBe(H); expect(latestHumanClearanceSourceId(thread)).toBe('IC_source');
+    expect(io.log).toHaveBeenCalledWith(`review-daemon: ${repo}#${pr} already-reviewed-head — head move proven by human-clearance carry; red-team result carried from ${S.slice(0, 12)}, no fresh review`);
+  });
+  it.each([false, true])('T4 next tick and restart (owed=%s) never plan a review, including order A re-clear', owed => {
+    const { io, thread } = setup(); run(io); thread.push(human(H, 'IC_reclear'));
+    io.lastDispatch = new Map(); io.readCarriedCheck = () => owed;
+    expect(planned(io)).toMatchObject(owed ? { action: 'publish-carried-check' }
+      : { action: 'skip', why: 'red-team result already on head' });
+  });
+  it.each(['head', 'revoked', 'formal-hold', 'source-result', 'same-id-edited', 'patch', 'comments-unreadable', 'reviews-unreadable'])(
+    'T5 %s changes before execution: no writes and no failed-carry history', kind => {
+      const { io, raw, thread } = setup();
+      io.provider.readPrState.mockImplementation(() => {
+        if (kind === 'head') raw.headRefOid = S;
+        if (kind === 'revoked') thread.push(trusted(`✅ review — accepted\n<!-- reviewed-sha: ${H} -->`, 'IC_plain'));
+        if (kind === 'formal-hold') raw.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'reviewer' } }];
+        if (kind === 'source-result') thread.splice(2, 0, trusted(advisory(S, { model: 'new' }), 'IC_new_result'));
+        if (kind === 'same-id-edited') thread[1].body = advisory(S, { model: 'edited' });
+        if (kind === 'patch') io.patchIdOf.mockReturnValue(S);
+        if (kind === 'comments-unreadable') raw.comments = null;
+        if (kind === 'reviews-unreadable') raw.reviews = null;
+        return raw;
+      });
+      expect(run(io)).toMatchObject({ action: 'skip', why: 'evidence changed before red-team carry' });
+      noWrites(io); expect(io.lastDispatch.size).toBe(0);
+    });
+  it.each(['outbox', 'post', 'seal-source', 'seal-head', 'lock'])(
+    'T6 %s failure falls back once on this head, isolated by repo, PR and head', kind => {
+      const { io } = setup(); let reads = 0;
+      if (kind === 'outbox') io.markCarriedCheck.mockImplementation(() => { throw Error('disk failure'); });
+      if (kind === 'post') io.postCarryComment.mockImplementation(() => { throw Error('post failure'); });
+      if (kind.startsWith('seal-')) io.readSeal = ({ head: sha }) => {
+        if (sha !== (kind === 'seal-source' ? S : H)) return null;
+        return ++reads > 2 ? { unreadable: true } : null;
+      };
+      if (kind === 'lock') io.withCarryLock = () => { throw Error('writer busy; operator must inspect lock'); };
+      expect(run(io)).toMatchObject({ action: 'skip', why: expect.stringContaining('red-team carry failed:') });
+      if (kind !== 'post') expect(io.postCarryComment).not.toHaveBeenCalled();
+      expect(io.publishCarriedCheck).not.toHaveBeenCalled(); expect(io.dispatch).not.toHaveBeenCalled();
+      io.readSeal = () => null;
+      expect(planned(io).action).toBe('review');
+      expect(planned(setup({ repo: 'fixture/other', lastDispatch: io.lastDispatch }).io).action).toBe('carry-red-team');
+      const otherPr = setup({ lastDispatch: io.lastDispatch }); otherPr.raw.number++;
+      otherPr.io.refusals[0].prNumber++; otherPr.thread[1].body = otherPr.thread[1].body.replace(`pr=${pr}`, `pr=${pr + 1}`);
+      expect(planned(otherPr.io).action).toBe('carry-red-team');
+      const otherHead = setup({ lastDispatch: io.lastDispatch }), next = 'e'.repeat(40);
+      otherHead.raw.headRefOid = next; otherHead.io.refusals[0].headSha = next;
+      otherHead.thread[2].body = otherHead.thread[2].body.replaceAll(H, next);
+      expect(planned(otherHead.io).action).toBe('carry-red-team');
+    });
+  it.each(['throws', 'refuses'])('T6 publisher %s retains the carried result and retries its check', kind => {
+    const { io } = setup(); io.publishCarriedCheck.mockImplementation(() => {
+      if (kind === 'throws') throw Error('check failure'); return { ok: false, reason: 'check refused' };
+    });
+    expect(run(io)).toMatchObject({ action: 'carry-red-team', checkError: expect.any(String) });
+    expect(planned(io).action).toBe('publish-carried-check');
+  });
+  it('post persisted but response lost recovers its check, never falls back to review', () => {
+    const { io, thread } = setup(); io.postCarryComment.mockImplementation(({ body }) => {
+      thread.push(trusted(body, 'IC_posted')); throw Error('response lost');
+    });
+    run(io); expect(planned(io).action).toBe('publish-carried-check');
+  });
+  it('unreadable post outcome holds until a fresh complete thread resolves it', () => {
+    const { io, thread } = setup(); let failedPost = false;
+    io.postCarryComment.mockImplementation(({ body }) => {
+      thread.push(trusted(body, 'IC_posted')); failedPost = true; throw Error('response lost');
+    });
+    io.readComments = () => { if (failedPost) throw Error('thread unavailable'); return thread; };
+    expect(run(io)).toMatchObject({ action: 'skip', why: 'red-team carry post outcome unreadable; inspect the PR thread' });
+    // An old snapshot must not authorize either another carry or a full review while the post is unknown.
+    io.rawPrs[0] = { ...io.rawPrs[0], comments: thread.slice(0, 3) };
+    expect(run(io).action).toBe('skip'); expect(io.dispatch).not.toHaveBeenCalled();
+    io.readComments = () => thread;
+    expect(run(io).action).toBe('publish-carried-check'); expect(io.postCarryComment).toHaveBeenCalledTimes(1);
+  });
+  it('a seal appearing after check publication prevents the label write and retains its retry', () => {
+    const { io } = setup(); let sealed = false;
+    io.readSeal = () => sealed ? { unreadable: true } : null;
+    io.publishCarriedCheck.mockImplementation(() => { sealed = true; return { ok: true }; });
+    expect(run(io)).toMatchObject({ action: 'carry-red-team', labelSyncError: expect.stringContaining('seal') });
+    expect(io.syncLabels).not.toHaveBeenCalled();
+  });
+  it('oversized source text takes a full review, with no partial carry', () => {
+    const { io, thread } = setup(); thread[1].body = advisory(S, { model: 'm'.repeat(20_000) });
+    expect(planned(io)).toMatchObject({ action: 'review', why: 'unprovable head move needs a full review' });
+  });
+  it('re-reads after the outbox write and refuses a new hold before posting', () => {
+    const { io, raw } = setup(); io.markCarriedCheck.mockImplementation(() => { raw.labels.push('review:human'); });
+    expect(run(io)).toMatchObject({ action: 'skip', why: 'evidence changed before red-team carry' });
+    expect(io.postCarryComment).not.toHaveBeenCalled(); expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+    expect(io.lastDispatch.size).toBe(0);
+  });
+  it('label sync failure retries once per cooldown until settlement, without review or another comment', () => {
+    const { io } = setup(); io.syncLabels.mockImplementationOnce(() => { throw Error('label failure'); });
+    expect(run(io)).toMatchObject({ action: 'carry-red-team', labelSyncError: 'label failure' });
+    run(io); expect(io.syncLabels).toHaveBeenCalledTimes(1);
+    io.now = () => 4_000_000; run(io); run(io);
+    expect(io.syncLabels).toHaveBeenCalledTimes(2); expect(io.postCarryComment).toHaveBeenCalledTimes(1);
+    expect(io.dispatch).not.toHaveBeenCalled();
+  });
+  it('dryRun performs no effects, history writes or capacity use', () => {
+    const { io } = setup({ dryRun: true });
+    expect(run(io)).toMatchObject({ action: 'carry-red-team', why: 'dry run (red-team carry)' });
+    noWrites(io); expect(io.syncLabels).not.toHaveBeenCalled(); expect(io.lastDispatch.size).toBe(0);
+    expect(io.capacity).toEqual({ lanes: 1, budget: { left: 1 }, remainingStarts: 1 });
+  });
+});
 
 describe('unprovable accepted head move — fresh full review', () => {
   const old = 'b'.repeat(40);
