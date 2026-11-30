@@ -106,12 +106,111 @@ describe('entry smoke priority', () => {
     expect(entrySmokePriority({ entries, env: { WE_DAEMON_REBUILD_LEASE_STALE_MS: '720000' }, log })).toBe(false);
   });
 
+  it('entry-only rebuild priority cannot repeatedly overtake short or unknown routine waits and refuses malformed persisted evidence', async () => {
+    const stopped = new Error('end isolated contention');
+    const env = { WE_DAEMON_STATE_DIR: stateDir, WE_DAEMON_SMOKE_STATE_DIR: stateDir,
+      WE_DAEMON_CLONE_LOCK_ROOT: stateDir, WE_DAEMON_SMOKE_MAX_CONCURRENT: '1',
+      WE_DAEMON_SMOKE_QUEUE_MAX_WAIT_MS: '900000', WE_DAEMON_SMOKE_BEHIND_PRIORITY_THRESHOLD: '5' };
+    const prep = { plan: { mainSha: 'b'.repeat(40), finalSha: 'c'.repeat(40) },
+      prevHead: 'a'.repeat(40), lease: { token: 'entry-fairness' }, alerts: [] };
+    const locks = vi.spyOn(cloneLocks, 'withWriteLock').mockImplementation(async (_root, action) => ({ ok: true, value: await action() }));
+    vi.spyOn(forceAdopt, 'readForceAdopt').mockReturnValue({ sha: 'bad', ruling: 'R1', quote: 'operator' });
+    vi.spyOn(rebuildState, 'readReadyCandidate').mockReturnValue(null);
+    vi.spyOn(rebuildState, 'readRebuildState').mockImplementation(() => ({}));
+    vi.spyOn(rebuildState, 'writeRebuildState').mockImplementation(() => {});
+    vi.spyOn(leases, 'readRebuildStarvation').mockReturnValue(0);
+    vi.spyOn(adoptions, 'checkPendingAdoptions').mockResolvedValue(undefined);
+    const smoked = vi.spyOn(smoke, 'smokeAndAdopt').mockImplementation(async () => ({ moved: false, reason: 'fixture-smoke' }));
+    const pause = async start => {
+      let reached, resume, stop;
+      const waiting = new Promise(resolve => { reached = resolve; });
+      const result = start(() => new Promise((resolve, reject) => {
+        resume = resolve; stop = () => reject(stopped); reached();
+      })).then(value => ({ value }), error => ({ error }));
+      await Promise.race([waiting, result]);
+      return { result, resume: async () => { resume?.(); await new Promise(resolve => setImmediate(resolve)); },
+        stop: async () => { stop?.(); const outcome = await result; await outcome.value?.release?.(); } };
+    };
+    // Each timeout gets a second fresh ticket: retrying must not reset away its protection.
+    for (const [wait, expire] of [[1000, true], [1000, false], [600000, true], [600000, false],
+      [undefined, false], [600001, false], ['bad', false], ['bad-marker', false], [Number.MAX_SAFE_INTEGER + 1, false]]) {
+      let time = 123;
+      const now = () => time;
+      const holder = await acquire(process.pid, { env, now });
+      let routine, review;
+      try {
+        routine = await pause(sleep => acquire(process.pid, { env: { ...env, WE_DAEMON_SMOKE_QUEUE_MAX_WAIT_MS: String(typeof wait === 'number' ? wait : 1000) }, now, sleep }));
+        const persisted = state(), first = persisted.waiters[0];
+        if (wait === undefined) delete first.maxWaitMs; // Pre-upgrade queue records have no timeout evidence.
+        else if (wait === 'bad-marker') first.entryPriorityOnly = 'true';
+        else if (typeof wait !== 'number' || !Number.isSafeInteger(wait)) first.maxWaitMs = wait;
+        writeFileSync(join(stateDir, 'smoke-slots.json'), JSON.stringify(persisted));
+        locks.mockResolvedValueOnce({ ok: true, value: prep });
+        const run = vi.fn(() => ({ status: 0, stdout: '4' }));
+        smoked.mockClear();
+        review = await pause(sleep => rebuildClone({ root: stateDir, env, log, run, sleep, now,
+          entries: ['review-daemon.mjs'], versions: null, asJob: false, readyOnly: true, emitEvent: vi.fn(),
+          spawnerOwners: () => [], readerStartTimeOf: () => null }));
+        expect(run).toHaveBeenCalledTimes(1); // Below-threshold history and invalid force cannot grant hard priority.
+        if (wait === 'bad' || wait === 'bad-marker' || !Number.isSafeInteger(wait) && wait !== undefined) {
+          expect((await review.result).error?.message).toContain('invalid smoke slot entries');
+          expect(state()).toEqual(persisted);
+          // Restore only the deliberately corrupt fixture so its owning waiter can release.
+          first.maxWaitMs = 1000;
+          delete first.entryPriorityOnly;
+          writeFileSync(join(stateDir, 'smoke-slots.json'), JSON.stringify(persisted));
+          expect(smoked).not.toHaveBeenCalled();
+          continue;
+        }
+        const queued = state().waiters;
+        const entryFirst = wait === 600001;
+        expect(queued.map(e => e.ticket)).toEqual(entryFirst ? [first.ticket + 1, first.ticket] : [first.ticket, first.ticket + 1]);
+        const entry = queued.find(e => e.ticket !== first.ticket);
+        expect(entry).toMatchObject({ entryPriorityOnly: true });
+        expect(entry).not.toHaveProperty('priority'); // Legacy readers must retain FIFO for entry-only callers.
+        expect(state().holders).toHaveLength(1);
+        if (expire) {
+          time += wait;
+          await routine.resume();
+          expect((await routine.result).value).toMatchObject({ acquired: false });
+          expect(state().waiters.map(e => e.ticket)).toEqual([first.ticket + 1]);
+          expect(smoked).not.toHaveBeenCalled();
+          continue;
+        }
+        await holder.release();
+        await review.resume(); // The priority caller polls first, even when routine capacity is free.
+        if (entryFirst) {
+          expect((await review.result).value).toMatchObject({ reason: 'fixture-smoke' });
+        } else {
+          expect(state().holders).toEqual([]);
+          expect(smoked).not.toHaveBeenCalled();
+        }
+        await routine.resume();
+        const granted = (await routine.result).value;
+        expect(granted.acquired).toBe(true);
+        expect(state().holders[0].ticket).toBe(first.ticket);
+        await granted.release();
+        if (!entryFirst) {
+          await review.resume();
+          expect((await review.result).value).toMatchObject({ reason: 'fixture-smoke' });
+        }
+        expect(smoked).toHaveBeenCalledTimes(1);
+      } finally {
+        await review?.stop();
+        await routine?.stop();
+        await holder.release();
+      }
+      expect(state().waiters).toEqual([]);
+      expect(state().holders).toEqual([]);
+    }
+  });
+
   it('a later review waiter takes the next free slot ahead of an earlier routine waiter', async () => {
     const holders = [];
     for (const pid of [11, 12, 13, 14]) holders.push(await acquire(pid));
     const routine = acquire(15);
     await wake();
-    const review = acquire(16, { priority: entrySmokePriority({ entries: ['review-daemon.mjs'], env: {}, log }) });
+    const review = acquire(16, { priority: entrySmokePriority({ entries: ['review-daemon.mjs'], env: {}, log }), entryPriorityOnly: true });
     await wake();
     const queued = state();
     expect(queued.holders.map(e => e.pid)).toEqual([11, 12, 13, 14]);
@@ -403,7 +502,7 @@ describe('daemon smoke slots', () => {
     writeFileSync(join(stateDir, 'smoke-slots.json'), JSON.stringify({ nextTicket: 3,
       holders: [{ pid: 91, ticket: 1, at: 1 }], waiters: [{ pid: 92, ticket: 2, at: 1 }] }));
     const slot = await acquire(13, { env: { WE_DAEMON_SMOKE_MAX_CONCURRENT: '1' }, isAlive: pid => pid === 13 });
-    expect(state().holders).toEqual([{ pid: 13, ticket: 3, at: 123, id: expect.any(String) }]);
+    expect(state().holders).toEqual([{ pid: 13, ticket: 3, at: 123, id: expect.any(String), maxWaitMs: 900000 }]);
     expect(state().waiters).toEqual([]);
     await slot.release();
     await slot.release(); // idempotent
@@ -496,7 +595,7 @@ describe('daemon smoke slots', () => {
       expect(child.status).toBe(73);
       const temporary = join(lock, fs.readdirSync(lock).find(name => name.endsWith('.state.json')) || 'state.json');
       const replacement = { nextTicket: 3,
-        holders: [...previous.holders, { pid: child.pid, ticket: 2, at: 123, id: expect.any(String) }], waiters: [] };
+        holders: [...previous.holders, { pid: child.pid, ticket: 2, at: 123, id: expect.any(String), maxWaitMs: 900000 }], waiters: [] };
       if (phase === 'after rename') {
         expect(state()).toEqual(replacement);
         expect(fs.existsSync(temporary)).toBe(false);
@@ -848,7 +947,7 @@ describe('daemon smoke slots', () => {
       }
     } });
     expect(time).toBe(3001);
-    expect(state().waiters).toEqual([{ pid: 12, ticket: 2, at: 0, id: expect.any(String) }]);
+    expect(state().waiters).toEqual([{ pid: 12, ticket: 2, at: 0, id: expect.any(String), maxWaitMs: 3001 }]);
     rmSync(lock, { recursive: true });
     time = 63_001;
     await holder.release();

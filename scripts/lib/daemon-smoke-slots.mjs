@@ -98,8 +98,14 @@ function processAlive(pid) {
 /** A routine waiter older than this is never overtaken by a priority caller (bounded unfairness: it competes by ticket). */
 export const PRIORITY_OVERTAKE_AGE_MS = 10 * 60_000;
 /** Queue order: priority callers and aged routine waiters first (by ticket), then the other routine waiters (by ticket). */
-const waiterOrder = (nowMs) => {
-  const front = (e) => e.priority === true || nowMs - e.at > PRIORITY_OVERTAKE_AGE_MS;
+const waiterOrder = (nowMs, waiters) => {
+  // Entry-only priority needs evidence that every routine ticket it passes can age.
+  // Historical records lack that evidence: retain their FIFO position until they leave.
+  const protectedTicket = waiters.reduce((first, e) => e.priority !== true && e.entryPriorityOnly !== true
+    && (!positive(e.maxWaitMs) || e.maxWaitMs <= PRIORITY_OVERTAKE_AGE_MS)
+    ? Math.min(first, e.ticket) : first, Infinity);
+  const front = (e) => nowMs - e.at > PRIORITY_OVERTAKE_AGE_MS || e.priority === true
+    || e.entryPriorityOnly === true && e.ticket < protectedTicket;
   return (a, b) => (front(b) - front(a)) || a.ticket - b.ticket;
 };
 
@@ -112,7 +118,9 @@ function readState(path) {
   }
   // id is optional so state written before per-acquisition ids still reads; when present it must be a string.
   const entry = value => positive(value?.pid) && positive(value?.ticket) && Number.isFinite(value?.at)
-    && (value.id === undefined || typeof value.id === 'string');
+    && (value.id === undefined || typeof value.id === 'string')
+    && (value.maxWaitMs === undefined || positive(value.maxWaitMs))
+    && (value.entryPriorityOnly === undefined || typeof value.entryPriorityOnly === 'boolean');
   if (!positive(state?.nextTicket) || !Array.isArray(state?.holders) || !Array.isArray(state?.waiters)) {
     throw new Error('daemon-live-smoke: invalid smoke slot state; inspect smoke-slots.json before retrying');
   }
@@ -138,6 +146,8 @@ export async function acquireSmokeSlot({
   // A priority caller (an active force-adopt build, or a degraded daemon) queues ahead of routine waiters, behind
   // other priority waiters. It never preempts a holder and the queue timeout still applies.
   priority = false,
+  // Identity alone cannot bypass a routine waiter whose own timeout prevents aging.
+  entryPriorityOnly = false,
 } = {}) {
   if (!positive(pid)) throw new Error('daemon-live-smoke: invalid slot pid');
   const cap = setting(env, log, 'smokeMaxConcurrent', 'WE_DAEMON_SMOKE_MAX_CONCURRENT', 2);
@@ -208,7 +218,7 @@ export async function acquireSmokeSlot({
       const state = readState(path);
       state.holders = state.holders.filter(e => isAlive(e.pid));
       state.waiters = state.waiters.filter(e => isAlive(e.pid) && now() - e.at <= maxWait + 60_000)
-        .sort(waiterOrder(now()));
+        .sort(waiterOrder(now(), state.waiters));
       const result = update(state);
       const temporary = join(lock, temporaryFile);
       fs.writeFileSync(temporary, JSON.stringify(state));
@@ -281,9 +291,11 @@ export async function acquireSmokeSlot({
         if (mine === undefined) {
           if (!positive(state.nextTicket + 1)) throw new Error('daemon-live-smoke: slot tickets exhausted; inspect state before retrying');
           mine = state.nextTicket++;
-          const entry = { pid, ticket: mine, at: now(), id, ...(priority ? { priority: true } : {}) };
+          // Older readers ignore the entry-only field and keep FIFO; never encode it as hard priority.
+          const entry = { pid, ticket: mine, at: now(), id, maxWaitMs: maxWait,
+            ...(priority ? entryPriorityOnly ? { entryPriorityOnly: true } : { priority: true } : {}) };
           state.waiters.push(entry);
-          state.waiters.sort(waiterOrder(now()));
+          state.waiters.sort(waiterOrder(now(), state.waiters));
         }
         const index = state.waiters.findIndex(e => e.id === id);
         if (index < 0) throw new Error('daemon-live-smoke: own smoke ticket missing');

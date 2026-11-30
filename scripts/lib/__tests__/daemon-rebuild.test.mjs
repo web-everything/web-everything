@@ -608,7 +608,8 @@ it('Phase 2 passes entry priority to the smoke slot', async () => {
         spawnerOwners: () => [], readerStartTimeOf: () => null,
         prState: () => { throw new Error('unexpected GitHub call'); } });
       expect(result.reason).toBe('smoke-queue-timeout');
-      expect(slot).toHaveBeenLastCalledWith(expect.objectContaining({ priority: expected }));
+      expect(slot).toHaveBeenLastCalledWith(expect.objectContaining({ priority: expected,
+        entryPriorityOnly: mode === 'entry' && expected }));
       expect(run).toHaveBeenCalledTimes(mode === 'behind' ? 1 : 0);
       expect(log.error).toHaveBeenCalledWith(`daemon-live-smoke: entryPriority=${mode === 'entry' && expected} (entries=${entry})`);
     }

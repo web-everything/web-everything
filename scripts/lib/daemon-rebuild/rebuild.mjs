@@ -481,6 +481,7 @@ async function rebuildCloneInternal({
     const priority = forcedValid || behindPriority || entryPriority;
     const smokeSlotStartedMs = now();
     const slot = await acquireSmokeSlot({ env: stEnv, log, now, sleep, priority,
+      entryPriorityOnly: entryPriority && !forcedValid && !behindPriority,
       onWait: async () => {
         const renewed = await withWriteLock(root, () => {
           const st = readRebuildState(root, stEnv);
