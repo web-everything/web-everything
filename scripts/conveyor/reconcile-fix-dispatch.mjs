@@ -3293,7 +3293,8 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
           decide(entry, c, 'overlapGranularity', false, observation.why); return false;
         }
         if (c.landing && observation.conflict !== true) return false;
-        if (observation.conflict && wait?.enabled) {
+        // Releasing a landing holder must preserve fixes already accepted in this pass.
+        if (observation.conflict && wait?.enabled && !acceptedIds.has(c.id)) {
           const state = holderState ? holderState(c.pr) : null;
           const d = landingHolderDecision({ state, setting: wait });
           if (!d.hold) {
