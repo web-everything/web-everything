@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readLivePushHold, runReconcileFixDispatch } from '../reconcile-fix-dispatch.mjs';
 import { FIX_HOLD_LABEL } from '../fix-loop-ledger.mjs';
+import { createHolderStateReader } from '../fix-scope-policy.mjs';
 
 // Exercise the real policy cascade without consulting checkout or operator settings.
 vi.mock('../../lib/settings-files.mjs', async importOriginal => ({
@@ -76,6 +77,13 @@ describe('LANDING-HOLDER-PREREAD', () => {
       prStackSettings: { detect: false, bottomFirst: false, restack: false },
       fixSettings: { conflictFixesPerPass: 0, conflictFixExemptPerPass: 0 },
       landingBlockedState: { read: () => new Map(), write: () => {} },
+      holderStateReader: createHolderStateReader({ repo: 'fixture/project', exec: () => JSON.stringify({
+        data: { repository: { pullRequests: {
+          pageInfo: { hasNextPage: false },
+          nodes: rows.map(r => ({ number: r.prNumber, headRefOid: r.headRefOid, baseRefName: 'main',
+            isInMergeQueue: false, labels: { nodes: r.labels.map(name => ({ name })) } })),
+        } } },
+      }) }),
       ...options,
     });
     const filterIndex = events.findIndex(e => e.line?.includes('fix-step name=scope-filter '));
@@ -117,6 +125,38 @@ describe('LANDING-HOLDER-PREREAD', () => {
   }
 
   it('a held row refused at pre-read does not block its waiter', () => expectReleased(run()));
+  it('pr-lifetime keeps a held PR reserving scope for an overlapping waiter', () => {
+    vi.stubEnv('WE_FIX_SCOPE_HOLD_MODE', 'pr-lifetime');
+    const r = run();
+    expectBlocked(r);
+    expect(r.dispatch).not.toHaveBeenCalled();
+    expect(refused(r, 526)).toHaveLength(1);
+  });
+  it.each(['throws', 'malformed', 'partial', 'missing holder'])(
+    'an unreadable holder-state snapshot keeps the overlapping waiter held: %s', evidence => {
+      const holderStateReader = createHolderStateReader({ repo: 'fixture/project', exec: () => {
+        if (evidence === 'throws') throw new Error('fixture snapshot timeout');
+        if (evidence === 'malformed') return '{';
+        return JSON.stringify({ data: { repository: { pullRequests: {
+          nodes: [], pageInfo: { hasNextPage: evidence === 'partial' },
+        } } } });
+      } });
+      const r = run({ holderStateReader });
+      expectBlocked(r);
+      expect(r.dispatch).not.toHaveBeenCalled();
+      expect(refused(r, 526)).toHaveLength(1);
+      expect(r.lines).toContainEqual(expect.stringContaining('unreadable holder state'));
+    },
+  );
+  it('a readable snapshot of held #7526 away from landing releases #7688 in the default hold mode', () => {
+    const rows = [row(7526, ['review:changes', 'red-team:pending', 'status:at-round-limit'], undefined, true),
+      row(7688, ['review:changes'])];
+    const r = run({ rows, reader: ({ pr }) => pr === 7526 ? hold() : null });
+    expect(r.dispatch.mock.calls.map(([entry]) => entry.pr)).toEqual([7688]);
+    expect(r.result.refusals.filter(x => x.kind === 'scope-overlap')).toEqual([]);
+    expect(refused(r, 7526)).toHaveLength(1);
+    expect(callsFor(r, 7526)).toHaveLength(1);
+  });
   it('pr-not-open at pre-read also drops the row', () => {
     expectReleased(run({ reader: ({ pr }) => pr === 526 ? hold('pr-not-open') : null }), 'pr-not-open');
   });

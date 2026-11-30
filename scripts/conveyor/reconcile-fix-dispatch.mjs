@@ -2162,6 +2162,7 @@ export function runReconcileFixDispatch({
   postQueueCapComment = postNoteComment,
   notifyQueueCapOperator = notifyDesktopChecked,
   landingBlockedState = undefined,
+  holderStateReader: injectedHolderStateReader = undefined,
   notesDryRun = landingNotesDryRun(),
   postLandingHolderComment = postNoteComment,
   notifyLandingHolderOperator = notifyDesktopChecked,
@@ -2477,7 +2478,8 @@ export function runReconcileFixDispatch({
   const priorityPrs = resolveOperatorPriorityPrs().prs;
   // As with net-scope, unit dispatch runs must not contact origin. The reader has its own hermetic git tests.
   const regionReader = isUnderTestEnv() ? null : createRegionReader({ root });
-  const holderStateReader = isUnderTestEnv() ? null : createHolderStateReader({ repo: ghRepoSlug(repoKey) });
+  const holderStateReader = injectedHolderStateReader === undefined
+    ? (isUnderTestEnv() ? null : createHolderStateReader({ repo: ghRepoSlug(repoKey) })) : injectedHolderStateReader;
   const holderEntries = new Map();
   for (const [pr, e] of [
     ...(reconciled.openPrFiles ?? []).map(e => [Number(e.pr), e]),
@@ -2501,7 +2503,8 @@ export function runReconcileFixDispatch({
   /** On a non-dry-run pass, before the scope filter, the first 8 planned fix rows in planned order
    * with no restack field and a planned push-hold or fix-hold label get the same live admission read
    * as launch, while the step has spent under 60 s. Only hold-label or pr-not-open removes a row
-   * from this pass's planned list. Live fix claims and landing-holder entries still reserve scope.
+   * from this pass's planned list, only outside pr-lifetime mode and with readable holder state.
+   * Live fix claims and landing-holder entries still reserve scope.
    * Every other result and every unread row keeps today's behavior. The launch-time read is unchanged.
    */
   const prereadRefusals = [];
@@ -2514,7 +2517,22 @@ export function runReconcileFixDispatch({
         console.error(`reconcile-fix-dispatch: push-hold-preread budget spent after ${i} reads; ${eligible.length - i} rows kept`);
         break;
       }
-      const entry = eligible[i], hold = readAdmissionHold(entry);
+      const entry = eligible[i];
+      if (scopePolicy.value.holdMode === 'pr-lifetime') {
+        console.error(`reconcile-fix-dispatch: push-hold-preread PR #${entry.pr} holdMode pr-lifetime; retaining planned scope`);
+        continue;
+      }
+      let state;
+      try { state = holderStateReader?.stateFor(entry.pr); }
+      catch (error) {
+        console.error(`reconcile-fix-dispatch: push-hold-preread PR #${entry.pr} unreadable holder state; retaining planned scope (${String(error?.message ?? error).split('\n')[0]})`);
+        continue;
+      }
+      if (state == null) {
+        console.error(`reconcile-fix-dispatch: push-hold-preread PR #${entry.pr} unreadable holder state; retaining planned scope`);
+        continue;
+      }
+      const hold = readAdmissionHold(entry);
       if (hold?.code === 'hold-label' || hold?.code === 'pr-not-open') {
         dropped.add(entry);
         prereadRefusals.push(formatPushHoldRefusal(entry, hold));
