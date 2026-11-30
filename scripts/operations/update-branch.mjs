@@ -5,7 +5,8 @@ import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } from '../lib/constellation-repo
 
 export const UPDATE_BRANCH_OP = 'update-branch';
 
-const EXPECTED_HEAD = /^[0-9a-f]{40}$/;
+// Require exactly 40 lowercase hex characters, including at the absolute end of input.
+const EXPECTED_HEAD = /^[0-9a-f]{40}(?![\s\S])/;
 /** Absent key -> undefined (no guard). A present key must hold exactly one 40-hex sha: null, a repeated flag
  * (the parser collects repeats into an array) or any other shape is returned as-is so validate refuses it. */
 function expectedOf(input) {

@@ -1212,7 +1212,7 @@ describe('xng7q1p retry reservation and restart soak', () => {
   });
 });
 
-describe('credential-refusal:', () => {
+describe('credential-latch:', () => {
   const message = 'gh: Resource not accessible by integration (HTTP 403)';
   const at = Date.parse('2026-11-30T00:43:08Z');
   const evidence = () => ({ eligible: true, repo: 'fixture/credential-replay', pr: 7685,
@@ -1225,7 +1225,7 @@ describe('credential-refusal:', () => {
   const statePath = e => join(dir, `${timeoutKey(e)}.json`);
   const state = e => JSON.parse(readFileSync(statePath(e), 'utf8'));
   const store = (e, requests) => writeFileSync(statePath(e), JSON.stringify({ version: 1, evidence: e, requests }));
-  const budget = e => readTimeoutBudget({ ...e, dir });
+  const budget = (e, now = at) => readTimeoutBudget({ ...e, dir, now });
   function fixture(e, { stderr = message, attempt = e.jobs[0].attempt, job = e.jobs[0].job } = {}) {
     const target = e.jobs[0];
     const exec = vi.fn((command, args, opts) => {
@@ -1255,16 +1255,20 @@ describe('credential-refusal:', () => {
       statusCheckRollup: [{ name: 'merge-gate', status: 'COMPLETED', conclusion: 'FAILURE' }],
       mainGreenNow: { red: false, sha: 'b'.repeat(40) }, owedCiRerunRetry: e, timeoutRetryBudget: budget(e) }] });
 
-  it('#7685 replay releases the review refusal and leaves one worker retry', async () => {
+  it('#7685 replay records the review refusal and leaves one worker retry', async () => {
     const e = evidence();
     const result = await review(e, fixture(e).opts);
     expect(budget(e).rejected).toBe(0);
-    expect(budget(e)).toMatchObject({ confirmed: 0, pending: false });
+    expect(budget(e)).toEqual({ confirmed: 0, rejected: 0, pending: false,
+      credentialRefused: 1, excused: 1, credentialCallers: ['review-daemon'] });
     expect(result).toMatchObject({ status: 'refused', reason: 'retry-credential-refused' });
-    expect(state(e).requests).toEqual([expect.objectContaining({ status: 'rejected', released: true,
-      credentialRefused: true, outcome: message })]);
-    expect(await dispatchTimeoutRetry(e, fixture(e, { stderr: null }).opts)).toMatchObject({ status: 'requested' });
-    expect(budget(e)).toEqual({ confirmed: 1, rejected: 0, pending: false });
+    expect(state(e).requests).toEqual([expect.objectContaining({ status: 'rejected',
+      credentialRefused: true, credentialRefusedBy: 'review-daemon', outcome: message })]);
+    expect(state(e).requests[0]).not.toHaveProperty('released');
+    expect(await dispatchTimeoutRetry(e, { ...fixture(e, { stderr: null }).opts, caller: 'ci-heal' }))
+      .toMatchObject({ status: 'requested' });
+    expect(budget(e)).toEqual({ confirmed: 1, rejected: 0, pending: false,
+      credentialRefused: 1, excused: 1, credentialCallers: ['review-daemon'] });
   });
   it('review daemon never re-sends or observes a latched target and does not skip ahead', async () => {
     const e = evidence(); const { exec, opts } = fixture(e);
@@ -1286,7 +1290,7 @@ describe('credential-refusal:', () => {
     expect(request).not.toHaveProperty('released');
     expect(request).not.toHaveProperty('credentialRefused');
   });
-  it.each([undefined, 'review-daemon'])('other 4xx unchanged (caller=%s)', async caller => {
+  it.each([undefined, 'review-daemon', 'ci-heal'])('other 4xx unchanged (caller=%s)', async caller => {
     const e = evidence();
     for (const stderr of ['gh: Forbidden (HTTP 403)', 'gh: Not Found (HTTP 404)', 'gh: Unprocessable Entity (HTTP 422)',
       'gh: Resource not accessible by integration (HTTP 404)']) {
@@ -1295,6 +1299,10 @@ describe('credential-refusal:', () => {
         .toMatchObject({ reason: 'retry-api-rejected' });
       expect(budget(e)).toEqual({ confirmed: 0, rejected: 1, pending: false });
       expect(state(e).requests[0]).not.toHaveProperty('credentialRefused');
+      const { exec, opts } = fixture(e, { stderr });
+      expect(await dispatchTimeoutRetry(e, { ...opts, caller })).toMatchObject({ reason: 'retry-api-rejected' });
+      expect(exec.mock.calls.filter(([, args]) => args.includes('POST'))).toHaveLength(1);
+      expect(budget(e).rejected).toBe(2);
     }
   });
   it('transport error unchanged: an unknown outcome holds the reservation', async () => {
@@ -1304,14 +1312,14 @@ describe('credential-refusal:', () => {
     expect(state(e).requests[0]).toMatchObject({ status: 'pending' });
     expect(budget(e)).toMatchObject({ confirmed: 0, rejected: 0, pending: true });
   });
-  it.each(['attempt', 'job', 'run'])('latch is per target: a new %s remains eligible', async key => {
+  it.each(['attempt', 'job', 'run'])('latch is per head: a new %s is latched', async key => {
     const e = evidence();
     await review(e, fixture(e).opts);
     const next = { ...e, jobs: [{ ...e.jobs[0], [key]: e.jobs[0][key] + 1 }] };
     const { exec, opts } = fixture(next);
-    expect(await review(next, opts)).toMatchObject({ reason: 'retry-credential-refused' });
-    expect(exec.mock.calls.filter(([, args]) => args.includes('POST'))).toHaveLength(1);
-    expect(state(e).requests).toHaveLength(2);
+    expect(await review(next, opts)).toMatchObject({ reason: 'retry-credential-refused-here' });
+    expect(exec).not.toHaveBeenCalled();
+    expect(state(e).requests).toHaveLength(1);
   });
   it('pending from the fix daemon is only observed by the review daemon', async () => {
     const e = evidence(); const { exec, opts } = fixture(e, { stderr: 'connection reset' });
@@ -1339,7 +1347,11 @@ describe('credential-refusal:', () => {
     expect(state(e).requests[0]).toMatchObject({ status, outcome: message });
     expect(state(e).requests[0]).not.toHaveProperty('released');
     expect(state(e).requests[0]).not.toHaveProperty('credentialRefused');
+    expect(state(e).requests[0]).not.toHaveProperty('credentialRefusedBy');
     expect(budget(e)).toMatchObject({ confirmed: 1, rejected: 0, pending: false });
+    const next = { ...e, cap: 2 };
+    expect(await review(next, fixture(next, { stderr: null }).opts)).toMatchObject(status === 'confirmed'
+      ? { reason: 'waiting-for-new-attempt' } : { status: 'requested' });
   });
   it('legacy records still spend budget without latching or rewriting history', async () => {
     const e = evidence();
@@ -1387,6 +1399,131 @@ describe('credential-refusal:', () => {
     await review(e, { ...opts, effects: { ...opts.effects, request: () => ({ status: 'rejected', reason: message }) } });
     expect(budget(e).rejected).toBe(1);
     expect(plan(e).dispatch.some(row => row.kind === 'ci-timeout-rerun')).toBe(false);
+  });
+  it('record stays in the budget through the exact excuse window', async () => {
+    const e = evidence();
+    await review(e, fixture(e).opts);
+    expect(budget(e, at + 29 * 60_000)).toEqual({ confirmed: 0, rejected: 0, pending: false,
+      credentialRefused: 1, excused: 1, credentialCallers: ['review-daemon'] });
+    expect(budget(e, at + 30 * 60_000)).toEqual({ confirmed: 0, rejected: 1, pending: false,
+      credentialRefused: 1, credentialBlocked: true, credentialCallers: ['review-daemon'] });
+  });
+  it('answered refusal keeps the excuse after two hours', async () => {
+    const e = evidence();
+    await review(e, fixture(e).opts);
+    expect(await dispatchTimeoutRetry(e, { ...fixture(e, { stderr: null }).opts, caller: 'ci-heal',
+      now: () => at + 10 * 60_000 })).toMatchObject({ status: 'requested' });
+    expect(budget(e, at + 2 * 60 * 60_000)).toEqual({ confirmed: 1, rejected: 0, pending: false,
+      credentialRefused: 1, excused: 1, credentialCallers: ['review-daemon'] });
+  });
+  it('ci-heal latches on its own refusal and both refused callers block the head', async () => {
+    const e = evidence(); const { exec, opts } = fixture(e);
+    await review(e, opts);
+    expect(await dispatchTimeoutRetry(e, { ...opts, caller: 'ci-heal' }))
+      .toMatchObject({ reason: 'retry-credential-refused' });
+    expect(state(e).requests[1]).toMatchObject({ status: 'rejected', credentialRefused: true, credentialRefusedBy: 'ci-heal' });
+    expect(state(e).requests[1]).not.toHaveProperty('released');
+    expect(budget(e, at + 60_000)).toEqual({ confirmed: 0, rejected: 2, pending: false,
+      credentialRefused: 2, credentialBlocked: true, credentialCallers: ['ci-heal', 'review-daemon'] });
+    exec.mockClear();
+    const next = { ...e, jobs: [{ ...e.jobs[0], run: 9, job: 10, attempt: 2 }] };
+    expect(await dispatchTimeoutRetry(next, { ...opts, caller: 'ci-heal' }))
+      .toMatchObject({ reason: 'retry-credential-refused-here' });
+    expect(exec).not.toHaveBeenCalled();
+    expect(state(e).requests).toHaveLength(2);
+  });
+  it.each([undefined, 'drain'])('unnamed and unknown callers keep today\'s meaning without a latch: %s', async caller => {
+    const e = evidence(); const { exec, opts } = fixture(e);
+    for (const rejected of [1, 2]) {
+      expect(await dispatchTimeoutRetry(e, { ...opts, caller })).toMatchObject({ reason: 'retry-api-rejected' });
+      expect(budget(e)).toEqual({ confirmed: 0, rejected, pending: false });
+    }
+    expect(exec.mock.calls.filter(([, args]) => args.includes('POST'))).toHaveLength(2);
+    for (const request of state(e).requests) {
+      expect(request).not.toHaveProperty('credentialRefused');
+      expect(request).not.toHaveProperty('credentialRefusedBy');
+    }
+  });
+  const historic = (e, extra = {}) => ({ id: 0, target: e.jobs[0], status: 'rejected', released: true,
+    credentialRefused: true, reservedAt: new Date(at).toISOString(), ...extra });
+  it('S1-shape history counts a sent released refusal, excuses it while young, and blocks it once old', () => {
+    const e = evidence(); const record = historic(e);
+    store(e, [record]);
+    expect(budget(e)).toEqual({ confirmed: 0, rejected: 0, pending: false,
+      credentialRefused: 1, excused: 1, credentialCallers: ['review-daemon'] });
+    expect(budget(e, at + 30 * 60_000)).toEqual({ confirmed: 0, rejected: 1, pending: false,
+      credentialRefused: 1, credentialBlocked: true, credentialCallers: ['review-daemon'] });
+    expect(state(e).requests).toEqual([record]);
+  });
+  it('S1-shape history excuses only one refusal from the same caller', () => {
+    const e = evidence();
+    store(e, [historic(e), historic(e, { id: 1 })]);
+    expect(budget(e)).toEqual({ confirmed: 0, rejected: 1, pending: false,
+      credentialRefused: 2, excused: 1, credentialCallers: ['review-daemon'] });
+  });
+  it('S1-shape history latches only review-daemon on any target without rewriting history', async () => {
+    const e = evidence(); const record = historic(e);
+    store(e, [record]);
+    const next = { ...e, jobs: [{ ...e.jobs[0], job: 9 }] };
+    const { exec, opts } = fixture(next, { stderr: null });
+    expect(await review(next, opts)).toMatchObject({ reason: 'retry-credential-refused-here' });
+    expect(exec).not.toHaveBeenCalled();
+    expect(await dispatchTimeoutRetry(next, { ...opts, caller: 'ci-heal' })).toMatchObject({ status: 'requested' });
+    expect(state(e).requests[0]).toEqual(record);
+  });
+  it.each([undefined, 'invalid', new Date(at + 60_000).toISOString()])(
+    'budget boundaries: unusable refusal timestamp blocks: %s', reservedAt => {
+      const e = evidence();
+      const record = historic(e, { reservedAt });
+      if (reservedAt === undefined) delete record.reservedAt;
+      store(e, [record]);
+      expect(budget(e)).toEqual({ confirmed: 0, rejected: 1, pending: false,
+        credentialRefused: 1, credentialBlocked: true, credentialCallers: ['review-daemon'] });
+    });
+  it.each([
+    ['unsent release', { status: 'rejected', released: true }, 1],
+    ['ordinary rejection', { status: 'rejected', outcome: 'Not Found (HTTP 404)' }, 2],
+  ])('budget boundaries: a later %s does not answer a refusal', (_name, later, rejected) => {
+    const e = evidence();
+    store(e, [historic(e), { id: 1, target: e.jobs[0], ...later }]);
+    expect(budget(e, at + 31 * 60_000)).toEqual({ confirmed: 0, rejected, pending: false,
+      credentialRefused: 1, credentialBlocked: true, credentialCallers: ['review-daemon'] });
+  });
+  it.each(['pending', 'expired', 'confirmed'])('budget boundaries: a later %s answers a refusal', status => {
+    const e = evidence();
+    store(e, [historic(e), { id: 1, target: e.jobs[0], status, reservedAt: new Date(at + 60_000).toISOString() }]);
+    const result = budget(e, at + 2 * 60 * 60_000);
+    expect(result).toMatchObject({ confirmed: status === 'pending' ? 0 : 1, rejected: 0,
+      pending: status === 'pending', credentialRefused: 1, excused: 1, credentialCallers: ['review-daemon'] });
+    expect(result).not.toHaveProperty('credentialBlocked');
+    if (status === 'expired') expect(result.expired).toBe(1);
+  });
+  it('budget boundaries: only a request after the newest refusal answers it', () => {
+    const e = evidence();
+    store(e, [historic(e), { id: 1, target: e.jobs[0], status: 'confirmed' },
+      historic(e, { id: 2, reservedAt: new Date(at - 60_000).toISOString() })]);
+    expect(budget(e, at + 31 * 60_000)).toEqual({ confirmed: 1, rejected: 2, pending: false,
+      credentialRefused: 2, credentialBlocked: true, credentialCallers: ['review-daemon'] });
+  });
+  it('unsent release still free after releaseFresh refuses unbound job evidence', async () => {
+    const e = evidence(); const { exec, opts } = fixture(e, { job: 9 });
+    expect(await review(e, opts)).toMatchObject({ reason: 'stale-head-or-job' });
+    expect(state(e).requests[0]).toMatchObject({ status: 'rejected', released: true });
+    expect(budget(e, at + 2 * 60 * 60_000)).toEqual({ confirmed: 0, rejected: 0, pending: false });
+    expect(exec.mock.calls.some(([, args]) => args.includes('POST'))).toBe(false);
+  });
+  it('ci-heal pass names itself', async () => {
+    const e = evidence(); const retryTimeout = vi.fn(async () => ({ status: 'requested' }));
+    const out = await runReconcileCiHealDispatch({ root: dir, repo: 'we', now: () => at,
+      checkStaleness: FRESH, reconcile: () => ({ dispatch: [{ kind: 'ci-timeout-rerun', prNumber: e.pr, timeoutRetry: e }], refusals: [] }),
+      retryTimeout, flushOwed: () => ({}), pollAttempts: () => [], flushTimeouts: async () => [],
+      unsupportedPath: join(dir, 'unsupported.json'), resolveProfile: () => ({ capabilities: { ciHeal: true } }),
+      pickFreeLanes: () => [], fixConfig: {}, fixLoop: { killed: () => false, readRows: () => [] },
+      currentBuild: () => null, salvage: async () => null,
+    });
+    expect(retryTimeout).toHaveBeenCalledTimes(1);
+    expect(retryTimeout).toHaveBeenCalledWith(e, { root: dir, repo: 'web-everything/web-everything', caller: 'ci-heal' });
+    expect(out.dispatched).toHaveLength(1);
   });
 });
 

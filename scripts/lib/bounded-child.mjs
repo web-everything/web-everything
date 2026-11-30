@@ -197,17 +197,21 @@ export function descendantPids(rootPid, psText) {
  * descendant whose intermediate parent already exited is no longer reachable through the tree, but it keeps the
  * group it was forked into. The caller passes its OWN pgid; an ancestor is never ppid 1 inside that group
  * unless it is the group's launchd-started leader, which is excluded along with the caller.
+ * `onUnreadable(stage, error)` reports failed/blank tree listings and failed marker listings; notification
+ * failures never interrupt the existing best-effort kill order. Pipe-holder sweeps have their own limits.
  * @returns {number[]} the pids signalled
  */
 export function killProcessTree(rootPid, signal = 'SIGKILL', { orphansOfGroup = null, selfPid = process.pid, marker = null, outputFds = [],
   listProcesses = () => execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: 10_000 }),
   listMarked = (m) => listMarkedPids(m, { selfPid }), listPeerHolders = (fds) => listPeerHolderPids(fds, { selfPid }),
-  kill = process.kill.bind(process), afterTree = () => {} } = {}) {
+  kill = process.kill.bind(process), afterTree = () => {}, onUnreadable = () => {} } = {}) {
   if (!Number.isInteger(rootPid) || rootPid <= 0) return [];
+  const unreadable = (stage, error) => { try { onUnreadable(stage, error); } catch { /* notification only */ } };
   let tree = [];
   let orphans = [];
   try {
     const text = listProcesses();
+    if (!String(text ?? '').trim()) unreadable('tree', new Error('ps tree listing is blank'));
     tree = descendantPids(rootPid, text);
     if (Number.isInteger(orphansOfGroup) && orphansOfGroup > 1) {
       for (const line of String(text).split('\n')) {
@@ -215,7 +219,7 @@ export function killProcessTree(rootPid, signal = 'SIGKILL', { orphansOfGroup = 
         if (ppid === 1 && pgid === orphansOfGroup && pid !== orphansOfGroup && pid !== selfPid && !tree.includes(pid)) orphans.push(pid);
       }
     }
-  } catch { /* ps unavailable: still kill the root */ }
+  } catch (error) { unreadable('tree', error); /* ps unavailable: still kill the root */ }
   const signalled = [];
   const send = (pid) => {
     if (signalled.includes(pid) || (pid !== rootPid && (!Number.isInteger(pid) || pid <= 1 || pid === selfPid))) return;
@@ -226,7 +230,7 @@ export function killProcessTree(rootPid, signal = 'SIGKILL', { orphansOfGroup = 
   // PR #5768 — a descendant that left BOTH the tree and the group (detached into its own session, reparented to init)
   // is still provably ours by what it inherited: the per-run env `marker`, or the caller's output pipes (`outputFds`).
   // Swept AFTER the tree is down: these listings are slow (`lsof`, `ps -E`), and the tree must not wait for them.
-  if (typeof marker === 'string' && marker.includes('=')) { try { listMarked(marker).forEach(send); } catch { /* best-effort */ } }
+  if (typeof marker === 'string' && marker.includes('=')) { try { listMarked(marker).forEach(send); } catch (error) { unreadable('marked', error); } }
   if (outputFds.length) { try { listPeerHolders(outputFds).forEach(send); } catch { /* best-effort */ } }
   return signalled;
 }

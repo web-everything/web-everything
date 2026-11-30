@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { describe, it, expect } from 'vitest';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { describe, it, expect, afterEach } from 'vitest';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { resolve, join } from 'node:path';
@@ -324,6 +324,282 @@ function ioHarness({ state = empty(), queue = [], dryRun = false, failQueue = fa
     nowMs: () => minute, readFile: () => JSON.stringify(stored), writeFile: (path, value) => { writes.push(path); stored = JSON.parse(value); }, rename: (from, to) => renames.push([from, to]), mkdir: () => {}, log: line => logs.push(line) });
   return { shell, exec, calls, logs, writes, renames, state: () => stored };
 }
+
+describe('isolation release for conflicting suspects', () => {
+  const roots = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+  const suspect = (nums = [7675]) => ({ ...empty(), isolate: nums, isolateSinceMs: Object.fromEntries(nums.map(n => [n, 0])) });
+  const conflictingPr = () => ({ state: 'OPEN', isDraft: false, mergeable: 'CONFLICTING' });
+  const release = { type: 'isolate-release', num: 1, reason: 'conflicting' };
+
+  // Every facade operation uses fixture-local state, an injected clock/lock and
+  // GitHub replies. The existing IO harness remains unchanged.
+  function facade({ state = suspect(), pr = conflictingPr, failQueue = false, enabled = true,
+    housekeepingError = false, readError = null, dryRun = false } = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'batching-conflicting-'));
+    roots.push(root);
+    const statePath = join(root, 'state.json');
+    writeFileSync(statePath, JSON.stringify(state));
+    const h = ioHarness({ failQueue });
+    const logs = [], calls = [], writes = [];
+    let inLock = false;
+    const shell = createAdaptiveBatching({ repo: 'owner/repo', statePath, settings: settings({ enabled }), dryRun,
+      nowMs: () => minute, log: line => logs.push(line),
+      withLock: (path, fn) => {
+        expect(path).toBe(statePath);
+        inLock = true;
+        try { return fn(); } finally { inLock = false; }
+      },
+      readFile: (path, encoding) => {
+        if (!dryRun) expect(inLock).toBe(true);
+        if (readError) throw readError;
+        return readFileSync(path, encoding);
+      },
+      writeFile: (path, value) => {
+        expect(inLock).toBe(true);
+        writes.push(path);
+        writeFileSync(path, value);
+      },
+      mkdir: mkdirSync, rename: renameSync,
+      exec: (cmd, args) => {
+        if (!dryRun) expect(inLock).toBe(true);
+        calls.push([cmd, ...args]);
+        if (args[0] === 'pr') return JSON.stringify(pr(Number(args[2])));
+        if (housekeepingError && args.some(a => a.includes('/actions/runs?'))) throw new Error('runs unavailable');
+        return h.exec(cmd, args);
+      },
+    });
+    return { shell, logs, calls, writes, statePath, state: () => JSON.parse(readFileSync(statePath, 'utf8')) };
+  }
+
+  // C1: the first changed-behaviour assertion exercises the real facade/persist.
+  it('releases a merge-conflicting sole suspect and admits the next PR grouped', () => {
+    const input = suspect();
+    const h = facade({ state: input });
+    expect(h.shell.observe({}).error).toBeUndefined();
+    expect(h.state().isolate).toEqual([]);
+    expect(h.state().isolateSinceMs).not.toHaveProperty('7675');
+    expect(h.state().culprits).toEqual(input.culprits);
+    expect(h.logs).toContain('merge-queue batching: release #7675 from isolation (merge-conflicting; it cannot enter the queue until it is updated, then it is admitted as a normal PR)');
+    expect(h.shell.gate(7689)).toMatchObject({ admit: true, mode: 'grouped' });
+    expect(h.calls).toContainEqual(['gh', 'pr', 'view', '7675', '--repo', 'owner/repo', '--json', 'state,isDraft,mergeable']);
+  });
+
+  describe('pure observeQueue releases only unqueued, ungrouped, conflicting members', () => {
+    it('C2a releases only the proven member and keeps the remaining isolation hold', () => {
+      const result = observe(freeze(suspect([1, 2])), { conflicting: new Set([1]) });
+      expect(result.state.isolate).toEqual([2]);
+      expect(result.state.isolateSinceMs).toEqual({ 2: 0 });
+      expect(admit(result.state, 3, minute)).toMatchObject({ admit: false, reason: 'isolating culprit among #2' });
+    });
+    it.each(['forming', 'queued'])('C2b/C2e keeps an active %s reservation and its deadline', status => {
+      const state = { ...suspect([1]), groups: [group({ mode: 'isolate', status, prs: [1], pendingUntilMs: { 1: 2 * minute } })] };
+      const result = observe(freeze(state), { conflicting: new Set([1]) });
+      expect(result.state.isolate).toEqual([1]);
+      expect(result.state.isolateSinceMs).toEqual({ 1: 0 });
+      expect(result.state.groups[0].status).toBe(status);
+      expect(result.events).toEqual([]);
+    });
+    it('C2c keeps a conflicting member that is still queued', () => {
+      const result = observe(suspect([1]), { conflicting: new Set([1]), inQueue: new Set([1]) });
+      expect(result.state.isolate).toEqual([1]);
+      expect(result.state.isolateSinceMs).toEqual({ 1: 0 });
+      expect(result.events).toEqual([]);
+    });
+    it('C2d emits exactly one release event and none on a repeated observation', () => {
+      const result = observe(suspect([1]), { conflicting: new Set([1]) });
+      expect(result.events).toEqual([release]);
+      expect(observe(result.state, { conflicting: new Set([1]) }).events).toEqual([]);
+    });
+    it.each(['merged', 'closed'])('keeps the existing %s exit ahead of conflict release', terminal => {
+      const result = observe(suspect([1]), { conflicting: new Set([1]), [terminal]: new Set([1]) });
+      expect(result.state.isolate).toEqual([]);
+      expect(result.state.isolateSinceMs).toEqual({});
+      expect(result.events).toEqual([]);
+    });
+  });
+
+  // C3: neither uncertainty nor labels supply conflict evidence.
+  it.each(['MERGEABLE', 'UNKNOWN', undefined, null, 'conflicting'])('mergeable %j keeps the suspect isolated', mergeable => {
+    const h = facade({ pr: () => ({ state: 'OPEN', isDraft: false, mergeable }) });
+    expect(h.shell.observe({})).toMatchObject({ events: [] });
+    expect(h.state().isolate).toEqual([7675]);
+    expect(h.state().isolateSinceMs).toEqual({ 7675: 0 });
+    expect(h.shell.gate(7689)).toMatchObject({ admit: false, reason: 'isolating culprit among #7675' });
+  });
+  it('keeps conflicting suspects isolated when draft status is missing or null', () => {
+    const input = suspect([1, 2, 3]);
+    const h = facade({ state: input, pr: num => ({
+      state: 'OPEN', mergeable: 'CONFLICTING',
+      ...(num === 1 ? {} : { isDraft: num === 2 ? null : false }),
+    }) });
+    const result = h.shell.observe({});
+    expect(h.state().isolate).toEqual([1, 2]);
+    expect(h.state().isolateSinceMs).toEqual({ 1: 0, 2: 0 });
+    expect(result).toEqual({ events: [{ ...release, num: 3 }], dequeued: [], cancelled: [] });
+    expect(h.state().culprits).toEqual(input.culprits);
+    expect(h.logs.filter(line => line.includes('release #'))).toEqual([
+      'merge-queue batching: release #3 from isolation (merge-conflicting; it cannot enter the queue until it is updated, then it is admitted as a normal PR)',
+    ]);
+    expect(h.shell.gate(7689)).toMatchObject({ admit: false, reason: 'isolating culprit among #1,#2' });
+  });
+  it('review:changes labels with MERGEABLE stay isolated', () => {
+    const h = facade({ pr: () => ({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', labels: [{ name: 'review:changes' }] }) });
+    expect(h.shell.observe({}).events).toEqual([]);
+    expect(h.state().isolate).toEqual([7675]);
+    expect(h.shell.gate(7689)).toMatchObject({ admit: false, reason: 'isolating culprit among #7675' });
+  });
+
+  // C4: a failed lookup aborts the entire reconciliation before persistence.
+  it.each(['throw', 'unknown', 'missing', 'null'])("a pr view error or unknown state keeps today's abort (%s)", kind => {
+    const h = facade({ pr: () => {
+      if (kind === 'throw') throw new Error('lookup timed out');
+      if (kind === 'null') return null;
+      return { ...(kind === 'unknown' ? { state: 'WEIRD' } : {}), mergeable: 'CONFLICTING' };
+    } });
+    const before = readFileSync(h.statePath, 'utf8');
+    expect(h.shell.observe({}).error).toBeTruthy();
+    expect(h.writes).toEqual([]);
+    expect(readFileSync(h.statePath, 'utf8')).toBe(before);
+    expect(h.shell.gate(7689)).toMatchObject({ admit: false, reason: 'isolating culprit among #7675' });
+  });
+  it('an unreadable state aborts conflict release before persistence', () => {
+    const input = suspect();
+    const h = facade({ state: input, readError: new Error('state unreadable') });
+    expect(h.shell.observe({}).error).toBe('state unreadable');
+    expect(h.writes).toEqual([]);
+    expect(h.state()).toEqual(input);
+    expect(h.calls.some(c => c[1] === 'pr')).toBe(false);
+  });
+
+  // C5: CLOSED/draft removal retains the existing event/log behaviour.
+  it.each([{ state: 'CLOSED', mergeable: 'CONFLICTING' }, { state: 'OPEN', isDraft: true, mergeable: 'CONFLICTING' }])(
+    'CLOSED or draft conflicting members leave through the closed path with no release event (%j)', pr => {
+      const h = facade({ pr: () => pr });
+      expect(h.shell.observe({})).toMatchObject({ events: [] });
+      expect(h.state().isolate).toEqual([]);
+      expect(h.state().isolateSinceMs).toEqual({});
+      expect(h.logs.some(line => line.includes('release #'))).toBe(false);
+    });
+
+  it('without conflicting input the output matches recorded expectations', () => {
+    const held = observe(suspect([1, 2]));
+    expect(held.state.isolate).toEqual([1, 2]);
+    expect(held.state.isolateSinceMs).toEqual({ 1: 0, 2: 0 });
+    expect(held.events).toEqual([]);
+    expect(admit(held.state, 3, minute)).toMatchObject({ admit: false, reason: 'isolating culprit among #1,#2' });
+    // Literal baseline recorded by the red run, before the implementation changes.
+    const failed = observe({ ...empty(), groups: [group({ seen: [1, 2] })] });
+    expect(failed.state.isolate).toEqual([1, 2]);
+    expect(failed.events).toEqual([{ type: 'dequeue', nums: [] }, { type: 'isolate', nums: [1, 2] }]);
+  });
+
+  it('a released suspect returns as a normal PR, and each failed group re-isolates it', () => {
+    let state = observe(suspect([1]), { conflicting: new Set([1]) }).state;
+    const first = admit(state, 1, minute);
+    expect(first).toMatchObject({ admit: true, mode: 'grouped' });
+    state = first.state;
+    expect(state.isolate).toEqual([]);
+    const companion = admit(state, 4, minute);
+    expect(companion).toMatchObject({ admit: true, mode: 'grouped', groupId: first.groupId });
+    state = observe(companion.state, { inQueue: new Set([1, 4]) }).state;
+    const failure1 = observe(state, { nowMs: 2 * minute });
+    expect(failure1.state.isolate).toEqual([1, 4]);
+    expect(failure1.events).toContainEqual({ type: 'isolate', nums: [1, 4] });
+    expect(failure1.state.failures).toHaveLength(1);
+    state = observe(failure1.state, { nowMs: 3 * minute, merged: new Set([4]), conflicting: new Set([1]) }).state;
+    expect(state.isolate).toEqual([]);
+    const second = admit(state, 1, 3 * minute);
+    expect(second).toMatchObject({ admit: true, mode: 'grouped' });
+    const companion2 = admit(second.state, 5, 3 * minute);
+    expect(companion2).toMatchObject({ admit: true, mode: 'grouped', groupId: second.groupId });
+    state = observe(companion2.state, { nowMs: 3 * minute, inQueue: new Set([1, 5]) }).state;
+    const failure2 = observe(state, { nowMs: 4 * minute });
+    expect(failure2.state.isolate).toEqual([1, 5]);
+    expect(failure2.events).toContainEqual({ type: 'isolate', nums: [1, 5] });
+    expect(failure2.state.failures).toEqual([
+      { atMs: 2 * minute, groupId: first.groupId, prs: [1, 4] },
+      { atMs: 4 * minute, groupId: second.groupId, prs: [1, 5] },
+    ]);
+  });
+
+  it('strict mode keeps precedence and the release still applies', () => {
+    const result = observe({ ...suspect([1]), strictUntilMs: 2 * minute }, { conflicting: new Set([1]) });
+    expect(result.state.isolate).toEqual([]);
+    expect(currentMode(result.state, minute, settings())).toBe('strict');
+    expect(result.events).toEqual([release]);
+  });
+
+  it('a release is kept when a later housekeeping read fails', () => {
+    const h = facade({ housekeepingError: true });
+    expect(h.shell.observe({}).error).toBe('runs unavailable');
+    expect(h.state().isolate).toEqual([]);
+    expect(h.state().isolateSinceMs).toEqual({});
+    expect(h.writes).toHaveLength(1);
+    expect(h.logs.some(line => line.includes('release #7675 from isolation'))).toBe(true);
+  });
+
+  it('a failed queue read releases nothing', () => {
+    const input = suspect();
+    const h = facade({ state: input, failQueue: true });
+    expect(h.shell.observe({}).error).toBe('queue unavailable');
+    expect(h.writes).toEqual([]);
+    expect(h.state()).toEqual(input);
+    expect(h.calls.some(c => c[1] === 'pr')).toBe(false);
+    // Existing admission fail-open behaviour is explicitly outside this slice.
+    expect(h.shell.gate(7689)).toMatchObject({ admit: true, error: 'queue unavailable' });
+    expect(h.writes).toEqual([]);
+  });
+
+  it("another member's failed lookup releases nothing", () => {
+    const input = suspect([1, 2]);
+    const h = facade({ state: input, pr: num => {
+      if (num === 2) throw new Error('second lookup failed');
+      return conflictingPr();
+    } });
+    expect(h.shell.observe({}).error).toBe('second lookup failed');
+    expect(h.writes).toEqual([]);
+    expect(h.state()).toEqual(input);
+    expect(h.calls.filter(c => c[1] === 'pr').map(c => c[3])).toEqual(['1', '2']);
+  });
+
+  it('a member of a group that fails in the same pass is released when conflicting', () => {
+    const input = { ...empty(), groups: [group({ seen: [1, 2] })] };
+    const result = observe(freeze(input), { conflicting: new Set([1]) });
+    expect(result.state.isolate).toEqual([2]);
+    expect(result.state.isolateSinceMs).toEqual({ 2: minute });
+    expect(result.state.groups[0].status).toBe('failed');
+    expect(result.events).toEqual([{ type: 'dequeue', nums: [] }, { type: 'isolate', nums: [1, 2] }, release]);
+    expect(result.state.culprits).toEqual(input.culprits);
+  });
+  it('disabled batching releases nothing', () => {
+    const input = suspect();
+    const h = facade({ state: input, enabled: false });
+    expect(h.shell.observe({})).toEqual({ events: [], dequeued: [], cancelled: [] });
+    expect(h.calls).toEqual([]);
+    expect(h.writes).toEqual([]);
+    expect(h.state()).toEqual(input);
+  });
+  it('a release never adds to culprits', () => {
+    const culprits = [{ num: 9, atMs: 0 }];
+    const sole = observe({ ...suspect([1]), culprits }, { conflicting: new Set([1]) });
+    const failed = observe({ ...empty(), culprits, groups: [group({ seen: [1, 2] })] }, { conflicting: new Set([1]) });
+    expect(sole.state.culprits).toEqual(culprits);
+    expect(failed.state.culprits).toEqual(culprits);
+  });
+  it('dry-run release and grouped admissions make no durable writes or GitHub mutations', () => {
+    const input = suspect();
+    const h = facade({ state: input, dryRun: true });
+    expect(h.shell.observe({}).events).toEqual([{ type: 'isolate-release', num: 7675, reason: 'conflicting' }]);
+    expect(h.shell.gate(7689)).toMatchObject({ admit: true, mode: 'grouped' });
+    expect(h.shell.gate(7675)).toMatchObject({ admit: true, mode: 'grouped' });
+    expect(h.state()).toEqual(input);
+    expect(h.writes).toEqual([]);
+    expect(h.calls.some(c => c.includes('POST') || c.some(a => a.includes('dequeuePullRequest')))).toBe(false);
+  });
+});
 
 describe('batching IO shell and drain hook', () => {
   it('retries only outstanding recovery dequeues after a transient failure and restart', () => {

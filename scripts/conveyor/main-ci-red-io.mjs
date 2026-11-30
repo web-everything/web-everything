@@ -38,8 +38,9 @@ export {
 
 /** Request only failed and cancelled jobs through the daemon's actions:write identity. */
 export function rerunMainRun(runId, { exec = execFileSyncThrottled, repoSlug = DEFAULT_REPO_SLUG } = {}) {
-  const out = exec('gh', ['run', 'rerun', String(runId), '--failed', '--repo', repoSlug], {
+  const out = exec('gh', ['api', '-X', 'POST', `repos/${repoSlug}/actions/runs/${runId}/rerun-failed-jobs`], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL',
+    env: ownerSpawnEnv(),
   });
   if (isGhDeferred(out)) throw new Error('gh rerun deferred (low budget)');
   return out;

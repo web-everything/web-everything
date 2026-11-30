@@ -1,5 +1,5 @@
 /** Drain-side enqueue policy. Settings loading is separate from the pure, clock-injected core.
- * The GitHub IO shell and drain integration are intentionally deferred to a later implementation. */
+ * The GitHub IO shell and drain hook reconcile and persist the core's decisions. */
 import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -123,6 +123,8 @@ export function initialBatchingState() {
   return { groups: [], isolate: [], failures: [], culprits: [], strictUntilMs: null };
 }
 
+// Isolation exits on merge, closed/draft observation, timeout or culprit identification;
+// proven merge conflicts also exit after group reconciliation in observeQueue.
 // Per-member deadlines cannot be extended by later failures. Old persisted states
 // get one bounded recovery window on their first read after upgrading.
 function expireIsolation(state, nowMs, settings, closed = new Set(), merged = new Set()) {
@@ -275,13 +277,17 @@ function recordQueueExit({ state, g, ejected, inQueue, merged, closed, nowMs, se
   return events;
 }
 
-/** PURE: reconcile queue membership and confirmed merges; emit effects for a future IO shell.
+/** PURE: reconcile queue membership and confirmed merges; emit effects for the IO shell.
+ * In addition to merged, closed, draft, timeout and culprit exits, release an isolate member
+ * only when this pass proved it OPEN, isDraft === false and mergeable === 'CONFLICTING', absent
+ * from the queue and in no active group after reconciliation; all other unresolved members stay isolated.
+ * The shell persists the release with this reconciliation, before housekeeping effects.
  * Failed groups are terminal, so a repeated snapshot cannot record another failure.
  * Done-group retention starts at completion (closedAtMs is updated on completion).
- * @param {{state:BatchingState,inQueue:Set<number>,merged:Set<number>,nowMs:number,settings:object}} input
+ * @param {{state:BatchingState,inQueue:Set<number>,merged:Set<number>,closed?:Set<number>,conflicting?:Set<number>,nowMs:number,settings:object}} input
  * @returns {{state:BatchingState,events:object[]}}
  */
-export function observeQueue({ state: input, inQueue, merged, closed = new Set(), nowMs, settings }) {
+export function observeQueue({ state: input, inQueue, merged, closed = new Set(), conflicting = new Set(), nowMs, settings }) {
   const state = structuredClone(input);
   const events = [];
   if (state.strictUntilMs !== null && state.strictUntilMs <= nowMs) {
@@ -320,6 +326,13 @@ export function observeQueue({ state: input, inQueue, merged, closed = new Set()
     events.push(...recordQueueExit({ state, g, ejected, inQueue, merged, closed, nowMs, settings }));
   }
   expireIsolation(state, nowMs, settings, closed, merged);
+  state.isolate = state.isolate.filter(num => {
+    if (!conflicting.has(num) || inQueue.has(num) || merged.has(num) || closed.has(num)
+      || state.groups.some(g => active(g) && g.prs.includes(num))) return true;
+    delete state.isolateSinceMs[num];
+    events.push({ type: 'isolate-release', num, reason: 'conflicting' });
+    return false;
+  });
   state.groups = state.groups.filter(g => g.status === 'failed'
     ? g.recoveryRetired?.some(n => state.pendingDequeues?.includes(n))
       || (g.failedAtMs ?? g.closedAtMs ?? g.openedAtMs) >= cutoff
@@ -497,15 +510,17 @@ export function createAdaptiveBatching({ repo, exec = execFileSync, statePath = 
         const state = load();
         const merged = new Set(mergedNums);
         const closed = new Set();
+        const conflicting = new Set();
         expireIsolation(state, nowMs(), settings);
         const missing = new Set([...state.groups.filter(active).flatMap(g => g.prs), ...state.isolate].filter(n => !facts.inQueue.has(n) && !merged.has(n)));
         for (const num of missing) {
-          const pr = JSON.parse(exec('gh', ['pr', 'view', String(num), '--repo', repo, '--json', 'state,isDraft'], ioOptions));
+          const pr = JSON.parse(exec('gh', ['pr', 'view', String(num), '--repo', repo, '--json', 'state,isDraft,mergeable'], ioOptions));
           if (!['MERGED', 'OPEN', 'CLOSED'].includes(pr.state)) throw new Error(`unknown state for #${num}`);
           if (pr.state === 'MERGED') merged.add(num);
           if (pr.state === 'CLOSED' || pr.isDraft) closed.add(num);
+          if (pr.state === 'OPEN' && pr.isDraft === false && pr.mergeable === 'CONFLICTING') conflicting.add(num);
         }
-        const result = observeQueue({ state, inQueue: facts.inQueue, merged, closed, nowMs: nowMs(), settings });
+        const result = observeQueue({ state, inQueue: facts.inQueue, merged, closed, conflicting, nowMs: nowMs(), settings });
         persist(result.state);
         summary.events = result.events;
         for (const event of result.events) {
@@ -527,6 +542,7 @@ export function createAdaptiveBatching({ repo, exec = execFileSync, statePath = 
               } catch (e) { warn(e); }
             }
           } else if (event.type === 'isolate') say(`merge-queue batching: isolate ${event.nums.map(n => `#${n}`).join(',')}`);
+          else if (event.type === 'isolate-release') say(`merge-queue batching: release #${event.num} from isolation (merge-conflicting; it cannot enter the queue until it is updated, then it is admitted as a normal PR)`);
           else if (event.type === 'culprit') say(`merge-queue batching: culprit #${event.num} — existing fixer owns recovery`);
           else say(`merge-queue batching: ${event.type}${event.untilMs ? ` until ${new Date(event.untilMs).toISOString()}` : ''}`);
         }

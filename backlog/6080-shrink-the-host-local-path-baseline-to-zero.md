@@ -10,7 +10,7 @@ tags: []
 
 # Shrink the host-local path baseline to zero
 
-Operator rule 2026-10-13: no host-local path is ever committed. we:scripts/lint-host-paths.mjs ratchets tracked files against we:scripts/lib/host-path-baseline.json (72 files at filing: flows, launchd plist examples, tests, fixtures, cards, reports). Replace each real home path with a name resolved on the host (env var or $HOME) or an obvious placeholder (/Users/x/), shrinking the baseline entry in the same commit, until the baseline is empty.
+Operator rule 2026-10-13: no host-local path is ever committed. we:scripts/lint-host-paths.mjs ratchets tracked files against we:scripts/lib/host-path-baseline.json (72 files at filing: flows, launchd plist examples, tests, fixtures, cards, reports). Replace each real home path with a name resolved on the host (env var or $HOME) or an obvious placeholder (/Users/user/), shrinking the baseline entry in the same commit, until the baseline is empty.
 
 ## Acceptance
 

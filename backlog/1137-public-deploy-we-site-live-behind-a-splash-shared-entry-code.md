@@ -4,7 +4,7 @@ size: 3
 parent: "1104"
 status: open
 blockedBy: ["3121"]
-humanGate: { kind: deploy, what: "DONE 2026-07-02/07-03 for the gated preview: `wrangler deploy` (Workers Static Assets) + secrets set + full cross-repo GitHub Actions auto-deploy; live at web-everything.nicgilbert.workers.dev. Remaining human step for PUBLIC go-live (now UNBLOCKED — #2127 resolved, but gated on #3121's DNS/email check first): point the Squarespace domain's nameservers to Cloudflare + set `workers_dev=false`. NOT agent-executable — see 'Go-live runbook' below." }
+humanGate: { kind: deploy, what: "DONE 2026-07-02/07-03 for the gated preview: `wrangler deploy` (Workers Static Assets) + secrets set + full cross-repo GitHub Actions auto-deploy; live at the private Workers preview URL. Remaining human step for PUBLIC go-live (now UNBLOCKED — #2127 resolved, but gated on #3121's DNS/email check first): point the Squarespace domain's nameservers to Cloudflare + set `workers_dev=false`. NOT agent-executable — see 'Go-live runbook' below." }
 dateOpened: "2026-06-19"
 dateStarted: "2026-06-20"
 tags: []
@@ -16,7 +16,7 @@ Deploy the we: Eleventy docs build to the host chosen in #1135, behind a public 
 
 ## ✅ Deployed live + gated (2026-07-02) — public go-live (domain) is the residual
 
-The gated site is **live** at **`web-everything.nicgilbert.workers.dev`**, verified end-to-end in
+The gated site is **live at its private Workers preview URL**, verified end-to-end in
 production (no code → splash; wrong code → 401; correct code → signed cookie → real content; asset/deep
 paths all gated). Both secrets set on the Worker (`GATE_COOKIE_SECRET` auto-generated, `GATE_CODE` the
 user's). Committed + pushed to `origin/main`.

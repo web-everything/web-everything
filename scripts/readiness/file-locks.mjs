@@ -37,8 +37,8 @@
  * own the `mkdir`/`O_EXCL` boundary and are deliberately tiny so the testable logic stays pure.
  */
 
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, renameSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, lstatSync, realpathSync, renameSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { isStrictUtcTimestamp } from '../lib/strict-utc-timestamp.mjs';
 
@@ -309,6 +309,16 @@ export function releaseLockDir(lockRoot, path) {
   rmSync(lockDirFor(lockRoot, path), { recursive: true, force: true });
 }
 
+/** Create a shared tombstone directory only within the lock root. Retain it across reclaim/probe cleanup.
+ * Filesystem errors propagate; a symlink or a directory outside the root refuses before any lock moves. */
+export function prepareTombDir(lockRoot, tombDir, { mkdir = mkdirSync } = {}) {
+  mkdir(tombDir, { recursive: true });
+  const info = lstatSync(tombDir);
+  if (!info.isDirectory() || info.isSymbolicLink() || dirname(realpathSync(tombDir)) !== realpathSync(lockRoot)) {
+    throw Object.assign(new Error('tomb-dir-escapes-lock-root'), { code: 'tomb-dir-escapes-lock-root' });
+  }
+}
+
 /**
  * Remove `path`'s lock dir ONLY if it still holds the entry the caller judged — never a lock another owner has
  * taken since. A bare {@link releaseLockDir} after a stale read lets two reclaimers (or a holder stalled past its
@@ -319,10 +329,11 @@ export function releaseLockDir(lockRoot, path) {
  * @param {string} lockRoot
  * @param {string} path
  * @param {{owner:string, heartbeatAt?:string, meta?:{writerToken?:string}}|null} expected  the entry the caller read (`null` ⇒ an entry-less dir)
- * @param {{rename?: typeof renameSync}} [fsDeps] filesystem seam for deterministic reclaim errors.
+ * @param {{rename?: typeof renameSync, mkdir?: typeof mkdirSync, tombDir?: string}} [fsDeps]
+ *   Optional in-root tombstone home; filesystem seams for deterministic reclaim errors.
  * @returns {boolean} whether the expected lock was removed (`false` ⇒ gone already, or someone else's — left standing)
  */
-export function releaseLockDirIf(lockRoot, path, expected, { rename = renameSync } = {}) {
+export function releaseLockDirIf(lockRoot, path, expected, { rename = renameSync, mkdir = mkdirSync, tombDir } = {}) {
   const dir = lockDirFor(lockRoot, path);
   const matchesExpected = (found) => (expected
     ? !!found && found.owner === expected.owner && found.meta?.writerToken === expected.meta?.writerToken
@@ -332,8 +343,10 @@ export function releaseLockDirIf(lockRoot, path, expected, { rename = renameSync
   // opens only when the lock looks like the expected one.
   if (!existsSync(dir)) return false;
   if (!matchesExpected(readLockEntry(lockRoot, path)) || (!expected && !entrylessReclaimable(dir))) return false;
-  // The tombstone is a SIBLING of the lock root, never inside it: readers that enumerate `lockRoot` must not count it.
-  const tomb = `${lockRoot}.gone-${randomBytes(6).toString('hex')}`;
+  // Opt-in consumers park tombstones inside their granted root; other lock callers retain the sibling path.
+  if (tombDir !== undefined) prepareTombDir(lockRoot, tombDir, { mkdir });
+  const suffix = randomBytes(6).toString('hex');
+  const tomb = tombDir === undefined ? `${lockRoot}.gone-${suffix}` : join(tombDir, suffix);
   try { rename(dir, tomb); } catch (e) { if (e && (e.code === 'ENOENT')) return false; throw e; }
   if (matchesExpected(readEntryInDir(tomb)) && (expected || entrylessReclaimable(tomb))) { rmSync(tomb, { recursive: true, force: true }); return true; }
   // The lock changed hands between the pre-check and the rename: restore it. If someone already re-took the path in
@@ -391,7 +404,7 @@ function entrylessReclaimable(dir) {
  *   is knowingly shared across genuinely different real processes (`heavy-admission.mjs`'s lane-path-keyed
  *   slots, #3383); every other consumer's `owner` already uniquely names one process (it embeds the pid),
  *   so this flag would be a no-op for them — left `false` there to keep the change strictly additive.
- * @param {{rename?: typeof renameSync}} [fsDeps] forwarded to conditional stale reclaim.
+ * @param {{rename?: typeof renameSync, mkdir?: typeof mkdirSync, tombDir?: string}} [fsDeps] forwarded to conditional stale reclaim.
  * @returns {{ ok: boolean, reason: string, heldBy: string|null }}
  */
 export function reserve(lockRoot, path, owner, nowMs, nowIso, pid = null, pidLiveness = 'unknown', leaseMinutes = DEFAULT_LEASE_MINUTES, meta = null, requireOwnProcess = false, fsDeps = {}) {

@@ -2252,6 +2252,12 @@ export function missingReviewLabel(pr) {
 }
 
 
+function advisoryHandoffShape(labels) {
+  return Array.isArray(labels) && labels.includes('review:human') && labels.includes('advisory:changes')
+    && !['review:changes', 'review:accepted', 'advisory:accepted', 'merge-status:conflicting']
+      .some(label => labels.includes(label));
+}
+
 export function planReconcile({
   repo = 'we', prs = [], agents = [], durableCounts = {}, now = 0, roundCap = NEGOTIATION_ROUND_CAP, ciHealCap: ciHealCapArg = null,
   // `ciHeal.*` budget cascade ({@link resolveCiHealBudget}); the IO shell may pass the resolved layers. An explicit
@@ -3215,6 +3221,12 @@ export function planReconcile({
       const why = `PR #${prNumber}: timeout retry needs your decision — ${pendingBudget.reason ?? (!Number.isFinite(pendingAge) || pendingAge < 0 || !(now > 0)
         ? 'request outcome remains unresolved without a usable timestamp'
         : 'request unresolved past the pending window and the run is live or the rollup is incomplete')}; no further rerun or heal is safe`;
+      refuse('ci-heal-escalated', { ...withPhase, why });
+      notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
+      continue;
+    }
+    if (pr.timeoutRetryBudget?.credentialBlocked === true && (timeoutRepairOwed || pr.owedCiRerunRetry?.eligible === true)) {
+      const why = `PR #${prNumber}: timeout retry needs your decision — GitHub refused the CI re-run for ${pr.timeoutRetryBudget.credentialCallers.join(', ')} (Resource not accessible by integration, HTTP 403: the App lacks actions: write) and no other caller re-ran it; no further rerun or heal is safe`;
       refuse('ci-heal-escalated', { ...withPhase, why });
       notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
       continue;
@@ -4277,6 +4289,7 @@ export function planReconcile({
       // One fix worker, using the existing fix claim shared with CI-heal; never emit a second healer.
       if (timedDispatch.some(d => d.prNumber === entry.prNumber && d.joinedInputs)) continue;
       timedDispatch.push({ ...entry, kind: 'fix', findings: facts.findings.length,
+        ...(advisoryHandoffShape(entry.labels) ? { advisoryHandoff: true } : {}),
         attempts: entry.reviewFixAttempts ?? entry.attempts,
         joinedInputs: { head: pr.headRefOid, ciFailures: facts.ciFailures, reviewFindings: facts.findings.map(c => c.body) } });
     } else timedDispatch.push(entry);

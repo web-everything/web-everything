@@ -20,8 +20,8 @@ No production code was written. Everything below is a command anyone can re-run.
 
 ```
 keys: pid, cwd, kind, startedAt, sessionId, name
-{"pid":20784,"cwd":"/Users/…","kind":"interactive","startedAt":1785931914821,
- "sessionId":"e2b2ac16-4f85-4447-9c15-be62dbc4026f","name":"nicolasgilbert-55"}
+{"pid":20784,"cwd":"/Users/user","kind":"interactive","startedAt":1785931914821,
+ "sessionId":"e2b2ac16-4f85-4447-9c15-be62dbc4026f","name":"user-55"}
 ```
 
 **Is the handle stable enough to persist in a run record?** `sessionId` yes — a UUID, durable, and the same

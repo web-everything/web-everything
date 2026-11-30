@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { referralCardReadable } from '../lib/referral-card-readable.mjs';
 import { liveReferralState } from '../lib/referral-live-context.mjs';
 import { isValidRunId, resolveRunsDir, reportInvalidRunEntry, runFileEntries, tryReadRun } from '../operations/run-store.mjs';
-import { validateRunRecord } from '../operations/run-record.mjs';
+import { EFFECT_DEADLINE_DEFERRED, validateRunRecord } from '../operations/run-record.mjs';
 import { parseOperatorRulingComment, readReferralRecords, REFERRAL_RECORD_MARKER, activeReferrals,
   referralRecordState, AUTO_POLICY_ACTOR, findingIdentityTable, VERDICTS } from '../lib/jury-core.mjs';
 import { isOperatorAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
@@ -70,7 +70,8 @@ export function reviewRunEvidence(run, { requireVerdict = false } = {}) {
         && e.status === 'pending' && e.unknownAttempts === 0 && isBodyFileRefusal(e.error));
       if (outstanding.length > 0 && outstanding.every(e => e?.type === 'review.label-swap'
         && e.status === 'failed' && (run.ciHeldRecord === true
-          || typeof e.error === 'string' && /CI still pending on reviewed head/.test(e.error)))) {
+          || typeof e.error === 'string' && (/CI still pending on reviewed head/.test(e.error)
+            || e.error.includes(EFFECT_DEADLINE_DEFERRED))))) {
         const resumeAttempts = Object.hasOwn(run, 'recordEffectResumeAttempts') ? run.recordEffectResumeAttempts : 0;
         ciHeldRecordRetry = { attempts: outstanding.every(e => ciHeldRecordRetryCountersValid({
           attempts: e.unknownAttempts, resumeAttempts,
@@ -144,7 +145,8 @@ export function reviewRunEvidence(run, { requireVerdict = false } = {}) {
   let ciHeld = false;
   try {
     ciHeld = Array.isArray(run.effects) && run.effects.some(e => e?.type === 'review.label-swap'
-      && e.status === 'failed' && typeof e.error === 'string' && /CI still pending on reviewed head/.test(e.error));
+      && e.status === 'failed' && typeof e.error === 'string' && (/CI still pending on reviewed head/.test(e.error)
+        || e.error.includes(EFFECT_DEADLINE_DEFERRED)));
   } catch { /* unreadable effects cannot establish a CI-held publish */ }
   // Positive proof of the pre-escalation race, across ALL steps. Only the two local journals may have
   // applied; nothing proves a missing verdict safe to retry merely because no comment can be found.

@@ -3,7 +3,7 @@
   "builds": [
     {
       "item": "4544",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-8/9a95b08b-6660-43c3-a8f6-9ee515696789.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-8/9a95b08b-6660-43c3-a8f6-9ee515696789.jsonl",
       "wallMin": 2.352116664250692,
       "start": 1790739336.956,
       "categoriesMin": {
@@ -92,7 +92,7 @@
           "seconds": 0.001,
           "isError": true,
           "resultChars": 119,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-8 && python3 - <<'E'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-8 && python3 - <<'E'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -149,7 +149,7 @@
     },
     {
       "item": "4331",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-8/d5dacdc3-6ba4-47fc-87ea-0e62fb33a734.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-8/d5dacdc3-6ba4-47fc-87ea-0e62fb33a734.jsonl",
       "wallMin": 2.397800000508626,
       "start": 1790751622.223,
       "categoriesMin": {
@@ -201,7 +201,7 @@
           "seconds": 0.347,
           "isError": false,
           "resultChars": 15937,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-8/scripts/conveyor && sed -n 440,520p session-reaper.mjs; grep -n \"recStartedMs\\|resolveLastActivityMs\\|Date.parse\\|statFn\\|statSync\\|entr",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-8/scripts/conveyor && sed -n 440,520p session-reaper.mjs; grep -n \"recStartedMs\\|resolveLastActivityMs\\|Date.parse\\|statFn\\|statSync\\|entr",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -213,7 +213,7 @@
           "seconds": 0.15,
           "isError": false,
           "resultChars": 23818,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-8 && sed -n 60,110p scripts/conveyor/__tests__/session-reaper.test.mjs | grep -n \"import\\|from\" ; grep -n \"bStarted =\" -A6 scripts/conveyo",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-8 && sed -n 60,110p scripts/conveyor/__tests__/session-reaper.test.mjs | grep -n \"import\\|from\" ; grep -n \"bStarted =\" -A6 scripts/conveyo",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -225,7 +225,7 @@
           "seconds": 6.307,
           "isError": false,
           "resultChars": 658,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-8/scripts/conveyor/__tests__ && python3 - <<'EOF'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-8/scripts/conveyor/__tests__ && python3 - <<'EOF'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -378,7 +378,7 @@
     },
     {
       "item": "4295",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-17/94306334-691b-40b5-96f1-47296eec46bf.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-17/94306334-691b-40b5-96f1-47296eec46bf.jsonl",
       "wallMin": 1.0739166657129924,
       "start": 1790691013.891,
       "categoriesMin": {
@@ -501,7 +501,7 @@
     },
     {
       "item": "4457",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-17/d49a167a-ce37-4695-bb90-d276414bb929.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-17/d49a167a-ce37-4695-bb90-d276414bb929.jsonl",
       "wallMin": 0.5629499991734822,
       "start": 1790759217.39,
       "categoriesMin": {
@@ -555,7 +555,7 @@
           "seconds": 0.024,
           "isError": false,
           "resultChars": 7163,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/backlog/4457-prevention-card-writer-escapes-wiki-link-syntax-quoted-from.md",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-17/backlog/4457-prevention-card-writer-escapes-wiki-link-syntax-quoted-from.md",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -567,7 +567,7 @@
           "seconds": 0.014,
           "isError": false,
           "resultChars": 5499,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/scripts/operations/land-prevention-card.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-17/scripts/operations/land-prevention-card.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -579,7 +579,7 @@
           "seconds": 0.03,
           "isError": false,
           "resultChars": 1132,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/scripts/operations/__tests__/land-prevention-card.test.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-17/scripts/operations/__tests__/land-prevention-card.test.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -591,7 +591,7 @@
           "seconds": 0.093,
           "isError": false,
           "resultChars": 145,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/scripts/operations/land-prevention-card.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-17/scripts/operations/land-prevention-card.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -603,7 +603,7 @@
           "seconds": 0.094,
           "isError": false,
           "resultChars": 145,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/scripts/operations/land-prevention-card.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-17/scripts/operations/land-prevention-card.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -615,7 +615,7 @@
           "seconds": 0.013,
           "isError": false,
           "resultChars": 1332,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/scripts/operations/__tests__/land-prevention-card.test.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-17/scripts/operations/__tests__/land-prevention-card.test.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -627,7 +627,7 @@
           "seconds": 0.015,
           "isError": false,
           "resultChars": 1967,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/scripts/operations/__tests__/land-prevention-card.test.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-17/scripts/operations/__tests__/land-prevention-card.test.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -675,7 +675,7 @@
           "seconds": 0.104,
           "isError": false,
           "resultChars": 368,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/scripts/operations/__tests__/land-prevention-card.test.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-17/scripts/operations/__tests__/land-prevention-card.test.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -708,7 +708,7 @@
     },
     {
       "item": "4336",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-20/b333b6fe-0fd0-4263-8a6e-e9200ec22b65.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-20/b333b6fe-0fd0-4263-8a6e-e9200ec22b65.jsonl",
       "wallMin": 0.3752833326657613,
       "start": 1790755896.716,
       "categoriesMin": {
@@ -805,7 +805,7 @@
     },
     {
       "item": "4335",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-20/06557676-acca-42b8-b19a-bc276002587d.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-20/06557676-acca-42b8-b19a-bc276002587d.jsonl",
       "wallMin": 4.8604833324750265,
       "start": 1790754831.546,
       "categoriesMin": {
@@ -942,7 +942,7 @@
           "seconds": 0.086,
           "isError": false,
           "resultChars": 132,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-20/scripts/lib/daemon-rebuild.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-20/scripts/lib/daemon-rebuild.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1038,7 +1038,7 @@
           "seconds": 0.113,
           "isError": false,
           "resultChars": 143,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-20/scripts/__tests__/daemon-overlay.test.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-20/scripts/__tests__/daemon-overlay.test.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1071,7 +1071,7 @@
     },
     {
       "item": "4338",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-16/c8acf82f-957b-41ca-a32d-c63db8b11503.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-16/c8acf82f-957b-41ca-a32d-c63db8b11503.jsonl",
       "wallMin": 2.299733332792918,
       "start": 1790758050.705,
       "categoriesMin": {
@@ -1241,7 +1241,7 @@
     },
     {
       "item": "4480",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-16/24b009a3-1563-431e-83b7-fd46761b8536.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-16/24b009a3-1563-431e-83b7-fd46761b8536.jsonl",
       "wallMin": 3.566716667016347,
       "start": 1790760953.535,
       "categoriesMin": {
@@ -1411,7 +1411,7 @@
           "seconds": 0.163,
           "isError": false,
           "resultChars": 153,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/web-everything/lane-16/scripts/readiness/__tests__/prep-staleness.test.mjs",
+          "commandSummary": "/Users/user/workspace/.lanes/web-everything/lane-16/scripts/readiness/__tests__/prep-staleness.test.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1444,7 +1444,7 @@
     },
     {
       "item": "4341",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-plateau-app-lane-2/f68b16e7-df8a-47bb-b4f9-11b528a3dbf7.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-plateau-app-lane-2/f68b16e7-df8a-47bb-b4f9-11b528a3dbf7.jsonl",
       "wallMin": 0.2140833338101705,
       "start": 1790763279.418,
       "categoriesMin": {
@@ -1474,7 +1474,7 @@
           "seconds": 0.791,
           "isError": false,
           "resultChars": 7494,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-20 && ls scripts/operations/delivery-report-cli.mjs; node scripts/operations/delivery-report-cli.mjs report --session=conveyor-4341b --ite",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-20 && ls scripts/operations/delivery-report-cli.mjs; node scripts/operations/delivery-report-cli.mjs report --session=conveyor-4341b --ite",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1486,7 +1486,7 @@
           "seconds": 0.312,
           "isError": false,
           "resultChars": 6223,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-2 && git status --short | head; sed -n 1,40p src/wip/wip-read.ts; grep -n \"conveyor\\|cleared\\|attempt\\|addedAt\" src/wip/wip-read.ts; sed -n 5",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-2 && git status --short | head; sed -n 1,40p src/wip/wip-read.ts; grep -n \"conveyor\\|cleared\\|attempt\\|addedAt\" src/wip/wip-read.ts; sed -n 5",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1510,7 +1510,7 @@
           "seconds": 0.248,
           "isError": false,
           "resultChars": 428,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-20 && node scripts/operations/delivery-report-cli.mjs report --session=conveyor-4341b --status=done --outcome=blocked --reason=\"spec alrea",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-20 && node scripts/operations/delivery-report-cli.mjs report --session=conveyor-4341b --status=done --outcome=blocked --reason=\"spec alrea",
           "admissionBlocked": false,
           "sedFailed": false
         }
@@ -1519,7 +1519,7 @@
     },
     {
       "item": "4295",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-23/3d9f6c3d-ea3b-4127-9814-19f38ba6717e.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-23/3d9f6c3d-ea3b-4127-9814-19f38ba6717e.jsonl",
       "wallMin": 12.748583332697551,
       "start": 1790730993.526,
       "categoriesMin": {
@@ -1584,7 +1584,7 @@
           "seconds": 0.305,
           "isError": false,
           "resultChars": 14107,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; sed -n 1,30p conveyor/build-dispatch-policy.mjs | cut -c1-160; sed -n 60,95p conveyor/build-dispatch-policy.mjs | cut -c1-200;",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; sed -n 1,30p conveyor/build-dispatch-policy.mjs | cut -c1-160; sed -n 60,95p conveyor/build-dispatch-policy.mjs | cut -c1-200;",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1596,7 +1596,7 @@
           "seconds": 0.282,
           "isError": false,
           "resultChars": 8575,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; sed -n 1,30p conveyor/fix-claim-store.mjs|grep -n import; sed -n 165,200p conveyor/build-dispatch-policy.mjs|cut -c1-180; sed ",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; sed -n 1,30p conveyor/fix-claim-store.mjs|grep -n import; sed -n 165,200p conveyor/build-dispatch-policy.mjs|cut -c1-180; sed ",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1608,7 +1608,7 @@
           "seconds": 0.26,
           "isError": false,
           "resultChars": 10825,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; sed -n 200,262p conveyor/build-dispatch-policy.mjs|cut -c1-170; sed -n 640,665p conveyor/reconcile-fix-dispatch.mjs; sed -n 70",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; sed -n 200,262p conveyor/build-dispatch-policy.mjs|cut -c1-170; sed -n 640,665p conveyor/reconcile-fix-dispatch.mjs; sed -n 70",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1620,7 +1620,7 @@
           "seconds": 4.555,
           "isError": false,
           "resultChars": 9062,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; grep -n \"scope\\|queue-cap\\|no-lane\\|refusals.push\" conveyor/reconcile-fix-dispatch.mjs | cut -c1-190 | sed -n 1,80p; grep -rn ",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; grep -n \"scope\\|queue-cap\\|no-lane\\|refusals.push\" conveyor/reconcile-fix-dispatch.mjs | cut -c1-190 | sed -n 1,80p; grep -rn ",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1632,7 +1632,7 @@
           "seconds": 0.163,
           "isError": false,
           "resultChars": 8112,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; sed -n 1085,1190p conveyor/reconcile-fix-dispatch.mjs | cut -c1-200; grep -n \"^import\\|^} from\" conveyor/reconcile-fix-dispatc",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; sed -n 1085,1190p conveyor/reconcile-fix-dispatch.mjs | cut -c1-200; grep -n \"^import\\|^} from\" conveyor/reconcile-fix-dispatc",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1644,7 +1644,7 @@
           "seconds": 0.491,
           "isError": false,
           "resultChars": 468,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1656,7 +1656,7 @@
           "seconds": 0.257,
           "isError": false,
           "resultChars": 874,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1668,7 +1668,7 @@
           "seconds": 0.26,
           "isError": false,
           "resultChars": 2197,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1680,7 +1680,7 @@
           "seconds": 0.201,
           "isError": false,
           "resultChars": 5507,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23; sed -n 36,50p skills-src/conveyor/build-dispatch-daemon.mjs|cut -c1-170; sed -n 268,310p skills-src/conveyor/build-dispatch-daemon.mjs",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23; sed -n 36,50p skills-src/conveyor/build-dispatch-daemon.mjs|cut -c1-170; sed -n 268,310p skills-src/conveyor/build-dispatch-daemon.mjs",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1692,7 +1692,7 @@
           "seconds": 0.408,
           "isError": false,
           "resultChars": 1867,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23; python3 - <<'EOF'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23; python3 - <<'EOF'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1704,7 +1704,7 @@
           "seconds": 0.268,
           "isError": false,
           "resultChars": 4513,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; head -20 readiness/__tests__/overlap-chain.test.mjs; tail -5 readiness/__tests__/overlap-chain.test.mjs; head -30 conveyor/__t",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; head -20 readiness/__tests__/overlap-chain.test.mjs; tail -5 readiness/__tests__/overlap-chain.test.mjs; head -30 conveyor/__t",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1716,7 +1716,7 @@
           "seconds": 0.157,
           "isError": false,
           "resultChars": 3600,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; sed -n 120,135p conveyor/__tests__/build-dispatch-policy.test.mjs|cut -c1-200; sed -n 30,60p conveyor/__tests__/fix-dispatch-c",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; sed -n 120,135p conveyor/__tests__/build-dispatch-policy.test.mjs|cut -c1-200; sed -n 30,60p conveyor/__tests__/fix-dispatch-c",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1728,7 +1728,7 @@
           "seconds": 9.853,
           "isError": false,
           "resultChars": 1650,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1740,7 +1740,7 @@
           "seconds": 0.25,
           "isError": false,
           "resultChars": 2742,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; grep -n \"^export async function runReconcileFixDispatch\\|^export function runReconcileFixDispatch\" conveyor/reconcile-fix-disp",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; grep -n \"^export async function runReconcileFixDispatch\\|^export function runReconcileFixDispatch\" conveyor/reconcile-fix-disp",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1752,7 +1752,7 @@
           "seconds": 252.758,
           "isError": false,
           "resultChars": 1121,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23/scripts; python3 - <<'EOF'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1764,7 +1764,7 @@
           "seconds": 0.085,
           "isError": true,
           "resultChars": 1465,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-23; npx vitest run scripts/conveyor/__tests__/reconcile-fix-dispatch.test.mjs 2>&1 | grep -E \"FAIL|scope-overlap\" | head -20; git stash -q",
+          "commandSummary": "cd /Users/user/workspace/.lanes/web-everything/lane-23; npx vitest run scripts/conveyor/__tests__/reconcile-fix-dispatch.test.mjs 2>&1 | grep -E \"FAIL|scope-overlap\" | head -20; git stash -q",
           "admissionBlocked": true,
           "sedFailed": false
         },
@@ -1941,7 +1941,7 @@
     },
     {
       "item": "4341",
-      "path": "~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-plateau-app-lane-1/d32442a1-4fdc-4f5b-a868-7bbec11f2370.jsonl",
+      "path": "~/.claude/projects/-Users-user-workspace--lanes-plateau-app-lane-1/d32442a1-4fdc-4f5b-a868-7bbec11f2370.jsonl",
       "wallMin": 1.3569999972979228,
       "start": 1790761713.538,
       "categoriesMin": {
@@ -1983,7 +1983,7 @@
           "seconds": 0.393,
           "isError": false,
           "resultChars": 853,
-          "commandSummary": "ls /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/scripts/operations/ /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1/scripts/operations/ 2>&1 | head -30; ls /Users/nicolasgil",
+          "commandSummary": "ls /Users/user/workspace/.lanes/web-everything/lane-17/scripts/operations/ /Users/user/workspace/.lanes/plateau-app/lane-1/scripts/operations/ 2>&1 | head -30; ls /Users/user",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -1995,7 +1995,7 @@
           "seconds": 0.154,
           "isError": false,
           "resultChars": 7451,
-          "commandSummary": "node scripts/operations/delivery-report-cli.mjs report --session=conveyor-4341b --item=4341 --status=started; cat /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-17/backlog/4341-*.md",
+          "commandSummary": "node scripts/operations/delivery-report-cli.mjs report --session=conveyor-4341b --item=4341 --status=started; cat /Users/user/workspace/.lanes/web-everything/lane-17/backlog/4341-*.md",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2007,7 +2007,7 @@
           "seconds": 0.184,
           "isError": false,
           "resultChars": 10486,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; git status --short | head; sed -n 1,40p src/wip/wip-read.ts; sed -n 280,340p src/wip/wip-read.ts; sed -n 55,75p src/wip/stranded-read.ts; ",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; git status --short | head; sed -n 1,40p src/wip/wip-read.ts; sed -n 280,340p src/wip/wip-read.ts; sed -n 55,75p src/wip/stranded-read.ts; ",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2019,7 +2019,7 @@
           "seconds": 0.096,
           "isError": false,
           "resultChars": 9723,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; grep -n \"readFileSync\\|pathToFileURL\" src/wip/wip-read.ts; sed -n 370,420p src/wip/wip-read.test.ts; sed -n 1,30p src/wip/wip-read.test.ts",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; grep -n \"readFileSync\\|pathToFileURL\" src/wip/wip-read.ts; sed -n 370,420p src/wip/wip-read.test.ts; sed -n 1,30p src/wip/wip-read.test.ts",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2031,7 +2031,7 @@
           "seconds": 0.222,
           "isError": false,
           "resultChars": 1027,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; python3 - <<'E'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; python3 - <<'E'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2043,7 +2043,7 @@
           "seconds": 13.379,
           "isError": false,
           "resultChars": 2591,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; cat >> src/wip/wip-read.test.ts <<'E'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; cat >> src/wip/wip-read.test.ts <<'E'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2055,7 +2055,7 @@
           "seconds": 2.468,
           "isError": false,
           "resultChars": 75,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; sed -i 's|      const store = await loadQueueStore(weRoot);|      const store = await loadQueueStore(weRoot).catch((e) => { console.error(",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; sed -i 's|      const store = await loadQueueStore(weRoot);|      const store = await loadQueueStore(weRoot).catch((e) => { console.error(",
           "admissionBlocked": false,
           "sedFailed": true
         },
@@ -2067,7 +2067,7 @@
           "seconds": 0.105,
           "isError": false,
           "resultChars": 117,
-          "commandSummary": "/Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1/src/wip/wip-read.ts",
+          "commandSummary": "/Users/user/workspace/.lanes/plateau-app/lane-1/src/wip/wip-read.ts",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2079,7 +2079,7 @@
           "seconds": 1.901,
           "isError": false,
           "resultChars": 1192,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; npx vitest run src/wip/wip-read.test.ts -t \"empty queue\" 2>&1 | grep -A8 DBG | head -20",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; npx vitest run src/wip/wip-read.test.ts -t \"empty queue\" 2>&1 | grep -A8 DBG | head -20",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2091,7 +2091,7 @@
           "seconds": 5.148,
           "isError": false,
           "resultChars": 597,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; python3 - <<'E'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; python3 - <<'E'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2103,7 +2103,7 @@
           "seconds": 4.819,
           "isError": false,
           "resultChars": 515,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; npx vitest run src/wip 2>&1 | grep -B3 -A15 \"FAIL\" | head -40",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; npx vitest run src/wip 2>&1 | grep -B3 -A15 \"FAIL\" | head -40",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2115,7 +2115,7 @@
           "seconds": 6.563,
           "isError": false,
           "resultChars": 914,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; python3 - <<'E'",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; python3 - <<'E'",
           "admissionBlocked": false,
           "sedFailed": false
         },
@@ -2127,7 +2127,7 @@
           "seconds": 0.155,
           "isError": false,
           "resultChars": 304,
-          "commandSummary": "cd /Users/nicolasgilbert/workspace/.lanes/plateau-app/lane-1; node scripts/operations/delivery-report-cli.mjs report --session=conveyor-4341b --status=done --outcome=done --files=src/wip/wip-read.ts,s",
+          "commandSummary": "cd /Users/user/workspace/.lanes/plateau-app/lane-1; node scripts/operations/delivery-report-cli.mjs report --session=conveyor-4341b --status=done --outcome=done --files=src/wip/wip-read.ts,s",
           "admissionBlocked": false,
           "sedFailed": false
         }

@@ -227,16 +227,51 @@ Two paths get past this, so close both for the whole switch:
 - PR shows merged by the queue; the main commit is a merge commit (2 parents); the drain's post-land
   follow-up ran for it (`mergedBy: github-merge-queue`).
 
+## Same-head flake proof and long log lines
+
+An overlong line in a readable failed-job log never authorizes a same-head retry and
+never vetoes the rerun or evidence-backed flake proofs, each of which keeps all its
+own conditions. It still vetoes the main-red fallback and conclusions-only
+infrastructure retry. An unreadable log always holds.
+
+The rerun route keeps its run and commit binding, attempt validation, request caps
+and claim set. The evidence-backed flake route still requires complete named-test
+failure evidence and passing reports bound to the PR head and a later main run,
+with one flake retry per head. Suite-level failures do not qualify. Both routes
+keep their log completeness checks, green-main requirement and live CLEAN check.
+
+The 512-character operator-inspection decline applies only when the long-line
+veto withholds a main-red retry. Other declines report the failed proof or
+unreadable evidence.
+
+When a failed job's log cannot be read, the drain still holds. If that unreadable-log
+decline is the final reason, its log-reason segment ends with
+`; read failure: <kind> on job <id>`, plus ` (+N more)` when N further jobs were
+unreadable. `<kind>` is one of escape-refused, too-large, timeout, rate-limited,
+gone, not-found, auth, empty, other. `<id>` is the lowest unreadable Actions job id.
+Raw error text never enters the reason. Surrounding flake, shadow, failed-check,
+derived and main-run details retain their existing order. A budget or rerun reason
+that already wins today still wins.
+
 ## Same-head retry after a merge-group freeze ejection
 
-A same-head merge-queue ejection whose merge gate's sole blocking row is the pending-rerun
-red-main freeze (with its log, job, run and shared-freeze proofs) is main-caused, and may take
-one of the head's two infra retries, only when every other failed check is cancelled,
-startup_failure, or a summary in the code-owned freeze-summary map whose bound run attempt
-shows each need in its allowed set with at least one cancelled, main is settled green (the
-freeze-named run's latest attempt at or above the named one succeeded, and no run among the
-newest 100 main runs is unfinished), and the PR is CLEAN; anything unreadable holds, and
-every other retry path is unchanged.
+A same-head merge-queue ejection whose merge gate's sole blocking row is the red-main
+freeze may take one of the head's two infra retries in three cases. Anything unreadable
+holds; every other retry path is unchanged.
+
+1. **Main-is-red, cancelled companions only:** every other failed check is cancelled or
+   startup_failure, main is green, and the PR is CLEAN. This existing lighter rule is unchanged.
+2. **Pending-rerun, with zero or more failed mapped summaries:** every other failure is
+   cancelled, startup_failure, or a summary in the code-owned freeze-summary map. Require a
+   complete gate log with the freeze as the sole `fail-closed` row, proven gate job and run,
+   a cleared shared freeze, every summary proven failed only by cancelled needs, settled
+   green main (the P-only named-run rules below), and a CLEAN PR. This rule is unchanged.
+3. **Main-is-red, with at least one failed mapped summary:** every other failure is
+   cancelled, startup_failure, or a mapped summary. Require a complete gate log with the
+   freeze as the sole `hold` row, proven gate job and run, a cleared shared freeze, every
+   summary proven failed only by cancelled needs, green and fresh main, and a CLEAN PR.
+   This form uses R's newest completed deciding main run, even if a newer main run is
+   unfinished. It names no run, so the P-only named-run rules do not apply.
 
 The map covers `integration`, `coverage-merge`, and `test`; it is independent of
 `drain.mqAggregateJobs`. Each summary needs its own failed dependency-gate step, passing,
@@ -244,13 +279,16 @@ skipped or neutral other steps, and complete jobs bound to its CI merge-group ru
 and commit. `changes` must succeed. Other mapped needs allow only success or cancellation,
 with every matrix member present exactly once. At least one need must be cancelled.
 
-The newest-100 main push page must contain the freeze-named run exactly once, completed and
+For the pending-rerun form only (P), the newest-100 main push page must contain the
+freeze-named run exactly once, completed and
 successful at an attempt at or above the named one. A live latest-run read must match that
 entry's identity, workflow, event, branch, attempt, conclusion and commit. A separate read
 must prove the named attempt completed; its own conclusion need not be success. Older
-unfinished runs are outside this newest-100 contract. The deciding main run must also be
-green and fresh. Unreadable, incomplete, oversized or budget-exhausted evidence holds for
-operator inspection and manual enqueue; the ten-job caps and two-retry budget stay unchanged.
+unfinished runs are outside this P-only newest-100 contract. The deciding main run must also
+be green and fresh. Unreadable, incomplete, oversized or budget-exhausted evidence holds for
+operator inspection and manual enqueue. The ten-job cap still bounds ordinary per-job
+log scans; proven freeze routes can cover a whole cancelled CI run above that cap.
+The evidence read limits and two-retry budget stay unchanged.
 
 ## Rollback
 
