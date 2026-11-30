@@ -21,6 +21,23 @@ it('refuses computed and prefix-selected operator hold removals before provider 
 
 describe('operator hold label write boundary', () => {
   it.each([
+    ['api', 'graphql', '--input', '-'],
+    ['api', '--input=body.json', 'graphql'],
+    ['--repo', 'fixture/project', 'api', 'graphql', '--input', 'body.json'],
+  ])('refuses opaque GraphQL bodies %j before transport IO', (...args) => {
+    const exec = vi.fn(), spawn = vi.fn();
+    expect(() => runGhSync(args, { throttle: { exec } })).toThrow(/operator hold protection/);
+    expect(() => runGhCliPassthrough(args, { spawn })).toThrow(/operator hold protection/);
+    expect(exec).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+  it('allows input-looking GraphQL header data and REST input bodies', () => {
+    expect(() => assertSafeLabelWrite(['api', 'graphql', '--header', '--input=body.json', '-f',
+      'query={ viewer { login } }'])).not.toThrow();
+    expect(() => assertSafeLabelWrite(['api', 'repos/fixture/project/issues', '--input', 'body.json']))
+      .not.toThrow();
+  });
+  it.each([
     ['--remove-label', ['hold', 'operator'].join(':')],
     ['--remove-label=hold:operator'],
     ['--remove-label=HOLD:OPERATOR'],

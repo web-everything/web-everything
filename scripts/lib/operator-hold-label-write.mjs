@@ -1,5 +1,5 @@
 /** Person-only holds cannot be removed by automated label writers. No IO or escape hatch. */
-import { ghCommandWords } from './gh-argv.mjs';
+import { ghCommandWords, parseGhApiArgs } from './gh-argv.mjs';
 
 export const OPERATOR_HOLD_LABEL = 'hold:operator';
 
@@ -30,10 +30,18 @@ const EDIT_LONG_VALUE_FLAGS = new Set([
 ]);
 const EDIT_SHORT_VALUE_FLAGS = new Set(['b', 'F', 't', 'R', 'B', 'm', 'a', 'l', 'r']);
 
-/** Refuse named operator-hold removals on the supported edit commands before transport IO. */
+/** Refuse named operator-hold removals and opaque GraphQL bodies before transport IO. */
 export function assertSafeLabelWrite(args) {
   const [command, verb] = ghCommandWords(args);
-  if (!['pr', 'issue'].includes(command?.word) || verb?.word !== 'edit') return;
+  if (command?.word === 'api') {
+    const api = parseGhApiArgs(args.slice(command.at + 1));
+    // A file or stdin body can hide label removals even alongside an inline read query.
+    // Require inline, inspectable arguments rather than reading caller-owned input here.
+    if (api.positionals[0] === 'graphql' && api.input) {
+      throw Error('operator hold protection requires an inspectable GraphQL body; use inline fields');
+    }
+  }
+  if ((command?.word !== 'pr' && command?.word !== 'issue') || verb?.word !== 'edit') return;
   const remove = [];
   for (let i = 0; i < args.length; i++) {
     const arg = String(args[i]);
