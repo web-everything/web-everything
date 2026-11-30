@@ -1390,7 +1390,7 @@ describe('plateau-app #217 replay — clearance stamped with reviewed-sha only (
     comments: [{ id: 'IC_human_clearance', author: { login: 'chalbert' }, body: `✅ review — cleared\n<!-- reviewed-sha: ${OLD217} -->\n<!-- cleared-human: chalbert -->` }] };
   const exec = (cmd) => { if (cmd === 'gh') return JSON.stringify(view); throw new Error('unexpected'); };
   const read = (texts, carrySetting = 'on', { comments = view.comments, readReviews = () => [] } = {}) => readDrainAcceptance({
-    pr: 217, repo: 'plateauapp/plateau-app', cwd: '/clone', carrySetting, readReviews,
+    pr: 217, repo: 'plateauapp/plateau-app', cwd: '/clone', carrySetting, readReviews, readComments: () => comments,
     exec: (cmd) => { if (cmd === 'gh') return JSON.stringify({ ...view, comments }); throw new Error('unexpected'); },
     netDiff: ({ rev }) => (texts[rev] == null ? { scored: false } : { scored: true, text: texts[rev], rev }) });
 

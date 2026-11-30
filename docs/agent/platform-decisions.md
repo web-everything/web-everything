@@ -5578,7 +5578,33 @@ shape for a boundary.
 tree at ratification and the ruling did not change. Full reasoning and the rejected options:
 [#3056](/backlog/3056-the-judge-spawn-argv-guard-is-a-one-token-denylist-a-flag-sh/).
 
+### Until a verified merge carry exists, a human-cleared PR merges only at the head a human cleared {#human-clearance-numbering-only}
+
+On every acceptance read the merge gate reads the PR's comment thread and proves it complete against
+GitHub's comment count. An unprovable thread defers, or fails closed in merge_group. Once any validated
+human clearance exists, a `review:accepted` PR merges only when its live head equals the head of the latest
+human-original clearance (an operator comment that is not a re-stamp or carry record). This is enforced
+before a workflow-only merge and before the merge_group workflow decision; earlier workflow and carry
+evaluation may run, but cannot override a lapse. Every other head is refused. A covered moved head parks
+`review:human`; an uncovered one keeps the stale park. No record, carry, fingerprint or plain accept restores
+approval. The operator's pass-wide review waiver is outside this rule (WAIVER-HONORS-LAPSE).
+
+The complete-thread read preserves `viewerDidAuthor` from the one-page view only for matching comment
+ids and only when the view's value is a boolean. The view supplies no rows, bodies, authors, dates or
+other fields. Unmatched complete rows have no viewer flag and rely on `AUTOMATION_LOGINS` /
+`OPERATOR_LOGINS` for trust. Trust rules stay unchanged; a viewer flag never establishes human-original
+clearance.
+
+A lapsed clearance is an overlay that can only make the merge-gate verdict stricter. The evaluator drops
+the clearance, including any carry substitution, and runs the ordinary workflow, manifest, net-diff and
+acceptance checks before adding the lapse reason. Existing reason prefixes and fail-closed statuses stay
+intact: workflow edits retain their `human-only:` hold on the PR leg, while ordinary lapsed review holds
+may still defer to merge_group. A lapsed clearance cannot excuse test tampering at the moved head.
+
 ### An approval carries across a push only when the drain replays the merge of main itself and gets the pushed tree; a conflict, a non-merge commit, or main touching the PR's files re-parks {#merge-only-push-approval-carry}
+
+The carry rules below stand for plain accepts. Human clearances are constrained by
+[the exact human-original head rule](#human-clearance-numbering-only), including numbering and merge refreshes.
 
 **Operator amendment, 2026-10-16 (open-PR time-loss fixes):** the existing sanctioned carry writers may
 also carry a recorded approval across a rebase or merge of main when each head's nonempty net diff against
