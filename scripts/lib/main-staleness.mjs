@@ -169,7 +169,12 @@ export function staleRemedy(st, base) {
 export const STALE_MAIN_REFUSAL_MARKER = 'STALE code from this checkout';
 
 /** Only throw before invoking a dispatch spawn; consumers may refund reserved start capacity. */
-export class PreStartDispatchRefusalError extends Error {}
+export class PreStartDispatchRefusalError extends Error {
+  constructor(message, cloneReason) {
+    super(message);
+    if (cloneReason) this.cloneReason = cloneReason;
+  }
+}
 
 /** Does this tick-failure message look like {@link assertMainNotStale}'s own refusal? See
  *  {@link STALE_MAIN_REFUSAL_MARKER}. Accepts anything falsy/non-string as "no" (a null/undefined `why`/
@@ -360,6 +365,7 @@ export function assertMainNotStale(root, checkStaleness, {
         + (reexeced
           ? 'It already re-executed itself once and the checkout moved again underneath it; re-run it.'
           : 'This caller cannot re-execute itself (it did not call armSelfReexecOnFastForward); re-run it — the checkout is now current.'),
+        'clone_reexec_required',
       );
     }
   }
@@ -374,6 +380,7 @@ export function assertMainNotStale(root, checkStaleness, {
           + `persists, the rebuild is holding it — see the clone's \`clone-held-stale\` alert in `
           + `~/.claude/daemon-self-sync-state/<cloneKey>.alerts.jsonl for the reason and next retry.`
         : staleRemedy(st, base)),
+      'clone_stale',
     );
   }
   return st;
