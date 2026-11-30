@@ -79,7 +79,7 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  * `release --lane=N --release-reserved`. (NOTE: this script only PROVISIONS the reserved lane; the live repoint
  * of the machine-global `~/.claude/…/memory` symlink at it is the SUPERVISED, human-gated half of #2350.)
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, rmdirSync, readFileSync, writeFileSync, lstatSync, statSync, renameSync, readdirSync, linkSync, realpathSync, openSync, closeSync, unlinkSync, fstatSync, writeSync, fsyncSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, lstatSync, statSync, renameSync, readdirSync, linkSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createLaneDepsRuntime, ensureLaneDeps, depsReady as laneDepsReady, resolvePnpmStoreDir } from './lib/lane-deps-installer.mjs';
 import { fileURLToPath } from 'node:url';
@@ -124,8 +124,8 @@ import {
   isContestedLease,
   isDeliveredLease,
   laneAuthoredSince,
-  renewedLease,
-  leaseRenewalDecision,
+  renewLeaseMarker,
+  withLaneLeaseMutation,
 } from './lib/lane-lease.mjs';
 import { retryTransientGit } from './lib/git-fetch-retry.mjs';
 import { healLaneRefs, diagnoseLane, quarantineLane, looksLikeCorruption, looksLikeCommitGraphError, healSharedCommitGraph } from './lib/lane-repair.mjs';
@@ -200,9 +200,7 @@ import { resolveLaneHoldSettings } from './lib/lane-lease.mjs';
 import { applyLaneDietConfig, laneDietConfigState } from './lib/lane-git-diet.mjs';
 import { pinDeveloperDir, dropGitLocationEnv, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv, scrubRiskyLaneConfig, LANE_CONFIG_LIST_ARGS } from './lib/lane-git-hardening.mjs';
 import { laneMaskingConfig, laneRedirectConfig, wellFormedConfigList, withHonestReportingPins } from './lib/health-watch-lane-scan.mjs';
-import { readGitIdentity, laneIdentityReport, ensureLaneHooksPath, resolveGitIdentityPlaceholders, GIT_IDENTITY_FIX_HINT, invokedAsScript } from './lib/git-identity.mjs';
-
-const CLI_ENTRY = invokedAsScript(process.argv[1], import.meta.url);
+import { readGitIdentity, laneIdentityReport, ensureLaneHooksPath, resolveGitIdentityPlaceholders, GIT_IDENTITY_FIX_HINT } from './lib/git-identity.mjs';
 
 // #2560 — `--scope=a,b,c` → a normalized, repo-qualified array (empty when the flag is absent/blank).
 const parseScopeFlag = (v) => (typeof v === 'string' && v ? normScope(v.split(',')) : []);
@@ -240,10 +238,8 @@ const isReadOnlyGit = (args) => READ_ONLY_GIT.has(args[0]) || (args[0] === 'remo
 // No inherited GIT_DIR / GIT_REFERENCE_BACKEND-style redirect either: a lane write must never land in another repository.
 // The process drops it too: lane-whois's status proof, lane-history's snapshot and lane-salvage's refs build their
 // git env from process.env (tested in lane-pool-git-diet.test.mjs).
-if (CLI_ENTRY) {
-  pinDeveloperDir();
-  dropGitLocationEnv(process.env);
-}
+pinDeveloperDir();
+dropGitLocationEnv(process.env);
 const LANE_GIT_ENV = scrubGitLocationEnv(process.env);
 const readOnlyGitEnv = (args) => ({ env: laneGitHardeningEnv(isReadOnlyGit(args) ? { ...LANE_GIT_ENV, GIT_OPTIONAL_LOCKS: '0' } : LANE_GIT_ENV) });
 // The transport keys those pins cannot reach (PR #5775 self-review): a lane-set `remote.origin.uploadpack` is multi-valued
@@ -362,7 +358,7 @@ const LOCAL_GIT_TIMEOUT_MS = Math.min(resolveChildTimeoutMs(), 15_000);
 // and runs `node "<WE_ROOT>/scripts/lane-pool.mjs" acquire …` with no `--repo`. The cwd fallback then found no origin
 // and every prepare failed with `could not determine an origin URL`. Outside any git work tree, the checkout this
 // script lives in is the honest answer (it IS `<WE_ROOT>`), for both the pool root and the repo to acquire from.
-const CWD_TOP_LEVEL = CLI_ENTRY ? tryGit(['rev-parse', '--show-toplevel'], process.cwd(), { timeout: LOCAL_GIT_TIMEOUT_MS }) : null;
+const CWD_TOP_LEVEL = tryGit(['rev-parse', '--show-toplevel'], process.cwd(), { timeout: LOCAL_GIT_TIMEOUT_MS });
 const SCRIPT_CHECKOUT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECKOUT_ROOT = checkoutRootFor({ cwdTopLevel: CWD_TOP_LEVEL, scriptCheckout: SCRIPT_CHECKOUT, cwd: process.cwd() });
 // #3383 — `guardedPoolRoot` (not the bare `defaultPoolRoot`) so a vitest run that spawns this CLI for real with
@@ -371,7 +367,7 @@ const CHECKOUT_ROOT = checkoutRootFor({ cwdTopLevel: CWD_TOP_LEVEL, scriptChecko
 // down this file, so it's callable here.
 let POOL_ROOT;
 try {
-  if (CLI_ENTRY) POOL_ROOT = guardedPoolRoot(CHECKOUT_ROOT);
+  POOL_ROOT = guardedPoolRoot(CHECKOUT_ROOT);
 } catch (e) {
   // `fail` calls `process.exit(1)`, which does not itself unwind JS execution — the `throw` right after is a
   // belt-and-suspenders stop so nothing below this line ever runs against an undefined POOL_ROOT in the window
@@ -1243,14 +1239,28 @@ function fetchOriginHealing(repo, n, { allowReclone = false, dietConfig } = {}) 
 // the lane's lease (or know it has none) may use this; the old clone is MOVED to `<poolDir>/.quarantine/`, never deleted.
 function recloneLane(repo, n, reason) {
   const dir = laneDir(repo, n);
-  return withLaneLeaseMutation(LEASE_MARKER(dir), () => {
-    let lease = null;
-    try { lease = readFileSync(LEASE_MARKER(dir), 'utf8'); } catch { /* no lease to carry */ }
-    quarantineLane(dir, join(repo.poolDir, '.quarantine'), { log, reason });
-    cloneLane(repo, n);
-    if (lease) writeFileSync(LEASE_MARKER(dir), lease);
+  const beforeClone = readLease(dir);
+  // Build the replacement before taking the marker mutex. A failed/exiting/killed clone leaves the
+  // original lane and lease in place, and cannot strand a mutation lock across network IO.
+  const staging = mkdtempSync(join(repo.poolDir, '.reclone-'));
+  const stagedRepo = { ...repo, poolDir: staging };
+  try {
+    cloneLane(stagedRepo, n);
+    withLaneLeaseMutation(LEASE_MARKER(dir), () => {
+      const current = readLease(dir);
+      if (beforeClone ? !sameLease(current, beforeClone) : current !== null) {
+        throw new Error(`lane-${n}: lease changed while staging reclone; not replaced, safe to retry`);
+      }
+      let lease = null;
+      try { lease = readFileSync(LEASE_MARKER(dir), 'utf8'); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      // Read the latest marker under the lock, including a renewal completed during the clone.
+      if (lease) writeFileSync(LEASE_MARKER(laneDir(stagedRepo, n)), lease);
+      quarantineLane(dir, join(repo.poolDir, '.quarantine'), { log, reason });
+      renameSync(laneDir(stagedRepo, n), dir);
+    });
     journalLaneEvent(dir, { action: 'quarantine-reclone', before: null, headAfter: laneHead(dir), reason: `corrupt clone quarantined + re-provisioned: ${reason}`, loud: true });
-  });
+  } finally { rmSync(staging, { recursive: true, force: true }); }
 }
 
 // Dirty-or-ahead guard (#2267 — data-loss guard): a lane's ONLY durable state is what has already been
@@ -1903,7 +1913,7 @@ function laneAcquirableInfo(repo, n, remoteShasBox = null, nowMs = Date.now(), t
 // still-queued line once a long log (a 127-commit reclaim listing) filled the pipe under a slow, loaded reader —
 // the live rebuild smoke then saw only the listing and never the `✗` reason. Blocking pipes make every line
 // reach the reader before exit. Best-effort: a TTY/file is already synchronous and has no `setBlocking`.
-for (const stream of CLI_ENTRY ? [process.stdout, process.stderr] : []) {
+for (const stream of [process.stdout, process.stderr]) {
   try { stream._handle?.setBlocking?.(true); } catch { /* keep the default stream mode */ }
 }
 const log = (m) => process.stderr.write(m + '\n');
@@ -2178,6 +2188,7 @@ function tryClaimLane(dir, session, nowMs, ttlMs, { allowReacquire = false } = {
     // return null so the caller's existing retry loop (`excluded.add(pick)` then pick the next candidate) moves
     // on, instead of an uncaught throw crashing the whole acquire. Live-caught: wev-review-daemon session
     // review-2549 crashed here writing into a lane `trim` had just removed.
+    if (e.code === 'ELEASEMUTATIONLOCKED') { log(`  ${e.message}`); return null; }
     if (e.code === 'ENOENT') return null;
     if (e.code !== 'EEXIST') throw e;
   }
@@ -2197,7 +2208,11 @@ function tryClaimLane(dir, session, nowMs, ttlMs, { allowReacquire = false } = {
     const holder = laneHolderSlug(existing) || mintedHolder;
     // …and it KEEPS the declared occupant for the same reason: dropping it would silently un-protect a lane an
     // agent is working in. `--adopt` on the re-acquire is the deliberate way to (re-)claim it.
-    writeLeaseAtomic(file, bodyFor(holder, adopted || laneWorkerSession(existing)));
+    try { writeLeaseAtomic(file, bodyFor(holder, adopted || laneWorkerSession(existing))); }
+    catch (error) {
+      if (error.code !== 'ELEASEMUTATIONLOCKED') throw error;
+      log(`  ${error.message}`); return null;
+    }
     return holder;
   }
   if (isLeaseStale(existing, nowMs, ttlMs)) {
@@ -2440,11 +2455,16 @@ function laneHoldRefuses(dir, action, { byHolder = false, unpushed } = {}) {
  * #3383 — undo a claim that the acquire then refused: put back the lease that was there before when it was a live one
  * (a holder re-acquiring its own lane keeps its hold), otherwise remove the lease the claim just wrote.
  */
-function restoreLeaseAfterRefusedClaim(dir, preExisting) {
+function restoreLeaseAfterRefusedClaim(dir, preExisting, holder) {
   try {
-    if (preExisting && !isLeaseStale(preExisting, Date.now(), ttlMsFromFlags())) writeLeaseAtomic(LEASE_MARKER(dir), JSON.stringify(preExisting, null, 2) + '\n');
-    // journal-exempt: drops only the claim THIS refused acquire just wrote — the lane never changed hands.
-    else withLaneLeaseMutation(LEASE_MARKER(dir), () => rmSync(LEASE_MARKER(dir), { force: true }));
+    // Staging a reclone allows other commands to run. Roll back only this acquisition's claim;
+    // a release/reacquire during staging must keep its replacement holder's marker.
+    // owner-operation: abandon only this refused acquisition's minted holder claim.
+    if (!holder || !takeMarkerIf(dir, moved => moved?.holder === holder, basename(dir).slice(5))) return;
+    if (preExisting && !isLeaseStale(preExisting, Date.now(), ttlMsFromFlags())) {
+      // A new acquire can win after the guarded take. Its exclusive marker always wins restoration.
+      writeLeaseAtomic(LEASE_MARKER(dir), JSON.stringify(preExisting, null, 2) + '\n', { exclusive: true });
+    }
   } catch { /* the refusal still stands; a stale lease ages out on its own */ }
 }
 
@@ -2770,7 +2790,7 @@ async function cmdAcquire(repo) {
     try {
       requireReadableLaneHistory(repo, n, { allowRepair: !flags['no-reset'] && !targetWasReserved });
     } catch (e) {
-      restoreLeaseAfterRefusedClaim(dir, preExisting);
+      restoreLeaseAfterRefusedClaim(dir, preExisting, holderSlug);
       fail(msgOf(e));
     }
     // #3390 — the explicit-lane path is the ONLY claim route that reaches the destructive reset below with no
@@ -2807,7 +2827,7 @@ async function cmdAcquire(repo) {
       if (dirty || !provablyPushed) {
         // #3383 — a refusal hands the lane back: the claim above already wrote OUR lease, and leaving it would hold
         // a lane nobody is using until its TTL (found live 2026-09-24: two refused acquires held lane-1 and lane-11).
-        restoreLeaseAfterRefusedClaim(dir, preExisting);
+        restoreLeaseAfterRefusedClaim(dir, preExisting, holderSlug);
         fail(
           `lane-${n} has ${uncommitted} uncommitted change(s) and is ${ahead} commit(s) ahead of origin/${repo.branch} ` +
             `— acquire --lane=${n} would destroy that work via its reset-to-origin step. Use --force to reclaim it ` +
@@ -3061,7 +3081,7 @@ async function cmdAcquire(repo) {
           log(`  ⚠ lane-${pick} claimed but failed to provision (${String(e && e.message ? e.message : e).split('\n')[0]}) — releasing it and trying another candidate`);
           // Auto-pick never re-acquires a live lease, even one with the same session string, so
           // there is never a live lease of ours to restore here — just drop the one this claim just wrote.
-          restoreLeaseAfterRefusedClaim(laneDir(repo, pick), null);
+          restoreLeaseAfterRefusedClaim(laneDir(repo, pick), null, holderSlug);
           excluded.add(pick);
           holderSlug = null;
           sawProvisionFailure = true;
@@ -3197,7 +3217,7 @@ async function cmdAcquire(repo) {
         beforeReset: getShas => assertNoUnpushedLaneWork(repo, chosen, getShas),
       });
     } catch (e) {
-      restoreLeaseAfterRefusedClaim(dir, preClaimLease);
+      restoreLeaseAfterRefusedClaim(dir, preClaimLease, holderSlug);
       fail(e && e.message ? e.message : String(e));
     }
   }
@@ -5245,22 +5265,28 @@ const TRIM_REACQUIRED = { kind: 'leased', reason: 're-leased after trim evaluate
  *  accepts what was moved; otherwise put it back without clobbering a marker written meanwhile (`link` fails if
  *  the name exists). Returns true iff the marker was taken. */
 function takeMarkerIf(dir, isMine, n) {
-  return withLaneLeaseMutation(LEASE_MARKER(dir), () => {
-    const file = LEASE_MARKER(dir);
-    const aside = `${file}.trim-${process.pid}`;
-    try { renameSync(file, aside); } catch { return false; } // gone or replaced since — don't guess
-    if (process.env.LANE_POOL_MOVED_LEASE_TEST_BARRIER) pauseForTestBarrier(process.env.LANE_POOL_MOVED_LEASE_TEST_BARRIER);
-    let moved = null;
-    try { moved = JSON.parse(readFileSync(aside, 'utf8')); } catch { /* unreadable ⇒ not provably ours */ }
-    if (isMine(moved)) { rmSync(aside, { force: true }); return true; }
-    try {
-      linkSync(aside, file);
-    } catch {
-      log(`  ⚠ lane-${n}: could not restore a lease trim moved aside (another marker appeared) — ${describeLease(moved || {})} lost its marker; check this lane`);
-    }
-    rmSync(aside, { force: true });
+  try {
+    return withLaneLeaseMutation(LEASE_MARKER(dir), () => {
+      const file = LEASE_MARKER(dir);
+      const aside = `${file}.trim-${process.pid}`;
+      try { renameSync(file, aside); } catch { return false; } // gone or replaced since — don't guess
+      if (process.env.LANE_POOL_MOVED_LEASE_TEST_BARRIER) pauseForTestBarrier(process.env.LANE_POOL_MOVED_LEASE_TEST_BARRIER);
+      let moved = null;
+      try { moved = JSON.parse(readFileSync(aside, 'utf8')); } catch { /* unreadable ⇒ not provably ours */ }
+      if (isMine(moved)) { rmSync(aside, { force: true }); return true; }
+      try {
+        linkSync(aside, file);
+      } catch {
+        log(`  ⚠ lane-${n}: could not restore a lease trim moved aside (another marker appeared) — ${describeLease(moved || {})} lost its marker; check this lane`);
+      }
+      rmSync(aside, { force: true });
+      return false;
+    });
+  } catch (error) {
+    if (error.code !== 'ELEASEMUTATIONLOCKED') throw error;
+    log(`  lane-${n}: ${error.message}`);
     return false;
-  });
+  }
 }
 
 /**
@@ -5908,103 +5934,6 @@ function cmdKeep(repo) {
   if (flags.json) process.stdout.write(`${JSON.stringify({ lane: n, path: dir, kept: true, ...marker }, null, 2)}\n`);
 }
 
-// ── renew — extend the current hold without running acquire or touching the lane tree ────────────
-// All lane-pool marker mutations share this mutex. Keep it outside the clone so a reclone cannot
-// remove a held mutex. Unlike a TTL lock, a stalled holder never loses exclusion mid-rename.
-// Acquisition is one attempt; abandoned/unknown locks require operator inspection, never auto-reaping.
-function lockLaneLeaseMutation(file, fs = { mkdirSync }) {
-  const lane = dirname(dirname(file));
-  const lock = join(dirname(lane), `.${basename(lane)}.lease-mutation-lock`);
-  try { fs.mkdirSync(lock, { mode: 0o700 }); }
-  catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    throw Object.assign(new Error(`lease mutation lock held; inspect the lane and remove the lock only after all mutators have stopped; retry (lock: ${lock})`), {
-      code: 'ELEASEMUTATIONLOCKED',
-    });
-  }
-  return lock;
-}
-function withLaneLeaseMutation(file, action) {
-  const lock = lockLaneLeaseMutation(file);
-  try { return action(); }
-  finally { rmdirSync(lock); }
-}
-/** Stage and fsync the renewal, then compare the live marker with the judged snapshot before rename.
- * A replacement/release refuses the swap; after it, confirm the staged inode and live lease contents.
- * Hold the shared mutation mutex from the final comparison through confirmation and descriptor close.
- */
-export function renewLeaseMarker(file, options, {
-  fs = { openSync, closeSync, readFileSync, fstatSync, statSync, writeSync, fsyncSync, renameSync, unlinkSync, mkdirSync, rmdirSync }, now = Date.now, pause = () => {},
-} = {}) {
-  let fd, temporary, lock, result;
-  const unconfirmed = reason => ({ ok: false, reason: `renew not confirmed: ${reason}; inspect the current marker before retrying` });
-  try {
-    const candidate = `${file}.renew-${process.pid}-${randomBytes(8).toString('hex')}`;
-    fd = fs.openSync(candidate, 'wx', 0o600);
-    temporary = candidate; // Only clean up a temporary file this call successfully created.
-    const opened = fs.statSync(file); // Missing/unreadable is refusal; never create the marker.
-    if (!opened.isFile()) throw new Error('lease marker is not a regular file');
-    // Lease markers are small. Bound parsing/padding cost; an oversized marker needs operator inspection.
-    if (opened.size > 64 * 1024) throw new Error('lease marker exceeds 64 KiB; inspect it manually');
-    const original = fs.readFileSync(file, 'utf8');
-    if (Buffer.byteLength(original) > 64 * 1024) throw new Error('lease marker exceeds 64 KiB; inspect it manually');
-    const lease = JSON.parse(original);
-    const nowMs = now();
-    const decision = leaseRenewalDecision(lease, { ...options, nowMs });
-    if (!decision.ok) result = decision;
-    else {
-      const renewed = renewedLease(lease, new Date(nowMs).toISOString());
-      if (options.ttlMinutes !== undefined) renewed.ttlMinutes = decision.ttlMinutes;
-      const json = `${JSON.stringify(renewed, null, 2)}\n`;
-      const data = Buffer.from(json + ' '.repeat(Math.max(0, Buffer.byteLength(original) - Buffer.byteLength(json))));
-      pause('judged');
-      // A short or interrupted write affects only the temporary file, leaving the old lease intact.
-      const written = fs.writeSync(fd, data, 0, data.length, 0);
-      if (written !== data.length) throw new Error(`short marker write (${written}/${data.length} bytes)`);
-      fs.fsyncSync(fd);
-      const staged = fs.fstatSync(fd);
-      const sameInode = (stat, expected = staged) => stat.dev === expected.dev && stat.ino === expected.ino && stat.isFile();
-      lock = lockLaneLeaseMutation(file, fs);
-      // Adopt may change fields without replacing the inode. Compare every byte immediately before the swap.
-      const current = fs.statSync(file);
-      if (!sameInode(current, opened) || current.size !== Buffer.byteLength(original) || fs.readFileSync(file, 'utf8') !== original) {
-        throw new Error('lease changed during renew; retry');
-      }
-      fs.renameSync(temporary, file);
-      temporary = undefined;
-      pause('written');
-      if (!sameInode(fs.statSync(file))) throw new Error('lease marker was replaced');
-      const reread = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const confirmedAt = now();
-      if (!Number.isFinite(confirmedAt) || !Number.isFinite(new Date(confirmedAt).getTime())) {
-        throw new Error('confirmation clock is unreadable or invalid');
-      }
-      if (!reread || typeof reread !== 'object' || Array.isArray(reread)
-        || reread.holder !== renewed.holder || reread.session !== renewed.session
-        || reread.renewedAt !== renewed.renewedAt || reread.ttlMinutes !== renewed.ttlMinutes
-        || isLeaseStale(reread, confirmedAt) || !sameInode(fs.statSync(file))) {
-        throw new Error('lease marker no longer confirms this renewal');
-      }
-      result = { ok: true, lease: renewed, ...decision };
-    }
-  } catch (error) {
-    result = unconfirmed(error.message);
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); }
-      catch (error) { result = unconfirmed(`marker close failed: ${error.message}`); }
-    }
-    if (temporary !== undefined) {
-      try { fs.unlinkSync(temporary); }
-      catch (error) { result = unconfirmed(`temporary marker cleanup failed: ${error.message}`); }
-    }
-    if (lock !== undefined) {
-      try { fs.rmdirSync(lock); }
-      catch (error) { result = unconfirmed(`lease mutation lock release failed: ${error.message}; inspect the lock after all mutators have stopped`); }
-    }
-  }
-  return result;
-}
 
 const RENEW_USAGE = 'usage: lane-pool.mjs renew --lane=<positive integer> --session=<holder> [--ttl-minutes=M] [--exact-ttl] [--json]';
 function cmdRenew(repo) {
@@ -6235,8 +6164,6 @@ const COMMANDS = {
   unmap: cmdUnmap,
 };
 
-// Importing the injected renewal primitive must perform no CLI repository probes or command dispatch.
-if (CLI_ENTRY) {
 if (!cmd || cmd === 'help' || cmd === '--help' || !COMMANDS[cmd]) {
   if (cmd && cmd !== 'help' && cmd !== '--help') process.stderr.write(`unknown command: ${cmd}\n`);
   process.stderr.write(
@@ -6305,5 +6232,8 @@ const repo = resolveRepo();
 if (process.env.LANE_POOL_TRACE_ORIGIN === '1') {
   log(`lane-pool: bound origin ${repo.originUrl || 'none'} (from ${repo.originSource})`.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' '));
 }
-await COMMANDS[cmd](repo);
+try { await COMMANDS[cmd](repo); }
+catch (error) {
+  if (error.code !== 'ELEASEMUTATIONLOCKED') throw error;
+  fail(error.message);
 }

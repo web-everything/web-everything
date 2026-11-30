@@ -7,17 +7,24 @@
  * EXCLUSIVE LEASE: `acquire` atomically marks a free lane held, and both a concurrent `acquire` and the
  * pool's own `refresh`/`provision` `reset --hard` treat a held lane as off-limits until `release`.
  *
- * This module is the DECISION half — no filesystem, no git, no clock — so it is unit-testable:
+ * The decision functions take plain facts — no filesystem, git or clock — so they are unit-testable:
  *   - `isLeaseStale(lease, nowMs, ttlMs)`  — has a lease outlived its heartbeat TTL (owner died/hung)?
  *   - `chooseFreeLane(laneInfos, nowMs, ttlMs)` — the lowest-index lane safe to acquire, or null.
  *   - `leaseBody(...)` / `describeLease(lease)` — build / render the marker.
- * `lane-pool.mjs` owns the IO half (atomic O_EXCL write, git reset, status) and calls these.
+ * `lane-pool.mjs` owns CLI IO (atomic O_EXCL write, git reset, status). The injected renewal and
+ * shared marker mutex below are callable IO primitives; importing them performs no IO.
  *
  * The exclusive hold is enforced by an atomic `O_EXCL` create of the marker (see `lane-pool.mjs`
  * `cmdAcquire`): for a PRISTINE free lane (no marker) that create is race-free, which is the collision the
  * story targets. Reclaiming a STALE marker (owner gone) has a small unlink→create window — the documented
  * residual this shares with the stronger central-broker lock #1936/#1945; a fresh acquire never races.
  */
+
+// Importing this module performs no IO; the optional mutation shell below runs only when called.
+import { openSync, closeSync, readFileSync, writeFileSync, fstatSync, statSync, writeSync, fsyncSync, renameSync, unlinkSync, mkdirSync, rmdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { dirname, basename, join } from 'node:path';
+import { hostname } from 'node:os';
 
 export const LEASE_FILENAME = '.lane-lease';
 
@@ -707,4 +714,128 @@ export function leaseRenewalDecision(lease, { session, ttlMinutes, exactTtl = fa
   }
   if (!Number.isFinite(nowMs) || !Number.isFinite(new Date(nowMs).getTime())) return refuse('renew clock is unreadable or invalid');
   return { ok: true, ttlMinutes: ttl, wasExpired: isLeaseStale(lease, nowMs) };
+}
+
+// ── renew — extend the current hold without running acquire or touching the lane tree ────────────
+// All lane-pool marker mutations share this mutex. Keep it outside the clone so a reclone cannot
+// remove a held mutex. Unlike a TTL lock, a stalled holder never loses exclusion mid-rename.
+// Acquisition is one attempt; abandoned/unknown locks require operator inspection, never auto-reaping.
+const mutationFs = { openSync, closeSync, readFileSync, writeFileSync, fstatSync, statSync, writeSync, fsyncSync, renameSync, unlinkSync, mkdirSync, rmdirSync };
+function lockLaneLeaseMutation(file, fs = mutationFs) {
+  const lane = dirname(dirname(file));
+  const lock = join(dirname(lane), `.${basename(lane)}.lease-mutation-lock`);
+  try { fs.mkdirSync(lock, { mode: 0o700 }); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    let ownerStatus = 'owner unknown';
+    try {
+      const ownerFile = join(lock, 'owner.json');
+      const info = fs.statSync(ownerFile);
+      if (!info.isFile() || info.size > 4096) throw new Error('unknown lock owner');
+      const text = fs.readFileSync(ownerFile, 'utf8');
+      if (Buffer.byteLength(text) > 4096) throw new Error('unknown lock owner');
+      const owner = JSON.parse(text);
+      if (owner.host === hostname() && Number.isSafeInteger(owner.pid) && owner.pid > 0) {
+        ownerStatus = `local owner pid ${owner.pid}, liveness unknown`;
+        try { process.kill(owner.pid, 0); ownerStatus = `local owner pid ${owner.pid} is alive`; }
+        catch (probe) { if (probe.code === 'ESRCH') ownerStatus = `local owner pid ${owner.pid} is dead`; }
+      }
+    } catch { /* Legacy, incomplete and foreign locks still exclude; never guess or reap by age. */ }
+    throw Object.assign(new Error(`lease mutation lock held (${ownerStatus}); inspect the lane and remove the lock only after all mutators have stopped; retry (lock: ${lock})`), {
+      code: 'ELEASEMUTATIONLOCKED',
+    });
+  }
+  try {
+    fs.writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, host: hostname() }), { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    releaseLaneLeaseMutation(lock, fs);
+    throw error;
+  }
+  return lock;
+}
+function releaseLaneLeaseMutation(lock, fs = mutationFs) {
+  try { fs.unlinkSync(join(lock, 'owner.json')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  fs.rmdirSync(lock);
+}
+export function withLaneLeaseMutation(file, action) {
+  const lock = lockLaneLeaseMutation(file);
+  try { return action(); }
+  finally { releaseLaneLeaseMutation(lock); }
+}
+/** Stage and fsync the renewal, then compare the live marker with the judged snapshot before rename.
+ * A replacement/release refuses the swap; after it, confirm the staged inode and live lease contents.
+ * Hold the shared mutation mutex from the final comparison through confirmation and descriptor close.
+ */
+export function renewLeaseMarker(file, options, {
+  fs = mutationFs, now = Date.now, pause = () => {},
+} = {}) {
+  let fd, temporary, lock, result;
+  const unconfirmed = reason => ({ ok: false, reason: `renew not confirmed: ${reason}; inspect the current marker before retrying` });
+  try {
+    const candidate = `${file}.renew-${process.pid}-${randomBytes(8).toString('hex')}`;
+    fd = fs.openSync(candidate, 'wx', 0o600);
+    temporary = candidate; // Only clean up a temporary file this call successfully created.
+    const opened = fs.statSync(file); // Missing/unreadable is refusal; never create the marker.
+    if (!opened.isFile()) throw new Error('lease marker is not a regular file');
+    // Lease markers are small. Bound parsing/padding cost; an oversized marker needs operator inspection.
+    if (opened.size > 64 * 1024) throw new Error('lease marker exceeds 64 KiB; inspect it manually');
+    const original = fs.readFileSync(file, 'utf8');
+    if (Buffer.byteLength(original) > 64 * 1024) throw new Error('lease marker exceeds 64 KiB; inspect it manually');
+    const lease = JSON.parse(original);
+    const nowMs = now();
+    const decision = leaseRenewalDecision(lease, { ...options, nowMs });
+    if (!decision.ok) result = decision;
+    else {
+      const renewed = renewedLease(lease, new Date(nowMs).toISOString());
+      if (options.ttlMinutes !== undefined) renewed.ttlMinutes = decision.ttlMinutes;
+      const json = `${JSON.stringify(renewed, null, 2)}\n`;
+      const data = Buffer.from(json + ' '.repeat(Math.max(0, Buffer.byteLength(original) - Buffer.byteLength(json))));
+      pause('judged');
+      // A short or interrupted write affects only the temporary file, leaving the old lease intact.
+      const written = fs.writeSync(fd, data, 0, data.length, 0);
+      if (written !== data.length) throw new Error(`short marker write (${written}/${data.length} bytes)`);
+      fs.fsyncSync(fd);
+      const staged = fs.fstatSync(fd);
+      const sameInode = (stat, expected = staged) => stat.dev === expected.dev && stat.ino === expected.ino && stat.isFile();
+      lock = lockLaneLeaseMutation(file, fs);
+      // Adopt may change fields without replacing the inode. Compare every byte immediately before the swap.
+      const current = fs.statSync(file);
+      if (!sameInode(current, opened) || current.size !== Buffer.byteLength(original) || fs.readFileSync(file, 'utf8') !== original) {
+        throw new Error('lease changed during renew; retry');
+      }
+      fs.renameSync(temporary, file);
+      temporary = undefined;
+      pause('written');
+      if (!sameInode(fs.statSync(file))) throw new Error('lease marker was replaced');
+      const reread = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const confirmedAt = now();
+      if (!Number.isFinite(confirmedAt) || !Number.isFinite(new Date(confirmedAt).getTime())) {
+        throw new Error('confirmation clock is unreadable or invalid');
+      }
+      if (!reread || typeof reread !== 'object' || Array.isArray(reread)
+        || reread.holder !== renewed.holder || reread.session !== renewed.session
+        || reread.renewedAt !== renewed.renewedAt || reread.ttlMinutes !== renewed.ttlMinutes
+        || isLeaseStale(reread, confirmedAt) || !sameInode(fs.statSync(file))) {
+        throw new Error('lease marker no longer confirms this renewal');
+      }
+      result = { ok: true, lease: renewed, ...decision };
+    }
+  } catch (error) {
+    result = unconfirmed(error.message);
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); }
+      catch (error) { result = unconfirmed(`marker close failed: ${error.message}`); }
+    }
+    if (temporary !== undefined) {
+      try { fs.unlinkSync(temporary); }
+      catch (error) { result = unconfirmed(`temporary marker cleanup failed: ${error.message}`); }
+    }
+    if (lock !== undefined) {
+      try { releaseLaneLeaseMutation(lock, fs); }
+      catch (error) { result = unconfirmed(`lease mutation lock release failed: ${error.message}; inspect the lock after all mutators have stopped`); }
+    }
+  }
+  return result;
 }
