@@ -117,10 +117,11 @@ export function ownerFromGhArgv(argv) {
     if (option === 'repo' && repoSelector === undefined) repoSelector = value;
     if (option !== 'field' && option !== 'raw-field') return;
     // Only actual field keys count, never substrings inside queries or other values.
-    const match = /^(owner|name|repo)(?:=([\s\S]*))?$/.exec(value || '');
+    const match = /^(owner|name|repo|o|r)(?:=([\s\S]*))?$/.exec(value || '');
     if (!match) return;
     hasTarget = true;
     const key = match[1];
+    if (key === 'o' || key === 'r') { invalid = true; return; }
     const v = match[2];
     const valid = key === 'owner' ? /^[A-Za-z0-9][A-Za-z0-9-]*(?![\s\S])/ : /^[A-Za-z0-9._-]+(?![\s\S])/;
     if (v === undefined || !valid.test(v)) { invalid = true; return; }
@@ -144,7 +145,8 @@ export function ownerFromGhArgv(argv) {
       for (let j = 1; j < a.length; j += 1) {
         const option = shorts[a[j]];
         if (!option) continue; // Boolean switches may precede a value-taking short option.
-        consume(option, j + 1 < a.length ? a.slice(j + 1) : args[++i]);
+        // gh accepts both -fkey=value and -f=key=value, including boolean clusters.
+        consume(option, j + 1 < a.length ? a.slice(j + (a[j + 1] === '=' ? 2 : 1)) : args[++i]);
         break;
       }
       continue;

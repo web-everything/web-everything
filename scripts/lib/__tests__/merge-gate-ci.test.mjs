@@ -24,6 +24,8 @@ import { readRedTeamCheckFact, redTeamPublicationContext } from '../red-team-che
 // The gatherer's PR is #7: its hold lives on that PR's own context.
 const RED_TEAM_PUBLICATION_CONTEXT = redTeamPublicationContext(7);
 import { recordRedTeamStatus } from '../drain-red-team-evidence.mjs';
+import * as redTeamChecks from '../red-team-check-run.mjs';
+import { ownerFromGhArgv } from '../github-app-installations.mjs';
 
 const HEAD = 'a'.repeat(40);
 const base = () => ({
@@ -583,6 +585,31 @@ describe('gatherPrFacts red-team publication hold', () => {
 });
 
 describe('gatherPrFacts (injected exec)', () => {
+  it('gatherPrFacts graphql fields bind the repository', () => {
+    const calls = [];
+    const policy = vi.spyOn(redTeamChecks, 'readRedTeamGateSource').mockReturnValue({ value: { source: 'drain-scan' } });
+    try {
+      const exec = fakeExec([
+        [/pr view 7 .*--json number,title/, prJson({ labels: [] })], GH_MANIFEST_404,
+        [/api graphql .*userContentEdits/, argv => {
+          calls.push(argv);
+          return JSON.stringify({ data: { repository: { pullRequest: { userContentEdits: { totalCount: 0, nodes: [] } } } } });
+        }],
+      ]);
+      const facts = gatherPrFacts({ repo: 'frontier-ui/frontierui', num: 7, cwd: checkout(), defaultBranch: 'main',
+        ledgerConfig: { authority: 'labels' }, env: {}, exec });
+      expect(facts.bodyHistory).toMatchObject({ complete: true });
+      expect(calls).toHaveLength(1);
+      const [argv] = calls;
+      expect(ownerFromGhArgv(argv)).toBe('frontier-ui');
+      const query = argv.find(arg => arg.startsWith('query=')).slice(6);
+      const declared = [...query.matchAll(/\$(\w+)\s*:/g)].map(match => match[1]);
+      const fields = argv.filter((arg, i) => ['-f', '-F'].includes(argv[i - 1]) && !arg.startsWith('query='));
+      expect(fields.map(field => field.split('=')[0]).sort()).toEqual(declared.sort());
+      expect(fields).toEqual(expect.arrayContaining(['owner=frontier-ui', 'name=frontierui', 'pr=7']));
+    } finally { policy.mockRestore(); }
+  });
+
   it('turns a PR read error into fail-closed on every merge gate', () => {
     const facts = gather([[/pr view 7 .*--json number,title/, failure('HTTP 502')]]);
     expect(facts.prReadError).toContain('502');

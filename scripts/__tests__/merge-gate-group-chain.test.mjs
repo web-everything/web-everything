@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readGroupPrs } from '../merge-gate-check.mjs';
+import { ownerFromGhArgv } from '../lib/github-app-installations.mjs';
 
 describe('merge-group first-parent chain membership', () => {
   let cwd;
@@ -58,6 +59,28 @@ describe('merge-group first-parent chain membership', () => {
       headRef: `refs/heads/gh-readonly-queue/main/pr-5029-${baseSha}`, cwd, exec,
     });
   }
+
+  it('readGroupPrs graphql fields bind the repository', () => {
+    const calls = [];
+    const found = readGroupPrs({ repo: 'frontier-ui/frontierui', headSha: groups[2], baseSha: main,
+      headRef: '', cwd, base: 'release', exec: (cmd, args, opts) => {
+        if (cmd === 'git') return execFileSync(cmd, args, opts);
+        if (cmd === 'gh' && args[0] === 'api' && args[1] === 'graphql') {
+          calls.push(args);
+          return JSON.stringify({ data: { repository: { mergeQueue: { entries: { nodes: entries } } } } });
+        }
+        throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
+      } });
+    expect(found).toMatchObject({ nums: [5029, 5030, 5031], complete: true });
+    expect(calls).toHaveLength(1);
+    const [argv] = calls;
+    expect(ownerFromGhArgv(argv)).toBe('frontier-ui');
+    const query = argv.find(arg => arg.startsWith('query=')).slice(6);
+    const declared = [...query.matchAll(/\$(\w+)\s*:/g)].map(match => match[1]);
+    const fields = argv.filter((arg, i) => ['-f', '-F'].includes(argv[i - 1]) && !arg.startsWith('query='));
+    expect(fields.map(field => field.split('=')[0]).sort()).toEqual(declared.sort());
+    expect(fields).toEqual(expect.arrayContaining(['owner=frontier-ui', 'name=frontierui', 'b=release']));
+  });
 
   it('excludes earlier queue entries from a stacked per-entry group', () => {
     expect(read(groups[1])).toEqual({
