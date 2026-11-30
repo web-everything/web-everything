@@ -54,7 +54,7 @@ export async function executeOwedCiReruns({ rows = [], repo, dispatchRetry = dis
     for (const row of owed.slice(0, cap)) {
       const pr = row.prNumber;
       try {
-        const out = await dispatchRetry(row.timeoutRetry, { repo });
+        const out = await dispatchRetry(row.timeoutRetry, { repo, caller: 'review-daemon' });
         if (out?.status === 'requested') result.requested.push(pr);
         else result.refused.push({ pr, reason: out?.reason ?? out?.why ?? 'unknown timeout retry result' });
       } catch (error) { result.refused.push({ pr, reason: String(error?.message ?? error) }); }

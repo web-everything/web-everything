@@ -889,7 +889,8 @@ export function timeoutGithubEffects({ exec = execFileSyncThrottled } = {}) {
         // A transport timeout can follow an accepted write. Only explicit client rejections are safe
         // to retry without reconciling the observed run attempt first.
         const message = String(error.stderr ?? error.message);
-        return { status: /\(HTTP 4\d\d\)/.test(message) ? 'rejected' : 'ambiguous', reason: message };
+        return { status: /\(HTTP 4\d\d\)/.test(message) ? 'rejected' : 'ambiguous', reason: message,
+          ...(/Resource not accessible by integration \(HTTP 403\)/.test(message) ? { credentialRefused: true } : {}) };
       }
     },
   };
@@ -1054,7 +1055,7 @@ export async function flushTimeoutFollowups({ root = REPO_ROOT, repo, dir = time
  * budget. It reconciles only on an observed newer run attempt for the SAME repository and head.
  */
 export async function dispatchTimeoutRetry(evidence, {
-  root = REPO_ROOT, repo, dir = timeoutStateDir(), effects = timeoutGithubEffects(), fileFollowup, now = Date.now,
+  root = REPO_ROOT, repo, dir = timeoutStateDir(), effects = timeoutGithubEffects(), fileFollowup, now = Date.now, caller,
 } = {}) {
   const refuse = (reason, extra = {}) => ({ status: 'refused', reason, ...extra });
   if (!evidence?.eligible || evidence.repo !== repo || !evidence.head || !evidence.signature
@@ -1075,6 +1076,13 @@ export async function dispatchTimeoutRetry(evidence, {
     const target = evidence.jobs.find((j) => !state.requests.some((r) => r.status === 'confirmed'
       && r.target.run === j.run && r.target.job === j.job && r.target.attempt === j.attempt));
     if (!target) return { waiting: true };
+    // Only this reader's explicitly classified refusals latch; historical rejections still spend
+    // the planner's budget and other callers may retry with their own credentials.
+    if (caller === 'review-daemon' && state.requests.some((r) => r.status === 'rejected'
+      && r.credentialRefused === true && r.released === true
+      && r.target.run === target.run && r.target.job === target.job && r.target.attempt === target.attempt)) {
+      return { credentialRefused: true };
+    }
     reservation = { id: state.requests.length, signature: evidence.signature, target, status: 'pending', reservedAt: new Date(now()).toISOString(), outcome: 'reserved; API outcome unknown' };
     state.requests.push(reservation);
     return { target };
@@ -1084,6 +1092,7 @@ export async function dispatchTimeoutRetry(evidence, {
     return refuse('timeout-retries-exhausted', { card: JSON.parse(readFileSync(path, 'utf8')).card?.payload.num });
   }
   if (selected.waiting) return refuse('waiting-for-new-attempt');
+  if (selected.credentialRefused) return refuse('retry-credential-refused-here');
   const target = selected.pending?.target ?? selected.target;
   const unresolved = (reason) => selected.pending && pendingPastDeadline(selected.pending, now())
     ? refuse('timeout-retry-needs-human', { why: `PR #${evidence.pr}: timeout retry needs your decision — ${reason}; pending request could not be safely expired or observed` })
@@ -1130,13 +1139,17 @@ export async function dispatchTimeoutRetry(evidence, {
   let outcome;
   try { outcome = await effects.request(evidence, target); }
   catch (error) { outcome = { status: 'ambiguous', reason: error.message }; }
+  const credentialRefused = caller === 'review-daemon' && outcome?.status === 'rejected' && outcome.credentialRefused === true;
   timeoutTransaction(path, initial, (state) => {
     const request = state.requests[reservation.id];
     // A concurrent observer may have confirmed the pending request already; never demote it.
-    if (request.status !== 'confirmed' && request.status !== 'expired') request.status = ['confirmed', 'rejected'].includes(outcome?.status) ? outcome.status : 'pending';
+    if (request.status !== 'confirmed' && request.status !== 'expired') {
+      request.status = ['confirmed', 'rejected'].includes(outcome?.status) ? outcome.status : 'pending';
+      if (credentialRefused) { request.released = true; request.credentialRefused = true; }
+    }
     request.outcome = outcome?.status === 'confirmed' ? 'API accepted; retry result not yet observed' : (outcome?.reason ?? 'API outcome unknown');
   });
   await fileTimeoutFollowup(path, { root, fileFollowup });
   return outcome?.status === 'confirmed' ? { status: 'requested', head: evidence.head, run: target.run, job: target.job, attempt: target.attempt }
-    : refuse(outcome?.status === 'rejected' ? 'retry-api-rejected' : 'retry-outcome-pending');
+    : refuse(credentialRefused ? 'retry-credential-refused' : outcome?.status === 'rejected' ? 'retry-api-rejected' : 'retry-outcome-pending');
 }
