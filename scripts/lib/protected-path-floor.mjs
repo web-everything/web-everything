@@ -60,6 +60,8 @@ const AUDITOR_IMPORTS = Object.freeze(['scripts/lib/protected-path-floor.mjs',
   'scripts/lib/settings-safe-direction.mjs']);
 /** Modules the review authorization family imports directly (the source-scan test pins this list complete). */
 const REVIEW_AUTH_IMPORTS = Object.freeze([
+  // review-escalation.mjs derives person-only hold decisions from this shared write guard.
+  'scripts/lib/operator-hold-label-write.mjs',
   // verdict-ledger.mjs validates hold-origin metadata through this helper.
   'scripts/lib/hold-reasons.mjs',
   'scripts/lib/pr-comment-policy.mjs', 'scripts/conveyor/reconcile-note-comment.mjs',
