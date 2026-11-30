@@ -44,9 +44,12 @@ export async function deadRunFixture({ sourceRoot = ROOT, tempRoot = process.env
     probe: { host: 'fixture-host', namespace: 'fixture-ns', isAlive: () => false, readPidStart: () => 'fixture-start' },
     settleDeadRun: async args => {
       const { settleDeadRedTeamRun } = await load('scripts/lib/red-team-dead-run-settle.mjs');
-      return settleDeadRedTeamRun({ ...args, record: (input, opts) => evidence.recordRedTeamStatus(input, {
+      const outcome = settleDeadRedTeamRun({ ...args, record: (input, opts) => evidence.recordRedTeamStatus(input, {
         ...opts, host: 'fixture-host', namespace: 'fixture-ns', readPidStart: () => 'fixture-start',
         log: () => {}, postCheckRun: () => { throw Error('fixture publication unavailable'); }, postPublicationHold: () => ({}), gh: () => { throw Error('fixture GitHub unavailable'); } }) });
+      // The real writer updates mtime with the host clock; subsequent passes use the fixture clock.
+      fs.utimesSync(path, now / 1000, now / 1000);
+      return outcome;
     },
     dispatchRestart: () => { throw Error('settle must never dispatch'); },
   };
