@@ -41,9 +41,10 @@ Apply fetches main when that object is missing. If the PR head is not available 
 `--checkout`, the ancestry probe refuses rather than guessing.
 A prepare retry changes dispatch eligibility once; it does not promise success.
 
-From the moment GitHub records `hold:operator`, daemon code never removes it, and automated
-merge paths refuse it: drain enqueue and direct merge, and required `merge-gate` runs that
-read labels after placement. The orchestrator runs `hold --pr=N --actor=<registered operator>
+From the moment GitHub records `hold:operator`, automated removal through `labelRemovalArgs`
+preserves it, and automated merge paths refuse it: drain enqueue and direct merge, and required
+`merge-gate` runs that read labels after placement, including the PR leg with candidacy deferral
+enabled. The orchestrator runs `hold --pr=N --actor=<registered operator>
 --channel=<where it was said> --reason="<operator’s words, verbatim>"`, previewing first;
 the operator does not run a command. A queued PR is held only after confirmed dequeue:
 `hold` dequeues immediately and the drain's next queued pass also dequeues (when
@@ -63,8 +64,10 @@ retrying verifies the standing label and queue absence and writes only attributi
 If queue confirmation, recording, or the per-PR lock fails, inspect the PR and lock before retrying; never assume
 that a failed command means the hold label was not applied.
 
-Automated removal builders use `labelRemovalArgs`; the shared `gh` transport also refuses
-resolved operator-hold removals before IO. `check:standards` rejects new raw removal builders.
+Automated removal goes through `labelRemovalArgs`. The shared `gh` transport refuses `pr edit`
+and `issue edit` removals of `hold:operator`, distinguishing flag values from removal flags.
+`check:standards` rejects raw removal builders. Raw `gh api` and `gh label` writes are not
+inspected; a follow-up card covers those transports with an allowlist design.
 The tests `refuses computed and prefix-selected operator hold removals before provider IO`
 and `blocks prefix cleanup and daemon park before any partial label write` defend this boundary.
 

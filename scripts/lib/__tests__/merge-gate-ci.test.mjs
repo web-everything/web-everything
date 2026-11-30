@@ -1653,13 +1653,18 @@ describe('operator hold required merge gate', () => {
 });
 
 it('operator hold and unreadable labels cannot be waived by drain-direct gate placement', () => {
-  for (const prLabels of [labels('review:accepted', 'hold:operator', 'ready-to-merge'), null]) {
-    const result = evaluatePrGates(facts({ pr: { labels: prLabels } }), {
-      policy: { strategy: 'drain-direct', gatePlacement: { 'review-hold-labels': 'drain' } }, mergeEvent: 'pull_request',
-    });
-    expect(result.results.find(row => row.id === 'review-hold-labels').status).toBe(prLabels === null ? 'fail-closed' : 'hold');
-    expect(result.ok).toBe(false);
-  }
+  const care = vi.spyOn(careExemptPolicy, 'resolveReviewCareExemptPaths').mockReturnValue({ value: [], source: 'fixture' });
+  const surfaces = vi.spyOn(humanSurfacesPolicy, 'resolveHumanReviewSurfaces').mockReturnValue(humanSurfacesPolicy.normalizeHumanSurfaces('narrow'));
+  try {
+    for (const prLabels of [labels('review:accepted', 'hold:operator', 'ready-to-merge'), null]) {
+      const result = deferCandidacyHoldsOnPrEvent(evaluatePrGates(facts({ pr: { labels: prLabels } }), {
+        policy: { strategy: 'drain-direct', gatePlacement: { 'review-hold-labels': 'drain' } }, mergeEvent: 'pull_request',
+        carrySetting: { value: 'off', source: 'fixture' }, write: () => {},
+      }), { mergeEvent: 'pull_request', setting: 'on' });
+      expect(result.results.find(row => row.id === 'review-hold-labels').status).toBe(prLabels === null ? 'fail-closed' : 'hold');
+      expect(result.ok).toBe(false);
+    }
+  } finally { care.mockRestore(); surfaces.mockRestore(); }
 });
 
 describe('clearance carry holes on main — production merge_group reader', () => {

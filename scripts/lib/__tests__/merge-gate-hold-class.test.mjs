@@ -2,10 +2,12 @@ import { HEAD, workflowRow, workflowEvidence } from '../../conveyor/soak/fixture
 // @vitest-environment node
 import { completeCheckRows } from './helpers/complete-check-rows.mjs';
 import { isCandidacyHold, deferCandidacyHoldsOnPrEvent, loadMergeGateHoldSetting, excusePrMergeGateHolds } from '../merge-gate-hold-class.mjs';
-import { formatPrResult, workflowEditFact } from '../merge-gate-ci.mjs';
+import { evaluatePrGates, formatPrResult, workflowEditFact } from '../merge-gate-ci.mjs';
 import { runDraftPromotionStep } from '../../conveyor/draft-promotion-loop.mjs';
 import { readReviewCiGate, readReviewHeadAndLabels } from '../review-ci-gate-io.mjs';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as careExemptPolicy from '../review-care-exempt-paths.mjs';
+import * as humanSurfacesPolicy from '../human-review-surfaces.mjs';
 import { parsePrResultTable as rawParse, classifyMergeGateHold, excuseMergeGateRows, resolveMergeGateHoldSetting, readMergeGateVerdict } from '../merge-gate-hold-class.mjs';
 import { runReconcilePass } from '../../conveyor/reconcile-pass.mjs';
 import { defaultReadHeadCheckState } from '../../operations/promote-draft-pr-dispatch.mjs';
@@ -564,6 +566,48 @@ describe('facts-first review CI merge-gate refusals', () => {
 });
 
 describe('PR-event candidacy deferral', () => {
+  describe('operator hold on the production PR leg', () => {
+    beforeEach(() => {
+      vi.spyOn(careExemptPolicy, 'resolveReviewCareExemptPaths').mockReturnValue({ value: [], source: 'fixture' });
+      vi.spyOn(humanSurfacesPolicy, 'resolveHumanReviewSurfaces').mockReturnValue(humanSurfacesPolicy.normalizeHumanSurfaces('narrow'));
+    });
+    afterEach(() => vi.restoreAllMocks());
+    const heldFacts = candidate => {
+      const head = 'a'.repeat(40);
+      return {
+        repo: 'fixture/project', num: 7, defaultBranch: 'main',
+        pr: { number: 7, body: 'Fixture description', baseRefName: 'main', headRefOid: head,
+          headRefName: 'lane/fixture', isCrossRepository: false, commits: [], statusCheckRollup: [],
+          labels: ['review:accepted', 'hold:operator', ...(candidate ? ['ready-to-merge'] : [])] },
+        pinnedHead: { sha: head }, gatePaths: { files: ['docs/fixture.md'] },
+        manifest: { live: null }, bodyHistory: { bodies: ['Fixture description'], complete: true },
+        netSignals: { scored: true, changedFiles: ['docs/fixture.md'], diffLines: 1,
+          humanBasisFiles: ['docs/fixture.md'], cumulativeDiffLines: 1, basisNarrowed: true,
+          netDiffText: { text: 'diff --git a/docs/fixture.md b/docs/fixture.md\n@@ -0,0 +1 @@\n+fixture\n', scored: true, rev: head } },
+        acceptance: { headSha: head, acceptedSha: head }, duplicateIds: { main: [] },
+        redMain: { source: 'fixture/red-main', frozen: false }, redTeamCheck: { ok: true, reason: 'fixture head succeeded' },
+        ledger: { authority: 'labels', folded: null, derived: null },
+      };
+    };
+    const heldPrResult = candidate => deferCandidacyHoldsOnPrEvent(evaluatePrGates(heldFacts(candidate), {
+      mergeEvent: 'pull_request', carrySetting: { value: 'off', source: 'fixture' },
+      proveCarry: () => { throw Error('unexpected carry proof'); }, write: () => {},
+    }), { mergeEvent: 'pull_request', setting: 'on' });
+    it.each([false, true])('keeps the operator hold blocking on the production PR leg (candidate=%s)', candidate => {
+      const result = heldPrResult(candidate);
+      expect(result.ok).toBe(false);
+      const row = result.results.find(row => row.id === 'review-hold-labels');
+      expect(row).toMatchObject({ status: 'hold', reason: expect.stringMatching(/^operator-hold:/) });
+      expect(result.blocking).toEqual([row]);
+      expect(isCandidacyHold(row)).toBe(true);
+    });
+    it('classifies the held non-candidate PR leg as candidacy review work rather than a CI failure', () => {
+      const result = heldPrResult(false);
+      expect(classifyMergeGateHold({ results: result.results, prLabels: heldFacts(false).pr.labels }))
+        .toMatchObject({ excused: true, kind: 'candidacy', others: [],
+          holds: [expect.objectContaining({ id: 'review-hold-labels', status: 'hold' })] });
+    });
+  });
   const key = 'prEventCandidacyHoldsPass';
   const envKey = 'MERGE_GATE_PR_EVENT_CANDIDACY_HOLDS_PASS';
   const held = (id, reason = 'pending', status = 'hold') => ({ id, reason, status });

@@ -46,6 +46,7 @@ export function deferCandidacyHoldsOnPrEvent(prResult, { mergeEvent, setting } =
   if (mergeEvent !== 'pull_request' || (typeof setting === 'string' ? setting : setting?.value) !== 'on') return prResult;
   const results = prResult.results.map(result => {
     if (!isCandidacyHold(result) || result.id === 'red-team'
+      || (result.id === 'review-hold-labels' && result.reason?.startsWith('operator-hold:'))
       || (result.id === 'review-acceptance' && result.reason?.startsWith('human-only:'))) return result;
     return { ...result, status: 'skipped-by-policy',
       reason: `candidacy hold deferred to the merge_group run (mergeGate.prEventCandidacyHoldsPass=on): ${result.reason}` };

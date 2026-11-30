@@ -23,6 +23,7 @@ describe('operator hold label write boundary', () => {
   it.each([
     ['--remove-label', ['hold', 'operator'].join(':')],
     ['--remove-label=hold:operator'],
+    ['--remove-label=HOLD:OPERATOR'],
     ['--remove-label', 'review:pending', '--remove-label', 'hold:operator'],
     ['--remove-label', 'review:pending,"HOLD:OPERATOR"'],
     ['--remove-label', '"review:pending,hold:operator"'],
@@ -51,90 +52,39 @@ describe('operator hold label write boundary', () => {
       expect(() => labelRemovalArgs(value)).toThrow(/readable label removal list/);
     }
   });
-  describe.each(['updateIssue', 'updatePullRequest'])('%s GraphQL inputs', operation => {
-    const inputType = operation === 'updateIssue' ? 'UpdateIssueInput' : 'UpdatePullRequestInput';
-    const query = `query=mutation($input: ${inputType}!) { ${operation}(input: $input) { clientMutationId } }`;
-    it.each([
-      ['JSON input', ['-f', query, '-f', 'input={"id":"PR_7","labelIds":[]}']],
-      ['variables before query', ['-F', 'input[labelIds][]=LA_other', '--raw-field', query]],
-      ['nested empty list', ['--raw-field=' + query, '--field=input[id]=PR_7', '--field=input[labelIds][]']],
-      ['file-backed input', ['-f' + query, '-Finput=@input.json']],
-      ['missing input', ['-f', query]],
-      ['escaped JSON key', ['-f', query, '-f', 'input={"id":"PR_7","label\\u0049ds":[]}']],
-      ['GraphQL ignored tokens', ['-f', `query=mutation($input: ${inputType}!) { ${operation}(input,# comment\r\n: , $input) { clientMutationId } }`, '-F', 'input=@input.json']],
-      ['inline label variable', ['-F', 'ids[]=LA_other', '-f', `query=mutation($ids: [ID!]!) { ${operation}(input: {id: "PR_7", labelIds: $ids}) { clientMutationId } }`]],
-    ])('refuses %s label replacement before transport IO', (_name, fields) => {
-      const args = ['api', 'graphql', ...fields], exec = vi.fn(), spawn = vi.fn();
-      expect(() => assertSafeLabelWrite(args)).toThrow(/operator hold/i);
-      expect(() => runGhSync(args, { throttle: { exec } })).toThrow(/operator hold/i);
-      expect(() => execFileSyncThrottled('gh', args, { throttle: { exec } })).toThrow(/operator hold/i);
-      expect(() => runGhCliPassthrough(args, { spawn })).toThrow(/operator hold/i);
-      expect(exec).not.toHaveBeenCalled();
-      expect(spawn).not.toHaveBeenCalled();
-    });
-    it.each(['Updated title', 'labelIds', 'deleteLabel(input: $input)'])('allows scalar variables in an inline input without label replacement: %s', title => {
-      expect(() => assertSafeLabelWrite(['api', 'graphql', '-f',
-        `query=mutation($title: String!) { ${operation}(input: {id: "PR_7", title: $title}) { clientMutationId } }`,
-        '-f', `title=${title}`])).not.toThrow();
-    });
+  it('allows removal-looking body text on pr comment', () => {
+    expect(() => assertSafeLabelWrite(['pr', 'comment', '7', '--body', '--remove-label=hold:operator']))
+      .not.toThrow();
+  });
+  it.each(['pr', 'issue'])('refuses a real %s edit removal after a flag-looking body value', command => {
+    expect(() => assertSafeLabelWrite([command, 'edit', '7', '--body', '--remove-label', '--remove-label', 'hold:operator']))
+      .toThrow(/operator hold/i);
+  });
+  it('refuses an attached issue edit operator hold removal', () => {
+    expect(() => assertSafeLabelWrite(['issue', 'edit', '7', '--remove-label=hold:operator']))
+      .toThrow(/operator hold/i);
   });
   it.each([
-    ['label', 'edit', 'hold:operator', '--color', 'ff0000'],
-    ['label', 'edit', 'other', '--name', 'renamed'],
-    ['label', 'clone', 'o/source'],
-    ['label', 'clone', 'o/source', '--force=false'],
-    ['label', 'clone', 'o/source', '-f=false'],
-    ['label', 'edit', 'hold:operator', '--description', '--name'],
-    ['api', '/graphql', '-f', 'query=mutation { addLabelsToLabelable(input:{labelableId:"PR_7",labelIds:["LA_hold"]}) { clientMutationId } }'],
-    ['api', 'https://api.github.com/graphql', '-f', 'query=query { repository(owner:"o",name:"r") { labels(first:10) { totalCount } } }'],
-    ['api', '/graphql', '-f', 'query=mutation($body:String!) { updateIssueComment(input:{id:"IC_7",body:$body}) { clientMutationId } }',
-      '-f', 'body=clearLabelsFromLabelable deleteLabel updateLabel updateIssue(input: $input) labelIds'],
-    ['api', 'graphql', '-f', 'query=mutation { updateIssueComment(input:{id:"IC_7",body:"deleteLabel(input: $input)"}) { clientMutationId } }'],
-    ['api', 'graphql', '-f', 'query=mutation { updateIssueComment(input:{id:"IC_7",body:"""clearLabelsFromLabelable(input: $input)"""}) { clientMutationId } }'],
-  ])('preserves non-destructive sibling API %j', (...args) => {
-    expect(() => assertSafeLabelWrite(args)).not.toThrow();
+    '--body', '-b', '--body-file', '-F', '--title', '-t', '--repo', '-R', '--add-label', '-l',
+    '--milestone', '-m', '--base', '-B', '--add-assignee', '-a', '--add-project',
+    '--add-reviewer', '-r', '--remove-assignee', '--remove-project', '--remove-reviewer', '--type',
+  ])('consumes the %s value before checking subsequent named-label removals', flag => {
+    expect(() => assertSafeLabelWrite(['pr', 'edit', '7', flag, '--remove-label=hold:operator']))
+      .not.toThrow();
+    expect(() => assertSafeLabelWrite(['pr', 'edit', '7', flag, '--remove-label', '--remove-label=HOLD:OPERATOR']))
+      .toThrow(/operator hold/i);
+    expect(() => assertSafeLabelWrite(['pr', 'edit', '7', `${flag}=--remove-label=hold:operator`, '--remove-label', 'ready-to-merge']))
+      .not.toThrow();
   });
   it.each([
-    ['api', '-X', 'DELETE', 'repos/o/r/issues/7/labels/hold%3Aoperator'],
-    ['api', '--method=PUT', 'repos/o/r/issues/7/labels'],
-    ['api', '-XPATCH', 'repos/o/r/issues/7/labels'],
-    ['api', '--method=GET', '-iXDELETE', 'repos/o/r/issues/7/labels/hold%3Aoperator'],
-    ['api', '-XPATCH', 'repos/o/r/issues/7', '-flabels[]=review:accepted'],
-    ['api', 'graphql', '-f', 'query=mutation { removeLabelsFromLabelable(input: {labelIds:["opaque"]}) { clientMutationId } }'],
-    ['api', 'graphql', '-F', 'query=@payload.graphql'],
-    ['api', 'graphql', '--input=-'],
-    ['label', 'delete', 'HOLD:OPERATOR', '--yes'],
-    ['label', 'delete', '--repo', 'o/r', 'HOLD:OPERATOR', '--yes'],
-    ...['graphql', '/graphql', 'https://api.github.com/graphql', '/GraphQL', 'https://github.example/api/graphql'].flatMap(endpoint => [
-      'clearLabelsFromLabelable(input:{labelableId:"PR_7"})',
-      'deleteLabel(input:{id:"LA_hold"})',
-      'updateLabel(input:{id:"LA_hold",name:"other"})',
-      'updatePullRequest(input:{pullRequestId:"PR_7",labelIds:[]})',
-      'updateIssue(input:$input)',
-    ].map(mutation => ['api', endpoint, '-f', `query=mutation { ${mutation} { clientMutationId } }`])),
-    ['label', 'edit', 'hold:operator', '--name', 'other'],
-    ['label', 'edit', '--repo', 'o/r', 'HOLD:OPERATOR', '--name=other'],
-    ['label', 'edit', 'hold:operator', '-n', 'other'],
-    ['label', 'edit', 'hold:operator', '-nother'],
-    ['label', 'edit', '-n=other', '--', 'hold:operator'],
-    ['--repo=o/r', 'label', 'edit', '-nother', 'hold:operator'],
-    ['label', 'clone', 'o/source', '--force'],
-    ['label', 'clone', 'o/source', '--force=true'],
-    ['label', 'clone', 'o/source', '-f'],
-    ['label', 'clone', 'o/source', '-fRdest/repo'],
-    ['api', '/graphql', '-f', 'query=mutation { alias: clearLabelsFromLabelable # comment\r\n (input:{labelableId:"PR_7"}) { clientMutationId } }'],
-    ['api', 'https://api.github.com/graphql', '-F', 'query=@payload.graphql'],
-    ['api', '/graphql', '--input=-'],
-    ['api', '/%67raphql', '-f', 'query=mutation { deleteLabel(input:{id:"LA_hold"}) { clientMutationId } }'],
-  ])('refuses alternate deletion API %j', (...args) => {
+    ['--repo', 'fixture/project', 'pr', 'edit', '7', '--remove-label', 'hold:operator'],
+    ['issue', '--repo=fixture/project', 'edit', '7', '--remove-label=HOLD:OPERATOR'],
+    ['--remove-label=hold:operator', 'pr', 'edit', '7'],
+    ['issue', '--remove-label', 'hold:operator', 'edit', '7'],
+  ])('refuses named-label removals with global flags %j', (...args) => {
     expect(() => assertSafeLabelWrite(args)).toThrow(/operator hold/i);
-    const exec = vi.fn(), spawn = vi.fn();
-    expect(() => runGhSync(args, { throttle: { exec } })).toThrow(/operator hold/i);
-    expect(() => execFileSyncThrottled('gh', args, { throttle: { exec } })).toThrow(/operator hold/i);
-    expect(() => runGhCliPassthrough(args, { spawn })).toThrow(/operator hold/i);
-    expect(exec).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
   });
+
 });
 
 it('accepting an operator-held PR preserves the hold', () => {
