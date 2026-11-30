@@ -3,18 +3,17 @@
 // supplies readFile. Wiring into heavy-admission's decideRemote is a separate one-line follow-up.
 import { readFileSync, statSync, realpathSync, readdirSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep, posix } from 'node:path';
+import ts from 'typescript';
 
 export const NEEDS_GIT_REASON = 'needs-git';
 const MAX_BYTES = 1024 * 1024;
 
-// This lightweight lexer cannot distinguish regex literals from division. A slash outside a string
-// or definite comment, or an interpolated template, makes a graph proof unproven before it can hide
-// a dependency. Direct detection retains the original text in that case, preferring extra Git evidence.
-const stripComments = (t, {requireProof = false} = {}) => {
+// Direct detection retains the original text for ambiguous slash/template syntax, preferring
+// extra Git evidence. The transitive proof below uses the parser instead of this heuristic.
+const stripComments = t => {
   let uncertain = false;
   const code = t.replace(/('(?:\\(?:\r\n|[\s\S])|[^'\\\r\n])*'|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"|`(?:\\[\s\S]|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n\r\u2028\u2029]*|\//g, (m, str) => {
     if (m === '/' || (str?.startsWith('`') && str.includes('${'))) {
-      if (requireProof) throw new Error('source-lexing-unproven');
       uncertain = true;
       return m;
     }
@@ -27,6 +26,7 @@ const stripComments = (t, {requireProof = false} = {}) => {
 // import, comments and prose are not flagged. A declared helper matches an import specifier by basename only.
 const CHILD = /\b(?:node:)?child_process\b/;
 const GIT_LITERAL = /(['"`])(?:[^'"`\n]*\/)?git(?:\s[^'"`\n]*)?\1|(['"`])git\s/;
+const GIT_VALUE = /^(?:[^'"`\n]*\/)?git(?:\s|$)/;
 
 export function sourceNeedsGit(text, { helpers = [] } = {}) {
   if (typeof text !== 'string' || !text) return false;
@@ -118,6 +118,61 @@ const fold = (s) => s.normalize('NFC').toLowerCase();
 const ROOT_OPTIONS = new Set(['--dir', '--root', '-r', '--workspace', '--project', '--config', '-c']);
 const movesRoot = (argv) => argv.some((a) => typeof a === 'string' && a.startsWith('-') && ROOT_OPTIONS.has(a.split('=')[0]));
 
+// Parse, do not lex with regexes: regex literals, templates (including their expressions),
+// escaped module names and compact declarations all have distinct syntax nodes. The existing
+// TypeScript dependency handles JS/TS/JSX without executing code or resolving external packages.
+function moduleEvidence(id, text, helpers) {
+  const source = ts.createSourceFile(id, text, ts.ScriptTarget.Latest, true);
+  if (source.parseDiagnostics.length) throw new Error('source-parsing-unproven');
+  const specifiers = [], literals = [];
+  const literal = node => ts.isStringLiteralLike(node);
+  const addEdge = node => {
+    if (!node || !literal(node)) throw new Error('import-nonliteral');
+    specifiers.push(node.text); // decoded escapes, not the source spelling
+  };
+  const walk = node => {
+    if (literal(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      literals.push(node.text);
+    }
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) && node.moduleSpecifier) {
+      addEdge(node.moduleSpecifier);
+      const bindings = node.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)
+        && bindings.elements.some(binding => (binding.propertyName ?? binding.name).text === 'createRequire')) {
+        throw new Error('import-unproven');
+      }
+      // Import/export names are labels, not loader references. Only the module string is evidence.
+      literals.push(node.moduleSpecifier.text);
+      return;
+    }
+    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) return;
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+      || ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
+      if (node.questionDotToken || !node.arguments.length) throw new Error('import-unproven');
+      addEdge(node.arguments[0]);
+      node.arguments.forEach(walk);
+      return;
+    }
+    if (node.kind === ts.SyntaxKind.ImportKeyword) throw new Error('import-unproven');
+    if (ts.isElementAccessExpression(node) && node.argumentExpression && literal(node.argumentExpression)
+      && ['require', 'createRequire'].includes(node.argumentExpression.text)) throw new Error('import-unproven');
+    if (ts.isIdentifier(node) && (node.text === 'require' || node.text === 'createRequire')) {
+      const parent = node.parent;
+      if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
+        throw new Error('import-unproven');
+      }
+      const propertyName = (ts.isPropertyAssignment(parent)
+        || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent)) && parent.name === node;
+      if (!propertyName) throw new Error('import-unproven');
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(source);
+  return {specifiers, child: literals.some(value => CHILD.test(value)),
+    git: literals.some(value => GIT_VALUE.test(value) || GIT_LITERAL.test(value)),
+    direct: specifiers.some(specifier => helpers.some(helper => specifier.endsWith(helper)))};
+}
+
 // Bundle-only graph proof. Each git literal must reach child_process through its OWN dependencies;
 // sibling modules cannot supply each other's evidence. Reverse edges propagate status through cycles.
 function transitiveGitScan({cwd, readFile, helpers}) {
@@ -152,45 +207,10 @@ function transitiveGitScan({cwd, readFile, helpers}) {
   };
   const visit = resolved => {
     if (modules.has(resolved.id)) return modules.get(resolved.id);
-    const code = stripComments(resolved.text, {requireProof: true});
-    const node = {...resolved, parents: new Set(), child: CHILD.test(code), git: GIT_LITERAL.test(code),
-      direct: sourceNeedsGit(resolved.text, {helpers})};
+    const {specifiers, ...evidence} = moduleEvidence(resolved.id, resolved.text, helpers);
+    const node = {...resolved, parents: new Set(), ...evidence};
     modules.set(node.id, node); // visiting set also breaks cycles
-    const specifiers = [];
-    // Module export names may be strings. Consume each whole string (including escaped quotes and
-    // semicolons) so names such as 'from' cannot be mistaken for the from clause or hide its edge.
-    // Match side-effect imports first so a missing semicolon cannot swallow them into a later from clause.
-    // A braced clause must be followed by from immediately; a local export must not consume the next import.
-    // Braces and stars delimit the keyword without whitespace in compact declarations.
-    const staticImport = /\bimport\s*(['"])([^'"\n]+)\1|\b(?:import|export)\b\s*[^;'"`{}]*?(?:\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}\s*|(?:'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")\s*)?\bfrom\s*(['"])([^'"\n]+)\3/y;
-    const dynamicImport = /\b(?:import|require)\s*\(\s*([^)]*)\)/y;
-    // Only these unmatched forms are proven non-edges. Any other loader use may hide an
-    // alias or an unsupported call/declaration, so it must stop the graph proof.
-    const importMeta = /\bimport\s*\.\s*meta\b/y;
-    const localExport = /\bexport\b\s*(?:(?:const|let|var|function|async|class|default)\b|\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}(?!\s*from\b))/y;
-    // Consume whole strings before finding keywords, using the same quoted-token grammar as
-    // stripComments. Sticky matches can only start at those code positions, never inside a label
-    // or module export name. Keep finding keywords independently of how much a clause consumes.
-    for (const token of code.matchAll(/'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n])*'|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"|`(?:\\[\s\S]|[^`\\])*`|\b(import|export|require|createRequire)\b/g)) {
-      if (!token[1]) continue;
-      if (token[1] === 'createRequire') throw new Error('import-unproven');
-      staticImport.lastIndex = dynamicImport.lastIndex = token.index;
-      const declaration = staticImport.exec(code);
-      if (declaration) specifiers.push(declaration[2] ?? declaration[4]);
-      const call = dynamicImport.exec(code);
-      if (call) {
-        const literal = /^(['"])([^'"\n]*)\1\s*$/.exec(call[1]);
-        if (!literal) throw new Error('import-nonliteral');
-        specifiers.push(literal[2]);
-      }
-      if (!declaration && !call) {
-        importMeta.lastIndex = localExport.lastIndex = token.index;
-        if (!importMeta.test(code) && !localExport.test(code)) throw new Error('import-unproven');
-      }
-    }
     for (const specifier of specifiers) {
-      // Escapes may encode the relative prefix itself; do not mistake such an edge for a bare import.
-      if (specifier.includes('\\')) throw new Error('import-escape-unproven');
       if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
       visit(dependency(node.id, specifier)).parents.add(node);
     }

@@ -1305,6 +1305,7 @@ export async function runWithRemoteDecision({
     : env ? resolveCeilingMs(env) : DEFAULT_ADMISSION_CEILING_MS,
   loadPerCore = () => loadavg()[0] / cpus().length,
   remoteExec, remoteClientOverride = null, onDecision, targetExec, sshOptions, readCapability = readRunnerBundleCapability,
+  retiredHosts = RETIRED_REMOTE_HOSTS,
   log = (line) => process.stderr.write(line), appendEvent = appendClientOverrideEvent,
   // Under test the real host's load must not change routing; tests inject this seam.
   hostOverloaded = () => !isUnderTest(env ?? {}) && hostOverloadedForRemote(env),
@@ -1441,7 +1442,7 @@ export async function runWithRemoteDecision({
     for (const markerHost of markerHosts) {
       // Configuration or effective selection revokes retirement. Removed aliases alone never prove retirement.
       const retirement = markerHost === host || hosts.some(target => target.alias === markerHost) ? undefined
-        : RETIRED_REMOTE_HOSTS.find(target => target.alias === markerHost && target.distinctMachine === true);
+        : retiredHosts.find(target => target.alias === markerHost && target.distinctMachine === true);
       let reaper = markerReapers.get(markerHost);
       if (!reaper) {
         reaper = createMarkerReaper({root:remoteRoot,host:markerHost,clock,log,

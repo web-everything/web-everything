@@ -162,6 +162,28 @@ function dispatchFixture() {
 const locationLines = log => log.mock.calls.flat().filter(line=>line.includes('location=remote'));
 
 describe('retired marker reaper wiring', () => {
+  it.each([false, undefined])('requires distinctMachine=true for retirement (received %s)', async distinctMachine => {
+    const f = dispatchFixture();
+    f.env = {};
+    f.policy.settings.remote.hosts = [{alias: 'mesa-01', root: '/srv/forge-exec'}];
+    f.policy.settings.remote.maxConcurrent = 2;
+    f.retiredHosts = [{alias: 'forge', decommissionedAt: '2026-11-26T23:46:00Z',
+      ...(distinctMachine === undefined ? {} : {distinctMachine})}];
+    const root = join(f.cwd, 'remote'), file = join(root, 'slot-0.unconfirmed');
+    mkdirSync(root);
+    writeFileSync(file, markerContent({owner: 'old-owner', pid: exitedChildPid(),
+      nowMs: Date.parse(f.retiredHosts[0].decommissionedAt) - 1, host: 'forge', run: 'r-' + 'c'.repeat(32)}));
+    utimesSync(file, (f.clock() - 600_000) / 1000, (f.clock() - 600_000) / 1000);
+    const before = createMarkerReaper.mock.calls.length;
+    await runWithRemoteDecision(f);
+    const options = createMarkerReaper.mock.calls.slice(before).map(([o]) => o).find(o => o.host === 'forge');
+    expect(options).toBeDefined();
+    expect(options).not.toHaveProperty('retired');
+    expect(options.finishRun).toEqual(expect.any(Function));
+    expect(f.readTelemetry).toHaveBeenCalledWith(expect.objectContaining({host: 'forge'}));
+    expect(existsSync(file)).toBe(true);
+  });
+
   it('selected Forge override requires live telemetry and finish confirmation before releasing an old marker', async () => {
     const f = dispatchFixture();
     f.host = 'forge';

@@ -1,11 +1,32 @@
+// @vitest-environment node
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { sourceNeedsGit, testFilterArgs, routeNeedsGit, selectionUnproven, NEEDS_GIT_REASON } from '../needs-git-route.mjs';
 import { detectTestNeedsGit } from '../remote-exec.mjs';
 
 describe('transitive bundle git proof', () => {
+  it('keeps at least 90% of a fixed real Git-free test sample proven', () => {
+    const cwd = fileURLToPath(new URL('../../../', import.meta.url));
+    // Fixed real files from several subsystems, including their actual dependency closures.
+    // Utilities such as atomic-json-file reach Git through drain-lock and do not belong here.
+    const files = [
+      'scripts/auth-capture/__tests__/authCapture.test.mjs',
+      'scripts/autofix/__tests__/engine.test.mjs',
+      'scripts/backlog/__tests__/capacity.test.mjs',
+      'scripts/backlog/__tests__/frontmatter.test.mjs',
+      'scripts/backlog/__tests__/id.test.mjs',
+      'scripts/ci/__tests__/shard-failure-summary.test.mjs',
+      'scripts/conveyor/__tests__/canary-stages.test.mjs',
+      'scripts/conveyor/__tests__/health-watch-core.test.mjs',
+      'scripts/conveyor/__tests__/queue-scope.test.mjs',
+      'scripts/lib/__tests__/doc-prose.test.mjs',
+    ];
+    const unproven = files.filter(file => selectionUnproven({cwd, argv: ['vitest', 'run', file], listFiles: () => files}));
+    expect(unproven.length, `unexpected bundles: ${unproven.join(', ')}`).toBeLessThanOrEqual(1);
+  });
   const cwd = '/fixture';
   const scan = (files, selected = ['entry.test.mjs'], extra = {}) => {
     const reads = [];
@@ -24,6 +45,12 @@ describe('transitive bundle git proof', () => {
     "(0, require)('./helper.cjs');",
     "const r = require; r('./helper.cjs');",
     "const req = createRequire(import.meta.url); req('./helper.cjs');",
+    "import {createRequire as make} from 'node:module'; const req = make(import.meta.url); req('./helper.cjs');",
+    "import * as module from 'node:module'; module.createRequire(import.meta.url)('./helper.cjs');",
+    "module.require('./helper.cjs');",
+    "const loader = module; loader.require('./helper.cjs');",
+    "const loader = module; loader['require']('./helper.cjs');",
+    String.raw`const loader = module; loader['requ\u0069re']('./helper.cjs');`,
     'typeof require;',
     'import.source(target);',
     'export type {Value} from target;',
@@ -143,11 +170,14 @@ describe('transitive bundle git proof', () => {
     String.raw`const blockComment = /\/\*/;`,
     'const quote = /["/]/;',
     'const ratio = 4 / 2;',
-  ])('keeps ambiguous slash syntax unproven before a transitive re-export: %s', prefix => {
+  ])('follows a transitive re-export after regex or division syntax: %s', prefix => {
     const result = scan({'entry.test.mjs': "import {run} from './bridge.mjs'; run();",
       'bridge.mjs': prefix + " export {run} from './helper.mjs';",
       'helper.mjs': gitModule});
     expect(result.unproven).toBe(true);
+    expect(result.reads).toContain('helper.mjs');
+    expect(scan({'entry.test.mjs': prefix + " export {run} from './helper.mjs';",
+      'helper.mjs': 'export function run() {}'}).unproven).toBe(false);
   });
   it.each(['\r', '\u2028', '\u2029'])(
     'ends a line comment at JavaScript line terminator %j', newline => {
@@ -231,11 +261,38 @@ describe('transitive bundle git proof', () => {
       expect(scan({'entry.test.mjs': source, 'dir/index.mjs': 'export {};',
         'dir/package.json': '{"main":"../git.js"}', 'helper.ts': 'export {};', 'git.js': gitModule}).unproven).toBe(true);
     });
-  it('keeps pure slash syntax unproven while proving slashes in strings and real comments', () => {
-    expect(scan({'entry.test.mjs': String.raw`const regex = /\/\//;`}).unproven).toBe(true);
-    expect(scan({'entry.test.mjs': 'const ratio = 4 / 2;'}).unproven).toBe(true);
+  it('proves pure regexes and division as well as slashes in strings and comments', () => {
+    expect(scan({'entry.test.mjs': String.raw`const regex = /\/\//;`}).unproven).toBe(false);
+    expect(scan({'entry.test.mjs': 'const ratio = 4 / 2;'}).unproven).toBe(false);
     expect(scan({'entry.test.mjs': String.raw`const text = '/\\/'; /* comment / */ // comment /`}).unproven).toBe(false);
   });
+  it.each([
+    'const message = `value: ${4 / 2}`;',
+    'const text = /import.*require.*export/;',
+    'const object = {require: true, export: false}; object.export;',
+    String.raw`import {value} from '.\x2fhelper.mjs';`,
+    'const text = `${import("./helper.mjs")}`;',
+  ])('proves ordinary syntax without hiding real dependency edges: %s', source => {
+    expect(scan({'entry.test.mjs': source, 'helper.mjs': 'export const value = 1;'}).unproven).toBe(false);
+  });
+  it('keeps a realistic Git-free test on the rsync path through the transport detector', () => {
+    const cwd = fileURLToPath(new URL('../../../', import.meta.url));
+    expect(detectTestNeedsGit({cwd, argv: ['vitest', 'run', 'scripts/backlog/__tests__/id.test.mjs']})).toBe(false);
+  });
+  it.each(['\t', '\n', '\r', '\u2028', '\u2029'])(
+    'detects decoded whitespace in a transitive Git shell command: %j', whitespace => {
+      expect(scan({'entry.test.mjs': "import './helper.mjs';",
+        'helper.mjs': "import {execSync} from 'node:child_process'; execSync(`git" + whitespace + "status`);"}).unproven).toBe(true);
+    });
+  it.each(['"git" status', "'git' status", '"/usr/bin/git" status'])(
+    'detects a quoted Git executable in a transitive shell command: %s', command => {
+      expect(scan({'entry.test.mjs': "import './helper.mjs';",
+        'helper.mjs': `import {execSync} from 'node:child_process'; execSync(${JSON.stringify(command)});`}).unproven).toBe(true);
+    });
+  it.each(['const broken = ;', 'const broken = /unterminated', 'import(target)', 'require(prefix + "/helper.mjs")'])(
+    'keeps malformed source or nonliteral loaders unproven: %s', source => {
+      expect(scan({'entry.test.mjs': source}).unproven).toBe(true);
+    });
   it.each([
     String.raw`import {run} from '.\x2fhelper.mjs';`,
     String.raw`export {run} from '\u002e/helper.mjs';`,

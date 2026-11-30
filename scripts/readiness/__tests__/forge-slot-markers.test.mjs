@@ -123,6 +123,35 @@ describe('declared retired-host marker recovery', () => {
     expect(existsSync(f.file)).toBe(true);
     expect(f.calls()).toBe(0);
   });
+  it('re-proves retirement after an in-place host change during claim', async () => {
+    const f = retiredFixture();
+    const before = statSync(f.file);
+    let probes = 0;
+    const reaper = createMarkerReaper({root: f.root, host: 'forge', retired: {decommissionedAtMs},
+      clock: () => now, selfPid: 999, liveness: () => {
+        if (++probes === 2) {
+          const tomb = join(f.root, readdirSync(f.root).find(name => name.includes('.held-')));
+          const marker = JSON.parse(readFileSync(tomb, 'utf8'));
+          writeFileSync(tomb, JSON.stringify({...marker, host: 'mesa-01'}));
+          utimesSync(tomb, before.atime, before.mtime);
+          expect(statSync(tomb).ino).toBe(before.ino);
+        }
+        return 'dead';
+      }});
+    expect(await reaper.step(f.getTelemetry)).toEqual([]);
+    expect(probes).toBe(2);
+    expect(JSON.parse(readFileSync(f.file, 'utf8')).host).toBe('mesa-01');
+    expect(readdirSync(f.root).some(name => name.includes('.held-'))).toBe(false);
+    expect(f.calls()).toBe(0);
+  });
+  it('re-proves the grace period at claim time if the clock moves backwards', async () => {
+    const f = retiredFixture({ageMs: 120_000});
+    const reaper = createMarkerReaper({root: f.root, host: 'forge', retired: {decommissionedAtMs},
+      clock: () => now - 1, selfPid: 999, liveness: () => 'dead'});
+    expect(await reaper.step(f.getTelemetry, now)).toEqual([]);
+    expect(existsSync(f.file)).toBe(true);
+    expect(f.calls()).toBe(0);
+  });
   it('finishes release even when logging throws', async () => {
     const f = retiredFixture({log: () => { throw new Error('logger unavailable'); }});
     expect(await f.reaper.step(f.getTelemetry)).toEqual(['slot-0.unconfirmed']);
