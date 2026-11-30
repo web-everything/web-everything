@@ -29,6 +29,14 @@ const pull = fields => ({ data: { repository: { pullRequest: fields } } });
 
 function setup() {
   const f = structuredClone(evidence);
+  // The captured artifacts retained file identities and totals, but trimmed most
+  // assertions. Construct complete assertion lists for gate-path tests; never
+  // present these synthetic assertions as part of the historical capture.
+  for (const report of Object.values(f.reports)) {
+    const retained = report.testResults.reduce((total, result) => total + result.assertionResults.length, 0);
+    const other = report.testResults.find(result => !result.name.endsWith('/' + f.file) && result.name !== f.file);
+    other.assertionResults = Array.from({ length: report.numTotalTests - retained }, () => ({ status: 'passed' }));
+  }
   const check = (id, name, run, sha, conclusion) => ({ id, name, status: 'completed', conclusion,
     head_sha: sha, output: { title: '', summary: '' },
     details_url: `https://github.com/${f.repo}/actions/runs/${run}/job/${id}` });
@@ -110,7 +118,7 @@ function held(f) {
   expect(f.unrecorded).toEqual([]);
 }
 
-it("replays #7698's captured evidence: a listed suite-load flake gets the head's one flake retry", () => {
+it("replays #7698's captured identities and log with constructed complete reports: a listed suite-load flake gets the head's one flake retry", () => {
   const f = setup();
   expect(f.guard().hold).toBe(false);
   expect(f.lines.join('\n')).toMatch(/^mq-same-head-retry: #7698 head b59aba9e76eb3a64e7e344e81416b322d3965c56 — failed_checks flake retry 1\/1/m);
