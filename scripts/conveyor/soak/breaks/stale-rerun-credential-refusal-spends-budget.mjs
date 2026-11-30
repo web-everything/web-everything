@@ -51,7 +51,7 @@ export default {
         repo, root: dir, max: 1, checkStaleness: () => ({ fresh: true }),
         dispatchRetry: (entry, executorOpts) => dispatchTimeoutRetry(entry, { ...opts, ...executorOpts }) });
       const afterReview = readTimeoutBudget({ ...evidence, dir });
-      const plan = planReconcile({ repo, now, requiredChecks: ['merge-gate'], staleCiRerun: 'once-per-head',
+      const plan = planReconcile({ repo: 'we', now, requiredChecks: ['merge-gate'], staleCiRerun: 'once-per-head',
         prs: [{ number: evidence.pr, state: 'OPEN', headRefOid: head, headRefName: 'lane/credential-fixture',
           labels: [], comments: [], mainGreenNow: { red: false, sha: 'b'.repeat(40) },
           statusCheckRollup: [{ name: 'merge-gate', status: 'COMPLETED', conclusion: 'FAILURE' }],
