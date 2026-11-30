@@ -7,6 +7,7 @@ import { readDeclaredSettings } from './settings-files.mjs';
 import { PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { withPathLock } from '../readiness/with-lock.mjs';
+import { sendBackReason } from './drain-queue-safety.mjs';
 
 export const STANDARD_BATCHING_SETTINGS = Object.freeze({
   enabled: false,
@@ -114,7 +115,11 @@ export function batchingStatePath(env = process.env) {
  * recoveryRetired?:number[]}} BatchingGroup
  * @typedef {{groups:BatchingGroup[], isolate:number[], failures:Array<{atMs:number,groupId:string,prs:number[]}>,
  * culprits:Array<{num:number,atMs:number}>, strictUntilMs:number|null,
- * pendingDequeues?:number[]}} BatchingState
+ * pendingDequeues?:number[], isolateSinceMs?:Object<number,number>,
+ * isolateParked?:Object<number,string>}} BatchingState
+ * Isolation holds back non-members unless every member was proven unable to enqueue
+ * at the last successful observe, outside the queue and any active group. Parked
+ * members retain their original deadline and become live immediately at their gate.
  */
 
 // Pure policy core: no IO or ambient clock. State is JSON and every transition copies it.
@@ -123,10 +128,26 @@ export function initialBatchingState() {
   return { groups: [], isolate: [], failures: [], culprits: [], strictUntilMs: null };
 }
 
+function pruneParkedIsolation(state, remove) {
+  if (state.isolateParked === undefined) return;
+  if (!state.isolateParked || typeof state.isolateParked !== 'object' || Array.isArray(state.isolateParked)) {
+    delete state.isolateParked;
+    return;
+  }
+  for (const num of Object.keys(state.isolateParked)) {
+    const reason = state.isolateParked[num];
+    if (typeof reason !== 'string' || !reason.trim() || remove(Number(num))) delete state.isolateParked[num];
+  }
+  if (!Object.keys(state.isolateParked).length) delete state.isolateParked;
+}
+
 // Per-member deadlines cannot be extended by later failures. Old persisted states
 // get one bounded recovery window on their first read after upgrading.
 function expireIsolation(state, nowMs, settings, closed = new Set(), merged = new Set()) {
-  if (!state.isolate.length && !state.isolateSinceMs) return;
+  if (!state.isolate.length && !state.isolateSinceMs) {
+    pruneParkedIsolation(state, () => true);
+    return;
+  }
   state.isolateSinceMs ??= {};
   for (const num of state.isolate) state.isolateSinceMs[num] ??= nowMs;
   state.isolate = state.isolate.filter(num => !closed.has(num) && !merged.has(num)
@@ -134,6 +155,7 @@ function expireIsolation(state, nowMs, settings, closed = new Set(), merged = ne
   for (const num of Object.keys(state.isolateSinceMs)) {
     if (!state.isolate.includes(Number(num))) delete state.isolateSinceMs[num];
   }
+  pruneParkedIsolation(state, num => !state.isolate.includes(num));
 }
 
 // Upgrade persisted singleton recovery using the caller's fresh queue snapshot.
@@ -148,12 +170,30 @@ function healSoleSurvivors(state, inQueue, nowMs, settings) {
   });
 }
 
-/** PURE: strict overrides isolation until its injected deadline passes. */
+/** PURE: strict overrides isolation until its injected deadline passes. Isolation
+ * holds non-members while any suspect is live; all parked falls through to grouped.
+ * Parking requires proof at the last successful observe and ends at the member's gate.
+ */
 export function currentMode(state, nowMs, settings) {
   if (!settings.enabled) return 'off';
   if (state.strictUntilMs > nowMs) return 'strict';
-  if (state.isolate.length) return 'isolate';
+  const parked = state.isolateParked;
+  if (state.isolate.some(num => !parked || typeof parked !== 'object' || Array.isArray(parked)
+    || !Object.hasOwn(parked, num) || typeof parked[num] !== 'string' || !parked[num].trim())) return 'isolate';
   return 'grouped';
+}
+
+/** PURE: only explicit open, non-draft ineligibility can park a suspect.
+ * A conflict wins over label holds; malformed labels never prove a send-back.
+ */
+export function suspectIneligibleReason(pr) {
+  if (pr?.state !== 'OPEN' || pr.isDraft === true) return null;
+  if (pr.mergeable === 'CONFLICTING') return 'conflicting';
+  if (!Array.isArray(pr.labels) || !pr.labels.every(label => {
+    const name = typeof label === 'string' ? label : label?.name;
+    return typeof name === 'string' && name.trim().length > 0;
+  })) return null;
+  return sendBackReason(pr.labels);
 }
 
 function closeGroup(g, nowMs) {
@@ -187,6 +227,7 @@ export function admitEnqueue({ state: input, num, nowMs, settings, inQueue, prio
     healSoleSurvivors(state, inQueue, nowMs, settings);
     expireIsolation(state, nowMs, settings);
   }
+  pruneParkedIsolation(state, n => n === num || inQueue.has(n) || !state.isolate.includes(n));
   const mode = currentMode(state, nowMs, settings);
   const result = (admit, groupId = null, reason = null) => ({ admit, mode, groupId, reason, state });
   if (mode === 'off') return result(true);
@@ -255,7 +296,11 @@ function recordQueueExit({ state, g, ejected, inQueue, merged, closed, nowMs, se
     } else {
       state.isolate = [...new Set([...state.isolate, ...nums])];
       state.isolateSinceMs ??= {};
-      for (const num of nums) state.isolateSinceMs[num] ??= nowMs;
+      for (const num of nums) {
+        state.isolateSinceMs[num] ??= nowMs;
+        if (state.isolateParked) delete state.isolateParked[num];
+      }
+      pruneParkedIsolation(state, () => false);
     }
     g.recoveryRetired = soleCulprit ? nums.filter(n => inQueue.has(n)) : [...nums];
     state.pendingDequeues = [...new Set([...(state.pendingDequeues ?? []), ...nums.filter(n => inQueue.has(n))])];
@@ -278,10 +323,10 @@ function recordQueueExit({ state, g, ejected, inQueue, merged, closed, nowMs, se
 /** PURE: reconcile queue membership and confirmed merges; emit effects for a future IO shell.
  * Failed groups are terminal, so a repeated snapshot cannot record another failure.
  * Done-group retention starts at completion (closedAtMs is updated on completion).
- * @param {{state:BatchingState,inQueue:Set<number>,merged:Set<number>,nowMs:number,settings:object}} input
+ * @param {{state:BatchingState,inQueue:Set<number>,merged:Set<number>,nowMs:number,settings:object,ineligible?:Map<number,string>}} input
  * @returns {{state:BatchingState,events:object[]}}
  */
-export function observeQueue({ state: input, inQueue, merged, closed = new Set(), nowMs, settings }) {
+export function observeQueue({ state: input, inQueue, merged, closed = new Set(), ineligible = new Map(), nowMs, settings }) {
   const state = structuredClone(input);
   const events = [];
   if (state.strictUntilMs !== null && state.strictUntilMs <= nowMs) {
@@ -320,6 +365,16 @@ export function observeQueue({ state: input, inQueue, merged, closed = new Set()
     events.push(...recordQueueExit({ state, g, ejected, inQueue, merged, closed, nowMs, settings }));
   }
   expireIsolation(state, nowMs, settings, closed, merged);
+  const parked = {};
+  for (const num of state.isolate) {
+    if (inQueue.has(num) || state.groups.some(g => active(g) && g.prs.includes(num)) || !ineligible.has(num)) continue;
+    const reason = ineligible.get(num);
+    if (typeof reason !== 'string' || !reason.trim()) continue;
+    parked[num] = reason;
+    if (!Object.hasOwn(input.isolateParked ?? {}, num)) events.push({ type: 'parked', num, reason });
+  }
+  if (Object.keys(parked).length) state.isolateParked = parked;
+  else delete state.isolateParked;
   state.groups = state.groups.filter(g => g.status === 'failed'
     ? g.recoveryRetired?.some(n => state.pendingDequeues?.includes(n))
       || (g.failedAtMs ?? g.closedAtMs ?? g.openedAtMs) >= cutoff
@@ -497,15 +552,20 @@ export function createAdaptiveBatching({ repo, exec = execFileSync, statePath = 
         const state = load();
         const merged = new Set(mergedNums);
         const closed = new Set();
+        const ineligible = new Map();
         expireIsolation(state, nowMs(), settings);
         const missing = new Set([...state.groups.filter(active).flatMap(g => g.prs), ...state.isolate].filter(n => !facts.inQueue.has(n) && !merged.has(n)));
         for (const num of missing) {
-          const pr = JSON.parse(exec('gh', ['pr', 'view', String(num), '--repo', repo, '--json', 'state,isDraft'], ioOptions));
+          const pr = JSON.parse(exec('gh', ['pr', 'view', String(num), '--repo', repo, '--json', 'state,isDraft,mergeable,labels'], ioOptions));
           if (!['MERGED', 'OPEN', 'CLOSED'].includes(pr.state)) throw new Error(`unknown state for #${num}`);
           if (pr.state === 'MERGED') merged.add(num);
           if (pr.state === 'CLOSED' || pr.isDraft) closed.add(num);
+          if (state.isolate.includes(num)) {
+            const reason = suspectIneligibleReason(pr);
+            if (reason !== null) ineligible.set(num, reason);
+          }
         }
-        const result = observeQueue({ state, inQueue: facts.inQueue, merged, closed, nowMs: nowMs(), settings });
+        const result = observeQueue({ state, inQueue: facts.inQueue, merged, closed, ineligible, nowMs: nowMs(), settings });
         persist(result.state);
         summary.events = result.events;
         for (const event of result.events) {
@@ -527,6 +587,7 @@ export function createAdaptiveBatching({ repo, exec = execFileSync, statePath = 
               } catch (e) { warn(e); }
             }
           } else if (event.type === 'isolate') say(`merge-queue batching: isolate ${event.nums.map(n => `#${n}`).join(',')}`);
+          else if (event.type === 'parked') say(`merge-queue batching: parked suspect #${event.num} (${event.reason}) — other PRs may enter; #${event.num} is isolated again when it returns`);
           else if (event.type === 'culprit') say(`merge-queue batching: culprit #${event.num} — existing fixer owns recovery`);
           else say(`merge-queue batching: ${event.type}${event.untilMs ? ` until ${new Date(event.untilMs).toISOString()}` : ''}`);
         }
