@@ -1442,11 +1442,13 @@ function zeroTokenBag() { return { in: 0, out: 0, cacheRead: 0, cacheWrite: 0 };
 function addTokenBag(a, b) { return { in: a.in + b.in, out: a.out + b.out, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite }; }
 function tokenBagTotal(b) { return b.in + b.out + b.cacheRead + b.cacheWrite; }
 
-/** The orchestrator's OWN `~/.claude/projects` directory name on this machine (`WE_ORCHESTRATOR_PROJECT_DIR` for
- *  a test/alternate layout) — confirmed live: `-Users-nicolasgilbert-workspace-webeverything`, one directory
- *  per checkout path, never per session. */
-export function orchestratorProjectDirName(env = process.env) {
-  return env?.WE_ORCHESTRATOR_PROJECT_DIR || '-Users-nicolasgilbert-workspace-webeverything';
+/** The orchestrator's `~/.claude/projects` directory name, one per checkout path, never per session.
+ *  PUBLIC-CONTENT.md#runtime-host-defaults-r972: derive from the home folder; use WE_ORCHESTRATOR_PROJECT_DIR
+ *  for alternate layouts. `/Users/user` gives `-Users-user-workspace-webeverything`. */
+export function orchestratorProjectDirName(env = process.env, home = homedir()) {
+  if (env?.WE_ORCHESTRATOR_PROJECT_DIR) return env.WE_ORCHESTRATOR_PROJECT_DIR;
+  if (typeof home !== 'string' || !home.startsWith('/')) throw new Error('orchestrator-project-dir-unresolved');
+  return join(home, 'workspace', 'webeverything').replace(/[^a-zA-Z0-9]/g, '-');
 }
 
 /**
