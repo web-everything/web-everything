@@ -2118,6 +2118,27 @@ function humanClearanceStates(comments, { mechanicalCarry = resolveMechanicalCar
   return states;
 }
 
+/** A past validated clearance licenses only the latest human-original head, never a carrier's head. */
+export function humanClearanceLapse(comments, headSha) {
+  const states = humanClearanceStates(comments).filter(state => isTrustedMarkerAuthor(state.c));
+  const applies = states.some(state => state.cleared);
+  const base = states.filter(state => state.cleared && isHumanOperatorComment(state.c)
+    && !state.c.body.split('\n', 1)[0].startsWith('📌 ')
+    // A carrier opens a structured marker line; a name quoted in the operator's prose is not a receipt.
+    // Keep incomplete marker records excluded too: unreadable carry evidence never becomes an original.
+    && !/^[ \t]*<!--\s*(?:cleared-from|human-clearance-carried|numbering-restamp):/mi.test(state.c.body)).at(-1);
+  let reason = null;
+  if (applies) {
+    if (!base) reason = 'no human-original clearance on this thread';
+    else if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/i.test(headSha)) reason = 'live head unknown';
+    else if (headSha.toLowerCase() !== base.sha) {
+      reason = `live head ${headSha.slice(0, 9)} is not the human-cleared head ${base.sha.slice(0, 9)}`;
+    }
+  }
+  return { applies, lapsed: applies && reason !== null, baseSha: base?.sha ?? null,
+    baseCommentId: base?.c.id ?? null, baseAuthor: base?.c.author?.login ?? base?.c.user?.login ?? null, reason };
+}
+
 /**
  * #xuboo0q — did the LATEST accept-shaped comment (whichever comment stamped the most recent `reviewed-sha`
  * marker) ALSO carry the `clear-human` ceremony marker IN THAT SAME COMMENT? Pure.
@@ -3170,6 +3191,7 @@ function decideReviewGateCore({
   escalate, humanRequired = false, labels = [], acceptedSha = null, headSha = null,
   acceptedDiff = null, headDiff = null, acceptedContribution = null, headContribution = null,
   operatorClearance = null, headReadFailed = false, engineTier = false, deviation = null, humanClearedSha = null, permissionChange = false,
+  humanClearanceLapsed = false, humanClearanceLapseReason = null,
 } = {}) {
   // A reviewer verdict (whoever applied it — for a human-gated PR only a human can) always wins, and is checked
   // FIRST so it overrides even the sticky human gate below: review:accepted IS the human clearing the gate →
@@ -3272,6 +3294,12 @@ function decideReviewGateCore({
         revokesClearance,
         clearance: revokesClearance ? operatorClearance : null,
       };
+    }
+    if (humanClearanceLapsed) {
+      const revokesClearance = !!operatorClearance && !hasReviewLabel(labels, REVIEW_LABELS.human);
+      return { action: 'park', applyLabel: REVIEW_LABELS.human, humanRequired: true, humanClearanceLapsed: true,
+        revokesClearance, clearance: revokesClearance ? operatorClearance : null,
+        reason: `human clearance lapsed — ${humanClearanceLapseReason}; a re-clear of this head is required` };
     }
     // #4502 — a PR that disclosed a rule deviation does not merge on a bare accept (an agent/auto accept may land
     // before the drain scores the body): it needs a RECORDED human clearance BOUND TO THE LIVE HEAD —

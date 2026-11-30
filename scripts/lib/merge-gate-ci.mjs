@@ -187,7 +187,11 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
   // the checks that judge it. An AI-reviewable escalation cannot clear that; only a `clear-human` ceremony whose
   // reviewed sha IS the pinned head can. An unread or missing change list fails closed.
   const sig = facts.netSignals;
-  const wf = workflowEditFact({ ...facts, acceptance });
+  const lapsed = !!(hasReviewLabel(labels, REVIEW_LABELS.accepted) && facts.acceptance && !facts.acceptance.error
+    && facts.acceptance.humanClearanceLapsed);
+  // A lapse clears nothing at this head, including a carry substitution. Preserve every stricter gate verdict.
+  const gateAcceptance = lapsed ? { ...facts.acceptance, humanClearedSha: null } : acceptance;
+  const wf = workflowEditFact({ ...facts, acceptance: gateAcceptance });
   if (wf) set('review-acceptance', wf.status, wf.reason);
   else if (facts.manifest?.error) set('review-acceptance', 'fail-closed', `manifest read failed: ${facts.manifest.error}`);
   else if (!sig || (!sig.scored && !sig.fallbackFiles)) set('review-acceptance', 'fail-closed', `net diff unreadable: ${sig?.error || 'not computed'}`);
@@ -198,12 +202,18 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
       diffHunks: sig.diffHunks ?? null, basisNarrowed: sig.basisNarrowed, deviation: v.deviation,
     });
     const inputs = drainGateInputs({ score, labels, deviation: v.deviation });
-    if (hasReviewLabel(labels, REVIEW_LABELS.accepted) && acceptance?.error) {
-      set('review-acceptance', 'fail-closed', `review acceptance verification unreadable: ${acceptance.error}`);
+    if (hasReviewLabel(labels, REVIEW_LABELS.accepted) && gateAcceptance?.error) {
+      set('review-acceptance', 'fail-closed', `review acceptance verification unreadable: ${gateAcceptance.error}`);
     } else {
-      const gate = decideReviewGate({ ...inputs, labels, ...(acceptance && !acceptance.error ? acceptance : {}) });
+      const gate = decideReviewGate({ ...inputs, labels, ...(gateAcceptance && !gateAcceptance.error ? gateAcceptance : {}) });
       set('review-acceptance', gate.action === 'merge' ? 'pass' : 'hold', `${gate.action}: ${gate.reason || ''}${score.reasons?.length ? ` [${score.reasons.join('; ')}]` : ''}`);
     }
+  }
+  if (lapsed) {
+    const prior = out.get('review-acceptance');
+    const lapse = `human clearance lapsed — ${facts.acceptance.humanClearanceLapseReason}; a re-clear of this head is required`;
+    if (prior.status === 'pass') set('review-acceptance', 'hold', lapse);
+    else if (!prior.reason.includes(lapse)) set('review-acceptance', prior.status, `${prior.reason}; ${lapse}`);
   }
 
   if (carried || clearanceCarry?.applicable || clearanceCarry?.carry === true || eligible) {
@@ -228,11 +238,11 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
   if (!sig?.scored || typeof sig.netDiffText?.text !== 'string') set('test-gaming', 'fail-closed', 'net diff text not computed');
   else {
     const gaming = scanTestTampering({ netDiffText: sig.netDiffText, pinnedHeadSha: facts.pinnedHead?.sha ?? null });
-    const accepted = hasReviewLabel(labels, REVIEW_LABELS.accepted) && acceptance && !acceptance.error;
+    const accepted = hasReviewLabel(labels, REVIEW_LABELS.accepted) && gateAcceptance && !gateAcceptance.error;
     const repark = gaming.evidenceIncomplete || shouldReparkForTestTampering({
       tampered: gaming.tampered, netDiffScored: true,
-      humanClearedSha: accepted && gaming.tampered ? acceptance.humanClearedSha ?? null : null,
-      headSha: accepted && gaming.tampered ? acceptance.headSha ?? null : null,
+      humanClearedSha: accepted && gaming.tampered ? gateAcceptance.humanClearedSha ?? null : null,
+      headSha: accepted && gaming.tampered ? gateAcceptance.headSha ?? null : null,
     });
     set('test-gaming', repark ? 'hold' : 'pass', repark ? `test-gaming suspected: ${gaming.reasons.join('; ')}` : (gaming.tampered ? 'tampering human-cleared at this head' : 'no test tampering'));
   }

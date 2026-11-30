@@ -354,8 +354,8 @@ instruction about a different PR: hand the operator the command line and stop. N
 ran it — #2895 ruled the unforgeable actor signal DEFERRED, so what stands in the way of a clearance nobody
 asked for is that misuse takes a written lie. On a VM use the guarded transport below, or the disclosed
 connector fallback in the VM write-path section when that transport is unavailable; neither relaxes the
-ceremony's authorization, and there is no `--force`. Its durable comment says the clearance was a HUMAN CEREMONY, not an established-independent
-review — never describe it as the latter.
+ceremony's authorization, and there is no `--force`. Its durable comment records a self-clear by the PR's own session, not a human ceremony and not an established-independent
+agent.
 
 **A self-cleared verdict (#2844).** `--answer=accept` also refuses when the clearing actor is provably the PR's
 author. The id is `CLAUDE_CODE_SESSION_ID` and a subagent inherits its parent's, so a PR your session opened is

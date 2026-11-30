@@ -3,13 +3,13 @@
  * WHY (incident 2026-10-22): pin main preservation, ready evidence, adopt-before-remove, stale
  * replacement, and adoption refusal with injected doubles, plus real Git adoption probes.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import nodeFs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import nodeUrl, { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { withBareOrigin } from './helpers/real-repo.mjs';
 import { findingsHash } from '../ruled-weakened-store.mjs';
@@ -41,6 +41,7 @@ const settings = {
   loaderCli: 'scripts/daemon-overlay.mjs', adoption: { timeoutMs: 30, pollMs: 10 },
 };
 function fixture(options = {}) {
+  const home = options.root ?? '/home/test';
   const candidateSha = options.sha || SHA;
   const calls = [], records = [], readyWrites = [], sleeps = [], reads = [], cloneRoots = [];
   let clock = 0;
@@ -55,7 +56,7 @@ function fixture(options = {}) {
     .map((ref, i) => [ref, 'd'.repeat(39) + i.toString(16)]));
   const establishedFetches = new Map();
   const admitted = [];
-  const env = { HOME: '/home/test', USER: 'tester', PATH: '/bin', GH_TOKEN: 'secret', NODE_OPTIONS: 'unsafe', WE_ALLOW_NO_PR: '1', ...options.env };
+  const env = { HOME: home, USER: 'tester', PATH: '/bin', GH_TOKEN: 'secret', NODE_OPTIONS: 'unsafe', WE_ALLOW_NO_PR: '1', ...options.env };
   const ready = { ref: BASE.branch, sha: candidateSha, tests: 'green', audit: 'NOT WEAKENED' };
   const fs = {
     readFileSync(p) {
@@ -67,11 +68,11 @@ function fixture(options = {}) {
         return options.urgentLedger;
       }
       if (p.endsWith('/.github/workflows/ci.yml')) return options.urgentWorkflow ?? 'jobs:\n  test-shard:\n    strategy:\n      matrix:\n        shard: [1]\n    steps:\n      - run: vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}';
-      if (p === '/home/test/platform-preferences.json') return JSON.stringify({ prototypeLoad: options.platformSettings });
-      if (options.readError && p === '/home/test/ready') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      if (p === join(home, 'platform-preferences.json')) return JSON.stringify({ prototypeLoad: options.platformSettings });
+      if (options.readError && p === join(home, 'ready')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
       if (p.endsWith('/test-clone-key.json')) return options.registryRaw ?? (options.list ? JSON.stringify({ overlays: [...registrations.values()] }) : '');
-      if (p === '/home/test/ready') return options.ready ?? `bad line\n${JSON.stringify(ready)}\n`;
-      if (p === '/home/test/canonical-audits.jsonl') {
+      if (p === join(home, 'ready')) return options.ready ?? `bad line\n${JSON.stringify(ready)}\n`;
+      if (p === join(home, 'canonical-audits.jsonl')) {
         if (options.auditReadError) throw Object.assign(new Error('audit file unreadable'), { code: options.auditReadError });
         return options.audits ?? auditLines([auditRecord({ head: candidateSha, base: 'e'.repeat(40) })]);
       }
@@ -89,7 +90,8 @@ function fixture(options = {}) {
     mkdirSync() {}, appendFileSync(p, line) {
       options.onAppend?.(p, JSON.parse(line), calls);
       if (options.urgentWriteFails && p.endsWith('/urgent-loads.jsonl')) throw new Error('urgent ledger unwritable');
-      (p === '/home/test/ready' ? readyWrites : records).push({ path: p, ...JSON.parse(line) }); },
+      if (p === join(home, 'ready')) clock += options.registrationElapsedMs ?? 0;
+      (p === join(home, 'ready') ? readyWrites : records).push({ path: p, ...JSON.parse(line) }); },
   };
   const fail = (status, stdout = '', stderr = 'failed') => { throw Object.assign(new Error(stderr), { status, stdout, stderr }); };
   const exec = (cmd, args, config) => {
@@ -100,7 +102,7 @@ function fixture(options = {}) {
     if (options.gitEnv) expect(config.env).toMatchObject(options.gitEnv);
     if (options.execFailure === args[0]) throw Object.assign(new Error('maxBuffer exceeded; inspect full output separately'), { code: 'ENOBUFS' });
     if (cmd === 'git' && args[0] === 'remote' && !options.defaultTestCheck) return options.origin ?? 'https://example.com/org/repo.git\n';
-    if (cmd === 'plutil') return JSON.stringify({ WorkingDirectory: '/home/test/workspace/review' });
+    if (cmd === 'plutil') return JSON.stringify({ WorkingDirectory: join(home, 'workspace/review') });
     if (cmd === 'node') {
       const action = args[1], ref = args.find((a) => a.startsWith('--ref='))?.slice(6);
       if (action === 'list') return options.listRaw ?? JSON.stringify({ list: [...registrations.values()] });
@@ -271,7 +273,7 @@ function fixture(options = {}) {
   }
   // Retirement has its own real-git suite (prototype-retire.test.mjs); here it is injected like combinedTest.
   const retirePlanner = vi.fn((input) => options.retirePlan ? options.retirePlan(input) : []);
-  const load = createPrototypeLoader({ exec, fs, env, retirePlanner, readUrgentKey: () => { if (options.missingUrgentKey) throw new Error('missing'); return urgentKey; },
+  const load = (options.createLoader ?? createPrototypeLoader)({ exec, fs, env, retirePlanner, readUrgentKey: () => { if (options.missingUrgentKey) throw new Error('missing'); return urgentKey; },
     readState: options.readState ?? (() => ({ corrupt: false, overlays: [...registrations.values(), ...admitted] })),
     // defaultTestCheck leaves the seam unset so the production check-run reader (gh api + workflow binding) runs.
     testCheck: options.defaultTestCheck ? undefined : options.testCheck ?? (async ({ sha }) => ({ sha, name: 'test', status: 'completed', conclusion: 'success', appId: 15368 })),
@@ -1981,6 +1983,110 @@ describe('prototype-load', () => {
     expect(await f.run(input)).toMatchObject({ ok: false, stopReason: 'bad-input', detail, fallback: expect.stringContaining(fallback) });
     expect(f.calls).toEqual([]);
   });
+  describe('adoption wait reporting', () => {
+    let root, createLoader;
+    beforeAll(async () => {
+      root = mkdtempSync(join(tmpdir(), 'prototype-wait-report-'));
+      // Inject the module's repository root as well as the IO ports. No host checkout
+      // or launchd state supplies evidence, including when this suite runs from another cwd.
+      vi.resetModules();
+      const original = nodeUrl.fileURLToPath;
+      const modulePath = vi.spyOn(nodeUrl, 'fileURLToPath').mockImplementation((url, ...args) =>
+        String(url).includes('/scripts/operations/prototype-load-io.mjs')
+          ? join(root, 'scripts/operations/prototype-load-io.mjs') : original(url, ...args));
+      syncBuiltinESMExports();
+      try { ({ createPrototypeLoader: createLoader } = await import('../prototype-load-io.mjs?wait-report')); }
+      finally { modulePath.mockRestore(); syncBuiltinESMExports(); }
+    });
+    afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }); });
+    const waitFixture = (options = {}) => fixture({ ...options, root, createLoader,
+      onAppend(p, record) {
+        expect(p.startsWith(`${root}/`)).toBe(true);
+        nodeFs.mkdirSync(dirname(p), { recursive: true });
+        nodeFs.appendFileSync(p, `${JSON.stringify(record)}\n`, 'utf8');
+      },
+    });
+
+    it('registered-pending reports the applied wait and its cap', async () => {
+      const f = waitFixture({ timeout: true, registrationElapsedMs: 5000,
+        settings: { adoption: { timeoutMs: 600000, pollMs: 50000 } } });
+      const r = await f.run({ waitAdoptionMs: 1200000 });
+      expect(r).toMatchObject({ ok: true, result: 'registered-pending', stopReason: null,
+        adoption: { code: 1, at: new Date(160000).toISOString(), reason: 'rebuild-state-unreadable' } });
+      expect(f.sleeps).toEqual([50000, 50000, 50000, 5000]);
+      expect([...new Set(f.calls.map(({ config }) => config.cwd))]).toEqual([root]);
+      expect(r.wait).toEqual({ requestedMs: 1200000, appliedMs: 160000,
+        cappedBy: 'tool-cap', usedBeforeWaitMs: 5000 });
+      expect(r.message).toContain('not adopted yet. Polled up to 160 s of the 1200 s asked (tool cap); registration used 5 s.');
+      expect(f.records.at(-1).wait).toEqual(r.wait);
+      const persisted = nodeFs.readFileSync(join(root, 'records'), 'utf8').trim().split('\n').map(JSON.parse);
+      expect(persisted.at(-1).wait).toEqual(r.wait);
+    });
+
+    it.each([
+      { name: 'settings timeout', requestedMs: 100000, timeoutMs: 60000, appliedMs: 60000, cappedBy: 'settings-timeout', sleeps: [50000, 10000] },
+      { name: 'uncapped request', requestedMs: 100000, timeoutMs: 600000, appliedMs: 100000, cappedBy: 'none', sleeps: [50000, 50000] },
+      { name: 'zero request', requestedMs: 0, timeoutMs: 600000, appliedMs: 0, cappedBy: 'none', sleeps: [] },
+      { name: 'default request', requestedMs: undefined, timeoutMs: 600000, appliedMs: 0, cappedBy: 'none', sleeps: [] },
+      { name: 'exact equality with both limits', requestedMs: 160000, timeoutMs: 160000, appliedMs: 160000, cappedBy: 'none', sleeps: [50000, 50000, 50000, 10000] },
+      { name: 'tool cap wins a tie', requestedMs: 200000, timeoutMs: 160000, appliedMs: 160000, cappedBy: 'tool-cap', sleeps: [50000, 50000, 50000, 10000] },
+      { name: 'zero settings timeout', requestedMs: 100000, timeoutMs: 0, appliedMs: 0, cappedBy: 'settings-timeout', sleeps: [] },
+      { name: 'backward clock', requestedMs: 100000, timeoutMs: 600000, appliedMs: 100000, cappedBy: 'none', elapsed: -5000, sleeps: [50000, 50000, 5000] },
+      { name: 'registration exhausts polling budget', requestedMs: 100000, timeoutMs: 600000, appliedMs: 100000, cappedBy: 'none', elapsed: 100001, sleeps: [] },
+    ])('wait cap cases: $name', async ({ requestedMs, timeoutMs, appliedMs, cappedBy, elapsed = 0, sleeps }) => {
+      const f = waitFixture({ timeout: true, registrationElapsedMs: elapsed,
+        settings: { adoption: { timeoutMs, pollMs: 50000 } } });
+      const r = await f.run({ waitAdoptionMs: requestedMs });
+      expect(r).toMatchObject({ ok: true, result: 'registered-pending', stopReason: null,
+        adoption: { code: 1, reason: 'rebuild-state-unreadable' } });
+      expect(f.sleeps).toEqual(sleeps);
+      expect(f.calls.filter(({ args }) => args[0] === '-C')).toHaveLength(sleeps.length + 1);
+      expect(r.wait).toEqual({ requestedMs: requestedMs ?? 0, appliedMs, cappedBy, usedBeforeWaitMs: Math.max(0, elapsed) });
+      const clause = cappedBy === 'none' ? `Polled up to ${appliedMs / 1000} s;`
+        : `Polled up to ${appliedMs / 1000} s of the ${requestedMs / 1000} s asked (${cappedBy === 'tool-cap' ? 'tool cap' : 'settings timeout'});`;
+      expect(r.message).toContain(`${clause} registration used ${Math.max(0, elapsed) / 1000} s.`);
+    });
+
+    const alert = { at: new Date(0).toISOString(), ref: BASE.branch, kind: 'overlay-dropped-smoke-failed' };
+    it.each([
+      ['adopted', {}, { ok: true, result: undefined, stopReason: null, adoption: { code: 0, at: new Date(0).toISOString() } }],
+      ['refused', { alerts: JSON.stringify(alert) }, { ok: false, result: undefined, stopReason: 'adoption-refused', adoption: { refusal: alert } }],
+      ['probe-error', { adoptionError: 2 }, { ok: false, result: undefined, stopReason: 'check-unverifiable', adoption: { code: 2, stdout: '', stderr: 'failed', error: 'failed' } }],
+    ])('wait is reported on adopted, refused and probe-error results: %s', async (_, options, before) => {
+      const f = waitFixture(options);
+      const { wait, ...r } = await f.run();
+      // Exact pre-change decision fields: reporting must not alter outcome or precedence.
+      expect({ ok: r.ok, result: r.result, stopReason: r.stopReason, adoption: r.adoption }).toEqual(before);
+      expect(f.sleeps).toEqual([]);
+      expect(wait).toEqual({ requestedMs: 30, appliedMs: 30, cappedBy: 'none', usedBeforeWaitMs: 0 });
+      expect(f.records.at(-1).wait).toEqual(wait);
+    });
+
+    it.each([
+      ['swap cleanup refusal', { list: ['lane/old'], contained: ['lane/old'] }, 'swap-remove-failed'],
+      ['thrown wait error', { timeout: true, onSleep: () => { throw new Error('interrupted'); } }, 'check-unverifiable'],
+    ])('keeps the wait report after %s', async (_, options, stopReason) => {
+      const f = waitFixture(options);
+      const r = await f.run();
+      expect(r).toMatchObject({ ok: false, stopReason });
+      expect(r.wait).toEqual({ requestedMs: 30, appliedMs: 30, cappedBy: 'none', usedBeforeWaitMs: 0 });
+      expect(f.records.at(-1).wait).toEqual(r.wait);
+    });
+
+    it.each([
+      ['dry run', {}, { dryRun: true }, true, null],
+      ['input refusal', {}, { sha: 'bad' }, false, 'bad-input'],
+      ['unreadable readiness', { auditReadError: 'EACCES' }, {}, false, 'no-canonical-audit'],
+    ])('omits wait before the adoption wait: %s', async (_, options, input, ok, stopReason) => {
+      const f = waitFixture(options);
+      const r = await f.run(input);
+      expect(r).toMatchObject({ ok, stopReason });
+      expect(r).not.toHaveProperty('wait');
+      expect(f.records.at(-1)).not.toHaveProperty('wait');
+      expect(f.sleeps).toEqual([]);
+    });
+  });
+
   it('--wait-adoption-ms opts into a bounded wait and is capped under 170 s', async () => {
     const f = fixture({ timeout: true, settings: { adoption: { timeoutMs: 600000, pollMs: 50000 } } });
     const r = await f.run({ waitAdoptionMs: 900000 });
