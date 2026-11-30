@@ -338,8 +338,21 @@ describe('parked isolate suspects', () => {
   const harness = (opts = {}) => {
     const statePath = join(root, 'state.json');
     writeFileSync(statePath, JSON.stringify(opts.state ?? isolated()));
-    return ioHarness({ ...opts, state: JSON.parse(readFileSync(statePath, 'utf8')), statePath,
+    const h = ioHarness({ ...opts, state: JSON.parse(readFileSync(statePath, 'utf8')), statePath,
       prView: opts.prView ?? (() => open()) });
+    const execOptions = [];
+    const shell = createAdaptiveBatching({ repo: 'owner/repo', statePath, settings: settings(),
+      nowMs: opts.nowMs ?? (() => minute), withLock: (_path, fn) => fn(),
+      exec: (cmd, args, options) => {
+        execOptions.push({ cmd, args, options });
+        const output = h.exec(cmd, args);
+        return args[0] === 'pr' && opts.rawPrRead ? opts.rawPrRead(output) : output;
+      },
+      readFile: readFileSync, mkdir: () => {},
+      writeFile: (path, value) => { h.writes.push(path); writeFileSync(path, value); },
+      log: line => h.logs.push(line),
+    });
+    return { ...h, shell, execOptions, state: () => JSON.parse(readFileSync(statePath, 'utf8')) };
   };
 
   it('parks a conflicting sole suspect and admits the next PR grouped', () => {
@@ -352,6 +365,7 @@ describe('parked isolate suspects', () => {
     expect(next.state.groups.find(g => g.id === next.groupId)).toMatchObject({ mode: 'grouped', prs: [Y] });
     expect(h.state()).toMatchObject({ isolate: [X], isolateSinceMs: { [X]: 0 }, isolateParked: { [X]: 'conflicting' }, culprits: [] });
     expect(h.calls.filter(c => c[1] === 'pr')).toEqual([
+      ['gh', 'pr', 'view', String(X), '--repo', 'owner/repo', '--json', 'state,isDraft,mergeable,labels'],
       ['gh', 'pr', 'view', String(X), '--repo', 'owner/repo', '--json', 'state,isDraft,mergeable,labels'],
     ]);
     expect(h.logs).toContain(`merge-queue batching: parked suspect #${X} (conflicting) — other PRs may enter; #${X} is isolated again when it returns`);
@@ -398,15 +412,197 @@ describe('parked isolate suspects', () => {
     expect(h.writes).toEqual([]);
   });
 
-  it('a returning parked suspect is live again and gets a singleton isolate group', () => {
-    const h = harness({ state: parked() });
+  it('a returning parked suspect waits for grouped PRs admitted while it was parked', () => {
+    const queue = [];
+    let returned = false;
+    const h = harness({ state: parked(), queue, prView: num => num === X
+      ? open({ mergeable: returned ? 'MERGEABLE' : 'CONFLICTING' }) : { state: 'MERGED' } });
     const next = h.shell.gate(Y);
+    returned = true;
     const returning = h.shell.gate(X);
+    expect(returning).toMatchObject({ admit: false, mode: 'isolate', groupId: null,
+      reason: `#${X} returned from parking; waiting for grouped #${Y} to leave the queue` });
     expect(h.state()).not.toHaveProperty('isolateParked');
     expect(next).toMatchObject({ admit: true, mode: 'grouped' });
-    expect(returning).toMatchObject({ admit: true, mode: 'isolate' });
-    expect(h.state().groups.find(g => g.id === returning.groupId)).toMatchObject({ prs: [X], mode: 'isolate', status: 'queued', closedAtMs: minute });
+    expect(h.state().groups).toHaveLength(1);
     expect(h.shell.gate(Z)).toMatchObject({ admit: false, reason: `isolating culprit among #${X}` });
+    queue.push(Y);
+    expect(h.shell.observe({}).error).toBeUndefined();
+    queue.length = 0;
+    expect(h.shell.observe({}).error).toBeUndefined();
+    expect(h.state().groups.find(g => g.id === next.groupId).status).toBe('done');
+    const alone = h.shell.gate(X);
+    expect(alone).toMatchObject({ admit: true, mode: 'isolate' });
+    expect(h.state().groups.find(g => g.id === alone.groupId)).toMatchObject({ prs: [X], mode: 'isolate', status: 'queued', closedAtMs: minute });
+  });
+
+  it('new non-members cannot extend the wait', () => {
+    const confirmed = { parkedConfirmed: new Map([[X, 'conflicting']]) };
+    const grouped = admit(parked(), Y, minute, confirmed);
+    let waiting = admit(grouped.state, X, minute);
+    expect(waiting.admit).toBe(false);
+    for (const num of [Z, Z + 1, Z + 2]) {
+      waiting = admit(waiting.state, num, minute);
+      expect(waiting).toMatchObject({ admit: false, reason: `isolating culprit among #${X}` });
+    }
+    expect(waiting.state.groups.filter(g => ['forming', 'queued'].includes(g.status)).flatMap(g => g.prs)).toEqual([Y]);
+    const seen = observe(waiting.state, { inQueue: new Set([Y]) });
+    const drained = observe(seen.state, { merged: new Set([Y]) });
+    expect(admit(drained.state, X, minute)).toMatchObject({ admit: true, mode: 'isolate' });
+  });
+
+  it('a waiting suspect past its original deadline leaves isolation as today', () => {
+    let now = minute;
+    const h = harness({ state: parked(), nowMs: () => now });
+    h.shell.gate(Y);
+    expect(h.shell.gate(X)).toMatchObject({ admit: false, mode: 'isolate' });
+    expect(h.state().isolateSinceMs).toEqual({ [X]: 0 });
+    now = 60 * minute;
+    expect(h.shell.observe({}).error).toBeUndefined();
+    expect(h.state().isolate).toEqual([]);
+    expect(h.state()).not.toHaveProperty('isolateParked');
+    expect(h.shell.gate(Z)).toMatchObject({ admit: true, mode: 'grouped' });
+  });
+
+  it('several suspects wait for grouped work to drain and then serialize in the queue', () => {
+    const state = { ...parked(), isolate: [X, W], isolateSinceMs: { [X]: 0, [W]: 0 },
+      isolateParked: { [X]: 'conflicting', [W]: 'conflicting' } };
+    const grouped = admit(state, Y, minute, { parkedConfirmed: new Map([[X, 'conflicting'], [W, 'conflicting']]) });
+    const returning = admit(grouped.state, X, minute);
+    expect(returning).toMatchObject({ admit: false, reason: `#${X} returned from parking; waiting for grouped #${Y} to leave the queue` });
+    expect(admit(returning.state, Z, minute)).toMatchObject({ admit: false, mode: 'isolate' });
+    const seen = observe(returning.state, { inQueue: new Set([Y]) });
+    const drained = observe(seen.state, { merged: new Set([Y]) });
+    const alone = admit(drained.state, X, minute);
+    expect(alone).toMatchObject({ admit: true, mode: 'isolate' });
+    expect(alone.state.groups.find(g => g.id === alone.groupId).prs).toEqual([X]);
+    expect(admit(alone.state, W, minute, { inQueue: new Set([X]) })).toMatchObject({
+      admit: false, reason: 'another isolate PR is in queue' });
+  });
+
+  it('a failed group joins isolation and no longer delays a returning suspect', () => {
+    const confirmed = { parkedConfirmed: new Map([[X, 'conflicting']]) };
+    const first = admit(parked(), Y, minute, confirmed);
+    const grouped = admit(first.state, Z, minute, confirmed);
+    const waiting = admit(grouped.state, X, minute);
+    expect(waiting.admit).toBe(false);
+    const seen = observe(waiting.state, { inQueue: new Set([Y, Z]) });
+    const failed = observe(seen.state);
+    expect(failed.state.groups.find(g => g.id === first.groupId).status).toBe('failed');
+    expect(failed.state.isolate).toEqual([X, Y, Z]);
+    expect(admit(failed.state, X, minute)).toMatchObject({ admit: true, mode: 'isolate' });
+  });
+
+  it('strict mode: a returning suspect also waits for groups admitted while parked; non-members get strict singletons as today', () => {
+    const cfg = settings({ maxGroupsInFlight: 3 });
+    const first = admit(parked(), Y, minute, { settings: cfg, parkedConfirmed: new Map([[X, 'conflicting']]) });
+    const strict = { ...first.state, strictUntilMs: 10 * minute };
+    const waiting = admit(strict, X, minute, { settings: cfg });
+    expect(waiting).toMatchObject({ admit: false, mode: 'strict',
+      reason: `#${X} returned from parking; waiting for grouped #${Y} to leave the queue` });
+    const other = admit(waiting.state, Z, minute, { settings: cfg });
+    expect(other).toMatchObject({ admit: true, mode: 'strict' });
+    expect(other.state.groups.find(g => g.id === other.groupId)).toMatchObject({ prs: [Z], mode: 'strict', status: 'queued' });
+    const drained = observe(other.state, { merged: new Set([Y]), inQueue: new Set([Z]), settings: cfg });
+    const alone = admit(drained.state, X, minute, { settings: cfg, inQueue: new Set([Z]) });
+    expect(alone).toMatchObject({ admit: true, mode: 'strict' });
+    expect(alone.state.groups.find(g => g.id === alone.groupId).prs).toEqual([X]);
+  });
+
+  it('no deadlock: an unenqueued reservation drains after the five-minute grace', () => {
+    const first = admit(parked(), Y, minute, { parkedConfirmed: new Map([[X, 'conflicting']]) });
+    const expired = observe(first.state, { nowMs: 6 * minute });
+    expect(expired.state.groups.find(g => g.id === first.groupId)).toMatchObject({ status: 'done', prs: [] });
+    expect(admit(expired.state, X, 6 * minute)).toMatchObject({ admit: true, mode: 'isolate' });
+  });
+
+  it('no deadlock: grouped work opened before isolation does not delay the suspect', () => {
+    const state = { ...isolated(), isolateSinceMs: { [X]: minute }, groups: [group({ prs: [Y] })] };
+    expect(admit(state, X, 2 * minute)).toMatchObject({ admit: true, mode: 'isolate' });
+  });
+
+  it('a failed re-observation holds', () => {
+    let failed = false;
+    const h = harness({ prView: () => { if (failed) throw new Error('lookup failed'); return open(); } });
+    expect(h.shell.observe({}).error).toBeUndefined();
+    expect(h.state().isolateParked).toEqual({ [X]: 'conflicting' });
+    failed = true;
+    expect(h.shell.observe({}).error).toBe('lookup failed');
+    const logStart = h.logs.length;
+    const next = h.shell.gate(Y);
+    expect(next).toMatchObject({ admit: false, mode: 'isolate', reason: `isolating culprit among #${X}` });
+    expect(next.error).toBeUndefined();
+    expect(h.state()).not.toHaveProperty('isolateParked');
+    expect(h.logs.slice(logStart)).toContain(`merge-queue batching: parked suspect #${X} not re-confirmed (lookup failed) — holding`);
+    expect(h.logs.slice(logStart).some(line => line.includes('⚠') || line.includes('→ admit'))).toBe(false);
+    failed = false;
+    expect(h.shell.gate(Z)).toMatchObject({ admit: false, mode: 'isolate' });
+    expect(h.shell.observe({}).error).toBeUndefined();
+    expect(h.shell.gate(Z)).toMatchObject({ admit: true, mode: 'grouped' });
+  });
+
+  it('gate re-reads each parked suspect with a bounded timeout and replaces its reason', () => {
+    const labels = [...readyLabels, 'review:human'];
+    const h = harness({ state: parked(), prView: () => open({ mergeable: 'UNKNOWN', labels }) });
+    expect(h.shell.gate(Y)).toMatchObject({ admit: true, mode: 'grouped' });
+    expect(h.calls.filter(c => c[1] === 'pr')).toEqual([
+      ['gh', 'pr', 'view', String(X), '--repo', 'owner/repo', '--json', 'state,isDraft,mergeable,labels'],
+    ]);
+    expect(h.execOptions.find(c => c.args[0] === 'pr').options).toMatchObject({ timeout: 30_000 });
+    expect(h.state().isolateParked).toEqual({ [X]: sendBackReason(labels) });
+  });
+
+  it.each([
+    ['UNKNOWN with ready labels', () => open({ mergeable: 'UNKNOWN' })],
+    ['MERGED', () => open({ state: 'MERGED' })],
+    ['CLOSED', () => open({ state: 'CLOSED' })],
+    ['draft', () => open({ isDraft: true })],
+    ['unknown state', () => open({ state: 'unreadable' })],
+    ['malformed labels', () => open({ mergeable: undefined, labels: [null] })],
+    ['unparseable JSON', () => open(), () => '{'],
+    ['timeout', () => { throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }); }],
+  ])('fresh parking confirmation holds on %s', (_name, prView, rawPrRead) => {
+    const h = harness({ state: parked(), prView, rawPrRead });
+    const next = h.shell.gate(Y);
+    expect(next).toMatchObject({ admit: false, mode: 'isolate', reason: `isolating culprit among #${X}` });
+    expect(next.error).toBeUndefined();
+    expect(h.state()).not.toHaveProperty('isolateParked');
+    expect(h.logs.some(line => line.includes(`parked suspect #${X} not re-confirmed (`) && line.endsWith('— holding'))).toBe(true);
+    expect(h.logs.some(line => line.includes('⚠') || line.includes('→ admit'))).toBe(false);
+  });
+
+  it('pure admitEnqueue without parkedConfirmed fails closed', () => {
+    const state = freeze(parked());
+    const result = admit(state, Y, minute);
+    expect(result).toMatchObject({ admit: false, mode: 'isolate', reason: `isolating culprit among #${X}` });
+    expect(result.state).not.toHaveProperty('isolateParked');
+    expect(state.isolateParked).toEqual({ [X]: 'conflicting' });
+  });
+
+  it('partial confirmation keeps the unconfirmed suspect live', () => {
+    const state = { ...parked(), isolate: [X, W], isolateSinceMs: { [X]: 0, [W]: 0 },
+      isolateParked: { [X]: 'old', [W]: 'conflicting' } };
+    const h = harness({ state, prView: num => {
+      if (num === W) throw new Error('lookup failed');
+      return open();
+    } });
+    expect(h.shell.gate(Y)).toMatchObject({ admit: false, mode: 'isolate' });
+    expect(h.state().isolateParked).toEqual({ [X]: 'conflicting' });
+    expect(h.calls.filter(c => c[1] === 'pr').map(c => Number(c[3])).sort()).toEqual([X, W].sort());
+    expect(h.logs).toContain(`merge-queue batching: parked suspect #${W} not re-confirmed (lookup failed) — holding`);
+  });
+
+  it('no added IO without parking', () => {
+    const h = harness();
+    expect(h.shell.gate(Y)).toMatchObject({ admit: false, mode: 'isolate' });
+    expect(h.calls.filter(c => c[1] === 'pr')).toEqual([]);
+  });
+
+  it('no added IO for an isolate member returning from parking', () => {
+    const h = harness({ state: parked() });
+    expect(h.shell.gate(X)).toMatchObject({ admit: true, mode: 'isolate' });
+    expect(h.calls.filter(c => c[1] === 'pr')).toEqual([]);
+    expect(h.state()).not.toHaveProperty('isolateParked');
   });
   it('a returning flag is persisted even when another isolate PR defers its admission', () => {
     const h = harness({ state: { ...parked(), isolate: [X, W], isolateSinceMs: { [X]: 0, [W]: 0 } }, queue: [W] });

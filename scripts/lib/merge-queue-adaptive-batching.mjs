@@ -118,8 +118,9 @@ export function batchingStatePath(env = process.env) {
  * pendingDequeues?:number[], isolateSinceMs?:Object<number,number>,
  * isolateParked?:Object<number,string>}} BatchingState
  * Isolation holds back non-members unless every member was proven unable to enqueue
- * at the last successful observe, outside the queue and any active group. Parked
- * members retain their original deadline and become live immediately at their gate.
+ * at the last successful observe, outside the queue and any active group, and
+ * re-confirmed at admission. Parked members retain their original deadline and
+ * become live at their gate, waiting for grouped work opened during isolation.
  */
 
 // Pure policy core: no IO or ambient clock. State is JSON and every transition copies it.
@@ -172,7 +173,8 @@ function healSoleSurvivors(state, inQueue, nowMs, settings) {
 
 /** PURE: strict overrides isolation until its injected deadline passes. Isolation
  * holds non-members while any suspect is live; all parked falls through to grouped.
- * Parking requires proof at the last successful observe and ends at the member's gate.
+ * Admission re-confirms the last successful observe's parking proof; the member's
+ * own gate ends parking and waits for grouped work opened during isolation to drain.
  */
 export function currentMode(state, nowMs, settings) {
   if (!settings.enabled) return 'off';
@@ -217,17 +219,23 @@ function openGroup(state, num, nowMs, mode, size, priorityClass = 'normal') {
 /** PURE: decide enqueue admission and return a fresh JSON state, including on deferral.
  * A full group closes immediately; a timed-out forming group closes on the next admission.
  * Retrying an already admitted PR reuses its group rather than consuming another slot.
- * @param {{state:BatchingState,num:number,nowMs:number,settings:object,inQueue:Set<number>}} input
+ * @param {{state:BatchingState,num:number,nowMs:number,settings:object,inQueue:Set<number>,parkedConfirmed?:Map<number,string>}} input
  * @returns {{admit:boolean,mode:string,groupId:string|null,reason:string|null,state:BatchingState}}
  */
-export function admitEnqueue({ state: input, num, nowMs, settings, inQueue, priorityClass = 'normal' }) {
+export function admitEnqueue({ state: input, num, nowMs, settings, inQueue, priorityClass = 'normal', parkedConfirmed = new Map() }) {
   priorityClass = batchClass(priorityClass);
   const state = structuredClone(input);
   if (settings.enabled) {
     healSoleSurvivors(state, inQueue, nowMs, settings);
     expireIsolation(state, nowMs, settings);
   }
-  pruneParkedIsolation(state, n => n === num || inQueue.has(n) || !state.isolate.includes(n));
+  pruneParkedIsolation(state, n => {
+    const reason = parkedConfirmed.get(n);
+    if (n === num || inQueue.has(n) || !state.isolate.includes(n) || !parkedConfirmed.has(n)
+      || typeof reason !== 'string' || !reason.trim()) return true;
+    state.isolateParked[n] = reason;
+    return false;
+  });
   const mode = currentMode(state, nowMs, settings);
   const result = (admit, groupId = null, reason = null) => ({ admit, mode, groupId, reason, state });
   if (mode === 'off') return result(true);
@@ -256,6 +264,12 @@ export function admitEnqueue({ state: input, num, nowMs, settings, inQueue, prio
   if (existing) return result(true, existing.id);
   // A PR already in the native queue needs no new admission/group record.
   if (inQueue.has(num)) return result(true);
+  if (state.isolate.includes(num)) {
+    const since = state.isolateSinceMs?.[num] ?? 0;
+    const ahead = state.groups.filter(g => active(g) && g.mode === 'grouped'
+      && !g.prs.includes(num) && g.openedAtMs >= since);
+    if (ahead.length) return result(false, null, `#${num} returned from parking; waiting for grouped ${ahead.flatMap(g => g.prs).map(n => `#${n}`).join(',')} to leave the queue`);
+  }
   if (mode === 'isolate') return result(true, openGroup(state, num, nowMs, mode, 1, priorityClass).id);
 
   for (const g of state.groups.filter(g => g.status === 'forming')) {
@@ -532,7 +546,21 @@ export function createAdaptiveBatching({ repo, exec = execFileSync, statePath = 
           }
           throw new Error(facts.error);
         }
-        const result = admitEnqueue({ state: load(), num, nowMs: nowMs(), settings, inQueue: facts.inQueue, priorityClass });
+        const state = load();
+        const parkedConfirmed = new Map();
+        if (state.isolateParked && !state.isolate.includes(num)) {
+          for (const n of state.isolate.filter(n => Object.hasOwn(state.isolateParked, n) && !facts.inQueue.has(n))) {
+            try {
+              const pr = JSON.parse(exec('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergeable,labels'], { ...ioOptions, timeout: 30_000 }));
+              const reason = suspectIneligibleReason(pr);
+              if (reason !== null) parkedConfirmed.set(n, reason);
+              else say(`merge-queue batching: parked suspect #${n} not re-confirmed (no longer proven unable to enqueue) — holding`);
+            } catch (e) {
+              say(`merge-queue batching: parked suspect #${n} not re-confirmed (${errorText(e)}) — holding`);
+            }
+          }
+        }
+        const result = admitEnqueue({ state, num, nowMs: nowMs(), settings, inQueue: facts.inQueue, priorityClass, parkedConfirmed });
         persist(result.state);
         const g = result.state.groups.find(g => g.id === result.groupId);
         say(`merge-queue batching: ${result.mode} → ${result.admit
