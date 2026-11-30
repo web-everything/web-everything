@@ -21,7 +21,7 @@ export const SHARED_SMOKE_MARKER_READERS = Object.freeze({
   ]),
 });
 export const SHARED_SMOKE_FS_RULES = Object.freeze({
-  version: 'smoke-shared-fs/1',
+  version: 'smoke-shared-fs/2',
   caps: Object.freeze({ entries: 250000, bytes: 1024 * 1024 * 1024, ms: 30000 }),
   fallback: 'run-unshared-smoke',
 });
@@ -105,7 +105,7 @@ export function sharedSmokeFsIdentity({ snapshotDir, fs = disk, now = Date.now, 
       }
     }
   }
-  function walk(root, kind) {
+  function walk(root, kind, marker) {
     const rows = [], inventory = new Map(), links = [];
     function visit(path, rel) {
       currentRel = rel.toString(); tick();
@@ -173,7 +173,9 @@ export function sharedSmokeFsIdentity({ snapshotDir, fs = disk, now = Date.now, 
       if (kind === 'deps' && tag !== 'F') refuse('bin-target-type');
     }
     rows.sort(Buffer.compare);
-    return sha256(Buffer.concat([Buffer.from(`${SHARED_SMOKE_FS_RULES.version} ${kind === 'snapshot' ? 'code' : 'deps'}\0`), u32(rows.length), ...rows]));
+    // A token scan cannot prove absence of computed/encoded marker readers.
+    // Bind the validated marker bytes even when no literal reader was found.
+    return sha256(Buffer.concat([Buffer.from(`${SHARED_SMOKE_FS_RULES.version} ${kind === 'snapshot' ? 'code' : 'deps'}\0`), sha256(marker), u32(rows.length), ...rows]));
   }
   try {
     if (Object.keys(caps).some((key) => !Object.hasOwn(SHARED_SMOKE_FS_RULES.caps, key))
@@ -182,7 +184,7 @@ export function sharedSmokeFsIdentity({ snapshotDir, fs = disk, now = Date.now, 
       || !/\/\.snapshots\/code\/[a-f0-9]{40}$/.test(snapshotDir)) refuse('root-shape');
     if (!Buffer.from(fs.realpathSync(snapshotDir, { encoding: 'buffer' })).equals(Buffer.from(snapshotDir))) refuse('root-shape');
     directory(snapshotDir, 'root-shape');
-    metadata(join(snapshotDir, MARKER), 'marker-shape', true, 'marker-missing');
+    const codeMarker = metadata(join(snapshotDir, MARKER), 'marker-shape', true, 'marker-missing');
     const lock = metadata(join(snapshotDir, 'package-lock.json'), 'lock-missing');
     try { new TextDecoder('utf-8', { fatal: true }).decode(lock); } catch { refuse('lock-utf8'); }
     const store = join(dirname(dirname(snapshotDir)), 'node-modules', sha256(lock).toString('hex').slice(0, 16));
@@ -194,13 +196,13 @@ export function sharedSmokeFsIdentity({ snapshotDir, fs = disk, now = Date.now, 
     if (!Buffer.from(fs.realpathSync(store, { encoding: 'buffer' })).equals(Buffer.from(store))) refuse('store-shape');
     const storeNames = fs.readdirSync(store, { encoding: 'buffer' }).map((n) => Buffer.from(n).toString()).sort();
     if (JSON.stringify(storeNames) !== JSON.stringify([MARKER, 'node_modules', 'package-lock.json', 'package.json'])) refuse('store-shape');
-    metadata(join(store, MARKER), 'store-marker-shape', true);
+    const depsMarker = metadata(join(store, MARKER), 'store-marker-shape', true);
     if (!metadata(join(store, 'package-lock.json'), 'store-lock-mismatch').equals(lock)) refuse('store-lock-mismatch');
     metadata(join(store, 'package.json'), 'store-shape');
     directory(deps, 'store-shape');
     ancestors([snapshotDir, store]);
     phase = 'walk';
-    const codeDigest = walk(snapshotDir, 'snapshot'), depsDigest = walk(deps, 'deps');
+    const codeDigest = walk(snapshotDir, 'snapshot', codeMarker), depsDigest = walk(deps, 'deps', depsMarker);
     phase = 'recheck';
     for (const { path, s, rel } of observed.values()) {
       if (!same(s, stat(path, 'changed-during-walk', rel))) refuse('changed-during-walk');
