@@ -3602,14 +3602,15 @@ describe('REDTEAM-PENDING-NEVER-STARTED E7', () => {
     const spawnAgent = vi.fn(() => { expect(claimed).toBe(true); return 'Backgrounded agent: fixture-agent'; });
     const readPushHold = vi.fn(context => {
       expect(context.repair).toMatchObject(repair);
-      expect(claimed).toBe(readPushHold.mock.calls.length > 2);
+      // Pre-read, admission and post-capacity checks precede the claim.
+      expect(claimed).toBe(readPushHold.mock.calls.length > 3);
       return readLivePushHold(context, readOptions());
     });
     const dispatch = vi.fn((planned, options) => fresh(planned, options, { acquireClaim, releaseClaim, spawnAgent }));
     const result = run({ dispatch, readPushHold });
     expect(result.refusals).toEqual([]);
     expect(result.dispatched).toHaveLength(1);
-    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, null]);
+    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, null, null]);
     expect(acquireClaim).toHaveBeenCalledTimes(1);
     expect(spawnAgent).toHaveBeenCalledTimes(1);
     expect(releaseClaim).not.toHaveBeenCalled();
@@ -3621,18 +3622,19 @@ describe('REDTEAM-PENDING-NEVER-STARTED E7', () => {
     const result = run({ dispatch, tryResumeRound, readPushHold }, row({ attempts: 1 }));
     expect(result.refusals).toEqual([]);
     expect(tryResumeRound).toHaveBeenCalledTimes(1);
-    expect(readPushHold).toHaveBeenCalledTimes(2);
-    expect(readPushHold.mock.calls[1][0].repair).toMatchObject(repair);
+    expect(readPushHold).toHaveBeenCalledTimes(3);
+    for (const [context] of readPushHold.mock.calls) expect(context.repair).toMatchObject(repair);
     expect(tryResumeRound.mock.calls[0][0]).toMatchObject(repair);
     expect(dispatch).not.toHaveBeenCalled();
   });
   it.each([false, true])('E7 review:accepted appearing between admission and launch refuses at the re-read (resume=%s)', resume => {
     const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
     const readPushHold = vi.fn(context => readLivePushHold(context,
-      readOptions(readPushHold.mock.calls.length === 1 ? live : withLabels([...labels, 'review:accepted']))));
+      // Keep pre-read and admission eligible; add the hold at the launch read.
+      readOptions(readPushHold.mock.calls.length <= 2 ? live : withLabels([...labels, 'review:accepted']))));
     const result = run({ dispatch, tryResume, tryResumeRound: resume ? tryResumeRound : null, readPushHold },
       row({ attempts: resume ? 1 : 0 }));
-    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, HELD]);
+    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
     expect(result.dispatched).toEqual([]);
     expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('hold-label (red-team:pending)') })]);
     for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
@@ -3646,7 +3648,8 @@ describe('REDTEAM-PENDING-NEVER-STARTED E7', () => {
     const releaseClaim = vi.fn(() => { expect(claimed).toBe(true); claimed = false; return { released: true }; });
     const spawnAgent = vi.fn(), dispatch = vi.fn(), listAgentsAll = vi.fn(() => []);
     const readPushHold = vi.fn(context => {
-      const inner = readPushHold.mock.calls.length === 3;
+      // Pre-read, admission and outer resume check precede the claimed inner read.
+      const inner = readPushHold.mock.calls.length === 4;
       expect(claimed).toBe(inner);
       expect(context.repair).toMatchObject(repair);
       return readLivePushHold(context, readOptions(inner ? withLabels([...labels, 'review:accepted']) : live));
@@ -3664,7 +3667,7 @@ describe('REDTEAM-PENDING-NEVER-STARTED E7', () => {
     }));
     const result = run({ dispatch, readPushHold, tryResumeRound: resume }, row({ attempts: 1 }));
     expect(resume).toHaveBeenCalledTimes(1);
-    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
+    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, HELD]);
     expect(resume.mock.results[0].value).toMatchObject({ resumed: false, refused: true, outcome: 'push-hold', hold: HELD });
     expect(acquireClaim).toHaveBeenCalledTimes(1);
     expect(releaseClaim).toHaveBeenCalledTimes(1);
@@ -3680,12 +3683,12 @@ describe('REDTEAM-PENDING-NEVER-STARTED E7', () => {
     const releaseClaim = vi.fn(() => { expect(claimed).toBe(true); claimed = false; return { released: true }; });
     const spawnAgent = vi.fn();
     const readPushHold = vi.fn(context => {
-      expect(claimed).toBe(readPushHold.mock.calls.length > 2);
-      return readLivePushHold(context, readOptions(readPushHold.mock.calls.length < 4 ? live : withLabels([...labels, 'review:accepted'])));
+      expect(claimed).toBe(readPushHold.mock.calls.length > 3);
+      return readLivePushHold(context, readOptions(readPushHold.mock.calls.length < 5 ? live : withLabels([...labels, 'review:accepted'])));
     });
     const dispatch = vi.fn((planned, options) => fresh(planned, options, { acquireClaim, releaseClaim, spawnAgent }));
     const result = run({ dispatch, readPushHold });
-    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, HELD]);
+    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, null, HELD]);
     expect(dispatch.mock.results[0].value).toMatchObject({ refused: true, outcome: 'push-hold', hold: HELD, notStarted: true });
     expect(acquireClaim).toHaveBeenCalledTimes(1);
     expect(releaseClaim).toHaveBeenCalledTimes(1);
