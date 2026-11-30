@@ -701,6 +701,19 @@ must carry `review:changes`; live labels must carry none of `review:accepted`,
 Presence of malformed `joinedInputs`, including explicit falsy values, refuses E5 without
 falling through to E3 or E6. Independent human and mechanical holds still apply. The exemption
 is evaluated at launch only and grants nothing at the merge gate or any push-side check.
+
+E5a is a joined CI-plus-review repair planned with `advisoryHandoff: true`: it exempts
+`review:human` and `red-team:pending` at launch only with E5's valid joined evidence bound
+to the planned and live head, no mode or excluded route (takeover, staleBase, scopeBloat,
+restack, rulingNotAddressed, operatorSendBack, MQ recovery, block-ruled referrals, open
+operator send-backs or conflict), planned and live labels both carrying `review:human`
+and `advisory:changes`, and live labels carrying none of `review:changes`, `review:accepted`,
+`advisory:accepted`, `red-team:blocked` or `merge-status:conflicting`. The live PR must be
+MERGEABLE on `main`. E5a adds this one exemption and changes no other route: a flagged row
+that fails E5a gets the existing hold result, including independent stale-base and human
+repair arms. It grants nothing at merge or at any push-side check. The shared E5a matrix
+pins both label orders; fresh and resume fixtures recheck authority inside the claim.
+
 E6 is a block-ruled-referral repair: planned mode `block-ruled-referral` with a nonempty
 array `blockRuledReferrals`, with a nonblank string `key` identifying every finding (including
 no null, empty or sparse entries). Shared exclusions run first, as for E1-E5: live `red-team:blocked`,

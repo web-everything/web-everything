@@ -128,12 +128,32 @@ function referralPendingEnforcementEnabled(env) {
   } catch { return false; }
 }
 
+/** E5a: the joined advisory handoff exempts human/pending at launch only, with valid head-bound evidence,
+ * planned/live handoff labels and a MERGEABLE main PR. Adds one route; all existing arms remain unchanged. */
+function joinedAdvisoryHandoffRoute(repair, labels, view) {
+  if (repair?.advisoryHandoff !== true || !Array.isArray(repair.labels) || !Array.isArray(labels)) return false;
+  const ji = repair.joinedInputs;
+  return ji !== null && typeof ji === 'object' && !Array.isArray(ji)
+    && typeof ji.head === 'string' && /^[0-9a-f]{40}$/.test(ji.head)
+    && Array.isArray(ji.ciFailures) && Array.isArray(ji.reviewFindings) && ji.reviewFindings.length > 0
+    && ji.head === repair.headRefOid && ji.head === view.headRefOid
+    && !repair.mode && !repair.takeover && !repair.staleBase && !repair.scopeBloat && !repair.restack
+    && !repair.rulingNotAddressed && !repair.operatorSendBack && !repair.mqFailureRecovery && repair.isConflict !== true
+    && ['blockRuledReferrals', 'openOperatorSendBacks'].every(key => !(key in repair)
+      || (Array.isArray(repair[key]) && repair[key].length === 0))
+    && ['review:human', 'advisory:changes'].every(label => repair.labels.includes(label) && labels.includes(label))
+    && !['review:changes', 'review:accepted', 'advisory:accepted', 'red-team:blocked', 'merge-status:conflicting']
+      .some(label => labels.includes(label))
+    && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+}
+
 /**
  * SHIP-WM-278 + FLOW-DMN-080 — red-team:pending blocks merge, not an eligible fix push. The eligible set is closed:
  * the advisory-fix route (E1), a default-base conflict bounce (E2), a plain review:changes send-back (E3), and an
  * operator send-back with a nonempty verdict id/body, live review:changes, MERGEABLE on main and no conflict (E4),
  * or a joined CI-plus-review repair with valid object evidence bound to the planned/live head, planned/live
  * review:changes, no accepted verdict, mode, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E5),
+ * including the joined advisory handoff predicate above (E5a),
  * or a block-ruled-referral repair with identified referral evidence and enabled head-bound enforcement, live review:human/review:changes, no accepted
  * review/advisory verdict, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E6).
  * E1-E6 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
@@ -153,6 +173,7 @@ export function pendingExemptRoute(repair, labels, view, env = process.env) {
   if (!/^[0-9a-f]{40}$/.test(repair.headRefOid ?? '') || repair.headRefOid !== view.headRefOid) return false;
   // E5 is presence-based: malformed joined evidence must never fall through to E1-E4 or E6.
   if ('joinedInputs' in repair) {
+    if (repair.advisoryHandoff === true) return joinedAdvisoryHandoffRoute(repair, labels, view);
     const ji = repair.joinedInputs;
     return ji !== null && typeof ji === 'object' && !Array.isArray(ji)
       && typeof ji.head === 'string' && /^[0-9a-f]{40}$/.test(ji.head)
@@ -240,7 +261,8 @@ export function readLivePushHold({ repo, pr, repair }, {
     && (labels.includes('review:changes')
       || (repair.mode === 'advisory-fix' && labels.includes('advisory:changes'))
       || repair.operatorSendBack || repair.rulingNotAddressed || repair.blockRuledReferrals?.length
-      || repair.takeover || repair.scopeBloat || repair.staleBase || repair.isConflict);
+      || repair.takeover || repair.scopeBloat || repair.staleBase || repair.isConflict)
+    || joinedAdvisoryHandoffRoute(repair, labels, view);
   const pendingExempt = pendingExemptRoute(repair, labels, view, env);
   const label = labels.find(name => PUSH_HOLD_LABELS.includes(name)
     && !(name === 'review:human' && humanRepair)
@@ -547,6 +569,7 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
       const isConflictItemless = entry.isConflict === true || (Array.isArray(entry.labels) && entry.labels.includes(CONFLICT_LABEL));
       planned.push({
         ...('joinedInputs' in entry ? { joinedInputs: entry.joinedInputs } : {}),
+        ...(entry.advisoryHandoff === true ? { advisoryHandoff: true } : {}),
         ...(entry.ciLogEvidenceReason ? { ciLogEvidenceReason: entry.ciLogEvidenceReason } : {}),
         ...(entry.mqFailureRecovery ? { mqFailureRecovery: entry.mqFailureRecovery } : {}),
         ...(entry.waitingSince ? { waitingSince: entry.waitingSince } : {}),
@@ -672,6 +695,7 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
     const isConflict = entry.isConflict === true || (Array.isArray(entry.labels) && entry.labels.includes(CONFLICT_LABEL));
     planned.push({
       ...('joinedInputs' in entry ? { joinedInputs: entry.joinedInputs } : {}),
+      ...(entry.advisoryHandoff === true ? { advisoryHandoff: true } : {}),
       ...(entry.ciLogEvidenceReason ? { ciLogEvidenceReason: entry.ciLogEvidenceReason } : {}),
         ...(entry.mqFailureRecovery ? { mqFailureRecovery: entry.mqFailureRecovery } : {}),
       ...(entry.waitingSince ? { waitingSince: entry.waitingSince } : {}),
