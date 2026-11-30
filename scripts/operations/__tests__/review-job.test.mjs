@@ -1,3 +1,4 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import * as reviewDispatch from '../review-dispatch.mjs';
 import * as ghShim from '../../lib/gh-app-shim.mjs';
 import { runReviewTick } from '../../../skills-src/conveyor/review-daemon.mjs';
@@ -37,6 +38,30 @@ const FRESH = () => ({ fresh: true, behind: 0 });
 let dir;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'review-jobs-')); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+describe('LABEL-SWAP-DEADLINE-GUARD job envelope', () => {
+  const isolated = usePolicyFixture(1795000000000);
+  it.each([null, 'fixture-read-sink'].flatMap(readSink =>
+    [60_000, 600_000, 900_000, 45 * 60_000].map(timeoutMs => [readSink, timeoutMs])))(
+    'T7 passes the spawn clock plus kill timeout without losing read sink %s (%sms)', (readSink, timeoutMs) => {
+    const spawnNode = vi.fn(() => ({ status: 0, stdout: '{}', stderr: '' }));
+    const now = vi.fn(() => 1795000000000);
+    const unexpected = () => { throw new Error('unexpected external read'); };
+    const root = isolated.root;
+    const io = createReviewJobIo({ root, dir: root, env: { FIXTURE_ENV: 'preserved', WE_REVIEW_LOOP_TIMEOUT_MS: 'stale' }, now, spawnNode,
+      exec: unexpected, readConfig: unexpected, spawnPack: unexpected, readStatus: unexpected,
+      writeStatus: unexpected, readEvidence: unexpected, readSeatRecords: unexpected,
+      recoveryProbe: {}, queueBaseline: unexpected, seatAvailable: unexpected, log: () => {} });
+    io.runLoop({ pr: 7, repo: 'o/n', lanePath: join(root, 'lane-fixture'), actorId: 'fixture-actor', timeoutMs, readSink });
+    expect(now).toHaveBeenCalledOnce();
+    expect(spawnNode).toHaveBeenCalledOnce();
+    const options = spawnNode.mock.calls[0][2];
+    expect(options).toMatchObject({ cwd: root, timeout: timeoutMs, killSignal: 'SIGKILL',
+      env: { FIXTURE_ENV: 'preserved', WE_REVIEW_LOOP_DEADLINE_AT: String(1795000000000 + timeoutMs),
+        WE_REVIEW_LOOP_TIMEOUT_MS: String(timeoutMs) } });
+    expect(options.env.WE_REVIEW_READ_SINK).toBe(readSink ?? undefined);
+  });
+});
 
 describe('classifyReviewLoopOutcome — the brief\'s outcome words, read off review-loop-cli --json', () => {
   it('maps each stop to bounced / auto-cleared / parked, and anything unrecognised to blocked-on-infra', () => {

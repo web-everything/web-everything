@@ -425,6 +425,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
+  now = Date.now,
   seatAvailable = provider => createRedTeamIo({ root, env }).cliAvailable(provider), spawnSpeculative = spawn,
   log = line => writeLineSync(2, `[${new Date().toISOString()}] ${line}`),
 } = {}) {
@@ -616,7 +617,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     markCarriedCheckOwed: ({ pr, repo, headSha }) => markCarriedCheckUnpublished({ repo, pr, head: headSha, env }),
     // The shared writer resolves the App id from the setting and lets the writer env (the WE App) win (#6606).
     publishCarriedCheck: createCarriedCheckPublisher({ env, run: (args, options) => exec('gh', args, { cwd: root, ...options }) }),
-    now: () => Date.now(),
+    now,
     newActorId: () => randomUUID(),
     readPrevCompletion: (slug) => { try { return tryReadCompletion(slug); } catch { return null; } },
     // 117 S3b — the job writes its record as the v2 envelope (launcher `node-job`): its own pid/timeout on `started`,
@@ -652,7 +653,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         'scripts/operations/review-loop-cli.mjs', `--pr=${pr}`, `--repo=${repo}`, `--cwd=${lanePath}`,
         '--provider=claude', '--json',
         ...(reviewModel ? [`--model=${reviewModel}`] : []),
-      ], { actorId, timeoutMs, ...(readSink ? { extraEnv: { [READ_SINK_ENV]: readSink } } : {}) });
+      ], { actorId, timeoutMs, extraEnv: { ...(readSink ? { [READ_SINK_ENV]: readSink } : {}),
+        WE_REVIEW_LOOP_DEADLINE_AT: String(now() + timeoutMs), WE_REVIEW_LOOP_TIMEOUT_MS: String(timeoutMs) } });
       return {
         status: r.status, signal: r.signal ?? null, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''),
         timedOut: r.error?.code === 'ETIMEDOUT' || (r.signal === 'SIGKILL' && r.status === null),

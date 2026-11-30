@@ -88,7 +88,7 @@ import { PR_VIEW_FIELDS, prViewFileName } from '../lib/pr-view-transport.mjs';
 import { defaultOriginRepo } from './record-verdict-io.mjs';
 import { REVIEW_EFFECTS, FULL_REVIEW_ANCHOR } from './review-pr.mjs';
 import { canonicalizeSlug } from '../lib/constellation-repos.mjs';
-import { isValidRunId } from './run-record.mjs';
+import { EFFECT_DEADLINE_DEFERRED, isValidRunId } from './run-record.mjs';
 // mechanical-dispatcher — the `AWAITING_ADVISORY_CLEAR` sink's own label name, imported rather than restated.
 import { REVIEW_LABELS, hasReviewLabel } from '../lib/review-escalation.mjs';
 
@@ -1083,6 +1083,24 @@ function onlyVerdictDependentPending(ci, reviewedHead) {
       && (['missing', 'pending'].includes(row?.reason) || derivedRed(row)));
 }
 
+const LABEL_SWAP_DEADLINE_RESERVE_MS = 15 * 60_000;
+
+/** Only the job's explicit, valid epoch deadline establishes a label-swap cutoff. */
+export function resolveLabelSwapCutoff(env) {
+  const raw = env.WE_REVIEW_LOOP_DEADLINE_AT;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null;
+  const deadlineAt = Number(raw);
+  if (!Number.isSafeInteger(deadlineAt) || deadlineAt <= 0) return null;
+  // Use the actual subprocess budget, not a fresh clock or the inherited job setting: otherwise short
+  // jobs start with an expired cutoff, and recomputing on resume can keep moving the cutoff forward.
+  // Older callers without a valid budget retain the conservative fixed reserve.
+  const rawTimeout = env.WE_REVIEW_LOOP_TIMEOUT_MS;
+  const timeoutMs = typeof rawTimeout === 'string' && /^\d+(?:\.\d+)?$/.test(rawTimeout) ? Number(rawTimeout) : NaN;
+  const reserveMs = Number.isFinite(timeoutMs) && timeoutMs >= 60_000
+    ? Math.min(LABEL_SWAP_DEADLINE_RESERVE_MS, timeoutMs / 3) : LABEL_SWAP_DEADLINE_RESERVE_MS;
+  return deadlineAt - reserveMs;
+}
+
 /**
  * THE SINKS, bound to a repo root and an output channel.
  *
@@ -1154,9 +1172,16 @@ export function createReviewPrSinks({
   appendLedgerRow = (row) => appendVerdict(row),
   appendShadowJournal = (entry) => appendScopedRereviewJournal(entry, { env }),
  } = {}) {
-  const assertPublishable = async (payload, { requireCiGate = false } = {}) => {
+  const labelSwapCutoff = resolveLabelSwapCutoff(env);
+  const assertPublishable = async (payload, { requireCiGate = false, jobCut = null } = {}) => {
     try { assertReviewSessionPin({ pr: payload.pr, repo: payload.repo, head: payload.reviewedHead }, env); }
     catch (error) { throw notApplied(error.message); }
+    if (jobCut !== null && now() >= jobCut)
+      throw notApplied(`${EFFECT_DEADLINE_DEFERRED}: before publish checks`);
+    const deadlineHold = `review held: CI still pending on reviewed head; ${EFFECT_DEADLINE_DEFERRED}`;
+    const assertJobCut = () => {
+      if (jobCut !== null && now() >= jobCut) throw notApplied(deadlineHold);
+    };
     // shapeReadFinding deliberately records netBasis.rev === null for an unpinned read.
     // Such a verdict still has to publish its DEGRADED BASIS / UNPINNED result; there
     // is no reviewed commit against which to apply head/CI cancellation. Never
@@ -1171,15 +1196,25 @@ export function createReviewPrSinks({
       try { currentHead = await readPublishHead(args); } catch { /* An unreadable head cannot authorize publication. */ }
       if (reviewMustVoid({ reviewedHead: payload.reviewedHead, currentHead }))
         throw notApplied('review void: head moved or current head could not be read');
+      assertJobCut();
     };
     await assertHead();
     if ((requireCiGate || policy.startEarly === 'on' || policy.startAfter === 'push') && payload.to === 'accepted') {
-      const deadline = now() + policy.startEarlyPublishWaitMs;
+      const waitDeadline = now() + policy.startEarlyPublishWaitMs;
+      const deadline = jobCut === null ? waitDeadline : Math.min(waitDeadline, jobCut);
       const strictPolicy = { ...policy, startEarly: 'off', startAfter: 'ci-green', startBeforeCi: false };
       for (;;) {
         let ci;
         try { ci = await publishGate({ ...args, policy: strictPolicy }); }
         catch { /* Missing/unreadable CI evidence waits; it never authorizes acceptance. */ }
+        // Judge this read's refusal before the cutoff, and stop before another potentially slow read.
+        // Outside the guarded label swap the legacy read/decision order stays unchanged.
+        if (jobCut !== null) {
+          if (ci?.reason === 'head-changed' || (ci?.headSha && ci.headSha !== payload.reviewedHead))
+            throw notApplied('review void: head moved or CI became red');
+          if (ci?.reason === 'ci-red') throw notApplied('review held: CI red on reviewed head; CI-heal path');
+          assertJobCut();
+        }
         await assertHead();
         if (ci?.reason === 'head-changed' || (ci?.headSha && ci.headSha !== payload.reviewedHead))
           throw notApplied('review void: head moved or CI became red');
@@ -1189,7 +1224,8 @@ export function createReviewPrSinks({
         if (onlyVerdictDependentPending(ci, payload.reviewedHead)) return;
         if (ci?.reason === 'ci-red') throw notApplied('review held: CI red on reviewed head; CI-heal path');
         const remaining = deadline - now();
-        if (remaining <= 0) throw notApplied('review held: CI still pending on reviewed head');
+        if (remaining <= 0) throw notApplied(jobCut !== null && jobCut <= waitDeadline
+          ? deadlineHold : 'review held: CI still pending on reviewed head');
         // Clamp to Node's timer range even when an operator configures a very large poll interval.
         await sleep(Math.min(policy.startEarlyPollMs, remaining, 2147483647));
         await assertHead();
@@ -1203,6 +1239,7 @@ export function createReviewPrSinks({
       || reviewMustVoid({ reviewedHead: payload.reviewedHead, currentHead: payload.reviewedHead, checks: ci?.checks,
         requiredChecks: ci?.requiredChecks, policy }))
       throw notApplied('review void: head moved or CI became red');
+    assertJobCut();
     await assertHead();
   };
   // Supersede any same-head success before acceptance can become visible. A failed publication is
@@ -1794,9 +1831,12 @@ export function createReviewPrSinks({
 
     // ── 1. THE LABEL SWAP — the SINGLE HOME, as a subprocess. ───────────────────────────────────────────────
     // It posts the staged write-up (with the markers) AND applies the label, in the #2964 order it owns. This
-    // sink adds no policy of its own: it builds argv, runs it, and reports.
+    // sink checks publication eligibility, then builds argv, runs the writer, and reports.
     [REVIEW_EFFECTS.LABEL]: async (payload, ctx) => {
-      await assertPublishable(payload, { requireCiGate: ctx?.requireCiGate });
+      const jobCut = ctx?.index === 0 && payload.to === 'accepted'
+        && typeof payload.reviewedHead === 'string' && /^[a-f0-9]{40}$/i.test(payload.reviewedHead)
+        ? labelSwapCutoff : null;
+      await assertPublishable(payload, { requireCiGate: ctx?.requireCiGate, jobCut });
       // Verify/recover the staged body BEFORE any external write: a refusal here must mean nothing landed.
       const staged = ensureStagedBody({ root, runId: ctx?.runId, bodyFile: payload.bodyFile, runStore, readRun: ctx?.readRun });
       // Before any external write too: a copy that cannot be made refuses as notApplied with nothing posted.
