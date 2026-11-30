@@ -50,7 +50,7 @@ export default {
       const first = await executeOwedCiReruns({ rows: [{ kind: 'ci-timeout-rerun', prNumber: evidence.pr, timeoutRetry: evidence }],
         repo, root: dir, max: 1, checkStaleness: () => ({ fresh: true }),
         dispatchRetry: (entry, executorOpts) => dispatchTimeoutRetry(entry, { ...opts, ...executorOpts }) });
-      const afterReview = readTimeoutBudget({ ...evidence, dir });
+      const afterReview = readTimeoutBudget({ ...evidence, dir, now });
       const plan = planReconcile({ repo: 'we', now, requiredChecks: ['merge-gate'], staleCiRerun: 'once-per-head',
         prs: [{ number: evidence.pr, state: 'OPEN', headRefOid: head, headRefName: 'lane/credential-fixture',
           labels: [], comments: [], mainGreenNow: { red: false, sha: 'b'.repeat(40) },
@@ -58,20 +58,21 @@ export default {
           owedCiRerunRetry: evidence, timeoutRetryBudget: afterReview }] });
       const row = plan.dispatch.find(entry => entry.kind === 'ci-timeout-rerun' && entry.variant === 'stale-ci-rerun');
       worker = true;
-      const second = row ? await dispatchTimeoutRetry(row.timeoutRetry, opts) : null;
+      const second = row ? await dispatchTimeoutRetry(row.timeoutRetry, { ...opts, caller: 'ci-heal' }) : null;
       return { first, afterReview, planned: Boolean(row), second, calls,
-        budget: readTimeoutBudget({ ...evidence, dir }),
+        budget: readTimeoutBudget({ ...evidence, dir, now }),
         requests: JSON.parse(readFileSync(join(dir, `${timeoutKey(evidence)}.json`), 'utf8')).requests };
     } finally { rmSync(dir, { recursive: true, force: true }); }
   },
   judge(report) {
     const violations = [];
-    if (report.first.refused[0]?.reason !== 'retry-credential-refused') violations.push('review credential refusal was not released');
+    if (report.first.refused[0]?.reason !== 'retry-credential-refused') violations.push('review credential refusal was not classified');
     if (report.afterReview.rejected !== 0) violations.push('review credential refusal spent the planner budget');
     if (!report.planned) violations.push('stale rerun was no longer owed after the credential refusal');
     if (report.second?.status !== 'requested') violations.push('worker did not request the owed rerun');
-    if (report.budget.rejected !== 0 || report.budget.confirmed !== 1 || report.budget.pending) violations.push('worker did not confirm the sole retry');
-    if (!report.requests[0]?.released || !report.requests[0]?.credentialRefused) violations.push('review refusal lacks its release and latch');
+    if (report.budget.rejected !== 0 || report.budget.confirmed !== 1 || report.budget.pending || report.budget.excused !== 1) violations.push('worker did not confirm the sole retry');
+    if (report.requests[0]?.credentialRefused !== true || report.requests[0]?.credentialRefusedBy !== 'review-daemon'
+        || Object.hasOwn(report.requests[0], 'released')) violations.push('review refusal lacks its latch record or was released');
     if (report.requests[1]?.status !== 'confirmed') violations.push('worker confirmation was not persisted');
     return violations;
   },
