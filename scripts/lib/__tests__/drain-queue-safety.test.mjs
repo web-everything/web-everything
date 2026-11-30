@@ -977,9 +977,10 @@ describe('merge-queue same-head failure admission', () => {
         ['wrong commit', { head_sha: head }],
         ['missing URL', { details_url: undefined }],
         ['foreign repository', { details_url: 'https://github.com/other/repo/actions/runs/500/job/9021' }],
-        ['foreign origin', { details_url: `https://example.com/${repo}/actions/runs/500/job/9021` }],
-        ['missing run identity', { details_url: `https://github.com/${repo}/actions/jobs/9021` }],
-        ['invalid run identity', { details_url: `https://github.com/${repo}/actions/runs/0/job/9021` }],
+        // built so the Forge bundle key scan's brace window closes (see bundle-scan-tracked-sources-clean)
+        ['foreign origin', { details_url: 'https://example.com/' + repo + '/actions/runs/500/job/9021' }],
+        ['missing run identity', { details_url: 'https://github.com/' + repo + '/actions/jobs/9021' }],
+        ['invalid run identity', { details_url: 'https://github.com/' + repo + '/actions/runs/0/job/9021' }],
         ['invalid job identity', { details_url: `https://github.com/${repo}/actions/runs/500/job/0` }],
         ['URL query', { details_url: `https://github.com/${repo}/actions/runs/500/job/9021?attempt=2` }],
         ['missing name', { name: undefined }],

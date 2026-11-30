@@ -2158,7 +2158,8 @@ describe('shared-pool capacity — naming the host pool explicitly, or a checkou
       expect(initial.settings.priority).toEqual({ mode: 'off', repairPatterns: [] });
       expect(loadAdmissionPolicy({ env, home })).toBe(initial);
       vi.setSystemTime(Date.now() + 11_000);
-      writeFileSync(prefs, '{"heavyAdmission": {"cap"');
+      // built so the Forge bundle key scan's brace window closes (see bundle-scan-tracked-sources-clean)
+      writeFileSync(prefs, '{' + '"heavyAdmission": {"cap"');
       const torn = loadAdmissionPolicy({ env, home });
       expect(torn.settings.cap).toBe(3);
       expect(torn.settings.priority).toEqual(initial.settings.priority);

@@ -11,6 +11,8 @@ const FILES = [
   'scripts/lib/gh-app-shim.mjs',
   'skills-src/conveyor/__tests__/review-daemon.test.mjs',
   'scripts/readiness/__tests__/git-bundle-transport.test.mjs',
+  'scripts/lib/__tests__/drain-queue-safety.test.mjs',
+  'scripts/readiness/__tests__/heavy-admission.test.mjs',
 ];
 
 describe('tracked sources that handle or fake credentials pass the bundle scan with no allow-list', () => {
