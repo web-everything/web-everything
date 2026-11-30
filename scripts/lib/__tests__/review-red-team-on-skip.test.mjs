@@ -4,6 +4,7 @@ import { buildCarryRecordBody } from '../human-clearance-carry.mjs';
 import { buildVerdictCarriedMarker } from '../review-verdict-carried-marker.mjs';
 import { normalizeDiffFingerprint, parseLatestHumanClearedSha, latestHumanClearanceSourceId } from '../review-escalation.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
+import * as redTeamChecks from '../red-team-check-run.mjs';
 import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
 import { writeJsonAtomic } from '../atomic-json-file.mjs';
 import { latestAcceptRecord } from '../accept-carry-forward.mjs';
@@ -12,7 +13,7 @@ import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
 import * as numbering from '../numbering-carry.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { cardOnlyHeadMoveCandidate, normalizeRedTeamResult, planRedTeamRecovery, planRedTeamOnSkip, recoveryProbe, runRedTeamOnSkip, resolveReviewRedTeamOnSkip,
-  CARRIED_CHECK_ESCALATION } from '../review-red-team-on-skip.mjs';
+  CARRIED_CHECK_ESCALATION, carriedCheckPublisher } from '../review-red-team-on-skip.mjs';
 import { assertMainNotStale, PreStartDispatchRefusalError } from '../main-staleness.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { resetCascadeLogForTest } from '../policy-cascade.mjs';
@@ -2468,8 +2469,9 @@ describe('proven human-clearance carry carries the red team, no full review (#76
     let owed = false;
     const io = { repo, rawPrs: [raw], plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: H }] },
       refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: H }],
-      cwd, mainRef: 'fixture/main', env: { WE_HUMAN_CLEARANCE_MECHANICAL_CARRY: 'refuse',
+      cwd, mainRef: 'fixture/main', env: { WE_HUMAN_CLEARANCE_MECHANICAL_CARRY: 'refuse', WE_REVIEW_CARRY_ACROSS_REBASE: 'on',
         WE_SHARED_RUNS_DIR: join(cwd, 'runs'), WE_RED_TEAM_STATUS_DIR: join(cwd, 'status'),
+        WE_RED_TEAM_CHECK_LOCK_DIR: join(cwd, 'check-locks'),
         WE_RED_TEAM_SKIP_BACKLOG_ONLY_PREP: 'off' },
       setting: { enabled: true, retryCooldownMin: 30 }, now: () => 2_000_000, lastDispatch: new Map(),
       postingAuthor: author, patchIdOf: vi.fn(() => P), proveMove: () => ({ ok: false }),
@@ -2503,6 +2505,116 @@ describe('proven human-clearance carry carries the red team, no full review (#76
   it('T1 carries the source result with the identical contribution proof', () => {
     const { io } = setup();
     expect(planned(io)).toMatchObject({ action: 'carry-red-team', head: H, from: S, patchId: P });
+  });
+  it.each(['planning', 'execution'])('carry opt-out at %s preserves the fresh-review requirement', stage => {
+    const { io, raw } = setup();
+    if (stage === 'planning') io.env.WE_REVIEW_CARRY_ACROSS_REBASE = 'off';
+    else io.provider.readPrState.mockImplementation(() => {
+      io.env.WE_REVIEW_CARRY_ACROSS_REBASE = 'off'; return raw;
+    });
+    if (stage === 'planning') {
+      expect(planned(io)).toMatchObject({ action: 'review', why: 'unprovable head move needs a full review' });
+      expect(run(io).action).toBe('review');
+      expect(io.dispatch).toHaveBeenCalledOnce();
+    } else {
+      expect(run(io)).toMatchObject({ action: 'skip', why: 'evidence changed before red-team carry' });
+      noWrites(io);
+    }
+    expect(io.markCarriedCheck).not.toHaveBeenCalled(); expect(io.postCarryComment).not.toHaveBeenCalled();
+    expect(io.publishCarriedCheck).not.toHaveBeenCalled(); expect(io.syncLabels).not.toHaveBeenCalled();
+    expect(io.patchIdOf).toHaveBeenCalledTimes(stage === 'planning' ? 0 : 2);
+  });
+  it.each(['after-post', 'restart', 'retry-boundary', 'publication-recheck', 'unreadable-reviews', 'restart-readable-reviews',
+    'missing-outbox', 'publication-hold'])(
+    'carried-check recovery revalidates human clearance at %s and retains the hold', stage => {
+      const { io, raw, thread } = setup();
+      const rechecked = vi.fn();
+      const clearHold = vi.fn(() => { throw Error('refused carry must never clear its hold'); });
+      const successfulPublish = io.publishCarriedCheck.getMockImplementation();
+      let restorePublication = () => {};
+      const revoke = () => thread.push(trusted(`✅ review — accepted\n<!-- reviewed-sha: ${H} -->`, 'IC_revoke'));
+      io.publishCarriedCheck.mockReturnValue({ ok: false, reason: 'check unavailable' });
+      if (stage === 'after-post') {
+        const post = io.postCarryComment.getMockImplementation();
+        io.postCarryComment.mockImplementation(args => { post(args); revoke(); });
+      }
+      expect(run(io)).toMatchObject({ action: 'carry-red-team', checkError: expect.any(String) });
+      io.publishCarriedCheck.mockClear();
+      io.lastDispatch = new Map(); // Persisted thread/outbox must remain safe after restart.
+      if (stage === 'restart-readable-reviews') {
+        raw.reviews = undefined;
+        io.readReviews = vi.fn(() => []); io.readCompleteReviews = vi.fn(() => []);
+        io.publishCarriedCheck.mockImplementation(successfulPublish);
+        expect(run(io)).toMatchObject({ action: 'publish-carried-check', why: 'carried red-team check republished from live evidence' });
+        expect(io.readReviews).toHaveBeenCalledOnce(); expect(io.readCompleteReviews).toHaveBeenCalled();
+        expect(io.readCarriedCheck()).toBe(false); expect(io.dispatch).not.toHaveBeenCalled();
+        expect(io.postCarryComment).toHaveBeenCalledOnce();
+        return;
+      }
+      if (stage === 'restart') revoke();
+      if (stage === 'unreadable-reviews') raw.reviews = null;
+      if (['missing-outbox', 'publication-hold'].includes(stage)) {
+        revoke(); io.readCarriedCheck = () => false;
+        io.readCheckFact = () => ({ ok: false, reason: stage === 'missing-outbox' ? 'no red-team check run on head' : POLICY_CLEAR_HOLD_OWED });
+      }
+      if (['after-post', 'restart', 'unreadable-reviews', 'missing-outbox', 'publication-hold'].includes(stage)) {
+        expect(planned(io)).toMatchObject({ action: 'skip', escalate: true,
+          why: 'human-clearance carry proof changed; operator must inspect the thread' });
+      } else {
+        expect(planned(io).action).toBe('publish-carried-check');
+        if (stage === 'retry-boundary') io.provider.readPrState.mockImplementation(() => { revoke(); return raw; });
+        else {
+          // Capture the production validation hook without reading host App configuration.
+          const identity = vi.spyOn(redTeamChecks, 'createLiveCheckPublisher').mockImplementation(({ publish }) => ({ publish, clearHold }));
+          const publication = vi.spyOn(redTeamChecks, 'publishRedTeamCheckFromLive').mockImplementation(({ holdFn }) => {
+            expect(locked).toBe(true);
+            const context = { repo, pr, head: H, comments: thread, env: io.env, recorded: true, standingRuling: null };
+            expect(holdFn(context)).toBeNull(); revoke();
+            expect(() => holdFn(context)).toThrow('evidence changed before settlement');
+            rechecked();
+            return { ok: false, reason: 'carry proof revoked' };
+          });
+          restorePublication = () => { publication.mockRestore(); identity.mockRestore(); };
+          io.publishCarriedCheck.mockImplementation(carriedCheckPublisher({ repo, env: io.env,
+            run: () => { throw Error('unexpected external check IO'); } }));
+        }
+      }
+      let row;
+      try { row = run(io); } finally { restorePublication(); }
+      expect(row.action).not.toBe('review'); expect(io.dispatch).not.toHaveBeenCalled();
+      expect(io.readCarriedCheck()).toBe(!['missing-outbox', 'publication-hold'].includes(stage));
+      if (stage === 'publication-recheck') {
+        expect(io.publishCarriedCheck).toHaveBeenCalledOnce();
+        expect(rechecked).toHaveBeenCalledOnce();
+        expect(clearHold).not.toHaveBeenCalled();
+        expect(row).toMatchObject({ why: CARRIED_CHECK_ESCALATION, escalate: true });
+      } else expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+      expect(io.postCarryComment).toHaveBeenCalledOnce();
+    });
+  it.each(['throws', 'refuses'])('check publication that %s defers labels until a successful retry', failure => {
+    const { io, events } = setup();
+    const refuse = () => {
+      events.push('check-refused');
+      if (failure === 'throws') throw Error('check unavailable');
+      return { ok: false, reason: 'check unavailable' };
+    };
+    io.publishCarriedCheck.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+    expect(run(io)).toMatchObject({ action: 'carry-red-team', checkError: 'check unavailable' });
+    expect(events.filter(e => e !== 'live')).toEqual(['outbox', 'post', 'check-refused']);
+    expect(io.syncLabels).not.toHaveBeenCalled();
+    expect(io.readCarriedCheck()).toBe(true);
+    io.now = () => 4_000_000;
+    expect(run(io)).toMatchObject({ action: 'publish-carried-check', why: CARRIED_CHECK_ESCALATION });
+    expect(io.syncLabels).not.toHaveBeenCalled();
+    io.now = () => 4_010_000;
+    expect(run(io)).toMatchObject({ action: 'skip', why: 'carried red-team check unconfirmed; retry cooldown active',
+      labelSyncError: 'carried red-team check unconfirmed; labels unchanged' });
+    expect(io.publishCarriedCheck).toHaveBeenCalledTimes(2); expect(io.syncLabels).not.toHaveBeenCalled();
+    io.now = () => 6_000_000;
+    expect(run(io)).toMatchObject({ action: 'publish-carried-check', why: 'carried red-team check republished from live evidence' });
+    expect(events.filter(e => e !== 'live')).toEqual(['outbox', 'post', 'check-refused', 'check-refused', 'check', 'labels']);
+    expect(io.readCarriedCheck()).toBe(false); expect(io.syncLabels).toHaveBeenCalledOnce();
+    expect(io.postCarryComment).toHaveBeenCalledOnce(); expect(io.dispatch).not.toHaveBeenCalled();
   });
   it('T1-gate omits the source no-send-back gate and leaves acceptance standing through the real reader', () => {
     const { io, thread } = setup(); thread.splice(2, 0, trusted(redTeamGateMarker(pr, S, 'no-send-back'), 'IC_gate'));
