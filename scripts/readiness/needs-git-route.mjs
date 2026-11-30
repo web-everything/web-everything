@@ -161,13 +161,22 @@ function transitiveGitScan({cwd, readFile, helpers}) {
     // semicolons) so names such as 'from' cannot be mistaken for the from clause or hide its edge.
     // Match side-effect imports first so a missing semicolon cannot swallow them into a later from clause.
     // A braced clause must be followed by from immediately; a local export must not consume the next import.
-    for (const match of code.matchAll(/\bimport\s*(['"])([^'"\n]+)\1|\b(?:import|export)\s+[^;'"`{}]*?(?:\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}\s*|(?:'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")\s*)?\bfrom\s*(['"])([^'"\n]+)\3/g)) {
-      specifiers.push(match[2] ?? match[4]);
-    }
-    for (const match of code.matchAll(/\b(?:import|require)\s*\(\s*([^)]*)\)/g)) {
-      const literal = /^(['"])([^'"\n]*)\1\s*$/.exec(match[1]);
-      if (!literal) throw new Error('import-nonliteral');
-      specifiers.push(literal[2]);
+    const staticImport = /\bimport\s*(['"])([^'"\n]+)\1|\b(?:import|export)\s+[^;'"`{}]*?(?:\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}\s*|(?:'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")\s*)?\bfrom\s*(['"])([^'"\n]+)\3/y;
+    const dynamicImport = /\b(?:import|require)\s*\(\s*([^)]*)\)/y;
+    // Consume whole strings before finding keywords, using the same quoted-token grammar as
+    // stripComments. Sticky matches can only start at those code positions, never inside a label
+    // or module export name. Keep finding keywords independently of how much a clause consumes.
+    for (const token of code.matchAll(/'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n])*'|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"|`(?:\\[\s\S]|[^`\\])*`|\b(import|export|require)\b/g)) {
+      if (!token[1]) continue;
+      staticImport.lastIndex = dynamicImport.lastIndex = token.index;
+      const declaration = staticImport.exec(code);
+      if (declaration) specifiers.push(declaration[2] ?? declaration[4]);
+      const call = dynamicImport.exec(code);
+      if (call) {
+        const literal = /^(['"])([^'"\n]*)\1\s*$/.exec(call[1]);
+        if (!literal) throw new Error('import-nonliteral');
+        specifiers.push(literal[2]);
+      }
     }
     for (const specifier of specifiers) {
       // Escapes may encode the relative prefix itself; do not mistake such an edge for a bare import.

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { sourceNeedsGit, testFilterArgs, routeNeedsGit, selectionUnproven, NEEDS_GIT_REASON } from '../needs-git-route.mjs';
+import { detectTestNeedsGit } from '../remote-exec.mjs';
 
 describe('transitive bundle git proof', () => {
   const cwd = '/fixture';
@@ -17,6 +18,49 @@ describe('transitive bundle git proof', () => {
     return {unproven: selectionUnproven(options), local: routeNeedsGit(options), reads};
   };
   const gitModule = "import 'node:child_process'; execute('git', []);";
+  it('retains Git metadata for the reported quoted-import fixture through the transport detector', () => {
+    const root = mkdtempSync(join(tmpdir(), 'quoted-import-'));
+    try {
+      writeFileSync(join(root, 'entry.test.mjs'), "const label = 'import'; import {run} from './helper.mjs'; run();");
+      writeFileSync(join(root, 'helper.mjs'), "import {execFileSync} from 'node:child_process'; export function run() { execFileSync('git', ['rev-parse', 'HEAD']); }");
+      const options = {cwd: root, argv: ['vitest', 'run', 'entry.test.mjs']};
+      expect(routeNeedsGit(options)).toEqual({local: false});
+      expect(detectTestNeedsGit(options)).toBe(true);
+    } finally { rmSync(root, {recursive: true, force: true}); }
+  });
+  it.each([
+    "const label = 'import';",
+    'const label = "import";',
+    "const label = `import' fake`;",
+    String.raw`const label = 'escaped\' import';`,
+    String.raw`const label = "escaped\" import";`,
+    "const label = 'continued\\\nimport';",
+    "const label = 'continued\\\r\nimport';",
+    "const label = 'import' + 'export';",
+    "const label = '\u2028import';",
+  ])('follows real dependencies after a quoted keyword: %s', prefix => {
+    const result = scan({'entry.test.mjs': prefix + " import {run} from './helper.mjs'; run();",
+      'helper.mjs': "import {execFileSync} from 'node:child_process'; export function run() { execFileSync('git', ['rev-parse', 'HEAD']); }"});
+    expect(result.unproven).toBe(true);
+    expect(result.reads).toContain('helper.mjs');
+    expect(result.local).toEqual({local: false});
+    const pure = scan({'entry.test.mjs': prefix + " import {run} from './helper.mjs'; run();",
+      'helper.mjs': 'export function run() {}'});
+    expect(pure.unproven).toBe(false);
+    expect(pure.reads).toContain('helper.mjs');
+  });
+  it.each([
+    "import './helper.mjs';",
+    "export {run} from './helper.mjs';",
+    "import('./helper.mjs');",
+    "require('./helper.mjs');",
+  ])('ignores quoted loader syntax before the real dependency %s', edge => {
+    const prefix = 'const label = "import( require( export from "; ';
+    const result = scan({'entry.test.mjs': prefix + edge, 'helper.mjs': gitModule});
+    expect(result.unproven).toBe(true);
+    expect(result.reads).toContain('helper.mjs');
+    expect(scan({'entry.test.mjs': prefix + edge, 'helper.mjs': 'export {};'}).unproven).toBe(false);
+  });
   it.each(['require', 'import'])(
     'keeps extensionless %s resolution unproven instead of choosing an ESM-first helper', loader => {
       const result = scan({'entry.test.cjs': `${loader}('./helper');`,
