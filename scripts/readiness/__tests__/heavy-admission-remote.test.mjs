@@ -1,7 +1,7 @@
 // @vitest-environment node
 /** Contract tests for the pending remote admission exports; all execution and load IO is injected. */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { execSync, spawnSync } from 'node:child_process';
+import { execSync } from 'node:child_process';
 import { readdirSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, existsSync, rmSync, readFileSync, utimesSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -18,11 +18,18 @@ import { LEASE_FILENAME } from '../../lib/lane-lease.mjs';
 import { createRunFinisher } from '../forge-run-finish.mjs';
 import { buildMarkerTags, HOLD_SESSION_ENV } from '../heavy-admission.mjs'; // marker tag builder round-trip (R1012)
 import { markerContent, createMarkerReaper } from '../forge-slot-markers.mjs';
+import { probePidLiveness } from '../pid-liveness.mjs';
 
 vi.mock('../forge-slot-markers.mjs', async original => {
   const actual = await original();
   return {...actual, heldTombstone:vi.fn(actual.heldTombstone), createMarkerReaper:vi.fn(actual.createMarkerReaper)};
 });
+
+// Fixture PIDs are evidence supplied by the test, never processes on the host.
+vi.mock('../pid-liveness.mjs', () => ({
+  probePidLiveness: (pid, selfPid) => !Number.isInteger(pid) || pid <= 0 || pid === selfPid
+    ? 'unknown' : 'dead',
+}));
 
 vi.mock('../forge-run-finish.mjs', () => ({createRunFinisher: vi.fn(() => vi.fn(async () => ({finished: true})))}));
 
@@ -46,6 +53,8 @@ const argv = ['npm', 'run', 'test:unit', '--', 'a file.test.mjs', '-t', '$(must-
 const remoteDefaults = { hosts:DEFAULT_REMOTE_HOSTS, enabled: true, mode: 'above-threshold', loadPerCoreThreshold: 3, clientPath: null, manifest: 'legacy',
   slotUnitsByKind:{FULL:"auto",soak:"auto",standards:"auto"},elasticSlots:{enabled:true},autoSlotUnits:3,
   maxConcurrent:8, backoffMs:120000, backoffFailures:3, maxLoadPerCore:0.8, minFreeRamPct:15, stuckMinSlots:2, stuckAgeMs:600000, stuckSignalEveryMs:600000, busyWaitMs:600000, busyBackoffMs:45000, transport:'rsync', bundle:{ mainMaxAgeMin:10 } };
+// Historical active-Forge scenarios must not inherit the current retirement roster.
+const activeForge = {alias: 'forge', root: '/srv/forge-exec'};
 const testRoots=[];
 afterEach(()=>{for(const root of testRoots.splice(0))rmSync(root,{recursive:true,force:true});});
 const healthyRead=async()=>({sampledAtET:(await import('../forge-exec-run.mjs')).easternTimestamp(Date.now()),
@@ -267,7 +276,7 @@ function expectLines(log, count, direction) {
 describe('remote slot recovery across target switches', () => {
   it.each(['forge', 'retired-runner'])('reclaims all dead-client %s markers after Mesa becomes preferred', async previousHost => {
     const {easternTimestamp} = await import('../forge-exec-run.mjs');
-    const f = fixture({remote: {mode: 'always', hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}]}});
+    const f = fixture({remote: {mode: 'always', hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}, activeForge]}});
     const remoteRoot = join(f.lockRoot, '..', 'remote');
     mkdirSync(remoteRoot, {recursive: true});
     const base = Date.now();
@@ -299,7 +308,7 @@ describe('remote slot recovery across target switches', () => {
   it.each(['live', 'running', 'unreachable', 'unbound', 'invalid-host', 'malformed'])(
     'recovers a mixed pool while retaining %s markers despite idle Mesa telemetry', async protection => {
       const {easternTimestamp} = await import('../forge-exec-run.mjs');
-      const f = fixture({remote: {mode: 'always', hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}]}});
+      const f = fixture({remote: {mode: 'always', hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}, activeForge]}});
       const root = join(f.lockRoot, '..', 'remote'), now = Date.now();
       mkdirSync(root, {recursive: true});
       f.clock = () => now;
@@ -336,7 +345,7 @@ describe('remote slot recovery across target switches', () => {
 
   it('finishes a settled Forge run on Forge when Mesa owns the new dispatch', async () => {
     const {easternTimestamp} = await import('../forge-exec-run.mjs');
-    const f = fixture({remote: {mode: 'always', maxConcurrent: 1, hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}]}});
+    const f = fixture({remote: {mode: 'always', maxConcurrent: 1, hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}, activeForge]}});
     const root = join(f.lockRoot, '..', 'remote'), now = Date.now(), run = 'r-' + 'b'.repeat(32), nonce = 'e'.repeat(32);
     mkdirSync(root, {recursive: true});
     const file = join(root, 'slot-0.unconfirmed');
@@ -427,7 +436,7 @@ describe('R1017 remote marker provenance and nonce plumbing', () => {
     expect(await runWithRemoteDecision(f)).toMatchObject({handled: true, exitCode: 0});
   });
   it('wires the finish transport into admission reaping for an old cancelled active run', async () => {
-    const f = fixture({remote: {maxConcurrent: 1}}), root = join(f.lockRoot, '..', 'remote'), run = 'r-' + 'c'.repeat(32), nonce = 'd'.repeat(32);
+    const f = fixture({remote: {maxConcurrent: 1, hosts: [activeForge]}}), root = join(f.lockRoot, '..', 'remote'), run = 'r-' + 'c'.repeat(32), nonce = 'd'.repeat(32);
     const {easternTimestamp} = await import('../forge-exec-run.mjs');
     const {createMarkerReaper: realCreateMarkerReaper} = await vi.importActual('../forge-slot-markers.mjs');
     // This wiring case owns a Forge marker; target-switch recovery is covered separately.
@@ -1488,7 +1497,7 @@ it('carries stage timings through legacy pre-execution adaptation without changi
 describe('host overload routes to Forge instead of deferring (7579)', () => {
   async function overloadFixture({ overloaded = true, freeAtMs = 60_000, remote = { mode: 'always', maxConcurrent: 1 }, health = true } = {}) {
     const { easternTimestamp } = await import('../forge-exec-run.mjs');
-    const f = fixture({ remote });
+    const f = fixture({ remote: {...remote, hosts: [activeForge]} });
     const remoteRoot = join(f.lockRoot, '..', 'remote');
     mkdirSync(remoteRoot, { recursive: true });
     const marker = join(remoteRoot, 'slot-0.unconfirmed');
@@ -1496,9 +1505,9 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
     writeFileSync(marker, JSON.stringify({ v: 1, host: 'forge', owner: 'live', pid: process.pid, at: Date.now() }) + '\n');
     const base = Date.now();
     let t = base;
-    f.clock = () => (t += 10_000);
+    f.clock = () => t;
     f.readTelemetry = async () => (health ? { sampledAtET: easternTimestamp(t), cores: 8, loadPerCore: 0.1, memFreePct: 90, activeRuns: 0, recent: [] } : null);
-    f.sleep = vi.fn(async () => { if (freeAtMs !== null && t - base >= freeAtMs && existsSync(marker)) rmSync(marker); });
+    f.sleep = vi.fn(async () => { t += 10_000; if (freeAtMs !== null && t - base >= freeAtMs && existsSync(marker)) rmSync(marker); });
     f.hostOverloaded = vi.fn(() => overloaded);
     f.timeoutMs = 600_000;
     return f;
@@ -1529,8 +1538,9 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
   it('reaps a dead client\'s stale marker and runs on the idle Forge instead of remote-full (perf10)', async () => {
     const f = await overloadFixture({ overloaded: false, freeAtMs: null });
     const marker = join(f.lockRoot, '..', 'remote', 'slot-0.unconfirmed');
-    const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
-    writeFileSync(marker, JSON.stringify({ v: 1, host: 'forge', owner: 'dead', pid: Number(child.stdout.toString()), at: 1 }) + '\n');
+    const deadPid = 424242;
+    expect(probePidLiveness(deadPid, process.pid)).toBe('dead');
+    writeFileSync(marker, JSON.stringify({ v: 1, host: 'forge', owner: 'dead', pid: deadPid, at: 1 }) + '\n');
     const old = (Date.now() - 3_600_000) / 1000; utimesSync(marker, old, old);
     // An earlier client already saw this exact marker's owner dead long ago (the persisted stamp).
     const st = statSync(marker);
@@ -1553,10 +1563,10 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
     const f = await overloadFixture({overloaded: false, freeAtMs: null});
     const marker = join(f.lockRoot, '..', 'remote', 'slot-0.unconfirmed');
     const run = 'r-' + 'a'.repeat(32);
-    const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
-    expect(child.status).toBe(0);
+    const deadPid = 424242;
+    expect(probePidLiveness(deadPid, process.pid)).toBe('dead');
     writeFileSync(marker, failure === 'legacy' ? 'remote termination unconfirmed\n'
-      : JSON.stringify({v: 1, host: 'forge', owner: 'dead', pid: Number(child.stdout.toString()), at: 1, run}));
+      : JSON.stringify({v: 1, host: 'forge', owner: 'dead', pid: deadPid, at: 1, run}));
     const old = (Date.now() - 3_600_000) / 1000; utimesSync(marker, old, old);
     const st = statSync(marker);
     writeFileSync(marker + '.dead', JSON.stringify({key: `slot-0.unconfirmed:${st.ino}:${st.mtimeMs}`, at: Date.now() - 600_000}));
@@ -1574,9 +1584,9 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
   it('reaps stale markers before acquiring an available slot', async () => {
     const f = await overloadFixture({overloaded: false, freeAtMs: null, remote: {mode: 'always', maxConcurrent: 2}});
     const root = join(f.lockRoot, '..', 'remote'), marker = join(root, 'slot-0.unconfirmed');
-    const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
-    expect(child.status).toBe(0);
-    writeFileSync(marker, JSON.stringify({v: 1, host: 'forge', owner: 'dead', pid: Number(child.stdout.toString()), at: 1}));
+    const deadPid = 424242;
+    expect(probePidLiveness(deadPid, process.pid)).toBe('dead');
+    writeFileSync(marker, JSON.stringify({v: 1, host: 'forge', owner: 'dead', pid: deadPid, at: 1}));
     const old = (Date.now() - 3_600_000) / 1000; utimesSync(marker, old, old);
     const st = statSync(marker);
     writeFileSync(marker + '.dead', JSON.stringify({key: `slot-0.unconfirmed:${st.ino}:${st.mtimeMs}`, at: Date.now() - 600_000}));
@@ -1628,6 +1638,7 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
     f.readTelemetry = async () => ({ sampledAtET: easternTimestamp(now), cores: 8, loadPerCore: 0.1, memFreePct: 90, activeRuns: 0, recent: [] });
     f.sleep = vi.fn(async () => {
       if (f.log.mock.calls.some(c => /waiting for a remote slot/.test(c[0])) && existsSync(marker)) { rmSync(marker); offset = f.timeoutMs; }
+      else offset += 10_000;
     });
     expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
     expect(f.remoteExec).not.toHaveBeenCalled();
