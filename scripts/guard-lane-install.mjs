@@ -161,7 +161,10 @@ export function main(argv, {
       if (cmd === 'install') {
         const options = { cwd, env: { ...env, HOME: home }, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 };
         const origin = parsedOrigin(entry.command);
-        const remote = run('git', ['-C', join(home, 'workspace/.guard-main'), 'config', '--get-all', 'remote.origin.url'], options);
+        const remote = run('git', ['-C', join(home, 'workspace/.guard-main'), 'config', '--get-all', 'remote.origin.url'], {
+          cwd: options.cwd, env: options.env, encoding: options.encoding,
+          timeout: options.timeout, maxBuffer: options.maxBuffer,
+        });
         if (remote.error || remote.status !== 0 || remote.stdout?.trim() !== origin) throw new Error('guard clone origin differs or is unreadable; repair the synced clone before installing');
         const probe = run('sh', ['-c', entry.command], { ...options, input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(tmpRoot, 'guard-lane-preflight-probe') } }) });
         if (probe.error || probe.status !== 0) throw new Error('pinned guard preflight failed; repair the synced clone before installing');

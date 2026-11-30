@@ -12,6 +12,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as installer from '../guard-lane-install.mjs';
+import { findRawPushes } from '../lib/push-gate-lint.mjs';
+
+it('pins the read-only origin preflight and refuses a same-site force-push substitution', () => {
+  const filename = 'scripts/guard-lane-install.mjs';
+  const source = readFileSync(filename, 'utf8');
+  const { entries } = JSON.parse(readFileSync('scripts/push-gate-allowlist.json', 'utf8'));
+  const allowance = entries[filename];
+  expect(allowance.sites).toBe(1);
+  expect(findRawPushes(source, filename, allowance.commands)).toHaveLength(allowance.sites);
+  const forcePush = source.replace("'config', '--get-all', 'remote.origin.url'", "'push', '--force', 'origin', 'HEAD:main'");
+  expect(forcePush).not.toBe(source);
+  expect(findRawPushes(forcePush, filename)).toHaveLength(allowance.sites);
+  expect(() => findRawPushes(forcePush, filename, allowance.commands)).toThrow(/not pinned/);
+});
 const main = (...args) => installer.main(...args);
 const ORIGIN = 'git@example.test:team/we.git';
 const legacyEntry = (path) => ({ type: 'command', command: `node ${path}` });
