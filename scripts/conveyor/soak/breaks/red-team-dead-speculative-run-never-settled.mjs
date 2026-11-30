@@ -11,7 +11,8 @@ export async function deadRunFixture({ sourceRoot = ROOT, tempRoot = process.env
   const { newRunRecord } = await load('scripts/operations/run-store.mjs');
   const root = fs.mkdtempSync(join(tempRoot, 'dead-speculative-'));
   const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), OPERATION_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_STATUS_LABELS: '0' };
-  const repo = 'web-everything/web-everything', head = 'a'.repeat(40);
+  const { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } = await load('scripts/lib/constellation-repos.mjs');
+  const repo = CONSTELLATION_REPOS[DEFAULT_REPO_KEY].slug, head = 'a'.repeat(40);
   const key = { repo, pr, head, env }, dir = join(root, 'pr-stall-sweep');
   fs.mkdirSync(env.OPERATION_RUNS_DIR); fs.mkdirSync(dir);
   fs.mkdirSync(evidence.redTeamStatusDir(env), { recursive: true });

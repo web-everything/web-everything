@@ -99,7 +99,7 @@ it('a shadow would-do does not suppress the later live settle', async () => {
 });
 it('a second pass with the same snapshot does not act again', async () => {
   const f = await fixture(); await runStallSweep(f.options); await runStallSweep(f.options);
-  expect(settles(f).map(r => r.phase)).toEqual(['intent', 'did']);
+  expect(settles(f).map(r => r.phase), JSON.stringify(settles(f))).toEqual(['intent', 'did']);
 });
 it('an intent with no did and an unchanged sha raises red-team-dead-run-interrupted, with no retry', async () => {
   const f = await fixture(); f.options.settleDeadRun = vi.fn(() => { throw Error('interrupted'); });
