@@ -1,4 +1,5 @@
 import { usePolicyFixture } from '../soak/policy-fixture.mjs';
+import { decideSetLabel } from '../../review-set-label.mjs';
 import * as holdApi from '../review-referral-hold.mjs';
 import * as coreApi from '../reconcile-core.mjs';
 import * as reviewApi from '../../operations/review-pr.mjs';
@@ -82,6 +83,38 @@ describe('retryable record effects', () => {
       error: 'review held: CI still pending on reviewed head', unknownAttempts: 1 };
     return r;
   };
+  describe('C5 same-head refusal resume compatibility (LABEL-SWAP-STRANDS-OTHER-KILLER)', () => {
+    usePolicyFixture(at);
+    const refusal = () => {
+      const r = saved();
+      r.effects[1] = { type: 'review.label-swap', status: 'failed', attempts: 1, unknownAttempts: 1,
+        error: 'review-set-label.mjs refused before any write: '
+          + decideSetLabel({ to: 'accepted', currentLabels: ['review:changes'], sentBackSameHead: true }).reason };
+      return r;
+    };
+    it.each([undefined, false])('does not resume a non-CI-held failed refusal, ciHeldRecord=%s', ciHeldRecord => {
+      const r = refusal();
+      if (ciHeldRecord !== undefined) r.ciHeldRecord = ciHeldRecord;
+      const row = reviewRunEvidence(r);
+      expect(row).not.toBeNull();
+      expect(row.ciHeldRecordRetry).toBeUndefined();
+      expect(findResumableParkedRun(pr(), [row], { repo, ciHeldRecordRetryMax: 3 })).toBeNull();
+    });
+    it.each([
+      [1, 0, true], [3, RESUME_MAX_ATTEMPTS - 1, true],
+      [4, 0, false], [1, RESUME_MAX_ATTEMPTS, false],
+    ])('bounds CI-held refusal retries: attempts=%s, resumes=%s', (attempts, resumeAttempts, resumable) => {
+      const r = refusal();
+      r.ciHeldRecord = true;
+      r.recordEffectResumeAttempts = resumeAttempts;
+      r.effects[1].attempts = attempts;
+      r.effects[1].unknownAttempts = attempts;
+      const row = reviewRunEvidence(r);
+      expect(row.ciHeldRecordRetry).toEqual({ attempts, resumeAttempts });
+      expect(findResumableParkedRun(pr(), [row], { repo, ciHeldRecordRetryMax: 3 }))
+        .toEqual(resumable ? { id: r.id, head } : null);
+    });
+  });
   describe('LABEL-SWAP-DEADLINE-GUARD isolated evidence', () => {
     usePolicyFixture(at);
     it('T6 resumes a deadline-deferred record under the CI-held retry budget (LABEL-SWAP-DEADLINE-GUARD)', () => {

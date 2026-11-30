@@ -1,6 +1,8 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { buildOperatorRulingComment, referralFindingKey, mandatoryReferralReviewer, normalizeFinding, renderReferralRecord,
   readReferralRecords, validateReferralRecord, mandatoryReferralState, activeReferrals, REFERRAL_CARRY_REASON } from '../../lib/jury-core.mjs';
-import { assertMandatoryReferralsCleared } from '../../review-set-label.mjs';
+import { assertMandatoryReferralsCleared, decideSetLabel } from '../../review-set-label.mjs';
+import * as labelIo from '../review-pr-io.mjs';
 import { reviewLoopAutoConfirm } from '../../lib/review-loop-policy.mjs';
 /**
  * @file review-pr-io.test.mjs — the `review-pr` io shell (#3035): the four sinks, with no `gh` and no network.
@@ -474,6 +476,162 @@ describe('pending red-team check before acceptance', () => {
     const sinks = advisorySinks({ labels: ['review:human', 'advisory:accepted', 'review:pending'], post, setLabels });
     await sinks[REVIEW_EFFECTS.ADVISORY_LABEL](payload, CTX);
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('same-head send-back refusal is not UNKNOWN (LABEL-SWAP-STRANDS-OTHER-KILLER)', () => {
+  const now = Date.parse('2026-11-30T17:00:00Z');
+  const policy = usePolicyFixture(now);
+  const reason = () => decideSetLabel({ to: 'accepted', currentLabels: ['review:changes'], sentBackSameHead: true }).reason;
+  const payload = { pr: 7, repo: 'o/n', to: 'accepted', actor: 'operator',
+    bodyFile: 'o-n-7-verdict.md', reviewedHead: 'a'.repeat(40) };
+
+  function fixture(stdout, { throws = true, to = 'accepted' } = {}) {
+    const root = join(policy.root, 'repo');
+    const request = { ...payload, to };
+    const registry = createRegistry();
+    registry.register(op('same-head-refusal', {
+      record: effectStep({ effects: () => [
+        { type: REVIEW_EFFECTS.LABEL, payload: request, idempotent: false },
+        { type: REVIEW_EFFECTS.WRITE_UP, payload: { bodyFile: payload.bodyFile, body: '# verdict' }, idempotent: true },
+        { type: 'fixture.after-label', payload: {}, idempotent: true },
+      ] }),
+    }));
+    const run = advanceWhileRunning(startRun({ op: 'same-head-refusal', id: CTX.runId, registry }), { registry });
+    // The body is already staged by the preceding write-up step in a real review. Keep the label at index 0.
+    run.effects[1].status = 'applied';
+    const store = createMemoryRunStore();
+    store.write(run);
+    const staged = reviewBodyPath({ root, runId: run.id, bodyFile: payload.bodyFile });
+    mkdirSync(dirname(staged), { recursive: true });
+    writeFileSync(staged, '# verdict');
+    const runNode = vi.fn(() => {
+      if (throws) throw Object.assign(new Error('label CLI exited 1'), { stdout, status: 1 });
+      return stdout;
+    });
+    const afterLabel = vi.fn();
+    const sinks = createSinks({ root, cwd: root, tmpDir: root, env: {}, runStore: store, runNode,
+      now: () => now, sleep: () => { throw new Error('unexpected fixture wait'); }, out: vi.fn(),
+      publishGate: () => ({ allowed: true, headSha: payload.reviewedHead }), readPublishHead: () => payload.reviewedHead });
+    sinks['fixture.after-label'] = afterLabel;
+    return { sinks, run, store, request, runNode, afterLabel };
+  }
+
+  it('R1 pins the reason to the real label decider', () => {
+    expect(labelIo.SAME_HEAD_SEND_BACK_REFUSAL).toBe(reason());
+  });
+
+  it.each([
+    ['boolean refusal', p => ({ error: p, refused: true }), { to: 'accepted' }, true],
+    ['numeric refusal', p => ({ error: p, refused: 1 }), { to: 'accepted' }, false],
+    ['string refusal', p => ({ error: p, refused: 'true' }), { to: 'accepted' }, false],
+    ['false refusal', p => ({ error: p, refused: false }), { to: 'accepted' }, false],
+    ['absent refusal', p => ({ error: p }), { to: 'accepted' }, false],
+    ['different reason', () => ({ error: 'other refusal', refused: true }), { to: 'accepted' }, false],
+    ['suffix', p => ({ error: p + ' suffix', refused: true }), { to: 'accepted' }, false],
+    ['prefix', p => ({ error: 'prefix ' + p, refused: true }), { to: 'accepted' }, false],
+    ['changes target', p => ({ error: p, refused: true }), { to: 'changes' }, false],
+    ['clear-human target', p => ({ error: p, refused: true }), { to: 'clear-human' }, false],
+    ['missing payload', p => ({ error: p, refused: true }), undefined, false],
+    ['null payload', p => ({ error: p, refused: true }), null, false],
+    ['missing target', p => ({ error: p, refused: true }), {}, false],
+    ['number', () => 1, { to: 'accepted' }, false],
+    ['string', p => p, { to: 'accepted' }, false],
+    ['array', p => Object.assign([], { error: p, refused: true }), { to: 'accepted' }, false],
+    ['null', () => null, { to: 'accepted' }, false],
+    ['undefined', () => undefined, { to: 'accepted' }, false],
+  ])('R5 requires structured, accepted-only evidence: %s', (_name, parsed, request, expected) => {
+    expect(labelIo.isSameHeadSendBackRefusal).toBeTypeOf('function');
+    expect(labelIo.isSameHeadSendBackRefusal(parsed(reason()), request)).toBe(expected);
+  });
+
+  it('R2 classifies the thrown CLI refusal as notApplied with the exact reason', async () => {
+    const h = fixture(JSON.stringify({ error: reason(), refused: true }));
+    await expect(h.sinks[REVIEW_EFFECTS.LABEL](h.request, CTX)).rejects.toMatchObject({
+      notApplied: true, message: 'review-set-label.mjs refused before any write: ' + reason(),
+    });
+    expect(h.runNode).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['auto', 'human', 'unknown'])('R2 records failed and increments only the %s caller population', async attemptedBy => {
+    const h = fixture(JSON.stringify({ error: reason(), refused: true }));
+    const result = await applyPendingEffects(h.run, { sinks: h.sinks, store: h.store, attemptedBy });
+    expect(result.error).toMatchObject({ notApplied: true });
+    expect(h.store.read(h.run.id).effects[0]).toMatchObject({ status: 'failed',
+      error: 'review-set-label.mjs refused before any write: ' + reason(), attempts: 1,
+      autoAttempts: attemptedBy === 'auto' ? 1 : 0, humanAttempts: attemptedBy === 'human' ? 1 : 0,
+      unknownAttempts: attemptedBy === 'unknown' ? 1 : 0 });
+    expect(h.runNode).toHaveBeenCalledTimes(1);
+    expect(h.afterLabel).not.toHaveBeenCalled();
+  });
+
+  it('R3 classifies the successful CLI refusal as notApplied with the exact reason', async () => {
+    const h = fixture(JSON.stringify({ error: reason(), refused: true }), { throws: false });
+    const result = await applyPendingEffects(h.run, { sinks: h.sinks, store: h.store });
+    expect(result.error).toMatchObject({ notApplied: true, message: 'review-set-label.mjs refused: ' + reason() });
+    expect(h.store.read(h.run.id).effects[0]).toMatchObject({ status: 'failed', error: 'review-set-label.mjs refused: ' + reason() });
+    expect(h.afterLabel).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('R4 accepts banner noise before the final refusal JSON, thrown=%s', async throws => {
+    const h = fixture('label CLI banner\n{"ok":true}\n' + JSON.stringify({ error: reason(), refused: true }) + '\n', { throws });
+    const result = await applyPendingEffects(h.run, { sinks: h.sinks, store: h.store });
+    expect(result.error).toMatchObject({ notApplied: true,
+      message: `review-set-label.mjs refused${throws ? ' before any write' : ''}: ${reason()}` });
+    expect(result.run.effects[0].status).toBe('failed');
+    expect(h.afterLabel).not.toHaveBeenCalled();
+  });
+
+  // These reasons come from the existing decider so every C case also passes before the sink change.
+  const ambiguousObjects = [
+    ['post-comment shape', p => ({ error: p })],
+    ['false refusal', p => ({ error: p, refused: false })],
+    ['string refusal', p => ({ error: p, refused: 'true' })],
+    ['numeric refusal', p => ({ error: p, refused: 1 })],
+    ['suffix', p => ({ error: p + ' suffix', refused: true })],
+    ['prefix', p => ({ error: 'prefix ' + p, refused: true })],
+    ['different reason', () => ({ error: 'unrecognized refusal', refused: true })],
+    ['changes target', p => ({ error: p, refused: true }), 'changes'],
+    ['clear-human target', p => ({ error: p, refused: true }), 'clear-human'],
+  ];
+  const nonErrors = [['not JSON', 'not JSON'], ['null', 'null'], ['array', '[]'], ['string', '"CLI text"'], ['number', '42']];
+  it.each([...ambiguousObjects, ...nonErrors.map(([name, stdout]) => [name, () => stdout, 'accepted', true])])(
+    'C1a keeps thrown %s UNKNOWN and refuses replay', async (_name, parsed, to = 'accepted', raw = false) => {
+      const value = parsed(reason());
+      const h = fixture(raw ? value : JSON.stringify(value), { to });
+      const result = await applyPendingEffects(h.run, { sinks: h.sinks, store: h.store });
+      expect(result.error).toBeInstanceOf(Error);
+      expect(result.error.notApplied).not.toBe(true);
+      expect(result.error.message).toBe('review-set-label.mjs failed and its outcome is UNKNOWN: '
+        + (raw ? 'label CLI exited 1' : value.error));
+      expect(h.store.read(h.run.id).effects[0].status).toBe('pending');
+      await expect(applyPendingEffects(h.store.read(h.run.id), { sinks: h.sinks, store: h.store })).rejects.toThrow('outcome is UNKNOWN');
+      expect(h.runNode).toHaveBeenCalledTimes(1);
+      expect(h.afterLabel).not.toHaveBeenCalled();
+    });
+  it.each(ambiguousObjects)('C1b keeps successful %s with an error UNKNOWN', async (_name, parsed, to = 'accepted') => {
+    const value = parsed(reason());
+    const h = fixture(JSON.stringify(value), { throws: false, to });
+    const result = await applyPendingEffects(h.run, { sinks: h.sinks, store: h.store });
+    expect(result.error).toBeInstanceOf(Error);
+    expect(result.error.notApplied).not.toBe(true);
+    expect(result.error.message).toBe('review-set-label.mjs reported an error and its outcome is UNKNOWN: ' + value.error);
+    expect(h.store.read(h.run.id).effects[0].status).toBe('pending');
+    expect(h.afterLabel).not.toHaveBeenCalled();
+  });
+  it.each(nonErrors)('C1c preserves successful %s without an error as applied', async (_name, stdout) => {
+    const h = fixture(stdout, { throws: false });
+    const result = await applyPendingEffects(h.run, { sinks: h.sinks, store: h.store });
+    expect(result.error).toBeNull();
+    expect(h.store.read(h.run.id).effects[0].status).toBe('applied');
+    expect(h.afterLabel).toHaveBeenCalledTimes(1);
+  });
+
+  it('C2 never treats a historic text-only strand as provablyNotApplied', () => {
+    const h = fixture('');
+    expect(h.sinks[REVIEW_EFFECTS.LABEL].provablyNotApplied({
+      error: 'review-set-label.mjs failed and its outcome is UNKNOWN: ' + reason(),
+    })).toBe(false);
   });
 });
 
