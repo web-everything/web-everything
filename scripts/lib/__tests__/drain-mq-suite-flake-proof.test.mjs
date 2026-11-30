@@ -413,6 +413,119 @@ const reportNegatives = kind => [
     ['string test total', r => { r.numTotalTests = '15098'; }],
   ] : []),
 ];
+describe('strict suite-flake audit proof', () => {
+  const completeReport = kind => {
+    const failed = kind === 'mq';
+    const total = failed ? 2 : 51;
+    return {
+      success: !failed,
+      numTotalTestSuites: 2, numPassedTestSuites: failed ? 1 : 2,
+      numFailedTestSuites: failed ? 1 : 0, numPendingTestSuites: 0,
+      numTotalTests: total, numPassedTests: total, numFailedTests: 0,
+      numPendingTests: 0, numTodoTests: 0,
+      testResults: [
+        { name: evidence.file, status: failed ? 'failed' : 'passed', message: failed ? evidence.message : '',
+          assertionResults: failed ? [] : Array.from({ length: 49 }, () => ({ status: 'passed' })) },
+        { name: 'fixture/other.test.mjs', status: 'passed', message: '',
+          assertionResults: [{ status: 'passed' }, { status: 'skipped' }] },
+      ],
+    };
+  };
+  const proves = async (report, kind) => {
+    const proof = await pure();
+    return kind === 'mq' ? proof.fileLoadFailedOnly(report, evidence.file, evidence.message)
+      : proof.fileWholePassed(report, evidence.file);
+  };
+  const completeReplay = () => {
+    // Constructed report contents, not a claim that the trimmed #7698 captures are complete.
+    const f = setup();
+    f.reports[f.mqArtifact] = completeReport('mq');
+    f.reports[f.headArtifact] = completeReport('head');
+    f.reports[f.mainArtifact] = completeReport('head');
+    changeLog(f, log => log.replace('1 failed | 205 passed (206)', '1 failed | 1 passed (2)')
+      .replace('15091 passed | 7 skipped (15098)', '1 passed | 1 skipped (2)'));
+    return f;
+  };
+
+  it('retries with complete constructed reports bound to the captured run identities', () => {
+    const f = completeReplay();
+    expect(f.guard().hold).toBe(false);
+    expect(f.lines.join('\n')).toMatch(/failed_checks flake retry 1\/1/);
+    expect(f.calls.filter(c => c.at(-1)?.endsWith('/zip'))).toHaveLength(3);
+    expect(f.unrecorded).toEqual([]);
+  });
+
+  it('holds for a trimmed head after reading a complete MQ report', () => {
+    const f = completeReplay();
+    f.reports[f.headArtifact].testResults = [entry(f, 'head')];
+    held(f);
+    expect(f.calls.filter(c => c.at(-1)?.endsWith('/zip'))).toHaveLength(2);
+  });
+
+  for (const kind of ['mq', 'head']) {
+    it(`accepts complete ${kind} assertion counts using Vitest's skipped-test accounting`, async () => {
+      expect(await proves(completeReport(kind), kind)).toBe(true);
+    });
+
+    it.each([
+      ['a removed file', report => { report.testResults.pop(); }],
+      ['removed assertions', report => { report.testResults[1].assertionResults.pop(); }],
+      ['internally consistent but overstated totals', report => { report.numTotalTests++; report.numPassedTests++; }],
+    ])(`refuses ${kind} assertion-count mismatch from %s`, async (_name, mutate) => {
+      const report = completeReport(kind);
+      mutate(report);
+      expect(await proves(report, kind)).toBe(false);
+    });
+
+    it.each(['pending', 'todo'])(`refuses ${kind} assertion status %s concealed by zero aggregates`, async status => {
+      const report = completeReport(kind);
+      report.testResults[1].assertionResults[0].status = status;
+      expect(await proves(report, kind)).toBe(false);
+    });
+  }
+
+  it.each(['skipped', 'pending', 'todo'])('refuses a target %s assertion even with matching test totals', async status => {
+    const report = completeReport('head');
+    report.testResults[0].assertionResults.push({ status });
+    report.numTotalTests++;
+    report.numPassedTests++;
+    expect(await proves(report, 'head')).toBe(false);
+  });
+
+  it('refuses the auditor\'s 15098-pending report with zero passed tests and suites', async () => {
+    const f = setup();
+    const report = f.reports[f.headArtifact];
+    report.numPassedTests = 0;
+    report.numPendingTests = 15098;
+    report.numPassedTestSuites = 0;
+    report.numPendingTestSuites = report.numTotalTestSuites;
+    expect((await pure()).fileWholePassed(report, f.file)).toBe(false);
+    held(f);
+  });
+
+  it('refuses the auditor\'s trimmed head report whose entries do not account for its totals', async () => {
+    const f = setup();
+    const report = f.reports[f.headArtifact];
+    report.testResults = [entry(f, 'head')];
+    expect((await pure()).fileWholePassed(report, f.file)).toBe(false);
+    held(f);
+  });
+
+  it('refuses the auditor\'s single passed assertion instead of all 49 expected target tests', async () => {
+    const f = setup();
+    entry(f, 'head').assertionResults = entry(f, 'head').assertionResults.slice(0, 1);
+    expect((await pure()).fileWholePassed(f.reports[f.headArtifact], f.file)).toBe(false);
+    held(f);
+  });
+
+  it('refuses the auditor\'s contradictory 49 tests target progress line', async () => {
+    const f = setup();
+    changeLog(f, log => log.replace('(0 test)', '(49 tests)'));
+    expect((await pure()).suiteLogShape(f.logs[f.job])).toBeNull();
+    held(f);
+  });
+});
+
 for (const kind of ['mq', 'head', 'main']) {
   it.each(reportNegatives(kind))(`refuses ${kind} whole-report inconsistency: %s`, async (_name, mutate) => {
     const f = setup(); const report = f.reports[f[kind + 'Artifact']]; mutate(report);
