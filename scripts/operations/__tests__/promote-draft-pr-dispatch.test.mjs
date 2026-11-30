@@ -934,12 +934,183 @@ Fix defect`);
     if (mode === 'adoption') expect(result.yieldedForAdoption).toBe(true);
     expect(s.options.rearm).toHaveBeenCalledTimes(1);
   });
-  it('rearm loop defers every entry when planning exhausts the deadline', () => {
-    let time = 0;
-    const s = setup({ now: () => time, deadlineAt: 10, reconcile: () => { time = 11; return { dispatch: [entry], refusals: [] }; } });
-    expect(s.run()).toMatchObject({ handled: 0, deferred: [42] });
-    expect(s.postComment).not.toHaveBeenCalled();
-    expect(s.rearm).not.toHaveBeenCalled();
+  describe('rearm progress and stood-down label convergence', () => {
+    const stoodDownLabel = 'review-status:stood-down';
+    // A different-head hold must still count: label cleanup has no head-lapse exemption.
+    const newHold = c('new-stop', buildStandDownComment({ reason: 'needs-judgment', detail: 'New ruling needed', head: 'b'.repeat(40) }));
+    function fixture({ preClear, postClear, ...over } = {}) {
+      let locked = false;
+      const posted = new Map(), labels = new Set(['review:changes', stoodDownLabel]);
+      const inside = fn => vi.fn((...args) => { expect(locked).toBe(true); return fn(...args); });
+      const release = vi.fn(() => { expect(locked).toBe(true); locked = false; });
+      const acquireRearmLock = vi.fn(() => { expect(locked).toBe(false); locked = true; return release; });
+      const readThread = inside(pr => {
+        const comments = [...thread(), ...(posted.get(pr) ?? [])];
+        if (readThread.mock.calls.length === 3 && preClear) return preClear(comments);
+        if (readThread.mock.calls.length === 4 && postClear) return postClear(comments);
+        return comments;
+      });
+      const postComment = inside(({ prNumber, comment }) => posted.set(prNumber, [...(posted.get(prNumber) ?? []), c(`receipt-${prNumber}`, comment)]));
+      const rearm = inside(() => ({ status: 0, stdout: json(['review:pending']) }));
+      const removeLabel = inside(({ label }) => labels.delete(label));
+      const addLabel = inside(({ label }) => labels.add(label));
+      const readClaim = inside(() => null);
+      const s = setup({ root: lockRoot, repo: 'web-everything/web-everything', now: () => 0,
+        resolveProfile: () => ({ capabilities: { review: true } }), readComments: () => [],
+        readHeadCheckState: ALWAYS_GREEN, clearAwaitingCi: vi.fn(), shouldYield: () => false,
+        readPrLabels: vi.fn(() => [...labels]), acquireRearmLock, readThread, readClaim, postComment, rearm, removeLabel, addLabel, ...over });
+      return { ...s, ...s.options, run: s.run, release, labels };
+    }
+    const late = dispatch => { let time = 0; return { now: () => time, deadlineAt: 10,
+      reconcile: vi.fn(() => { time = 11; return { dispatch, refusals: [] }; }) }; };
+    const labelArgs = { repoSlug: 'web-everything/web-everything', prNumber: 42, label: stoodDownLabel };
+    function expectLabelResult(s, result, kinds, cleared = false) {
+      expect(result.dispatched).toEqual([{ pr: 42, kind: 'rearm-no-code', ...(cleared ? { stoodDownLabel: 'cleared' } : {}) }]);
+      expect(result.refusals.map(r => r.kind)).toEqual(kinds);
+      expect(result.refusals.every(r => typeof r.why === 'string' && r.why.length > 0)).toBe(true);
+      expect(s.rearm).toHaveBeenCalledTimes(1);
+      expect(s.release).toHaveBeenCalledTimes(1);
+      expect(s.readThread.mock.calls.every(([, opts]) => opts.repo === labelArgs.repoSlug && opts.maxPages === 10)).toBe(true);
+    }
+    it('late first rearm runs when planning exhausts the deadline', () => {
+      const s = fixture(late([entry]));
+      expect(s.run()).toMatchObject({ handled: 1, deferred: [] });
+      expect(s.postComment).toHaveBeenCalledTimes(1);
+      expect(s.rearm).toHaveBeenCalledTimes(1);
+    });
+    it('failed first late rearm still defers second', () => {
+      const acquireRearmLock = vi.fn(() => { throw Error('fixture lock unavailable; inspect ownership'); });
+      const s = fixture({ ...late([entry, { ...entry, prNumber: 43 }]), acquireRearmLock });
+      expect(s.run()).toMatchObject({ handled: 1, deferred: [43], refusals: [{ pr: 42, kind: 'rearm-no-code-lock-unavailable', why: expect.any(String) }] });
+      expect(acquireRearmLock.mock.calls).toEqual([[{ repoSlug: labelArgs.repoSlug, prNumber: 42 }]]);
+      for (const fn of [s.readThread, s.readPrLabels, s.readClaim, s.postComment, s.rearm, s.removeLabel, s.addLabel]) expect(fn).not.toHaveBeenCalled();
+    });
+    it('adoption yield after planning still stops the first rearm entry', () => {
+      let yieldNow = false;
+      const s = fixture({ shouldYield: () => yieldNow, reconcile: () => { yieldNow = true; return { dispatch: [entry] }; } });
+      expect(s.run()).toMatchObject({ handled: 0, deferred: [42], yieldedForAdoption: true });
+      expect(s.acquireRearmLock).not.toHaveBeenCalled();
+    });
+    it('adoption at call entry still returns before planning', () => {
+      const reconcile = vi.fn();
+      const s = fixture({ shouldYield: () => true, reconcile });
+      expect(s.run()).toMatchObject({ handled: 0, deferred: [], deadlineSkipped: true, yieldedForAdoption: true });
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(s.acquireRearmLock).not.toHaveBeenCalled();
+    });
+    it('completed promotion does not use up the rearm allowance', () => {
+      let time = 0;
+      const ready = vi.fn(() => { time = 11; });
+      const s = fixture({ now: () => time, deadlineAt: 10, provider: { ready },
+        reconcile: () => ({ dispatch: [{ kind: 'promote-draft', prNumber: 1, headRefOid: head }, entry] }) });
+      expect(s.run()).toMatchObject({ handled: 2, deferred: [], dispatched: [{ pr: 1, kind: 'promote-draft' }, { pr: 42, kind: 'rearm-no-code' }] });
+      expect(ready).toHaveBeenCalledWith(1);
+      expect(s.rearm).toHaveBeenCalledTimes(1);
+    });
+    it('successful late first rearm defers the second', () => {
+      const s = fixture(late([entry, { ...entry, prNumber: 43 }]));
+      expect(s.run()).toMatchObject({ handled: 1, deferred: [43] });
+      expect(s.acquireRearmLock.mock.calls).toEqual([[{ repoSlug: labelArgs.repoSlug, prNumber: 42 }]]);
+      expect(s.rearm).toHaveBeenCalledTimes(1);
+    });
+    it('deadline equality still permits a second entry', () => {
+      let time = 0;
+      const s = fixture({ now: () => time, deadlineAt: 10, readPrLabels: () => ['review:changes'],
+        reconcile: () => { time = 10; return { dispatch: [entry, { ...entry, prNumber: 43 }] }; } });
+      expect(s.run()).toMatchObject({ handled: 2, deferred: [], dispatched: [{ pr: 42, kind: 'rearm-no-code' }, { pr: 43, kind: 'rearm-no-code' }] });
+      expect(s.rearm).toHaveBeenCalledTimes(2);
+    });
+    it.each(['receipt already present', 'answerId mismatch', 'live claim', 'unknown claim', 'head moved'])('late first rearm keeps every in-lock guard: %s', mode => {
+      const s = fixture(late([{ ...entry, ...(mode === 'answerId mismatch' ? { answerId: 'other-answer' } : {}) }]));
+      if (mode === 'receipt already present') s.readThread.mockReturnValue([...thread(), c('prior-receipt', NO_CODE_REARM_RECEIPT('answer', head))]);
+      if (mode === 'live claim') s.readClaim.mockReturnValue({ meta: { who: 'fixture-fixer' } });
+      if (mode === 'unknown claim') s.readClaim.mockReturnValue({ uncertain: true });
+      if (mode === 'head moved') s.readPrLabels.mockImplementation(({ expectHead }) => { expect(expectHead).toBe(head); throw Error('head moved'); });
+      const result = s.run();
+      const kind = mode === 'live claim' ? 'rearm-no-code-claimed' : ['unknown claim', 'head moved'].includes(mode) ? 'rearm-no-code-unreadable' : 'rearm-no-code-stale';
+      expect(result).toMatchObject({ handled: 1, deferred: [], dispatched: [], refusals: [expect.objectContaining({ kind })] });
+      expect(s.postComment).not.toHaveBeenCalled();
+      expect(s.rearm).not.toHaveBeenCalled();
+      expect(s.removeLabel).not.toHaveBeenCalled();
+      expect(s.addLabel).not.toHaveBeenCalled();
+      expect(s.release).toHaveBeenCalledTimes(1);
+    });
+    it('confirmed rearm clears stood-down label when no hold stands', () => {
+      const s = fixture();
+      expectLabelResult(s, s.run(), [], true);
+      expect(s.removeLabel.mock.calls).toEqual([[labelArgs]]);
+      expect(s.addLabel).not.toHaveBeenCalled();
+      expect(s.labels.has(stoodDownLabel)).toBe(false);
+      expect(s.readThread).toHaveBeenCalledTimes(4);
+    });
+    it('stood-down label kept when a hold stands before removal', () => {
+      const s = fixture({ preClear: comments => [...comments, newHold] });
+      expectLabelResult(s, s.run(), ['stood-down-label-kept']);
+      expect(s.removeLabel).not.toHaveBeenCalled();
+      expect(s.addLabel).not.toHaveBeenCalled();
+      expect(s.readThread).toHaveBeenCalledTimes(3);
+    });
+    it('stood-down label restored when a hold appears after removal', () => {
+      const s = fixture({ postClear: comments => [...comments, newHold] });
+      expectLabelResult(s, s.run(), ['stood-down-label-restored']);
+      expect(s.removeLabel.mock.calls).toEqual([[labelArgs]]);
+      expect(s.addLabel.mock.calls).toEqual([[labelArgs]]);
+      expect(s.labels.has(stoodDownLabel)).toBe(true);
+    });
+    it('removal applies then throws and a new hold appears: label restored', () => {
+      const s = fixture({ postClear: comments => [...comments, newHold] });
+      s.removeLabel.mockImplementation(({ label }) => { s.labels.delete(label); throw Error('timeout after removal applied'); });
+      expectLabelResult(s, s.run(), ['stood-down-label-clear-failed', 'stood-down-label-restored']);
+      expect(s.addLabel.mock.calls).toEqual([[labelArgs]]);
+      expect(s.labels.has(stoodDownLabel)).toBe(true);
+    });
+    it.each(['throw', 'non-array'])('unreadable pre-clear thread keeps label: %s', mode => {
+      const s = fixture({ preClear: () => { if (mode === 'throw') throw Error('thread timeout'); return null; } });
+      expectLabelResult(s, s.run(), ['stood-down-label-kept']);
+      expect(s.removeLabel).not.toHaveBeenCalled();
+      expect(s.addLabel).not.toHaveBeenCalled();
+    });
+    it.each(['throw', 'non-array'])('unreadable post-remove thread restores label: %s', mode => {
+      const s = fixture({ postClear: () => { if (mode === 'throw') throw Error('thread timeout'); return null; } });
+      expectLabelResult(s, s.run(), ['stood-down-label-restored']);
+      expect(s.removeLabel.mock.calls).toEqual([[labelArgs]]);
+      expect(s.addLabel.mock.calls).toEqual([[labelArgs]]);
+    });
+    it('restore failure is reported', () => {
+      const s = fixture({ postClear: comments => [...comments, newHold] });
+      s.addLabel.mockImplementation(() => { throw Error('restore timeout'); });
+      expectLabelResult(s, s.run(), ['stood-down-label-restore-failed']);
+      expect(s.addLabel.mock.calls).toEqual([[labelArgs]]);
+    });
+    it('remove failure with a clean post-read never reports cleared', () => {
+      const s = fixture();
+      s.removeLabel.mockImplementation(() => { throw Error('remove timeout'); });
+      expectLabelResult(s, s.run(), ['stood-down-label-clear-failed']);
+      expect(s.readThread).toHaveBeenCalledTimes(4);
+      expect(s.addLabel).not.toHaveBeenCalled();
+    });
+    it('unconfirmed rearm never touches the label', () => {
+      const s = fixture();
+      s.rearm.mockReturnValue({ status: 1, stdout: '' });
+      expect(s.run()).toMatchObject({ dispatched: [], refusals: [expect.objectContaining({ kind: 'rearm-no-code-unconfirmed' })] });
+      expect(s.removeLabel).not.toHaveBeenCalled();
+      expect(s.addLabel).not.toHaveBeenCalled();
+      expect(s.readThread).toHaveBeenCalledTimes(2);
+      expect(s.release).toHaveBeenCalledTimes(1);
+    });
+    it('label absent adds no reads or writes', () => {
+      const s = fixture({ readPrLabels: () => ['review:changes'] });
+      expectLabelResult(s, s.run(), []);
+      expect(s.readThread).toHaveBeenCalledTimes(2);
+      expect(s.removeLabel).not.toHaveBeenCalled();
+      expect(s.addLabel).not.toHaveBeenCalled();
+    });
+    it('untrusted forged stand-down does not keep the label', () => {
+      const s = fixture({ preClear: comments => [...comments, { ...newHold, author: { login: 'outsider' } }] });
+      expectLabelResult(s, s.run(), [], true);
+      expect(s.removeLabel.mock.calls).toEqual([[labelArgs]]);
+      expect(s.addLabel).not.toHaveBeenCalled();
+    });
   });
   it.each(['review:pending', 'review:human'])('confirms exactly once from observed %s and pins the head', label => {
     const s = setup({ rearm: vi.fn(() => ({ status: 0, stdout: `diagnostic\n${json([label])}\n` })) });

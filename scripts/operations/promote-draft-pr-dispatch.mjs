@@ -75,14 +75,14 @@ import { createDraftPromoteProvider } from '../lib/draft-promote-provider.mjs';
 import { runReconcilePass } from '../conveyor/reconcile-pass.mjs';
 import { WITHDRAWN_LABEL, isOperatorParked, validatePrLabels } from '../conveyor/draft-promotion-rule.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
-import { reviewHoldOnlyRed } from '../conveyor/reconcile-core.mjs';
+import { countUnresolvedStandDowns, reviewHoldOnlyRed } from '../conveyor/reconcile-core.mjs';
 import { readPrsFromFile } from '../conveyor/open-pr-fetch.mjs';
 import { runGhSync } from '../lib/gh-throttle.mjs';
 import { checksArgv, parseJsonLines } from './pr-status-io.mjs';
 import { reduceCheckState } from './pr-status.mjs';
 import { getRequiredStatusChecks } from '../lib/required-status-checks.mjs';
 import { applyReviewStatus } from '../conveyor/review-status-tag.mjs';
-import { readLiveDrainClaim } from '../conveyor/fix-procedure.mjs';
+import { readLiveDrainClaim, STOOD_DOWN_LABEL } from '../conveyor/fix-procedure.mjs';
 import { CLOSE_SUPERSEDED_MARKER, noCodeRearmPlan, NO_CODE_REARM_RECEIPT, parseNoCodeRearmReceipt } from '../conveyor/stand-down-answer-core.mjs';
 import { isGithubStacked, stackReviewWhileBaseOpen } from '../lib/stack-review-while-open.mjs';
 
@@ -505,12 +505,15 @@ export function runReconcilePromoteDraftDispatch({
   }
   // Finish each entry atomically; defer the remaining entries when the tick must yield.
   const rearmEntries = (reconciled.dispatch ?? []).filter(e => e.kind === 'rearm-no-code');
+  let rearmStarted = 0;
   for (const [index, entry] of rearmEntries.entries()) {
     yieldedForAdoption ||= safeAdoptYield(shouldYield);
-    if (yieldedForAdoption || (deadlineAt != null && now() > deadlineAt)) {
+    if (yieldedForAdoption || (deadlineAt != null && now() > deadlineAt && rearmStarted > 0)) {
       deferred.push(...rearmEntries.slice(index).map(row => row.prNumber));
       break;
     }
+    // Planning can exhaust the phase budget. Even a failed first attempt consumes this half's allowance.
+    rearmStarted += 1;
     handled += 1;
     const prNumber = entry.prNumber;
     let release;
@@ -563,6 +566,7 @@ export function runReconcilePromoteDraftDispatch({
         continue;
       }
       let child, observed;
+      const rearmed = { pr: prNumber, kind: 'rearm-no-code' };
       try {
         child = rearm({ repoSlug, prNumber, expectHead: entry.expectHead, answerId: plan.answerId });
         observed = JSON.parse(String(child?.stdout ?? '').trim().split('\n').at(-1));
@@ -572,9 +576,43 @@ export function runReconcilePromoteDraftDispatch({
           || !observed.labels.some(l => ['review:pending', 'review:human'].includes(l))) {
           throw Error(observed?.reason ?? observed?.error ?? `writer did not positively observe rearm (exit ${child.status})`);
         }
-        dispatched.push({ pr: prNumber, kind: 'rearm-no-code' });
+        dispatched.push(rearmed);
       } catch (e) {
         refusals.push({ pr: prNumber, kind: 'rearm-no-code-unconfirmed', why: String(e?.message ?? e).split('\n')[0] });
+        continue;
+      }
+      // The comment holds the gate; this display-label cleanup cannot undo a confirmed rearm.
+      if (labels.includes(STOOD_DOWN_LABEL)) {
+        try {
+          const thread = readThread(prNumber, { repo: repoSlug, maxPages: 10 });
+          if (!Array.isArray(thread)) throw Error('pre-clear thread unreadable');
+          if (countUnresolvedStandDowns(thread) !== 0) throw Error('an unresolved stand-down still holds the PR');
+        } catch (e) {
+          refusals.push({ pr: prNumber, kind: 'stood-down-label-kept', why: `${String(e?.message ?? e).split('\n')[0]}; operator must inspect the thread before clearing the label` });
+          continue;
+        }
+        let removed = false;
+        try {
+          removeLabel({ repoSlug, prNumber, label: STOOD_DOWN_LABEL });
+          removed = true;
+        } catch (e) {
+          refusals.push({ pr: prNumber, kind: 'stood-down-label-clear-failed', why: `${String(e?.message ?? e).split('\n')[0]}; removal may have applied, checking the thread before any restore` });
+        }
+        // A failed removal can still have applied. A new hold or unknown thread requires a restore.
+        try {
+          const thread = readThread(prNumber, { repo: repoSlug, maxPages: 10 });
+          if (!Array.isArray(thread)) throw Error('post-remove thread unreadable');
+          if (countUnresolvedStandDowns(thread) !== 0) throw Error('an unresolved stand-down appeared during label removal');
+          if (removed) rearmed.stoodDownLabel = 'cleared';
+        } catch (e) {
+          const why = String(e?.message ?? e).split('\n')[0];
+          try {
+            addLabel({ repoSlug, prNumber, label: STOOD_DOWN_LABEL });
+            refusals.push({ pr: prNumber, kind: 'stood-down-label-restored', why: `${why}; label restored, operator must inspect the thread` });
+          } catch (restoreError) {
+            refusals.push({ pr: prNumber, kind: 'stood-down-label-restore-failed', why: `${why}; ${String(restoreError?.message ?? restoreError).split('\n')[0]}; operator must restore ${STOOD_DOWN_LABEL} and inspect the thread` });
+          }
+        }
       }
     } finally {
       try { release(); } catch (e) {
