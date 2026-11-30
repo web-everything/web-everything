@@ -6939,3 +6939,23 @@ outcome other than `no-change`, `no-change-unproven` or `failed`, yields `unknow
 has no `learningCause`; a headless run still writes no row. The existing row's `outcome`, `reason` and
 `infra` remain unchanged. Durability stays with the existing append: a write failure is reported to
 stderr and never delays claim release; there is no additional write, retry or recovery mechanism.
+
+### CI-heal brief evidence: HOLD rows, unread logs, fence-safe bound
+
+The CI-heal brief keeps gate HOLD rows as diagnostics, labels each unread job log as incomplete
+evidence with a fixed reason code and never infers a cause from it, shows the PR head at launch,
+and stays within its bound by dropping whole job sections, never part of a fence.
+
+Only the case-sensitive word `HOLD` is a diagnostic; retained unfiltered rows remain context,
+not proof of a failing test. An unread log carries the reader's lowercase hyphenated reason
+code (1–40 characters), `log-read-failed` for an invalid or absent reason, or `log-read-threw`
+for a thrown read. Reader detail and stderr stay out of the brief. A successful empty log
+keeps its empty fence. The launch head is a 40-digit hexadecimal SHA or `unknown`; it does
+not attest that the checks belong to that head.
+
+At the 16,000-character context bound, replace whole job sections from last rendered to first
+with a named `omitted (context budget)` line. If non-job text still exceeds the bound after
+every job is omitted, apply the existing truncation suffix with no job fence left to split.
+Unread and omitted logs require inspection of the linked full job log; neither supplies a
+failure cause. Live before/after evidence and a post-load daemon brief remain a separate
+handoff-owned graduation step.

@@ -9,7 +9,7 @@ export function extractFailedTests(log, max = 12, { includeErrors = false, maxBy
     if (out.length >= max || bytes >= maxBytes) break;
     const line = raw.replace(/^.*?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').trim();
     if (!/^(FAIL|❯ .*\.test\.|×|✗|✕)\s/.test(line)
-      && !(includeErrors && /AssertionError|Error:|##\[error\]/.test(line))) continue;
+      && !(includeErrors && /AssertionError|Error:|##\[error\]|(^|[^A-Za-z])HOLD([^A-Za-z]|$)/.test(line))) continue;
     // Preserve the extractor's per-line cap without splitting a surrogate pair.
     const clipped = line.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
     if (seen.has(clipped)) continue;
