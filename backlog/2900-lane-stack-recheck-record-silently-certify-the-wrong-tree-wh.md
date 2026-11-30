@@ -31,7 +31,7 @@ Working #2880 in `lane-1`, the seams were run from the primary checkout:
 
 ```
 $ node scripts/lane-stack.mjs recheck --plan=<f> --id=2880 --base=origin/main \
-    --lane=/Users/…/.lanes/web-everything/lane-1
+    --lane=/Users/user/.lanes/web-everything/lane-1
 lane-stack ✓ #2880 clean — push
 ```
 

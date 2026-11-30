@@ -56,6 +56,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
       'scripts/operations/review-loop-cli.mjs', 'scripts/conveyor/run-scorecard-store.mjs'],
   },
   {
+    test: 'scripts/__tests__/lane-pool-renew.test.mjs',
+    scope: 'full',
+    why: 'fixed-source mutex assertions inspect lane-pool marker mutations; real CLI renewal and recovery races exercise the shared implementation',
+    matches: (f) => f === 'scripts/lane-pool.mjs',
+    inputs: ['scripts/__tests__/lane-pool-renew.test.mjs', 'scripts/lib/lane-lease.mjs', 'scripts/lib/lane-lease-io.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
     scope: 'full',
     why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',

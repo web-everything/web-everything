@@ -39,7 +39,7 @@ The concern decomposes into two coupled axes the survey surfaced: **(1) substrat
 > substrate carrying every later phase (functions → KV → Access) with no re-platform" is *better* served by
 > Workers (the platform Pages is folding into); Fork 2's "edge function that owns the `code === SECRET`
 > seam" is exactly the Worker. Only Cloudflare's product label changed under us. Live+gated at
-> `web-everything.nicgilbert.workers.dev`. (`codifiedIn: one-off`, so no `we:docs/agent/platform-decisions.md` edit needed.)
+> `example.workers.dev`. (`codifiedIn: one-off`, so no `we:docs/agent/platform-decisions.md` edit needed.)
 
 **Scope of the phase-1 gate (clarified at ratification):** Fork 2 ships a **single shared code**,
 not per-person access control. It keeps anonymous/casual traffic out — it cannot identify *who* is
