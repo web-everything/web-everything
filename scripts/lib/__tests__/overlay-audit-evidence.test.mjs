@@ -367,7 +367,7 @@ for (const layer of ['tool', 'platform']) {
     ['no sha', [{ ...waiver, sha: undefined }]],
     ['padded sha', [{ ...waiver, sha: `${sha} ` }]],
     ['padded ref', [{ ...waiver, ref: `${ref} ` }]],
-    ['invisible character in ref', [{ ...waiver, ref: `${ref}​` }]],
+    ['invisible character in ref', [{ ...waiver, ref: ref + String.fromCodePoint(0x200b) }]],
     ['padded ruling', [{ ...waiver, ruling: `${waiver.ruling} ` }]],
     ['no ruling', [{ ...waiver, ruling: undefined }]],
   ]) {
