@@ -4,6 +4,7 @@ import micromatch from 'micromatch';
 import { cascadePolicy } from '../lib/policy-cascade.mjs';
 import { readSettings } from '../lib/settings-files.mjs';
 import { parseScopeEntry } from '../readiness/overlap-chain.mjs';
+import { sendBackReason } from '../lib/drain-queue-safety.mjs';
 
 export const FIX_OVERLAP_PROSE_GLOBS = Object.freeze(['backlog/**/*.md', 'docs/**/*.md']);
 
@@ -65,9 +66,14 @@ export function resolveOperatorPriorityPrs({ env = process.env, readTool = readS
   return { prs: new Set(resolved.value.priority.map(prNumber)), source: resolved.sources.priority };
 }
 
+/** With waitForLandingHolder enabled, a main (or unrecorded-base) holder is landing when
+ * configured in-merge-queue membership matches, or a configured label matches without a
+ * drain sendBackReason of "state is …". Only landing holders serialize confirmed conflicts
+ * past the aging bound; removal of ready-to-merge alone does not exclude a holder. */
 const matchedHolderStates = (state, holderStates) => typeof state.baseRefName === 'string' && state.baseRefName !== 'main' ? [] : (holderStates ?? []).filter(s =>
   (s === 'in-merge-queue' && state.inMergeQueue === true)
-  || (state.labels ?? []).some(label => (typeof label === 'string' ? label : label?.name) === s));
+  || (!sendBackReason(state.labels ?? [])?.startsWith('state is ')
+    && (state.labels ?? []).some(label => (typeof label === 'string' ? label : label?.name) === s)));
 
 /** PURE: only a holder near landing can use a real conflict to serialize fixers. */
 export function landingHolderDecision({ state, setting }) {
@@ -76,6 +82,12 @@ export function landingHolderDecision({ state, setting }) {
   const matched = matchedHolderStates(state, setting.holderStates);
   if (matched.length) return { hold: true, landing: true,
     why: `trial merge conflicts; holder is landing (${matched.join(', ')}) — waiting until it merges` };
+  const stuck = sendBackReason(state.labels ?? [])?.match(/^state is (.+)$/)?.[1];
+  if (stuck && !(typeof state.baseRefName === 'string' && state.baseRefName !== 'main')
+    && (setting.holderStates ?? []).some(s => (state.labels ?? []).some(label => (typeof label === 'string' ? label : label?.name) === s))) {
+    return { hold: false, stuck,
+      why: `trial merge conflicts; holder carries ${stuck}, which the drain will not land — dispatching in parallel, land-time conflict handling resolves it` };
+  }
   return { hold: false, why: 'trial merge conflicts; holder not near landing — dispatching in parallel, land-time conflict handling resolves it' };
 }
 

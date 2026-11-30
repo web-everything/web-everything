@@ -270,6 +270,32 @@ describe('holder state reader', () => {
     expect(policyApi.landingHolderDecision({ state: reader.stateFor(1), setting })).toMatchObject({ hold: false });
     expect(reader.landingPrs(setting.holderStates)).toEqual([]);
   });
+  it.each(['red-team:blocked', 'review:changes', 'review:human', 'review:pending'])('a review:accepted holder the drain will not land is not landing (%s)', stuck => {
+    const reader = policyApi.createHolderStateReader({ repo: 'owner/project', exec: () => page([
+      node(90, ['review:accepted', stuck]),
+    ]) });
+    const setting = policy().value.waitForLandingHolder;
+    expect({
+      decision: policyApi.landingHolderDecision({ state: reader.stateFor(90), setting }),
+      landingPrs: reader.landingPrs(setting.holderStates),
+    }).toMatchObject({
+      decision: { hold: false, stuck, why: expect.stringContaining(`holder carries ${stuck}, which the drain will not land`) },
+      landingPrs: [],
+    });
+  });
+  it('queued blocked holder: landing only when in-merge-queue is configured', () => {
+    const reader = policyApi.createHolderStateReader({ repo: 'owner/project', exec: () => page([
+      node(90, ['review:accepted', 'red-team:blocked'], true),
+    ]) });
+    const setting = policy().value.waitForLandingHolder;
+    expect(policyApi.landingHolderDecision({ state: reader.stateFor(90), setting })).toMatchObject({ hold: true, landing: true });
+    expect(reader.landingPrs(setting.holderStates)).toEqual([90]);
+    const labelOnly = { ...setting, holderStates: ['review:accepted'] };
+    expect({
+      decision: policyApi.landingHolderDecision({ state: reader.stateFor(90), setting: labelOnly }),
+      landingPrs: reader.landingPrs(labelOnly.holderStates),
+    }).toMatchObject({ decision: { hold: false, stuck: 'red-team:blocked' }, landingPrs: [] });
+  });
   it('fails closed and caches subprocess or malformed response failures', () => {
     for (const exec of [() => { throw Error('offline'); }, () => '{}']) {
       const reader = policyApi.createHolderStateReader({ repo: 'owner/project', exec });
