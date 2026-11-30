@@ -14,7 +14,9 @@ An environment `warn` alone is insufficient. Injected registration/admission fun
 
 `overlay-audit-evidence.test.mjs` covers malformed records, unusable negative vetoes, platform read
 errors, waiver time bounds and withdrawal damage. A malformed ledger needs repair before a re-audit
-can admit it. Inventory loads each clone's audit ledger relative to that clone, retains global waiver
+can admit it. Tool or platform waiver settings that are unreadable or the wrong shape grant no
+waiver at any layer; only an absent setting falls back. A malformed platform entry still shadows the
+matching lower-priority waiver. Inventory loads each clone's audit ledger relative to that clone, retains global waiver
 stores, and requires evidence for both branch tip and approved edge SHA. These paths are covered by
 `daemon-overlay-audit-check.test.mjs`; admission and tightening by `daemon-overlay-audit-gate.test.mjs`.
 `prototype-load.test.mjs` verifies that code 3 and its reason survive both check and registration.

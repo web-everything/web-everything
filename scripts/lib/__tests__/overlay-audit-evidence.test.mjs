@@ -303,3 +303,55 @@ test('waiver times are bounded by injectable now before evaluation and revocatio
   }
   assert.equal(auditEvidenceFor(sha, { auditRecords: [weak], waivers: [{ ...waiver, at: '2026-11-12T00:05:00Z' }], ref, covers, now }).ok, true);
 });
+
+// A settings layer that reads and parses but cannot be understood is as damaged as an unreadable one:
+// it may hide the entry that shadows a lower-priority waiver.
+const loadLayers = ({ toolDoc = {}, prefs = {} }) => {
+  const now = Date.parse('2026-11-12T00:00:00Z');
+  const weak = { ...valid, head: sha, base, verdict: 'WEAKENED', findings: waiver.findings };
+  const evidence = loadAuditEvidence({ env: { HOME: '/fixture', WE_PLATFORM_PREFERENCES_FILE: '/fixture/prefs.json' }, now,
+    fs: { readFileSync(path) {
+      if (String(path).endsWith('/scripts/settings/prototype-load.json')) return JSON.stringify(toolDoc);
+      if (path === '/fixture/prefs.json') return JSON.stringify(prefs);
+      if (String(path).endsWith('/audits.jsonl')) return JSON.stringify(weak) + '\n';
+      if (String(path).endsWith('/ruled-weakened.jsonl')) return JSON.stringify(waiver) + '\n';
+      throw Object.assign(Error('missing'), { code: 'ENOENT' });
+    } } });
+  return { evidence, result: auditEvidenceFor(sha, { ...evidence, ref, covers, now }) };
+};
+
+test('control: absent or empty settings layers leave the store waiver usable', () => {
+  for (const layers of [{}, { toolDoc: { ruledWeakened: null } }, { toolDoc: { ruledWeakened: [] } },
+    { prefs: { prototypeLoad: { ruledWeakened: [] } } }, { prefs: { prototypeLoad: {} } }]) {
+    assert.equal(loadLayers(layers).result.kind, 'waiver', JSON.stringify(layers));
+  }
+});
+
+for (const [name, layers] of [
+  ['tool root null', { toolDoc: null }],
+  ['tool root array', { toolDoc: [] }],
+  ['tool root string', { toolDoc: 'x' }],
+  ['tool ruledWeakened object', { toolDoc: { ruledWeakened: { ...waiver, findings: ['different'] } } }],
+  ['tool ruledWeakened string', { toolDoc: { ruledWeakened: 'x' } }],
+  ['platform ruledWeakened object', { prefs: { prototypeLoad: { ruledWeakened: { ...waiver, findings: ['different'] } } } }],
+  ['platform prototypeLoad string', { prefs: { prototypeLoad: 'x' } }],
+  ['platform prototypeLoad array', { prefs: { prototypeLoad: [] } }],
+]) {
+  test(`wrong-shaped settings cannot unlock a lower-priority waiver: ${name}`, () => {
+    const { evidence, result } = loadLayers(layers);
+    assert.equal(result.ok, false);
+    assert.equal(result.kind, 'damaged');
+    assert.equal(evidence.waiverError, true);
+    assert.deepEqual(evidence.waivers, []);
+  });
+}
+
+for (const [name, patch] of [
+  ['empty findings', { findings: [] }],
+  ['no findings', { findings: undefined }],
+]) {
+  test(`a malformed platform entry still shadows the matching store waiver: ${name}`, () => {
+    const { result } = loadLayers({ prefs: { prototypeLoad: { ruledWeakened: [{ ...waiver, ...patch }] } } });
+    assert.equal(result.ok, false);
+  });
+}

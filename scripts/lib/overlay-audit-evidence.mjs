@@ -86,6 +86,15 @@ export function auditEvidenceFor(sha, { auditRecords = [], waivers = [], auditEr
   return verdict.reason === 'weakened' ? weakened : missing;
 }
 
+// A present settings value of the wrong shape may hide a shadowing waiver: it is damage, never an empty layer.
+const isSection = value => !!value && typeof value === 'object' && !Array.isArray(value);
+function waiverList(section) {
+  if (!isSection(section)) throw new TypeError('waiver settings section is not an object');
+  const list = section.ruledWeakened ?? [];
+  if (!Array.isArray(list)) throw new TypeError('ruledWeakened is not an array');
+  return list;
+}
+
 /** Read settings and shared ledgers using their existing readers/resolvers. Unreadable evidence grants nothing. */
 export function loadAuditEvidence({ env = process.env, fs = { readFileSync }, cwd = process.cwd(), now = Date.now() } = {}) {
   let auditRecords = [], waivers = [], auditError = false, waiverError = false;
@@ -109,20 +118,27 @@ export function loadAuditEvidence({ env = process.env, fs = { readFileSync }, cw
     if (!damaged) {
       const platform = readPlatformPreferences({ env, readFile: (path, encoding) => fs.readFileSync(path, encoding) });
       if (platform.errors.length) return { auditRecords, waivers: [], ...(auditError ? { auditError } : {}), waiverError: true };
-      let tool;
-      try { tool = JSON.parse(fs.readFileSync(prototypeSettingsPath, 'utf8'))?.ruledWeakened; }
+      let toolSettings = {};
+      try { toolSettings = JSON.parse(fs.readFileSync(prototypeSettingsPath, 'utf8')); }
       catch (error) {
         // Only absence permits fallback; unreadable settings may conceal a shadowing waiver.
         if (error?.code !== 'ENOENT') throw error;
       }
-      const merged = mergeRuledWeakened(platform.prefs.prototypeLoad?.ruledWeakened, tool, console.warn);
+      const toolList = waiverList(toolSettings);
+      // `??` would also excuse a null layer; only an unset one is absent.
+      const platformList = waiverList(platform.prefs.prototypeLoad === undefined ? {} : platform.prefs.prototypeLoad);
+      const merged = mergeRuledWeakened(platformList, toolList, console.warn);
       // Keep the loader's tool > platform > store precedence for the same ref/SHA/ruling. Shadowing uses
-      // EVERY higher-priority entry, so an invalid or revoked one shadows the lower layer instead of unlocking it.
+      // EVERY higher-priority entry as written, including ones the merge drops as malformed, so an invalid or
+      // revoked one shadows the lower layer instead of unlocking it.
       const key = entry => JSON.stringify([entry.ref, String(entry.sha).toLowerCase(), entry.ruling]);
-      const seen = new Set(merged.map(key));
+      const seen = new Set([...toolList, ...platformList].filter(isSection).map(key));
       waivers = merged.filter(entry => (!Object.hasOwn(entry, 'at') || validTime(entry.at, now)) && !revoked(entry));
       if (!store.error) waivers = [...waivers, ...store.entries.filter(entry => validTime(entry.at, now) && !revoked(entry) && !seen.has(key(entry)))];
     }
-  } catch { waivers = []; waiverError = true; }
+  } catch {
+    waivers = []; waiverError = true;
+    console.warn('WARNING: no waiver admitted: waiver settings or ledgers are unreadable or malformed. Repair prototype-load settings, platform preferences or the waiver ledgers.');
+  }
   return { auditRecords, waivers, ...(auditError ? { auditError } : {}), ...(waiverError ? { waiverError } : {}) };
 }
