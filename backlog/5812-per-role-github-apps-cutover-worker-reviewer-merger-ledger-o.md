@@ -3,7 +3,7 @@ bornAs: x16g3q5
 kind: story
 size: 5
 status: open
-humanGate: { kind: setup, what: "operator creates + installs the 5 Apps (DONE 2026-10-10, IDs below; keys moved to the host and verified 2026-10-10), sets WE_GITHUB_APP_KEY_DIR in each daemon plist and the operator shell, applies the main and ops/** rulesets, and uninstalls the old Web Everything App" }
+humanGate: { kind: setup, what: "operator creates + installs the 5 Apps (DONE 2026-10-10, role mappings below; keys moved to the host and verified 2026-10-10), sets WE_GITHUB_APP_KEY_DIR in each daemon plist and the operator shell, applies the main and ops/** rulesets, and uninstalls the old Web Everything App" }
 scope: ["we:scripts/settings/delivery-identity.json", "we:scripts/lib/github-app-identity.mjs", "we:scripts/lib/github-app-auth-env.mjs", "we:scripts/lib/gh-app-shim.mjs"]
 dateOpened: "2026-10-10"
 tags: [github-app, identity, ruleset, cutover]
@@ -53,18 +53,20 @@ The code checks each role's App against `ROLE_REQUIRED_PERMISSIONS` before using
 
 | Role | App ID | web-everything | plateauapp | frontier-ui |
 |---|---|---|---|---|
-| worker | 5267514 | 170085944 | 170085924 | 170085905 |
-| reviewer | 5267537 | 170085874 | 170085861 | 170085845 |
-| merger | 5267489 | 170085807 | 170085790 | 170085775 |
-| ledger | 5267551 | 170085739 | 170085724 | 170085702 |
-| observer | 5267580 | 170085659 | 170085627 | 170085606 |
+| worker | `<worker-app-id>` | `<worker-we-installation-id>` | `<worker-plateau-installation-id>` | `<worker-fui-installation-id>` |
+| reviewer | `<reviewer-app-id>` | `<reviewer-we-installation-id>` | `<reviewer-plateau-installation-id>` | `<reviewer-fui-installation-id>` |
+| merger | `<merger-app-id>` | `<merger-we-installation-id>` | `<merger-plateau-installation-id>` | `<merger-fui-installation-id>` |
+| ledger | `<ledger-app-id>` | `<ledger-we-installation-id>` | `<ledger-plateau-installation-id>` | `<ledger-fui-installation-id>` |
+| observer | `<observer-app-id>` | `<observer-we-installation-id>` | `<observer-plateau-installation-id>` | `<observer-fui-installation-id>` |
+
+Identity ids above and in the setting example are placeholders; deployed values stay in the runtime settings.
 
 Setting shape for one role. The key is a REFERENCE, never key material: keys referenced by name, resolved via the host env var `WE_GITHUB_APP_KEY_DIR` as `<dir>/<name>.pem` (operator rule 2026-10-13: never commit a host-local path; `file`/`keychain` refs still work but are host-local, never committed). The five keys moved to the host on 2026-10-10 and were verified there.
 
 ```json
 { "delivery": { "identity": {
-  "reviewer": { "appId": "5267537",
-    "installations": { "web-everything": "170085874", "plateauapp": "170085861", "frontier-ui": "170085845" },
+  "reviewer": { "appId": "<review-app-id>",
+    "installations": { "web-everything": "<review-installation-id>", "plateauapp": "<review-installation-id>", "frontier-ui": "<review-installation-id>" },
     "key": { "name": "plateau-reviewer" },
     "botLogin": "plateau-reviewer[bot]" }
 } } }

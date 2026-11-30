@@ -690,7 +690,7 @@ The existing label provider provisions the known metadata and writes the mutuall
 `red-team:pending`, `red-team:clear`, and `red-team:blocked` labels. They describe scheduling
 and the recorded disposition on the live head, never grant clearance.
 `red-team:pending` blocks merge and never blocks a fix LAUNCH for the closed route set
-E1-E6, or for the separate pre-existing stale-base exception (`repair.staleBase`, unchanged);
+E1-E7, or for the separate pre-existing stale-base exception (`repair.staleBase`, unchanged);
 every other route stays held. E5 is a joined CI-plus-review repair with a valid `joinedInputs`
 object (non-null, non-array, lowercase 40-hex `head`, array `ciFailures`, nonempty array
 `reviewFindings`), no repair mode, conflict, MQ recovery or open operator send-back, and no
@@ -701,6 +701,19 @@ must carry `review:changes`; live labels must carry none of `review:accepted`,
 Presence of malformed `joinedInputs`, including explicit falsy values, refuses E5 without
 falling through to E3 or E6. Independent human and mechanical holds still apply. The exemption
 is evaluated at launch only and grants nothing at the merge gate or any push-side check.
+
+E5a is a joined CI-plus-review repair planned with `advisoryHandoff: true`: it exempts
+`review:human` and `red-team:pending` at launch only with E5's valid joined evidence bound
+to the planned and live head, no mode or excluded route (takeover, staleBase, scopeBloat,
+restack, rulingNotAddressed, operatorSendBack, MQ recovery, block-ruled referrals, open
+operator send-backs or conflict), planned and live labels both carrying `review:human`
+and `advisory:changes`, and live labels carrying none of `review:changes`, `review:accepted`,
+`advisory:accepted`, `red-team:blocked` or `merge-status:conflicting`. The live PR must be
+MERGEABLE on `main`. E5a adds this one exemption and changes no other route: a flagged row
+that fails E5a gets the existing hold result, including independent stale-base and human
+repair arms. It grants nothing at merge or at any push-side check. The shared E5a matrix
+pins both label orders; fresh and resume fixtures recheck authority inside the claim.
+
 E6 is a block-ruled-referral repair: planned mode `block-ruled-referral` with a nonempty
 array `blockRuledReferrals`, with a nonblank string `key` identifying every finding (including
 no null, empty or sparse entries). Shared exclusions run first, as for E1-E5: live `red-team:blocked`,
@@ -725,6 +738,24 @@ regressions in `reconcile-fix-dispatch.test.mjs` cover enforcement, unidentified
 malformed operator send-backs. With that enforcement, an old-head
 result cannot admit a new head without its own result; the legacy kill-switch bypass is unchanged.
 E6 plus pending allows launch; acceptance, an excluded flag or unknown evidence refuses it.
+E7 is a planned `ruling-not-addressed` escalation-ladder repair. `rulingNotAddressed` must be
+a non-null, non-array object with a nonempty `matches` array: every entry must be a non-null,
+non-array object whose `finding` is a non-null, non-array object with a nonblank string `key`;
+sparse entries refuse the route. Its `rung` must be a non-null, non-array object with a nonblank
+string `id`; the operator send-back variant without a rung stays held. Planned and live heads
+must be the same lowercase 40-hex SHA. Presence of `joinedInputs` judges the row only as E5,
+which refuses a repair mode. E7 requires no MQ recovery, no conflict and no open operator
+send-back; explicitly present `openOperatorSendBacks` must be an empty array. Head-bound
+red-team enforcement must be enabled, using the same enforcement check as E6. Live labels
+must include `review:human` and none of `review:accepted`, `advisory:accepted`, `review:pending`,
+`review:awaiting-advisory`, `merge-status:conflicting` or `red-team:blocked`. The live PR must
+be MERGEABLE on `main`. E7 reads no stored red-team evidence, removes no label, and grants
+nothing at the merge gate or any push-side check. E7 is launch-eligibility for `red-team:pending`
+only. Shared exclusions (`takeover`, `staleBase`, `scopeBloat`, `restack`, `operatorSendBack`,
+`blockRuledReferrals` on this mode, or `rulingNotAddressed` on any other mode) refuse E7.
+Independent launch holds (`fix-hold`, the kill sentinel, `review:held-mechanical`, an unwaived
+`review:human`) still apply. The pre-existing `repair.staleBase` bypass of pending is separate
+and unchanged.
 For `staleBase`, `pendingExemptRoute` returns false, while the separate, unchanged
 `readLivePushHold` stale-base exception still returns null through pending.
 The conveyor's existing

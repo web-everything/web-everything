@@ -6,7 +6,7 @@ parent: "3383"
 blockedBy: ["3866"]
 humanGate: { kind: setup, what: "In GitHub (Settings → Developer settings → GitHub Apps → the fleet App): grant repository permissions Pull requests, Issues, Contents, Workflows = Read & write; Checks, Commit statuses, Actions = Read; then approve the new permissions on the installation and add web-everything, frontierui, plateau-app to its repository access. The code refuses to switch on until all of this is in place." }
 status: open
-scope: ["we:scripts/lib/github-app-auth-env.mjs", "we:skills-src/conveyor/review-daemon.mjs", "we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs", "we:scripts/merge-ai-prs.mjs"]
+scope: ["we:scripts/lib/github-app-auth-env.mjs", "we:scripts/lib/__tests__/github-app-auth-env.test.mjs", "we:skills-src/conveyor/review-daemon.mjs", "we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs", "we:scripts/merge-ai-prs.mjs"]
 dateOpened: "2026-09-22"
 dateStarted: "2026-09-23"
 tags: []
@@ -19,7 +19,7 @@ Implements ratified #3866 Fork 1(a): the fleet's `gh`/API calls authenticate as 
 the operator's personal one, falling back to today's personal-token path when no App is configured.
 
 App registration and installation (GitHub's UI) is an operator action outside any agent's tool access —
-done by the operator on 2026-09-22 (App ID 5037855, installation 163880042; private key held outside the repo,
+done by the operator on 2026-09-22 (the review App and installation; private key held outside the repo,
 chmod 600). This card is the code change.
 
 ## What changed from the original sketch — and why

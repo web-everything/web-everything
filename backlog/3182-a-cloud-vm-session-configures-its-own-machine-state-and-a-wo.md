@@ -52,7 +52,7 @@ built before it was filed, so the value here is the record and the review, not t
 - **`we:constellation-repos.mjs`** gains `dirs` per repo plus `repoKeyForDir` / `siblingKeys`, so the
   bootstrap DERIVES which checkout it is in instead of assuming WE. Relocating is a `git mv`.
 - The `/Users/<name>/…` grant is derived (`primaryCheckout` → `withPrimaryGitDir`); the stale one-off
-  `Bash(cd /Users/…)` allow-rule is deleted.
+  `Bash(cd /Users/user)` allow-rule is deleted.
 
 ## The decided design — consent is host-shaped
 

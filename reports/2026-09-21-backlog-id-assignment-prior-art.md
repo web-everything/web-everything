@@ -69,7 +69,7 @@ Two side notes. `git push --atomic` is transactional across refs on one remote, 
 
 ## Family 3: GitHub enforcement primitives on a user-owned public repo
 
-Measured today with read-only `gh api` on `chalbert/web-everything`: `owner.type=User`, `private=false`. Main protection: required checks `test` and `smoke`, both **pinned to app id 15368 (GitHub Actions)**; `strict=false`; `enforce_admins=false`; pull request required; linear history off; no push restrictions. Squash, merge and rebase all allowed; `rulesets=[]`. The pinning is new information versus the item: a write-access user cannot satisfy `test`/`smoke` with a plain commit status.
+Measured today with read-only `gh api` on `chalbert/web-everything`: `owner.type=User`, `private=false`. Main protection: required checks `test` and `smoke`, both **pinned to the GitHub Actions App id**; `strict=false`; `enforce_admins=false`; pull request required; linear history off; no push restrictions. Squash, merge and rebase all allowed; `rulesets=[]`. The pinning is new information versus the item: a write-access user cannot satisfy `test`/`smoke` with a plain commit status.
 
 | Primitive | Verdict for this repo | Evidence |
 |---|---|---|
