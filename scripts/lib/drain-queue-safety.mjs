@@ -1,4 +1,5 @@
 /** Queue admission and removal share this policy and head-bound red-team evidence. */
+import { suiteLogShape, matchSuiteFlake, fileLoadFailedOnly, fileWholePassed } from './mq-suite-flake-proof.mjs';
 import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { execFileSync } from 'node:child_process';
@@ -467,7 +468,7 @@ function readQuarantineCover({ repo, commit, failed, exec, quarantine, flake }) 
     const derived = new Set(QUARANTINE_SAFETY_NET_DEFAULTS.derivedJobs);
     const read1 = (endpoint, max) => String(exec('gh', endpoint.endsWith('/logs') ? ciJobLogApiArgs(endpoint) : ['api', endpoint], { encoding: 'utf8', timeout: 60_000,
       maxBuffer: max, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-    let units = 0;
+    let units = 0, suiteJobs = 0;
     for (const check of failed) {
       if (typeof check.name !== 'string' || !Number.isSafeInteger(check.id) || check.id <= 0) return null;
       const isDerived = derived.has(localJob(check.name));
@@ -498,10 +499,19 @@ function readQuarantineCover({ repo, commit, failed, exec, quarantine, flake }) 
       // Test output may print `##[error]` text; after vitest's summary only the final exit-code line may follow.
       const afterSummary = plain.slice(plain.search(/^\s*Test Files\s/m)).split('\n').filter(l => l.startsWith('##[error]'));
       if (afterSummary.length !== 1 || !afterSummary[0].startsWith('##[error]Process completed with exit code 1.')) return null;
-      if (failures.complete !== true || !summary || !/^##\[error\]Process completed with exit code 1\.\s*$/m.test(plain) || Number(summary[1]) !== names.size
+      const suite = flake && failures.tests.length === 1 && failures.tests[0].name === null
+        ? suiteLogShape(plain) : null;
+      if (failures.complete !== true || (!suite && (!summary || Number(summary[1]) !== names.size))
+        || !/^##\[error\]Process completed with exit code 1\.\s*$/m.test(plain)
         || failures.tests.some(t => t.name !== null && t.name.length >= 200)) return null;
       for (const { file, name } of failures.tests) {
-        if (flake) { if (name === null || !flake.passed(file, name, check)) return null; continue; }
+        if (flake) {
+          if (name === null) {
+            if (!suite || suite.file !== file || !flake.suite(file, suite.message, check)) return null;
+            if (++suiteJobs > 1) return null;
+          } else if (!flake.passed(file, name, check)) return null;
+          continue;
+        }
         if (!entries.some(e => entryCoversJob(e, check.name)
           && (e.test === file || (name !== null && e.test === `${file}::${name}`)))) return null;
       }
@@ -1140,9 +1150,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         };
         const headIdentity = new Map();
         flaky = headGreen && failed.every(check => shardArtifact(check) !== undefined || derivedAggregate(check));
-        if (flaky) {
-          flaky = readQuarantineCover({ repo, commit: oid, failed, exec, flake: { passed: (file, name, check) => {
-            const shard = shardArtifact(check);
+        const headPassedCheck = check => {
             const headRuns = [newestSuccess.get(localJob(check.name))].filter(Boolean);
             const headRunId = headRuns.length === 1 ? runOf(headRuns[0]) : NaN;
             const identityKey = `${headRunId}:${headRuns[0]?.id}`;
@@ -1158,10 +1166,27 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
                 && mqOid(jobInfo.head_sha) === head);
             }
             if (headIdentity.get(identityKey) !== true) return false;
-            return shard !== undefined && headRuns.length === 1 && headRuns[0].conclusion === 'success'
-              && passedIn(readReport(runOf(headRuns[0]), shard, head), file, name)
-              && passedIn(readReport(deciding.id, shard, deciding.head_sha), file, name);
-          } } }) === true;
+            return true;
+        };
+        if (flaky) {
+          flaky = readQuarantineCover({ repo, commit: oid, failed, exec, flake: {
+            passed: (file, name, check) => {
+              const shard = shardArtifact(check);
+              const headCheck = newestSuccess.get(localJob(check.name));
+              return headPassedCheck(check) && shard !== undefined && headCheck?.conclusion === 'success'
+                && passedIn(readReport(runOf(headCheck), shard, head), file, name)
+                && passedIn(readReport(deciding.id, shard, deciding.head_sha), file, name);
+            },
+            suite: (file, message, check) => {
+              if (!matchSuiteFlake(file, message, now) || !headPassedCheck(check)) return false;
+              const shard = shardArtifact(check);
+              const headCheck = newestSuccess.get(localJob(check.name));
+              return shard !== undefined && headCheck?.conclusion === 'success'
+                && fileLoadFailedOnly(readReport(runOf(check), shard, oid), file, message)
+                && fileWholePassed(readReport(runOf(headCheck), shard, head), file)
+                && fileWholePassed(readReport(deciding.id, shard, deciding.head_sha), file);
+            },
+          } }) === true;
         }
         if (!flaky && headGreen && !flakeReason) flakeReason = 'per-test pass proof missing, unreadable, expired or not from this shard (fails closed)';
       } catch { flaky = false; }

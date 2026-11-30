@@ -1,0 +1,446 @@
+{
+  "comment": "Hermetic reconstruction from the prep evidence, not a raw capture. The original argv capture and complete report inventories were not supplied. Only the observed target report entries are represented; no invented report inventory. Other assertions would be emptied while preserving every entry name/status/message when a capture is available.",
+  "repo": "fixture/drain",
+  "pr": 7698,
+  "head": "b59aba9e76eb3a64e7e344e81416b322d3965c56",
+  "oid": "3c6b8cae1c000000000000000000000000000000",
+  "mainSha": "cccccccccccccccccccccccccccccccccccccccc",
+  "prior": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "now": 1796032800000,
+  "file": "scripts/__tests__/multi-repo-checks.test.mjs",
+  "message": "ENOENT: no such file or directory, open '/runner/work/web-everything/scripts/conveyor/reconcile-core.boundary-mutant-e6be0235-7e86-4f90-bb17-82ad88c87ca0.mjs'",
+  "mqRun": 46374641869,
+  "headRun": 46370397274,
+  "mainRun": 46388261317,
+  "mqArtifact": 15356438766,
+  "headArtifact": 15355432096,
+  "mainArtifact": 15360000000,
+  "job": 141699318739,
+  "log": "\u23af\u23af\u23af\u23af\u23af\u23af Failed Suites 1 \u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  scripts/__tests__/multi-repo-checks.test.mjs [ scripts/__tests__/multi-repo-checks.test.mjs ]\nError: ENOENT: no such file or directory, open '/runner/work/web-everything/scripts/conveyor/reconcile-core.boundary-mutant-e6be0235-7e86-4f90-bb17-82ad88c87ca0.mjs'\n\n Test Files  1 failed | 205 passed (206)\n      Tests  15091 passed | 7 skipped (15098)\n##[error]Process completed with exit code 1.\n",
+  "reports": {
+    "15356438766": {
+      "testResults": [
+        {
+          "name": "scripts/__tests__/multi-repo-checks.test.mjs",
+          "status": "failed",
+          "message": "ENOENT: no such file or directory, open '/runner/work/web-everything/scripts/conveyor/reconcile-core.boundary-mutant-e6be0235-7e86-4f90-bb17-82ad88c87ca0.mjs'",
+          "assertionResults": []
+        }
+      ]
+    },
+    "15355432096": {
+      "testResults": [
+        {
+          "name": "scripts/__tests__/multi-repo-checks.test.mjs",
+          "status": "passed",
+          "message": "",
+          "assertionResults": [
+            {
+              "status": "passed",
+              "title": "case 0"
+            },
+            {
+              "status": "passed",
+              "title": "case 1"
+            },
+            {
+              "status": "passed",
+              "title": "case 2"
+            },
+            {
+              "status": "passed",
+              "title": "case 3"
+            },
+            {
+              "status": "passed",
+              "title": "case 4"
+            },
+            {
+              "status": "passed",
+              "title": "case 5"
+            },
+            {
+              "status": "passed",
+              "title": "case 6"
+            },
+            {
+              "status": "passed",
+              "title": "case 7"
+            },
+            {
+              "status": "passed",
+              "title": "case 8"
+            },
+            {
+              "status": "passed",
+              "title": "case 9"
+            },
+            {
+              "status": "passed",
+              "title": "case 10"
+            },
+            {
+              "status": "passed",
+              "title": "case 11"
+            },
+            {
+              "status": "passed",
+              "title": "case 12"
+            },
+            {
+              "status": "passed",
+              "title": "case 13"
+            },
+            {
+              "status": "passed",
+              "title": "case 14"
+            },
+            {
+              "status": "passed",
+              "title": "case 15"
+            },
+            {
+              "status": "passed",
+              "title": "case 16"
+            },
+            {
+              "status": "passed",
+              "title": "case 17"
+            },
+            {
+              "status": "passed",
+              "title": "case 18"
+            },
+            {
+              "status": "passed",
+              "title": "case 19"
+            },
+            {
+              "status": "passed",
+              "title": "case 20"
+            },
+            {
+              "status": "passed",
+              "title": "case 21"
+            },
+            {
+              "status": "passed",
+              "title": "case 22"
+            },
+            {
+              "status": "passed",
+              "title": "case 23"
+            },
+            {
+              "status": "passed",
+              "title": "case 24"
+            },
+            {
+              "status": "passed",
+              "title": "case 25"
+            },
+            {
+              "status": "passed",
+              "title": "case 26"
+            },
+            {
+              "status": "passed",
+              "title": "case 27"
+            },
+            {
+              "status": "passed",
+              "title": "case 28"
+            },
+            {
+              "status": "passed",
+              "title": "case 29"
+            },
+            {
+              "status": "passed",
+              "title": "case 30"
+            },
+            {
+              "status": "passed",
+              "title": "case 31"
+            },
+            {
+              "status": "passed",
+              "title": "case 32"
+            },
+            {
+              "status": "passed",
+              "title": "case 33"
+            },
+            {
+              "status": "passed",
+              "title": "case 34"
+            },
+            {
+              "status": "passed",
+              "title": "case 35"
+            },
+            {
+              "status": "passed",
+              "title": "case 36"
+            },
+            {
+              "status": "passed",
+              "title": "case 37"
+            },
+            {
+              "status": "passed",
+              "title": "case 38"
+            },
+            {
+              "status": "passed",
+              "title": "case 39"
+            },
+            {
+              "status": "passed",
+              "title": "case 40"
+            },
+            {
+              "status": "passed",
+              "title": "case 41"
+            },
+            {
+              "status": "passed",
+              "title": "case 42"
+            },
+            {
+              "status": "passed",
+              "title": "case 43"
+            },
+            {
+              "status": "passed",
+              "title": "case 44"
+            },
+            {
+              "status": "passed",
+              "title": "case 45"
+            },
+            {
+              "status": "passed",
+              "title": "case 46"
+            },
+            {
+              "status": "passed",
+              "title": "case 47"
+            },
+            {
+              "status": "passed",
+              "title": "case 48"
+            }
+          ]
+        }
+      ]
+    },
+    "15360000000": {
+      "testResults": [
+        {
+          "name": "scripts/__tests__/multi-repo-checks.test.mjs",
+          "status": "passed",
+          "message": "",
+          "assertionResults": [
+            {
+              "status": "passed",
+              "title": "case 0"
+            },
+            {
+              "status": "passed",
+              "title": "case 1"
+            },
+            {
+              "status": "passed",
+              "title": "case 2"
+            },
+            {
+              "status": "passed",
+              "title": "case 3"
+            },
+            {
+              "status": "passed",
+              "title": "case 4"
+            },
+            {
+              "status": "passed",
+              "title": "case 5"
+            },
+            {
+              "status": "passed",
+              "title": "case 6"
+            },
+            {
+              "status": "passed",
+              "title": "case 7"
+            },
+            {
+              "status": "passed",
+              "title": "case 8"
+            },
+            {
+              "status": "passed",
+              "title": "case 9"
+            },
+            {
+              "status": "passed",
+              "title": "case 10"
+            },
+            {
+              "status": "passed",
+              "title": "case 11"
+            },
+            {
+              "status": "passed",
+              "title": "case 12"
+            },
+            {
+              "status": "passed",
+              "title": "case 13"
+            },
+            {
+              "status": "passed",
+              "title": "case 14"
+            },
+            {
+              "status": "passed",
+              "title": "case 15"
+            },
+            {
+              "status": "passed",
+              "title": "case 16"
+            },
+            {
+              "status": "passed",
+              "title": "case 17"
+            },
+            {
+              "status": "passed",
+              "title": "case 18"
+            },
+            {
+              "status": "passed",
+              "title": "case 19"
+            },
+            {
+              "status": "passed",
+              "title": "case 20"
+            },
+            {
+              "status": "passed",
+              "title": "case 21"
+            },
+            {
+              "status": "passed",
+              "title": "case 22"
+            },
+            {
+              "status": "passed",
+              "title": "case 23"
+            },
+            {
+              "status": "passed",
+              "title": "case 24"
+            },
+            {
+              "status": "passed",
+              "title": "case 25"
+            },
+            {
+              "status": "passed",
+              "title": "case 26"
+            },
+            {
+              "status": "passed",
+              "title": "case 27"
+            },
+            {
+              "status": "passed",
+              "title": "case 28"
+            },
+            {
+              "status": "passed",
+              "title": "case 29"
+            },
+            {
+              "status": "passed",
+              "title": "case 30"
+            },
+            {
+              "status": "passed",
+              "title": "case 31"
+            },
+            {
+              "status": "passed",
+              "title": "case 32"
+            },
+            {
+              "status": "passed",
+              "title": "case 33"
+            },
+            {
+              "status": "passed",
+              "title": "case 34"
+            },
+            {
+              "status": "passed",
+              "title": "case 35"
+            },
+            {
+              "status": "passed",
+              "title": "case 36"
+            },
+            {
+              "status": "passed",
+              "title": "case 37"
+            },
+            {
+              "status": "passed",
+              "title": "case 38"
+            },
+            {
+              "status": "passed",
+              "title": "case 39"
+            },
+            {
+              "status": "passed",
+              "title": "case 40"
+            },
+            {
+              "status": "passed",
+              "title": "case 41"
+            },
+            {
+              "status": "passed",
+              "title": "case 42"
+            },
+            {
+              "status": "passed",
+              "title": "case 43"
+            },
+            {
+              "status": "passed",
+              "title": "case 44"
+            },
+            {
+              "status": "passed",
+              "title": "case 45"
+            },
+            {
+              "status": "passed",
+              "title": "case 46"
+            },
+            {
+              "status": "passed",
+              "title": "case 47"
+            },
+            {
+              "status": "passed",
+              "title": "case 48"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

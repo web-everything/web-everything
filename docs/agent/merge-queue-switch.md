@@ -252,6 +252,35 @@ unfinished runs are outside this newest-100 contract. The deciding main run must
 green and fresh. Unreadable, incomplete, oversized or budget-exhausted evidence holds for
 operator inspection and manual enqueue; the ten-job caps and two-retry budget stay unchanged.
 
+## Same-head flake proof for a test file that failed to load
+
+A test file that failed to load in a merge group counts as a same-head flake only when
+its path and error match an unexpired entry of the code-owned known-flake list, the
+merge-group report shows only that file failed and with zero tests, and the whole file
+passed in the same shard on the PR head and on a later green main run. It uses the
+head's one flake retry. Anything else holds.
+
+The frozen `MQ_SUITE_FLAKE_SIGNATURES` list currently names only
+`scripts/__tests__/multi-repo-checks.test.mjs` with the observed `open` ENOENT for a
+UUID-named `scripts/conveyor/*.boundary-mutant-*.mjs` file. Its owner is
+`DEFLAKE-BOUNDARY-MUTANT-TEMP`; it expires at `2026-12-14T00:00:00Z`.
+Renewal or widening requires a new design ruling. Settings, labels and environment
+variables cannot change the list.
+
+The log must show exactly one suite-load failure, one passed-tests summary with at
+least one pass, no named failures or unhandled errors, and only the exit-code error
+after the file summary. The bound merge-group report must confirm the same message,
+one matching failed file, no assertions and no other failed file. Each bound head and
+main report must contain exactly one matching passed file, at least one passed
+assertion and no failed assertions. A second suite-covered job refuses the proof.
+
+All existing flake gates still apply: CLEAN state, first removal without a re-add,
+later green main with its existing freshness rule, successful head checks without
+newer failures, the ten-job cap and shared report-read budget. Missing, ambiguous,
+expired, malformed or unreadable evidence retains the existing decline for operator
+inspection and manual enqueue. Quarantine, named-test, exact-test and other retry
+routes keep their existing rules.
+
 ## Rollback
 
 Freeze the drain for the whole rollback, for the same reason as above: between the settings revert and the
