@@ -16,7 +16,8 @@ const exactly = (v, keys) => object(v) && Object.keys(v).length === keys.length 
 export function resolveEnqueueConditionsDir(env = process.env) {
   const override = String(env?.[ENQUEUE_CONDITIONS_DIR_ENV] ?? '').trim();
   if (override) return override;
-  if (env?.VITEST || env?.WE_UNDER_TEST) return null;
+  // Only an affirmative test flag suppresses host-local conditions; false/unknown values keep the gate active.
+  if ([env?.VITEST, env?.WE_UNDER_TEST].some(value => value === '1' || value === 'true')) return null;
   return join(resolveCoordinationRoot({ env }), 'enqueue-conditions');
 }
 export function enqueueConditionsPath(dir, repo, pr) {

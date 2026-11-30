@@ -22,6 +22,26 @@ describe('enqueue condition reader and pure gate', () => {
     expect(resolveEnqueueConditionsDir({ VITEST: '1', WE_ENQUEUE_CONDITIONS_DIR: root })).toBe(root);
     expect(resolveEnqueueConditionsDir({ WE_COORDINATION_ROOT: root })).toBe(join(root, 'enqueue-conditions'));
   });
+  it('only explicit test flags disable reads; false or unknown values keep unmet conditions held', () => {
+    const dir = join(root, 'enqueue-conditions');
+    mkdirSync(dir);
+    writeFileSync(join(dir, `${REPO.replace('/', '--')}--7.json`), JSON.stringify(valid()));
+    const reason = 'enqueue condition soak-six-eight unmet at aaaaaaaa: verify real soak';
+    for (const flag of ['VITEST', 'WE_UNDER_TEST']) {
+      for (const value of ['0', 'false', 'no', 'unexpected', '']) {
+        const resolved = resolveEnqueueConditionsDir({ WE_COORDINATION_ROOT: root, [flag]: value });
+        expect(enqueueConditionHold({ store: readEnqueueConditions(resolved, REPO, 7), head: HEAD }), `${flag}=${value}`).toBe(reason);
+        expect(resolved).toBe(dir);
+      }
+      for (const value of ['1', 'true']) {
+        const env = { WE_COORDINATION_ROOT: root, [flag]: value };
+        expect(resolveEnqueueConditionsDir(env)).toBeNull();
+        const resolved = resolveEnqueueConditionsDir({ ...env, WE_ENQUEUE_CONDITIONS_DIR: dir });
+        expect(resolved).toBe(dir);
+        expect(enqueueConditionHold({ store: readEnqueueConditions(resolved, REPO, 7), head: HEAD })).toBe(reason);
+      }
+    }
+  });
   const bad = [
     ['root array', () => []], ['version', s => { s.version = 2; }],
     ['conditions object', s => { s.conditions = {}; }], ['repo mismatch', s => { s.repo = 'other/repo'; }],
