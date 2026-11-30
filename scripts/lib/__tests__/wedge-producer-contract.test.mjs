@@ -5,9 +5,11 @@
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
+import { URL as NodeURL } from 'node:url';
 import { parse } from 'acorn';
 
-const read = path => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+// Keep filesystem URLs out of Vite's browser asset URL transformation.
+const read = path => readFileSync(new NodeURL(`../../../${path}`, import.meta.url), 'utf8');
 const TEST_FILES = ['scripts/lib/__tests__/wedge-producer.test.mjs',
   'scripts/lib/__tests__/main-staleness.test.mjs', 'skills-src/conveyor/__tests__/review-daemon.test.mjs'];
 const REQUIRED_TESTS = [
@@ -65,7 +67,7 @@ const sectionNames = (text, heading) => {
 
 describe('wedge delivery contract gate', () => {
   it('requires_reviewed_test_names_and_scope_exports_in_the_tree', () => {
-    const prep = new URL('../../../wedge-producer-deep-prep-2026-11-29.md', import.meta.url);
+    const prep = new NodeURL('../../../wedge-producer-deep-prep-2026-11-29.md', import.meta.url);
     const text = existsSync(prep) ? readFileSync(prep, 'utf8') : '';
     const tests = new Set(TEST_FILES.flatMap(file => [...testNames(read(file))]));
     expect(missing([...REQUIRED_TESTS, ...sectionNames(text, 'Test plan')], tests)).toEqual([]);
