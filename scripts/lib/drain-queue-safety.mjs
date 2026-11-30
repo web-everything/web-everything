@@ -942,7 +942,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     if (!freezeOriginalSet && blocked)
       return { logReason: 'pending freeze evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
     const noLogInfra = failed.every(cancelledOnly) || freezeProven;
-    let logReason = null;
+    let logReason = null, overlongLine = false;
     const unreadable = new Set();
     const derived = new Set();
     if (noLogInfra) {
@@ -995,7 +995,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           // Bound the scan as well as subprocess output. Injected readers may return oversized text.
           const tail = Buffer.from(text.slice(-MQ_INFRA_SCAN_BYTES), 'utf8').subarray(-MQ_INFRA_SCAN_BYTES).toString('utf8');
           if (tail.split('\n').some(line => line.length > MQ_INFRA_LINE_CHARS))
-            logReason = `non-infrastructure job log within ${MQ_INFRA_LINE_CHARS}-character line scan limit; operator must inspect failed jobs and enqueue manually`;
+            overlongLine = true;
           // Readability alone never proves infrastructure.
         } catch {
           unreadable.add(check.id);
@@ -1016,7 +1016,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
       logReason = 'only derived aggregate failures; operator must inspect failed jobs and enqueue manually';
     if (unreadable.size > 0)
       logReason = 'job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually';
-    let infra = !logReason && (noLogInfra || intrinsic.every(check => !hasAggregateCandidates && summaryInfra(check)));
+    let infra = !logReason && !overlongLine && (noLogInfra || intrinsic.every(check => !hasAggregateCandidates && summaryInfra(check)));
     const rerun = requestMqReruns({ attempts, repo, exec, scope: rerunScope,
       eligible: !infra && !logReason && !hasAggregateCandidates && unreadable.size === 0, dryRun,
       spend: () => { if (budget <= 2) throw new Error('retry evidence budget exhausted'); budget--; } });
@@ -1200,8 +1200,11 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         : `newest completed run ${deciding.id} ${stale ? 'stale (older than 2h); wait for fresh main CI before retrying' : `concluded ${deciding.conclusion}`}`,
       failedNames,
       derivedNames,
-      infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && mainRed ? 'main-red' : null,
-      logReason, shadow,
+      infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && !overlongLine && mainRed ? 'main-red' : null,
+      logReason: overlongLine && !blocked && !infra && !flaky && !hasAggregateCandidates && !logReason && mainRed
+        ? `non-infrastructure job log within ${MQ_INFRA_LINE_CHARS}-character line scan limit; operator must inspect failed jobs and enqueue manually`
+        : logReason,
+      shadow,
       flakeReason: flaky ? null : flakeReason,
       mergeState };
   } catch { return null; }

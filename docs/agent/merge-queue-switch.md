@@ -227,6 +227,23 @@ Two paths get past this, so close both for the whole switch:
 - PR shows merged by the queue; the main commit is a merge commit (2 parents); the drain's post-land
   follow-up ran for it (`mergedBy: github-merge-queue`).
 
+## Same-head flake proof and long log lines
+
+An overlong line in a readable failed-job log never authorizes a same-head retry and
+never vetoes the rerun or evidence-backed flake proofs, each of which keeps all its
+own conditions. It still vetoes the main-red fallback and conclusions-only
+infrastructure retry. An unreadable log always holds.
+
+The rerun route keeps its run and commit binding, attempt validation, request caps
+and claim set. The evidence-backed flake route still requires complete named-test
+failure evidence and passing reports bound to the PR head and a later main run,
+with one flake retry per head. Suite-level failures do not qualify. Both routes
+keep their log completeness checks, green-main requirement and live CLEAN check.
+
+The 512-character operator-inspection decline applies only when the long-line
+veto withholds a main-red retry. Other declines report the failed proof or
+unreadable evidence.
+
 ## Same-head retry after a merge-group freeze ejection
 
 A same-head merge-queue ejection whose merge gate's sole blocking row is the pending-rerun
