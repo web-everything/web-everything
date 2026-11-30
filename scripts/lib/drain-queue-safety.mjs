@@ -355,7 +355,7 @@ function mqRefreshChecksGreen(checks, exec, opts) {
   });
 }
 
-function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow }) {
+function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false }) {
   const key = `${repo}#${pr}@${head}`;
   const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
   const prefix = `mq-same-head-refresh: #${safe(pr)} head ${safe(head)} — `;
@@ -393,6 +393,11 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow }) {
     let checksOk = false;
     try { checksOk = unstable ? requiredGreen() : mqRefreshChecksGreen(live.statusCheckRollup, exec, opts); } catch { checksOk = false; }
     if (!checksOk) { skip('checks not green'); return; }
+    // Recovery publication retains the same rollup validation as a refresh.
+    if (routeFirstFailure && live.mergeStateStatus === 'CLEAN') {
+      skip('first real failure offered to the recovery route');
+      return true;
+    }
     // Unreadable enqueue or approval evidence is never permission to refresh.
     let allowed = false;
     try { allowed = allow?.() === true; } catch { /* Fail closed before labels or claim. */ }
@@ -1237,7 +1242,7 @@ function mqRetryDeclineReasonBase(evidence, holdLine) {
   return 'retry conditions not met';
 }
 
-export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, dryRun = false, now = Date.now(),
+export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, routeFirstFailure = false, dryRun = false, now = Date.now(),
   // Hermetic under test: the live ops/quarantine branch is only consulted when a test injects a reader.
   readFreeze = readSharedFreeze,
   quarantine = { readList: process.env.VITEST || process.env.WE_UNDER_TEST ? null : () => readQuarantine() } } = {}) {
@@ -1270,12 +1275,19 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     event?.__typename === 'RemovedFromMergeQueueEvent'
     && mqFailureReasons.has(mqRemovalReason(event))
     && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
+  let routeOffered = false;
   if (!decision.hold && decision.line) log(decision.line);
   if (decision.hold) {
     log(decision.line);
     if (timelineHasFailedChecks(timeline, currentHead))
       log(`mq-same-head-retry-declined: #${String(pr).replace(/\D/g, '')} head ${currentHead} — ${mqRetryDeclineReason(retryEvidence, decision.line)}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.derivedNames?.length && retryEvidence.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`);
-    if (refresh && confirmed) mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh });
+    const failures = (Array.isArray(timeline?.nodes) ? timeline.nodes : []).filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
+      && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
+    const routeShape = routeFirstFailure && confirmed && decision.line?.endsWith(' — failed_checks')
+      && failures.length === 1 && !timeline.nodes.slice(timeline.nodes.indexOf(failures[0]) + 1)
+        .some(event => event?.__typename === 'AddedToMergeQueueEvent');
+    if (refresh && confirmed) routeOffered = mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh,
+      routeFirstFailure: routeShape }) === true;
   }
   // Keep the historical enumerable hold/line shape for existing callers. Outcome producers
   // explicitly forward reason so catch-up logs retain the explanation and deciding main run.
@@ -1284,6 +1296,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     : decision.line;
   Object.defineProperties(decision, {
     cause: { value: decision.hold ? (confirmed ? 'head-failed' : 'unknown') : null },
+    routeOffered: { value: routeOffered },
     reason: { value: reason }, mainRunId: { value: retryEvidence?.mainRunId ?? null },
   });
   return decision;
