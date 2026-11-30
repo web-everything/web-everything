@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import ts from 'typescript';
-import { ciJobLogApiArgs, readCiJobLog } from '../gh-ci-log.mjs';
+import { ciJobLogApiArgs, readCiJobLog, ciLogReadFailureKind } from '../gh-ci-log.mjs';
 import { classifyGhRead } from '../gh-throttle.mjs';
 import { classifyGhResource } from '../gh-argv.mjs';
 
@@ -48,6 +48,70 @@ describe('raw CI job log transport', () => {
   it.each([false, true])('fails closed with a typed unreadable result (async=%s)', async async => {
     const exec = async ? async () => { throw new Error('HTTP 404'); } : () => { throw new Error('HTTP 404'); };
     expect(await readCiJobLog({ path, exec })).toEqual({ ok: false, reason: 'log-unreadable', detail: 'HTTP 404' });
+  });
+});
+
+describe('ciLogReadFailureKind', () => {
+  const escape = 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway';
+  it.each([
+    ['escape-refused', { stderr: escape }],
+    ['escape-refused', { message: escape }],
+    ['escape-refused', { message: 'TERMINAL ESCAPE SEQUENCES' }],
+    ['too-large', { code: 'ENOBUFS' }],
+    ['too-large', { message: 'stdout maxBuffer length exceeded' }],
+    ['timeout', { code: 'ETIMEDOUT' }],
+    ['timeout', { signal: 'SIGTERM' }],
+    ['not-found', { stderr: 'gh: Not Found (HTTP 404)' }],
+    ['gone', { message: 'gh: Gone (HTTP 410)' }],
+    ['auth', { message: 'gh: Unauthorized (HTTP 401)' }],
+    ['auth', { message: 'gh: Forbidden (HTTP 403)' }],
+    ['rate-limited', { message: 'gh: Too Many Requests (HTTP 429)' }],
+    ['rate-limited', { message: 'gh: Forbidden (HTTP 403)', stderr: 'API rate limit exceeded' }],
+    ['empty', new Error('unreadable log')],
+    ['other', new Error('retry evidence budget exhausted')],
+    ['other', new Error('unknown read failure')],
+    ['escape-refused', { stderr: Buffer.concat([Buffer.alloc(4096 - Buffer.byteLength(escape), 32), Buffer.from(escape)]) }],
+    ['other', { stderr: Buffer.concat([Buffer.alloc(4096, 32), Buffer.from(escape)]) }],
+    ['escape-refused', { message: Buffer.from(escape) }],
+    ['other', { code: 42, signal: {} }],
+    ['other', { code: '', signal: '' }],
+    ['gone', { message: '(HTTP 410) ... (HTTP 404)' }],
+    ['not-found', { message: '(HTTP 404)', stderr: '(HTTP 410)' }],
+    ['gone', { message: '(http 410)' }],
+    ['escape-refused', { message: `${escape} (HTTP 404)`, code: 'ENOBUFS', signal: 'SIGTERM' }],
+    ['too-large', { code: 'ENOBUFS', message: 'ETIMEDOUT', signal: 'SIGTERM' }],
+    ['timeout', { code: 'ETIMEDOUT', stderr: '(HTTP 429)' }],
+    ['other', { message: 'HTTP 4040' }],
+    ['other', { message: '404' }],
+    ['other', { message: '(HTTP 4040)' }],
+    ['other', { message: 'HTTP 404' }],
+    ['other', { message: 'rate limit' }],
+  ])('maps each read failure to one closed-list kind: %s (case %#)', (kind, error) => {
+    expect(ciLogReadFailureKind(error)).toBe(kind);
+  });
+
+  it.each([null, 'terminal escape sequences', {}, { message: 42 },
+    { get message() { throw new Error('unreadable field'); } },
+    new Proxy({}, { get() { throw new Error('unreadable proxy'); } })])(
+    'returns other without throwing for defensive input %#', error => {
+      expect(ciLogReadFailureKind(error)).toBe('other');
+    });
+
+  it.each([
+    ['too-large', { code: 'ENOBUFS', get message() { throw new Error('unreadable field'); } }],
+    ['timeout', { get code() { throw new Error('unreadable field'); }, signal: 'SIGTERM' }],
+    ['not-found', { get signal() { throw new Error('unreadable field'); }, message: '(HTTP 404)' }],
+    ['auth', { message: '(HTTP 401)', get stderr() { throw new Error('unreadable field'); } }],
+    ['escape-refused', { message: {}, stderr: escape }],
+    ['too-large', { code: 'ENOBUFS', message: Object.assign(Buffer.from(escape), {
+      subarray() { throw new Error('malformed buffer'); },
+    }) }],
+  ])('classifies remaining fields independently as %s', (kind, error) => {
+    expect(ciLogReadFailureKind(error)).toBe(kind);
+  });
+
+  it('returns only the kind when stderr contains a token and terminal controls', () => {
+    expect(ciLogReadFailureKind({ stderr: `\x1b[31mghp_0123456789abcdefSECRET\n${escape}` })).toBe('escape-refused');
   });
 });
 

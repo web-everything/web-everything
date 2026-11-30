@@ -3,7 +3,7 @@ import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
-import { ciJobLogApiArgs } from './gh-ci-log.mjs';
+import { ciJobLogApiArgs, ciLogReadFailureKind } from './gh-ci-log.mjs';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -950,7 +950,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     // Like R and P, R+S may include the whole cancelled CI run above the ordinary log-scan cap.
     const noLogInfra = failed.every(cancelledOnly) || freezeProven;
     let logReason = null, overlongLine = false;
-    const unreadable = new Set();
+    const unreadable = new Map();
     const derived = new Set();
     if (noLogInfra) {
       // No log reads: the job conclusions themselves are the evidence.
@@ -1004,8 +1004,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           if (tail.split('\n').some(line => line.length > MQ_INFRA_LINE_CHARS))
             overlongLine = true;
           // Readability alone never proves infrastructure.
-        } catch {
-          unreadable.add(check.id);
+        } catch (error) {
+          unreadable.set(check.id, { jobId, kind: ciLogReadFailureKind(error) });
         }
       }
     }
@@ -1021,8 +1021,11 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     }
     if (!intrinsic.length && !noLogInfra)
       logReason = 'only derived aggregate failures; operator must inspect failed jobs and enqueue manually';
-    if (unreadable.size > 0)
-      logReason = 'job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually';
+    if (unreadable.size > 0) {
+      const { jobId, kind } = [...unreadable.values()].sort((a, b) => a.jobId - b.jobId)[0];
+      logReason = 'job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually'
+        + `; read failure: ${kind} on job ${jobId}${unreadable.size > 1 ? ` (+${unreadable.size - 1} more)` : ''}`;
+    }
     let infra = !logReason && !overlongLine && (noLogInfra || intrinsic.every(check => !hasAggregateCandidates && summaryInfra(check)));
     const rerun = requestMqReruns({ attempts, repo, exec, scope: rerunScope,
       eligible: !infra && !logReason && !hasAggregateCandidates && unreadable.size === 0, dryRun,

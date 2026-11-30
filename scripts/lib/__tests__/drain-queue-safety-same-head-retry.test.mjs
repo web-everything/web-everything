@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
 import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
+import * as mqReruns from '../drain-mq-flake-rerun.mjs';
 
 // A merge-queue failed_checks removal whose ONLY failing tests are in the active red-main quarantine
 // earns exactly one retry per head. Everything else (and anything unreadable) stays declined.
@@ -158,6 +159,105 @@ describe('merge-queue same-head retry for unreadable failed-job logs', () => {
     expect(f.guard().hold).toBe(true);
     expect(f.log.mock.calls.some(([line]) => line.startsWith('mq-same-head-retry:'))).toBe(false);
   };
+
+  describe('unreadable log failure diagnostics', () => {
+    let root, reruns;
+    const escape = 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway';
+    const originalReason = 'job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually';
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'mq-log-failure-'));
+      const preferences = join(root, 'preferences.json');
+      writeFileSync(preferences, '{}');
+      vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      vi.spyOn(Date, 'now').mockReturnValue(REMOVED_AT + 3_600_000);
+      reruns = vi.spyOn(mqReruns, 'requestMqReruns');
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const diagnostics = test => setup(f => {
+      f.checks[0] = { ...f.checks[0], name: 'test-shard (4)',
+        details_url: `https://github.com/${repo}/actions/runs/800/job/141699318739` };
+      f.logErrors[141699318739] = { stderr: escape };
+      f.guard = () => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log,
+        now: REMOVED_AT + 3_600_000, readFreeze: () => ({ frozen: false, source: 'fixture' }),
+        quarantine: { readList: () => f.list, now: () => NOW } });
+      test(f);
+    });
+    const heldWithoutReruns = (f, decision) => {
+      expect(decision.hold).toBe(true);
+      expect(reruns).toHaveBeenCalled();
+      expect(reruns.mock.calls.every(([options]) => options.eligible === false)).toBe(true);
+      expect(f.exec.mock.calls.some(([, args]) => args.includes('POST'))).toBe(false);
+      expect(f.log.mock.calls.some(([line]) => line.startsWith('mq-same-head-retry:'))).toBe(false);
+    };
+
+    it('names the read failure kind when a failed job log is unreadable', () => diagnostics(f => {
+      const decision = f.guard();
+      heldWithoutReruns(f, decision);
+      const segment = `${originalReason}; read failure: escape-refused on job 141699318739`;
+      expect(decision.reason).toContain(segment);
+      expect(decision.reason).toMatch(/; main run 900$/);
+      expect(declined(f)).toHaveLength(1);
+      expect(declined(f)[0]).toContain(segment);
+      expect(declined(f)[0]).toMatch(/; failed check\(s\): test-shard \(4\)$/);
+    }));
+
+    it('names the lowest unreadable job id by number and counts the rest', () => diagnostics(f => {
+      const check = f.checks[0];
+      f.checks = [{ ...check, id: 7, details_url: `https://github.com/${repo}/actions/runs/800/job/100` },
+      { ...check, id: 8, name: 'test-shard (5)', details_url: `https://github.com/${repo}/actions/runs/800/job/99` }];
+      f.logErrors = { 99: new Error('gh: Gone (HTTP 410)'), 100: { code: 'ENOBUFS' } };
+      const decision = f.guard();
+      heldWithoutReruns(f, decision);
+      // Pin pre-change IO: diagnostics must add no requests or alter read bounds/argv.
+      expect(f.exec.mock.calls).toHaveLength(8);
+      const logCalls = f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/jobs\/\d+\/logs$/.test(arg)));
+      expect(logCalls.map(([command, args, opts]) => [command, args, {
+        encoding: opts.encoding, timeout: opts.timeout, maxBuffer: opts.maxBuffer,
+        stdio: opts.stdio, maxAttempts: opts.throttle.maxAttempts,
+      }])).toEqual([100, 99].map(id => ['gh', ['api', '--allow-escape-sequences', `repos/${repo}/actions/jobs/${id}/logs`],
+        { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+          stdio: ['ignore', 'pipe', 'pipe'], maxAttempts: 1 }]));
+      const segment = `${originalReason}; read failure: gone on job 99 (+1 more)`;
+      expect(decision.reason).toContain(segment);
+      expect(declined(f)[0]).toContain(segment);
+      expect(declined(f)[0]).toMatch(/; failed check\(s\): test-shard \(4\), test-shard \(5\)$/);
+      expect(decision.reason.match(/; read failure:[^;]*/g)).toEqual(['; read failure: gone on job 99 (+1 more)']);
+    }));
+
+    it('a rerun reason still wins over the unreadable segment', () => diagnostics(f => {
+      f.checks.push({ ...f.checks[0], id: 35,
+        started_at: new Date(REMOVED_AT - 50_000).toISOString(),
+        completed_at: new Date(REMOVED_AT - 10_000).toISOString(),
+        details_url: `https://github.com/${repo}/actions/runs/800/job/141699318740` });
+      const decision = f.guard();
+      heldWithoutReruns(f, decision);
+      for (const reason of [decision.reason, declined(f)[0]]) {
+        expect(reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
+        expect(reason).not.toContain('read failure:');
+      }
+    }));
+
+    it.each([
+      ['escape-refused', { stderr: escape }], ['too-large', { code: 'ENOBUFS' }],
+      ['timeout', { code: 'ETIMEDOUT' }], ['rate-limited', new Error('gh: rate limit (HTTP 403)')],
+      ['gone', new Error('gh: Gone (HTTP 410)')], ['not-found', new Error('gh: Not Found (HTTP 404)')],
+      ['auth', new Error('gh: Forbidden (HTTP 403)')], ['empty', null],
+      ['other', new Error('unknown read failure ghp_0123456789abcdefSECRET\x1b[31m')],
+    ])('an unreadable log still never retries: %s', (kind, error) => diagnostics(f => {
+      f.logErrors[141699318739] = error;
+      if (kind === 'empty') f.logs[141699318739] = ' \n';
+      const decision = f.guard();
+      heldWithoutReruns(f, decision);
+      expect(decision.reason).toContain(`${originalReason}; read failure: ${kind} on job 141699318739`);
+      expect(decision.reason).not.toContain('ghp_');
+      expect(declined(f).join('\n')).not.toContain('ghp_');
+    }));
+  });
 
   it.each(['unreadable', 'empty', 'whitespace-only', 'escape-only'])(
     'holds a %s log with valid head/timestamps, blank summaries, green main and PR CLEAN', kind => setup(f => {
