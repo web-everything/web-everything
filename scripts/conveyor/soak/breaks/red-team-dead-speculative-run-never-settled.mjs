@@ -37,8 +37,7 @@ export async function deadRunFixture({ sourceRoot = ROOT, tempRoot = process.env
     unfinishedUndecided: false, unfinishedHit: { id: run.id, run, at: now - 90 * 60_000 } } };
   const options = { now, env, dir, force: true, log: () => {},
     confirmedBreaks: () => ({ value: {}, source: {} }), judgeSettings: () => ({ maxGrants: 2, line: 'fixture' }),
-    // Two slots let the historical shadow-action replay exercise an available budget.
-    settings: { value: { ...sweep.STALL_SWEEP_DEFAULTS, maxActionsPerPrHead: 2, mode: 'shadow', actionModes: { 'restart-red-team': 'on' } }, sources: {}, errors: [] },
+    settings: { value: { ...sweep.STALL_SWEEP_DEFAULTS, mode: 'shadow', actionModes: { 'restart-red-team': 'on' } }, sources: {}, errors: [] },
     read: () => ({ now, prs: [row], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45, stalledAfterSource: 'fixture' }),
     gh: () => { throw Error('unexpected GitHub access'); }, readFiles: () => ['scripts/example.mjs'],
     readWitness: () => witness, readReviewRuns: () => [run], readLiveJobs: () => '123 00:00 ps -axo pid,etime,command',
@@ -67,10 +66,15 @@ export default {
     const f = await deadRunFixture(options);
     try {
       const { runStallSweep } = await import(pathToFileURL(join(options.sourceRoot ?? ROOT, 'scripts/conveyor/pr-stall-sweep.mjs')).href);
+      f.options.settings.value.actionModes = { 'restart-red-team': 'shadow' };
+      await runStallSweep(f.options);
+      const shadow = JSON.parse(fs.readFileSync(f.path, 'utf8'));
+      f.options.settings.value.actionModes = { 'restart-red-team': 'on' };
+      await runStallSweep(f.options);
       await runStallSweep(f.options);
       const after = JSON.parse(fs.readFileSync(f.path, 'utf8'));
-      return { violations: after.status === 'finished' && after.result === 'not-owed'
-        && f.records().filter(r => r.action === 'settle-dead-red-team-run').map(r => r.phase).join(',') === 'intent,did'
+      return { violations: shadow.status === 'running' && after.status === 'finished' && after.result === 'not-owed'
+        && f.records().filter(r => r.action === 'settle-dead-red-team-run').map(r => r.phase).join(',') === 'would-do,intent,did'
         ? [] : ['stranded running status lacks a confirmed not-owed settle and intent/did receipts'] };
     } finally { f.cleanup(); }
   },

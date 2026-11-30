@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readStatusSnapshot, deadRunOwed, planDeadRedTeamRun, settleDeadRedTeamRun } from '../red-team-dead-run-settle.mjs';
 import { readRecoveryWitness, recordRedTeamStatus } from '../drain-red-team-evidence.mjs';
 import { deadRunFixture } from '../../conveyor/soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
@@ -94,7 +95,7 @@ it.each(['ENOENT', 'EIO'])('snapshot descriptor read error %s remains unreadable
   expect(readStatusSnapshot(f.key)).toEqual({ unreadable: expect.stringContaining('descriptor read failed') });
   expect(close).toHaveBeenCalledTimes(1);
 });
-it('snapshot growth never reads beyond MAX_BYTES plus one', async () => {
+async function snapshotGrowth(readSnapshot) {
   const f = await fixture(), maxBytes = 4 * 1024 * 1024;
   const initialSize = fs.statSync(f.path).size;
   const stat = fs.fstatSync, read = fs.readSync;
@@ -113,12 +114,28 @@ it('snapshot growth never reads beyond MAX_BYTES plus one', async () => {
   });
   const unbounded = vi.spyOn(fs, 'readFileSync');
   syncBuiltinESMExports();
-  expect(readStatusSnapshot(f.key)).toEqual({ unreadable: expect.any(String) });
+  expect(readSnapshot(f.key)).toEqual({ unreadable: expect.any(String) });
   expect(unbounded).not.toHaveBeenCalled();
   expect(reads).toHaveBeenCalled();
   expect(ranges.every(({ position, length }) => position + length <= maxBytes + 1)).toBe(true);
+  expect(ranges.every(({ position, length }) => position + length <= initialSize + 1)).toBe(true);
   expect(consumed).toBeGreaterThan(initialSize);
   expect(consumed).toBeLessThanOrEqual(maxBytes + 1);
+  expect(consumed).toBeLessThanOrEqual(initialSize + 1);
+}
+it('snapshot growth never reads beyond admitted size plus one or MAX_BYTES plus one', async () => {
+  await snapshotGrowth(readStatusSnapshot);
+});
+it('mutation proof: allocating MAX_BYTES plus one violates the admitted-size growth bound', async () => {
+  const sourceUrl = pathToFileURL(join(fileURLToPath(new URL('..', import.meta.url)), 'red-team-dead-run-settle.mjs'));
+  const source = fs.readFileSync(sourceUrl, 'utf8');
+  const allocation = 'Buffer.allocUnsafe(before.size + 1)';
+  expect(source.split(allocation)).toHaveLength(2);
+  const changed = source.replace(allocation, 'Buffer.allocUnsafe(MAX_BYTES + 1)')
+    .replace(/(\bfrom\s*)(['"])(\.\.?\/[^'"\n]+)\2/g,
+      (_match, prefix, quote, path) => prefix + quote + new URL(path, sourceUrl).href + quote);
+  const mutant = await import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(changed).toString('base64'));
+  await expect(snapshotGrowth(mutant.readStatusSnapshot)).rejects.toThrow();
 });
 it.each([
   ['malformed', f => fs.writeFileSync(f.path, '{')],

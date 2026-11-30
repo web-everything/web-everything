@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
-import { planStallActions, runStallSweep } from '../pr-stall-sweep.mjs';
+import { planStallActions, runStallSweep, STALL_SWEEP_DEFAULTS } from '../pr-stall-sweep.mjs';
 import * as prSweep from '../../operations/pr-sweep-core.mjs';
 import { deadRunFixture } from '../soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
 vi.mock('node:os', async original => ({ ...await original(), hostname: () => 'fixture-host' }));
@@ -106,10 +106,14 @@ it('shadow mode logs would-do only', async () => {
   expect(settles(f).map(r => r.phase)).toEqual(['would-do']);
   expect(settles(f)[0].key).toMatch(/:shadow$/);
 });
-it('a shadow would-do does not suppress the later live settle', async () => {
+it('default per-head cap: shadow then on settles exactly once', async () => {
   const f = await fixture(); f.options.settings.value.actionModes = { 'restart-red-team': 'shadow' };
+  expect(f.options.settings.value.maxActionsPerPrHead).toBe(STALL_SWEEP_DEFAULTS.maxActionsPerPrHead);
+  expect(STALL_SWEEP_DEFAULTS.maxActionsPerPrHead).toBe(1);
   await runStallSweep(f.options); f.options.settings.value.actionModes = { 'restart-red-team': 'on' };
   await runStallSweep(f.options); expect(state(f).status).toBe('finished');
+  await runStallSweep(f.options);
+  expect(settles(f).map(r => r.phase)).toEqual(['would-do', 'intent', 'did']);
 });
 it('a second pass with the same snapshot does not act again', async () => {
   const f = await fixture(); await runStallSweep(f.options); await runStallSweep(f.options);
@@ -126,6 +130,8 @@ it('an intent with no did and an unchanged sha raises red-team-dead-run-interrup
 });
 it('a changed sha after an error plans afresh', async () => {
   const f = await fixture(); const settle = f.options.settleDeadRun;
+  // Two durable attempts require two slots; the adjacent shadow tests use the shipped cap.
+  f.options.settings.value.maxActionsPerPrHead = 2;
   f.options.settleDeadRun = () => { throw Error('failure'); }; await runStallSweep(f.options);
   f.put({ pid: 54321 }); f.options.settleDeadRun = settle; await runStallSweep(f.options);
   expect(state(f).status).toBe('finished');
@@ -135,11 +141,20 @@ it.each(['maxActionsPerSweep', 'maxActionsPerHour'])('%s holds the settle', asyn
   await runStallSweep(f.options); expect(state(f).status).toBe('running');
   expect(settles(f)).toContainEqual(expect.objectContaining({ phase: 'would-skip' }));
 });
-it('a prior shadow tooling-card would-do on the prHead does not block the settle', async () => {
+it('default per-head cap: a prior shadow tooling-card would-do does not block the settle', async () => {
   const f = await fixture(), prHead = `${f.key.repo}#${f.key.pr}@${f.key.head}`;
   fs.writeFileSync(join(f.dir, '2026-11.jsonl'), JSON.stringify({ phase: 'would-do', ts: new Date(f.options.now - 1).toISOString(),
     action: 'tooling-card', key: `${prHead}:tooling-card`, prHead }) + '\n');
   await runStallSweep(f.options); expect(state(f).status).toBe('finished');
+});
+it('default per-head cap: a prior durable action still blocks settlement', async () => {
+  const f = await fixture(), prHead = `${f.key.repo}#${f.key.pr}@${f.key.head}`;
+  fs.writeFileSync(join(f.dir, '2026-11.jsonl'), JSON.stringify({ phase: 'intent', ts: new Date(f.options.now - 1).toISOString(),
+    action: 'restart-red-team', key: `${prHead}:restart-red-team`, prHead }) + '\n');
+  f.options.settleDeadRun = vi.fn();
+  const out = await runStallSweep(f.options);
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(out.held).toContainEqual(expect.objectContaining({ action: 'settle-dead-red-team-run', held: 'per-PR-head cap' }));
 });
 it('unwritable intent refuses the write', async () => {
   const f = await fixture(); f.options.settleDeadRun = vi.fn();
@@ -201,10 +216,10 @@ it('an error with unchanged sha raises interrupted and never retries', async () 
   expect(f.records()).toContainEqual(expect.objectContaining({ phase: 'operator', action: 'red-team-dead-run-interrupted' }));
 });
 
-it.each([0, 1])('settlement honours maxActionsPerPrHead=%s including prior shadow spend', async cap => {
+it.each([0, 1])('settlement honours maxActionsPerPrHead=%s including prior durable spend', async cap => {
   const f = await fixture(), prHead = `${f.key.repo}#${f.key.pr}@${f.key.head}`;
   f.options.settings.value.maxActionsPerPrHead = cap;
-  if (cap) fs.writeFileSync(join(f.dir, '2026-11.jsonl'), JSON.stringify({ phase: 'would-do',
+  if (cap) fs.writeFileSync(join(f.dir, '2026-11.jsonl'), JSON.stringify({ phase: 'intent',
     ts: new Date(f.options.now - 1).toISOString(), action: 'tooling-card', key: `${prHead}:tooling-card`, prHead }) + '\n');
   f.options.settleDeadRun = vi.fn();
   const out = await runStallSweep(f.options);
@@ -329,16 +344,17 @@ it.each([
   const before = { ...first.options, probe: { ...first.options.probe } };
   const failing = { row: first.row, options: { ...before, probe: { ...before.probe } } };
   change(failing);
-  // All captured seams change only after both candidates were assessed.
-  let reads = 0, executing = false;
+  // Only the first candidate fails; the second retains healthy evidence at execution.
+  let reads = 0, executing = false, activePr;
   first.options.readStatusSnapshot = key => {
+    activePr = key.pr;
     if (++reads === 3) executing = true;
-    return (executing ? failing.options : before).readStatusSnapshot(key);
+    return (executing && key.pr === first.key.pr ? failing.options : before).readStatusSnapshot(key);
   };
   for (const seam of ['readLiveJobs', 'readPrFacts', 'readWitness']) {
-    first.options[seam] = (...args) => (executing ? failing.options : before)[seam](...args);
+    first.options[seam] = (...args) => (executing && activePr === first.key.pr ? failing.options : before)[seam](...args);
   }
-  first.options.probe = { ...before.probe, isAlive: (...args) => (executing ? failing.options : before).probe.isAlive(...args) };
+  first.options.probe = { ...before.probe, isAlive: (...args) => (executing && activePr === first.key.pr ? failing.options : before).probe.isAlive(...args) };
   first.options.settleDeadRun = vi.fn(() => ({ published: false }));
   const out = await runStallSweep(first.options);
   expect(first.options.settleDeadRun).not.toHaveBeenCalled();

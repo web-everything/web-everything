@@ -151,8 +151,8 @@ function options(dir, patch = {}) {
 // Match once or fail: a moved guard must never silently turn into an untested mutation.
 // Only the imported in-memory copy changes; checkout bytes remain untouched.
 async function loadCopy(find, replacement) {
-  if (find !== undefined) expect(source.split(find)).toHaveLength(2);
-  const changed = (find === undefined ? source : source.replace(find, replacement))
+  if (find !== undefined && typeof find !== 'function') expect(source.split(find)).toHaveLength(2);
+  const changed = (typeof find === 'function' ? find(source) : find === undefined ? source : source.replace(find, replacement))
     .replace(/(\bfrom\s*)(['"])(\.\.?\/[^'"\n]+)\2/g,
       (_match, prefix, quote, path) => prefix + quote + new URL(path, sourceUrl).href + quote)
     .replaceAll('import.meta.url', JSON.stringify(sourceUrl.href));
@@ -360,8 +360,43 @@ async function settleGuarantee(run, check) {
   } finally { f.cleanup(); }
 }
 
+async function settleEvidenceStops(run) {
+  const first = await deadRunFixture(), second = await deadRunFixture({ pr: 7665 });
+  try {
+    const { readStatusSnapshot } = await import('../../lib/red-team-dead-run-settle.mjs');
+    const snapshots = new Map([first, second].map(f => [f.key.pr, readStatusSnapshot(f.key)]));
+    const read = first.options.read;
+    first.options.read = () => ({ ...read(), prs: [first.row, second.row] });
+    let firstReads = 0;
+    first.options.readStatusSnapshot = key => {
+      if (key.pr === first.key.pr && ++firstReads === 2) throw Error('first status unreadable at execute');
+      return snapshots.get(key.pr);
+    };
+    first.options.readWitness = key => ({ newest: { ...snapshots.get(key.pr).parsed.loopPayload, pending: null } });
+    first.options.readPrFacts = key => ({ head: key.head, labels: first.row.labels });
+    first.options.settleDeadRun = vi.fn(() => ({ published: false }));
+    const out = await run(first.options);
+    expect(out.act.filter(i => i.action === 'settle-dead-red-team-run')).toHaveLength(2);
+    expect(firstReads).toBe(2);
+    expect(out.incomplete).toBe(true);
+    expect(out.records).toContainEqual(expect.objectContaining({ phase: 'pass', incomplete: true, readFailed: true }));
+    expect(first.options.settleDeadRun).not.toHaveBeenCalled();
+  } finally { first.cleanup(); second.cleanup(); }
+}
+const removeSettleEvidenceStops = original => {
+  const start = original.indexOf('if (!incomplete && !base.errors.length) for (const item of plan.act.filter(settleLive))');
+  expect(start).toBeGreaterThan(0);
+  const body = original.slice(start);
+  expect(body.split('); break;')).toHaveLength(9);
+  expect(body.split('if (readFailed || owner?.ownerAlive == null)')).toHaveLength(2);
+  return original.slice(0, start) + body.replaceAll('); break;', '); continue;')
+    .replace('if (readFailed || owner?.ownerAlive == null)', 'if (owner?.ownerAlive == null)');
+};
+
 const reread = ['const current = readAuditHistory(outDir);', 'const current = { records: history, complete: historyOk };'];
 const guarantees = [
+  ['unreadable settlement evidence stops a later candidate with healthy evidence under the same lock',
+    settleEvidenceStops, removeSettleEvidenceStops],
   ['settle refuses without proven owner death', run => settleGuarantee(run, 'owner'),
     'if (owner?.ownerAlive !== false)', 'if (false)'],
   ['settle intent precedes the write', run => settleGuarantee(run, 'intent'),

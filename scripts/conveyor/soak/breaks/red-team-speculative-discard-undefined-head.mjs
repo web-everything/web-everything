@@ -13,7 +13,8 @@ export default {
       const load = path => import(pathToFileURL(join(sourceRoot, path)).href);
       const { runReviewJob } = await load('scripts/operations/review-job.mjs');
       const { recordRedTeamStatus, redTeamStatusDir } = await load('scripts/lib/drain-red-team-evidence.mjs');
-      const head = 'a'.repeat(40), repo = 'fixture/project', pr = 7629, now = Date.parse('2026-11-30T17:00:00Z');
+      const { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } = await load('scripts/lib/constellation-repos.mjs');
+      const head = 'a'.repeat(40), repo = CONSTELLATION_REPOS[DEFAULT_REPO_KEY].slug, pr = 7629, now = Date.parse('2026-11-30T17:00:00Z');
       const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_STATUS_LABELS: '0' };
       const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
       fs.mkdirSync(redTeamStatusDir(env), { recursive: true });

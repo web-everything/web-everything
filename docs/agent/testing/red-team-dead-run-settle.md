@@ -34,6 +34,10 @@ Shadow keys end in :shadow. A live key binds the stranded snapshot digest; an
 interrupted intent or error raises red-team-dead-run-interrupted and is never
 retried automatically. Sweep, hour and shared per-head budgets all apply,
 including a zero per-head allowance; settlement consumes the shared allowance.
+For settlement, the per-head allowance counts durable intent/did actions, with a
+matching intent/did pair counting once. Shadow would-do records still count toward
+sweep/hour limits but cannot consume settlement's per-head allowance, including
+when the shipped cap is one and the action changes from shadow to on.
 The classifier's evidence checks and operator-only state lanes also apply before
 settlement; a null classification retains its wait. A terminal status or an unmet
 dead-run condition leaves the normal stall classification visible. An unreadable
@@ -60,3 +64,10 @@ Head precedence tests must use different valid pass and reservation revisions.
 Resource-bound tests must measure descriptor read ranges or consumed bytes during
 growth, and publication-failure tests must exercise the real writer and check the
 unpublished hold again after a subsequent sweep.
+
+Mutation pins: the `pr-stall-live-safety.test.mjs` guarantees table removes both
+settlement evidence-failure stops together and supplies healthy evidence for the
+second candidate. The snapshot growth test measures the initial-size-plus-one
+bound, and its mutation proof allocates MAX_BYTES plus one instead. The dead
+speculative soak replay uses the shipped per-head cap through shadow, on and a
+repeat pass; the discard replay resolves its repo from CONSTELLATION_REPOS.

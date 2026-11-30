@@ -273,12 +273,16 @@ export function planStallActions(items, { history = [], now, limits }) {
   let hour = spending(history).filter((h) => Date.parse(h.ts) >= now - 3_600_000).length;
   const perHead = new Map();
   const livePerHead = new Map();
+  const effectPerHead = new Map();
   const perAction = new Map();
   const bucket = it => `${it.prHead}|${it.action}`;
   for (const h of done) perAction.set(bucket(h), (perAction.get(bucket(h)) ?? 0) + 1);
   // Shadow restarts retain R452's separate allowance. Live restarts also obey the shared
   // ceiling, including historical shadow restarts and intent/did spend since the latest reset.
   for (const h of done) livePerHead.set(h.prHead, (livePerHead.get(h.prHead) ?? 0) + 1);
+  // Settlement spends the shared durable-action allowance. Shadow observations must
+  // not strand a head when its action is subsequently enabled.
+  for (const h of done) if (h.phase !== 'would-do') effectPerHead.set(h.prHead, (effectPerHead.get(h.prHead) ?? 0) + 1);
   for (const h of done) if (h.action !== 'restart-red-team') perHead.set(h.prHead, (perHead.get(h.prHead) ?? 0) + 1);
   const seen = new Set(done.map((h) => `${h.key}|${h.action}`));
   const once = new Set(done.map((h) => h.onceKey).filter(Boolean));
@@ -291,8 +295,9 @@ export function planStallActions(items, { history = [], now, limits }) {
     const restartFull = restart
       && (!CLASSIFY_VALID.maxRedTeamRestartsPerHead(restartCap) || (perAction.get(bucket(it)) ?? 0) >= restartCap);
     const liveRestart = restart && limits.actionModes?.['restart-red-team'] === 'on';
+    const settle = it.action === 'settle-dead-red-team-run';
     const headFull = (!restart || liveRestart)
-      && ((liveRestart || it.action === 'settle-dead-red-team-run' ? livePerHead : perHead).get(it.prHead) ?? 0) >= limits.maxActionsPerPrHead;
+      && ((settle ? effectPerHead : liveRestart ? livePerHead : perHead).get(it.prHead) ?? 0) >= limits.maxActionsPerPrHead;
     const why = act.length >= limits.maxActionsPerSweep ? 'per-sweep cap' : hour >= limits.maxActionsPerHour ? 'per-hour cap'
       : restartFull ? 'red-team restart per-head cap; operator must inspect the pending head'
         : headFull ? 'per-PR-head cap' : null;
@@ -300,6 +305,7 @@ export function planStallActions(items, { history = [], now, limits }) {
     act.push(it); seen.add(`${it.key}|${it.action}`); if (it.onceKey) once.add(it.onceKey);
     perAction.set(bucket(it), (perAction.get(bucket(it)) ?? 0) + 1); hour += 1;
     livePerHead.set(it.prHead, (livePerHead.get(it.prHead) ?? 0) + 1);
+    if (liveRestart || settle) effectPerHead.set(it.prHead, (effectPerHead.get(it.prHead) ?? 0) + 1);
     if (!restart) perHead.set(it.prHead, (perHead.get(it.prHead) ?? 0) + 1);
   }
   return { act, held };
