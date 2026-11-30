@@ -613,8 +613,10 @@ describe('parked isolate suspects', () => {
   it('a returning suspect ejected from its singleton is recorded as culprit', () => {
     const queue = [];
     const h = harness({ state: parked(), queue });
-    h.shell.gate(Y);
-    h.shell.gate(X);
+    expect(h.shell.gate(Y)).toMatchObject({ admit: true, mode: 'grouped' });
+    // The returning suspect must wait for the group admitted while it was parked.
+    expect(h.shell.observe({ mergedNums: [Y] }).events).toEqual([]);
+    expect(h.shell.gate(X)).toMatchObject({ admit: true, mode: 'isolate' });
     queue.push(X);
     expect(h.shell.observe({}).events).toEqual([]);
     queue.length = 0;
