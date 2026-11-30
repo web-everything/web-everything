@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { scanScope, scanRoot, scopedScanFiles } from '../lib/repo-scan-tests.mjs';
 import { fileURLToPath } from 'node:url';
 import { findRawPushes, isLintedScript } from '../lib/push-gate-lint.mjs';
+import pushGateAllowlist from '../push-gate-allowlist.json';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const cp = "import { execFileSync, spawnSync, execSync } from 'node:child_process';\n";
@@ -93,6 +94,31 @@ describe('command pins', () => {
       [fixtureFile]: { ...pinned[fixtureFile], commands },
     });
   }
+
+  it('admits the read-only empty-audit probe while still refusing an additional audit push', () => {
+    const file = 'scripts/operations/codex-audit-io.mjs';
+    // Both forms remain unresolved to the guard because the requested range is dynamic.
+    const quietArgs = "['diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', `${base}...${head}`, '--']";
+    for (const call of [`spawnSync('git', ${quietArgs});`, `run('git', ${quietArgs}, 30000);`]) {
+      expect(findRawPushes(cp + call)).toHaveLength(1);
+    }
+    // Fixture-only reads represent the five already reviewed sites and the new quiet probe.
+    const source = cp + [
+      "run('git', ['ls-remote', '--heads', 'origin', pattern], 30000);",
+      "spawnSync('git', ['merge-base', '--is-ancestor', basis, head]);",
+      "run('git', ['diff', '--name-only', '--no-renames', '-z', `${basis}..${head}`, '--'], 30000);",
+      "run('git', ['rev-parse', '--verify', `${ref}^{commit}`], 30000);",
+      "run('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', `--unified=${context}`, range, '--'], 30000);",
+      `spawnSync('git', ${quietArgs});`,
+    ].join('\n');
+    const path = join(fixtureRoot, file);
+    mkdirSync(join(fixtureRoot, 'scripts/operations'), { recursive: true });
+    writeFileSync(path, source);
+    const entries = { [file]: pushGateAllowlist.entries[file] };
+    expect(() => admit({ [file]: readFileSync(path, 'utf8') }, entries)).not.toThrow();
+    writeFileSync(path, source + "\nspawnSync('git', ['push', 'origin', head]);");
+    expect(() => admit({ [file]: readFileSync(path, 'utf8') }, entries)).toThrow(/raw push count 7/);
+  });
 
   it('command pins reject a raw git push even when the site count stays unchanged', () => {
     expect(() => admitCall("spawnSync('git', ['-C', dir, 'rev-parse', '--verify', ref]);")).not.toThrow();
