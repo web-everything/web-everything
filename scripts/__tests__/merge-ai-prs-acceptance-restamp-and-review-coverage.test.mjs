@@ -9,7 +9,7 @@
  *   `scripts/lib/review-escalation.mjs`).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as clearanceCarry from '../lib/human-clearance-carry.mjs';
 import * as mechanicalCarryPolicy from '../lib/human-clearance-mechanical-carry-setting.mjs';
@@ -19,6 +19,10 @@ import { dirname, join } from 'node:path';
 import { readDrainAcceptance, decideDrainReviewGate, reconcileDrainReviewPending, classifyPr, needsAcceptanceRestamp, restampAcceptance, computeNetDiffSignals, drainReasonMarker, buildDrainReasonComment, hasDrainReasonComment, LAND_REASON, applyEscalationRelief, REVIEW_COVERAGE_KIND, REVIEW_COVERAGE_GAP_META, reviewRecordKind, recordedReviewRecords, readReviewRecord, reviewCoverageGaps, buildReviewCoverageReason } from '../merge-ai-prs.mjs';
 import { applyDrainParkLabel, drainGateInputs, permissionChangeForCandidate, removeDeescalatedHumanLabels } from '../merge-ai-prs.mjs';
 import { normalizeDiffFingerprint, normalizeContributionFingerprint, decideReviewGate, scoreEscalation, REVIEW_LABELS, acceptanceCoversHead } from '../lib/review-escalation.mjs';
+import * as mergeAiPrs from '../merge-ai-prs.mjs';
+import { AUTOMATION_LOGINS, OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+import { completeCommentReadFixture } from './fixtures/complete-comment-read-fixture.mjs';
+import { createFakeGithub } from '../conveyor/__tests__/helpers/fake-gh.mjs';
 
 
 /**
@@ -563,6 +567,217 @@ function acceptanceOptions(view = acceptanceView()) {
     readReviews: () => [] };
 }
 
+// Independent GraphQL and REST fixtures: the complete reader must not get viewer flags from REST.
+const VIEWER_HEAD = 'd'.repeat(40);
+const VIEWER_TIME = '2026-01-01T00:00:00.000Z';
+const UNLISTED_VIEWER = 'viewer-only-fixture';
+const viewerGateInputs = { labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: false };
+const viewerCarryDisabled = {
+  setting: { value: false, source: 'fixture' }, equivalence: 'strict',
+  numberingSetting: { value: false, source: 'fixture' },
+  netPatchSetting: { value: false, source: 'fixture' },
+  mechanicalCarry: { value: 'refuse', source: 'fixture' }, log: () => {},
+};
+const viewerAcceptRow = (overrides = {}) => ({
+  id: 'IC_fake_1', author: { login: UNLISTED_VIEWER }, createdAt: VIEWER_TIME,
+  body: `review:accepted\n<!-- reviewed-sha: ${VIEWER_HEAD} -->`, ...overrides,
+});
+function useViewerTrustRoot() {
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'drain-viewer-trust-'));
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(VIEWER_TIME));
+    vi.spyOn(mechanicalCarryPolicy, 'resolveMechanicalCarrySetting').mockReturnValue({ value: 'refuse', source: 'fixture' });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return () => root;
+}
+function viewerReadOptions(cwd, thread, viewFields) {
+  const view = { headRefOid: VIEWER_HEAD, headRefName: 'lane/viewer-fixture', ...viewFields };
+  const exec = vi.fn((file, args) => {
+    if (file !== 'gh') throw Error(`unexpected fixture executable: ${file}`);
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify(view);
+    const response = completeCommentReadFixture([{ number: 7, comments: thread }], args);
+    if (response === undefined) throw Error(`unexpected fixture call: ${args.join(' ')}`);
+    return typeof response === 'string' ? response : JSON.stringify(response);
+  });
+  return { pr: 7, repo: 'fixture/reader', cwd, exec, carrySetting: 'off', readReviews: () => [],
+    files: ['docs/fixture.md'], filesComplete: true, listedHeadSha: VIEWER_HEAD,
+    workflowEditSetting: 'on', carry: viewerCarryDisabled };
+}
+
+describe('readDrainAcceptance — soak trust path through the stateful fake GitHub (CLEARANCE-CARRY-HOLES-SOAK-FIX)', () => {
+  const root = useViewerTrustRoot();
+  it.each(['small PR', 'impl half and WE carrier'])('%s accepts the default fake actor and the drain gate merges', scenario => {
+    expect(AUTOMATION_LOGINS).not.toContain('we-daemon-bot');
+    expect(OPERATOR_LOGINS).not.toContain('we-daemon-bot');
+    const home = join(root(), 'home');
+    mkdirSync(home);
+    vi.stubEnv('HOME', home);
+    const clock = join(root(), 'clock.mjs');
+    writeFileSync(clock, `Date.now = () => ${Date.parse(VIEWER_TIME)};\n`);
+    const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_DATE: VIEWER_TIME, GIT_COMMITTER_DATE: VIEWER_TIME, NODE_OPTIONS: `--import=${clock}` };
+    const git = (args, cwd) => execFileSync('git', ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+      ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
+    const couple = 'lane/xcpl001-couple';
+    const slugs = { we: 'web-everything/web-everything', 'plateau-app': 'plateauapp/plateau-app' };
+    const seeds = scenario === 'small PR'
+      ? [{ slug: 'we', branches: [['lane/xovl001-large', 'overlap/shared.md', 'large\n'.repeat(400)],
+        ['lane/xovl002-small', 'overlap/shared.md', 'small tweak\n']] }]
+      : [{ slug: 'we', branches: [['lane/xburn01-placeholder', 'soak/couple/placeholder.md', '# placeholder\n'],
+        ['lane/xunrel1-unrelated', 'soak/couple/unrelated.md', '# unrelated\n'],
+        [couple, 'soak/couple/carrier.md', '# carrier\n']] },
+      { slug: 'plateau-app', branches: [[couple, 'tools/couple-impl.mjs', 'export const IMPL = 1;\n']] }];
+    const repos = seeds.map(({ slug, branches }) => {
+      const work = join(root(), `${slug}-seed`), originPath = join(root(), `${slug}.git`);
+      git(['init', '--quiet', '-b', 'main', work], root());
+      writeFileSync(join(work, 'README.md'), '# fixture\n');
+      git(['add', '.'], work);
+      git(['commit', '--quiet', '-m', 'init'], work);
+      for (const [branch, path, content] of branches) {
+        git(['checkout', '--quiet', '-b', branch, 'main'], work);
+        mkdirSync(dirname(join(work, path)), { recursive: true });
+        writeFileSync(join(work, path), content);
+        git(['add', '.'], work);
+        git(['commit', '--quiet', '-m', `feat: ${branch}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`], work);
+      }
+      git(['clone', '--quiet', '--bare', work, originPath], root());
+      return { slug: slugs[slug], originPath, defaultBranch: 'main' };
+    });
+    const fake = createFakeGithub({ root: join(root(), 'github'), repos });
+    const exec = vi.fn((file, args, opts) => {
+      if (file !== 'gh') throw Error(`unexpected fake executable: ${file}`);
+      return execFileSync(file, args, { ...opts, cwd: root(), env: { ...env, ...fake.env },
+        encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+    });
+    const open = (repo, head, title, body, labels = ['ready-to-merge', 'review:accepted']) =>
+      fake.openPr({ repo: slugs[repo], head, title, body, labels });
+    let prs;
+    if (scenario === 'small PR') {
+      open('we', 'lane/xovl001-large', 'large: still in review', '(body)', ['review:pending']);
+      prs = [{ repo: 'we', pr: open('we', 'lane/xovl002-small', 'small: ready', 'the small, ready PR') }];
+    } else {
+      const burn = open('we', 'lane/xburn01-placeholder', 'placeholder', '(body)', []);
+      fake.closePr(slugs.we, burn);
+      open('we', 'lane/xunrel1-unrelated', 'unrelated', 'unrelated work');
+      const manifest = { item: 'xcpl001', repos: [
+        { repo: 'plateau-app', ref: couple, carriesResolve: false },
+        { repo: 'we', ref: couple, carriesResolve: true },
+      ], blockedBy: [], stackParents: [], mergeRiskFiles: [], dismissedFindings: 0 };
+      prs = [{ repo: 'plateau-app', pr: open('plateau-app', couple, 'impl half', 'the impl half') },
+        { repo: 'we', pr: open('we', couple, 'WE carrier',
+          `A cross-repo couple's WE carrier.\n\n<!-- lane-manifest:begin -->\n\`\`\`json\n${JSON.stringify(manifest)}\n\`\`\`\n<!-- lane-manifest:end -->\n`) }];
+    }
+    for (const { repo: repoKey, pr } of prs) {
+      const repo = slugs[repoKey];
+      const head = fake.pr(repo, pr).headRefOid;
+      exec('gh', ['pr', 'comment', String(pr), '--repo', repo, '--body', `review:accepted\n<!-- reviewed-sha: ${head} -->`]);
+      expect(fake.pr(repo, pr).comments[0]).toMatchObject({ author: { login: 'we-daemon-bot' }, viewerDidAuthor: true });
+      const options = { pr, repo, cwd: root(), exec, carrySetting: 'off', readReviews: () => [],
+        files: ['docs/fixture.md'], filesComplete: true, listedHeadSha: head,
+        workflowEditSetting: 'on', carry: viewerCarryDisabled };
+      expect.soft(readDrainAcceptance(options).acceptedSha).toBe(head);
+      expect.soft(decideDrainReviewGate(viewerGateInputs, options).action).toBe('merge');
+    }
+    expect(exec.mock.calls.some(([, args]) => args[0] === 'api' && args.includes('--paginate'))).toBe(true);
+    expect(exec.mock.calls.some(([, args]) => args[1] === 'graphql')).toBe(true);
+  });
+});
+
+describe('readDrainAcceptance — viewer authorship survives the complete read (CLEARANCE-CARRY-HOLES-SOAK-FIX)', () => {
+  const root = useViewerTrustRoot();
+  it.each([
+    ['matching id, viewerDidAuthor true, unlisted login: accepted and the gate merges', 'IC_fake_1', true, UNLISTED_VIEWER, VIEWER_HEAD, 'merge'],
+    ['matching id, viewerDidAuthor false, unlisted login: no accepted sha and the gate parks', 'IC_fake_1', false, UNLISTED_VIEWER, null, 'park'],
+    ['unmatched id, view row viewerDidAuthor true, unlisted login: the flag is not inherited and the gate parks', 'IC_other', true, UNLISTED_VIEWER, null, 'park'],
+    ['unmatched id, allowlisted login: trusted by login only and the gate merges', 'IC_other', true, AUTOMATION_LOGINS[0], VIEWER_HEAD, 'merge'],
+  ])('%s', (_name, id, viewerDidAuthor, login, acceptedSha, action) => {
+    const thread = [viewerAcceptRow({ author: { login } })];
+    const options = viewerReadOptions(root(), thread, { comments: [{ id, viewerDidAuthor }] });
+    expect(readDrainAcceptance(options).acceptedSha).toBe(acceptedSha);
+    expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe(action);
+    expect(thread[0]).not.toHaveProperty('viewerDidAuthor');
+  });
+  it.each([undefined, null, {}, 'x'])('view without a comments key, or with a non-array comments value (%j): no flag, no throw, unlisted login parks', comments => {
+    const options = viewerReadOptions(root(), [viewerAcceptRow()], comments === undefined ? {} : { comments });
+    expect(readDrainAcceptance(options).acceptedSha).toBeNull();
+    expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe('park');
+  });
+  it.each(['true', 1, null, {}])('non-boolean viewerDidAuthor on a matching id is not copied (%j)', viewerDidAuthor => {
+    const thread = [viewerAcceptRow()], view = [{ id: 'IC_fake_1', viewerDidAuthor }];
+    const options = viewerReadOptions(root(), thread, { comments: view });
+    expect(readDrainAcceptance(options).acceptedSha).toBeNull();
+    expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe('park');
+    expect(mergeAiPrs.withViewerAuthorship(thread, view)).toEqual(thread);
+  });
+  it.each([true, false])('matching id with conflicting view body, author and date: only the boolean transfers (%j)', viewerDidAuthor => {
+    const thread = [viewerAcceptRow({ body: 'No acceptance in the complete thread.', url: 'https://example.invalid/thread' }),
+      viewerAcceptRow({ id: 'IC_fake_2', body: 'Another complete row.' })];
+    const before = structuredClone(thread);
+    const view = [{ id: 'IC_fake_1', viewerDidAuthor, body: `<!-- reviewed-sha: ${VIEWER_HEAD} -->`,
+      author: { login: AUTOMATION_LOGINS[0] }, createdAt: '2026-02-01T00:00:00Z', url: 'https://example.invalid/view' },
+    { id: 'IC_view_only', viewerDidAuthor: true, body: `<!-- reviewed-sha: ${VIEWER_HEAD} -->`, author: { login: AUTOMATION_LOGINS[0] } }];
+    const result = mergeAiPrs.withViewerAuthorship(thread, view);
+    expect(result).toEqual([{ ...thread[0], viewerDidAuthor }, thread[1]]);
+    expect(result).toHaveLength(thread.length);
+    expect(result[0]).not.toBe(thread[0]);
+    expect(result[1]).not.toBe(thread[1]);
+    expect(thread).toEqual(before);
+    const options = viewerReadOptions(root(), thread, { comments: view });
+    expect(readDrainAcceptance(options).acceptedSha).toBeNull();
+    expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe('park');
+  });
+  it('a failed complete read still defers', () => {
+    const options = { ...viewerReadOptions(root(), [viewerAcceptRow()], { comments: [{ id: 'IC_fake_1', viewerDidAuthor: true }] }),
+      readComments: () => { throw Error('complete thread unavailable'); } };
+    expect(() => readDrainAcceptance(options)).toThrow('complete thread unavailable');
+    expect(decideDrainReviewGate(viewerGateInputs, options)).toMatchObject({ action: 'defer', applyLabel: null,
+      reason: expect.stringContaining('complete thread unavailable') });
+    expect(options.exec.mock.calls.some(([, args]) => args.includes('edit') || args.includes('comment'))).toBe(false);
+  });
+});
+
+describe('readDrainAcceptance — viewer authorship never makes a human clearance (CLEARANCE-CARRY-HOLES-SOAK-FIX)', () => {
+  const root = useViewerTrustRoot();
+  it('matching viewerDidAuthor true on an unlisted author cannot establish human-original clearance', async () => {
+    const { buildVerdictComment } = await import('../review-set-label.mjs');
+    const forged = viewerAcceptRow({ body: buildVerdictComment({ to: 'clear-human', actor: 'Fixture operator', headSha: VIEWER_HEAD }) });
+    const withoutFlag = readDrainAcceptance(viewerReadOptions(root(), [forged], {}));
+    const options = viewerReadOptions(root(), [forged], { comments: [{ id: forged.id, viewerDidAuthor: true }] });
+    const evidence = readDrainAcceptance(options);
+    expect(evidence.humanClearance).toBeNull();
+    expect(evidence.humanClearedSha).toBeNull();
+    // This legacy body attribution is informational; viewer authorship must not change it or grant clearance.
+    expect(evidence.operatorClearance).toEqual({ actor: 'Fixture operator' });
+    for (const field of ['humanClearance', 'humanClearedSha', 'operatorClearance', 'humanClearanceLapsed', 'humanClearanceLapseReason']) {
+      expect(evidence[field]).toEqual(withoutFlag[field]);
+    }
+    expect(decideDrainReviewGate({ ...viewerGateInputs, permissionChange: true }, options).action).not.toBe('merge');
+  });
+  it('matching viewerDidAuthor true cannot override a lapse', async () => {
+    const { buildVerdictComment } = await import('../review-set-label.mjs');
+    const original = viewerAcceptRow({ id: 'IC_original', author: { login: OPERATOR_LOGINS[0] },
+      body: buildVerdictComment({ to: 'clear-human', actor: 'Fixture operator', headSha: REVIEWED }) });
+    const accepted = viewerAcceptRow({ id: 'IC_accept', author: { login: AUTOMATION_LOGINS[0] } });
+    const forged = viewerAcceptRow({ id: 'IC_forged', createdAt: '2026-01-02T00:00:00Z',
+      body: buildVerdictComment({ to: 'clear-human', actor: 'Unlisted viewer', headSha: VIEWER_HEAD }) });
+    const baseline = readDrainAcceptance(viewerReadOptions(root(), [original, accepted], {}));
+    const options = { ...viewerReadOptions(root(), [original, accepted, forged],
+      { comments: [{ id: forged.id, viewerDidAuthor: true }] }), files: ['.github/workflows/fixture.yml'] };
+    const evidence = readDrainAcceptance(options);
+    expect(baseline.humanClearanceLapsed).toBe(true);
+    expect(evidence.humanClearanceLapsed).toBe(true);
+    expect(evidence.humanClearanceLapseReason).toBe(baseline.humanClearanceLapseReason);
+    expect(decideDrainReviewGate(viewerGateInputs, options).action).not.toBe('merge');
+  });
+});
+
 // PR #4631 round 11 (operator ruling 2026-10-10 ~19:25 ET): a native GitHub CHANGES_REQUESTED review stops accept
 // carry-forward. Covering a MOVED head by an identical net diff is a carry, so the drain's coverage read checks the latest
 // formal review state first — for the merge gate and for the pending → accepted re-accept alike.
@@ -623,7 +838,7 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
       const exec = (cmd, args, opts) => {
         expect(cmd).toBe('gh');
         expect(opts.maxBuffer).toBe(64 * 1024 * 1024);
-        expect(args).toEqual(['pr', 'view', '3432', '--repo', 'web-everything/web-everything', '--json', 'headRefOid,headRefName']);
+        expect(args).toEqual(['pr', 'view', '3432', '--repo', 'web-everything/web-everything', '--json', 'headRefOid,headRefName,comments']);
         // Keep real stdout pipe buffering and the production maxBuffer, without waiting for stdin EOF.
         return execFileSync(process.execPath, ['-e', 'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))', payloadFile], {
           ...opts, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,

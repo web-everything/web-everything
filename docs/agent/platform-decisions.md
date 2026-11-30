@@ -5466,6 +5466,12 @@ evaluation may run, but cannot override a lapse. Every other head is refused. A 
 `review:human`; an uncovered one keeps the stale park. No record, carry, fingerprint or plain accept restores
 approval. The operator's pass-wide review waiver is outside this rule (WAIVER-HONORS-LAPSE).
 
+The complete-thread read preserves `viewerDidAuthor` from the one-page view only for matching comment
+ids and only when the view's value is a boolean. The view supplies no rows, bodies, authors, dates or
+other fields. Unmatched complete rows have no viewer flag and rely on `AUTOMATION_LOGINS` /
+`OPERATOR_LOGINS` for trust. Trust rules stay unchanged; a viewer flag never establishes human-original
+clearance.
+
 A lapsed clearance is an overlay that can only make the merge-gate verdict stricter. The evaluator drops
 the clearance, including any carry substitution, and runs the ordinary workflow, manifest, net-diff and
 acceptance checks before adding the lapse reason. Existing reason prefixes and fail-closed statuses stay

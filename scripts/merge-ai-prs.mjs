@@ -804,6 +804,15 @@ export function acceptStandsUnsuperseded({ comments, acceptedSha, readReviews })
     && !rec.laterVerdict && !rec.laterBodyDerivedHold && !rec.reviewsUnreadable;
 }
 
+/** Copy only boolean viewer-authorship evidence for matching ids; all decision rows stay complete-thread rows. */
+export function withViewerAuthorship(rows, viewComments) {
+  const authorship = new Map();
+  for (const comment of Array.isArray(viewComments) ? viewComments : []) {
+    if (typeof comment?.viewerDidAuthor === 'boolean') authorship.set(comment.id, comment.viewerDidAuthor);
+  }
+  return rows.map(row => ({ ...row, ...(authorship.has(row.id) ? { viewerDidAuthor: authorship.get(row.id) } : {}) }));
+}
+
 /**
  * Read the evidence used by BOTH drain review writers. A failed view is not missing review evidence:
  * let it throw so callers defer without changing labels. PR #3432 exceeded Node's default 1 MiB buffer.
@@ -812,14 +821,15 @@ export function acceptStandsUnsuperseded({ comments, acceptedSha, readReviews })
  */
 export function readDrainAcceptance({ pr, repo, cwd, local = false, exec = execFileSync, readComments = readCompletePrComments, netDiff = computeNetDiffText, carrySetting = null, readReviews = null }) {
   const d = JSON.parse(exec('gh', ['pr', 'view', String(pr), ...(repo ? ['--repo', repo] : []),
-    '--json', 'headRefOid,headRefName'], {
+    '--json', 'headRefOid,headRefName,comments'], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
   }));
   if (!d || typeof d.headRefOid !== 'string' || !d.headRefOid.trim()) {
     throw new Error('incomplete PR head/comments verification response');
   }
-  d.comments = readComments(pr, { repo: repo || localRepoSlug({ cwd, exec }), exec });
-  if (!Array.isArray(d.comments)) throw new Error('incomplete PR comments verification response');
+  const comments = readComments(pr, { repo: repo || localRepoSlug({ cwd, exec }), exec });
+  if (!Array.isArray(comments)) throw new Error('incomplete PR comments verification response');
+  d.comments = withViewerAuthorship(comments, d.comments);
   const evidence = {
     headSha: d.headRefOid,
     acceptedSha: parseReviewedSha(d.comments),

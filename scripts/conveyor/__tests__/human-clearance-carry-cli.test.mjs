@@ -156,7 +156,7 @@ describe('human clearance carry CLI', () => {
     const exec = vi.fn((file, args) => {
       expect(file).toBe('gh');
       if (args[0] === 'pr') {
-        expect(args).toEqual(['pr', 'view', '1', '--repo', job.repo, '--json', 'headRefOid,headRefName']);
+        expect(args).toEqual(['pr', 'view', '1', '--repo', job.repo, '--json', 'headRefOid,headRefName,comments']);
         // Embedded comments cannot supply acceptance: the independently proved thread is empty.
         return JSON.stringify({ headRefOid: toSha, comments: [trusted(`<!-- reviewed-sha: ${fromSha} -->\n<!-- cleared-human: chalbert -->`)] });
       }
