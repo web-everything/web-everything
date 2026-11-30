@@ -2,6 +2,9 @@ import { runGhSync } from '../gh-throttle.mjs';
 import { redTeamForHead, redTeamMarker, redTeamResultCommentForHead, redTeamGateMarker } from '../red-team-gate.mjs';
 import { buildCarryRecordBody } from '../human-clearance-carry.mjs';
 import { buildVerdictCarriedMarker } from '../review-verdict-carried-marker.mjs';
+import { contributionPatchId } from '../rebase-verdict-carry.mjs';
+import * as ledgerIo from '../verdict-ledger-io.mjs';
+import * as ledger from '../verdict-ledger.mjs';
 import { normalizeDiffFingerprint, parseLatestHumanClearedSha, latestHumanClearanceSourceId } from '../review-escalation.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
 import * as redTeamChecks from '../red-team-check-run.mjs';
@@ -24,7 +27,7 @@ import { publishRedTeamCheckFromLive, evaluateRedTeamCheckFact, clearLivePublica
 import { newRunRecord, writeRun } from '../../operations/run-store.mjs';
 import { RESUME_MAX_ATTEMPTS, refusedReferralsAreRuled, reviewRunEvidence } from '../../conveyor/review-referral-hold.mjs';
 import { buildOperatorRulingComment, mandatoryReferralReviewer, normalizeFinding, referralFindingKey, renderReferralRecord } from '../jury-core.mjs';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -2475,6 +2478,7 @@ describe('proven human-clearance carry carries the red team, no full review (#76
         WE_RED_TEAM_SKIP_BACKLOG_ONLY_PREP: 'off' },
       setting: { enabled: true, retryCooldownMin: 30 }, now: () => 2_000_000, lastDispatch: new Map(),
       postingAuthor: author, patchIdOf: vi.fn(() => P), proveMove: () => ({ ok: false }),
+      readClearanceLedger: vi.fn(() => new Set([S])),
       readEvidence: () => ({ loopPayload: { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: S } } } },
         inFlight: false, queued: false, recorded: false, seatRecorded: false }),
       readStatus: () => null, readSeal: () => null, readCarry: () => null, readWitness: null,
@@ -2502,6 +2506,209 @@ describe('proven human-clearance carry carries the red team, no full review (#76
     expect(io.markCarriedCheck).not.toHaveBeenCalled(); expect(io.postCarryComment).not.toHaveBeenCalled();
     expect(io.publishCarriedCheck).not.toHaveBeenCalled(); expect(io.dispatch).not.toHaveBeenCalled();
   };
+  describe('clearance provenance comes from the verdict ledger', () => {
+    const proofRefusal = 'human-clearance carry proof changed; operator must inspect the thread';
+    const unreadable = reason => `human-clearance carry provenance unreadable (verdict ledger: ${reason}); operator must inspect`;
+    const carried = () => {
+      const f = setup();
+      f.thread.push(trusted(`${buildVerdictCarriedMarker({ fromSha: S, toSha: H, patchId: P })}\nReview verdict carried across an identical contribution.\n${advisory().replace(redTeamMarker(pr, S), redTeamMarker(pr, H))}`, 'IC_posted'));
+      f.io.readCarriedCheck = () => true;
+      return f;
+    };
+    const deleteComments = (f, which = 'both') => {
+      f.raw.comments = f.thread.filter(c => !(which !== 'receipt' && c.id === 'IC_source')
+        && !(which !== 'clearance' && c.id === 'IC_carrier'));
+    };
+    beforeEach(() => { vi.stubEnv('WE_VERDICT_LEDGER_DIR', join(cwd, 'ledger')); });
+    afterEach(() => { vi.restoreAllMocks(); });
+    it.each(['clearance', 'receipt', 'both', 'missing-check', 'publication-hold'])(
+      'comment deletion %s refuses and escalates without a generic publisher', kind => {
+        const f = carried(); deleteComments(f, ['clearance', 'receipt'].includes(kind) ? kind : 'both');
+        if (['missing-check', 'publication-hold'].includes(kind)) {
+          f.io.readCarriedCheck = () => false;
+          f.io.readCheckFact = () => ({ ok: false, reason: kind === 'missing-check' ? 'no red-team check run on head' : POLICY_CLEAR_HOLD_OWED });
+        }
+        expect(planned(f.io)).toMatchObject({ action: 'skip', why: proofRefusal, escalate: true });
+        expect(run(f.io)).toMatchObject({ action: 'skip', why: proofRefusal, escalate: true });
+        noWrites(f.io); expect(f.io.escalate).toHaveBeenCalledOnce();
+      });
+    it.each(['intact', 'deleted', 'restart'])('off flag stops carried publication with comments %s', kind => {
+      const f = carried();
+      if (kind === 'deleted') deleteComments(f);
+      if (kind === 'restart') f.io.lastDispatch = new Map();
+      f.io.env.WE_REVIEW_CARRY_ACROSS_REBASE = 'off';
+      expect(planned(f.io)).toMatchObject({ action: 'skip', why: proofRefusal, escalate: true });
+      expect(run(f.io)).toMatchObject({ action: 'skip', why: proofRefusal, escalate: true }); noWrites(f.io);
+    });
+    it('rechecks the off flag inside both publisher validation reads under the carry lock', () => {
+      const { io } = carried(), clearHold = vi.fn();
+      const identity = vi.spyOn(redTeamChecks, 'createLiveCheckPublisher').mockImplementation(({ publish }) => ({ publish, clearHold }));
+      const publication = vi.spyOn(redTeamChecks, 'publishRedTeamCheckFromLive').mockImplementation(({ holdFn }) => {
+        expect(locked).toBe(true);
+        const context = { repo, pr, head: H, comments: io.rawPrs[0].comments, env: io.env, recorded: true, standingRuling: null };
+        expect(holdFn(context)).toBeNull();
+        io.env.WE_REVIEW_CARRY_ACROSS_REBASE = 'off';
+        expect(() => holdFn(context)).toThrow('evidence changed before settlement');
+        return { ok: false, reason: 'evidence changed before settlement' };
+      });
+      io.publishCarriedCheck.mockImplementation(carriedCheckPublisher({ repo, env: io.env,
+        run: () => { throw Error('unexpected external IO'); } }));
+      expect(run(io)).toMatchObject({ action: 'publish-carried-check', why: CARRIED_CHECK_ESCALATION, escalate: true });
+      expect(publication).toHaveBeenCalledOnce(); expect(clearHold).not.toHaveBeenCalled();
+      publication.mockRestore(); identity.mockRestore();
+    });
+    it.each(['creation', 'on-head', 'deleted-on-head'])('unreadable ledger fails closed at %s', stage => {
+      const f = stage === 'creation' ? setup() : carried(), { io } = f;
+      if (stage === 'deleted-on-head') deleteComments(f);
+      io.readClearanceLedger = () => { throw Error('fixture read timed out'); };
+      expect(planned(io)).toMatchObject(stage === 'creation' ? { action: 'review' }
+        : { action: 'skip', why: unreadable('fixture read timed out'), escalate: true });
+      expect(run(io)).toMatchObject(stage === 'creation' ? { action: 'review' }
+        : { action: 'skip', why: unreadable('fixture read timed out'), escalate: true });
+      expect(io.publishCarriedCheck).not.toHaveBeenCalled(); expect(io.postCarryComment).not.toHaveBeenCalled();
+    });
+    it('a chained clearance source without its own ledger row keeps the full review', () => {
+      const { io, thread } = setup(), prior = 'e'.repeat(40);
+      thread.splice(0, 1, human(prior), trusted(buildCarryRecordBody({ fromSha: prior, toSha: S, fingerprint: D,
+        actor: 'chalbert', headDiffText: diff, sourceId: 'IC_source' }), 'IC_earlier_carrier'));
+      io.readClearanceLedger = () => new Set([prior]);
+      expect(planned(io)).toMatchObject({ action: 'review', why: 'unprovable head move needs a full review' });
+      expect(run(io).action).toBe('review'); expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+    });
+    it('the planner default cannot create a clearance carry', () => {
+      const { io } = setup(); delete io.readClearanceLedger;
+      expect(planned(io).action).toBe('review');
+    });
+    it.each([false, true])('generic carried result with ledger-cleared source=%s', cleared => {
+      const f = carried(); deleteComments(f);
+      f.io.readClearanceLedger = () => new Set(cleared ? [S] : []);
+      f.io.publishCarriedCheck = vi.fn(() => ({ ok: true }));
+      const expected = cleared ? { action: 'skip', why: proofRefusal, escalate: true } : { action: 'publish-carried-check' };
+      expect(planned(f.io)).toMatchObject(expected); expect(run(f.io)).toMatchObject(expected);
+      expect(f.io.publishCarriedCheck).toHaveBeenCalledTimes(cleared ? 0 : 1);
+    });
+    const record = (type = 'verdict', over = {}) => {
+      const common = { repo, pr, at: '2026-11-30T00:15:10.000Z', source: 'review-set-label', writer: 'fixture-writer', headSha: S, ...over };
+      return type === 'verdict' ? ledger.buildVerdictRecord({ ...common, verdict: 'clear-human' })
+        : ledger.buildLedgerEvent({ ...common, type: 'approval', approval: 'clear-human' });
+    };
+    it('production reader retains store defaults when the runner supplies partial environment overrides', () => {
+      vi.stubEnv('WE_VERDICT_LEDGER_STORE', 'home');
+      // A broken store selection must still stay inside this fixture, including during the red run.
+      vi.spyOn(ledger, 'resolveLedgerBoardDetail').mockReturnValue({ board: cwd, certain: true });
+      vi.spyOn(ledger, 'resolveLedgerBoard').mockReturnValue(cwd);
+      vi.spyOn(ledgerIo, 'readLedgerFromGit').mockReturnValue({ status: 'unreadable', reason: 'fixture: store default lost' });
+      const f = carried(); deleteComments(f); delete f.io.readClearanceLedger;
+      f.io.publishCarriedCheck = vi.fn(() => ({ ok: true }));
+      expect(run(f.io).action).toBe('publish-carried-check');
+      expect(f.io.publishCarriedCheck).toHaveBeenCalledOnce();
+    });
+    it.each(['verdict', 'approval'])('production reader loads and caches %s rows from the git store, not a stub', type => {
+      const { io } = setup({ exec: vi.fn(() => 'fixture git output') }); delete io.readClearanceLedger;
+      io.env.WE_VERDICT_LEDGER_STORE = 'git'; io.env.WE_VERDICT_LEDGER_BOARD = cwd;
+      const read = vi.spyOn(ledgerIo, 'readLedgerFromGit').mockReturnValue({ status: 'ok', text: JSON.stringify(record(type)) });
+      expect(run(io).action).toBe('carry-red-team');
+      expect(read).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({ board: cwd, repo, env: io.env, exec: expect.any(Function) }));
+      expect(read.mock.calls[0][0].exec('git', ['fixture'], { cwd, timeout: 1, maxBuffer: 123 })).toBe('fixture git output');
+      expect(io.exec).toHaveBeenCalledWith('git', ['fixture'], { cwd, timeout: 60_000, maxBuffer: 123 });
+      io.log.mockClear(); io.lastDispatch = new Map();
+      expect(run(io).action).toBe('skip'); // A new tick reads again even when the check is confirmed.
+      expect(io.log).toHaveBeenCalledWith(expect.stringContaining('ledger store=git rows=1'));
+    });
+    it.each(['unreadable', 'no-board', 'malformed', 'invalid-row', 'home-error'])(
+      'production store %s refuses creation and on-head publication', kind => {
+        const read = vi.spyOn(ledgerIo, 'readLedgerFromGit').mockReturnValue(kind === 'unreadable'
+          ? { status: 'unreadable', reason: 'fixture timeout' }
+          : { status: 'ok', text: kind === 'malformed' ? '{' : JSON.stringify({ invalid: true }) });
+        if (kind === 'no-board') vi.spyOn(ledger, 'resolveLedgerBoard').mockReturnValue(null);
+        if (kind === 'home-error') { mkdirSync(join(cwd, 'ledger'), { recursive: true }); mkdirSync(ledger.verdictLedgerPath(repo)); }
+        for (const make of [setup, carried]) {
+          const { io } = make(); delete io.readClearanceLedger;
+          io.env.WE_VERDICT_LEDGER_STORE = kind === 'home-error' ? 'home' : 'git';
+          io.env.WE_VERDICT_LEDGER_BOARD = cwd;
+          const row = run(io);
+          if (make === setup) expect(row.action).toBe('review');
+          else expect(row).toMatchObject({ action: 'skip', escalate: true, why: expect.stringContaining('human-clearance carry provenance unreadable (verdict ledger:') });
+          expect(io.publishCarriedCheck).not.toHaveBeenCalled(); expect(io.postCarryComment).not.toHaveBeenCalled();
+        }
+        if (['home-error', 'no-board'].includes(kind)) expect(read).not.toHaveBeenCalled();
+      });
+    it('an oversized home ledger refuses and escalates for operator inspection', () => {
+      mkdirSync(join(cwd, 'ledger'), { recursive: true });
+      const path = ledger.verdictLedgerPath(repo); writeFileSync(path, '');
+      truncateSync(path, ledgerIo.DEFAULT_LEDGER_READ_MAX_BYTES + 1);
+      const { io } = carried(); delete io.readClearanceLedger; io.env.WE_VERDICT_LEDGER_STORE = 'home';
+      expect(run(io)).toMatchObject({ action: 'skip', why: unreadable('ledger exceeds read cap'), escalate: true });
+      noWrites(io);
+    });
+    it.each(['empty', 'ENOENT', 'other-repo', 'other-pr', 'other-head', 'other-approval'])(
+      'readable home ledger %s leaves a generic carry generic', kind => {
+        mkdirSync(join(cwd, 'ledger'), { recursive: true });
+        if (kind !== 'ENOENT') writeFileSync(ledger.verdictLedgerPath(repo), kind === 'empty' ? ''
+          : JSON.stringify(record(kind === 'other-approval' ? 'approval' : 'verdict', {
+            ...(kind === 'other-repo' ? { repo: 'fixture/other' } : {}), ...(kind === 'other-pr' ? { pr: pr + 1 } : {}),
+            ...(kind === 'other-head' ? { headSha: H } : {}),
+          })).replace(kind === 'other-approval' ? 'clear-human' : 'unused', 'clear-operator'));
+        const f = carried(); deleteComments(f); delete f.io.readClearanceLedger;
+        f.io.env.WE_VERDICT_LEDGER_STORE = 'home';
+        f.io.publishCarriedCheck = vi.fn(() => ({ ok: true }));
+        expect(run(f.io).action).toBe('publish-carried-check'); expect(f.io.publishCarriedCheck).toHaveBeenCalledOnce();
+      });
+    it('the ledger is lazy for a direct result on head', () => {
+      const { io, raw } = setup(); raw.comments = [trusted(advisory(H), 'IC_direct')];
+      run(io); expect(io.readClearanceLedger).not.toHaveBeenCalled();
+    });
+    it.each(['empty', 'unrelated', 'unreadable', 'mode-only', 'conflict-resolution', 'context', 'newer-main', 'extra-commit', 'squash'])(
+      'real whole-contribution patch-id strictness: %s', kind => {
+        const root = join(cwd, 'git'); mkdirSync(root);
+        const gitEnv = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture',
+          GIT_COMMITTER_EMAIL: 'fixture@example.invalid', GIT_AUTHOR_DATE: '2026-11-29T00:00:00Z', GIT_COMMITTER_DATE: '2026-11-29T00:00:00Z' };
+        const exec = (file, args, options = {}) => {
+          if (file !== 'git' || args[0] === 'fetch') throw Error('fixture refuses remote IO');
+          return execFileSync(file, args, { ...options, cwd: root, env: gitEnv, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
+        };
+        const git = (...args) => String(exec('git', args)).trim();
+        const commit = message => { git('add', '.'); git('commit', '-qm', message); return git('rev-parse', 'HEAD'); };
+        git('init', '-q', '-b', 'main'); git('config', 'core.filemode', 'true');
+        const text = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
+        const changed = text.replace('line 6\n', 'source change\n');
+        writeFileSync(join(root, 'x'), text); const base = commit('base');
+        git('update-ref', 'refs/remotes/origin/main', base);
+        git('checkout', '-qb', 'source'); writeFileSync(join(root, 'x'), changed); let source = commit('source');
+        if (kind === 'squash') { git('commit', '--allow-empty', '-qm', 'split history'); source = git('rev-parse', 'HEAD'); }
+        let target;
+        if (kind === 'empty') target = base;
+        if (kind === 'unreadable') target = '0'.repeat(40);
+        if (kind === 'unrelated') {
+          git('checkout', '--orphan', 'unrelated'); git('rm', '-rf', '.');
+          writeFileSync(join(root, 'other'), 'unrelated\n'); target = commit('unrelated');
+        }
+        if (kind === 'mode-only') { chmodSync(join(root, 'x'), 0o755); target = commit('mode only'); }
+        if (['conflict-resolution', 'context', 'newer-main'].includes(kind)) {
+          git('checkout', 'main');
+          if (kind === 'conflict-resolution') writeFileSync(join(root, 'x'), text.replace('line 6\n', 'main change\n'));
+          if (kind === 'context') writeFileSync(join(root, 'x'), text.replace('line 4\n', 'new context\n'));
+          if (kind === 'newer-main') writeFileSync(join(root, 'main-only'), 'newer main\n');
+          const main = commit('main advanced');
+          if (kind !== 'newer-main') git('update-ref', 'refs/remotes/origin/main', main);
+          if (kind === 'conflict-resolution') {
+            expect(() => git('merge', '--no-commit', 'source')).toThrow();
+            writeFileSync(join(root, 'x'), text.replace('line 6\n', 'changed resolution\n')); target = commit('resolved merge');
+          } else { writeFileSync(join(root, 'x'), kind === 'context' ? changed.replace('line 4\n', 'new context\n') : changed); target = commit('reapplied source'); }
+        }
+        if (kind === 'extra-commit') { git('commit', '--allow-empty', '-qm', 'extra'); target = git('rev-parse', 'HEAD'); }
+        if (kind === 'squash') { git('checkout', 'main'); writeFileSync(join(root, 'x'), changed); target = commit('squashed'); }
+        const patchIdOf = ({ sha }) => contributionPatchId({ exec, sha: sha === S ? source : target });
+        expect(patchIdOf({ sha: S })).toMatch(/^[a-f0-9]{40}$/);
+        const canCarry = ['extra-commit', 'squash'].includes(kind);
+        if (canCarry) expect(patchIdOf({ sha: H })).toBe(patchIdOf({ sha: S }));
+        else expect(patchIdOf({ sha: H })).not.toBe(patchIdOf({ sha: S }));
+        const { io } = setup({ patchIdOf });
+        expect(planned(io).action).toBe(canCarry ? 'carry-red-team' : 'review');
+      });
+  });
   it('T1 carries the source result with the identical contribution proof', () => {
     const { io } = setup();
     expect(planned(io)).toMatchObject({ action: 'carry-red-team', head: H, from: S, patchId: P });

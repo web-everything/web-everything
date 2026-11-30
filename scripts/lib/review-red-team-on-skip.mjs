@@ -21,6 +21,9 @@ import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTea
   isPublishableRedTeamResult, redTeamResultId, gateOutcomesForHead } from './red-team-gate.mjs';
 import { buildVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 import { contributionPatchId, resolveCarryAcrossRebase } from './rebase-verdict-carry.mjs';
+import { drainLedgerReadStore } from './drain-ledger-facts.mjs';
+import { parseLedgerEvents, resolveLedgerBoard, verdictLedgerPath } from './verdict-ledger.mjs';
+import { DEFAULT_LEDGER_READ_MAX_BYTES, readLedgerFromGit } from './verdict-ledger-io.mjs';
 import { redTeamEnqueueHold } from './drain-queue-safety.mjs';
 import { redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
@@ -530,8 +533,58 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
 const redTeamCarryKey = (repo, pr, head) => `${repo}#${pr}@${head}#red-team-carry`;
 const redTeamCarryLabelsKey = (repo, pr, head) => `${repo}#${pr}@${head}#red-team-carry-labels`;
 
+/** Lazy tick snapshot: one bounded store read per repo, including failures. Never use the lossy ledger reader. */
+function clearanceLedgerReader({ env, exec, log }) {
+  const snapshots = new Map();
+  // Callers also pass partial IO overrides. Preserve the process's store policy and board defaults.
+  const storeEnv = { ...process.env, ...env };
+  return ({ repo, pr }) => {
+    if (!snapshots.has(repo)) {
+      try {
+        const store = drainLedgerReadStore(repo, storeEnv);
+        let text;
+        if (store === 'git') {
+          const board = resolveLedgerBoard(repo, {}, storeEnv);
+          if (!board) throw Error('no board');
+          const read = readLedgerFromGit({ board, repo, env, log,
+            exec: (file, args, options) => exec(file, args, { ...options, timeout: 60_000 }) });
+          if (read?.status !== 'ok') throw Error(read?.reason ?? 'store unreadable');
+          text = read.text;
+        } else if (store === 'home') {
+          try {
+            const path = verdictLedgerPath(repo);
+            if (statSync(path).size > DEFAULT_LEDGER_READ_MAX_BYTES) throw Error('ledger exceeds read cap');
+            text = readFileSync(path, 'utf8');
+          } catch (error) { if (error?.code === 'ENOENT') text = ''; else throw error; }
+        } else throw Error(`unsupported store ${store}`);
+        if (typeof text !== 'string') throw Error('ledger text unreadable');
+        if (Buffer.byteLength(text, 'utf8') > DEFAULT_LEDGER_READ_MAX_BYTES) throw Error('ledger exceeds read cap');
+        const rows = parseLedgerEvents(text);
+        // parseLedgerEvents intentionally skips corrupt lines; classification may never treat those as absence.
+        if (rows.length !== text.split('\n').filter(line => line.trim()).length) throw Error('malformed ledger rows');
+        snapshots.set(repo, { rows });
+        log(`review-daemon: ${repo}#${pr} human-clearance carry ledger store=${store} rows=${rows.length}`);
+      } catch (error) { snapshots.set(repo, { error }); }
+    }
+    const snapshot = snapshots.get(repo);
+    if (snapshot.error) throw snapshot.error;
+    return new Set(snapshot.rows.filter(row => row.repo === repo && row.pr === Number(pr)
+      && (row.type === 'verdict' && row.verdict === 'clear-human' || row.type === 'approval' && row.approval === 'clear-human'))
+      .map(row => row.type === 'verdict' ? row.coverage.headSha : row.headSha)
+      .filter(sha => /^[0-9a-f]{40}$/.test(sha ?? '')));
+  };
+}
+
+function clearanceHeads(readClearanceLedger, key) {
+  const heads = readClearanceLedger(key);
+  if (!(heads instanceof Set) || [...heads].some(sha => typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha))) {
+    throw Error('cleared head set malformed');
+  }
+  return heads;
+}
+
 /** A receipt proves the move; the shared clearance and acceptance readers still own its authority. */
-function humanClearanceRedTeamCarry({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus }) {
+function humanClearanceRedTeamCarry({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus, readClearanceLedger }) {
   try {
     if (resolveCarryAcrossRebase({ env }).value !== 'on') return null;
     const { comments, reviews, labels } = rawPr;
@@ -548,7 +601,7 @@ function humanClearanceRedTeamCarry({ repo, pr, head, rawPr, patchIdOf, postingA
       const from = receipt[1];
       if (comments.slice(i + 1).some(later => isTrustedMarkerAuthor(later)
         && [...later.body.matchAll(/<!--\s*reviewed-sha:\s*([0-9a-f]{40})\s*-->/gi)].some(m => m[1].toLowerCase() !== head))
-        || !headEverHumanCleared(comments, from)) return null;
+        || !headEverHumanCleared(comments, from) || !clearanceHeads(readClearanceLedger, { repo, pr }).has(from)) return null;
       const source = redTeamResultCommentForHead(comments, pr, from);
       if (!source || source.carriedFrom !== undefined || source.comment.id == null
         || !source.parsed.completedReview || source.parsed.policyClear || source.parsed.findings.length
@@ -577,15 +630,19 @@ function humanClearanceRedTeamCarry({ repo, pr, head, rawPr, patchIdOf, postingA
   return null;
 }
 
-/** A persisted human-clearance carry retains its proof requirement even after that clearance is revoked. */
+/** Durable provenance retains the proof requirement even when every clearance comment has been deleted. */
 function humanClearanceCarryOnHead(options) {
-  const { rawPr, pr, head } = options;
+  const { rawPr, repo, pr, head, readClearanceLedger, env } = options;
   const result = redTeamResultCommentForHead(rawPr.comments, pr, head);
-  if (!result?.carriedFrom || !rawPr.comments.some(c => isTrustedMarkerAuthor(c)
-    && (parseClearedHumanProse(c.body)?.reviewedSha === result.carriedFrom
-      || /<!--\s*human-clearance-carried:/.test(c.body) && parseReviewedShaMarker(c.body) === head))) return null;
+  if (!result?.carriedFrom) return null;
+  try {
+    if (!clearanceHeads(readClearanceLedger, { repo, pr }).has(result.carriedFrom)) return null;
+  } catch (error) {
+    return { refusal: `human-clearance carry provenance unreadable (verdict ledger: ${safeErrorText(error)}); operator must inspect` };
+  }
   const refusal = { refusal: 'human-clearance carry proof changed; operator must inspect the thread' };
   try {
+    if (resolveCarryAcrossRebase({ env }).value !== 'on') return refusal;
     const { comments, reviews, labels } = rawPr;
     if (!Array.isArray(reviews) || !Array.isArray(labels) || comments.some(c => typeof c?.body !== 'string')) return refusal;
     const acceptance = latestAcceptRecord(comments, reviews);
@@ -609,7 +666,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
   headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false,
-  patchIdOf = () => null, postingAuthor = null }) {
+  patchIdOf = () => null, postingAuthor = null, readClearanceLedger = () => new Set() }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
     const rawPr = (rawPrs ?? []).find(p => Number(p?.number) === pr);
@@ -631,13 +688,16 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         escalationContext: 'red-team result already on head but red-team:pending is still set; the drain/job label sync did not settle it',
       } : null;
     const carriedCheckDecision = (why, carried = humanClearanceCarryOnHead({ repo, pr, head, rawPr,
-      patchIdOf, postingAuthor, env, readSeal, readStatus })) => {
+      patchIdOf, postingAuthor, env, readSeal, readStatus, readClearanceLedger })) => {
       if (carried?.refusal) return { ...skip(carried.refusal), escalate: true };
       if (now - (lastDispatch.get(carriedCheckRetryKey(repo, pr, head)) ?? -Infinity) < setting.retryCooldownMin * 60_000)
         return skip('carried red-team check unconfirmed; retry cooldown active');
       return { ...row, action: 'publish-carried-check', why, ...(carried?.proof ? { carryProof: carried.proof } : {}) };
     };
     const resultOnHead = () => {
+      const carried = humanClearanceCarryOnHead({ repo, pr, head, rawPr,
+        patchIdOf, postingAuthor, env, readSeal, readStatus, readClearanceLedger });
+      if (carried?.refusal) return { ...skip(carried.refusal), escalate: true };
       // An owed carried check is the carried-check republisher's: a carried result has no sealed stored status for this
       // head, so the result-check recovery below would refuse it on every tick and the republisher would never run.
       if (carriedCheckOwed()) {
@@ -647,19 +707,17 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         if (escalation) return { ...skip('red-team result already on head'), ...escalation };
         return now - (lastDispatch.get(carriedCheckRetryKey(repo, pr, head)) ?? -Infinity) < setting.retryCooldownMin * 60_000
           ? skip('carried red-team check unconfirmed; retry cooldown active')
-          : carriedCheckDecision('carried red-team check unconfirmed; republishing from live evidence');
+          : carriedCheckDecision('carried red-team check unconfirmed; republishing from live evidence', carried);
       }
       if (readCheckFact) {
         const fact = readCheckFact({ repo, pr, headSha: head });
         if (fact?.ok !== true && fact?.reason === 'no red-team check run on head') {
-          const carried = humanClearanceCarryOnHead({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus });
           if (carried) return carriedCheckDecision('carried red-team result on head missing check', carried);
           return { ...row, action: 'publish-result', why: 'red-team result on head missing check' };
         }
         // A recovery attempt that died (or failed its clear) after its success left its own hold: only the
         // policy-clear writer clears it, so route the head back to it rather than skip it as settled.
         if (fact?.ok !== true && fact?.reason === POLICY_CLEAR_HOLD_OWED) {
-          const carried = humanClearanceCarryOnHead({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus });
           if (carried) return carriedCheckDecision('carried red-team check publication hold unconfirmed', carried);
           return { ...row, action: 'publish-result', why: 'red-team check success still under its policy-clear hold' };
         }
@@ -839,7 +897,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           return skip('red-team carry post outcome unreadable; inspect the PR thread');
         }
         if (ordinary.action !== 'review' || lastDispatch.has(redTeamCarryKey(repo, pr, head))) return ordinary;
-        const carry = humanClearanceRedTeamCarry({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus });
+        const carry = humanClearanceRedTeamCarry({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus, readClearanceLedger });
         return carry ? dispatchDecision(carry) : ordinary;
       }
       if (verdict === VERDICTS.NEEDS_HUMAN && storedHead === head) {
@@ -1024,6 +1082,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
   proveMove = move => proveCardOnlyHeadMove({ ...move, exec, cwd, mainRef }),
   patchIdOf = ({ sha }) => contributionPatchId({ sha, base: mainRef,
     exec: (file, args, options) => exec(file, args, { ...options, cwd, timeout: 60_000 }) }),
+  readClearanceLedger,
   postingAuthor = () => {
     const out = JSON.parse(runGhSync(['api', 'graphql', '-f', 'query={viewer{login}}'],
       { env, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024 }));
@@ -1092,6 +1151,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     note(`review-daemon: ${repo}#${pr} ${reason} (redTeamGate.source=drain-scan: settlement continues)`);
   };
   const note = line => { try { log(safeLine(line)); } catch { /* diagnostic only */ } };
+  readClearanceLedger ??= clearanceLedgerReader({ env, exec, log: note });
   try {
     const at = now();
     const resolved = setting ?? resolveReviewRedTeamOnSkip({ env, log: note }).value;
@@ -1122,7 +1182,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
         || !refusals.some(r => r?.kind === 'already-reviewed-head' && Number(r.prNumber) === pr
           && (r.headSha == null || r.headSha === head))
         || !Array.isArray(rawPr.comments) || redTeamForHead(rawPr.comments, pr, head)
-          && !humanClearanceCarryOnHead({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus })
+          && !humanClearanceCarryOnHead({ repo, pr, head, rawPr, patchIdOf, postingAuthor, env, readSeal, readStatus, readClearanceLedger })
         || !Array.isArray(rawPr.labels) || !rawPr.labels.some(label =>
           // review:pending is the parked run's own retained label: a ruled referral-blocked review resumes through
           // fullReviewDecision, which needs the formal reviews even when no accept or red-team label is present.
@@ -1138,7 +1198,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     });
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
-      now: at, setting: resolved, lastDispatch: history, proveMove, patchIdOf, postingAuthor, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
+      now: at, setting: resolved, lastDispatch: history, proveMove, patchIdOf, postingAuthor, readClearanceLedger, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
       recoveryOptions: { now: at, probe, deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
@@ -1186,7 +1246,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       if (row.carryProof) {
         // Admission already charged this retry's cooldown. Revalidate its proof without treating that charge as a hold.
         const proof = humanClearanceCarryOnHead({ repo, pr: row.prNumber, head: row.head, rawPr,
-          patchIdOf, postingAuthor, env, readSeal, readStatus })?.proof;
+          patchIdOf, postingAuthor, env, readSeal, readStatus, readClearanceLedger })?.proof;
         if (['from', 'patchId', 'sourceResultId', 'sourceCommentId', 'sourceBodyHash', 'body']
           .some(key => proof?.[key] !== row.carryProof[key])) throw Error('evidence changed before settlement');
         return rawPr;
@@ -1227,7 +1287,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       }
       const proof = humanClearanceRedTeamCarry({ repo, pr: row.prNumber, head: row.head,
         rawPr: { ...live, comments: comments.filter((_, i) => i !== result.commentIndex), reviews },
-        patchIdOf, postingAuthor, env, readSeal, readStatus });
+        patchIdOf, postingAuthor, env, readSeal, readStatus, readClearanceLedger });
       if (!proof || proof.body !== comments[result.commentIndex].body) throw Error('carry label proof changed; operator must inspect the thread');
       if (readCarriedCheck({ repo, pr: row.prNumber, head: row.head }) !== false)
         throw Error('carried red-team check unconfirmed; labels unchanged');

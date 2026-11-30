@@ -661,14 +661,19 @@ dispatch spawns an ordinary job and runs its full loop plus red team** proves ac
 require a dispatcher bypass option.
 With `carryAcrossRebase=on`, an accepted head move covered by an active, proven human-clearance receipt carries the source
 head's direct, completed zero-finding “no break found” advisory when the contribution patch-id
-is identical. The verdict-carry envelope contains no gate markers or `reviewed-sha`; the real
+is identical and the verdict ledger has a valid `clear-human` verdict or approval row for the source
+head, repo and PR. Chained clearance sources without their own ledger row keep the full review.
+The verdict-carry envelope contains no gate markers or `reviewed-sha`; the real
 acceptance reader must prove it leaves no later verdict or hold. Revalidate the live evidence
 under the writer lock before effects, then record the outbox, post, publish the carried check
 and sync labels. Unproven evidence or a failed carry keeps today's full-review/guard path;
 persisted posts recover through carried-check retry, and failed label sync retries per cooldown.
-The opt-out retains the fresh-review requirement, including when it changes before effects.
+The opt-out retains the fresh-review requirement and stops clearance-derived check publication,
+including on retry, after restart and inside the publisher's validation reads.
 Human-clearance carries repeat the complete clearance/source proof on check retries, after restart
-and inside the check publisher's validation reads. Revoked or unreadable proof retains the outbox
+and inside the check publisher's validation reads. Classification comes only from the source head's
+ledger row, never surviving comments. An unreadable ledger prevents creation and refuses existing
+carried results with escalation; it cannot classify them as generic. Revoked or unreadable proof retains the outbox
 and escalates for operator inspection; a generic retry cannot authorize it. Labels stay unchanged
 until check publication succeeds, including on delayed label retries. The named carry opt-out,
 carried-check recovery revalidation and publication-before-label fixtures pin these boundaries.
