@@ -1439,8 +1439,8 @@ export async function runWithRemoteDecision({
       } catch { /* Unknown markers retain their slots; they never select an SSH target. */ }
     }
     for (const markerHost of markerHosts) {
-      // Reusing a retired alias in configuration revokes retirement. Removed aliases alone never prove retirement.
-      const retirement = hosts.some(target => target.alias === markerHost) ? undefined
+      // Configuration or effective selection revokes retirement. Removed aliases alone never prove retirement.
+      const retirement = markerHost === host || hosts.some(target => target.alias === markerHost) ? undefined
         : RETIRED_REMOTE_HOSTS.find(target => target.alias === markerHost && target.distinctMachine === true);
       let reaper = markerReapers.get(markerHost);
       if (!reaper) {

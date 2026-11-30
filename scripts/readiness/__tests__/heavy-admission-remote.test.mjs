@@ -1,7 +1,8 @@
 // @vitest-environment node
 /** Contract tests for the pending remote admission exports; all execution and load IO is injected. */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { readdirSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, existsSync, rmSync, readFileSync, utimesSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -19,17 +20,12 @@ import { createRunFinisher } from '../forge-run-finish.mjs';
 import { buildMarkerTags, HOLD_SESSION_ENV } from '../heavy-admission.mjs'; // marker tag builder round-trip (R1012)
 import { markerContent, createMarkerReaper } from '../forge-slot-markers.mjs';
 import { probePidLiveness } from '../pid-liveness.mjs';
+import { spawnKeepAlive } from '../../lib/test-keepalive.mjs';
 
 vi.mock('../forge-slot-markers.mjs', async original => {
   const actual = await original();
   return {...actual, heldTombstone:vi.fn(actual.heldTombstone), createMarkerReaper:vi.fn(actual.createMarkerReaper)};
 });
-
-// Fixture PIDs are evidence supplied by the test, never processes on the host.
-vi.mock('../pid-liveness.mjs', () => ({
-  probePidLiveness: (pid, selfPid) => !Number.isInteger(pid) || pid <= 0 || pid === selfPid
-    ? 'unknown' : 'dead',
-}));
 
 vi.mock('../forge-run-finish.mjs', () => ({createRunFinisher: vi.fn(() => vi.fn(async () => ({finished: true})))}));
 
@@ -62,6 +58,14 @@ const healthyRead=async()=>({sampledAtET:(await import('../forge-exec-run.mjs'))
 const policyFor = (remote = {}) => resolveAdmissionPolicy({
   platform: { remote: { ...remoteDefaults, enabled: true, ...remote } },
 });
+
+function exitedChildPid() {
+  const child = spawnSync(process.execPath, ['-e', ''], {env: {}, timeout: 5000});
+  expect(child.error).toBeUndefined();
+  expect(child.status).toBe(0);
+  expect(probePidLiveness(child.pid, process.pid)).toBe('dead');
+  return child.pid;
+}
 
 function expectDecision(result, remote) {
   expect(result).toEqual({ remote, reason: expect.any(String) });
@@ -155,6 +159,56 @@ function dispatchFixture() {
 const locationLines = log => log.mock.calls.flat().filter(line=>line.includes('location=remote'));
 
 describe('retired marker reaper wiring', () => {
+  it('selected Forge override requires live telemetry and finish confirmation before releasing an old marker', async () => {
+    const f = dispatchFixture();
+    f.host = 'forge';
+    expect(f.policy.settings.remote.hosts).toEqual(DEFAULT_REMOTE_HOSTS);
+    const root = join(f.cwd, 'remote'), file = join(root, 'slot-0.unconfirmed');
+    const now = f.clock(), run = 'r-' + 'a'.repeat(32), nonce = 'b'.repeat(32);
+    mkdirSync(root);
+    writeFileSync(file, markerContent({owner: 'old-owner', pid: exitedChildPid(),
+      nowMs: Date.parse('2026-11-26T18:46:00-05:00') - 1, host: 'forge', run}));
+    utimesSync(file, (now - 600_000) / 1000, (now - 600_000) / 1000);
+    const st = statSync(file);
+    writeFileSync(file + '.dead', JSON.stringify({key: `slot-0.unconfirmed:${st.ino}:${st.mtimeMs}`, at: now - 120_000}));
+    writeFileSync(file + '.run', JSON.stringify({owner: 'old-owner', run, nonce, slot: 'forge-exec-2'}));
+    let code = null;
+    f.readTelemetry.mockImplementation(async ({host}) => {
+      expect(host).toBe('forge');
+      return {sampledAtET: easternTimestamp(f.clock()), cores: 8, loadPerCore: 0.1, memFreePct: 90,
+        activeRuns: 1, activeRunIds: [run], recent: [{runId: run, code,
+          startedAtET: easternTimestamp(now - 500_000), stageMs: {install: 0, run: 0}}]};
+    });
+    const finish = vi.fn(async () => { throw new Error('fixture cleanup unconfirmed'); });
+    const previousFinisher = createRunFinisher.getMockImplementation();
+    vi.mocked(createRunFinisher).mockReturnValue(finish);
+    try {
+      expect(await runWithRemoteDecision(f)).toEqual({handled: false});
+      expect(existsSync(file)).toBe(true);
+      expect(f.remoteExec).not.toHaveBeenCalled();
+      expect(finish).not.toHaveBeenCalled();
+      expect(f.readTelemetry).toHaveBeenCalledWith(expect.objectContaining({host: 'forge'}));
+      expect(createMarkerReaper).toHaveBeenCalledWith(expect.objectContaining({host: 'forge', finishRun: finish}));
+      expect(createMarkerReaper.mock.calls.at(-1)[0]).not.toHaveProperty('retired');
+
+      code = 97;
+      expect(await runWithRemoteDecision(f)).toEqual({handled: false});
+      expect(finish).toHaveBeenCalledWith({run, nonce});
+      expect(existsSync(file)).toBe(true);
+      expect(f.remoteExec).not.toHaveBeenCalled();
+
+      finish.mockResolvedValue({finished: true});
+      await f.sleep(60_000);
+      expect(await runWithRemoteDecision(f)).toMatchObject({handled: true, exitCode: 0});
+      expect(f.remoteExec).toHaveBeenCalledTimes(1);
+      expect(f.remoteExec.mock.calls[0][0].host).toBe('forge');
+      expect(existsSync(file)).toBe(false);
+      expect(f.log.mock.calls.flat().some(line => line.includes('"verdict":"retired-host"'))).toBe(false);
+    } finally {
+      vi.mocked(createRunFinisher).mockImplementation(previousFinisher);
+    }
+  });
+
   it.each([false, true])('uses retirement only when Forge is not configured (configured=%s)', async configured => {
     const f = dispatchFixture();
     f.env = {};
@@ -274,12 +328,43 @@ function expectLines(log, count, direction) {
 }
 
 describe('remote slot recovery across target switches', () => {
+  it('real child owner stays protected while alive and its marker recovers after exit', async () => {
+    const f = dispatchFixture();
+    const root = join(f.cwd, 'remote'), file = join(root, 'slot-0.unconfirmed'), now = f.clock();
+    mkdirSync(root);
+    const child = spawnKeepAlive({env: {}, maxLifetimeMs: 4000});
+    const exited = once(child, 'exit');
+    try {
+      await once(child, 'spawn');
+      expect(probePidLiveness(child.pid, process.pid)).toBe('alive');
+      writeFileSync(file, markerContent({owner: 'child-owner', pid: child.pid,
+        nowMs: now - 600_000, host: 'mesa-01', run: 'r-' + 'e'.repeat(32)}));
+      utimesSync(file, (now - 600_000) / 1000, (now - 600_000) / 1000);
+      expect(await runWithRemoteDecision(f)).toEqual({handled: false});
+      expect(existsSync(file)).toBe(true);
+      expect(f.remoteExec).not.toHaveBeenCalled();
+
+      child.kill('SIGKILL');
+      await exited;
+      expect(probePidLiveness(child.pid, process.pid)).toBe('dead');
+      const st = statSync(file);
+      writeFileSync(file + '.dead', JSON.stringify({key: `slot-0.unconfirmed:${st.ino}:${st.mtimeMs}`, at: f.clock() - 120_000}));
+      expect(await runWithRemoteDecision(f)).toMatchObject({handled: true, exitCode: 0});
+      expect(f.remoteExec).toHaveBeenCalledTimes(1);
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exited;
+    }
+  });
+
   it.each(['forge', 'retired-runner'])('reclaims all dead-client %s markers after Mesa becomes preferred', async previousHost => {
     const {easternTimestamp} = await import('../forge-exec-run.mjs');
     const f = fixture({remote: {mode: 'always', hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}, activeForge]}});
     const remoteRoot = join(f.lockRoot, '..', 'remote');
     mkdirSync(remoteRoot, {recursive: true});
     const base = Date.now();
+    const deadPid = exitedChildPid();
     let now = base;
     f.clock = () => (now += 10_000);
     f.targetExec = vi.fn(async () => ({code: 0}));
@@ -294,7 +379,7 @@ describe('remote slot recovery across target switches', () => {
     };
     for (let slot = 0; slot < 8; slot++) {
       const file = join(remoteRoot, `slot-${slot}.unconfirmed`);
-      writeFileSync(file, markerContent({owner: `dead-${slot}`, pid: 2147483647,
+      writeFileSync(file, markerContent({owner: `dead-${slot}`, pid: deadPid,
         nowMs: base - 600_000, host: previousHost, run: 'r-' + String(slot).repeat(32)}));
       utimesSync(file, (base - 600_000) / 1000, (base - 600_000) / 1000);
     }
@@ -310,6 +395,7 @@ describe('remote slot recovery across target switches', () => {
       const {easternTimestamp} = await import('../forge-exec-run.mjs');
       const f = fixture({remote: {mode: 'always', hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}, activeForge]}});
       const root = join(f.lockRoot, '..', 'remote'), now = Date.now();
+      const deadPid = exitedChildPid();
       mkdirSync(root, {recursive: true});
       f.clock = () => now;
       f.targetExec = vi.fn(async () => ({code: 0}));
@@ -327,7 +413,7 @@ describe('remote slot recovery across target switches', () => {
         const host = protectedSlot ? protection === 'unbound' ? undefined
           : protection === 'invalid-host' ? '--bad\nhost' : 'forge' : 'retired-runner';
         writeFileSync(file, protectedSlot && protection === 'malformed' ? '{broken'
-          : markerContent({owner: `dead-${slot}`, pid: protectedSlot && protection === 'live' ? process.pid : 2147483647,
+          : markerContent({owner: `dead-${slot}`, pid: protectedSlot && protection === 'live' ? process.pid : deadPid,
             nowMs: now - 600_000, host, run: 'r-' + String(slot).repeat(32)}));
         utimesSync(file, (now - 600_000) / 1000, (now - 600_000) / 1000);
         const st = statSync(file);
@@ -347,9 +433,10 @@ describe('remote slot recovery across target switches', () => {
     const {easternTimestamp} = await import('../forge-exec-run.mjs');
     const f = fixture({remote: {mode: 'always', maxConcurrent: 1, hosts: [{alias: 'mesa-01', root: '/srv/forge-exec'}, activeForge]}});
     const root = join(f.lockRoot, '..', 'remote'), now = Date.now(), run = 'r-' + 'b'.repeat(32), nonce = 'e'.repeat(32);
+    const deadPid = exitedChildPid();
     mkdirSync(root, {recursive: true});
     const file = join(root, 'slot-0.unconfirmed');
-    writeFileSync(file, markerContent({owner: 'dead', pid: 2147483647, nowMs: now - 600_000, host: 'forge', run}));
+    writeFileSync(file, markerContent({owner: 'dead', pid: deadPid, nowMs: now - 600_000, host: 'forge', run}));
     utimesSync(file, (now - 600_000) / 1000, (now - 600_000) / 1000);
     const st = statSync(file);
     writeFileSync(file + '.dead', JSON.stringify({key: `slot-0.unconfirmed:${st.ino}:${st.mtimeMs}`, at: now - 120_000}));
@@ -438,7 +525,6 @@ describe('R1017 remote marker provenance and nonce plumbing', () => {
   it('wires the finish transport into admission reaping for an old cancelled active run', async () => {
     const f = fixture({remote: {maxConcurrent: 1, hosts: [activeForge]}}), root = join(f.lockRoot, '..', 'remote'), run = 'r-' + 'c'.repeat(32), nonce = 'd'.repeat(32);
     const {easternTimestamp} = await import('../forge-exec-run.mjs');
-    const {createMarkerReaper: realCreateMarkerReaper} = await vi.importActual('../forge-slot-markers.mjs');
     // This wiring case owns a Forge marker; target-switch recovery is covered separately.
     f.host = 'forge';
     f.cwd = join(f.lockRoot, '..');
@@ -447,10 +533,7 @@ describe('R1017 remote marker provenance and nonce plumbing', () => {
     let now = Date.parse('2026-11-26T20:00:00-05:00');
     f.clock = () => now;
     f.sleep = vi.fn(async () => { now += 10_000; });
-    const deadPid = 424242;
-    vi.mocked(createMarkerReaper).mockImplementationOnce(options => realCreateMarkerReaper({
-      ...options, liveness: pid => pid === deadPid ? 'dead' : 'unknown',
-    }));
+    const deadPid = exitedChildPid();
     mkdirSync(root, {recursive: true});
     const file = join(root, 'slot-0.unconfirmed');
     writeFileSync(file, JSON.stringify({v: 1, host: 'forge', owner: 'dead', pid: deadPid, at: now - 600_000}));
@@ -1538,7 +1621,7 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
   it('reaps a dead client\'s stale marker and runs on the idle Forge instead of remote-full (perf10)', async () => {
     const f = await overloadFixture({ overloaded: false, freeAtMs: null });
     const marker = join(f.lockRoot, '..', 'remote', 'slot-0.unconfirmed');
-    const deadPid = 424242;
+    const deadPid = exitedChildPid();
     expect(probePidLiveness(deadPid, process.pid)).toBe('dead');
     writeFileSync(marker, JSON.stringify({ v: 1, host: 'forge', owner: 'dead', pid: deadPid, at: 1 }) + '\n');
     const old = (Date.now() - 3_600_000) / 1000; utimesSync(marker, old, old);
@@ -1563,7 +1646,7 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
     const f = await overloadFixture({overloaded: false, freeAtMs: null});
     const marker = join(f.lockRoot, '..', 'remote', 'slot-0.unconfirmed');
     const run = 'r-' + 'a'.repeat(32);
-    const deadPid = 424242;
+    const deadPid = exitedChildPid();
     expect(probePidLiveness(deadPid, process.pid)).toBe('dead');
     writeFileSync(marker, failure === 'legacy' ? 'remote termination unconfirmed\n'
       : JSON.stringify({v: 1, host: 'forge', owner: 'dead', pid: deadPid, at: 1, run}));
@@ -1584,7 +1667,7 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
   it('reaps stale markers before acquiring an available slot', async () => {
     const f = await overloadFixture({overloaded: false, freeAtMs: null, remote: {mode: 'always', maxConcurrent: 2}});
     const root = join(f.lockRoot, '..', 'remote'), marker = join(root, 'slot-0.unconfirmed');
-    const deadPid = 424242;
+    const deadPid = exitedChildPid();
     expect(probePidLiveness(deadPid, process.pid)).toBe('dead');
     writeFileSync(marker, JSON.stringify({v: 1, host: 'forge', owner: 'dead', pid: deadPid, at: 1}));
     const old = (Date.now() - 3_600_000) / 1000; utimesSync(marker, old, old);
