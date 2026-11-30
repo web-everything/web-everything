@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 
 import {
   defaultListUnpublishedStatuses, LIST_COMMENTS_CAP, carriesAdvisoryLabel, commentsMayBeTruncated, defaultReadPr, sweepAdvisoryLabels as realSweep,
@@ -14,6 +15,31 @@ const rawSweep = (options = {}) => realSweep({ listUnpublishedStatuses: () => []
 
 const HEAD = 'fd37ce270'.padEnd(40, 'a');
 const NEW_HEAD = 'b'.repeat(40);
+
+describe('stored not-owed sweep settlement', () => {
+  const fixture = usePolicyFixture(Date.parse('2026-11-30T15:00:00Z'));
+  beforeEach(() => vi.stubEnv('WE_SHARED_RUNS_DIR', join(fixture.root, 'runs')));
+  afterEach(() => vi.unstubAllEnvs());
+  it.each(['finished', 'queued'])('settles a stale pending label when the stored status is finished/not-owed (%s)', status => {
+    const live = { number: 42, state: 'OPEN', headRefOid: HEAD, labels: ['review:changes', 'red-team:pending'], comments: [] };
+    const p = { readPrState: vi.fn(() => live), readComments: vi.fn(() => []),
+      readPrFiles: vi.fn(() => ['scripts/fixture.mjs']), ensureLabel: vi.fn(), setLabels: vi.fn() };
+    const readStoredStatus = vi.fn(() => ({ repo: 'o/n', pr: 42, head: HEAD, status, result: 'not-owed' }));
+    const readFreshEvidence = vi.fn(() => ({ ok: true, scheduled: false, inFlight: false, recorded: false, seatRecorded: false }));
+    const out = rawSweep({ repo: 'o/n', provider: p, listPrs: vi.fn(() => [live]), readPr: vi.fn(() => live),
+      readStatusEvidence: vi.fn(() => ({})), readStoredStatus, readFreshEvidence, log: vi.fn() });
+    if (status === 'finished') {
+      expect(out).toEqual([{ num: 42, add: null, remove: ['red-team:pending'], notOwedSettle: true }]);
+      expect(p.setLabels).toHaveBeenCalledTimes(1);
+      expect(p.setLabels).toHaveBeenCalledWith('o/n', 42, { add: null, remove: ['red-team:pending'] });
+    } else {
+      expect(out).toEqual([]);
+      expect(p.setLabels).not.toHaveBeenCalled();
+    }
+    expect(readStoredStatus).toHaveBeenCalled();
+    expect(readFreshEvidence).toHaveBeenCalled();
+  });
+});
 const advisory = (head = HEAD, login = 'web-everything') => ({
   body: `**Verdict:** 🚦 human review required\n**Advisory outcome:** \`accept\` — x.\nNet basis: \`${'a'.repeat(40)}..${head}\``,
   createdAt: '2026-09-19T12:00:00Z',

@@ -164,6 +164,7 @@ export function sweepAdvisoryLabels({
   repo = null, listPrs = defaultListPrs, readPr = defaultReadPr, provider = createGhProvider(), dryRun = false, readStatusEvidence = readDrainRedTeamEvidence,
   publishStored = publishStoredRedTeamResult, listUnpublishedStatuses = defaultListUnpublishedStatuses,
   settleRuns = closeConfirmRunsAfterClearance,
+  readStoredStatus, readFreshEvidence,
   listRunIds = ({ repo, pr }) => readReviewRunIndex(resolveRunsDir(), repo, pr),
   readSeal = key => readSealedStatus({ ...key, env: process.env }),
   log = line => process.stderr.write(`${line}\n`),
@@ -257,7 +258,7 @@ export function sweepAdvisoryLabels({
       }
       evidence = settleUnknownEvidenceByComment(evidence, comments, pr.number, live.headRefOid, live.reviews);
       const plan = syncRedTeamStatusLabels({ repo: resolvedRepo, pr: pr.number, head: live.headRefOid,
-        evidence, live, comments, provider, dryRun, log });
+        evidence, live, comments, provider, dryRun, log, settleNotOwed: true, readStoredStatus, readFreshEvidence });
       if (plan.add || plan.remove.length || Object.keys(publication).length) results.push({ num: pr.number, ...plan, ...publication });
     } catch (e) { results.push({ num: pr.number, ...publication, skipped: `red-team status: ${e.message}` }); }
   }

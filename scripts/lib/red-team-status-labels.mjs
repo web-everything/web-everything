@@ -1,12 +1,13 @@
 /** Derived operator labels; head-bound scheduling and recorded dispositions remain authoritative. */
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { redTeamCardOnly, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { RED_TEAM_SETTINGS_FILE, readRedTeamDisposition, readRedTeamProbes, redTeamHoldPendingOnly } from './red-team-gate.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { isUnderTest } from './under-test.mjs';
 import { runGhSync, WE_GH_READ_MEMO_DIR } from './gh-throttle.mjs';
-import { carriedCheckMarkerPresent } from './drain-red-team-evidence.mjs';
+import { carriedCheckMarkerPresent, readRedTeamStatus, readDrainRedTeamEvidence } from './drain-red-team-evidence.mjs';
 import { redTeamCheckRunIsEvidence, readRedTeamPublicationHoldFact, readRedTeamRecoveryFact, resolveWeAppId } from './red-team-check-run.mjs';
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 
@@ -18,7 +19,7 @@ function settingsReadable(path) {
   try { JSON.parse(readFileSync(path, 'utf8')); return true; } catch { return false; }
 }
 
-export function planRedTeamStatusLabels({ labels = [], comments, repo, pr, head, evidence = {}, env = {}, standingRuling = null, headFiles = null, headVerified = true, settingsPath = RED_TEAM_SETTINGS_FILE, checkClear = false } = {}) {
+export function planRedTeamStatusLabels({ labels = [], comments, repo, pr, head, evidence = {}, env = {}, standingRuling = null, headFiles = null, headVerified = true, settingsPath = RED_TEAM_SETTINGS_FILE, checkClear = false, storedStatus, freshEvidence } = {}) {
   // The shared hold decision (PR #6622): the sealed stored evidence holds the head unless the posted comment shows the same
   // confirmed breaks. The PERSISTED status is read fresh (never the caller's snapshot, which may predate a publish), so one
   // pass never plans clear for a conflict it just recorded.
@@ -81,11 +82,31 @@ export function planRedTeamStatusLabels({ labels = [], comments, repo, pr, head,
     // Rename evidence must be present (an array): a missing list could hide a code-to-backlog rename.
     && Array.isArray(evidence.loopPayload?.findings?.read?.netRenameSources)
     && redTeamCardOnly(evidence.loopPayload?.findings?.read);
-  return { add: desired && !names.includes(desired) ? desired : null,
+  const plan = { add: desired && !names.includes(desired) ? desired : null,
     // With nothing owed and no result (`desired` null) a hold label (pending or blocked) must not be dropped on
     // unreadable or missing local evidence: only a recorded outcome replaces it.
     remove: names.filter(l => RED_TEAM_STATUS_LABELS.includes(l) && l !== desired
       && !(desired === null && (l === 'red-team:blocked' || (l === 'red-team:pending' && !cardOnlyBypass)))) };
+  // Positive, head-bound not-owed proof is a separate exception to the sticky filter above. An empty or carried
+  // evidence projection proves nothing; a newer accepting run or any recorded seat keeps pending.
+  const notOwedSettle = desired === null && headVerified === true
+    && names.includes('red-team:pending') && !names.includes('red-team:blocked')
+    && evidence.ok !== false && !evidence.inFlight && !evidence.scheduled && !evidence.recorded && !evidence.queued && !evidence.carryConflict
+    && storedStatus?.status === 'finished' && storedStatus.result === 'not-owed'
+    && storedStatus.repo === repo && storedStatus.pr === pr && storedStatus.head === head
+    && freshEvidence !== null && typeof freshEvidence === 'object' && !Array.isArray(freshEvidence)
+    && freshEvidence.ok !== false
+    && ['inFlight', 'scheduled', 'recorded', 'seatRecorded'].every(key => freshEvidence[key] === false)
+    && !freshEvidence.queued && !freshEvidence.carryConflict && !('carry' in freshEvidence)
+    && !('carriedFrom' in Object(freshEvidence.loopPayload))
+    && (!('status' in freshEvidence) || isDeepStrictEqual(freshEvidence.status, storedStatus))
+    && names.some(name => name === 'review:changes' || name === 'review:human')
+    && !names.some(name => ['review:accepted', 'advisory:accepted', 'review:pending', 'review:awaiting-advisory'].includes(name));
+  if (notOwedSettle) {
+    if (!plan.remove.includes('red-team:pending')) plan.remove.push('red-team:pending');
+    plan.notOwedSettle = true;
+  }
+  return plan;
 }
 
 /** A gh runner that never serves the read memo: a label swap is decided on fresh data only. */
@@ -119,6 +140,9 @@ export function readCheckClearFact({ repo, pr, head, env = process.env, gh = cre
 /** Uses the existing label provider/writer, including the known-label metadata provisioning path. */
 export function syncRedTeamStatusLabels({ repo, pr, head, evidence = {}, env = process.env,
   provider: injectedProvider, recheckProvider, log = () => {}, live, comments, dryRun = false, standingRuling, readGrantScope = standingRulingScope,
+  settleNotOwed = false,
+  readStoredStatus = isUnderTest() || isUnderTest(env) ? undefined : readRedTeamStatus,
+  readFreshEvidence = isUnderTest() || isUnderTest(env) ? undefined : readDrainRedTeamEvidence,
   // No injected runner means unknown (pending stays): the settle never builds a hidden live gh of its own.
   gh, readCheckClear = args => (typeof gh === 'function' ? readCheckClearFact({ ...args, env, gh }) : false) } = {}) {
   const provider = injectedProvider ?? createGhProvider();
@@ -128,6 +152,27 @@ export function syncRedTeamStatusLabels({ repo, pr, head, evidence = {}, env = p
   // (no live gh) reuses the injected fake.
   const recheck = recheckProvider ?? (injectedProvider && (isUnderTest() || isUnderTest(env)) ? injectedProvider
     : createGhProvider({ exec: (args, options) => freshGh(args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024, ...options }) }));
+  const skipSettle = reason => {
+    log(`red-team not-owed settle #${pr}: ${reason}; pending held, inspect evidence before retry`);
+    return { add: null, remove: [], skipped: reason };
+  };
+  const readSettleEvidence = () => {
+    if (settleNotOwed !== true || typeof readStoredStatus !== 'function' || typeof readFreshEvidence !== 'function') return {};
+    try {
+      const key = { repo, pr, head, env };
+      const before = JSON.stringify(readStoredStatus(key));
+      const freshEvidence = readFreshEvidence(key);
+      const storedStatus = readStoredStatus(key);
+      if (before === undefined || before !== JSON.stringify(storedStatus)) {
+        log(`red-team not-owed settle #${pr}: settle-status-changed; pending held, inspect evidence before retry`);
+        return {};
+      }
+      return { storedStatus, freshEvidence };
+    } catch {
+      log(`red-team not-owed settle #${pr}: settle-evidence-unreadable; pending held, inspect evidence before retry`);
+      return {};
+    }
+  };
   if (!readRedTeamProbes({ env, log }).value.statusLabels) return { add: null, remove: [] };
   const state = live ?? provider.readPrState(repo, pr);
   if (state.headRefOid !== head) return { add: null, remove: [], skipped: 'head-moved' };
@@ -141,24 +186,46 @@ export function syncRedTeamStatusLabels({ repo, pr, head, evidence = {}, env = p
   let headFiles = null;
   // False when the head re-check could not run: no card-only bypass may drop pending then (fail closed); other transitions plan as usual.
   let headVerified = true;
-  if ((state.labels ?? []).some(l => (typeof l === 'string' ? l : l?.name) === 'red-team:pending')) {
+  let settlement = {};
+  const stateLabels = Array.isArray(state.labels) ? state.labels : [];
+  if (stateLabels.some(l => (typeof l === 'string' ? l : l?.name) === 'red-team:pending')) {
     try {
       headFiles = provider.readPrFiles?.(repo, pr, { exact: true }) ?? null;
       // The files API lists at most 3000 files: a list at the cap may be truncated, so it classifies nothing. The head is
       // re-read AFTER the files, and a head that moved meanwhile makes the files someone else's: unclassified.
       if (!Array.isArray(headFiles) || headFiles.length >= 3000) { headFiles = null; headVerified = false; }
+      settlement = readSettleEvidence();
       if (provider.readPrState(repo, pr)?.headRefOid !== head) return { add: null, remove: [], skipped: 'head-moved' };
     } catch { headFiles = null; headVerified = false; }
   }
   // The head's check run settles a held pending label. Read only when pending is live; a throw or non-true is no proof.
   let checkClear = false;
-  const liveNames = (state.labels ?? []).map(l => typeof l === 'string' ? l : l?.name);
+  const liveNames = stateLabels.map(l => typeof l === 'string' ? l : l?.name);
   // The check run is evidence only when the configured gate source says so (the `drain-scan` rollback disables it).
   if (liveNames.includes('red-team:pending') && !liveNames.includes('red-team:blocked') && redTeamCheckRunIsEvidence({ env })) {
     try { checkClear = readCheckClear({ repo, pr, head }) === true; } catch { checkClear = false; }
   }
-  const planWith = (threadNow, clear) => planRedTeamStatusLabels({ ...state, repo, pr, head, evidence, env, comments: threadNow, standingRuling: scope, headFiles, headVerified, checkClear: clear });
+  const planWith = (threadNow, clear, stateNow = state, settlementNow = settlement) => planRedTeamStatusLabels({ ...stateNow, repo, pr, head, evidence, env, comments: threadNow, standingRuling: scope, headFiles, headVerified, checkClear: clear, ...settlementNow });
   let plan = planWith(thread, checkClear);
+  if (plan.notOwedSettle && !dryRun) {
+    let stateNow;
+    try { stateNow = recheck.readPrState(repo, pr); } catch { return skipSettle('head-moved'); }
+    if (stateNow?.headRefOid !== head) return skipSettle('head-moved');
+    if (!Array.isArray(stateNow.labels)) return skipSettle('settle-changed');
+    let threadNow;
+    try { threadNow = recheck.readComments(repo, pr); } catch { return skipSettle('thread-unreadable'); }
+    if (!Array.isArray(threadNow)) return skipSettle('thread-unreadable');
+    const settlementNow = readSettleEvidence();
+    const next = planWith(threadNow, false, stateNow, settlementNow);
+    if (next.add !== 'red-team:blocked' && !next.notOwedSettle) return skipSettle('settle-changed');
+    // Evidence reads can race a push or a same-head re-review too. Guard the head and labels after the LAST read.
+    let last;
+    try { last = recheck.readPrState(repo, pr); } catch { return skipSettle('head-moved'); }
+    if (last?.headRefOid !== head) return skipSettle('head-moved');
+    if (!Array.isArray(last.labels)) return skipSettle('settle-changed');
+    plan = planWith(threadNow, false, last, settlementNow);
+    if (plan.add !== 'red-team:blocked' && !plan.notOwedSettle) return skipSettle('settle-changed');
+  }
   // A check-derived settle only ever moves pending to clear. It re-verifies the head and re-reads the check and the thread
   // right before writing; a block always wins: a recorded break found on that re-read is written as blocked, never skipped.
   if (checkClear && plan.add !== 'red-team:blocked' && plan.add !== 'red-team:pending' && (plan.add || plan.remove.length) && !dryRun) {

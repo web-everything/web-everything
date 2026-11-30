@@ -247,3 +247,167 @@ describe('card-only head that bypasses the red-team pass loses a stale pending l
     expect(plan(['red-team:pending', 'red-team:clear'], { loopPayload: card }).remove.sort()).toEqual(['red-team:clear', 'red-team:pending']);
   });
 });
+
+describe('stored not-owed pending settlement', () => {
+  const fixture = usePolicyFixture(ESC_NOW);
+  const stored = () => ({ repo: input.repo, pr: input.pr, head, status: 'finished', result: 'not-owed' });
+  const fresh = () => ({ ok: true, scheduled: false, inFlight: false, recorded: false, seatRecorded: false });
+  const options = () => ({ ...input, env: { WE_SHARED_RUNS_DIR: join(fixture.root, 'runs') },
+    labels: ['review:human', 'red-team:pending'], comments: [], evidence: {},
+    storedStatus: stored(), freshEvidence: fresh(), headVerified: true });
+  const expected = { add: null, remove: ['red-team:pending'], notOwedSettle: true };
+
+  it.each(['review:human', 'review:changes'])('a pending label on a non-accepted head whose stored status is finished/not-owed is removed (#7453 shape, %s)', verdict => {
+    expect(planRedTeamStatusLabels({ ...options(), labels: [verdict, 'red-team:pending'] })).toEqual(expected);
+  });
+  it('also removes stale clear and accepts a matching fresh status regardless of key order', () => {
+    expect(planRedTeamStatusLabels({ ...options(), labels: ['review:human', 'red-team:pending', 'red-team:clear'],
+      freshEvidence: { ...fresh(), status: { result: 'not-owed', status: 'finished', head, pr: 42, repo: 'o/n' } } }))
+      .toEqual({ ...expected, remove: ['red-team:clear', 'red-team:pending'] });
+  });
+  const negatives = [
+    ['missing status', { storedStatus: undefined }], ['null status', { storedStatus: null }],
+    ...['running', 'queued'].map(status => [`status ${status}`, { storedStatus: { ...stored(), status } }]),
+    ...['ran', 'failed', { status: 'skipped', policy: 'card-only' }, { priorResult: 'not-owed' }]
+      .map(result => [`result ${JSON.stringify(result)}`, { storedStatus: { ...stored(), result } }]),
+    ...[['head', 'b'.repeat(40)], ['pr', 43], ['repo', 'other/repo']]
+      .map(([key, value]) => [`mismatched ${key}`, { storedStatus: { ...stored(), [key]: value } }]),
+    ...[undefined, null, [], {}, 'unknown'].map(freshEvidence => [`fresh ${JSON.stringify(freshEvidence)}`, { freshEvidence }]),
+    ...['scheduled', 'inFlight', 'recorded', 'queued', 'carryConflict', 'seatRecorded']
+      .map(key => [`fresh ${key}`, { freshEvidence: { ...fresh(), [key]: true } }]),
+    ...['scheduled', 'inFlight', 'recorded', 'seatRecorded'].flatMap(key => [undefined, null, 0, 'false']
+      .map(value => [`fresh ${key}=${String(value)}`, { freshEvidence: { ...fresh(), [key]: value } }])),
+    ['fresh failed', { freshEvidence: { ...fresh(), ok: false } }],
+    ['carry key even when null', { freshEvidence: { ...fresh(), carry: null } }],
+    ['carried loop', { freshEvidence: { ...fresh(), loopPayload: { carriedFrom: head } } }],
+    ['different fresh status', { freshEvidence: { ...fresh(), status: { ...stored(), status: 'running' } } }],
+    ['null fresh status', { freshEvidence: { ...fresh(), status: null } }],
+    ...['scheduled', 'inFlight', 'recorded', 'queued', 'carryConflict'].map(key => [`evidence ${key}`, { evidence: { [key]: true } }]),
+    ['failed evidence', { evidence: { ok: false } }],
+    ...['review:accepted', 'advisory:accepted', 'review:pending', 'review:awaiting-advisory']
+      .map(label => [`live ${label}`, { labels: ['review:human', 'red-team:pending', label] }]),
+    ['no non-accepted verdict', { labels: ['red-team:pending'] }],
+    ['unverified head', { headVerified: false }],
+  ];
+  it.each(negatives)('keeps pending for %s', (_name, overrides) => {
+    const plan = planRedTeamStatusLabels({ ...options(), ...overrides });
+    expect(plan.add).toBeNull();
+    expect(plan.remove).not.toContain('red-team:pending');
+    expect(plan.notOwedSettle).toBeUndefined();
+  });
+  it('keeps blocked and pending together and lets a trusted recorded break win', () => {
+    expect(planRedTeamStatusLabels({ ...options(), labels: ['review:human', 'red-team:pending', 'red-team:blocked'] }))
+      .toEqual({ add: null, remove: [] });
+    expect(planRedTeamStatusLabels({ ...options(), comments: [result(broken)] }))
+      .toEqual({ add: 'red-team:blocked', remove: ['red-team:pending'] });
+  });
+  it('a later accepting queued review re-adds pending after a settlement', () => {
+    expect(planRedTeamStatusLabels({ ...options(), labels: ['review:accepted'], evidence: { scheduled: true } }))
+      .toEqual({ add: 'red-team:pending', remove: [] });
+  });
+
+  function syncFixture() {
+    const base = options();
+    const state = { headRefOid: head, labels: base.labels };
+    const provider = { readPrState: vi.fn(() => state), readComments: vi.fn(() => []),
+      readPrFiles: vi.fn(() => ['scripts/fixture.mjs']), ensureLabel: vi.fn(), setLabels: vi.fn() };
+    const recheckProvider = { readPrState: vi.fn(() => state), readComments: vi.fn(() => []) };
+    const readStoredStatus = vi.fn(stored), readFreshEvidence = vi.fn(fresh);
+    const log = vi.fn();
+    return { provider, recheckProvider, readStoredStatus, readFreshEvidence, log,
+      args: { ...base, live: state, provider, recheckProvider, readStoredStatus, readFreshEvidence,
+        readGrantScope: vi.fn(() => null), readCheckClear: vi.fn(() => false), log, settleNotOwed: true } };
+  }
+  it('settles once only after status/evidence/status and a final head guard', () => {
+    const f = syncFixture();
+    expect(syncRedTeamStatusLabels(f.args)).toEqual(expected);
+    expect(f.readStoredStatus).toHaveBeenCalledTimes(4);
+    expect(f.readFreshEvidence).toHaveBeenCalledTimes(2);
+    expect(f.readStoredStatus).toHaveBeenCalledWith({ repo: input.repo, pr: input.pr, head, env: f.args.env });
+    const statusOrder = f.readStoredStatus.mock.invocationCallOrder;
+    const evidenceOrder = f.readFreshEvidence.mock.invocationCallOrder;
+    expect(statusOrder[0]).toBeLessThan(evidenceOrder[0]);
+    expect(evidenceOrder[0]).toBeLessThan(statusOrder[1]);
+    expect(statusOrder[2]).toBeLessThan(evidenceOrder[1]);
+    expect(evidenceOrder[1]).toBeLessThan(statusOrder[3]);
+    expect(statusOrder[3]).toBeLessThan(f.recheckProvider.readPrState.mock.invocationCallOrder.at(-1));
+    expect(f.provider.setLabels).toHaveBeenCalledTimes(1);
+    expect(f.provider.setLabels).toHaveBeenCalledWith('o/n', 42, { add: null, remove: ['red-team:pending'] });
+  });
+  it.each(['no pending', 'opt-in absent', 'only one reader', 'no readers under test'])('never reads settlement evidence or writes with %s', name => {
+    const f = syncFixture();
+    if (name === 'no pending') f.args.live = { headRefOid: head, labels: ['review:human'] };
+    if (name === 'opt-in absent') delete f.args.settleNotOwed;
+    if (name === 'only one reader') delete f.args.readFreshEvidence;
+    if (name === 'no readers under test') { delete f.args.readFreshEvidence; delete f.args.readStoredStatus; }
+    expect(syncRedTeamStatusLabels(f.args).notOwedSettle).toBeUndefined();
+    expect(f.readStoredStatus).not.toHaveBeenCalled();
+    expect(f.readFreshEvidence).not.toHaveBeenCalled();
+    expect(f.provider.setLabels).not.toHaveBeenCalled();
+  });
+  it.each(['readStoredStatus', 'readFreshEvidence'])('a throwing %s holds pending with a named diagnostic', key => {
+    const f = syncFixture();
+    f[key].mockImplementation(() => { throw Error('fixture unreadable'); });
+    expect(syncRedTeamStatusLabels(f.args).notOwedSettle).toBeUndefined();
+    expect(f.provider.setLabels).not.toHaveBeenCalled();
+    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('settle-evidence-unreadable'));
+  });
+  it('holds if the second status read differs from the first', () => {
+    const f = syncFixture();
+    f.readStoredStatus.mockReturnValueOnce(stored()).mockReturnValue({ ...stored(), status: 'running' });
+    expect(syncRedTeamStatusLabels(f.args).notOwedSettle).toBeUndefined();
+    expect(f.provider.setLabels).not.toHaveBeenCalled();
+  });
+  it('checks the head after the initial evidence reads', () => {
+    const f = syncFixture();
+    f.readFreshEvidence.mockImplementation(() => {
+      f.provider.readPrState.mockReturnValue({ headRefOid: 'b'.repeat(40) });
+      return fresh();
+    });
+    expect(syncRedTeamStatusLabels(f.args).skipped).toBe('head-moved');
+    expect(f.provider.setLabels).not.toHaveBeenCalled();
+  });
+  it.each(['review pending', 'running status', 'scheduled evidence', 'different second status',
+    'thread throws', 'thread malformed', 'labels missing', 'labels malformed', 'head moved',
+    'head moves during evidence', 'head moves during last status', 'final review pending', 'final labels missing',
+    'status throws', 'evidence throws'])('pre-write %s refuses the settlement', name => {
+    const f = syncFixture();
+    const held = { headRefOid: head, labels: ['review:human', 'review:pending', 'red-team:pending'] };
+    let skipped = 'settle-changed';
+    if (name === 'review pending') f.recheckProvider.readPrState.mockReturnValue(held);
+    if (name === 'running status') f.readStoredStatus.mockReturnValueOnce(stored()).mockReturnValueOnce(stored()).mockReturnValue({ ...stored(), status: 'running' });
+    if (name === 'scheduled evidence') f.readFreshEvidence.mockReturnValueOnce(fresh()).mockReturnValue({ ...fresh(), scheduled: true });
+    if (name === 'different second status') f.readStoredStatus.mockReturnValueOnce(stored()).mockReturnValueOnce(stored()).mockReturnValueOnce(stored()).mockReturnValue({ ...stored(), status: 'running' });
+    if (name.startsWith('thread')) {
+      skipped = 'thread-unreadable';
+      f.recheckProvider.readComments.mockImplementation(() => { if (name === 'thread throws') throw Error('thread down'); return null; });
+    }
+    if (name.startsWith('labels')) f.recheckProvider.readPrState.mockReturnValue({ headRefOid: head, ...(name === 'labels malformed' ? { labels: {} } : {}) });
+    if (name === 'head moved') { skipped = 'head-moved'; f.recheckProvider.readPrState.mockReturnValue({ headRefOid: 'b'.repeat(40) }); }
+    if (name.startsWith('head moves during')) {
+      skipped = 'head-moved';
+      const move = () => f.recheckProvider.readPrState.mockReturnValue({ headRefOid: 'b'.repeat(40) });
+      if (name.endsWith('evidence')) f.readFreshEvidence.mockReturnValueOnce(fresh()).mockImplementation(() => { move(); return fresh(); });
+      else f.readStoredStatus.mockReturnValueOnce(stored()).mockReturnValueOnce(stored()).mockReturnValueOnce(stored()).mockImplementation(() => { move(); return stored(); });
+    }
+    if (name === 'final review pending') f.recheckProvider.readPrState.mockReturnValueOnce(f.args.live).mockReturnValue(held);
+    if (name === 'final labels missing') f.recheckProvider.readPrState.mockReturnValueOnce(f.args.live).mockReturnValue({ headRefOid: head });
+    if (name === 'status throws') f.readStoredStatus.mockReturnValueOnce(stored()).mockReturnValueOnce(stored()).mockImplementation(() => { throw Error('status down'); });
+    if (name === 'evidence throws') f.readFreshEvidence.mockReturnValueOnce(fresh()).mockImplementation(() => { throw Error('evidence down'); });
+    expect(syncRedTeamStatusLabels(f.args).skipped).toBe(skipped);
+    expect(f.provider.setLabels).not.toHaveBeenCalled();
+  });
+  it('a trusted break appearing in the pre-write thread writes blocked', () => {
+    const f = syncFixture();
+    f.recheckProvider.readComments.mockReturnValue([result(broken)]);
+    expect(syncRedTeamStatusLabels(f.args)).toEqual({ add: 'red-team:blocked', remove: ['red-team:pending'] });
+    expect(f.provider.setLabels).toHaveBeenCalledTimes(1);
+    expect(f.provider.setLabels).toHaveBeenCalledWith('o/n', 42, { add: 'red-team:blocked', remove: ['red-team:pending'] });
+  });
+  it('dry-run returns the settlement without writing', () => {
+    const f = syncFixture();
+    expect(syncRedTeamStatusLabels({ ...f.args, dryRun: true })).toEqual(expected);
+    expect(f.provider.setLabels).not.toHaveBeenCalled();
+    expect(f.recheckProvider.readPrState).not.toHaveBeenCalled();
+  });
+});
