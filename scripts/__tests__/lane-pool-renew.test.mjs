@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renewLeaseMarker } from '../lane-pool.mjs';
 import { leasePool } from '../conveyor/soak/breaks/lease-keeps-while-renewed.mjs';
@@ -160,6 +160,10 @@ it.each([[], ['--session'], ['--session=']].map(flags => ({ flags })))('requires
 it.each([[], ['--lane'], ['--lane=0'], ['--lane=abc']].map(flags => ({ flags })))('refuses missing or invalid lane $flags', ({ flags }) => {
   refused(run('renew', [...flags, '--session=holder-one']), bytes(), /--lane/);
 });
+it.each(['--lane', '--lane=true', '--lane=0', '--lane=-1', '--lane=abc', '--lane=1.0', '--lane=1e0', '--lane=0x1', '--lane=1\n'])(
+  'requires a positive integer string and prints renew usage for %j', flag => {
+    refused(run('renew', [flag, '--session=holder-one']), bytes(), /usage:.*renew.*--lane=<positive integer>/);
+  });
 it.each(['', '0', '-1', 'abc', 'Infinity', '1441'])('refuses invalid requested TTL %j even with exact-ttl', ttl => {
   refused(renew([`--ttl-minutes=${ttl}`, '--exact-ttl']), bytes(), /ttl-minutes/);
 });
@@ -216,14 +220,13 @@ it('pads a shorter rewrite without trailing JSON and writes only once at offset 
   expect(write).toHaveBeenCalledTimes(1); expect(write.mock.calls[0].slice(2)).toEqual([0, oldLength, 0]);
   expect(marker().renewedAt).toBe(new Date(nowMs).toISOString());
 });
-it.each(['open failure', 'read failure', 'short write', 'write failure', 'failed re-read', 'stat failure', 'close failure', 'unconfirmed fields', 'stale confirmation', 'invalid confirmation clock'])(
+it.each(['open failure', 'read failure', 'write failure', 'failed re-read', 'stat failure', 'close failure', 'unconfirmed fields', 'stale confirmation', 'invalid confirmation clock'])(
   'IO helper fails closed on %s', fault => {
     let reads = 0, clocks = 0;
     const io = { ...fs, openSync: vi.fn(fs.openSync), writeSync: vi.fn(fs.writeSync), closeSync: vi.fn(fs.closeSync) };
     const denied = () => { throw new Error(`fixture ${fault}`); };
     if (fault === 'open failure') io.openSync = vi.fn(denied);
     if (fault === 'read failure') io.readFileSync = denied;
-    if (fault === 'short write') io.writeSync = vi.fn(() => 1);
     if (fault === 'write failure') io.writeSync = vi.fn(denied);
     if (fault === 'stat failure') io.statSync = denied;
     if (fault === 'close failure') io.closeSync = vi.fn(fd => { fs.closeSync(fd); denied(); });
@@ -240,9 +243,142 @@ it.each(['open failure', 'read failure', 'short write', 'write failure', 'failed
       fs: io, now: () => fault === 'invalid confirmation clock' && ++clocks > 1 ? NaN : nowMs,
     });
     expect(r.ok).toBe(false); expect(r.reason).toMatch(/renew not confirmed/);
-    if (['open failure', 'read failure', 'short write'].includes(fault)) expect(bytes()).toBe(before);
+    if (['open failure', 'read failure'].includes(fault)) expect(bytes()).toBe(before);
     if (fault !== 'open failure') expect(io.closeSync).toHaveBeenCalledTimes(1);
   });
+
+it.each(['short write', 'interrupted write'])('a real %s leaves the original marker unchanged and readable as a lease', fault => {
+  const before = bytes();
+  const write = vi.fn((fd, data, offset, length, position) => {
+    fs.ftruncateSync(fd, 0);
+    const written = fs.writeSync(fd, data, offset, Math.floor(length / 2), position);
+    if (fault === 'interrupted write') throw new Error('fixture interrupted write');
+    return written;
+  });
+  const r = renewLeaseMarker(pool.marker, { session: initial.holder }, { fs: { ...fs, writeSync: write }, now: () => nowMs });
+  expect(r.ok).toBe(false);
+  expect(r.reason).toMatch(/renew not confirmed.*(short marker write|interrupted write)/);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(bytes()).toBe(before);
+  expect(marker()).toEqual(initial);
+});
+it('fsyncs a same-directory temporary lease before atomically renaming it over the marker', () => {
+  const before = bytes(), events = [];
+  const io = {
+    ...fs,
+    writeSync: (...args) => { events.push('write'); return fs.writeSync(...args); },
+    fsyncSync: fd => { events.push('fsync'); fs.fsyncSync(fd); },
+    renameSync: (from, to) => {
+      events.push('rename');
+      expect(from).not.toBe(pool.marker); expect(dirname(from)).toBe(dirname(pool.marker)); expect(to).toBe(pool.marker);
+      expect(bytes()).toBe(before);
+      expect(JSON.parse(fs.readFileSync(from, 'utf8'))).toEqual({ ...initial, renewedAt: new Date(nowMs).toISOString() });
+      fs.renameSync(from, to);
+    },
+  };
+  const r = renewLeaseMarker(pool.marker, { session: initial.holder }, { fs: io, now: () => nowMs });
+  expect(r.ok, r.reason).toBe(true);
+  expect(events).toEqual(['write', 'fsync', 'rename']);
+  expect(marker()).toEqual({ ...initial, renewedAt: new Date(nowMs).toISOString() });
+});
+it.each(['fsyncSync', 'renameSync'])('refuses %s failure without modifying the original marker or leaving a temporary file', operation => {
+  const before = bytes(), files = fs.readdirSync(dirname(pool.marker));
+  const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
+    fs: { ...fs, [operation]: () => { throw new Error(`fixture ${operation} failed`); } }, now: () => nowMs,
+  });
+  expect(r.ok).toBe(false); expect(r.reason).toContain(`fixture ${operation} failed`);
+  expect(bytes()).toBe(before); expect(marker()).toEqual(initial);
+  expect(fs.readdirSync(dirname(pool.marker))).toEqual(files);
+});
+it('preserves a replacement lease immediately before rename', () => {
+  let release, acquisition, replacement;
+  const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
+    now: () => nowMs,
+    fs: { ...fs, renameSync: (from, to) => {
+      release = run('release', ['--lane=1', '--session=holder-one']);
+      if (release.status === 0) {
+        acquisition = run('acquire', ['--lane=1', '--session=replacement', '--no-reset', '--no-reap']);
+        replacement = bytes();
+      }
+      fs.renameSync(from, to);
+    } },
+  });
+  expect(release).toBeDefined();
+  if (release.status === 0) {
+    expect(acquisition.status, acquisition.stderr).toBe(0);
+    expect(bytes()).toBe(replacement);
+    expect(r.ok).toBe(false);
+  } else {
+    expect(release.status).toBe(1); expect(release.stderr).toMatch(/lease mutation lock.*held/);
+    expect(r.ok, r.reason).toBe(true);
+    expect(run('release', ['--lane=1', '--session=holder-one']).status).toBe(0);
+    const acquired = run('acquire', ['--lane=1', '--session=replacement', '--no-reset', '--no-reap']);
+    expect(acquired.status, acquired.stderr).toBe(0);
+    expect(marker().session).toBe('replacement');
+  }
+});
+it('does not recreate a marker released immediately before rename', () => {
+  let release;
+  const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
+    now: () => nowMs,
+    fs: { ...fs, renameSync: (from, to) => {
+      release = run('release', ['--lane=1', '--session=holder-one']);
+      fs.renameSync(from, to);
+    } },
+  });
+  expect(release).toBeDefined();
+  if (release.status === 0) {
+    expect(bytes()).toBeNull();
+    expect(r.ok).toBe(false);
+  } else {
+    expect(release.status).toBe(1); expect(release.stderr).toMatch(/lease mutation lock.*held/);
+    expect(r.ok, r.reason).toBe(true);
+    const released = run('release', ['--lane=1', '--session=holder-one']);
+    expect(released.status, released.stderr).toBe(0);
+    expect(bytes()).toBeNull();
+  }
+});
+it.each(['acquire', 'adopt'])('blocks %s at the renewal rename boundary', command => {
+  let mutation;
+  const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
+    now: () => nowMs,
+    fs: { ...fs, renameSync: (from, to) => {
+      mutation = run(command, ['--lane=1', ...(command === 'acquire'
+        ? [`--session=${initial.session}`, '--no-reset', '--no-reap'] : ['--force'])]);
+      fs.renameSync(from, to);
+    } },
+  });
+  expect(mutation).toBeDefined(); expect(mutation.status, mutation.stderr).toBe(1);
+  expect(mutation.stderr).toMatch(/lease mutation lock.*held/);
+  expect(r.ok, r.reason).toBe(true);
+  expect(marker()).toEqual({ ...initial, renewedAt: new Date(nowMs).toISOString() });
+});
+it.each(['directory', 'file'])('refuses an existing mutation lock %s with an operator fallback and leaves it intact', kind => {
+  const lock = join(dirname(pool.dir), `.${basename(pool.dir)}.lease-mutation-lock`);
+  const before = bytes();
+  if (kind === 'directory') fs.mkdirSync(lock); else fs.writeFileSync(lock, 'unknown lock');
+  try {
+    const r = renewLeaseMarker(pool.marker, { session: initial.holder }, { now: () => nowMs });
+    expect(r.ok).toBe(false); expect(r.reason).toMatch(/lease mutation lock.*held.*inspect.*stopped/);
+    expect(bytes()).toBe(before); expect(fs.existsSync(lock)).toBe(true);
+    if (kind === 'file') expect(fs.readFileSync(lock, 'utf8')).toBe('unknown lock');
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+});
+it('refuses a lock creation error without changing the lease', () => {
+  const before = bytes();
+  const r = renewLeaseMarker(pool.marker, { session: initial.holder }, {
+    now: () => nowMs, fs: { ...fs, mkdirSync: () => { throw new Error('fixture lock creation refused'); } },
+  });
+  expect(r.ok).toBe(false); expect(r.reason).toContain('fixture lock creation refused'); expect(bytes()).toBe(before);
+});
+it('releases the mutation lock when adopt refuses another occupant', () => {
+  const before = bytes();
+  const adoption = run('adopt', ['--lane=1']);
+  refused(adoption, before, /already declared as occupied/);
+  const r = renew();
+  expect(r.status, r.stderr).toBe(0);
+  expect(marker().workerSession).toBe(initial.workerSession);
+});
 
 // A separate FIFO reader announces arrival without polling or leaving a blocked Vitest IO thread.
 async function paused(command, args, seam, at, action) {
@@ -295,6 +431,17 @@ it.each(['judged', 'written'])('refuses replacement after %s without overwriting
 it.each(['judged', 'written'])('refuses removal after %s without recreating the marker', async at => {
   const r = await paused('renew', ['--lane=1', '--session=holder-one'], 'LANE_POOL_RENEW_TEST_BARRIER', at, () => fs.unlinkSync(pool.marker));
   expect(r.signal).toBeNull(); refused(r, null, /renew not confirmed/);
+}, 20_000);
+it('refuses renew when an adopt changes the lease after the initial read and preserves workerSession', async () => {
+  const unadopted = { ...initial }; delete unadopted.workerSession; seed(unadopted);
+  let adopted;
+  const r = await paused('renew', ['--lane=1', '--session=holder-one'], 'LANE_POOL_RENEW_TEST_BARRIER', 'judged', () => {
+    const adoption = run('adopt', ['--lane=1'], { environment: { CLAUDE_CODE_SESSION_ID: 'new-worker' } });
+    expect(adoption.status, adoption.stderr).toBe(0);
+    expect(marker().workerSession).toBe('new-worker'); adopted = bytes();
+  });
+  expect(r.signal).toBeNull(); refused(r, adopted, /lease changed during renew; retry/);
+  expect(marker().workerSession).toBe('new-worker');
 }, 20_000);
 it('a stale reclaim paused before takeover refuses a concurrent successful renewal', async () => {
   seed({ ...initial, acquiredAt: '2020-01-01T00:00:00Z' }); let renewed;
