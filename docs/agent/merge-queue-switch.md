@@ -244,7 +244,8 @@ holds; every other retry path is unchanged.
    cancelled, startup_failure, or a mapped summary. Require a complete gate log with the
    freeze as the sole `hold` row, proven gate job and run, a cleared shared freeze, every
    summary proven failed only by cancelled needs, green and fresh main, and a CLEAN PR.
-   This form names no run, so the P-only named-run rules do not apply.
+   This form uses R's newest completed deciding main run, even if a newer main run is
+   unfinished. It names no run, so the P-only named-run rules do not apply.
 
 The map covers `integration`, `coverage-merge`, and `test`; it is independent of
 `drain.mqAggregateJobs`. Each summary needs its own failed dependency-gate step, passing,
@@ -259,7 +260,9 @@ entry's identity, workflow, event, branch, attempt, conclusion and commit. A sep
 must prove the named attempt completed; its own conclusion need not be success. Older
 unfinished runs are outside this P-only newest-100 contract. The deciding main run must also
 be green and fresh. Unreadable, incomplete, oversized or budget-exhausted evidence holds for
-operator inspection and manual enqueue; the ten-job caps and two-retry budget stay unchanged.
+operator inspection and manual enqueue. The ten-job cap still bounds ordinary per-job
+log scans; proven freeze routes can cover a whole cancelled CI run above that cap.
+The evidence read limits and two-retry budget stay unchanged.
 
 ## Rollback
 

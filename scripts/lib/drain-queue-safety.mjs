@@ -946,8 +946,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     if (gates.length === 1 && freezeSummarySet && !freezeOriginalSet && !freezeProven) blocked = true;
     if (!freezeOriginalSet && blocked)
       return { logReason: 'pending freeze evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
-    if (freezeProven && !freezePending && !freezeOriginalSet && failed.length > MQ_INFRA_MAX_JOBS)
-      return { logReason: `failed-job count exceeds ${MQ_INFRA_MAX_JOBS}-job limit; operator must inspect failed jobs and enqueue manually` };
+    // Proven freeze failures use bounded gate/summary evidence, not one log per failed job.
+    // Like R and P, R+S may include the whole cancelled CI run above the ordinary log-scan cap.
     const noLogInfra = failed.every(cancelledOnly) || freezeProven;
     let logReason = null;
     const unreadable = new Set();
@@ -1199,9 +1199,6 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         settledGreen = named?.id === freezeRunId && named.run_attempt === freezeAttempt && named.status === 'completed'
           && !newest.some(run => run.status !== 'completed');
       } catch { /* Unknown evidence leaves P held, with the named and latest attempt in the decline. */ }
-    } else if (freezeProven && !freezeOriginalSet && newest.some(run => run.status !== 'completed')) {
-      settledGreen = false;
-      freezeMainReason = 'main CI has unfinished runs; wait for settled main CI before retrying';
     }
     return { mainGreen: !!deciding && !stale && deciding.conclusion === 'success' && settledGreen,
       mainRunId: deciding?.id ?? null,

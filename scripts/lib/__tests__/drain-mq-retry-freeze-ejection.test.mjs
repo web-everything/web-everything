@@ -369,10 +369,11 @@ describe('pending freeze beside a summary failed only by cancelled needs (#7496)
     expect(result.hold).toBe(true);
     expect(f.log.mock.calls.flat().join('\n')).not.toContain('infra retry');
   });
-  it('on branch R a proven failed integration with 29 failed or cancelled jobs holds', () => {
-    const f = expectRedSummaryHold(restoreCancelledChecks,
-      'failed-job count exceeds 10-job limit; operator must inspect failed jobs and enqueue manually');
+  it('on branch R a proven failed integration with 29 failed or cancelled jobs retries', () => {
+    const f = redSummaryFixture();
     expect(f.state.checks.filter(c => c.conclusion !== 'success')).toHaveLength(29);
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
   });
   it.each(['incomplete log', 'gate job', 'gate run', 'shared freeze', 'stale main', 'unfinished run', 'not CLEAN'])(
     'P guards: %s', value => holdPending(s => {
@@ -433,15 +434,12 @@ function summaries(s, count) {
   }
 }
 
-// Synthetic R+S cases reuse the injected #7496 reader, clock, repo and head. These are
-// deliberately not a captured-input replay: no #7697 API responses were supplied.
+// Synthetic R+S cases reuse the injected #7496 reader, clock, repo and head.
 function redSummaryFixture(edit = () => {}) {
   const f = pendingFixture(s => {
     s.log = fullLog({ pr: 7496, rows: { 'red-main-freeze': FREEZE } });
     // API check-runs and attempt-jobs are independent responses, not aliased objects.
     s.jobs = s.jobs.map(j => j === s.summary ? j : structuredClone(j));
-    // Keep the R+S route at its ten-failed-job boundary; P's fixture stays unchanged.
-    s.checks = s.checks.filter((check, index) => index < 10 || check.conclusion === 'success');
     edit(s);
   });
   const guard = f.guard;
@@ -454,11 +452,6 @@ function redSummaryFixture(edit = () => {}) {
     try { return guard(); } finally { spy.mockRestore(); }
   };
   return f;
-}
-
-function restoreCancelledChecks(s) {
-  s.checks.push(...s.jobs.filter(job => job.conclusion === 'cancelled'
-    && !s.checks.some(check => check.id === job.id)));
 }
 
 const RS = 'pending freeze evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually';
@@ -491,8 +484,6 @@ function secondRedSummary(s, bad = false) {
   second.summary.id = 139288907317;
   for (const j of second.jobs) { j.run_id = group; }
   if (bad) second.jobs.find(j => j.name === 'test-shard (3)').conclusion = 'failure';
-  // Leave room for the second failed summary within the ten-failed-job cap.
-  s.checks = s.checks.filter(check => check.name !== 'cancelled-7');
   s.checks.push({ ...second.summary, details_url: `https://github.com/${repo}/actions/runs/${group}/job/${second.summary.id}` });
   s.overrides.set(`repos/${repo}/actions/jobs/${second.summary.id}`, second.summary);
   s.overrides.set(`repos/${repo}/actions/runs/${group}`, { ...s.groupRun, id: group });
@@ -501,16 +492,37 @@ function secondRedSummary(s, bad = false) {
 }
 
 describe('main-is-red freeze beside a summary failed only by cancelled needs (#7697 shape)', () => {
-  it('R+S retries with a proven integration at the ten-failed-job limit', () => {
+  it('R+S retries with a proven integration above the ten-failed-job log-scan limit', () => {
     const f = redSummaryFixture();
-    expect(f.state.checks.filter(c => c.conclusion !== 'success')).toHaveLength(10);
+    expect(f.state.checks.filter(c => c.conclusion !== 'success')).toHaveLength(29);
     expect(f.guard().hold).toBe(false);
     expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
   });
-  it('R+S holds a completed green main run while a newer main run is in progress', () => expectRedSummaryHold(s => {
-    s.main.push({ ...s.latest, id: 77, created_at: '2026-11-11T21:50:00Z',
-      updated_at: '2026-11-11T21:50:00Z', status: 'in_progress', conclusion: null });
-  }, 'main CI is not green (main CI has unfinished runs; wait for settled main CI before retrying)'));
+  it('R+S uses R\'s completed green main rule while a newer main run is in progress', () => {
+    const f = redSummaryFixture(s => {
+      s.main.push({ ...s.latest, id: 77, created_at: '2026-11-11T21:50:00Z',
+        updated_at: '2026-11-11T21:50:00Z', status: 'in_progress', conclusion: null });
+    });
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
+  });
+  it('R+S retries the reported 30-check shape with 28 cancellations and two failures', () => {
+    // Reconstructed shape only: this does not replace the required captured-input replay.
+    const f = redSummaryFixture(s => {
+      s.checks = s.checks.filter(check => check.conclusion !== 'success');
+      s.checks.push({ id: 999, name: 'cancelled-27', status: 'completed', conclusion: 'cancelled' });
+      s.atRemoval = redAtRemoval[1];
+      s.main.push({ ...s.latest, id: 77, created_at: '2026-11-11T21:50:00Z',
+        updated_at: '2026-11-11T21:50:00Z', status: 'in_progress', conclusion: null });
+    });
+    expect(f.state.checks).toHaveLength(30);
+    expect(f.state.checks.filter(check => check.conclusion === 'cancelled')).toHaveLength(28);
+    expect(f.state.checks.filter(check => check.conclusion === 'failure')).toHaveLength(2);
+    expect(f.guard().hold).toBe(false);
+    expect(f.log.mock.calls.flat().join('\n')).toContain('infra retry 1/2 (main green, PR CLEAN, infra)');
+    const logReads = f.calls.filter(call => call.endsWith('/logs'));
+    expect(logReads).toEqual([`repos/${repo}/actions/jobs/50/logs`]);
+  });
   it.each(['header removed', 'final removed', 'row missing', 'row duplicated'])(
     'R+S holds an incomplete gate log: %s', value => expectRedSummaryHold(s => {
       const lines = s.log.split('\n');
@@ -571,7 +583,6 @@ describe('main-is-red freeze beside a summary failed only by cancelled needs (#7
     expect(f.calls.some(c => c.includes('/workflows/ci.yml/runs?'))).toBe(false);
   });
   it('an unmapped failure next to the freeze stays on the ordinary route', () => expectRedSummaryHold(s => {
-    restoreCancelledChecks(s);
     Object.assign(s.checks.find(c => c.name === 'cancelled-5'), { name: 'soak-shard (1)', conclusion: 'failure' });
   }, 'failed-job count exceeds 10-job limit; operator must inspect failed jobs and enqueue manually'));
   it('a real failing test-shard next to the freeze stays on the ordinary route, compact fixture', () => expectRedSummaryHold(s => {
