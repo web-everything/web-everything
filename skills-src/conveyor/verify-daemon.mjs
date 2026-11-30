@@ -498,22 +498,22 @@ export function writeInFlightHandoff(inFlight, path = VERIFY_DAEMON_INFLIGHT_FIL
   return records;
 }
 
-/** Is `pid` still the exact verify-lane child a predecessor spawned (its argv carries the run id)? Guards pid reuse. */
-export function isDispatchedRun(pid, runId, readCommand = (p) => execFileSync('ps', ['-o', 'command=', '-p', String(p)],
-  { encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'] })) {
-  try {
-    const command = readCommand(pid);
-    return command.includes('verify-lane.mjs') && command.includes(`--run-id=${runId}`);
-  } catch { return false; }
+/** Is `pid` still the exact verify-lane child a predecessor spawned (its argv carries the run id)? Guards pid reuse.
+ * `false` also means "could not tell": this boolean must never be used to drop an in-flight record. */
+export function isDispatchedRun(pid, runId, readCommand) {
+  return dispatchedRunState(pid, runId, readCommand) === 'ours';
 }
 
 /**
  * #65 — adopt a predecessor's still-running gates into this daemon's in-flight registry, so the next tick neither
  * re-dispatches nor kills them (an identical re-request is kept by the dispatcher's supersede policy). The file is
- * consumed (removed) whatever it held; a record whose pid is gone or is no longer our child is skipped — its
- * marker either already settled or stays `running` and is re-dispatched as before.
+ * consumed (removed) whatever it held. Only integer pids greater than 1 are eligible. A ps that cannot answer
+ * means "unknown, keep": an existing pid (or an existence probe that throws) is adopted and held, and nothing
+ * is signalled until ps can prove it. A leader-settled record skips identity checks and follows the orphan rule:
+ * adopt only while its leader is gone and its group lives. Other/gone identities, and unknown with a gone pid,
+ * follow that same orphan rule; otherwise the marker is settled or stays `running` and is re-dispatched as before.
  */
-export function adoptInFlight(inFlight, { path = VERIFY_DAEMON_INFLIGHT_FILE, isOurs = isDispatchedRun, log = console.error,
+export function adoptInFlight(inFlight, { path = VERIFY_DAEMON_INFLIGHT_FILE, identify = dispatchedRunState, log = console.error,
   pidExists = pidAlive, groupAlive = processGroupAlive } = {}) {
   let parsed;
   try { parsed = JSON.parse(readFileSync(path, 'utf8')); } catch (error) {
@@ -528,8 +528,19 @@ export function adoptInFlight(inFlight, { path = VERIFY_DAEMON_INFLIGHT_FILE, is
   try { rmSync(path, { force: true }); } catch {}
   const adopted = [];
   for (const record of Array.isArray(parsed?.records) ? parsed.records : []) {
-    if (!(record?.pid > 0) || !record.dir || !record.runId || inFlight.has(record.dir)) continue;
-    if (!isOurs(record.pid, record.runId)) {
+    if (!Number.isInteger(record?.pid) || record.pid <= 1 || !record.dir || !record.runId || inFlight.has(record.dir)) continue;
+    const who = record.leaderSettled ? 'gone' : identify(record.pid, record.runId);
+    if (who === 'unknown') {
+      let exists = true;
+      try { exists = pidExists(record.pid); } catch { /* An unreadable existence probe keeps the lane held. */ }
+      if (exists) {
+        inFlight.set(record.dir, { ...record, adopted: true });
+        adopted.push(record);
+        log(`verify-daemon: ⚠ HEALTH run ${String(record.runId).slice(0, 8)} for ${record.pool}/lane-${record.lane} (pid ${record.pid}) could not be confirmed: the process list could not be read — adopted and held; nothing is signalled until ps can prove it`);
+        continue;
+      }
+    }
+    if (who !== 'ours') {
       // PR 4764 — the leader is gone, but its process group may live on (test runners that outlived it). While that
       // pid exists nowhere and the group has members, the group is this gate's: hold the lane until it is gone (the
       // reconcile kills it). A pid that exists again was reused, so the group is gone.
