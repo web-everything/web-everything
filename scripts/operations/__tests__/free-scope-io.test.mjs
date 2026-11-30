@@ -13,13 +13,14 @@ import { withPathLock } from '../../readiness/with-lock.mjs';
 import { defaultRegistryPath, readRegistry, writeRegistry, updateRegistry, ghExec, readOpenPrs, findCardFile, readCardScope, collectFreeScope, defaultGitDirFor } from '../free-scope-io.mjs';
 import { assessFreeScope } from '../free-scope.mjs';
 import { main } from '../free-scope-cli.mjs';
+import { writeExecutableSync } from '../../lib/__tests__/helpers/write-executable.mjs';
 let root, registry, env;
 const now = () => Date.parse('2026-10-05T10:00:00Z');
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'free-scope-'));
   registry = path.join(root, 'state', 'agents.json');
   const gh = path.join(root, 'gh');
-  fs.writeFileSync(gh, `#!/usr/bin/env node
+  writeExecutableSync(gh, `#!/usr/bin/env node
 const args = process.argv.slice(2);
 const repo = args[args.indexOf('--repo') + 1];
 if (repo === 'bad/repo') { process.stderr.write('unavailable\\n'); process.exit(1); }
@@ -33,13 +34,22 @@ const twin = [{number: 12, title: 'Twin ' + repo, url: 'u', files: [{path: 'twin
 const fixture = [{number: 12, title: 'Fixture', url: 'https://example.test/12', files: [{path: 'held.mjs'}]}];
 const capped = [{number: 7, title: 'Capped', url: 'u', files: Array.from({length: 100}, (_, i) => ({path: 'c' + i + '.mjs'}))}];
 console.log(JSON.stringify(repo === 'full/repo' ? full : ['capped/repo', 'paged/repo'].includes(repo) ? capped : require('node:fs').existsSync(__filename + '.twins') ? twin : repo === 'fixture/repo' ? fixture : []));
-`, { mode: 0o755 });
-  env = { WE_AGENT_SCOPES_PATH: registry, WE_FREE_SCOPE_GH_BIN: gh };
+`);
+  env ={ WE_AGENT_SCOPES_PATH: registry, WE_FREE_SCOPE_GH_BIN: gh };
   fs.mkdirSync(path.join(root, 'backlog'));
   fs.writeFileSync(path.join(root, 'backlog/123-some-card.md'), '---\nscope:\n  - we:card.mjs\n  - plateau:other.mjs\n---\n');
   fs.writeFileSync(path.join(root, 'backlog/1234-other.md'), '---\nscope: scalar.mjs\n---\n');
 });
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+// main cdab4cad8: Linux refused to exec the fake gh (ETXTBSY) because this multi-threaded worker had just
+// held it open for writing and a sibling thread's fork inherited that descriptor.
+it('writes an executable fixture without this process ever opening it for writing', () => {
+  const dest = path.join(root, 'stub');
+  const spies = ['writeFileSync', 'openSync', 'copyFileSync'].map((name) => vi.spyOn(fs, name));
+  writeExecutableSync(dest, '#!/bin/sh\necho ran\n');
+  expect(spies.flatMap((spy) => spy.mock.calls).filter((args) => args.includes(dest))).toEqual([]);
+  expect(execFileSync(dest, { encoding: 'utf8' })).toBe('ran\n');
+});
 it('collects all three repos and resolves Frontier UI under the injected home', () => {
   const home = path.join(root, 'home');
   const fuiDir = path.join(home, 'workspace/frontierui');
