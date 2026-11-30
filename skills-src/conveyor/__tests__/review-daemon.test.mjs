@@ -8,7 +8,7 @@ import { sweepAuthorStamps } from '../../../scripts/lib/author-stamp-restore.mjs
  *   and the per-tick sequence, both with every effect injected (no real gh/claude, no real lease/timer).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -3554,6 +3554,9 @@ import * as wedgeFacts from '../../../scripts/lib/review-facts.mjs';
 import * as wedgePolicy from '../../../scripts/lib/policy-cascade.mjs';
 import * as wedgeLease from '../../../scripts/lib/review-fast-pass-cli.mjs';
 import * as wedgeHeap from '../../../scripts/lib/daemon-heap-log.mjs';
+import { withSelfSync } from '../../../scripts/lib/daemon-self-sync.mjs';
+import { createWedgeProducer } from '../../../scripts/lib/wedge-producer.mjs';
+import { getCurrentTest } from '@vitest/runner';
 
 describe('wedge dispatch and settlement wiring', () => {
   const withWedge = async fn => {
@@ -3590,7 +3593,8 @@ describe('wedge dispatch and settlement wiring', () => {
     expect(producer.dispatch).toHaveBeenCalledTimes(2 * REVIEW_DAEMON_REPOS.length);
     expect(dispatch).toHaveBeenCalledTimes(2 * REVIEW_DAEMON_REPOS.length);
     expect(producer.begin).toHaveBeenCalledTimes(1);
-    expect(producer.stage).toHaveBeenCalledWith(result);
+    const { sessionReap, convertAdvisory, prepReview, ...reviewResult } = result;
+    expect(producer.stage).toHaveBeenCalledWith(reviewResult);
     expect(producer.commit).toHaveBeenCalledTimes(1);
   }));
   it('wedge_excludes_capacity_and_lane_skips', () => withWedge(async ({ effects, producer, dispatch }) => {
@@ -3598,7 +3602,7 @@ describe('wedge dispatch and settlement wiring', () => {
     const fx = effects({
       reviewTickOpts: ({ dispatchWithLease }) => {
         recovery = args => dispatchWithLease(dispatch, args, { recovery: true });
-        return { dispatch, readLiveReviewBudget: () => ({ left: 0, reserve: 0 }), acquirableLanes: () => [] };
+        return { dispatch, readLiveReviewBudget: () => ({ left: 0, reserve: 0 }), acquirableLanes: () => [7] };
       },
       tick: ({ dispatch: ordinary, repo }) => {
         ordinary({ repo }); recovery({ repo });
@@ -3611,4 +3615,100 @@ describe('wedge dispatch and settlement wiring', () => {
     // Also prove recording is wired, so a missing producer cannot make this exclusion vacuous.
     expect(producer.begin).toHaveBeenCalledTimes(1);
   }));
+  it('wedge_excludes_lane_skips_with_capacity', () => withWedge(async ({ effects, producer, dispatch }) => {
+    let recovery;
+    const fx = effects({ reviewTickOpts: ({ dispatchWithLease }) => {
+      recovery = args => dispatchWithLease(dispatch, args, { recovery: true });
+      return { dispatch, readLiveReviewBudget: () => ({ left: 3, reserve: 0 }), acquirableLanes: () => [] };
+    }, tick: ({ dispatch: ordinary, repo }) => {
+      expect(ordinary({ repo })).toMatchObject({ skipped: 'lane inventory empty or unknown' });
+      expect(recovery({ repo })).toMatchObject({ skipped: 'lane inventory empty or unknown' });
+      return { reviewsOwed: 0, dispatched: [], failed: [] };
+    } });
+    await fx.tickOnce();
+    expect(dispatch).not.toHaveBeenCalled(); expect(producer.dispatch).not.toHaveBeenCalled();
+  }));
+  it('wedge_one_gap_for_skipped_tick', () => withWedge(async ({ effects, producer, log, root }) => {
+    const fx = withSelfSync(effects(), { root, log, onRestart: vi.fn(),
+      rebuild: async () => ({ moved: false, reason: 'state-unreadable' }),
+      readState: () => ({}), acquireRead: vi.fn(), releaseRead: vi.fn(), env: {} });
+    await runDaemonLoop({ ...fx, heartbeat: () => true, maxTicks: 1 });
+    expect(producer.begin).not.toHaveBeenCalled();
+    expect(producer.gap).toHaveBeenCalledTimes(1);
+    expect(producer.gap).toHaveBeenCalledWith('state-unreadable');
+    expect(producer.commit).not.toHaveBeenCalled();
+  }));
+  it('wedge_one_gap_for_outer_tick_error', () => withWedge(async ({ effects, producer, log, root }) => {
+    const fx = withSelfSync(effects(), { root, log, onRestart: vi.fn(),
+      rebuild: async () => ({ moved: false, reason: 'up-to-date' }),
+      readState: () => { throw Error('outer read'); }, acquireRead: vi.fn(), releaseRead: vi.fn(), env: {} });
+    await runDaemonLoop({ ...fx, heartbeat: () => true, maxTicks: 1 });
+    expect(producer.begin).not.toHaveBeenCalled();
+    expect(producer.gap).toHaveBeenCalledTimes(1);
+    expect(producer.commit).not.toHaveBeenCalled();
+  }));
+  it('wedge_one_gap_for_rejected_run_review', () => withWedge(async ({ effects, producer }) => {
+    await runDaemonLoop({ ...effects({ runReview: async () => { throw Error('review read'); } }), heartbeat: () => true, maxTicks: 1 });
+    expect(producer.begin).toHaveBeenCalledTimes(1);
+    expect(producer.gap).toHaveBeenCalledTimes(1); expect(producer.commit).not.toHaveBeenCalled();
+  }));
+  it('on_tick_throw_drops_once', () => withWedge(async ({ effects, producer }) => {
+    const fx = effects({ runReview: async () => ({ reviewsOwed: 0, repos: [], dispatched: [], failed: [], prepReview: null,
+      pendingNotDispatched: [{ labels: [], reasons: null }] }) });
+    await runDaemonLoop({ ...fx, heartbeat: () => true, maxTicks: 1 });
+    expect(producer.gap).toHaveBeenCalledTimes(1); expect(producer.commit).not.toHaveBeenCalled();
+  }));
+  it('wedge_rejection_after_staging_drops_once', () => withWedge(async ({ effects, producer }) => {
+    const fx = effects({ runReview: async () => ({ repos: [{ repo: 'fixture', result: {
+      owedCiReruns: Promise.resolve().then(() => { throw Error('owed reruns failed'); }),
+    } }], reviewsOwed: 0, dispatched: [], failed: [] }) });
+    await runDaemonLoop({ ...fx, heartbeat: () => true, maxTicks: 1 });
+    expect(producer.stage).toHaveBeenCalledTimes(1);
+    expect(producer.gap).toHaveBeenCalledTimes(1); expect(producer.commit).not.toHaveBeenCalled();
+  }));
+  it('wedge_producer_null_is_unchanged', () => withWedge(async ({ effects, producer, log }) => {
+    const fx = effects({ wedgeProducer: null });
+    const result = await fx.tickOnce(); fx.onTick(result);
+    expect(result.reviewsOwed).toBe(2 * REVIEW_DAEMON_REPOS.length);
+    expect(producer.begin).not.toHaveBeenCalled();
+    expect(log.error.mock.calls.flat().join('\n')).not.toContain('wedge');
+  }));
+  it('wedge_default_producer_is_null', () => withWedge(async ({ log }) => {
+    const fx = buildCliDaemonEffects({ log, reapSessions: () => null, runPrepReview: () => null,
+      convertAdvisoryEnabled: false, runReview: async () => ({ repos: [], reviewsOwed: 0, dispatched: [], failed: [] }) });
+    const result = await fx.tickOnce(); fx.onTick(result);
+    expect(log.error.mock.calls.flat().join('\n')).not.toContain('wedge');
+  }));
+  it('wedge_keeps_results_and_capacity_refunds', () => withWedge(async ({ root }) => {
+    const producer = createWedgeProducer({ root, directory: join(root, 'off'), cloneKey: 'c'.repeat(16),
+      readState: () => ({ adopted: { head: 'a'.repeat(40), at: '1970-01-01T00:00:00.000Z' } }), readHead: () => 'a'.repeat(40), log: { error: () => {} } });
+    const run = instrumented => {
+      const budget = { left: 1 };
+      const dispatch = vi.fn(({ pr }) => pr === 100 ? { skipped: 'unreadable-ci' } : { agentId: 'started' });
+      const args = [];
+      producer.begin();
+      const result = runReviewTick({ repo: REVIEW_DAEMON_REPOS[0],
+        reconcile: () => ({ dispatch: [100, 101, 102].map(prNumber => ({ kind: 'review', prNumber, attempts: 0 })), refusals: [] }),
+        dispatch: options => { args.push(options); return instrumented ? producer.dispatch(dispatch, options) : dispatch(options); },
+        liveReviewBudget: budget, acquirableLanes: () => [4, 9], readPrs: () => [], readAgents: () => [],
+        holdReconcile: () => [], tagRound: () => {}, tagStatus: () => {}, statusCandidates: () => [] });
+      return { result, left: budget.left, args };
+    };
+    const baseline = run(false), observed = run(true);
+    expect(observed).toEqual(baseline);
+    expect(observed.left).toBe(0);
+    expect(observed.args.map(a => [a.pr, a.preferLane])).toEqual([[100, 4], [101, 4]]);
+    expect(observed.result.dispatched).toEqual([{ prNumber: 101, agentId: 'started' }]);
+  }));
+  it('wedge_daemon_named_test_presence_gate', () => {
+    const names = tasks => tasks.flatMap(t => t.type === 'suite' ? names(t.tasks) : t.mode === 'run' ? [t.name] : []);
+    const registered = names(getCurrentTest().file.tasks);
+    const prep = readFileSync(new URL('../../../scripts/lib/__tests__/fixtures/wedge-producer-prep.md', import.meta.url), 'utf8');
+    const section = prep.split('- review-daemon.test.mjs (F7):')[1].split('- Command,')[0];
+    const promised = [...section.matchAll(/`([a-z][a-z0-9_]+)`/g)].map(m => m[1]);
+    expect(promised).toHaveLength(7);
+    for (const name of [...promised, 'on_tick_throw_drops_once', 'wedge_excludes_lane_skips_with_capacity']) {
+      expect(registered).toContain(name);
+    }
+  });
 });

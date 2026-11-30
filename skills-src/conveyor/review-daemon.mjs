@@ -79,6 +79,7 @@ import { executeOwedCiReruns } from '../../scripts/conveyor/owed-ci-rerun-execut
 import { createPlannerFactCache } from '../../scripts/conveyor/planner-fact-cache.mjs';
 import { logDaemonHeap } from '../../scripts/lib/daemon-heap-log.mjs';
 import { createWedgeProducer } from '../../scripts/lib/wedge-producer.mjs';
+import { cloneKey } from '../../scripts/lib/daemon-overlays.mjs';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -186,13 +187,14 @@ const WE_SLUG = CONSTELLATION_REPOS.we.slug;
 /** Identical shape to we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs's own `runDaemonLoop` — see
  *  that file's header for why it is duplicated here rather than imported (not yet landed on `main`). */
 export async function runDaemonLoop({
-  tickOnce, sleep, heartbeat = () => true, onTick = () => {}, onTickError = () => {},
+  tickOnce, sleep, heartbeat = () => true, onTick = () => {}, onTickError = () => {}, onIteration = () => {},
   intervalMs = DEFAULT_INTERVAL_MS, maxTicks = Infinity,
 }) {
   if (typeof tickOnce !== 'function') throw new TypeError('runDaemonLoop requires a tickOnce effect');
   let tick = 0;
   for (;;) {
     try {
+      onIteration();
       const result = await tickOnce();
       onTick(result, tick);
     } catch (error) {
@@ -2111,7 +2113,7 @@ export function runReviewDispatchPass({ owner, lockRoot = RUNNER_LOCK_ROOT, log 
 export function buildCliDaemonEffects({
   owner, intervalMs = DEFAULT_INTERVAL_MS, log = console, factCache = null,
   dispatchLockRoot = RUNNER_LOCK_ROOT,
-  wedgeProducer = createWedgeProducer({ log }),
+  wedgeProducer = null,
   reapSessions = defaultReapSessions,
   // Keep the production runReview closure testable without replacing its executor bindings.
   tick = runReviewTick,
@@ -2149,12 +2151,10 @@ export function buildCliDaemonEffects({
   // concurrent tick reading or writing this while one is in flight.
   let priorityNames = new Set();
   let passCount = 0;
-  let wedgeTickStarted = false;
   return {
     intervalMs,
+    ...(wedgeProducer ? { onIteration: () => wedgeProducer.iteration?.() } : {}),
     tickOnce: async () => {
-      wedgeProducer.begin();
-      wedgeTickStarted = true;
       const started = Date.now();
       factCache?.resetStats();
       const sharing = resolveReviewTickSharing();
@@ -2194,7 +2194,9 @@ export function buildCliDaemonEffects({
       log.error(`review-daemon: pr-facts ${warm.skipped ? `off (${warm.skipped})` : (warm.warmed ?? []).map((w) => `${w.repo.split('/')[1]}=${w.ok ? 'store' : `github (${w.reason})`}`).join(' ')}`);
       phaseMs.facts = Date.now() - phaseStarted;
       phaseStarted = Date.now();
+      wedgeProducer?.begin();
       const result = await runReview({ plans, onPlan });
+      wedgeProducer?.stage(result);
       await Promise.all((result?.repos ?? []).map(entry => entry.result?.owedCiReruns));
       phaseMs.review = Date.now() - phaseStarted;
       // Refreshed for the NEXT tick's own reap call, above — always recomputed from THIS tick's fresh
@@ -2242,7 +2244,6 @@ export function buildCliDaemonEffects({
       passCount += 1;
       logDaemonHeap({ daemon: 'review-daemon', pass: passCount, passMs: Date.now() - started, log });
       const settled = { ...result, sessionReap, convertAdvisory, prepReview };
-      wedgeProducer.stage(settled);
       return settled;
     },
     sleep: realSleep,
@@ -2251,13 +2252,10 @@ export function buildCliDaemonEffects({
       // A `withSelfSync`-skipped tick (`skippedTick`: `repos: []`) used to print as "tick () — 0 owed", which read
       // like discovery had watched NO repo. Say what actually happened.
       if (result?.skipped) {
-        if (wedgeTickStarted) wedgeProducer.gap(result.reason ?? 'skipped');
-        wedgeTickStarted = false;
         log.error(`review-daemon: tick skipped (${result.reason ?? 'unknown'}) — no repo was read this tick`);
+        wedgeProducer?.gap(result.reason ?? 'skipped');
         return;
       }
-      wedgeProducer.commit();
-      wedgeTickStarted = false;
       log.error(`review-daemon: tick (${result.repos.map((r) => r.repo).join(', ')}) — ${result.reviewsOwed} owed, dispatched ${result.dispatched.length}, failed ${result.failed.length}${result.deferredForLanes ? `, deferred ${result.deferredForLanes} (no acquirable lane this tick, #3383)` : ''}${result.deferredForCap ? `, queued ${result.deferredForCap} (live-review cap: ${result.deferredForCapReason ?? 'maxLiveReviewRounds'})` : ''}${result.reconcileFailed?.length ? `, LIST/RECONCILE FAILED ${result.reconcileFailed.length} repo(s) — "owed" is NOT trustworthy this tick` : ''}`);
       // card x5kagse (epic #4075/#3383) — logged EVERY tick review dispatch stays paused, exact wording
       // required by the card and matched by the soak scenario/live-proof read.
@@ -2317,10 +2315,10 @@ export function buildCliDaemonEffects({
         for (const f of (ca.failed ?? [])) log.error(`review-daemon: ${f.repo}#${f.prNumber ?? '?'} convert-advisory failed (non-fatal): ${f.error}`);
         for (const rf of (ca.reconcileFailed ?? [])) log.error(`review-daemon: ${rf.repo} convert-advisory reconcile failed (non-fatal, other repos unaffected): ${rf.error}`);
       }
+      wedgeProducer?.commit();
     },
     onTickError: (error) => {
-      if (wedgeTickStarted) wedgeProducer.gap(error?.cloneReason ?? 'tick_failed');
-      wedgeTickStarted = false;
+      wedgeProducer?.gap(error?.cloneReason ?? 'tick_failed');
       log.error(`review-daemon: tick failed (non-fatal): ${String((error && error.message) || error).split('\n')[0]}`);
     },
   };
@@ -2365,11 +2363,14 @@ async function main() {
     mode: 'shadow', snapshotPath: join(selfRoot, '.conveyor', 'planner-facts.json'),
   });
   await factCache?.loadSnapshot();
+  const wedgeProducer = createWedgeProducer({ root: selfRoot });
+  // Activation is the operator-owned directory, resolved through the shared state root.
+  console.error(`review-daemon: wedge-producer cloneKey=${cloneKey(selfRoot)} ${wedgeProducer.active ? 'active' : `off:${wedgeProducer.reason}`}`);
   // Webhook-driven wake (flag WE_PR_EVENTS, default OFF → effects unchanged): a relevant PR event ends the sleep
   // early; the interval stays as the safety net. This daemon also forwards drain-relevant events to the drain
   // daemon's localhost POST /nudge — one forwarder, so the drain wakes on events without its own feed client.
   const { stoppedReason } = await runDaemonLoop(
-    withPrEvents(withSelfSync(withGithubAppAuth(buildCliDaemonEffects({ owner, intervalMs, factCache }), REVIEW_DAEMON_APP_AUTH_OPTS), {
+    withPrEvents(withSelfSync(withGithubAppAuth(buildCliDaemonEffects({ owner, intervalMs, factCache, wedgeProducer }), REVIEW_DAEMON_APP_AUTH_OPTS), {
       root: selfRoot, onRestart: restartOntoNewCode, hasStaleRefusal: hasStaleMainRefusal,
     }), { role: 'review', repos: REVIEW_DAEMON_REPOS, forward: [makeDrainNudgeForward()] }),
   );
