@@ -10,6 +10,9 @@ const oid = value => typeof value === 'string' && /^[a-f0-9]{40}(?![\s\S])/.test
 const validIdentity = ({ repo, pr, head }) => typeof repo === 'string'
   && /^[\w.-]+\/[\w.-]+(?![\s\S])/.test(repo) && Number.isSafeInteger(pr) && pr > 0 && oid(head);
 const safe = text => String(text).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
+// Whole unit-shard job logs run past 1 MiB, so a smaller read declines real failures as unproven. This is the
+// evidence collector's own hard ceiling; a larger log stays unreadable and the hold is retained.
+const MAX_JOB_LOG_BYTES = 2 * 1024 * 1024;
 
 /** All requests, including timeline reads and publication, share a fresh bounded budget per route.
  * Inject exec and ledger for hermetic fixtures. Limits are hard ceilings, not policy settings.
@@ -56,7 +59,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
       return { labels: complete ? data.labels.map(label => label.name) : [], complete, head: data?.headRefOid };
     },
     collectEvidence({ removal }) {
-      return collectMqFailureEvidence({ removal, io: {
+      return collectMqFailureEvidence({ removal, limits: { maxLogBytes: MAX_JOB_LOG_BYTES }, io: {
         listRuns({ repo, page }) {
           const result = countPage(`repos/${repo}/actions/runs?event=merge_group&head_sha=${removal.mergeGroupHead}`, 'workflow_runs', page);
           const valid = result.workflow_runs.every(run => oid(run.head_sha) && typeof run.event === 'string'
@@ -78,8 +81,8 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
             && ['success', 'skipped', 'neutral', 'cancelled', 'failure'].includes(job.conclusion)) };
         },
         readJobLog({ repo, jobId }) {
-          const text = request('gh', ciJobLogApiArgs(`repos/${repo}/actions/jobs/${jobId}/logs`), { maxBuffer: 256 * 1024 });
-          return { text, complete: typeof text === 'string' && Buffer.byteLength(text) <= 256 * 1024 };
+          const text = request('gh', ciJobLogApiArgs(`repos/${repo}/actions/jobs/${jobId}/logs`), { maxBuffer: MAX_JOB_LOG_BYTES });
+          return { text, complete: typeof text === 'string' && Buffer.byteLength(text) <= MAX_JOB_LOG_BYTES };
         },
       } });
     },

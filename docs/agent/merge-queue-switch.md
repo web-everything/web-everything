@@ -304,6 +304,11 @@ A passing read proves CLEAN and unblocked at H only at that observation point.
 The unchanged spawn-time push reader rechecks OPEN, base, head and fix-hold labels,
 but not merge state. A later merge-state change before launch is outside this guarantee.
 
+The route reads each failed job log whole, up to 2 MiB (the evidence collector's ceiling).
+Unit-shard logs commonly exceed 1 MiB. A larger log is unreadable: the route logs
+`Unproven or non-defect evidence`, publishes nothing and retains the hold for operator
+inspection.
+
 Bounds are per-call, not a wall-clock deadline. The route retains 128 calls and
 `maxAttempts: 1`. Its request default is 30 seconds, overridden by caller options;
 the timeline reader therefore retains its 60-second timeout, while all other route

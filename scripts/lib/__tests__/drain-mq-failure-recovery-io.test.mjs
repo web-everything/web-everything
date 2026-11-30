@@ -57,10 +57,13 @@ function fixture(mode = 'real', jobLog = failureLog) {
     }
     if (endpoint?.endsWith('/actions/jobs/901/logs')) {
       if (mode === 'expired log') throw new Error('410 expired');
+      // The real child process fails the read when stdout passes maxBuffer.
+      if (Buffer.byteLength(jobLog) > options.maxBuffer) throw new Error('spawnSync gh ENOBUFS');
       if (mode === 'ansi log') return `\u001b[31m${jobLog.replaceAll('\n', '\u001b[0m\n\u001b[31m')}\u001b[0m`;
       return mode === 'infra' ? 'The runner has lost communication with the server.'
         : mode === 'incomplete test paths' ? `${failureLog}\nFAIL unidentified failing test\nAssertionError: expected false`
-        : mode === 'oversized log' ? failureLog + 'x'.repeat(300000) : failureLog;
+        : mode === 'oversized log' ? failureLog + 'x'.repeat(2 * 1024 * 1024)
+        : mode === 'shard-sized log' ? jobLog : failureLog;
     }
     throw new Error('Unexpected request');
   });
@@ -87,6 +90,19 @@ describe('drain MQ failure production adapter', () => {
     expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false, reason: expect.stringMatching(/already/i) });
     expect(f.writes()).toHaveLength(2);
     expect(f.exec.mock.calls.every(([, , opts]) => Number.isFinite(opts.timeout) && Number.isFinite(opts.maxBuffer))).toBe(true);
+  });
+
+  // Live #7687 (621 KB) and #7698 (1.34 MB): whole unit-shard logs overflowed a 256 KiB read, so a real
+  // failure was declined as unproven on every drain pass.
+  it.each([621164, 1343849, 2 * 1024 * 1024])('a real unit-shard log of %i bytes is read whole and routes', async bytes => {
+    const passing = '✓ tests/other.test.mjs > passes\n';
+    const tail = `\n${failureLog}`;
+    const room = bytes - Buffer.byteLength(tail);
+    const jobLog = `${passing.repeat(Math.floor(room / Buffer.byteLength(passing)))}${'.'.repeat(room % Buffer.byteLength(passing))}${tail}`;
+    expect(Buffer.byteLength(jobLog)).toBe(bytes);
+    const f = fixture('shard-sized log', jobLog);
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
+    expect(f.writes()).toHaveLength(2);
   });
 
   it('job-log reads pass --allow-escape-sequences and an ANSI-colored log still routes with evidence', async () => {
