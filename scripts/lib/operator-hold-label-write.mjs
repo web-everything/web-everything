@@ -3,6 +3,10 @@ import { ghCommandWords, parseGhApiArgs } from './gh-argv.mjs';
 
 export const OPERATOR_HOLD_LABEL = 'hold:operator';
 
+// GraphQL permits comments and commas between tokens as well as whitespace.
+const GRAPHQL_IGNORED = String.raw`(?:[\s,]|#[^\r\n]*(?=[\r\n]|$))*`;
+const GRAPHQL_INPUT_VARIABLE = new RegExp(String.raw`\binput${GRAPHQL_IGNORED}:${GRAPHQL_IGNORED}\$`);
+
 export function assertRemovableLabels(labels) {
   if (!Array.isArray(labels) || labels.some(label => typeof label !== 'string')) {
     throw Error('operator hold protection requires a readable label removal list');
@@ -37,9 +41,14 @@ export function assertSafeLabelWrite(args) {
     const api = parseGhApiArgs(args.slice(command.at + 1));
     const endpoint = decodeURIComponent(api.positionals[0] ?? '');
     const method = api.methods.at(-1) ?? (api.payload ? 'POST' : 'GET');
-    if (endpoint === 'graphql' && (api.input || api.fields.some(field => /^query=@/.test(field)
-      || /removeLabelsFromLabelable/.test(field)
-      || /(?:updateIssue|updatePullRequest)[\s\S]*labelIds/.test(field)))) {
+    // Inspect the query and variables together, regardless of field order. An
+    // entire input variable is opaque (including defaults and @file values), so
+    // require an inline input whose fields prove it is not replacing labels.
+    const graphQlFields = api.fields.join('\n');
+    const replacesGraphQlLabels = /\b(?:updateIssue|updatePullRequest)\b/.test(graphQlFields)
+      && (/\blabelIds\b/.test(graphQlFields) || GRAPHQL_INPUT_VARIABLE.test(graphQlFields));
+    if (endpoint === 'graphql' && (api.input || replacesGraphQlLabels
+      || api.fields.some(field => /^query=@/.test(field) || /removeLabelsFromLabelable/.test(field)))) {
       throw Error('operator hold protection refuses opaque or destructive GraphQL label writes; use labelRemovalArgs');
     }
     const replacesLabels = !['GET', 'HEAD'].includes(method)

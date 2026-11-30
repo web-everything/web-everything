@@ -51,6 +51,33 @@ describe('operator hold label write boundary', () => {
       expect(() => labelRemovalArgs(value)).toThrow(/readable label removal list/);
     }
   });
+  describe.each(['updateIssue', 'updatePullRequest'])('%s GraphQL inputs', operation => {
+    const inputType = operation === 'updateIssue' ? 'UpdateIssueInput' : 'UpdatePullRequestInput';
+    const query = `query=mutation($input: ${inputType}!) { ${operation}(input: $input) { clientMutationId } }`;
+    it.each([
+      ['JSON input', ['-f', query, '-f', 'input={"id":"PR_7","labelIds":[]}']],
+      ['variables before query', ['-F', 'input[labelIds][]=LA_other', '--raw-field', query]],
+      ['nested empty list', ['--raw-field=' + query, '--field=input[id]=PR_7', '--field=input[labelIds][]']],
+      ['file-backed input', ['-f' + query, '-Finput=@input.json']],
+      ['missing input', ['-f', query]],
+      ['escaped JSON key', ['-f', query, '-f', 'input={"id":"PR_7","label\\u0049ds":[]}']],
+      ['GraphQL ignored tokens', ['-f', `query=mutation($input: ${inputType}!) { ${operation}(input,# comment\r\n: , $input) { clientMutationId } }`, '-F', 'input=@input.json']],
+      ['inline label variable', ['-F', 'ids[]=LA_other', '-f', `query=mutation($ids: [ID!]!) { ${operation}(input: {id: "PR_7", labelIds: $ids}) { clientMutationId } }`]],
+    ])('refuses %s label replacement before transport IO', (_name, fields) => {
+      const args = ['api', 'graphql', ...fields], exec = vi.fn(), spawn = vi.fn();
+      expect(() => assertSafeLabelWrite(args)).toThrow(/operator hold/i);
+      expect(() => runGhSync(args, { throttle: { exec } })).toThrow(/operator hold/i);
+      expect(() => execFileSyncThrottled('gh', args, { throttle: { exec } })).toThrow(/operator hold/i);
+      expect(() => runGhCliPassthrough(args, { spawn })).toThrow(/operator hold/i);
+      expect(exec).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    });
+    it('allows scalar variables in an inline input without label replacement', () => {
+      expect(() => assertSafeLabelWrite(['api', 'graphql', '-f',
+        `query=mutation($title: String!) { ${operation}(input: {id: "PR_7", title: $title}) { clientMutationId } }`,
+        '-f', 'title=Updated title'])).not.toThrow();
+    });
+  });
   it.each([
     ['api', '-X', 'DELETE', 'repos/o/r/issues/7/labels/hold%3Aoperator'],
     ['api', '--method=PUT', 'repos/o/r/issues/7/labels'],
