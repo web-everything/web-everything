@@ -507,7 +507,7 @@ function readQuarantineCover({ repo, commit, failed, exec, quarantine, flake }) 
       for (const { file, name } of failures.tests) {
         if (flake) {
           if (name === null) {
-            if (!suite || suite.file !== file || !flake.suite(file, suite.message, check)) return null;
+            if (!suite || suite.file !== file || !flake.suite(file, suite.message, check, job)) return null;
             if (++suiteJobs > 1) return null;
           } else if (!flake.passed(file, name, check)) return null;
           continue;
@@ -1177,12 +1177,14 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
                 && passedIn(readReport(runOf(headCheck), shard, head), file, name)
                 && passedIn(readReport(deciding.id, shard, deciding.head_sha), file, name);
             },
-            suite: (file, message, check) => {
-              if (!matchSuiteFlake(file, message, now) || !headPassedCheck(check)) return false;
+            suite: (file, message, check, job) => {
+              const runId = runOf(check);
+              if (!Number.isSafeInteger(runId) || runId <= 0 || job?.run_id !== runId
+                || !matchSuiteFlake(file, message, now) || !headPassedCheck(check)) return false;
               const shard = shardArtifact(check);
               const headCheck = newestSuccess.get(localJob(check.name));
               return shard !== undefined && headCheck?.conclusion === 'success'
-                && fileLoadFailedOnly(readReport(runOf(check), shard, oid), file, message)
+                && fileLoadFailedOnly(readReport(runId, shard, oid), file, message)
                 && fileWholePassed(readReport(runOf(headCheck), shard, head), file)
                 && fileWholePassed(readReport(deciding.id, shard, deciding.head_sha), file);
             },

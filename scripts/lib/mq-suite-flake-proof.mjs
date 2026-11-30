@@ -13,12 +13,18 @@ export function suiteLogShape(plain) {
   const text = lines.join('\n');
   const suites = lines.filter(line => /\bFailed Suites\b/.test(line));
   const fails = lines.flatMap((line, i) => /^\s*FAIL\s+/.test(line) ? [i] : []);
-  const passed = lines.filter(line => /^\s*Tests\s+\d+ passed\b/.test(line));
+  const summaries = lines.filter(line => /^\s*Tests\b/.test(line));
+  const passed = /^\s*Tests\s+(\d+) passed((?:\s+\|\s+\d+ (?:skipped|pending|todo))*)(?:\s+\((\d+)\))?$/.exec(summaries[0] ?? '');
+  const otherCounts = [...(passed?.[2] ?? '').matchAll(/(\d+) (skipped|pending|todo)/g)];
+  const counts = [Number(passed?.[1]), ...otherCounts.map(match => Number(match[1]))];
+  const total = counts.reduce((sum, count) => sum + count, 0);
   const files = lines.filter(line => /^\s*Test Files\s+/.test(line));
   if (suites.length !== 1 || !/\bFailed Suites 1\b/.test(suites[0])
     || /\bFailed Tests\b|\bUnhandled (?:Rejection|Error)s?\b|^\s*Errors\s+\d+ errors?\b/mi.test(text)
     || fails.length !== 1 || /^\s*Tests\s+\d+ failed\b/m.test(text)
-    || passed.length !== 1 || Number(/^\s*Tests\s+(\d+) passed\b/.exec(passed[0])[1]) < 1
+    || summaries.length !== 1 || !passed || counts[0] < 1 || counts.some(count => !Number.isSafeInteger(count))
+    || !Number.isSafeInteger(total) || (passed[3] !== undefined && Number(passed[3]) !== total)
+    || new Set(otherCounts.map(match => match[2])).size !== otherCounts.length
     || files.length !== 1 || !/^\s*Test Files\s+1 failed\b/.test(files[0])) return null;
   const fail = /^\s*FAIL\s+(\S+)\s+\[\s*(\S+)\s*\]$/.exec(lines[fails[0]]);
   if (!fail || fail[1] !== fail[2]) return null;
@@ -38,13 +44,15 @@ export function matchSuiteFlake(file, message, now, list = MQ_SUITE_FLAKE_SIGNAT
   return matches.length === 1 ? matches[0] : null;
 }
 
+const reportStatuses = new Set(['passed', 'failed', 'skipped', 'pending', 'todo']);
+
 function uniqueFile(report, file) {
   if (!Array.isArray(report?.testResults) || typeof file !== 'string'
-    || report.testResults.some(entry => !entry || typeof entry !== 'object' || typeof entry.name !== 'string' || typeof entry.status !== 'string')) return null;
+    || report.testResults.some(entry => !entry || typeof entry !== 'object' || typeof entry.name !== 'string' || !reportStatuses.has(entry.status))) return null;
   const matches = report.testResults.filter(entry => entry.name === file || entry.name.endsWith(`/${file}`));
   if (matches.length !== 1) return null;
   const entry = matches[0];
-  if (!Array.isArray(entry.assertionResults) || entry.assertionResults.some(a => !a || typeof a !== 'object' || typeof a.status !== 'string')) return null;
+  if (!Array.isArray(entry.assertionResults) || entry.assertionResults.some(a => !a || typeof a !== 'object' || !reportStatuses.has(a.status))) return null;
   return entry;
 }
 
@@ -58,5 +66,6 @@ export function fileLoadFailedOnly(report, file, message) {
 export function fileWholePassed(report, file) {
   const entry = uniqueFile(report, file);
   return entry !== null && entry.status === 'passed' && entry.assertionResults.some(a => a.status === 'passed')
-    && !entry.assertionResults.some(a => a.status === 'failed');
+    && !entry.assertionResults.some(a => a.status === 'failed')
+    && !report.testResults.some(result => result.status === 'failed');
 }

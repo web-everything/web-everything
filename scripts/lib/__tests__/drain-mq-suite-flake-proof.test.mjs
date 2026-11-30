@@ -305,3 +305,55 @@ it('preserves attempts.reason even with otherwise complete listed-suite proof', 
   const f = setup(); held(f);
   expect(f.calls.filter(c => c.at(-1)?.endsWith('/zip'))).toHaveLength(0);
 });
+
+describe('suite-load audit regressions', () => {
+  it.each([
+    '15091 passed | 1 failed | 7 skipped (15099)',
+    '15091 passed | unreadable (15098)',
+    '15091 passed | 7 skipped (15097)',
+    '15091 passed\n      Tests unreadable',
+  ])('holds for contradictory or unparseable Tests summary: %s', async summary => {
+    const f = setup();
+    changeLog(f, s => s.replace('15091 passed | 7 skipped (15098)', summary));
+    expect((await pure()).suiteLogShape(f.logs[f.job])).toBeNull();
+    held(f);
+  });
+
+  for (const kind of ['mq', 'head', 'main']) {
+    it.each(['unknown', ''])('holds for %s file status elsewhere in the ' + kind + ' report', async status => {
+      const f = setup();
+      const report = f.reports[f[kind + 'Artifact']];
+      report.testResults.push({ name: 'other.test.mjs', status, assertionResults: [] });
+      const proof = await pure();
+      expect(kind === 'mq' ? proof.fileLoadFailedOnly(report, f.file, f.message)
+        : proof.fileWholePassed(report, f.file)).toBe(false);
+      held(f);
+    });
+  }
+  for (const kind of ['head', 'main']) {
+    it('holds for another failed file in the ' + kind + ' whole-file pass report', async () => {
+      const f = setup();
+      const report = f.reports[f[kind + 'Artifact']];
+      report.testResults.push({ name: 'other.test.mjs', status: 'failed', assertionResults: [] });
+      expect((await pure()).fileWholePassed(report, f.file)).toBe(false);
+      held(f);
+    });
+    it.each(['unknown', ''])('holds for %s assertion status in the ' + kind + ' whole-file pass report', async status => {
+      const f = setup();
+      entry(f, kind).assertionResults.push({ status });
+      expect((await pure()).fileWholePassed(f.reports[f[kind + 'Artifact']], f.file)).toBe(false);
+      held(f);
+    });
+  }
+
+  it.each([
+    ['mismatched', f => { f.jobs[f.job].run_id++; }],
+    ['missing job run_id', f => { delete f.jobs[f.job].run_id; }],
+    ['missing URL run id', f => { f.checks[0].details_url = f.checks[0].details_url.replace(`/runs/${f.mqRun}/`, '/runs/'); }],
+  ])('holds for %s merge-group job run identity', (_name, mutate) => {
+    const f = setup();
+    mutate(f);
+    held(f);
+    expect(f.calls.filter(c => c.at(-1)?.endsWith('/zip'))).toHaveLength(0);
+  });
+});
