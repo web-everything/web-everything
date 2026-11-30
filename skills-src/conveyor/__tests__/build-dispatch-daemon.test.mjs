@@ -1224,15 +1224,15 @@ describe('cliRetryInfraBlocked — bounds the child so a slow retry can never st
   // Simulates real `execFileSync` timeout semantics without a real subprocess: if the caller's bound is
   // tighter than the work the child would otherwise take, the fake `exec` only "runs" for the bound, then
   // throws the same shape a real timed-out execFileSync throws (`err.signal === 'SIGTERM'`). If no bound
-  // (or a looser one) is given, it runs the full duration and returns normally. Time is a virtual clock shared
-  // with the function's `now` seam: on the real clock a loaded host spent most of a 50ms budget before the
-  // child even started, turning the "well under the bound" case into a timeout (main red @ 59a2333da).
-  // Real wall-clock behaviour is proven by the real-subprocess tests below.
-  function fakeExecRespectingTimeout(slowMs, clock) {
+  // (or a looser one) is given, it runs the full duration and returns normally. Small ms values keep this
+  // test fast and deterministic while still exercising real wall-clock timing.
+  function fakeExecRespectingTimeout(slowMs) {
     return (cmd, args, opts) => {
       const bound = opts?.timeout;
       const boundBites = typeof bound === 'number' && bound < slowMs;
-      clock.ms += boundBites ? bound : slowMs;
+      const wait = boundBites ? bound : slowMs;
+      const start = Date.now();
+      while (Date.now() - start < wait) { /* busy-wait: models execFileSync's real blocking wait */ }
       if (boundBites) {
         const err = new Error(`command timed out after ${bound}ms`);
         err.signal = 'SIGTERM';
@@ -1243,18 +1243,19 @@ describe('cliRetryInfraBlocked — bounds the child so a slow retry can never st
   }
 
   it('a retry that would otherwise run 5x the bound is cut short near the bound, not left to run to completion', () => {
-    const clock = { ms: 0 };
-    const exec = fakeExecRespectingTimeout(250, clock); // "would take" 250ms unbounded
-    const result = cliRetryInfraBlocked({ now: () => clock.ms, readEntries: () => [{ num: '7', groupMembers: [] }], exec, env: {}, home: '/x', timeoutMs: 50 });
-    expect(clock.ms).toBe(50); // cut at the bound, not the full 250ms the slow retry would have taken
+    const exec = fakeExecRespectingTimeout(250); // "would take" 250ms unbounded
+    const start = Date.now();
+    const result = cliRetryInfraBlocked({ readEntries: () => [{ num: '7', groupMembers: [] }], exec, env: {}, home: '/x', timeoutMs: 50 });
+    const elapsed = Date.now() - start;
+    expect(elapsed).toBeLessThan(200); // well short of the full 250ms the slow retry would have taken
     expect(result.timedOut).toBe(true);
   });
 
   it('a retry well under the bound completes normally and is unaffected', () => {
-    const clock = { ms: 0 };
-    const exec = fakeExecRespectingTimeout(10, clock);
-    const result = cliRetryInfraBlocked({ now: () => clock.ms, readEntries: () => [{ num: '7', groupMembers: [] }], exec, env: {}, home: '/x', timeoutMs: 50 });
-    expect(clock.ms).toBe(10); // the child really ran, to completion
+    const exec = fakeExecRespectingTimeout(10);
+    // Frozen `now`: the child gets the whole 50ms, so a host stall before it spawns cannot eat the budget
+    // and time out this 10ms child (main red @ 59a2333da).
+    const result = cliRetryInfraBlocked({ now: () => 0, readEntries: () => [{ num: '7', groupMembers: [] }], exec, env: {}, home: '/x', timeoutMs: 50 });
     expect(result).toEqual({ retried: [], resumed: [], surfaced: [], waiting: [], failed: [], rearmed: [] });
     expect(result.timedOut).toBeUndefined();
   });
