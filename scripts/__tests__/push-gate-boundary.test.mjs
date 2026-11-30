@@ -179,6 +179,8 @@ it('command pins reject a raw git push even when the site count stays unchanged'
 
 it.each([
   "spawnSync('git', [...prefix, 'rev-parse', '--verify', ref]);",
+  ...['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--exec-path'].map(option =>
+    `spawnSync('git', ['${option}', ...prefix, 'rev-parse', '--verify', ref]);`),
   "spawnSync('git', ['-C', dir, ...rest, 'rev-parse', '--verify', ref]);",
   "spawnSync('git', [...args]);",
   "spawnSync('git', ['rev-parse', ...flags, ref]);",

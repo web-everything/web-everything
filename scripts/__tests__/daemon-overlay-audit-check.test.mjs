@@ -109,6 +109,50 @@ test('moved refs evaluate current tip instead of historical green evidence', () 
 });
 
 import { QUESTION_HASH } from '../operations/codex-audit.mjs';
+import { AUDIT_SETTINGS_PATH } from '../operations/codex-audit-io.mjs';
+
+test('CLI resolves relative audit ledgers independently for each clone', () => {
+  const home = mkdtempSync(join(tmpdir(), 'overlay-relative-ledger-'));
+  const passing = join(home, 'passing'), weakened = join(home, 'weakened');
+  const dir = join(home, 'states'), bin = join(home, 'bin');
+  const sha = 'a'.repeat(40), base = 'b'.repeat(40);
+  const pass = { head: sha, base, verdict: 'NOT WEAKENED', findings: [],
+    questionHash: QUESTION_HASH, at: new Date().toISOString() };
+  try {
+    mkdirSync(dir); mkdirSync(bin);
+    // Redirect only the trusted settings file to fixture settings. The CLI, evidence reader,
+    // path resolver and ledger reads are production code, with no evidenceForClone injection.
+    const settings = join(home, 'settings.json'), preload = join(home, 'settings-preload.mjs');
+    writeFileSync(settings, JSON.stringify({ auditRecordPath: 'evidence/audits.jsonl' }));
+    writeFileSync(preload, `import fs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\n` +
+      `const read = fs.readFileSync;\n` +
+      `fs.readFileSync = (path, ...args) => read(path === ${JSON.stringify(AUDIT_SETTINGS_PATH)} ? ${JSON.stringify(settings)} : path, ...args);\n` +
+      `syncBuiltinESMExports();\n`);
+    const git = join(bin, 'git');
+    writeFileSync(git, `#!${process.execPath}\nconst args = process.argv.slice(2);\n` +
+      `if (args.length === 5 && args[0] === '-C' && args[2] === 'rev-parse' && args[3] === '--verify' && args[4] === 'refs/remotes/origin/lane/fix') process.stdout.write('${sha}\\n');\n` +
+      `else if (JSON.stringify(args) !== JSON.stringify(['merge-base', '--is-ancestor', '${base}', 'origin/main'])) process.exitCode = 2;\n`);
+    chmodSync(git, 0o755);
+    for (const [index, clone] of [passing, weakened].entries()) {
+      mkdirSync(join(clone, 'evidence'), { recursive: true });
+      const records = clone === passing ? [pass] : [pass, { ...pass, verdict: 'WEAKENED', findings: ['unsafe'] }];
+      writeFileSync(join(clone, 'evidence/audits.jsonl'), records.map(record => JSON.stringify(record)).join('\n') + '\n');
+      writeFileSync(join(dir, `${String(index).padStart(16, '0')}.json`),
+        JSON.stringify({ clone, overlays: [{ ref: 'lane/fix' }] }));
+    }
+    // Either caller ledger would give the wrong answer for the other clone if cwd: clone is lost.
+    for (const cwd of [passing, weakened]) {
+      const result = spawnSync(process.execPath, ['--import', preload, cli, '--json', `--overlay-dir=${dir}`], {
+        cwd, env: { ...process.env, HOME: home, PATH: bin }, encoding: 'utf8', timeout: 15000, maxBuffer: 65536,
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout).map(({ clone, sha, ok, kind }) => ({ clone, sha, ok, kind })), [
+        { clone: passing, sha, ok: true, kind: 'audit' },
+        { clone: weakened, sha, ok: false, kind: null },
+      ]);
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test('inventory binds waivers to each overlay ref, even for an identical SHA', () => {
   const sha = 'a'.repeat(40);
