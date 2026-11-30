@@ -81,6 +81,19 @@ describe('declared retired-host marker recovery', () => {
     expect(await f.reaper.step(f.getTelemetry)).toEqual(['slot-0.unconfirmed']);
     expect(f.calls()).toBe(0);
   });
+  it('reports only this retired host when a foreign live marker shares its directory', async () => {
+    const f = retiredFixture({state: 'alive'});
+    const foreign = join(f.root, 'slot-1.unconfirmed');
+    writeFileSync(foreign, markerContent({owner: 'mesa-owner', pid: 222, nowMs: now - 600_000,
+      host: 'mesa', run: RUN_B}));
+    utimesSync(foreign, (now - 600_000) / 1000, (now - 600_000) / 1000);
+    expect(await f.reaper.step(f.getTelemetry)).toEqual([]);
+    expect(f.calls()).toBe(0);
+    expect(existsSync(f.file)).toBe(true);
+    expect(existsSync(foreign)).toBe(true);
+    expect(f.events.filter(event => event.kind === 'stuck-slots').map(event => event.detail.slots))
+      .toEqual([['slot-0.unconfirmed']]);
+  });
   it('omits unavailable exit evidence from the retired release record', async () => {
     const f = retiredFixture();
     expect(await f.reaper.step(f.getTelemetry)).toEqual(['slot-0.unconfirmed']);

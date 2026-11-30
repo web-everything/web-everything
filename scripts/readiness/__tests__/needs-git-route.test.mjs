@@ -19,6 +19,36 @@ describe('transitive bundle git proof', () => {
   };
   const gitModule = "import 'node:child_process'; execute('git', []);";
   it.each([
+    "require?.('./helper.cjs');",
+    "require.call(null, './helper.cjs');",
+    "(0, require)('./helper.cjs');",
+    "const r = require; r('./helper.cjs');",
+    "const req = createRequire(import.meta.url); req('./helper.cjs');",
+    'typeof require;',
+    'import.source(target);',
+    'export type {Value} from target;',
+  ])('keeps an unclassified loader token unproven: %s', source => {
+    const result = scan({'entry.test.cjs': source,
+      'helper.cjs': "const {execFileSync} = require('node:child_process'); execFileSync('git', ['rev-parse', 'HEAD']);"},
+    ['entry.test.cjs']);
+    expect(result.local).toEqual({local: false});
+    expect(result.unproven).toBe(true);
+  });
+  it.each([
+    'const url = import.meta.url;',
+    'export const x = 1;',
+    'export let x = 1;',
+    'export var x = 1;',
+    'export function f() {}',
+    'export async function f() {}',
+    'export class C {}',
+    'const a = 1, b = 2; export { a, b };',
+    'export default 1;',
+    "require('./helper.cjs');",
+  ])('proves a Git-free local declaration or literal require chain: %s', source => {
+    expect(scan({'entry.test.mjs': source, 'helper.cjs': 'module.exports = 1;'}).unproven).toBe(false);
+  });
+  it.each([
     "import{run}from'./helper.mjs'; run();",
     'import{run}from"./helper.mjs"; run();',
     "export{run}from'./helper.mjs';",

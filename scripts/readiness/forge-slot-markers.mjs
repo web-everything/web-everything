@@ -402,7 +402,10 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
         // Retired aliases never consult telemetry, even for ambiguous or unreadable markers. Old holds
         // remain visible for operator inspection, including owners whose death cannot yet be proved.
         const trace = {pid: marker.pid, caller: marker.caller ?? null, lane: marker.lane ?? null, pr: marker.pr ?? null, exit: marker.exit ?? 'no-exit-record'};
-        if (retired !== undefined && now - mtimeMs >= stuckAgeMs) held.push({name, run: marker.run, ...trace});
+        if (retired !== undefined && now - mtimeMs >= stuckAgeMs
+          && (marker.unreadable || marker.legacy || marker.host === undefined || host !== undefined && marker.host === host)) {
+          held.push({name, run: marker.run, ...trace});
+        }
         if (marker.unreadable) continue;
         if (marker.run && marker.owner !== undefined && host !== undefined && marker.host === host) { // only this Forge host's own markers claim runs
           if (!boundRuns.has(marker.run)) boundRuns.set(marker.run, new Set());

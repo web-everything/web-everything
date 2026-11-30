@@ -164,11 +164,16 @@ function transitiveGitScan({cwd, readFile, helpers}) {
     // Braces and stars delimit the keyword without whitespace in compact declarations.
     const staticImport = /\bimport\s*(['"])([^'"\n]+)\1|\b(?:import|export)\b\s*[^;'"`{}]*?(?:\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}\s*|(?:'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")\s*)?\bfrom\s*(['"])([^'"\n]+)\3/y;
     const dynamicImport = /\b(?:import|require)\s*\(\s*([^)]*)\)/y;
+    // Only these unmatched forms are proven non-edges. Any other loader use may hide an
+    // alias or an unsupported call/declaration, so it must stop the graph proof.
+    const importMeta = /\bimport\s*\.\s*meta\b/y;
+    const localExport = /\bexport\b\s*(?:(?:const|let|var|function|async|class|default)\b|\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}(?!\s*from\b))/y;
     // Consume whole strings before finding keywords, using the same quoted-token grammar as
     // stripComments. Sticky matches can only start at those code positions, never inside a label
     // or module export name. Keep finding keywords independently of how much a clause consumes.
-    for (const token of code.matchAll(/'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n])*'|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"|`(?:\\[\s\S]|[^`\\])*`|\b(import|export|require)\b/g)) {
+    for (const token of code.matchAll(/'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n])*'|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"|`(?:\\[\s\S]|[^`\\])*`|\b(import|export|require|createRequire)\b/g)) {
       if (!token[1]) continue;
+      if (token[1] === 'createRequire') throw new Error('import-unproven');
       staticImport.lastIndex = dynamicImport.lastIndex = token.index;
       const declaration = staticImport.exec(code);
       if (declaration) specifiers.push(declaration[2] ?? declaration[4]);
@@ -177,6 +182,10 @@ function transitiveGitScan({cwd, readFile, helpers}) {
         const literal = /^(['"])([^'"\n]*)\1\s*$/.exec(call[1]);
         if (!literal) throw new Error('import-nonliteral');
         specifiers.push(literal[2]);
+      }
+      if (!declaration && !call) {
+        importMeta.lastIndex = localExport.lastIndex = token.index;
+        if (!importMeta.test(code) && !localExport.test(code)) throw new Error('import-unproven');
       }
     }
     for (const specifier of specifiers) {
