@@ -111,7 +111,10 @@ export function loadAuditEvidence({ env = process.env, fs = { readFileSync }, cw
       if (platform.errors.length) return { auditRecords, waivers: [], ...(auditError ? { auditError } : {}), waiverError: true };
       let tool;
       try { tool = JSON.parse(fs.readFileSync(prototypeSettingsPath, 'utf8'))?.ruledWeakened; }
-      catch { /* Missing or unreadable tool settings supply no waivers. */ }
+      catch (error) {
+        // Only absence permits fallback; unreadable settings may conceal a shadowing waiver.
+        if (error?.code !== 'ENOENT') throw error;
+      }
       const merged = mergeRuledWeakened(platform.prefs.prototypeLoad?.ruledWeakened, tool, console.warn);
       // Keep the loader's tool > platform > store precedence for the same ref/SHA/ruling. Shadowing uses
       // EVERY higher-priority entry, so an invalid or revoked one shadows the lower layer instead of unlocking it.

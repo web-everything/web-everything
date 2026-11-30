@@ -5,6 +5,7 @@ import { auditEvidenceFor, loadAuditEvidence, describeMissing } from '../overlay
 import { QUESTION_HASH } from '../../operations/codex-audit.mjs';
 import { loadRuledWeakened } from '../../operations/prototype-load-io.mjs';
 import { readyEvidence, canonicalAuditEvidence } from '../../operations/prototype-load.mjs';
+import { checkOverlays } from '../../daemon-overlay-audit-check.mjs';
 import { fileURLToPath } from 'node:url';
 const ref = 'lane/fix';
 const covers = () => true;
@@ -216,6 +217,60 @@ test('platform read errors block tool and store waivers', () => {
     assert.deepEqual(loadAuditEvidence({ env: { HOME: '/fixture', WE_PLATFORM_PREFERENCES_FILE: '/fixture/prefs.json' }, fs }).waivers, []);
   }
 });
+
+for (const [layer, lower, failFirstRead] of [
+  ['tool', 'store', false], ['tool', 'platform', false], ['platform', 'store', false],
+  ['tool', 'store', true], ['tool', 'platform', true],
+]) {
+  for (const failure of ['malformed JSON', 'EACCES']) {
+    test(`${layer} settings ${failure} cannot unlock a shadowed ${lower} waiver (${failFirstRead ? 'all reads' : 'waiver read'})`, () => {
+      const now = Date.parse('2026-11-12T00:00:00Z');
+      const weak = { ...valid, head: sha, base, verdict: 'WEAKENED', findings: ['accepted'] };
+      const shadow = { ...waiver, findings: ['different finding'] };
+      let state = 'absent';
+      let toolReads = 0;
+      const fs = { readFileSync(path) {
+        const settingsLayer = String(path).endsWith('/scripts/settings/prototype-load.json') ? 'tool'
+          : path === '/fixture/prefs.json' ? 'platform' : null;
+        if (settingsLayer) {
+          if (settingsLayer === 'tool') toolReads++;
+          if (settingsLayer === layer && state === 'damaged' && (layer !== 'tool' || failFirstRead || toolReads > 1)) {
+            if (failure === 'EACCES') throw Object.assign(Error('denied'), { code: 'EACCES' });
+            return '{broken';
+          }
+          if (settingsLayer === layer && state === 'absent') throw Object.assign(Error('missing'), { code: 'ENOENT' });
+          const entries = settingsLayer === layer ? [shadow] : settingsLayer === lower ? [waiver] : [];
+          return JSON.stringify(settingsLayer === 'tool' ? { ruledWeakened: entries }
+            : { prototypeLoad: { ruledWeakened: entries } });
+        }
+        if (String(path).endsWith('/audits.jsonl')) return JSON.stringify(weak) + '\n';
+        if (String(path).endsWith('/ruled-weakened.jsonl')) return lower === 'store' ? JSON.stringify(waiver) + '\n' : '';
+        throw Object.assign(Error('missing'), { code: 'ENOENT' });
+      } };
+      const load = () => {
+        toolReads = 0;
+        return loadAuditEvidence({ env: { HOME: '/fixture', WE_PLATFORM_PREFERENCES_FILE: '/fixture/prefs.json' }, fs, now });
+      };
+      const check = evidence => auditEvidenceFor(sha, { ...evidence, ref, covers, now });
+      assert.equal(check(load()).kind, 'waiver', 'ENOENT permits the valid lower-priority waiver');
+      state = 'healthy';
+      assert.equal(check(load()).ok, false, 'the higher-priority entry shadows the matching lower waiver');
+      state = 'damaged';
+      const evidence = load();
+      assert.equal(check(evidence).ok, false, 'settings damage must not restore the shadowed waiver');
+      assert.equal(evidence.waiverError, true);
+      assert.deepEqual(evidence.waivers, []);
+      assert.equal(checkOverlays({ states: [{ clone: '/candidate', overlays: [{ ref, sha }] }],
+        evidence, resolveSha: () => sha, covers, now })[0].ok, false, 'inventory refuses the same damaged evidence');
+      assert.equal(Boolean(evidence.auditError), failFirstRead, 'only damage on the audit-settings read invalidates audit evidence');
+      if (!failFirstRead) {
+        assert.deepEqual(evidence.auditRecords, [weak], 'waiver failure preserves the loaded audit');
+        assert.equal(check({ ...evidence, auditRecords: [{ ...weak, verdict: 'NOT WEAKENED', findings: [] }] }).kind,
+          'audit', 'independent passing audits remain usable');
+      }
+    });
+  }
+}
 
 test('an invalid or revoked higher-priority waiver shadows, never unlocks, the lower store waiver', () => {
   const now = Date.parse('2026-11-12T00:00:00Z');
