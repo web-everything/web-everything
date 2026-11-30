@@ -1,0 +1,34 @@
+## Dead red-team run settle
+
+A queued/running red-team status on a head where no review owes a red team is
+settled to finished/not-owed only when its writer is proven dead, no review or fix
+process for the PR is live, and the status is at least 15 minutes old. Every other
+case waits or raises an operator item. This never dispatches or clears a label.
+
+The status snapshot binds exact bytes, SHA-256, identity, payload head and mtime
+from one descriptor. The sweep probes those bytes and repeats the snapshot,
+process, PR head, label and witness reads under its audit lock immediately before
+intent. The status writer compares the digest under its own claim. A failed
+publication retains the existing unpublished hold and is reported without retry.
+
+A decided unfinished changes review needs a complete bounded scan of the PR's
+review records: no later read start on any head, no missing ordering evidence and
+no other unfinished review. The scan uses shared review-run discovery, validation
+and reading, as the never-reviewed proof does; it does not parse a second format.
+Unreadable or capped scans require operator inspection. Raw ps evidence also
+holds on orphaned review-loop-cli jobs, missing or ambiguous PR flags, unreadable
+output or output above 4 MiB. Process identity never relies on the fixer row's
+filtered liveJob field. Foreign owners retain the existing 120-minute stale rule.
+
+The existing restart-red-team system switch and action mode control settlement.
+Shadow keys end in :shadow. A live key binds the stranded snapshot digest; an
+interrupted intent or error raises red-team-dead-run-interrupted and is never
+retried automatically. Sweep/hour budgets still apply, while this status write
+is exempt from the dispatch ceiling per head. Owed or unknown heads require
+red-team-dead-run-owed or red-team-dead-run-unknown operator inspection.
+
+Speculative discards preserve a real loop head unchanged; otherwise they use the
+pass rev, then the reservation rev. With no real head they log the refusal and
+leave recovery to the sweep. The sibling pending-label settlement is responsible
+for subsequent label cleanup. Live prototype receipts remain a separate operator
+proof; temporary hermetic replays prove behavior without touching live stores.

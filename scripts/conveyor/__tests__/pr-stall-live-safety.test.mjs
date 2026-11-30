@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runStallSweep, STALL_SWEEP_DEFAULTS, resolveStallSweepSettings } from '../pr-stall-sweep.mjs';
+import { deadRunFixture } from '../soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
 import { resetRestartCounter } from '../pr-stall-reset.mjs';
 
-const sourceUrl = pathToFileURL(resolve('scripts/conveyor/pr-stall-sweep.mjs'));
+const sourceUrl = pathToFileURL(resolve(fileURLToPath(import.meta.url), '../../pr-stall-sweep.mjs'));
 const source = fs.readFileSync(sourceUrl, 'utf8');
 const REPO = 'web-everything/web-everything';
 const HEAD = 'a'.repeat(40);
@@ -329,8 +330,46 @@ async function shadowDefault(run) {
   expect(records(input.dir).map(r => r.phase)).toEqual(['pass', 'would-do']);
 }
 
+async function settleGuarantee(run, check) {
+  const f = await deadRunFixture();
+  try {
+    const writes = [];
+    f.options.settleDeadRun = async () => {
+      writes.push(f.records().map(r => r.phase));
+      if (check === 'error') throw Error('fixture settle failed');
+      return { published: false };
+    };
+    if (check === 'owner') { let probes = 0; f.options.probe.isAlive = () => ++probes > 1; }
+    if (check === 'switch') f.options.settings.value.actionModes = { 'restart-red-team': 'shadow' };
+    if (check === 'error') {
+      const second = { ...f.row, number: 7630 };
+      const firstRead = f.options.read;
+      f.options.read = () => ({ ...firstRead(), prs: [f.row, second] });
+      const { readStatusSnapshot } = await import('../../lib/red-team-dead-run-settle.mjs');
+      const original = readStatusSnapshot(f.key);
+      f.options.readStatusSnapshot = key => ({ ...original, parsed: { ...original.parsed, pr: key.pr } });
+      // The witness proof needs the PR identity in its complete direct scan.
+      f.options.readReviewRuns = key => [{ ...f.run, input: { ...f.run.input, pr: key.pr } }];
+      f.options.readWitness = key => ({ ok: false, reason: 'review-unfinished', settleBounds: { unfinishedUndecided: false,
+        unfinishedHit: { id: f.run.id, run: { ...f.run, input: { ...f.run.input, pr: key.pr } } } } });
+    }
+    await run(f.options);
+    if (check === 'owner' || check === 'switch') expect(writes).toEqual([]);
+    else if (check === 'intent') expect(writes).toEqual([['pass', 'intent']]);
+    else expect(writes).toHaveLength(1);
+  } finally { f.cleanup(); }
+}
+
 const reread = ['const current = readAuditHistory(outDir);', 'const current = { records: history, complete: historyOk };'];
 const guarantees = [
+  ['settle refuses without proven owner death', run => settleGuarantee(run, 'owner'),
+    'if (owner?.ownerAlive !== false)', 'if (false)'],
+  ['settle intent precedes the write', run => settleGuarantee(run, 'intent'),
+    "record({ ...item, ts, phase: 'intent', mode: cfg.mode });", ''],
+  ['settle stops after the first error', run => settleGuarantee(run, 'error'),
+    'break; // Stop settlement after the first error; operator must inspect, never retry.', ''],
+  ['settle requires the live switch', run => settleGuarantee(run, 'switch'),
+    "item.action === 'settle-dead-red-team-run' && cfg.actionModes?.['restart-red-team'] === 'on'", "item.action === 'settle-dead-red-team-run'"],
   ['unknown ownership refuses execution', unknownOwner, 'if (entry?.ownerAlive !== false)', 'if (false)'],
   ['exclusive lock refuses another owner without an audit write', heldLock, "fs.openSync(lock, 'wx')", "fs.openSync(lock, 'w')"],
   ['an aged lock whose holder is dead is reclaimed', deadHolderReclaimed, 'reclaimStaleLock(lock);', ''],
