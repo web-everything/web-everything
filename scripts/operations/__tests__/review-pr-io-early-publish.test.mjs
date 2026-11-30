@@ -7,6 +7,7 @@ import { createReviewPrSinks } from '../review-pr-io.mjs';
 import * as reviewIo from '../review-pr-io.mjs';
 import { frozenWriteUpStore } from './helpers/frozen-writeup-store.mjs';
 import { REVIEW_EFFECTS } from '../review-pr.mjs';
+import { resolveLoopTimeoutMs } from '../review-job.mjs';
 
 const head = 'a'.repeat(40);
 const payload = { repo: 'o/n', pr: 7, to: 'accepted', actor: 'operator', bodyFile: 'verdict.md', reviewedHead: head };
@@ -50,6 +51,37 @@ describe('label swap stops at the job deadline (LABEL-SWAP-DEADLINE-GUARD)', () 
     expect(f.postRedTeamCheckRun).not.toHaveBeenCalled();
     expect(f.readPrState).not.toHaveBeenCalled();
   }
+
+  it.each([60_000, 10 * 60_000, 15 * 60_000, 45 * 60_000, 60 * 60_000])(
+    'publishes an early acceptance and still defers at the cutoff for a supported %sms job', async timeoutMs => {
+      const startedAt = 1795000000000;
+      const budget = resolveLoopTimeoutMs({ WE_REVIEW_JOB_TIMEOUT_MS: String(timeoutMs) });
+      const env = { WE_REVIEW_LOOP_DEADLINE_AT: String(startedAt + budget),
+        WE_REVIEW_LOOP_TIMEOUT_MS: String(budget) };
+      const expectedCutoff = startedAt + budget - Math.min(reserve, budget / 3);
+      const early = guarded(env);
+      early.setTime(startedAt + 1000);
+      early.publishGate.mockReturnValue(green);
+      await expect(early.publish({ redTeamOwed: false })).resolves.toEqual({ ok: true });
+      expect(early.runNode).toHaveBeenCalledOnce();
+      expect(reviewIo.resolveLabelSwapCutoff(env)).toBe(expectedCutoff);
+      const late = guarded(env);
+      late.setTime(expectedCutoff);
+      late.publishGate.mockReturnValue(green);
+      await expect(late.publish()).rejects.toMatchObject({ notApplied: true, message: `${marker}: before publish checks` });
+      noWrites(late);
+      const waiting = guarded({ ...env, WE_REVIEW_START_EARLY_POLL_MS: String(Number.MAX_SAFE_INTEGER) });
+      waiting.setTime(expectedCutoff - 1000);
+      await expect(waiting.publish()).rejects.toMatchObject({ notApplied: true, message: held });
+      expect(waiting.now()).toBe(expectedCutoff);
+      noWrites(waiting);
+    });
+
+  it.each([undefined, '', '0', '-1', '59999', 'Infinity', 'NaN', '600000oops', ' 600000 ', 600000])(
+    'keeps the legacy reserve for invalid or missing loop budget %s', value => {
+      expect(reviewIo.resolveLabelSwapCutoff({ WE_REVIEW_LOOP_DEADLINE_AT: '1795000000000',
+        WE_REVIEW_LOOP_TIMEOUT_MS: value })).toBe(1795000000000 - reserve);
+    });
 
   it.each([
     ['1795000000000', 1795000000000 - reserve],

@@ -1090,7 +1090,15 @@ export function resolveLabelSwapCutoff(env) {
   const raw = env.WE_REVIEW_LOOP_DEADLINE_AT;
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null;
   const deadlineAt = Number(raw);
-  return Number.isSafeInteger(deadlineAt) && deadlineAt > 0 ? deadlineAt - LABEL_SWAP_DEADLINE_RESERVE_MS : null;
+  if (!Number.isSafeInteger(deadlineAt) || deadlineAt <= 0) return null;
+  // Use the actual subprocess budget, not a fresh clock or the inherited job setting: otherwise short
+  // jobs start with an expired cutoff, and recomputing on resume can keep moving the cutoff forward.
+  // Older callers without a valid budget retain the conservative fixed reserve.
+  const rawTimeout = env.WE_REVIEW_LOOP_TIMEOUT_MS;
+  const timeoutMs = typeof rawTimeout === 'string' && /^\d+(?:\.\d+)?$/.test(rawTimeout) ? Number(rawTimeout) : NaN;
+  const reserveMs = Number.isFinite(timeoutMs) && timeoutMs >= 60_000
+    ? Math.min(LABEL_SWAP_DEADLINE_RESERVE_MS, timeoutMs / 3) : LABEL_SWAP_DEADLINE_RESERVE_MS;
+  return deadlineAt - reserveMs;
 }
 
 /**

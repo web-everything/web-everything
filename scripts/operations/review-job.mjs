@@ -649,7 +649,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         '--provider=claude', '--json',
         ...(reviewModel ? [`--model=${reviewModel}`] : []),
       ], { actorId, timeoutMs, extraEnv: { ...(readSink ? { [READ_SINK_ENV]: readSink } : {}),
-        WE_REVIEW_LOOP_DEADLINE_AT: String(now() + timeoutMs) } });
+        WE_REVIEW_LOOP_DEADLINE_AT: String(now() + timeoutMs), WE_REVIEW_LOOP_TIMEOUT_MS: String(timeoutMs) } });
       return {
         status: r.status, signal: r.signal ?? null, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''),
         timedOut: r.error?.code === 'ETIMEDOUT' || (r.signal === 'SIGKILL' && r.status === null),
