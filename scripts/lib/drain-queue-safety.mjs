@@ -1,6 +1,7 @@
 /** Queue admission and removal share this policy and head-bound red-team evidence. */
 import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
 import { classifyMqHandoff } from './mq-operator-handoff.mjs';
+import { assertCapability } from './repo-profile.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
@@ -1400,4 +1401,15 @@ export function dequeueSentBack({ repo, pr, reason, exec = execFileSync, log = (
     log(`⚠ merge-queue comment #${pr} failed (${String(e?.message ?? e).split('\n')[0]}) — removal confirmed`);
   }
   return { dequeued: true };
+}
+
+/** Read-only admission from the drain's own live evidence; failures remain explicit refusals. */
+export function readDrainHandoff({ repo, pr, head }, { exec, capability = assertCapability, guard = mqSameHeadGuard } = {}) {
+  try {
+    const refusal = capability(repo, 'review');
+    if (refusal !== null) throw new Error(refusal?.why ?? 'review capability unreadable');
+    const decision = guard({ repo, pr, head, ...(exec ? { exec } : {}), dryRun: true, allowAlreadyQueued: false, log: () => {} });
+    if (!decision?.handoff) throw new Error('drain handoff unreadable');
+    return { ...decision.handoff, reason: decision.reason };
+  } catch (e) { return { error: String(e?.stderr || e?.message || e).trim().split('\n').pop().slice(0, 300) }; }
 }

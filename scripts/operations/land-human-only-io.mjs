@@ -29,8 +29,8 @@ import { readSettings } from '../lib/settings-files.mjs';
 import { GATE_IDS } from '../lib/merge-gate-inventory.mjs';
 import { personalGhToken } from '../lib/gh-throttle.mjs';
 import { resolveRealGhBinary } from '../lib/gh-app-shim.mjs';
-import { mqSameHeadGuard } from '../lib/drain-queue-safety.mjs';
-import { assertCapability } from '../lib/repo-profile.mjs';
+import { readDrainHandoff } from '../lib/drain-queue-safety.mjs';
+export { readDrainHandoff } from '../lib/drain-queue-safety.mjs';
 import { MQ_FAILURE_RECOVERY_LABEL } from '../lib/drain-mq-failure-recovery.mjs';
 import { withFileLock } from '../lib/atomic-json-file.mjs';
 import { resolveCoordinationRoot } from './coordination-root.mjs';
@@ -157,16 +157,6 @@ const validLabels = labels => Array.isArray(labels)
   && labels.every(l => l && typeof l.name === 'string' && l.name.trim().length > 0);
 const labelNames = (pr) => validLabels(pr?.labels) ? pr.labels.map(l => l.name) : [];
 
-/** Read-only admission from the drain's own live evidence; failures remain explicit refusals. */
-export function readDrainHandoff({ repo, pr, head }, { exec, capability = assertCapability, guard = mqSameHeadGuard } = {}) {
-  try {
-    const refusal = capability(repo, 'review');
-    if (refusal !== null) throw new Error(refusal?.why ?? 'review capability unreadable');
-    const decision = guard({ repo, pr, head, ...(exec ? { exec } : {}), dryRun: true, allowAlreadyQueued: false, log: () => {} });
-    if (!decision?.handoff) throw new Error('drain handoff unreadable');
-    return { ...decision.handoff, reason: decision.reason };
-  } catch (e) { return { error: errLine(e) }; }
-}
 
 /**
  * The `read` finding. Every gate's facts, read on the head the PR shows at read time. IO is injectable.
