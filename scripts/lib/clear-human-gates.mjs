@@ -48,7 +48,8 @@ export function decideClearHumanGates({ repo, headSha, labels, comments, rollup,
     const newest = trusted.map((comment, index) => ({ comment, index, time: Date.parse(comment.createdAt) || 0 }))
       .filter(({ comment }) => /^(?:\*\*Verdict:\*\*|Net basis:)/m.test(comment.body))
       .sort((a, b) => b.time - a.time || b.index - a.index)[0];
-    const malformed = newest && parseAdvisories([newest.comment]).length !== 1;
+    const basisLines = newest?.comment.body.match(/^Net basis:[^\r\n]*/gim) ?? [];
+    const malformed = newest && (parseAdvisories([newest.comment]).length !== 1 || basisLines.length !== 1);
     if (malformed && !unpinnedBasis(newest.comment.body) && !degradedBasis(newest.comment.body))
       missing.push('review: malformed trusted advisory; dispatch an exact-head advisory review');
     const advisory = malformed ? undefined : latestAdvisory(trusted);

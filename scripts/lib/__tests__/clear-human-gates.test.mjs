@@ -37,6 +37,19 @@ function assertNonCompletedChecks(decide) {
 
 describe('clear-human exact-head five-gate decider', () => {
   it('admits all five gates', () => expect(decideClearHumanGates(green())).toEqual({ ok: true, missing: [] }));
+  it('refuses a trusted accept with contradictory full-head Net basis lines', () => {
+    const comment = { ...advisory(), body: `**Verdict:** accept\nNet basis: \`${base}..${head}\`\nNet basis: \`${base}..${'c'.repeat(40)}\`` };
+    refused({ labels: ['advisory:accepted'], comments: [comment] }, /review:/);
+  });
+  it('refuses a trusted accept with a second unpinned Net basis line', () => {
+    const comment = { ...advisory(), body: `**Verdict:** accept\nNet basis: \`${base}..${head}\`\nNet basis: \`${base}..?\`` };
+    refused({ labels: ['advisory:accepted'], comments: [comment] }, /review:/);
+  });
+  it('admits a trusted accept with a single exact-head Net basis line', () => {
+    const comment = { ...advisory(), body: `**Verdict:** accept\nNet basis: \`${base}..${head}\`` };
+    expect(decideClearHumanGates(green({ labels: ['advisory:accepted'], comments: [comment] })))
+      .toEqual({ ok: true, missing: [] });
+  });
   it('requires positive advisory acceptance rather than defaulting unknown legacy verdicts to accept', () => {
     const decide = body => decideClearHumanGates(green({ labels: ['advisory:accepted'],
       comments: [{ ...advisory(), body: `${body}\nNet basis: \`${base}..${head}\`` }] }));
