@@ -2322,14 +2322,16 @@ export function runReconcileFixDispatch({
     recordUnsupported({ repo: repoKey, rows: [...reviews, ...ciHealRefusals], path: unsupportedPath });
   }
   // PUSH-GATE-S4 — live hold read; a hold or any unreadable evidence is a refusal, never a launch or a push.
-  const pushHoldRefusal = (entry, { mechanicalRefresh = false } = {}) => {
+  const readAdmissionHold = (entry, { mechanicalRefresh = false } = {}) => {
     let hold;
     try { hold = readPushHold({ repo: repoKey, pr: Number(entry.pr ?? entry.prNumber), branch: entry.laneRef ?? entry.headRefName,
       ...(!mechanicalRefresh ? { repair: entry } : {}) }, readPushHoldOptions); }
     catch { hold = { code: 'unreadable', reason: 'Cannot read live labels/push authority; restore evidence before retrying' }; }
-    return hold ? { pr: Number(entry.pr ?? entry.prNumber), kind: 'push-hold',
-      why: `PR #${entry.pr ?? entry.prNumber} not launched: ${hold.code} (${hold.reason})` } : null;
+    return hold;
   };
+  const formatPushHoldRefusal = (entry, hold) => hold ? { pr: Number(entry.pr ?? entry.prNumber), kind: 'push-hold',
+    why: `PR #${entry.pr ?? entry.prNumber} not launched: ${hold.code} (${hold.reason})` } : null;
+  const pushHoldRefusal = (entry, options) => formatPushHoldRefusal(entry, readAdmissionHold(entry, options));
   const mqRefreshRefusals = [];
   let mqDiffReads = 0;
   dispatchEntries = dispatchEntries.filter(entry => {
@@ -2496,8 +2498,32 @@ export function runReconcileFixDispatch({
   const landingState = landingBlockedState ?? (isUnderTestEnv() ? null
     : createLandingHolderBlockedState({ repo: ghRepoSlug(repoKey) }));
   const landingBlockedSince = landingState?.read() ?? new Map();
+  /** On a non-dry-run pass, before the scope filter, the first 8 planned fix rows in planned order
+   * with no restack field and a planned push-hold or fix-hold label get the same live admission read
+   * as launch, while the step has spent under 60 s. Only hold-label or pr-not-open removes a row
+   * from this pass's planned list. Live fix claims and landing-holder entries still reserve scope.
+   * Every other result and every unread row keeps today's behavior. The launch-time read is unchanged.
+   */
+  const prereadRefusals = [];
+  const scopePlanned = dryRun ? stackOrder.planned : fixStep('push-hold-preread', () => {
+    const stepStart = stepNow(), dropped = new Set();
+    const eligible = stackOrder.planned.filter(entry => !('restack' in entry)
+      && entry.labels?.some(label => PUSH_HOLD_LABELS.includes(label) || label === FIX_HOLD_LABEL));
+    for (let i = 0; i < Math.min(8, eligible.length); i++) {
+      if (stepNow() - stepStart >= 60000) {
+        console.error(`reconcile-fix-dispatch: push-hold-preread budget spent after ${i} reads; ${eligible.length - i} rows kept`);
+        break;
+      }
+      const entry = eligible[i], hold = readAdmissionHold(entry);
+      if (hold?.code === 'hold-label' || hold?.code === 'pr-not-open') {
+        dropped.add(entry);
+        prereadRefusals.push(formatPushHoldRefusal(entry, hold));
+      }
+    }
+    return stackOrder.planned.filter(entry => !dropped.has(entry));
+  });
   const scopeFilter = fixStep('scope-filter', () => filterFixesByInFlightScope(
-    stackOrder.planned, listBuildClaims(), claims, {
+    scopePlanned, listBuildClaims(), claims, {
       urgentPrs, stackAbove: stackOrder.stackAbove, policy: scopePolicy, regionOverlap, priorityPrs, holderEntries,
       holderState: holderStateReader ? pr => holderStateReader.stateFor(pr) : null, landingHolders,
       now, landingBlockedSince,
@@ -2519,7 +2545,7 @@ export function runReconcileFixDispatch({
     const start = planned.findIndex(entry => entry.pr === cursor);
     if (start > 0) planned = [...planned.slice(start), ...planned.slice(0, start)];
   }
-  const refusals = [...guardRefusals, ...ciHealRefusals, ...planRefusals, ...stackOrder.refusals, ...scopeFilter.refusals];
+  const refusals = [...guardRefusals, ...ciHealRefusals, ...planRefusals, ...stackOrder.refusals, ...scopeFilter.refusals, ...prereadRefusals];
   // Card xjddimd — log the class each owed PR WOULD get (shadow). Best-effort; reads nothing the pass uses.
   const priorityShadowResult = priorityShadow
     ? priorityShadow({ planned: plannedAll, ranks: scopeFilter.ranks, refusals: scopeFilter.refusals, dispatchEntries, repoKey }) : null;
