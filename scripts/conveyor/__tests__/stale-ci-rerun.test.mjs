@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { planReconcile } from '../reconcile-core.mjs';
+import { readTimeoutBudget, timeoutKey } from '../timeout-retry-state.mjs';
 import { resolveStaleCiRerunSetting } from '../reconcile-pass.mjs';
 import { buildCiHealComment } from '../ci-heal-mark.mjs';
 
@@ -17,6 +21,64 @@ const fixture = (over = {}) => ({ number: 5273, state: 'OPEN', isDraft: true, he
   timeoutRetryBudget: { confirmed: 0, rejected: 0 }, ...over });
 const plan = (over = {}, staleCiRerun = 'once-per-head') => planReconcile({
   prs: [fixture(over)], agents: [], requiredChecks: ['test'], now: Date.parse('2026-10-14T17:00:00Z'), mainRedWindows: [], staleCiRerun });
+
+describe('credential-latch:', () => {
+  const at = Date.parse('2026-10-14T17:00:00Z');
+  let dir;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'credential-planner-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  const refusal = (caller, id = 0) => ({ id, status: 'rejected', target: evidence.jobs[0],
+    reservedAt: new Date(at).toISOString(), credentialRefused: true, credentialRefusedBy: caller });
+  const budget = (requests, now) => {
+    writeFileSync(join(dir, `${timeoutKey(evidence)}.json`), JSON.stringify({ version: 1, evidence, requests }));
+    return readTimeoutBudget({ ...evidence, dir, now });
+  };
+  const reconcile = (requests, now, over = {}, options = {}) => planReconcile({
+    repo: 'we', agents: [], requiredChecks: ['test'], now, mainRedWindows: [], staleCiRerun: 'once-per-head',
+    ...options, prs: [fixture({ ...over, timeoutRetryBudget: budget(requests, now) })],
+  });
+  function expectEscalation(out, callers) {
+    expect(out.dispatch.some(row => ['ci-timeout-rerun', 'ci-heal'].includes(row.kind))).toBe(false);
+    const why = `PR #5273: timeout retry needs your decision — GitHub refused the CI re-run for ${callers.join(', ')} (Resource not accessible by integration, HTTP 403: the App lacks actions: write) and no other caller re-ran it; no further rerun or heal is safe`;
+    expect(out.refusals).toContainEqual(expect.objectContaining({ kind: 'ci-heal-escalated', prNumber: 5273, why }));
+    expect(out.notes).toContainEqual({ kind: 'timeout-retry-needs-human', prNumber: 5273, text: why });
+  }
+  it('unanswered refusal escalates', () => {
+    const requests = [refusal('review-daemon')];
+    const young = reconcile(requests, at + 10 * 60_000);
+    expect(young.dispatch).toContainEqual(expect.objectContaining({ kind: 'ci-timeout-rerun', variant: 'stale-ci-rerun' }));
+    expect(young.refusals.some(row => row.kind === 'ci-heal-escalated')).toBe(false);
+    expectEscalation(reconcile(requests, at + 31 * 60_000), ['review-daemon']);
+  });
+  const retry = { ...evidence, cap: 6 };
+  const variants = [
+    ['stale-ci-rerun', {}, {}, 'stale-ci-rerun'],
+    ['infra-cancelled', { owedCiRerunRetry: undefined, timeoutRetry: retry }, {}, undefined],
+    ['owed-ci-rerun', { aheadByOnMain: 33, mainGreenNow: { ...green, at: '2026-10-14T16:30:00Z' },
+      owedCiRerunRetry: { ...evidence, jobs: [123, 124, 125].map(run => ({ ...evidence.jobs[0], run })) } },
+      { mainRedWindows: [{ start: '2026-10-14T15:00:00Z', end: '2026-10-14T16:30:00Z' }],
+        owedCiRerun: { rerun: 'on', maxRerunsPerHead: 1 } }, 'owed-ci-rerun'],
+    ['blocked-cancelled', { isDraft: false, labels: [{ name: 'ready-to-merge' }],
+      statusCheckRollup: [check({ conclusion: 'SUCCESS' })], timeoutRetry: retry,
+      owedCiRerunRetry: undefined }, {}, 'blocked-cancelled'],
+    ['ordinary timeout', { owedCiRerunRetry: undefined, timeoutRetry: { ...retry, infraCancelled: false } }, {}, undefined],
+    ['incomplete-inventory', { mainGreenNow: undefined }, {}, 'incomplete-inventory-rerun'],
+  ];
+  it.each(variants)('both callers refused: %s escalates before any cap or heal', (_name, over, options, variant) => {
+    const now = at + 60_000;
+    // A positive control proves each fixture actually reaches its distinct rerun branch.
+    expect(reconcile([], now, over, options).dispatch).toContainEqual(expect.objectContaining({
+      kind: 'ci-timeout-rerun', ...(variant ? { variant } : { timeoutRetry: over.timeoutRetry }),
+    }));
+    expectEscalation(reconcile([refusal('review-daemon'), refusal('ci-heal', 1)], now, over, options),
+      ['ci-heal', 'review-daemon']);
+  });
+  it('answered refusal does not escalate', () => {
+    const out = reconcile([refusal('review-daemon'), { id: 1, target: evidence.jobs[0], status: 'confirmed' }], at + 2 * 60 * 60_000);
+    expect(out.refusals.some(row => row.kind === 'ci-heal-escalated')).toBe(false);
+    expect(out.dispatch.some(row => row.kind === 'ci-timeout-rerun')).toBe(false);
+  });
+});
 
 describe('ineligible timeout-retry reasons fall back to ci-heal', () => {
   const mixedReason = 'mixed-infra-cancelled-and-real-failure';
