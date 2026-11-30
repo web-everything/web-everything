@@ -380,10 +380,13 @@ describe('runGhSync — cost-header capture on the real exec (#4375)', () => {
   it('stdin: an `input` body reaches gh on EVERY attempt, exactly as execFileSync passes it', () => {
     const { dir, bin } = fakeGh();
     const env = envFor({ ...SUCCESS, FAKE_ECHO_STDIN: '1' });
-    const got = runGhSync(['api', 'graphql', '--input', '-'], { env, input: '{"query":"{ viewer { login } }"}', encoding: 'utf8', throttle: tuning(dir) });
-    expect(got).toBe('{"query":"{ viewer { login } }"}');
+    // Exercise stdin on a non-label REST endpoint; opaque GraphQL bodies are
+    // deliberately refused by operator-hold protection before the transport.
+    const args = ['api', 'repos/example/project/issues/7/comments', '--input', '-'];
+    const got = runGhSync(args, { env, input: '{"body":"héllo"}', encoding: 'utf8', throttle: tuning(dir) });
+    expect(got).toBe('{"body":"héllo"}');
     const spawn = vi.fn(() => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('HTTP 403: You have exceeded a secondary rate limit\n'), output: [], error: null }));
-    catchErr(() => runGhSync(['api', 'graphql'], { input: 'BODY', stdio: ['pipe', 'pipe', 'pipe'], throttle: tuning(dir, { spawn, maxAttempts: 2 }) }));
+    catchErr(() => runGhSync(args, { input: 'BODY', stdio: ['pipe', 'pipe', 'pipe'], throttle: tuning(dir, { spawn, maxAttempts: 2 }) }));
     expect(spawn).toHaveBeenCalledTimes(2);
     for (const call of spawn.mock.calls) expect(call[2]).toMatchObject({ input: 'BODY', stdio: ['pipe', 'pipe', 'pipe'], env: expect.objectContaining({ GH_DEBUG: 'api' }) });
   });

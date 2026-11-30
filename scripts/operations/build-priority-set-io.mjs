@@ -49,7 +49,7 @@ const GUARD_DEPENDENCY_BASENAMES = new Set([
   'infra-blocked.mjs', 'lane-git-hardening.mjs', 'lane-lease.mjs',
   'lane-partition.mjs', 'lane-pool-paths.mjs', 'memory-warn-corroboration.mjs',
   'model-proposer.mjs', 'needs-git-route.mjs', 'no-prompt-command-rules.mjs',
-  'operator-override-reader.mjs', 'pid-alive.mjs', 'pid-liveness.mjs',
+  'operator-hold-label-write.mjs', 'operator-override-reader.mjs', 'pid-alive.mjs', 'pid-liveness.mjs',
   'policy-cascade.mjs', 'pr-land-reasons.mjs', 'pr-snapshot-store.mjs',
   'queue-store.mjs', 'registry.mjs', 'remote-exec.mjs', 'remote-target.mjs',
   'remote-git-bundle.mjs', 'repo-names.mjs', 'resource-admission.mjs',

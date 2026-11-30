@@ -104,7 +104,6 @@ describe('smoke-scoped gh read memo', () => {
     ['-f', 'query={ viewer { login } } subscription { viewer { login } }'],
     ['-f', 'query=query { viewer { login } }', '--method', 'POST'],
     ['-f', 'query=query { viewer { login } }', '--unknown'],
-    ['-f', 'query=query { viewer { login } }', '--input', 'body.json'],
     ['-f', 'query=query { viewer { login } }', '-q'],
     ['-f', 'query=queryish { viewer { login } }'],
     ['-f', 'name=project'],
@@ -117,6 +116,18 @@ describe('smoke-scoped gh read memo', () => {
     expect(f.count()).toBe(2);
     expect(f.entries()).toHaveLength(0);
     expect(gh.isGhGraphqlReadQuery(args)).toBe(false);
+  });
+
+  it.each(['body.json', '-'])('refuses opaque GraphQL input %s before execution or memoisation', input => {
+    const f = fixture();
+    const args = ['api', 'graphql', '-f', 'query=query { viewer { login } }', '--input', input];
+    expect(gh.classifyGhRead(args)).toBe(false);
+    expect(gh.isGhGraphqlReadQuery(args)).toBe(false);
+    expect(() => gh.runGhSync(args, f.opts)).toThrow(/operator hold protection/);
+    expect(() => gh.runGhSync(args, f.opts)).toThrow(/operator hold protection/);
+    expect(f.count()).toBe(0);
+    expect(f.entries()).toHaveLength(0);
+    expect(existsSync(join(f.dir, 'calls.jsonl'))).toBe(false);
   });
 
   it('ignores operation words inside query fields, strings and comments', () => {

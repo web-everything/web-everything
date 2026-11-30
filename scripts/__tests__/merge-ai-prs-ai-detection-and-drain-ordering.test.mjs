@@ -651,9 +651,11 @@ describe('merge-ai-prs — #984 F2: the park strip is keyed on OBSERVED holds, n
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'merge-ai-prs.mjs'), 'utf8');
 
   it('there is exactly ONE ready-to-merge removal site, and it is guarded by decideParkReadyStrip', () => {
-    expect(src.match(/'--remove-label', READY_TO_MERGE_LABEL/g) || []).toHaveLength(1);
+    expect(src.match(/labelRemovalArgs\(\[READY_TO_MERGE_LABEL\]\)/g) || []).toHaveLength(1);
+    expect(src).not.toMatch(/'--remove-label', READY_TO_MERGE_LABEL/);
     const helper = src.slice(src.indexOf('const stripReadyOnPark = ('));
     expect(helper).toMatch(/^const stripReadyOnPark = [\s\S]{0,600}?decideParkReadyStrip\(v\.prLabels, \{ applyLabel, staleAcceptance \}\)/);
+    expect(helper).toMatch(/if \(!decideParkReadyStrip\(v\.prLabels, \{ applyLabel, staleAcceptance \}\)\) return;\s*try \{[^\n]*labelRemovalArgs\(\[READY_TO_MERGE_LABEL\]\)/);
     // …and NOT on the shipped applyLabel-shaped key, which is what excluded review:changes.
     expect(src).not.toMatch(/isReviewHoldLabel\(gate\.applyLabel\)/);
   });

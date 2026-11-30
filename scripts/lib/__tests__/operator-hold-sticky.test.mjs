@@ -29,11 +29,11 @@ describe('operator hold label write boundary', () => {
     [['--remove', 'label'].join('-'), ['hold', 'operator'].join(':')],
     ['--remove-label'],
   ])('refuses resolved argv %j before any transport or retry', (...removal) => {
-    const args = ['pr', 'edit', '7', ...removal], exec = vi.fn(), spawn = vi.fn();
-    expect(() => runGhSync(args, { throttle: { exec } })).toThrow(/operator hold/i);
-    expect(() => execFileSyncThrottled('gh', args, { throttle: { exec } })).toThrow(/operator hold/i);
+    const args = ['pr', 'edit', '7', ...removal], fakeGhExec = vi.fn(), spawn = vi.fn();
+    expect(() => runGhSync(args, { throttle: { exec: fakeGhExec } })).toThrow(/operator hold/i);
+    expect(() => execFileSyncThrottled('gh', args, { throttle: { exec: fakeGhExec } })).toThrow(/operator hold/i);
     expect(() => runGhCliPassthrough(args, { spawn })).toThrow(/operator hold/i);
-    expect(exec).not.toHaveBeenCalled();
+    expect(fakeGhExec).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
   });
   it('preserves other removals and additions through the real provider', () => {
