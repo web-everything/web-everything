@@ -32,6 +32,23 @@ function fixture(replies, options = {}) {
 function writes(f) { return f.gh.mock.calls.filter(([args]) => args.includes('PUT')); }
 
 describe('update-branch', () => {
+  it.each(['\n', '\r', '\u2028', '\u2029'])('refuses an expected head with a trailing line terminator (%j) before any IO', async suffix => {
+    const gh = vi.fn(), append = vi.fn(), actor = vi.fn();
+    const sinks = createUpdateBranchSinks({ env: {}, gh, append, actor, sleep: vi.fn() });
+    await expect(sinks[UPDATE_BRANCH_OP]({ ...input, repo, 'expected-head': head + suffix }))
+      .rejects.toThrow(/expected-head must be a 40-hex sha/);
+    expect(gh).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+    expect(actor).not.toHaveBeenCalled();
+  });
+
+  it('--help lists --expected-head without accessing IO or creating a run', async () => {
+    const store = createMemoryRunStore();
+    const outcome = await runOperationCli({ declaration: updateBranchOperation(), argv: ['--help'], store });
+    expect(outcome.code).toBe(0);
+    expect(outcome.lines.join('\n')).toContain('--expected-head=');
+  });
+
   it('refuses a closed PR without comparing or writing and logs the refusal', async () => {
     const f = fixture([{ ...pull, state: 'closed' }]);
     const result = await f.run();
