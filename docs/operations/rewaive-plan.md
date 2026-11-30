@@ -24,22 +24,27 @@ trailing `/` or trailing `.`. Raw control characters in the decoded ref also
 prevent attribution. Withdrawal matching uses the same normalization for every
 caller.
 
-A withdrawal claim is exactly an object with a `withdrawn` key, or
-`ruling === "WITHDRAWN"`. No case folding, Unicode normalization, substring
-matching or edit distance applies to this marker. Classify each nonblank line:
+Only exact `withdrawn:true` or `ruling:"WITHDRAWN"` markers can revoke a key.
+To prevent silent ignoring of damaged withdrawals, keys and ruling/action values
+are also checked for `withdr` or `revok` hints after NFKC normalization, case
+folding and removal of whitespace, format characters, underscores and hyphens.
+Hints supply damage evidence only; they never become valid withdrawal markers.
+Classify each nonblank line:
 
 - **A — revoke a key:** a directly parsed plain object with a strict ref and
   40-hex SHA, with either `withdrawn:true` (even with another ruling) or
   `ruling:"WITHDRAWN"` with no `withdrawn` key. Existing timestamp rules apply;
   an unusable timestamp revokes indefinitely.
 - **B — ignore silently:** a directly parsed plain object with unique keys and
-  no marker. Its ruling, ref and SHA are unchecked: requests grant nothing.
-  Free-form or null rulings, near-misses such as `WITHDRAWM`, and legacy refs
-  such as `PR 7079` remain ordinary requests.
-- **C — block one ref for every SHA:** a rejoined object, or a marker failing A,
-  whose ref passes `strictRef`. Reconstruction supplies attribution only.
+  no withdrawal hint, a nonblank string ref and ruling, and an exact 40-hex SHA.
+  Complete free-form requests and legacy refs such as `PR 7079` remain supported;
+  requests grant nothing. Missing/invalid SHA or ruling is damage, even without
+  a marker.
+- **C — block one ref for every SHA:** any remaining object whose ref passes
+  `strictRef`, including invalid requests and withdrawal hints. Reconstruction
+  supplies attribution only.
 - **D — block all:** unrecoverable parsing failures, duplicate keys at any
-  depth, non-object records, and remaining marker or rejoined records without
+  depth, non-object records, and remaining damaged records without
   a strict ref. Never guess attribution from raw text.
 
 The planner refuses every unrepaired D line and every unrepaired C line for
@@ -51,10 +56,11 @@ caller only logs warnings.
 
 Unreadable and oversized evidence retains the restore-readability or
 archive-and-retry guidance. A missing request log retains existing absence
-semantics and grants no waiver. A well-formed hand-edited record whose marker
-was mistyped is a request, not a withdrawal. That out-of-model boundary remains
-tracked by card `xa8zmkj`; append truncation, interleaving and raw newlines do
-not mutate a value into well-formed JSON. Historical line 493 is class A: its
+semantics and grants no waiver. Parsed `withdraw:true`, `revoked:true`,
+`Withdrawn:true`, and `action:"revoke"` records are damage even alongside an
+otherwise valid request. Arbitrary typos that contain neither recognized hint
+and still satisfy the request shape remain free-form requests; this is not a
+closed request-key schema. Historical line 493 is class A: its
 `withdrawn:true` marker revokes even though its ruling is not `WITHDRAWN`. It
 must not become an ignored request. Ref normalization remains `bareRef`, as
 defined above.

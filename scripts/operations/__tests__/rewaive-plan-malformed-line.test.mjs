@@ -89,6 +89,57 @@ function damageWarnings(line, scopeRef) {
 }
 
 describe('rewaive-plan: a malformed waiver-log line', () => {
+  const suspectRequests = [
+    ['withdraw key', { withdraw: true }],
+    ['revoked key', { revoked: true }],
+    ['capitalized Withdrawn key', { Withdrawn: true }],
+    ['revoke action', { action: 'revoke' }],
+    ['null ruling', { ruling: null }],
+    ['missing ruling', {}],
+    ['empty ruling', { ruling: '' }],
+    ['non-string ruling', { ruling: 42 }],
+    ['lowercase withdrawal with missing sha', { ruling: 'withdrawn', sha: undefined }],
+    ['padded withdrawal with bad sha', { ruling: 'WITHDRAWN ', sha: 'abc' }],
+    ['invalid sha', { ruling: 'R1085', sha: 'abc' }],
+    ['missing sha', { ruling: 'R1085', sha: undefined }],
+    ['sha with a trailing newline', { ruling: 'R1085', sha: 'a'.repeat(40) + '\n' }],
+    ['whitespace-only ruling', { ruling: '\r\n\u2028' }],
+    ['withdraw key alongside a valid request', { ruling: 'R1085', withdraw: true }],
+    ['revoked key alongside a valid request', { ruling: 'R1085', revoked: true }],
+    ['capitalized key alongside a valid request', { ruling: 'R1085', Withdrawn: true }],
+    ['revoke action alongside a valid request', { ruling: 'R1085', action: 'revoke' }],
+    ['fullwidth withdrawal', { ruling: 'ＷＩＴＨＤＲＡＷＮ' }],
+    ['invisible withdrawal key', { ruling: 'R1085', 'with\u200bdrawn': true }],
+    ['hyphenated withdrawal', { ruling: 'with-drawn' }],
+    ['padded revocation action', { ruling: 'R1085', action: ' REVOKE\r\n' }],
+    ['normalized action key', { ruling: 'R1085', 'Ａｃ\u200btion': 're\u2028voke' }],
+  ];
+  it.each(suspectRequests)('marker-less damaged request blocks its ref without revoking other refs: %s', (_name, fields) => {
+    const line = JSON.stringify({ ref: `refs/heads/${REF}`, sha: 'a'.repeat(40), ...fields });
+    expect(damageWarnings(line, REF).blocking).toHaveLength(1);
+    expect(damageWarnings(line, OTHER)).toMatchObject({ blocking: [], unrelated: [expect.stringMatching(/line 1.*class C/)] });
+    const warnings = [];
+    const revoked = withdrawnRevocations({ fs: { readFileSync: () => line }, env: { HOME: '/fixture' },
+      warn: message => warnings.push(message) });
+    expect(warnings).toHaveLength(1);
+    expect(revoked({ ref: REF, sha: 'b'.repeat(40), at: '2099-01-01T00:00:00Z' })).toBe(true);
+    expect(revoked({ ref: OTHER, sha: 'a'.repeat(40) })).toBe(false);
+    expect(run(mk([valid, line]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2.*class C/) });
+  });
+  it('escaped revocation key and ref block through the JSON CLI surface', () => {
+    const r = mk(['{"\\u0072ef":"lane\\u002fx","sha":"abc","\\u0072evoked":true}']);
+    let stdout = '';
+    const out = runCli({ argv: [`--ref=${REF}`, '--json'], repo: r.work, env: fixtureEnv(r),
+      exec: r.exec, readFile: r.readFile, loadRecords: () => [rec(r.shas[1])], baseOk: () => true,
+      stdout: text => { stdout += text; } });
+    expect(out.code).not.toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 1.*class C/) });
+  });
+  it.each([undefined, 'PR 7079'])('marker-less revocation without an attributable ref blocks every scope: %s', ref => {
+    const line = JSON.stringify({ ref, sha: 'a'.repeat(40), revoked: true });
+    expect(damageWarnings(line, REF).blocking).toHaveLength(1);
+    expect(damageWarnings(line, OTHER).blocking).toHaveLength(1);
+  });
   it('non-exact-withdrawal-blocks-only-its-ref', () => {
     const line = JSON.stringify({ ref: OTHER, sha: 'trunc', ruling: 'WITHDRAWN' });
     expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'audit-needed', malformed: [2] });
@@ -111,9 +162,17 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
     const line = JSON.stringify({ ref, sha: null, withdrawn: false });
     expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2/) });
   });
-  it.each(['WITHDRAWM', 'WITHDR', 'ＷＩＴＨＤＲＡＷＮ', 'with-drawn', 'WITDRAW', 'WIHDRAWN', 'WITHDRAWAL'])('near-miss-ruling-is-a-request-not-a-withdrawal: %s', ruling => {
+  it.each(['WITHDRAWM', 'WITHDR', 'ＷＩＴＨＤＲＡＷＮ', 'with-drawn', 'WITHDRAWAL'])('near-miss withdrawal ruling blocks only its attributed ref: %s', ruling => {
     const line = JSON.stringify({ ref: OTHER, sha: 'a'.repeat(40), ruling });
-    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'audit-needed' });
+    expect(run(mk([valid, line, valid]))).toMatchObject({ state: 'audit-needed', malformed: [2] });
+    expect(run(mk([valid, line.replace(OTHER, REF)]))).toMatchObject({ state: 'refuse' });
+  });
+  it.each(['WEAKENED', 'APPROVED', 'R1085', 'free-form ruling', 'WITDRAW', 'WIHDRAWN'])('a complete request without a withdrawal hint grants nothing: %s', ruling => {
+    const line = JSON.stringify({ ref: REF, sha: 'a'.repeat(40), ruling });
+    expect(damageWarnings(line, REF)).toEqual({ blocking: [], unrelated: [] });
+    const r = mk([line]);
+    writeFileSync(join(r.home, 'workspace/.operations/coordination/ruled-weakened.jsonl'), '');
+    expect(run(r)).toMatchObject({ state: 'refuse', reason: 'basis-not-waived' });
   });
   it('withdrawn:true + ruling R1085 revokes', () => {
     const line = JSON.stringify({ ref: REF, sha: '2'.repeat(40), withdrawn: true, ruling: 'R1085' });
@@ -299,10 +358,10 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
     loaderProbe.warning = 'unattributed diagnostic';
     expect(run(mk([valid]))).toMatchObject({ state: 'refuse' });
   });
-  it('marker-less-legacy-request-with-invalid-ref-is-ignored', () => {
-    expect(run(mk(['{"ref":"PR 7079","sha":null,"ruling":"WEAKENED"}']))).toMatchObject({ state: 'audit-needed' });
+  it('marker-less legacy requests with invalid sha or ruling are damage', () => {
+    expect(run(mk(['{"ref":"PR 7079","sha":null,"ruling":"WEAKENED"}']))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/class D/) });
     for (const ruling of [null, '', 'free-form ruling', 'WITXDRAXX']) {
-      expect(run(mk([JSON.stringify({ ref: REF, sha: null, ruling })]))).toMatchObject({ state: 'audit-needed' });
+      expect(run(mk([JSON.stringify({ ref: REF, sha: null, ruling })]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/class C/) });
     }
   });
   it('refusal-names-line-never-contents', () => {
@@ -315,8 +374,11 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
   const repairOptions = r => ({ env: fixtureEnv(r), now: () => '2026-11-25T10:00:00Z',
     lockOptions: { dir: r.work, clock: () => 0, pidAlive: () => { throw Error('no host probe'); },
       sleep: () => { throw Error('no wait'); }, random: () => 0, waitMs: 0 } });
-  it('repair-lifts-block-and-is-revoke-only', async () => {
-    const line = JSON.stringify({ ref: REF, withdrawn: false });
+  it.each([
+    { withdrawn: false },
+    { sha: 'a'.repeat(40), ruling: 'R1085', revoked: true },
+  ])('repair-lifts-block-and-is-revoke-only: %j', async fields => {
+    const line = JSON.stringify({ ref: REF, ...fields });
     const r = mk([line]);
     expect(run(r).state).toBe('refuse');
     writeWaiverLog({ line: 1, 'expect-sha256': digest(line) }, repairOptions(r));

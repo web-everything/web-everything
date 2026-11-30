@@ -64,7 +64,15 @@ export function strictRef(value) {
   return ref;
 }
 
-const withdrawalClaim = request => Object.hasOwn(request, 'withdrawn') || request.ruling === 'WITHDRAWN';
+// Hints only prevent silent ignoring; only the exact forms below can revoke a key.
+const markerText = value => typeof value === 'string'
+  ? value.normalize('NFKC').toLowerCase().replace(/[\p{White_Space}\p{Cf}_-]/gu, '') : '';
+const withdrawalHint = value => /withdr|revok/.test(markerText(value));
+const withdrawalClaim = request => Object.keys(request).some(key => withdrawalHint(key)
+  || (['ruling', 'action'].includes(markerText(key)) && withdrawalHint(request[key])));
+const fullSha = value => typeof value === 'string' && value.length === 40 && /^[a-f0-9]{40}$/i.test(value);
+const ordinaryRequest = request => nonblank(request.ref) && fullSha(request.sha) && nonblank(request.ruling)
+  && !withdrawalClaim(request);
 export const waiverRequestPath = env => join(dirname(storePath(env)), '../handoff/waiver-requests.jsonl');
 const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex');
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -92,7 +100,6 @@ export function scanWaiverRequests(body) {
       }
     }
     const object = plainObject(parsed), ref = object ? strictRef(parsed.ref) : null;
-    const claim = object && withdrawalClaim(parsed);
     const span = lines.slice(i, i + count).join('\n');
     const record = { line: i + 1, endLine: i + count, ref,
       sha256: sha256(i + count < lines.length ? span.replace(/\r$/, '') : span), parsed, class: 'D' };
@@ -104,13 +111,12 @@ export function scanWaiverRequests(body) {
       && target && ['C', 'D'].includes(target.class) && parsed.repair.sha256 === target.sha256
       && parsed.ref === (target.class === 'C' ? target.ref : '*') && Number.isFinite(isoTime(parsed.at))) {
       record.class = 'A'; record.repair = true; target.repaired = true;
-    } else if (!rejoined && ref !== null && typeof parsed.sha === 'string'
-      && parsed.sha.length === 40 && /^[a-f0-9]{40}$/i.test(parsed.sha)
+    } else if (!rejoined && ref !== null && fullSha(parsed.sha)
       && (parsed.withdrawn === true || (parsed.ruling === 'WITHDRAWN' && !Object.hasOwn(parsed, 'withdrawn')))) {
       record.class = 'A';
-    } else if (!rejoined && object && !claim) {
+    } else if (!rejoined && object && ordinaryRequest(parsed)) {
       record.class = 'B';
-    } else if (ref !== null && (rejoined || claim)) {
+    } else if (ref !== null) {
       record.class = 'C';
     }
     records.push(record); byLine.set(record.line, record);

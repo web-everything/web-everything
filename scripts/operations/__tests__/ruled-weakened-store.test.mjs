@@ -381,14 +381,14 @@ describe('declared ruled-weakened-add writer', () => {
 });
 
 
-describe('round-3 exact marker boundary', () => {
-  it('ignores markerless requests regardless of ruling, sha or ref', () => {
+describe('parsed request validation boundary', () => {
+  it('blocks markerless requests with invalid sha and no attributable ref', () => {
     const warn = vi.fn();
     const isRevoked = withdrawnRevocations({ env: { HOME: '/fixture' }, warn,
       fs: { readFileSync: () => ['WITHDRAWM', 'WITXDRAXX', null].map(ruling =>
         JSON.stringify({ ref: 'PR 7079', sha: null, ruling })).join('\n') } });
-    expect(warn).not.toHaveBeenCalled();
-    expect(isRevoked(entry())).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(isRevoked(entry())).toBe(true);
   });
   it('blocks every sha only for the strict ref of a failed marker', () => {
     const isRevoked = withdrawnRevocations({ env: { HOME: '/fixture' }, warn: () => {},
