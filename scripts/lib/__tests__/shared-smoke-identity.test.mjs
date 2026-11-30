@@ -66,7 +66,8 @@ function fixture(name = 'job', main = false) {
   f.fs = new Proxy(disk, { get(target, method) {
     if (typeof target[method] !== 'function') return target[method];
     return (...args) => {
-      const p = args[0];
+      // A symlink's target is stored text; only its destination is accessed.
+      const p = method === 'symlinkSync' ? args[1] : args[0];
       if (typeof p === 'string' || Buffer.isBuffer(p)) {
         const s = String(p);
         if (!(s === base || s.startsWith(`${base}/`))) {
@@ -80,6 +81,31 @@ function fixture(name = 'job', main = false) {
   return f;
 }
 function port(f, overrides) { return new Proxy(f.fs, { get: (fs, key) => overrides[key] ?? fs[key] }); }
+function rawByteFixture() {
+  const f = fixture(), backing = f.fs;
+  // Present raw bytes at the injected FS boundary, using portable ASCII names on disk.
+  // Neither the host filesystem nor its sandbox has to accept invalid UTF-8 paths.
+  const names = new Map([[0xff, '.raw-ff'], [0xfe, '.raw-fe']]);
+  const encode = (path) => Buffer.isBuffer(path)
+    ? Buffer.concat([...path].map((byte) => names.has(byte) ? Buffer.from(names.get(byte)) : Buffer.from([byte])))
+    : path;
+  const decode = (name) => {
+    for (const [byte, alias] of names) if (Buffer.from(name).equals(Buffer.from(alias))) return Buffer.from([byte]);
+    return name;
+  };
+  f.fs = new Proxy(backing, { get(fs, method) {
+    if (typeof fs[method] !== 'function') return fs[method];
+    return (...args) => {
+      args[0] = encode(args[0]);
+      if (method === 'renameSync' || method === 'symlinkSync') args[1] = encode(args[1]);
+      const result = fs[method](...args);
+      if (method === 'readdirSync') return result.map(decode);
+      if (method === 'readlinkSync') return decode(result);
+      return result;
+    };
+  } });
+  return f;
+}
 function run(f, overrides = {}, options = {}) {
   return subject.sharedSmokeFsIdentity({ snapshotDir: f.snapshot, fs: port(f, overrides), now: () => 0, ...options });
 }
@@ -180,16 +206,24 @@ describe('closed-root identity', () => {
     expect(good(run(f)).digest).not.toBe(before.digest);
   });
   it('name-bytes-raw', () => {
-    const f = fixture(), a = pathBytes(f.snapshot, [0xff]), b = pathBytes(f.snapshot, [0xfe]);
-    disk.writeFileSync(a, 'raw'); disk.chmodSync(a, 0o644);
-    const before = good(run(f)); disk.renameSync(a, b);
+    const f = rawByteFixture(), a = pathBytes(f.snapshot, [0xff]), b = pathBytes(f.snapshot, [0xfe]);
+    f.fs.writeFileSync(a, 'raw'); f.fs.chmodSync(a, 0o644);
+    const before = good(run(f));
+    expect(before).toMatchObject(reference([...CODE_MANIFEST, [Buffer.from([0xff]), 'F', 0o644, 'raw']], DEPS_MANIFEST));
+    f.fs.renameSync(a, b);
     expect(good(run(f)).digest).not.toBe(before.digest);
   });
   it('link-text-bytes-raw', () => {
-    const f = fixture(), target = pathBytes(f.snapshot, [0xff]), other = pathBytes(f.snapshot, [0xfe]);
-    disk.writeFileSync(target, 'raw'); disk.writeFileSync(other, 'raw');
-    const l = join(f.snapshot, 'raw-link'); disk.symlinkSync(Buffer.from([0xff]), l);
-    const before = good(run(f)); disk.unlinkSync(l); disk.symlinkSync(Buffer.from([0xfe]), l);
+    const f = rawByteFixture(), target = pathBytes(f.snapshot, [0xff]), other = pathBytes(f.snapshot, [0xfe]);
+    f.fs.writeFileSync(target, 'raw'); f.fs.chmodSync(target, 0o644);
+    f.fs.writeFileSync(other, 'raw'); f.fs.chmodSync(other, 0o644);
+    const l = join(f.snapshot, 'raw-link'); f.fs.symlinkSync(Buffer.from([0xff]), l);
+    const before = good(run(f));
+    expect(before).toMatchObject(reference([...CODE_MANIFEST,
+      [Buffer.from([0xff]), 'F', 0o644, 'raw'], [Buffer.from([0xfe]), 'F', 0o644, 'raw'],
+      ['raw-link', 'L', 0, Buffer.from([0xff])],
+    ], DEPS_MANIFEST));
+    f.fs.unlinkSync(l); f.fs.symlinkSync(Buffer.from([0xfe]), l);
     expect(good(run(f)).digest).not.toBe(before.digest);
   });
   for (const [name, reason, effect] of [
@@ -312,7 +346,11 @@ describe('closed-root identity', () => {
     const f = fixture(); bad(run(f, { lstatSync(p, ...args) { const s = f.fs.lstatSync(p, ...args); return String(p) === join(f.snapshot, 'x') ? { ...s, mode: BigInt(mode) } : s; } }), name.startsWith('special') ? 'special-bits' : 'entry-type');
   });
   for (const [name, mode] of [['special-bits-setgid-dir', 0o2755], ['special-bits-sticky-dir', 0o1755]]) it(name, () => {
-    const f = fixture(); disk.chmodSync(join(f.snapshot, 'd'), mode); bad(run(f), 'special-bits');
+    const f = fixture();
+    bad(run(f, { lstatSync(p, ...args) {
+      const s = f.fs.lstatSync(p, ...args);
+      return String(p) === join(f.snapshot, 'd') ? { ...s, mode: 0o040000n | BigInt(mode) } : s;
+    } }), 'special-bits');
   });
   for (const name of ['phase-b-entry-enoent', 'vanished']) it(name, () => {
     const f = fixture(); let once = false;
