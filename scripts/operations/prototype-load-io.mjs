@@ -925,7 +925,11 @@ export function createPrototypeLoader({ exec, fs, now, sleep, env, settings, com
       const state = cloneState();
       // The caller may wait for adoption only briefly: a subagent's Bash call is moved to the background after
       // about 180 s. By default return right after registration; the rebuild path emits overlay-adopted later.
-      const waitMs = Math.min(WAIT_ADOPTION_CAP_MS, Math.max(0, Number(input.waitAdoptionMs) || 0), config.adoption.timeoutMs);
+      const requestedMs = Math.max(0, Number(input.waitAdoptionMs) || 0);
+      const waitMs = Math.min(WAIT_ADOPTION_CAP_MS, requestedMs, config.adoption.timeoutMs);
+      out.wait = { requestedMs, appliedMs: waitMs,
+        cappedBy: waitMs === requestedMs ? 'none' : WAIT_ADOPTION_CAP_MS <= config.adoption.timeoutMs ? 'tool-cap' : 'settings-timeout',
+        usedBeforeWaitMs: Math.max(0, now() - registeredAt) };
       const deadline = registeredAt + waitMs;
       pendingAdoption = { ref: out.effectiveRef, sha: out.effectiveSha, at: new Date(registeredAt).toISOString(), loadedBy: env.USER || null, nonce: randomUUID() };
       out.adoptionEventTracked = recordPendingAdoption(out.clone, pendingAdoption, { env: childEnv, fs });
@@ -969,9 +973,11 @@ export function createPrototypeLoader({ exec, fs, now, sleep, env, settings, com
             }
           } catch { /* Unreadable evidence retains the timeout and every registration. */ }
           out.adoption.reason = reason;
+          const waitDetail = `Polled up to ${out.wait.appliedMs / 1000} s${out.wait.cappedBy === 'none' ? ''
+            : ` of the ${out.wait.requestedMs / 1000} s asked (${out.wait.cappedBy === 'tool-cap' ? 'tool cap' : 'settings timeout'})`}; registration used ${out.wait.usedBeforeWaitMs / 1000} s.`;
           // Registered and waiting for the next rebuild is not a failure: it succeeded, adoption is pending.
           Object.assign(out, { ok: true, result: 'registered-pending', adopted: false,
-            message: `Registered ${out.effectiveRef}@${out.effectiveSha.slice(0, 7)} on ${input.daemon}; not adopted yet. ${detail} The rebuild emits an overlay-adopted daemon event when it lands (overlay-adoption-overdue if it takes over 15 minutes). Event tracking lasts up to ${OVERLAY_ADOPTION_TTL_MS / 86400000} days and retains the newest ${OVERLAY_ADOPTION_MAX_PENDING} registrations per clone; if tracking expires or is displaced, check the daemon rebuild state. Do not wait or poll for it.${out.adoptionEventTracked ? '' : ' Warning: the pending-adoption record could not be written, so no overlay-adopted event will follow; check the daemon rebuild state instead.'}`,
+            message: `Registered ${out.effectiveRef}@${out.effectiveSha.slice(0, 7)} on ${input.daemon}; not adopted yet. ${waitDetail} ${detail} The rebuild emits an overlay-adopted daemon event when it lands (overlay-adoption-overdue if it takes over 15 minutes). Event tracking lasts up to ${OVERLAY_ADOPTION_TTL_MS / 86400000} days and retains the newest ${OVERLAY_ADOPTION_MAX_PENDING} registrations per clone; if tracking expires or is displaced, check the daemon rebuild state. Do not wait or poll for it.${out.adoptionEventTracked ? '' : ' Warning: the pending-adoption record could not be written, so no overlay-adopted event will follow; check the daemon rebuild state instead.'}`,
             fallback: `${detail}${keptNote()}` });
           return out;
         }
