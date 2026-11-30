@@ -29,7 +29,7 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
   liveFingerprint: liveFingerprintOpt, warn = message => console.warn(message),
 } = {}) {
   const git = (...args) => String(exec('git', ['-C', repo, ...args], {
-    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
+    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
   })).trim();
   let fullSha;
   try { fullSha = git('rev-parse', '--verify', '--end-of-options', `${sha || 'HEAD'}^{commit}`).toLowerCase(); } catch { /* refuse below */ }
@@ -77,6 +77,25 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
   } catch {
     return refuse('canonical-audit-missing', `no canonical codex-audit record for ${fullSha} (audit evidence or settings unreadable)`);
   }
+  // An empty branch is terminal, even if an older exact-head audit passed it.
+  // Status 1 alone means changed; a failed/ambiguous probe must never reach evidence admission.
+  try {
+    fetchMain();
+    const fork = git('merge-base', '--all', '--end-of-options', 'origin/main', fullSha);
+    if (!validSha(fork)) throw new Error('net diff merge base unavailable or ambiguous');
+    let empty = true;
+    try {
+      const output = git('diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--end-of-options', fork, fullSha);
+      if (output) throw new Error('unexpected net diff probe output');
+    } catch (error) {
+      if (error?.status !== 1 || error.code || error.signal || String(error.stdout || '').trim() || String(error.stderr || '').trim()) throw error;
+      empty = false;
+    }
+    if (empty) return { ok: false, reason: 'empty-net-diff', record: null, sha: fullSha,
+      message: `head ${fullSha}, merge-base ${fork}: no net change against origin/main; nothing to open` };
+  } catch (error) {
+    return refuse('canonical-audit-missing', `cannot verify newer WEAKENED audits for ${fullSha}: net diff could not be checked (${String(error?.message || error).slice(0, 120)})`);
+  }
   const ancestor = ancestorOpt || ((base, head) => { git('merge-base', '--is-ancestor', base, head); return true; });
   const covers = base => { try { fetchMain(); return ancestor(base, 'origin/main'); } catch { return false; } };
   const liveFingerprint = liveFingerprintOpt || (evidence => {
@@ -87,7 +106,7 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
       // fullSha was resolved locally above. A new lane ref need not exist on
       // origin until pr-land publishes it after admission.
       const fp = netDiffFingerprint(repo, 'origin/main', fullSha, { exec });
-      if (!fp) throw new Error('empty fingerprint');
+      if (!fp) throw new Error('fingerprint could not be computed (git failed)');
       return fp;
     } catch (e) { throw Object.assign(new Error(`live diff fingerprint unavailable (${String(e?.message || e).slice(0, 120)})`), { fingerprintLookup: true }); }
   });
