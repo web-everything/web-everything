@@ -35,6 +35,25 @@ Unattributable request corruption remains fail closed [A1]; another ref's attrib
 
 ## Test and proof plan
 
+### A4 acceptance-to-test manifest
+
+This is the named test plan for A4's malformed findings and unusable later negative records, including shared-evaluator and prototype-loader caller coverage.
+
+Each row names a repository-qualified file, exact test name and observable assertion. `implemented` means the named assertion exists now; `extend in RS-7369-2` names an existing test whose additional assertions are still owed; `planned in RS-7369-2` names a concrete new test to implement before enforcement. Planned tests are not passing evidence. In particular, the same-base invalid-timestamp refusal remains open as described in A4.
+
+| Obligation | Test file | Exact test name | Observable assertion and fixtures | Status |
+| --- | --- | --- | --- | --- |
+| A4.inventory-findings | we:scripts/lib/__tests__/overlay-audit-evidence.test.mjs | malformed findings shapes refuse | ok:false for a valid pass followed by WEAKENED with findings "WEAKENED", null, {}, 7, [null], [{}], on both the same base and another base. | implemented |
+| A4.inventory-negative | we:scripts/lib/__tests__/overlay-audit-evidence.test.mjs | later unusable negative record refuses a valid older pass | ok:false for [validPass, WEAKENED with at:'bad'] on both the same base and another base; assert the pass alone succeeds. Other-base assertion exists; same-base assertion is owed. | extend in RS-7369-2 |
+| A4.evaluator-findings | we:scripts/operations/__tests__/prototype-load.test.mjs | canonical evaluator refuses malformed findings shapes | ok:false from canonicalAuditEvidence for findings "WEAKENED", null, {}, 7, [null], [{}] in a lone NOT WEAKENED record and in a later WEAKENED record following a valid pass, on the same base and another base. | planned in RS-7369-2 |
+| A4.evaluator-negative | we:scripts/operations/__tests__/prototype-load.test.mjs | canonical evaluator refuses unusable later negative records | ok:false from canonicalAuditEvidence for [validPass, negative] on the same base and another base, where negative has verdict WEAKENED and at:'bad', or verdict NOT WEAKENED and findings ['WEAKENED'] at a later valid time. | planned in RS-7369-2 |
+| A4.loader-findings | we:scripts/operations/__tests__/prototype-load.test.mjs | prototype loader refuses malformed findings from the audit ledger | ok:false, stopReason:'no-canonical-audit', registered:false and no add/adopt call when the configured JSONL ledger contains each evaluator-findings fixture; table-test prototype-loader admission callers/modes with otherwise valid readiness and tests. | planned in RS-7369-2 |
+| A4.loader-negative | we:scripts/operations/__tests__/prototype-load.test.mjs | prototype loader refuses unusable later negatives from the audit ledger | ok:false, stopReason:'no-canonical-audit', registered:false and no add/adopt call for each evaluator-negative fixture read through the configured JSONL ledger; table-test prototype-loader admission callers/modes with otherwise valid readiness and tests. | planned in RS-7369-2 |
+| A4.supersession | we:scripts/operations/__tests__/prototype-load.test.mjs | canonical evaluator preserves legitimate later re-audit supersession | ok:true for a WEAKENED record followed by a strictly later valid NOT WEAKENED record on the same base; ok:false when a different base retains a WEAKENED record. | planned in RS-7369-2 |
+| A4.binding | we:scripts/operations/__tests__/prototype-load.test.mjs | canonical evaluator preserves exact question head and base binding | ok:false for a lone otherwise valid pass with foreign/missing questionHash, mismatched head, base equal to head or an uncovered base; ok:true for the exact valid control. | planned in RS-7369-2 |
+
+The regression `A4 maps every malformed and unusable audit obligation to a named test and assertion` in we:scripts/lib/__tests__/overlay-audit-evidence.test.mjs requires all eight mappings, a test file that exists, an explicit status and an observable verdict assertion. Existing test names must resolve in their stated files. Include this regression in diff-selected verification alongside the named behavioral cases; RS-7369-2 must implement the planned/extended assertions and publish their results before marking A4 complete. This is the A4 portion of A9's prevention gate.
+
 Add the named cases to we:scripts/lib/__tests__/overlay-audit-evidence.test.mjs and we:scripts/__tests__/daemon-overlay-audit-check.test.mjs; add shared-evaluator cases beside existing canonicalAuditEvidence tests, and producer-side standards/boundary fixtures beside their current suites. Run affected tests through the normal queued test command and the diff-selected verify gate. Probe the actual CLI with isolated temporary HOME, two local repositories and no network, demonstrating an unaudited edge, scoped damage, per-clone paths, corrupt settings, symlink invocation and inherited Git overrides. Compare refs and persisted state before/after. Publish actual test/mutation results before RS-7369-2 enforcement is enabled.
 
 ## Non-goals

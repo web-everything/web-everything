@@ -271,6 +271,26 @@ test('waivers require valid exact ref, SHA and findings and cannot substitute fo
   assert.equal(check(waiver).kind, 'waiver');
   assert.equal(check(waiver, [{ ...weak, base: sha }]).ok, false);
 });
+test('A4 maps every malformed and unusable audit obligation to a named test and assertion', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const card = readFileSync(join(root, 'backlog/xrs7490-overlay-audit-inventory-prevention-and-rs-7369-2-conditions.md'), 'utf8');
+  const rows = card.split('\n').filter(line => line.startsWith('| A4.'))
+    .map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
+  assert.deepEqual(rows.map(row => row[0]).sort(), [
+    'A4.binding', 'A4.evaluator-findings', 'A4.evaluator-negative', 'A4.inventory-findings',
+    'A4.inventory-negative', 'A4.loader-findings', 'A4.loader-negative', 'A4.supersession',
+  ], 'A4 must name tests for both consumers, malformed findings, unusable negatives and positive controls');
+  for (const [obligation, file, name, assertion, status] of rows) {
+    assert.match(file, /^we:scripts\/.*\.test\.mjs$/, `${obligation}: repository-qualified test file`);
+    assert.ok(name.length > 20, `${obligation}: concrete test name`);
+    assert.match(assertion, /ok:(false|true)/, `${obligation}: observable verdict assertion`);
+    assert.ok(['implemented', 'extend in RS-7369-2', 'planned in RS-7369-2'].includes(status), `${obligation}: explicit implementation status`);
+    const source = readFileSync(join(root, file.slice(3)), 'utf8');
+    if (status !== 'planned in RS-7369-2')
+      assert.ok(source.includes(`test('${name}'`) || source.includes(`it('${name}'`), `${obligation}: named existing test exists`);
+  }
+});
+
 test('malformed findings shapes refuse', () => {
   const pass = { ...valid, head: sha, base, verdict: 'NOT WEAKENED' };
   const weak = { ...valid, head: sha, base, verdict: 'WEAKENED' };
