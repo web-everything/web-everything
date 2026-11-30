@@ -26,6 +26,33 @@ describe('transitive bundle git proof', () => {
   ])('follows the relative import form %s', source => {
     expect(scan({'entry.test.mjs': source, 'git.mjs': gitModule}).unproven).toBe(true);
   });
+  it.each([
+    "import {'run' as run} from './helper.mjs'; run();",
+    'import {"run" as run} from "./helper.mjs"; run();',
+    "import main, {'run' as run} from './helper.mjs';",
+    "export {'run' as run} from './helper.mjs';",
+    'export {run as "run"} from "./helper.mjs";',
+    "export * as 'run' from './helper.mjs';",
+    "import {'semi;colon' as run} from './helper.mjs';",
+    String.raw`import {'quote\'name' as run} from './helper.mjs';`,
+    'import {"from" as run, "" as empty} from "./helper.mjs";',
+    "export {run as '雪'}\nfrom './helper.mjs';",
+  ])('bundles transitive git behind quoted module names: %s', source => {
+    const result = scan({'entry.test.mjs': source,
+      'helper.mjs': "import {execFileSync} from 'node:child_process'; export function run() { execFileSync('git', ['rev-parse']); }"});
+    expect(result.local).toEqual({local: false});
+    expect(result.unproven).toBe(true);
+    expect(result.reads).toContain('helper.mjs');
+    const pure = scan({'entry.test.mjs': source, 'helper.mjs': 'export function run() {}'});
+    expect(pure.unproven).toBe(false);
+    expect(pure.reads).toContain('helper.mjs');
+    expect(scan({'entry.test.mjs': source}).unproven).toBe(true);
+  });
+  it.each(['', "export {run as 'name'}\n"])(
+    'keeps a semicolon-free side-effect edge before a named import, after %s', prefix => {
+    expect(scan({'entry.test.mjs': prefix + "import './git.mjs'\nimport {run} from './pure.mjs';",
+      'git.mjs': gitModule, 'pure.mjs': 'export function run() {}'}).unproven).toBe(true);
+  });
   it('finds three hops without changing local routing', () => {
     const result = scan({'entry.test.mjs': "import './lint.mjs';", 'lint.mjs': "import './proc.mjs';",
       'proc.mjs': "import './throttle.mjs'; execute('git', []);", 'throttle.mjs': "import 'node:child_process';"});

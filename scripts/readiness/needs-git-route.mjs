@@ -145,7 +145,11 @@ function transitiveGitScan({cwd, readFile, helpers}) {
       direct: sourceNeedsGit(resolved.text, {helpers})};
     modules.set(node.id, node); // visiting set also breaks cycles
     const specifiers = [];
-    for (const match of code.matchAll(/\b(?:import|export)\s+[^;'"`]*?\bfrom\s*(['"])([^'"\n]+)\1|\bimport\s*(['"])([^'"\n]+)\3/g)) {
+    // Module export names may be strings. Consume each whole string (including escaped quotes and
+    // semicolons) so names such as 'from' cannot be mistaken for the from clause or hide its edge.
+    // Match side-effect imports first so a missing semicolon cannot swallow them into a later from clause.
+    // A braced clause must be followed by from immediately; a local export must not consume the next import.
+    for (const match of code.matchAll(/\bimport\s*(['"])([^'"\n]+)\1|\b(?:import|export)\s+[^;'"`{}]*?(?:\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}\s*|(?:'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")\s*)?\bfrom\s*(['"])([^'"\n]+)\3/g)) {
       specifiers.push(match[2] ?? match[4]);
     }
     for (const match of code.matchAll(/\b(?:import|require)\s*\(\s*([^)]*)\)/g)) {

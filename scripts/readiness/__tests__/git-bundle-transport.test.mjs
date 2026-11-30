@@ -266,10 +266,14 @@ describe('R593 bundle ingest on the runner', () => {
 });
 
 describe('R593 client and routing', () => {
-  it('detects a transitive git fixture for the bundle without routing it local', async () => {
+  it.each([
+    "import './lint.mjs';",
+    "import {'run' as run} from './lint.mjs'; run();",
+    'export {"run" as run} from "./lint.mjs";',
+  ])('detects a transitive git fixture for the bundle without routing it local: %s', async entry => {
     const cwd = join(root, 'transitive');
     await fs.mkdir(cwd);
-    const files = {'entry.test.mjs': "import './lint.mjs';", 'lint.mjs': "import './proc.mjs';",
+    const files = {'entry.test.mjs': entry, 'lint.mjs': "import './proc.mjs'; export function run() {}",
       'proc.mjs': "import './throttle.mjs'; execute('git', []);", 'throttle.mjs': "import 'node:child_process';"};
     for (const [file, text] of Object.entries(files)) await fs.writeFile(join(cwd, file), text);
     const options = {cwd, argv: ['npx', 'vitest', 'run', 'entry.test.mjs']};
