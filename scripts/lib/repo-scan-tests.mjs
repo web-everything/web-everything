@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/__tests__/privacy-fulltree-workflow.test.mjs',
+    scope: 'files',
+    why: 'pins complete-tree privacy evidence and checks changed workflows for duplicate check producers using temporary source snapshots',
+    matches: (f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f),
+    inputs: ['scripts/__tests__/privacy-fulltree-workflow.test.mjs', '.github/workflows/privacy-fulltree.yml'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
     scope: 'full',
     why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',
