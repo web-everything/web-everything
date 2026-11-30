@@ -109,7 +109,7 @@ export function decodePrivacyContent(content, { onCompressionError = () => {} } 
 }
 
 // R972: only complete, fixed template tokens are exempt; prefixes can be real identities.
-const PLACEHOLDERS = new Set(['example', 'test', 'demo', 'sample', 'placeholder', 'user',
+const PLACEHOLDERS = new Set(['example', 'test', 'demo', 'sample', 'placeholder', 'user', 'you',
   'username', 'runner', 'name', '<name>', '<user>', '<username>', '${user}', '$HOME', '${HOME}', '~',
   'your-name', 'your_name', 'your-user', 'your_user', 'your-username', 'your_username',
   'your-worker', 'your_worker', 'your-service', 'your_service']);

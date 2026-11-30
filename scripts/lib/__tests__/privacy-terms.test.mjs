@@ -1,7 +1,9 @@
 // R971: regression fixtures intentionally quote private-host patterns.
 // Escape synthetic home-path separators in source to satisfy the host-path ratchet; runtime fixtures stay literal.
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import source from '../../check-standards.mjs?raw';
+import privacyPolicySource from '../../settings/privacy-terms-allowlist.json?raw';
+import daemonFixtureSource from './daemon-jobs-runtime.test.mjs?raw';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { gzipSync, deflateSync, deflateRawSync } from 'node:zlib';
@@ -152,9 +154,9 @@ describe('R971 privacy terms', () => {
     expect(scanText(text)).toEqual(scanText(text));
   });
   it('loads exact daemon fixture lines without exempting new terms or new uses of the same term', () => {
-    const allowlist = loadAllowlist(readFileSync('scripts/settings/privacy-terms-allowlist.json', 'utf8'));
+    const allowlist = loadAllowlist(privacyPolicySource);
     const path = 'scripts/lib/__tests__/daemon-jobs-runtime.test.mjs';
-    const fixture = readFileSync(path, 'utf8');
+    const fixture = daemonFixtureSource;
     expect(scanText(fixture, { path, allowlist }).filter(hit => hit.pattern === 'machine-name')).toEqual([]);
     expect(scanText(`${fixture}\nconst newPrivateHost = 'MacBook';`, { path, allowlist })
       .filter(hit => hit.pattern === 'machine-name')).toHaveLength(1);
@@ -546,6 +548,18 @@ describe('R972 tier-three patterns', () => {
     '"installations": { "example-org": "<account-id>" }'])('allows template or non-private value %s', text => {
     expect(scanText(text)).toEqual([]);
   });
+  it('/Users/you/ is a placeholder home', () => {
+    expect(scanText('/Users/you/x', { path: 'fixture.txt', operatorUsername: '' })).toEqual([]);
+  });
+  it.each([
+    '/Users/YOU',
+    '/Users/youx',
+    '/Users/your',
+  ])('keeps uppercase and extended placeholder tokens as home-path findings: %s/', home => {
+    expect(scanText(`${home}/`, { path: 'fixture.txt', operatorUsername: '' })).toEqual([
+      { pattern: 'home-path', line: 1, match: home },
+    ]);
+  });
   it('uses injected operator identity without committing it, including regex metacharacters', () => {
     expect(scanText('private.operator', { operatorUsername: 'private.operator' })[0].pattern).toBe('operator-username');
     expect(scanText('privateXoperator', { operatorUsername: 'private.operator' })).toEqual([]);
@@ -633,7 +647,6 @@ describe('R972 tier-three patterns', () => {
 });
 
 // Execute the actual standards producer block with injected IO; no full standards subprocess.
-const source = readFileSync('scripts/check-standards.mjs', 'utf8');
 const block = source.slice(source.indexOf('// R971 privacy changed-file check:'), source.indexOf('// End R971 privacy changed-file check.'));
 const localBlock = source.slice(source.indexOf('// R972 privacy findings are mandatory'),
   source.indexOf('mark("Local / per-lane gating'));
