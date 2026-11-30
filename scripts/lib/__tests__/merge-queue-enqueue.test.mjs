@@ -10,6 +10,7 @@ import { refreshStalePr as refreshRealStalePr } from '../merge-queue-hook.mjs';
 import { execFileSyncThrottled } from '../gh-throttle.mjs';
 import { reserve, releaseLockDirIf, readLockEntry } from '../../readiness/file-locks.mjs';
 import { readMergeQueueState } from '../merge-queue-enqueue.mjs';
+import * as enqueueModule from '../merge-queue-enqueue.mjs';
 import { ownerFromGhArgv } from '../github-app-installations.mjs';
 
 vi.mock('../gh-throttle.mjs', async importOriginal => ({
@@ -479,6 +480,200 @@ const execFor = ({ files, liveHead = HEAD, liveBase = 'main', baseTip = '', muta
   return mutation;
 };
 const CWD = '/clone';
+
+// Every command and queue observation belongs to this fixture; no checkout or forge is consulted.
+function jumpFixture(check, { jumpError = 'x', states = [false, false, true], fallbackError = null, liveHead = HEAD } = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'mq-jump-'));
+  const calls = [], order = [];
+  let reads = 0;
+  const exec = (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === 'git') {
+      if (args[0] === 'diff') return 'scripts/fixture.mjs\0';
+      if (['fetch', 'cat-file', 'rev-parse'].includes(args[0])) return '';
+    }
+    if (cmd === 'gh' && args[0] === 'pr') {
+      order.push('pr view');
+      return JSON.stringify({ id: 'PR_7', headRefOid: liveHead, baseRefName: 'main' });
+    }
+    if (cmd === 'gh' && args[1] === 'graphql') {
+      if (args.some(a => a.includes('isInMergeQueue'))) {
+        order.push('membership');
+        const state = states[reads++];
+        if (state instanceof Error) throw state;
+        return JSON.stringify({ data: { repository: { pullRequest: typeof state === 'boolean'
+          ? { isInMergeQueue: state, headRefOid: HEAD } : state } } });
+      }
+      const jump = args.some(a => a.includes('jump:true'));
+      order.push(jump ? 'jump' : 'arrival');
+      const error = jump ? jumpError : fallbackError;
+      if (error instanceof Error) throw error;
+      return JSON.stringify(error ? { errors: [{ type: 'FORBIDDEN', message: error }] }
+        : { data: { enqueuePullRequest: { mergeQueueEntry: { id: 'ENTRY', position: 1, state: 'QUEUED' } } } });
+    }
+    throw new Error(`unexpected fixture command: ${cmd} ${args.join(' ')}`);
+  };
+  try { check({ cwd, exec, calls, order, enqueue: extra => enqueuePr({ repo: 'o/r', num: 7, headSha: HEAD, cwd, exec, jump: true, ...extra }) }); }
+  finally { rmSync(cwd, { recursive: true, force: true }); }
+}
+
+describe('main-fix jump enqueue', () => {
+  it('keeps default argv byte-identical and adds jump only when explicitly true', () => {
+    const normal = ['api', 'graphql', '-f', `query=${ENQUEUE_MUTATION}`, '-f', 'id=PR_7', '-f', `sha=${HEAD}`];
+    expect(buildEnqueueArgs({ nodeId: 'PR_7', headSha: HEAD })).toEqual(normal);
+    expect(buildEnqueueArgs({ nodeId: 'PR_7', headSha: HEAD, jump: 'true' })).toEqual(normal);
+    const jumped = buildEnqueueArgs({ nodeId: 'PR_7', headSha: HEAD, jump: true });
+    expect(jumped).toEqual(['api', 'graphql', '-f', `query=${enqueueModule.ENQUEUE_JUMP_MUTATION}`, '-f', 'id=PR_7', '-f', `sha=${HEAD}`]);
+    expect(jumped[3]).toContain('expectedHeadOid:$sha,jump:true');
+  });
+
+  it.each([
+    [{}, {}, {}, 'off', 'standard'],
+    [{}, {}, { mergeQueue: { mainFixJump: 'on' } }, 'on', 'platform'],
+    [{}, { mergeQueue: { mainFixJump: 'off' } }, { mergeQueue: { mainFixJump: 'on' } }, 'off', 'settings'],
+    [{ WE_MERGE_QUEUE_MAIN_FIX_JUMP: 'on' }, { mergeQueue: { mainFixJump: 'off' } }, {}, 'on', 'env'],
+  ])('resolves mainFixJump from the first valid layer: %j', (env, settings, platform, value, source) => {
+    expect(enqueueModule.resolveMainFixJump({ env, settings, platform })).toEqual({ value, source, invalid: [] });
+  });
+
+  it('reports invalid mainFixJump values and defaults closed after invalid layers', () => {
+    const result = enqueueModule.resolveMainFixJump({ env: { WE_MERGE_QUEUE_MAIN_FIX_JUMP: 'yes' },
+      settings: { mergeQueue: { mainFixJump: true } }, platform: { mergeQueue: { mainFixJump: 'bad' } } });
+    expect(result).toMatchObject({ value: 'off', source: 'standard' });
+    expect(result.invalid).toHaveLength(3);
+    expect(enqueueModule.resolveMainFixJump({ env: { WE_MERGE_QUEUE_MAIN_FIX_JUMP: 'invalid' },
+      settings: { mergeQueue: { mainFixJump: 'on' } }, platform: {} })).toMatchObject({ value: 'on', source: 'settings', invalid: [expect.stringContaining('expected on|off')] });
+  });
+
+  it('a normal enqueue sends exactly one unchanged mutation', () => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue({ jump: false })).toEqual({ ok: true, entry: { id: 'ENTRY', position: 1, state: 'QUEUED' } });
+      expect(order).toEqual(['pr view', 'membership', 'arrival', 'membership']);
+    }, { states: [false, true] });
+  });
+
+  it('confirms a successful jump and does not jump an already queued head again', () => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue()).toMatchObject({ ok: true, entry: { position: 1 }, jump: { requested: true, applied: true } });
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership']);
+    }, { jumpError: null, states: [false, true] });
+    jumpFixture(({ enqueue, order }) => {
+      const admission = vi.fn();
+      expect(enqueue({ sameHeadAdmission: admission })).toEqual({ ok: true, already: true });
+      expect(admission).not.toHaveBeenCalled();
+      expect(order).toEqual(['pr view', 'membership']);
+    }, { states: [true] });
+  });
+
+  it('a moved live head is held before either mutation', () => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue()).toMatchObject({ ok: false, held: true, reason: 'head-moved' });
+      expect(order).toEqual(['pr view']);
+    }, { liveHead: 'c'.repeat(40) });
+  });
+
+  it('a held first admission sends neither mutation even when jump is requested', () => {
+    jumpFixture(({ enqueue, order }) => {
+      const sameHeadAdmission = vi.fn(() => ({ hold: true, cause: 'head-failed', line: 'failed timeline' }));
+      expect(enqueue({ sameHeadAdmission })).toEqual({ ok: false, held: true, reason: 'mq-same-head-failed', cause: 'head-failed', error: 'failed timeline' });
+      expect(sameHeadAdmission).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['pr view', 'membership']);
+    });
+  });
+
+  it.each([new Error('initial read timeout'), {}, { isInMergeQueue: false }])('unknown initial queue evidence cannot request a jump: %j', state => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue()).toMatchObject({ ok: false });
+      expect(order).toEqual(['pr view', 'membership']);
+    }, { states: [state] });
+  });
+
+  it('an unconfirmed jump does not trigger another mutation', () => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue()).toMatchObject({ ok: false, unconfirmed: true });
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership']);
+    }, { jumpError: null, states: [false, false] });
+  });
+
+  it('an unconfirmed arrival-order fallback stays failed', () => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue({ sameHeadAdmission: () => ({ hold: false }) })).toMatchObject({ ok: false, unconfirmed: true,
+        jump: { requested: true, applied: false, error: 'x' } });
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'arrival', 'membership']);
+    }, { states: [false, false, false] });
+  });
+
+  it.each([
+    ["Required workflows 'CI' is not satisfied", { reason: REQUIRED_WORKFLOWS_UNSATISFIED, type: 'FORBIDDEN' }],
+    ['Required workflows \'Merge gate\' failed. Required status check "merge-gate" is expected', { reason: REQUIRED_WORKFLOWS_UNSATISFIED, gateExpected: true }],
+  ])('a jump gate refusal never falls back: %s', (message, shape) => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue()).toEqual({ ok: false, error: message, ...shape });
+      expect(order).toEqual(['pr view', 'membership', 'jump']);
+    }, { jumpError: message });
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue()).toEqual({ ok: false, error: message, reason: REQUIRED_WORKFLOWS_UNSATISFIED,
+        ...(shape.gateExpected ? { gateExpected: true } : {}) });
+      expect(order).toEqual(['pr view', 'membership', 'jump']);
+    }, { jumpError: new Error(message) });
+  });
+
+  it.each([
+    ['queued', true, { ok: true, already: true, jump: { requested: true, applied: 'unknown' } }],
+    ['unreadable', new Error('offline'), { ok: false, error: 'jump outcome unknown: merge queue state unreadable' }],
+    ['malformed', {}, { ok: false, error: 'jump outcome unknown: merge queue state unreadable' }],
+    ['different head', { isInMergeQueue: true, headRefOid: 'c'.repeat(40) }, { ok: false, held: true, reason: 'head-moved' }],
+    ['missing head', { isInMergeQueue: false }, { ok: false, held: true, reason: 'head-moved' }],
+  ])('a thrown jump with %s recovery evidence sends no second mutation', (_name, state, expected) => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue({ sameHeadAdmission: () => ({ hold: false }) })).toMatchObject(expected);
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership']);
+    }, { jumpError: new Error('request timed out'), states: [false, state] });
+  });
+
+  it.each([['holds', () => ({ hold: true, cause: 'head-failed', line: 'removed concurrently' })],
+    ['throws', () => { throw new Error('timeline unreadable'); }], ['ambiguous', () => ({})]])(
+    'a refused jump whose fresh admission %s cannot fall back', (_name, fresh) => {
+      jumpFixture(({ enqueue, order }) => {
+        const sameHeadAdmission = vi.fn().mockReturnValueOnce({ hold: false }).mockImplementationOnce(fresh);
+        expect(enqueue({ sameHeadAdmission })).toMatchObject({ ok: false, held: true, reason: 'mq-same-head-failed' });
+        expect(sameHeadAdmission).toHaveBeenCalledTimes(2);
+        expect(order).toEqual(['pr view', 'membership', 'jump', 'membership']);
+      });
+    });
+
+  it('refuses fallback without a fresh admission callback', () => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue()).toMatchObject({ ok: false, held: true, reason: 'mq-same-head-failed' });
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership']);
+    });
+  });
+
+  it.each(['fallback denied', 'already in the merge queue', new Error('fallback timeout')])('preserves a failed fallback: %s', fallbackError => {
+    jumpFixture(({ enqueue, order }) => {
+      expect(enqueue({ sameHeadAdmission: () => ({ hold: false }) })).toEqual({ ok: false, error: String(fallbackError.message ?? fallbackError),
+        jump: { requested: true, applied: false, error: 'x' } });
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'arrival']);
+    }, { fallbackError });
+  });
+
+  it('bounds a refused jump error to its first line and 300 characters', () => {
+    jumpFixture(({ enqueue }) => {
+      expect(enqueue({ sameHeadAdmission: () => ({ hold: false }) }).jump.error).toBe('x'.repeat(300));
+    }, { jumpError: `${'x'.repeat(500)}\nsecond line` });
+  });
+
+  it('a refused jump re-reads the queue, re-admits, then enqueues once in arrival order', () => {
+    jumpFixture(({ enqueue, order, calls }) => {
+      const sameHeadAdmission = vi.fn(() => ({ hold: false }));
+      expect(enqueue({ sameHeadAdmission })).toMatchObject({ ok: true, entry: { id: expect.any(String) },
+        jump: { requested: true, applied: false, error: expect.stringContaining('x') } });
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'arrival', 'membership']);
+      expect(sameHeadAdmission).toHaveBeenCalledTimes(2);
+      expect(calls.filter(([, args]) => args.includes(`query=${ENQUEUE_MUTATION}`))).toHaveLength(1);
+    });
+  });
+});
 
 describe('merge queue enqueue', () => {
   it.each([

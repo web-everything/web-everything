@@ -2,6 +2,11 @@ import { readQueuePlannerBlock } from '../red-team-queue-state.mjs';
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import * as settingsReaders from '../settings-files.mjs';
+import * as policyReaders from '../policy-cascade.mjs';
+import * as checkReaders from '../red-team-check-run.mjs';
+import * as gateReaders from '../red-team-gate.mjs';
+import * as enqueueReaders from '../merge-queue-enqueue.mjs';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,7 +16,7 @@ import {
   readQueueState, FOLLOW_UP_MAX_ATTEMPTS, readMergeDeliveryToolSettings, MERGE_DELIVERY_SETTINGS_FILE_ENV,
 } from '../drain-merge-strategy.mjs';
 import { resolveMergeDeliveryPolicy } from '../merge-delivery-policy.mjs';
-import { rulesetSuggestion } from '../merge-queue-enqueue.mjs';
+import { rulesetSuggestion, buildEnqueueArgs } from '../merge-queue-enqueue.mjs';
 // Load the renderer during collection: its cold import graph must not consume a gate assertion's timeout.
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { publishAttention } from '../../operations/needs-you-feed.mjs';
@@ -40,12 +45,13 @@ const DRAIN = 'drain-bot';
 const policyClear = (pr, head = HEAD) => ({ author: { login: 'web-everything' },
   body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff.` });
 
-function harness({ changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = false, initial = null, ghView = {} , enqueueFails = false, onView = {}, viewThrows = [], selfLogin = DRAIN, withLock, mutation, inQueue, liveComments, postConflictFinding = () => {}, now, labels = ['ready-to-merge'], queued = false, queueFacts, env = process.env, evidence = { loopPayload: labels.includes('review:accepted') ? { verdict: { verdict: 'accept' } } : null, inFlight: false, recorded: false, scheduled: labels.includes('review:accepted') && !['off', 'false', '0'].includes(env.WE_REVIEW_RED_TEAM) && !['off', 'false', '0'].includes(env.WE_REVIEW_EXTRA_SEATS) }, requestRedTeam = null, defaultRequest = false, baseTip = () => BASE_TIP, publishNeedsYou, redTeamDeadline, labelProvider, strategyExtra = {} } = {}) {
+function harness({ stateUnreadable = false, perPr = null, statePath = '/x/state.json', changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = false, initial = null, ghView = {} , enqueueFails = false, onView = {}, viewThrows = [], selfLogin = DRAIN, withLock, mutation, inQueue, liveComments, postConflictFinding = () => {}, now, labels = ['ready-to-merge'], queued = false, queueFacts, env = process.env, evidence = { loopPayload: labels.includes('review:accepted') ? { verdict: { verdict: 'accept' } } : null, inFlight: false, recorded: false, scheduled: labels.includes('review:accepted') && !['off', 'false', '0'].includes(env.WE_REVIEW_RED_TEAM) && !['off', 'false', '0'].includes(env.WE_REVIEW_EXTRA_SEATS) }, requestRedTeam = null, defaultRequest = false, baseTip = () => BASE_TIP, publishNeedsYou, redTeamDeadline, labelProvider, strategyExtra = {} } = {}) {
   const calls = [];
   const readLive = onView.readLive;
   const logs = [];
   let stored = initial;
   let mutated = false;
+  const mutatedNodes = new Set();
   let removed = false;
   const exec = (cmd, args, opts) => {
     calls.push([cmd, ...args]);
@@ -77,7 +83,7 @@ function harness({ changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = f
     if (cmd === 'git' && args[0] === 'rev-parse') return `${baseTip()}\n`; // the base tip the pinned diff used
     if (cmd === 'git' && args[0] === 'ls-remote') return `${baseTip()}\t${args.at(-1)}\n`; // the live base tip
     if (cmd === 'git') return args[0] === 'diff' ? `${changedFiles.join('\0')}\0` : ''; // the pinned change list of the judged head
-    if (args[0] === 'pr' && args[1] === 'view' && args.includes('id,headRefOid,baseRefName')) return JSON.stringify({ id: 'PR_NODE', headRefOid: HEAD, baseRefName: 'main', labels: ['ready-to-merge'] });
+    if (args[0] === 'pr' && args[1] === 'view' && args.includes('id,headRefOid,baseRefName')) return JSON.stringify({ id: perPr ? `PR_${args[2]}` : 'PR_NODE', headRefOid: perPr?.[args[2]] ?? HEAD, baseRefName: 'main', labels: ['ready-to-merge'] });
     if (args[0] === 'pr' && args[1] === 'view' && viewThrows.includes(Number(args[2]))) throw new Error('gh: HTTP 502');
     if (args[0] === 'pr' && args[1] === 'view' && args.includes('headRefOid,labels,reviews') && readLive) return JSON.stringify(readLive());
     if (args[0] === 'pr' && args[1] === 'view') { onView[args[2]]?.(); return JSON.stringify(ghView[args[2]] ?? { state: 'OPEN', headRefOid: HEAD, labels, id: 'PR_NODE' }); }
@@ -85,23 +91,30 @@ function harness({ changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = f
       if (args.some(a => a.includes('mergeQueue(branch:'))) return JSON.stringify((typeof queueFacts === 'function' ? queueFacts(args) : queueFacts) ?? { data: { repository: { mergeQueue: { entries: {
         nodes: !removed && queued ? [{ pullRequest: { id: 'PR_NODE', number: 5283 } }] : [], pageInfo: { hasNextPage: false },
       } } } } });
+      if (perPr && args.some(a => a.includes('isInMergeQueue'))) {
+        const num = args.find(a => a.startsWith('pr=')).slice(3);
+        return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: mutatedNodes.has(`PR_${num}`), headRefOid: perPr[num] } } } });
+      }
       if (args.some(a => a.includes('isInMergeQueue'))) return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: !removed && (queued || mutated) && (inQueue ?? true), headRefOid: HEAD } } } });
       if (args.some(a => a.includes('dequeuePullRequest'))) { removed = true; return JSON.stringify({ data: { dequeuePullRequest: { clientMutationId: null } } }); }
-      const response = mutation ?? (enqueueFails
+      const response = (typeof mutation === 'function' ? mutation(args) : mutation) ?? (enqueueFails
         ? { errors: [{ message: 'Pull request is not mergeable' }] }
         : { data: { enqueuePullRequest: { mergeQueueEntry: { id: 'E', position: 1, state: 'QUEUED' } } } });
       // A refused mutation must not make the recovery attempt observe a queued PR.
-      if (!response.errors?.length && response.data?.enqueuePullRequest?.mergeQueueEntry?.id) mutated = true;
+      if (!response.errors?.length && response.data?.enqueuePullRequest?.mergeQueueEntry?.id) {
+        mutated = true;
+        if (perPr) mutatedNodes.add(args.find(a => a.startsWith('id=')).slice(3));
+      }
       return JSON.stringify(response);
     }
     throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
   };
-  const readFile = () => { if (stored == null) { const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e; } return JSON.stringify(stored); };
+  const readFile = () => { if (stateUnreadable) throw new Error('fixture state unreadable'); if (stored == null) { const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e; } return JSON.stringify(stored); };
   const writeState = (_p, s) => { stored = JSON.parse(JSON.stringify(s)); };
   const s = createDrainMergeStrategy({
     ...strategyExtra,
     writeFile: strategyExtra.writeFile ?? vi.fn(),
-    dryRun, env, labelProvider, readRedTeamEvidence: strategyExtra.readRedTeamEvidence ?? (() => { if (evidence.readError) throw new Error('evidence unreadable'); return evidence; }), requestRedTeam: defaultRequest ? undefined : requestRedTeam, publishNeedsYou, redTeamDeadline, isLocalRepo: (r) => r == null || r === LOCAL, localSlug: LOCAL, exec, statePath: '/x/state.json',
+    dryRun, env, labelProvider, readRedTeamEvidence: strategyExtra.readRedTeamEvidence ?? (() => { if (evidence.readError) throw new Error('evidence unreadable'); return evidence; }), requestRedTeam: defaultRequest ? undefined : requestRedTeam, publishNeedsYou, redTeamDeadline, isLocalRepo: (r) => r == null || r === LOCAL, localSlug: LOCAL, exec, statePath,
     cancelObsoleteRuns: () => {}, batching: { gate: () => ({ admit: true }), observe: () => ({}) },
     postConflictFinding, ...(now ? { now } : {}), resolved: policyOf(strategy), log: { write: (l) => logs.push(l) }, readFile, writeState, ...(withLock ? { withLock } : {}),
   });
@@ -109,6 +122,110 @@ function harness({ changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = f
   const peerEnqueue = (entry) => { const cur = stored ? JSON.parse(JSON.stringify(stored)) : { pending: [], followedUp: [] }; cur.pending.push(entry); stored = cur; };
   return { s, calls, logs, state: () => stored, peerEnqueue, setState: (v) => { stored = v; } };
 }
+
+// Main-fix tests own their filesystem, time, candidate identities, policy inputs and all command IO.
+function mainFixFixture(check, extra = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'mq-main-fix-'));
+  const OTHER = 'd'.repeat(40);
+  const env = { WE_MERGE_QUEUE_MAIN_FIX_JUMP: 'on', WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json'),
+    WE_MERGE_QUEUE_SETTINGS_FILE: join(root, 'queue.json'), WE_DRAIN_CARD_GROUP_STATE: join(root, 'absent-groups.json'),
+    WE_COORDINATION_ROOT: root, WE_RED_TEAM_GATE_SOURCE: 'drain-scan' };
+  writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+  writeFileSync(env.WE_MERGE_QUEUE_SETTINGS_FILE, '{}');
+  const resolveJump = enqueueReaders.resolveMainFixJump;
+  const readProbes = gateReaders.readRedTeamProbes;
+  const ports = [
+    vi.spyOn(enqueueReaders, 'resolveMainFixJump').mockImplementation(options => resolveJump({ ...options, settings: {}, platform: {} })),
+    vi.spyOn(gateReaders, 'readRedTeamProbes').mockImplementation(options => readProbes({ ...options, path: env.WE_MERGE_QUEUE_SETTINGS_FILE })),
+    vi.spyOn(settingsReaders, 'readSettings').mockReturnValue({ drain: { reads: { source: 'git' } } }),
+    vi.spyOn(settingsReaders, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [] }),
+    vi.spyOn(policyReaders, 'platformPreference').mockReturnValue({}),
+    vi.spyOn(checkReaders, 'readRedTeamGateSource').mockReturnValue({ value: { source: 'drain-scan' } }),
+  ];
+  try {
+    const h = harness({ strategy: 'github-merge-queue', perPr: { 99: HEAD, 98: OTHER }, statePath: join(root, 'follow-ups.json'),
+      ghView: { 99: { state: 'OPEN', headRefOid: HEAD, labels: ['ready-to-merge'] },
+        98: { state: 'OPEN', headRefOid: OTHER, labels: ['ready-to-merge'] } },
+      now: () => 1000, redTeamDeadline: { value: { deadlineAction: 'requeue-then-hold' } }, ...extra, env: { ...env, ...extra.env },
+      strategyExtra: { cwd: root, primary: null, readGrantScope: () => null,
+        isMainFix: c => c.num === 99 && c.repo == null, ...extra.strategyExtra } });
+    check(h, OTHER);
+  } finally { ports.forEach(port => port.mockRestore()); rmSync(root, { recursive: true, force: true }); }
+}
+
+const enqueueMutations = h => h.calls.filter(call => call.some(arg => String(arg).includes('enqueuePullRequest')));
+
+describe('live main-fix jump eligibility', () => {
+  it.each([
+    ['setting off', { hasManifest: false }, { env: { WE_MERGE_QUEUE_MAIN_FIX_JUMP: 'off' } }],
+    ['throwing signal', { hasManifest: false }, { strategyExtra: { isMainFix: () => { throw new Error('unreadable signal'); } } }],
+    ['couple carrier', { hasManifest: true, crossRepo: true }, {}],
+    ['implementation half', { hasManifest: false, coupleCarrier: { num: 5 } }, {}],
+    ['unknown couple status', {}, {}],
+    ['malformed couple status', { hasManifest: 'false' }, {}],
+    ['non-boolean signal', { hasManifest: false }, { strategyExtra: { isMainFix: () => 'true' } }],
+  ])('%s never jumps and uses the exact ordinary mutation', (_name, candidate, extra) => {
+    mainFixFixture(h => {
+      expect(h.s.enqueue({ num: 99, ...candidate }, HEAD)).toMatchObject({ enqueued: true });
+      expect(enqueueMutations(h)).toEqual([['gh', ...buildEnqueueArgs({ nodeId: 'PR_99', headSha: HEAD })]]);
+    }, extra);
+  });
+
+  it('unreadable follow-up state refuses a published main fix before any mutation', () => {
+    mainFixFixture(h => {
+      expect(() => h.s.enqueue({ num: 99, hasManifest: false }, HEAD)).toThrow(/unreadable/);
+      expect(enqueueMutations(h)).toEqual([]);
+    }, { stateUnreadable: true, strategyExtra: { isMainFix: () => true } });
+  });
+
+  it('logs mainFixJump value and provenance once per pass and a confirmed jump position', () => {
+    mainFixFixture((h, other) => {
+      expect(h.s.enqueue({ num: 99, hasManifest: false }, HEAD)).toMatchObject({ enqueued: true });
+      expect(h.s.enqueue({ num: 98, hasManifest: false }, other)).toMatchObject({ enqueued: true });
+      expect(h.logs.filter(line => line.includes('mainFixJump='))).toEqual([expect.stringContaining('mainFixJump=on (env)')]);
+      expect(h.logs.join('')).toContain('merge-queue: #99 main-fix jumped to position 1');
+    });
+  });
+
+  it('logs invalid jump settings and their effective fallback provenance', () => {
+    mainFixFixture(h => {
+      expect(h.logs.join('')).toContain('mainFixJump=off (standard)');
+      expect(h.logs.join('')).toContain('expected on|off');
+    }, { env: { WE_MERGE_QUEUE_MAIN_FIX_JUMP: 'invalid' } });
+  });
+
+  it.each([false, true])('logs arrival order only after confirmed fallback (fallback fails=%s)', fails => {
+    mainFixFixture(h => {
+      const enqueue = () => h.s.enqueue({ num: 99, hasManifest: false }, HEAD, { sameHeadAdmission: () => ({ hold: false }) });
+      if (fails) expect(enqueue).toThrow(/fallback denied/);
+      else expect(enqueue()).toMatchObject({ enqueued: true });
+      expect(enqueueMutations(h)).toHaveLength(2);
+      expect(h.logs.join('')).toContain(fails
+        ? 'main-fix jump refused (permission denied); fallback enqueue failed (fallback denied)'
+        : 'main-fix jump refused (permission denied) — enqueued in arrival order');
+      if (fails) expect(h.logs.join('')).not.toContain('enqueued in arrival order');
+    }, { mutation: args => args.some(arg => arg.includes('jump:true'))
+      ? { errors: [{ message: 'permission denied' }] }
+      : fails ? { errors: [{ message: 'fallback denied' }] }
+        : { data: { enqueuePullRequest: { mergeQueueEntry: { id: 'E', position: 2, state: 'QUEUED' } } } } });
+  });
+
+  it('a live main fix is enqueued with jump:true; a normal PR in the same pass is not', () => {
+    mainFixFixture((h, other) => {
+      const result = h.s.enqueue({ num: 99, hasManifest: false }, HEAD);
+      expect(result, JSON.stringify({ result, logs: h.logs })).toMatchObject({ enqueued: true });
+      expect(h.s.enqueue({ num: 98, hasManifest: false, headRef: 'lane/main-fix-lookalike' }, other)).toMatchObject({ enqueued: true });
+      const mutations = enqueueMutations(h);
+      expect(mutations).toHaveLength(2);
+      const fix = mutations.filter(call => call.includes('id=PR_99'));
+      expect(fix).toHaveLength(1);
+      expect(fix[0].join(' ')).toContain('jump:true');
+      expect(fix[0]).toContain(`sha=${HEAD}`);
+      expect(mutations.filter(call => call.includes('id=PR_98'))).toEqual([
+        ['gh', ...buildEnqueueArgs({ nodeId: 'PR_98', headSha: other })] ]);
+    });
+  });
+});
 
 const MERGED = { state: 'MERGED', mergedAt: '2026-10-09T22:00:00Z', mergeCommit: { oid: 'c'.repeat(40) } };
 const stampedBy = (login) => [{ author: { login }, body: buildClearanceComment(HEAD) }];
