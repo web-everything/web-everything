@@ -1,5 +1,6 @@
 /** Durable batch publication and resumable sealing under the admission lock (#4703). */
 import { execFileSync, spawn as spawnChild } from 'node:child_process';
+import { labelRemovalArgs } from '../lib/operator-hold-label-write.mjs';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -247,7 +248,7 @@ export async function publishBatch(input, opts = {}) {
         if (marker?.sha !== state.headSha || marker.status !== 'green') throw new Error('verify receipt missing or mismatched');
         state.verificationMarker = marker;
       } else if (step === 'remove-hold') {
-        await gh(['pr', 'edit', String(state.pr), '--repo', repo, '--remove-label', HOLD_LABEL]);
+        await gh(['pr', 'edit', String(state.pr), '--repo', repo, ...labelRemovalArgs([HOLD_LABEL])]);
       } else if (step === 'ready') {
         // Query makes retry after a remote success/local crash safe: ready is not idempotent on GitHub.
         const view = JSON.parse(await gh(['pr', 'view', String(state.pr), '--repo', repo, '--json', 'isDraft']));

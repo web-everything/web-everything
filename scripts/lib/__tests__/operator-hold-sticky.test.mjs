@@ -3,6 +3,69 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { hasUnclearedReviewLabel } from '../review-escalation.mjs';
 import { runReviewLabelCli, buildVerdictComment } from '../../review-set-label.mjs';
+import { createGhProvider } from '../review-label-provider.mjs';
+import { scanLabelRemovalBuilders } from '../operator-hold-label-write-guard.mjs';
+import { labelRemovalArgs, assertSafeLabelWrite } from '../operator-hold-label-write.mjs';
+import { runGhSync, runGhCliPassthrough, execFileSyncThrottled } from '../gh-throttle.mjs';
+
+it('refuses computed and prefix-selected operator hold removals before provider IO', () => {
+  const exec = vi.fn();
+  const provider = createGhProvider({ exec });
+  const live = ['review:pending', ['hold', 'operator'].join(':')];
+  for (const remove of [live.filter(label => label.startsWith('hold' + ':')), live,
+    ['review:pending,hold:operator'], ['HOLD:OPERATOR']]) {
+    expect(() => provider.setLabels('fixture/project', 7, { remove })).toThrow(/operator hold/i);
+  }
+  expect(exec).not.toHaveBeenCalled();
+});
+
+describe('operator hold label write boundary', () => {
+  it.each([
+    ['--remove-label', ['hold', 'operator'].join(':')],
+    ['--remove-label=hold:operator'],
+    ['--remove-label', 'review:pending', '--remove-label', 'hold:operator'],
+    ['--remove-label', 'review:pending,"HOLD:OPERATOR"'],
+    ['--remove-label', '"review:pending,hold:operator"'],
+    [['--remove', 'label'].join('-'), ['hold', 'operator'].join(':')],
+    ['--remove-label'],
+  ])('refuses resolved argv %j before any transport or retry', (...removal) => {
+    const args = ['pr', 'edit', '7', ...removal], exec = vi.fn(), spawn = vi.fn();
+    expect(() => runGhSync(args, { throttle: { exec } })).toThrow(/operator hold/i);
+    expect(() => execFileSyncThrottled('gh', args, { throttle: { exec } })).toThrow(/operator hold/i);
+    expect(() => runGhCliPassthrough(args, { spawn })).toThrow(/operator hold/i);
+    expect(exec).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+  it('preserves other removals and additions through the real provider', () => {
+    const exec = vi.fn();
+    createGhProvider({ exec }).setLabels('fixture/project', 7, {
+      add: 'hold:operator', remove: ['ready-to-merge', 'review:pending'],
+    });
+    expect(exec.mock.calls[0][0]).toEqual(['pr', 'edit', '7', '--repo', 'fixture/project',
+      '--add-label', 'hold:operator', '--remove-label', 'ready-to-merge', '--remove-label', 'review:pending']);
+    expect(labelRemovalArgs([])).toEqual([]);
+    expect(() => assertSafeLabelWrite(['pr', 'view', '7', '--json', 'labels'])).not.toThrow();
+  });
+  it('fails closed on unreadable removal lists', () => {
+    for (const value of [null, undefined, {}, 'hold:operator', [null], [7]]) {
+      expect(() => labelRemovalArgs(value)).toThrow(/readable label removal list/);
+    }
+  });
+  it.each([
+    ['api', '-X', 'DELETE', 'repos/o/r/issues/7/labels/hold%3Aoperator'],
+    ['api', '--method=PUT', 'repos/o/r/issues/7/labels'],
+    ['api', '-XPATCH', 'repos/o/r/issues/7/labels'],
+    ['api', '--method=GET', '-iXDELETE', 'repos/o/r/issues/7/labels/hold%3Aoperator'],
+    ['api', '-XPATCH', 'repos/o/r/issues/7', '-flabels[]=review:accepted'],
+    ['api', 'graphql', '-f', 'query=mutation { removeLabelsFromLabelable(input: {labelIds:["opaque"]}) { clientMutationId } }'],
+    ['api', 'graphql', '-F', 'query=@payload.graphql'],
+    ['api', 'graphql', '--input=-'],
+    ['label', 'delete', 'HOLD:OPERATOR', '--yes'],
+    ['label', 'delete', '--repo', 'o/r', 'HOLD:OPERATOR', '--yes'],
+  ])('refuses alternate deletion API %j', (...args) => {
+    expect(() => assertSafeLabelWrite(args)).toThrow(/operator hold/i);
+  });
+});
 
 it('accepting an operator-held PR preserves the hold', () => {
   const head = 'a'.repeat(40), comments = [], output = [];
@@ -144,15 +207,47 @@ function scan(root, env = {}) {
   });
   return scopedScanFiles([...walk('scripts'), ...walk('.github'), ...walk('skills-src')], env).flatMap(file => {
     const body = readFileSync(join(root, file), 'utf8');
+    const builderViolations = scanLabelRemovalBuilders([{ file, content: body }]).map(finding => finding.message);
+    if (['scripts/lib/operator-hold-label-write.mjs', 'scripts/lib/operator-hold-label-write-guard.mjs'].includes(file)) return builderViolations;
     const violations = body.split('\n').flatMap((line, i) => {
       if (!/hold:operator|OPERATOR_HOLD_LABEL/.test(line)) return [];
       return !allowed.has(file) || removal.test(line)
         ? [`${file}:${i + 1}: unauthorized operator hold reference/removal`] : [];
     });
-    return violations.length || !allowed.has(file) ? violations : aliasedHoldRemovals(file, body);
+    if (violations.length) return violations;
+    const aliased = allowed.has(file) ? aliasedHoldRemovals(file, body) : [];
+    return aliased.length ? aliased : builderViolations;
   });
 }
 describe('operator hold no-remover guard', () => {
+  it('rejects computed and prefix-filtered removal builders without needing a hold literal', () => {
+    for (const body of [
+      "const label = ['hold', 'operator'].join(':'); gh(['pr', 'edit', '7', '--remove-label', label]);",
+      "export function cleanup(labels) { for (const label of labels.filter(l => l.startsWith('hold' + ':'))) gh(['pr', 'edit', '7', '--remove-label', label]); }",
+    ]) expect(scan(tree({ 'scripts/lib/drain-merge-strategy.mjs': body }))).not.toEqual([]);
+  });
+  it('uses the standards rule for every removal sink, even beside a valid import', () => {
+    for (const content of [
+      "gh(['pr', 'edit', '7', '--remove-label=' + name]);",
+      'gh([`--remove-label=${name}`]);',
+      "gh(['--remove-\\u006cabel', name]);",
+      'provider.removeLabels(selected);',
+      "provider['removeLabels'](selected);",
+      'removeLabels(selected);',
+      "const query = 'mutation { removeLabelsFromLabelable(input: $input) { clientMutationId } }';",
+      "import { labelRemovalArgs } from './operator-hold-label-write.mjs'; gh(['--remove-label', name]);",
+    ]) expect(scanLabelRemovalBuilders([{ file: 'scripts/cleanup.mjs', content }])).not.toEqual([]);
+    expect(scanLabelRemovalBuilders([{ file: 'scripts/cleanup.mjs', content:
+      "import { labelRemovalArgs } from './lib/operator-hold-label-write.mjs'; gh(['pr', 'edit', '7', ...labelRemovalArgs(selected)]);" }])).toEqual([]);
+  });
+  it('requires non-JavaScript removals to invoke the checked transport CLI', () => {
+    const call = 'subprocess.run(["node", "scripts/lib/gh-throttle.mjs", "pr", "edit", str(pr), "--remove-label", label])';
+    expect(scanLabelRemovalBuilders([{ file: 'scripts/cleanup.py', content: call }])).toEqual([]);
+    for (const file of ['scripts/cleanup.py', 'scripts/cleanup.sh', '.github/workflows/cleanup.yml']) {
+      expect(scanLabelRemovalBuilders([{ file, content: 'gh pr edit 7 --remove-label "$label"' }])).not.toEqual([]);
+    }
+    expect(scanLabelRemovalBuilders([{ file: 'scripts/cleanup.py', content: `${call}\nsubprocess.run(["gh", "pr", "edit", "7", "--remove-label", label])` }])).toHaveLength(1);
+  });
   it.each([
     ['scripts/bad.mjs', "gh(['--remove-label', 'hold:operator'])"],
     ['scripts/bad.js', "gh(['--remove-label', OPERATOR_HOLD_LABEL])"],

@@ -47,10 +47,11 @@ export const REPO_SCAN_TESTS = Object.freeze([
   {
     test: 'scripts/lib/__tests__/operator-hold-sticky.test.mjs',
     scope: 'files',
-    why: 'operator hold references are confined to five approved runtime files; scan an injected source snapshot',
+    why: 'operator hold readers and guarded removal builders; scan an injected source snapshot',
     matches: f => /^(scripts|\.github|skills-src)\//.test(f) && /\.(mjs|js|cjs|sh|py|ya?ml)$/.test(f)
       && !skipped(f) && !f.startsWith('scripts/conveyor/soak/breaks/') && !/\.(test|spec)\./.test(f),
-    inputs: ['scripts/lib/__tests__/operator-hold-sticky.test.mjs', 'scripts/lib/repo-scan-tests.mjs'],
+    inputs: ['scripts/lib/__tests__/operator-hold-sticky.test.mjs', 'scripts/lib/repo-scan-tests.mjs',
+      'scripts/lib/operator-hold-label-write-guard.mjs', 'scripts/lib/operator-hold-label-write.mjs'],
   },
   {
     test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',

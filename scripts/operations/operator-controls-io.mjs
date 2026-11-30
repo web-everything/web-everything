@@ -1,5 +1,6 @@
 /** Read → plan → re-read → sanctioned mutation → verification → durable attribution. All IO injectable. */
 import { execFileSync } from 'node:child_process';
+import { labelRemovalArgs } from '../lib/operator-hold-label-write.mjs';
 import { randomUUID } from 'node:crypto';
 import { acquireLockDir, makeLockEntry, releaseLockDirIf } from '../readiness/file-locks.mjs';
 import { OPERATOR_HOLD_LABEL, READY_TO_MERGE_LABEL } from '../lib/review-escalation.mjs';
@@ -262,7 +263,7 @@ export function createOperatorControlsSinks({ root = CONTROL_ROOT, coord = resol
       if (!latest.labels.includes(OPERATOR_HOLD_LABEL) || latest.labels.includes(READY_TO_MERGE_LABEL)) {
         const edit = ['pr', 'edit', String(i.pr), '--repo', i.repo];
         edit.push('--add-label', OPERATOR_HOLD_LABEL);
-        if (latest.labels.includes(READY_TO_MERGE_LABEL)) edit.push('--remove-label', READY_TO_MERGE_LABEL);
+        if (latest.labels.includes(READY_TO_MERGE_LABEL)) edit.push(...labelRemovalArgs([READY_TO_MERGE_LABEL]));
         runGh(edit);
       }
       const labeled = await read(); checkLabel(labeled);

@@ -1,4 +1,5 @@
 import { assertCapability, repoProfile } from '../lib/repo-profile.mjs';
+import { labelRemovalArgs } from '../lib/operator-hold-label-write.mjs';
 /**
  * @file scripts/conveyor/orphan-fix-round.mjs
  * @description The orphaned-fix-round guard: a `review:changes` PR whose last fix round ENDED with nobody owning it.
@@ -354,7 +355,7 @@ export function defaultEscalate({ slug, pr, labels, exec = execFileSync }) {
   return import('../lib/review-escalation.mjs').then(({ decideParkToHuman }) => {
     const d = decideParkToHuman({ currentLabels: labels, keepHumanClearance: true });
     const args = ['pr', 'edit', String(pr), '--repo', slug, '--add-label', d.addLabel];
-    for (const l of d.removeLabels) args.push('--remove-label', l);
+    args.push(...labelRemovalArgs(d.removeLabels));
     exec('gh', args, ghOpts());
     return { ok: true };
   });

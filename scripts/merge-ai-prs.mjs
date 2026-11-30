@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { labelRemovalArgs } from './lib/operator-hold-label-write.mjs';
 import { readReviewChecks } from './lib/review-ci-gate-io.mjs';
 import { classifyChildFailure } from './lib/child-failure-class.mjs';
 import { assertCapability } from './lib/repo-profile.mjs';
@@ -1407,7 +1408,7 @@ export async function repollThenCollectContext({ repoll, collect }) {
 export function applyCiLifecycleLabelPlan({ plan, pr, repo = null, slug = repo, exec = execFileSync, signal = signalFixDispatch, onLabelNotFound = null }) {
   const flag = repo ? ['--repo', repo] : [];
   let ok = true;
-  for (const rm of plan.toRemove) { try { exec('gh', ['pr', 'edit', String(pr), ...flag, '--remove-label', rm], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch { ok = false; } }
+  for (const rm of plan.toRemove) { try { exec('gh', ['pr', 'edit', String(pr), ...flag, ...labelRemovalArgs([rm])], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch { ok = false; } }
   const writeOnce = (add) => {
     const write = () => exec('gh', ['pr', 'edit', String(pr), ...flag, '--add-label', add], { stdio: ['ignore', 'ignore', 'pipe'] });
     try { return write(); }
@@ -4938,7 +4939,7 @@ export function removeDeescalatedHumanLabels({ gate, labels, dryRun, pr, repo, a
   if (!gate.deescalatedHuman || dryRun || applyOk !== true) return removed;
   for (const label of (gate.removeLabels || []).filter((l) => hasReviewLabel(labels, l))) {
     try {
-      exec('gh', ['pr', 'edit', String(pr), ...(repo ? ['--repo', repo] : []), '--remove-label', label],
+      exec('gh', ['pr', 'edit', String(pr), ...(repo ? ['--repo', repo] : []), ...labelRemovalArgs([label])],
         { stdio: ['ignore', 'ignore', 'pipe'] });
       removed.push(label);
     } catch { /* label best-effort */ }
@@ -5799,7 +5800,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
               if (!AS_JSON) process.stderr.write(`  🏷 ${repoTag(repo)}${p.number} would clear stale ci-lifecycle label(s) (${staleOwned.join(', ')}) — required check green, PR uncertified\n`);
             } else {
               let ok = true;
-              for (const rm of staleOwned) { try { execFileSync('gh', ['pr', 'edit', String(p.number), ...repoFlag(repo), '--remove-label', rm], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch { ok = false; /* best-effort — the next pass retries */ } }
+              for (const rm of staleOwned) { try { execFileSync('gh', ['pr', 'edit', String(p.number), ...repoFlag(repo), ...labelRemovalArgs([rm])], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch { ok = false; /* best-effort — the next pass retries */ } }
               if (ok) { touched = true; if (!AS_JSON) process.stderr.write(`  🏷 ${repoTag(repo)}${p.number} cleared stale ci-lifecycle label(s) (${staleOwned.join(', ')}) — required check green\n`); }
             }
           }
@@ -6676,7 +6677,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const stripReadyOnPark = (v, { applyLabel = null, staleAcceptance = false } = {}) => {
     if (DRY_RUN || v.prestagePendingCi) return;
     if (!decideParkReadyStrip(v.prLabels, { applyLabel, staleAcceptance })) return;
-    try { execFileSync('gh', ['pr', 'edit', String(v.num), ...repoFlag(v.repo), '--remove-label', READY_TO_MERGE_LABEL], { stdio: ['ignore', 'ignore', 'pipe'] }); }
+    try { execFileSync('gh', ['pr', 'edit', String(v.num), ...repoFlag(v.repo), ...labelRemovalArgs([READY_TO_MERGE_LABEL])], { stdio: ['ignore', 'ignore', 'pipe'] }); }
     catch { /* label best-effort */ }
   };
   if (REVIEW_ESCALATION) {
@@ -6882,7 +6883,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             try { addPrLabel(v.repo, v.num, parkDecision.addLabel); } catch { /* label best-effort */ }
           }
           for (const staleLabel of parkDecision.removeLabels.filter((l) => hasReviewLabel(v.prLabels, l))) {
-            try { execFileSync('gh', ['pr', 'edit', String(v.num), ...repoFlag(v.repo), '--remove-label', staleLabel], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch { /* label best-effort */ }
+            try { execFileSync('gh', ['pr', 'edit', String(v.num), ...repoFlag(v.repo), ...labelRemovalArgs([staleLabel])], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch { /* label best-effort */ }
           }
           // mechanical-dispatcher — re-parking to review:human means the advisory panel has not seen THIS
           // diff either; carry review:awaiting-advisory alongside it so "not yet advised" stays a label even on
@@ -7012,7 +7013,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             try { addPrLabel(v.repo, v.num, parkDecision.addLabel); } catch { /* label best-effort */ }
           }
           for (const staleLabel of parkDecision.removeLabels.filter((l) => hasReviewLabel(v.prLabels, l))) {
-            try { execFileSync('gh', ['pr', 'edit', String(v.num), ...repoFlag(v.repo), '--remove-label', staleLabel], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch { /* label best-effort */ }
+            try { execFileSync('gh', ['pr', 'edit', String(v.num), ...repoFlag(v.repo), ...labelRemovalArgs([staleLabel])], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch { /* label best-effort */ }
           }
           // mechanical-dispatcher — same as the manifest-tamper park above: a re-park has not been re-advised
           // either, so carry review:awaiting-advisory alongside review:human here too (#xlw02hw clears it). Not on a

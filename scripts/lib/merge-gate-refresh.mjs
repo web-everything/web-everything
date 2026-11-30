@@ -1,4 +1,5 @@
 import { execFileSyncThrottled } from './gh-throttle.mjs';
+import { labelRemovalArgs } from './operator-hold-label-write.mjs';
 import { mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -124,7 +125,7 @@ export function toggleMergeGateRefresh({ repo, pr, gh = execFileSyncThrottled, s
   };
   const pendingResult = (error, confirmed = false) => ({ ok: false, state: 'pending-unknown', confirmed,
     error: `${error}; re-read labels next pass; ask an operator to inspect ${LABEL}` });
-  const removeArgs = ['pr', 'edit', String(pr), '--repo', repo, '--remove-label', LABEL];
+  const removeArgs = ['pr', 'edit', String(pr), '--repo', repo, ...labelRemovalArgs([LABEL])];
   const reconcile = () => {
     let present;
     try { present = readLabels().some(label => label.name === LABEL); }

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { labelRemovalArgs } from '../lib/operator-hold-label-write.mjs';
 import { assertCapability, repoProfile } from '../lib/repo-profile.mjs';
 import { safeAdoptYield } from '../lib/daemon-rebuild/adopt-yield.mjs';
 import { isTerminalStatus } from '../lib/backlog-status.cjs';
@@ -160,7 +161,7 @@ export function defaultReadPrLabels({ repoSlug, prNumber, expectHead, runGh = ru
 
 /** #3902 — strip `ready-to-merge` when the STUCK restore variant applies a review hold. */
 export function defaultRemoveLabel({ repoSlug, prNumber, label, runGh = runGhSync } = {}) {
-  runGh(['pr', 'edit', String(prNumber), '--repo', repoSlug, '--remove-label', label], {
+  runGh(['pr', 'edit', String(prNumber), '--repo', repoSlug, ...labelRemovalArgs([label])], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], throttle: { op: 'pr-label-remove', repo: repoSlug },
   });
 }

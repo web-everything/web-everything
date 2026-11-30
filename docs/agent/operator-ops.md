@@ -63,6 +63,11 @@ retrying verifies the standing label and queue absence and writes only attributi
 If queue confirmation, recording, or the per-PR lock fails, inspect the PR and lock before retrying; never assume
 that a failed command means the hold label was not applied.
 
+Automated removal builders use `labelRemovalArgs`; the shared `gh` transport also refuses
+resolved operator-hold removals before IO. `check:standards` rejects new raw removal builders.
+The tests `refuses computed and prefix-selected operator hold removals before provider IO`
+and `blocks prefix cleanup and daemon park before any partial label write` defend this boundary.
+
 When reviewing control changes, require a named negative test for each clause of a
 compound verification check. Exercise partial label edits independently of total edit
 failure, and retry after a record failure following a successful mutation, including

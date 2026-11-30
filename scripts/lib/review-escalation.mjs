@@ -1,4 +1,6 @@
 import { resolveMechanicalCarrySetting } from './human-clearance-mechanical-carry-setting.mjs';
+import { OPERATOR_HOLD_LABEL } from './operator-hold-label-write.mjs';
+export { OPERATOR_HOLD_LABEL };
 import { RED_TEAM_STATUS_LABEL_META } from './red-team-status-label-meta.mjs';
 import { proposeHumanRequired } from './direction-aware-human.mjs';
 import { resolveReviewCareExemptPaths, validateCareExemptPaths, matchesCareExemptPath, isProtectedCarePath } from './review-care-exempt-paths.mjs';
@@ -2664,8 +2666,6 @@ export function hasUnclearedReviewLabel(labels, { allowPending = false } = {}) {
  * verdict CLI) derives the string from a single source and can never drift from it.
  */
 export const READY_TO_MERGE_LABEL = 'ready-to-merge';
-// Person-only hold: deliberately outside the automatically managed review-hold family.
-export const OPERATOR_HOLD_LABEL = 'hold:operator';
 
 /**
  * #2832 — the REVIEW-HOLD labels: applying ANY of them means "this PR is held, it may NOT merge". A held

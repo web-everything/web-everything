@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { assertSafeLabelWrite } from './operator-hold-label-write.mjs';
 /**
  * @file scripts/lib/gh-throttle.mjs
  * @description A TRANSPARENT local queue/throttle for `gh` CLI calls (we:backlog/3621's "Amendment (2026-09-08,
@@ -2179,6 +2180,7 @@ function observeGh(method, values, fn = () => {}) {
   return value;
 }
 export function runGhSync(args, opts = {}) {
+  assertSafeLabelWrite(args);
   return observeGh('invoke', [args, 'requested'], () => runGhSyncObserved(args, opts));
 }
 function runGhSyncObserved(args, opts = {}) {
@@ -2564,6 +2566,7 @@ export function execFileSyncThrottled(file, args, opts = {}) {
  * @returns {{status:number, stdout:Buffer, stderr:Buffer}}
  */
 export function runGhCliPassthrough(argv, options = {}) {
+  assertSafeLabelWrite(argv);
   const nested = options.throttle?.env?.[GH_OUTER_INV_ENV] || process.env[GH_OUTER_INV_ENV];
   return observeGh(nested ? 'nested' : 'invoke', nested ? [] : [argv, 'requested'], () => runGhCliPassthroughObserved(argv, options));
 }

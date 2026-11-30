@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { scanLabelRemovalBuilders } from './lib/operator-hold-label-write-guard.mjs';
 import { validateRaisedBy } from './check-standards-rules.mjs';
 import { isTerminalStatus } from './lib/backlog-status.cjs';
 import { relatedReportRefs } from './lib/related-report.cjs';
@@ -1665,6 +1666,10 @@ mark("6f-i-b. HARNESS-SCAFFOLDING leak sweep on the committed corpus (#3448)");
     .map(file => ({ file, content: readFileSync(join(ROOT, file), 'utf8') }));
   for (const finding of scanUnauthenticatedCommentMarkerParsers(docs)) err(finding.message, finding.descriptor);
   for (const finding of scanCappedCommitViews(docs)) err(finding.message, finding.descriptor);
+  const labelDocs = files.filter(file => /^(scripts|skills-src|\.github)\/.*\.(mjs|js|cjs|ts|sh|py|ya?ml)$/.test(file)
+    && !/__tests__|__fixtures__|\.(test|spec)\./.test(file) && existsSync(join(ROOT, file)))
+    .map(file => ({ file, content: readFileSync(join(ROOT, file), 'utf8') }));
+  for (const finding of scanLabelRemovalBuilders(labelDocs)) err(finding.message, finding.descriptor);
 }
 // ── 6f-i-c. REGISTRY-DISCOVERY anti-regression guard (#3729-style conflict prevention) ────────────
 // `soak/breaks/index.mjs` and `health-smells/index.mjs` build their registry by discovering every module file

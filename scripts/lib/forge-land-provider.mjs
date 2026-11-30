@@ -50,6 +50,7 @@ import { assertMachineTitle } from '../operations/machine-pr-title.mjs';
  */
 
 import { runGhSync } from './gh-throttle.mjs';
+import { labelRemovalArgs } from './operator-hold-label-write.mjs';
 import { isReviewHoldLabel, READY_TO_MERGE_LABEL } from './review-escalation.mjs';
 import { clampLabelDescription } from './review-label-provider.mjs';
 
@@ -123,7 +124,7 @@ export const GH_ARGV = Object.freeze({
    *  re-composed PR body already held in memory (the manifest/author-stamp backfill, the escalation-reason
    *  reconcile) — matching what `ghC` executed inline before. */
   editBody: (pr, body) => ['pr', 'edit', String(pr), '--body', body],
-  removeLabel: (pr, label) => ['pr', 'edit', String(pr), '--remove-label', label],
+  removeLabel: (pr, label) => ['pr', 'edit', String(pr), ...labelRemovalArgs([label])],
   /** No `--force`, unlike `review-label-provider.mjs`'s `ensureLabel` — `pr-land.mjs`'s labels are its OWN
    *  small, long-lived set (`ready-to-merge`, the review-escalation labels, a caller's `--park` label), created
    *  once and re-created best-effort (wrapped in a try/catch at every call site) rather than force-updated on
@@ -195,7 +196,7 @@ export function createGhLandProvider({
         const { labels } = JSON.parse(exec(GH_ARGV.viewPr(pr, 'labels')));
         if (!Array.isArray(labels)) throw new Error('cannot apply review hold: labels unavailable');
         if (labels.some(l => (typeof l === 'string' ? l : l?.name) === READY_TO_MERGE_LABEL))
-          args.push('--remove-label', READY_TO_MERGE_LABEL);
+          args.push(...labelRemovalArgs([READY_TO_MERGE_LABEL]));
       }
       return exec(args);
     },
