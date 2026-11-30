@@ -1,5 +1,5 @@
 /** Live restart safety contracts, with isolated mutations proving each assertion detects a removed guard. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe,expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runStallSweep, STALL_SWEEP_DEFAULTS, resolveStallSweepSettings } from '../pr-stall-sweep.mjs';
 import { deadRunFixture } from '../soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
 import { resetRestartCounter } from '../pr-stall-reset.mjs';
+import { importMutant } from '../../lib/__fixtures__/import-mutant.mjs';
 
 const sourceUrl = pathToFileURL(resolve(fileURLToPath(import.meta.url), '../../pr-stall-sweep.mjs'));
 const source = fs.readFileSync(sourceUrl, 'utf8');
@@ -152,11 +153,8 @@ function options(dir, patch = {}) {
 // Only the imported in-memory copy changes; checkout bytes remain untouched.
 async function loadCopy(find, replacement) {
   if (find !== undefined && typeof find !== 'function') expect(source.split(find)).toHaveLength(2);
-  const changed = (typeof find === 'function' ? find(source) : find === undefined ? source : source.replace(find, replacement))
-    .replace(/(\bfrom\s*)(['"])(\.\.?\/[^'"\n]+)\2/g,
-      (_match, prefix, quote, path) => prefix + quote + new URL(path, sourceUrl).href + quote)
-    .replaceAll('import.meta.url', JSON.stringify(sourceUrl.href));
-  return import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(changed).toString('base64'));
+  const changed = typeof find === 'function' ? find(source) : find === undefined ? source : source.replace(find, replacement);
+  return importMutant(changed, sourceUrl);
 }
 
 async function unknownOwner(run) {

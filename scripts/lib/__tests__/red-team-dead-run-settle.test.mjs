@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readStatusSnapshot, deadRunOwed, planDeadRedTeamRun, settleDeadRedTeamRun } from '../red-team-dead-run-settle.mjs';
 import { readRecoveryWitness, recordRedTeamStatus } from '../drain-red-team-evidence.mjs';
 import { deadRunFixture } from '../../conveyor/soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
+import { importMutant } from '../__fixtures__/import-mutant.mjs';
 vi.mock('node:os', async original => ({ ...await original(), hostname: () => 'fixture-host' }));
 vi.mock('../pid-alive.mjs', async original => ({ ...await original(), pidNamespace: () => 'fixture-ns', pidStartTime: () => 'fixture-start' }));
 beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-30T17:00:00Z')); });
@@ -131,10 +132,7 @@ it('mutation proof: allocating MAX_BYTES plus one violates the admitted-size gro
   const source = fs.readFileSync(sourceUrl, 'utf8');
   const allocation = 'Buffer.allocUnsafe(before.size + 1)';
   expect(source.split(allocation)).toHaveLength(2);
-  const changed = source.replace(allocation, 'Buffer.allocUnsafe(MAX_BYTES + 1)')
-    .replace(/(\bfrom\s*)(['"])(\.\.?\/[^'"\n]+)\2/g,
-      (_match, prefix, quote, path) => prefix + quote + new URL(path, sourceUrl).href + quote);
-  const mutant = await import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(changed).toString('base64'));
+  const mutant = await importMutant(source.replace(allocation, 'Buffer.allocUnsafe(MAX_BYTES + 1)'), sourceUrl);
   await expect(snapshotGrowth(mutant.readStatusSnapshot)).rejects.toThrow();
 });
 it.each([
