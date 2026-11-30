@@ -399,11 +399,14 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
         let mtimeMs, ino;
         try { ({mtimeMs, ino} = fs.statSync(file)); } catch { continue; }
         const marker = readMarker(file), index = Number(m[1]);
+        const gone = ownerGone(root, index, file, liveness, selfPid);
         // Retired aliases never consult telemetry, even for ambiguous or unreadable markers. Old holds
         // remain visible for operator inspection, including owners whose death cannot yet be proved.
+        // Dead foreign owners also need inspection: retirement cannot release their markers.
+        // A live foreign owner belongs to that host's normal monitoring, not this retirement alarm.
         const trace = {pid: marker.pid, caller: marker.caller ?? null, lane: marker.lane ?? null, pr: marker.pr ?? null, exit: marker.exit ?? 'no-exit-record'};
         if (retired !== undefined && now - mtimeMs >= stuckAgeMs
-          && (marker.unreadable || marker.legacy || marker.host === undefined || host !== undefined && marker.host === host)) {
+          && (marker.unreadable || marker.legacy || marker.host === undefined || host !== undefined && marker.host === host || gone)) {
           held.push({name, run: marker.run, ...trace});
         }
         if (marker.unreadable) continue;
@@ -411,7 +414,6 @@ export function createMarkerReaper({root, host, clock = Date.now, liveness = pro
           if (!boundRuns.has(marker.run)) boundRuns.set(marker.run, new Set());
           boundRuns.get(marker.run).add(marker.owner);
         }
-        const gone = ownerGone(root, index, file, liveness, selfPid);
         // Only an old marker whose owner is provably gone is "stuck": a live owner is a long-running job, not a leak.
         if (retired === undefined && gone && now - mtimeMs >= stuckAgeMs) held.push({name, run: marker.run, ...trace});
         const key = `${name}:${ino}:${mtimeMs}`; // a replacement marker never inherits a predecessor's death stamp

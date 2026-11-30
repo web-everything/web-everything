@@ -137,8 +137,11 @@ describe('remote enablement fails closed', () => {
 
 function fixture({ remote = {}, load = 4, result = { mode: 'remote', code: 0 } } = {}) {
   const root=mkdtempSync(join(process.env.TMPDIR,'admission-remote-'));testRoots.push(root);
+  const cwd = join(root, 'fixture-checkout');
+  mkdirSync(cwd);
   return {lockRoot:join(root,'heavy'),targetExec:async()=>({code:0}), readTelemetry:healthyRead,
-    argv: [...argv], policy: policyFor(remote), cwd: 'fixture-checkout',
+    argv: [...argv], policy: policyFor(remote), cwd,
+    env: {NODE_ENV: 'test'}, hostOverloaded: () => false,
     loadPerCore: vi.fn(() => load), remoteExec: vi.fn(async () => result), log: vi.fn(),
   };
 }
