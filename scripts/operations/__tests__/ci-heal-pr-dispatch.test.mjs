@@ -1249,7 +1249,8 @@ describe('credential-refusal:', () => {
     return { exec, opts };
   }
   const review = (e, opts) => dispatchTimeoutRetry(e, { ...opts, caller: 'review-daemon' });
-  const plan = e => planReconcile({ repo: e.repo, now: at, staleCiRerun: 'once-per-head', requiredChecks: ['merge-gate'],
+  // The planner takes a constellation key; retry evidence and its injected GitHub IO take a slug.
+  const plan = e => planReconcile({ repo: 'we', now: at, staleCiRerun: 'once-per-head', requiredChecks: ['merge-gate'],
     prs: [{ number: e.pr, state: 'OPEN', headRefOid: e.head, headRefName: 'lane/credential-fixture', labels: [], comments: [],
       statusCheckRollup: [{ name: 'merge-gate', status: 'COMPLETED', conclusion: 'FAILURE' }],
       mainGreenNow: { red: false, sha: 'b'.repeat(40) }, owedCiRerunRetry: e, timeoutRetryBudget: budget(e) }] });
