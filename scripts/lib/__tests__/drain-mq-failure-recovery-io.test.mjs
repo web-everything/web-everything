@@ -43,6 +43,9 @@ function fixture(mode = 'real', jobLog = failureLog) {
     }
     if (endpoint?.includes('/compare/')) {
       if (mode === 'ancestor lookup throws') throw new Error('compare unavailable');
+      // The full response carries commits and patches; only a --jq projection keeps it small.
+      if (mode === 'large compare' && !args.includes('--jq') && 2 * 1024 * 1024 > options.maxBuffer)
+        throw new Error('spawnSync gh ENOBUFS');
       return JSON.stringify(mode === 'non-ancestor' ? { status: 'diverged', behind_by: 1 }
         : mode === 'ancestor unknown' ? {} : mode === 'ancestor behind' ? { status: 'ahead', behind_by: 1 }
         : { status: mode === 'identical ancestor' ? 'identical' : 'ahead', behind_by: 0 });
@@ -103,6 +106,13 @@ describe('drain MQ failure production adapter', () => {
     const f = fixture('shard-sized log', jobLog);
     expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
     expect(f.writes()).toHaveLength(2);
+  });
+
+  it('a compare response over the read bound is projected, so ancestry is still proven', async () => {
+    const f = fixture('large compare');
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
+    const compare = f.exec.mock.calls.find(([, args]) => args.some(arg => String(arg).includes('/compare/')));
+    expect(compare[1].slice(-2)).toEqual(['--jq', '{status: .status, behind_by: .behind_by}']);
   });
 
   it('job-log reads pass --allow-escape-sequences and an ANSI-colored log still routes with evidence', async () => {

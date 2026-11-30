@@ -69,7 +69,9 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
         },
         isAncestor({ repo, ancestor, descendant }) {
           if (!oid(ancestor) || !oid(descendant)) throw new Error('Unknown ancestry identity');
-          const comparison = json(['api', `repos/${repo}/compare/${ancestor}...${descendant}`]);
+          // Project: the full response carries commits and patches and can pass the default read bound.
+          const comparison = json(['api', `repos/${repo}/compare/${ancestor}...${descendant}`,
+            '--jq', '{status: .status, behind_by: .behind_by}']);
           return ['ahead', 'identical'].includes(comparison?.status) && comparison.behind_by === 0;
         },
         listJobs({ repo, runId, page }) {
