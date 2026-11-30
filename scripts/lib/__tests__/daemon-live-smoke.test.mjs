@@ -2817,7 +2817,7 @@ describe('smoke dry-run settings', () => {
     expect(resolveSmokeDryRun({})).toEqual({ ...standard, sources: sources('standard') });
   });
   it('resolves tool settings, env overrides, and zero/off with sources', () => {
-    expect(resolveSmokeDryRun({})).toEqual({ ...standard, sources: sources('tool') });
+    expect(resolveSmokeDryRun({})).toEqual({ ...standard, prSample: 6, sources: sources('tool') });
     expect(resolveSmokeDryRun({ WE_SMOKE_PR_SAMPLE: '5', WE_SMOKE_SNAPSHOT_STALE_OK_MS: '1000', WE_SMOKE_LANE_POOL_LIST_CACHE: 'off' }))
       .toEqual({ prSample: 5, snapshotStaleOkMs: 1000, lanePoolListCache: false, sources: sources('env') });
     expect(resolveSmokeDryRun({ WE_SMOKE_PR_SAMPLE: '0', WE_SMOKE_SNAPSHOT_STALE_OK_MS: '0', WE_SMOKE_LANE_POOL_LIST_CACHE: 'on' }))
@@ -2825,6 +2825,26 @@ describe('smoke dry-run settings', () => {
     readDeclaredSettings.mockReturnValueOnce({ settings: { rebuildSmokeDryRun: { prSample: 7 } } });
     expect(resolveSmokeDryRun({ WE_SMOKE_PR_SAMPLE: 'bad', WE_SMOKE_SNAPSHOT_STALE_OK_MS: '-1', WE_SMOKE_LANE_POOL_LIST_CACHE: 'invalid' }))
       .toEqual({ ...standard, prSample: 7, sources: { ...sources('standard'), prSample: 'tool' } });
+  });
+  it('uses the tool sample of 6 PRs in both dry-run children', async () => {
+    const samples = new Map();
+    const defaults = withNewCheckDefaults(async (_cmd, args) => {
+      if (args[0] === 'scripts/lane-pool.mjs' && args[1] === 'list') return '[]';
+      if (args[0] === 'scripts/lane-pool.mjs' && args[1] === 'acquire') return '{"lane":1}';
+      return '';
+    });
+    const result = await runLiveSmoke({ root: tmpdir(), env: {}, repos: ['fixture/repo'],
+      clock: () => 1000, load: () => 0, cores: () => 1, makeReadMemoDir: () => null,
+      runChild: async (cmd, args, opts) => {
+        if (args[0] === 'scripts/conveyor/reconcile-pass.mjs') {
+          samples.set('reconcile-dry-run', opts.env.WE_PR_SNAPSHOT_SAMPLE);
+        } else if (args[0] === '--input-type=module' && args[2] === DISPATCH_DRY_RUN_SCRIPT) {
+          samples.set('dispatch-dry-run', opts.env.WE_PR_SNAPSHOT_SAMPLE);
+        }
+        return defaults(cmd, args, opts);
+      } });
+    expect(result.pass).toBe(true);
+    expect(Object.fromEntries(samples)).toEqual({ 'reconcile-dry-run': '6', 'dispatch-dry-run': '6' });
   });
   it.each(['on', 'off'])('scopes snapshot knobs to the two dry-run children and lists lanes with cache %s', async mode => {
     const calls = [];

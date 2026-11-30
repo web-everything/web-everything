@@ -27,8 +27,8 @@ import { readReviewRunEvidence } from './conveyor/review-referral-hold.mjs';
  * which shells this CLI from inside the session that opened the PR — is a self-clear by that measure. Refusing the
  * human ceremony too made NOTHING clearable through the sanctioned path. The exemption is not a weakening: the
  * ceremony is refused unless the PR carries `review:human` and requires an explicit `--actor` plus a quoted
- * `--reason`, and the durable comment records that a HUMAN CEREMONY cleared it, never that an
- * established-independent agent did. THERE IS NO `--force` AND NO FLAG that lifts the `--to=accepted` refusal:
+ * `--reason`, and the durable comment records a self-clear by the PR's own session, not a human ceremony
+ * and not an established-independent agent. THERE IS NO `--force` AND NO FLAG that lifts the `--to=accepted` refusal:
  * the two routes that clear a self-authored PR are the `clear-human` ceremony (on a `review:human` PR) and running
  * the review from a session that did not open the PR. The refusal message names exactly those two.
  *
@@ -1511,7 +1511,7 @@ export function runReviewLabelCli({
   //     refused unless the PR actually carries `review:human` (`decideSetLabel`, below — that refusal still
   //     stands and is reached precisely because this one no longer fires first), and it demands an explicit
   //     `--actor` plus a quoted `--reason`. `buildVerdictComment` RECORDS the exemption, so the trail says a
-  //     human ceremony cleared it rather than an established-independent agent.
+  //     self-clear by the PR's own session, not a human ceremony and not an established-independent agent.
   const clearerId = currentActorId();
   // `restamp` stamps the markers — carrying them across a head the drain moved is the entire point — but it is
   // EXCLUDED from the independence check: no clearer is asserting anything, so there is nobody to be
@@ -2609,13 +2609,13 @@ export function buildVerdictComment({
   const independenceNote = !(stampsAcceptance && independence && independence.independent === false)
     ? ''
     : humanCeremonyExemption
-      ? '\n\n🧑 Cleared by the HUMAN CEREMONY, not by an established-independent agent (#2844). The clearing '
-        + `actor is this PR's own author (${oneLine(clearerId)}) — a subagent inherits its parent's session id, so the `
-        + 'operator clearing a PR their own session opened reads as a self-clear at the session level. '
-        + '`--to=clear-human` is EXEMPT from the self-clear refusal that binds `--to=accepted`, because it '
-        + 'carries a stronger signal than a session id: it is refused unless the PR carries `review:human`, and '
-        + 'it requires the explicit actor and the quoted reason above. Read this as "a human ceremony cleared '
-        + 'it", NOT as "an independent reviewer cleared it".'
+      ? '\n\n🧑 SELF-CLEAR, not an independent clearance (#2844). The clearing '
+        + `actor is this PR's own author (${oneLine(clearerId)}) — a subagent inherits its parent's session id, so any clear `
+        + 'run from the session that opened the PR reads as a self-clear. `--to=clear-human` is EXEMPT from '
+        + 'the self-clear refusal that binds `--to=accepted`: it is refused unless the PR carries `review:human`, '
+        + 'and it requires the explicit actor and the quoted reason above. This record does not show whether a '
+        + 'human or an agent acting for one ran it. Read this as "the PR\'s own session cleared it through the '
+        + 'sanctioned path", NOT as "a human ceremony cleared it" and NOT as "an independent reviewer cleared it".'
       : `\n\n⚠️ Independence NOT established for this clearance (#2844): ${oneLine(independence.reason)}. `
         + 'This record does not show that a party other than the author cleared it.';
   const text = String(typeof body === 'string' ? body : '').trim();

@@ -33,11 +33,15 @@ export default {
       const { createMemoryRunStore } = await load('scripts/operations/run-store.mjs');
       const { judgeOutcome } = await load('scripts/operations/cli-adapter.mjs');
       const { notApplied } = await load('scripts/operations/effect-executor.mjs');
-      for (const [kind, max, attempts, resumes, completedResume = false] of [
+      const deadlineError = 'effect deferred: job deadline near: before publish checks';
+      for (const [kind, max, attempts, resumes, completedResume = false, labelError = 'review held: CI still pending on reviewed head'] of [
         ['driver-first', 3, 1, true], ['driver-at-bound', 3, 3, true],
         ['driver-over-bound', 3, 4, false], ['driver-off', 0, 1, false],
         ['driver-referral-resume-first', 3, 1, true, true], ['driver-referral-resume-at-bound', 3, 3, true, true],
         ['driver-referral-resume-over-bound', 3, 4, false, true], ['driver-referral-resume-off', 0, 1, false, true],
+        ['deadline-deferred record resumes within the bound', 3, 1, true, false, deadlineError],
+        ['deadline-deferred record resumes at the bound', 3, 3, true, false, deadlineError],
+        ['deadline-deferred record escalates after the bound', 3, 4, false, false, deadlineError],
       ]) {
         const declaration = reviewPrOperation({ readPr: () => ({
           state: 'OPEN', createdAt: '', body: '<!-- authored-by-actor: author -->',
@@ -51,13 +55,15 @@ export default {
         const store = createMemoryRunStore();
         let judges = 0, labels = 0, writes = 0;
         const sinks = Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => { writes++; return { ok: true }; }]));
-        sinks[REVIEW_EFFECTS.LABEL] = async () => { labels++; throw notApplied('review held: CI still pending on reviewed head'); };
+        sinks[REVIEW_EFFECTS.LABEL] = async () => { labels++; throw notApplied(labelError); };
         const args = { declaration, registry, store, sinks, argv: [`--pr=${pr}`, `--repo=${repo}`, '--json'],
+          now: () => new Date(now).toISOString(), clock: () => now,
           makeJudge: () => async () => { judges++; return judgeOutcome({ summary: 'clean', findings: [] }, {}); },
           mintRunId: () => 'ci-held-original',
           acceptPolicy: { value: { unattendedAcceptRequiresCleanReferrals: false } },
           advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null,
           findFiledPrevention: () => null, findFiledRoundCards: () => null,
+          cardReadable: () => false, readResumePr: () => ({ headRefOid: head, comments: [] }),
           redTeamOnSkipSettings: () => ({ value: { ciHeldRecordRetryMax: max } }),
           readAcceptancePr: () => ({ headRefOid: head, body: '<!-- authored-by-actor: author -->', comments: [] }),
         };
@@ -118,15 +124,17 @@ export default {
         }
       }
 
-      for (const kind of ['first', 'at-bound', 'over-bound', 'off', 'operator-wake', 'other-head', 'non-CI', 'cooldown', 'body-file']) {
+      for (const kind of ['first', 'at-bound', 'over-bound', 'off', 'operator-wake', 'other-head', 'non-CI', 'cooldown', 'body-file',
+        'deadline-first', 'deadline-over-bound']) {
         const bodyFile = kind === 'body-file';
-        const attempts = kind === 'at-bound' ? 3 : kind === 'over-bound' ? 4 : bodyFile ? 0 : 1;
+        const attempts = kind === 'at-bound' ? 3 : ['over-bound', 'deadline-over-bound'].includes(kind) ? 4 : bodyFile ? 0 : 1;
         const run = { id: 'review-pr-soak-ci-held', op: 'review-pr', pending: { kind: 'effect', step: 'record' },
           findings: { read: { repo, pr, netBasis: { rev: head } } },
           stepTimings: [{ step: 'read', startedAt: new Date(1).toISOString() }],
           effects: [{ type: 'review.write-up', status: 'applied' }, { type: 'review.label-swap',
             status: bodyFile ? 'pending' : 'failed', unknownAttempts: attempts,
             error: bodyFile ? '--body-file=gone is unreadable (ENOENT)' : kind === 'non-CI' ? 'network timeout'
+              : kind.startsWith('deadline-') ? deadlineError
               : 'review held: CI still pending on reviewed head' }] };
         const row = reviewRunEvidence(run);
         const max = kind === 'off' ? 0 : 3;
@@ -139,7 +147,7 @@ export default {
           readReviewRuns: () => [row], headNeverReviewed: () => false, env: {}, now,
           lastDispatch: new Map(kind === 'cooldown' ? [[`${repo}#${pr}@${head}`, now]] : []),
           setting: { enabled: true, retryCooldownMin: 30, ciHeldRecordRetryMax: max } })[0];
-        const resumes = ['first', 'at-bound', 'body-file', 'cooldown'].includes(kind);
+        const resumes = ['first', 'at-bound', 'body-file', 'cooldown', 'deadline-first'].includes(kind);
         check(resumes ? resumable?.id === run.id : resumable === null, `${kind}: resume guard mismatch`);
         if (kind === 'cooldown') check(decision.action === 'skip' && decision.why === 'retry cooldown active', 'cooldown: retry must wait');
         else if (resumes) check(decision.action === 'review', `${kind}: unfinished review must resume`);

@@ -124,6 +124,15 @@ an agent to clear its own diff or turn an advisory verdict into a human instruct
 
 ### Present the verdict and record the decision
 
+**Record never races the job kill.** A review job's record step never begins a pinned `accepted` label swap,
+and never keeps waiting for CI inside it, within the job's deadline reserve (one third of the actual loop
+timeout, capped at 15 minutes; 15 minutes before the default 45-minute kill). It records the swap `failed`
+with nothing written, and the next dispatch resumes the parked run under the CI-held retry budget.
+`WE_REVIEW_LOOP_DEADLINE_AT` carries the job deadline and `WE_REVIEW_LOOP_TIMEOUT_MS` its actual timeout;
+callers without a valid timeout retain the fixed 15-minute reserve. `EFFECT_DEADLINE_DEFERRED`
+marks the hold. Both `ciHeldRecordRetryMax` (standard 3) and `RESUME_MAX_ATTEMPTS` bound retries before the
+existing human path takes over. A single slow GitHub read can still outlast the reserve (R825).
+
 The operation reads the PR, judges the diff, reduces to a verdict, and then **suspends** for the decision.
 On `review:human` it also attempts the automatic advisory note described below; a VM write halt needs the
 recovery above before continuing. Present its `verdict` (the findings and the reduced verdict), its `findings.read` (the escalation
@@ -354,8 +363,8 @@ instruction about a different PR: hand the operator the command line and stop. N
 ran it — #2895 ruled the unforgeable actor signal DEFERRED, so what stands in the way of a clearance nobody
 asked for is that misuse takes a written lie. On a VM use the guarded transport below, or the disclosed
 connector fallback in the VM write-path section when that transport is unavailable; neither relaxes the
-ceremony's authorization, and there is no `--force`. Its durable comment says the clearance was a HUMAN CEREMONY, not an established-independent
-review — never describe it as the latter.
+ceremony's authorization, and there is no `--force`. Its durable comment records a self-clear by the PR's own session, not a human ceremony and not an established-independent
+agent.
 
 **A self-cleared verdict (#2844).** `--answer=accept` also refuses when the clearing actor is provably the PR's
 author. The id is `CLAUDE_CODE_SESSION_ID` and a subagent inherits its parent's, so a PR your session opened is

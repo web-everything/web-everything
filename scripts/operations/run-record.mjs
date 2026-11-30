@@ -46,6 +46,9 @@ export const EFFECT_STATUSES = Object.freeze(['declared', 'pending', 'in-flight'
 /** Recognized permanent guards, shared by the executor and persisted-record readers. */
 export const PERMANENT_GUARD_REFUSAL_MARKERS = Object.freeze(['SELF-CLEAR REFUSED']);
 
+/** A pre-write deadline hold spends the existing CI-held record resume budget. */
+export const EFFECT_DEADLINE_DEFERRED = 'effect deferred: job deadline near';
+
 /** A refused entry can settle a run only with evidence of an attempted permanent guard refusal. */
 export function hasPermanentGuardRefusalEvidence(entry) {
   return entry?.status === 'refused'

@@ -165,6 +165,219 @@ describe('mintInstallationToken — IO shell over injected fakes (no real fs, no
   });
 });
 
+describe('mintInstallationToken — permission subset', () => {
+  const token = 'FAKE-TOKEN-WIDENED';
+  const fixture = (grant = { contents: 'read' }) => ({
+    appId: 'fixture-app', installationId: 'fixture-installation', privateKeyPath: FAKE_PEM_PATH,
+    now: 1_700_000_000_000, readKey: fakePemReader(), buildJwt: vi.fn(() => 'FAKE-JWT'),
+    permissions: { contents: 'read' },
+    fetchImpl: vi.fn().mockResolvedValueOnce({
+      ok: true, json: async () => ({ token, expires_at: 'fixture-expiry', permissions: grant }),
+    }).mockResolvedValue({ ok: true, status: 204 }),
+  });
+  const expectRevoke = (args) => {
+    expect(args.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(args.fetchImpl).toHaveBeenLastCalledWith('https://api.github.com/installation/token',
+      expect.objectContaining({ method: 'DELETE', headers: expect.objectContaining({ Authorization: `Bearer ${token}` }) }));
+  };
+  const refused = async (args, message) => {
+    await expect(mintInstallationToken(args)).rejects.toThrow(message);
+    expectRevoke(args);
+  };
+  const beforeIO = async (permissions, message = TypeError) => {
+    const args = { ...fixture(), permissions };
+    const result = mintInstallationToken(args);
+    await expect(result).rejects.toThrow(TypeError);
+    await expect(result).rejects.toThrow(message);
+    expect(args.readKey).not.toHaveBeenCalled();
+    expect(args.buildJwt).not.toHaveBeenCalled();
+    expect(args.fetchImpl).not.toHaveBeenCalled();
+  };
+
+  it('with permissions, POSTs exactly that subset as the JSON body and returns the token when the grant is within it', async () => {
+    const args = fixture();
+    expect(await mintInstallationToken(args)).toEqual({ token, expiresAt: 'fixture-expiry', permissions: { contents: 'read' } });
+    expect(args.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(args.fetchImpl.mock.calls[0][1]).toMatchObject({
+      body: '{"permissions":{"contents":"read"}}', headers: { 'Content-Type': 'application/json' },
+    });
+  });
+
+  it.each([
+    null, [], {}, 'contents:read', new Map([['contents', 'read']]),
+    new (class { contents = 'read'; })(), { contents: 'read', [Symbol('hidden')]: 'read' },
+    { contents: 'admin' }, { contents: 'WRITE' }, { Contents: 'read' }, { contents: 1 },
+  ].map((permissions) => [permissions]))('refuses an invalid permissions subset before touching fs or network (%#)',
+    async (permissions) => beforeIO(permissions));
+
+  it('a grant at a higher level than requested throws, revokes the token, and never echoes it', async () => {
+    const args = fixture({ contents: 'write' });
+    const error = await mintInstallationToken(args).then(() => null, (e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toMatch(/exceed the requested subset: contents=write/);
+    expect(error.message).not.toContain(token);
+    expectRevoke(args);
+  });
+
+  it('a grant with an unrequested permission throws and revokes', async () => {
+    await refused(fixture({ contents: 'read', issues: 'read' }), /issues=read/);
+  });
+
+  it('an unrequested metadata:write is a violation', async () => {
+    await refused(fixture({ contents: 'read', metadata: 'write' }), /metadata=write/);
+  });
+
+  it.each([undefined, null, [], 'read', new Map([['contents', 'read']]), new (class { contents = 'read'; })()].map((grant) => [grant]))(
+    'a missing or malformed permissions field fails closed when a subset was requested (%#)', async (grant) => {
+      const args = fixture();
+      args.fetchImpl.mockReset().mockResolvedValueOnce({
+        ok: true, json: async () => ({ token, ...(grant === undefined ? {} : { permissions: grant }) }),
+      }).mockResolvedValue({ ok: true, status: 204 });
+      await refused(args, /missing or malformed/);
+    });
+
+  it('an unknown granted level is a violation', async () => {
+    await refused(fixture({ contents: 'superuser' }), /contents=<invalid-level>/);
+  });
+
+  it('secrets embedded in granted names or levels never reach the error', async () => {
+    const args = fixture({ private_secret: 'read', [token]: 'read', contents: token });
+    const error = await mintInstallationToken(args).then(() => null, (e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message.match(/<unlisted-name>=read/g)).toHaveLength(2);
+    expect(error.message).toContain('contents=<invalid-level>');
+    expect(error.message).not.toContain('private_secret');
+    expect(error.message).not.toContain(token);
+    expectRevoke(args);
+  });
+
+  it('the error lists at most 10 violations, then +N more', async () => {
+    for (const count of [10, 11]) {
+      const args = fixture(Object.fromEntries(Array.from({ length: count }, (_, i) => [`extra_${i}`, 'read'])));
+      const error = await mintInstallationToken(args).then(() => null, (e) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message.match(/<unlisted-name>=read/g)).toHaveLength(10);
+      if (count === 10) expect(error.message).not.toContain('more');
+      else expect(error.message).toMatch(/, \+1 more$/);
+      expectRevoke(args);
+    }
+  });
+
+  it('each subset value is read exactly once', async () => {
+    const get = vi.fn(() => 'read');
+    const args = { ...fixture(), permissions: { get contents() { return get(); } } };
+    await mintInstallationToken(args);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(args.fetchImpl.mock.calls[0][1].body).toBe('{"permissions":{"contents":"read"}}');
+  });
+
+  it('a throwing getter is refused as a TypeError before IO', async () => {
+    const args = { ...fixture(), permissions: { get contents() { throw new Error(token); } } };
+    const error = await mintInstallationToken(args).then(() => null, (e) => e);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toBe('github-app-token: permissions could not be read');
+    expect(error.message).not.toContain(token);
+    expect(args.readKey).not.toHaveBeenCalled();
+    expect(args.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('permission names of 50 characters are sent; 51 are refused', async () => {
+    const permissions = { ['a'.repeat(50)]: 'read' };
+    const args = { ...fixture(permissions), permissions };
+    await mintInstallationToken(args);
+    expect(args.fetchImpl.mock.calls[0][1].body).toBe(JSON.stringify({ permissions }));
+    await beforeIO({ ['a'.repeat(51)]: 'read' });
+  });
+
+  it.each(['reject', 'non-2xx'])('a revoke failure still throws the subset error (%s)', async (failure) => {
+    const args = fixture({ contents: 'write' });
+    if (failure === 'reject') args.fetchImpl.mockRejectedValueOnce(new Error('REVOKE-FAILED'));
+    else args.fetchImpl.mockResolvedValueOnce({ ok: false, status: 500 });
+    await refused(args, /exceed the requested subset: contents=write/);
+  });
+
+  it("changing the caller's object during the fetch changes neither the body nor the check", async () => {
+    const args = fixture();
+    args.fetchImpl.mockReset().mockImplementationOnce(async () => {
+      args.permissions.issues = 'write';
+      return { ok: true, json: async () => ({ token, permissions: { contents: 'read', issues: 'write' } }) };
+    }).mockResolvedValue({ ok: true, status: 204 });
+    await refused(args, /issues=write/);
+    expect(args.fetchImpl.mock.calls[0][1].body).toBe('{"permissions":{"contents":"read"}}');
+  });
+
+  it.each(['mint', 'revoke'])('a timed-out %s refuses without returning the token', async (operation) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    try {
+      const args = fixture({ contents: 'write' });
+      const stall = () => new Promise(() => {});
+      if (operation === 'mint') args.fetchImpl.mockReset().mockImplementationOnce(stall);
+      else args.fetchImpl.mockImplementationOnce(stall);
+      const result = mintInstallationToken(args).then(() => null, (error) => error);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const error = await result;
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toMatch(operation === 'mint' ? /request timed out/ : /exceed the requested subset: contents=write/);
+      if (operation === 'revoke') expectRevoke(args);
+      else expect(args.fetchImpl).toHaveBeenCalledTimes(1);
+      expect(args.fetchImpl.mock.calls[operation === 'mint' ? 0 : 1][1].signal.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['json', 'text'])('a stalled mint response body (%s) refuses and aborts within the original deadline', async (method) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    try {
+      const args = fixture();
+      const readBody = vi.fn(() => new Promise(() => {}));
+      args.fetchImpl.mockReset().mockImplementationOnce(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ ok: method === 'json', status: method === 'json' ? 201 : 500, [method]: readBody }), 7_000);
+      }));
+      let outcome = { state: 'pending' };
+      const result = mintInstallationToken(args).then(
+        (value) => { outcome = { state: 'fulfilled', value }; },
+        (error) => { outcome = { state: 'rejected', error }; },
+      );
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(readBody).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(outcome.state).toBe('pending');
+      const signal = args.fetchImpl.mock.calls[0][1].signal;
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome.state).toBe('rejected');
+      expect(outcome.error).toBeInstanceOf(Error);
+      expect(outcome.error.message).toBe('github-app-token: request timed out');
+      expect(signal.aborted).toBe(true);
+      expect(args.fetchImpl).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await result;
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('without permissions, sends no body and does no grant check (request unchanged)', async () => {
+    const args = { ...fixture({ contents: 'write' }), permissions: undefined };
+    expect((await mintInstallationToken(args)).permissions).toEqual({ contents: 'write' });
+    expect(args.fetchImpl).toHaveBeenCalledTimes(1);
+    const init = args.fetchImpl.mock.calls[0][1];
+    expect(init.body).toBeUndefined();
+    expect(init.headers).not.toHaveProperty('Content-Type');
+  });
+
+  it.each([
+    ['metadata:read alone is tolerated', { contents: 'read' }, { contents: 'read', metadata: 'read' }],
+    ['a narrower grant than requested is accepted', { contents: 'read', actions: 'write' }, { contents: 'read' }],
+    ['a lower level than requested is accepted', { contents: 'write' }, { contents: 'read' }],
+    ['a null-prototype subset is accepted', Object.assign(Object.create(null), { contents: 'read' }), { contents: 'read' }],
+  ])('%s', async (_name, permissions, grant) => {
+    const args = { ...fixture(grant), permissions };
+    expect((await mintInstallationToken(args)).token).toBe(token);
+    expect(args.fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('getInstallationInfo — IO shell over injected fakes (no real fs, no real network)', () => {
   const okArgs = () => ({
     appId: '5037855',

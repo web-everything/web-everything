@@ -82,6 +82,22 @@ describe('retryable record effects', () => {
       error: 'review held: CI still pending on reviewed head', unknownAttempts: 1 };
     return r;
   };
+  describe('LABEL-SWAP-DEADLINE-GUARD isolated evidence', () => {
+    usePolicyFixture(at);
+    it('T6 resumes a deadline-deferred record under the CI-held retry budget (LABEL-SWAP-DEADLINE-GUARD)', () => {
+      const r = ciSaved();
+      r.effects[1].error = 'effect deferred: job deadline near: before publish checks';
+      const row = reviewRunEvidence(r);
+      expect(row.ciHeld).toBe(true);
+      expect(row.ciHeldRecordRetry).toEqual({ attempts: 1, resumeAttempts: 0 });
+      expect(findResumableParkedRun(pr(), [row], { repo, ciHeldRecordRetryMax: 3 })).toEqual({ id: r.id, head });
+      r.effects[1].unknownAttempts = 4;
+      expect(findResumableParkedRun(pr(), [reviewRunEvidence(r)], { repo, ciHeldRecordRetryMax: 3 })).toBeNull();
+      r.effects[1].unknownAttempts = 1;
+      r.recordEffectResumeAttempts = RESUME_MAX_ATTEMPTS;
+      expect(findResumableParkedRun(pr(), [reviewRunEvidence(r)], { repo, ciHeldRecordRetryMax: 3 })).toBeNull();
+    });
+  });
   it.each([false, true])('projects CI-held retry separately, incomplete=%s', incomplete => {
     const r = ciSaved();
     if (incomplete) r.stepTimings = r.stepTimings.filter(t => t.step !== 'advise');

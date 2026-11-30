@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -504,6 +504,130 @@ describe('merge-queue same-head retry for evidence-backed flakes', () => {
       f.logs[36] = logOf(['scripts/lib/__tests__/other.test.mjs', 'x']);
     }
   }));
+
+  describe('readable overlong stdout beside independent retry proofs', () => {
+    let root;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'mq-overlong-proof-'));
+      const preferences = join(root, 'preferences.json');
+      writeFileSync(preferences, '{}');
+      vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      vi.spyOn(Date, 'now').mockReturnValue(REMOVED_AT + 3_600_000);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const overlongSetup = (test, tweak = () => {}) => setup(f => {
+      f.guard = () => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log,
+        now: REMOVED_AT + 3_600_000, readFreeze: () => ({ frozen: false, source: 'fixture' }),
+        quarantine: { readList: () => f.list, now: () => NOW } });
+      test(f);
+    }, f => {
+      f.logs[31] = `${'x'.repeat(700)}\n${f.logs[31]}`;
+      tweak(f);
+    });
+    const rerunFixture = (f, confirmed = false) => {
+      const original = { ...f.checks[0], head_sha: mergeCommit,
+        started_at: new Date(REMOVED_AT - 120_000).toISOString(),
+        completed_at: new Date(REMOVED_AT - 60_000).toISOString() };
+      f.checks = [original];
+      if (confirmed) f.checks.push({ ...original, id: 35, conclusion: 'success',
+        details_url: `https://github.com/${repo}/actions/runs/800/job/35`,
+        started_at: new Date(REMOVED_AT + 60_000).toISOString(),
+        completed_at: new Date(REMOVED_AT + 120_000).toISOString() });
+      const base = f.exec;
+      f.exec = vi.fn((command, args, opts) => {
+        if (command === 'gh' && JSON.stringify(args) === JSON.stringify(['api', '-X', 'POST', `repos/${repo}/actions/jobs/31/rerun`])) return '';
+        return base(command, args, opts);
+      });
+    };
+    const posts = f => f.exec.mock.calls.filter(([, args]) => args.includes('POST'));
+
+    it('an overlong stdout line no longer blocks a proven named-test flake', () => overlongSetup(f => {
+      expect(f.guard().hold).toBe(false);
+      expect(f.log.mock.calls[0][0]).toMatch(/^mq-same-head-retry: #6499 head \w+ — failed_checks flake retry 1\/1/);
+      expect(posts(f)).toHaveLength(0);
+    }));
+
+    it('an overlong line no longer blocks the rerun request', () => overlongSetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(posts(f).map(([, args]) => args)).toEqual([['api', '-X', 'POST', `repos/${repo}/actions/jobs/31/rerun`]]);
+      expect(result.reason).toContain('rerun requested; wait for successful rerun evidence before enqueueing');
+      expect(result.reason).not.toContain('512-character');
+    }, f => rerunFixture(f)));
+
+    it('an overlong line no longer blocks a rerun-confirmed retry', () => overlongSetup(f => {
+      expect(f.guard().hold).toBe(false);
+      expect(f.log.mock.calls[0][0]).toContain('failed_checks infra retry 1/2 (main green, PR CLEAN, rerun-green — rerun-confirmed flake)');
+      expect(posts(f)).toHaveLength(0);
+    }, f => rerunFixture(f, true)));
+
+    it.each(['flake', 'rerun', 'rerun-confirmed'])('an unreadable log still holds the %s route without artifacts or POSTs', route => overlongSetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain('job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually');
+      expect(posts(f)).toHaveLength(0);
+      expect(f.exec.mock.calls.some(([command, args]) => command === 'funzip' || args.some(arg => arg.includes('/artifacts')))).toBe(false);
+    }, f => {
+      if (route !== 'flake') rerunFixture(f, route === 'rerun-confirmed');
+      delete f.logs[31];
+    }));
+
+    it('keeps the exact long-line fallback when main was red and no independent proof exists', () => overlongSetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain('non-infrastructure job log within 512-character line scan limit; operator must inspect failed jobs and enqueue manually');
+      expect(posts(f)).toHaveLength(0);
+    }, f => {
+      f.checks = [f.checks[0]];
+      const base = f.exec;
+      f.exec = vi.fn((command, args, opts) => {
+        if (command === 'gh' && args.some(arg => arg.includes('/actions/workflows/ci.yml/runs') && arg.includes('created=<')))
+          return JSON.stringify({ total_count: 1, workflow_runs: [run(899, 'failure', REMOVED_AT - 600_000)] });
+        return base(command, args, opts);
+      });
+      f.headJson = { testResults: [] };
+    }));
+
+    it('keeps a suite-level failure with overlong stdout held with the per-test proof reason (#7698 shape)', () => overlongSetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain('flake evidence: per-test pass proof missing');
+      expect(result.reason).not.toContain('512-character');
+      expect(posts(f)).toHaveLength(0);
+    }, f => {
+      f.logs[31] = `${'x'.repeat(700)}\n Failed Suites 1\n FAIL  scripts/__tests__/multi-repo-checks.test.mjs [ scripts/__tests__/multi-repo-checks.test.mjs ]\nError: ENOENT: no such file or directory\n Test Files  1 failed | 160 passed (161)\n      Tests  15091 passed (15091)\n##[error]Process completed with exit code 1.\n`;
+    }));
+
+    it.each(['missing exit marker', 'unhandled error', 'wrong failed-test count'])('an overlong line does not bypass flake log completeness: %s', kind => overlongSetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain('flake evidence: per-test pass proof missing');
+      expect(result.reason).not.toContain('512-character');
+    }, f => {
+      if (kind === 'missing exit marker') f.logs[31] = f.logs[31].replace('##[error]Process completed with exit code 1.\n', '');
+      if (kind === 'unhandled error') f.logs[31] += ' Unhandled Errors  1\n';
+      if (kind === 'wrong failed-test count') f.logs[31] = f.logs[31].replace('Tests  1 failed', 'Tests  2 failed');
+    }));
+
+    it('a second removal cannot spend another flake retry without exact-test proof', () => overlongSetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.line).toContain('failed_checks (exact-test proof missing, unreadable or incomplete)');
+      expect(posts(f)).toHaveLength(0);
+    }, f => { f.events = [removed(), added, removed()]; }));
+
+    it('holds a third removal on the same head at the existing retry bound', () => overlongSetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain('retry bound reached');
+      expect(posts(f)).toHaveLength(0);
+    }, f => { f.events = [removed(), removed(), removed()]; }));
+  });
 
   it('does not grant a second flake retry after the head was re-enqueued and failed again', () => setup(f => {
     expect(f.guard().hold).toBe(true);
