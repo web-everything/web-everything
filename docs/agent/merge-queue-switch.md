@@ -281,6 +281,21 @@ operator inspection and manual enqueue. The ten-job cap still bounds ordinary pe
 log scans; proven freeze routes can cover a whole cancelled CI run above that cap.
 The evidence read limits and two-retry budget stay unchanged.
 
+## Same-head flake proof for a test file that failed to load
+
+A test file that failed to load in a merge group counts as a same-head flake only when its path and
+error match an unexpired entry of the code-owned known-flake list, the merge-group report shows only
+that file failed and with zero tests, and the whole file passed in the same shard on the PR head and
+on a later green main run. It uses the head's one flake retry. Anything else holds.
+
+The proof verifies the complete log summaries and report contents, and binds each artifact to its
+run and commit. The merge-group run must be `ci.yml` on the failed merge-group commit. Every existing
+flake admission gate and evidence budget still applies. The frozen list in
+`scripts/lib/mq-suite-flake-proof.mjs` contains only the observed `multi-repo-checks.test.mjs` ENOENT
+`open` race on a conveyor boundary-mutant file, owned by DEFLAKE-BOUNDARY-MUTANT-TEMP and expiring at
+2026-12-14 00:00 UTC. Settings, labels and environment variables cannot extend it. At expiry, or when
+any evidence is missing, unreadable, inconsistent or ambiguous, the drain holds for operator inspection.
+
 ## Rollback
 
 Freeze the drain for the whole rollback, for the same reason as above: between the settings revert and the
