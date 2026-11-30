@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { join, dirname } from 'node:path';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -764,11 +764,30 @@ describe('topWasteCauses', () => {
 // ── coverage (message-2 recalibration: full-fleet token accounting) ────────────────────────────────────────────
 
 describe('orchestratorProjectDirName', () => {
-  it('defaults to the confirmed real directory name', () => {
-    expect(orchestratorProjectDirName({})).toBe('-Users-nicolasgilbert-workspace-webeverything');
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  // Compare without echoing a legacy host value in RED diagnostics.
+  const expectName = (actual, expected) => expect(actual === expected).toBe(true);
+
+  it('defaults to the encoded <home>/workspace/webeverything', () => {
+    expectName(orchestratorProjectDirName({}, '/Users/user'), '-Users-user-workspace-webeverything');
+    expectName(orchestratorProjectDirName({}, '/home/example'), '-home-example-workspace-webeverything');
   });
-  it('is overridable via WE_ORCHESTRATOR_PROJECT_DIR for tests', () => {
-    expect(orchestratorProjectDirName({ WE_ORCHESTRATOR_PROJECT_DIR: 'x' })).toBe('x');
+  it('a non-empty env override wins, even with an unusable home', () => {
+    expect(orchestratorProjectDirName({ WE_ORCHESTRATOR_PROJECT_DIR: 'x' }, '')).toBe('x');
+  });
+  it('an empty override falls back to the home', () => {
+    expectName(orchestratorProjectDirName({ WE_ORCHESTRATOR_PROJECT_DIR: '' }, '/Users/user'), '-Users-user-workspace-webeverything');
+  });
+  it.each(['', 'relative', null, 42, {}])('an unusable home (%j) throws orchestrator-project-dir-unresolved', (home) => {
+    expect(() => orchestratorProjectDirName({}, home)).toThrow('orchestrator-project-dir-unresolved');
+  });
+  it('omitted arguments use the defaults', () => {
+    vi.stubEnv('HOME', '/Users/user');
+    vi.stubEnv('WE_ORCHESTRATOR_PROJECT_DIR', undefined);
+    delete process.env.WE_ORCHESTRATOR_PROJECT_DIR;
+    expectName(orchestratorProjectDirName(), '-Users-user-workspace-webeverything');
+    expectName(orchestratorProjectDirName(undefined, undefined), '-Users-user-workspace-webeverything');
   });
 });
 

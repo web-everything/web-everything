@@ -96,7 +96,7 @@ import { quotaHoldRow } from './provider-quota-hold.mjs';
  * Every previous version of the driver's-lane check compared spellings, and a reviewer found another spelling
  * each time: `..` walked through a substring test, a symlink walked through `resolve`, a case-variant walked
  * through the JS `realpathSync`, and a macOS FIRMLINK walks through `realpathSync.native` — since 10.15,
- * `/Users/x` and `/System/Volumes/Data/Users/x` are one directory with two on-disk names, and `.native`
+ * `/Users/user` and `/System/Volumes/Data/Users/user` are one directory with two on-disk names, and `.native`
  * faithfully returns whichever you asked for. Four axes, four rounds, one root cause: a path is a NAME, and
  * the question is about IDENTITY.
  *
@@ -370,7 +370,7 @@ export function assertNoForbiddenArgv(argv = []) {
  *
  * `realpathSync.NATIVE`, not `realpathSync`, and that distinction is the whole of the last bullet: the JS
  * implementation resolves symlinks but echoes back the caller's SPELLING, so `/users/…/lane-13` and
- * `/Users/…/lane-13` compare unequal while naming one directory. The native one returns the on-disk name.
+ * `/Users/user/lane-13` compare unequal while naming one directory. The native one returns the on-disk name.
  *
  * @param {string|null} cwd - the lane handed to the juror.
  * @param {string[]|null} allowedTools - null/undefined means a tool-free juror, which is unaffected.

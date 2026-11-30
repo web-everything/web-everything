@@ -127,7 +127,64 @@ describe('forge-disk-budget', () => {
   });
 });
 
-import {CONSUMER_NAMES, applyOutcome, runCleaners, writeStateAtomic, realFs, runBudget, duBytes, dryRun} from '../forge-disk-budget.mjs';
+import {CONSUMER_NAMES, applyOutcome, runCleaners, writeStateAtomic, realFs, runBudget, duBytes, dryRun, defaultMeasure} from '../forge-disk-budget.mjs';
+
+describe('config-only CI runner roots (R972)', () => {
+  beforeEach(() => {
+    vi.spyOn(nodeFs, 'statfsSync').mockReturnValue({blocks: 1000, bsize: 1000, bavail: 600});
+  });
+
+  it('default budget carries no runner roots: ci.paths is empty', () => {
+    expect(DEFAULT_BUDGET.consumers.ci.paths.length).toBe(0);
+  });
+
+  it('a budget file with two ci roots keeps them', () => {
+    const budget = clone();
+    budget.consumers.ci.paths = ['/home/runner', '/home/example'];
+    const loaded = loadBudget({path: put(budget), fsTotalBytes: TB});
+    expect(loaded.source).toBe('file');
+    expect(loaded.budget.consumers.ci.paths).toEqual(budget.consumers.ci.paths);
+  });
+
+  it('--json still exits 0 on a degraded budget when capacity is known', () => {
+    let output = '';
+    expect(runCli(['--json'], {
+      path: join(dir, 'missing.json'), fsTotalBytes: TB, write: text => { output += text; },
+    })).toBe(0);
+    expect(JSON.parse(output)).toMatchObject({source: 'defaults:missing-file', degraded: true});
+  });
+
+  it.each([
+    ['file', 'empty'],
+    ['defaults:missing-file', 'missing'],
+    ['defaults:invalid-json', 'malformed'],
+    ['defaults:unreadable', 'unreadable'],
+  ])('a budget with no ci roots (%s) reports ci unmeasured and both operations exit 1', async (source, kind) => {
+    const budget = clone();
+    budget.consumers.ci.paths = [];
+    const path = kind === 'missing' ? join(dir, 'missing.json')
+      : kind === 'unreadable' ? dir : put(budget, kind === 'malformed' ? '{' : undefined);
+    const loaded = loadBudget({path, fsTotalBytes: TB});
+    expect(loaded.source).toBe(source);
+    // Refuse before measuring if the default still contains host-specific roots.
+    expect(loaded.budget.consumers.ci.paths.length).toBe(0);
+    const measure = async (name, cfg) => name === 'ci'
+      ? defaultMeasure(name, cfg) : {bytes: 1, measured: true};
+    const result = await runBudget({
+      budgetPath: path, statePath: join(dir, 'state.json'),
+      now: () => 1000, usedPct: () => 40, totalBytes: TB, measure,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.writeError).toBeNull();
+    expect(result.state.budgetSource).toBe(source);
+    expect(result.state.consumers.ci).toMatchObject({measured: false, bytes: null});
+    let output = '';
+    expect(await dryRun({path, totalBytes: TB, measure, write: text => { output += text; }})).toBe(1);
+    const listing = JSON.parse(output);
+    expect(listing.source).toBe(source);
+    expect(listing.consumers.find(row => row.consumer === 'ci')).toMatchObject({measured: false, bytes: null});
+  });
+});
 
 const malformedOutcomes = [
   ['JSON object', () => JSON.parse('{"toString":null}')],
