@@ -1137,10 +1137,63 @@ describe('REVIEW-GUARD-RELEVANT-BEHIND review boundary', () => {
       ['scripts/lib/codex-transcript-check.mjs', 'skills-src/inspect-codex-transcript/codex-transcript.mjs', 'static JS import, already in the closure'],
       ['scripts/lib/merge-queue-affected.mjs', 'skills-src', 'settings-reader directory classification'],
       ['scripts/operations/review-dispatch.mjs', 'skills-src/review/', 'declared dispatch-path prefix'],
+      // The retained rebuild/conveyor closure also contains catalogs, imports and
+      // path classifiers. Pin each occurrence; do not derive this inventory from
+      // the scan or restrict the scan to the files already listed here.
+      ...[
+        ['scripts/capability-search.mjs', ['skills-src', 'skills-src/'], 'skill candidate surface and identifier'],
+        ['scripts/check-standards-rules.mjs', [
+          'skills-src', 'skills-src/conveyor/delivery-agent-brief.md',
+          'skills-src/conveyor/delivery-agent-brief-v2.md', 'skills-src/conveyor/investigation-agent-brief.md',
+          'skills-src/conveyor/prepare-decision-agent-brief.md', 'skills-src/conveyor/prepare-scope-agent-brief.md',
+          'skills-src/conveyor/prepare-item-agent-brief.md',
+        ], 'keepalive scan directory and WE-only brief classification'],
+        ['scripts/conveyor/bg-isolation-stall.mjs', ['skills-src/inspect-agent-health/agent-health.mjs'], 'static health helper import'],
+        ['scripts/conveyor/driver-watchdog.mjs', ['skills-src/conveyor/runner-lock.mjs'], 'static runner lease import'],
+        ['scripts/conveyor/health-watch-core.mjs', ['skills-src/conveyor/launchd/com.we.health-watch.plist.example'], 'operator installation guidance'],
+        ['scripts/conveyor/hung-session.mjs', ['skills-src/inspect-agent-health/agent-health.mjs'], 'static health helper import'],
+        ['scripts/conveyor/pr-lifecycle.mjs', [
+          'skills-src/conveyor/review-daemon.mjs', 'skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs',
+        ], 'resident owner module catalog'],
+        ['scripts/conveyor/resolve-runner-checkout.mjs', [
+          'skills-src/conveyor/runner-lock.mjs', 'skills-src/conveyor/runner.mjs',
+        ], 'static lease import and runner process identity'],
+        ['scripts/lib/daemon-boot-smoke.mjs', [
+          'skills-src/conveyor/runner.mjs', 'skills-src/conveyor/build-dispatch-daemon.mjs',
+          'skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs', 'skills-src/conveyor/review-daemon.mjs',
+          'skills-src/conveyor/verify-daemon.mjs', 'skills-src/conveyor/pass-daemon.mjs',
+        ], 'standalone daemon entry module catalog'],
+        ['scripts/lib/daemon-live-smoke.mjs', ['skills-src', 'skills-src/conveyor/review-daemon.mjs'], 'child smoke source text and entry catalog'],
+        ['scripts/lib/daemon-load-overlay.mjs', ['skills-src/conveyor/dispatched-agent-system-prompt.md'], 'overlay dispatch safety path classification'],
+        ['scripts/lib/daemon-soak-scope.mjs', [
+          'skills-src/conveyor/|scripts/conveyor/|scripts/lib/daemon-|scripts/lib/gh-app-shim|scripts/lib/main-staleness|scripts/lane-pool|scripts/review-set-label\\.mjs$|scripts/operations/[^/]*dispatch[^/]*$|scripts/operations/review-job\\.mjs$|vitest\\.soak\\.config\\.ts$',
+        ], 'daemon soak selection regex source'],
+        ['scripts/lib/decision-routing.mjs', ['skills-src/'], 'operative prose path classification'],
+        ['scripts/lib/pr-limit.mjs', ['skills-src/conveyor/'], 'conveyor path exemption classification'],
+        ['scripts/lib/protected-path-floor.mjs', [
+          'skills-src/conveyor/build-dispatch-daemon.mjs', 'skills-src/conveyor/pass-daemon.mjs',
+          'skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs', 'skills-src/conveyor/review-daemon.mjs',
+          'skills-src/conveyor/runner-lock.mjs', 'skills-src/conveyor/runner.mjs',
+          'skills-src/conveyor/supervisor-launcher.mjs', 'skills-src/conveyor/verify-daemon.mjs',
+          'skills-src/**/*-lock.mjs',
+        ], 'protected path floor entries and lock glob'],
+        ['scripts/lib/repo-scan-tests.mjs', [
+          'skills-src/', 'skills-src/', 'skills-src', 'skills-src', 'skills-src', 'skills-src',
+          'skills-src/conveyor', 'skills-src/conveyor', 'skills-src/conveyor', 'skills-src/**/*-brief*.md',
+        ], 'scanner reach predicates and manifest descriptions'],
+        ['scripts/lib/verify-lane-gate.mjs', ['skills-src/'], 'standards gate path classification'],
+        ['scripts/operations/agent-usage-report.mjs', ['skills-src/inspect-agent-health/agent-health.mjs'], 'static health helper import'],
+      ].flatMap(([file, paths, reason]) => paths.map(path => [file, path, reason])),
     ];
     const expected = [
       { file: guardEntries[0], path: 'skills-src/review/review-agent-system-prompt.md', kind: 'runtime-read' },
       { file: guardEntries[0], path: 'skills-src/review/review-agent-brief.md', kind: 'runtime-read' },
+      // Syntactic path construction in shared dependencies, not additional review
+      // prompts: skill search, runner restart and the generic dispatch helpers.
+      { file: 'scripts/capability-search.mjs', path: 'skills-src', kind: 'runtime-read' },
+      { file: 'scripts/conveyor/driver-watchdog.mjs', path: 'skills-src/conveyor/supervisor.mjs', kind: 'runtime-read' },
+      { file: 'scripts/operations/dispatch-lane-io.mjs', path: 'skills-src/conveyor', kind: 'runtime-read' },
+      { file: 'scripts/operations/dispatch-lane-io.mjs', path: 'skills-src/conveyor/dispatched-agent-system-prompt.md', kind: 'runtime-read' },
       // names the owning skill, not loaded at dispatch
       { file: 'scripts/operations/review-pr.mjs', path: 'skills-src/review/SKILL.md', kind: 'metadata' },
       ...nonReads.map(([file, path, reason]) => {
