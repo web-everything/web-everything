@@ -244,6 +244,15 @@ The 512-character operator-inspection decline applies only when the long-line
 veto withholds a main-red retry. Other declines report the failed proof or
 unreadable evidence.
 
+When a failed job's log cannot be read, the drain still holds. If that unreadable-log
+decline is the final reason, its log-reason segment ends with
+`; read failure: <kind> on job <id>`, plus ` (+N more)` when N further jobs were
+unreadable. `<kind>` is one of escape-refused, too-large, timeout, rate-limited,
+gone, not-found, auth, empty, other. `<id>` is the lowest unreadable Actions job id.
+Raw error text never enters the reason. Surrounding flake, shadow, failed-check,
+derived and main-run details retain their existing order. A budget or rerun reason
+that already wins today still wins.
+
 ## Same-head retry after a merge-group freeze ejection
 
 A same-head merge-queue ejection whose merge gate's sole blocking row is the red-main
