@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -57,6 +57,54 @@ describe('resolveGithubAppEnvConfig — opt-in, all three or none', () => {
   it('returns null on a PARTIAL configuration — a two-thirds opt-in is almost certainly a typo, never a real intent', () => {
     expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: '2' })).toBeNull();
     expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_PRIVATE_KEY_PATH: '/x.pem' })).toBeNull();
+  });
+
+  it('the #4183 configured-host regression refuses missing synthetic IDs before invoking the runner', () => {
+    const card = readFileSync(join(process.cwd(), 'backlog/4183-make-host-state-leaking-tests-hermetic-home-settings-file-gh.md'), 'utf8');
+    const command = card.match(/^2\. \*\*Executable\*\* — `([^`]+)`/m)?.[1];
+    expect(command).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'we-configured-host-command-'));
+    try {
+      // A shell builtin records the invocation; no real npx, Vitest, auth or host state is used.
+      writeFileSync(join(dir, 'npx'), '#!/bin/sh\nprintf "%s\\n" "$WE_GITHUB_APP_ID" "$WE_GITHUB_APP_INSTALLATION_ID" "$WE_GITHUB_APP_PRIVATE_KEY_PATH" "$@"\n', { mode: 0o755 });
+      const env = { HOME: dir, PATH: dir };
+      const configured = {
+        SYNTHETIC_APP_ID: CONFIGURED_ENV.WE_GITHUB_APP_ID,
+        SYNTHETIC_INSTALLATION_ID: CONFIGURED_ENV.WE_GITHUB_APP_INSTALLATION_ID,
+      };
+      const run = (overrides) => spawnSync('/bin/sh', ['-c', command], {
+        env: { ...env, ...overrides }, cwd: dir, encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024,
+      });
+      for (const key of Object.keys(configured)) {
+        for (const value of [undefined, '']) {
+          const incomplete = { ...configured, [key]: value };
+          if (value === undefined) delete incomplete[key];
+          const refused = run(incomplete);
+          expect(refused.error).toBeUndefined();
+          expect(refused.status).not.toBe(0);
+          expect(refused.stdout).toBe('');
+          expect(refused.stderr).toContain(key);
+        }
+      }
+      const invoked = run(configured);
+      expect(invoked.error).toBeUndefined();
+      expect(invoked.status).toBe(0);
+      expect(invoked.stderr).toBe('');
+      const [appId, installationId, privateKeyPath, ...args] = invoked.stdout.trimEnd().split('\n');
+      expect(resolveGithubAppEnvConfig({
+        WE_GITHUB_APP_ID: appId, WE_GITHUB_APP_INSTALLATION_ID: installationId,
+        WE_GITHUB_APP_PRIVATE_KEY_PATH: privateKeyPath,
+      })).toEqual({
+        appId: configured.SYNTHETIC_APP_ID, installationId: configured.SYNTHETIC_INSTALLATION_ID,
+        privateKeyPath: '/tmp/fake-key.pem',
+      });
+      expect(args).toEqual([
+        'vitest', 'run', 'we:scripts/conveyor/__tests__/reconcile-fix-dispatch.test.mjs',
+        'we:scripts/operations/__tests__/review-dispatch.test.mjs',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

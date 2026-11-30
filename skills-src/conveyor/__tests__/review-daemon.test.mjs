@@ -74,6 +74,7 @@ import { tagReviewStatus } from '../../../scripts/conveyor/review-status-tag.mjs
 import { CONSTELLATION_REPOS } from '../../../scripts/lib/constellation-repos.mjs';
 import { REPO_ROOT as SESSION_REAPER_REPO_ROOT, DEFAULT_IDLE_REAP_THRESHOLD_MS } from '../../../scripts/conveyor/session-reaper.mjs';
 import { assertMainNotStale } from '../../../scripts/lib/main-staleness.mjs';
+import { createWedgeProducer, inspectWedgeSnapshot } from '../../../scripts/lib/wedge-producer.mjs';
 
 // card x5f2daz — the prep-review stage is ON by default and reads a live `gh pr list`; every `tickOnce` test injects
 // this stub so none reaches GitHub (the hermetic guard fails the test otherwise).
@@ -3545,5 +3546,141 @@ it('capability-off blocks same-tick draft promotion before ready or replanning',
   expect(reconcile).toHaveBeenCalledOnce();
   expect(notePromotions).toHaveBeenCalledWith(expect.objectContaining({
     promotions: [expect.objectContaining({ pr: 91, action: 'skip', why: expect.stringContaining('capability unavailable') })],
+  }));
+});
+
+
+// These spies are scoped to the new fixtures; existing tests keep their original effects.
+import * as wedgeFacts from '../../../scripts/lib/review-facts.mjs';
+import * as wedgePolicy from '../../../scripts/lib/policy-cascade.mjs';
+import * as wedgeLease from '../../../scripts/lib/review-fast-pass-cli.mjs';
+import * as wedgeHeap from '../../../scripts/lib/daemon-heap-log.mjs';
+import { withSelfSync } from '../../../scripts/lib/daemon-self-sync.mjs';
+
+describe('wedge dispatch and settlement wiring', () => {
+  const withWedge = async fn => {
+    const root = mkdtempSync(join(tmpdir(), 'wedge-daemon-'));
+    const spies = [
+      vi.spyOn(wedgeFacts, 'warmReviewFacts').mockResolvedValue({ skipped: 'fixture' }),
+      vi.spyOn(wedgePolicy, 'cascadePolicy').mockImplementation((_key, _tool, { standard }) => ({ value: standard, sources: {} })),
+      vi.spyOn(wedgeLease, 'withReviewDispatchLease').mockImplementation(run => run(() => true)),
+      vi.spyOn(wedgeHeap, 'logDaemonHeap').mockReturnValue(null),
+      vi.spyOn(Date, 'now').mockReturnValue(1700000000000),
+    ];
+    const producer = { begin: vi.fn(), stage: vi.fn(), commit: vi.fn(), gap: vi.fn(),
+      dispatch: vi.fn((dispatch, args) => dispatch(args)) };
+    const dispatch = vi.fn(() => ({ jobPid: 23 }));
+    const log = { error: vi.fn() };
+    let recovery;
+    const effects = overrides => buildCliDaemonEffects({ owner: 'fixture-owner', dispatchLockRoot: root,
+      wedgeProducer: producer, log, reapSessions: () => null, runPrepReview: () => null,
+      convertAdvisoryEnabled: false,
+      reviewTickOpts: ({ dispatchWithLease }) => {
+        recovery = args => dispatchWithLease(dispatch, args, { recovery: true });
+        return { dispatch, readLiveReviewBudget: () => ({ left: 3, reserve: 1 }), acquirableLanes: () => [7] };
+      },
+      tick: ({ dispatch: ordinary, repo }) => {
+        ordinary({ repo, pr: 1 }); recovery({ repo, pr: 2 });
+        return { reviewsOwed: 2, dispatched: [], failed: [], refusals: 0 };
+      }, ...overrides });
+    try { await fn({ effects, producer, dispatch, log, root }); }
+    finally { spies.reverse().forEach(spy => spy.mockRestore()); rmSync(root, { recursive: true, force: true }); }
+  };
+  it('wedge_counts_ordinary_and_recovery_dispatches', () => withWedge(async ({ effects, producer, dispatch }) => {
+    const fx = effects();
+    const result = await fx.tickOnce(); fx.onTick(result);
+    expect(producer.dispatch).toHaveBeenCalledTimes(2 * REVIEW_DAEMON_REPOS.length);
+    expect(dispatch).toHaveBeenCalledTimes(2 * REVIEW_DAEMON_REPOS.length);
+    expect(producer.begin).toHaveBeenCalledTimes(1);
+    expect(producer.stage).toHaveBeenCalledWith(result);
+    expect(producer.commit).toHaveBeenCalledTimes(1);
+  }));
+  it('wedge_excludes_capacity_and_lane_skips', () => withWedge(async ({ effects, producer, dispatch }) => {
+    let recovery;
+    const fx = effects({
+      reviewTickOpts: ({ dispatchWithLease }) => {
+        recovery = args => dispatchWithLease(dispatch, args, { recovery: true });
+        return { dispatch, readLiveReviewBudget: () => ({ left: 0, reserve: 0 }), acquirableLanes: () => [] };
+      },
+      tick: ({ dispatch: ordinary, repo }) => {
+        ordinary({ repo }); recovery({ repo });
+        return { reviewsOwed: 0, dispatched: [], failed: [], refusals: 0 };
+      },
+    });
+    await fx.tickOnce();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(producer.dispatch).not.toHaveBeenCalled();
+    // Also prove recording is wired, so a missing producer cannot make this exclusion vacuous.
+    expect(producer.begin).toHaveBeenCalledTimes(1);
+  }));
+  it.each([
+    ['wedge_excludes_capacity_skips', 0, [7]],
+    ['wedge_excludes_lane_skips', 3, []],
+  ])('%s', (_name, left, lanes) => withWedge(async ({ effects, producer, dispatch }) => {
+    const fx = effects({ reviewTickOpts: () => ({ dispatch,
+      readLiveReviewBudget: () => ({ left, reserve: 0 }), acquirableLanes: () => lanes }) });
+    await fx.tickOnce(); expect(dispatch).not.toHaveBeenCalled(); expect(producer.dispatch).not.toHaveBeenCalled();
+  }));
+  const loop = fx => runDaemonLoop({ ...fx, heartbeat: () => true, maxTicks: 1, sleep: async () => {} });
+  const synced = (fx, root, rebuild) => withSelfSync(fx, {
+    root, env: { WE_DAEMON_STATE_DIR: join(root, 'state'), WE_DAEMON_CLONE_LOCK_ROOT: join(root, 'locks') },
+    entries: ['review-daemon.mjs'], versions: null, background: {}, rebuild,
+    readState: () => ({}), readReady: () => null, readHead: () => 'boot', readOriginRef: () => 'boot',
+    acquireRead: () => ({ ok: true }), releaseRead: () => {}, onRestart: () => {}, log: { error() {} },
+  });
+  it('wedge_one_gap_for_skipped_tick', () => withWedge(async ({ effects, producer, root }) => {
+    await loop(synced(effects(), root, async () => ({ moved: false, reason: 'state-unreadable' })));
+    expect(producer.begin).not.toHaveBeenCalled(); expect(producer.gap.mock.calls).toEqual([['state-unreadable']]);
+    expect(producer.commit).not.toHaveBeenCalled();
+  }));
+  it('wedge_one_gap_for_rejected_run_review', () => withWedge(async ({ effects, producer, root }) => {
+    await loop(synced(effects({ runReview: async () => { throw Error('read failed'); } }), root,
+      async () => ({ moved: false, reason: 'up-to-date' })));
+    expect(producer.begin).toHaveBeenCalledOnce(); expect(producer.gap.mock.calls).toEqual([['tick_failed']]);
+    expect(producer.commit).not.toHaveBeenCalled();
+  }));
+  it('wedge_one_gap_for_outer_tick_error', () => withWedge(async ({ effects, producer, root }) => {
+    await loop(synced(effects(), root, async () => { throw Error('pin failed'); }));
+    expect(producer.begin).not.toHaveBeenCalled(); expect(producer.gap.mock.calls).toEqual([['tick_failed']]);
+    expect(producer.commit).not.toHaveBeenCalled();
+  }));
+  it('on_tick_throw_drops_once', () => withWedge(async ({ effects, producer }) => {
+    await loop(effects({ runReview: async () => ({ reviewsOwed: 0, dispatched: [], failed: [] }) }));
+    expect(producer.stage).toHaveBeenCalledOnce(); expect(producer.commit).not.toHaveBeenCalled();
+    expect(producer.gap.mock.calls).toEqual([['tick_failed']]);
+  }));
+  it('wedge_producer_null_is_unchanged', () => withWedge(async ({ effects, producer, log }) => {
+    const outputs = [];
+    for (const value of [undefined, null]) {
+      log.error.mockClear(); const fx = effects({ wedgeProducer: value });
+      const result = await fx.tickOnce(); fx.onTick(result); outputs.push(log.error.mock.calls);
+    }
+    expect(outputs[0]).toEqual(outputs[1]); expect(outputs.flat(3).join(' ')).not.toContain('wedge');
+    expect(producer.begin).not.toHaveBeenCalled();
+  }));
+  it('wedge_keeps_results_and_capacity_refunds', () => withWedge(async ({ root }) => {
+    const head = 'a'.repeat(40), dir = join(root, 'wedge-input'); mkdirSync(dir);
+    const producer = createWedgeProducer({ root, stateRoot: root, log: { error() {} },
+      readRebuild: () => ({ adopted: { head } }) });
+    const run = instrument => {
+      const budget = { left: 1 };
+      const dispatch = ({ pr }) => {
+        if (pr === 100) return { refused: true, outcome: 'head-moved', reason: 'changed' };
+        if (pr === 101) return { skipped: 'unreadable-ci' };
+        return { jobPid: 23 };
+      };
+      const result = runReviewTick({ repo: 'web-everything/web-everything', liveReviewBudget: budget,
+        reconcile: () => ({ dispatch: [100, 101, 102].map(prNumber => ({ kind: 'review', prNumber })), refusals: [] }),
+        dispatch: args => instrument ? producer.dispatch(dispatch, args) : dispatch(args),
+        acquirableLanes: () => [7], readPrs: () => [], readAgents: () => [],
+        holdReconcile: () => [], tagRound: () => {}, tagStatus: () => {}, statusCandidates: () => [],
+      });
+      return { result, left: budget.left };
+    };
+    const baseline = run(false); producer.begin(); const recorded = run(true);
+    expect(recorded).toEqual(baseline); expect(recorded.left).toBe(0);
+    expect(recorded.result.dispatched).toEqual([{ prNumber: 102, agentId: null, jobPid: 23 }]);
+    producer.stage({ ...recorded.result, repos: [] }); producer.commit();
+    expect(inspectWedgeSnapshot(join(dir, 'review.json'))).toMatchObject({ ok: true, ticks: 1 });
   }));
 });

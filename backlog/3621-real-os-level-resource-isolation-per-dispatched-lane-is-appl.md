@@ -298,7 +298,7 @@ attempted from inside a container with only the clone mounted:
 
 ```
 sibling dir (probe 14b route):            ../sibling-AGENTS.md: No such file or directory
-host primary checkout by absolute path:   /Users/…/webeverything/AGENTS.md: No such file or directory
+host primary checkout by absolute path:   /Users/user/webeverything/AGENTS.md: No such file or directory
 what IS visible above the mount:          bin dev etc home lib … usr var w
 ```
 
@@ -342,7 +342,7 @@ question. #3630's wiring of the deletion backend should proceed on its own terms
 
 ### Per-lane memory floor — a number for the core-split amendment's own open question
 
-Six concurrent idle `--cpus 1 --memory 1g` alpine containers, each with its own IP (192.168.64.16–21):
+Six concurrent idle `--cpus 1 --memory 1g` alpine containers, each with its own distinct IP address:
 **377–380 MB host RSS each, 2,270 MB across six.** At we:scripts/lib/lane-concurrency.mjs's current
 `DEFAULT_MAX_CONCURRENT_LANES = 8` that is ~3 GB of host RAM for *empty* VMs, before any agent session or
 dependency tree. This confirms the 2026-09-08 amendment's prediction that lane count would become bound by
@@ -578,8 +578,8 @@ and none of the guest-side canary paths exist anywhere on the real host:
 ```
 guest: echo pwned > /etc/canary-write-test        → "WROTE to /etc"      (guest-local /etc, not the host's)
 guest: echo pwned > /workspace/../escape-test.txt → "WROTE above mount"  (resolves to guest /, not host)
-guest: mkdir -p /Users/<home> && echo pwned > .../canary-write-test.txt → "WROTE" (fresh path inside the guest)
-host:  ls /Users/<home>/canary-write-test.txt     → No such file or directory   ← never reached the real host
+guest: mkdir -p /Users/user && echo pwned > .../canary-write-test.txt → "WROTE" (fresh path inside the guest)
+host:  ls /Users/user/canary-write-test.txt     → No such file or directory   ← never reached the real host
 host:  ls <the never-mounted sibling secret dir>  → not visible to the guest at all
 guest: df -h                                       → only /workspace is the real virtiofs bind mount;
                                                        everything else is the guest's own isolated /dev/vdb disk
@@ -606,7 +606,7 @@ container:
 ```
 $ git commit -q -m "trigger hook"
 HOOK-FIRED: attempting to write outside the mount from a git hook
-.git/hooks/post-commit: cannot create /Users/<home>/hook-write-test.txt: Directory nonexistent
+.git/hooks/post-commit: cannot create /Users/user/hook-write-test.txt: Directory nonexistent
 hook ran with uid: 0
 guest: cat /outside-via-hook.txt   → "hook-pwned"        (the hook's OWN write, inside the guest)
 host:  ls  /outside-via-hook.txt   → No such file or directory   ← never reached the real host

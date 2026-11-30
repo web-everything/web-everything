@@ -22,7 +22,7 @@ the Worker, `workers_dev=false`); the artifact this story actually needs — a l
 instrument — already exists and was re-verified live during this preparation:
 
 ```
-$ curl -s -o /dev/null -w "%{http_code}\n" https://web-everything.nicgilbert.workers.dev/
+$ curl -s -o /dev/null -w "%{http_code}\n" https://example.workers.dev/
 200
 ```
 

@@ -4,6 +4,7 @@ kind: story
 size: 2
 status: open
 scope: ["plateau:src/wip/wip-read.ts", "plateau:src/wip/wip-read.test.ts"]
+scopeRationale: "we:.conveyor/queue.json is the legacy read location and a temporary test fixture, not a repository file this item changes."
 dateOpened: "2026-09-28"
 preparedDate: "2026-09-30"
 preparedAgainstSha: "c95b5628eb1aefc7b7e52a12cd9fb17597303dce"
@@ -90,7 +91,7 @@ plumbing" is verified, not assumed; also confirm wev-control's we:scripts/convey
 `resolveQueuePath`. Use a moment when the state-home queue is non-empty and differs from the legacy file, or the
 proof is vacuous.
 Before: capture `node we:scripts/conveyor/queue.mjs list` from ~/workspace/wev-control vs the live "Queued" list at
-https://plateau-app.nicgilbert.workers.dev/wip (they disagree when the state-home queue differs from the stale
+https://example.workers.dev/wip (they disagree when the state-home queue differs from the stale
 in-checkout file). After the fix ships and `com.plateau.wip-publisher` republishes: the page's "Queued" rows equal
 the CLI list. Also a CLI probe: run `readWip` against wev-control's `weRoot` from a script and diff its `cleared`
 against `we:scripts/conveyor/queue.mjs list --json`.
