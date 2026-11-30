@@ -212,9 +212,11 @@ describe('complete-tree privacy proof', () => {
     const f = fixture(); const path = 'fixtures/hit.txt'; f.put(path, home); f.policy([exactEntry(path)]);
     const C = f.commit(); expect((await f.scan(C)).status).toBe(0);
   });
-  it('operator identity digests are the union of both policies', async () => {
-    const f = fixture(); f.put('identity', 'onlycandidateidentity'); const T = f.commit();
-    f.policy([], [hash('onlycandidateidentity')]); const C = f.commit(); f.git(['checkout', '--quiet', T]);
+  it.each(['trusted', 'candidate'])('operator identity digests are the union of both policies (%s-only)', async (side) => {
+    const identity = `only${side}identity`; const f = fixture(); f.put('identity', identity);
+    const matching = [hash(identity)]; const unrelated = [hash('unrelatedfixtureidentity')];
+    f.policy([], side === 'trusted' ? matching : unrelated); const T = f.commit();
+    f.policy([], side === 'candidate' ? matching : unrelated); const C = f.commit(); f.git(['checkout', '--quiet', T]);
     const r = await f.scan(C, T); expect(r.status).toBe(1);
     expect(r.inventory.findings).toContainEqual({ path: 'identity', category: 'operator-username', count: 1 });
   });
