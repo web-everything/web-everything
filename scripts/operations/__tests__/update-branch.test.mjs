@@ -42,11 +42,29 @@ describe('update-branch', () => {
     expect(actor).not.toHaveBeenCalled();
   });
 
-  it('--help lists --expected-head without accessing IO or creating a run', async () => {
+  it.each([
+    { argv: ['--help'] },
+    { argv: ['--help', '--pr=42', '--reason=sync'] },
+  ])('--help lists --expected-head without accessing IO or creating a run ($argv)', async ({ argv }) => {
+    const { declaration, registry } = resolveOperation(UPDATE_BRANCH_OP);
     const store = createMemoryRunStore();
-    const outcome = await runOperationCli({ declaration: updateBranchOperation(), argv: ['--help'], store });
+    const write = vi.spyOn(store, 'write');
+    const gh = vi.fn(), append = vi.fn(), actor = vi.fn(), sleep = vi.fn();
+    const sinks = createUpdateBranchSinks({ env: {}, gh, append, actor, sleep });
+    const sink = vi.spyOn(sinks, UPDATE_BRANCH_OP);
+    const newRunId = vi.fn(() => 'help-test');
+    const outcome = await runOperationCli({ declaration, registry, argv, store, sinks, newRunId });
     expect(outcome.code).toBe(0);
     expect(outcome.lines.join('\n')).toContain('--expected-head=');
+    expect(outcome.run).toBeNull();
+    expect(store.list()).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
+    expect(newRunId).not.toHaveBeenCalled();
+    expect(sink).not.toHaveBeenCalled();
+    expect(gh).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+    expect(actor).not.toHaveBeenCalled();
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   it('refuses a closed PR without comparing or writing and logs the refusal', async () => {
