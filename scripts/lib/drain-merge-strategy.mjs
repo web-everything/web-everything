@@ -60,6 +60,7 @@ import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { createAdaptiveBatching, readQueueFacts } from './merge-queue-adaptive-batching.mjs';
 import { cancelObsoleteQueueRuns } from './merge-queue-obsolete-runs.mjs';
 import { cardGroupHold as pureCardGroupHold, readGroupState, resolveCardGroupStatePath } from './card-group.mjs';
+import { readEnqueueConditions, resolveEnqueueConditionsDir, enqueueConditionHold as pureEnqueueConditionHold } from './enqueue-conditions.mjs';
 import { existsSync } from 'node:fs';
 
 export const DRY_RUN_STRATEGY_ENV = 'WE_DRAIN_MERGE_STRATEGY';
@@ -242,6 +243,7 @@ export function createDrainMergeStrategy({
     return pureCardGroupHold(readGroupState(path), { num: c?.num, repo: c?.repo || localSlug, localSlug,
       files: c?.listedFilesComplete === true ? c.listedFiles : null, mainFix: isMainFix(c) === true });
   },
+  enqueueConditionHold = (c, head) => pureEnqueueConditionHold({ store: readEnqueueConditions(resolveEnqueueConditionsDir(env), c.repo || localSlug, c.num), head }),
   readGrantScope = standingRulingScope, // PR #5758: the verified standing-ruling scope the red-team gate also reads
   redTeamDeadline, // resolved redTeam.deadlineAction (test seam); read from the cascade when absent
   publishNeedsYou, // operator note publisher; the real needs-you feed outside a test run
@@ -680,6 +682,8 @@ export function createDrainMergeStrategy({
         const hold = checkRunAdmission(c, headSha, before) || checkRunDispositionHold(c, headSha, fresh);
         if (hold) return hold;
       }
+      const condition = enqueueConditionHold(c, headSha);
+      if (condition) { say(`  merge-queue: defer #${c.num}: ${condition}`); return { enqueued: false, deferred: true, kind: 'enqueue-condition', reason: condition }; }
       const r = enqueuePr({ repo: slugOf(c.repo), num: c.num, headSha, cwd, exec, sameHeadAdmission,
         humanOnlyLicense: () => {
           const setting = resolveApprovalLicensesEnqueue({ env, readFile });

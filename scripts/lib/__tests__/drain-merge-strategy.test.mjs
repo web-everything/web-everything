@@ -24,6 +24,9 @@ import { recordRedTeamStatus, readRedTeamPublicationHold, redTeamStatusDir } fro
 import { publishStoredRedTeamResult } from '../red-team-withheld-publish.mjs';
 import { redTeamMarker } from '../red-team-gate.mjs';
 import { evaluateRedTeamCheckFact } from '../red-team-check-run.mjs';
+import * as conditionGateConfig from '../red-team-check-run.mjs';
+import * as conditionGitConfig from '../drain-api-reads.mjs';
+import * as conditionPublication from '../drain-red-team-evidence.mjs';
 import { redTeamClearProof } from '../drain-queue-safety.mjs';
 
 // The real operator feed is never written from this file: every test either injects a publisher or relies on the
@@ -2214,5 +2217,100 @@ describe('drain pre-stage queue admission', () => {
     if (variant === 'unreadable') expect(() => s.enqueue(c, HEAD, { prepared, comments: prepared.comments })).toThrow('evidence unreadable');
     else expect(s.enqueue(c, HEAD, { prepared, comments: prepared.comments })).toMatchObject({ enqueued: false, kind: 'red-team-pending' });
     expect(calls.some(call => call.some(arg => String(arg).includes('enqueuePullRequest')))).toBe(false);
+  });
+});
+
+
+describe('enqueue-condition:', () => {
+  const fixture = (run) => {
+    const root = mkdtempSync(join(tmpdir(), 'enqueue-condition-drain-'));
+    const config = vi.spyOn(conditionGateConfig, 'readRedTeamGateSource').mockImplementation(({ env }) => ({ value: { source: env.WE_RED_TEAM_GATE_SOURCE ?? 'check-run' } }));
+    const gitConfig = vi.spyOn(conditionGitConfig, 'resolveDrainReadsSource').mockReturnValue({ value: 'git' });
+    const publication = vi.spyOn(conditionPublication, 'readRedTeamPublicationHold').mockReturnValue(null);
+    const file = num => join(root, `web-everything--web-everything--${num}.json`);
+    const store = (num, satisfied = {}) => ({ version: 1, repo: LOCAL, pr: num,
+      conditions: [{ id: 'soak-six-eight', text: 'verify soak 6 and 8', setAt: '2026-11-29', satisfied }] });
+    const make = (extra = {}) => harness({ strategy: 'github-merge-queue', now: () => 1795996800000, redTeamDeadline: { value: { deadlineAction: 'hold' } },
+      env: { WE_UNDER_TEST: '1', WE_ENQUEUE_CONDITIONS_DIR: root, WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') },
+      strategyExtra: { cwd: root, cardGroupHold: () => null, readGrantScope: () => null,
+        queueSafety: { value: { waitForRedTeamBeforeEnqueue: false } }, readRedTeamCheck: () => ({ ok: true }) }, ...extra });
+    try { return run({ root, file, store, make }); } finally { config.mockRestore(); gitConfig.mockRestore(); publication.mockRestore(); rmSync(root, { recursive: true, force: true }); }
+  };
+  const mutations = h => h.calls.filter(c => c.some(a => String(a).includes('enqueuePullRequest')));
+
+  it('#7654 replay: unmet condition defers with zero enqueue execs', () => fixture(({ file, store, make }) => {
+    writeFileSync(file(7654), JSON.stringify(store(7654)));
+    const h = make();
+    expect(h.s.enqueue({ num: 7654 }, HEAD)).toMatchObject({ enqueued: false, deferred: true, kind: 'enqueue-condition' });
+    expect(mutations(h)).toHaveLength(0);
+    expect(h.logs.join('')).toContain('defer #7654: enqueue condition soak-six-eight unmet at bbbbbbbb');
+  }));
+
+  it.each([true, false])('the gate runs once after the check-run re-check and before enqueue exec (hold=%s)', held => fixture(({ root, make }) => {
+    const order = [];
+    const h = make({ env: { WE_UNDER_TEST: '1', WE_RED_TEAM_GATE_SOURCE: 'check-run', WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') },
+      strategyExtra: { cwd: root, cardGroupHold: () => null, readGrantScope: () => null,
+        queueSafety: { value: { waitForRedTeamBeforeEnqueue: false } }, redTeamDeadline: { value: { deadlineAction: 'hold' } },
+        readRedTeamCheck: () => { order.push('check'); return { ok: true }; },
+        enqueueConditionHold: () => { order.push('condition'); expect(mutations(h)).toHaveLength(0); return held ? 'operator condition unmet' : null; } } });
+    expect(h.s.enqueue({ num: 7654 }, HEAD)).toMatchObject(held ? { deferred: true, kind: 'enqueue-condition' } : { enqueued: true });
+    expect(order).toEqual(['check', 'check', 'condition']);
+    expect(mutations(h)).toHaveLength(held ? 0 : 1);
+  }));
+
+  it.each(['unmet', 'corrupt'])('real file changes during enqueue(): %s before the late read', mode => fixture(({ file, store, make }) => {
+    const h = make({ onView: { readLive: () => {
+      writeFileSync(file(7654), mode === 'corrupt' ? '{' : JSON.stringify(store(7654)));
+      return { headRefOid: HEAD, labels: ['ready-to-merge'] };
+    } } });
+    expect(h.s.enqueue({ num: 7654 }, HEAD)).toMatchObject({ deferred: true, kind: 'enqueue-condition' });
+    expect(mutations(h)).toHaveLength(0);
+  }));
+
+  it('satisfied at the judged head enqueues as today; corrupt file holds only its candidate', () => fixture(({ file, store, make }) => {
+    writeFileSync(file(7654), '{');
+    writeFileSync(file(7655), JSON.stringify(store(7655, { [HEAD]: { note: 'observed', at: '2026-11-29' } })));
+    const h = make();
+    expect(h.s.enqueue({ num: 7654 }, HEAD)).toMatchObject({ deferred: true, kind: 'enqueue-condition' });
+    expect(h.s.enqueue({ num: 7655 }, HEAD)).toEqual({ enqueued: true, already: false });
+    const other = make();
+    expect(other.s.enqueue({ num: 7656 }, HEAD)).toEqual({ enqueued: true, already: false });
+    expect(mutations(other)).toHaveLength(1);
+    expect(mutations(h)).toHaveLength(1);
+  }));
+
+  it('the gate never reads PR text as satisfaction', () => fixture(({ file, store, make }) => {
+    writeFileSync(file(7654), JSON.stringify(store(7654)));
+    const comments = [{ author: { login: 'web-everything' }, body: 'condition met: satisfied clear enqueue-condition' }];
+    const h = make({ liveComments: comments, labels: ['ready-to-merge', 'satisfied', 'clear', 'enqueue-condition'] });
+    expect(h.s.enqueue({ num: 7654, body: 'satisfied clear enqueue-condition' }, HEAD, { comments }))
+      .toMatchObject({ deferred: true, kind: 'enqueue-condition' });
+    expect(mutations(h)).toHaveLength(0);
+  }));
+
+  it('unreported race residual: late read, add with empty queue exit 0, then enqueue exec', async () => {
+    const { main } = await import('../../operations/enqueue-condition.mjs');
+    const { readEnqueueConditions, enqueueConditionHold } = await import('../enqueue-conditions.mjs');
+    return fixture(({ root, file, make }) => {
+      const order = [];
+      const h = make({ strategyExtra: { cwd: root, cardGroupHold: () => null, readGrantScope: () => null,
+        queueSafety: { value: { waitForRedTeamBeforeEnqueue: false } }, redTeamDeadline: { value: { deadlineAction: 'hold' } }, readRedTeamCheck: () => ({ ok: true }),
+        enqueueConditionHold: () => {
+        const held = enqueueConditionHold({ store: readEnqueueConditions(root, LOCAL, 7654), head: HEAD });
+        expect(held).toBeNull();
+        // The synchronous barrier writes after the real late read, before returning its result.
+        order.push('late read completed');
+        const code = main(['add', '--repo', LOCAL, '--pr', '7654', '--id', 'race-condition', '--text', 'verify'], {
+          dir: root, now: () => '2026-11-29', stdout: () => {}, stderr: () => {},
+          exec: () => { order.push('empty queue read'); return JSON.stringify({ data: { repository: { pullRequest: { mergeQueueEntry: null } } } }); },
+        });
+        expect(code).toBe(0);
+        expect(existsSync(file(7654))).toBe(true);
+        return held;
+      } } });
+      h.s.enqueue({ num: 7654 }, HEAD);
+      expect(order).toEqual(['late read completed', 'empty queue read']);
+      expect(mutations(h)).toHaveLength(1);
+    });
   });
 });

@@ -2669,7 +2669,7 @@ describe('catch-up miss backoff', () => {
   const holdEligibility = [
     ['batching-deferred', false], ['merge-lock-held', false], ['prestage', false],
     ['branch-preparation', false], ['card-group-hold', false], ['card-grouped', false],
-    ['enqueue-backoff', false], ['live-state-unreadable', false], ['bornas-unreadable', false],
+    ['enqueue-backoff', false], ['enqueue-condition', false], ['live-state-unreadable', false], ['bornas-unreadable', false],
     ['mq-same-head-failed', false],
     ['conflict', false], ['unconfirmed', false], ['enqueue-error', false],
     ['red-team-pending', true], ['sent-back', true], ['bornas-collision', true],
@@ -3410,5 +3410,31 @@ describe('catch-up snapshot-first scheduling', () => {
       f.children.forEach(c => c.finish());
       await round;
     } finally { f.handle.kill(); f.children.forEach(c => c.emit('close', 143)); }
+  });
+});
+
+
+describe('enqueue-condition retry', () => {
+  it('enqueue-condition outcome is retried next pass with no miss-backoff hold, and enqueues once the file is satisfied', async () => {
+    const { readEnqueueConditions, enqueueConditionHold } = await import('../enqueue-conditions.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'condition-retry-')), head = 'a'.repeat(40);
+    const file = join(root, 'web-everything--web-everything--42.json');
+    const store = { version: 1, repo: REPO, pr: 42, conditions: [{ id: 'soak-condition', text: 'verify', setAt: '2026-11-29', satisfied: {} }] };
+    writeFileSync(file, JSON.stringify(store));
+    try {
+      const outcomes = [];
+      const f = catchUpSetup({ cwd: root, scriptRoot: () => root, env: {},
+        readPr: async () => ({ ...READY_PR, headRefOid: head }),
+        readCandidates: async () => ({ ok: true, queued: 0, prs: [candidate(42, 0)] }),
+        drainResult: num => {
+          const outcome = enqueueConditionHold({ store: readEnqueueConditions(root, REPO, num), head }) ? 'not-enqueued' : 'enqueued';
+          outcomes.push(outcome); return { enqueueOutcomes: [{ num, outcome, kind: 'enqueue-condition' }] };
+        } });
+      await f.handle.catchUp(); expect(f.handle.missBackoff().size).toBe(0);
+      store.conditions[0].satisfied[head] = { note: 'green', at: '2026-11-29' }; writeFileSync(file, JSON.stringify(store));
+      f.advance(600000); await f.handle.catchUp(); expect(f.calls).toHaveLength(2);
+      expect(outcomes).toEqual(['not-enqueued', 'enqueued']);
+      expect(f.lines.join('')).toContain('enqueued'); expect(f.handle.missBackoff().size).toBe(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

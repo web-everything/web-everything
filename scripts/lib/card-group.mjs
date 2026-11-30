@@ -72,7 +72,7 @@ const firstLine = e => String(e?.message ?? e ?? '').split('\n')[0];
 const labelNames = labels => (Array.isArray(labels) ? labels : []).map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
 // One spelling per repository: a URL/host prefix and `.git` are dropped, a known key (`we`) or a legacy
 // `chalbert/<repo>` maps to the current slug, and case is folded. Otherwise the same repo reads as a different one.
-const repoIdentity = repo => {
+export const repoIdentity = repo => {
   const s = String(repo ?? '').trim()
     .replace(/^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?github\.com[/:]/i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
   const key = s ? repoKeyForSlug(s) : null;

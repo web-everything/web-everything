@@ -329,6 +329,7 @@ export function fastDrainArgs({ scriptRoot, num, listingSnapshot }) {
  * Infrastructure, queue/base state and existing retry timers must not acquire a second, longer hold.
  */
 export const MISS_BACKOFF_HOLD_ELIGIBILITY = Object.freeze({
+  'enqueue-condition': false,
   'batching-deferred': false,
   'merge-lock-held': false,
   prestage: false,
