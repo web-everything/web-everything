@@ -133,6 +133,8 @@ callers without a valid timeout retain the fixed 15-minute reserve. `EFFECT_DEAD
 marks the hold. Both `ciHeldRecordRetryMax` (standard 3) and `RESUME_MAX_ATTEMPTS` bound retries before the
 existing human path takes over. A single slow GitHub read can still outlast the reserve (R825).
 
+An accept that the label home refuses before any CLI write, because a same-head red-team send-back stands or its evidence is unreadable, is recorded `failed`, never UNKNOWN; the sink trusts only the CLI's structured refusal (boolean `refused: true`, the exact reason, `to` accepted), never the text, because the same text can follow a posted comment.
+
 The operation reads the PR, judges the diff, reduces to a verdict, and then **suspends** for the decision.
 On `review:human` it also attempts the automatic advisory note described below; a VM write halt needs the
 recovery above before continuing. Present its `verdict` (the findings and the reduced verdict), its `findings.read` (the escalation
