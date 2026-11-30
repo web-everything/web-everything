@@ -1043,6 +1043,28 @@ Fix defect`);
       expect(s.labels.has(stoodDownLabel)).toBe(false);
       expect(s.readThread).toHaveBeenCalledTimes(4);
     });
+    it.each(['concurrent stand-down', 'throw', 'non-array'])('final thread check keeps the label before removal and defers a second late rearm: %s', mode => {
+      let labelPresentAtFinalCheck;
+      const s = fixture({ ...late([entry, { ...entry, prNumber: 43 }]),
+        postClear: comments => {
+          labelPresentAtFinalCheck = s.labels.has(stoodDownLabel);
+          if (mode === 'throw') throw Error('final thread read timed out');
+          return mode === 'non-array' ? null : [...comments, newHold];
+        } });
+      const result = s.run();
+      expect(labelPresentAtFinalCheck).toBe(true);
+      expectLabelResult(s, result, ['stood-down-label-kept']);
+      expect(result).toMatchObject({ handled: 1, deferred: [43], nextCursor: 43 });
+      expect(s.removeLabel).not.toHaveBeenCalled();
+      expect(s.addLabel).not.toHaveBeenCalled();
+      expect(s.labels.has(stoodDownLabel)).toBe(true);
+      expect(s.acquireRearmLock.mock.calls).toEqual([[{ repoSlug: labelArgs.repoSlug, prNumber: 42 }]]);
+      expect(s.readThread.mock.calls.every(([pr]) => pr === 42)).toBe(true);
+      expect(s.readPrLabels.mock.calls.every(([args]) => args.prNumber === 42)).toBe(true);
+      expect(s.readClaim).toHaveBeenCalledTimes(1);
+      expect(s.postComment.mock.calls.every(([args]) => args.prNumber === 42)).toBe(true);
+      expect(s.rearm.mock.calls.every(([args]) => args.prNumber === 42)).toBe(true);
+    });
     it('stood-down label kept when a hold stands before removal', () => {
       const s = fixture({ preClear: comments => [...comments, newHold] });
       expectLabelResult(s, s.run(), ['stood-down-label-kept']);

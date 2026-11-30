@@ -587,6 +587,14 @@ export function runReconcilePromoteDraftDispatch({
           const thread = readThread(prNumber, { repo: repoSlug, maxPages: 10 });
           if (!Array.isArray(thread)) throw Error('pre-clear thread unreadable');
           if (countUnresolvedStandDowns(thread) !== 0) throw Error('an unresolved stand-down still holds the PR');
+          // A late first rearm still finishes, but its cleanup is already outside the tick budget.
+          // Recheck before removing the hold label: unknown or newly held evidence must keep it
+          // in place, rather than requiring another write to restore it after removal.
+          if (deadlineAt != null && now() > deadlineAt) {
+            const finalThread = readThread(prNumber, { repo: repoSlug, maxPages: 10 });
+            if (!Array.isArray(finalThread)) throw Error('final pre-clear thread unreadable');
+            if (countUnresolvedStandDowns(finalThread) !== 0) throw Error('an unresolved stand-down appeared before label removal');
+          }
         } catch (e) {
           refusals.push({ pr: prNumber, kind: 'stood-down-label-kept', why: `${String(e?.message ?? e).split('\n')[0]}; operator must inspect the thread before clearing the label` });
           continue;
