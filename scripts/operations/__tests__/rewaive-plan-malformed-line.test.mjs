@@ -1,11 +1,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, renameSync, appendFileSync, realpathSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { writeWaiverLog, waiverLogRepairOperation } from '../waiver-log-repair.mjs';
-import { resolveOperation } from '../run.mjs';
-import { parseOperationArgv } from '../cli-adapter.mjs';
 import { runPlan, runCli } from '../rewaive-plan.mjs';
 import { QUESTION_HASH } from '../codex-audit.mjs';
 import { loadRuledWeakened } from '../prototype-load-io.mjs';
@@ -366,177 +363,33 @@ describe('rewaive-plan: a malformed waiver-log line', () => {
   });
   it('refusal-names-line-never-contents', () => {
     const out = run(mk([valid, '{"secret":"PRIVATE_PAYLOAD","ref":"lane/private","sha":']));
-    expect(out).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2.*class D.*waiver-log-repair/) });
+    expect(out).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2.*class D.*restore or archive the waiver request log, then retry/) });
     expect(JSON.stringify(out)).not.toMatch(/PRIVATE_PAYLOAD|lane\/private/);
   });
   const logPath = r => join(r.home, 'workspace/.operations/handoff/waiver-requests.jsonl');
   const digest = text => createHash('sha256').update(text).digest('hex');
-  const repairOptions = r => ({ env: fixtureEnv(r), now: () => '2026-11-25T10:00:00Z',
-    lockOptions: { dir: r.work, clock: () => 0, pidAlive: () => { throw Error('no host probe'); },
-      sleep: () => { throw Error('no wait'); }, random: () => 0, waitMs: 0 } });
-  it.each([
-    { withdrawn: false },
-    { sha: 'a'.repeat(40), ruling: 'R1085', revoked: true },
-  ])('repair-lifts-block-and-is-revoke-only: %j', async fields => {
-    const line = JSON.stringify({ ref: REF, ...fields });
-    const r = mk([line]);
-    expect(run(r).state).toBe('refuse');
-    writeWaiverLog({ line: 1, 'expect-sha256': digest(line) }, repairOptions(r));
-    expect(run(r)).toMatchObject({ state: 'refuse', reason: 'basis-not-waived' });
-    const store = join(r.home, 'workspace/.operations/coordination/ruled-weakened.jsonl');
-    const approval = JSON.parse(readFileSync(store, 'utf8'));
-    writeFileSync(store, JSON.stringify({ ...approval, at: '2026-11-26T10:00:00Z' }) + '\n');
-    expect(run(r).state).toBe('audit-needed');
-    const rows = readFileSync(logPath(r), 'utf8').trimEnd().split('\n');
-    expect(JSON.parse(rows[1])).toEqual({ ruling: 'WITHDRAWN', ref: REF, sha: '*',
-      repair: { line: 1, sha256: digest(line) }, at: '2026-11-25T10:00:00.000Z' });
-  });
-  it('repair-with-stale-hash-keeps-the-block', async () => {
-    const line = JSON.stringify({ ref: REF, withdrawn: false });
-    const r = mk([line]);
-    const before = readFileSync(logPath(r));
-    expect(() => writeWaiverLog({ line: 1, 'expect-sha256': digest('stale') }, repairOptions(r))).toThrow(/hash|sha256/);
-    expect(readFileSync(logPath(r))).toEqual(before);
-    writeFileSync(logPath(r), `${line}\n${JSON.stringify({ ruling: 'WITHDRAWN', ref: REF, sha: '*',
-      repair: { line: 1, sha256: digest('stale') }, at: '2026-11-25T10:00:00Z' })}\n`);
-    expect(run(r)).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 1.*class C/) });
-  });
-  it.each([
-    ['C', JSON.stringify({ ref: REF, withdrawn: false }), REF],
-    ['D', '{"secret":"PRIVATE_PAYLOAD","sha":', '*'],
-  ])('class %s repair preserves historical bytes and appends the exact revoke-only marker', (classification, line, ref) => {
-    const r = mk([]);
-    const historical = Buffer.from(`${valid}\r\n${line}\n${valid}\r\n`);
-    writeFileSync(logPath(r), historical);
-    const marker = { ruling: 'WITHDRAWN', ref, sha: '*',
-      repair: { line: 2, sha256: digest(line) }, at: '2026-11-25T10:00:00.000Z' };
-    expect(writeWaiverLog({ line: 2, 'expect-sha256': digest(line) }, repairOptions(r))).toEqual(marker);
-    expect(readFileSync(logPath(r))).toEqual(Buffer.concat([
-      historical, Buffer.from(JSON.stringify(marker) + '\n'),
-    ]));
-  });
-  it.each([
-    ['ordinary request', valid, 1],
-    ['valid withdrawal', JSON.stringify({ ref: REF, sha: 'a'.repeat(40), ruling: 'WITHDRAWN' }), 1],
-    ['missing target', valid, 2],
-    ['continuation instead of span first line', '{"ref":"lane/other","reason":"a\nb","ruling":"WITHDRAWN"}', 2],
-  ])('repair refuses an invalid target (%s) without appending or changing historical bytes', (_name, line, target) => {
-    const r = mk([line]);
-    const before = readFileSync(logPath(r));
-    const append = vi.fn();
-    expect(() => writeWaiverLog({ line: target, 'expect-sha256': digest(line) }, {
-      ...repairOptions(r), io: { realpathSync, readFileSync, appendFileSync: append },
-    })).toThrow(/unrepaired class C\/D span first line/);
-    expect(append).not.toHaveBeenCalled();
-    expect(readFileSync(logPath(r))).toEqual(before);
-  });
-  it('repair refuses an already-repaired target without appending or changing historical bytes', () => {
-    const line = JSON.stringify({ ref: REF, withdrawn: false });
-    const r = mk([line]);
-    const input = { line: 1, 'expect-sha256': digest(line) };
-    writeWaiverLog(input, repairOptions(r));
-    const before = readFileSync(logPath(r));
-    const append = vi.fn();
-    expect(() => writeWaiverLog(input, {
-      ...repairOptions(r), io: { realpathSync, readFileSync, appendFileSync: append },
-    })).toThrow(/unrepaired class C\/D span first line/);
-    expect(append).not.toHaveBeenCalled();
-    expect(readFileSync(logPath(r))).toEqual(before);
-  });
-  it('repair refuses a stale hash without appending or changing historical bytes', () => {
-    const line = JSON.stringify({ ref: REF, withdrawn: false });
-    const r = mk([line]);
-    const before = readFileSync(logPath(r));
-    const append = vi.fn();
-    expect(() => writeWaiverLog({ line: 1, 'expect-sha256': digest('stale') }, {
-      ...repairOptions(r), io: { realpathSync, readFileSync, appendFileSync: append },
-    })).toThrow(/stale sha256/);
-    expect(append).not.toHaveBeenCalled();
-    expect(readFileSync(logPath(r))).toEqual(before);
-  });
-  it('withdraw-writer-refuses-non-exact-form', async () => {
-    expect(waiverLogRepairOperation().name).toBe('waiver-log-repair');
-    const r = mk([valid]), before = readFileSync(logPath(r));
-    for (const input of [
-      { withdraw: true, ref: REF, sha: 'trunc' },
-      { withdraw: true, ref: REF, sha: 'a'.repeat(40) + '\n' },
-      { withdraw: true, ref: REF, sha: 'a'.repeat(40), ruling: 'WITHDRAWM' },
-      { withdraw: true, ref: REF + ' (description)', sha: 'a'.repeat(40) },
-      { withdraw: false, ref: REF, sha: 'a'.repeat(40) },
-      { withdraw: true, ref: REF, sha: '*' },
-    ]) expect(() => writeWaiverLog(input, repairOptions(r))).toThrow();
-    expect(readFileSync(logPath(r))).toEqual(before);
-  });
+  it('a former repair-form record does not lift a damaged span', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-27T10:00:00Z'));
+    try {
+      const line = JSON.stringify({ ref: REF, withdrawn: false });
+      const marker = { ruling: 'WITHDRAWN', ref: REF, sha: '*',
+        repair: { line: 1, sha256: digest(line) }, at: '2026-11-25T10:00:00Z' };
+      const r = mk([line, JSON.stringify(marker)]);
+      const store = join(r.home, 'workspace/.operations/coordination/ruled-weakened.jsonl');
+      const approval = JSON.parse(readFileSync(store, 'utf8'));
+      writeFileSync(store, JSON.stringify({ ...approval, at: '2026-11-26T10:00:00Z' }) + '\n');
+      const beforeStore = readFileSync(store);
+      const beforeLog = readFileSync(logPath(r));
 
-  it('repair-of-truncated-tail-revokes-all-and-preserves-every-existing-byte', async () => {
-    const line = '{"secret":"PRIVATE_PAYLOAD","sha":';
-    const r = mk([valid]);
-    appendFileSync(logPath(r), line);
-    const before = readFileSync(logPath(r));
-    expect(run(r)).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 2.*class D/) });
-    writeWaiverLog({ line: 2, 'expect-sha256': digest(line) }, repairOptions(r));
-    expect(readFileSync(logPath(r)).subarray(0, before.length)).toEqual(before);
-    expect(run(r)).toMatchObject({ state: 'refuse', reason: 'basis-not-waived' });
-    const warnings = [];
-    const isRevoked = withdrawnRevocations({ env: fixtureEnv(r), fs: { readFileSync: r.readFile }, warn: m => warnings.push(m) });
-    expect(warnings).toEqual([]);
-    for (const ref of [REF, OTHER]) {
-      expect(isRevoked({ ref, sha: 'a'.repeat(40), at: '2026-11-25T10:00:00Z' })).toBe(true);
-      expect(isRevoked({ ref, sha: 'a'.repeat(40), at: '2026-11-25T10:00:01Z' })).toBe(false);
-      expect(isRevoked({ ref, sha: 'a'.repeat(40) })).toBe(true);
+      expect(run(r)).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 1.*class C/) });
+      expect(loadRuledWeakened({ fs: { readFileSync: r.readFile }, env: fixtureEnv(r), scopeRef: REF,
+        warn: () => {}, warnOther: () => {} })).toEqual([]);
+      expect(readFileSync(store)).toEqual(beforeStore);
+      expect(readFileSync(logPath(r))).toEqual(beforeLog);
+    } finally {
+      clock.mockRestore();
     }
   });
-  it('repair-hashes-the-exact-CRLF-span-and-other-ref-damage-still-plans', async () => {
-    const line = '{"ref":"lane/other","reason":"a\r\nb","ruling":"WITHDRAWN"}';
-    const r = mk([]);
-    writeFileSync(logPath(r), line + '\r\n');
-    expect(run(r)).toMatchObject({ state: 'audit-needed', malformed: [1] });
-    writeWaiverLog({ line: 1, 'expect-sha256': digest(line) }, repairOptions(r));
-    expect(run(r)).toMatchObject({ state: 'audit-needed' });
-    const isRevoked = withdrawnRevocations({ env: fixtureEnv(r), fs: { readFileSync: r.readFile }, warn: () => {} });
-    expect(isRevoked({ ref: OTHER, sha: 'b'.repeat(40), at: '2026-11-24T10:00:00Z' })).toBe(true);
-    expect(isRevoked({ ref: REF, sha: 'b'.repeat(40), at: '2026-11-24T10:00:00Z' })).toBe(false);
-  });
-  it('repair-rechecks-live-bytes-inside-the-ledger-lock', async () => {
-    const line = JSON.stringify({ ref: REF, withdrawn: false });
-    const changed = JSON.stringify({ ref: REF, withdrawn: null }) + '\n';
-    const r = mk([line]), options = repairOptions(r);
-    options.lockOptions.io = { renameSync: (from, to) => {
-      renameSync(from, to);
-      writeFileSync(logPath(r), changed);
-    } };
-    expect(() => writeWaiverLog({ line: 1, 'expect-sha256': digest(line) }, options)).toThrow(/stale sha256/);
-    expect(readFileSync(logPath(r), 'utf8')).toBe(changed);
-  });
-  it('withdraw-operation-is-registered-and-writes-only-the-exact-marker', async () => {
-    const { declaration } = resolveOperation('waiver-log-repair', { cli: true });
-    const r = mk([valid]);
-    const parsed = parseOperationArgv(declaration, ['--withdraw', `--ref=${REF}`, `--sha=${r.shas[1]}`]);
-    expect(parsed.ok).toBe(true);
-    expect(parseOperationArgv(declaration, ['--withdraw', '--ruling=WITHDRAWM']).ok).toBe(false);
-    writeWaiverLog(parsed.input, repairOptions(r));
-    expect(JSON.parse(readFileSync(logPath(r), 'utf8').trimEnd().split('\n')[1])).toEqual({
-      ruling: 'WITHDRAWN', ref: REF, sha: r.shas[1], at: '2026-11-25T10:00:00.000Z' });
-    expect(run(r)).toMatchObject({ state: 'refuse', reason: 'basis-not-waived' });
-  });
-  it('repair-refuses-missing-unreadable-oversized-or-unwritable-log', async () => {
-    const r = mk([valid]), options = repairOptions(r);
-    const input = { withdraw: true, ref: REF, sha: r.shas[1] };
-    for (const code of ['ENOENT', 'EACCES']) {
-      const append = vi.fn();
-      expect(() => writeWaiverLog(input, { ...options, io: { realpathSync,
-        readFileSync: () => { throw Object.assign(Error('log read refused'), { code }); }, appendFileSync: append } })).toThrow(/log read refused/);
-      expect(append).not.toHaveBeenCalled();
-    }
-    const append = vi.fn();
-    expect(() => writeWaiverLog(input, { ...options, io: { realpathSync,
-      readFileSync: () => ' '.repeat(16 * 1024 * 1024 + 1), appendFileSync: append } })).toThrow(/16 MiB/);
-    expect(append).not.toHaveBeenCalled();
-    expect(() => writeWaiverLog(input, { ...options, io: { realpathSync, readFileSync,
-      appendFileSync: () => { throw Error('append refused'); } } })).toThrow(/append refused/);
-    expect(readFileSync(logPath(r), 'utf8')).toBe(valid + '\n');
-  });
-
   it('withdrawal-sha-with-trailing-newline-is-class-C-and-blocks-every-sha', () => {
     const line = JSON.stringify({ ref: REF, sha: 'a'.repeat(40) + '\n', ruling: 'WITHDRAWN' });
     expect(run(mk([line]))).toMatchObject({ state: 'refuse', detail: expect.stringMatching(/line 1.*class C/) });

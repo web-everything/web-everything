@@ -621,8 +621,6 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
     'operator-override-set': 'operator-override.mjs',
     'operator-override-clear': 'operator-override.mjs',
     'ruled-weakened-add': 'ruled-weakened-add.mjs',
-    // CLI-only append effect; listed for module-map coverage, never read-only.
-    'waiver-log-repair': 'waiver-log-repair.mjs',
     // Writes: resolves a generated-file merge conflict in a worktree by regenerating it; listed for module-map coverage only.
     'resolve-generated': 'resolve-generated.mjs',
     'delivery-capacity-hold': 'delivery-capacity-override.mjs',
@@ -637,10 +635,6 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
 
   it.each(['urgent-verify', 'urgent-sweep'])('%s writes ledgers and must never be classified as read-only', name => {
     expect(isReadOnlyOperation(resolveOperation(name).declaration)).toBe(false);
-  });
-
-  it('waiver-log-repair appends evidence and must never be classified as read-only', () => {
-    expect(isReadOnlyOperation(resolveOperation('waiver-log-repair', { cli: true }).declaration)).toBe(false);
   });
 
   it('every operation registered as read-only declares in a module that reaches nothing that can act', () => {
@@ -1232,9 +1226,9 @@ describe('capacity operator CLI declarations and real store wiring', () => {
   });
 });
 
-describe('capacity and waiver-log writers are CLI only', () => {
+describe('capacity writers are CLI only', () => {
   const deps = { resolve: resolveOperation, names: () => Object.keys(OPERATIONS), newRunId: () => 'must-not-run' };
-  it.each(['operator-override-set', 'operator-override-clear', 'waiver-log-repair'])('%s has no HTTP routes or reachable writes', async name => {
+  it.each(['operator-override-set', 'operator-override-clear'])('%s has no HTTP routes or reachable writes', async name => {
     expect(OPERATIONS).not.toHaveProperty(name);
     expect(resolveOperation(name, { cli: true }).declaration.name).toBe(name);
     for (const [method, suffix] of [['GET', ''], ['POST', '/runs'], ['GET', '/runs/old'], ['POST', '/runs/old/advance']]) {

@@ -76,16 +76,14 @@ const ordinaryRequest = request => nonblank(request.ref) && fullSha(request.sha)
 export const waiverRequestPath = env => join(dirname(storePath(env)), '../handoff/waiver-requests.jsonl');
 const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex');
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const exactKeys = (value, keys) => plainObject(value) && Object.keys(value).length === keys.length
-  && keys.every(key => Object.hasOwn(value, key));
 
-/** Pure, bounded framing/classification shared by admission and the append-only repair writer.
+/** Pure, bounded framing/classification shared by waiver readers.
  * Span hashes include internal separators, excluding only the span's final LF/CRLF separator.
  */
 export function scanWaiverRequests(body) {
   if (typeof body !== 'string') throw Error('waiver request log is not text; restore readability and retry');
   if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw Error('Input exceeds 16 MiB; archive old records and retry');
-  const lines = body.split('\n'), records = [], byLine = new Map();
+  const lines = body.split('\n'), records = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim()) continue;
@@ -103,15 +101,7 @@ export function scanWaiverRequests(body) {
     const span = lines.slice(i, i + count).join('\n');
     const record = { line: i + 1, endLine: i + count, ref,
       sha256: sha256(i + count < lines.length ? span.replace(/\r$/, '') : span), parsed, class: 'D' };
-    // Repair is a separate exact, revoke-only form; it can target only earlier C/D spans.
-    const target = object && plainObject(parsed.repair) ? byLine.get(parsed.repair.line) : undefined;
-    if (!rejoined && exactKeys(parsed, ['ruling', 'ref', 'sha', 'repair', 'at'])
-      && parsed.ruling === 'WITHDRAWN' && parsed.sha === '*'
-      && exactKeys(parsed.repair, ['line', 'sha256']) && Number.isSafeInteger(parsed.repair.line)
-      && target && ['C', 'D'].includes(target.class) && parsed.repair.sha256 === target.sha256
-      && parsed.ref === (target.class === 'C' ? target.ref : '*') && Number.isFinite(isoTime(parsed.at))) {
-      record.class = 'A'; record.repair = true; target.repaired = true;
-    } else if (!rejoined && ref !== null && fullSha(parsed.sha)
+    if (!rejoined && ref !== null && fullSha(parsed.sha)
       && (parsed.withdrawn === true || (parsed.ruling === 'WITHDRAWN' && !Object.hasOwn(parsed, 'withdrawn')))) {
       record.class = 'A';
     } else if (!rejoined && object && ordinaryRequest(parsed)) {
@@ -119,7 +109,7 @@ export function scanWaiverRequests(body) {
     } else if (ref !== null) {
       record.class = 'C';
     }
-    records.push(record); byLine.set(record.line, record);
+    records.push(record);
     i += count - 1;
   }
   return records;
@@ -127,7 +117,7 @@ export function scanWaiverRequests(body) {
 
 export function waiverDamageMessage(record) {
   const span = record.line === record.endLine ? `line ${record.line}` : `lines ${record.line}-${record.endLine}`;
-  return `WARNING: waiver request log ${span}: class ${record.class}; repair: node scripts/operations/run.mjs waiver-log-repair --line=${record.line} --expect-sha256=${record.sha256}`;
+  return `WARNING: waiver request log ${span}: class ${record.class}; restore or archive the waiver request log, then retry`;
 }
 
 /** Admission-time revocations for every waiver layer. Unreadable evidence revokes all waivers. */
@@ -140,15 +130,14 @@ export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = co
     warn(`WARNING: waiver request log unreadable: ${e.message ?? e}; no waivers loaded. Restore log readability (archive oversized logs) and retry.`);
     return () => true;
   }
-  const withdrawn = new Map(), revokedRefs = new Map(), blockedRefs = new Set();
+  const withdrawn = new Map(), blockedRefs = new Set();
   let blockAll = false;
   for (const record of records) {
     const request = record.parsed;
     if (record.class === 'A') {
-      const map = record.repair ? revokedRefs : withdrawn;
-      const key = record.repair ? request.ref : revocationKey(request), time = isoTime(request.at);
-      map.set(key, Math.max(map.get(key) ?? -Infinity, Number.isFinite(time) ? time : Infinity));
-    } else if (record.class !== 'B' && !record.repaired) {
+      const key = revocationKey(request), time = isoTime(request.at);
+      withdrawn.set(key, Math.max(withdrawn.get(key) ?? -Infinity, Number.isFinite(time) ? time : Infinity));
+    } else if (record.class !== 'B') {
       if (record.class === 'D') blockAll = true;
       else blockedRefs.add(record.ref);
       const other = record.class === 'C' && strictRef(scopeRef) !== null && record.ref !== strictRef(scopeRef);
@@ -158,8 +147,7 @@ export function withdrawnRevocations({ env = process.env, fs = nodeFs, warn = co
   return entry => {
     const ref = bareRef(entry.ref);
     if (blockAll || blockedRefs.has(ref)) return true;
-    const time = Math.max(withdrawn.get(revocationKey(entry)) ?? -Infinity,
-      revokedRefs.get(ref) ?? -Infinity, revokedRefs.get('*') ?? -Infinity);
+    const time = withdrawn.get(revocationKey(entry)) ?? -Infinity;
     return time !== -Infinity && !(isoTime(entry.at) > time);
   };
 }

@@ -47,10 +47,11 @@ Classify each nonblank line:
   depth, non-object records, and remaining damaged records without
   a strict ref. Never guess attribution from raw text.
 
-The planner refuses every unrepaired D line and every unrepaired C line for
+The planner refuses every D line and every C line for
 the planned ref. Other C lines retain only physical line numbers in `malformed`
-and grant nothing. Refusals name the line span, class and repair command, never
-line contents or another line's ref. An advisory diagnostic with no line number
+and grant nothing. A damaged span stays blocking until an operator restores or
+archives the waiver request log. Refusals name the line span, class and
+restore/archive fallback, never line contents or another line's ref. An advisory diagnostic with no line number
 also refuses. Unscoped readers filter all affected waivers, even when their
 caller only logs warnings.
 
@@ -65,31 +66,4 @@ closed request-key schema. Historical line 493 is class A: its
 must not become an ignored request. Ref normalization remains `bareRef`, as
 defined above.
 
-## Append-only repair and withdrawal
-
-The declared operation is:
-
-```sh
-node scripts/operations/run.mjs waiver-log-repair --line=N --expect-sha256=H
-node scripts/operations/run.mjs waiver-log-repair --withdraw --ref=lane/name --sha=FULL_SHA
-```
-
-Repair reads the current log inside the shared ledger-append lock. It accepts
-only a C or D span's first line and SHA-256 of that span's exact UTF-8 bytes,
-including internal CRLF/LF separators but excluding its final line separator.
-It appends exactly `{"ruling":"WITHDRAWN","ref":R,"sha":"*","repair":{"line":N,"sha256":H},"at":ISO}`.
-R is the strict C ref, or `"*"` for D. No historical bytes are changed. A stale
-hash, invalid form, missing log, oversized input or failed lock refuses.
-A missing final newline is completed before appending the repair record.
-
-Only an exact, directly parsed repair record matching the current prior damage
-span and its ref lifts that span's block. It revokes every waiver for R (or all
-refs for `"*"`) approved at or before `at`, including undated waivers. Normal
-waiver approvals after `at` are admitted; repair itself grants nothing. A forged
-or stale repair cannot clear damage. The withdrawal mode accepts only a
-canonical bare strict ref and an exact lowercase 40-hex SHA, and writes one
-exact `WITHDRAWN` record with an injected/current ISO timestamp. Mixed repair
-and withdrawal arguments and unknown fields refuse before any append.
-
-No external handoff writer is installed. Operator withdrawals should use this
-operation instead of hand-typing markers. A new head still needs a fresh audit.
+An in-repo repair/withdraw writer is a separate later step (WAIVER-LOG-REPAIR).

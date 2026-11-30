@@ -26,7 +26,6 @@
 import { RESOLVE_GENERATED_OP, RESOLVE_GENERATED_EFFECT, resolveGeneratedSink, resolveGeneratedOperation, finishResolveGenerated } from './resolve-generated.mjs';
 import { appendEntry } from './ruled-weakened-store.mjs';
 import { ruledWeakenedAddOperation, RULED_WEAKENED_ADD_OP, RULED_WEAKENED_ADD_EFFECT, finishRuledWeakenedAdd } from './ruled-weakened-add.mjs';
-import { waiverLogRepairOperation, WAIVER_LOG_REPAIR_OP, WAIVER_LOG_REPAIR_EFFECT, writeWaiverLog } from './waiver-log-repair.mjs';
 import { OPERATOR_OVERRIDE_OPS, OPERATOR_OVERRIDE_EFFECT, operatorOverrideOperation } from './operator-override.mjs';
 import { lastOverrideReason, readOperatorOverrides, writeOperatorOverride, clearOperatorOverride } from '../lib/operator-override-store.mjs';
 import { aiRoutingOperation, AI_ROUTING_OP, finishAiRouting } from './ai-routing.mjs';
@@ -256,8 +255,6 @@ export function finishCodexAudit({ run, code, lines, json }) {
 
 
 export const CLI_ONLY_OPERATIONS = Object.freeze({
-  [WAIVER_LOG_REPAIR_OP]: () => ({ declaration: waiverLogRepairOperation(),
-    sinks: { [WAIVER_LOG_REPAIR_EFFECT]: input => writeWaiverLog(input) } }),
   [RESOLVE_GENERATED_OP]: () => ({ declaration: resolveGeneratedOperation(),
     sinks: { [RESOLVE_GENERATED_EFFECT]: resolveGeneratedSink }, finish: finishResolveGenerated }),
   [RULED_WEAKENED_ADD_OP]: () => ({ declaration: ruledWeakenedAddOperation(),
