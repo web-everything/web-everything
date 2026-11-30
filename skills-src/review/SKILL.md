@@ -133,6 +133,11 @@ callers without a valid timeout retain the fixed 15-minute reserve. `EFFECT_DEAD
 marks the hold. Both `ciHeldRecordRetryMax` (standard 3) and `RESUME_MAX_ATTEMPTS` bound retries before the
 existing human path takes over. A single slow GitHub read can still outlast the reserve (R825).
 
+`node scripts/operations/label-swap-reconcile.mjs` reports, for each label swap recorded UNKNOWN,
+what a read of the PR shows: `landed` (this attempt's verdict comment and the target labels are both
+present), `not-landed` (complete reads show no comment from this attempt), or `unknown` with a reason.
+It only reads: it never writes a run record, a label or a comment, and its verdict is evidence, not a settlement.
+
 The operation reads the PR, judges the diff, reduces to a verdict, and then **suspends** for the decision.
 On `review:human` it also attempts the automatic advisory note described below; a VM write halt needs the
 recovery above before continuing. Present its `verdict` (the findings and the reduced verdict), its `findings.read` (the escalation
