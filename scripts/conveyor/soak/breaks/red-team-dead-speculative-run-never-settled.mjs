@@ -4,19 +4,19 @@ import { join, resolve } from 'node:path';
 import { URL, fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
 export async function deadRunFixture({ sourceRoot = ROOT, tempRoot = process.env.TMPDIR,
-  now = Date.parse('2026-11-30T17:00:00Z') } = {}) {
+  now = Date.parse('2026-11-30T17:00:00Z'), pr = 7629 } = {}) {
   const load = path => import(pathToFileURL(join(sourceRoot, path)).href);
   const sweep = await load('scripts/conveyor/pr-stall-sweep.mjs');
   const evidence = await load('scripts/lib/drain-red-team-evidence.mjs');
   const { newRunRecord } = await load('scripts/operations/run-store.mjs');
   const root = fs.mkdtempSync(join(tempRoot, 'dead-speculative-'));
   const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), OPERATION_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_STATUS_LABELS: '0' };
-  const repo = 'fixture/project', pr = 7629, head = 'a'.repeat(40);
+  const repo = 'web-everything/web-everything', head = 'a'.repeat(40);
   const key = { repo, pr, head, env }, dir = join(root, 'pr-stall-sweep');
   fs.mkdirSync(env.OPERATION_RUNS_DIR); fs.mkdirSync(dir);
   fs.mkdirSync(evidence.redTeamStatusDir(env), { recursive: true });
   const path = join(evidence.redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
-  const run = { ...newRunRecord({ id: 'review-pr-7629', op: 'review-pr', input: { repo, pr } }),
+  const run = { ...newRunRecord({ id: `review-pr-${pr}`, op: 'review-pr', input: { repo, pr } }),
     findings: { read: { netBasis: { rev: head } }, confirm: 'changes' }, verdict: { verdict: 'changes' },
     pending: { kind: 'effect', step: 'record', stepIndex: 1 }, effects: [{ key: 'fixture-label-swap', type: 'review.label-swap', status: 'failed', stepIndex: 1, index: 0 }],
     stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 100 * 60_000).toISOString() }] };
@@ -36,10 +36,11 @@ export async function deadRunFixture({ sourceRoot = ROOT, tempRoot = process.env
     unfinishedUndecided: false, unfinishedHit: { id: run.id, run, at: now - 90 * 60_000 } } };
   const options = { now, env, dir, force: true, log: () => {},
     confirmedBreaks: () => ({ value: {}, source: {} }), judgeSettings: () => ({ maxGrants: 2, line: 'fixture' }),
-    settings: { value: { ...sweep.STALL_SWEEP_DEFAULTS, mode: 'shadow', actionModes: { 'restart-red-team': 'on' } }, sources: {}, errors: [] },
+    // Two slots let the historical shadow-action replay exercise an available budget.
+    settings: { value: { ...sweep.STALL_SWEEP_DEFAULTS, maxActionsPerPrHead: 2, mode: 'shadow', actionModes: { 'restart-red-team': 'on' } }, sources: {}, errors: [] },
     read: () => ({ now, prs: [row], liveJobs: [], drainSkips: [], unreadable: [], stalledAfterMinutes: 45, stalledAfterSource: 'fixture' }),
     gh: () => { throw Error('unexpected GitHub access'); }, readFiles: () => ['scripts/example.mjs'],
-    readWitness: () => witness, readReviewRuns: () => [run], readLiveJobs: () => '',
+    readWitness: () => witness, readReviewRuns: () => [run], readLiveJobs: () => '123 00:00 ps -axo pid,etime,command',
     readPrFacts: () => ({ head, labels: row.labels }),
     probe: { host: 'fixture-host', namespace: 'fixture-ns', isAlive: () => false, readPidStart: () => 'fixture-start' },
     settleDeadRun: async args => {

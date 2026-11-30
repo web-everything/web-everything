@@ -17,7 +17,7 @@ const run = { op: 'review-pr', id: 'review-pr-fixture', input: { repo: 'fixture/
   findings: { read: { netBasis: { rev: head } }, confirm: 'changes' }, pending: { kind: 'effect' }, effects: [],
   stepTimings: [{ step: 'read', startedAt: '2026-11-30T15:00:00Z' }] };
 const snapshot = { parsed: { repo: 'fixture/project', pr: 7629, head, status: 'running', loopPayload: run }, statusAt: now - 90 * 60_000 };
-const base = () => ({ snapshot, ownerAlive: false, liveJobs: [], psText: '', labels: [], owed: { owed: false }, nowMs: now });
+const base = () => ({ snapshot, ownerAlive: false, liveJobs: [], psText: '123 00:00 ps -axo pid,etime,command', labels: [], owed: { owed: false }, nowMs: now });
 it.each([
   ['snapshot missing', { snapshot: undefined }], ['snapshot unreadable', { snapshot: { unreadable: 'missing' } }],
   ['statusAt not finite', { snapshot: { ...snapshot, statusAt: NaN } }], ['statusAt in future', { snapshot: { ...snapshot, statusAt: now + 1 } }],
@@ -130,4 +130,19 @@ it('a missing confirm in the unfinished run gives unknown', () => {
   const witness = unfinished(); witness.settleBounds.unfinishedHit = { id: run.id,
     run: { ...run, findings: { read: run.findings.read } } };
   expect(deadRunOwed({ snapshot, witness, head, labels: [], runs: [witness.settleBounds.unfinishedHit.run] }).owed).toBeNull();
+});
+
+it.each(['garbage', '', 'CHANGES'])('an unknown newest verdict %j is no proof of not-owed', verdict => {
+  const newest = { ...run, verdict: { verdict } };
+  expect(deadRunOwed({ snapshot, witness: { newest }, head, labels: [] }).owed).toBeNull();
+});
+it.each(['verdict', 'confirm'])('an unknown unfinished %s is no proof of not-owed', field => {
+  const invalid = { ...run, verdict: { ...run.verdict }, findings: { ...run.findings } };
+  if (field === 'verdict') invalid.verdict.verdict = 'garbage';
+  else invalid.findings.confirm = 'garbage';
+  const witness = unfinished(); witness.settleBounds.unfinishedHit = { id: invalid.id, run: invalid };
+  expect(deadRunOwed({ snapshot, witness, head, labels: [], runs: [invalid] }).owed).toBeNull();
+});
+it.each(['', ' \n\t', ' PID ELAPSED COMMAND\n'])('ps without a process row %j cannot prove absence', psText => {
+  expect(planDeadRedTeamRun({ ...base(), psText })).toMatchObject({ kind: 'wait', reason: expect.stringMatching(/ps.*unreadable|process.*inspect/) });
 });

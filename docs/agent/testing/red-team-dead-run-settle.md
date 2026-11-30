@@ -19,12 +19,20 @@ Unreadable or capped scans require operator inspection. Raw ps evidence also
 holds on orphaned review-loop-cli jobs, missing or ambiguous PR flags, unreadable
 output or output above 4 MiB. Process identity never relies on the fixer row's
 filtered liveJob field. Foreign owners retain the existing 120-minute stale rule.
+An empty, whitespace-only or header-only ps listing proves nothing: at least one
+well-formed process row is required. A not-owed witness must use the known jury
+verdict vocabulary; an unknown verdict or unfinished confirmation is no proof.
 
 The existing restart-red-team system switch and action mode control settlement.
 Shadow keys end in :shadow. A live key binds the stranded snapshot digest; an
 interrupted intent or error raises red-team-dead-run-interrupted and is never
-retried automatically. Sweep/hour budgets still apply, while this status write
-is exempt from the dispatch ceiling per head. Owed or unknown heads require
+retried automatically. Sweep, hour and shared per-head budgets all apply,
+including a zero per-head allowance; settlement consumes the shared allowance.
+The classifier's evidence checks and operator-only state lanes also apply before
+settlement. A terminal status or an unmet dead-run condition leaves the normal
+stall classification visible. Unreadable evidence at execution marks the whole
+pass incomplete and stops later candidates under the same audit lock.
+Owed or unknown heads require
 red-team-dead-run-owed or red-team-dead-run-unknown operator inspection.
 
 Speculative discards preserve a real loop head unchanged; otherwise they use the

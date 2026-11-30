@@ -4,12 +4,14 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { recordRedTeamStatus, redTeamStatusDir } from './drain-red-team-evidence.mjs';
 import { redTeamOwedFor } from './review-red-team-policy.mjs';
+import { VERDICTS } from './jury-core.mjs';
 const realHead = v => typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v);
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const revOf = run => run?.findings?.read?.netBasis?.rev;
 const MAX_BYTES = 4 * 1024 * 1024;
 const message = e => String(e?.message ?? e).replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 300);
 const text = v => typeof v === 'string' && v.trim().length > 0;
+const knownVerdict = v => Object.values(VERDICTS).includes(v);
 
 export function readStatusSnapshot({ repo, pr, head, env }) {
   let fd;
@@ -48,11 +50,12 @@ export function deadRunOwed({ snapshot, witness, head, labels, runs }) {
       || labels.includes('review:accepted')) return { owed: true };
     if (labels.includes('review:pending')) return unknown('review pending; operator must inspect');
     if (witness && witness.ok !== false && witness.newest && revOf(witness.newest) === head
-      && object(witness.newest.verdict) && text(witness.newest.verdict.verdict)) return { owed: false };
+      && object(witness.newest.verdict) && knownVerdict(witness.newest.verdict.verdict)) return { owed: false };
     const bounds = witness?.settleBounds, hit = bounds?.unfinishedHit;
     if (witness?.ok !== false || witness.reason !== 'review-unfinished' || bounds?.unfinishedUndecided !== false
       || Object.hasOwn(bounds, 'unreadBoundaryAt') || revOf(hit?.run) !== head || redTeamOwedFor(hit.run)
-      || !text(hit.run.findings?.confirm) || hit.run.findings.confirm === 'accept') return unknown('review proof unknown; operator must inspect');
+      || !knownVerdict(hit.run.verdict?.verdict) || !knownVerdict(hit.run.findings?.confirm)
+      || hit.run.findings.confirm === 'accept') return unknown('review proof unknown; operator must inspect');
     if (!Array.isArray(runs) || !runs.length || runs.length > 400 || !text(hit.id) || !Number.isFinite(readStart(hit.run))) return unknown('direct run scan incomplete; operator must inspect');
     let matched = false;
     for (const run of runs) {
@@ -71,16 +74,18 @@ export function deadRunOwed({ snapshot, witness, head, labels, runs }) {
 /** Conservative raw ps absence check: repo flags never exclude a process for this PR. */
 function rawJobHold(psText, pr) {
   if (typeof psText !== 'string' || Buffer.byteLength(psText) > MAX_BYTES) return 'ps unreadable or oversized; operator must inspect processes';
+  let processRows = 0;
   for (const line of psText.split('\n')) {
     if (!line.trim() || /^\s*PID\s+ELAPSED\s+COMMAND\s*$/.test(line)) continue;
     if (!/^\s*[1-9]\d*\s+(?:\d+-)?\d+(?::\d{2}){1,2}\s+\S/.test(line)) return 'ps rows unreadable; operator must inspect processes';
+    processRows += 1;
     if (!/(?:^|[\s/])(review-job|review-extra-seats|review-loop-cli|fix-run|ci-heal|deliver-item-run|red-team-gate-apply)\.mjs(?=\s|$)/.test(line)) continue;
     const flags = [...line.matchAll(/(?:^|\s)--pr(?==|\s|$)/g)];
     const value = /(?:^|\s)--pr(?:=|\s+)([1-9]\d*)(?=\s|$)/.exec(line);
     if (flags.length !== 1 || !value || !Number.isSafeInteger(Number(value[1]))) return 'live job identity ambiguous; operator must inspect processes';
     if (Number(value[1]) === pr) return 'live job for PR';
   }
-  return null;
+  return processRows ? null : 'ps unreadable: no process rows; operator must inspect processes';
 }
 export function planDeadRedTeamRun({ snapshot, ownerAlive, liveJobs, psText, labels, owed, nowMs,
   graceMs = 15 * 60_000, staleRunMs = 120 * 60_000 }) {

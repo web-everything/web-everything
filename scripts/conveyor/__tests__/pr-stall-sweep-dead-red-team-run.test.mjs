@@ -3,14 +3,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
-import { runStallSweep } from '../pr-stall-sweep.mjs';
+import { planStallActions, runStallSweep } from '../pr-stall-sweep.mjs';
 import { deadRunFixture } from '../soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
 vi.mock('node:os', async original => ({ ...await original(), hostname: () => 'fixture-host' }));
 vi.mock('../../lib/pid-alive.mjs', async original => ({ ...await original(), pidNamespace: () => 'fixture-ns', pidStartTime: () => 'fixture-start' }));
 beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-30T17:00:00Z')); });
 const fixtures = [];
 afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); for (const f of fixtures.splice(0)) f.cleanup(); });
-async function fixture() { const f = await deadRunFixture(); fixtures.push(f); return f; }
+async function fixture(options) { const f = await deadRunFixture(options); fixtures.push(f); return f; }
 const state = f => JSON.parse(fs.readFileSync(f.path, 'utf8'));
 const settles = f => f.records().filter(r => r.action === 'settle-dead-red-team-run');
 
@@ -67,10 +67,10 @@ it.each([
 it.each([
   ['status bytes replaced between assess and execute: would-skip, no write', f => {
     f.options.readPrFacts = () => ({ head: f.key.head, labels: f.row.labels });
-    let n = 0; f.options.readLiveJobs = () => { if (++n === 1) f.put({ pid: 54321 }); return ''; };
+    let n = 0; f.options.readLiveJobs = () => { if (++n === 1) f.put({ pid: 54321 }); return '123 00:00 ps -axo pid,etime,command'; };
   }],
   ['a live job appears between assess and execute: would-skip', f => {
-    let n = 0; f.options.readLiveJobs = () => ++n === 1 ? '' : '123 01:00 node review-loop-cli.mjs --pr=7629'; }],
+    let n = 0; f.options.readLiveJobs = () => ++n === 1 ? '123 00:00 ps -axo pid,etime,command' : '123 01:00 node review-loop-cli.mjs --pr=7629'; }],
   ['review:accepted appears between assess and execute: would-skip', f => {
     f.options.readPrFacts = () => ({ head: f.key.head, labels: ['review:accepted'] }); }],
   ['PR head moved before intent: would-skip', f => { f.options.readPrFacts = () => ({ head: 'b'.repeat(40), labels: f.row.labels }); }],
@@ -185,4 +185,121 @@ it('an error with unchanged sha raises interrupted and never retries', async () 
   await runStallSweep(f.options); await runStallSweep(f.options);
   expect(f.options.settleDeadRun).toHaveBeenCalledTimes(1);
   expect(f.records()).toContainEqual(expect.objectContaining({ phase: 'operator', action: 'red-team-dead-run-interrupted' }));
+});
+
+it.each([0, 1])('settlement honours maxActionsPerPrHead=%s including prior shadow spend', async cap => {
+  const f = await fixture(), prHead = `${f.key.repo}#${f.key.pr}@${f.key.head}`;
+  f.options.settings.value.maxActionsPerPrHead = cap;
+  if (cap) fs.writeFileSync(join(f.dir, '2026-11.jsonl'), JSON.stringify({ phase: 'would-do',
+    ts: new Date(f.options.now - 1).toISOString(), action: 'tooling-card', key: `${prHead}:tooling-card`, prHead }) + '\n');
+  f.options.settleDeadRun = vi.fn();
+  const out = await runStallSweep(f.options);
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(out.held).toContainEqual(expect.objectContaining({ action: 'settle-dead-red-team-run', held: 'per-PR-head cap' }));
+});
+it.each(['same-pass', 'would-do', 'intent', 'did'])('a settlement counts toward the shared head cap: %s', async phase => {
+  const f = await fixture(), prHead = `${f.key.repo}#${f.key.pr}@${f.key.head}`;
+  const settle = { lane: 'system', action: 'settle-dead-red-team-run', key: `${prHead}:settle`, prHead };
+  const next = { ...settle, action: 'tooling-card', key: `${prHead}:tooling-card` };
+  const history = phase === 'same-pass' ? [] : [{ ...settle, phase, ts: new Date(f.options.now - 1).toISOString() }];
+  const plan = planStallActions(phase === 'same-pass' ? [settle, next] : [next], {
+    history, now: f.options.now, limits: { ...f.options.settings.value, maxActionsPerPrHead: 1 } });
+  expect(plan.act).toEqual(phase === 'same-pass' ? [settle] : []);
+  expect(plan.held).toEqual([{ ...next, held: 'per-PR-head cap' }]);
+});
+it('an operator-only fixing state cannot auto-settle', async () => {
+  const f = await fixture(); f.options.settings.value.stateLanes = { fixing: 'operator' };
+  f.options.settleDeadRun = vi.fn();
+  await runStallSweep(f.options);
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(f.records()).toContainEqual(expect.objectContaining({ phase: 'operator', state: 'fixing', reason: expect.stringContaining('stateLanes.fixing=operator') }));
+});
+it.each([
+  ['failClosed', { verdict: 'escalate', reasons: ['incomplete evidence'], evidence: { failClosed: true } }, true],
+  ['missing evidence', { verdict: 'send-back', reasons: ['incomplete evidence'] }, false],
+])('settlement cannot bypass classifier evidence: %s', async (_name, verdict, incomplete) => {
+  const f = await fixture(); f.row.labels.push('status:at-round-limit');
+  f.options.judge = () => verdict; f.options.settleDeadRun = vi.fn();
+  const out = await runStallSweep(f.options);
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(out.incomplete).toBe(incomplete);
+  expect(out.items).toContainEqual(expect.objectContaining({ lane: 'operator', state: 'at-round-limit' }));
+});
+it.each([
+  ['needs-you', ['status:needs-you']],
+  ['fixing', []],
+])('a terminal status falls through to normal %s escalation', async (waitingOn, labels) => {
+  const f = await fixture(); f.put({ status: 'finished', result: 'not-owed' });
+  f.row.labels.push(...labels);
+  f.options.settleDeadRun = vi.fn();
+  const out = await runStallSweep(f.options);
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(out.items).toContainEqual(expect.objectContaining({ state: waitingOn,
+    lane: waitingOn === 'fixing' ? 'system' : 'operator', action: waitingOn === 'fixing' ? 'tooling-card' : waitingOn }));
+  expect(out.records).toContainEqual(expect.objectContaining({ phase: waitingOn === 'fixing' ? 'would-do' : 'operator', state: waitingOn }));
+});
+it('ordinary human-review escalation remains visible with a terminal status', async () => {
+  const f = await fixture(); f.put({ status: 'finished', result: 'not-owed' });
+  f.row.labels = ['review:human', 'advisory:accepted'];
+  const out = await runStallSweep(f.options);
+  expect(out.records).toContainEqual(expect.objectContaining({ phase: 'operator', action: 'human-review' }));
+});
+it('a live owner does not hide needs-you escalation', async () => {
+  const f = await fixture(); f.row.labels.push('status:needs-you'); f.options.probe.isAlive = () => true;
+  const out = await runStallSweep(f.options);
+  expect(out.records).toContainEqual(expect.objectContaining({ phase: 'operator', action: 'needs-you' }));
+});
+it.each([
+  ['status throw', f => { f.options.readStatusSnapshot = () => { throw Error('status unavailable'); }; }],
+  ['status missing', f => { f.options.readStatusSnapshot = () => null; }],
+  ['status unreadable', f => { f.options.readStatusSnapshot = () => ({ unreadable: 'status malformed' }); }],
+  ['owner probe', f => { f.options.probe.isAlive = () => { throw Error('probe unavailable'); }; }],
+  ['ps throw', f => { f.options.readLiveJobs = () => { throw Error('ps unavailable'); }; }],
+  ['ps empty', f => { f.options.readLiveJobs = () => ''; }],
+  ['ps malformed', f => { f.options.readLiveJobs = () => 'not a process table'; }],
+  ['facts throw', f => { f.options.readPrFacts = () => { throw Error('facts unavailable'); }; }],
+  ['head missing', f => { f.options.readPrFacts = () => ({ labels: f.row.labels }); }],
+  ['labels missing', f => { f.options.readPrFacts = () => ({ head: f.key.head }); }],
+  ['witness throw', f => { f.options.readWitness = () => { throw Error('witness unavailable'); }; }],
+])('execute-time %s failure stops every later settlement', async (_name, change) => {
+  const first = await fixture(), second = await fixture({ pr: 7665 }), read = first.options.read;
+  const { readStatusSnapshot } = await import('../../lib/red-team-dead-run-settle.mjs');
+  const otherSnapshot = readStatusSnapshot(second.key);
+  const witnessFor = snapshot => ({ newest: { ...snapshot.parsed.loopPayload, pending: null } });
+  first.options.read = () => ({ ...read(), prs: [first.row, second.row] });
+  first.options.readStatusSnapshot = key => key.pr === first.key.pr ? readStatusSnapshot(first.key) : otherSnapshot;
+  first.options.readWitness = key => witnessFor(key.pr === first.key.pr ? readStatusSnapshot(first.key) : otherSnapshot);
+  first.options.readPrFacts = () => ({ head: first.key.head, labels: first.row.labels });
+  const before = { ...first.options, probe: { ...first.options.probe } };
+  const failing = { row: first.row, options: { ...before, probe: { ...before.probe } } };
+  change(failing);
+  // All captured seams change only after both candidates were assessed.
+  let reads = 0, executing = false;
+  first.options.readStatusSnapshot = key => {
+    if (++reads === 3) executing = true;
+    return (executing ? failing.options : before).readStatusSnapshot(key);
+  };
+  for (const seam of ['readLiveJobs', 'readPrFacts', 'readWitness']) {
+    first.options[seam] = (...args) => (executing ? failing.options : before)[seam](...args);
+  }
+  first.options.probe = { ...before.probe, isAlive: (...args) => (executing ? failing.options : before).probe.isAlive(...args) };
+  first.options.settleDeadRun = vi.fn(() => ({ published: false }));
+  const out = await runStallSweep(first.options);
+  expect(first.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(out.incomplete).toBe(true);
+  expect(out.records).toContainEqual(expect.objectContaining({ phase: 'pass', incomplete: true, readFailed: true }));
+  expect(out.records).toContainEqual(expect.objectContaining({ phase: 'would-skip', pr: first.key.pr, held: expect.any(String) }));
+});
+it.each(['', ' \n\t', 'PID ELAPSED COMMAND\n'])('empty ps evidence %j holds the live #7665 shape', async psText => {
+  const f = await fixture({ pr: 7665 }); f.options.readLiveJobs = () => psText; f.options.settleDeadRun = vi.fn();
+  await runStallSweep(f.options);
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(state(f).status).toBe('running');
+  expect(settles(f)).toContainEqual(expect.objectContaining({ phase: 'would-skip', held: expect.stringMatching(/ps|process/) }));
+});
+it('the dead speculative #7665 shape still settles with complete evidence', async () => {
+  const f = await fixture({ pr: 7665 });
+  await runStallSweep(f.options);
+  expect(state(f)).toMatchObject({ pr: 7665, status: 'finished', result: 'not-owed' });
+  expect(settles(f).map(r => r.phase)).toEqual(['intent', 'did']);
 });
