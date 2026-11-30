@@ -60,6 +60,10 @@ A new trusted stand-down after a later fix-begin reopens the answer window for t
 even on the same head. Plain rearm-review answers clear the current round once; later claims still count.
 Unrelated or nonexistent targets and other answers do not grant this exception.
 `--disposition=close-superseded` retains its existing close behavior.
+A rearm-review answer resolves only the stand-down it names, with or without `noCodeOwed` and an answer head.
+It never resolves an earlier stand-down it does not name, even one that is headless or proven to be on the same
+head; there is no implicit cover. The other exclusions above (trust, concurrent-author pause, watcher and advisory
+supersedes, plain-answer newest-wins, the conditional head lapse) are unchanged.
 
 The bare `--no-code-owed` flag requires `--disposition=rearm-review` and records an explicit boolean
 ruling in the answer and its visible body. It closes the open fix round as no-change and re-arms review,
