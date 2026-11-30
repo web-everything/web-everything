@@ -153,7 +153,8 @@ export function sharedSmokeFsIdentity({ snapshotDir, fs = disk, now = Date.now, 
       if (kind === 'deps' && location.at(-1)?.toString() !== '.bin') refuse('link-place');
       // Check every traversed component, including those subsequently followed by '..'.
       const components = [...location];
-      for (const part of split(target)) {
+      const targetParts = split(target);
+      for (const [index, part] of targetParts.entries()) {
         const text = part.toString();
         if (!part.length || text === '.') continue;
         if (text === '..') { if (!components.length) refuse('link-escape'); components.pop(); }
@@ -164,6 +165,7 @@ export function sharedSmokeFsIdentity({ snapshotDir, fs = disk, now = Date.now, 
         const tag = inventory.get(relative.toString('hex'));
         if (tag === 'L') refuse('link-hop');
         if (!tag) refuse('link-dangling');
+        if (index < targetParts.length - 1 && tag !== 'D') refuse('link-dangling');
       }
       const resolved = Buffer.concat(components.flatMap((p, i) => i ? [Buffer.from('/'), p] : [p]));
       const tag = inventory.get(resolved.toString('hex'));

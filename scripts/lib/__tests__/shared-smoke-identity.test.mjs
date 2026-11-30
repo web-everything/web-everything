@@ -328,6 +328,24 @@ describe('closed-root identity', () => {
     if (reason === 'bin-target-type') { disk.mkdirSync(join(f.deps, '.bin')); disk.mkdirSync(join(f.deps, 'dir')); p = join(f.deps, '.bin/bad'); }
     disk.symlinkSync(text, p); bad(run(f), reason);
   });
+  it('link-nondirectory-component-null', () => {
+    [
+      ['snapshot', 'x/../x'],
+      ['snapshot', 'x/.'],
+      ['snapshot', 'x/'],
+      ['deps', '../bin.js/../bin.js'],
+      ['deps', '../bin.js/.'],
+      ['deps', '../bin.js/'],
+    ].forEach(([kind, target], index) => {
+      const f = fixture(`nondirectory-${index}`, true);
+      const root = kind === 'snapshot' ? f.snapshot : f.deps;
+      const rel = kind === 'snapshot' ? 'invalid-link' : '.bin/invalid-link';
+      const link = join(root, rel);
+      disk.symlinkSync(target, link);
+      expect(() => f.fs.statSync(link)).toThrow(/ENOTDIR/);
+      bad(run(f), 'link-dangling', rel);
+    });
+  });
   for (const kind of ['wrong-key', 'relative-copy', 'directory']) it(`edge-target:${kind}`, () => {
     const f = fixture(), p = join(f.snapshot, 'node_modules'); disk.unlinkSync(p);
     if (kind === 'directory') disk.mkdirSync(p);
