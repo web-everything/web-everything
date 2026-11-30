@@ -72,11 +72,27 @@ describe('operator hold label write boundary', () => {
       expect(exec).not.toHaveBeenCalled();
       expect(spawn).not.toHaveBeenCalled();
     });
-    it('allows scalar variables in an inline input without label replacement', () => {
+    it.each(['Updated title', 'labelIds', 'deleteLabel(input: $input)'])('allows scalar variables in an inline input without label replacement: %s', title => {
       expect(() => assertSafeLabelWrite(['api', 'graphql', '-f',
         `query=mutation($title: String!) { ${operation}(input: {id: "PR_7", title: $title}) { clientMutationId } }`,
-        '-f', 'title=Updated title'])).not.toThrow();
+        '-f', `title=${title}`])).not.toThrow();
     });
+  });
+  it.each([
+    ['label', 'edit', 'hold:operator', '--color', 'ff0000'],
+    ['label', 'edit', 'other', '--name', 'renamed'],
+    ['label', 'clone', 'o/source'],
+    ['label', 'clone', 'o/source', '--force=false'],
+    ['label', 'clone', 'o/source', '-f=false'],
+    ['label', 'edit', 'hold:operator', '--description', '--name'],
+    ['api', '/graphql', '-f', 'query=mutation { addLabelsToLabelable(input:{labelableId:"PR_7",labelIds:["LA_hold"]}) { clientMutationId } }'],
+    ['api', 'https://api.github.com/graphql', '-f', 'query=query { repository(owner:"o",name:"r") { labels(first:10) { totalCount } } }'],
+    ['api', '/graphql', '-f', 'query=mutation($body:String!) { updateIssueComment(input:{id:"IC_7",body:$body}) { clientMutationId } }',
+      '-f', 'body=clearLabelsFromLabelable deleteLabel updateLabel updateIssue(input: $input) labelIds'],
+    ['api', 'graphql', '-f', 'query=mutation { updateIssueComment(input:{id:"IC_7",body:"deleteLabel(input: $input)"}) { clientMutationId } }'],
+    ['api', 'graphql', '-f', 'query=mutation { updateIssueComment(input:{id:"IC_7",body:"""clearLabelsFromLabelable(input: $input)"""}) { clientMutationId } }'],
+  ])('preserves non-destructive sibling API %j', (...args) => {
+    expect(() => assertSafeLabelWrite(args)).not.toThrow();
   });
   it.each([
     ['api', '-X', 'DELETE', 'repos/o/r/issues/7/labels/hold%3Aoperator'],
@@ -89,8 +105,35 @@ describe('operator hold label write boundary', () => {
     ['api', 'graphql', '--input=-'],
     ['label', 'delete', 'HOLD:OPERATOR', '--yes'],
     ['label', 'delete', '--repo', 'o/r', 'HOLD:OPERATOR', '--yes'],
+    ...['graphql', '/graphql', 'https://api.github.com/graphql', '/GraphQL', 'https://github.example/api/graphql'].flatMap(endpoint => [
+      'clearLabelsFromLabelable(input:{labelableId:"PR_7"})',
+      'deleteLabel(input:{id:"LA_hold"})',
+      'updateLabel(input:{id:"LA_hold",name:"other"})',
+      'updatePullRequest(input:{pullRequestId:"PR_7",labelIds:[]})',
+      'updateIssue(input:$input)',
+    ].map(mutation => ['api', endpoint, '-f', `query=mutation { ${mutation} { clientMutationId } }`])),
+    ['label', 'edit', 'hold:operator', '--name', 'other'],
+    ['label', 'edit', '--repo', 'o/r', 'HOLD:OPERATOR', '--name=other'],
+    ['label', 'edit', 'hold:operator', '-n', 'other'],
+    ['label', 'edit', 'hold:operator', '-nother'],
+    ['label', 'edit', '-n=other', '--', 'hold:operator'],
+    ['--repo=o/r', 'label', 'edit', '-nother', 'hold:operator'],
+    ['label', 'clone', 'o/source', '--force'],
+    ['label', 'clone', 'o/source', '--force=true'],
+    ['label', 'clone', 'o/source', '-f'],
+    ['label', 'clone', 'o/source', '-fRdest/repo'],
+    ['api', '/graphql', '-f', 'query=mutation { alias: clearLabelsFromLabelable # comment\r\n (input:{labelableId:"PR_7"}) { clientMutationId } }'],
+    ['api', 'https://api.github.com/graphql', '-F', 'query=@payload.graphql'],
+    ['api', '/graphql', '--input=-'],
+    ['api', '/%67raphql', '-f', 'query=mutation { deleteLabel(input:{id:"LA_hold"}) { clientMutationId } }'],
   ])('refuses alternate deletion API %j', (...args) => {
     expect(() => assertSafeLabelWrite(args)).toThrow(/operator hold/i);
+    const exec = vi.fn(), spawn = vi.fn();
+    expect(() => runGhSync(args, { throttle: { exec } })).toThrow(/operator hold/i);
+    expect(() => execFileSyncThrottled('gh', args, { throttle: { exec } })).toThrow(/operator hold/i);
+    expect(() => runGhCliPassthrough(args, { spawn })).toThrow(/operator hold/i);
+    expect(exec).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 });
 
