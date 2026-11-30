@@ -28,11 +28,12 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
   readFile = readFileSync, exec = execFileSync, fetchMain: fetchMainOpt, refreshMain = false, ancestor: ancestorOpt,
   liveFingerprint: liveFingerprintOpt, warn = message => console.warn(message),
 } = {}) {
-  const git = (...args) => String(exec('git', ['-C', repo, ...args], {
+  // Keep literal Git argv prefixes at each call site so the push gate can pin their commands.
+  const run = (command, args) => String(exec(command, args, {
     env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
   })).trim();
   let fullSha;
-  try { fullSha = git('rev-parse', '--verify', '--end-of-options', `${sha || 'HEAD'}^{commit}`).toLowerCase(); } catch { /* refuse below */ }
+  try { fullSha = run('git', ['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${sha || 'HEAD'}^{commit}`]).toLowerCase(); } catch { /* refuse below */ }
   if (!validSha(fullSha)) return { ok: false, reason: 'canonical-audit-missing', record: null,
     message: 'cannot resolve the PR source to a full 40-hex sha; resolve it with git rev-parse, then run node scripts/operations/run.mjs codex-audit --base=origin/main --head=<fullsha>' };
   const refuse = (reason, detail) => ({ ok: false, reason, record: null, sha: fullSha,
@@ -41,7 +42,7 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
   const fetchMain = () => {
     if (!fetchAttempted) {
       fetchAttempted = true;
-      try { (fetchMainOpt || (() => git('fetch', 'origin', 'main')))(); fetched = true; }
+      try { (fetchMainOpt || (() => run('git', ['-C', repo, 'fetch', 'origin', 'main'])))(); fetched = true; }
       catch (error) { fetchError = String(error?.stderr || error?.message || error).trim(); }
     }
     if (!fetched) throw new Error(`main not refreshed: ${fetchError || 'origin/main fetch unavailable; retry when main can be read'}`);
@@ -81,11 +82,11 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
   // Status 1 alone means changed; a failed/ambiguous probe must never reach evidence admission.
   try {
     fetchMain();
-    const fork = git('merge-base', '--all', '--end-of-options', 'origin/main', fullSha);
+    const fork = run('git', ['-C', repo, 'merge-base', '--all', '--end-of-options', 'origin/main', fullSha]);
     if (!validSha(fork)) throw new Error('net diff merge base unavailable or ambiguous');
     let empty = true;
     try {
-      const output = git('diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--end-of-options', fork, fullSha);
+      const output = run('git', ['-C', repo, 'diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--end-of-options', fork, fullSha]);
       if (output) throw new Error('unexpected net diff probe output');
     } catch (error) {
       if (error?.status !== 1 || error.code || error.signal || String(error.stdout || '').trim() || String(error.stderr || '').trim()) throw error;
@@ -96,7 +97,7 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
   } catch (error) {
     return refuse('canonical-audit-missing', `cannot verify newer WEAKENED audits for ${fullSha}: net diff could not be checked (${String(error?.message || error).slice(0, 120)})`);
   }
-  const ancestor = ancestorOpt || ((base, head) => { git('merge-base', '--is-ancestor', base, head); return true; });
+  const ancestor = ancestorOpt || ((base, head) => { run('git', ['-C', repo, 'merge-base', '--is-ancestor', base, head]); return true; });
   const covers = base => { try { fetchMain(); return ancestor(base, 'origin/main'); } catch { return false; } };
   const liveFingerprint = liveFingerprintOpt || (evidence => {
     const same = value => typeof value === 'string' && value.toLowerCase() === fullSha;
@@ -115,7 +116,7 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
     try {
       if (!validSha(auditedHead) || auditedHead.toLowerCase() === fullSha) return false;
       // Exactly two parents: the audited head first, the second already inside origin/main (a merge FROM main).
-      const parts = git('rev-list', '--parents', '-n', '1', fullSha).split(/\s+/).filter(Boolean).map(s => s.toLowerCase());
+      const parts = run('git', ['-C', repo, 'rev-list', '--parents', '-n', '1', fullSha]).split(/\s+/).filter(Boolean).map(s => s.toLowerCase());
       if (parts.length !== 3 || parts[0] !== fullSha || parts[1] !== auditedHead.toLowerCase() || !validSha(parts[2])) return false;
       fetchMain();
       return ancestor(parts[2], 'origin/main');
