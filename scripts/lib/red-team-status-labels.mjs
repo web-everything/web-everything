@@ -2,7 +2,7 @@
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { redTeamCardOnly, redTeamOwedOnHead } from './review-red-team-policy.mjs';
+import { redTeamCardOnly, redTeamOwedFor, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { RED_TEAM_SETTINGS_FILE, readRedTeamDisposition, readRedTeamProbes, redTeamHoldPendingOnly } from './red-team-gate.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { isUnderTest } from './under-test.mjs';
@@ -100,6 +100,8 @@ export function planRedTeamStatusLabels({ labels = [], comments, repo, pr, head,
     && !freshEvidence.queued && !freshEvidence.carryConflict && !('carry' in freshEvidence)
     && !('carriedFrom' in Object(freshEvidence.loopPayload))
     && (!('status' in freshEvidence) || isDeepStrictEqual(freshEvidence.status, storedStatus))
+    // Scheduling flags and a stored not-owed finish cannot overrule an accepting review on this head.
+    && !redTeamOwedFor(evidence.loopPayload) && !redTeamOwedFor(freshEvidence.loopPayload)
     && names.some(name => name === 'review:changes' || name === 'review:human')
     && !names.some(name => ['review:accepted', 'advisory:accepted', 'review:pending', 'review:awaiting-advisory'].includes(name));
   if (notOwedSettle) {

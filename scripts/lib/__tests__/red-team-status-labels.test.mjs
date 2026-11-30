@@ -7,6 +7,10 @@ import { join } from 'node:path';
 import { readDrainRedTeamEvidence, recordRedTeamStatus } from '../drain-red-team-evidence.mjs';
 import { planRedTeamStatusLabels, syncRedTeamStatusLabels } from '../red-team-status-labels.mjs';
 import { resolveRedTeamProbes } from '../red-team-gate.mjs';
+import { redTeamOwedFor } from '../review-red-team-policy.mjs';
+import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
+import { readRedTeamCheckFact } from '../red-team-check-run.mjs';
+import { evaluatePrGates } from '../merge-gate-ci.mjs';
 import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
 import * as escalatedReview from '../../operations/review-pr.mjs';
 import * as escalatedJury from '../jury-core.mjs';
@@ -306,6 +310,45 @@ describe('stored not-owed pending settlement', () => {
       .toEqual({ add: 'red-team:pending', remove: [] });
   });
 
+  const acceptedReviews = [
+    ['plain accept', { verdict: { verdict: 'accept' } }],
+    ['confirmed prevention', { verdict: { verdict: 'prevention-outstanding' }, findings: { confirm: 'accept' } }],
+    ['advisory accept', { verdict: { verdict: 'needs-human', humanRequired: true,
+      lenses: ['correctness', 'security'], lensVerdicts: { correctness: 'accept', security: 'accept' }, findings: [] },
+    findings: { read: { netBasis: { rev: head } } } }],
+  ];
+  it.each(acceptedReviews)('keeps pending when the shared owed rule sees %s despite a stored not-owed finish', (_name, loopPayload) => {
+    expect(redTeamOwedFor(loopPayload)).toBe(true);
+    for (const source of ['evidence', 'freshEvidence']) {
+      const base = options();
+      expect(planRedTeamStatusLabels({ ...base, [source]: { ...base[source], loopPayload } }))
+        .toEqual({ add: null, remove: [] });
+    }
+  });
+
+  it('an accepted head with no red-team label is held by the drain even without scheduled evidence', () => {
+    expect(redTeamEnqueueHold({ repo: input.repo, pr: input.pr, head,
+      env: options().env, labels: ['review:accepted'], comments: [], scheduled: false,
+      loopPayload: { verdict: { verdict: 'accept' } } }))
+      .toMatch(/post-accept red team unknown\(missing\).*no result/);
+  });
+
+  it('an accepted head with no red-team label is held by the merge gate without a head-bound result', () => {
+    const fixtureCheckApp = 123;
+    const gh = vi.fn(() => JSON.stringify({ total_count: 0, check_runs: [] }));
+    const redTeamCheck = readRedTeamCheckFact({ repo: input.repo, pr: input.pr, headSha: head, appId: fixtureCheckApp, gh });
+    const verdict = evaluatePrGates({ repo: input.repo, num: input.pr, defaultBranch: 'main',
+      pr: { number: input.pr, title: 'fixture', body: 'Fixture body', headRefOid: head,
+        baseRefName: 'main', labels: ['review:accepted', 'ready-to-merge'], commits: [] },
+      redTeamGateSource: 'both', redTeamCheck, pinnedHead: { sha: head },
+      gatePaths: { files: ['docs/fixture.md'] },
+    }, { write: vi.fn() });
+    expect(gh).toHaveBeenCalledTimes(1);
+    expect(gh).toHaveBeenCalledWith(['api', `repos/${input.repo}/commits/${head}/check-runs?check_name=red-team&filter=all&per_page=100`], expect.any(Object));
+    expect(verdict.ok).toBe(false);
+    expect(verdict.results).toContainEqual({ id: 'red-team', status: 'hold', reason: 'no red-team check run on head' });
+  });
+
   function syncFixture() {
     const base = options();
     const state = { headRefOid: head, labels: base.labels };
@@ -356,6 +399,12 @@ describe('stored not-owed pending settlement', () => {
     const f = syncFixture();
     f.readStoredStatus.mockReturnValueOnce(stored()).mockReturnValue({ ...stored(), status: 'running' });
     expect(syncRedTeamStatusLabels(f.args).notOwedSettle).toBeUndefined();
+    expect(f.provider.setLabels).not.toHaveBeenCalled();
+  });
+  it('rechecks the shared owed rule before writing when a fresh review accepts the same head', () => {
+    const f = syncFixture();
+    f.readFreshEvidence.mockReturnValueOnce(fresh()).mockReturnValue({ ...fresh(), loopPayload: acceptedReviews[0][1] });
+    expect(syncRedTeamStatusLabels(f.args)).toEqual({ add: null, remove: [], skipped: 'settle-changed' });
     expect(f.provider.setLabels).not.toHaveBeenCalled();
   });
   it('checks the head after the initial evidence reads', () => {

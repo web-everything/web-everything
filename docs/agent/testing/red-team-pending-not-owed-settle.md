@@ -11,6 +11,9 @@ head match. Live labels must contain `review:changes` or `review:human`, with no
 `review:accepted`, `advisory:accepted`, `review:pending`,
 `review:awaiting-advisory` or `red-team:blocked`. No recorded break, publication
 hold, disposition result or finished verdict may require a different label.
+Both caller and fresh review payloads must also owe nothing under `redTeamOwedFor`,
+the review job's shared rule: plain, confirmed-prevention and advisory acceptance
+keep pending even when scheduling flags are false and labels lag the review.
 
 Both caller evidence and fresh run evidence must show nothing scheduled, in
 flight, queued, recorded or conflicting. Fresh evidence must explicitly report
@@ -34,6 +37,8 @@ sync, and the next sweep can also restore it. The authoritative drain guard is
 `redTeamEnqueueHold`: an owed head without a head-bound result remains held with
 “post-accept red team has no recorded result on the live head”. This settlement
 does not change that guard or its enforcement settings.
+An accepted head with no red-team label still holds in the drain without a
+head-bound result, and the merge gate holds without a head-bound red-team check.
 
 Hermetic regressions live in `red-team-status-labels.test.mjs` and
 `advisory-label-sweep.test.mjs`. They use `usePolicyFixture`, temporary stores,
