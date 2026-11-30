@@ -2690,7 +2690,10 @@ async function cmdAcquire(repo) {
   if (flags.base && flags['no-reset']) {
     fail(`--base=${flags.base} and --no-reset are mutually exclusive: --base resets the clone to that ref, which --no-reset would skip. Pass one or the other.`);
   }
-  if (flags.branch !== undefined && flags.at === undefined) {
+  // --branch=main is routine pool configuration: keep its scan network-free and bounded.
+  // The ordinary fetch still verifies origin/main before reset. Alternate integration
+  // branches need this early existence check so a typo cannot send acquire through the pool.
+  if (flags.branch !== undefined && flags.branch !== 'main' && flags.at === undefined) {
     if (typeof flags.branch !== 'string') fail('--branch requires a valid branch name');
     try { git(['check-ref-format', `refs/heads/${flags.branch}`], tmpdir()); }
     catch { fail('--branch requires a valid branch name'); }

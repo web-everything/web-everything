@@ -160,6 +160,32 @@ describe('acquire with an unpinned integration branch', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(remoteCalls().filter(c => c.args.some(a => a.startsWith('refs/heads/')))).toEqual([]);
   }, 30000);
+  it.each([[], ['--lane=1']])('explicit main keeps acquire network-free before its ordinary fetch (%j)', selection => {
+    // A fresh main tip must still be fetched even though the branch preflight is skipped.
+    writeFileSync(join(reference, 'file.txt'), 'advanced main');
+    git(['commit', '--quiet', '-am', 'advance main']);
+    git(['push', '--quiet', origin, 'HEAD:main']);
+    const tip = git(['rev-parse', 'HEAD']);
+    // Fail any accidental preflight, rather than relying on a fast local ls-remote.
+    gitShim("if (args.includes('ls-remote')) process.exit(128);");
+    const result = run('acquire', ['--branch=main', '--no-free-list', '--no-cache', '--wait-ms=0', '--json', ...selection]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ lane: 1, branch: 'main' });
+    expect(git(['rev-parse', 'HEAD'], lanes[0])).toBe(tip);
+    expect(remoteCalls()).toEqual([]);
+    expect(calls().some(c => c.cwd === lanes[0] && c.args.includes('fetch') && c.args.includes('origin'))).toBe(true);
+    expect(calls().filter(c => c.args.includes('check-ref-format'))).toEqual([]);
+  }, 30000);
+  it('explicit main still refuses a failed ordinary fetch and rolls back the lease', () => {
+    const tip = git(['rev-parse', 'HEAD'], lanes[0]);
+    gitShim("if (args.includes('fetch')) process.exit(128);");
+    const result = run('acquire', ['--branch=main', '--lane=1', '--wait-ms=0', '--json']);
+    expect(result.status, result.stderr).toBe(1);
+    expect(remoteCalls()).toEqual([]);
+    expect(existsSync(join(lanes[0], '.git', '.lane-lease'))).toBe(false);
+    expect(git(['rev-parse', 'HEAD'], lanes[0])).toBe(tip);
+    expect(calls().some(c => c.args.includes('checkout') || c.args.includes('clean'))).toBe(false);
+  }, 30000);
 });
 
 describe('branch probe isolates lane config', () => {
