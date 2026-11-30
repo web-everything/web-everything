@@ -60,9 +60,18 @@ and pinning this workflow to main; rollout and existing-hit cleanup are separate
 
 1. **Revisions.** `C` is `github.sha`: the PR test merge commit, merge-group head,
    or main head for push/schedule. `T = git merge-base C origin/main`. Both must be
-   full 40-hex SHAs. Code, patterns and base policy come from `T` only. HEAD must
+   full 40-hex SHAs. Code, patterns and base policy normally come from `T`. HEAD must
    equal `T`, tracked files must be clean, and `T` must be an ancestor of `C`;
-   otherwise refuse with `untrusted-revision`. Candidate code is never executed.
+   otherwise refuse with `untrusted-revision`. The CI launcher uses the base scanner
+   whenever its tree contains `scripts/privacy-fulltree.mjs`. Only when a successful
+   tree read proves that path absent does it bootstrap from `C`, checking out `C`
+   and scanning it with `--commit C --trusted C` (including its code and policy).
+   It prints `privacy-fulltree: bootstrap — scanner not on trusted base, using PR copy`.
+   On pull_request events the workflow itself comes from the PR, so this initial
+   scanner is no less trusted than the job. Once merged, later PRs use the base
+   scanner. Missing scanners on both revisions, malformed/unreadable evidence,
+   failed checkouts and unsuccessful scans fail the job. The launcher itself is
+   loaded from `T` when present, otherwise from `C`; a failed read never falls back.
 2. **Enumeration.** Every NUL-delimited `git ls-tree -r -z --full-tree C` record
    counts in `entries`. Modes `100644`/`100755` with type `blob` are scanned as
    bytes; `120000 blob` is scanned as link-target text, never followed. These count
