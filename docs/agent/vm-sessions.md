@@ -209,5 +209,5 @@ safety rules, and wrapping them here would put a second source of truth in front
 hand — the primary checkout's `.git`, granted so a `--reference`d lane can read the objects it shares — is
 now derived from where the checkout actually is and written to `~/.claude/settings.json`. It was a
 `/Users/<name>/…` literal in the COMMITTED `.claude/settings.json`, which made it wrong for anyone else and
-dead in every cloud VM; the stale one-off `Bash(cd /Users/…)` allow-rule beside it is simply gone. Machine
+dead in every cloud VM; the stale one-off `Bash(cd /Users/user)` allow-rule beside it is simply gone. Machine
 state lives at machine level, computed — the same conclusion #3074 reached for the guard.
