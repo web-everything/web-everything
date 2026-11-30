@@ -2,9 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as disk from 'node:fs';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { fileURLToPath } from 'node:url';
 import * as subject from '../shared-smoke-identity.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -137,10 +139,10 @@ function reference(code, deps) {
       const payload = type === 'F' ? hash(contents) : Buffer.from(contents);
       return frame(Buffer.concat([kind, rel, type, u32(mode), payload].map((s) => frame(Buffer.isBuffer(s) ? s : Buffer.from(s)))));
     }).sort(Buffer.compare);
-    return hash(Buffer.concat([Buffer.from(`smoke-shared-fs/2 ${kind === 'snapshot' ? 'code' : 'deps'}\0`), hash(MARKER), u32(rows.length), ...records]));
+    return hash(Buffer.concat([Buffer.from(`smoke-shared-fs/1 ${kind === 'snapshot' ? 'code' : 'deps'}\0`), u32(rows.length), ...records]));
   };
   const c = root('snapshot', code), d = root('deps', deps);
-  return { codeDigest: c.toString('hex'), depsDigest: d.toString('hex'), digest: hash(Buffer.concat([Buffer.from('smoke-shared-fs/2\0'), c, d])).toString('hex') };
+  return { codeDigest: c.toString('hex'), depsDigest: d.toString('hex'), digest: hash(Buffer.concat([Buffer.from('smoke-shared-fs/1\0'), c, d])).toString('hex') };
 }
 const CODE_MANIFEST = [
   ['', 'D', 0o755], ['.snapshot-complete', 'M', 0], ['node_modules', 'E', 0],
@@ -150,14 +152,15 @@ const CODE_MANIFEST = [
 const DEPS_MANIFEST = [['', 'D', 0o755], ['bin.js', 'F', 0o644, 'bin\n']];
 
 describe('closed-root identity', () => {
-  // Marker consumers can construct names without containing the scanned token.
+  // R10 explicitly accepts computed marker readers. Keep the observed difference
+  // visible while pinning R3/R4 presence-only identity under the current ruling.
   for (const [name, expression] of [
     ['concatenated', '__dirname + "/.snapshot" + "-complete"'],
     ['template', '`${__dirname}/.snap${"shot"}-complete`'],
     ['escaped', '__dirname + "/.snap\\u0073hot-complete"'],
     ['encoded', '__dirname + "/" + Buffer.from("LnNuYXBzaG90LWNvbXBsZXRl", "base64").toString()'],
     ['discovered', '__dirname + "/" + require("node:fs").readdirSync(__dirname).find(n => n.startsWith(".snap"))'],
-  ]) it(`computed-marker-reader:${name}`, () => {
+  ]) it(`r10-residual-computed-marker-reader:${name}`, () => {
     const a = fixture('a'), b = fixture('b');
     const source = `console.log(require("node:fs").readFileSync(${expression}, "utf8"));`;
     put(join(a.snapshot, 'probe.cjs'), source);
@@ -172,13 +175,13 @@ describe('closed-root identity', () => {
     };
     expect(output(a)).toBe(MARKER);
     expect(output(b)).toBe('2026-11-29T00:00:00.000Z\n');
-    expect(good(run(a)).digest).not.toBe(good(run(b)).digest);
+    expect(good(run(a)).digest).toBe(good(run(b)).digest);
   });
-  for (const marker of ['snapshot', 'store']) it(`cli-computed-marker-reader:${marker}`, () => {
+  for (const marker of ['snapshot', 'store']) it(`r10-residual-cli-computed-marker-reader:${marker}`, () => {
     const a = fixture('a'), b = fixture('b');
     const relative = marker === 'store' ? '..' : `../../../code/${SHA}`;
     const source = `require("node:fs").readFileSync(__dirname + "/${relative}/.snapshot" + "-complete", "utf8")`;
-    // The dependency branch must bind store metadata too, outside its walked root.
+    // Marker bytes outside the dependency walk have the same R10 residual risk.
     for (const f of [a, b]) put(join(f.deps, 'probe.cjs'), source);
     put(join(b[marker], '.snapshot-complete'), '2026-11-29T00:00:00.000Z\n');
     const output = (f) => runInNewContext(source, { __dirname: f.deps,
@@ -193,11 +196,7 @@ describe('closed-root identity', () => {
       return good(body);
     };
     const x = invoke(a), y = invoke(b);
-    expect(x.digest).not.toBe(y.digest);
-    expect(x[marker === 'snapshot' ? 'codeDigest' : 'depsDigest'])
-      .not.toBe(y[marker === 'snapshot' ? 'codeDigest' : 'depsDigest']);
-    expect(x[marker === 'snapshot' ? 'depsDigest' : 'codeDigest'])
-      .toBe(y[marker === 'snapshot' ? 'depsDigest' : 'codeDigest']);
+    for (const key of ['digest', 'codeDigest', 'depsDigest']) expect(x[key]).toBe(y[key]);
   });
   it('main-shaped snapshot', () => {
     const r = run(fixture('job', true));
@@ -208,11 +207,58 @@ describe('closed-root identity', () => {
     const a = fixture('a', true), b = fixture('b', true);
     const x = good(run(a)), y = good(run(b));
     for (const key of ['digest', 'codeDigest', 'depsDigest']) expect(x[key]).toBe(y[key]);
-    // Different marker timestamps are observable bytes, even without literal readers.
+    // R3/R4 bind marker presence only; build timestamps must not split identities.
     put(join(b.snapshot, '.snapshot-complete'), '2026-11-29T01:02:03.004Z\n');
     put(join(b.store, '.snapshot-complete'), '2025-01-02T03:04:05.006Z\n');
     const changed = good(run(b));
-    for (const key of ['digest', 'codeDigest', 'depsDigest']) expect(x[key]).not.toBe(changed[key]);
+    for (const key of ['digest', 'codeDigest', 'depsDigest']) expect(x[key]).toBe(changed[key]);
+  });
+  it('ruled-default-caps', () => {
+    expect(subject.SHARED_SMOKE_FS_RULES.caps).toEqual({ entries: 500000, bytes: 8 * 1024 ** 3, ms: 120000 });
+  });
+  it('store-package-json-mismatch', () => {
+    const f = fixture(); put(join(f.store, 'package.json'), '{"type":"module"}\n');
+    bad(run(f), 'store-package-mismatch');
+  });
+  it('snapshot-package-json-missing', () => {
+    const f = fixture(); disk.unlinkSync(join(f.snapshot, 'package.json'));
+    bad(run(f), 'package-missing');
+  });
+  for (const [file, reason] of [['package.json', 'store-package-mismatch'], ['package-lock.json', 'store-lock-mismatch']]) {
+    it(`store-metadata-byte-equality:${file}`, () => {
+      const f = fixture();
+      put(join(f.store, file), disk.readFileSync(join(f.snapshot, file), 'utf8').trimEnd());
+      bad(run(f), reason);
+    });
+    it(`store-${file}-changes-key-or-refuses`, () => {
+      const f = fixture(); good(run(f));
+      put(join(f.store, file), '{"changed":true}\n');
+      bad(run(f), reason);
+    });
+  }
+  it('matching-package-json-changes-key', () => {
+    const f = fixture(), before = good(run(f));
+    for (const root of [f.snapshot, f.store]) put(join(root, 'package.json'), '{"type":"module"}\n');
+    expect(good(run(f)).digest).not.toBe(before.digest);
+  });
+  for (const kind of ['direct', 'symlink-entry', 'symlink-ancestor']) it(`cli-main-module:${kind}`, () => {
+    let entry = fileURLToPath(new URL('../shared-smoke-identity.mjs', import.meta.url));
+    if (kind === 'symlink-entry') {
+      disk.symlinkSync(entry, join(base, 'identity.mjs')); entry = join(base, 'identity.mjs');
+    }
+    if (kind === 'symlink-ancestor') {
+      disk.symlinkSync(dirname(entry), join(base, 'lib')); entry = join(base, 'lib/shared-smoke-identity.mjs');
+    }
+    const invoke = (args) => {
+      const result = spawnSync(process.execPath, [entry, ...args], { encoding: 'utf8', timeout: 10000 });
+      expect(result.error).toBeUndefined();
+      return { status: result.status, body: JSON.parse(result.stdout) };
+    };
+    expect(invoke([])).toMatchObject({ status: 2, body: { ok: false, reason: 'arguments' } });
+    const f = fixture();
+    expect(invoke(['--snapshot', f.snapshot])).toMatchObject({ status: 0, body: { ok: true } });
+    disk.unlinkSync(join(f.snapshot, '.snapshot-complete'));
+    expect(invoke(['--snapshot', f.snapshot])).toMatchObject({ status: 3, body: { ok: false, reason: 'marker-missing' } });
   });
   it('digest-vector-fixed', () => {
     const expected = reference(CODE_MANIFEST, DEPS_MANIFEST);
@@ -309,6 +355,46 @@ describe('closed-root identity', () => {
   it('fd-path-mismatch-null', () => {
     const f = fixture(); bad(run(f, { fstatSync(fd, opts) { const s = f.fs.fstatSync(fd, opts); return { ...s, ino: s.ino + 1n }; } }), 'changed-during-walk');
   });
+  for (const flag of ['O_NOFOLLOW', 'O_NONBLOCK']) it(`read-open-flag:${flag}`, () => {
+    const f = fixture(); let opens = 0;
+    good(run(f, { openSync(p, flags, ...args) {
+      opens++;
+      expect(flags & disk.constants[flag]).toBe(disk.constants[flag]);
+      return f.fs.openSync(p, flags, ...args);
+    } }));
+    expect(opens).toBeGreaterThan(0);
+  });
+  for (const at of ['pre', 'post']) it(`read-fstat-${at}-backstop-disabled`, () => {
+    const f = fixture(); let fdTarget, stats = 0, reads = 0;
+    bad(run(f, {
+      openSync(p, ...args) { const fd = f.fs.openSync(p, ...args); if (String(p) === join(f.snapshot, 'x')) fdTarget = fd; return fd; },
+      fstatSync(fd, ...args) {
+        const s = f.fs.fstatSync(fd, ...args);
+        return fd === fdTarget && ++stats === (at === 'pre' ? 1 : 2) ? { ...s, ino: s.ino + 1n } : s;
+      },
+      readSync(fd, ...args) { if (fd === fdTarget) reads++; return f.fs.readSync(fd, ...args); },
+    }), 'changed-during-walk', 'x');
+    if (at === 'pre') expect(reads).toBe(0);
+    else expect(reads).toBeGreaterThan(0);
+  });
+  it('store-realpath-early-refusal-backstop-disabled', () => {
+    const f = fixture(); let calls = 0;
+    bad(run(f, { realpathSync(p, ...args) {
+      if (String(p) === f.store && ++calls === 1) return Buffer.from(`${f.store}-alias`);
+      return f.fs.realpathSync(p, ...args);
+    } }), 'store-shape');
+  });
+  it('ancestors-pre-walk-backstop-disabled', () => {
+    const f = fixture(); let walking = false;
+    bad(run(f, {
+      readdirSync(p, ...args) { if (String(p) === f.snapshot) walking = true; return f.fs.readdirSync(p, ...args); },
+      lstatSync(p, ...args) {
+        if (!walking && String(p) === join(f.job, 'node_modules')) return f.fs.lstatSync(f.snapshot, ...args);
+        return f.fs.lstatSync(p, ...args);
+      },
+    }), 'ancestor-node-modules');
+    expect(walking).toBe(false);
+  });
   it('file-grew-null', () => {
     const f = fixture(); let target;
     bad(run(f, {
@@ -342,6 +428,14 @@ describe('closed-root identity', () => {
   });
   it('marker-in-deps-null', () => { const f = fixture(); put(join(f.deps, 'unlisted'), 'snapshot-complete'); bad(run(f), 'marker-reader-unlisted', 'unlisted'); });
   it('mention-only-accepted', () => { const f = fixture(); for (const p of MENTIONS) put(join(f.snapshot, p), 'snapshot-complete'); good(run(f)); });
+  for (const rel of MENTIONS) it(`mention-only-in-deps-refused:${rel}`, () => {
+    const f = fixture(); put(join(f.deps, rel), 'snapshot-complete');
+    bad(run(f), 'marker-reader-unlisted', rel);
+  });
+  for (const root of ['snapshot', 'store']) it(`marker-calendar-invalid:${root}`, () => {
+    const f = fixture(); put(join(f[root], '.snapshot-complete'), '2026-02-30T00:00:00.000Z\n');
+    bad(run(f), root === 'snapshot' ? 'marker-shape' : 'store-marker-shape');
+  });
   for (const type of ['link', 'directory']) it(`marker-consumer-not-file-null:${type}`, () => {
     const f = fixture(), p = join(f.snapshot, Object.keys(PINS)[0]); disk.mkdirSync(dirname(p), { recursive: true });
     if (type === 'link') disk.symlinkSync('../../x', p); else disk.mkdirSync(p);
@@ -423,6 +517,22 @@ describe('closed-root identity', () => {
       return String(p) === join(f.snapshot, 'd') ? { ...s, mode: 0o040000n | BigInt(mode) } : s;
     } }), 'special-bits');
   });
+  it('entry-type-real-fifo', () => {
+    const f = fixture(), path = join(f.snapshot, 'fifo');
+    const result = spawnSync('mkfifo', [path], { encoding: 'utf8', timeout: 10000 });
+    expect(result.error).toBeUndefined(); expect(result.status).toBe(0);
+    expect(disk.lstatSync(path).isFIFO()).toBe(true);
+    bad(run(f), 'entry-type', 'fifo');
+  });
+  for (const mode of [0o2755, 0o1755]) it(`special-bits-real-directory:${mode.toString(8)}`, (context) => {
+    const f = fixture(), path = join(f.snapshot, 'd'); disk.chmodSync(path, mode);
+    if ((disk.lstatSync(path).mode & 0o7000) !== (mode & 0o7000)) {
+      console.warn(`Host strips chmod(${mode.toString(8)}); real special-bit proof requires a supporting filesystem.`);
+      context.skip();
+    }
+    expect(disk.lstatSync(path).mode & 0o7777).toBe(mode);
+    bad(run(f), 'special-bits', 'd');
+  });
   for (const name of ['phase-b-entry-enoent', 'vanished']) it(name, () => {
     const f = fixture(); let once = false;
     bad(run(f, { readdirSync(p, ...args) { const names = f.fs.readdirSync(p, ...args); if (!once && String(p) === f.snapshot) { once = true; disk.unlinkSync(join(f.snapshot, 'x')); } return names; } }), 'vanished', 'x');
@@ -450,6 +560,7 @@ describe('closed-root identity', () => {
   });
   it('internal', () => { const f = fixture(); bad(run(f, { lstatSync() { throw new Error('not an errno'); } }), 'internal'); });
   it('cap-entries', () => { const f = fixture(); good(run(f, {}, { caps: { entries: 10 } })); bad(run(f, {}, { caps: { entries: 9 } }), 'cap-entries'); });
+  it('unknown-caps-key-refused', () => { bad(run(fixture(), {}, { caps: { unknown: 1 } }), 'arguments'); });
   it('cap-bytes', () => {
     const f = fixture(), budget = Buffer.byteLength(LOCK + PKG + LOCK + PKG + MARKER + MARKER + 'a\n' + 'bin\n');
     good(run(f, {}, { caps: { bytes: budget } })); bad(run(f, {}, { caps: { bytes: budget - 1 } }), 'cap-bytes');
@@ -475,8 +586,17 @@ describe('closed-root identity', () => {
     expect(invoke(['--snapshot', f.snapshot])).toMatchObject({ code: 3, body: { ok: false, reason: 'marker-missing' } });
     for (const args of [[], ['--snapshot'], ['--other', f.snapshot], ['--snapshot', f.snapshot, 'extra']]) expect(invoke(args)).toMatchObject({ code: 2, body: { ok: false, reason: 'arguments' } });
   });
+  it('no-production-importer', () => {
+    const result = spawnSync('git', ['grep', '-l', '-F', 'shared-smoke-identity.mjs', '--', '*.mjs', '*.js', '*.ts', '*.cjs', '*.mts', '*.cts'], {
+      cwd: fileURLToPath(new URL('../../../', import.meta.url)), encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
+    });
+    expect(result.error).toBeUndefined(); expect(result.status).toBe(0);
+    const production = result.stdout.trim().split('\n').filter((path) =>
+      path !== 'scripts/lib/shared-smoke-identity.mjs' && !path.includes('/__tests__/') && !/\.(test|spec)\.[cm]?[jt]s$/.test(path));
+    expect(production).toEqual([]);
+  });
 });
 
 // Fixed bytes of the c0772c1953 consumer, embedded to avoid reading any checkout in tests.
 const PINNED_CONSUMER = Buffer.from('LyoqCiAqIEBmaWxlIHNjcmlwdHMvbGliL2RhZW1vbi1qb2Itc25hcHNob3RzLm1qcwogKiBAZGVzY3JpcHRpb24gUElOTkVEIENPREUgRk9SIFJFQUQtT05MWSBKT0JTICgjNDEyNSwgc3RhdHV0ZSBgI2RhZW1vbi1qb2JzYCk6IGEgYHJlYWRvbmx5LXRyZWVgIGpvYiBydW5zIGZyb20KICogICBhIHNuYXBzaG90IG9mIG9uZSBjb21taXQsIHNvIGEgY2xvbmUgcmVidWlsZCBtaWQtam9iIG5ldmVyIGNoYW5nZXMgdGhlIGNvZGUgdW5kZXIgaXQuCiAqCiAqICAgYDxqb2JzRGlyPi8uc25hcHNob3RzL2NvZGUvPGNvZGVTaGE+L2AgICAgICAgICAg4oCUIGBnaXQgYXJjaGl2ZWAgb2YgdGhlIGNvbW1pdCwgZXh0cmFjdGVkIG9uY2UKICogICBgPGpvYnNEaXI+Ly5zbmFwc2hvdHMvbm9kZS1tb2R1bGVzLzxsb2NrSGFzaD4vYCDigJQgYSBgbm9kZV9tb2R1bGVzYCBzdG9yZSwga2V5ZWQgYnkgdGhlIExPQ0tGSUxFIGhhc2gsIG5vdAogKiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgdGhlIGNvbW1pdCAocmF0aWZ5IHJlZC10ZWFtIGZpbmRpbmcgMzogbW9zdCBjb21taXRzIGRvCiAqICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBub3QgY2hhbmdlIGRlcGVuZGVuY2llcywgc28gYSBwZXItY29tbWl0IGluc3RhbGwgd291bGQKICogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIHJlLWRvd25sb2FkIHRoZSB3b3JsZCBvbiBldmVyeSBzbmFwc2hvdCkKICoKICogICBBIHNuYXBzaG90IGxpbmtzIHRoZSBtYXRjaGluZyBzdG9yZSBpbiBhcyBgbm9kZV9tb2R1bGVzYC4gQm90aCBhcmUgYnVpbHQgaW4gYSB0ZW1wIGRpcmVjdG9yeSBhbmQgcmVuYW1lZAogKiAgIGludG8gcGxhY2UsIHNvIGEgaGFsZi1idWlsdCBzbmFwc2hvdCBpcyBuZXZlciB1c2VkLiB7QGxpbmsgZXZpY3RTbmFwc2hvdHN9IHJlbW92ZXMgYW55IHN0b3JlIG5vIGxpdmUgam9iCiAqICAgcmVmZXJlbmNlcywga2VlcGluZyBhdCBtb3N0IDIgKGBkYWVtb24tam9icy5tanMjc2VsZWN0RXZpY3Rpb25zYCkuCiAqCiAqICAgRXZlcnkgcmVhbCBjaGlsZCBjYWxsIChgZ2l0IGFyY2hpdmUgfCB0YXJgLCBgbnBtIGNpYCkgaXMgYm91bmRlZCBhbmQgaW5qZWN0YWJsZSBmb3IgdGVzdHMuCiAqLwoKaW1wb3J0IHsgY3JlYXRlSGFzaCB9IGZyb20gJ25vZGU6Y3J5cHRvJzsKaW1wb3J0IHsgZXhlY0ZpbGVTeW5jIH0gZnJvbSAnbm9kZTpjaGlsZF9wcm9jZXNzJzsKaW1wb3J0IHsgY29weUZpbGVTeW5jLCBleGlzdHNTeW5jLCBta2RpclN5bmMsIHJlYWRkaXJTeW5jLCByZWFkRmlsZVN5bmMsIHJlbmFtZVN5bmMsIHJtU3luYywgc3RhdFN5bmMsIHN5bWxpbmtTeW5jLCB3cml0ZUZpbGVTeW5jIH0gZnJvbSAnbm9kZTpmcyc7CmltcG9ydCB7IGpvaW4gfSBmcm9tICdub2RlOnBhdGgnOwoKaW1wb3J0IHsgREVGQVVMVF9DSElMRF9USU1FT1VUX01TLCBOUE1fSU5TVEFMTF9USU1FT1VUX01TIH0gZnJvbSAnLi9ib3VuZGVkLWNoaWxkLm1qcyc7CmltcG9ydCB7IERFRkFVTFRfU05BUFNIT1RfS0VFUCwgc2VsZWN0RXZpY3Rpb25zIH0gZnJvbSAnLi9kYWVtb24tam9icy5tanMnOwoKY29uc3QgQ09NUExFVEVfTUFSS0VSID0gJy5zbmFwc2hvdC1jb21wbGV0ZSc7CmNvbnN0IEtFWV9SRSA9IC9eW0EtWmEtejAtOV1bQS1aYS16MC05Ll8tXXswLDEyN30kLzsKCi8qKiBgPGpvYnNEaXI+Ly5zbmFwc2hvdHNgIOKAlCBkb3QtbmFtZWQgc28gdGhlIHJ1biBzdG9yZSdzIGAqLmpzb25gIGxpc3RpbmcgbmV2ZXIgc2VlcyBpdC4gKi8KZXhwb3J0IGZ1bmN0aW9uIHNuYXBzaG90c1Jvb3Qoam9ic0RpcikgewogIHJldHVybiBqb2luKGpvYnNEaXIsICcuc25hcHNob3RzJyk7Cn0KCi8qKiBUaGUgcmVmZXJlbmNlIGEgam9iIHJlY29yZCBjYXJyaWVzIChgam9iLnNuYXBzaG90S2V5c2ApIGZvciBhIHN0b3JlIGl0IHJ1bnMgb24uICovCmV4cG9ydCBjb25zdCBjb2RlUmVmID0gKHNoYSkgPT4gYGNvZGU6JHtzaGF9YDsKZXhwb3J0IGNvbnN0IG5vZGVNb2R1bGVzUmVmID0gKGhhc2gpID0+IGBub2RlLW1vZHVsZXM6JHtoYXNofWA7CgovKiogTG9ja2ZpbGUgaGFzaCDigJQgdGhlIGBub2RlX21vZHVsZXNgIHN0b3JlIGtleS4gMTYgaGV4IG9mIHNoYTI1NiwgbGlrZSB0aGUgcmVwbydzIG90aGVyIGNvbnRlbnQga2V5cy4gKi8KZXhwb3J0IGZ1bmN0aW9uIGxvY2tmaWxlS2V5KGxvY2tUZXh0KSB7CiAgcmV0dXJuIGNyZWF0ZUhhc2goJ3NoYTI1NicpLnVwZGF0ZShTdHJpbmcobG9ja1RleHQpKS5kaWdlc3QoJ2hleCcpLnNsaWNlKDAsIDE2KTsKfQoKZnVuY3Rpb24gYXNzZXJ0S2V5KGtleSwgd2hhdCkgewogIGlmICghS0VZX1JFLnRlc3QoU3RyaW5nKGtleSkpKSB0aHJvdyBuZXcgVHlwZUVycm9yKGBkYWVtb24tam9iczogaW52YWxpZCAke3doYXR9ICR7SlNPTi5zdHJpbmdpZnkoa2V5KX1gKTsKfQoKLyoqCiAqIEJ1aWxkIGBkaXJgIG9uY2U6IG1hdGVyaWFsaXplIGludG8gYSBzaWJsaW5nIHRlbXAgZGlyLCBtYXJrIGl0IGNvbXBsZXRlLCByZW5hbWUgaXQgaW50byBwbGFjZS4gQSBsZWZ0b3ZlcgogKiB0ZW1wIGRpciBmcm9tIGEga2lsbGVkIGJ1aWxkIGlzIHJlbW92ZWQgZmlyc3Q7IGEgZmluaXNoZWQgYGRpcmAgaXMgcmV0dXJuZWQgdW50b3VjaGVkLgogKi8KZnVuY3Rpb24gYnVpbGRPbmNlKGRpciwgbWF0ZXJpYWxpemUpIHsKICBpZiAoZXhpc3RzU3luYyhqb2luKGRpciwgQ09NUExFVEVfTUFSS0VSKSkpIHJldHVybiBkaXI7CiAgaWYgKGV4aXN0c1N5bmMoZGlyKSkgcm1TeW5jKGRpciwgeyByZWN1cnNpdmU6IHRydWUsIGZvcmNlOiB0cnVlIH0pOyAvLyBhbiBpbmNvbXBsZXRlIHNuYXBzaG90IGlzIG5ldmVyIHVzZWQKICBjb25zdCB0bXAgPSBgJHtkaXJ9LmJ1aWxkaW5nLiR7cHJvY2Vzcy5waWR9YDsKICBybVN5bmModG1wLCB7IHJlY3Vyc2l2ZTogdHJ1ZSwgZm9yY2U6IHRydWUgfSk7CiAgbWtkaXJTeW5jKHRtcCwgeyByZWN1cnNpdmU6IHRydWUgfSk7CiAgdHJ5IHsKICAgIG1hdGVyaWFsaXplKHRtcCk7CiAgICB3cml0ZUZpbGVTeW5jKGpvaW4odG1wLCBDT01QTEVURV9NQVJLRVIpLCBgJHtuZXcgRGF0ZSgpLnRvSVNPU3RyaW5nKCl9XG5gKTsKICAgIHJlbmFtZVN5bmModG1wLCBkaXIpOwogIH0gY2F0Y2ggKGUpIHsKICAgIHJtU3luYyh0bXAsIHsgcmVjdXJzaXZlOiB0cnVlLCBmb3JjZTogdHJ1ZSB9KTsKICAgIGlmIChleGlzdHNTeW5jKGpvaW4oZGlyLCBDT01QTEVURV9NQVJLRVIpKSkgcmV0dXJuIGRpcjsgLy8gYSBjb25jdXJyZW50IGJ1aWxkZXIgd29uIHRoZSByZW5hbWUKICAgIHRocm93IGU7CiAgfQogIHJldHVybiBkaXI7Cn0KCi8qKiBEZWZhdWx0IGNvZGUgbWF0ZXJpYWxpemVyOiBgZ2l0IGFyY2hpdmUgPHNoYT4gfCB0YXIgLXhgLCBib3VuZGVkLiAqLwpleHBvcnQgZnVuY3Rpb24gZ2l0QXJjaGl2ZU1hdGVyaWFsaXplcihyZXBvRGlyLCBjb2RlU2hhLCB7IHRpbWVvdXRNcyA9IERFRkFVTFRfQ0hJTERfVElNRU9VVF9NUyB9ID0ge30pIHsKICByZXR1cm4gKGludG8pID0+IHsKICAgIGV4ZWNGaWxlU3luYygnc2gnLCBbJy1jJywgJ2dpdCAtQyAiJDEiIGFyY2hpdmUgLS1mb3JtYXQ9dGFyICIkMiIgfCB0YXIgLXggLUMgIiQzIicsICdzaCcsIHJlcG9EaXIsIGNvZGVTaGEsIGludG9dLCB7CiAgICAgIHN0ZGlvOiBbJ2lnbm9yZScsICdpZ25vcmUnLCAncGlwZSddLCB0aW1lb3V0OiB0aW1lb3V0TXMsCiAgICB9KTsKICB9Owp9CgovKioKICogVGhlIHBpbm5lZCBjb2RlIHNuYXBzaG90IGZvciBgY29kZVNoYWAsIGJ1aWx0IG9uIGZpcnN0IHVzZS4KICogQHBhcmFtIHt7am9ic0Rpcjogc3RyaW5nLCBjb2RlU2hhOiBzdHJpbmcsIHJlcG9EaXI/OiBzdHJpbmcsIG1hdGVyaWFsaXplPzogKGludG86IHN0cmluZykgPT4gdm9pZH19IG8KICogQHJldHVybnMge3N0cmluZ30gdGhlIHNuYXBzaG90IGRpcmVjdG9yeQogKi8KZXhwb3J0IGZ1bmN0aW9uIGVuc3VyZUNvZGVTbmFwc2hvdCh7IGpvYnNEaXIsIGNvZGVTaGEsIHJlcG9EaXIsIG1hdGVyaWFsaXplIH0pIHsKICBhc3NlcnRLZXkoY29kZVNoYSwgJ2NvZGVTaGEnKTsKICBjb25zdCBtYWtlID0gbWF0ZXJpYWxpemUgPz8gZ2l0QXJjaGl2ZU1hdGVyaWFsaXplcihyZXBvRGlyLCBjb2RlU2hhKTsKICBjb25zdCBkaXIgPSBqb2luKHNuYXBzaG90c1Jvb3Qoam9ic0RpciksICdjb2RlJywgY29kZVNoYSk7CiAgbWtkaXJTeW5jKGpvaW4oc25hcHNob3RzUm9vdChqb2JzRGlyKSwgJ2NvZGUnKSwgeyByZWN1cnNpdmU6IHRydWUgfSk7CiAgcmV0dXJuIGJ1aWxkT25jZShkaXIsIG1ha2UpOwp9CgovKiogRGVmYXVsdCBpbnN0YWxsZXI6IGBucG0gY2kgLS1pZ25vcmUtc2NyaXB0c2AgaW4gYSBkaXJlY3RvcnkgaG9sZGluZyBvbmx5IHRoZSBtYW5pZmVzdCBhbmQgbG9ja2ZpbGUuICovCmV4cG9ydCBmdW5jdGlvbiBucG1DaUluc3RhbGxlcih7IHRpbWVvdXRNcyA9IE5QTV9JTlNUQUxMX1RJTUVPVVRfTVMgfSA9IHt9KSB7CiAgcmV0dXJuIChpbnRvKSA9PiB7CiAgICBleGVjRmlsZVN5bmMoJ25wbScsIFsnY2knLCAnLS1pZ25vcmUtc2NyaXB0cycsICctLW5vLWF1ZGl0JywgJy0tbm8tZnVuZCddLCB7IGN3ZDogaW50bywgc3RkaW86IFsnaWdub3JlJywgJ2lnbm9yZScsICdwaXBlJ10sIHRpbWVvdXQ6IHRpbWVvdXRNcyB9KTsKICB9Owp9CgovKioKICogVGhlIGBub2RlX21vZHVsZXNgIHN0b3JlIGZvciB0aGUgbG9ja2ZpbGUgaW4gYHNvdXJjZURpcmAsIGJ1aWx0IG9uIGZpcnN0IHVzZS4KICogQHBhcmFtIHt7am9ic0Rpcjogc3RyaW5nLCBzb3VyY2VEaXI6IHN0cmluZywgaW5zdGFsbD86IChpbnRvOiBzdHJpbmcpID0+IHZvaWR9fSBvCiAqIEByZXR1cm5zIHt7a2V5OiBzdHJpbmcsIGRpcjogc3RyaW5nfX0KICovCmV4cG9ydCBmdW5jdGlvbiBlbnN1cmVOb2RlTW9kdWxlc1N0b3JlKHsgam9ic0Rpciwgc291cmNlRGlyLCBpbnN0YWxsID0gbnBtQ2lJbnN0YWxsZXIoKSB9KSB7CiAgY29uc3QgbG9jayA9IHJlYWRGaWxlU3luYyhqb2luKHNvdXJjZURpciwgJ3BhY2thZ2UtbG9jay5qc29uJyksICd1dGY4Jyk7CiAgY29uc3Qga2V5ID0gbG9ja2ZpbGVLZXkobG9jayk7CiAgY29uc3QgZGlyID0gam9pbihzbmFwc2hvdHNSb290KGpvYnNEaXIpLCAnbm9kZS1tb2R1bGVzJywga2V5KTsKICBta2RpclN5bmMoam9pbihzbmFwc2hvdHNSb290KGpvYnNEaXIpLCAnbm9kZS1tb2R1bGVzJyksIHsgcmVjdXJzaXZlOiB0cnVlIH0pOwogIGJ1aWxkT25jZShkaXIsIChpbnRvKSA9PiB7CiAgICBjb3B5RmlsZVN5bmMoam9pbihzb3VyY2VEaXIsICdwYWNrYWdlLmpzb24nKSwgam9pbihpbnRvLCAncGFja2FnZS5qc29uJykpOwogICAgY29weUZpbGVTeW5jKGpvaW4oc291cmNlRGlyLCAncGFja2FnZS1sb2NrLmpzb24nKSwgam9pbihpbnRvLCAncGFja2FnZS1sb2NrLmpzb24nKSk7CiAgICBpbnN0YWxsKGludG8pOwogIH0pOwogIHJldHVybiB7IGtleSwgZGlyIH07Cn0KCi8qKiBMaW5rIGEgc3RvcmUncyBgbm9kZV9tb2R1bGVzYCBpbnRvIGEgY29kZSBzbmFwc2hvdCAoaWRlbXBvdGVudCkuICovCmV4cG9ydCBmdW5jdGlvbiBsaW5rTm9kZU1vZHVsZXMoc25hcHNob3REaXIsIHN0b3JlRGlyKSB7CiAgY29uc3QgbGluayA9IGpvaW4oc25hcHNob3REaXIsICdub2RlX21vZHVsZXMnKTsKICBpZiAoZXhpc3RzU3luYyhsaW5rKSkgcmV0dXJuIGxpbms7CiAgc3ltbGlua1N5bmMoam9pbihzdG9yZURpciwgJ25vZGVfbW9kdWxlcycpLCBsaW5rLCAnZGlyJyk7CiAgcmV0dXJuIGxpbms7Cn0KCmZ1bmN0aW9uIGxpc3RTdG9yZXMoZGlyKSB7CiAgaWYgKCFleGlzdHNTeW5jKGRpcikpIHJldHVybiBbXTsKICByZXR1cm4gcmVhZGRpclN5bmMoZGlyKQogICAgLmZpbHRlcigobmFtZSkgPT4gS0VZX1JFLnRlc3QobmFtZSkgJiYgIW5hbWUuaW5jbHVkZXMoJy5idWlsZGluZy4nKSkKICAgIC5tYXAoKG5hbWUpID0+ICh7IGtleTogbmFtZSwgbXRpbWVNczogc3RhdFN5bmMoam9pbihkaXIsIG5hbWUpKS5tdGltZU1zIH0pKTsKfQoKLyoqCiAqIEV2aWN0IHNuYXBzaG90IHN0b3JlcyBubyBsaXZlIGpvYiByZWZlcmVuY2VzLCBrZWVwaW5nIGF0IG1vc3QgYGtlZXBgIHBlciBzdG9yZSB0eXBlLgogKiBAcGFyYW0ge3tqb2JzRGlyOiBzdHJpbmcsIHJlZmVyZW5jZWQ6IEl0ZXJhYmxlPHN0cmluZz4sIGtlZXA/OiBudW1iZXIsIGRyeVJ1bj86IGJvb2xlYW59fSBvIC0gYHJlZmVyZW5jZWRgCiAqICAgaXMgdGhlIHVuaW9uIG9mIGV2ZXJ5IG5vbi10ZXJtaW5hbCBqb2IncyBgc25hcHNob3RLZXlzYCAoYGNvZGU6PHNoYT5gLCBgbm9kZS1tb2R1bGVzOjxoYXNoPmApLgogKiBAcmV0dXJucyB7e2V2aWN0ZWQ6IHN0cmluZ1tdfX0KICovCmV4cG9ydCBmdW5jdGlvbiBldmljdFNuYXBzaG90cyh7IGpvYnNEaXIsIHJlZmVyZW5jZWQsIGtlZXAgPSBERUZBVUxUX1NOQVBTSE9UX0tFRVAsIGRyeVJ1biA9IGZhbHNlIH0pIHsKICBjb25zdCByZWZzID0gbmV3IFNldChyZWZlcmVuY2VkKTsKICBjb25zdCBldmljdGVkID0gW107CiAgZm9yIChjb25zdCBbc3ViLCByZWZdIG9mIFtbJ2NvZGUnLCBjb2RlUmVmXSwgWydub2RlLW1vZHVsZXMnLCBub2RlTW9kdWxlc1JlZl1dKSB7CiAgICBjb25zdCBkaXIgPSBqb2luKHNuYXBzaG90c1Jvb3Qoam9ic0RpciksIHN1Yik7CiAgICBjb25zdCBzdG9yZXMgPSBsaXN0U3RvcmVzKGRpcik7CiAgICBjb25zdCBoZWxkID0gbmV3IFNldChzdG9yZXMuZmlsdGVyKChzKSA9PiByZWZzLmhhcyhyZWYocy5rZXkpKSkubWFwKChzKSA9PiBzLmtleSkpOwogICAgZm9yIChjb25zdCBrZXkgb2Ygc2VsZWN0RXZpY3Rpb25zKHsgc3RvcmVzLCByZWZlcmVuY2VkOiBoZWxkLCBrZWVwIH0pKSB7CiAgICAgIGlmICghZHJ5UnVuKSBybVN5bmMoam9pbihkaXIsIGtleSksIHsgcmVjdXJzaXZlOiB0cnVlLCBmb3JjZTogdHJ1ZSB9KTsKICAgICAgZXZpY3RlZC5wdXNoKHJlZihrZXkpKTsKICAgIH0KICB9CiAgcmV0dXJuIHsgZXZpY3RlZCB9Owp9Cg==', 'base64');
-const FIXED_VECTOR = {"codeDigest":"2a4413a77d6414d9867d0d53f51646dca99acc12c11c69ceaee7705917d86930","depsDigest":"09e08e1e6c84f07345ceaf52c70c6668c33b8c6c4c113e355fcf6ad3d006cb96","digest":"68f9b79887f82e28497055073d466713b0df243deb42aae4e74a5c3d66508c19"};
+const FIXED_VECTOR = {"codeDigest":"daba9de18871f4c4c6f3d1dcc759d447221b1e37b4e03ea47b9130d9667279c1","depsDigest":"72852e2e10bc84eda413f557a341488f3f9e975163b8a15b4057a7940f32cbd2","digest":"e04f708ceaa0662b22c2c0d08ba770ac30629d9547bd736c760a203636fd437b"};
