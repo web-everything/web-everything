@@ -1,4 +1,5 @@
 ---
+bornAs: x6pscop
 kind: story
 size: 3
 status: open

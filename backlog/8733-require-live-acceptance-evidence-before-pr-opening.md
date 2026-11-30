@@ -1,4 +1,5 @@
 ---
+bornAs: x6plive
 kind: story
 size: 3
 status: open
