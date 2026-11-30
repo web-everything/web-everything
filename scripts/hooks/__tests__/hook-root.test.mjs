@@ -1,9 +1,27 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, utimesSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { hookRoot } from '../../lib/hook-root.mjs';
 import { pinnedFixture, removeFixture } from './pinned-fixture.mjs';
+
+const FIXED_NOW = 1806570000000;
+function isolatedGuardRun(f, cwd, target) {
+  const clock = join(f.temp, 'isolated-clock.mjs');
+  writeFileSync(clock, `Date.now = () => ${FIXED_NOW};`);
+  const fetchHead = join(f.clone, '.git/FETCH_HEAD');
+  const previous = statSync(fetchHead);
+  utimesSync(fetchHead, FIXED_NOW / 1000, FIXED_NOW / 1000);
+  try {
+  return spawnSync(process.execPath, [join(f.clone, 'scripts/hooks/run-pinned-guard.mjs'), 'scripts/guard-lane.mjs'], {
+    cwd, env: { HOME: f.env.HOME, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+      WE_GUARD_ORIGIN: f.primary, WE_GUARD_LOCK_WAIT_MS: '0', NODE_OPTIONS: '--import=' + pathToFileURL(clock).href },
+    encoding: 'utf8', timeout: 10000, maxBuffer: 65536,
+    input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: target } }),
+  });
+  } finally { utimesSync(fetchHead, previous.atime, previous.mtime); }
+}
 
 let fixture;
 beforeAll(() => { fixture = pinnedFixture(); }, 30_000);
@@ -34,6 +52,16 @@ describe('hook root validation', () => {
 });
 
 describe('real guards launched from the dedicated clone', () => {
+  it('the pinned guard denies a primary edit from an outside Git checkout cwd', () => {
+    const cwd = join(fixture.temp, 'outside/checkout'); mkdirSync(cwd, { recursive: true }); fixture.git(cwd, 'init', '-q');
+    const result = isolatedGuardRun(fixture, cwd, join(dirname(fixture.clone), 'webeverything/probe.ts'));
+    expect(result.status, result.stderr).toBe(2); expect(result.stderr).toContain('edit BLOCKED');
+  });
+  it('the pinned guard allows a scratch path from an outside Git checkout cwd', () => {
+    const cwd = join(fixture.temp, 'outside-scratch'); mkdirSync(cwd); fixture.git(cwd, 'init', '-q');
+    const result = isolatedGuardRun(fixture, cwd, join(cwd, 'probe.ts'));
+    expect(result.status, result.stderr).toBe(0);
+  });
   for (const kind of ['primary', 'lane']) {
     it(`guard-lane denies primary edits from a ${kind} cwd`, () => {
       const cwd = fixture[kind];

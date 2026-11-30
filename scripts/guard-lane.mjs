@@ -139,6 +139,12 @@ export function workspaceRootOf(weRoot) {
   return i >= 0 ? s.slice(0, i) : path.dirname(s);
 }
 
+/** The guard's own checkout, independent of the operated-root override. Pure. */
+export function trustedRootOf(fileUrl) {
+  return path.resolve(path.dirname(fileURLToPath(fileUrl)), '..');
+}
+
+
 /**
  * PURE decision — no I/O. Given an already-resolved REAL path and the guard's own repo root, return a deny
  * message when the edit targets a constellation PRIMARY checkout outside any lane clone, else null (allow).
@@ -304,33 +310,35 @@ if (process.argv[1] && realpathSyncSafe(process.argv[1]) === realpathSyncSafe(fi
   try {
     const ev = JSON.parse(readFileSync(0, 'utf8') || '{}');
     const file = ev?.tool_input?.file_path;
-    const weRoot = hookRoot(import.meta.url);
+    const roots = [...new Set([hookRoot(import.meta.url), trustedRootOf(import.meta.url)])];
     const real = file ? resolveReal(file) : null;
     const sessionRole = classifySession(process.env).role;
     // Standards ownership has no worker escape hatch; LANE_GUARD_OFF only bypasses lane checks.
-    if (real && (sessionRole === 'worker' || sessionRole === 'unknown')) {
-      const msg = standardsOwnershipDecision(real, weRoot, sessionRole, hasStandardsAncestor(real, weRoot));
-      if (msg) { process.stderr.write('guard-lane: ' + msg + '\n'); process.exit(2); }
-    }
-    if (process.env.LANE_GUARD_OFF !== '1') {
-      if (file) {
-        // #2997 — collect the target lane's LIVE lease + this caller's durable session id (the impure half),
-        // then hand both to the pure decision. Keyed on `CLAUDE_CODE_SESSION_ID` FIRST, the SAME source
-        // `lane-pool.mjs adopt` stamps into `workerSession` and `guard-bash.mjs` reads, so a lane I adopted can
-        // never read as foreign through a string-source mismatch. The lease is located from the TARGET PATH,
-        // not the cwd — an Edit names its own file, and the reported cwd is unreliable (#2335).
-        const mySessionId = process.env.CLAUDE_CODE_SESSION_ID || ev.session_id || null;
-        const laneRoot = laneRootFromCwd(real);
-        const raw = laneRoot ? readLaneLease(laneRoot) : null;
-        const lease = raw && !isLeaseStale(raw, Date.now()) ? raw : null; // stale ⇒ no live hold ⇒ allow
-        // #xpt9fvd — the daemon-clone registry (seed ∪ every clone the overlay state dir has recorded).
-        // Computed from `weRoot`'s own parent, same as `primaries` above; a fault here fails open (empty
-        // list, `isDaemonCloneRealpath` then answers false for everything) rather than wedging the agent.
-        let daemonRoots = [];
-        try { daemonRoots = daemonCloneRoots(workspaceRootOf(weRoot)); } catch { /* fail-open */ }
-        const msg = laneGuardDecision(real, weRoot, { lease, mySessionId, daemonCloneRoots: daemonRoots,
-          sessionRole });
+    for (const weRoot of roots) {
+      if (real && (sessionRole === 'worker' || sessionRole === 'unknown')) {
+        const msg = standardsOwnershipDecision(real, weRoot, sessionRole, hasStandardsAncestor(real, weRoot));
         if (msg) { process.stderr.write('guard-lane: ' + msg + '\n'); process.exit(2); }
+      }
+      if (process.env.LANE_GUARD_OFF !== '1') {
+        if (file) {
+          // #2997 — collect the target lane's LIVE lease + this caller's durable session id (the impure half),
+          // then hand both to the pure decision. Keyed on `CLAUDE_CODE_SESSION_ID` FIRST, the SAME source
+          // `lane-pool.mjs adopt` stamps into `workerSession` and `guard-bash.mjs` reads, so a lane I adopted can
+          // never read as foreign through a string-source mismatch. The lease is located from the TARGET PATH,
+          // not the cwd — an Edit names its own file, and the reported cwd is unreliable (#2335).
+          const mySessionId = process.env.CLAUDE_CODE_SESSION_ID || ev.session_id || null;
+          const laneRoot = laneRootFromCwd(real);
+          const raw = laneRoot ? readLaneLease(laneRoot) : null;
+          const lease = raw && !isLeaseStale(raw, Date.now()) ? raw : null; // stale ⇒ no live hold ⇒ allow
+          // #xpt9fvd — the daemon-clone registry (seed ∪ every clone the overlay state dir has recorded).
+          // Computed from `weRoot`'s own parent, same as `primaries` above; a fault here fails open (empty
+          // list, `isDaemonCloneRealpath` then answers false for everything) rather than wedging the agent.
+          let daemonRoots = [];
+          try { daemonRoots = daemonCloneRoots(workspaceRootOf(weRoot)); } catch { /* fail-open */ }
+          const msg = laneGuardDecision(real, weRoot, { lease, mySessionId, daemonCloneRoots: daemonRoots,
+            sessionRole });
+          if (msg) { process.stderr.write('guard-lane: ' + msg + '\n'); process.exit(2); }
+        }
       }
     }
   } catch { /* fail-OPEN: a guard fault must never wedge the agent */ }

@@ -6,12 +6,15 @@
  *   reached through the user-level `~/.claude/projects/<slug>/memory` symlink (which realpaths into
  *   `<primary>/agent-memory-src/`), must be denied and routed to a lane.
  */
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, existsSync, rmSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
+import { pinnedFixture } from '../hooks/__tests__/pinned-fixture.mjs';
+import * as guard from '../guard-lane.mjs';
+import { DAEMON_CLONE_SEED } from '../lib/daemon-clone-registry.mjs';
 import { laneGuardDecision, resolveReal, workspaceRootOf } from '../guard-lane.mjs';
 import { daemonCloneRoots, classifyOverlayRecord, pruneStaleOverlayRecords } from '../lib/daemon-clone-registry.mjs';
 
@@ -762,5 +765,47 @@ describe('#xpt9fvd — the guard-lane CLI protects a clone discovered via the da
     expect(logs.join('\n')).toMatch(/dropped stale record stale\.json.*lane pool/);
     expect(existsSync(path.join(dir, 'stale.json'))).toBe(false);
     expect(existsSync(path.join(dir, 'live.json'))).toBe(true);
+  });
+});
+
+// Run a copied guard in a wholly temporary workspace, never against host primaries/leases.
+describe('guard-lane trusted and operated workspaces', () => {
+  let f, workspace, outside;
+  beforeAll(() => {
+    f = pinnedFixture(); workspace = path.dirname(f.clone);
+    outside = path.join(f.temp, 'outside/checkout'); mkdirSync(outside, { recursive: true });
+    f.git(outside, 'init', '-q', '-b', 'main');
+    f.env = { PATH: process.env.PATH, HOME: path.join(f.temp, 'isolated-home'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    mkdirSync(f.env.HOME);
+    const clock = path.join(f.temp, 'clock.mjs');
+    writeFileSync(clock, 'Date.now = () => 1806570000000;');
+    f.env.NODE_OPTIONS = '--import=' + pathToFileURL(clock).href;
+  }, 30000);
+  afterAll(() => f?.cleanup());
+  function run(target, root = outside, extra = {}) {
+    return spawnSync(process.execPath, [path.join(f.clone, 'scripts/guard-lane.mjs')], {
+      cwd: outside, env: { ...f.env, WE_HOOK_ROOT: root, ...extra }, encoding: 'utf8', timeout: 5000, maxBuffer: 65536,
+      input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: target } }),
+    });
+  }
+  function denied(target, root, extra) { const r = run(target, root, extra); expect(r.status, r.stderr).toBe(2); expect(r.stderr).toContain('edit BLOCKED'); }
+  it('denies a primary edit and a worker Standards write when WE_HOOK_ROOT is a Git checkout outside the workspace', () => {
+    denied(path.join(workspace, 'webeverything/conformance-vectors/probe.ts'));
+    denied(path.join(workspace, '.operations/handoff/standards/probe.md'), outside, { WE_CONVEYOR_WORKER: '1' });
+  });
+  it('denies a daemon-clone edit seen only through the trusted workspace', () => { denied(path.join(workspace, DAEMON_CLONE_SEED[0], 'x')); });
+  it('still denies a primary edit seen only through the operated workspace', () => { denied(path.join(f.primary, 'probe.ts'), f.primary); });
+  it('allows a scratch path under both roots', () => { const r = run(path.join(f.temp, 'scratch/probe.ts')); expect(r.status, r.stderr).toBe(0); });
+  it('denies a worker Standards write via the trusted root even with LANE_GUARD_OFF=1', () => {
+    denied(path.join(workspace, '.operations/handoff/standards/probe.md'), outside, { WE_CONVEYOR_WORKER: '1', LANE_GUARD_OFF: '1' });
+  });
+  it('trustedRootOf resolves to the workspace from .guard-main, .guard-main.guard-good and a lane', () => {
+    for (const root of [f.clone, f.clone + '.guard-good', path.join(workspace, '.lanes/web-everything/lane-7')]) {
+      expect(workspaceRootOf(guard.trustedRootOf(pathToFileURL(path.join(root, 'scripts/guard-lane.mjs'))))).toBe(workspace);
+    }
+  });
+  it('denies a worker Standards write from a seat-pool root', () => {
+    const seat = path.join(f.temp, 'we-seat-pool/slot-0'); mkdirSync(seat, { recursive: true }); f.git(seat, 'init', '-q');
+    denied(path.join(workspace, '.operations/handoff/standards/probe.md'), seat, { WE_CONVEYOR_WORKER: '1' });
   });
 });
