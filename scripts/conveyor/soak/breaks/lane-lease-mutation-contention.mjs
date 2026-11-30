@@ -1,20 +1,21 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { leasePool } from './lease-keeps-while-renewed.mjs';
+import { readGit } from '../../../lib/proc-read.mjs';
 
 export default {
   id: 'lane-lease-mutation-contention',
   title: 'lane acquisition skips a busy marker mutex and release/trim keep its lease',
   card: 'PR-7705',
-  fixedBy: { sha: 'lane-lease-mutation-contention', where: 'working-tree', paths: ['scripts/lane-pool.mjs', 'scripts/lib/lane-lease.mjs'] },
+  fixedBy: { sha: 'lane-lease-mutation-contention', where: 'working-tree', paths: ['scripts/lane-pool.mjs', 'scripts/lib/lane-lease.mjs', 'scripts/lib/lane-lease-io.mjs'] },
   fixPresent: root => readFileSync(join(root, 'scripts/lane-pool.mjs'), 'utf8').includes("e.code === 'ENOENT' || e.code === 'ELEASEMUTATIONLOCKED'"),
   run() {
     const pool = leasePool();
     const env = { ...pool.env, GIT_ALLOW_PROTOCOL: 'file', WE_TELEMETRY: '0' };
     const next = join(dirname(pool.dir), 'lane-2');
     try {
-      execFileSync('git', ['clone', '-q', pool.origin, next], { cwd: pool.base, env, timeout: 10_000 });
+      readGit(['clone', '-q', pool.origin, next], { cwd: pool.base, env, timeout: 10_000, maxBuffer: 1024 * 1024 });
       mkdirSync(join(dirname(pool.dir), '.lane-1.lease-mutation-lock'));
       const run = (command, args) => {
         const r = spawnSync(process.execPath, [pool.script, command, ...pool.args, `--repo=${pool.reference}`, ...args], {

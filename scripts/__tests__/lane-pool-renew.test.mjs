@@ -1,10 +1,11 @@
+// @repo-scanning-test scope=full
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { renewLeaseMarker, lockLaneLeaseMutation, releaseLaneLeaseMutation } from '../lib/lane-lease.mjs';
+import { renewLeaseMarker, lockLaneLeaseMutation, releaseLaneLeaseMutation } from '../lib/lane-lease-io.mjs';
 import { leasePool } from '../conveyor/soak/breaks/lease-keeps-while-renewed.mjs';
 
 // leasePool's bootstrap Git calls that omit cwd must also stay inside the fixture.
@@ -80,7 +81,7 @@ it.each(['release', 'trim'])('%s refuses a held mutation lock without a stack tr
 });
 
 it('importing renewLeaseMarker performs no repository probes or command dispatch', () => {
-  const library = new URL('../lib/lane-lease.mjs', import.meta.url).href;
+  const library = new URL('../lib/lane-lease-io.mjs', import.meta.url).href;
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import cp from 'node:child_process';
     import fs from 'node:fs';
@@ -147,7 +148,7 @@ it('records mutation lock ownership and reports live PID/host contention', () =>
 });
 
 it('renew recovers the recorded mutex of an exited local mutator through the real CLI', () => {
-  const library = new URL('../lib/lane-lease.mjs', import.meta.url).href;
+  const library = new URL('../lib/lane-lease-io.mjs', import.meta.url).href;
   const r = spawnSync(process.execPath, [preload, '--input-type=module', '-e',
     `import { lockLaneLeaseMutation } from ${JSON.stringify(library)};
      lockLaneLeaseMutation(${JSON.stringify(pool.marker)});`], {

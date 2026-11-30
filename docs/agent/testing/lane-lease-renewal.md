@@ -1,5 +1,11 @@
 ## Lane lease renewal races
 
+Keep lease decisions in `scripts/lib/lane-lease.mjs` free of Node imports: operation declarations
+reach it through the Git retry helper. Filesystem renewal and mutex helpers belong in
+`scripts/lib/lane-lease-io.mjs`; their import-only test must still reject probes and dispatch.
+The renewal suite is registered as a full scanner because its structural assertions inspect the
+fixed lane-pool source, and its CLI races must also run when either lease helper changes.
+
 Stale-verdict deletion pins lease identity and `renewedAt`, then rechecks TTL on the moved marker.
 Owner release uses identity alone so its own renewal remains releasable. Short acquire TTL fixtures
 must pass `--exact-ttl` with a finite positive TTL; ordinary acquire raises short TTLs to 240 minutes,
