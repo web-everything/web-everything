@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { labelRemovalArgs } from '../lib/label-removals.mjs';
 /**
  * @file scripts/conveyor/ci-red-recovery-watch.mjs
  * @description we:backlog/x5uqim1-*.md (parent #4075, epic #3383) — THE ACTUAL RECOVERY ACTION.
@@ -1427,7 +1428,7 @@ export function defaultPostMissingRunComment(prNumber, {
  */
 export function clearStaleCheckingLabel(prNumber, { repo = null, exec = execFileSyncThrottled, currentLabels = [] } = {}) {
   if (!currentLabels.includes(CI_LIFECYCLE_LABELS.checking)) return false;
-  const argv = ['pr', 'edit', String(prNumber), '--remove-label', CI_LIFECYCLE_LABELS.checking];
+  const argv = ['pr', 'edit', String(prNumber), ...labelRemovalArgs([CI_LIFECYCLE_LABELS.checking])];
   if (repo) argv.push('--repo', repo);
   exec('gh', argv, {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL',

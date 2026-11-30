@@ -1,4 +1,5 @@
 /** The pusher hands its exact new head to CI immediately; the existing missing-run watch repairs missed triggers. */
+import { labelRemovalArgs } from '../lib/label-removals.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { recordFixPush } from './fix-push-state.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
@@ -129,21 +130,21 @@ export function markFixPushAwaitingCi({ repo, pr, head }, { run = defaultRun, re
       // Record the crossing only after its visible event succeeds, so a failed comment can retry.
       if (!present.includes(SIZE_OVER_CAP_LABEL)) run('gh', ['pr', 'edit', String(pr), ...repoArgs, '--add-label', SIZE_OVER_CAP_LABEL]);
     } else if (after.status === 'ok' && present.includes(SIZE_OVER_CAP_LABEL)) {
-      run('gh', ['pr', 'edit', String(pr), ...repoArgs, '--remove-label', SIZE_OVER_CAP_LABEL]);
+      run('gh', ['pr', 'edit', String(pr), ...repoArgs, ...labelRemovalArgs([SIZE_OVER_CAP_LABEL])]);
     }
   } catch (error) { sizeError = { error }; }
   // A same-head retry (a re-arm owed by an earlier run) can arrive after CI finished: that verdict stands.
   const verdict = view.statusCheckRollup?.length ? headCiVerdict(view.statusCheckRollup, readRequired(repo)) : 'pending';
   const plan = fixPushLabelPlan(present, verdict);
   if (!plan.handOff) {
-    if (plan.remove.length) run('gh', ['pr', 'edit', String(pr), ...repoArgs, ...plan.remove.flatMap(l => ['--remove-label', l])]);
+    if (plan.remove.length) run('gh', ['pr', 'edit', String(pr), ...repoArgs, ...labelRemovalArgs(plan.remove)]);
     if (sizeError) throw sizeError.error;
     return false;
   }
   // Like fix-end, provision both labels before applying them: a repository may not have either yet.
   run('gh', ['label', 'create', 'checking', ...repoArgs, '--color', 'fbca04', '--description', 'Waiting for CI', '--force']);
   run('gh', ['label', 'create', 'status:awaiting-ci', ...repoArgs, '--color', 'fbca04', '--description', 'Waiting for CI — auto-managed', '--force']);
-  run('gh', ['pr', 'edit', String(pr), ...repoArgs, '--add-label', 'checking', '--add-label', 'status:awaiting-ci', ...plan.remove.flatMap(l => ['--remove-label', l])]);
+  run('gh', ['pr', 'edit', String(pr), ...repoArgs, '--add-label', 'checking', '--add-label', 'status:awaiting-ci', ...labelRemovalArgs(plan.remove)]);
   if (sizeError) throw sizeError.error;
   return true;
 }

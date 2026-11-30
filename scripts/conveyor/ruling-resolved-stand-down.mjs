@@ -1,4 +1,5 @@
 /** Relay a clearing operator referral ruling into the existing stand-down answer ceremony. */
+import { labelRemovalArgs } from '../lib/label-removals.mjs';
 import { latestUnresolvedStandDown, latestOperatorAnswer, parseOperatorAnswer, buildOperatorAnswer } from './stand-down-answer-core.mjs';
 import { standDownTrailerReason, standDownFindingRefs, standDownHead } from './stand-down.mjs';
 import { readOperatorRulings, operatorRulingId, AUTO_POLICY_ACTOR } from '../lib/jury-core.mjs';
@@ -111,7 +112,7 @@ export async function runRulingResolvesStandDownPass({
   editLabels ??= (n, { removeLabels, addLabels }) => {
     if (!removeLabels.length && !addLabels.length) return;
     gh(['pr', 'edit', String(n), '--repo', repo,
-      ...removeLabels.flatMap(l => ['--remove-label', l]), ...addLabels.flatMap(l => ['--add-label', l])]);
+      ...labelRemovalArgs(removeLabels), ...addLabels.flatMap(l => ['--add-label', l])]);
   };
   postComment ??= (n, body) => exec('gh',
     ['pr', 'comment', String(n), '--repo', repo, '--body-file', '-'], { encoding: 'utf8', input: body });

@@ -14,3 +14,9 @@ it('dequeues an operator-held PR with default queue safety settings', async () =
   expect(report.queued).toBe(false);
   expect(report.queueReads.slice(-2)).toEqual([true, false]);
 });
+it('refuses prefix-based cleanup before label IO and keeps the accepted PR held through the drain', async () => {
+  const report = await b.run();
+  expect(report.cleanupRefused).toBe(true);
+  expect(report.cleanupWrites).toBe(0);
+  expect(report.violations).toEqual([]);
+});

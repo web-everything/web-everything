@@ -176,6 +176,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import { assertSafeLabelRemovalArgv } from './label-removals.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, openSync, readSync, closeSync, statSync, accessSync, constants } from 'node:fs';
 import { homedir, constants as osConstants } from 'node:os';
@@ -2179,6 +2180,7 @@ function observeGh(method, values, fn = () => {}) {
   return value;
 }
 export function runGhSync(args, opts = {}) {
+  assertSafeLabelRemovalArgv(args);
   return observeGh('invoke', [args, 'requested'], () => runGhSyncObserved(args, opts));
 }
 function runGhSyncObserved(args, opts = {}) {
@@ -2564,6 +2566,7 @@ export function execFileSyncThrottled(file, args, opts = {}) {
  * @returns {{status:number, stdout:Buffer, stderr:Buffer}}
  */
 export function runGhCliPassthrough(argv, options = {}) {
+  assertSafeLabelRemovalArgv(argv);
   const nested = options.throttle?.env?.[GH_OUTER_INV_ENV] || process.env[GH_OUTER_INV_ENV];
   return observeGh(nested ? 'nested' : 'invoke', nested ? [] : [argv, 'requested'], () => runGhCliPassthroughObserved(argv, options));
 }

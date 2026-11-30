@@ -516,8 +516,12 @@ def heal_ci(pr, branch, lane):
         # PR can burn its whole round cap with `heal_ci` correctly diagnosing "stale" every round but never
         # ACTING on that diagnosis, so nothing ever removes the label. Confirming "stale" and then leaving it
         # is not a safe default here; the label is demonstrably wrong given every check passed.
-        subprocess.run(["gh", "pr", "edit", str(pr), "--repo", "web-everything/web-everything",
-                        "--remove-label", "ci:failed"], capture_output=True, text=True, cwd=REPO)
+        subprocess.run(["node", "--input-type=module", "-e",
+                        "import { runGhSync } from './scripts/lib/gh-throttle.mjs'; "
+                        "import { labelRemovalArgs } from './scripts/lib/label-removals.mjs'; "
+                        "runGhSync(['pr', 'edit', process.argv[1], '--repo', 'web-everything/web-everything', "
+                        "...labelRemovalArgs(['ci:failed'])]);", str(pr)],
+                       capture_output=True, text=True, cwd=REPO)
         return "cleared stale ci:failed (every check passed)"
 
     run_ids = set()

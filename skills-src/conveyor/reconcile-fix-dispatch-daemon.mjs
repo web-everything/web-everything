@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { labelRemovalArgs } from '../../scripts/lib/label-removals.mjs';
 import { safeAdoptYield } from '../../scripts/lib/daemon-rebuild/adopt-yield.mjs';
 /**
  * @file skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs
@@ -383,7 +384,7 @@ export function defaultNoteCommentDryRun(env = process.env) {
 /** Apply the shared park decision through gh, resolving a constellation key to its slug. */
 export function defaultParkToHuman({ repo, pr, addLabel, removeLabels, exec = execFileSync }) {
   const args = ['pr', 'edit', String(pr), '--repo', CONSTELLATION_REPOS[repo]?.slug ?? repo, '--add-label', addLabel];
-  for (const label of removeLabels) args.push('--remove-label', label);
+  args.push(...labelRemovalArgs(removeLabels));
   try {
     exec('gh', args, {
       stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL',

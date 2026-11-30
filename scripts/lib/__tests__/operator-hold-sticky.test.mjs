@@ -3,6 +3,66 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { hasUnclearedReviewLabel } from '../review-escalation.mjs';
 import { runReviewLabelCli, buildVerdictComment } from '../../review-set-label.mjs';
+import { createGhProvider } from '../review-label-provider.mjs';
+import { labelRemovalArgs, assertSafeLabelRemovalArgv } from '../label-removals.mjs';
+import { checkLabelRemovalWriters } from '../label-removal-writer-rule.mjs';
+import { runGhSync, runGhCliPassthrough } from '../gh-throttle.mjs';
+
+it('refuses computed operator-hold removals at the provider before executing any write', () => {
+  const exec = vi.fn();
+  const provider = createGhProvider({ exec });
+  const liveLabels = ['hold:operator', 'hold:other', 'review:pending'];
+  const remove = liveLabels.filter(label => label.startsWith('hold' + ':'));
+  expect(() => provider.setLabels('fixture/project', 7, { remove })).toThrow(/operator hold/i);
+  expect(exec).not.toHaveBeenCalled();
+});
+
+describe('operator hold runtime write boundary', () => {
+  it.each([
+    [['hold', 'operator'].join(':')], ['review:pending', 'HOLD:OPERATOR'],
+    ['review:pending, hold:operator'], ['hold:operator,review:pending'],
+    ['review:pending,"hold:operator"'], ['"HOLD:OPERATOR"'],
+  ])('refuses the complete removal batch before a provider write: %j', (...remove) => {
+    const exec = vi.fn();
+    expect(() => createGhProvider({ exec }).setLabels('fixture/project', 7, { add: 'review:accepted', remove }))
+      .toThrow(/operator hold/i);
+    expect(exec).not.toHaveBeenCalled();
+  });
+  it('preserves safe removal argv and rejects malformed removal sets', () => {
+    expect(labelRemovalArgs(['hold:card-batch', 'review:pending'])).toEqual([
+      '--remove-label', 'hold:card-batch', '--remove-label', 'review:pending',
+    ]);
+    expect(labelRemovalArgs()).toEqual([]);
+    for (const remove of [null, 'hold:operator', [null], [''], [{}]]) {
+      expect(() => labelRemovalArgs(remove)).toThrow(/array of non-empty/);
+    }
+    const exec = vi.fn();
+    createGhProvider({ exec }).setLabels('fixture/project', 7, { remove: ['review:pending'] });
+    expect(exec.mock.calls[0][0]).toEqual(['pr', 'edit', '7', '--repo', 'fixture/project', '--remove-label', 'review:pending']);
+  });
+  it.each([
+    ['pr', 'edit', '7', '--remove' + '-label', ['hold', 'operator'].join(':')],
+    ['--repo=fixture/project', 'issue', 'edit', '7', '--remove-label=review:pending,HOLD:OPERATOR'],
+    ['label', 'delete', 'hold:operator'],
+    ['label', 'delete', '--yes', '--repo', 'fixture/project', 'hold:operator'],
+    ['api', 'repos/fixture/project/issues/7/labels', '-XDELETE'],
+    ['api', 'graphql', '-f', 'query=mutation { removeLabelsFromLabelable(input: {labelIds: ["L_hold"]}) { clientMutationId } }'],
+  ])('refuses computed CLI and API removals before either gh transport: %j', (...argv) => {
+    const exec = vi.fn(), spawn = vi.fn();
+    expect(() => runGhSync(argv, { throttle: { exec } })).toThrow(/operator hold/i);
+    expect(() => runGhCliPassthrough(argv, { spawn })).toThrow(/operator hold/i);
+    expect(exec).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+  it('permits additive label API writes and label reads', () => {
+    expect(() => assertSafeLabelRemovalArgv(['api', 'repos/fixture/project/issues/7/labels', '-XPOST', '-f', 'labels[]=hold:operator'])).not.toThrow();
+    expect(() => assertSafeLabelRemovalArgv(['api', 'repos/fixture/project/issues/7/labels', '-XGET'])).not.toThrow();
+  });
+  it('treats removal-looking comment and edit-body values as data', () => {
+    expect(() => assertSafeLabelRemovalArgv(['pr', 'comment', '7', '--body', '--remove-label=hold:operator'])).not.toThrow();
+    expect(() => assertSafeLabelRemovalArgv(['pr', 'edit', '7', '--body', '--remove-label=hold:operator'])).not.toThrow();
+  });
+});
 
 it('accepting an operator-held PR preserves the hold', () => {
   const head = 'a'.repeat(40), comments = [], output = [];
@@ -63,12 +123,13 @@ import { join, posix } from 'node:path';
 import ts from 'typescript';
 import { scopedScanFiles, SCAN_ROOT_ENV, selectScanTests } from '../repo-scan-tests.mjs';
 const allowed = new Set(['scripts/lib/review-escalation.mjs', 'scripts/lib/merge-gate-ci.mjs',
-  'scripts/lib/drain-queue-safety.mjs', 'scripts/operations/operator-controls.mjs', 'scripts/operations/operator-controls-io.mjs']);
+  'scripts/lib/drain-queue-safety.mjs', 'scripts/operations/operator-controls.mjs', 'scripts/operations/operator-controls-io.mjs',
+  'scripts/lib/label-removals.mjs']);
 // Source bytes enter through the module loader, like other imported fixtures. The scanner itself
 // receives only a temporary repo root and never opens the real checkout or discovers a host cwd.
 const sourceSnapshot = import.meta.glob([
-  '../../**/*.{mjs,js,cjs,sh,py,yml,yaml}', '../../../.github/**/*.{mjs,js,cjs,sh,py,yml,yaml}',
-  '../../../skills-src/**/*.{mjs,js,cjs,sh,py,yml,yaml}',
+  '../../**/*.{mjs,js,cjs,ts,mts,cts,sh,py,yml,yaml}', '../../../.github/**/*.{mjs,js,cjs,ts,mts,cts,sh,py,yml,yaml}',
+  '../../../skills-src/**/*.{mjs,js,cjs,ts,mts,cts,sh,py,yml,yaml}',
   '!../../**/__tests__/**', '!../../**/__fixtures__/**', '!../../**/node_modules/**',
   '!../../conveyor/soak/breaks/**', '!../../**/*.{test,spec}.*',
   '!../../../skills-src/**/{__tests__,__fixtures__,node_modules}/**', '!../../../skills-src/**/*.{test,spec}.*',
@@ -140,7 +201,7 @@ function scan(root, env = {}) {
     const file = `${path}/${e.name}`;
     if (e.isDirectory()) return /(?:^|\/)(?:__tests__|__fixtures__|node_modules)$/.test(file) || file === 'scripts/conveyor/soak/breaks' ? [] : walk(file);
     if (!e.isFile()) throw Error(`operator-hold scan: unreadable file type ${file}`);
-    return /\.(?:mjs|js|cjs|sh|py|ya?ml)$/.test(file) && !/\.(?:test|spec)\./.test(file) ? [file] : [];
+    return /\.(?:mjs|js|cjs|ts|mts|cts|sh|py|ya?ml)$/.test(file) && !/\.(?:test|spec)\./.test(file) ? [file] : [];
   });
   return scopedScanFiles([...walk('scripts'), ...walk('.github'), ...walk('skills-src')], env).flatMap(file => {
     const body = readFileSync(join(root, file), 'utf8');
@@ -149,10 +210,27 @@ function scan(root, env = {}) {
       return !allowed.has(file) || removal.test(line)
         ? [`${file}:${i + 1}: unauthorized operator hold reference/removal`] : [];
     });
-    return violations.length || !allowed.has(file) ? violations : aliasedHoldRemovals(file, body);
+    if (violations.length) return violations;
+    const aliased = allowed.has(file) ? aliasedHoldRemovals(file, body) : [];
+    return aliased.length ? aliased : checkLabelRemovalWriters(file, body);
   });
 }
 describe('operator hold no-remover guard', () => {
+  it.each([
+    "export function cleanup(labels, gh) { for (const label of labels.filter(l => l.startsWith('hold' + ':'))) gh(['pr', 'edit', '7', '--remove-label', label]); }",
+    "const label = ['hold', 'operator'].join(':'); gh(['pr', 'edit', '7', '--remove-label', label]);",
+    "gh(['pr', 'edit', '7', '--remove-label', getLabelsToRemove()]);",
+    "gh(['pr', 'edit', '7', '--remove-label=other']);",
+    "gh(['pr', 'edit', '7', '\\x2d\\x2dremove-label', computed]);",
+    "provider.removeLabels(repo, pr, computed);",
+    "gh(['api', 'graphql', '-f', 'query=mutation { removeLabelsFromLabelable(input: $input) { clientMutationId } }']);",
+  ])('rejects an unguarded computed removal without relying on the hold name: %s', body => {
+    expect(scan(tree({ 'scripts/lib/drain-merge-strategy.mjs': body }))).not.toEqual([]);
+  });
+  it('accepts guarded computed removals in new daemon callers', () => {
+    expect(scan(tree({ 'scripts/lib/drain-merge-strategy.mjs':
+      "import { labelRemovalArgs } from './label-removals.mjs'; gh(['pr', 'edit', '7', ...labelRemovalArgs(labels.filter(l => l.startsWith('hold' + ':')))]);" }))).toEqual([]);
+  });
   it.each([
     ['scripts/bad.mjs', "gh(['--remove-label', 'hold:operator'])"],
     ['scripts/bad.js', "gh(['--remove-label', OPERATOR_HOLD_LABEL])"],
@@ -192,7 +270,7 @@ describe('operator hold no-remover guard', () => {
     rmSync(join(root, 'skills-src'), { recursive: true });
     expect(() => scan(root)).toThrow();
   });
-  it('accepts only the five approved readers/writer and scopes changed files', () => {
+  it('accepts only the approved readers/writers and scopes changed files', () => {
     const root = tree(Object.fromEntries([...allowed].map(f => [f, "const label = 'hold:operator';"])));
     expect(scan(root)).toEqual([]);
     const bad = tree({ 'scripts/a.mjs': "const label = 'hold:operator'", 'scripts/b.sh': "echo 'hold:operator'" });

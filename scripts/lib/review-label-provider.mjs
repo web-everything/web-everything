@@ -42,6 +42,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGhSync } from './gh-throttle.mjs';
 import { REVIEW_LABELS } from './review-labels.mjs';
+import { labelRemovalArgs } from './label-removals.mjs';
 
 /**
  * Finish the labels after a caller has proven and durably recorded an acceptance carry.
@@ -100,7 +101,7 @@ export const GH_ARGV = Object.freeze({
   setLabels: (repo, pr, { add, remove = [] }) => {
     const argv = ['pr', 'edit', String(pr), '--repo', repo];
     if (add) argv.push('--add-label', add);
-    for (const rm of remove) { argv.push('--remove-label', rm); }
+    argv.push(...labelRemovalArgs(remove));
     return argv;
   },
   // `--body-file`, never `--body`: the verdict body carries newlines and emoji, and shell-quoting them is the

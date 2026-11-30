@@ -1,3 +1,4 @@
+import { labelRemovalArgs } from '../lib/label-removals.mjs';
 /**
  * dispatch.mjs — the load-bearing primitives from `we:scripts/operator/converge.py`, ported to Node (#3383).
  *
@@ -551,7 +552,7 @@ export async function healCi({ pr, branch, lane, repo = REPO, execFn = spawnSync
   if (failing.length === 0) {
     // NOT A NO-OP — a stale label re-observed and left untouched can burn a whole round budget re-diagnosing
     // "stale" without ever clearing it (converge.py:509-515).
-    execFn('gh', ['pr', 'edit', String(pr), '--repo', 'web-everything/web-everything', '--remove-label', 'ci:failed'],
+    execFn('gh', ['pr', 'edit', String(pr), '--repo', 'web-everything/web-everything', ...labelRemovalArgs(['ci:failed'])],
       { cwd: repo, encoding: 'utf8' });
     return 'cleared stale ci:failed (every check passed)';
   }

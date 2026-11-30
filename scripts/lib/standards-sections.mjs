@@ -75,8 +75,8 @@ export const SECTION_INPUTS = {
     impl: ['scripts/lib/verdict-totality.mjs', 'scripts/lib/jury-core.mjs'],
   },
   '15b': {
-    globs: ['scripts/**/*.mjs', 'scripts/**/*.cjs'],
-    impl: ['scripts/lib/review-skill-guard.mjs'],
+    globs: ['scripts/**', 'skills-src/**', '.github/**'],
+    impl: ['scripts/lib/review-skill-guard.mjs', 'scripts/lib/label-removal-writer-rule.mjs'],
   },
   '18': {
     globs: ['scripts/**/*.mjs', 'skills-src/**/*.mjs', 'package.json'],

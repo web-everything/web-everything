@@ -53,8 +53,14 @@ never clear this label; an accept survives release, so request `rearm` with rele
 another review is wanted (PR-HOLD-QUIET follows up quieting). Unreadable labels fail the
 required check closed; the drain defers. Release currently requires a person to remove
 the label in GitHub; the orchestrator does not use a raw `gh` removal. PR-HOLD-RELEASE
-will provide a release operation. Dispatched sessions with raw `gh` can remove the label;
-code cannot prevent that, though review and health sessions already deny `gh` wholesale.
+will provide a release operation. Repository label-removal builders use `labelRemovalArgs`,
+which refuses the resolved operator-hold name, including computed and comma-separated names.
+The shared `gh` wrapper also checks resolved removal arguments; `check:standards` rejects raw
+removal builders outside that boundary. These are defended by “refuses computed operator-hold
+removals at the provider before executing any write” and “refuses prefix-based cleanup before
+label IO and keeps the accepted PR held through the drain”. A session bypassing these wrappers
+with a separate GitHub client remains outside this code boundary; review and health sessions
+already deny `gh` wholesale.
 A person's edits in GitHub are outside this rule. Placement reports `held`,
 `held-dequeued`, `merged-before-hold`, or not-ok with the observed label state; a fully
 held, unqueued PR without `ready-to-merge` is a zero-write noop once a trusted hold

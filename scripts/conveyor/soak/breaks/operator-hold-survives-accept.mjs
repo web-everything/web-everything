@@ -5,19 +5,33 @@ import { join } from 'node:path';
 import { createDrainMergeStrategy } from '../../../lib/drain-merge-strategy.mjs';
 import { hasUnclearedReviewLabel } from '../../../lib/review-escalation.mjs';
 import { readDrainQueueSafety } from '../../../lib/drain-queue-safety.mjs';
+import { createGhProvider } from '../../../lib/review-label-provider.mjs';
 
 const HEAD = 'a'.repeat(40), PR = 7655, REPO = 'fixture/project';
 export default {
   id: 'operator-hold-survives-accept',
-  title: 'an operator hold survives review acceptance and prevents enqueue and merge',
+  title: 'an operator hold survives acceptance and computed cleanup, preventing enqueue and merge',
   card: 'PR-HOLD-STICKY / PR #7655',
-  fixedBy: { sha: 'working-tree', where: 'PR-HOLD-STICKY', paths: ['scripts/lib/review-escalation.mjs', 'scripts/lib/drain-queue-safety.mjs'] },
+  fixedBy: { sha: 'working-tree', where: 'PR-HOLD-STICKY', paths: ['scripts/lib/review-escalation.mjs', 'scripts/lib/drain-queue-safety.mjs', 'scripts/lib/review-label-provider.mjs', 'scripts/lib/label-removals.mjs'] },
   fixPresent() { return hasUnclearedReviewLabel(['review:accepted', 'hold:operator']); },
   async run({ log = () => {} } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'operator-hold-soak-'));
     try {
       const violations = [], calls = [], lines = [], removals = [], queueReads = [];
       let labels = ['review:accepted', 'hold:operator'], queued = false;
+      let cleanupRefused = false, cleanupWrites = 0;
+      const cleanupProvider = createGhProvider({ exec: args => {
+        cleanupWrites++;
+        const remove = args.filter((_, i) => args[i - 1] === '--remove-label');
+        labels = labels.filter(label => !remove.includes(label));
+        return '';
+      } });
+      try {
+        cleanupProvider.setLabels(REPO, PR, { remove: labels.filter(label => label.startsWith('hold' + ':')) });
+      } catch (error) {
+        cleanupRefused = /operator hold/i.test(error.message);
+      }
+      if (!cleanupRefused || cleanupWrites !== 0) violations.push('computed cleanup reached the label writer');
       const stored = { pending: [], followedUp: [] };
       const exec = (command, args) => {
         calls.push([command, ...args]);
@@ -64,7 +78,7 @@ export default {
       if (!lines.some(l => l.includes('Removed from the merge queue: state is hold:operator.'))) violations.push('dequeue reason did not identify operator hold');
       if (unsafe().length) violations.push('queued pass attempted enqueue or merge');
       if (removals.includes('hold:operator') || !labels.includes('hold:operator')) violations.push('operator hold was removed');
-      return { violations, calls, removals, lines, queued, queueReads, dequeues: dequeues.length };
+      return { violations, calls, removals, lines, queued, queueReads, dequeues: dequeues.length, cleanupRefused, cleanupWrites };
     } finally { rmSync(root, { recursive: true, force: true }); }
   },
   judge: report => report.violations,

@@ -1,3 +1,4 @@
+import { labelRemovalArgs } from '../lib/label-removals.mjs';
 /**
  * @file scripts/operations/pr-sweep-core.mjs
  * @description THE PURE DERIVATION behind the `pr-sweep` operation (declared in `./pr-sweep.mjs`) — one read-only answer to "for EVERY open PR, who is it waiting on, since
@@ -208,7 +209,7 @@ export function nextActions(pr) {
     sendBack: { summary: 'send it back to the fixer (the break is unfixed and no fixer owns it)',
       command: `${label} --to=changes --body-file=<fix-list.md> --actor=<your login> --channel=<where you ruled>` },
     release: { summary: 'release the draft-withdrawn hold (re-open for review) or close the PR',
-      command: `gh pr ready ${n} --repo ${r} && gh pr edit ${n} --repo ${r} --remove-label review-status:draft-withdrawn   # or: gh pr close ${n} --repo ${r}` },
+      command: `gh pr ready ${n} --repo ${r} && gh pr edit ${n} --repo ${r} ${labelRemovalArgs(['review-status:draft-withdrawn']).join(' ')}   # or: gh pr close ${n} --repo ${r}` },
     rerunReview: { summary: 'start the review / red-team job that nobody is running',
       command: `node scripts/operations/review-job.mjs run --pr=${n} --repo=${r} --expected-head=${pr.headRefOid ?? pr.headSha ?? '<full head sha>'}` },
     why: { summary: 'nothing is running it: find the dispatch hold, then fix the tooling (file a card), not the PR by hand',

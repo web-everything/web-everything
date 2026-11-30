@@ -2665,7 +2665,8 @@ export function hasUnclearedReviewLabel(labels, { allowPending = false } = {}) {
  */
 export const READY_TO_MERGE_LABEL = 'ready-to-merge';
 // Person-only hold: deliberately outside the automatically managed review-hold family.
-export const OPERATOR_HOLD_LABEL = 'hold:operator';
+import { OPERATOR_HOLD_LABEL } from './label-removals.mjs';
+export { OPERATOR_HOLD_LABEL } from './label-removals.mjs';
 
 /**
  * #2832 — the REVIEW-HOLD labels: applying ANY of them means "this PR is held, it may NOT merge". A held

@@ -41,6 +41,7 @@ import { buildReport, source as reportSource, finding as reportFinding, section 
 import { loadBlocks } from './lib/blocks-loader.cjs';
 import { checkVerdictTotality, IMPACT_ENROLMENT } from './lib/verdict-totality.mjs';
 import { checkReviewLabelSingleHome, GUARDED_DOC_PREFIXES, checkReviewLabelSingleHomeCode } from './lib/review-skill-guard.mjs';
+import { checkLabelRemovalWriters } from './lib/label-removal-writer-rule.mjs';
 import { VERDICTS, IMPACT_LEVELS } from './lib/jury-core.mjs';
 import { loadIntents } from './lib/intents-loader.cjs';
 import { loadResearch } from './lib/research-loader.cjs';
@@ -2929,7 +2930,7 @@ mark("15. Review-label swap must stay in its single home (#2882)");
 if (!sectionGate.shouldRun('15b')) skippedMark('15b');
 else {
   const SKIP_DIRS = new Set(['node_modules', '.git', '__tests__', '__fixtures__']);
-  const isScannableScript = (name) => (name.endsWith('.mjs') || name.endsWith('.cjs')) && !name.endsWith('.test.mjs') && !name.endsWith('.test.cjs');
+  const isScannableScript = name => /\.(?:mjs|cjs|js|ts|mts|cts|sh|py|ya?ml)$/.test(name) && !/\.(?:test|spec)\./.test(name);
   const walkMjs = (dir, acc = []) => {
     for (const name of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, name.name);
@@ -2942,8 +2943,11 @@ else {
   const codeFiles = existsSync(scriptsRoot)
     ? walkMjs(scriptsRoot).map((f) => ({ file: relative(ROOT, f), content: readFileSync(f, 'utf8') }))
     : [];
-  const { errors: rlc } = checkReviewLabelSingleHomeCode(codeFiles);
+  const { errors: rlc } = checkReviewLabelSingleHomeCode(codeFiles.filter(({ file }) => /\.(?:mjs|cjs)$/.test(file)));
   for (const e of rlc) err(e);
+  const labelFiles = [...codeFiles, ...['skills-src', '.github'].flatMap(dir => existsSync(join(ROOT, dir))
+    ? walkMjs(join(ROOT, dir)).map(f => ({ file: relative(ROOT, f), content: readFileSync(f, 'utf8') })) : [])];
+  for (const { file, content } of labelFiles) for (const e of checkLabelRemovalWriters(file, content)) err(e);
 }
 
 mark("15b. Review-label single home must hold for CODE too, not just docs (#2416)");
