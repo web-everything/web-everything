@@ -3,7 +3,8 @@
  * @file scripts/lib/github-app-token.mjs
  * @description xs5drwb (epic #3383) — mint a GitHub App installation access token: build the RS256 JWT a
  *   GitHub App uses to authenticate as ITSELF (never as a user), then exchange it for a short-lived
- *   (1-hour) installation access token scoped to exactly the permissions granted at installation time.
+ *   (1-hour) installation access token scoped to exactly the permissions granted at installation time,
+ *   unless a `permissions` subset is passed.
  *
  *   GENERIC AND DECISION-AGNOSTIC. This does not wire into any daemon's actual credential-inheritance path —
  *   that is #3872's own call to make (GitHub App vs fine-grained PAT vs status quo), not presupposed here.
@@ -106,16 +107,54 @@ export function buildAppJwt({ appId, privateKeyPem, now = Date.now(), sign = def
   return `${signingInput}.${signature}`;
 }
 
+const KNOWN_PERMISSION_NAMES = Object.freeze([
+  'actions', 'administration', 'checks', 'contents', 'deployments', 'environments', 'issues', 'metadata',
+  'packages', 'pages', 'pull_requests', 'repository_hooks', 'secret_scanning_alerts', 'secrets',
+  'security_events', 'statuses', 'vulnerability_alerts', 'workflows',
+]);
+const isPermissionRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+const permissionRank = (level) => level === 'read' ? 1 : level === 'write' ? 2 : 3;
+function snapshotPermissions(permissions) {
+  let snapshot;
+  try {
+    if (isPermissionRecord(permissions) && Object.getOwnPropertySymbols(permissions).length === 0) {
+      snapshot = Object.create(null);
+      for (const key of Object.keys(permissions)) snapshot[key] = permissions[key];
+    }
+  } catch { throw new TypeError('github-app-token: permissions could not be read'); }
+  if (!snapshot || !Object.keys(snapshot).length || Object.entries(snapshot).some(([key, value]) =>
+    !/^[a-z][a-z_]{0,49}$/.test(key) || (value !== 'read' && value !== 'write'))) {
+    throw new TypeError('github-app-token: invalid permissions subset');
+  }
+  return Object.freeze(snapshot);
+}
+
+async function withRequestDeadline(run, enabled = true, consume = (value) => value) {
+  if (!enabled) return consume(await run());
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => { reject(new Error('github-app-token: request timed out')); controller.abort(); }, 10_000);
+  });
+  try { return await Promise.race([Promise.resolve(run(controller.signal)).then(consume), timeout]); }
+  finally { clearTimeout(timer); }
+}
+
 /**
  * Mint a real installation access token. The IO shell: reads the key file, builds the JWT, calls
  * `POST /app/installations/{id}/access_tokens`.
+ * PERMISSION SUBSET: optional `permissions` is snapshotted, validated and frozen before IO. The token
+ * is returned only for a plain-record grant containing requested permissions at the same or lower
+ * levels (plus metadata:read); otherwise revoke best-effort and throw an error using only fixed
+ * permission names and levels. Omitting `permissions` preserves the existing request and result.
  * @param {{appId: string|number, installationId: string|number, privateKeyPath: string,
  *   readKey?: (path: string) => string, buildJwt?: typeof buildAppJwt, fetchImpl?: typeof fetch,
- *   now?: number}} o
+ *   now?: number, permissions?: Record<string, 'read'|'write'>}} o
  * @returns {Promise<{token: string, expiresAt: string, permissions: object}>}
  */
 export async function mintInstallationToken({
-  appId, installationId, privateKeyPath,
+  appId, installationId, privateKeyPath, permissions,
   readKey = pemReader,
   buildJwt = buildAppJwt,
   fetchImpl = fetch,
@@ -124,22 +163,49 @@ export async function mintInstallationToken({
   if (!appId) throw new TypeError('github-app-token: appId is required');
   if (!installationId) throw new TypeError('github-app-token: installationId is required');
   if (!privateKeyPath) throw new TypeError('github-app-token: privateKeyPath is required');
+  const snapshot = permissions === undefined ? undefined : snapshotPermissions(permissions);
   const privateKeyPem = readKey(privateKeyPath);
   const jwt = buildJwt({ appId, privateKeyPem, now });
-  const res = await fetchImpl(`https://api.github.com/app/installations/${installationId}/access_tokens`, {
+  const [res, data] = await withRequestDeadline((signal) => fetchImpl(`https://api.github.com/app/installations/${installationId}/access_tokens`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${jwt}`,
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
+      ...(snapshot && { 'Content-Type': 'application/json' }),
     },
-  });
+    ...(snapshot && { body: JSON.stringify({ permissions: snapshot }), signal }),
+  }), snapshot !== undefined, async (res) => [res, await (res.ok ? res.json() : res.text().catch(() => ''))]);
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
+    const body = data;
     // Never echo the JWT or key material — only the API's own response body, already problem-specific.
     throw new Error(`github-app-token: mint failed (HTTP ${res.status}): ${body.slice(0, 500)}`);
   }
-  const data = await res.json();
+  if (snapshot) {
+    let granted, error = 'github-app-token: granted permissions missing or malformed';
+    try {
+      granted = data.permissions;
+      if (isPermissionRecord(granted)) {
+        const violations = Object.entries(granted).filter(([name, level]) =>
+          !(name === 'metadata' && level === 'read') && (!Object.hasOwn(snapshot, name) || permissionRank(level) > permissionRank(snapshot[name])));
+        const listed = violations.slice(0, 10).map(([name, level]) =>
+          `${KNOWN_PERMISSION_NAMES.includes(name) ? name : '<unlisted-name>'}=${['read', 'write', 'admin'].includes(level) ? level : '<invalid-level>'}`);
+        if (violations.length > 10) listed.push(`+${violations.length - 10} more`);
+        error = violations.length ? `github-app-token: granted permissions exceed the requested subset: ${listed.join(', ')}` : null;
+      }
+    } catch { /* Unreadable grants retain the fixed malformed-grant error. */ }
+    if (error) {
+      try {
+        const revoked = await withRequestDeadline((signal) => fetchImpl('https://api.github.com/installation/token', {
+          method: 'DELETE', headers: { Authorization: `Bearer ${data.token}`, Accept: 'application/vnd.github+json' },
+          signal,
+        }));
+        if (!revoked.ok) throw new Error('github-app-token: revoke failed');
+      } catch { /* Best-effort revoke must never replace the subset refusal. */ }
+      throw new Error(error);
+    }
+    return { token: data.token, expiresAt: data.expires_at, permissions: granted };
+  }
   return { token: data.token, expiresAt: data.expires_at, permissions: data.permissions ?? {} };
 }
 
