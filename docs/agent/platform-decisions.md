@@ -6049,6 +6049,12 @@ attempt can be tombstoned after the authoritative liveness checks even when judg
 answered before judgeAdvisory died (#7603). Records and their answers remain on disk. R622 newer-comment
 settlement and quiet terminal abandonment also continue to work for partial answers. Malformed
 findings containers remain held until repaired; final verdicts and open effects retain their guards.
+Retiring a re-review does not restore an older same-head accept: the drain and recovery readers
+return `review-retry-required`, and the skip planner requests a fresh full review under its existing
+thread/formal-hold and cooldown guards, even if an earlier red-team result comment exists. Partial
+seat answers are not reduced again. A completed review begun strictly after the retired attempt
+(or its last-write bound plus mtime slack when the start is missing) restores usable evidence.
+Comment settlement cannot use a completed accept older than or tied with a retired attempt.
 Suspended answers (pending options array, own `asks` or `of`), mandatory referrals (pending or any
 effect's step), and resumed runs remain held. Legacy/unbound or other-producer sidecars are re-probed
 and atomically replaced; valid tombstones are preserved. Every first unfinished refusal publishes

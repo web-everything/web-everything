@@ -263,6 +263,9 @@ const unfinishedSince = run => {
   const resumed = typeof run.resumedAt === 'number' ? run.resumedAt : Date.parse(run.resumedAt);
   return Number.isFinite(resumed) ? Math.max(started, resumed) : NaN;
 };
+// A retired attempt invalidates older evidence without reducing its partial seat answers.
+// Without a read start, its last write is an upper bound; a review begun after that bound can recover.
+const retiredReviewBound = (started, mtime) => Number.isFinite(started) ? started : mtime + RUN_MTIME_SLACK_MS;
 // PR #6584: a run whose clearing effect hit a permanent guard refusal (`refused` effect, `outcome: 'refused'`) has
 // `pending: null` but never applied its verdict's label. It is NOT a finished review: it holds like open work (fails
 // closed), so a refused accept can never count as completed accept evidence.
@@ -361,6 +364,7 @@ function completeSameHeadRead({ repo, pr, head, runsDir, list, read, stat, now, 
     // Same id universe as the bounded scan and every other review-run reader: the `review-pr-` id minted for the op.
     // A review run given another id by `--run-id` is invisible to all of them before settlement is ever asked.
     let newest = null; // the newest completed review of this exact head: { at, rejects }
+    let retiredAt = -Infinity;
     for (const id of list(runsDir).filter(id => id.startsWith('review-pr-'))) {
       const st = stat(join(runsDir, `${id}.json`));
       if (!Number.isFinite(st?.mtimeMs)) return incomplete;
@@ -379,6 +383,7 @@ function completeSameHeadRead({ repo, pr, head, runsDir, list, read, stat, now, 
       if (s.rev !== null && s.rev !== want) continue;
       if (s.reaperEligible && isReaperTombstone(id, runsDir, { recordStat: st })) {
         if (runRecordVersion(stat(join(runsDir, `${id}.json`))) !== runRecordVersion(st)) return incomplete;
+        retiredAt = Math.max(retiredAt, retiredReviewBound(s.orderAt, st.mtimeMs));
         continue;
       }
       if (s.kind === 'hard') return { complete: true, blocked: true };
@@ -407,7 +412,7 @@ function completeSameHeadRead({ repo, pr, head, runsDir, list, read, stat, now, 
       if (!newest || at > newest.at) newest = { at, rejects };
       else if (at === newest.at) newest.rejects ||= rejects;
     }
-    return { complete: true, blocked: newest?.rejects === true };
+    return { complete: true, blocked: newest?.rejects === true || (newest !== null && retiredAt >= newest.at) };
   } catch { return incomplete; }
 }
 
@@ -482,6 +487,7 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
   const runScan = (indexedIds, allCandidates = false) => {
     const slots = Object.fromEntries(TIE_ORDERS.map(order => [order, { newer: newerBy(order), newest: null, exact: null, unfinished: null, unfinishedExact: null, since: -Infinity, active: -Infinity, undecided: true }]));
     const startless = []; // ids and mtimes only, never payloads
+    const retired = new Map(); // latest retired read bound per head; bounded by the scan's parse budget
     const mtimes = new Map();
     const recordStats = new Map();
     let count = 0, newestSettled = false, boundary = -Infinity;
@@ -545,7 +551,10 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
     try { end = find((run, id, at, nextAt) => {
       if (run?.op === 'review-pr' && run.input?.repo === repo && Number(run.input?.pr) === Number(pr)) {
         const hit = { run, id, at };
-        if (!isReapedReviewSnapshot(run, id, runsDir, recordStats.get(id), { stat }) && !abandonedReview(hit, now)) {
+        if (isReapedReviewSnapshot(run, id, runsDir, recordStats.get(id), { stat })) {
+          const rev = cleanRev(run.findings?.read?.netBasis?.rev);
+          retired.set(rev, Math.max(retired.get(rev) ?? -Infinity, retiredReviewBound(reviewStartedAt(hit), at)));
+        } else if (!abandonedReview(hit, now)) {
           count++;
           if (!Number.isFinite(reviewStartedAt(hit))) startless.push({ id, at });
           for (const slot of Object.values(slots)) {
@@ -574,7 +583,7 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
       if (error !== budgetExhausted) throw error;
       end = RUN_SCAN_CAPPED;
     }
-    scan = { slots, startless, count, end, newestSettled, boundary };
+    scan = { slots, startless, retired, count, end, newestSettled, boundary };
   };
   const failureFor = (order, exactHead, writtenAfter, newestHead) => {
     const { newest, exact, unfinished, unfinishedExact, since, undecided, active } = scan.slots[order];
@@ -591,7 +600,23 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
         // verdict (a rejection above all), so that case keeps the plain hold (PR #6784).
         { unfinishedHit: unfinishedExact && unfinishedExact === exact ? unfinishedExact : undefined, unfinishedStartedAt: since, unfinishedUndecided: undecided, unfinishedActiveAt: active, evaluatedAt: now, completeHeadRead, ...(scan.end?.ok === false ? { unreadBoundaryAt: scan.boundary } : {}) });
     }
-    if (scan.end?.ok !== false) return null;
+    const retirementFailure = () => {
+      const candidate = exactHead ? exact ?? newest : newest;
+      const candidateHead = cleanRev(candidate?.run.findings?.read?.netBasis?.rev);
+      // A newer review of another head cannot answer the retired attempt on the requested head.
+      if (scan.retired.has(cleanRev(head)) && candidateHead !== cleanRev(head)) {
+        return { ok: false, reason: 'review-retry-required' };
+      }
+      const retiredAt = Math.max(scan.retired.get(cleanRev(head)) ?? -Infinity,
+        scan.retired.get(candidateHead) ?? -Infinity,
+        scan.retired.get(null) ?? -Infinity);
+      if (retiredAt === -Infinity) return null;
+      if (!candidate || !Number.isFinite(reviewStartedAt(candidate)) || retiredAt >= reviewStartedAt(candidate)) {
+        return { ok: false, reason: 'review-retry-required' };
+      }
+      return null;
+    };
+    if (scan.end?.ok !== false) return retirementFailure();
     // Capped: usable only when no unread record can change this query's answer (see above).
     // The exact-head relaxation also needs the newest run to be the named head's review (the
     // carried-from panel): an unread exact-head run could otherwise hide an unread unfinished re-review.
@@ -599,7 +624,7 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
     // mtime tick as the status may have been written after it, so it must be older by the slack.
     if (exact === null && scan.newestSettled && (!exactHead || (Number.isFinite(writtenAfter)
       && scan.boundary + RUN_MTIME_SLACK_MS <= writtenAfter
-      && typeof newestHead === 'string' && newest.run.findings?.read?.netBasis?.rev === newestHead))) return null;
+      && typeof newestHead === 'string' && newest.run.findings?.read?.netBasis?.rev === newestHead))) return retirementFailure();
     return withSettleBounds({ ...scan.end }, { unreadBoundaryAt: scan.boundary, unfinishedStartedAt: since, unfinishedUndecided: undecided, unfinishedActiveAt: active, evaluatedAt: now, completeHeadRead });
   };
   return (exactHead = true, order = tieBreak, { writtenAfter, newestHead } = {}) => {

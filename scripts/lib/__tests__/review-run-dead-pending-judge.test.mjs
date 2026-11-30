@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { newRunRecord } from '../../operations/run-record.mjs';
 import { readRun, runPath } from '../../operations/run-store.mjs';
+import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import * as abandoned from '../run-abandoned.mjs';
 import { reapDeadReviewRuns } from '../reap-dead-review-runs.mjs';
-import { readDrainRedTeamEvidence } from '../drain-red-team-evidence.mjs';
+import { readDrainRedTeamEvidence, readRecoveryWitness } from '../drain-red-team-evidence.mjs';
 import { headNeverReviewedFromRuns, planRedTeamOnSkip, runRedTeamOnSkip, createReviewHoldEscalator } from '../review-red-team-on-skip.mjs';
 import { settleRedTeamSkip } from '../red-team-skip-outcome.mjs';
 import { createJobStore, enqueueJob, reattachTick, launchJob, JOB_ID_ENV, JOB_ATTEMPT_ENV } from '../daemon-jobs-runtime.mjs';
@@ -149,7 +150,7 @@ it.each(jurorSteps)('reader-releases-dead-partial-juror-rejection %s only after 
   expect(afterTombstone({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: false });
   expect(abandoned.isReapedReviewSnapshot(r, r.id, dir, fs.statSync(runPath(r.id, dir)))).toBe(true);
 });
-it.each(partialAnswers)('reader-releases-dead-partial-juror-answer %s with older-same-head-accept', (_, answer) => {
+it.each(partialAnswers)('reader-requires-fresh-review-after-dead-partial-juror-answer %s with older-same-head-accept', (_, answer) => {
   record(); const complete = evidence().settleBounds.completeHeadRead;
   record({ pending: null, verdict: { verdict: 'accept' },
     stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 9 * HOUR).toISOString() }],
@@ -160,9 +161,64 @@ it.each(partialAnswers)('reader-releases-dead-partial-juror-answer %s with older
   expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: true });
   const afterTombstone = evidence().settleBounds.completeHeadRead;
   tombstone(r.id);
-  expect(evidence().reason).not.toBe('review-unfinished');
+  expect(evidence()).toMatchObject({ ok: false, reason: 'review-retry-required' });
   expect(complete({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: true });
-  expect(afterTombstone({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: false });
+  expect(afterTombstone({ pr, head, at: now - 8 * HOUR })).toEqual({ complete: true, blocked: true });
+  expect(afterTombstone({ pr, head, at: now })).toEqual({ complete: true, blocked: true });
+  record({ pending: null, verdict: { verdict: 'accept' },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - HOUR).toISOString() }] }, 'review-pr-new-accept', 0);
+  expect(afterTombstone({ pr, head, at: now + 1 })).toEqual({ complete: true, blocked: false });
+});
+it.each(['newer', 'tied', 'missing-start'])('dead-security-rejection-%s-requires-full-review-and-recovers', order => {
+  const oldStart = new Date(now - 9 * HOUR).toISOString();
+  record({ pending: null, verdict: { verdict: 'accept' },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: oldStart }] }, 'review-pr-older-accept', 8 * HOUR);
+  const r = record({ findings: { read: { netBasis: { rev: head } },
+    judgeSecurity: { verdict: 'changes', findings: [{ verdict: 'CONFIRMED', impactIfUnfixed: 'broken', summary: 'security blocker' }] } },
+    stepTimings: order === 'missing-start' ? [] : [{ step: 'read', stepIndex: 0,
+      startedAt: order === 'tied' ? oldStart : new Date(now - 7 * HOUR).toISOString() }] });
+  tombstone(r.id);
+  const failure = { ok: false, reason: 'review-retry-required' };
+  expect(evidence()).toMatchObject(failure);
+  expect(evidence({ scanSettings: { env, tool: { scan: { maxParses: 1 } } }, warn: () => {} }))
+    .toMatchObject({ ok: false, reason: 'scan-capped' });
+  expect(readRecoveryWitness({ repo, pr, head, env, runsDir: dir, now, readScorecards: () => [] })).toMatchObject(failure);
+  const plan = (extra = {}) => planRedTeamOnSkip({ repo,
+    refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
+    rawPrs: [{ number: pr, headRefOid: head, labels: ['review:accepted', 'red-team:pending'], comments: [], reviews: [] }],
+    readEvidence: evidence, readStatus: () => null, headNeverReviewed: neverReviewed,
+    readReviewRuns: () => [], setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(), now, ...extra });
+  expect(neverReviewed()).toBe(false); // The old review exists; the retry must not depend on this predicate.
+  expect(plan()[0]).toMatchObject({ action: 'review' });
+  expect(plan({ readWitness: () => readRecoveryWitness({ repo, pr, head, env, runsDir: dir, now, readScorecards: () => [] }) })[0].action).toBe('review');
+  expect(plan({ lastDispatch: new Map([[`${repo}#${pr}@${head}`, now]]) })[0].action).toBe('skip');
+  const rawPr = { number: pr, headRefOid: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
+    comments: [{ author: { login: 'web-everything' }, createdAt: new Date(now - 8 * HOUR).toISOString(),
+      body: renderRedTeamComment({ pr, rev: head, findings: [], provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept' }) }] };
+  expect(plan({ rawPrs: [rawPr] })[0].action).toBe('review');
+  expect(plan({ rawPrs: [{ ...rawPr, labels: ['review:human'] }] })[0].action).toBe('skip');
+  expect(plan({ rawPrs: [{ ...rawPr, reviews: [{ state: 'CHANGES_REQUESTED' }] }] })[0].action).toBe('skip');
+  expect(plan({ rawPrs: [{ ...rawPr, reviews: null }] })[0].action).toBe('skip');
+  record({ pending: null, verdict: { verdict: 'changes' },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 2 * HOUR).toISOString() }] }, 'review-pr-fresh-rejection', HOUR);
+  expect(evidence().loopPayload?.verdict).toEqual({ verdict: 'changes' });
+  record({ pending: null, verdict: { verdict: 'accept' },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - HOUR).toISOString() }] }, 'review-pr-fresh-accept', 0);
+  expect(evidence().loopPayload?.id).toBe('review-pr-fresh-accept');
+});
+it('retired-review-on-another-head-does-not-invalidate-current-accept', () => {
+  record({ pending: null, verdict: { verdict: 'accept' },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 9 * HOUR).toISOString() }] }, 'review-pr-older-accept', 8 * HOUR);
+  const r = record({ findings: { read: { netBasis: { rev: 'b'.repeat(40) } } },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - 7 * HOUR).toISOString() }] });
+  tombstone(r.id);
+  expect(evidence().loopPayload?.id).toBe('review-pr-older-accept');
+});
+it('review-of-another-head-cannot-answer-retired-current-head', () => {
+  const r = record(); tombstone(r.id);
+  record({ pending: null, verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: 'b'.repeat(40) } } },
+    stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(now - HOUR).toISOString() }] }, 'review-pr-other-head', 0);
+  expect(evidence()).toMatchObject({ ok: false, reason: 'review-retry-required' });
 });
 it.each(partialAnswers)('writer-reaps-dead-partial-juror-answer %s without-rewriting-evidence', async (_, answer) => {
   const r = record({ findings: { read: { netBasis: { rev: head } }, judge: answer } });

@@ -606,8 +606,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       return { ...row, ...decision };
     };
     const failedRead = result => {
-      if (result.reason === 'review-unfinished') {
-        try {
+      const retryRequired = result.reason === 'review-retry-required';
+      if (result.reason === 'review-unfinished' || retryRequired) {
+        if (!retryRequired) try {
           const runs = readReviewRuns({ repo, pr, head });
           // The live thread goes in, so an operator comment after the saved run began (a request for a fresh look) is
           // never answered by "resume it": it falls through to the guarded paths below (PR #6784). An unreadable thread
@@ -625,9 +626,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
             return dispatchDecision({ action: 'review', why: 'unfinished review is held only on pending CI at record; resume it (bounded)' });
           }
         } catch { /* Unreadable evidence keeps the human hold. */ }
-        let neverReviewed = false;
-        try { neverReviewed = headNeverReviewed({ repo, pr, head }) === true; } catch { /* Unknown scan keeps escalation. */ }
-        if (neverReviewed) {
+        let needsFreshReview = retryRequired;
+        if (!retryRequired) try { needsFreshReview = headNeverReviewed({ repo, pr, head }) === true; } catch { /* Unknown scan keeps escalation. */ }
+        if (needsFreshReview) {
           const reviews = Array.isArray(rawPr.reviews) ? rawPr.reviews : null;
           const acceptance = latestAcceptRecord(rawPr.comments, reviews);
           const refusal = publishableClearGuard({ labels: rawPr.labels, acceptance,
@@ -636,7 +637,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           if (reviews === null) return skip('PR reviews unreadable; inspect formal reviews before full review');
           if (laterReviewHold(reviews)) return skip('formal review hold prevents full review; inspect formal reviews');
           // R640: a review is always allowed here; a red team still needs a finished review.
-          return dispatchDecision({ action: 'review', why: 'head never reviewed; a review is always allowed' });
+          return dispatchDecision({ action: 'review', why: retryRequired
+            ? 'retired re-review supersedes older evidence; a fresh full review is required'
+            : 'head never reviewed; a review is always allowed' });
         }
         return { ...skip(result.reason), escalate: true, escalationContext: UNFINISHED_REVIEW_CONTEXT };
       }
@@ -648,7 +651,12 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       // Unknown comments cannot establish that no result was published.
       if (!Array.isArray(rawPr.comments)) return skip('PR comments unreadable');
       const journal = readCarry({ repo, pr, head });
-      if (redTeamForHead(rawPr.comments, pr, head) && (!journal || journal.step === 'done')) return resultOnHead();
+      if (redTeamForHead(rawPr.comments, pr, head) && (!journal || journal.step === 'done')) {
+        const evidence = readEvidence({ repo, pr, head });
+        // An earlier result cannot answer a retired re-review of the same head.
+        if (evidence?.reason === 'review-retry-required') return failedRead(evidence);
+        return resultOnHead();
+      }
       if (readWitness) {
         const w = readWitness({ repo, pr, head });
         if (w?.ok === false) return failedRead(w);
