@@ -53,7 +53,7 @@ sit relative to the telemetry seam (#1415)."
 ### Incumbent providers (the model is convergent; WE keeps them swappable behind one seam)
 - **LaunchDarkly** — flag variations *are* the experiment arms; an experiment is layered on a flag. The SDK
   sends a *feature event* (the exposure) on evaluation; deterministic bucketing via a per-flag **salt**.
-  (https://launchdarkly.com/docs/home/experimentation/events)
+  (https://launchdarkly.com/docs/ — Experimentation events)
 - **Statsig** — `getExperiment()` returns a standalone entity; evaluation is **deterministic** (same user +
   same config ⇒ same arm on any platform). Bucketing = `SHA256(salt + unitId) % 10000`.
   (https://docs.statsig.com/sdks/how-evaluation-works)

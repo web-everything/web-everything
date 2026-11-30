@@ -53,7 +53,7 @@ itself -- confirming it's the closest prior art, not a duplicate.
 Evidence sessions (wev-scratch-dispatcher-4 checkout): review-1998 sessionId
 3b938947-b9d2-4ed4-8d55-d054effbc9a9, review-2024 sessionId 78f08d6c-1e66-4c77-8ca6-ff4245246dc2,
 review-2027 sessionId 8de50971-f654-4a6d-9f8b-fddef1aeb6a6 -- transcripts under
-~/.claude/projects/-Users-nicolasgilbert-workspace-wev-scratch-dispatcher-4/.
+~/.claude/projects/-Users-user-workspace-wev-scratch-dispatcher-4/.
 
 Fix direction: extend #3418's landed pattern to dispatchReview -- pass a systemPromptFile (reuse
 we:skills-src/conveyor/dispatched-agent-system-prompt.md, or a review-specific equivalent if its build-dispatch
