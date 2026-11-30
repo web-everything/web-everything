@@ -13,6 +13,7 @@ import {
   isStaleMainRefusalMessage, STALE_MAIN_REFUSAL_MARKER, behindFiles, codeDirty, trackedDirty, untrackedCodeFiles as untrackedCodeFilesOf, PreStartDispatchRefusalError,
 } from '../main-staleness.mjs';
 import { cloneKeyOf, readRebuildStateFile, decideLastGood } from '../daemon-last-good.mjs';
+import { isReviewCodePath } from '../../operations/review-dispatch.mjs';
 
 describe('classifyStaleness', () => {
   it('behind 0 → fresh', () => {
@@ -784,6 +785,18 @@ describe('REVIEW-GUARD-RELEVANT-BEHIND', () => {
     refused(() => guard(warn, { listBehindFiles: () => [], dispatchPath: null }));
     refused(() => guard(warn, { listBehindFiles: () => ['a/__tests__/r.mjs'], dispatchPath: p => p.startsWith('a/') }));
     refused(() => guard(warn, { listBehindFiles: () => ['a/__tests__/r.json'], dispatchPath: p => p.startsWith('a/') }));
+  });
+  it('clean adopted managed clone behind only on review-settings refuses with the real review classifier', () => {
+    const lastGood = vi.fn(() => null);
+    const rebuildGrace = vi.fn(() => ({ grace: false }));
+    const error = refused(() => guard({ ...warn, behind: 1 }, {
+      // The shared fixture supplies a clean managed clone with HEAD equal to its adopted build.
+      listBehindFiles: () => ['scripts/review-settings.json'],
+      dispatchPath: isReviewCodePath, lastGood, rebuildGrace,
+    }));
+    expect(error.message).toContain('scripts/review-settings.json');
+    expect(lastGood).toHaveBeenCalledOnce();
+    expect(rebuildGrace).toHaveBeenCalledOnce();
   });
   it('behind managed clone with empty evidence refuses without last-good and cannot use rebuild grace', () => {
     const lastGood = vi.fn(() => null);

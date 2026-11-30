@@ -258,10 +258,10 @@ separately.
 “Loads” means the declared review-path boundary: the explicit entry-file list and
 review/judge/jury pattern, the static closure of `REVIEW_SANDBOX_ROOTS`, package
 manifests and named JSON inputs of that closure, and `skills-src/review/**`.
-The named JSON boundary explicitly retains `push-gate-allowlist.json` after the
-scorecard store's import cut removes its former path through the rebuild graph.
+The named JSON boundary explicitly retains `push-gate-allowlist.json`. The review
+closure still includes the rebuild graph; narrowing that closure is deferred.
 Completion-store and red-team-gate remain closure roots so their transitive
-validators stay on the review path independently of that import cut.
+validators stay explicitly on the review path.
 Static imports do not follow spawned scripts. The runtime-read audit pins the two
 review prompts; the `ownedBy` skill pointer is metadata, not a runtime read. The
 fix brief `skills-src/conveyor/fix-agent-brief.md` remains a deferred fix-path gap;

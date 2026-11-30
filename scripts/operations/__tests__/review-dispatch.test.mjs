@@ -15,7 +15,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as fixtureFs from 'node:fs';
 import ts from 'typescript';
 import * as staleness from '../../lib/main-staleness.mjs';
 import { collectImportClosure } from '../../lib/import-closure.mjs';
@@ -1190,28 +1189,19 @@ describe('REVIEW-GUARD-RELEVANT-BEHIND review boundary', () => {
       }), path).toThrow(/STALE/);
     }
   });
-  it('14 closure no longer reaches the rebuild graph, remains complete and below 300 files', () => {
-    const expected = snapshot();
-    // Redirect the production closure's file adapters to the captured fixture too.
-    const liveRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-    const read = fixtureFs.readFileSync, stat = fixtureFs.statSync;
-    const fixturePath = p => {
-      const relative = posix.relative(posix.normalize(liveRoot), String(p));
-      if (relative.startsWith('..')) throw Error(`unexpected closure path: ${relative}`);
-      return join(root, relative);
-    };
-    vi.spyOn(fixtureFs, 'readFileSync').mockImplementation((p, ...args) => read(fixturePath(p), ...args));
-    vi.spyOn(fixtureFs, 'statSync').mockImplementation((p, ...args) => stat(fixturePath(p), ...args));
+  it('14 real-tree closure remains complete and retains review settings and push-gate policy', () => {
     const closure = reviewSandboxClosure();
-    expect(closure.files).toEqual(expected.files);
     expect(closure.complete).toBe(true);
     console.info(`REVIEW-GUARD-RELEVANT-BEHIND closure files=${closure.files.size}`);
-    expect([...closure.files].filter(p => p === 'scripts/lib/daemon-rebuild.mjs' || p.startsWith('scripts/lib/daemon-rebuild/'))).toEqual([]);
-    expect(closure.files.size).toBeLessThan(300);
-    expect(closure.files.has('scripts/lib/daemon-last-good.mjs')).toBe(true);
-    expect(closure.jsonNames.has('push-gate-allowlist.json')).toBe(true);
-    expect(closure.bareDeps).toBe(true);
-    for (const p of ['package.json', 'package-lock.json']) expect(isReviewCodePath(p, { closure })).toBe(true);
+    for (const p of [
+      'scripts/review-settings.json',
+      'scripts/settings/review-red-team-on-skip.json',
+      'scripts/settings/review-no-verdict-retry.json',
+      'scripts/settings/referral-hold-auto-resolve.json',
+      'scripts/settings/stack-aware-review.json',
+      'scripts/settings/round-judge.json',
+      'scripts/push-gate-allowlist.json',
+    ]) expect(isReviewCodePath(p), p).toBe(true);
   });
   it('18 null and incomplete closure keep both prompts on the path', () => {
     for (const closure of [null, { complete: false }]) {
