@@ -98,6 +98,70 @@ export function joinedPendingCases() {
   add('E5 blocked first reports blocked', {}, { labels: ['red-team:blocked', ...view.labels] }, 'red-team:blocked');
   add('E5 carried blocked still refuses pending', { labels: [...repair.labels, 'red-team:blocked'] },
     { labels: ['red-team:blocked', ...view.labels] });
+  // E5a shares the serialized matrix with the unit consumer and the isolated soak probe.
+  const advisory = { ...repair, labels: ['review:human', 'advisory:changes'], advisoryHandoff: true };
+  const live = { ...view, labels: ['review:human', 'advisory:changes', 'red-team:pending', 'status:ci-red'] };
+  const negatives = [];
+  const deny = (name, r = {}, v = {}, humanFirst = 'review:human') => negatives.push([name, r, v, humanFirst]);
+  for (const label of ['review:changes', 'review:accepted', 'advisory:accepted', 'merge-status:conflicting', 'red-team:blocked'])
+    deny(`live ${label}`, {}, { labels: [...live.labels, label] }, label === 'review:changes' ? 'red-team:pending' : 'review:human');
+  deny('carried red-team:blocked', { labels: [...advisory.labels, 'red-team:blocked'] },
+    { labels: [...live.labels, 'red-team:blocked'] });
+  for (const label of advisory.labels) {
+    deny(`missing live ${label}`, {}, { labels: live.labels.filter(n => n !== label) },
+      label === 'review:human' ? 'red-team:pending' : 'review:human');
+    deny(`missing planned ${label}`, { labels: advisory.labels.filter(n => n !== label) });
+  }
+  // Reuse every existing malformed evidence fixture without changing any E5 expectation.
+  for (const [name, malformed] of rows.filter(([name]) => name.startsWith('E5 contract')))
+    deny(name.replace('E5 contract ', 'contract '), { joinedInputs: malformed.joinedInputs });
+  deny('joined head mismatch', { joinedInputs: { ...ji, head: 'b'.repeat(40) } });
+  deny('moved live head', {}, { headRefOid: 'b'.repeat(40) });
+  deny('null planned head', { headRefOid: null });
+  for (const mergeable of ['CONFLICTING', 'UNKNOWN']) deny(mergeable, {}, { mergeable });
+  deny('other base', {}, { baseRefName: 'other' });
+  for (const mode of ['takeover', 'stale-base-rebase', 'stacked-rebase', 'scope-bloat-rebase',
+    'ruling-not-addressed', 'block-ruled-referral', 'mq-failure-recovery', 'advisory-fix', 'operator-send-back'])
+    deny(`mode ${mode}`, { mode }, {}, mode === 'advisory-fix' ? 'red-team:pending' : 'review:human');
+  for (const flag of ['takeover', 'scopeBloat', 'rulingNotAddressed', 'operatorSendBack'])
+    deny(`excluded ${flag}`, { [flag]: {} }, {}, 'red-team:pending');
+  for (const flag of ['restack', 'mqFailureRecovery']) deny(`excluded ${flag}`, { [flag]: {} });
+  deny('excluded blockRuledReferrals', { blockRuledReferrals: [{}] }, {}, 'red-team:pending');
+  deny('excluded openOperatorSendBacks', { openOperatorSendBacks: [{}] });
+  for (const key of ['blockRuledReferrals', 'openOperatorSendBacks'])
+    for (const value of [null, false, 0, '', {}]) deny(`malformed ${key} ${JSON.stringify(value)}`, { [key]: value });
+  deny('isConflict', { isConflict: true }, {}, 'red-team:pending');
+  // The stale-base exception is independent of E5a and remains unchanged.
+  deny('staleBase retains independent exception', { staleBase: {} }, {}, null);
+  for (const pendingFirst of [false, true]) {
+    const order = labels => pendingFirst && labels.includes('red-team:pending')
+      ? ['red-team:pending', ...labels.filter(n => n !== 'red-team:pending')] : labels;
+    const addAdvisory = (name, r = {}, v = {}, expected = null) => rows.push([
+      `E5a ${name} pendingFirst=${pendingFirst}`, { ...advisory, ...r },
+      { ...live, ...v, labels: order(v.labels ?? live.labels) }, expected,
+    ]);
+    addAdvisory('joined advisory handoff launches');
+    const noPending = live.labels.filter(n => n !== 'red-team:pending');
+    addAdvisory('without pending launches', {}, { labels: noPending });
+    for (const [name, r, v, expected] of negatives)
+      addAdvisory(name, r, v, pendingFirst && expected !== null ? 'red-team:pending' : expected);
+    for (const key of ['headRefOid', 'baseRefName']) {
+      addAdvisory(`missing live ${key}`, {}, {}, pendingFirst ? 'red-team:pending' : 'review:human');
+      delete rows.at(-1)[2][key];
+    }
+    for (const [name, flag] of [['absent flag', null], ['false flag', false], ['non-boolean flag', 'true']]) {
+      const unflagged = { ...advisory };
+      if (flag === null) delete unflagged.advisoryHandoff;
+      else unflagged.advisoryHandoff = flag;
+      rows.push([`E5a ${name} pendingFirst=${pendingFirst}`, unflagged, { ...live, labels: order(live.labels) },
+        pendingFirst ? 'red-team:pending' : 'review:human']);
+    }
+    for (const label of ['hold:fix', 'review:held-mechanical'])
+      addAdvisory(`${label} stays held`, {}, { labels: [...live.labels, label] }, label);
+    addAdvisory('without pending live review:changes retains existing arm', {}, { labels: [...noPending, 'review:changes'] });
+    addAdvisory('without pending live review:accepted stays held', {},
+      { labels: [...noPending, 'review:accepted'] }, 'review:human');
+  }
   return rows;
 }
 
@@ -107,7 +171,8 @@ const cases = [...legacy, ...(${joinedPendingCases.toString()})()];
 const { readLivePushHold } = await import(file);
 const H = 'a'.repeat(40);
 const out = cases.map(([name, repair, view]) => {
-  const run = () => JSON.stringify({ state: 'OPEN', headRefOid: H, ...view, labels: view.labels.map(n => ({ name: n })) });
+  const run = () => JSON.stringify({ state: 'OPEN', ...('joinedInputs' in repair ? {} : { headRefOid: H }),
+    ...view, labels: view.labels.map(n => ({ name: n })) });
   const hold = readLivePushHold({ repo: 'we', pr: 1, repair: { headRefOid: H, ...repair } }, {
     hermetic: false, run, env: {}, killFile: 'fixture/fix-dispatch.kill',
     stat: () => { throw Object.assign(new Error('fixture sentinel absent'), { code: 'ENOENT' }); },
