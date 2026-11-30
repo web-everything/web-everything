@@ -18,6 +18,44 @@ describe('transitive bundle git proof', () => {
     return {unproven: selectionUnproven(options), local: routeNeedsGit(options), reads};
   };
   const gitModule = "import 'node:child_process'; execute('git', []);";
+  it.each([
+    "import{run}from'./helper.mjs'; run();",
+    'import{run}from"./helper.mjs"; run();',
+    "export{run}from'./helper.mjs';",
+    "import*as helper from'./helper.mjs'; helper.run();",
+    "export*from'./helper.mjs';",
+    "export*as helper from'./helper.mjs';",
+    "export*as'helper'from'./helper.mjs';",
+    "import main,{run}from'./helper.mjs';",
+    "import{'run'as run}from'./helper.mjs';",
+    "export{run as'run'}from'./helper.mjs';",
+    String.raw`import{'quote\'name'as run}from'./helper.mjs';`,
+    "import/*comment*/{run}/*comment*/from'./helper.mjs';",
+    "export/*comment*/*from'./helper.mjs';",
+    "import\r{run}\u2028from'./helper.mjs';",
+    "import'./helper.mjs';",
+  ])('follows compact module declarations: %s', source => {
+    const result = scan({'entry.test.mjs': source, 'helper.mjs': gitModule});
+    expect(result.unproven).toBe(true);
+    expect(result.reads).toContain('helper.mjs');
+    const pure = scan({'entry.test.mjs': source, 'helper.mjs': 'export function run() {}'});
+    expect(pure.unproven).toBe(false);
+    expect(pure.reads).toContain('helper.mjs');
+    expect(scan({'entry.test.mjs': source}).unproven).toBe(true);
+  });
+  it.each([
+    "import{run}from'./helper.mjs'; run();",
+    "export{run}from'./helper.mjs';",
+  ])('retains Git metadata through the transport detector for %s', source => {
+    const root = mkdtempSync(join(tmpdir(), 'compact-import-'));
+    try {
+      writeFileSync(join(root, 'entry.test.mjs'), source);
+      writeFileSync(join(root, 'helper.mjs'), "import{execFileSync}from'node:child_process'; export function run() { execFileSync('git', ['rev-parse', 'HEAD']); }");
+      const options = {cwd: root, argv: ['vitest', 'run', 'entry.test.mjs']};
+      expect(selectionUnproven(options)).toBe(true);
+      expect(detectTestNeedsGit(options)).toBe(true);
+    } finally { rmSync(root, {recursive: true, force: true}); }
+  });
   it('retains Git metadata for the reported quoted-import fixture through the transport detector', () => {
     const root = mkdtempSync(join(tmpdir(), 'quoted-import-'));
     try {

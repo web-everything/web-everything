@@ -161,7 +161,8 @@ function transitiveGitScan({cwd, readFile, helpers}) {
     // semicolons) so names such as 'from' cannot be mistaken for the from clause or hide its edge.
     // Match side-effect imports first so a missing semicolon cannot swallow them into a later from clause.
     // A braced clause must be followed by from immediately; a local export must not consume the next import.
-    const staticImport = /\bimport\s*(['"])([^'"\n]+)\1|\b(?:import|export)\s+[^;'"`{}]*?(?:\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}\s*|(?:'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")\s*)?\bfrom\s*(['"])([^'"\n]+)\3/y;
+    // Braces and stars delimit the keyword without whitespace in compact declarations.
+    const staticImport = /\bimport\s*(['"])([^'"\n]+)\1|\b(?:import|export)\b\s*[^;'"`{}]*?(?:\{(?:[^}'"`]|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")*\}\s*|(?:'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*")\s*)?\bfrom\s*(['"])([^'"\n]+)\3/y;
     const dynamicImport = /\b(?:import|require)\s*\(\s*([^)]*)\)/y;
     // Consume whole strings before finding keywords, using the same quoted-token grammar as
     // stripComments. Sticky matches can only start at those code positions, never inside a label
