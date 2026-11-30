@@ -3219,6 +3219,12 @@ export function planReconcile({
       notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
       continue;
     }
+    if (pr.timeoutRetryBudget?.credentialBlocked === true && (timeoutRepairOwed || pr.owedCiRerunRetry?.eligible === true)) {
+      const why = `PR #${prNumber}: timeout retry needs your decision — GitHub refused the CI re-run for ${pr.timeoutRetryBudget.credentialCallers.join(', ')} (Resource not accessible by integration, HTTP 403: the App lacks actions: write) and no other caller re-ran it; no further rerun or heal is safe`;
+      refuse('ci-heal-escalated', { ...withPhase, why });
+      notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
+      continue;
+    }
     if (blockedCancelledRepairOwed) {
       const budget = pr.timeoutRetryBudget;
       if (rerunInFlight(pr, { budget, requiredChecks, now })) {

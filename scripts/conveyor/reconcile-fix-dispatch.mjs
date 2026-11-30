@@ -103,7 +103,7 @@ export function isSmokeDryRunPr(pr, env = process.env) {
 }
 
 const PENDING_EXCLUDED_MODES = ['takeover', 'stale-base-rebase', 'stacked-rebase', 'scope-bloat-rebase',
-  'ruling-not-addressed', 'mq-failure-recovery'];
+  'mq-failure-recovery'];
 
 /** E6 may waive pending only while the landing checks still require a result on the new head. */
 function referralPendingEnforcementEnabled(env) {
@@ -135,8 +135,10 @@ function referralPendingEnforcementEnabled(env) {
  * or a joined CI-plus-review repair with valid object evidence bound to the planned/live head, planned/live
  * review:changes, no accepted verdict, mode, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E5),
  * or a block-ruled-referral repair with identified referral evidence and enabled head-bound enforcement, live review:human/review:changes, no accepted
- * review/advisory verdict, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E6).
- * E1-E6 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
+ * review/advisory verdict, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E6),
+ * or a ruling-not-addressed ladder repair with identified findings/rung and enabled head-bound enforcement,
+ * live review:human, no acceptance or pending review, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E7).
+ * E1-E7 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
  * relies on head-bound red-team enforcement being enabled.
  * These are launch-only exemptions: they grant nothing at merge or any push-side check. Each route is
  * derived from the planned route plus live labels/mergeable/base/head read at this call. Excluded routes win over
@@ -146,7 +148,8 @@ function referralPendingEnforcementEnabled(env) {
 export function pendingExemptRoute(repair, labels, view, env = process.env) {
   if (!repair || labels.includes('red-team:blocked')) return false;
   if (PENDING_EXCLUDED_MODES.includes(repair.mode) || repair.takeover || repair.staleBase || repair.scopeBloat
-    || (repair.operatorSendBack && repair.mode !== 'operator-send-back') || repair.rulingNotAddressed
+    || (repair.operatorSendBack && repair.mode !== 'operator-send-back')
+    || (repair.rulingNotAddressed && repair.mode !== 'ruling-not-addressed')
     || repair.restack || (repair.blockRuledReferrals?.length && repair.mode !== 'block-ruled-referral')) return false;
   // Bind to the planned head: a repair planned for an older head cannot waive pending on a replacement head.
   // A missing or unreadable head on either side keeps the hold.
@@ -182,6 +185,25 @@ export function pendingExemptRoute(repair, labels, view, env = process.env) {
     && !labels.includes('review:accepted') && !labels.includes('advisory:accepted')
     && !labels.includes('merge-status:conflicting')
     && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+  if (repair.mode === 'ruling-not-addressed') {
+    const rna = repair.rulingNotAddressed;
+    return rna !== null && typeof rna === 'object' && !Array.isArray(rna)
+      && Array.isArray(rna.matches) && rna.matches.length > 0
+      && Array.from(rna.matches).every(match => match !== null && typeof match === 'object' && !Array.isArray(match)
+        && match.finding !== null && typeof match.finding === 'object' && !Array.isArray(match.finding)
+        && typeof match.finding.key === 'string' && match.finding.key.trim().length > 0)
+      && rna.rung !== null && typeof rna.rung === 'object' && !Array.isArray(rna.rung)
+      && typeof rna.rung.id === 'string' && rna.rung.id.trim().length > 0
+      && !repair.mqFailureRecovery && repair.isConflict !== true
+      && (!('openOperatorSendBacks' in repair)
+        || (Array.isArray(repair.openOperatorSendBacks) && repair.openOperatorSendBacks.length === 0))
+      && referralPendingEnforcementEnabled(env)
+      && labels.includes('review:human')
+      && !labels.includes('review:accepted') && !labels.includes('advisory:accepted')
+      && !labels.includes('review:pending') && !labels.includes('review:awaiting-advisory')
+      && !labels.includes('merge-status:conflicting')
+      && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+  }
   if (repair.mode === 'advisory-fix') return labels.includes('advisory:changes') && labels.includes('review:human');
   if (repair.mode || typeof view.baseRefName !== 'string' || view.baseRefName !== 'main'
     || !labels.includes('review:changes')) return false;

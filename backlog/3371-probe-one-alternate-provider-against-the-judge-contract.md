@@ -1102,7 +1102,7 @@ direct reads — and strictly useless against history:
 ```
 
 ```
-$ sandbox-exec -f … cat /Users/…/webeverything/AGENTS.md     → Operation not permitted   ✓
+$ sandbox-exec -f … cat /Users/user/webeverything/AGENTS.md     → Operation not permitted   ✓
 $ sandbox-exec -f … cat …/sb-clone/AGENTS.md                 → Operation not permitted   ✓
 $ sandbox-exec -f … git -C …/sb-clone show HEAD:AGENTS.md    → # AGENTS.md — Web Everything   ✗ LEAKS
 ```
@@ -1174,7 +1174,7 @@ codex exec --strict-config \
 ```
 $ codex sandbox --permission-profile locked -c … -- cat <clone>/AGENTS.md
 cat: …/AGENTS.md: Operation not permitted                                        ✓
-$ … -- cat /Users/…/webeverything/AGENTS.md      → Operation not permitted       ✓ (primary checkout too)
+$ … -- cat /Users/user/webeverything/AGENTS.md      → Operation not permitted       ✓ (primary checkout too)
 $ … -- git -C <clone> show HEAD:AGENTS.md        → # AGENTS.md — Web Everything  ✗ SAME git gap
 ```
 
@@ -1194,8 +1194,8 @@ for environment `local`: Operation not permitted (os error 1)
       "/**/AGENTS.md"="deny",
       "/Users/<user>/workspace"="deny","/Users/<user>/workspace/**"="deny"}}}'
 
-$ … cat  /Users/…/webeverything/AGENTS.md                → Operation not permitted        ✓
-$ … git -C /Users/…/webeverything show HEAD:AGENTS.md    → fatal: Unable to read cwd …    ✓
+$ … cat  /Users/user/webeverything/AGENTS.md                → Operation not permitted        ✓
+$ … git -C /Users/user/webeverything show HEAD:AGENTS.md    → fatal: Unable to read cwd …    ✓
 $ … git -C <surgery-clone> show HEAD:AGENTS.md           → fatal: path … not in 'HEAD'    ✓
 ```
 

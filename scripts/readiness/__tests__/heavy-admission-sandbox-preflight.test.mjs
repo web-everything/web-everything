@@ -38,14 +38,15 @@ describe('sandbox rename authority', () => {
     fs.mkdirSync(join(root, 'live-slot'), { recursive: true });
     fs.writeFileSync(join(root, 'live-slot', 'lease'), 'unchanged');
     expect(probe({ root })).toEqual(success(root));
-    expect(fs.readdirSync(root)).toEqual(['live-slot']);
+    expect(fs.readdirSync(root)).toEqual(['.gone', 'live-slot']);
+    expect(fs.readdirSync(join(root, '.gone'))).toEqual([]);
     expect(fs.readFileSync(join(root, 'live-slot', 'lease'), 'utf8')).toBe('unchanged');
     expect(fs.readdirSync(dirname(root))).toEqual(['heavy']);
   });
   it('missing-root creation', () => {
     const { root } = fixture();
     expect(probe({ root })).toEqual(success(root));
-    expect(fs.readdirSync(root)).toEqual([]);
+    expect(fs.readdirSync(root)).toEqual(['.gone']);
   });
   for (const code of ['EPERM', 'EACCES']) {
     for (const operation of ['create-root', 'create-source', 'reserve-destination', 'rename', 'remove']) {
@@ -65,7 +66,7 @@ describe('sandbox rename authority', () => {
   }
   it('dual cleanup failure retains both errors', () => {
     const { root } = fixture();
-    const remove = vi.fn(path => { throw error(path.startsWith(root + '/') ? 'EACCES' : 'EBUSY'); });
+    const remove = vi.fn(path => { throw error(path.includes('/.gone/') ? 'EBUSY' : 'EACCES'); });
     expect(probe({ root, rename: () => { throw error('EPERM'); }, remove })).toEqual({
       version: 1, root, success: false, operation: 'rename', code: 'EPERM',
       cleanupErrors: [{ operation: 'remove-source', code: 'EACCES' }, { operation: 'remove-destination', code: 'EBUSY' }],
@@ -90,7 +91,8 @@ describe('sandbox rename authority', () => {
       const { root, dir } = fixture();
       fs.mkdirSync(root, { recursive: true });
       const source = join(root, '.sandbox-preflight-source-collision');
-      const dest = join(dirname(root), '.sandbox-preflight-destination-collision');
+      fs.mkdirSync(join(root, '.gone'));
+      const dest = join(root, '.gone', '.sandbox-preflight-destination-collision');
       const existing = collision === 'source' ? source : dest;
       const target = join(dir, 'target');
       fs.mkdirSync(target); fs.writeFileSync(join(target, 'contents'), 'keep');
@@ -117,7 +119,63 @@ describe('sandbox rename authority', () => {
       fs.renameSync(source, destination);
     };
     expect(probe({ root, rename })).toEqual(success(root));
-    expect(fs.readdirSync(root)).toEqual([]);
+    expect(fs.readdirSync(root)).toEqual(['.gone']);
+    expect(fs.readdirSync(join(root, '.gone'))).toEqual([]);
+    expect(fs.readdirSync(dirname(root))).toEqual(['heavy']);
+  });
+
+  it('preflight .gone held by a regular file fails reserve-destination', () => {
+    const { root } = fixture();
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(join(root, '.gone'), 'keep file');
+    const rename = vi.fn();
+    expect(probe({ root, rename })).toMatchObject({ success: false, operation: 'reserve-destination', code: expect.stringMatching(/^(EEXIST|ENOTDIR)$/) });
+    expect(rename).not.toHaveBeenCalled();
+    expect(fs.readFileSync(join(root, '.gone'), 'utf8')).toBe('keep file');
+    expect(fs.readdirSync(root)).toEqual(['.gone']);
+  });
+
+  it('preflight .gone symlink is refused', () => {
+    const { root, dir } = fixture();
+    fs.mkdirSync(root, { recursive: true });
+    const target = join(dir, 'target');
+    fs.mkdirSync(target);
+    fs.writeFileSync(join(target, 'marker'), 'keep target');
+    fs.symlinkSync(target, join(root, '.gone'));
+    const rename = vi.fn();
+    expect(probe({ root, rename })).toMatchObject({ success: false, operation: 'reserve-destination', code: 'tomb-dir-escapes-lock-root' });
+    expect(rename).not.toHaveBeenCalled();
+    expect(fs.lstatSync(join(root, '.gone')).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(join(root, '.gone'))).toBe(target);
+    expect(fs.readdirSync(target)).toEqual(['marker']);
+    expect(fs.readFileSync(join(target, 'marker'), 'utf8')).toBe('keep target');
+    expect(fs.readdirSync(root)).toEqual(['.gone']);
+  });
+
+  it('container mkdir fails after shared .gone exists', () => {
+    const { root } = fixture();
+    const tombDir = join(root, '.gone');
+    fs.mkdirSync(tombDir, { recursive: true });
+    const mkdir = vi.fn((path, options) => {
+      if (dirname(path) === tombDir) throw error('EPERM');
+      return fs.mkdirSync(path, options);
+    });
+    const rename = vi.fn();
+    expect(probe({ root, mkdir, rename })).toMatchObject({ success: false, operation: 'reserve-destination', code: 'EPERM', cleanupErrors: [] });
+    expect(mkdir).toHaveBeenCalledWith(tombDir, { recursive: true });
+    expect(rename).not.toHaveBeenCalled();
+    expect(fs.readdirSync(root)).toEqual(['.gone']);
+    expect(fs.readdirSync(tombDir)).toEqual([]);
+  });
+
+  it('preflight preserves another reclaim tombstone', () => {
+    const { root } = fixture();
+    const tomb = join(root, '.gone', 'aabbcc');
+    fs.mkdirSync(tomb, { recursive: true });
+    fs.writeFileSync(join(tomb, 'marker'), 'other reclaimer');
+    expect(probe({ root })).toEqual(success(root));
+    expect(fs.readdirSync(join(root, '.gone'))).toEqual(['aabbcc']);
+    expect(fs.readFileSync(join(tomb, 'marker'), 'utf8')).toBe('other reclaimer');
     expect(fs.readdirSync(dirname(root))).toEqual(['heavy']);
   });
 });
@@ -271,7 +329,8 @@ describe('launcher sandbox boundary', () => {
         expect(h.gateExecFn).toHaveBeenCalledTimes(2);
         for (const [, , options] of h.gateExecFn.mock.calls) expect(options.env.LANE_POOL_ROOT).toBe(expectedPool);
         expect(h.env.LANE_POOL_ROOT).toBe(pool); // Do not mutate the caller's environment.
-        expect(fs.readdirSync(expectedRoot)).toEqual([]);
+        expect(fs.readdirSync(expectedRoot)).toEqual(['.gone']);
+        expect(fs.readdirSync(join(expectedRoot, '.gone'))).toEqual([]);
       }
     },
   );

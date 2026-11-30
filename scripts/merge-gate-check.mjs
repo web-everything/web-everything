@@ -62,7 +62,7 @@ const firstLine = (e) => String(e?.stderr || e?.message || e).trim().split('\n')
 const ghJson = (args, exec) => JSON.parse(exec('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }) || 'null');
 
 const PR_FIELDS = 'number,title,body,labels,commits,headRefName,headRefOid,baseRefName,statusCheckRollup,isCrossRepository,author';
-const BODY_HISTORY_QUERY = 'query($o:String!,$n:String!,$pr:Int!){repository(owner:$o,name:$n){pullRequest(number:$pr){userContentEdits(first:100){totalCount nodes{editedAt diff}}}}}';
+const BODY_HISTORY_QUERY = 'query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){userContentEdits(first:100){totalCount nodes{editedAt diff}}}}}';
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
@@ -136,7 +136,7 @@ export function verifyRunningWorkflow({ env = process.env, cwd, defaultBranch = 
   } catch (e) { return { ok: false, path, reason: `running workflow could not be compared with ${defaultBranch}'s: ${firstLine(e)}` }; }
 }
 
-const QUEUE_QUERY = 'query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){mergeQueue(branch:$b){entries(first:100){nodes{position headCommit{oid} pullRequest{number}}}}}}';
+const QUEUE_QUERY = 'query($owner:String!,$name:String!,$b:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$b){entries(first:100){nodes{position headCommit{oid} pullRequest{number}}}}}}';
 
 /**
  * The configured `mergeGate.reviewAuthority` as the `ledger` gate's fact. `authority` is passed through verbatim
@@ -298,8 +298,8 @@ export function gatherPrFacts({ repo, num, cwd, defaultBranch, groupDuplicateIds
 
   // Body history: every earlier body version (proven full bodies — bodyHistoryOf) is a candidate manifest baseline.
   try {
-    const [o, n] = repo.split('/');
-    const d = ghJson(['api', 'graphql', '-f', `query=${BODY_HISTORY_QUERY}`, '-f', `o=${o}`, '-f', `n=${n}`, '-F', `pr=${num}`], exec);
+    const [owner, name] = repo.split('/');
+    const d = ghJson(['api', 'graphql', '-f', `query=${BODY_HISTORY_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `pr=${num}`], exec);
     facts.bodyHistory = bodyHistoryOf(pr.body || '', d?.data?.repository?.pullRequest?.userContentEdits);
   } catch (e) { facts.bodyHistory = { error: firstLine(e) }; }
 
@@ -343,8 +343,8 @@ export function readGroupPrs({ repo, headSha, baseSha, headRef, cwd, base = 'mai
   let commits = [];
   let commitsRead = true;
   try {
-    const [o, n] = repo.split('/');
-    entries = ghJson(['api', 'graphql', '-f', `query=${QUEUE_QUERY}`, '-f', `o=${o}`, '-f', `n=${n}`, '-f', `b=${base}`], exec)?.data?.repository?.mergeQueue?.entries?.nodes || [];
+    const [owner, name] = repo.split('/');
+    entries = ghJson(['api', 'graphql', '-f', `query=${QUEUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `b=${base}`], exec)?.data?.repository?.mergeQueue?.entries?.nodes || [];
   } catch { /* supplemental: it can only add PRs; the history cross-check below is what proves completeness */ }
   try {
     // --first-parent: only the queue's own per-PR commits, never a PR's internal commits (whose "(#NNN)" subjects

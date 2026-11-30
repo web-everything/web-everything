@@ -3,7 +3,7 @@ import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
-import { ciJobLogApiArgs } from './gh-ci-log.mjs';
+import { ciJobLogApiArgs, ciLogReadFailureKind } from './gh-ci-log.mjs';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -29,13 +29,13 @@ const MQ_INFRA_LINE_CHARS = 512;
 const MQ_SUMMARY_TAIL_BYTES = 64 * 1024;
 const MQ_INFRA_LOG_BYTES = 4 * 1024 * 1024;
 
-// Every gate row the merge-gate prints for one PR. A pending-freeze verdict is main-caused only when the log is
+// Every gate row the merge-gate prints for one PR. P and R+S are main-caused only when the log is
 // structurally complete: header, all of these rows once, the freeze row as the sole blocking row, final HOLD line.
 const MQ_GATE_ROWS = ['required-check-read', 'candidate-label', 'producer-certified', 'default-base', 'required-check-green',
   'codeql', 'mergeable', 'landable-state', 'non-empty-body', 'red-team', 'review-hold-labels', 'review-acceptance',
   'manifest-baseline', 'test-gaming', 'head-pin', 'freshness', 'red-main-freeze', 'duplicate-id-on-main', 'couple-whole',
   'blocked-by', 'overlap-yield', 'card-group', 'pass-cap', 'ledger'];
-function pendingFreezeLogComplete(log, pr) {
+function pendingFreezeLogComplete(log, pr, expectedStatus) {
   const lines = log.split('\n').map(line => line.replace(/\r$/, ''));
   const headers = lines.flatMap((line, i) => new RegExp(`^\\S+\\s+#${Number(pr)}: HOLD\\s*$`).test(line) ? [i] : []);
   if (headers.length !== 1) return false;
@@ -49,9 +49,9 @@ function pendingFreezeLogComplete(log, pr) {
   }
   if (seen.size !== MQ_GATE_ROWS.length || MQ_GATE_ROWS.some(name => !seen.has(name))) return false;
   const blocking = [...seen].filter(([, status]) => status === 'hold' || status === 'fail-closed');
-  return blocking.length === 1 && blocking[0][0] === 'red-main-freeze' && blocking[0][1] === 'fail-closed';
+  return blocking.length === 1 && blocking[0][0] === 'red-main-freeze' && blocking[0][1] === expectedStatus;
 }
-// Code-owned and read only by the pending-freeze proof; ordinary aggregates keep their own registry.
+// Code-owned and read only by the P and R+S freeze proof; ordinary aggregates keep their own registry.
 export const MQ_FREEZE_SUMMARY_NEEDS = {
   integration: { step: 'Gate on integration results', needs: {
     changes: { allow: ['success'] },
@@ -888,9 +888,10 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           freezeProven = holds.length === 1
             && /^\S+\s+(?:hold\s{2,}red-main-freeze\s+main is RED \(freeze:|fail-closed\s{2,}red-main-freeze\s+red-main freeze unreadable: main CI run ([1-9][0-9]*) is being re-run \(attempt ([1-9][0-9]*)\) — verdict pending\s*$)/.test(holds[0]);
           freezePending = freezeProven && /fail-closed/.test(holds[0]);
-          if (!freezePending && !freezeOriginalSet) freezeProven = false;
-          if (freezePending && !pendingFreezeLogComplete(log, pr)) { freezeProven = freezePending = false; blocked = true; }
-          if (freezePending) {
+          if (freezeProven && (freezePending || !freezeOriginalSet)
+            && !pendingFreezeLogComplete(log, pr, freezePending ? 'fail-closed' : 'hold'))
+            { freezeProven = freezePending = false; blocked = true; }
+          if (freezeProven && (freezePending || !freezeOriginalSet)) {
             if (budget <= 2) throw new Error('retry evidence budget exhausted');
             // Bind the log to the expected merge_group run: workflow "Merge gate", job merge-gate, the merge-group commit.
             budget--;
@@ -908,15 +909,17 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
                 encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
               return run?.id === job.run_id && run.path === '.github/workflows/merge-gate.yml' && run.event === 'merge_group' && mqOid(run.head_sha) === oid;
             })()) { freezeProven = freezePending = false; blocked = true; }
-            // The freeze row blames an unreadable MAIN CI verdict; an active (or unreadable) shared freeze always blocks.
+            // P and R+S require a cleared shared freeze; active or unreadable evidence always blocks.
             else {
               const shared = readFreeze?.();
               if (!shared || shared.error || shared.frozen !== false) { freezeProven = freezePending = false; blocked = true; }
             }
           }
-          if (freezePending) {
-            const named = /main CI run ([1-9][0-9]*) is being re-run \(attempt ([1-9][0-9]*)\)/.exec(holds[0]);
-            freezeRunId = Number(named?.[1]); freezeAttempt = Number(named?.[2]);
+          if (freezeProven && (freezePending || !freezeOriginalSet)) {
+            if (freezePending) {
+              const named = /main CI run ([1-9][0-9]*) is being re-run \(attempt ([1-9][0-9]*)\)/.exec(holds[0]);
+              freezeRunId = Number(named?.[1]); freezeAttempt = Number(named?.[2]);
+            }
             const reserveMain = () => { if (budget <= 2) throw new Error('retry evidence budget exhausted'); };
             const read = endpoint => {
               reserveMain(); budget--;
@@ -930,20 +933,24 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
                   throw new Error('pending freeze summary proof incomplete');
               }
             } catch {
-              return { logReason: 'pending freeze summary evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
+              if (freezePending)
+                return { logReason: 'pending freeze summary evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
+              freezeProven = false; blocked = true;
             }
           }
         }
       } catch { blocked = true; /* unreadable gate log: the hold stays */ }
     }
-    // A failed P-map summary rides only on a fully proven pending freeze: any other outcome (unrecognized log,
+    // A failed freeze-map summary rides only on a fully proven P or R+S freeze: any other outcome (unrecognized log,
     // invalid gate URL, skipped block) must hold, never reach the main-red fallback.
-    if (gates.length === 1 && freezeSummarySet && !freezeOriginalSet && !freezePending) blocked = true;
+    if (gates.length === 1 && freezeSummarySet && !freezeOriginalSet && !freezeProven) blocked = true;
     if (!freezeOriginalSet && blocked)
       return { logReason: 'pending freeze evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually' };
+    // Proven freeze failures use bounded gate/summary evidence, not one log per failed job.
+    // Like R and P, R+S may include the whole cancelled CI run above the ordinary log-scan cap.
     const noLogInfra = failed.every(cancelledOnly) || freezeProven;
-    let logReason = null;
-    const unreadable = new Set();
+    let logReason = null, overlongLine = false;
+    const unreadable = new Map();
     const derived = new Set();
     if (noLogInfra) {
       // No log reads: the job conclusions themselves are the evidence.
@@ -995,10 +1002,10 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           // Bound the scan as well as subprocess output. Injected readers may return oversized text.
           const tail = Buffer.from(text.slice(-MQ_INFRA_SCAN_BYTES), 'utf8').subarray(-MQ_INFRA_SCAN_BYTES).toString('utf8');
           if (tail.split('\n').some(line => line.length > MQ_INFRA_LINE_CHARS))
-            logReason = `non-infrastructure job log within ${MQ_INFRA_LINE_CHARS}-character line scan limit; operator must inspect failed jobs and enqueue manually`;
+            overlongLine = true;
           // Readability alone never proves infrastructure.
-        } catch {
-          unreadable.add(check.id);
+        } catch (error) {
+          unreadable.set(check.id, { jobId, kind: ciLogReadFailureKind(error) });
         }
       }
     }
@@ -1014,9 +1021,12 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     }
     if (!intrinsic.length && !noLogInfra)
       logReason = 'only derived aggregate failures; operator must inspect failed jobs and enqueue manually';
-    if (unreadable.size > 0)
-      logReason = 'job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually';
-    let infra = !logReason && (noLogInfra || intrinsic.every(check => !hasAggregateCandidates && summaryInfra(check)));
+    if (unreadable.size > 0) {
+      const { jobId, kind } = [...unreadable.values()].sort((a, b) => a.jobId - b.jobId)[0];
+      logReason = 'job log evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually'
+        + `; read failure: ${kind} on job ${jobId}${unreadable.size > 1 ? ` (+${unreadable.size - 1} more)` : ''}`;
+    }
+    let infra = !logReason && !overlongLine && (noLogInfra || intrinsic.every(check => !hasAggregateCandidates && summaryInfra(check)));
     const rerun = requestMqReruns({ attempts, repo, exec, scope: rerunScope,
       eligible: !infra && !logReason && !hasAggregateCandidates && unreadable.size === 0, dryRun,
       spend: () => { if (budget <= 2) throw new Error('retry evidence budget exhausted'); budget--; } });
@@ -1195,13 +1205,16 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
     }
     return { mainGreen: !!deciding && !stale && deciding.conclusion === 'success' && settledGreen,
       mainRunId: deciding?.id ?? null,
-      mainGreenReason: freezePending && !settledGreen ? freezeMainReason
+      mainGreenReason: !settledGreen ? freezeMainReason
         : !deciding ? 'no completed run in latest 100 runs; operator must inspect main CI before retrying'
         : `newest completed run ${deciding.id} ${stale ? 'stale (older than 2h); wait for fresh main CI before retrying' : `concluded ${deciding.conclusion}`}`,
       failedNames,
       derivedNames,
-      infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && mainRed ? 'main-red' : null,
-      logReason, shadow,
+      infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && !overlongLine && mainRed ? 'main-red' : null,
+      logReason: overlongLine && !blocked && !infra && !flaky && !hasAggregateCandidates && !logReason && mainRed
+        ? `non-infrastructure job log within ${MQ_INFRA_LINE_CHARS}-character line scan limit; operator must inspect failed jobs and enqueue manually`
+        : logReason,
+      shadow,
       flakeReason: flaky ? null : flakeReason,
       mergeState };
   } catch { return null; }

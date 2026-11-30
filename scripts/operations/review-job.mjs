@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { proveCardOnlyHeadMove } from '../lib/card-only-head-move.mjs';
 import { settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished } from '../lib/drain-red-team-evidence.mjs';
+import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
 import { pidNamespace } from '../lib/pid-alive.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
@@ -91,10 +91,12 @@ import { execRead, READ_MAX_BUFFER } from '../lib/proc-read.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { laneGitHardeningEnv, laneHistoryProofEnv, scrubGitRepoEnv, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
-import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase } from '../lib/rebase-verdict-carry.mjs';
+import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck } from '../lib/rebase-verdict-carry.mjs';
+import { laterReviewHold } from '../lib/accept-carry-forward.mjs';
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
+import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
-import { planRedTeamRecovery, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate } from '../lib/review-red-team-on-skip.mjs';
+import { planRedTeamRecovery, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult } from '../lib/red-team-run-result.mjs';
 import { classifyRedTeamSkip, isRealHead, safeErrorText, settleRedTeamSkip } from '../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
@@ -423,6 +425,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
+  now = Date.now,
   seatAvailable = provider => createRedTeamIo({ root, env }).cliAvailable(provider), spawnSpeculative = spawn,
   log = line => writeLineSync(2, `[${new Date().toISOString()}] ${line}`),
 } = {}) {
@@ -585,6 +588,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       : { ok: false }),
     // The carry's own resolver is its only source (logged with that source); no timing setting governs it.
     carryAcrossRebaseSetting: () => resolveCarryAcrossRebase({ env, readFile }),
+    carryAcrossClearedHeadSetting: () => resolveCarryAcrossClearedHead({ env, readFile }),
+    readSourceRedTeamStatus: ({ repo, pr, head }) => readStatus({ repo, pr, head, env }),
+    readCarryReviews: ({ repo, pr }) => readCompletePrReviews({ repo, pr, env, exec: (args, options) => exec('gh', args, { ...options, cwd: root, env }) }),
     carryHumanClearance: ({ pr, repo }) => {
       const cwd = planReviewDispatch({ pr: 1, repo }).laneRepo;
       // Parse/exec failures propagate to the arc's normal-review fallback.
@@ -611,7 +617,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     markCarriedCheckOwed: ({ pr, repo, headSha }) => markCarriedCheckUnpublished({ repo, pr, head: headSha, env }),
     // The shared writer resolves the App id from the setting and lets the writer env (the WE App) win (#6606).
     publishCarriedCheck: createCarriedCheckPublisher({ env, run: (args, options) => exec('gh', args, { cwd: root, ...options }) }),
-    now: () => Date.now(),
+    now,
     newActorId: () => randomUUID(),
     readPrevCompletion: (slug) => { try { return tryReadCompletion(slug); } catch { return null; } },
     // 117 S3b — the job writes its record as the v2 envelope (launcher `node-job`): its own pid/timeout on `started`,
@@ -647,7 +653,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         'scripts/operations/review-loop-cli.mjs', `--pr=${pr}`, `--repo=${repo}`, `--cwd=${lanePath}`,
         '--provider=claude', '--json',
         ...(reviewModel ? [`--model=${reviewModel}`] : []),
-      ], { actorId, timeoutMs, ...(readSink ? { extraEnv: { [READ_SINK_ENV]: readSink } } : {}) });
+      ], { actorId, timeoutMs, extraEnv: { ...(readSink ? { [READ_SINK_ENV]: readSink } : {}),
+        WE_REVIEW_LOOP_DEADLINE_AT: String(now() + timeoutMs), WE_REVIEW_LOOP_TIMEOUT_MS: String(timeoutMs) } });
       return {
         status: r.status, signal: r.signal ?? null, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''),
         timedOut: r.error?.code === 'ETIMEDOUT' || (r.signal === 'SIGKILL' && r.status === null),
@@ -1312,6 +1319,63 @@ function finalHeadSeatsGate(input, io) {
 /** An operator-pinned dispatch must refuse unknown or superseded live evidence. */
 export const NO_EXPECTED_HEAD_OUTCOME = 'refused-no-expected-head';
 
+/** Called under the job's PR claim, before any lane or model. A refused proof resumes today's review. */
+function carryClearedHead({ evidence, expectedHead, pr, repo }, io) {
+  try {
+    const setting = io.carryAcrossClearedHeadSetting?.() ?? { value: 'off', source: 'default' };
+    io.log(`review-job: carryAcrossClearedHead=${setting.value} (${setting.source})`);
+    if (setting.value !== 'on') throw Error('carryAcrossClearedHead is off');
+    const candidate = findClearedHeadCarriableVerdict({ ...evidence, pr });
+    if (!candidate.carry) throw Error(candidate.reason);
+    const { prior } = candidate, headSha = evidence.headSha, fromSha = prior.sha;
+    if (expectedHead && expectedHead !== headSha) throw Error('expected head differs from live head');
+    const priorPatchId = io.contributionPatchId({ sha: fromSha, repo });
+    const patchId = io.contributionPatchId({ sha: headSha, repo });
+    const decision = decideRebaseVerdictCarry({ setting: 'on', prior, priorPatchId, headPatchId: patchId });
+    if (!decision.carry) throw Error(decision.reason);
+    const allowed = status => status === null || (status?.status === 'finished' && !statusOwesPublication(status));
+    const sourceStatus = io.readSourceRedTeamStatus({ repo, pr, head: fromSha });
+    if (!allowed(sourceStatus)) throw Error('source red-team status unfinished or unpublished');
+    const statusSnapshot = JSON.stringify(sourceStatus);
+    const body = [buildVerdictCarriedMarker({ fromSha, toSha: headSha, patchId }),
+      'Review verdict carried across an identical contribution.',
+      prior.advisoryBody.replace(redTeamMarker(pr, fromSha), redTeamMarker(pr, headSha))].join('\n');
+    if (!clearedHeadCarryPrecheck({ ...evidence, reviews: [], pr, fromSha, body })) throw Error('carry envelope precheck refused');
+    const fresh = io.readCarryEvidence({ pr, repo });
+    const current = findClearedHeadCarriableVerdict({ ...fresh, pr });
+    if (fresh?.headSha !== headSha || !current.carry || current.prior.sha !== fromSha
+      || current.prior.source.comment.id !== prior.source.comment.id || current.prior.source.commentIndex !== prior.source.commentIndex
+      || current.prior.source.comment.body !== prior.source.comment.body) throw Error('carry evidence changed at write boundary');
+    const reviews = io.readCarryReviews({ repo, pr });
+    if (!Array.isArray(reviews) || laterReviewHold(reviews)) throw Error('formal reviews unreadable or holding');
+    const status = io.readSourceRedTeamStatus({ repo, pr, head: fromSha });
+    if (!allowed(status) || JSON.stringify(status) !== statusSnapshot) throw Error('source red-team status changed at write boundary');
+    if (!clearedHeadCarryPrecheck({ ...fresh, reviews, pr, fromSha, body })) throw Error('boundary carry envelope precheck refused');
+    io.markCarriedCheckOwed({ pr, repo, headSha });
+    let confirmedPost = true;
+    try { io.postCarryComment({ pr, repo, body }); }
+    catch (error) {
+      const posted = io.readCarryEvidence({ pr, repo });
+      if (!Array.isArray(posted?.comments) || !posted.comments.some(c => c?.body === body && isTrustedMarkerAuthor(c))) throw error;
+      confirmedPost = false;
+      io.log('review-job: carry post outcome uncertain; exact body found, carried check remains owed');
+    }
+    let checkPublished = false;
+    if (confirmedPost) {
+      try {
+        const published = io.publishCarriedCheck({ pr, repo, headSha });
+        checkPublished = published?.ok === true;
+        if (!checkPublished) throw Error(published?.reason ?? 'unknown publication outcome');
+      } catch (error) { io.log(`review-job: carried check not published (${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)})`); }
+    }
+    io.log(`review-job: red-team result carried ${fromSha.slice(0, 12)}->${headSha.slice(0, 12)} under the live head's human clearance (patch-id ${patchId.slice(0, 12)}); no restamp, no review`);
+    return { outcome: 'carried', fromSha, headSha, patchId, checkPublished, via: 'cleared-head' };
+  } catch (error) {
+    io.log(`review-job: cleared-head carry not applied (${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)}) — normal review`);
+    return null;
+  }
+}
+
 function runReviewArc({
   pr, repo, expectedHead, reviewModel = null, redTeamOnly = false, redTeamMode = 'fresh', preferLane = null, laneWaitMs = REVIEW_JOB_LANE_WAIT_MS, loopTimeoutMs = resolveLoopTimeoutMs(), pid = process.pid, onSessionSlug,
 } = {}, io, seatsBox = {}) {
@@ -1411,6 +1475,9 @@ function runReviewArc({
               classified = { outcome: 'carried', fromSha: prior.sha, headSha: evidence.headSha, patchId: headPatchId, checkPublished };
               return result(classified);
             }
+          } else {
+            classified = carryClearedHead({ evidence, expectedHead, pr: planned.pr, repo: planned.repo }, io);
+            if (classified) return result(classified);
           }
         }
       } catch (e) { io.log(`review-job ${slug}: verdict carry unavailable (${tail(e?.message ?? e, 300)}) — normal review`); }

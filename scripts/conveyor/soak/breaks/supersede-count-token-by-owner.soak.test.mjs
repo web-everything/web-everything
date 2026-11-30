@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import * as readers from '../../supersede-watch.mjs';
 import scenario, { probe, SCENARIO } from './supersede-count-token-by-owner.mjs';
 
@@ -23,15 +24,20 @@ describe('supersede per-owner token replay', () => {
   });
 
   it.each(['open count', 'merged search', 'body edit'])('rejects wrong-owner routing (%s)', kind => {
-    const report = replay({ argvTransform: argv => {
-      const query = argv.find(arg => arg.startsWith('query='));
-      const current = query.includes('search(') ? 'merged search' : query.includes('pullRequests(') ? 'open count' : 'body edit';
-      // Reproduce the old abbreviated owner/name fields (or q-only merged search): the real shim
-      // then selects the ambient installation, and the endpoint refuses that token.
-      return current === kind ? argv.map(arg => arg.replace(/^owner=/, 'o=').replace(/^name=/, 'n=')) : argv;
-    } });
-    expect(scenario.judge(report).join('\n')).toContain(`${kind}: wrong-owner token`);
-    expect(report.reads.some(read => read.kind === kind && read.owner === 'ambient-owner')).toBe(true);
+    const report = replay({
+      // Keep the real refusal message inside the replay's bounded diagnostic, without fixture-path stack frames.
+      run: (command, argv, options) => execFileSync(command, ['--stack-trace-limit=0', ...argv], options),
+      argvTransform: argv => {
+        const query = argv.find(arg => arg.startsWith('query='));
+        const current = query.includes('search(') ? 'merged search' : query.includes('pullRequests(') ? 'open count' : 'body edit';
+        // Reproduce the old abbreviated owner/name fields: the real shim must refuse before selecting a token.
+        return current === kind ? argv.map(arg => arg.replace(/^owner=/, 'o=').replace(/^name=/, 'n=')) : argv;
+      },
+    });
+    const verdict = scenario.judge(report).join('\n');
+    expect(verdict).toContain(`${kind}:`);
+    expect(verdict).toContain('unresolved GraphQL owner/name/repo fields');
+    expect(report.reads.filter(read => read.kind === kind)).toEqual([]);
   });
 
   it('refuses missing readers and incomplete replay reports', () => {

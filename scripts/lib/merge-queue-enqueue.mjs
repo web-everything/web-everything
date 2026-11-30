@@ -48,9 +48,10 @@ export const REFRESH_ON_UNSATISFIED_WORKFLOWS_DEFAULT = 'on';
  * @returns {{value: 'on'|'off', source: string, invalid: string[]}}
  */
 export const resolveRefreshOnUnsatisfiedWorkflows = options => resolveRefreshSetting('refreshOnUnsatisfiedWorkflows', 'WE_MERGE_QUEUE_REFRESH_ON_UNSATISFIED_WORKFLOWS', options);
+export const resolveMainFixJump = options => resolveRefreshSetting('mainFixJump', 'WE_MERGE_QUEUE_MAIN_FIX_JUMP', options, 'off');
 export const resolveRefreshOnStaleMergeGate = options => resolveRefreshSetting('refreshOnStaleMergeGate', 'WE_MERGE_QUEUE_REFRESH_ON_STALE_MERGE_GATE', options);
 
-function resolveRefreshSetting(key, envKey, { env = process.env, settings, platform } = {}) {
+function resolveRefreshSetting(key, envKey, { env = process.env, settings, platform } = {}, fallback = REFRESH_ON_UNSATISFIED_WORKFLOWS_DEFAULT) {
   const invalid = [];
   const readJson = (path, source) => {
     try { return JSON.parse(readFileSync(path, 'utf8')); }
@@ -80,7 +81,7 @@ function resolveRefreshSetting(key, envKey, { env = process.env, settings, platf
     if (value === 'on' || value === 'off') return { value, source, invalid };
     if (value !== undefined) invalid.push(`${source}: mergeQueue.${key}=${JSON.stringify(value)} (expected on|off)`);
   }
-  return { value: REFRESH_ON_UNSATISFIED_WORKFLOWS_DEFAULT, source: 'standard', invalid };
+  return { value: fallback, source: 'standard', invalid };
 }
 
 /** Pure once-per-head decision; a refusal of the produced head needs human inspection, not another refresh. */
@@ -176,16 +177,18 @@ async function handleQueueRefresh({ c, key, headSha, setting, statePath = requir
 
 export const ENQUEUE_MUTATION = 'mutation($id:ID!,$sha:GitObjectID){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$sha}){mergeQueueEntry{id position state}}}';
 
+export const ENQUEUE_JUMP_MUTATION = ENQUEUE_MUTATION.replace('expectedHeadOid:$sha}', 'expectedHeadOid:$sha,jump:true}');
+
 /** What the drain does with a PR that passed every drain gate this pass. Pure. */
 export function mergeActionFor(policy) {
   return policy?.strategy === 'github-merge-queue' ? 'enqueue' : 'merge';
 }
 
 /** `gh api graphql` argv for the enqueue. `expectedHeadOid` pins the queue entry to the head the drain judged. */
-export function buildEnqueueArgs({ nodeId, headSha }) {
+export function buildEnqueueArgs({ nodeId, headSha, jump = false }) {
   if (!nodeId) throw new Error('enqueue: PR node id required');
   if (!headSha) throw new Error('enqueue: expected head SHA required (never enqueue an unpinned head)');
-  return ['api', 'graphql', '-f', `query=${ENQUEUE_MUTATION}`, '-f', `id=${nodeId}`, '-f', `sha=${headSha}`];
+  return ['api', 'graphql', '-f', `query=${jump === true ? ENQUEUE_JUMP_MUTATION : ENQUEUE_MUTATION}`, '-f', `id=${nodeId}`, '-f', `sha=${headSha}`];
 }
 
 /**
@@ -201,10 +204,10 @@ export function requestOperatorQueueEntry({ nodeId, headSha, bin, env, exec = ex
 
 /** Read queue membership and its head together; missing or malformed membership is never `false`. */
 export function readMergeQueueState({ repo, pr, readJson }) {
-  const [o, n] = String(repo).split('/');
-  const query = 'query($o:String!,$n:String!,$pr:Int!){repository(owner:$o,name:$n){pullRequest(number:$pr){isInMergeQueue headRefOid}}}';
+  const [owner, name] = String(repo).split('/');
+  const query = 'query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isInMergeQueue headRefOid}}}';
   try {
-    const d = readJson(['api', 'graphql', '-f', `query=${query}`, '-f', `o=${o}`, '-f', `n=${n}`, '-F', `pr=${pr}`]);
+    const d = readJson(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `pr=${pr}`]);
     const p = d?.data?.repository?.pullRequest;
     if (d?.errors?.length || typeof p?.isInMergeQueue !== 'boolean') return { error: 'merge queue state unreadable' };
     return { inQueue: p.isInMergeQueue, head: p.headRefOid ?? null };
@@ -301,21 +304,8 @@ function readBaseTip({ base, cwd, exec }) {
   } catch { return null; }
 }
 
-/**
- * Enqueue one PR. Never throws. `{ok:true, entry}` / `{ok:true, already:true}` / `{ok:false, error}`; a PR whose
- * diff touches a workflow file (or whose change list cannot be fully read) comes back `{ok:false, held:true,
- * humanOnly, error}` and is never enqueued.
- * PINNED TO ONE COMMIT: the PR's live head must equal `headSha` (else it moved since the drain judged it — held,
- * retryable), the workflow-edit refusal reads the change list OF `headSha` (`readPinnedChangedFiles`), and the
- * mutation carries `expectedHeadOid: headSha`, so GitHub refuses the entry if the head moves after the read. The
- * refusal and the queue entry therefore always describe the same commit.
- * @param {{repo:string, num:number, headSha:string, cwd:string, exec?:Function, humanOnlyLicense?:Function}} o
- *   `cwd`: a clone of `repo`. `humanOnlyLicense(hold)` may authorize a human-only hold with a proven tier;
- *   absent, unreadable or unlicensed evidence retains the hold. Successful results carry `licensedBy`.
- *   `sameHeadAdmission()` revalidates the drain's timeline admission immediately before a fresh mutation;
- *   already-queued bookkeeping skips it, and unreadable decisions retain the hold.
- */
-export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission }) {
+/** Re-read the live head/base, pinned workflow surface and any human-only license before a fresh enqueue. */
+function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense }) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo)) || !Number.isInteger(Number(num))) {
     return { ok: false, held: true, humanOnly: false, retryable: true, reason: 'unreadable', paths: [], error: 'changed files unreadable (repo or PR number is malformed)' };
   }
@@ -348,22 +338,55 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
   const licensed = license?.licensed === true && ['exact', 'numbering', 'mechanical'].includes(license.tier);
   const licenseResult = licensed ? { licensedBy: license.tier } : {};
   if (hold.hold && !licensed) return { ok: false, held: true, humanOnly: hold.humanOnly, retryable: hold.retryable === true, reason: hold.reason, paths: hold.paths, error: read.error ? `${hold.error}: ${read.error}` : hold.error, ...(license?.reason ? { licenseReason: license.reason } : {}) };
-  const queueState = () => readMergeQueueState({ repo, pr: num, readJson: args => JSON.parse(exec('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '{}') });
+  return { ok: true, nodeId, licenseResult };
+}
+
+/**
+ * Enqueue one PR. Never throws. `{ok:true, entry}` / `{ok:true, already:true}` / `{ok:false, error}`; a PR whose
+ * diff touches a workflow file (or whose change list cannot be fully read) comes back `{ok:false, held:true,
+ * humanOnly, error}` and is never enqueued.
+ * PINNED TO ONE COMMIT: the PR's live head must equal `headSha` (else it moved since the drain judged it — held,
+ * retryable), the workflow-edit refusal reads the change list OF `headSha` (`readPinnedChangedFiles`), and the
+ * mutation carries `expectedHeadOid: headSha`, so GitHub refuses the entry if the head moves after the read. The
+ * refusal and the queue entry therefore always describe the same commit.
+ * @param {{repo:string, num:number, headSha:string, cwd:string, exec?:Function, humanOnlyLicense?:Function}} o
+ *   `cwd`: a clone of `repo`. `humanOnlyLicense(hold)` may authorize a human-only hold with a proven tier;
+ *   absent, unreadable or unlicensed evidence retains the hold. Successful results carry `licensedBy`.
+ *   `sameHeadAdmission()` revalidates the drain's timeline admission immediately before a fresh mutation;
+ *   already-queued bookkeeping skips it, and unreadable decisions retain the hold.
+ *   `jump:true` asks for the front once per fresh enqueue, never bypassing a gate; a refused jump re-reads queue state,
+ *   the live head/base, workflow surface, license and admission before one arrival-order fallback.
+ *   Unknown outcomes and gate refusals retain the failure.
+ */
+export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false }) {
+  const readSurface = () => readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense });
+  const surface = readSurface();
+  if (!surface.ok) return surface;
+  let { nodeId, licenseResult } = surface;
+  const queueState = () => readMergeQueueState({ repo, pr: num, readJson: args => JSON.parse(exec('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1024 * 1024 }) || '{}') });
   const existing = queueState();
+  if (jump === true && (typeof existing.inQueue !== 'boolean' || existing.head !== headSha)) return { ok: false, held: true, reason: 'unreadable', error: 'jump refused: queue membership or head unreadable/moved — re-judge before retrying' };
   if (existing.inQueue === true && existing.head === headSha) return { ok: true, already: true, ...licenseResult };
   // A prior already-queued observation must never license a new mutation after a concurrent removal.
   // Run the drain's fresh admission only on the mutating path; unknown evidence fails closed.
-  if (sameHeadAdmission != null) {
+  const admit = (required = false) => {
+  if (sameHeadAdmission != null || required) {
     let decision;
     try { decision = sameHeadAdmission(); } catch { /* Unreadable admission retains the hold below. */ }
     if (decision?.hold !== false) return { ok: false, held: true, reason: 'mq-same-head-failed',
       cause: decision?.cause === 'head-failed' ? 'head-failed' : 'unknown',
       error: decision?.line || 'mq-same-head-failed: unreadable fresh merge-queue admission; inspect timeline before retrying' };
   }
+  };
+  const denied = admit();
+  if (denied) return denied;
+  let refused = false;
+  const send = jump => {
   try {
-    const out = JSON.parse(exec('gh', buildEnqueueArgs({ nodeId, headSha }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '{}');
+    const out = JSON.parse(exec('gh', buildEnqueueArgs({ nodeId, headSha, jump }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1024 * 1024 }) || '{}');
     const errs = out?.errors;
     if (Array.isArray(errs) && errs.length) {
+      refused = true;
       const msg = errs.map((x) => x?.message).join('; ');
       const refusal = errs.find((x) => isRequiredWorkflowsUnsatisfiedError(x?.message));
       const gateExpected = errs.find((x) => isMergeGateExpectedRefusal(x?.message));
@@ -377,11 +400,27 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
     if (queue.inQueue !== true || queue.head !== headSha) return { ok: false, unconfirmed: true, error: `enqueue unconfirmed: ${queue.error || (queue.inQueue === false ? 'isInMergeQueue is false' : 'queue head does not match judged head')}` };
     return { ok: true, entry, ...licenseResult };
   } catch (e) {
+    refused = true;
     const t = String(e?.stderr || e?.message || e).trim();
     if (isRequiredWorkflowsUnsatisfiedError(String(e?.stderr || e?.message || e))) return { ok: false, reason: REQUIRED_WORKFLOWS_UNSATISFIED, error: t };
     if (isMergeGateExpectedRefusal(String(e?.stderr || e?.message || e))) return { ok: false, reason: REQUIRED_WORKFLOWS_UNSATISFIED, gateExpected: true, error: t };
     return { ok: false, error: t };
   }
+  };
+  const result = send(jump === true);
+  if (jump !== true) return result;
+  if (result.ok) return { ...result, jump: { requested: true, applied: true } };
+  if (!refused || result.reason === REQUIRED_WORKFLOWS_UNSATISFIED) return result;
+  const queue = queueState();
+  if (typeof queue.inQueue !== 'boolean') return { ok: false, error: 'jump outcome unknown: merge queue state unreadable' };
+  if (queue.head !== headSha) return { ok: false, held: true, reason: 'head-moved', error: 'jump outcome head does not match judged head — re-judge before retrying' };
+  if (queue.inQueue) return { ok: true, already: true, ...licenseResult, jump: { requested: true, applied: 'unknown' } };
+  const fallbackSurface = readSurface();
+  if (!fallbackSurface.ok) return fallbackSurface;
+  ({ nodeId, licenseResult } = fallbackSurface);
+  const fallbackDenied = admit(true);
+  if (fallbackDenied) return fallbackDenied;
+  return { ...send(false), jump: { requested: true, applied: false, error: String(result.error).split('\n')[0].replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 300) } };
 }
 
 /**

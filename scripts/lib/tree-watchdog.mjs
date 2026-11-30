@@ -28,14 +28,17 @@ const WATCHDOG_SOURCE = `import('node:worker_threads').then(({ workerData, paren
   import(workerData.module).then((m) => m.runTreeWatchdog(workerData, parentPort)));`;
 
 // flag[0]: -1 cancelled, 0 armed, 1 fired (escape sweeps running), 2 swept (the kill is complete).
+// flag[1]: 1 when a ps listing needed for the kill could not be read in full.
 // `ownGroup`, `selfPid` and `killTree` are test seams only; production passes none of them.
 export function fireTreeKill({ pid, kill, flag, afterTree = () => {}, ownGroup = ownProcessGroup, selfPid = process.pid,
   killTree = killProcessTree }) {
   // Cancellation and firing compete on the same word: a stop during worker startup must disarm the ceiling too.
   if (Atomics.compareExchange(flag, 0, 0, 1) !== 0) return;
+  const onUnreadable = () => { if (flag.length > 1) Atomics.store(flag, 1, 1); };
   const pgid = kill.orphansOfOwnGroup ? ownGroup() : null;
+  if (kill.orphansOfOwnGroup && pgid === null) onUnreadable();
   // Orphans of this group only when this process LEADS it (every member is then provably ours).
-  killTree(pid, 'SIGKILL', { orphansOfGroup: pgid === selfPid ? pgid : null, marker: kill.marker ?? null, outputFds: kill.outputFds ?? [], afterTree });
+  killTree(pid, 'SIGKILL', { orphansOfGroup: pgid === selfPid ? pgid : null, marker: kill.marker ?? null, outputFds: kill.outputFds ?? [], afterTree, onUnreadable });
   Atomics.store(flag, 0, 2);
 }
 
@@ -90,11 +93,12 @@ export async function runTreeWatchdog({ pid, deadline, kill, heartbeat, flag }, 
  * stops, so a caller still stuck after the kill no longer keeps its slot. If the worker cannot run, the same ceiling
  * falls back to a main-thread timer, which a blocked main thread defeats — so that downgrade is logged through `warn`.
  * Unref'd while armed; await `stop()` to drain a cancelled worker before exiting the caller.
- * @returns {{ fired: () => boolean, settled: (maxWaitMs?: number) => Promise<void>, stop: () => Promise<void> }}
+ * Read `treeKillUnverified()` after `settled()` so later sweeps and incomplete kills are accounted for.
+ * @returns {{ fired: () => boolean, treeKillUnverified: () => boolean, settled: (maxWaitMs?: number) => Promise<void>, stop: () => Promise<void> }}
  */
 export function startTreeWatchdog({ pid, timeoutMs, kill = {}, heartbeat = null, onFire = () => {},
   warn = (m) => { try { process.stderr.write(m); } catch { /* logging only */ } }, moduleUrl = OWN_SOURCE_URL }) {
-  const flag = new Int32Array(new SharedArrayBuffer(4));
+  const flag = new Int32Array(new SharedArrayBuffer(8));
   const deadline = Date.now() + timeoutMs;
   let fallback = null;
   let stopped = false;
@@ -123,6 +127,7 @@ export function startTreeWatchdog({ pid, timeoutMs, kill = {}, heartbeat = null,
   }
   return {
     fired: () => Atomics.load(flag, 0) >= 1,
+    treeKillUnverified: () => Atomics.load(flag, 0) >= 1 && (Atomics.load(flag, 1) === 1 || Atomics.load(flag, 0) !== 2),
     // After a fire, the kill is complete only once the escape sweeps ran: a caller must await this before it
     // reports the phase done or exits (an exit, or `stop()`, would cut the sweeps short). Bounded by `maxWaitMs`.
     // The wait timer is REF'd on purpose: the child has closed and the worker is unref'd, so without it nothing keeps
@@ -145,4 +150,12 @@ export function startTreeWatchdog({ pid, timeoutMs, kill = {}, heartbeat = null,
       return workerExited;
     },
   };
+}
+
+/** Preserve the timeout verdict and all evidence while reporting incomplete process-list evidence. */
+export function markTreeKillUnverified(infrastructure) {
+  if (infrastructure?.reason !== 'verify-timeout') return infrastructure;
+  const { ceilingMs, phase } = infrastructure;
+  return { ...infrastructure, treeKill: 'unverified',
+    detail: `verification infrastructure failure: tree kill UNVERIFIED after the ${ceilingMs}ms ${phase}-phase ceiling; the process list could not be read in full, so descendants may still be running; no test verdict. Check for leftover processes before retrying.` };
 }

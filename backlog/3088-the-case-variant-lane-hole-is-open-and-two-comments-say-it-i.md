@@ -22,7 +22,7 @@ spelling**:
 
 ```
 realpathSync("/users/…/lane-13")        → /users/…/lane-13     (as typed)
-realpathSync.native("/users/…/lane-13") → /Users/…/lane-13     (as it exists)
+realpathSync.native("/users/…/lane-13") → /Users/user/lane-13     (as it exists)
 ```
 
 On a case-insensitive filesystem those name one directory. The lane-root compare sees two strings, decides
@@ -51,7 +51,7 @@ it is where the rule gets tried before anything binds on it.
 
 `realpathSync.native` where the platform has it, behind a named `REAL_PATH` so the distinction has somewhere
 to be explained once. Verified against this machine's real paths, not a stub: `/users/…/lane-3` against a
-driver in `/Users/…/lane-3` now refuses.
+driver in `/Users/user/lane-3` now refuses.
 
 ## What the comment rule was worth here, measured
 

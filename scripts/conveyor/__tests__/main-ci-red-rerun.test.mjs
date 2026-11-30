@@ -161,6 +161,24 @@ describe('rerun IO and ledger', () => {
       publishPriority: vi.fn(), gates: async () => ({ killed: false }), listAgents: async () => [] };
     try { await runTest(opts); } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+  it('rerunMainRun posts REST rerun-failed-jobs as the worker role, never gh run rerun', () => {
+    const exec = vi.fn(() => '');
+    const priorRole = process.env.WE_GITHUB_APP_ROLE;
+    const priorCanary = process.env.CANARY_KEEP;
+    try {
+      process.env.WE_GITHUB_APP_ROLE = 'observer';
+      process.env.CANARY_KEEP = '1';
+      io.rerunMainRun(2, { exec, repoSlug: 'o/r' });
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(exec).toHaveBeenCalledWith('gh', ['api', '-X', 'POST', 'repos/o/r/actions/runs/2/rerun-failed-jobs'],
+        expect.objectContaining({ env: expect.objectContaining({ WE_GITHUB_APP_ROLE: 'worker', CANARY_KEEP: '1' }) }));
+      expect(process.env.WE_GITHUB_APP_ROLE).toBe('observer');
+      expect(exec.mock.calls.some(([, argv]) => argv[0] === 'run' && argv[1] === 'rerun')).toBe(false);
+    } finally {
+      if (priorRole === undefined) delete process.env.WE_GITHUB_APP_ROLE; else process.env.WE_GITHUB_APP_ROLE = priorRole;
+      if (priorCanary === undefined) delete process.env.CANARY_KEEP; else process.env.CANARY_KEEP = priorCanary;
+    }
+  });
   it('reserves once, issues once, keeps hold, and suppresses dispatch during rerun', async () => fixture(async (opts) => {
     const first = await io.probeAndOwnMainCi(opts);
     expect(first.rerun).toMatchObject({ runId: 2, status: 'issued' });
@@ -210,6 +228,23 @@ describe('rerun IO and ledger', () => {
     expect(JSON.parse(readFileSync(io.ledgerPathIn(opts.dir)))._reruns['2'].error).toBe('offline');
     await io.probeAndOwnMainCi(opts);
     expect(opts.rerun).toHaveBeenCalledTimes(1);
+  }));
+  it('a failed reservation still gets the one inconclusive retry after an external rerun', async () => fixture(async (opts) => {
+    const input = { ...opts, repoSlug: 'o/r', weRoot: opts.dir };
+    opts.rerun.mockRejectedValueOnce(new Error('request refused'));
+    expect((await io.probeAndOwnMainCi(input)).rerun).toMatchObject({ runId: 2, status: 'failed' });
+    const ledger = () => JSON.parse(readFileSync(io.ledgerPathIn(opts.dir)))._reruns['2'];
+    expect(ledger()).toMatchObject({ status: 'failed', rounds: 1 });
+    const external = { ...red, attempt: 2, conclusion: 'skipped' };
+    const next = { ...input, readRuns: () => ({ runs: [{ ...green }, { ...external }] }) };
+    const again = await io.probeAndOwnMainCi(next);
+    expect(again.rerun).toMatchObject({ runId: 2, kind: 'flake', reason: 'inconclusive-rerun', retry: true, status: 'issued' });
+    expect(opts.rerun).toHaveBeenCalledTimes(2);
+    expect(opts.rerun).toHaveBeenNthCalledWith(2, 2);
+    expect(ledger()).toMatchObject({ status: 'issued', rounds: 2 });
+    expect((await io.probeAndOwnMainCi(next)).rerun).toBeUndefined();
+    expect(opts.rerun).toHaveBeenCalledTimes(2);
+    expect(ledger()).toMatchObject({ status: 'issued', rounds: 2 });
   }));
   it('reruns the cancelled tip without marking it as a red rerun', async () => fixture(async (opts) => {
     const first = await io.probeAndOwnMainCi({ ...opts, readRuns: () => ({ runs: [green, red, tip], failing: { flake } }) });
@@ -290,8 +325,6 @@ describe('rerun IO and ledger', () => {
     exec.mockReturnValue('["backlog/a.md"]');
     expect(io.readChangedFiles(green.headSha, red.headSha, { exec, repoSlug: 'o/r' })).toEqual(['backlog/a.md']);
     expect(() => io.readChangedFiles('bad', red.headSha, { exec })).toThrow();
-    io.rerunMainRun(2, { exec, repoSlug: 'o/r' });
-    expect(exec.mock.lastCall[1]).toEqual(['run', 'rerun', '2', '--failed', '--repo', 'o/r']);
   });
   it('refuses deferred reads and requests', () => {
     const exec = () => JSON.stringify({ outcome: 'deferred-low-budget' });

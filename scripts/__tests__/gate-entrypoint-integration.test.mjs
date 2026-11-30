@@ -60,6 +60,15 @@ function headOf(pr) {
   const tip = (pr._commits || [])[(pr._commits || []).length - 1];
   return pr._headRefOid || (tip && tip.oid) || ('0'.repeat(40) + pr.number).slice(-40);
 }
+function commentThread(pr) {
+  const cs = [];
+    // #4140 — parseReviewedSha now only counts a TRUSTED author's marker (author.login: automation or the
+    // operator); a real accept comment always carries one (review-set-label.mjs stamps it under whichever
+    // credential ran the accept), so the fixture must too or this test would stop exercising the real path.
+  if (pr._reviewedSha) cs.push({ body: '<!-- reviewed-sha: ' + pr._reviewedSha + ' -->', author: { login: 'web-everything' } });
+  if (pr._clearedBy) cs.push({ body: '✅ review — \`review:human\` cleared via the sanctioned path\\n\\nCleared by ' + pr._clearedBy + ' via \`review-set-label.mjs --to=clear-human\` (#2895).' });
+  return cs.map((c, i) => ({ ...c, id: 'IC_fixture_' + i, author: c.author || { login: 'chalbert' } }));
+}
 // Fresh merge revalidation reads both paginated REST feeds for the live head.
 const checkPages = completeCheckReadFixture(fx.prs.map(pr => ({ ...pr, headRefOid: headOf(pr) })), a);
 if (checkPages !== undefined) out(checkPages);
@@ -105,8 +114,22 @@ const listedRows = () => fx.prs.map((pr) => {
   return row;
 });
 if (a[0] === 'pr' && a[1] === 'list') out(listedRows());
+if (a[0] === 'api' && a.includes('--paginate') && a.some(v => /issues\\/\\d+\\/comments$/.test(v))) {
+  const endpoint = a.find(v => /issues\\/\\d+\\/comments$/.test(v));
+  const num = endpoint.match(/issues\\/(\\d+)\\/comments$/)[1];
+  const pr = fx.prs.find(p => String(p.number) === num);
+  if (!pr) { process.stderr.write('unknown comment-thread PR\\n'); process.exit(1); }
+  fs.writeSync(1, commentThread(pr).map(c => [c.body.replaceAll('\\n', '\\\\n'), '', c.author.login, c.id, ''].join('\\t')).join('\\n'));
+  process.exit(0);
+}
 if (a[0] === 'api' && a[1] === 'graphql') {
   const query = a.find(v => v.startsWith('query=')) || '';
+  if (query.includes('comments{totalCount}')) {
+    const num = (a.find(v => v.startsWith('n=')) || '').slice(2);
+    const pr = fx.prs.find(p => String(p.number) === num);
+    if (!pr) { process.stderr.write('unknown comment-count PR\\n'); process.exit(1); }
+    out({ data: { repository: { pullRequest: { comments: { totalCount: commentThread(pr).length } } } } });
+  }
   if (query.includes('pullRequests(')) out(openPrPageFixture(listedRows(), query));
   // The drain now reads complete, identity-bound commit pages instead of pr view's capped array.
   // Serve the pass-start history; _headRefOid still models a later push in the fresh pr view read.
@@ -157,12 +180,7 @@ if (a[0] === 'pr' && a[1] === 'view') {
   // caller field can never be first in the body); a fixture missing the heading would silently stop exercising
   // the real prose-clearance path this test is FOR.
   if (fields.includes('headRefOid')) {
-    const cs = [];
-    // #4140 — parseReviewedSha now only counts a TRUSTED author's marker (author.login: automation or the
-    // operator); a real accept comment always carries one (review-set-label.mjs stamps it under whichever
-    // credential ran the accept), so the fixture must too or this test would stop exercising the real path.
-    if (pr._reviewedSha) cs.push({ body: '<!-- reviewed-sha: ' + pr._reviewedSha + ' -->', author: { login: 'web-everything' } });
-    if (pr._clearedBy) cs.push({ body: '✅ review — \`review:human\` cleared via the sanctioned path\\n\\nCleared by ' + pr._clearedBy + ' via \`review-set-label.mjs --to=clear-human\` (#2895).' });
+    const cs = commentThread(pr);
     // xvzc4v4 advisory fix — with no explicit _headRefOid the live head IS the tip commit (as on real GitHub);
     // a fixture sets _headRefOid to something else to model a push landing after the pass-start commits read.
     resp.headRefOid = headOf(pr);

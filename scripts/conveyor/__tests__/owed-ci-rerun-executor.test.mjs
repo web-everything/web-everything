@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { executeOwedCiReruns, probeOriginMain, resolveOwedRerunMax } from '../owed-ci-rerun-executor.mjs';
 import { runReviewTick, buildCliDaemonEffects } from '../../../skills-src/conveyor/review-daemon.mjs';
 vi.mock('../../lib/review-facts.mjs', async original => ({ ...await original(), warmReviewFacts: async () => ({ skipped: 'test' }) }));
@@ -21,7 +24,7 @@ describe('owed rerun executor', () => {
     let active = 0;
     const calls = [];
     const dispatchRetry = async (e, opts) => {
-      expect(opts).toEqual({ repo }); expect(active++).toBe(0);
+      expect(opts).toEqual({ repo, caller: 'review-daemon' }); expect(active++).toBe(0);
       await Promise.resolve(); calls.push(e.pr); active--; return { status: 'requested' };
     };
     const out = await executeOwedCiReruns({ rows: [...rows, { kind: 'review' }], repo, dispatchRetry, checkStaleness: FRESH });
@@ -33,6 +36,16 @@ describe('owed rerun executor', () => {
     const out = await executeOwedCiReruns({ rows, repo, max: 3, dispatchRetry, checkStaleness: FRESH, log: () => { throw Error('log'); } });
     expect(out).toEqual({ requested: [10], refused: [{ pr: 8, reason: 'lost' }, { pr: 9, reason: 'unknown timeout retry result' }], skippedOverCap: 10 });
     await expect(executeOwedCiReruns({ rows: null, log: () => { throw Error('log'); } })).resolves.toEqual({ requested: [], refused: [], skippedOverCap: 0 });
+  });
+  it('passes caller review-daemon and reports retry-credential-refused as a refusal', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'owed-credential-refusal-'));
+    try {
+      const dispatchRetry = vi.fn(async () => ({ status: 'refused', reason: 'retry-credential-refused' }));
+      const out = await executeOwedCiReruns({ rows: rows.slice(0, 1), repo, root, max: 1,
+        dispatchRetry, checkStaleness: FRESH });
+      expect(dispatchRetry).toHaveBeenCalledWith(rows[0].timeoutRetry, { repo, caller: 'review-daemon' });
+      expect(out).toEqual({ requested: [], refused: [{ pr: 20, reason: 'retry-credential-refused' }], skippedOverCap: 0 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
   it('owed-ci-rerun-survives-stale-daemon-clone: a clone N commits behind still requests the rerun via origin/main', async () => {
     const git = vi.fn(args => args[0] === 'fetch' ? { status: 0, stdout: '', stderr: '' }

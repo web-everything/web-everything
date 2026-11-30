@@ -53,12 +53,13 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadMergeDeliveryPolicy, formatMergeDeliverySourcesLine, MERGE_DELIVERY_STRATEGIES } from './merge-delivery-policy.mjs';
-import { mergeActionFor, enqueuePr, planQueueFollowUps, REQUIRED_WORKFLOWS_UNSATISFIED, readPinnedChangedFiles, workflowEditHold } from './merge-queue-enqueue.mjs';
+import { mergeActionFor, enqueuePr, planQueueFollowUps, REQUIRED_WORKFLOWS_UNSATISFIED, readPinnedChangedFiles, workflowEditHold, resolveMainFixJump } from './merge-queue-enqueue.mjs';
 import { getRequiredStatusChecks } from './required-status-checks.mjs';
 import { readSettings } from './settings-files.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { createAdaptiveBatching, readQueueFacts } from './merge-queue-adaptive-batching.mjs';
 import { cancelObsoleteQueueRuns } from './merge-queue-obsolete-runs.mjs';
+import { isImplHalf, isCoupleCarrier } from './couple-cascade.mjs';
 import { cardGroupHold as pureCardGroupHold, readGroupState, resolveCardGroupStatePath } from './card-group.mjs';
 import { existsSync } from 'node:fs';
 
@@ -253,6 +254,8 @@ export function createDrainMergeStrategy({
   };
   const statusProvider = labelProvider ?? createGhProvider({ exec: (args, opts) => exec('gh', args, opts) });
   const say = (line) => { if (!quiet) log.write(`${line}\n`); };
+  const mainFixJump = resolveMainFixJump({ env });
+  say(`  merge-queue: mainFixJump=${mainFixJump.value} (${mainFixJump.source})${mainFixJump.invalid.length ? `; invalid: ${mainFixJump.invalid.join('; ')}` : ''}`);
   /**
    * Read-modify-write of the shared follow-up state file: under the land lock, RE-READ the file (so an enqueue by
    * another drain process that landed since this pass first read it is kept), apply `fn`, write. A refused lock
@@ -680,7 +683,10 @@ export function createDrainMergeStrategy({
         const hold = checkRunAdmission(c, headSha, before) || checkRunDispositionHold(c, headSha, fresh);
         if (hold) return hold;
       }
-      const r = enqueuePr({ repo: slugOf(c.repo), num: c.num, headSha, cwd, exec, sameHeadAdmission,
+      let jump = false;
+      try { jump = mainFixJump.value === 'on' && typeof c.hasManifest === 'boolean' && !isImplHalf(c) && !isCoupleCarrier(c) && isMainFix(c) === true; }
+      catch (e) { say(`  merge-queue: #${c.num} main-fix signal unreadable (${firstLine(e)}) — enqueue without jump`); }
+      const r = enqueuePr({ repo: slugOf(c.repo), num: c.num, headSha, cwd, exec, sameHeadAdmission, jump,
         humanOnlyLicense: () => {
           const setting = resolveApprovalLicensesEnqueue({ env, readFile });
           say(`  human-only approvalLicensesEnqueue=${setting.value} (${setting.source})`);
@@ -689,6 +695,8 @@ export function createDrainMergeStrategy({
             : { licensed: false, reason: `approvalLicensesEnqueue disabled (${setting.source}); operator must re-approve or queue it` };
         },
         ...(preparedAdmission ? { preparedSurface: prepared.preparedSurface } : {}) });
+      if (r.jump?.applied === true) say(`  merge-queue: #${c.num} main-fix jumped to position ${r.entry.position}`);
+      if (r.jump?.applied === false) say(`  merge-queue: #${c.num} main-fix jump refused (${r.jump.error})${r.ok ? ' — enqueued in arrival order' : `; fallback enqueue failed (${firstLine(r.error).replace(/[\x00-\x1f\x7f-\x9f]/g, '')})`}`);
       if (!r.ok) {
         if (r.reason === 'mq-same-head-failed') {
           // Preserve the strategy's historical enumerable result shape; the drain explicitly

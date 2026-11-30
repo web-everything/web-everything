@@ -28,7 +28,7 @@ function execFor({ head = HEAD, diff = PLAIN, calls = [] } = {}) {
   };
 }
 const gate = (labels, options = {}) => decideDrainReviewGate({ labels, escalate: true },
-  { pr: 6021, repo: REPO, local: true, cwd: '/fixture', exec: execFor(), ...options });
+  { pr: 6021, repo: REPO, readComments: () => [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }], local: true, cwd: '/fixture', exec: execFor(), ...options });
 const trusted = (files, extra = {}) => ({ files, filesComplete: true, listedHeadSha: HEAD, ...extra });
 
 describe('decideDrainReviewGate — review label × workflow edit', () => {
@@ -57,7 +57,7 @@ describe('decideDrainReviewGate — review label × workflow edit', () => {
   }
   it('none, with escalation off: a non-workflow diff merges', () => {
     expect(decideDrainReviewGate({ labels: [], escalate: false },
-      { pr: 6021, repo: REPO, local: true, cwd: '/fixture', exec: execFor(), ...trusted(PLAIN) }).action).toBe('merge');
+      { pr: 6021, repo: REPO, readComments: () => [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }], local: true, cwd: '/fixture', exec: execFor(), ...trusted(PLAIN) }).action).toBe('merge');
   });
   it('the setting off lifts the hold for a workflow diff on an accepted PR', () => {
     expect(gate(LABELS.accepted, trusted(WORKFLOW, { workflowEditSetting: 'off' })).action).toBe('merge');
@@ -150,7 +150,7 @@ describe('decideDrainReviewGate — production wiring', () => {
     expect(v.listedHeadSha).toBe(HEAD);
     const calls = [];
     const result = gate(LABELS.accepted, { files: v.listedFiles, filesComplete: v.listedFilesComplete,
-      listedHeadSha: v.listedHeadSha, exec: execFor({ calls }) });
+      listedHeadSha: v.listedHeadSha, readComments: () => [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }], exec: execFor({ calls }) });
     expect(result.action).toBe('merge');
     expect(calls.some(([cmd]) => cmd === 'git')).toBe(false);
   });
@@ -159,7 +159,7 @@ describe('decideDrainReviewGate — production wiring', () => {
     expect(v.listedFilesComplete).toBe(false);
     const calls = [];
     gate(LABELS.accepted, { files: v.listedFiles, filesComplete: v.listedFilesComplete,
-      listedHeadSha: v.listedHeadSha, exec: execFor({ diff: WORKFLOW, calls }) });
+      listedHeadSha: v.listedHeadSha, readComments: () => [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }], exec: execFor({ diff: WORKFLOW, calls }) });
     expect(calls.some(([cmd, args]) => cmd === 'git' && args[0] === 'diff')).toBe(true);
   });
   it('both drain call sites pass the listing evidence through workflowReadOptions', () => {
