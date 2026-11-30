@@ -86,7 +86,26 @@ export function lockLaneLeaseMutation(file, fs = leaseFs, { host = hostname(), i
   }
   return lock;
 }
-export function releaseLaneLeaseMutation(lock, fs = leaseFs) {
+const releaseWaitBuffer = new Int32Array(new SharedArrayBuffer(4));
+const waitForReaper = () => Atomics.wait(releaseWaitBuffer, 0, 0, 10);
+export function releaseLaneLeaseMutation(lock, fs = leaseFs, { wait = waitForReaper } = {}) {
+  // Bound delayed-reaper retries to 200 ms. Cleanup failures must never look like
+  // pre-action contention: a caller might otherwise apply the action on another lane.
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try { releaseMutationGeneration(lock, fs); return; }
+      catch (error) {
+        if (error.code !== 'ELEASEMUTATIONLOCKED' || attempt >= 20) throw error;
+        wait();
+      }
+    }
+  } catch (cause) {
+    throw Object.assign(new Error(`lease mutation lock release failed; action may already be applied; inspect ${lock} after all mutators have stopped: ${cause.message}`, { cause }), {
+      code: 'ELEASEMUTATIONRELEASE',
+    });
+  }
+}
+function releaseMutationGeneration(lock, fs) {
   // Use the reaper's claim too: a delayed reaper may have read the previous generation's
   // owner before this lock was created. Never strip our owner record while it is checking.
   const claim = join(lock, '.reaping');
@@ -103,10 +122,10 @@ export function releaseLaneLeaseMutation(lock, fs = leaseFs) {
   fs.rmdirSync(join(retired, '.reaping'));
   fs.rmdirSync(retired);
 }
-export function withLaneLeaseMutation(file, action) {
-  const lock = lockLaneLeaseMutation(file);
+export function withLaneLeaseMutation(file, action, { fs = leaseFs, wait = waitForReaper } = {}) {
+  const lock = lockLaneLeaseMutation(file, fs);
   try { return action(); }
-  finally { releaseLaneLeaseMutation(lock); }
+  finally { releaseLaneLeaseMutation(lock, fs, { wait }); }
 }
 /** Stage and fsync the renewal, then compare the live marker with the judged snapshot before rename.
  * A replacement/release refuses the swap; after it, confirm the staged inode and live lease contents.

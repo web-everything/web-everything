@@ -2235,7 +2235,8 @@ function tryClaimLane(dir, session, nowMs, ttlMs, { allowReacquire = false } = {
     // A reclaim is a NEW hold by a NEW holder, so it mints a fresh slug — the dead owner's slug must not carry
     // over, or a returning zombie would still assert its way past the guard. The dead owner's declared
     // OCCUPANCY is dropped for the same reason (only `--adopt` re-declares it for the new holder).
-    try { writeLeaseAtomic(file, bodyFor(mintedHolder, adopted), { exclusive: true }); return mintedHolder; } catch { return null; }
+    try { writeLeaseAtomic(file, bodyFor(mintedHolder, adopted), { exclusive: true }); return mintedHolder; }
+    catch (error) { if (error.code === 'ELEASEMUTATIONRELEASE') throw error; return null; }
   }
   return null; // a LIVE lease — auto-pick skips even a matching session, including with --force
 }
@@ -2455,7 +2456,10 @@ function restoreLeaseAfterRefusedClaim(dir, preExisting) {
     if (preExisting && !isLeaseStale(preExisting, Date.now(), ttlMsFromFlags())) writeLeaseAtomic(LEASE_MARKER(dir), JSON.stringify(preExisting, null, 2) + '\n');
     // journal-exempt: drops only the claim THIS refused acquire just wrote — the lane never changed hands.
     else withLaneLeaseMutation(LEASE_MARKER(dir), () => rmSync(LEASE_MARKER(dir), { force: true }));
-  } catch { /* the refusal still stands; a stale lease ages out on its own */ }
+  } catch (error) {
+    if (error.code === 'ELEASEMUTATIONRELEASE') throw error;
+    /* the refusal still stands; a stale lease ages out on its own */
+  }
 }
 
 /**
@@ -3241,7 +3245,8 @@ async function cmdAcquire(repo) {
       // owner-operation: roll back only this acquire's own pinned claim.
       if (takeMarkerIf(dir, moved => sameLease(moved, pinnedClaim), chosen)
         && preClaimLease && !isLeaseStale(preClaimLease, Date.now(), ttlMsFromFlags())) {
-        try { writeLeaseAtomic(LEASE_MARKER(dir), JSON.stringify(preClaimLease, null, 2) + '\n', { exclusive: true }); } catch { /* replacement holder wins */ }
+        try { writeLeaseAtomic(LEASE_MARKER(dir), JSON.stringify(preClaimLease, null, 2) + '\n', { exclusive: true }); }
+        catch (error) { if (error.code === 'ELEASEMUTATIONRELEASE') throw error; /* replacement holder wins */ }
       }
       fail(msgOf(e));
     }
@@ -5305,7 +5310,8 @@ function claimLaneForRemoval(repo, n, evaluatedLease, remoteShasBox) {
   }), null, 2) + '\n';
   try {
     withLaneLeaseMutation(file, () => writeFileSync(file, body, { flag: 'wx' }));
-  } catch {
+  } catch (error) {
+    if (error.code === 'ELEASEMUTATIONRELEASE') throw error;
     return { keep: TRIM_REACQUIRED };
   }
   const getRemoteShas = () => {
@@ -5698,7 +5704,8 @@ function cmdReclaim(repo) {
   if (lease) journalLaneEvent(dir, { action: 'lease-expire', leaseSession: lease.session, reason: 'stale lease claimed by reclaim' });
   try {
     withLaneLeaseMutation(file, () => writeFileSync(file, body, { flag: 'wx' }));
-  } catch {
+  } catch (error) {
+    if (error.code === 'ELEASEMUTATIONRELEASE') throw error;
     fail(`lane-${n}: a lease appeared between the read above and the claim attempt — not reclaimed, safe to retry`);
   }
   // A clean lane can gain staged work after recovery's backup. Diagnose that index
@@ -5823,7 +5830,8 @@ function cmdReclaimSalvage(repo, { n, dir, dryRun, lease, proof }) {
     fail(`lane-${n}: its lease changed between the read above and the claim attempt — not reclaimed, safe to retry`);
   }
   if (lease) journalLaneEvent(dir, { action: 'lease-expire', leaseSession: lease.session, reason: 'stale lease claimed by salvage' });
-  try { withLaneLeaseMutation(file, () => writeFileSync(file, body, { flag: 'wx' })); } catch {
+  try { withLaneLeaseMutation(file, () => writeFileSync(file, body, { flag: 'wx' })); } catch (error) {
+    if (error.code === 'ELEASEMUTATIONRELEASE') throw error;
     fail(`lane-${n}: a lease appeared between the read above and the claim attempt — not reclaimed, safe to retry`);
   }
   // owner-operation: release only this salvage's temporary hold on any later refusal.
@@ -6225,6 +6233,6 @@ if (process.env.LANE_POOL_TRACE_ORIGIN === '1') {
 }
 try { await COMMANDS[cmd](repo); }
 catch (error) {
-  if (error.code !== 'ELEASEMUTATIONLOCKED') throw error;
+  if (error.code !== 'ELEASEMUTATIONLOCKED' && error.code !== 'ELEASEMUTATIONRELEASE') throw error;
   fail(error.message);
 }
