@@ -1631,6 +1631,17 @@ function reviewChecksAllow({ pr, requiredChecks, refuse, withPhase, extra = {} }
 // The shared resolver (card 8062): every round-cap reader goes through we:scripts/lib/round-cap.mjs.
 export { resolveRoundCap };
 
+/** Diagnostic only: the first matching rule names who decides next, never what to dispatch. */
+export function reviewHoldOwner({ labels, carve, heldGates, advisoryRan }) {
+  const gates = heldGates.join(', ');
+  if (carve) return { owner: 'advisory-rules',
+    why: `held gates ${gates} are not CI-healed; this PR carries advisory:changes, so the advisory-fix rules decide the next step (see this PR's next plan line)` };
+  if (labels.includes('review:human')) return { owner: 'human',
+    why: `held gates ${gates} wait on a person's review clear; the review daemon never accepts review:human`
+      + (advisoryRan ? '; its advisory review already ran on this head' : '') };
+  return { owner: 'review', why: `review daemon owns held gates: ${gates}` };
+}
+
 function advisoryHeadState(pr) {
   const headSha = typeof pr?.headRefOid === 'string' ? pr.headRefOid.trim().toLowerCase() : '';
   const trustedComments = Array.isArray(pr?.comments) ? pr.comments.filter(isTrustedMarkerAuthor) : [];
@@ -3289,10 +3300,14 @@ export function planReconcile({
 
     const heldGates = ciRepairOwed ? splitFailingChecks(pr?.statusCheckRollup, requiredChecks).required : [];
     if (reviewHoldRed) {
-      refuse('review-hold-red', { ...withPhase, why: `review daemon owns held gates: ${heldGates.join(', ')}` });
+      const carve = phase === 'needs-human' && withPhase.labels.includes(ADVISORY_LABELS.CHANGES);
+      const s = advisoryHeadState(pr);
+      const advisoryRan = Boolean(s.headSha) && (s.advisoryIsCurrent || s.alreadyReviewed);
+      refuse('review-hold-red', { ...withPhase,
+        ...reviewHoldOwner({ labels: withPhase.labels, carve, heldGates, advisoryRan }) });
       // An admitted advisory owns a repair next. Keep the existing finding/cap/ruling
       // guards below reachable, without healing held gates or dispatching a second review.
-      if (!(phase === 'needs-human' && withPhase.labels.includes(ADVISORY_LABELS.CHANGES))) {
+      if (!carve) {
         humanHandoffAdvisory('review-hold');
         continue;
       }

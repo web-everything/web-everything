@@ -1,0 +1,54 @@
+{
+  "$comment": "Reconstructed from the DAEMON-PING-PONG-7690 prep's recorded evidence, not a new live read. All required checks are represented; privacy-fulltree and review-gate are non-required in this replay.",
+  "observedAt": "2026-11-30T16:20:00Z",
+  "pr": {
+    "number": 7690,
+    "state": "OPEN",
+    "isDraft": false,
+    "headRefName": "lane/7690-review-hold",
+    "baseRefName": "main",
+    "headRefOid": "f7f23a4e4f4f64a391a44249b3776057a3451dab",
+    "rowsComplete": true,
+    "rowsHead": "f7f23a4e4f4f64a391a44249b3776057a3451dab",
+    "commentsComplete": true,
+    "mergeStateStatus": "BLOCKED",
+    "labels": [
+      { "name": "review:human" },
+      { "name": "advisory:accepted" },
+      { "name": "red-team:pending" },
+      { "name": "review-round:1" },
+      { "name": "size:over-cap" }
+    ],
+    "statusCheckRollup": [
+      { "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS" },
+      { "name": "smoke", "status": "COMPLETED", "conclusion": "SUCCESS" },
+      { "name": "daemon-soak", "status": "COMPLETED", "conclusion": "SUCCESS" },
+      { "name": "soak-replay-gate", "status": "COMPLETED", "conclusion": "SUCCESS" },
+      {
+        "name": "merge-gate", "status": "COMPLETED", "conclusion": "FAILURE",
+        "mergeGateReviewHold": { "holds": ["review-acceptance"], "jobId": 141738488954 }
+      },
+      { "name": "privacy-fulltree", "status": "COMPLETED", "conclusion": "FAILURE" },
+      { "name": "review-gate", "status": "COMPLETED", "conclusion": "FAILURE" }
+    ],
+    "comments": [
+      {
+        "author": { "login": "web-everything" },
+        "createdAt": "2026-11-30T15:51:00Z",
+        "body": "**⚠️ THIS IS AN ADVISORY REVIEW, NOT A RECORDED VERDICT.**\n\n**Verdict:** Accept\n\nNo blocking findings.\n\n**Advisory outcome:** `accept`\n\nNet basis: `0000000000000000000000000000000000000000..f7f23a4e4f4f64a391a44249b3776057a3451dab`"
+      }
+    ]
+  },
+  "phase1": {
+    "headRefOid": "6f7615952c42ca42a2c1ac416735d502b18f15bd",
+    "rowsHead": "6f7615952c42ca42a2c1ac416735d502b18f15bd",
+    "labels": [ { "name": "review:human" }, { "name": "advisory:changes" } ],
+    "comments": [
+      {
+        "author": { "login": "web-everything" },
+        "createdAt": "2026-11-30T15:00:00Z",
+        "body": "**⚠️ THIS IS AN ADVISORY REVIEW, NOT A RECORDED VERDICT.**\n\n**Verdict:** Changes requested\n\n**Advisory outcome:** `changes`\n\nAdmitted finding: repair the blocked review finding.\n\nNet basis: `0000000000000000000000000000000000000000..6f7615952c42ca42a2c1ac416735d502b18f15bd`"
+      }
+    ]
+  }
+}

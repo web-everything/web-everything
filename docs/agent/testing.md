@@ -921,7 +921,15 @@ Pass the evidence repository's `cwd` into `proveIdenticalNetPatch` even with a c
 the reader supplies a `cwd` option, and an undefined value can otherwise override the wrapper's directory.
 
 Review-held gates belong to review regardless of advisory settings; unrelated failed checks still need
-repair. Cancelled test/soak shards, including long-running cancellations, use the existing rerun ledger
+repair. This rule only excludes CI healing of those gates. It does not name who acts next. The
+`review-hold-red` refusal names that, first match wins:
+- on a needs-human PR carrying `advisory:changes`, the advisory-fix rules;
+- under `review:human`, a person's review clear, which the review daemon never gives (it adds that its
+  advisory review already ran on this head, when it did);
+- otherwise the review daemon.
+
+The refusal's `owner` field is diagnostic only: no scheduler reads it, and it never changes what is
+dispatched. Cancelled test/soak shards, including long-running cancellations, use the existing rerun ledger
 once per head before heal. Do not let the stale-CI fallback grant a second rerun after that allowance.
 The read-only Actions workflow cannot keep a completed job pending, so its exit-code hold stays intact.
 
