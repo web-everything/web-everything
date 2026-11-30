@@ -3,6 +3,10 @@
 Keep lease decisions in `scripts/lib/lane-lease.mjs` free of Node imports: operation declarations
 reach it through the Git retry helper. Filesystem renewal and mutex helpers belong in
 `scripts/lib/lane-lease-io.mjs`; their import-only test must still reject probes and dispatch.
+Register the import probe's pass-through loader before installing filesystem guards: Node can
+use synchronous filesystem reads to load module source. The loader worker isolates those reads;
+the module graph still evaluates under the guards. Negative controls in both an entry module
+and a dependency must reject reads, command dispatch and exit, even with swallowed exceptions.
 The renewal suite is registered as a full scanner because its structural assertions inspect the
 fixed lane-pool source, and its CLI races must also run when either lease helper changes.
 

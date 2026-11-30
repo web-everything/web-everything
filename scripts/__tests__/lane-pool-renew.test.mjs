@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import * as fs from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isBuiltin } from 'node:module';
 import ts from 'typescript';
 import { renewLeaseMarker, lockLaneLeaseMutation, releaseLaneLeaseMutation, withLaneLeaseMutation } from '../lib/lane-lease-io.mjs';
@@ -82,12 +82,16 @@ it.each(['release', 'trim'])('%s refuses a held mutation lock without a stack tr
   } finally { fs.rmSync(lock, { recursive: true, force: true }); }
 });
 
-it('importing renewLeaseMarker performs no repository probes or command dispatch', () => {
-  const library = new URL('../lib/lane-lease-io.mjs', import.meta.url).href;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+function probeLeaseImport(library) {
+  return spawnSync(process.execPath, ['--input-type=module', '-e', `
     import cp from 'node:child_process';
     import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
+    import { register, syncBuiltinESMExports } from 'node:module';
+    // Newer Node loaders can read module source through fs.readFileSync. Keep source loading
+    // in the loader worker's separate realm, while evaluating the entire graph under our guards.
+    register('data:text/javascript,' + encodeURIComponent(
+      'export async function load(url, context, nextLoad) { return nextLoad(url, context); }'
+    ), import.meta.url);
     const calls = [];
     const blocked = name => () => { calls.push(name); throw new Error('unexpected import probe: ' + name); };
     for (const name of ['execFileSync', 'execSync', 'spawnSync', 'spawn', 'exec', 'execFile', 'fork']) cp[name] = blocked(name);
@@ -99,8 +103,34 @@ it('importing renewLeaseMarker performs no repository probes or command dispatch
     if (typeof imported.renewLeaseMarker !== 'function' || calls.length) throw new Error(JSON.stringify(calls));
     process.stdout.write('import-only');
   `], { cwd: scratch, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4096 });
+}
+
+it('importing renewLeaseMarker performs no repository probes or command dispatch', () => {
+  const library = new URL('../lib/lane-lease-io.mjs', import.meta.url).href;
+  const result = probeLeaseImport(library);
   expect(result.error).toBeUndefined(); expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe('import-only'); expect(result.stderr).toBe('');
+});
+
+it.each(['entry', 'dependency'].flatMap(site => [
+  ['readFileSync', "readFileSync(new URL(import.meta.url), 'utf8')"],
+  ['statSync', 'fs.statSync(new URL(import.meta.url))'],
+  ['spawnSync', "cp.spawnSync(process.execPath, ['--version'])"],
+  ['exit', 'process.exit(0)'],
+].map(([name, effect]) => [site, name, effect])))('import guard detects a swallowed %s %s probe', (site, name, effect) => {
+  const dependency = join(scratch, `import-probe-${site}-${name}.mjs`);
+  // Swallowing the guard's exception must still fail the probe through its recorded calls.
+  const source = `import fs, { readFileSync } from 'node:fs'; import cp from 'node:child_process';
+    try { ${effect}; } catch {}
+    export function renewLeaseMarker() {}`;
+  fs.writeFileSync(dependency, source);
+  const entry = join(scratch, `import-entry-${site}-${name}.mjs`);
+  fs.writeFileSync(entry, site === 'entry' ? source : `export { renewLeaseMarker } from './${basename(dependency)}';`);
+  const result = probeLeaseImport(pathToFileURL(entry).href);
+  expect(result.error).toBeUndefined(); expect(result.signal).toBeNull();
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain(JSON.stringify([name]));
+  expect(result.stdout).toBe('');
 });
 
 const walk = (node, visit) => { visit(node); ts.forEachChild(node, child => walk(child, visit)); };
