@@ -15,6 +15,19 @@ async function fixture(options) { const f = await deadRunFixture(options); fixtu
 const state = f => JSON.parse(fs.readFileSync(f.path, 'utf8'));
 const settles = f => f.records().filter(r => r.action === 'settle-dead-red-team-run');
 
+it('a pending label without a status file keeps the pass complete and unrelated operator records visible', async () => {
+  const f = await fixture();
+  fs.unlinkSync(f.path);
+  const operator = { ...f.row, number: f.key.pr + 1, labels: ['status:needs-you'] };
+  const read = f.options.read;
+  f.options.read = () => ({ ...read(), prs: [f.row, operator] });
+  f.options.settleDeadRun = vi.fn();
+  const out = await runStallSweep(f.options);
+  expect(out.incomplete).toBe(false);
+  expect(out.records).toContainEqual(expect.objectContaining({ pr: operator.number, phase: 'operator', action: 'needs-you' }));
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+});
+
 it('a dead speculative running status on a non-accepted head is settled to finished/not-owed (#7629 shape)', async () => {
   const f = await fixture();
   await runStallSweep(f.options);

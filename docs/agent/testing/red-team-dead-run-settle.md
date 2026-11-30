@@ -6,7 +6,11 @@ process for the PR is live, and the status is at least 15 minutes old. Every oth
 case waits or raises an operator item. This never dispatches or clears a label.
 
 The status snapshot binds exact bytes, SHA-256, identity, payload head and mtime
-from one descriptor. The sweep probes those bytes and repeats the snapshot,
+from one descriptor.
+Reads are bounded to the admitted size plus one byte, never above 4 MiB plus one,
+even if the file grows after its initial descriptor stat. Short reads continue
+within that bound; changed size or metadata still refuses the snapshot.
+The sweep probes those bytes and repeats the snapshot,
 process, PR head, label and witness reads under its audit lock immediately before
 intent. The status writer compares the digest under its own claim. A failed
 publication retains the existing unpublished hold and is reported without retry.
@@ -34,7 +38,10 @@ The classifier's evidence checks and operator-only state lanes also apply before
 settlement; a null classification retains its wait. A terminal status or an unmet
 dead-run condition leaves the normal stall classification visible. An unreadable
 status snapshot at assessment marks the whole pass incomplete and plans no action
-for any PR. Unreadable evidence at execution marks the whole pass incomplete and
+for any PR. A proven missing status file at assessment is no status: a leftover
+pending label falls through to normal classification without blocking other PRs.
+Disappearance after assessment still fails closed at execution.
+Unreadable evidence at execution marks the whole pass incomplete and
 stops later candidates under the same audit lock.
 Owed or unknown heads require
 red-team-dead-run-owed or red-team-dead-run-unknown operator inspection.
@@ -44,3 +51,12 @@ pass rev, then the reservation rev. With no real head they log the refusal and
 leave recovery to the sweep. The sibling pending-label settlement is responsible
 for subsequent label cleanup. Live prototype receipts remain a separate operator
 proof; temporary hermetic replays prove behavior without touching live stores.
+
+Review check: a new read that can set a whole-pass `readFailed`/`incomplete` flag
+must have separate named tests for an absent record and an unreadable record.
+The missing-status sweep test and soak replay must keep an unrelated PR's operator
+record visible; the malformed-status test must still block the whole pass.
+Head precedence tests must use different valid pass and reservation revisions.
+Resource-bound tests must measure descriptor read ranges or consumed bytes during
+growth, and publication-failure tests must exercise the real writer and check the
+unpublished hold again after a subsequent sweep.

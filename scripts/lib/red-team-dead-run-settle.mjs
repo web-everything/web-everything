@@ -1,5 +1,5 @@
 /** Dead speculative run settlement. Contract: docs/agent/testing/red-team-dead-run-settle.md. */
-import { openSync, fstatSync, readFileSync, closeSync } from 'node:fs';
+import { openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { recordRedTeamStatus, redTeamStatusDir } from './drain-red-team-evidence.mjs';
@@ -20,7 +20,15 @@ export function readStatusSnapshot({ repo, pr, head, env }) {
     fd = openSync(join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`), 'r');
     const before = fstatSync(fd);
     if (!before.isFile() || before.size > MAX_BYTES) throw Error('status oversized or not a file; operator must inspect');
-    const bytes = readFileSync(fd), after = fstatSync(fd);
+    // One extra byte detects growth without reading past the admitted size (at most MAX_BYTES + 1).
+    const buffer = Buffer.allocUnsafe(before.size + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const n = readSync(fd, buffer, length, buffer.length - length, length);
+      if (n === 0) break;
+      length += n;
+    }
+    const bytes = buffer.subarray(0, length), after = fstatSync(fd);
     if (bytes.length > MAX_BYTES || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs
       || bytes.length !== after.size) throw Error('status changed during snapshot; operator must inspect');
     const parsed = JSON.parse(bytes.toString('utf8'));
@@ -33,7 +41,10 @@ export function readStatusSnapshot({ repo, pr, head, env }) {
         || parsed.pid != null && (!Number.isSafeInteger(parsed.pid) || parsed.pid <= 0)
         || !['host', 'pidNamespace', 'pidStart', 'startedAt', 'createdAt'].some(k => text(parsed[k])))) throw Error('status owner shape unreadable');
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), parsed, statusAt: after.mtimeMs };
-  } catch (error) { return { unreadable: message(error) }; }
+  } catch (error) {
+    if (fd === undefined && error?.code === 'ENOENT') return null;
+    return { unreadable: message(error) };
+  }
   finally { if (fd !== undefined) closeSync(fd); }
 }
 

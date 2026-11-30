@@ -541,6 +541,11 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
       const key = { repo: row.repo, pr: row.number, head, env };
       let snapshot;
       try { snapshot = await readStatusSnapshot(key); } catch (error) { snapshot = { unreadable: msg(error) }; }
+        // A leftover pending label may have no status at the current head. Keep normal classification.
+        if (snapshot === null) {
+          items.push({ ...c, ...metadata });
+          continue;
+        }
       if (snapshot?.unreadable || !snapshot?.parsed || !/^[0-9a-f]{64}$/.test(snapshot.sha256 ?? '')) {
         readFailed = true;
         base.errors.push(`red-team ${row.repo}#${row.number}: status snapshot unreadable (${msg(snapshot?.unreadable ?? 'missing snapshot or digest')}); operator must inspect`);

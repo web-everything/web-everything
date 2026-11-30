@@ -1,16 +1,17 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readStatusSnapshot, deadRunOwed, planDeadRedTeamRun, settleDeadRedTeamRun } from '../red-team-dead-run-settle.mjs';
-import { readRecoveryWitness } from '../drain-red-team-evidence.mjs';
+import { readRecoveryWitness, recordRedTeamStatus } from '../drain-red-team-evidence.mjs';
 import { deadRunFixture } from '../../conveyor/soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
 vi.mock('node:os', async original => ({ ...await original(), hostname: () => 'fixture-host' }));
 vi.mock('../pid-alive.mjs', async original => ({ ...await original(), pidNamespace: () => 'fixture-ns', pidStartTime: () => 'fixture-start' }));
 beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-30T17:00:00Z')); });
 const roots = [];
-afterEach(() => { vi.restoreAllMocks(); for (const f of roots.splice(0)) f.cleanup(); });
+afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); for (const f of roots.splice(0)) f.cleanup(); });
 async function fixture() { const f = await deadRunFixture(); roots.push(f); return f; }
 const now = Date.parse('2026-11-30T17:00:00Z'), head = 'a'.repeat(40);
 const run = { op: 'review-pr', id: 'review-pr-fixture', input: { repo: 'fixture/project', pr: 7629 }, verdict: { verdict: 'changes' },
@@ -75,8 +76,52 @@ it('readStatusSnapshot binds bytes, digest and same-descriptor mtime', async () 
   expect(s.bytes).toEqual(bytes); expect(s.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
   expect(s.statusAt).toBe(fs.statSync(f.path).mtimeMs); expect(s.parsed).toEqual(f.status);
 });
+it('snapshot missing is no status', async () => {
+  const f = await fixture(); fs.unlinkSync(f.path);
+  expect(readStatusSnapshot(f.key)).toBeNull();
+});
+it('snapshot open permission failure remains unreadable', async () => {
+  const f = await fixture();
+  vi.spyOn(fs, 'openSync').mockImplementation(() => { throw Object.assign(Error('permission denied'), { code: 'EACCES' }); });
+  syncBuiltinESMExports();
+  expect(readStatusSnapshot(f.key)).toEqual({ unreadable: expect.stringContaining('permission denied') });
+});
+it.each(['ENOENT', 'EIO'])('snapshot descriptor read error %s remains unreadable', async code => {
+  const f = await fixture();
+  vi.spyOn(fs, 'readSync').mockImplementation(() => { throw Object.assign(Error('descriptor read failed'), { code }); });
+  const close = vi.spyOn(fs, 'closeSync');
+  syncBuiltinESMExports();
+  expect(readStatusSnapshot(f.key)).toEqual({ unreadable: expect.stringContaining('descriptor read failed') });
+  expect(close).toHaveBeenCalledTimes(1);
+});
+it('snapshot growth never reads beyond MAX_BYTES plus one', async () => {
+  const f = await fixture(), maxBytes = 4 * 1024 * 1024;
+  const initialSize = fs.statSync(f.path).size;
+  const stat = fs.fstatSync, read = fs.readSync;
+  const ranges = [];
+  let grew = false, consumed = 0;
+  vi.spyOn(fs, 'fstatSync').mockImplementation(fd => {
+    const before = stat(fd);
+    if (!grew) { grew = true; fs.appendFileSync(f.path, 'x'.repeat(maxBytes + 1)); }
+    return before;
+  });
+  const reads = vi.spyOn(fs, 'readSync').mockImplementation((fd, buffer, offset, length, position) => {
+    ranges.push({ position, length });
+    const n = read(fd, buffer, offset, consumed === 0 ? Math.min(7, length) : length, position);
+    consumed += n;
+    return n;
+  });
+  const unbounded = vi.spyOn(fs, 'readFileSync');
+  syncBuiltinESMExports();
+  expect(readStatusSnapshot(f.key)).toEqual({ unreadable: expect.any(String) });
+  expect(unbounded).not.toHaveBeenCalled();
+  expect(reads).toHaveBeenCalled();
+  expect(ranges.every(({ position, length }) => position + length <= maxBytes + 1)).toBe(true);
+  expect(consumed).toBeGreaterThan(initialSize);
+  expect(consumed).toBeLessThanOrEqual(maxBytes + 1);
+});
 it.each([
-  ['missing', f => fs.unlinkSync(f.path)], ['malformed', f => fs.writeFileSync(f.path, '{')],
+  ['malformed', f => fs.writeFileSync(f.path, '{')],
   ['identity', f => f.put({ repo: 'other/repo' })], ['vocabulary', f => f.put({ status: 'safe' })],
   ['owner shape', f => f.put({ pid: -1 })], ['payload head missing', f => f.put({ loopPayload: {} })],
   ['payload head different', f => f.put({ loopPayload: { findings: { read: { netBasis: { rev: 'b'.repeat(40) } } } } })],
@@ -102,6 +147,28 @@ it('published:false is reported without retrying', async () => {
   expect(record).toHaveBeenCalledTimes(1);
   expect(record).toHaveBeenCalledWith(expect.objectContaining({ loopPayload: s.parsed.loopPayload, status: 'finished', result: 'not-owed' }),
     { env: f.key.env, expectedSha256: s.sha256 });
+});
+it('failed settlement publication retains the unpublished hold', async () => {
+  const f = await fixture();
+  fs.writeFileSync(`${f.path}.unpublished`, JSON.stringify({ status: 'running', remoteHold: true }));
+  const post = vi.fn(() => { throw Error('fixture check publication unavailable'); });
+  const outcome = settleDeadRedTeamRun({ ...f.key, snapshot: readStatusSnapshot(f.key),
+    record: (input, options) => recordRedTeamStatus(input, {
+      ...options, appWriterProbe: () => ({ ok: true }), postCheckRun: post,
+      postPublicationHold: () => ({ ok: true }), comments: [], log: () => {},
+      gh: () => JSON.stringify({ headRefOid: f.key.head, labels: f.row.labels }),
+    }) });
+  expect(outcome).toEqual({ published: false });
+  expect(post).toHaveBeenCalled();
+  expect(readStatusSnapshot(f.key).parsed).toMatchObject({ status: 'finished', result: 'not-owed' });
+  fs.utimesSync(f.path, now / 1000, now / 1000);
+  const hold = () => JSON.parse(fs.readFileSync(`${f.path}.unpublished`, 'utf8'));
+  expect(hold()).toMatchObject({ remoteHold: true });
+  const { runStallSweep } = await import('../../conveyor/pr-stall-sweep.mjs');
+  f.options.settleDeadRun = vi.fn();
+  await runStallSweep(f.options);
+  expect(f.options.settleDeadRun).not.toHaveBeenCalled();
+  expect(hold()).toMatchObject({ remoteHold: true });
 });
 it('a post-write re-read that is not finished/not-owed throws settle not confirmed', async () => {
   const f = await fixture(), s = readStatusSnapshot(f.key);

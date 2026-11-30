@@ -794,6 +794,12 @@ describe('REDTEAM-RUNNING-NO-PROCESS discard head binding', () => {
   it('reservation head is used when the pass has none', () => {
     expect(discard({ pass: null }).writes[0]?.loopPayload?.findings?.read?.netBasis?.rev).toBe(REV);
   });
+  it('pass head takes precedence over a different reservation head', () => {
+    const passHead = 'c'.repeat(40), reservationHead = 'd'.repeat(40);
+    const r = discard({ pass: { ...PASS, rev: passHead }, reserved: { rev: reservationHead } });
+    expect(r.writes).toHaveLength(1);
+    expect(r.writes[0].loopPayload.findings.read.netBasis.rev).toBe(passHead);
+  });
   it('a malformed pass head falls back to the reservation head', () => {
     expect(discard({ pass: { ...PASS, rev: 'undefined' } }).writes[0]?.loopPayload?.findings?.read?.netBasis?.rev).toBe(REV);
   });
