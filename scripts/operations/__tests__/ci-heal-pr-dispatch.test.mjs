@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 
 import { NO_PROMPT_COMMAND_RULES } from '../../lib/no-prompt-command-rules.mjs';
 import { DISPATCH_EFFECT } from '../dispatch-lane.mjs';
@@ -1209,6 +1209,183 @@ describe('xng7q1p retry reservation and restart soak', () => {
     expect(effects.request(e, e.jobs[0])).toEqual({ status: 'confirmed' });
     expect(calls[0]).toContain('repos/web-everything/web-everything/actions/jobs/20/rerun');
     expect(timeoutGithubEffects({ exec: () => '' }).request(e, e.jobs[0])).toEqual({ status: 'ambiguous' });
+  });
+});
+
+describe('credential-refusal:', () => {
+  const message = 'gh: Resource not accessible by integration (HTTP 403)';
+  const at = Date.parse('2026-11-30T00:43:08Z');
+  const evidence = () => ({ eligible: true, repo: 'fixture/credential-replay', pr: 7685,
+    head: 'ac0b2d2d'.padEnd(40, '0'), signature: 'main-pending-hold',
+    variant: 'stale-ci-rerun', infraCancelled: true, cap: 1,
+    jobs: [{ run: 46327470982, job: 141549475234, attempt: 1 }] });
+  let dir;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'credential-refusal-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  const statePath = e => join(dir, `${timeoutKey(e)}.json`);
+  const state = e => JSON.parse(readFileSync(statePath(e), 'utf8'));
+  const store = (e, requests) => writeFileSync(statePath(e), JSON.stringify({ version: 1, evidence: e, requests }));
+  const budget = e => readTimeoutBudget({ ...e, dir });
+  function fixture(e, { stderr = message, attempt = e.jobs[0].attempt, job = e.jobs[0].job } = {}) {
+    const target = e.jobs[0];
+    const exec = vi.fn((command, args, opts) => {
+      expect(command).toBe('gh');
+      expect(opts).toMatchObject({ encoding: 'utf8', timeout: 30_000 });
+      const endpoint = args.at(-1);
+      const prefix = `repos/${e.repo}`;
+      if (args.includes('POST')) {
+        expect(endpoint).toBe(`${prefix}/actions/runs/${target.run}/rerun-failed-jobs`);
+        if (stderr !== null) throw Object.assign(new Error('GitHub refused'), { stderr });
+        return 'HTTP/2.0 201 Created\n\n';
+      }
+      if (endpoint === `${prefix}/pulls/${e.pr}`) return JSON.stringify({ state: 'open', head: { sha: e.head } });
+      if (endpoint === `${prefix}/actions/jobs/${target.job}`) return JSON.stringify({ id: job, run_id: target.run,
+        run_attempt: attempt, status: 'completed', conclusion: 'failure' });
+      if (endpoint === `${prefix}/actions/runs/${target.run}`) return JSON.stringify({ id: target.run,
+        head_sha: e.head, run_attempt: attempt, repository: { full_name: e.repo } });
+      throw new Error(`unexpected fake GitHub call: ${JSON.stringify(args)}`);
+    });
+    const opts = { repo: e.repo, dir, root: dir, now: () => at, effects: timeoutGithubEffects({ exec }) };
+    return { exec, opts };
+  }
+  const review = (e, opts) => dispatchTimeoutRetry(e, { ...opts, caller: 'review-daemon' });
+  const plan = e => planReconcile({ repo: e.repo, now: at, staleCiRerun: 'once-per-head', requiredChecks: ['merge-gate'],
+    prs: [{ number: e.pr, state: 'OPEN', headRefOid: e.head, headRefName: 'lane/credential-fixture', labels: [], comments: [],
+      statusCheckRollup: [{ name: 'merge-gate', status: 'COMPLETED', conclusion: 'FAILURE' }],
+      mainGreenNow: { red: false, sha: 'b'.repeat(40) }, owedCiRerunRetry: e, timeoutRetryBudget: budget(e) }] });
+
+  it('#7685 replay releases the review refusal and leaves one worker retry', async () => {
+    const e = evidence();
+    const result = await review(e, fixture(e).opts);
+    expect(budget(e).rejected).toBe(0);
+    expect(budget(e)).toMatchObject({ confirmed: 0, pending: false });
+    expect(result).toMatchObject({ status: 'refused', reason: 'retry-credential-refused' });
+    expect(state(e).requests).toEqual([expect.objectContaining({ status: 'rejected', released: true,
+      credentialRefused: true, outcome: message })]);
+    expect(await dispatchTimeoutRetry(e, fixture(e, { stderr: null }).opts)).toMatchObject({ status: 'requested' });
+    expect(budget(e)).toEqual({ confirmed: 1, rejected: 0, pending: false });
+  });
+  it('review daemon never re-sends or observes a latched target and does not skip ahead', async () => {
+    const e = evidence(); const { exec, opts } = fixture(e);
+    await review(e, opts);
+    const before = state(e).requests;
+    exec.mockClear();
+    expect(await review({ ...e, jobs: [...e.jobs, { ...e.jobs[0], job: 9 }] }, opts))
+      .toMatchObject({ reason: 'retry-credential-refused-here' });
+    expect(exec).not.toHaveBeenCalled();
+    expect(state(e).requests).toEqual(before);
+  });
+  it.each([undefined, 'fix-daemon', 'review-daemon-typo'])('ci-heal 403 keeps today\'s meaning (caller=%s)', async caller => {
+    const e = evidence(); const { opts } = fixture(e);
+    await review(e, opts);
+    expect(await dispatchTimeoutRetry(e, { ...opts, caller })).toMatchObject({ reason: 'retry-api-rejected' });
+    expect(budget(e).rejected).toBe(1);
+    const request = state(e).requests.at(-1);
+    expect(request).toMatchObject({ status: 'rejected', outcome: message });
+    expect(request).not.toHaveProperty('released');
+    expect(request).not.toHaveProperty('credentialRefused');
+  });
+  it.each([undefined, 'review-daemon'])('other 4xx unchanged (caller=%s)', async caller => {
+    const e = evidence();
+    for (const stderr of ['gh: Forbidden (HTTP 403)', 'gh: Not Found (HTTP 404)', 'gh: Unprocessable Entity (HTTP 422)',
+      'gh: Resource not accessible by integration (HTTP 404)']) {
+      store(e, []);
+      expect(await dispatchTimeoutRetry(e, { ...fixture(e, { stderr }).opts, caller }))
+        .toMatchObject({ reason: 'retry-api-rejected' });
+      expect(budget(e)).toEqual({ confirmed: 0, rejected: 1, pending: false });
+      expect(state(e).requests[0]).not.toHaveProperty('credentialRefused');
+    }
+  });
+  it('transport error unchanged: an unknown outcome holds the reservation', async () => {
+    const e = evidence();
+    expect(await review(e, fixture(e, { stderr: 'request timed out' }).opts))
+      .toMatchObject({ reason: 'retry-outcome-pending' });
+    expect(state(e).requests[0]).toMatchObject({ status: 'pending' });
+    expect(budget(e)).toMatchObject({ confirmed: 0, rejected: 0, pending: true });
+  });
+  it.each(['attempt', 'job', 'run'])('latch is per target: a new %s remains eligible', async key => {
+    const e = evidence();
+    await review(e, fixture(e).opts);
+    const next = { ...e, jobs: [{ ...e.jobs[0], [key]: e.jobs[0][key] + 1 }] };
+    const { exec, opts } = fixture(next);
+    expect(await review(next, opts)).toMatchObject({ reason: 'retry-credential-refused' });
+    expect(exec.mock.calls.filter(([, args]) => args.includes('POST'))).toHaveLength(1);
+    expect(state(e).requests).toHaveLength(2);
+  });
+  it('pending from the fix daemon is only observed by the review daemon', async () => {
+    const e = evidence(); const { exec, opts } = fixture(e, { stderr: 'connection reset' });
+    await dispatchTimeoutRetry(e, opts);
+    exec.mockClear();
+    expect(await review(e, opts)).toMatchObject({ reason: 'retry-outcome-pending' });
+    expect(exec).toHaveBeenCalledTimes(3);
+    expect(exec.mock.calls.some(([, args]) => args.includes('POST'))).toBe(false);
+    expect(state(e).requests).toHaveLength(1);
+  });
+  it.each(['confirmed', 'expired'])('confirmation race: a concurrent %s request is never released or latched', async status => {
+    const e = evidence(); const { opts } = fixture(e);
+    let release; let entered;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    const pending = review(e, { ...opts, effects: { ...opts.effects, request: async (...args) => {
+      entered(); await gate; return opts.effects.request(...args);
+    } } });
+    try {
+      await started;
+      const observer = fixture(e, { attempt: status === 'confirmed' ? 2 : 1 });
+      expect(await review(e, { ...observer.opts, now: () => at + (status === 'expired' ? 40 * 60_000 : 1) }))
+        .toMatchObject({ reason: status === 'confirmed' ? 'retry-reconciled-wait-for-evidence' : 'retry-expired-replan' });
+    } finally { release(); await pending; }
+    expect(state(e).requests[0]).toMatchObject({ status, outcome: message });
+    expect(state(e).requests[0]).not.toHaveProperty('released');
+    expect(state(e).requests[0]).not.toHaveProperty('credentialRefused');
+    expect(budget(e)).toMatchObject({ confirmed: 1, rejected: 0, pending: false });
+  });
+  it('legacy records still spend budget without latching or rewriting history', async () => {
+    const e = evidence();
+    const legacy = { id: 0, target: e.jobs[0], status: 'rejected', outcome: message };
+    store(e, [legacy]);
+    expect(budget(e).rejected).toBe(1);
+    const { exec, opts } = fixture(e);
+    expect(await review(e, opts)).toMatchObject({ reason: 'retry-credential-refused' });
+    expect(exec).toHaveBeenCalledTimes(4);
+    expect(state(e).requests[0]).toEqual(legacy);
+    expect(budget(e).rejected).toBe(1);
+  });
+  it('precedence after a credential refusal: exhausted beats pending and the latch', async () => {
+    const e = evidence(); const { exec, opts } = fixture(e);
+    await review(e, opts);
+    const requests = state(e).requests;
+    requests.push({ id: 1, target: e.jobs[0], status: 'confirmed' },
+      { id: 2, target: e.jobs[0], status: 'pending', reservedAt: new Date(at).toISOString() });
+    store(e, requests); exec.mockClear();
+    expect(await review(e, opts)).toMatchObject({ reason: 'timeout-retries-exhausted' });
+    expect(exec).not.toHaveBeenCalled();
+  });
+  it('precedence after a credential refusal: a pending request beats the latch', async () => {
+    const e = evidence(); const { exec, opts } = fixture(e);
+    await review(e, opts);
+    const requests = state(e).requests;
+    requests.push({ id: 1, target: e.jobs[0], status: 'pending', reservedAt: new Date(at).toISOString() });
+    store(e, requests); exec.mockClear();
+    expect(await review(e, opts)).toMatchObject({ reason: 'retry-outcome-pending' });
+    expect(exec).toHaveBeenCalledTimes(3);
+    expect(state(e).requests).toHaveLength(2);
+  });
+  it('target selection precedes the latch when the refused target is already confirmed', async () => {
+    const e = evidence(); const { exec, opts } = fixture(e);
+    await review(e, opts);
+    const requests = state(e).requests;
+    requests.push({ id: 1, target: e.jobs[0], status: 'confirmed' });
+    store(e, requests); exec.mockClear();
+    expect(await review({ ...e, cap: 2 }, opts)).toMatchObject({ reason: 'waiting-for-new-attempt' });
+    expect(exec).not.toHaveBeenCalled();
+  });
+  it('classification mutation: the old mapping spends the planner cap and prevents worker dispatch', async () => {
+    const e = evidence(); const { opts } = fixture(e);
+    expect(plan(e).dispatch).toContainEqual(expect.objectContaining({ variant: 'stale-ci-rerun' }));
+    await review(e, { ...opts, effects: { ...opts.effects, request: () => ({ status: 'rejected', reason: message }) } });
+    expect(budget(e).rejected).toBe(1);
+    expect(plan(e).dispatch.some(row => row.kind === 'ci-timeout-rerun')).toBe(false);
   });
 });
 
