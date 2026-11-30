@@ -8,7 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireSmokeSlot, behindMainPriority } from '../daemon-smoke-slots.mjs';
+import { acquireSmokeSlot, behindMainPriority, entrySmokePriority } from '../daemon-smoke-slots.mjs';
+import * as policy from '../policy-cascade.mjs';
 import { rebuildClone } from '../daemon-rebuild/rebuild.mjs';
 import * as forceAdopt from '../daemon-force-adopt.mjs';
 import * as cloneLocks from '../daemon-clone-lock.mjs';
@@ -46,6 +47,85 @@ async function wake() {
   // Drain the async acquisition continuations without a real timer.
   await new Promise(resolve => setImmediate(resolve));
 }
+
+describe('entry smoke priority', () => {
+  beforeEach(() => {
+    settings.value = { smokeMaxConcurrent: 4, smokeQueueMaxWaitMs: 900000,
+      smokePriorityEntries: ['review-daemon.mjs', 'merge-ai-prs.mjs'] };
+    // Resolve the actual wait policy with fixture layers, without reading host preferences.
+    vi.spyOn(policy, 'cascadePolicy').mockImplementation((_key, tool, options) =>
+      policy.resolveCascade({ ...options, tool, platform: {}, operatorOverride: {} }));
+  });
+
+  it('entry priority: review-daemon and merge-ai-prs entries queue first', () => {
+    for (const entries of [
+      ['/c/skills-src/conveyor/review-daemon.mjs'], ['/c/scripts/merge-ai-prs.mjs'],
+      ['x/pass-daemon.mjs', 'y/review-daemon.mjs'], [42, '/c/scripts/review-daemon.mjs'],
+    ]) expect(entrySmokePriority({ entries, env: {}, log })).toBe(true);
+    settings.value.smokePriorityEntries = ['/configured/scripts/review-daemon.mjs'];
+    expect(entrySmokePriority({ entries: ['review-daemon.mjs'], env: {}, log })).toBe(true);
+  });
+
+  it('entry priority: routine daemons stay routine', () => {
+    for (const entry of ['pass-daemon.mjs', 'build-dispatch-daemon.mjs',
+      'reconcile-fix-dispatch-daemon.mjs', 'drain-daemon.mjs', 'control-daemon.mjs']) {
+      expect(entrySmokePriority({ entries: [entry], env: {}, log })).toBe(false);
+    }
+  });
+
+  it('entry priority fails to routine on bad input', () => {
+    for (const entries of [undefined, [], 'review-daemon.mjs', {}, [42, null],
+      ['xreview-daemon.mjs'], ['review-daemon.mjs.bak'], ['review-daemon.js']]) {
+      expect(entrySmokePriority({ entries, env: {}, log })).toBe(false);
+    }
+    expect(entrySmokePriority()).toBe(false);
+    for (const value of [undefined, [], 'review-daemon.mjs', {}, [''], [' '], [3], ['review-daemon.mjs', 3]]) {
+      settings.value.smokePriorityEntries = value;
+      expect(entrySmokePriority({ entries: ['review-daemon.mjs'], env: {}, log })).toBe(false);
+    }
+    const read = fs.readFileSync.getMockImplementation();
+    for (const failure of ['unparseable', 'unreadable']) {
+      fs.readFileSync.mockImplementation((path, ...args) => {
+        if (!String(path).endsWith('/daemon-rebuild-settings.json')) return read(path, ...args);
+        if (failure === 'unreadable') throw new Error('fixture settings read denied');
+        return '{';
+      });
+      expect(entrySmokePriority({ entries: ['review-daemon.mjs'], env: {}, log })).toBe(false);
+      expect(log.error).toHaveBeenLastCalledWith(expect.stringContaining('settings-read-or-parse-failed'));
+    }
+  });
+
+  it('entry priority needs a queue wait above the overtake age', () => {
+    const entries = ['review-daemon.mjs'];
+    for (const [wait, expected] of [[600000, false], [600001, true]]) {
+      settings.value.smokeQueueMaxWaitMs = wait;
+      expect(entrySmokePriority({ entries, env: {}, log })).toBe(expected);
+    }
+    settings.value.smokeQueueMaxWaitMs = 900000;
+    expect(entrySmokePriority({ entries, env: { WE_DAEMON_SMOKE_QUEUE_MAX_WAIT_MS: '600000' }, log })).toBe(false);
+    expect(entrySmokePriority({ entries, env: { WE_DAEMON_REBUILD_LEASE_STALE_MS: '720000' }, log })).toBe(false);
+  });
+
+  it('a later review waiter takes the next free slot ahead of an earlier routine waiter', async () => {
+    const holders = [];
+    for (const pid of [11, 12, 13, 14]) holders.push(await acquire(pid));
+    const routine = acquire(15);
+    await wake();
+    const review = acquire(16, { priority: entrySmokePriority({ entries: ['review-daemon.mjs'], env: {}, log }) });
+    await wake();
+    const queued = state();
+    expect(queued.holders.map(e => e.pid)).toEqual([11, 12, 13, 14]);
+    expect(queued.waiters.map(e => e.pid)).toEqual([16, 15]);
+    expect(queued.waiters.find(e => e.pid === 15).ticket).toBeLessThan(queued.waiters.find(e => e.pid === 16).ticket);
+    await holders[0].release(); await wake();
+    const next = await review;
+    expect(state().holders.map(e => e.pid)).toEqual([12, 13, 14, 16]);
+    expect(state().waiters.map(e => e.pid)).toEqual([15]);
+    await next.release(); await wake();
+    await (await routine).release();
+    for (const holder of holders.slice(1)) await holder.release();
+  });
+});
 
 describe('daemon smoke slots', () => {
   it.each([[4, false], [5, true], [6, true]])('behind priority threshold edge: %s commits → %s', (behind, expected) => {

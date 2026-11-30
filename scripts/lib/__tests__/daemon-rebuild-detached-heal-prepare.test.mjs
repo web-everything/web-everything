@@ -36,7 +36,7 @@ vi.mock('../daemon-rebuild/recovery.mjs', async original => {
   return { ...real, resolveRecovery: args => real.resolveRecovery({ ...args, tool: {} }) };
 });
 vi.mock('../daemon-rebuild/audited-tip.mjs', () => ({ makeAuditedTipGate: () => () => false }));
-vi.mock('../daemon-smoke-slots.mjs', () => ({ acquireSmokeSlot: vi.fn(), behindMainPriority: () => 0 }));
+vi.mock('../daemon-smoke-slots.mjs', () => ({ acquireSmokeSlot: vi.fn(), behindMainPriority: () => 0, entrySmokePriority: () => false }));
 // Preparation imports the feed even with stale-overlay detection explicitly disabled.
 vi.mock('../../operations/needs-you-feed.mjs', () => ({}));
 

@@ -1,11 +1,11 @@
 /**
  * Purpose: cap host-wide daemon rebuild live smokes with persistent FIFO tickets.
  * Queue expiry fails closed: give up this attempt so the next rebuild job can retry within the cap.
- * Exports: acquireSmokeSlot → {acquired, release()}, behindMainPriority → boolean.
+ * Exports: acquireSmokeSlot → {acquired, release()}, behindMainPriority → boolean, entrySmokePriority → boolean.
  */
 import fs, { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,25 @@ function queueWaitCeiling(staleMs) {
   return Math.max(MIN_QUEUE_WAIT_MS, ceiling);
 }
 const SETTINGS = join(dirname(fileURLToPath(import.meta.url)), 'daemon-rebuild-settings.json');
+
+/** Configured daemon identities may overtake young routine waiters; unknown inputs retain routine order. */
+export function entrySmokePriority({ entries, env = {}, log = {} } = {}) {
+  const routine = reason => {
+    log.error?.(`daemon-live-smoke: smokePriorityEntries=off (reason=${reason}; routine order; inspect daemon-rebuild-settings.json before retrying)`);
+    return false;
+  };
+  if (!Array.isArray(entries) || entries.length === 0) return routine('invalid-or-empty-entries');
+  let listed;
+  try { listed = JSON.parse(fs.readFileSync(SETTINGS, 'utf8'))?.smokePriorityEntries; }
+  catch { return routine('settings-read-or-parse-failed'); }
+  if (!Array.isArray(listed) || !listed.every(item => typeof item === 'string' && item.trim() !== '')) {
+    return routine('invalid-smoke-priority-entries');
+  }
+  log.error?.(`daemon-live-smoke: smokePriorityEntries=${JSON.stringify(listed)} (tool)`);
+  if (smokeQueueMaxWaitMs(env, log) <= PRIORITY_OVERTAKE_AGE_MS) return routine('queue-wait-at-or-below-overtake-age');
+  const names = new Set(listed.map(item => basename(item)));
+  return entries.some(entry => typeof entry === 'string' && names.has(basename(entry)));
+}
 
 function setting(env, log, key, envKey, fallback, ceiling = Infinity) {
   let tool;

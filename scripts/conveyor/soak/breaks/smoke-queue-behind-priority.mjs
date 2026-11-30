@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export default {
@@ -37,14 +37,14 @@ export default {
 
 export async function scenario({ sourceRoot, ageMs = 0, behind = 5, forceRequest = null } = {}) {
   const root = sourceRoot ?? resolve(fileURLToPath(import.meta.url), '../../../../..');
-  const { acquireSmokeSlot, behindMainPriority } = await import(pathToFileURL(join(root, 'scripts/lib/daemon-smoke-slots.mjs')).href);
+  const { acquireSmokeSlot, behindMainPriority, entrySmokePriority } = await import(pathToFileURL(join(root, 'scripts/lib/daemon-smoke-slots.mjs')).href);
   const source = readFileSync(join(root, 'scripts/lib/daemon-rebuild/rebuild.mjs'), 'utf8');
   const start = source.indexOf('const forced = readForceAdopt(root, stEnv, now);');
   const end = source.indexOf('const waitSmokeSlotMs =', start);
   if (start < 0 || end < 0) throw new Error('missing rebuild queue wiring');
   // Execute the production probe through its real acquisition call; only surrounding IO is stubbed.
   const rebuildQueue = new Function('io', `return (async () => {
-    const {root, stEnv, now, sleep, log, run, acquireSmokeSlot, behindMainPriority, forceRequest} = io;
+    const {root, stEnv, now, sleep, log, run, acquireSmokeSlot, behindMainPriority, entrySmokePriority, entries, basename, forceRequest} = io;
     const prevHead = 'a'.repeat(40), plan = {mainSha: 'b'.repeat(40)};
     const readForceAdopt = () => forceRequest, lease = {token: 'test'}, finalLockOpts = {};
     const readRebuildState = () => ({}), writeRebuildState = () => {};
@@ -71,7 +71,7 @@ export async function scenario({ sourceRoot, ageMs = 0, behind = 5, forceRequest
       reached();
       return pause;
     } };
-    const result = (rebuild ? rebuildQueue({ ...options, root, stEnv: common.env, behindMainPriority, forceRequest,
+    const result = (rebuild ? rebuildQueue({ ...options, root, stEnv: common.env, behindMainPriority, entrySmokePriority, entries: [], basename, forceRequest,
       run: args => ({ status: 0, stdout: args.join(' ') === `rev-list --count ${'a'.repeat(40)}..${'b'.repeat(40)}` ? String(behind) : '' }),
       acquireSmokeSlot: opts => acquireSmokeSlot({ ...options, ...opts }),
     }) : acquireSmokeSlot(options)).then(slot => ({ slot }), error => ({ error }));

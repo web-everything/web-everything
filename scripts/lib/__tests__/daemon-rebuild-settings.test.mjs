@@ -6,8 +6,13 @@ import { describe, it, expect } from 'vitest';
 
 import { loadRebuildAsJobSettings } from '../daemon-rebuild/rebuild-job.mjs';
 import { resolveSelfSyncRebuildAsJob } from '../daemon-self-sync.mjs';
+import shippedSettings from '../daemon-rebuild-settings.json' with { type: 'json' };
 
 describe('shipped detached rebuild settings', () => {
+  it('ships review and merge as smoke priority entries', () => {
+    expect(shippedSettings.smokePriorityEntries).toEqual(['review-daemon.mjs', 'merge-ai-prs.mjs']);
+  });
+
   it('lists the health-watch pass daemon', () => {
     expect(loadRebuildAsJobSettings().entries).toContain('pass-daemon.mjs');
   });

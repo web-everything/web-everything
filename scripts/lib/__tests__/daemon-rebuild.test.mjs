@@ -35,6 +35,8 @@ import { readOverlayConflictWakes, markOverlayConflictWake } from '../overlay-co
 import { writeRebuildState } from '../daemon-rebuild/state.mjs';
 import { rebuildCommitEnv } from '../daemon-rebuild/shared.mjs';
 import { lastGoodForClone, heartbeatOwnerAlive } from '../daemon-last-good.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
 
 // Pre-dates daemonRebuild.skipUnrelated: these tests assert a smoke runs for non-code moves, so pin the knob off.
 process.env.WE_DAEMON_REBUILD_SKIP_UNRELATED = '0';
@@ -550,6 +552,69 @@ beforeEach(() => {
 afterEach(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
   tempDirs.length = 0;
+});
+
+it('Phase 2 passes entry priority to the smoke slot', async () => {
+  const [slots, locks, state, leases, force, adoptions, policy, recovery] = await Promise.all([
+    import('../daemon-smoke-slots.mjs'), import('../daemon-clone-lock.mjs'),
+    import('../daemon-rebuild/state.mjs'), import('../daemon-rebuild/lease.mjs'),
+    import('../daemon-force-adopt.mjs'), import('../overlay-adoption.mjs'),
+    import('../policy-cascade.mjs'), import('../daemon-rebuild/recovery.mjs'),
+  ]);
+  const root = mktemp('we-entry-priority-');
+  const clock = Date.parse('2026-11-29T20:00:00Z');
+  const log = { error: vi.fn() };
+  let configured = ['review-daemon.mjs', 'merge-ai-prs.mjs'];
+  let forced = null;
+  try {
+    vi.spyOn(Date, 'now').mockReturnValue(clock);
+    vi.spyOn(os, 'hostname').mockReturnValue('fixture-host');
+    vi.spyOn(fs, 'readFileSync').mockImplementation(path => {
+      if (String(path).endsWith('/daemon-rebuild-settings.json')) return JSON.stringify({
+        smokeQueueMaxWaitMs: 900000, smokePriorityEntries: configured,
+      });
+      throw new Error(`unexpected fixture read: ${path}`);
+    });
+    vi.spyOn(policy, 'cascadePolicy').mockImplementation((_key, tool, options) =>
+      policy.resolveCascade({ ...options, tool, platform: {}, operatorOverride: {} }));
+    vi.spyOn(recovery, 'resolveRecovery').mockReturnValue({ overlayOverdueMs: 900000 });
+    vi.spyOn(state, 'readReadyCandidate').mockReturnValue(null);
+    vi.spyOn(state, 'readRebuildState').mockImplementation(() => ({}));
+    vi.spyOn(state, 'writeRebuildState').mockImplementation(() => {});
+    vi.spyOn(leases, 'readRebuildStarvation').mockReturnValue(0);
+    vi.spyOn(locks, 'withWriteLock').mockResolvedValue({ ok: true, value: {
+      plan: { mainSha: 'b'.repeat(40), finalSha: 'c'.repeat(40) },
+      prevHead: 'a'.repeat(40), lease: { token: 'fixture-lease' }, alerts: [],
+    } });
+    vi.spyOn(force, 'readForceAdopt').mockImplementation(() => forced);
+    vi.spyOn(adoptions, 'checkPendingAdoptions').mockResolvedValue(undefined);
+    const release = vi.fn(async () => {});
+    const slot = vi.spyOn(slots, 'acquireSmokeSlot').mockResolvedValue({ acquired: false, release });
+    for (const [entry, mode, expected] of [
+      ['review-daemon.mjs', 'entry', true], ['pass-daemon.mjs', 'entry', false],
+      ['pass-daemon.mjs', 'force', true], ['pass-daemon.mjs', 'behind', true],
+    ]) {
+      configured = mode === 'entry' ? ['review-daemon.mjs', 'merge-ai-prs.mjs'] : [];
+      forced = mode === 'force' ? { sha: 'd'.repeat(40), ruling: 'R1', quote: 'fixture operator' } : null;
+      const env = { WE_DAEMON_STATE_DIR: root, WE_DAEMON_SMOKE_STATE_DIR: root,
+        WE_DAEMON_CLONE_LOCK_ROOT: root, WE_DAEMON_SMOKE_BEHIND_PRIORITY_THRESHOLD: mode === 'behind' ? '5' : '0' };
+      const run = vi.fn(args => {
+        expect(args).toEqual(['rev-list', '--count', `${'a'.repeat(40)}..${'b'.repeat(40)}`]);
+        return { status: 0, stdout: '5' };
+      });
+      const result = await rebuildClone({ root, entries: [join(root, 'scripts', entry)], env, log, run,
+        now: () => clock, sleep: async () => { throw new Error('unexpected wait'); },
+        asJob: false, readyOnly: true, versions: null, emitEvent: vi.fn(),
+        spawnerOwners: () => [], readerStartTimeOf: () => null,
+        prState: () => { throw new Error('unexpected GitHub call'); } });
+      expect(result.reason).toBe('smoke-queue-timeout');
+      expect(slot).toHaveBeenLastCalledWith(expect.objectContaining({ priority: expected }));
+      expect(run).toHaveBeenCalledTimes(mode === 'behind' ? 1 : 0);
+      expect(log.error).toHaveBeenCalledWith(`daemon-live-smoke: entryPriority=${mode === 'entry' && expected} (entries=${entry})`);
+    }
+    expect(slot).toHaveBeenCalledTimes(4);
+    expect(release).toHaveBeenCalledTimes(4);
+  } finally { vi.restoreAllMocks(); }
 });
 
 describe('BUILD-LEASE-SMOKE-AWARE-SLICE1 writer', () => {
