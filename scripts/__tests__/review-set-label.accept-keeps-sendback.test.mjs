@@ -1,7 +1,11 @@
+import { usePolicyFixture } from '../conveyor/soak/policy-fixture.mjs';
+// @repo-scanning-test scope=files
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
+import { scanRoot, scopedScanFiles } from '../lib/repo-scan-tests.mjs';
 import { decideSetLabel, runReviewLabelCli, buildVerdictComment, REVIEW_LABEL_TARGETS } from '../review-set-label.mjs';
 import { gateOutcomesForHead, sendBackStepOutcome, gateRoundGrants, GATE_OUTCOMES, redTeamGateMarker, liveResultGateState, redTeamBreaksAgree, readRedTeamDisposition } from '../lib/red-team-gate.mjs';
 import { buildVerdictCarriedMarker } from '../lib/review-verdict-carried-marker.mjs';
@@ -21,7 +25,8 @@ const record = (outcome = GATE_OUTCOMES.SENT_BACK, rev = HEAD, login = 'web-ever
 const sentBack = (comments, head = HEAD) => sendBackStepOutcome(gateOutcomesForHead(comments, PR, head)) === GATE_OUTCOMES.SENT_BACK;
 const apply = (labels, decision) => [...new Set([...labels.filter(l => !decision.removeLabels.includes(l)), decision.addLabel])];
 
-function accept({ labels = ['review:changes'], comments = withResult([record()]), head = HEAD, readComments, freshComments = comments, freshHead = head, freshThrows = false, postCommentState = {}, readGrantScope = () => null } = {}) {
+function accept({ labels = ['review:changes'], comments = withResult([record()]), head = HEAD, readComments, freshComments = comments, freshHead = head, freshThrows = false, postCommentState = {}, readGrantScope = () => null,
+  refusalResult = o => ({ ok: false, ...o }), referralOptions } = {}) {
   let liveLabels = [...labels];
   const posted = [];
   const output = [];
@@ -46,7 +51,7 @@ function accept({ labels = ['review:changes'], comments = withResult([record()])
   try { runReviewLabelCli({
     argv: [String(PR), '--repo=o/n', '--to=accepted'], defaultActor: 'test', usage: 'test', provider,
     buildComment: o => buildVerdictComment(o), successResult: o => ({ ok: true, ...o }),
-    refusalResult: o => ({ ok: false, ...o }), emit: line => output.push(JSON.parse(line)),
+    refusalResult, referralOptions, emit: line => output.push(JSON.parse(line)),
     appendLedgerVerdict, signalFix, readGrantScope,
     fileApprovalPrevention: vi.fn(), findFiledApprovalPrevention: () => null,
   }); } catch (error) { if (error !== stopped) throw error; } finally { exit.mockRestore(); }
@@ -81,6 +86,63 @@ function operatorReleaseThread({ count = 1, releaseLine, summary = 'confirmed br
 function withResult(comments) {
   return [operatorReleaseThread()[0], ...comments];
 }
+
+describe('C4 CLI refusal shapes (LABEL-SWAP-STRANDS-OTHER-KILLER)', () => {
+  it('pins the production refusalResult shape that supplies the pre-write evidence', () => {
+    const root = scanRoot(resolve(dirname(fileURLToPath(import.meta.url)), '../..'));
+    const entryPoints = readdirSync(join(root, 'scripts'))
+      .filter(file => file === 'review-set-label.mjs').map(file => `scripts/${file}`);
+    expect(entryPoints).toEqual(['scripts/review-set-label.mjs']);
+    for (const file of scopedScanFiles(entryPoints)) {
+      expect(readFileSync(join(root, file), 'utf8')).toContain(
+        'refusalResult: ({ decision }) => ({ error: decision.reason, refused: true');
+    }
+  });
+
+  describe('isolated CLI writes', () => {
+    const policy = usePolicyFixture(Date.parse('2026-11-30T17:00:00Z'));
+    const refusalResult = ({ decision }) => ({ error: decision.reason, refused: true,
+      ...(decision.retryable ? { retryable: true } : {}) });
+    const reason = () => decideSetLabel({ to: 'accepted', currentLabels: ['review:changes'], sentBackSameHead: true }).reason;
+    function cli(options) {
+      vi.stubEnv('WE_SHARED_RUNS_DIR', join(policy.root, 'runs'));
+      vi.stubEnv('OPERATION_RUNS_DIR', join(policy.root, 'runs'));
+      try {
+        return accept({ ...options, refusalResult, referralOptions: { env: {}, readRuns: () => [],
+          readNetDiff: () => { throw new Error('unexpected diff read'); }, cardReadable: () => false } });
+      } finally { vi.unstubAllEnvs(); }
+    }
+
+    it.each(['initial', 'fresh', 'unreadable initial', 'unreadable fresh'])(
+      '%s refusal emits boolean refused with zero CLI writes', stage => {
+        const comments = withResult([record()]);
+        let reads = 0;
+        const result = cli(stage === 'initial' ? { comments }
+          : stage === 'fresh' ? { comments: [], freshComments: comments }
+            : { comments: [], readGrantScope: () => {
+              if (stage === 'unreadable initial' || ++reads > 1) throw new Error('send-back evidence unavailable');
+              return null;
+            } });
+        expect(result.exitCode).toBe(1);
+        expect(result.result).toEqual({ error: reason(), refused: true });
+        expect(result.posted).toEqual([]);
+        expect(result.setLabels).not.toHaveBeenCalled();
+        expect(result.appendLedgerVerdict).not.toHaveBeenCalled();
+        expect(result.labels).toEqual(['review:changes']);
+      });
+
+    it('the applySwap refusal after postComment emits the same reason without refused', () => {
+      const result = cli({ comments: [], postCommentState: { comments: withResult([record()]) } });
+      expect(result.exitCode).toBe(1);
+      expect(result.result).toEqual({ error: reason() });
+      expect(result.result).not.toHaveProperty('refused');
+      expect(result.posted).toHaveLength(1);
+      expect(result.appendLedgerVerdict).toHaveBeenCalledTimes(1);
+      expect(result.setLabels).not.toHaveBeenCalled();
+      expect(result.labels).toEqual(['review:changes']);
+    });
+  });
+});
 
 describe('accept refuses a red-team send-back without writes', () => {
   describe.each([
