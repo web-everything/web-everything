@@ -227,6 +227,13 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
       deps.stderr(`Cannot resolve commits. ${USAGE}`);
       return 2;
     }
+    // Check the caller's full range before delta reuse can substitute a smaller one.
+    const empty = await deps.isDiffEmpty(base, head);
+    if (empty !== false) {
+      if (empty !== true) throw new Error('requested diff unreadable');
+      deps.stderr(`empty-diff: ${base}...${head}: nothing to audit; re-prep or rebuild the change before retrying.\n`);
+      return 3;
+    }
     const settings = resolveEfficiencySettings();
     const pending = await debounce(deps, flags, head, settings.minutes);
     if (pending?.superseded) return 4;

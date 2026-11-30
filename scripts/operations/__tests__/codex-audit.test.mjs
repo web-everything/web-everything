@@ -94,6 +94,27 @@ describe('empty requested audit diff', () => {
     });
     return { deps, spawnSync, fs, output, errors, records };
   }
+  it('refuses an empty caller full range before delta reuse, model launch, or record persistence', async () => {
+    // requested() enables delta reuse and supplies a passing ancestor with a small delta.
+    // Keep the real diff adapter: the empty result must come from the caller's full range.
+    const f = requested({ empty: true });
+    const isDiffEmpty = vi.spyOn(f.deps, 'isDiffEmpty');
+    const runCodex = vi.spyOn(f.deps, 'runCodex');
+    const appendRecord = vi.spyOn(f.deps, 'appendRecord');
+
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(isDiffEmpty).toHaveBeenCalledOnce();
+    expect(isDiffEmpty).toHaveBeenCalledWith(BASE, HEAD);
+    expect(f.spawnSync).toHaveBeenCalledWith('git', ['diff', '--quiet', '--no-ext-diff', '--no-textconv',
+      '--ignore-submodules=none', `${BASE}...${HEAD}`, '--'], expect.objectContaining({ cwd, timeout: 30_000 }));
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.deps.isAncestor).not.toHaveBeenCalled();
+    expect(f.deps.diffFiles).not.toHaveBeenCalled();
+    expect(runCodex).not.toHaveBeenCalled();
+    expect(appendRecord).not.toHaveBeenCalled();
+    expect(f.records).toEqual([]);
+    expect(f.errors.join('')).toContain('empty-diff');
+  });
   it.each([false, true])('refuses empty-diff before the model or delta reuse and appends no record (json=%s)', async json => {
     const f = requested({ empty: true });
     expect(await main([...ARGS, '--now', ...(json ? ['--json'] : [])], f.deps)).toBe(3);

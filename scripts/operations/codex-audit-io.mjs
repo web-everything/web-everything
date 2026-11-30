@@ -82,6 +82,16 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
     },
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     nowMs: () => Date.now(),
+    isDiffEmpty(base, head) {
+      const result = spawnSync('git', ['diff', '--quiet', '--no-ext-diff', '--no-textconv',
+        '--ignore-submodules=none', `${base}...${head}`, '--'],
+      { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });
+      if (result.error || result.signal || (result.status !== 0 && result.status !== 1)
+        || String(result.stdout ?? '').trim() || String(result.stderr ?? '').trim()) {
+        throw new Error('requested diff unreadable');
+      }
+      return result.status === 0;
+    },
     readRecords: () => fs.readFileSync(recordPath(), 'utf8').split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)),
     isAncestor(basis, head) {
       if (basis === head) return false;
