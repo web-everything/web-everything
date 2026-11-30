@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { classifySubmit, describeSubmit } from '../open-pr.mjs';
 import { blocker, formatBlockers } from '../../lib/open-pr-preflight.mjs';
 import { checkCanonicalAuditForOpen } from '../canonical-audit-gate.mjs';
@@ -131,6 +132,49 @@ describe('empty net diff admission', () => {
     expect(describeSubmit(submitted)).toMatchObject({ failed: true });
     expect(detail).toContain('the branch has no change against main (for example, a fix pass reverted the whole change); re-prep or rebuild, do not re-audit');
     expect(detail).not.toContain('codex-audit');
+  });
+  it('refuses a real criss-cross head by name and lists every merge base without an audit loop', () => {
+    const at = '2026-11-18T00:00:00Z';
+    const env = { PATH: process.env.PATH, HOME: root, XDG_CONFIG_HOME: root, TMPDIR: root,
+      WE_PLATFORM_PREFERENCES_FILE: prefs, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no-global-config'),
+      GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+      GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
+      GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at };
+    const git = (args, input = '') => execFileSync('git', args, { cwd: root, env, input, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024 }).trim();
+    git(['init', '-q', '--initial-branch=main']);
+    const tree = git(['mktree']);
+    const commit = (message, parents = [], t = tree) => git(['commit-tree', t, ...parents.flatMap(p => ['-p', p])], message);
+    const start = commit('start'), left = commit('left', [start]), right = commit('right', [start]);
+    const mainHead = commit('main merge', [left, right]);
+    const blob = git(['hash-object', '-w', '--stdin'], 'changed\n');
+    const changedTree = git(['mktree'], `100644 blob ${blob}\tsample.txt\n`);
+    const head = commit('branch merge', [right, left], changedTree);
+    git(['update-ref', 'refs/remotes/origin/main', mainHead]);
+    expect(git(['merge-base', '--all', 'origin/main', head]).split('\n').sort()).toEqual([left, right].sort());
+    writeFileSync(join(root, 'audit.jsonl'), JSON.stringify({ ...green, head }));
+    const fingerprint = vi.fn(() => fp), ancestor = vi.fn(() => true), fetchMain = vi.fn();
+    const exec = vi.fn((command, args, options) => {
+      expect(command).toBe('git');
+      expect(args.slice(0, 2)).toEqual(['-C', root]);
+      expect(options).toMatchObject({ timeout: 30_000, maxBuffer: expect.any(Number) });
+      return execFileSync(command, args, { ...options, env });
+    });
+    const result = checkCanonicalAuditForOpen({ repo: root, ref: 'lane/fixture-criss-cross', sha: head, env,
+      exec, fetchMain, ancestor, liveFingerprint: fingerprint, warn: () => {},
+      readFile: path => readFileSync(path === WRITER_SETTINGS ? join(root, 'writer.json') : path, 'utf8') });
+    expect(result).toMatchObject({ ok: false, reason: 'ambiguous-merge-base', record: null, sha: head });
+    for (const sha of [head, left, right]) expect(result.message).toContain(sha);
+    expect(result.message).not.toContain('codex-audit');
+    expect(fetchMain).toHaveBeenCalledOnce();
+    expect(fingerprint).not.toHaveBeenCalled();
+    expect(ancestor).not.toHaveBeenCalled();
+    expect(exec.mock.calls.some(([, args]) => args.includes('diff'))).toBe(false);
+    const detail = formatBlockers([blocker('canonical-audit', result.reason, result.message, head)]);
+    expect(detail).toContain('the branch has several merge bases with main; rebase or rebuild it on origin/main, do not re-audit');
+    expect(detail).not.toContain('codex-audit');
+    const submitted = classifySubmit({ status: 3, stdout: JSON.stringify({ reason: result.reason, detail }) });
+    expect(submitted).toMatchObject({ outcome: 'refused', reason: 'ambiguous-merge-base' });
+    expect(describeSubmit(submitted)).toMatchObject({ failed: true });
   });
 });
 

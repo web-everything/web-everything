@@ -1,7 +1,7 @@
 /** @file Hermetic standalone audit contract and real-adapter boundary tests. */
 import { createHash } from 'node:crypto';
 import * as realFs from 'node:fs';
-import { spawnSync as realSpawnSync } from 'node:child_process';
+import { execFileSync, spawnSync as realSpawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, URL as NodeURL } from 'node:url';
@@ -155,6 +155,77 @@ describe('empty requested audit diff', () => {
     expect(f.records).toHaveLength(1);
     expect(f.records[0]).toMatchObject({ base: BASE, head: HEAD, verdict: 'NOT WEAKENED' });
     expect(f.output.join('')).toBe('NOT WEAKENED\n');
+  });
+  it.each([undefined, null, 'yes'])('refuses a non-boolean diff result %j before delta reuse, the model, or persistence', async empty => {
+    const f = requested();
+    f.deps.isDiffEmpty = vi.fn(() => empty);
+    const runCodex = vi.spyOn(f.deps, 'runCodex');
+    const appendRecord = vi.spyOn(f.deps, 'appendRecord');
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('requested diff unreadable');
+    expect(f.output).toEqual([]);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.deps.isAncestor).not.toHaveBeenCalled();
+    expect(f.deps.diffFiles).not.toHaveBeenCalled();
+    expect(runCodex).not.toHaveBeenCalled();
+    expect(appendRecord).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+    expect(f.records).toEqual([]);
+  });
+  it('refuses a missing diff dependency instead of assuming a changed range', async () => {
+    const f = requested();
+    delete f.deps.isDiffEmpty;
+    const runCodex = vi.spyOn(f.deps, 'runCodex');
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('isDiffEmpty');
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(runCodex).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+  it('refuses a real criss-cross requested range by name and lists its head and every merge base', async () => {
+    const env = { PATH: process.env.PATH, HOME: root, XDG_CONFIG_HOME: root, TMPDIR: root,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no-global-config'),
+      GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+      GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
+      GIT_AUTHOR_DATE: AT, GIT_COMMITTER_DATE: AT };
+    const git = (args, input = '') => execFileSync('git', args, { cwd, env, input, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024 }).trim();
+    git(['init', '-q', '--initial-branch=main']);
+    const tree = git(['mktree']);
+    const commit = (message, parents = [], t = tree) => git(['commit-tree', t, ...parents.flatMap(p => ['-p', p])], message);
+    const start = commit('start'), left = commit('left', [start]), right = commit('right', [start]);
+    const mainHead = commit('main merge', [left, right]);
+    const blob = git(['hash-object', '-w', '--stdin'], 'changed\n');
+    const changedTree = git(['mktree'], `100644 blob ${blob}\tsample.txt\n`);
+    const head = commit('branch merge', [right, left], changedTree);
+    git(['update-ref', 'refs/remotes/origin/main', mainHead]);
+    expect(git(['merge-base', '--all', 'origin/main', head]).split('\n').sort()).toEqual([left, right].sort());
+    const f = requested();
+    const deps = createAuditDeps({ cwd, home: root, scratchRoot: root, fs: f.fs,
+      spawnSync: (command, args, options) => {
+        expect(command).toBe('git');
+        expect(options).toMatchObject({ cwd, timeout: 30_000, maxBuffer: expect.any(Number) });
+        return realSpawnSync(command, args, { ...options, env });
+      } });
+    f.deps.isDiffEmpty = deps.isDiffEmpty;
+    f.deps.resolveSha = deps.resolveSha;
+    const runCodex = vi.spyOn(f.deps, 'runCodex');
+    expect(await main(['--base=origin/main', `--head=${head}`, '--now'], f.deps)).toBe(3);
+    const message = f.errors.join('');
+    expect(message).toContain('ambiguous-merge-base');
+    for (const sha of [head, left, right]) expect(message).toContain(sha);
+    expect(message).toContain('rebase or rebuild it on origin/main, do not re-audit');
+    expect(message).not.toMatch(/run .*codex-audit/);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(runCodex).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+  it('keeps unrelated quiet-diff stderr unreadable', async () => {
+    const f = requested({ failure: { status: 1, stdout: '', stderr: 'warning: unrelated probe problem' } });
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('requested diff unreadable');
+    expect(f.errors.join('')).not.toContain('ambiguous-merge-base');
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
   });
 });
 
