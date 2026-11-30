@@ -124,6 +124,17 @@ an agent to clear its own diff or turn an advisory verdict into a human instruct
 
 ### Present the verdict and record the decision
 
+**Record never races the job kill.** A review job's record step never begins a pinned `accepted` label swap,
+and never keeps waiting for CI inside it, within the job's deadline reserve (one third of the actual loop
+timeout, capped at 15 minutes; 15 minutes before the default 45-minute kill). It records the swap `failed`
+with nothing written, and the next dispatch resumes the parked run under the CI-held retry budget.
+`WE_REVIEW_LOOP_DEADLINE_AT` carries the job deadline and `WE_REVIEW_LOOP_TIMEOUT_MS` its actual timeout;
+callers without a valid timeout retain the fixed 15-minute reserve. `EFFECT_DEADLINE_DEFERRED`
+marks the hold. Both `ciHeldRecordRetryMax` (standard 3) and `RESUME_MAX_ATTEMPTS` bound retries before the
+existing human path takes over. A single slow GitHub read can still outlast the reserve (R825).
+
+An accept that the label home refuses before any CLI write, because a same-head red-team send-back stands or its evidence is unreadable, is recorded `failed`, never UNKNOWN; the sink trusts only the CLI's structured refusal (boolean `refused: true`, the exact reason, `to` accepted), never the text, because the same text can follow a posted comment.
+
 The operation reads the PR, judges the diff, reduces to a verdict, and then **suspends** for the decision.
 On `review:human` it also attempts the automatic advisory note described below; a VM write halt needs the
 recovery above before continuing. Present its `verdict` (the findings and the reduced verdict), its `findings.read` (the escalation

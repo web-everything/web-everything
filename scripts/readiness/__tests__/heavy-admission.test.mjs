@@ -6,10 +6,10 @@
  *   discipline of proving the atomic fs layer for real, not just its pure decision logic).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, readFileSync, existsSync, readdirSync, renameSync } from 'node:fs';
 import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   classifyCommandKind, DEFAULT_FAST_MAX_FILES,
@@ -36,7 +36,7 @@ import {
   isValidRunWaitMs, MAX_RUN_WAIT_MS, RUN_WAIT_PROGRESS_MS, RUN_WAIT_HOST_POLL_MS,
 } from '../heavy-admission.mjs';
 import { utcDayKey } from '../../operations/telemetry-summary-io.mjs';
-import { readLockEntry } from '../file-locks.mjs';
+import { acquireLockDir, makeLockEntry, readLockEntry } from '../file-locks.mjs';
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';
 
 // In-process fixtures use a no-op; subprocess fixtures inherit the explicit off switch.
@@ -320,6 +320,44 @@ describe('tryAcquireSlot / releaseOwnedSlot / heldSlots — cap independent slot
   it('slotPath is stable and distinct per index', () => {
     expect(slotPath(0)).toBe('slot-0');
     expect(slotPath(1)).not.toBe(slotPath(0));
+  });
+});
+
+describe('admission reclaim remains within the granted pool', () => {
+  it.each(['heavy', 'remote', 'gh'])('tryAcquireSlot reclaim under parent-denied rename: %s', pool => {
+    const root = join(lockRoot, '.admission', pool);
+    const owner = join(lockRoot, 'lane', 'new');
+    // Matching injected PIDs skip host liveness IO; the expired lease decides reclamation.
+    expect(acquireLockDir(root, slotPath(0), makeLockEntry('old', slotPath(0), iso(T0), 71))).toBe(true);
+    const now = T0 + (ADMISSION_LEASE_MINUTES + 1) * 60_000;
+    const rename = vi.fn((source, destination) => {
+      if (dirname(destination) !== join(root, '.gone')) throw Object.assign(new Error('parent denied'), { code: 'EPERM' });
+      renameSync(source, destination);
+    });
+    expect(tryAcquireSlot({ lockRoot: root, cap: 1, owner, nowMs: now, nowIso: iso(now), pid: 71, fsDeps: { rename } }))
+      .toMatchObject({ ok: true, slot: 0 });
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(readLockEntry(root, slotPath(0)).owner).toBe(owner);
+    expect(readdirSync(join(lockRoot, '.admission'))).toEqual([pool]);
+    expect(readdirSync(join(root, '.gone'))).toEqual([]);
+  });
+
+  it('tryAcquireSlot forces tombDir over caller fsDeps', () => {
+    const root = join(lockRoot, 'heavy');
+    const callerTombDir = join(lockRoot, 'caller-tombs');
+    expect(acquireLockDir(root, slotPath(0), makeLockEntry('old', slotPath(0), iso(T0), 71))).toBe(true);
+    const now = T0 + (ADMISSION_LEASE_MINUTES + 1) * 60_000;
+    const rename = vi.fn((source, destination) => {
+      expect(dirname(destination)).toBe(join(root, '.gone'));
+      renameSync(source, destination);
+    });
+    expect(tryAcquireSlot({ lockRoot: root, cap: 1, owner: 'new', nowMs: now, nowIso: iso(now), pid: 71,
+      fsDeps: { tombDir: callerTombDir, rename } })).toMatchObject({ ok: true });
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(existsSync(callerTombDir)).toBe(false);
+    expect(readdirSync(lockRoot)).toEqual(['heavy']);
+    expect(readdirSync(join(root, '.gone'))).toEqual([]);
+    expect(readLockEntry(root, slotPath(0)).owner).toBe('new');
   });
 });
 
@@ -2120,7 +2158,8 @@ describe('shared-pool capacity — naming the host pool explicitly, or a checkou
       expect(initial.settings.priority).toEqual({ mode: 'off', repairPatterns: [] });
       expect(loadAdmissionPolicy({ env, home })).toBe(initial);
       vi.setSystemTime(Date.now() + 11_000);
-      writeFileSync(prefs, '{"heavyAdmission": {"cap"');
+      // built so the Forge bundle key scan's brace window closes (see bundle-scan-tracked-sources-clean)
+      writeFileSync(prefs, '{' + '"heavyAdmission": {"cap"');
       const torn = loadAdmissionPolicy({ env, home });
       expect(torn.settings.cap).toBe(3);
       expect(torn.settings.priority).toEqual(initial.settings.priority);

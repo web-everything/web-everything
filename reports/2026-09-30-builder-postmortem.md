@@ -48,17 +48,17 @@ Explicit self-review/converge/jury rounds and tool sleeps: **zero in all eleven 
 
 Aliases below are used as `T<alias>:Lx–Ly`. Each match is against the first user message at line 3; source hashes and every tool interval are in the evidence snapshot.
 
-- **T4295-blocked**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-17/94306334-691b-40b5-96f1-47296eec46bf.jsonl`.
-- **T4295**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-23/3d9f6c3d-ea3b-4127-9814-19f38ba6717e.jsonl`.
-- **T4331**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-8/d5dacdc3-6ba4-47fc-87ea-0e62fb33a734.jsonl`.
-- **T4335**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-20/06557676-acca-42b8-b19a-bc276002587d.jsonl`.
-- **T4336**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-20/b333b6fe-0fd0-4263-8a6e-e9200ec22b65.jsonl`.
-- **T4338**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-16/c8acf82f-957b-41ca-a32d-c63db8b11503.jsonl`.
-- **T4341**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-plateau-app-lane-1/d32442a1-4fdc-4f5b-a868-7bbec11f2370.jsonl`.
-- **T4341-redundant**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-plateau-app-lane-2/f68b16e7-df8a-47bb-b4f9-11b528a3dbf7.jsonl`.
-- **T4457**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-17/d49a167a-ce37-4695-bb90-d276414bb929.jsonl`.
-- **T4480**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-16/24b009a3-1563-431e-83b7-fd46761b8536.jsonl`.
-- **T4544**: `~/.claude/projects/-Users-nicolasgilbert-workspace--lanes-web-everything-lane-8/9a95b08b-6660-43c3-a8f6-9ee515696789.jsonl`.
+- **T4295-blocked**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-17/94306334-691b-40b5-96f1-47296eec46bf.jsonl`.
+- **T4295**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-23/3d9f6c3d-ea3b-4127-9814-19f38ba6717e.jsonl`.
+- **T4331**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-8/d5dacdc3-6ba4-47fc-87ea-0e62fb33a734.jsonl`.
+- **T4335**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-20/06557676-acca-42b8-b19a-bc276002587d.jsonl`.
+- **T4336**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-20/b333b6fe-0fd0-4263-8a6e-e9200ec22b65.jsonl`.
+- **T4338**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-16/c8acf82f-957b-41ca-a32d-c63db8b11503.jsonl`.
+- **T4341**: `~/.claude/projects/-Users-user-workspace--lanes-plateau-app-lane-1/d32442a1-4fdc-4f5b-a868-7bbec11f2370.jsonl`.
+- **T4341-redundant**: `~/.claude/projects/-Users-user-workspace--lanes-plateau-app-lane-2/f68b16e7-df8a-47bb-b4f9-11b528a3dbf7.jsonl`.
+- **T4457**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-17/d49a167a-ce37-4695-bb90-d276414bb929.jsonl`.
+- **T4480**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-16/24b009a3-1563-431e-83b7-fd46761b8536.jsonl`.
+- **T4544**: `~/.claude/projects/-Users-user-workspace--lanes-web-everything-lane-8/9a95b08b-6660-43c3-a8f6-9ee515696789.jsonl`.
 
 Verify files above live under `~/workspace/.operations/coordination/build-dispatch-runs/`; use `stepTimings[0]` for start/end/duration and `verdict.checks[0]` for the tested SHA. Matching used checkout, session time, and nearest preceding worker, including plateau-app's implementation lane rather than WE's coordination lane. The later lane-23 verify at 11:19 was excluded: lane reuse is not evidence that it belongs to #4295. #4295-blocked and #4341-redundant ran no wrapper gate in the recovered records.
 

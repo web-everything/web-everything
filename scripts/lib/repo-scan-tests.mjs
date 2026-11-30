@@ -45,6 +45,20 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/__tests__/review-set-label.accept-keeps-sendback.test.mjs',
+    scope: 'files',
+    why: 'pins the production pre-write refusal shape; runtime fixtures distinguish it from a post-comment refusal',
+    matches: (f) => f === 'scripts/review-set-label.mjs',
+    inputs: ['scripts/__tests__/review-set-label.accept-keeps-sendback.test.mjs', 'scripts/lib/repo-scan-tests.mjs'],
+  },
+  {
+    test: 'scripts/__tests__/lane-pool-renew.test.mjs',
+    scope: 'full',
+    why: 'fixed-source mutex assertions inspect lane-pool marker mutations; real CLI renewal and recovery races exercise the shared implementation',
+    matches: (f) => f === 'scripts/lane-pool.mjs',
+    inputs: ['scripts/__tests__/lane-pool-renew.test.mjs', 'scripts/lib/lane-lease.mjs', 'scripts/lib/lane-lease-io.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
     scope: 'full',
     why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',
@@ -196,6 +210,8 @@ export const REPO_SCAN_TESTS = Object.freeze([
  * @type {Readonly<Record<string, string>>}
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
+  'scripts/readiness/__tests__/heavy-admission-sandbox-preflight.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only mkdtemp sandbox-preflight fixtures to assert tombstone cleanup and preservation; imports heavy-admission.mjs, so vitest related selects it when admission changes',
+  'scripts/readiness/__tests__/heavy-admission.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only temporary admission lock fixtures to assert reclaim stays inside the granted pool; imports heavy-admission.mjs and file-locks.mjs, so vitest related selects it when either implementation changes',
   'scripts/__tests__/lane-pool-acquire-branch-missing.test.mjs': 'fixed-source integration test: extracts only liveRemoteBranchProbe from the named lane-pool.mjs file; directory reads and git operations use private temporary repositories, never a repo-wide rule scan; CI runs it and verify selects it when the test itself changes',
   'scripts/conveyor/__tests__/stand-down.test.mjs': 'fixed-source contract test: reads the named fix-agent brief and stand-down module, never enumerates the repo; shell execution uses temporary fixture roots; CI runs it on every PR and verify runs it when the test itself changes',
   'scripts/operations/__tests__/direct-exec-tripwire.test.mjs': 'static tripwire: reads three named dispatch modules and walks scripts/ once for launch call sites; small and hermetic; CI runs it on every PR and verify runs it when the test file itself changes',

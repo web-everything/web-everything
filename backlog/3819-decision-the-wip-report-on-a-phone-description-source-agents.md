@@ -24,7 +24,7 @@ Code references are to the prototype branch `lane/mechanical-dispatcher` at `5ab
 
 ## What the real report shows today
 
-Run 2026-09-21 13:54 EDT against live data (`node we:scripts/operations/wip-report-cli.mjs`): 7 work-item rows, 4 of them cut with `…` (the PR title `#3735 ratified a…`, and session names such as `file-3779-followu…` and `prepare-3809-desi…`); 28 Done-since rows, all 28 cut (`/Users/nicolasg…`, because a completion record's outcome is a result-file path); the Attention block first; `## Needs you` last. Item rows carry no title at all (`title: ''`, we:scripts/operations/wip-report.mjs:281), and session rows none either (:285). The raw `--sessions` view lists 11 live sessions; every Executor cell reads `none` and every Supervisor cell is the session's own model (`claude-sonnet-5`, `claude-opus-5`, or `unknown`).
+Run 2026-09-21 13:54 EDT against live data (`node we:scripts/operations/wip-report-cli.mjs`): 7 work-item rows, 4 of them cut with `…` (the PR title `#3735 ratified a…`, and session names such as `file-3779-followu…` and `prepare-3809-desi…`); 28 Done-since rows, all 28 cut (`/Users/user`, because a completion record's outcome is a result-file path); the Attention block first; `## Needs you` last. Item rows carry no title at all (`title: ''`, we:scripts/operations/wip-report.mjs:281), and session rows none either (:285). The raw `--sessions` view lists 11 live sessions; every Executor cell reads `none` and every Supervisor cell is the session's own model (`claude-sonnet-5`, `claude-opus-5`, or `unknown`).
 
 ## Recommended path at a glance
 

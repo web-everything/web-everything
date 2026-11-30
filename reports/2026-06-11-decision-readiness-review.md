@@ -55,7 +55,7 @@ parallel review agents, clustered by subsystem. Read-only — no items were edit
 | 276 | compositewidget-escape | PARTIAL ⟶ resolved | none | **fork already decided** — next action is the port + Escape test, not prep |
 | 096 | nl-to-configurator | BARE | relatedProject only | survey NL→requirement-axis; restructure CLI-vs-editor-cmd-vs-panel fork |
 | 101 | auto-update-pipeline | BARE | essay report | survey change-management; home + gate-model forks → `## Fork`. *(blockedBy #102/#094)* |
-| 104 | app-shell-compat-map | BARE | essay report | **least prepared** (no resolution) — survey micro-frontend/app-shell; author schema/home/eviction forks |
+| 104 | app-shell-compat-map | BARE | essay report | **least prepared** (no resolution) — survey micro-frontend/app-shell; author schema, home and eviction forks |
 | 105 | tool-agnostic-chart-config | BARE | essay report | survey chart-grammar (Vega-Lite/Plotly/ECharts); restructure schema+scope forks |
 | 107 | mock-proxy-dev-service | BARE | essay report | survey mock/proxy (MSW/Mockoon/Prism/WireMock/Pact); restructure schema/delivery forks |
 | 109 | development-guide-pathway | BARE | essay report | survey content-model; 3 bold decisions → forks w/ configurator-seed `file:line` |

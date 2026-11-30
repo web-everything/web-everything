@@ -1,5 +1,31 @@
 ## Lane lease renewal races
 
+Keep lease decisions in `scripts/lib/lane-lease.mjs` free of Node imports: operation declarations
+reach it through the Git retry helper. Filesystem renewal and mutex helpers belong in
+`scripts/lib/lane-lease-io.mjs`; their import-only test must still reject probes and dispatch.
+Register the import probe's pass-through loader before installing filesystem guards: Node can
+use synchronous filesystem reads to load module source. The loader worker isolates those reads;
+the module graph still evaluates under the guards. Negative controls in both an entry module
+and a dependency must reject reads, command dispatch and exit, even with swallowed exceptions.
+The renewal suite is registered as a full scanner because its structural assertions inspect the
+fixed lane-pool source, and its CLI races must also run when either lease helper changes.
+
+CLI subprocess suites must declare `// @vitest-environment node` so child import URLs stay
+`file:` URLs under the repository's default happy-dom config. Interrupted-reclone assertions
+compare the marker captured at the clone boundary: same-session acquire legitimately rewrites
+it first. The whole-module mutation check covers unlisted writers as well as the minimum named
+inventory; its negative samples include top-level, arrow, aliased and deferred writes.
+The named dependency test walks the decision module's import closure and rejects built-ins,
+package dependencies and nonliteral dynamic dependencies that cannot be inspected statically.
+
+Release retries a delayed reaper for at most 20 waits of 10 ms. A persistent check or any other
+release failure reports `ELEASEMUTATIONRELEASE`, with an inspection instruction and a warning
+that the action may already be applied. Acquire, trim and recovery must propagate that code;
+they must never treat it as pre-action contention and continue picking lanes. The contention
+soak injects the check after a real CLI claim, asserts the exact marker survives, and releases
+the lane again to prove the public mutex was freed. The judged-barrier forced-adoption test
+keeps inode and size identical so only the full byte comparison can protect the new occupant.
+
 Stale-verdict deletion pins lease identity and `renewedAt`, then rechecks TTL on the moved marker.
 Owner release uses identity alone so its own renewal remains releasable. Short acquire TTL fixtures
 must pass `--exact-ttl` with a finite positive TTL; ordinary acquire raises short TTLs to 240 minutes,

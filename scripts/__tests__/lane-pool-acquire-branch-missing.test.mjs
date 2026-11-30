@@ -160,7 +160,7 @@ describe('acquire with an unpinned integration branch', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(remoteCalls().filter(c => c.args.some(a => a.startsWith('refs/heads/')))).toEqual([]);
   }, 30000);
-  it.each([[], ['--lane=1']])('explicit main keeps acquire network-free before its ordinary fetch (%j)', selection => {
+  it.each([[[]], [['--lane=1']]])('explicit main keeps acquire network-free before its ordinary fetch (%j)', selection => {
     // A fresh main tip must still be fetched even though the branch preflight is skipped.
     writeFileSync(join(reference, 'file.txt'), 'advanced main');
     git(['commit', '--quiet', '-am', 'advance main']);

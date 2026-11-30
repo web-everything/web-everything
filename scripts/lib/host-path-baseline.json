@@ -3,8 +3,6 @@
   "files": {
     "bun-trial/scripts/conveyor/__tests__/ci-heal-mark.test.mjs": 1,
     "bun-trial/scripts/conveyor/__tests__/health-watch.test.mjs": 1,
-    "reports/2026-06-21-feature-flag-gating-variant-assignment.md": 1,
-    "reports/data/2026-09-30-builder-postmortem.json": 48,
     "scripts/__tests__/bootstrap-session.test.mjs": 2,
     "scripts/__tests__/lane-pool-root-and-shallow.test.mjs": 4,
     "scripts/__tests__/learnings-drop.test.mjs": 5,

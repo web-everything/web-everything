@@ -4792,13 +4792,15 @@ are invalid. Each worker gets the smaller of a positive requested timeout and 30
 30 seconds for timeout zero; termination and pipe draining may add `closeGraceMs` once.
 Enforcement will be enabled in a follow-up after this slice merges.
 
-The probe creates the root recursively and reserves random source and sibling-container directories
-with exclusive mkdir. It retries collisions without modifying pre-existing entries or symlinks, renames
-the owned source into an absent private child of the owned container, and removes only owned entries.
-Primary and cleanup failures remain separate. No live slot is selected or mutated. This diagnoses
-parent creation and cross-directory rename authority using disposable entries; it does not reproduce
-the precise direct-to-sibling stale-reclamation rename. Success is point-in-time evidence, never a
-guarantee of later access. Existing production grants can fail this test even when queue slots are free.
+Admission reclaim tombstones and preflight destination containers live in the pool root's shared,
+retained `.gone/` child, never in the parent. Both create that directory recursively and require a real
+directory, not a symlink, whose resolved parent is the resolved pool root; failures refuse before moving
+any slot. Atomic reclaim and its owner re-check are unchanged. The probe reserves random source and
+destination-container directories with exclusive mkdir, retries collisions without modifying existing
+entries, and exercises the same in-root cross-directory rename as reclaim. Cleanup removes only
+exclusively owned tombstones or probe entries, retaining `.gone/` and other callers' entries. Primary
+and cleanup failures remain separate. No live slot is selected or mutated by preflight. Success is
+point-in-time evidence, never a guarantee of later access. No sandbox grant changes are needed.
 
 Owned-slot cleanup, verified-publication handoff and any change to commit/push ordering remain deferred
 pending separately scoped lifecycle and verifier contracts. This slice changes no sandbox grants,
