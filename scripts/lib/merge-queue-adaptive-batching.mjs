@@ -279,7 +279,7 @@ function recordQueueExit({ state, g, ejected, inQueue, merged, closed, nowMs, se
 
 /** PURE: reconcile queue membership and confirmed merges; emit effects for the IO shell.
  * In addition to merged, closed, draft, timeout and culprit exits, release an isolate member
- * only when this pass proved it OPEN, not draft and mergeable === 'CONFLICTING', absent
+ * only when this pass proved it OPEN, isDraft === false and mergeable === 'CONFLICTING', absent
  * from the queue and in no active group after reconciliation; all other unresolved members stay isolated.
  * The shell persists the release with this reconciliation, before housekeeping effects.
  * Failed groups are terminal, so a repeated snapshot cannot record another failure.
@@ -518,7 +518,7 @@ export function createAdaptiveBatching({ repo, exec = execFileSync, statePath = 
           if (!['MERGED', 'OPEN', 'CLOSED'].includes(pr.state)) throw new Error(`unknown state for #${num}`);
           if (pr.state === 'MERGED') merged.add(num);
           if (pr.state === 'CLOSED' || pr.isDraft) closed.add(num);
-          if (pr.state === 'OPEN' && pr.isDraft !== true && pr.mergeable === 'CONFLICTING') conflicting.add(num);
+          if (pr.state === 'OPEN' && pr.isDraft === false && pr.mergeable === 'CONFLICTING') conflicting.add(num);
         }
         const result = observeQueue({ state, inQueue: facts.inQueue, merged, closed, conflicting, nowMs: nowMs(), settings });
         persist(result.state);

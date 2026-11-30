@@ -429,6 +429,22 @@ describe('isolation release for conflicting suspects', () => {
     expect(h.state().isolateSinceMs).toEqual({ 7675: 0 });
     expect(h.shell.gate(7689)).toMatchObject({ admit: false, reason: 'isolating culprit among #7675' });
   });
+  it('keeps conflicting suspects isolated when draft status is missing or null', () => {
+    const input = suspect([1, 2, 3]);
+    const h = facade({ state: input, pr: num => ({
+      state: 'OPEN', mergeable: 'CONFLICTING',
+      ...(num === 1 ? {} : { isDraft: num === 2 ? null : false }),
+    }) });
+    const result = h.shell.observe({});
+    expect(h.state().isolate).toEqual([1, 2]);
+    expect(h.state().isolateSinceMs).toEqual({ 1: 0, 2: 0 });
+    expect(result).toEqual({ events: [{ ...release, num: 3 }], dequeued: [], cancelled: [] });
+    expect(h.state().culprits).toEqual(input.culprits);
+    expect(h.logs.filter(line => line.includes('release #'))).toEqual([
+      'merge-queue batching: release #3 from isolation (merge-conflicting; it cannot enter the queue until it is updated, then it is admitted as a normal PR)',
+    ]);
+    expect(h.shell.gate(7689)).toMatchObject({ admit: false, reason: 'isolating culprit among #1,#2' });
+  });
   it('review:changes labels with MERGEABLE stay isolated', () => {
     const h = facade({ pr: () => ({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', labels: [{ name: 'review:changes' }] }) });
     expect(h.shell.observe({}).events).toEqual([]);
