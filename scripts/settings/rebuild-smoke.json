@@ -4,7 +4,7 @@
     "enabled": true
   },
   "rebuildSmokeDryRun": {
-    "prSample": 6,
+    "prSample": 12,
     "snapshotStaleOkMs": 900000,
     "lanePoolListCache": true
   },
