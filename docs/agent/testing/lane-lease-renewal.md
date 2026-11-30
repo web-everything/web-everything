@@ -57,3 +57,17 @@ literal short-TTL acquire argv arrays without `--exact-ttl` (including joined/re
 Dynamic argv construction and shell commands are outside this literal-array check. It also requires
 each `takeMarkerIf` predicate to use `sameStaleLease` or carry a nearby `owner-operation:` explanation;
 owner release and cleanup of a temporary claim intentionally accept the holder's own renewal.
+
+### Heartbeat writers
+
+Every writer of a lane lease's `renewedAt` writes only while holding that lane's lease mutation
+mutex, and the marker it replaces is the one it read: heartbeat writers read, decide and write
+entirely under the mutex, retry the lock briefly and on exhaustion skip the write and return false;
+lane-pool renew may read early but must compare every byte under the mutex and refuse on any
+change, making one attempt (after the dead-owner reap).
+This stops lost updates; it does not make `renewedAt` monotonic, since it uses the wall clock.
+Heartbeats make at most 20 lock attempts with 100 ms between attempts by default. A write or release
+failure returns false without retrying the action, even if the write already landed. The next
+fix-run tick or landing step tries again. Ownerless locks, stranded `.reaping` claims and private
+`.released-*` directories require manual inspection and removal after all mutators have stopped;
+heartbeats never remove them. The inherited dead-local-owner reap remains unchanged.

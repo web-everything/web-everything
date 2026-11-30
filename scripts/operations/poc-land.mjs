@@ -62,6 +62,7 @@ import { readRegistry, findPocBranch, normalizeBranchRef, branchesForRepo, DEFAU
 import { withPocLandLock, localRepoSlug } from '../readiness/drain-lock.mjs';
 import { createChecksRunner } from './verify-io.mjs';
 import { LEASE_FILENAME, renewedLease } from '../lib/lane-lease.mjs';
+import { withLaneLeaseMutationRetry } from '../lib/lane-lease-io.mjs';
 import { writeAllSync, writeLineSync } from '../lib/write-all-sync.mjs';
 
 /** The bound the ruling names: three attempts, then STOP and surface. Not a forever loop, and never a
@@ -209,25 +210,29 @@ function gitIn(cwd, run) {
  * Best-effort: a renewal failure never fails the landing. Returns whether a lease was renewed. `fs` is injected
  * only so a test can kill the write midway.
  */
-export function defaultRenewLease({ cwd, run = gitRun, now = () => new Date(), fs = { writeFileSync, renameSync, rmSync } } = {}) {
+export function defaultRenewLease({ cwd, run = gitRun, now = () => new Date(), fs = { writeFileSync, renameSync, rmSync }, lockAttempts = 20, lockSleep } = {}) {
   try {
     const gd = run('git', ['rev-parse', '--absolute-git-dir'], { cwd });
     if (gd.status !== 0) return false;
     const file = join(String(gd.stdout).trim(), LEASE_FILENAME);
     if (!existsSync(file)) return false;
-    const next = renewedLease(JSON.parse(readFileSync(file, 'utf8')), now().toISOString());
-    if (!next) return false;
-    // Atomic temp+rename, the same shape as `we:scripts/lane-pool.mjs#writeLeaseAtomic`: a plain overwrite killed
-    // between its truncate and its write leaves a torn lease, which every reader treats as NO lease — making this
-    // lane reclaimable mid-landing, the very incident this renewal exists to prevent.
-    const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
-    try {
-      fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { flag: 'wx' });
-      fs.renameSync(tmp, file);
-    } finally {
-      fs.rmSync(tmp, { force: true });
-    }
-    return true;
+    const result = withLaneLeaseMutationRetry(file, () => {
+      if (!existsSync(file)) return false;
+      const next = renewedLease(JSON.parse(readFileSync(file, 'utf8')), now().toISOString());
+      if (!next) return false;
+      // Atomic temp+rename, the same shape as `we:scripts/lane-pool.mjs#writeLeaseAtomic`: a plain overwrite killed
+      // between its truncate and its write leaves a torn lease, which every reader treats as NO lease — making this
+      // lane reclaimable mid-landing, the very incident this renewal exists to prevent.
+      const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+      try {
+        fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { flag: 'wx' });
+        fs.renameSync(tmp, file);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+      return true;
+    }, { attempts: lockAttempts, sleep: lockSleep });
+    return result.locked && result.value === true;
   } catch { return false; }
 }
 

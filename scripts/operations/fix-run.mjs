@@ -55,6 +55,7 @@ import { learningCauseFor } from '../conveyor/fix-learning-cause.mjs';
 import { collapseRollupToLatestPerName } from '../lib/rollup-collapse.mjs';
 import { riskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneGitConfigArgs, laneGitHardeningEnv } from '../lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, renewedLease } from '../lib/lane-lease.mjs';
+import { withLaneLeaseMutationRetry } from '../lib/lane-lease-io.mjs';
 import { cascadePolicy } from '../lib/policy-cascade.mjs';
 import { openOperatorSendBacks } from '../lib/operator-send-backs.mjs';
 import { buildFixEvidenceComment, sendBackItems, renderRequiredCitations } from '../lib/fix-evidence-post.mjs';
@@ -504,23 +505,26 @@ export function readLaneLease(lanePath) {
  * One positioned write retains the old byte length with whitespace padding, avoiding
  * an empty marker or a stale JSON suffix for allocator readers between IO calls.
  */
-export function defaultRenewLease({ lanePath, holder } = {}) {
+export function defaultRenewLease({ lanePath, holder, lockAttempts = 20, lockSleep } = {}) {
   try {
     const file = join(lanePath, '.git', LEASE_FILENAME);
-    const fd = nodeFs.openSync(file, 'r+');
-    try {
-      const previous = readFileSync(fd);
-      const lease = JSON.parse(previous.toString('utf8'));
-      if (!holder || lease?.holder !== holder) return false;
-      const next = renewedLease(lease, new Date().toISOString());
-      if (!next) return false;
-      const json = Buffer.from(`${JSON.stringify(next, null, 2)}\n`);
-      const contents = Buffer.alloc(Math.max(previous.length, json.length), 0x20);
-      json.copy(contents);
-      return nodeFs.writeSync(fd, contents, 0, contents.length, 0) === contents.length;
-    } finally {
-      nodeFs.closeSync(fd);
-    }
+    const result = withLaneLeaseMutationRetry(file, () => {
+      const fd = nodeFs.openSync(file, 'r+');
+      try {
+        const previous = readFileSync(fd);
+        const lease = JSON.parse(previous.toString('utf8'));
+        if (!holder || lease?.holder !== holder) return false;
+        const next = renewedLease(lease, new Date().toISOString());
+        if (!next) return false;
+        const json = Buffer.from(`${JSON.stringify(next, null, 2)}\n`);
+        const contents = Buffer.alloc(Math.max(previous.length, json.length), 0x20);
+        json.copy(contents);
+        return nodeFs.writeSync(fd, contents, 0, contents.length, 0) === contents.length;
+      } finally {
+        nodeFs.closeSync(fd);
+      }
+    }, { attempts: lockAttempts, sleep: lockSleep });
+    return result.locked && result.value === true;
   } catch { return false; }
 }
 

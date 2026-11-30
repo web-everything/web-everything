@@ -127,6 +127,27 @@ export function withLaneLeaseMutation(file, action, { fs = leaseFs, wait = waitF
   try { return action(); }
   finally { releaseLaneLeaseMutation(lock, fs, { wait }); }
 }
+/** Bounded heartbeat contention retries; an action or release failure is never retried. */
+export function withLaneLeaseMutationRetry(file, action, {
+  attempts = 20, spacingMs = 100, sleep = ms => Atomics.wait(releaseWaitBuffer, 0, 0, ms), fs = leaseFs,
+} = {}) {
+  if (!Number.isInteger(attempts) || attempts < 1 || attempts > 100
+    || !Number.isInteger(spacingMs) || spacingMs < 0 || spacingMs > 1000) {
+    throw new TypeError('lease mutation retry requires attempts 1..100 and spacingMs 0..1000, both integers');
+  }
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    let lock;
+    try { lock = lockLaneLeaseMutation(file, fs); }
+    catch (error) {
+      if (error.code !== 'ELEASEMUTATIONLOCKED') throw error;
+      if (attempt + 1 < attempts) sleep(spacingMs);
+      continue;
+    }
+    try { return { locked: true, value: action() }; }
+    finally { releaseLaneLeaseMutation(lock, fs); }
+  }
+  return { locked: false };
+}
 /** Stage and fsync the renewal, then compare the live marker with the judged snapshot before rename.
  * A replacement/release refuses the swap; after it, confirm the staged inode and live lease contents.
  * Hold the shared mutation mutex from the final comparison through confirmation and descriptor close.
