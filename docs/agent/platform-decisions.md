@@ -4767,6 +4767,46 @@ item, [Wire the dispatch already-done ground-truth check into `we:scripts/operat
 
 ### A capacity-aware admission queue caps concurrent heavy commands across dispatched lanes — distinct from lane leasing {#heavy-command-admission-queue}
 
+**Sandbox rename diagnosis (2026-11-28, slice 1).** Before an initial sandboxed fix worker and
+before every resumed self-review repair, the launcher runs a separate preflight Codex worker
+with the same checkout, environment, sandbox mode and effective writable roots. Review mode skips
+this write probe. The fixed command is `node scripts/readiness/heavy-admission.mjs sandbox-preflight`;
+an agent message alone is never execution evidence. Each probe has independent log and final-message
+files and a deadline of the smaller of a positive worker timeout and 30 seconds (zero uses 30 seconds).
+Only one completed exact command invocation with exit zero, strict protocol-v1 JSON for the launcher's
+absolute admission root, and a successful uninterrupted worker establishes
+success. Unknown, malformed, duplicate, incomplete or inconsistent evidence fails closed with
+`heavy-queue-sandbox-unwritable`; operation and OS code are retained when available. Inspect the probe
+log and sandbox grants before retrying. During rollout, `build.sandboxPreflight` defaults to `warn`:
+failed evidence remains a failed probe, recorded in `sandboxPreflights` and logged, while the builder
+continues. Setting `enforce` refuses before the builder or verification gate starts. The setting resolves
+standard → platform → tool (`scripts/settings/build.json`) → environment
+(`WE_BUILD_SANDBOX_PREFLIGHT=warn|enforce`) and logs value and provenance. Missing target probe scripts fail preflight even with `--gate=none`; review skips probing.
+The exact command may be bare or single-quoted through `/bin/zsh -lc` or `/bin/bash -lc`.
+Output may contain one leading tools-root `running` banner for the heavy-admission entry;
+all remaining output must be the single protocol JSON result. Other diagnostics fail closed.
+Protocol v1 has exactly `version`, `root`, `success`, `operation`, `code` and `cleanupErrors`.
+Codes are OS strings or null; cleanup errors retain both owned removals in source then destination
+order. Cleanup alone reports operation `remove` and the first cleanup error code. Unknown fields
+are invalid. Each worker gets the smaller of a positive requested timeout and 30 seconds, or
+30 seconds for timeout zero; termination and pipe draining may add `closeGraceMs` once.
+Enforcement will be enabled in a follow-up after this slice merges.
+
+Admission reclaim tombstones and preflight destination containers live in the pool root's shared,
+retained `.gone/` child, never in the parent. Both create that directory recursively and require a real
+directory, not a symlink, whose resolved parent is the resolved pool root; failures refuse before moving
+any slot. Atomic reclaim and its owner re-check are unchanged. The probe reserves random source and
+destination-container directories with exclusive mkdir, retries collisions without modifying existing
+entries, and exercises the same in-root cross-directory rename as reclaim. Cleanup removes only
+exclusively owned tombstones or probe entries, retaining `.gone/` and other callers' entries. Primary
+and cleanup failures remain separate. No live slot is selected or mutated by preflight. Success is
+point-in-time evidence, never a guarantee of later access. No sandbox grant changes are needed.
+
+Owned-slot cleanup, verified-publication handoff and any change to commit/push ordering remain deferred
+pending separately scoped lifecycle and verifier contracts. This slice changes no sandbox grants,
+capacity, leases, timeouts of admission, queue protocol, supervisor or writer exclusion. Pre-admission
+EPERM remains an admission failure; no verification verdict or safe-publication guarantee follows.
+
 **Ratified 2026-09-02** — per the operator's explicit in-conversation instruction to ratify this card,
 delegated to the driving session's own call (epic #3383's own standing kanban-style doctrine); all three forks
 plus the two supported-by-default items accepted as the prepared card's own bold defaults, no alternative
@@ -5540,7 +5580,33 @@ shape for a boundary.
 tree at ratification and the ruling did not change. Full reasoning and the rejected options:
 [#3056](/backlog/3056-the-judge-spawn-argv-guard-is-a-one-token-denylist-a-flag-sh/).
 
+### Until a verified merge carry exists, a human-cleared PR merges only at the head a human cleared {#human-clearance-numbering-only}
+
+On every acceptance read the merge gate reads the PR's comment thread and proves it complete against
+GitHub's comment count. An unprovable thread defers, or fails closed in merge_group. Once any validated
+human clearance exists, a `review:accepted` PR merges only when its live head equals the head of the latest
+human-original clearance (an operator comment that is not a re-stamp or carry record). This is enforced
+before a workflow-only merge and before the merge_group workflow decision; earlier workflow and carry
+evaluation may run, but cannot override a lapse. Every other head is refused. A covered moved head parks
+`review:human`; an uncovered one keeps the stale park. No record, carry, fingerprint or plain accept restores
+approval. The operator's pass-wide review waiver is outside this rule (WAIVER-HONORS-LAPSE).
+
+The complete-thread read preserves `viewerDidAuthor` from the one-page view only for matching comment
+ids and only when the view's value is a boolean. The view supplies no rows, bodies, authors, dates or
+other fields. Unmatched complete rows have no viewer flag and rely on `AUTOMATION_LOGINS` /
+`OPERATOR_LOGINS` for trust. Trust rules stay unchanged; a viewer flag never establishes human-original
+clearance.
+
+A lapsed clearance is an overlay that can only make the merge-gate verdict stricter. The evaluator drops
+the clearance, including any carry substitution, and runs the ordinary workflow, manifest, net-diff and
+acceptance checks before adding the lapse reason. Existing reason prefixes and fail-closed statuses stay
+intact: workflow edits retain their `human-only:` hold on the PR leg, while ordinary lapsed review holds
+may still defer to merge_group. A lapsed clearance cannot excuse test tampering at the moved head.
+
 ### An approval carries across a push only when the drain replays the merge of main itself and gets the pushed tree; a conflict, a non-merge commit, or main touching the PR's files re-parks {#merge-only-push-approval-carry}
+
+The carry rules below stand for plain accepts. Human clearances are constrained by
+[the exact human-original head rule](#human-clearance-numbering-only), including numbering and merge refreshes.
 
 **Operator amendment, 2026-10-16 (open-PR time-loss fixes):** the existing sanctioned carry writers may
 also carry a recorded approval across a rebase or merge of main when each head's nonempty net diff against
@@ -5824,7 +5890,10 @@ clauses:
    per-clone reader/writer lock: each tick holds a shared hold, the one process that moves the clone holds an
    exclusive one, so the tree never moves under a running tick and never has two movers (narrowed 2026-09-25
    by [#daemon-jobs](#daemon-jobs): the shared hold covers a tick and a tree-changing job, not a read-only job,
-   which runs from a pinned code snapshot); (iii) **pinned state
+   which runs from a pinned code snapshot). Each pass daemon supplies
+   `reader:pass-daemon.mjs#<manifest-pass-name>` as the reader key to every self-sync read acquisition,
+   stable across process restarts. Daemons with their own entry file keep the default
+   `reader:<entry basename>`; (iii) **pinned state
    paths** — state found by script location (the `.conveyor/` queue, the tracked scorecard file, the overlay
    list) lives at a root given by env or flag, per
    [#state-lives-where-its-nature-dictates](#state-lives-where-its-nature-dictates); (iv) the restart floor.
@@ -6910,3 +6979,25 @@ Green means SUCCESS, NEUTRAL or SKIPPED, case-insensitive. Any other verdict on 
 refuses with `check <name> is <verdict>`, including a superseded failure beside a newer success of the
 same name. That conservative refusal may defer a clearance until the stale row leaves the rollup.
 Other eligibility conditions, modes and the sanctioned writer remain unchanged.
+
+### Fixer outcome rows carry a deterministic learning cause
+
+Every unproductive outcome row the fix launcher writes carries exactly one `learningCause` from
+`missing-context`, `wrong-scope`, `tooling-gap` or `unknown`, chosen by the first match in one ordered
+reason table. The label is never read by any hold, retry, discount or fixer-choice decision. Slice 1
+never reads transcripts and never emits `hard-problem`.
+
+The classifier receives the persisted row values: `outcome` after lease-loss normalization to `failed`,
+the same `reason` and the same `infra` flag. Before matching, a missing or non-string reason, or an
+outcome other than `no-change`, `no-change-unproven` or `failed`, yields `unknown` even if `infra` is true.
+
+1. `/^no-finding:|^no-ci-failure:/` → `missing-context`.
+2. `/^repeated finding: |^refusing to stage /` → `wrong-scope`.
+3. `/^lease-lost:|conflict not resolvable by editing files|^cannot bound conflict markers|^too many conflicted files/` → `tooling-gap`.
+4. Otherwise, `infra === true` → `tooling-gap`.
+5. Otherwise → `unknown`.
+
+`unknown` means unclassified; a high share signals the deferred transcript classifier. A `pushed` row
+has no `learningCause`; a headless run still writes no row. The existing row's `outcome`, `reason` and
+`infra` remain unchanged. Durability stays with the existing append: a write failure is reported to
+stderr and never delays claim release; there is no additional write, retry or recovery mechanism.

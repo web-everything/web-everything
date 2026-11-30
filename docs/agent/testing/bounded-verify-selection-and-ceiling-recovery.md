@@ -11,3 +11,11 @@ shards exactly as the default would, so it is still recognized as the default ga
 Gate ceilings get one capped retry tied to lane, head and killed job. Detached jobs settle in
 `verify-gate-job.mjs`, so recovery must cover that consumer as well as `verify-dispatch.mjs`'s
 in-process sweep. Persist the retry identity in job input to dedupe the enqueue-before-marker crash window.
+
+A failed `ps` listing is unknown, never empty. A ceiling kill that depends on an unreadable tree or
+marker listing, or an unknown own process group when its orphan sweep was requested, reports the tree
+kill as UNVERIFIED. Announce that the tree is being stopped before the sweeps, then report the outcome
+only after settlement; an incomplete kill also remains unverified. Keep the infrastructure timeout
+verdict and record `infrastructure.treeKill: 'unverified'`, warning that descendants may still be running
+and to check for leftover processes before retrying. Readable listings retain the existing timeout detail.
+The `lsof` pipe sweep, kill order, exit codes and admission slot handling are unchanged.

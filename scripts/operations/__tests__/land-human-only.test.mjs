@@ -486,7 +486,7 @@ describe('land-human-only — the reader', () => {
     // The transport supplies the recorded ceremony; the drain parses its real markers and evaluates all gates.
     const comments = clearedHead ? [{ author: { login: 'chalbert' }, body:
       `<!-- reviewed-sha: ${clearedHead} -->\n<!-- cleared-human: chalbert -->` }] : [];
-    const acceptance = readDrainAcceptance({ pr: 7, repo, carrySetting: 'off',
+    const acceptance = readDrainAcceptance({ pr: 7, repo, carrySetting: 'off', readComments: () => comments,
       exec: () => JSON.stringify({ headRefOid: head, headRefName: live.headRefName, comments }) });
     const gather = vi.fn(({ expectedHeadSha, defaultBranch }) => ({
       repo, num: 7, defaultBranch, pr: live, pinnedHead: { sha: expectedHeadSha },
@@ -514,7 +514,10 @@ describe('land-human-only — the reader', () => {
 
   it('refuses a clear-human ceremony for a previous head', async () => {
     const { outcome, write } = await runWithCeremony('b'.repeat(40));
-    expect(String(outcome.error?.message ?? outcome.error)).toMatch(/review-acceptance hold: human-only/);
+    expect(String(outcome.error?.message ?? outcome.error)).toMatch(/review-acceptance hold: human-only:/);
+    expect(String(outcome.error?.message ?? outcome.error)).toContain(
+      'human clearance lapsed — live head aaaaaaaaa is not the human-cleared head bbbbbbbbb; a re-clear of this head is required',
+    );
     expect(outcome.run.effects).toEqual([]);
     expect(write).not.toHaveBeenCalled();
   });

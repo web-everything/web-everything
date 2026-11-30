@@ -75,7 +75,7 @@ import { FENCED_DATA_RULE, fenceUntrusted } from '../lib/mandate-fence.mjs';
  */
 import { appendBuildRequirements, resolveBuildPolicy } from '../lib/build-policy.mjs';
 import { repeatedFindingPlan, resolveFixSafety } from './repeated-finding-reset.mjs';
-import { cascadePolicy } from '../lib/policy-cascade.mjs';
+import { cascadePolicy, readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { readDeclaredSettings } from '../lib/settings-files.mjs';
 import { advisorForLaunch, advisorLedgerRow, advisorLogLine, recordAdvisorRun } from '../lib/advisor-trial.mjs';
 import { conflictHelperAllowRules, rearmReviewAllowRules } from '../lib/conflict-helper-allow.mjs';
@@ -91,6 +91,8 @@ import { resolvePrWorkUnit, isSafeFallbackScopeEntry } from './pr-work-unit.mjs'
 import { resolveFixScopePolicy, resolveOperatorPriorityPrs, createRegionReader, createLiveRegionOverlap, createHolderStateReader, landingHolderDecision, stripProseScope } from './fix-scope-policy.mjs';
 import { DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES } from './fix-claim-store.mjs';
 import { execFileSyncThrottled, runGhSync } from '../lib/gh-throttle.mjs';
+import { redTeamEnabled } from '../lib/review-red-team-policy.mjs';
+import { readDrainQueueSafety } from '../lib/drain-queue-safety.mjs';
 import { PUSH_HOLD_LABELS } from '../lib/review-hold-model.mjs';
 import { FIX_HOLD_LABEL, fixDispatchKillFile, hasFixHoldLabel } from './fix-loop-ledger.mjs';
 import { isSmokeSentinelPr } from '../lib/smoke-real-worker.mjs';
@@ -101,28 +103,55 @@ export function isSmokeDryRunPr(pr, env = process.env) {
 }
 
 const PENDING_EXCLUDED_MODES = ['takeover', 'stale-base-rebase', 'stacked-rebase', 'scope-bloat-rebase',
-  'ruling-not-addressed', 'block-ruled-referral', 'mq-failure-recovery'];
+  'ruling-not-addressed', 'mq-failure-recovery'];
+
+/** E6 may waive pending only while the landing checks still require a result on the new head. */
+function referralPendingEnforcementEnabled(env) {
+  try {
+    for (const key of ['WE_REVIEW_RED_TEAM', 'WE_REVIEW_EXTRA_SEATS', 'WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE']) {
+      // Unset uses the existing enabled default; an unrecognized override is unknown evidence.
+      if (env[key] !== undefined && !/^(1|true|on)$/i.test(String(env[key]).trim())) return false;
+    }
+    if (!redTeamEnabled(env)) return false;
+    const declared = readDeclaredSettings();
+    const platform = readPlatformPreferences({ env });
+    if (declared.errors?.length || declared.tainted?.length || platform.errors?.length
+      || declared.duplicates?.some(d => d.path === 'drain' || d.path.startsWith('drain.'))) return false;
+    for (const layer of [declared.settings, platform.prefs]) {
+      if ('drain' in layer && (layer.drain === null || typeof layer.drain !== 'object'
+        || Array.isArray(layer.drain))) return false;
+    }
+    const drain = readDrainQueueSafety({ env, tool: declared.settings.drain ?? {},
+      platform: platform.prefs.drain ?? {}, log: line => console.error(line) });
+    if (drain.invalid?.length) return false;
+    return drain.value.waitForRedTeamBeforeEnqueue === true;
+  } catch { return false; }
+}
 
 /**
  * SHIP-WM-278 + FLOW-DMN-080 — red-team:pending blocks merge, not an eligible fix push. The eligible set is closed:
  * the advisory-fix route (E1), a default-base conflict bounce (E2), a plain review:changes send-back (E3), and an
  * operator send-back with a nonempty verdict id/body, live review:changes, MERGEABLE on main and no conflict (E4),
  * or a joined CI-plus-review repair with valid object evidence bound to the planned/live head, planned/live
- * review:changes, no accepted verdict, mode, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E5).
+ * review:changes, no accepted verdict, mode, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E5),
+ * or a block-ruled-referral repair with identified referral evidence and enabled head-bound enforcement, live review:human/review:changes, no accepted
+ * review/advisory verdict, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E6).
+ * E1-E6 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
+ * relies on head-bound red-team enforcement being enabled.
  * These are launch-only exemptions: they grant nothing at merge or any push-side check. Each route is
  * derived from the planned route plus live labels/mergeable/base/head read at this call. Excluded routes win over
  * any label; any missing or unknown read keeps the hold. (The pre-existing `repair.staleBase` shortcut in
  * readLivePushHold is separate and unchanged.)
  */
-export function pendingExemptRoute(repair, labels, view) {
+export function pendingExemptRoute(repair, labels, view, env = process.env) {
   if (!repair || labels.includes('red-team:blocked')) return false;
   if (PENDING_EXCLUDED_MODES.includes(repair.mode) || repair.takeover || repair.staleBase || repair.scopeBloat
     || (repair.operatorSendBack && repair.mode !== 'operator-send-back') || repair.rulingNotAddressed
-    || repair.restack || repair.blockRuledReferrals?.length) return false;
+    || repair.restack || (repair.blockRuledReferrals?.length && repair.mode !== 'block-ruled-referral')) return false;
   // Bind to the planned head: a repair planned for an older head cannot waive pending on a replacement head.
   // A missing or unreadable head on either side keeps the hold.
   if (!/^[0-9a-f]{40}$/.test(repair.headRefOid ?? '') || repair.headRefOid !== view.headRefOid) return false;
-  // E5 is presence-based: malformed joined evidence must never fall through to E1-E4.
+  // E5 is presence-based: malformed joined evidence must never fall through to E1-E4 or E6.
   if ('joinedInputs' in repair) {
     const ji = repair.joinedInputs;
     return ji !== null && typeof ji === 'object' && !Array.isArray(ji)
@@ -139,6 +168,19 @@ export function pendingExemptRoute(repair, labels, view) {
     && repair.operatorSendBack.verdictId.length > 0 && typeof repair.operatorSendBack.body === 'string'
     && repair.operatorSendBack.body.trim().length > 0 && !repair.mqFailureRecovery && repair.isConflict !== true
     && labels.includes('review:changes') && !labels.includes('merge-status:conflicting')
+    && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+  if (repair.mode === 'block-ruled-referral') return Array.isArray(repair.blockRuledReferrals)
+    && repair.blockRuledReferrals.length > 0
+    && Array.from(repair.blockRuledReferrals).every(referral => referral !== null
+      && typeof referral === 'object' && !Array.isArray(referral)
+      && typeof referral.key === 'string' && referral.key.trim().length > 0)
+    && !repair.mqFailureRecovery && repair.isConflict !== true
+    && (!('openOperatorSendBacks' in repair)
+      || (Array.isArray(repair.openOperatorSendBacks) && repair.openOperatorSendBacks.length === 0))
+    && referralPendingEnforcementEnabled(env)
+    && (labels.includes('review:human') || labels.includes('review:changes'))
+    && !labels.includes('review:accepted') && !labels.includes('advisory:accepted')
+    && !labels.includes('merge-status:conflicting')
     && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
   if (repair.mode === 'advisory-fix') return labels.includes('advisory:changes') && labels.includes('review:human');
   if (repair.mode || typeof view.baseRefName !== 'string' || view.baseRefName !== 'main'
@@ -199,7 +241,7 @@ export function readLivePushHold({ repo, pr, repair }, {
       || (repair.mode === 'advisory-fix' && labels.includes('advisory:changes'))
       || repair.operatorSendBack || repair.rulingNotAddressed || repair.blockRuledReferrals?.length
       || repair.takeover || repair.scopeBloat || repair.staleBase || repair.isConflict);
-  const pendingExempt = pendingExemptRoute(repair, labels, view);
+  const pendingExempt = pendingExemptRoute(repair, labels, view, env);
   const label = labels.find(name => PUSH_HOLD_LABELS.includes(name)
     && !(name === 'review:human' && humanRepair)
     && !(name === 'red-team:pending' && (repair?.staleBase || pendingExempt))
@@ -249,7 +291,8 @@ import { readPrHeads, applyNetScopeToReconcile, markRebaseExemptUsed, rebaseOver
 import micromatch from 'micromatch';
 import { criticalWorkVerdict } from '../lib/critical-work.mjs';
 import { resolveFixCriticalGlobs, resolveFixExecutionMode } from '../lib/fix-executor-chain.mjs';
-import { BORROW_REASON, readRoutedOutcomes, consecutiveUnproductiveOnHead, mergeOntoFor, chooseFixExecutor, claudeOnlyReason, formatFixExecutorLog, stampFixExecutor } from '../lib/fix-slot-borrow.mjs';
+import { BORROW_REASON, readRoutedOutcomes, consecutiveUnproductiveOnHead, mergeOntoFor, chooseFixExecutor, claudeOnlyReason, formatFixExecutorLog, stampAndMarkFixExecutor } from '../lib/fix-slot-borrow.mjs';
+import { postRequiresReviewMark } from '../lib/fix-review-floor.mjs';
 import { fixDetachedProvider } from '../operations/dispatch-providers/fix.mjs';
 import { removePromptFile } from '../operations/fix-run.mjs';
 import { listBuildDispatchClaims } from './build-dispatch-claim.mjs';
@@ -515,7 +558,7 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
         isConflict: isConflictItemless, body: entry.body ?? null, headRefOid: entry.headRefOid ?? null,
         ...(entry.operatorAnswer ? { operatorAnswer: entry.operatorAnswer } : {}),
         ...(entry.rulingNotAddressed ? { rulingNotAddressed: entry.rulingNotAddressed } : {}),
-        ...(entry.openOperatorSendBacks?.length ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
+        ...('openOperatorSendBacks' in entry ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
         ...(entry.blockRuledReferrals?.length ? { blockRuledReferrals: entry.blockRuledReferrals } : {}),
         ...(entry.scopeBloat ? { scopeBloat: entry.scopeBloat } : {}),
         ...(entry.staleBase ? { staleBase: entry.staleBase } : {}),
@@ -643,7 +686,7 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
       // fix procedure — the saved alt branch of a concurrent-author pause this PR re-armed from, if any.
       ...(entry.operatorAnswer ? { operatorAnswer: entry.operatorAnswer } : {}),
       ...(entry.rulingNotAddressed ? { rulingNotAddressed: entry.rulingNotAddressed } : {}),
-      ...(entry.openOperatorSendBacks?.length ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
+      ...('openOperatorSendBacks' in entry ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
       ...(entry.blockRuledReferrals?.length ? { blockRuledReferrals: entry.blockRuledReferrals } : {}),
       ...(entry.scopeBloat ? { scopeBloat: entry.scopeBloat } : {}),
       ...(entry.staleBase ? { staleBase: entry.staleBase } : {}),
@@ -1635,7 +1678,7 @@ export function dispatchFix(planned, {
   borrowed = null,
   fixExecutorRoute = null,
   executorDecision = null,
-  stampExecutor = stampFixExecutor,
+  stampExecutor = stampAndMarkFixExecutor,
   spawnBorrowed = (request) => fixDetachedProvider(request),
   // Stamp the runner pid onto the claim so a dead borrowed fix stops counting against the cap (see `stampBorrowedRunnerPid`).
   stampRunner = stampBorrowedRunnerPid,
@@ -1723,7 +1766,8 @@ export function dispatchFix(planned, {
   if (safety.value.resetOnRepeatedFinding) {
     try { repeat = repeatedFindingPlan(readHistoryInputs({ repo, pr: planned.pr })?.comments); } catch { /* launcher re-reads */ }
   }
-  const routed = repeat.action !== 'patch' ? { executor: 'codex', mode: 'direct', source: 'repeated-finding', reason: 'mechanical scope reset or operator stand-down' } : borrowed ? { ...borrowed, source: 'borrow' } : executorDecision ?? fixExecutorRoute?.({
+  const repeatCritical = () => { if (executorDecision?.requiresReview === true || borrowed?.requiresReview === true) return true; try { return criticalFixEntry(planned); } catch { return true; } };
+  const routed = repeat.action !== 'patch' ? { executor: 'codex', mode: 'direct', source: 'repeated-finding', requiresReview: repeatCritical(), reason: 'mechanical scope reset or operator stand-down' } : borrowed ? { ...borrowed, source: 'borrow', requiresReview: repeatCritical() } : executorDecision ?? fixExecutorRoute?.({
     ...planned, round: roundOf(planned), strongerModel: !!roundEscalationFor(planned, { fixSettings, loadLadder }),
   }) ?? chooseFixExecutor({ setting: { value: 'provider-routing', source: 'default' } });
   const decision = {rung:routed.executor,provider:routed.policyRoute?.provider ?? routed.executor,...resolveFixExecutionMode(),...routed};
@@ -1925,7 +1969,9 @@ export function dispatchFix(planned, {
     // call ran, or a launch that failed in a way that cannot have started a session. A launch timeout (the CLI
     // killed mid-spawn) is indeterminate: the session may be live, so the marker stands and the bound holds. Best
     // effort: if the void cannot be posted the marker stands (the conservative side of the bound).
-    const wrapperRefused = e?.notApplied === true && e.code === 'WORKER_LAUNCH_REFUSED';
+    if (!e || typeof e !== 'object') e = new Error(String(e));
+    const wrapperRefused = e.notApplied === true && e.code === 'WORKER_LAUNCH_REFUSED';
+    e.launchNotStarted = !launchAttempted || wrapperRefused || launchProvedNotStarted(e);
     if (takeoverMarked && (!launchAttempted || wrapperRefused || launchProvedNotStarted(e))) {
       try { postTakeoverVoidMark({ repo, pr: planned.pr, head: planned.headRefOid }); } catch { /* the bound stays spent */ }
     }
@@ -1933,16 +1979,17 @@ export function dispatchFix(planned, {
     // by our own failed attempt.
     const released = releaseClaim({ repo, pr: planned.pr, kind: 'fix', owner: claimOwner, lockRoot: claimRoot });
     if (pushHoldRefused && released?.released !== true) pushHoldRefused.reason += '; claim-release-unconfirmed: inspect the reservation before retrying';
-    if (pushHoldRefused) return pushHoldRefused;
+    if (pushHoldRefused) return { ...pushHoldRefused, notStarted: !launchAttempted };
     // #3850 — the CLI's own stderr proves no agent started AND names a fault the dispatcher can heal (trust
     // the scratch root). Re-grant now and surface it as a transient environment fault, never a dispatch failure.
     // Grants the REAL session dir (`grantDispatchTrust` collapses it to the scratch root under the default policy,
     // and trusts exactly that dir under `WE_DISPATCH_TRUST_ROOT=off`). With no cwd (the refusal came before one was
     // made) nothing was healed, so it is NOT relabelled transient — the raw error surfaces as before.
-    if (spawnCwd && isTrustRefusal(e)) {
+    // Trust stderr does not prove a prelaunch refusal if the CLI was interrupted.
+    if (spawnCwd && isTrustRefusal(e) && !e.signal && !e.killed && e.code !== 'ETIMEDOUT') {
       try { healTrust(spawnCwd); } catch { /* grantDispatchTrust never throws; belt-and-suspenders */ }
-      throw new Error(`${DISPATCH_ENV_FAULT_PREFIX} workspace not trusted (claude --bg refused the scratch cwd) — `
-        + 'the dispatch scratch cwd was re-granted; no agent started, retrying next pass');
+      throw Object.assign(new Error(`${DISPATCH_ENV_FAULT_PREFIX} workspace not trusted (claude --bg refused the scratch cwd) — `
+        + 'the dispatch scratch cwd was re-granted; no agent started, retrying next pass'), { launchNotStarted: true });
     }
     throw e;
   }
@@ -2025,7 +2072,7 @@ export function classifyEnvFaultRefusals(refusals) {
  * @param {Function} [o.notifyQueueCapOperator] - #4229: injectable, defaults to the real
  *   `we:scripts/conveyor/branch-sync.mjs#notifyDesktopChecked`.
  * @param {number} [o.now] - pass timestamp in milliseconds, defaults to Date.now().
- * @returns {{dispatched:Array<object>, refusals:Array<object>, reconcileRefusals:number,
+ * @returns {{dispatched:Array<object>, refusals:Array<object>, launchUncertain:number[], reconcileRefusals:number,
  *   reconcileRefusalDetails:Array<object>}} `reconcileRefusals` stays the bare count this function has always
  *   returned (asserted by `we:scripts/conveyor/__tests__/reconcile-fix-dispatch.test.mjs`). `reconcileRefusalDetails`
  *   is ADDITIVE (#x0mn6x0, epic #4075/#3383) — see `we:scripts/operations/ci-heal-pr-dispatch.mjs
@@ -2035,6 +2082,9 @@ export function classifyEnvFaultRefusals(refusals) {
  *   holds THIS function's own per-entry refusals (`no-scope`/`no-lane`/`dispatch-failed`/`unsupported-repo`)
  *   for PRs the plan DID offer. Handing up `reconciled.refusals` itself is what lets the daemon's own onTick
  *   print the reconcile layer's real reason instead of discarding it to a count.
+ *   `launchUncertain` lists PRs whose resume or dispatch may have started an unconfirmed session.
+ *   Only positive dispatcher proof of no launch frees a caller's durable attempt reservation;
+ *   missing or malformed proof must hold for human inspection, independently of refusal kinds.
  */
 export function runReconcileFixDispatch({
   shadowDeps,
@@ -2055,6 +2105,7 @@ export function runReconcileFixDispatch({
   loadItems = () => defaultLoadItems(root),
   pickFreeLanes = null,
   tryResume = tryResumeFix,
+  postMark = isUnderTestEnv() ? () => {} : postRequiresReviewMark,
   // Card xrbu1bp — the round resume. Off under a test runner unless injected (it reads the live agent listing).
   tryResumeRound = isUnderTestEnv() ? null : tryResumeRoundFix,
   dispatch = dispatchFix,
@@ -2133,6 +2184,10 @@ export function runReconcileFixDispatch({
   // One line per step (name, optional pr, ms, startedAt): shows which sub-step makes a slow fix phase. Never fails a step.
   stepNow = Date.now, stepLog = (line) => console.error(line),
 } = {}) {
+  const launchUncertain = new Set();
+  const cleanDecline = attempt => attempt !== null && typeof attempt === 'object' && !Array.isArray(attempt)
+    && attempt.resumed === false && (attempt.resumeAttempt == null || (typeof attempt.resumeAttempt === 'object'
+      && !Array.isArray(attempt.resumeAttempt) && attempt.resumeAttempt.attempted === false && attempt.resumeAttempt.refused !== 'error'));
   let yieldedForAdoption = false;
   // Capacity episode timestamps remain numeric; the deadline clock stays live between PRs.
   if (typeof now === 'function') now = now();
@@ -2166,7 +2221,7 @@ export function runReconcileFixDispatch({
   if (reconciledRaw?.deferred === true) {
     const readDeferred = String(reconciledRaw.message ?? reconciledRaw.reason ?? 'deferred').split('\n')[0];
     console.error(`reconcile-fix-dispatch: open-PR read deferred — owed unknown, skipping this tick: ${readDeferred}`);
-    return { handled: 0, deferred: [], nextCursor: null, dispatched: [], refusals: [], readDeferred, reconcileRefusals: 0, reconcileRefusalDetails: [], decision: fixDispatchDecision({ readDeferred: true }) };
+    return { handled: 0, deferred: [], nextCursor: null, dispatched: [], refusals: [], launchUncertain: [], readDeferred, reconcileRefusals: 0, reconcileRefusalDetails: [], decision: fixDispatchDecision({ readDeferred: true }) };
   }
   let reconciled = reconciledRaw;
   // Only a bounced no-findings refusal can spend this bounded recovery read. The normal
@@ -2258,7 +2313,7 @@ export function runReconcileFixDispatch({
     const refusals = [...guardRefusals, ...fixRefusals, ...ciHealRefusals];
     const reviews = readUnsupported({ path: unsupportedPath }).filter((row) => row.repo === repoKey && row.action === 'review');
     recordUnsupported({ repo: repoKey, rows: [...reviews, ...fixRefusals, ...ciHealRefusals], path: unsupportedPath });
-    return { handled: fixRefusals.length, deferred: [], nextCursor: null, dispatched: [], refusals, reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, decision: fixDispatchDecision() };
+    return { handled: fixRefusals.length, deferred: [], nextCursor: null, dispatched: [], refusals, launchUncertain: [], reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, decision: fixDispatchDecision() };
   }
   // `fix` IS supported here — still durably record any ci-heal refusals (a separate capability, possibly still
   // off), preserving prior `review` rows exactly as above.
@@ -2582,45 +2637,70 @@ export function runReconcileFixDispatch({
       if (resumeHold) { refusals.push(resumeHold); continue; }
     }
     let resumeAttempt = null;
+    const markBeforeResume = () => {
+      if (executorDecision?.requiresReview !== true) return true;
+      try { postMark({ repo: repoKey, pr: entry.pr, kind: 'fix', rung: executorDecision.rung }); return true; }
+      catch (e) { refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: `requires-review mark not posted: ${describeDispatchFailure(e)}` }); return false; }
+    };
     // A resume continues an existing Claude session and claim; a borrowed fix always starts fresh so its claim records the slot.
     if (entry.isConflict && !borrowed && (!executorDecision || executorDecision.executor === 'claude' || executorDecision.mode === 'wrapped') && !entry.restack) {
+      if (!markBeforeResume()) continue;
       let attempt;
       try {
         attempt = fixStep('resume', () => tryResume(entry, { root, repo: repoKey, readPushHold, readPushHoldOptions }), entry.pr);
+        // Preserve the old fail-closed access to attempt.resumed: absent evidence
+        // must refuse this entry before a cold launch can consume another lane.
+        if (attempt == null) throw new Error('conflict resume returned no result; human inspection required');
       } catch (e) {
+        launchUncertain.add(Number(entry.pr));
         refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: describeDispatchFailure(e) });
         continue;
       }
+      if (attempt.resumed !== true && attempt.resumed !== false) {
+        launchUncertain.add(Number(entry.pr));
+        refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: 'malformed conflict resume result; human inspection required' });
+        continue;
+      }
       if (attempt?.refused) {
+        if (!cleanDecline(attempt)) launchUncertain.add(Number(entry.pr));
         refusals.push({ pr: entry.pr, kind: attempt.outcome, why: attempt.reason });
         continue;
       }
-      if (attempt.resumed) {
+      if (attempt.resumed === true) {
         console.error(`reconcile-fix-dispatch: PR #${entry.pr} ${formatFixExecutorLog(executorDecision ?? { executor: 'claude', reason: 'resuming existing session', source: 'default' })}`);
         dispatched.push(attempt.result);
         continue; // no lane ever popped for this entry
       }
-      resumeAttempt = attempt.resumeAttempt;
+      if (!cleanDecline(attempt)) launchUncertain.add(Number(entry.pr));
+      resumeAttempt = attempt?.resumeAttempt;
     }
     // Card xrbu1bp — round N>1 of an ordinary fix: resume the previous round's own session first (lane-free, like the
     // conflict resume above). A declined or failed resume falls through to the cold start with the history brief; a
     // throw here never aborts the pass, it only means a cold start.
     if ((!executorDecision || executorDecision.executor === 'claude' || executorDecision.mode === 'wrapped') && tryResumeRound && !entry.isConflict && !borrowed && !entry.restack && !entry.takeover && roundOf(entry) >= 2) {
+      if (!markBeforeResume()) continue;
       let attempt = null;
       try {
         attempt = fixStep('resume-round', () => tryResumeRound(entry, { root, repo: repoKey, readPushHold, readPushHoldOptions }), entry.pr);
       } catch (e) {
         attempt = { resumed: false, resumeAttempt: { attempted: false, roundResume: true, refused: 'error', why: describeDispatchFailure(e) } };
       }
+      if (attempt != null && attempt.resumed !== true && attempt.resumed !== false) {
+        launchUncertain.add(Number(entry.pr));
+        refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: 'malformed round resume result; human inspection required' });
+        continue;
+      }
       if (attempt?.refused) {
+        if (!cleanDecline(attempt)) launchUncertain.add(Number(entry.pr));
         refusals.push({ pr: entry.pr, kind: attempt.outcome, why: attempt.reason });
         continue;
       }
-      if (attempt?.resumed) {
+      if (attempt?.resumed === true) {
         console.error(`reconcile-fix-dispatch: PR #${entry.pr} ${formatFixExecutorLog(executorDecision ?? { executor: 'claude', reason: 'resuming existing session', source: 'default' })}`);
         dispatched.push(attempt.result);
         continue; // no lane ever popped for this entry
       }
+      if (!cleanDecline(attempt)) launchUncertain.add(Number(entry.pr));
       if (attempt?.resumeAttempt) {
         resumeAttempt = attempt.resumeAttempt;
         console.error(`reconcile-fix-dispatch: PR #${entry.pr} round ${roundOf(entry)} cold start (no resume: ${attempt.resumeAttempt.refused ?? (attempt.resumeAttempt.forked ? 'forked' : 'unconfirmed')}${attempt.resumeAttempt.why ? ` — ${attempt.resumeAttempt.why}` : ''})`);
@@ -2649,6 +2729,7 @@ export function runReconcileFixDispatch({
         continue;
       }
       if (result?.refused) {
+        if (result.notStarted !== true) launchUncertain.add(Number(entry.pr));
         lanes.unshift(lane);
         refusals.push({ pr: entry.pr, kind: result.outcome, why: result.reason });
         continue;
@@ -2664,12 +2745,13 @@ export function runReconcileFixDispatch({
       }
       if (entry.overlapExempt && !entry.restack) markRebaseExemptUsed(entry, exemptRebaseHeads); // card xd1tvd0 — one per head
     } catch (e) {
+      if (e?.launchNotStarted !== true) launchUncertain.add(Number(entry.pr));
       refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: describeDispatchFailure(e) });
     }
   }
 
   if (restackMemoryChanged && writeStacks) writeStacks(root, nextRemembered(stacks));
-  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, refusals: classifyEnvFaultRefusals(refusals), scopeRanks: scopeFilter.ranks, ...(priorityShadowResult ? { priorityShadow: priorityShadowResult } : {}), ...(terminalHoldsReleased.length ? { terminalHoldsReleased } : {}), reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals,
+  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, launchUncertain: [...launchUncertain], refusals: classifyEnvFaultRefusals(refusals), scopeRanks: scopeFilter.ranks, ...(priorityShadowResult ? { priorityShadow: priorityShadowResult } : {}), ...(terminalHoldsReleased.length ? { terminalHoldsReleased } : {}), reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals,
     decision: fixDispatchDecision({ dispatched, refusals, reconcileRefusalDetails: reconciled.refusals, yieldedForAdoption, deferred }) };
 }
 

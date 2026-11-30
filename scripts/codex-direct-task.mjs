@@ -119,7 +119,7 @@ import {
 } from 'node:fs';
 import jobAsyncFs from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -1061,16 +1061,17 @@ export async function runCodexDirectExec({
   review = false,
   policy, resumeThreadId,
   closeGraceMs = GATE_CLOSE_GRACE_MS,
+  preflight = false,
 } = {}) {
   // Inside `.git/` — NEVER inside the working tree. A real live run against this very script found the bug
   // this avoids: a last-message/log file written into `dir` shows up as an untracked `??` file and pollutes
   // `captureDiff`'s output with the SCRIPT's own bookkeeping instead of only the task's real changes. Mirrors
   // `we:scripts/lane-pool.mjs`'s own `DEPS_MARKER`/`LEASE_MARKER` convention — inside `.git/` is "never
   // tracked or git-cleaned... never seen by `git status --porcelain`" for exactly this reason.
-  const outputLastMessageFile = join(gitDir, review ? `codex-self-review-${randomUUID()}-last-message.txt` : 'codex-direct-task-last-message.txt');
+  const outputLastMessageFile = join(gitDir, preflight ? `codex-sandbox-preflight-${randomUUID()}-last-message.txt` : review ? `codex-self-review-${randomUUID()}-last-message.txt` : 'codex-direct-task-last-message.txt');
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens, model, effort, env, log });
   const argv = buildCodexDirectTaskArgv({ env, route, cwd: dir, outputLastMessageFile, outputSchemaFile, model, effort, ephemeral, review, writableRoots, tempRoot, resumeThreadId });
-  const prompt = buildCodexPrompt(task, { review, policy });
+  const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy });
   writeFileSync(logFile, '', { flag: resumeThreadId ? 'a' : 'w' });
   // A resumed turn that emits no final file must not reuse an earlier completion report.
   rmSync(outputLastMessageFile, { force: true });
@@ -1081,7 +1082,7 @@ export async function runCodexDirectExec({
       child = spawnFn(cli, argv, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
         env: review ? env : { ...env, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) } });
     } catch (e) {
-      reject(new Error(`codex-direct-task: could not start \`${cli}\`: ${e.message}`));
+      reject(Object.assign(new Error(`codex-direct-task: could not start \`${cli}\`: ${e.message}`, { cause: e }), { code: e.code, errno: e.errno }));
       return;
     }
     let out = '';
@@ -1154,7 +1155,7 @@ export async function runCodexDirectExec({
       if (timer) clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
       removeSignalListeners();
-      reject(new Error(`codex-direct-task: \`${cli}\` failed to run: ${e.message}`));
+      reject(Object.assign(new Error(`codex-direct-task: \`${cli}\` failed to run: ${e.message}`, { cause: e }), { code: e.code, errno: e.errno }));
     });
     child.on('close', (code) => {
       recordStdout(stdoutDecoder.decode());
@@ -1165,6 +1166,77 @@ export async function runCodexDirectExec({
     child.stdin?.on('error', () => { /* the child may exit before we finish writing; `close` reports it */ });
     child.stdin?.end(prompt);
   });
+}
+
+export const SANDBOX_PREFLIGHT_COMMAND = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
+
+/** Strict command transport: an agent's prose cannot establish sandbox authority. */
+export function validateSandboxPreflight(run, root) {
+  const fail = (operation = 'evidence', code = 'unclassified', message = 'Preflight evidence check failed') => {
+    if (!code || code === 'unknown') code = 'unclassified';
+    throw Object.assign(new Error(`heavy-queue-sandbox-unwritable: operation=${operation} code=${code}; ${message}; inspect the preflight log and sandbox grants before retrying`), { operation, code });
+  };
+  const evidence = check => fail('evidence', 'unclassified', `Preflight ${check} check failed`);
+  if (run.timedOut) fail('worker', 'ETIMEDOUT', 'Preflight timeout check failed');
+  let events;
+  try { events = run.stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); }
+  catch { fail('evidence', 'unclassified', `Preflight JSONL check failed: ${JSON.stringify(typeof run.stdout === 'string' ? run.stdout.slice(0, 1000) : null)}`); }
+  const allowedEvents = ['thread.started', 'turn.started', 'turn.completed', 'item.started', 'item.updated', 'item.completed'];
+  if (events.some(e => !e || typeof e !== 'object' || Array.isArray(e) || !allowedEvents.includes(e.type) ||
+      (!e.type.startsWith('item.') && Object.hasOwn(e, 'item')))) evidence('event envelope');
+  const threads = events.filter(e => e.type === 'thread.started');
+  if (threads.length !== 1 || events[0] !== threads[0] ||
+      typeof threads[0].thread_id !== 'string' || !threads[0].thread_id.trim()) evidence('thread envelope');
+  if (events.filter(e => e.type === 'turn.completed').length !== 1 || events.at(-1)?.type !== 'turn.completed') evidence('turn completion');
+  if (events.filter(e => e.type === 'turn.started').length !== 1 || events[1]?.type !== 'turn.started' ||
+      events.slice(2, -1).some(e => !e.type.startsWith('item.'))) evidence('turn lifecycle');
+  const allowedCommands = [SANDBOX_PREFLIGHT_COMMAND,
+    ...['/bin/zsh', '/bin/bash'].map(shell => `${shell} -lc '${SANDBOX_PREFLIGHT_COMMAND}'`)];
+  const commands = new Map();
+  for (const event of events) {
+    if (event.type.startsWith('item.') || event.item != null) {
+      if (!['command_execution', 'agent_message', 'reasoning'].includes(event.item?.type)) evidence('item type');
+      if (event.item.type !== 'command_execution') continue;
+      const item = event.item;
+      if (typeof item.id !== 'string') evidence('command id');
+      if (!allowedCommands.includes(item.command)) evidence('allowed command');
+      const group = commands.get(item.id) ?? [];
+      group.push(event);
+      commands.set(item.id, group);
+    }
+  }
+  if (commands.size !== 1) evidence('command invocation count');
+  const invocation = [...commands.values()][0];
+  const starts = invocation.filter(e => e.type === 'item.started');
+  const completions = invocation.filter(e => e.type === 'item.completed');
+  if (starts.length > 1 || (starts.length === 1 && invocation[0] !== starts[0]) || completions.length !== 1 ||
+      invocation.length !== starts.length + completions.length) evidence('command lifecycle');
+  const item = completions[0].item;
+  let value;
+  // command_execution merges stderr with stdout. The tools-root guard emits one
+  // provenance line before re-exec; permit only that entry's exact banner shape.
+  const provenance = /^\[tools-root\] running scripts\/readiness\/heavy-admission\.mjs from \/[^\x00-\x1f\x7f-\x9f\u2028\u2029]+ @ [a-f0-9]{7}\r?\n/;
+  try { value = JSON.parse(item.aggregated_output.replace(provenance, '')); } catch { evidence('result JSON'); }
+  const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === keys.sort().join(',');
+  const nullableCode = code => code === null || typeof code === 'string';
+  if (!exact(value, ['version', 'root', 'success', 'operation', 'code', 'cleanupErrors']) ||
+      value.version !== 1 || typeof value.root !== 'string' || !isAbsolute(value.root) || value.root !== root ||
+      typeof value.success !== 'boolean' || !nullableCode(value.code) ||
+      !['complete', 'create-root', 'create-source', 'reserve-destination', 'rename', 'remove'].includes(value.operation) ||
+      !Array.isArray(value.cleanupErrors) || value.cleanupErrors.length > 2 ||
+      value.cleanupErrors.some((entry, index) => !exact(entry, ['operation', 'code']) ||
+        !['remove-source', 'remove-destination'].includes(entry.operation) || !nullableCode(entry.code) ||
+        (index > 0 && (value.cleanupErrors[index - 1].operation !== 'remove-source' || entry.operation !== 'remove-destination')))) evidence('protocol fields');
+  if (value.success ? value.operation !== 'complete' || value.code !== null || value.cleanupErrors.length !== 0 :
+      value.operation === 'complete' || (value.operation === 'remove' &&
+        (value.cleanupErrors.length === 0 || value.code !== value.cleanupErrors[0].code))) evidence('protocol consistency');
+  if (run.stderr && run.stderr.split(/\r?\n/).some(line => line !== '' && line !== 'Reading prompt from stdin...')) {
+    fail('worker', 'unclassified', 'Preflight stderr check failed');
+  }
+  if (run.code !== 0) fail('worker', 'unclassified', 'Preflight worker exit check failed');
+  if (value.success ? item.status !== 'completed' || item.exit_code !== 0 : item.status !== 'failed' || item.exit_code !== 1) evidence('command outcome');
+  if (!value.success) fail(value.operation, value.code, 'Preflight probe result check failed');
+  return value;
 }
 
 // ── the orchestrator ──────────────────────────────────────────────────────────────────────────────
@@ -1251,6 +1323,7 @@ async function runCodexDirectTask({
   tier, taskKind, size, epic, decision, care, mandatoryLens, log,
   ephemeral = false,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  closeGraceMs = GATE_CLOSE_GRACE_MS,
   gate,
   logFile,
   stream = true,
@@ -1341,8 +1414,38 @@ async function runCodexDirectTask({
   // The remote admission root sits beside the heavy lock root, exactly as heavy-admission derives it
   // (`join(dirname(lockRoot), 'remote')`). Without it the sandbox cannot read remote health or take a
   // remote slot, so every Codex-run gate silently fell back to local admission on this host.
-  const heavyLockRoot = review ? undefined : resolve(admissionLockRoot(resolve(targetDir), env));
+  const heavyLockRoot = review ? undefined : resolve(targetDir, admissionLockRoot(resolve(targetDir), env));
+  // Relative pool overrides belong to the worker checkout. Freeze the expanded absolute pool for
+  // probes, builders, resumed repairs and gates so none reinterprets it against a different cwd.
+  if (!review && env.LANE_POOL_ROOT) env = { ...env, LANE_POOL_ROOT: dirname(dirname(heavyLockRoot)) };
   const writableRoots = review ? [] : [gitDir, heavyLockRoot, join(dirname(heavyLockRoot), 'remote'), tempRoot];
+  const sandboxPreflights = [];
+  const preflight = async () => {
+    if (review) return;
+    const probeLog = join(gitDir, `codex-sandbox-preflight-${randomUUID()}.jsonl`);
+    try {
+      if (!existsFn(join(targetDir, 'scripts/readiness/heavy-admission.mjs'))) {
+        throw Object.assign(new Error('heavy-queue-sandbox-unwritable: operation=availability code=ENOENT; target lacks sandbox-preflight script; inspect target checkout before retrying'), { operation: 'availability', code: 'ENOENT' });
+      }
+      let probe;
+      try { probe = await runCodexDirectExec({ dir: targetDir, route, model, effort, ephemeral: true,
+        timeoutMs: timeoutMs > 0 ? Math.min(timeoutMs, 30_000) : 30_000,
+        logFile: probeLog,
+        stream, spawnFn, gitDir, writableRoots, tempRoot, env, preflight: true, closeGraceMs }); }
+      catch (error) {
+        const code = [error.code, error.errno].filter(value => value != null).map(String)
+          .find(value => value.trim() && value !== 'unknown') ?? 'unclassified';
+        throw Object.assign(new Error(`heavy-queue-sandbox-unwritable: operation=worker code=${code}; ${error.message}`), { operation: 'worker', code });
+      }
+      validateSandboxPreflight(probe, heavyLockRoot);
+      sandboxPreflights.push({ success: true, logFile: probeLog });
+    } catch (error) {
+      sandboxPreflights.push({ success: false, operation: error.operation, code: error.code, message: error.message, logFile: probeLog });
+      emit(`sandbox preflight (${policy.sandboxPreflight}): ${error.message}`);
+      if (policy.sandboxPreflight === 'enforce') throw error;
+    }
+  };
+  await preflight();
   const run = await withCodexUsage({ model, effort, taskKind: usageTaskKind ?? taskKind ?? (review ? 'review' : 'worker'), caller, repo, pr, card, cwd: targetDir }, () => runCodexDirectExec({
     dir: targetDir, task, outputSchemaFile, route, model, effort, ephemeral, timeoutMs, logFile: resolvedLogFile, stream, spawnFn, review,
     gitDir, writableRoots, tempRoot, env, policy: briefPolicy, resumeThreadId,
@@ -1359,6 +1462,7 @@ async function runCodexDirectTask({
     readDiff: () => boundedSelfReviewDiff(() => captureDiff({ dir: targetDir, startSha, execFn }).diff),
     fix: async prompt => {
       if (!summary.threadId) throw new Error('self-review requires the original builder session');
+      await preflight();
       const fixed = await withCodexUsage({ model, effort, taskKind: 'fix', caller, repo, pr, card, cwd: targetDir },
         () => runCodexDirectExec({ dir: targetDir, task: prompt, route, model, effort,
           timeoutMs, logFile: resolvedLogFile, stream, spawnFn, gitDir, writableRoots, tempRoot, env,
@@ -1431,6 +1535,7 @@ async function runCodexDirectTask({
     gate: gateResult,
     selfReview,
     buildPolicy: policy,
+    sandboxPreflights,
     transcriptCheck,
     // #x8wbivt Fork 4 — the ratified budget signal, mirroring `judge-spawn.mjs`/`judge-panel.mjs`'s
     // `costUsd`/timing reporting shape on the Claude side (no USD figure exists here; this is the real

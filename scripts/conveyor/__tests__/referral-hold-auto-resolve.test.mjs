@@ -1,3 +1,15 @@
+import { usePolicyFixture } from '../soak/policy-fixture.mjs';
+import { parseAdvisories, latestAdvisory, planAdvisoryRepairLabels } from '../../lib/advisory-labels.mjs';
+import { buildReviewedShaMarker, CONVERTED_ADVISORY_NOTE_MARKER } from '../../lib/review-escalation.mjs';
+import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
+import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
+import { isReviewVerdictComment, verdictJudged, reviewedHeadsOf, BOUNCE_PREFIX } from '../mechanical-round-cap.mjs';
+import * as holdApi from '../review-referral-hold.mjs';
+import * as coreApi from '../reconcile-core.mjs';
+import * as reviewApi from '../../operations/review-pr.mjs';
+import * as juryApi from '../../lib/jury-core.mjs';
+import { HEAD as ESC_HEAD, NOW as ESC_NOW, OLD_HEAD, REPO as ESC_REPO, SETTINGS, CAPTURED_OPTIONS,
+  rawRun, advisory as renderedNote, comment as threadComment, pendingReferral, redTeamThread, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
 /**
  * stale-hold-resume (live 2026-10-21) — #5773, #5775 and #5800 sat "review paused: head … was already reviewed 1
  * time(s); it resumes on a new push or an explicit re-arm" although every referral finding on the live head already
@@ -5,7 +17,7 @@
  * projections) as captured at 2026-10-21T17:30Z.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildClearedFromMarker } from '../../lib/review-escalation.mjs';
+import { buildClearedFromMarker, parseReviewedSha } from '../../lib/review-escalation.mjs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 import { readFileSync } from 'node:fs';
@@ -717,5 +729,263 @@ describe('policy: referralHoldAutoResolve is a setting (value and source logged)
     const settings = { value: { enabled: true, onBlock: 'pause', onClean: 'resume' }, sources: { onBlock: 'env' } };
     expect(decide(asPr(fx, [...fx.comments, block]), hold, { settings })).toMatchObject({ outcome: 'stay',
       why: expect.stringMatching(/onBlock=pause \(source: env\)/) });
+  });
+});
+
+describe('positive human-race publication refusal (#7385)', () => {
+  usePolicyFixture(ESC_NOW);
+
+  const api = { hold: holdApi, core: coreApi, review: reviewApi, jury: juryApi };
+  const run = options => rawRun(api, options);
+  const note = (outcome = 'accept', head = ESC_HEAD, at) => renderedNote(api, outcome, head, at);
+  const replay = options => scenario(api, options);
+
+  const G = 'no referral record names the live head, and no clean advisory accept names the full live head';
+  const refusalDiagnostic = `${G}; run ${run().id} read head ${ESC_HEAD.slice(0, 9)} without review:human and its verdict publication was refused by the human-ceremony gate; an operator re-arm runs the one owed advisory`;
+  const missingAnchor = `${G}; no run record proves the head's review was refused by the human-ceremony gate, so it resumes on a new push or an explicit re-arm`;
+  const counterFailure = n => `${G}; head reviewed ${n} time(s) and the PR still carries no advisory for it: the review's write-back fails`;
+  const oldNote = () => note('accept', OLD_HEAD, '2026-11-24T08:21:00Z');
+  const noReview = plan => expect(plan.dispatch.filter(r => r.kind === 'review')).toEqual([]);
+  const stay = (options, why = G) => {
+    const out = replay(options);
+    expect(out.pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay', why });
+    expect(out.pr.referralHoldAutoResolve.advisoryOwed).not.toBe(true);
+    noReview(out.plan);
+    return out;
+  };
+  const pure = (holdChange = {}, prChange = {}, settings = SETTINGS) => {
+    const { pr } = replay();
+    return holdApi.decideReferralHoldAutoResolve({ ...pr, ...prChange }, { ...pr.referralHold, ...holdChange },
+      { repo: ESC_REPO, env: {}, settings, cardReadable: () => false });
+  };
+
+  it('#7385 shape: a positively anchored human-race head stays paused, names its refused run and the operator re-arm, and dispatches nothing', () => {
+    const { pr, plan, attempts, roundCap } = replay(CAPTURED_OPTIONS);
+    expect({ attempts, roundCap }).toEqual({ attempts: 1, roundCap: 5 });
+    expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1 });
+    expect(pr.referralHold.publicationRefused).toEqual({ runId: run().id, head: ESC_HEAD, reason: 'human-race-record-refused' });
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic });
+    expect(pr.referralHoldAutoResolve.advisoryOwed).toBeUndefined();
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals).toContainEqual(expect.objectContaining({ kind: 'review-referrals-pending',
+      referralHoldAutoResolve: { outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic } }));
+  });
+
+  it('operator re-arm dispatches exactly one owed advisory after human-race refusal', () => {
+    const comments = [oldNote(), ...redTeamThread()];
+    const paused = replay({ ...CAPTURED_OPTIONS, comments });
+    expect(paused.pr.referralHold).not.toBeNull();
+    expect(paused.plan.dispatch).toEqual([]);
+
+    const rearm = threadComment(REARM_COMMENT_MARKER, '2026-11-26T21:59:59Z');
+    const rearmed = replay({ ...CAPTURED_OPTIONS, comments: [...comments, rearm] });
+    expect(rearmed.pr.headRefOid).toBe(ESC_HEAD);
+    expect(rearmed.pr.referralHold).toBeNull();
+    expect(rearmed.plan.dispatch).toHaveLength(1);
+    expect(rearmed.plan.dispatch[0]).toMatchObject({ kind: 'review', prNumber: 7385, headRefOid: ESC_HEAD });
+
+    // Complete that dispatched review on the same head; publication consumes the re-arm.
+    const published = replay({ ...CAPTURED_OPTIONS,
+      runs: [run(), run({ id: 'review-pr-owed-advisory', second: true })],
+      comments: [...comments, rearm, note()],
+      change: { ...CAPTURED_OPTIONS.change, labels: [...CAPTURED_OPTIONS.change.labels, 'advisory:accepted'] } });
+    expect(parseAdvisories(published.pr.comments).filter(row => row.head === ESC_HEAD)).toHaveLength(1);
+    expect(published.plan.dispatch).toEqual([]);
+    expect(replay({ ...CAPTURED_OPTIONS, runs: [run(), run({ id: 'review-pr-owed-advisory', second: true })],
+      comments: published.pr.comments, change: { labels: ['review:human', 'advisory:accepted'] } }).plan.dispatch).toEqual([]);
+  });
+
+  it.each(['accept', 'changes', 'pending-referral'])('after the advisory run the head is never re-reviewed: %s', outcome => {
+    const comments = [note(outcome), ...(outcome === 'pending-referral' ? [pendingReferral(api)] : [])];
+    expect(parseAdvisories(comments)[0].outcome).toBe(outcome);
+    if (outcome === 'pending-referral') expect(readReferralRecords(comments).records).toHaveLength(1);
+    const { pr, plan, attempts, roundCap } = replay({ runs: [run(), run({ id: 'review-pr-second', second: true, outcome })], comments,
+      change: { labels: ['review:human', ...(outcome === 'accept' ? ['advisory:accepted'] : outcome === 'changes' ? ['advisory:changes'] : [])] } });
+    expect({ attempts, roundCap }).toEqual({ attempts: 1, roundCap: 5 });
+    if (outcome !== 'pending-referral') expect(pr.referralHold).toMatchObject({ count: 2, attemptsSinceWake: 2 });
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay', why: expect.stringMatching(outcome === 'pending-referral' ? /still have no readable ruling/ : /no clean advisory accept/) });
+    noReview(plan);
+    if (outcome === 'changes') expect(plan.dispatch.every(r => r.kind === 'fix' && r.mode === 'advisory-fix')).toBe(true);
+    else {
+      expect(plan.dispatch).toEqual([]);
+      expect(plan.refusals.map(r => r.kind)).toContain('review-referrals-pending');
+    }
+    if (outcome === 'accept') expect(coreApi.advisoryHeadMoveState(pr).owed).toBe(false);
+  });
+
+  it.each(['accept', 'changes', 'pending-referral'])('note posted but awaiting-advisory clear failed: no second review, and label repair clears it only for accept/changes (%s)', outcome => {
+    const comments = [note(outcome), ...(outcome === 'pending-referral' ? [pendingReferral(api)] : [])];
+    const { pr, plan } = replay({ runs: [run(), run({ id: 'review-pr-second', second: true, outcome })], comments,
+      change: { labels: ['review:human', 'review:awaiting-advisory', ...(outcome === 'accept' ? ['advisory:accepted'] : outcome === 'changes' ? ['advisory:changes'] : [])] } });
+    noReview(plan);
+    const repair = planAdvisoryRepairLabels({ currentLabels: pr.labels, comments, headRefOid: ESC_HEAD });
+    if (outcome === 'pending-referral') expect(repair).toEqual({ add: null, remove: [] });
+    else expect(repair.remove).toContain('review:awaiting-advisory');
+  });
+
+  const malformedAnchors = [
+    ['a: no pending', r => { delete r.pending; }],
+    ['b: CI owner', r => { r.effects[2].error = 'CI still pending on reviewed head'; }],
+    ['c: body-file owner', r => { Object.assign(r.effects[2], { status: 'pending', unknownAttempts: 0, error: '--body-file=gone is unreadable (ENOENT)' }); }],
+    ['d: humanRequired', r => { r.findings.read.humanRequired = true; }],
+    ['e: normalized human label', r => { r.findings.read.labels.push(' Review:Human '); }],
+    ['f: non-string label', r => { r.findings.read.labels.push(null); }],
+    ['f: sparse labels', r => { r.findings.read.labels.length++; }],
+    ['g: resumed run', r => { r.resumeOf = {}; }],
+    ['h: null effect', r => { r.effects.push(null); }],
+    ['i: sparse effects', r => { r.effects.length++; }],
+    ['j: throwing effects getter', r => { Object.defineProperty(r, 'effects', { get() { throw Error('unreadable effects'); } }); }],
+    ['k: earlier applied advisory', r => { r.effects.push({ step: 'advise', type: 'review.advisory-note', status: 'applied' }); }],
+    ['l: two failed swaps', r => { r.effects.push({ ...r.effects[2] }); }],
+    ['m: outstanding other effect', r => { r.effects.push({ type: 'review.notice', status: 'pending' }); }],
+    ['n: mixed-case head', r => { r.findings.read.netBasis.rev = ESC_HEAD.toUpperCase(); }],
+    ['n: abbreviated head', r => { r.findings.read.netBasis.rev = ESC_HEAD.slice(0, 9); }],
+    ['o: missing gate phrase', r => { r.effects[2].error = 'review-set-label.mjs refused before any write'; }],
+    ['o: missing refusal phrase', r => { r.effects[2].error = 'gate-self: review:human is human-ceremony-only'; }],
+    ['p: other head payload', r => { r.effects[2].payload.reviewedHead = OLD_HEAD; }],
+    ['p: missing payload head', r => { delete r.effects[2].payload.reviewedHead; }],
+    ['q: failed at stageVerdict', r => { r.effects[2].step = 'stageVerdict'; }],
+    ['r: invalid run id', r => { r.id = '../escape'; }],
+    ['missing labels', r => { delete r.findings.read.labels; }],
+    ['non-array effects', r => { r.effects = {}; }],
+    ['array effect', r => { r.effects.push([]); }],
+  ];
+  it.each(malformedAnchors)('human-race anchor absent or malformed keeps the same-head pause: %s', (name, mutate) => {
+    const raw = run(); mutate(raw);
+    const projected = holdApi.reviewRunEvidence(raw);
+    expect(projected?.humanRaceRecordRefused).toBeUndefined();
+    const { pr, plan } = replay({ runs: [raw] });
+    expect(pr.referralHoldAutoResolve?.advisoryOwed).not.toBe(true);
+    if (!/^[bcn]:/.test(name)) expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay', why: missingAnchor });
+    if (name.startsWith('n:')) expect(pr.referralHold).toBeNull();
+    if (name.startsWith('b:')) expect(projected.ciHeldRecordRetry).toBeDefined();
+    if (name.startsWith('c:')) expect(projected.retryableRecordEffect).toBe(true);
+    if (!name.startsWith('n:')) noReview(plan);
+  });
+
+  it('anchor present but another release check fails: clean current-head accept keeps the original resume without advisoryOwed', () => {
+    const { pr, plan } = replay({ comments: [note()] });
+    expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1 });
+    expect(pr.referralHoldAutoResolve.outcome).toBe('resume');
+    expect(pr.referralHoldAutoResolve.advisoryOwed).toBeUndefined();
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals.map(r => r.kind)).toContain('already-reviewed-head');
+  });
+
+  it.each([
+    ['changes', () => [note('changes')]],
+    ['outcome-less', () => [{ ...note(), body: note().body.replace(/^\*\*Advisory outcome:\*\*.*$/m, '') }]],
+    ['fenced outcome', () => [{ ...note(), body: note().body.replace('**Advisory outcome:** `accept`', '```\n**Advisory outcome:** `accept`\n```') }]],
+    ['duplicate outcome', () => [{ ...note(), body: note().body + '\n**Advisory outcome:** `accept`' }]],
+    ['structured head without parseable advisory', () => [{ ...note(), body: note().body.replace(/^\*\*Verdict:\*\*.*$/m, '') }]],
+    ['older head then newer other-head', () => [note('changes'), note('accept', OLD_HEAD, '2026-11-26T22:06:00Z')]],
+    ['lone headless', () => [threadComment(`${ADVISORY_NOTE_MARKER}\nunpinned`)]],
+    ['latest headless', () => [oldNote(), threadComment(`${ADVISORY_NOTE_MARKER}\nunpinned`)]],
+    ['reviewed-sha', () => [threadComment(buildReviewedShaMarker(ESC_HEAD))]],
+  ])('anchor present but another release check fails: %s', (_name, comments) => { stay({ comments: comments() }); });
+
+  it.each([null, 42])('unreadable comment body %s stays at step 2 before unexplained labels, without throwing', body => {
+    stay({ comments: [oldNote(), { body, author: { login: 'attacker' } }], change: { labels: ['review:human', 'advisory:accepted'] } });
+  });
+  it.each(['review:accepted', 'review:changes'])('conflicting verdict label %s refuses', label => {
+    stay({ change: { labels: ['review:human', label] } });
+  });
+  it('absence of review:human refuses', () => {
+    expect(pure({}, { labels: ['review:pending'] })).toMatchObject({ outcome: 'stay', why: G });
+    const { pr } = replay();
+    const changed = { ...pr, labels: ['review:pending'] };
+    const { plan } = replay({ planOptions: { prs: [{ ...changed, referralHoldAutoResolve:
+      holdApi.decideReferralHoldAutoResolve(changed, pr.referralHold, { repo: ESC_REPO, env: {}, settings: SETTINGS, cardReadable: () => false }) }] } });
+    noReview(plan);
+  });
+  it('onClean has no effect on the anchored diagnostic stay; disabled gives null', () => {
+    const settings = { value: { ...SETTINGS.value, onClean: 'pause' }, sources: { onClean: 'env' } };
+    stay({ settings }, refusalDiagnostic);
+    stay({ settings: SETTINGS }, refusalDiagnostic);
+    expect(pure({}, {}, { value: { ...SETTINGS.value, enabled: false } })).toBeNull();
+    expect(pure({ publicationRefused: undefined }, {}, settings).why).toBe(missingAnchor);
+  });
+  it.each([['advisory:accepted'], ['advisory:changes'], ['advisory:changes', 'advisory:accepted']])(
+    'unexplained advisory label refuses with exact step 3 text: %j', (...labels) => {
+      // it.each spreads an array row into arguments.
+      const selected = labels.includes('advisory:accepted') ? 'advisory:accepted' : 'advisory:changes';
+      stay({ comments: [], change: { labels: ['review:human', ...labels] } }, `${G}; ${selected} has no trusted parsed advisory; label repair or operator inspection is required`);
+    });
+  it.each([
+    ['truncated', { commentsComplete: false }, /truncated/],
+    ['pending referral', { comments: [pendingReferral(api)] }, /no readable ruling/],
+    ['malformed referral', { comments: [threadComment('<!-- mandatory-referrals-v1: broken -->')] }, /malformed/],
+  ])('existing incomplete-evidence stay: %s', (_name, change, why) => { stay({ change }, expect.stringMatching(why)); });
+
+  it.each([
+    ['untrusted reviewed-sha', () => [threadComment(buildReviewedShaMarker(ESC_HEAD))], true],
+    ['untrusted head after trusted other', () => [threadComment(buildReviewedShaMarker(OLD_HEAD)), threadComment(buildReviewedShaMarker(ESC_HEAD))], true],
+    ['untrusted other after trusted head', () => [threadComment(buildReviewedShaMarker(ESC_HEAD)), threadComment(buildReviewedShaMarker(OLD_HEAD))], false],
+    ['untrusted headless after trusted headed', () => [oldNote(), threadComment(`${ADVISORY_NOTE_MARKER}\nunpinned`)], true],
+  ])('trusted markers decide the diagnostic: %s', (_name, makeComments, anchorVisible) => {
+    const comments = makeComments(); comments.at(-1).author = { login: 'attacker' };
+    const { pr, plan } = replay({ comments });
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD, why: anchorVisible ? refusalDiagnostic : G });
+    expect(plan.dispatch).toEqual([]);
+  });
+
+  const verdictNotes = () => [
+    threadComment(`✅ review — accepted\n<!-- reviewed-sha: ${ESC_HEAD.slice(0, 9)} -->`),
+    threadComment(`${BOUNCE_PREFIX}\n<!-- reviewed-sha: ${ESC_HEAD} -->`, '2026-11-25T20:00:00Z'),
+    { ...note('changes'), body: note('changes').body.replace(ADVISORY_NOTE_MARKER, CONVERTED_ADVISORY_NOTE_MARKER) },
+  ];
+  it.each([0, 1, 2])('trusted review-verdict comment judging the head keeps the pause via f2 (%s)', index => {
+    const c = verdictNotes()[index];
+    expect(isReviewVerdictComment(c)).toBe(true);
+    expect(verdictJudged(c, ESC_HEAD)).toBe(true);
+    // Short accept stamps and converted notes are not parsed as a full reviewed-sha.
+    if (index !== 1) expect(parseReviewedSha([c])).not.toBe(ESC_HEAD);
+    const { pr } = stay({ comments: [c] });
+    expect(coreApi.advisoryHeadMoveState(pr).owed).toBe(false);
+  });
+  it('an untrusted verdict naming the head is ignored', () => {
+    const c = verdictNotes()[0]; c.author = { login: 'attacker' };
+    const { pr, plan } = replay({ comments: [oldNote(), c] });
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic });
+    expect(plan.dispatch).toEqual([]);
+  });
+
+  it.each([true, false])('counter failures take precedence over the anchor: newer counted attempt incomplete=%s', incomplete => {
+    const { pr, plan } = replay({ runs: [run(), run({ id: 'review-pr-newer', second: true, incomplete })] });
+    expect(pr.referralHold).toMatchObject({ count: incomplete ? 1 : 2, attemptsSinceWake: 2 });
+    expect(pr.referralHold.publicationRefused).toBeUndefined();
+    expect(pr.referralHoldAutoResolve).toMatchObject({ outcome: 'stay', why: counterFailure(2) });
+    expect(plan.dispatch).toEqual([]);
+  });
+  it.each(['count', 'attemptsSinceWake'])('counter failures take precedence over anchor: missing, null or fractional %s', key => {
+    for (const value of [undefined, null, 1.5]) {
+      expect(pure({ [key]: value })).toMatchObject({ outcome: 'stay',
+        why: `${G}; the pause does not say how many review attempts ran on this head (ledger hold), so the review is not resumed` });
+    }
+  });
+  it.each([
+    { head: OLD_HEAD, runId: 'review-pr-anchor', reason: 'human-race-record-refused' },
+    { head: ESC_HEAD, runId: '', reason: 'human-race-record-refused' },
+    { head: ESC_HEAD, runId: '../bad', reason: 'human-race-record-refused' },
+    { head: ESC_HEAD, runId: 'review-pr-anchor', reason: 'other' },
+  ])('head-bound anchor cannot be forged by an invalid hold (%j)', publicationRefused => {
+    expect(pure({ publicationRefused })).toMatchObject({ outcome: 'stay', why: missingAnchor });
+  });
+
+  it.each(['pre-read', 'quota-only'])('an uncounted failure after the anchor never dispatches again: %s', kind => {
+    const failed = run({ id: 'review-pr-uncounted', second: true, incomplete: true });
+    if (kind === 'pre-read') delete failed.findings.read.netBasis;
+    else {
+      failed.seatTimings = [{ seat: 'judge', verdict: 'error', finishedAt: '2026-11-26T22:01:00Z' }];
+      failed.telemetry = [{ step: 'judge', failureKind: 'provider-quota' }];
+      expect(holdApi.reviewRunEvidence(failed)).toMatchObject({ incomplete: true, quotaOnly: true });
+    }
+    if (kind === 'pre-read') expect(holdApi.reviewRunEvidence(failed)).toBeNull();
+    const { pr, plan } = replay({ runs: [run(), failed] });
+    expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1, publicationRefused: { runId: run().id } });
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD, why: refusalDiagnostic });
+    expect(pr.referralHoldAutoResolve.advisoryOwed).toBeUndefined();
+    expect(plan.dispatch).toEqual([]);
+    expect(plan.refusals.map(row => row.kind)).toContain('review-referrals-pending');
   });
 });

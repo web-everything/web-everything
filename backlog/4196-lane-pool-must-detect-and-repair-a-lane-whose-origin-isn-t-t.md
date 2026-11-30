@@ -16,5 +16,5 @@ lane-11's origin remote is a local folder path (the operator's own primary check
 ## Done when
 
 1. **Executable** — a test with a fixture lane whose origin is set to an arbitrary non-canonical URL shows `we:scripts/lane-pool.mjs status` flagging it, and `acquire`/`refresh` either refusing it or repairing its origin to the canonical remote — fails before this lands (today it is silently accepted) and passes after.
-2. **Live proof** — before: `git -C /Users/nicolasgilbert/workspace/.lanes/web-everything/lane-11 remote get-url origin` prints the local-folder path, and `node we:scripts/lane-pool.mjs status --json` reports lane-11 as healthy. After the fix runs against the real pool: lane-11's origin is either flagged or repaired to `git@github.com:chalbert/web-everything.git`, matching every other lane.
+2. **Live proof** — before: `git -C ~/workspace/.lanes/web-everything/lane-11 remote get-url origin` prints the local-folder path, and `node we:scripts/lane-pool.mjs status --json` reports lane-11 as healthy. After the fix runs against the real pool: lane-11's origin is either flagged or repaired to `git@github.com:chalbert/web-everything.git`, matching every other lane.
 3. **Executable** — `npm run check:standards` reports 0 errors, and the PR's required `test` and `smoke` checks are green.

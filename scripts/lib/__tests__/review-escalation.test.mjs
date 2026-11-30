@@ -4,7 +4,8 @@ import { RED_TEAM_STATUS_LABELS } from '../red-team-status-label-meta.mjs';
  *   SCORER (which signals escalate), the COUPLE rule (strictest member wins), and the non-blocking REVIEW
  *   gate (park / merge / wait-author — no timeout, x30jq9n). All pure — the drain supplies signals + labels.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as mechanicalCarryPolicy from '../human-clearance-mechanical-carry-setting.mjs';
 import {
   REVIEW_LABELS,
   REVIEW_LABEL_META,
@@ -43,6 +44,7 @@ import {
   CLEARED_FROM_MARKER,
   buildClearedFromMarker,
   headEverHumanCleared,
+  humanClearanceLapse,
   shouldReparkForTestTampering,
   buildClearedHumanMarker,
   buildClearanceRevocationComment,
@@ -3275,5 +3277,72 @@ describe('R706 — proven human-clearance carriers', () => {
     const rejected = carrier({ body: carrier().body.replace(diff, 'e'.repeat(64)) });
     expect(latestHumanClearanceComment([source(), rejected]).id).toBe('IC_original');
     expect(latestHumanClearanceComment([source(), carrier()]).body).toBe(carrier().body);
+  });
+});
+
+
+describe('exact human-original clearance', () => {
+  beforeEach(() => vi.spyOn(mechanicalCarryPolicy, 'resolveMechanicalCarrySetting').mockReturnValue({ value: 'refuse', source: 'fixture' }));
+  afterEach(() => vi.restoreAllMocks());
+  const C = 'a'.repeat(40), H = 'b'.repeat(40);
+  const original = (sha = C, body = '') => ({ id: 'IC_original', author: { login: 'chalbert' },
+    body: `${body}<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: Nicolas -->` });
+  const carrierNames = ['numbering-restamp', 'cleared-from', 'human-clearance-carried'];
+  it.each(carrierNames)('a quoted %s name in an operator reason does not hide the latest clearance', async name => {
+    const { buildVerdictComment } = await import('../../review-set-label.mjs');
+    const latest = { id: 'IC_latest', author: { login: 'chalbert' },
+      body: buildVerdictComment({ to: 'clear-human', actor: 'Nicolas', headSha: H,
+        reason: `The earlier \`${name}:\` receipt was checked.\n<!-- ${name}: quoted receipt -->` }) };
+    expect(humanClearanceLapse([original(), latest], H)).toEqual({ applies: true, lapsed: false,
+      baseSha: H, baseCommentId: 'IC_latest', baseAuthor: 'chalbert', reason: null });
+  });
+  it.each(carrierNames)('a structured %s record cannot become the latest human-original clearance', name => {
+    const latest = { ...original(H, `<!-- ${name}: receipt -->\n`), id: 'IC_carrier' };
+    expect(humanClearanceLapse([original(), latest], H)).toMatchObject({ applies: true, lapsed: true,
+      baseSha: C, baseCommentId: 'IC_original' });
+  });
+  it.each(carrierNames)('an incomplete structured %s record still refuses clearance', name => {
+    const latest = { ...original(H, `<!-- ${name}: unreadable receipt\n`), id: 'IC_carrier' };
+    expect(humanClearanceLapse([original(), latest], H)).toMatchObject({ applies: true, lapsed: true,
+      baseSha: C, baseCommentId: 'IC_original' });
+  });
+  it.each([
+    ['empty history', [], H, false, false, null],
+    ['forged clearance', [{ ...original(), author: { login: 'outsider' } }], H, false, false, null],
+    ['missing clearance author', [{ ...original(), author: undefined }], H, false, false, null],
+    ['forged later clearance cannot replace original', [original(), { ...original(H), id: 'IC_forged', author: { login: 'outsider' } }], H, true, true, `live head ${H.slice(0, 9)} is not the human-cleared head ${C.slice(0, 9)}`],
+    ['carrier without an eligible original', [original(H, '📌 restamp\n')], H, true, true, 'no human-original clearance on this thread'],
+    ['head null', [original()], null, true, true, 'live head unknown'],
+    ['head empty', [original()], '', true, true, 'live head unknown'],
+    ['head non-hex', [original()], 'x'.repeat(40), true, true, 'live head unknown'],
+    ['excluded 📌 heading', [original(H, '📌 carried\n')], H, true, true, 'no human-original clearance on this thread'],
+    ['excluded cleared-from', [original(H, '<!-- cleared-from: IC_source -->\n')], H, true, true, 'no human-original clearance on this thread'],
+    ['excluded human-clearance-carried', [original(H, '<!-- human-clearance-carried: receipt -->\n')], H, true, true, 'no human-original clearance on this thread'],
+    ['excluded numbering-restamp', [original(H, '<!-- numbering-restamp: receipt -->\n')], H, true, true, 'no human-original clearance on this thread'],
+    ['upper B lower head', [original(C.toUpperCase())], C, true, false, null],
+    ['lower B upper head', [original()], C.toUpperCase(), true, false, null],
+    ['unproven bot record does not apply', [{ ...original(), author: { login: 'web-everything[bot]', type: 'Bot' } }], H, false, false, null],
+  ])('humanClearanceLapse table: %s', (_name, comments, head, applies, lapsed, reason) => {
+    const result = humanClearanceLapse(comments, head);
+    expect(result).toMatchObject({ applies, lapsed, reason });
+    const hasBase = applies && !reason?.startsWith('no human-original');
+    expect(result).toMatchObject({ baseSha: hasBase ? C : null,
+      baseCommentId: hasBase ? 'IC_original' : null, baseAuthor: hasBase ? 'chalbert' : null });
+  });
+  it('lapse parks review:human before deviation and permission holds', () => {
+    const g = decideReviewGate({ labels: ['review:accepted'], acceptedSha: H, headSha: H,
+      humanClearedSha: H, humanClearanceLapsed: true, humanClearanceLapseReason: 'head moved',
+      deviation: 'fixture deviation', permissionChange: true });
+    expect(g).toMatchObject({ action: 'park', applyLabel: 'review:human', humanRequired: true, humanClearanceLapsed: true });
+    expect(g.reason).toBe('human clearance lapsed — head moved; a re-clear of this head is required');
+  });
+  it('lapse revokesClearance follows the review:human label', () => {
+    const clearance = { actor: 'Nicolas' };
+    for (const held of [false, true]) {
+      const g = decideReviewGate({ labels: ['review:accepted', ...(held ? ['review:human'] : [])],
+        acceptedSha: H, headSha: H, operatorClearance: clearance,
+        humanClearanceLapsed: true, humanClearanceLapseReason: 'head moved' });
+      expect(g).toMatchObject({ action: 'park', revokesClearance: !held, clearance: held ? null : clearance });
+    }
   });
 });

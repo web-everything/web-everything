@@ -1190,7 +1190,7 @@ describe('#65 — a daemon restart hands in-flight gates to its successor instea
       ]), path);
       expect(JSON.parse(readFileSync(path, 'utf8')).records[0]).toMatchObject({ leaderSettled: true });
       const inFlight = new Map();
-      const adopted = adoptInFlight(inFlight, { path, log: () => {}, isOurs: () => false,
+      const adopted = adoptInFlight(inFlight, { path, log: () => {}, identify: () => 'gone',
         pidExists: (pid) => pid === 502, groupAlive: (pid) => pid !== 503 });
       expect(adopted.map((r) => r.runId)).toEqual(['run-a']); // b: pid reused; c: leader and group both gone
       expect(inFlight.get('/lanes/a')).toMatchObject({ adopted: true, leaderSettled: true, pid: 501 });

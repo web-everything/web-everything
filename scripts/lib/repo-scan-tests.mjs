@@ -45,6 +45,14 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
+    scope: 'full',
+    why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',
+    matches: (f) => ['scripts/conveyor/soak/run.mjs', 'scripts/conveyor/soak/red-green.mjs',
+      'scripts/operations/review-job.mjs', 'scripts/lib/hermetic-tests.mjs', 'scripts/lib/under-test.cjs'].includes(f),
+    inputs: ['scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/authorized-push.test.mjs',
     scope: 'files',
     why: 'joined pending exemption assumes authorized-push has no production importer; importer detection is exercised with an injected fixture tree',
@@ -189,6 +197,8 @@ export const REPO_SCAN_TESTS = Object.freeze([
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
   'scripts/lib/__tests__/review-run-dead-pending-judge.test.mjs': 'fixed-source contract: reads review-daemon.mjs to pin main wiring and fixtures/review-pr-7603-dead.json for incident replay; directory listings inspect mkdtemp fixtures; imports the daemon, reaper and readers, so vitest related selects it when those implementations change',
+  'scripts/readiness/__tests__/heavy-admission-sandbox-preflight.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only mkdtemp sandbox-preflight fixtures to assert tombstone cleanup and preservation; imports heavy-admission.mjs, so vitest related selects it when admission changes',
+  'scripts/readiness/__tests__/heavy-admission.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only temporary admission lock fixtures to assert reclaim stays inside the granted pool; imports heavy-admission.mjs and file-locks.mjs, so vitest related selects it when either implementation changes',
   'scripts/conveyor/__tests__/stand-down.test.mjs': 'fixed-source contract test: reads the named fix-agent brief and stand-down module, never enumerates the repo; shell execution uses temporary fixture roots; CI runs it on every PR and verify runs it when the test itself changes',
   'scripts/operations/__tests__/direct-exec-tripwire.test.mjs': 'static tripwire: reads three named dispatch modules and walks scripts/ once for launch call sites; small and hermetic; CI runs it on every PR and verify runs it when the test file itself changes',
   'scripts/lib/__tests__/file-class-policy.test.mjs': 'one record-only check walks scripts/ to assert no other script imports the file-class engine; it loads the engine so vitest related selects it when the engine changes, and CI runs it on every PR',

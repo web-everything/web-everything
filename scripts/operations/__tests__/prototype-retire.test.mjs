@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { planRetirements, planFetchFailed, declaresSupersedes, mergeRefBase, carriedBeyondMain } from '../prototype-retire.mjs';
+import { ownerFromGhArgv } from '../../lib/github-app-installations.mjs';
 
 const dirs = [];
 afterEach(() => { while (dirs.length) rmSync(dirs.pop(), { recursive: true, force: true }); });
@@ -94,6 +95,26 @@ describe('declaresSupersedes / mergeRefBase', () => {
 });
 
 describe('planRetirements', () => {
+  it('planRetirements graphql fields bind the repository', () => {
+    const r = repo();
+    const main = r.ok('rev-parse', 'HEAD');
+    r.ok('checkout', '-q', '-b', 'lane/closed');
+    const tip = r.commit('feature.txt', 'unique work\n');
+    r.setRemote('main', main);
+    r.setRemote('lane/closed', tip);
+    const { gh, calls } = ghStub({ views: { 7: { number: 7, state: 'CLOSED' } } });
+    expect(plan(r, [{ ref: 'lane/closed', pr: 7 }], gh)[0]).toMatchObject({ action: 'keep', reason: 'unique-commits-not-on-main' });
+    const queries = calls.filter(argv => argv[0] === 'api' && argv[1] === 'graphql');
+    expect(queries).toHaveLength(1);
+    const [argv] = queries;
+    expect(ownerFromGhArgv(argv)).toBe('web-everything');
+    const query = argv.find(arg => arg.startsWith('query=')).slice(6);
+    const declared = [...query.matchAll(/\$(\w+)\s*:/g)].map(match => match[1]);
+    const fields = argv.filter((arg, i) => ['-f', '-F'].includes(argv[i - 1]) && !arg.startsWith('query='));
+    expect(fields.map(field => field.split('=')[0]).sort()).toEqual(declared.sort());
+    expect(fields).toEqual(expect.arrayContaining(['owner=web-everything', 'name=web-everything', 'n=7']));
+  });
+
   it('retires a loader merge ref whose branch is already merged into main (in-main)', () => {
     const r = repo();
     const base = r.ok('rev-parse', 'HEAD');

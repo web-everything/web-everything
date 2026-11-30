@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { ensureCommitReadable } from './carry-equivalence.mjs';
-import { parseReviewedSha, findAcceptVerdictComment } from './review-escalation.mjs';
+import { parseReviewedSha, findAcceptVerdictComment, parseLatestHumanClearedSha, latestHumanClearanceSourceId } from './review-escalation.mjs';
 import { latestAcceptRecord, isLaterVerdictBody } from './accept-carry-forward.mjs';
-import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
-import { gateOutcomesForHead, parseRedTeamGateMarker, parseRedTeamComment, RED_TEAM_COMMENT_MARKER } from './red-team-gate.mjs';
+import { isTrustedMarkerAuthor, AUTOMATION_LOGINS } from './marker-authorship.mjs';
+import { gateOutcomesForHead, parseRedTeamGateMarker, parseRedTeamComment, RED_TEAM_COMMENT_MARKER, redTeamResultCommentForHead, isPublishableRedTeamResult } from './red-team-gate.mjs';
 import { parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 import { informationalProvenance } from './carried-provenance.mjs';
 const HEX = /^[0-9a-f]{40}$/;
@@ -68,5 +68,51 @@ export function resolveCarryAcrossRebase({ env = process.env, readFile = readFil
     const value = JSON.parse(readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'settings', 'review.json'), 'utf8'))?.carryAcrossRebase;
     if (['on', 'off'].includes(value)) return { value, source: 'settings' };
   } catch { /* default */ }
+  return { value: 'off', source: 'default' };
+}
+
+/** PURE thread decision: an active clearance triggers carrying S's direct, completed result, never its acceptance. */
+export function findClearedHeadCarriableVerdict({ comments, headSha, pr } = {}) {
+  const refuse = reason => ({ carry: false, reason });
+  if (!HEX.test(headSha ?? '') || !Array.isArray(comments)) return refuse('carry evidence unreadable');
+  if (parseLatestHumanClearedSha(comments) !== headSha || latestHumanClearanceSourceId(comments) == null)
+    return refuse('clearance not active on the live head');
+  const stamps = comments.map(c => isTrustedMarkerAuthor(c)
+    ? [...String(c?.body ?? '').matchAll(/<!--\s*reviewed-sha:\s*([0-9a-f]{7,40})\s*-->/gi)].map(m => m[1].toLowerCase()) : []);
+  const i0 = stamps.findIndex(shas => shas.includes(headSha));
+  if (i0 < 0 || stamps.slice(i0).flat().some(sha => sha !== headSha)) return refuse('another reviewed head after first acceptance');
+  const prior = findCarriableVerdict({ comments: comments.slice(0, i0), headSha, pr });
+  if (!prior) return refuse('no carriable source verdict before first acceptance');
+  const record = latestAcceptRecord(comments);
+  if (record?.sha !== headSha || record.laterVerdict || record.laterBodyDerivedHold) return refuse('live acceptance has a later verdict or hold');
+  const source = redTeamResultCommentForHead(comments, pr, prior.sha);
+  if (!source || source.carriedFrom !== undefined || source.commentIndex >= i0 || source.comment.id == null
+    || source.comment.body !== prior.advisoryBody) return refuse('source result is not the original direct advisory');
+  const parsed = source.parsed;
+  if (parsed.findings.length || parsed.shapedLines.length || parsed.completedReview !== true || parsed.policyClear === true)
+    return refuse('source is not a completed zero-finding review');
+  if ([...gateOutcomesForHead(comments, pr, prior.sha)].some(outcome => outcome !== 'no-send-back')) return refuse('source gate does not permit carry');
+  if (redTeamResultCommentForHead(comments, pr, headSha)) return refuse('live head already has a result');
+  return { carry: true, prior: { ...prior, source } };
+}
+
+/** PURE: test the exact proposed envelope with the acceptance, clearance and publication readers. */
+export function clearedHeadCarryPrecheck({ comments, reviews, pr, headSha, fromSha, body } = {}) {
+  if (!Array.isArray(comments) || !Array.isArray(reviews) || typeof body !== 'string') return false;
+  const probe = [...comments, { id: 'IC_cleared_head_carry_self_check', author: { login: AUTOMATION_LOGINS[0] }, body }];
+  const record = latestAcceptRecord(probe, reviews);
+  const result = redTeamResultCommentForHead(probe, pr, headSha);
+  return record?.sha === headSha && !record.laterVerdict && !record.laterBodyDerivedHold
+    && parseLatestHumanClearedSha(probe) === headSha && result?.carriedFrom === fromSha && isPublishableRedTeamResult(result?.parsed);
+}
+
+/** IO: env > review settings > off. The dark slice leaves the settings key absent. */
+export function resolveCarryAcrossClearedHead({ env = process.env, readFile = readFileSync } = {}) {
+  const value = env?.WE_REVIEW_CARRY_ACROSS_CLEARED_HEAD;
+  if (['on', 'off'].includes(value)) return { value, source: 'env' };
+  try {
+    const value = JSON.parse(readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'settings', 'review.json'), 'utf8'))?.carryAcrossClearedHead;
+    if (['on', 'off'].includes(value)) return { value, source: 'settings' };
+  } catch { /* unreadable settings keep the carry off */ }
   return { value: 'off', source: 'default' };
 }

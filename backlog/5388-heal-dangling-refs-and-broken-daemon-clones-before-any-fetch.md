@@ -17,7 +17,7 @@ Daemon clones (the drain data clone `.lanes/we-drain-daemon/lane-1`, `we-drain-d
 
 ## Done when
 
-1. **Executable** — the clone-repair test file (`we:scripts/lib/__tests__/clone-repair.test.mjs`) fails before this item lands and passes after; and `git -C /Users/nicolasgilbert/workspace/.lanes/we-drain-daemon/lane-1 fsck --connectivity-only` is clean after the product (not a hand edit) runs its repair.
+1. **Executable** — the clone-repair test file (`we:scripts/lib/__tests__/clone-repair.test.mjs`) fails before this item lands and passes after; and `git -C ~/workspace/.lanes/we-drain-daemon/lane-1 fsck --connectivity-only` is clean after the product (not a hand edit) runs its repair.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
 

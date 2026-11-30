@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -16,6 +17,31 @@ import { readRedTeamCarry, resumeRedTeamCarry } from '../red-team-carry-machine.
 import { evaluateRedTeamCheckFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
 import { publishStoredRedTeamResult, needsPublish } from '../red-team-withheld-publish.mjs';
 import { RED_TEAM_UNSEALED_HOLD_PREFIX, RED_TEAM_NO_RESULT_HOLD_PREFIX, statusOwesPublication } from '../drain-red-team-evidence.mjs';
+import * as escalatedReview from '../../operations/review-pr.mjs';
+import * as escalatedJury from '../jury-core.mjs';
+import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
+import { NOW as ESC_NOW, redTeamFixture } from '../../conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs';
+
+describe('#7385 red-team evidence after the owed advisory', () => {
+  const policyFixture = usePolicyFixture(ESC_NOW);
+
+  it.each(['accept', 'changes'])('a completed newer advisory supersedes the halted record (%s)', outcome => {
+    const root = mkdtempSync(join(policyFixture.root, 'escalated-red-team-'));
+    roots.push(root);
+    const { evidence, fresh, status } = redTeamFixture({ review: escalatedReview, jury: escalatedJury, evidence: escalatedEvidence }, root, { outcome });
+    expect(evidence.ok).not.toBe(false);
+    expect(redTeamOwedFor(fresh)).toBe(outcome === 'accept');
+    if (redTeamOwedFor(fresh)) expect(evidence).toMatchObject({ scheduled: true, loopPayload: { id: fresh.id } });
+    else expect(evidence).toMatchObject({ recorded: true, status: { status: 'finished', result: 'ran', sealedBreaks: status.sealedBreaks } });
+  });
+  it.each(['confirm-parked', 'verdict-less'])('%s newer advisory stays review-unfinished; label recovery is deferred to REDTEAM-SWEEP-CHECK-SETTLE', shape => {
+    const root = mkdtempSync(join(policyFixture.root, 'escalated-red-team-held-'));
+    roots.push(root);
+    const { evidence } = redTeamFixture({ review: escalatedReview, jury: escalatedJury, evidence: escalatedEvidence }, root, { shape });
+    expect(evidence)
+      .toMatchObject({ ok: false, reason: 'review-unfinished' });
+  });
+});
 
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -1480,7 +1506,6 @@ it.each([
   expect(planRedTeamStatusLabels({ ...f, labels, comments: [], evidence: { ok: false, reason: 'scan-capped' } })).toEqual(expected);
 });
 
-import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 describe('capped evidence never hides a recorded confirmed break', () => {
   const breakComment = f => ({ author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
     findings: [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }],

@@ -10,7 +10,7 @@
   "scripts/lib/pr-state-io.mjs": 2,
   "scripts/lib/pr-state/snapshot.mjs": 1,
   "scripts/lib/review-log-claims.mjs": 1,
-  "scripts/merge-ai-prs.mjs": 3,
+  "scripts/merge-ai-prs.mjs": 2,
   "scripts/operations/extend-rounds-io.mjs": 1,
   "scripts/operations/land-advance-io.mjs": 1,
   "scripts/operations/pr-status-io.mjs": 1,

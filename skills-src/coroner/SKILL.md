@@ -135,7 +135,7 @@ Report counts by cause, lens/seat and PR type, with up to 3 examples each. Keep 
 ## 3. Mark NEW vs COVERED
 
 Compare each friction against, in this order:
-1. The held list: `/Users/nicolasgilbert/workspace/.operations/handoff/cards-to-file.md` (read it all).
+1. The held list: `~/workspace/.operations/handoff/cards-to-file.md` (read it all).
 2. Open PRs: `gh pr list --state open --json number,title`.
 3. Recent backlog cards: `ls -t backlog | head -80`, then grep for the keywords.
 
@@ -147,7 +147,7 @@ existing item would remove this cause, not just mention the same area.
 Numbering continues from the file's last item. Write with:
 
 ```bash
-cd /Users/nicolasgilbert/workspace/.operations/handoff && cat >> cards-to-file.md <<'EOF2'
+cd ~/workspace/.operations/handoff && cat >> cards-to-file.md <<'EOF2'
 <N>. (coroner-<run>, held) **<one-line friction>.** <frequency, cost, window>.
     Fix idea: <change to the daemon/tooling that handles it automatically>.
     Evidence: <file/PR/session ids>. Scope: we:<paths>. Size <n>.

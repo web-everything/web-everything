@@ -8,17 +8,21 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..', '..');
 export const cases = ['nocode-resume-rearms', 'nocode-resume-standdown-refuses', 'nocode-resume-then-push-rearms'];
 
-async function runCase(caseName) {
-  const { runStandDownAnswer } = await import(pathToFileURL(join(ROOT, 'scripts/conveyor/stand-down-answer.mjs')).href);
-  const { buildStandDownComment } = await import(pathToFileURL(join(ROOT, 'scripts/conveyor/stand-down.mjs')).href);
-  const fixture = JSON.parse(readFileSync(join(ROOT, 'scripts/conveyor/__tests__/fixtures/7452-nocode-resume.json'), 'utf8'));
+async function runCase(caseName, options = {}) {
+  const { root = ROOT,
+    fixturePath = join(root, 'scripts/conveyor/__tests__/fixtures/7452-nocode-resume.json'),
+    laneName = 'lane/fix-7452', env: suppliedEnv, spawn = spawnSync } = options;
+  const { runStandDownAnswer } = await import(pathToFileURL(join(root, 'scripts/conveyor/stand-down-answer.mjs')).href);
+  const { buildStandDownComment } = await import(pathToFileURL(join(root, 'scripts/conveyor/stand-down.mjs')).href);
+  const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
   const comments = fixture.comments.slice(0, -2);
   // Extend the historical replay with the head-bound stop required by the current answer producer.
   comments[comments.length - 1] = { ...comments.at(-1), body: buildStandDownComment({
     reason: 'needs-judgment', detail: 'Code owed?', head: fixture.liveHead,
   }) };
-  const state = { number: 7452, state: 'OPEN', isDraft: false, headRefName: 'lane/fix-7452',
-    headRefOid: fixture.liveHead, labels: [{ name: 'review:changes' }], comments };
+  const state = { number: 7452, state: 'OPEN', isDraft: false, headRefName: laneName,
+    headRefOid: fixture.liveHead, labels: [{ name: 'review:changes' }], comments,
+    reviews: Object.hasOwn(options, 'reviews') ? options.reviews : [] };
   // Real producer, then the resumed fixer's claim, then the real re-arm subprocess and shared label writer.
   runStandDownAnswer(['7452', '--repo=o/r', '--disposition=rearm-review', '--no-code-owed',
     '--actor=chalbert', '--channel=chat', '--reason=No code owed'], {
@@ -34,7 +38,7 @@ async function runCase(caseName) {
   if (caseName === 'nocode-resume-then-push-rearms') {
     state.headRefOid = 'b'.repeat(40);
     comments.push({ id: 'IC_pushed_claim', author: { login: 'web-everything' },
-      body: '🔒 conveyor fix-begin — fix claim held\n\n**Branch:** `lane/fix-7452` at `bbbbbbbbb`' });
+      body: `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`${laneName}\` at \`bbbbbbbbb\`` });
   }
   const dir = mkdtempSync(join(tmpdir(), 'soak-nocode-resume-'));
   try {
@@ -48,6 +52,9 @@ fs.appendFileSync(process.env.SOAK_CALLS, JSON.stringify(a) + '\\n');
 if (a[0] === 'pr' && a[1] === 'view') console.log(JSON.stringify(s));
 else if (a[0] === 'api' && a[1] === 'repos/o/r/issues/7452/comments' && a.includes('--paginate') && a.includes('--slurp')) {
   console.log(JSON.stringify([s.comments.map(({ author, id, ...c }, i) => ({ ...c, user: author, id: i + 1, node_id: id }))]));
+} else if (a[0] === 'api' && a.includes('repos/o/r/pulls/7452/reviews') && a.includes('--paginate')) {
+  if (!Array.isArray(s.reviews)) { console.error('reviews unavailable'); process.exit(1); }
+  process.stdout.write(s.reviews.map(review => JSON.stringify(review)).join('\\n'));
 } else if (a[0] === 'pr' && a[1] === 'edit') {
   const remove = a.filter((v, i) => a[i - 1] === '--remove-label');
   s.labels = s.labels.filter(l => !remove.includes(l.name));
@@ -59,10 +66,10 @@ else if (a[0] === 'api' && a[1] === 'repos/o/r/issues/7452/comments' && a.includ
   fs.writeFileSync(process.env.SOAK_STATE, JSON.stringify(s));
 } else { console.error('unsupported fake gh call: ' + JSON.stringify(a)); process.exit(1); }
 `, { mode: 0o755 });
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(WE_|GH_|GITHUB_|LANE_POOL_ROOT$)/.test(k)));
-    const child = spawnSync(process.execPath, [join(ROOT, 'scripts/conveyor/rearm-review.mjs'), '7452', '--repo=o/r'], {
+    const env = suppliedEnv ?? Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(WE_|GH_|GITHUB_|LANE_POOL_ROOT$)/.test(k)));
+    const child = spawn(process.execPath, [join(root, 'scripts/conveyor/rearm-review.mjs'), '7452', '--repo=o/r'], {
       cwd: dir, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
-      env: { ...env, PATH: `${dir}:${process.env.PATH}`, HOME: dir, TMPDIR: dir,
+      env: { ...env, PATH: `${dir}:${env.PATH ?? ''}`, HOME: dir, TMPDIR: dir,
         WE_GH_THROTTLE_LOCK_ROOT: join(dir, 'throttle'), WE_VERDICT_LEDGER_DIR: join(dir, 'ledger'),
         WE_VERDICT_LEDGER_STORE: 'home', SOAK_STATE: stateFile, SOAK_CALLS: logFile },
     });
@@ -90,9 +97,10 @@ export default {
   card: 'STANDDOWN-NOCODE-REARM',
   fixedBy: { sha: 'pending', where: 'HEAD', paths: ['scripts/conveyor/rearm-review.mjs', 'scripts/conveyor/stand-down-answer-core.mjs'] },
   fixPresent: root => /noCodeResume/.test(readFileSync(join(root, 'scripts/conveyor/rearm-review.mjs'), 'utf8')),
-  async run({ caseName } = {}) {
+  async run({ caseName, ...options } = {}) {
+    if (caseName && !cases.includes(caseName)) throw new Error('Unknown no-code resume case');
     const reports = [];
-    for (const name of caseName ? [caseName] : cases) reports.push(await runCase(name));
+    for (const name of caseName ? [caseName] : cases) reports.push(await runCase(name, options));
     return { reports, violations: reports.flatMap(r => r.violations) };
   },
   judge: report => report.violations,
