@@ -6,6 +6,12 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { userInfo } from 'node:os';
 
+const invalidContainers = [null, 'audited-only', '', 0, false, true, [], [{ followTip: 'follow' }]];
+const invalidStructures = invalidContainers.flatMap(value => [
+  ['overlay', { overlay: value }],
+  ['root', value],
+]);
+
 describe('overlay preferences selector trust boundary', () => {
   const selected = '/fixture/env-selected.json';
   const read = (selectedText, trusted = {}) => readPlatformPreferences({
@@ -43,6 +49,32 @@ describe('overlay preferences selector trust boundary', () => {
       expect(prefs.overlay.followTip).toBe('audited-only');
       expect(errors).toContain(`${accountPath}: invalid overlay.followTip=${JSON.stringify(value)}; using audited-only`);
       expect(warnings.join('\n')).toContain('invalid overlay.followTip=');
+    },
+  );
+
+  it.each(invalidStructures)('invalid higher account %s container forces audited-only: %j', (prefix, account) => {
+    const accountPath = join(userInfo().homedir, '.claude', 'platform-preferences.json');
+    const warnings = [];
+    const { prefs, errors } = readPlatformPreferences({
+      env: { WE_PLATFORM_PREFERENCES_FILE: selected }, readFile: () => '{}',
+      readTrustedFile: path => JSON.stringify(path === accountPath ? account : { overlay: { followTip: 'follow' } }),
+      warn: message => warnings.push(message),
+    });
+    expect(prefs.overlay.followTip).toBe('audited-only');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(`${accountPath}: invalid ${prefix}`);
+    expect(warnings).toEqual([`policy-cascade: ${errors[0]}`]);
+  });
+
+  it.each([{}, { overlay: {} }, { overlay: { stackMode: 'independent' } }])(
+    'a truly omitted account followTip preserves trusted follow: %j', account => {
+      const accountPath = join(userInfo().homedir, '.claude', 'platform-preferences.json');
+      const { prefs, errors } = readPlatformPreferences({
+        env: { WE_PLATFORM_PREFERENCES_FILE: selected }, readFile: () => '{}', warn() {},
+        readTrustedFile: path => JSON.stringify(path === accountPath ? account : { overlay: { followTip: 'follow' } }),
+      });
+      expect(prefs.overlay.followTip).toBe('follow');
+      expect(errors).toEqual([]);
     },
   );
 
@@ -138,7 +170,7 @@ describe('overlay preferences selector trust boundary', () => {
           throw Object.assign(new Error(failure), { code: failure });
         },
       });
-      if (failure === 'EACCES' || failure === 'malformed') expect(prefs.overlay.followTip).toBe('audited-only');
+      if (failure !== 'ENOENT') expect(prefs.overlay.followTip).toBe('audited-only');
       else expect(prefs.overlay.followTip).toBeUndefined();
     },
   );
@@ -152,8 +184,12 @@ describe('overlay preferences selector trust boundary', () => {
     ['reject invalid account override above repo follow', 'invalid-account', undefined, 'follow'],
     ['reject unreadable account above repo follow', 'unreadable-account', undefined, 'follow'],
     ['reject malformed account above repo follow', 'malformed-account', undefined, 'follow'],
+    ['failed account lookup never authorizes HOME follow', 'failed-account-lookup', 'follow', undefined],
+    ...invalidStructures.map(([prefix, account]) => [
+      `reject invalid account ${prefix} container ${JSON.stringify(account)}`, 'structural-account', undefined, 'follow', account, prefix,
+    ]),
   ])(
-    'real overlay resolver and audited-tip gate %s', (_name, variant, selectedMode, trustedMode) => {
+    'real overlay resolver and audited-tip gate %s', (_name, variant, selectedMode, trustedMode, account, prefix) => {
       const policyUrl = pathToFileURL(join(__dirname, '../policy-cascade.mjs')).href;
       const overlayUrl = pathToFileURL(join(__dirname, '../daemon-overlays.mjs')).href;
       const gateUrl = pathToFileURL(join(__dirname, '../daemon-rebuild/audited-tip.mjs')).href;
@@ -162,8 +198,13 @@ describe('overlay preferences selector trust boundary', () => {
         import os from 'node:os';
         import { syncBuiltinESMExports } from 'node:module';
         const read = fs.readFileSync.bind(fs);
-        os.userInfo = () => ({ homedir: '/fixture/account-home' });
+        os.userInfo = () => {
+          if (${JSON.stringify(variant)} === 'failed-account-lookup') throw new Error('account lookup failed');
+          return { homedir: '/fixture/account-home' };
+        };
         fs.readFileSync = (path, ...args) => {
+          if (${JSON.stringify(variant)} === 'structural-account' && path === '/fixture/account-home/.claude/platform-preferences.json')
+            return ${JSON.stringify(JSON.stringify(account))};
           if (${JSON.stringify(variant)} === 'unreadable-account' && path === '/fixture/account-home/.claude/platform-preferences.json')
             throw Object.assign(new Error('account read denied'), { code: 'EACCES' });
           if (${JSON.stringify(variant)} === 'malformed-account' && path === '/fixture/account-home/.claude/platform-preferences.json')
@@ -191,7 +232,7 @@ describe('overlay preferences selector trust boundary', () => {
           active: typeof gate === 'function', allowsUnaudited: gate === null || gate('lane/moving', 'b'.repeat(40)) }));
       `], { env: { PATH: process.env.PATH, HOME: '/fixture/env-home',
         WE_FIX_READY_PATH: '/fixture/no-evidence.jsonl',
-        ...(variant === 'HOME' ? {} : { WE_PLATFORM_PREFERENCES_FILE: selected }),
+        ...(['HOME', 'failed-account-lookup'].includes(variant) ? {} : { WE_PLATFORM_PREFERENCES_FILE: selected }),
         ...(variant === 'selector-with-test-flags' ? { VITEST: 'true', WE_UNDER_TEST: '1' } : {}),
       }, encoding: 'utf8', timeout: 15_000, maxBuffer: 65536 });
       expect(child.error).toBeUndefined();
@@ -199,6 +240,7 @@ describe('overlay preferences selector trust boundary', () => {
       expect(JSON.parse(child.stdout)).toEqual({ mode: 'audited-only',
         source: selectedMode === 'audited-only' || variant.endsWith('-account') ? 'platform' : 'standard', active: true, allowsUnaudited: false });
       if (variant === 'invalid-account') expect(child.stderr).toContain('invalid overlay.followTip="audited_only"');
+      if (variant === 'structural-account') expect(child.stderr).toContain(`invalid ${prefix}`);
     },
   );
 });

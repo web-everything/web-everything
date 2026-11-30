@@ -102,7 +102,19 @@ export function readPlatformPreferences({ env = process.env, readFile = fs.readF
     catch { /* no operator path: retain the shipped preference or the reader's audited-only default */ }
     for (const path of [...LEGACY_PLATFORM_PREFERENCES_PATHS, PLATFORM_PREFERENCES_PATH, ...(operatorPath ? [operatorPath] : [])]) {
       try {
-        const value = JSON.parse(String(readTrustedFile(path, 'utf8')))?.overlay?.followTip;
+        const data = JSON.parse(String(readTrustedFile(path, 'utf8')));
+        // Only an absent key inherits. Invalid structural prefixes are explicit broken preferences,
+        // just like an invalid leaf; they must not preserve a lower-priority follow opt-out.
+        const invalidPrefix = !isObj(data) ? 'root'
+          : Object.hasOwn(data, 'overlay') && !isObj(data.overlay) ? 'overlay' : null;
+        if (invalidPrefix) {
+          followTip = 'audited-only';
+          const message = `${path}: invalid ${invalidPrefix} container; using audited-only`;
+          errors.push(message);
+          warn(`policy-cascade: ${message}`);
+          continue;
+        }
+        const value = data.overlay?.followTip;
         if (value !== undefined) {
           followTip = value === 'follow' ? 'follow' : 'audited-only';
           if (value !== 'follow' && value !== 'audited-only') {
