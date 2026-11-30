@@ -2,11 +2,13 @@ import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { takeoverReviewCap } from '../fix-takeover.mjs';
 import * as holdApi from '../review-referral-hold.mjs';
 import * as coreApi from '../reconcile-core.mjs';
+import { pendingExemptRoute } from '../reconcile-fix-dispatch.mjs';
+import * as ciHealVerdictApi from '../ci-heal-verdict-recheck.mjs';
 import * as reviewApi from '../../operations/review-pr.mjs';
 import * as juryApi from '../../lib/jury-core.mjs';
 import { HEAD as ESC_HEAD, NOW as ESC_NOW,
   rawRun, comment as threadComment, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
-import { afterEach, vi } from 'vitest';
+import { beforeEach, afterEach, vi } from 'vitest';
 import { HEAD, workflowRow, workflowEvidence } from '../soak/fixtures/workflow-edit-protection.mjs';
 import { excusePrMergeGateHolds, readMergeGateVerdict } from '../../lib/merge-gate-hold-class.mjs';
 /**
@@ -101,6 +103,96 @@ const pendingRollup = [{ name: 'gate', status: 'in_progress', conclusion: null }
 const redRollup = [{ name: 'gate', status: 'completed', conclusion: 'failure' }];
 const finding = (text = 'the cap is not derived from the PR; derive it from the comment thread') =>
   ({ body: `🔁 human review — changes requested\n\n${text}` });
+
+describe('REDTEAM-PENDING-NEVER-STARTED B: no join on a conflict', () => {
+  const head = 'a'.repeat(40);
+  const now = Date.parse('2026-10-16T12:30:00Z');
+  usePolicyFixture(now);
+  const verdictSettings = { recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false };
+  let verdictSettingsSpy;
+  beforeEach(() => {
+    verdictSettingsSpy = vi.spyOn(ciHealVerdictApi, 'resolveCiHealVerdictSettings').mockReturnValue(verdictSettings);
+  });
+  afterEach(() => verdictSettingsSpy.mockRestore());
+
+  const labels = (...names) => names.map(name => ({ name }));
+  const check = (conclusion = 'FAILURE') => ({ name: 'test',
+    status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, head_sha: head,
+    completedAt: new Date(now - 60_000).toISOString() });
+  const currentFinding = { author: { login: 'web-everything' },
+    createdAt: new Date(now - 60_000).toISOString(), body:
+      `🔁 review — changes requested\n\nRecorded by juror via ${REVIEW_PR_CHANNEL}.\n\nRepair the unit failure.\n\n---\n\nNet basis: \`0000..${head}\` — 1 net changed file(s) vs current main\n\n_Recorded through ${REVIEW_PR_CHANNEL}._` };
+  const liveLabels = ['review:changes', 'merge-status:conflicting', 'status:ci-red', 'red-team:pending'];
+  const liveView = { headRefOid: head, mergeable: 'CONFLICTING', baseRefName: 'main' };
+  const pr = (over = {}) => ({ number: 7, state: 'OPEN', headRefOid: head, rowsHead: head,
+    rowsComplete: true, headRefName: 'lane/xabc-test', baseRefName: 'main',
+    labels: labels(...liveLabels), mergeStateStatus: 'DIRTY', mergeable: 'CONFLICTING',
+    comments: [currentFinding], files: [{ path: 'scripts/example.mjs' }],
+    statusCheckRollup: [check()], ...over });
+  const plan = (row = pr(), extra = {}) => planReconcileCore({ repo: 'we', prs: [row],
+    agents: [], durableCounts: {}, requiredChecks: ['test'], now, shadowDeps: {},
+    verdictSettings, ...extra });
+  const conflictRound = () => ({ body: CONFLICT_FIX_COMMENT_MARKER, author: { login: 'web-everything' } });
+
+  it('REDTEAM-PENDING-NEVER-STARTED B: a conflict-bounce row with red CI and findings is not joined (#7629 shape)', () => {
+    const result = plan();
+    expect(result.dispatch).toHaveLength(1);
+    const row = result.dispatch[0];
+    expect(row).toMatchObject({ prNumber: 7, kind: 'fix', isConflict: true });
+    expect(row).not.toHaveProperty('mode');
+    expect.soft('joinedInputs' in row).toBe(false);
+    expect.soft(pendingExemptRoute({ ...row, headRefOid: head }, liveLabels, liveView, {})).toBe(true);
+  });
+
+  it('still joins red CI and current findings on a MERGEABLE PR', () => {
+    const result = plan(pr({ labels: labels('review:changes'), mergeStateStatus: undefined, mergeable: 'MERGEABLE' }));
+    expect(result.dispatch).toHaveLength(1);
+    expect(result.dispatch[0]).toMatchObject({ kind: 'fix', joinedInputs: {
+      head, ciFailures: [{ name: 'test' }], reviewFindings: [currentFinding.body],
+    } });
+  });
+
+  it('keeps a conflict bounce with green CI as one unjoined fix', () => {
+    const result = plan(pr({ statusCheckRollup: [check('SUCCESS')] }));
+    expect(result.dispatch).toHaveLength(1);
+    expect(result.dispatch[0]).toMatchObject({ kind: 'fix', isConflict: true });
+    expect(result.dispatch[0]).not.toHaveProperty('joinedInputs');
+  });
+
+  it('does not wait for pending CI on a conflict bounce', () => {
+    const result = plan(pr({ statusCheckRollup: [check(null)] }));
+    expect(result.dispatch).toHaveLength(1);
+    expect(result.dispatch[0]).toMatchObject({ kind: 'fix', isConflict: true });
+    expect(result.dispatch[0]).not.toHaveProperty('joinedInputs');
+    expect(result.refusals.some(row => row.kind === 'fix-join-wait')).toBe(false);
+  });
+
+  it('preserves the conflict row fields and its own attempts instead of substituting review attempts', () => {
+    const comments = [currentFinding, conflictRound()];
+    const extra = { durableCounts: { 7: 4 } };
+    const red = plan(pr({ comments }), extra);
+    const green = plan(pr({ comments, statusCheckRollup: [check('SUCCESS')] }), extra);
+    expect(red.dispatch).toHaveLength(1);
+    expect(red.dispatch[0]).toMatchObject({ kind: 'fix', isConflict: true,
+      attempts: 1, cap: CONFLICT_FIX_ROUND_CAP, findings: 1 });
+    expect(red.dispatch[0]).toEqual({ ...green.dispatch[0], check: 'red' });
+  });
+
+  it('refuses cap-exhausted conflict fixes even with red CI and current findings', () => {
+    const comments = [currentFinding, ...Array.from({ length: CONFLICT_FIX_ROUND_CAP }, conflictRound)];
+    const result = plan(pr({ comments }));
+    expect(result.dispatch).toEqual([]);
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'cap-exhausted',
+      prNumber: 7, capKind: 'conflict-fix', attempts: CONFLICT_FIX_ROUND_CAP, cap: CONFLICT_FIX_ROUND_CAP }));
+  });
+
+  it('still holds a hand-built joined conflict row under E5', () => {
+    const result = plan(pr({ statusCheckRollup: [check('SUCCESS')] }));
+    expect(result.dispatch).toHaveLength(1);
+    expect(pendingExemptRoute({ ...result.dispatch[0], headRefOid: head,
+      joinedInputs: { head, ciFailures: [], reviewFindings: ['x'] } }, liveLabels, liveView, {})).toBe(false);
+  });
+});
 
 /** PR #1563 — open 2026-08-25T22:00:51Z, merged 16:39:23Z, 18 h 39 m and TWELVE review rounds against a cap of 5. */
 const pr1563 = (over = {}) => ({

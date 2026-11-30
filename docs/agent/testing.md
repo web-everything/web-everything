@@ -698,6 +698,7 @@ excluded route (takeover, scopeBloat, restack, rulingNotAddressed, blockRuledRef
 operatorSendBack). Its joined, planned and live heads must match; planned and live labels
 must carry `review:changes`; live labels must carry none of `review:accepted`,
 `red-team:blocked` or `merge-status:conflicting`; the live PR must be MERGEABLE on `main`.
+The planner never builds a joined repair from a conflict-bounce row (`isConflict: true`): that row dispatches alone and launches only through E2, and a CI failure is healed on the post-rebase head by the normal ci-heal.
 Presence of malformed `joinedInputs`, including explicit falsy values, refuses E5 without
 falling through to E3 or E6. Independent human and mechanical holds still apply. The exemption
 is evaluated at launch only and grants nothing at the merge gate or any push-side check.

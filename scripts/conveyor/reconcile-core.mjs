@@ -4270,6 +4270,9 @@ export function planReconcile({
       continue;
     }
     if (!['fix', 'ci-heal'].includes(entry.kind)) { timedDispatch.push(entry); continue; }
+    // A conflict-bounce row is never joined: E5 refuses a conflict, so a joined row would sit behind red-team:pending.
+    // It dispatches alone on the E2 conflict route; CI is healed on the post-rebase head by the normal ci-heal.
+    if (entry.isConflict === true) { timedDispatch.push(entry); continue; }
     const pr = prs.find(p => Number(p.number) === entry.prNumber);
     const facts = timingFacts(pr, { agents, repo, requiredChecks,
       reviewDispatched: dispatch.some(d => d.prNumber === entry.prNumber && d.kind === 'review') });
