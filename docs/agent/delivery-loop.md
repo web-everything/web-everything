@@ -503,12 +503,49 @@ drain-mechanical commit; it never turns a carry writer on or off. Commit subject
 JIT numbering needs the existing exact rewrite proof, a drain rebase needs the
 same contribution, and an empty recovery commit preserves that contribution.
 A refused carry falls back to review, preserving existing human/referral holds.
-Each carry has exactly one control, read by its own resolver and logged with its
-source: `WE_ACCEPT_CARRY_FORWARD` / `scripts/settings/accept-carry-forward.json`
+Each carry has exactly one control, except the cleared-head carry below, which
+extends rebase carry and needs both of its controls. Each control is read by its
+own resolver and logged with its source: `WE_ACCEPT_CARRY_FORWARD` / `scripts/settings/accept-carry-forward.json`
 (`resolveAcceptCarryForward()`) for accept and numbering carry, including the
 review-hold sweep; `WE_REVIEW_CARRY_ACROSS_REBASE` / `scripts/settings/review.json`'s
 `carryAcrossRebase` (`resolveCarryAcrossRebase()`) for rebase carry.
 `skipDrainMechanical` governs neither.
+
+Rebase carry also covers a live head whose latest acceptance is an active human
+clearance on that head (a drain receipt carrier or an operator re-clear). Both
+`carryAcrossRebase` and `carryAcrossClearedHead` must be `on`. The latter uses
+`WE_REVIEW_CARRY_ACROSS_CLEARED_HEAD` / `resolveCarryAcrossClearedHead()`, with
+an absent or invalid setting defaulting to `off`. Creation requires all of these:
+
+- Source S is the reviewed head immediately before the live head H's first
+  trusted acceptance. No trusted acceptance at or after that point stamps another
+  head. H's clearance has an active original source, and its latest acceptance
+  has no later verdict or body-derived hold.
+- S's latest full-thread result is trusted, direct, completed, zero-finding and
+  not policy-clear, with no finding-shaped lines. It precedes H's first acceptance
+  and equals the prefix's advisory body; even an identical later duplicate refuses.
+  S's gate outcomes are empty or only `no-send-back`, and H has no result yet.
+- S and H have equal readable strict contribution patch-ids. A pinned dispatch
+  head must equal H. Source status is absent or `finished` with no publication
+  owed; unreadable, unfinished or unpublished status refuses.
+- Before writing, under the job's PR claim, the job re-reads the head, comments,
+  complete formal reviews and source status. H, S and the source comment's id,
+  position and body must still match, source status must be the same allowed
+  value, and no formal review may hold. A probe with the proposed carry comment
+  must preserve H's acceptance and clearance and produce a publishable carried
+  result from S. Missing or unreadable evidence refuses the carry.
+
+The job writes the carried-check outbox marker before posting the ordinary
+verdict-carry envelope: the carry marker, `Review verdict carried across an
+identical contribution.`, then S's advisory with only its marker re-keyed to H.
+It copies no gate markers and posts no restamp or `reviewed-sha`. Outbox failure
+prevents posting. An uncertain post is checked by one comment re-read; an exact
+posted body returns carried with publication still owed. Otherwise the job falls
+back to today's review path. Confirmed posts publish H's red-team check; failed
+publication leaves the outbox owed for the existing generic republisher. This
+result rests on contribution identity, independent of later clearance revocation;
+the drain continues to enforce acceptance. Every refused guard or read logs a
+named reason and runs today's path. Ordinary rebase carry retains priority.
 
 `fix.joinCiAndReview` defaults true. When CI failures and head-local review
 findings are both ready, one existing fix worker gets both inputs. When the

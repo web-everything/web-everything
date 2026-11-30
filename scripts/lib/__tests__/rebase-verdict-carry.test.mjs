@@ -1,9 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, parseVerdictCarriedMarker, resolveCarryAcrossRebase } from '../rebase-verdict-carry.mjs';
+import * as carry from '../rebase-verdict-carry.mjs';
+import { buildCarryRecordBody } from '../human-clearance-carry.mjs';
+import { normalizeDiffFingerprint } from '../review-escalation.mjs';
+import { redTeamGateMarker } from '../red-team-gate.mjs';
+import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
+import * as mechanicalCarrySetting from '../human-clearance-mechanical-carry-setting.mjs';
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
 const comment = body => ({ author: { login: 'chalbert' }, body });
 describe('verdict carry', () => {
@@ -130,5 +136,86 @@ describe('verdict carry', () => {
       writeFileSync(join(root, '.lane-manifest.json'), '{"transient":true}'); git('add', '.'); git('commit', '-m', 'manifest'); expect(patch('HEAD')).toBe(patch(A));
       expect(contributionPatchId({ exec: () => { throw Error(); }, sha: a })).toBeNull();
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+
+describe('cleared-head red-team carry (#7675)', () => {
+  let mechanicalSetting;
+  beforeEach(() => {
+    vi.stubEnv('WE_HUMAN_CLEARANCE_MECHANICAL_CARRY', 'refuse');
+    mechanicalSetting = vi.spyOn(mechanicalCarrySetting, 'resolveMechanicalCarrySetting').mockReturnValue({ value: 'refuse', source: 'fixture' });
+  });
+  afterEach(() => { mechanicalSetting.mockRestore(); vi.unstubAllEnvs(); });
+  const diff = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n';
+  const fingerprint = normalizeDiffFingerprint(diff);
+  const accept = sha => comment(`<!-- reviewed-sha: ${sha} -->`);
+  const clear = sha => ({ ...comment(`<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${fingerprint} -->\n<!-- cleared-human: chalbert -->`), id: `IC_clear_${sha}` });
+  const advisory = (rev = a, findings = []) => renderRedTeamComment({ pr: 1, rev, provider: 'codex', model: 'fixture', findings,
+    recheckStatus: 'complete', foldedVerdict: 'accept', findingClasses: {} });
+  const thread = () => [accept(a), { ...comment(advisory()), id: 'IC_advisory' }, clear(a),
+    { ...comment(buildCarryRecordBody({ fromSha: a, toSha: b, fingerprint, actor: 'chalbert', headDiffText: diff,
+      sourceId: `IC_clear_${a}` })), id: 'IC_carrier', author: { login: 'web-everything' } }];
+  const find = comments => carry.findClearedHeadCarriableVerdict({ comments, headSha: b, pr: 1 });
+  const envelope = () => [buildVerdictCarriedMarker({ fromSha: a, toSha: b, patchId: p }),
+    'Review verdict carried across an identical contribution.', advisory().replace(`rev=${a}`, `rev=${b}`)].join('\n');
+  it.each(['carrier latest', 'lapse then re-clear', 'direct re-clear'])('F1: %s selects the direct source advisory', order => {
+    const comments = thread();
+    if (order === 'lapse then re-clear') comments.push(comment('<!-- drain-park-reason -->\nhuman clearance lapsed'), clear(b));
+    if (order === 'direct re-clear') comments.splice(3, 1, clear(b));
+    expect(findCarriableVerdict({ comments, headSha: b, pr: 1 })).toBeNull();
+    expect(find(comments)).toMatchObject({ carry: true, prior: { sha: a, advisoryBody: advisory() } });
+  });
+  const negatives = [
+    ['carrier diff mismatch', cs => { cs[3].body = cs[3].body.replaceAll(fingerprint, 'e'.repeat(64)); }],
+    ['later invalid carrier', cs => { cs.push({ ...cs[3], id: 'IC_bad', body: cs[3].body.replaceAll(fingerprint, 'e'.repeat(64)) }); }],
+    ['later plain accept on H', cs => cs.push(accept(b))],
+    ['another head after first H', cs => cs.push(accept(p), clear(b))],
+    ['ambiguous heads within one acceptance', cs => { cs[3].body += `\n<!-- reviewed-sha: ${p} --><!-- reviewed-sha: ${b} -->`; }],
+    ...[true, false].map(confirmed => [`source finding confirmed=${confirmed}`, cs => { cs[1].body = advisory(a, [{
+      confirmedByRecheck: confirmed, category: 'correctness', impactIfUnfixed: 'broken', summary: 'break', filesRead: ['x'],
+    }]); }]),
+    ['source policy clear', cs => { cs[1].body = `<!-- we:red-team-advisory pr=1 rev=${a} -->\n\nRed team not required on this head: not owed`; }],
+    ...['sent-back', 'round-cap', 'card-queued', 'two records'].map(outcome => [`source gate ${outcome}`, cs => {
+      const outcomes = outcome === 'two records' ? ['no-send-back', 'card-queued'] : [outcome];
+      cs.splice(2, 0, ...outcomes.map(x => comment(redTeamGateMarker(1, a, x))));
+    }]),
+    ['chained source', cs => { cs[1].body = `${buildVerdictCarriedMarker({ fromSha: p, toSha: a, patchId: p })}\nReview verdict carried across an identical contribution.\n${advisory()}`; }],
+    ['untrusted source', cs => { cs[1].author.login = 'stranger'; }],
+    ['malformed source', cs => { cs[1].body = `<!-- we:red-team-advisory pr=1 rev=${a} -->`; }],
+    ['source shaped line', cs => { cs[1].body += '\n1. [confirmed] malformed'; }],
+    ['absent source', cs => cs.splice(1, 1)],
+    ['newer source result', cs => cs.push(comment(advisory().replace('codex/fixture', 'codex/new')))],
+    ['byte-identical later source', cs => cs.push({ ...cs[1], id: 'IC_duplicate' })],
+    ['result already on H', cs => cs.push(comment(advisory(b)))],
+    ['later verdict', cs => cs.push(comment('🔁 review — changes requested'))],
+    ['later hold', cs => cs.push({ author: { login: 'someone' }, body: 'Do not merge' })],
+    ['source accept superseded', cs => cs.splice(3, 0, comment('🔁 review — changes requested'))],
+  ];
+  it.each(negatives)('F2 refuses %s with a reason', (_name, mutate) => {
+    const comments = thread(); mutate(comments);
+    expect(find(comments)).toEqual({ carry: false, reason: expect.any(String) });
+  });
+  it('F2 permits a sole no-send-back gate, and refuses unreadable input', () => {
+    const comments = thread(); comments.splice(2, 0, comment(redTeamGateMarker(1, a, 'no-send-back')));
+    expect(find(comments).carry).toBe(true);
+    for (const input of [undefined, null, {}, []]) expect(find(input).carry).toBe(false);
+  });
+  it('F3 prechecks the real acceptance, clearance and publishability readers', () => {
+    const facts = { comments: thread(), reviews: [], pr: 1, headSha: b, fromSha: a, body: envelope() };
+    expect(carry.clearedHeadCarryPrecheck(facts)).toBe(true);
+    expect(carry.clearedHeadCarryPrecheck({ ...facts, body: `${redTeamGateMarker(1, b, 'no-send-back')}\n${facts.body}` })).toBe(false);
+    expect(carry.clearedHeadCarryPrecheck({ ...facts, comments: [...facts.comments, comment('review paused: hold')] })).toBe(false);
+    expect(carry.clearedHeadCarryPrecheck({ ...facts, reviews: [{ state: 'CHANGES_REQUESTED' }] })).toBe(false);
+  });
+  it.each(['on', 'off'])('F4 resolves env and settings %s without host reads', value => {
+    const readFile = vi.fn(() => JSON.stringify({ carryAcrossClearedHead: value }));
+    expect(carry.resolveCarryAcrossClearedHead({ env: {}, readFile })).toEqual({ value, source: 'settings' });
+    expect(carry.resolveCarryAcrossClearedHead({ env: { WE_REVIEW_CARRY_ACROSS_CLEARED_HEAD: value }, readFile: () => { throw Error('must not read'); } }))
+      .toEqual({ value, source: 'env' });
+  });
+  it.each(['{}', '{"carryAcrossClearedHead":"invalid"}', 'malformed', null])('F4 defaults off for absent or unreadable settings %s', text => {
+    expect(carry.resolveCarryAcrossClearedHead({ env: {}, readFile: () => { if (text === null) throw Error('EACCES'); return text; } }))
+      .toEqual({ value: 'off', source: 'default' });
   });
 });
