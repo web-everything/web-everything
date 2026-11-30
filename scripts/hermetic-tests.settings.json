@@ -20,6 +20,11 @@
       { "file": "scripts/conveyor/__tests__/health-watch.test.mjs", "reason": "gh api rate_limit / secrets reads through default runners; file held by open PR #4461" }
     ]
   },
+  "sourceWrites": {
+    "$comment": "no-source-tree-writes: blocking tests must write fixtures under os.tmpdir(), never create or overwrite paths under these checkout roots. The in-process fs guard covers sync, callback and promise writeFile, appendFile, truncate, mkdtemp, new mkdir, copyFile/cp destinations, either rename end, symlink/link new paths and writing open. Reads, deletes, existing directories and ignored subtrees are allowed. Checkout roots remain protected under temp; a temp directory inside a protected root is exempt. Resolution errors fail closed. Before cp starts, its existing destination tree is checked for nested links into protected roots, without walking the copy source or interpreting options. Destination inspection is limited to 4096 entries; unreadable or oversized evidence refuses the copy and asks for a smaller destination under os.tmpdir(). Child processes, streams and pre-opened descriptors are outside this rule.",
+    "roots": ["scripts", "skills-src"],
+    "ignoreSegments": ["node_modules", "__pycache__", "target"]
+  },
   "guardedRoots": [
     { "id": "conveyor-state", "path": "~/.claude/daemon-self-sync-state", "why": "the machine-wide automation state home: the build queue, run scorecards, daemon last-good" },
     { "id": "conveyor-home", "path": "~/.claude/conveyor", "why": "the conveyor runner's own state" },

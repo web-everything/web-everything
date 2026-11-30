@@ -30,8 +30,9 @@
  * are declared data; the fixtures are what a test injects instead. The runtime half only applies the decision.
  */
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 
 export const SETTINGS_PATH = 'scripts/hermetic-tests.settings.json';
 /** `'0'` turns hermetic mode off. Only `vitest.live.config.ts` sets it; every blocking config sets `'1'`. */
@@ -85,6 +86,7 @@ export function hermeticMode(env = process.env) {
 
 /** One-line description of a violation, used by the error, the shims and the afterEach failure alike. */
 export function hermeticMessage({ kind, target, test } = {}) {
+  if (kind?.startsWith('source-write.')) return `source-write in test (hermetic mode): ${kind} ${target}${test ? ` — test: ${test}` : ''}. Fix: write fixtures under os.tmpdir().`;
   return `${LIVE_ACCESS_MESSAGE} (hermetic mode): ${kind} ${target}${test ? ` — test: ${test}` : ''}. Fix: ${REMEDY}.`;
 }
 
@@ -107,6 +109,17 @@ export function parseHermeticSettings(raw) {
   if (!Array.isArray(s?.guardedRoots)) problems.push('guardedRoots must be an array');
   for (const [i, g] of (s?.guardedRoots || []).entries()) {
     if (!g?.id || !g?.path) problems.push(`guardedRoots[${i}] needs id + path`);
+  }
+  if (Object.hasOwn(s || {}, 'sourceWrites')) {
+    const rule = s.sourceWrites;
+    const segment = p => typeof p === 'string' && p.length > 0 && p !== '.' && p !== '..' && !/[\\/]/.test(p);
+    const root = p => typeof p === 'string' && p.length > 0 && !isAbsolute(p) && !/^[A-Za-z]:/.test(p)
+      && p.split(/[\\/]/).every(segment);
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)
+      || !Array.isArray(rule.roots) || !rule.roots.length || !rule.roots.every(root)
+      || !Array.isArray(rule.ignoreSegments) || !rule.ignoreSegments.every(segment)) {
+      problems.push('sourceWrites must declare non-empty relative roots and single ignoreSegments');
+    }
   }
   if (problems.length) throw new Error(`${SETTINGS_PATH}: ${problems.join('; ')}`);
   return s;
@@ -151,7 +164,7 @@ const within = (p, root) => p === root || p.startsWith(root + sep);
  * @param {{home:string, repoRoot:string, settings:object, ambient?:Record<string,string|undefined>}} o
  *   `ambient` = the LAUNCHING env (before any sandbox strip), so an operator's own pinned state root is guarded too.
  */
-export function buildGuardContext({ home, repoRoot, settings, ambient = {} }) {
+export function buildGuardContext({ home, repoRoot, settings, ambient = {}, tempRoot = tmpdir() }) {
   const roots = [];
   for (const g of settings.guardedRoots) roots.push({ id: g.id, path: trimSlash(expandHome(g.path, home)) });
   for (const key of settings.ambientRootEnv || []) {
@@ -165,7 +178,7 @@ export function buildGuardContext({ home, repoRoot, settings, ambient = {} }) {
   const exempt = [repo, ...(settings.siblingRepos || []).map((name) => join(parent, name))];
   // A guarded root that CONTAINS the checkout (the lane pool contains every lane) stays guarded around it: the
   // exemption is checked per path, so `<pool>/lane-7` is live while `<pool>/lane-2` (this checkout) is not.
-  return { roots, exempt, repo };
+  return { roots, exempt, repo, sourceWrites: settings.sourceWrites, tempRoot };
 }
 
 /**
@@ -376,9 +389,9 @@ exec "$_we_real" "$@"
 
 const FS_SYNC = ['readFileSync', 'readdirSync', 'statSync', 'lstatSync', 'openSync', 'opendirSync', 'writeFileSync',
   'appendFileSync', 'mkdirSync', 'rmSync', 'rmdirSync', 'unlinkSync', 'renameSync', 'copyFileSync', 'cpSync', 'accessSync',
-  'readlinkSync', 'mkdtempSync', 'utimesSync', 'truncateSync'];
+  'readlinkSync', 'mkdtempSync', 'utimesSync', 'truncateSync', 'symlinkSync', 'linkSync'];
 const FS_CALLBACK = ['readFile', 'readdir', 'stat', 'lstat', 'open', 'opendir', 'writeFile', 'appendFile', 'mkdir', 'rm',
-  'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'access', 'readlink', 'mkdtemp'];
+  'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'access', 'readlink', 'mkdtemp', 'truncate', 'symlink', 'link'];
 const TWO_PATH = new Set(['renameSync', 'copyFileSync', 'cpSync', 'rename', 'copyFile', 'cp']);
 
 function toAbs(p, cwd) {
@@ -388,6 +401,109 @@ function toAbs(p, cwd) {
   else if (p && typeof p === 'object' && typeof p.toString === 'function' && Buffer.isBuffer(p)) s = p.toString();
   else return null;
   return isAbsolute(s) ? s : resolve(cwd(), s);
+}
+
+// Resolve components in filesystem order: normalizing `..` before following links is unsafe.
+// Missing entries are appended to their nearest existing ancestor. All other errors fail closed.
+function resolveWritePath(path, { followFinal, cwd, io }) {
+  let pending = (isAbsolute(path) ? path : cwd() + sep + path).split(sep);
+  let parts = []; let hops = 0;
+  while (pending.length) {
+    const part = pending.shift();
+    if (!part || part === '.') continue;
+    if (part === '..') { parts.pop(); continue; }
+    const candidate = sep + [...parts, part].join(sep);
+    if (followFinal || pending.length) {
+      let stat;
+      try { stat = io.lstatSync(candidate); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      if (stat?.isSymbolicLink()) {
+        if (++hops > 32) throw new Error('source path resolution exceeded 32 symlink hops');
+        const target = io.readlinkSync(candidate);
+        if (isAbsolute(target)) parts = [];
+        pending = [...target.split(sep), ...pending];
+        continue;
+      }
+    }
+    parts.push(part);
+  }
+  return sep + parts.join(sep);
+}
+
+/** Pure classification of an already resolved destination. Temp exemption applies only inside a root. */
+function protectedSourcePath(path, roots, temp, ignored, recursiveCopy) {
+  for (const root of roots) {
+    if (within(path, root)) {
+      if (within(temp, root) && within(path, temp)) continue;
+      const segments = path.slice(root.length + 1).split(sep);
+      if (!segments.some(segment => ignored.includes(segment))) return true;
+    }
+    if (recursiveCopy && (path === sep || within(root, path))) return true;
+  }
+  return false;
+}
+
+// A safe top-level cp destination can still contain links into source roots. Inspect the
+// existing destination before allowing any copy, without walking the source or parsing options.
+function inspectCopyDestination(start, { roots, temp, ignored, cwd, io }) {
+  const pending = [start]; const visited = new Set(); let entries = 1;
+  while (pending.length) {
+    const path = pending.pop();
+    const resolved = resolveWritePath(path, { followFinal: true, cwd, io });
+    const entry = resolveWritePath(path, { followFinal: false, cwd, io });
+    if ([resolved, entry].some(p => protectedSourcePath(p, roots, temp, ignored, true))) return resolved;
+    if (visited.has(resolved)) continue;
+    visited.add(resolved);
+    let stat;
+    try { stat = io.statSync(resolved); } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
+    if (!stat.isDirectory()) continue;
+    const children = io.readdirSync(resolved);
+    entries += children.length;
+    if (entries > 4096) throw new Error('cp destination inspection exceeds 4096 entries; use a smaller destination under os.tmpdir()');
+    for (const child of children) pending.push(join(resolved, child));
+  }
+  return null;
+}
+
+const SOURCE_FOLLOW = new Set(['writeFile', 'appendFile', 'truncate', 'open', 'copyFile', 'cp']);
+const SOURCE_ENTRY = new Set(['mkdir', 'mkdtemp', 'rename', 'symlink', 'link']);
+function sourceWriteViolation(name, args, ctx, cwd, io) {
+  const rule = ctx.sourceWrites;
+  const fn = name.replace(/Sync$/, '');
+  if (!rule || (!SOURCE_FOLLOW.has(fn) && !SOURCE_ENTRY.has(fn))) return null;
+  if (fn === 'open') {
+    const flag = args[1];
+    const writing = typeof flag === 'number' ? (flag & (io.constants.O_WRONLY | io.constants.O_RDWR | io.constants.O_CREAT | io.constants.O_TRUNC | io.constants.O_APPEND)) !== 0
+      : typeof flag === 'string' && /[wa+]/.test(flag);
+    if (!writing) return null;
+  }
+  const paths = fn === 'rename' ? [args[0], args[1]]
+    : ['copyFile', 'cp', 'symlink', 'link'].includes(fn) ? [args[1]] : [args[0]];
+  for (const value of paths) {
+    // Descriptors/handles are outside this rule; Buffer and file URLs are path inputs.
+    const path = typeof value === 'string' ? value : value instanceof URL ? fileURLToPath(value)
+      : Buffer.isBuffer(value) ? value.toString() : null;
+    if (path === null) continue;
+    const violation = { kind: `source-write.${name}`, target: path };
+    try {
+      const repo = io.realpathSync(ctx.repo);
+      const roots = rule.roots.map(root => join(repo, root));
+      const temp = io.realpathSync(ctx.tempRoot);
+      const resolved = resolveWritePath(path, { followFinal: SOURCE_FOLLOW.has(fn), cwd, io });
+      if (fn === 'mkdir') {
+        try { if (io.statSync(resolved).isDirectory()) continue; }
+        catch (err) { if (err.code !== 'ENOENT') throw err; }
+      }
+      const candidates = fn === 'cp' ? [resolved, resolveWritePath(path, { followFinal: false, cwd, io })] : [resolved];
+      if (candidates.some(p => protectedSourcePath(p, roots, temp, rule.ignoreSegments, fn === 'cp'))) {
+        return { ...violation, target: resolved };
+      }
+      if (fn === 'cp') {
+        const nested = inspectCopyDestination(resolved, { roots, temp, ignored: rule.ignoreSegments, cwd, io });
+        if (nested) return { ...violation, target: nested };
+      }
+    } catch (err) { return { ...violation, target: `${path} (cannot resolve source destination: ${err.message})` }; }
+  }
+  return null;
 }
 
 const GUARD_KEY = Symbol.for('we.hermetic.guard');
@@ -407,9 +523,14 @@ export function installHermeticGuards({ fs, fsPromises, syncBuiltinESMExports, s
   if (existing) { Object.assign(existing, state); return existing; }
   const live = Object.assign({}, state);
   Object.defineProperty(fs, GUARD_KEY, { value: live, enumerable: false });
-  const cwd = () => process.cwd();
+  const cwd = () => live.cwd ? live.cwd() : process.cwd();
+  // Capture before wrapping: resolution must never recursively enter the guard.
+  const io = Object.fromEntries(['realpathSync', 'lstatSync', 'readlinkSync', 'statSync', 'readdirSync'].map(name => [name, fs[name]?.bind(fs)]));
+  io.constants = fs.constants;
   const check = (name, args) => {
     if (!live.enabled) return null;
+    const source = sourceWriteViolation(name, args, live.ctx, cwd, io);
+    if (source) { live.onViolation(source); return source; }
     const paths = TWO_PATH.has(name) ? [args[0], args[1]] : [args[0]];
     for (const p of paths) {
       const abs = toAbs(p, cwd);

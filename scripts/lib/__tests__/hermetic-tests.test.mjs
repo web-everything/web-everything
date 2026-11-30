@@ -1,6 +1,8 @@
 /** @file hermetic-tests.test.mjs — the hermetic-tests decision, shims, guard and declared settings (card xcu4cqf). */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import nodeFs from 'node:fs';
+import nodePromises from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -415,10 +417,11 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
       liveSuite: { schedule: { cron: '0 * * * *', intervalHours: 1 }, tests: [] },
       hermeticDebt: { files: debt.map((file) => ({ file, reason: 'declared debt for the lifecycle test' })) },
       guardedRoots: [{ id: 'live-root', path: live }],
+      sourceWrites: { roots: ['scripts', 'skills-src'], ignoreSegments: [] },
       primaryCheckout: join(box, 'primary'),
     }));
     const hooks = { beforeEach: [], afterEach: [], afterAll: [] };
-    const fs = { readFileSync: () => 'bytes', existsSync: () => true };
+    const fs = { ...nodeFs, readFileSync: () => 'bytes', existsSync: () => true, writeFileSync: () => undefined };
     setupHermeticTestFile({
       beforeEach: (fn) => hooks.beforeEach.push(fn), afterEach: (fn) => hooks.afterEach.push(fn), afterAll: (fn) => hooks.afterAll.push(fn),
       expect: { getState: () => ({ testPath: join(repo, testFile), currentTestName: 'case one' }) },
@@ -451,6 +454,25 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
     try { h.fs.readFileSync(join(h.live, 'state.json')); } catch { swallowed = 'caught'; }
     expect(swallowed).toBe('caught');
     expect(() => h.run('afterEach')).toThrow(/fs\.readFileSync .*\(live-root\)/);
+  });
+
+  it('a swallowed source write and a live read report both through afterEach', () => {
+    const h = harness(); h.run('beforeEach');
+    try { h.fs.writeFileSync(join(h.repo, 'scripts', 'new'), 'bad'); } catch {}
+    try { h.fs.readFileSync(join(h.live, 'q')); } catch {}
+    expect(() => h.run('afterEach')).toThrow(/source-write[\s\S]*fs.readFileSync/);
+  });
+  it('a late source-write violation fails the file', () => {
+    const h = harness(); h.run('beforeEach'); h.run('afterEach');
+    try { h.fs.writeFileSync(join(h.repo, 'scripts', 'new'), 'bad'); } catch {}
+    expect(() => h.run('afterAll')).toThrow(/source-write/);
+  });
+  it('source writes in a hermeticDebt file record and do not fail', () => {
+    const h = harness({ testFile: 'a/debt.test.mjs', debt: ['a/debt.test.mjs'] });
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try { h.run('beforeEach'); h.fs.writeFileSync(join(h.repo, 'scripts', 'new'), 'ok');
+      expect(() => h.run('afterEach')).not.toThrow(); expect(err).toHaveBeenCalled();
+    } finally { err.mockRestore(); }
   });
 
   it('a child shim row for this test fails afterEach; an unattributed row is charged to the running test', () => {
@@ -544,6 +566,7 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
 describe('declared settings', () => {
   const settings = loadHermeticSettings(ROOT);
   it('parse, and every live-suite test exists with a reason', () => {
+    expect(settings.sourceWrites.roots).toEqual(['scripts', 'skills-src']);
     for (const f of liveSuiteFiles(settings)) expect(existsSync(join(ROOT, f)), f).toBe(true);
   });
   it('hermetic debt may only shrink: at most HERMETIC_DEBT_MAX files, each real, each with a reason, none live', () => {
@@ -579,5 +602,177 @@ describe('declared settings', () => {
     for (const cfg of ['vitest.config.ts', 'vitest.integration.config.ts']) {
       expect(readFileSync(join(ROOT, cfg), 'utf8'), cfg).toContain('liveSuiteFiles(');
     }
+  });
+});
+
+
+describe('source writes stay outside the checkout', () => {
+  let dir, repo, source, outside;
+  const policy = { roots: ['scripts', 'skills-src'], ignoreSegments: ['node_modules', '__pycache__', 'target'] };
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'source-writes-')));
+    repo = join(dir, 'target', 'checkout'); source = join(repo, 'scripts'); outside = join(dir, 'outside');
+    mkdirSync(source, { recursive: true }); mkdirSync(outside);
+    writeFileSync(join(source, 'file'), 'original'); writeFileSync(join(outside, 'file'), 'outside');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  function guard(options = {}) {
+    const { tempRoot = dir, enabled = true, enforce = true, io = {} } = options;
+    const sourceWrites = Object.hasOwn(options, 'sourceWrites') ? options.sourceWrites : policy;
+    const fs = { ...nodeFs, ...io }; const fsPromises = { ...nodePromises }; const seen = [];
+    const ctx = buildGuardContext({ home: join(dir, 'home'), repoRoot: repo,
+      settings: { guardedRoots: [], sourceWrites }, tempRoot });
+    installHermeticGuards({ fs, fsPromises, fetchHost: null, syncBuiltinESMExports: () => {},
+      state: { ctx, enabled, enforce, cwd: () => repo, onViolation: v => seen.push(v) } });
+    return { fs, fsPromises, seen };
+  }
+  it('a write under a source root of the checkout is a violation', () => {
+    const h = guard();
+    expect(() => h.fs.writeFileSync(join(source, 'file'), 'changed')).toThrow(/source-write.*os.tmpdir/);
+    expect(h.seen).toHaveLength(1); expect(readFileSync(join(source, 'file'), 'utf8')).toBe('original');
+  });
+  const operations = {
+    writeFile: (s, o) => [join(s, 'file'), 'changed'], appendFile: s => [join(s, 'file'), 'more'],
+    truncate: s => [join(s, 'file'), 0], mkdtemp: s => [join(s, 'new-')], mkdir: s => [join(s, 'new')],
+    copyFile: (s, o) => [join(o, 'file'), join(s, 'file')], cp: (s, o) => [join(o, 'file'), join(s, 'file')],
+    rename: (s, o) => [join(s, 'file'), join(o, 'renamed')],
+    symlink: (s, o) => [join(o, 'file'), join(s, 'new')], link: (s, o) => [join(o, 'file'), join(s, 'new')],
+    open: s => [join(s, 'file'), 'w'],
+  };
+  for (const [fn, args] of Object.entries(operations)) for (const form of ['sync', 'callback', 'promise']) {
+    it(`source-write ${fn} ${form}`, async () => {
+      const h = guard(); const before = nodeFs.readdirSync(source);
+      const name = fn + (form === 'sync' ? 'Sync' : '');
+      if (form === 'promise') await expect(h.fsPromises[name](...args(source, outside))).rejects.toMatchObject({ code: 'EHERMETIC' });
+      else expect(() => h.fs[name](...args(source, outside), ...(form === 'callback' ? [() => {}] : []))).toThrow(HermeticAccessError);
+      expect(h.seen).toEqual([{ kind: `source-write.${name}`, target: expect.any(String) }]);
+      expect(nodeFs.readdirSync(source)).toEqual(before); expect(readFileSync(join(source, 'file'), 'utf8')).toBe('original');
+    });
+  }
+  it('an ordinary temp path beside the fixture checkout is not flagged', () => {
+    const h = guard(); h.fs.writeFileSync(join(outside, 'new'), 'ok'); expect(h.seen).toEqual([]);
+  });
+  it('a temp directory inside a root is exempt', () => {
+    const tempRoot = join(source, 'tmp'); mkdirSync(tempRoot);
+    const h = guard({ tempRoot }); h.fs.writeFileSync(join(tempRoot, 'new'), 'ok'); expect(h.seen).toEqual([]);
+  });
+  it.each(['w', 'a', 'r+', nodeFs.constants.O_WRONLY, nodeFs.constants.O_RDWR])('writing open flag %s is refused', flag => {
+    const h = guard(); expect(() => h.fs.openSync(join(source, 'file'), flag)).toThrow(HermeticAccessError);
+  });
+  it('reads, deletes, existing mkdir, ignored subtrees and prefix siblings are allowed', () => {
+    const h = guard(); expect(h.fs.readFileSync(join(source, 'file'), 'utf8')).toBe('original');
+    const fd = h.fs.openSync(join(source, 'file'), 'r'); nodeFs.closeSync(fd);
+    h.fs.mkdirSync(source, { recursive: true });
+    for (const p of [join(source, 'target'), join(repo, 'scripts-extra'), join(repo, 'other')]) {
+      mkdirSync(p, { recursive: true }); h.fs.writeFileSync(join(p, 'file'), 'ok');
+    }
+    h.fs.unlinkSync(join(source, 'file')); expect(h.seen).toEqual([]);
+  });
+  it.each(['writeFile', 'appendFile', 'truncate', 'open', 'copyFile', 'cp'])('a link in temp pointing into a root: %s', fn => {
+    const link = join(outside, 'link'); nodeFs.symlinkSync(join(source, 'file'), link);
+    const args = fn === 'copyFile' || fn === 'cp' ? [join(outside, 'file'), link] : [link, fn === 'truncate' ? 0 : fn === 'open' ? 'w' : 'changed'];
+    const h = guard(); expect(() => h.fs[fn + 'Sync'](...args)).toThrow(HermeticAccessError);
+    expect(h.seen).toHaveLength(1); expect(readFileSync(join(source, 'file'), 'utf8')).toBe('original');
+  });
+  it('dangling links, symlinked parents, missing nested parents, relative, Buffer and URL paths are checked', () => {
+    nodeFs.symlinkSync(join(source, 'missing'), join(outside, 'dangling'));
+    nodeFs.symlinkSync(source, join(outside, 'parent'));
+    const h = guard();
+    for (const p of [join(outside, 'dangling'), join(outside, 'parent', 'file'), join(source, 'missing', 'nested'),
+      'scripts/file', Buffer.from(join(source, 'file')), pathToFileURL(join(source, 'file'))])
+      expect(() => h.fs.writeFileSync(p, 'bad')).toThrow(HermeticAccessError);
+    expect(h.seen).toHaveLength(6);
+  });
+  it('cp onto a symlink under a root is refused before any change', () => {
+    nodeFs.symlinkSync(join(outside, 'file'), join(source, 'link'));
+    const h = guard(); expect(() => h.fs.cpSync(join(outside, 'file'), join(source, 'link'))).toThrow(HermeticAccessError);
+    expect(readFileSync(join(outside, 'file'), 'utf8')).toBe('outside');
+  });
+  it('recursive cp into the checkout root is refused before any change', () => {
+    const h = guard(); expect(() => h.fs.cpSync(outside, repo, { recursive: true })).toThrow(HermeticAccessError);
+    expect(nodeFs.readdirSync(repo)).toEqual(['scripts']);
+  });
+  it('recursive cp into any ancestor of a source root is refused before any change', () => {
+    const copy = vi.fn(); const h = guard({ io: { cpSync: copy } });
+    for (const destination of [dir, '/']) {
+      expect(() => h.fs.cpSync(outside, destination, { recursive: true })).toThrow(HermeticAccessError);
+    }
+    expect(copy).not.toHaveBeenCalled(); expect(h.seen).toHaveLength(2);
+  });
+  for (const root of ['scripts', 'skills-src']) for (const form of ['sync', 'callback', 'promise']) {
+    it(`recursive cp refuses a nested destination symlink into ${root} (${form}) before any change`, async () => {
+      const protectedDir = join(repo, root); mkdirSync(protectedDir, { recursive: true });
+      writeFileSync(join(protectedDir, 'file'), 'original');
+      const input = join(dir, 'input'); mkdirSync(join(input, 'nested'), { recursive: true });
+      writeFileSync(join(input, 'nested', 'file'), 'replacement');
+      nodeFs.symlinkSync(protectedDir, join(outside, 'nested'));
+      const h = guard(); const options = { recursive: true, dereference: true };
+      if (form === 'promise') await expect(h.fsPromises.cp(input, outside, options)).rejects.toMatchObject({ code: 'EHERMETIC' });
+      else if (form === 'callback') {
+        await expect(new Promise((resolve, reject) => {
+          h.fs.cp(input, outside, options, err => err ? reject(err) : resolve());
+        })).rejects.toMatchObject({ code: 'EHERMETIC' });
+      } else expect(() => h.fs.cpSync(input, outside, options)).toThrow(HermeticAccessError);
+      expect(h.seen).toEqual([{ kind: `source-write.cp${form === 'sync' ? 'Sync' : ''}`, target: expect.stringContaining(protectedDir) }]);
+      expect(readFileSync(join(protectedDir, 'file'), 'utf8')).toBe('original');
+      expect(nodeFs.readdirSync(outside)).toEqual(['file', 'nested']);
+      expect(nodeFs.lstatSync(join(outside, 'nested')).isSymbolicLink()).toBe(true);
+    });
+  }
+  it('recursive cp allows nested destination symlinks outside protected roots', () => {
+    const safe = join(dir, 'safe'); mkdirSync(safe);
+    nodeFs.symlinkSync(safe, join(outside, 'nested'));
+    const input = join(dir, 'input'); mkdirSync(join(input, 'nested'), { recursive: true });
+    writeFileSync(join(input, 'nested', 'file'), 'replacement');
+    const h = guard(); h.fs.cpSync(input, outside, { recursive: true, dereference: true });
+    expect(h.seen).toEqual([]); expect(readFileSync(join(safe, 'file'), 'utf8')).toBe('replacement');
+  });
+  it('recursive cp refuses unreadable destination evidence before any change', () => {
+    const copy = vi.fn();
+    const h = guard({ io: { cpSync: copy, readdirSync: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } } });
+    expect(() => h.fs.cpSync(dir, outside, { recursive: true })).toThrow(HermeticAccessError);
+    expect(h.seen).toHaveLength(1); expect(copy).not.toHaveBeenCalled();
+  });
+  it('recursive cp bounds destination inspection and names the smaller-temp-directory fallback', () => {
+    const copy = vi.fn();
+    const h = guard({ io: { cpSync: copy, readdirSync: () => Array.from({ length: 4097 }, (_, i) => `file${i}`) } });
+    expect(() => h.fs.cpSync(dir, outside, { recursive: true })).toThrow(/smaller destination under os.tmpdir/);
+    expect(h.seen).toHaveLength(1); expect(copy).not.toHaveBeenCalled();
+  });
+  it('ignore segments apply only below roots and to resolved destinations', () => {
+    const ignored = join(source, 'target'); mkdirSync(ignored);
+    nodeFs.symlinkSync(join(source, 'file'), join(ignored, 'link'));
+    const h = guard(); expect(() => h.fs.writeFileSync(join(ignored, 'link'), 'bad')).toThrow(HermeticAccessError);
+    h.fs.writeFileSync(join(ignored, 'new'), 'ok');
+    expect(() => h.fs.writeFileSync(join(source, 'file'), 'bad')).toThrow(HermeticAccessError);
+  });
+  it('dot-dot after a symlink follows filesystem semantics', () => {
+    mkdirSync(join(source, 'sub')); nodeFs.symlinkSync(join(source, 'sub'), join(outside, 'alias'));
+    const h = guard(); expect(() => h.fs.writeFileSync(outside + '/alias/../file', 'bad')).toThrow(HermeticAccessError);
+  });
+  it.each(['loop', 'hop limit', 'error'])('unresolved path fails closed: %s', reason => {
+    const p = join(outside, 'link');
+    if (reason === 'loop') nodeFs.symlinkSync(p, p);
+    if (reason === 'hop limit') {
+      for (let i = 0; i < 34; i++) nodeFs.symlinkSync(join(outside, `hop${i + 1}`), join(outside, i ? `hop${i}` : 'link'));
+    }
+    const h = guard({ io: reason === 'error' ? { lstatSync: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } } : {} });
+    expect(() => h.fs.writeFileSync(p, 'bad')).toThrow(HermeticAccessError); expect(h.seen).toHaveLength(1);
+  });
+  it('copy sources are allowed and rename in both directions is refused', () => {
+    const h = guard(); h.fs.copyFileSync(join(source, 'file'), join(outside, 'copy'));
+    for (const args of [[join(source, 'file'), join(outside, 'new')], [join(outside, 'file'), join(source, 'new')]])
+      expect(() => h.fs.renameSync(...args)).toThrow(HermeticAccessError);
+    expect(h.seen).toHaveLength(2);
+  });
+  it.each(['report', 'disabled', 'older settings'])('%s preserves its existing behavior', mode => {
+    const h = guard({ enforce: mode !== 'report', enabled: mode !== 'disabled', sourceWrites: mode === 'older settings' ? undefined : policy });
+    h.fs.writeFileSync(join(source, 'file'), 'allowed'); expect(h.seen).toHaveLength(mode === 'report' ? 1 : 0);
+  });
+  it.each([null, [], false, {}, { roots: [], ignoreSegments: [] }, { roots: ['scripts'] },
+    ...['', '.', '..', '/scripts', 'a/../b', 'a/./b', 42].map(root => ({ roots: [root], ignoreSegments: [] })),
+    ...['', '.', '..', 'a/b', 'a\\b', 42].map(segment => ({ roots: ['scripts'], ignoreSegments: [segment] })),
+    { roots: 'scripts', ignoreSegments: [] }, { roots: ['scripts'], ignoreSegments: null }].map(value => [value]))('malformed sourceWrites fails closed: %j', sourceWrites => {
+    expect(() => parseHermeticSettings({ ...SETTINGS, sourceWrites })).toThrow(/sourceWrites/);
   });
 });

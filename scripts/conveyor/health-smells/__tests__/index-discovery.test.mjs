@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * @file index-discovery.test.mjs — proves `health-smells/index.mjs` builds its registry from the DIRECTORY, not
  * a hand-maintained import list (the #3729-style conflict this refactor removes): a new module file is picked
@@ -12,6 +13,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -36,11 +38,9 @@ export default {
 };
 `;
 
-// Fixture dirs live INSIDE the project tree (this test file's own directory) — see the matching comment in
-// `soak/__tests__/breaks-index-discovery.test.mjs` for why (Vite's dev-server-backed module loader flakily
-// refuses `import()` of files under the OS tmpdir). Always removed in a `finally`.
+// Native Node imports allow private fixtures outside the source tree.
 function tempDir() {
-  return mkdtempSync(join(HERE, '.tmp-fixture-'));
+  return mkdtempSync(join(tmpdir(), 'index-discovery-'));
 }
 
 function loadSmells(dir) {
