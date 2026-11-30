@@ -5208,13 +5208,16 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // record — the tamper trail. It is ancillary to the reason (`reasonText` still gates posting), never the
   // sole trigger for a comment.
   // #3308 — the PR's comments, read once. Extracted from `postDrainReasonComment` so the land path can read
-  // the durable review records and the dedupe check off the SAME fetch (one `gh pr view` per landing PR, not
-  // two). Best-effort: a `gh` miss yields `[]`, which the caller must treat as "could not read", never as
+  // the durable review records and the dedupe check off the SAME complete-thread read. Best-effort: a failed
+  // or incomplete read yields `read: false`, which the caller must treat as "could not read", never as
   // "there are none" — see the land-path call site.
   const fetchPrComments = (repo, num) => {
     try {
-      const data = JSON.parse(execFileSync('gh', ['pr', 'view', String(num), ...repoFlag(repo), '--json', 'comments'], { encoding: 'utf8', maxBuffer: PR_COMMENTS_MAX_BUFFER, stdio: ['ignore', 'pipe', 'pipe'] }).trim() || '{}');
-      return { comments: Array.isArray(data.comments) ? data.comments : [], read: true };
+      const comments = readCompletePrComments(num, {
+        repo: repo || localSlug,
+        exec: (file, args, opts) => execFileSync(file, args, { ...opts, maxBuffer: PR_COMMENTS_MAX_BUFFER }),
+      });
+      return { comments, read: true };
     } catch { return { comments: [], read: false }; }
   };
 
