@@ -196,6 +196,7 @@ export const REPO_SCAN_TESTS = Object.freeze([
  * @type {Readonly<Record<string, string>>}
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
+  'scripts/__tests__/lane-pool-acquire-branch-missing.test.mjs': 'fixed-source integration test: extracts only liveRemoteBranchProbe from the named lane-pool.mjs file; directory reads and git operations use private temporary repositories, never a repo-wide rule scan; CI runs it and verify selects it when the test itself changes',
   'scripts/conveyor/__tests__/stand-down.test.mjs': 'fixed-source contract test: reads the named fix-agent brief and stand-down module, never enumerates the repo; shell execution uses temporary fixture roots; CI runs it on every PR and verify runs it when the test itself changes',
   'scripts/operations/__tests__/direct-exec-tripwire.test.mjs': 'static tripwire: reads three named dispatch modules and walks scripts/ once for launch call sites; small and hermetic; CI runs it on every PR and verify runs it when the test file itself changes',
   'scripts/lib/__tests__/file-class-policy.test.mjs': 'one record-only check walks scripts/ to assert no other script imports the file-class engine; it loads the engine so vitest related selects it when the engine changes, and CI runs it on every PR',
