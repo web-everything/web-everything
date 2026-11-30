@@ -276,6 +276,11 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
     deps.stdout(flags.json ? `${JSON.stringify(result)}\n` : `${[verdict, ...findings].join('\n')}\n`);
     return verdict === 'NOT WEAKENED' ? 0 : 1;
   } catch (error) {
+    if (error?.code === 'ambiguous-merge-base') {
+      // Preserve every validated merge base, rather than truncating terminal rebuild advice.
+      (deps?.stderr ?? stderr ?? (text => process.stderr.write(text)))(`${clean(error.message)}\n`);
+      return 3;
+    }
     const reason = clean(String(error?.message ?? 'unknown failure')).slice(0, 300);
     (deps?.stderr ?? stderr ?? (text => process.stderr.write(text)))(`UNPARSEABLE audit (${reason}): incomplete or failed evidence; retry or request human review of the full diff.\n`);
     return 3;

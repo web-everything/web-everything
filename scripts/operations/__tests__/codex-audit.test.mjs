@@ -62,7 +62,7 @@ describe('empty requested audit diff', () => {
     vi.unstubAllEnvs();
     realFs.rmSync(root, { recursive: true, force: true });
   });
-  function requested({ empty = false, failure } = {}) {
+  function requested({ empty = false, failure, mergeBase = { status: 0, stdout: BASE } } = {}) {
     const output = [], errors = [], records = [];
     const fs = { ...realFs,
       readFileSync: (path, ...args) => realFs.readFileSync(String(path).endsWith('settings/prototype-load.json')
@@ -72,6 +72,11 @@ describe('empty requested audit diff', () => {
     const spawnSync = vi.fn((command, args, options) => {
       expect(options.cwd).toBe(cwd);
       if (command === 'git') {
+        if (args[0] === 'merge-base') {
+          expect(args).toEqual(['merge-base', '--all', '--end-of-options', BASE, HEAD]);
+          expect(options).toMatchObject({ timeout: 30_000, maxBuffer: expect.any(Number) });
+          return mergeBase;
+        }
         if (args[0] === 'rev-parse' && args.includes('--verify')) return { status: 0, stdout: args.at(-1).startsWith('origin/main') ? BASE : HEAD };
         if (args[0] === 'diff') {
           expect(options).toMatchObject({ timeout: 30_000, maxBuffer: expect.any(Number) });
@@ -217,6 +222,33 @@ describe('empty requested audit diff', () => {
     expect(message).not.toMatch(/run .*codex-audit/);
     expect(f.deps.readRecords).not.toHaveBeenCalled();
     expect(runCodex).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+  it('preserves every merge base and rebuild advice beyond the generic error truncation limit', async () => {
+    const forks = ['c', 'd', 'e', 'f', '1', '2'].map(c => c.repeat(40));
+    const f = requested({ mergeBase: { status: 0, stdout: forks.join('\n') } });
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    const message = f.errors.join('');
+    expect(message).toContain('ambiguous-merge-base');
+    for (const sha of [HEAD, ...forks]) expect(message).toContain(sha);
+    expect(message).toContain('rebase or rebuild it on origin/main, do not re-audit');
+    expect(f.spawnSync.mock.calls.some(([, args]) => args[0] === 'diff')).toBe(false);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+  it.each([
+    { status: 0, stdout: '' },
+    { status: 0, stdout: `${BASE}\nnot-a-sha` },
+    { status: 128, stdout: BASE },
+    { status: 1, error: Object.assign(new Error('oversized'), { code: 'ENOBUFS' }) },
+    { status: 1, error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) },
+  ])('refuses unreadable merge-base evidence before diff or audit: %j', async mergeBase => {
+    const f = requested({ mergeBase });
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('retry or request human review');
+    expect(f.errors.join('')).not.toContain('ambiguous-merge-base');
+    expect(f.spawnSync.mock.calls.some(([, args]) => args[0] === 'diff')).toBe(false);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
     expect(f.fs.appendFileSync).not.toHaveBeenCalled();
   });
   it('keeps unrelated quiet-diff stderr unreadable', async () => {

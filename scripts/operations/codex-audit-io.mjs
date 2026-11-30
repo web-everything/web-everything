@@ -84,6 +84,12 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     nowMs: () => Date.now(),
     isDiffEmpty(base, head) {
+      const forks = run('git', ['merge-base', '--all', '--end-of-options', base, head], { timeout: 30_000 })
+        .trim().split(/\s+/);
+      if (!forks.every(sha => /^[a-fA-F0-9]{40}$/.test(sha))) throw new Error('requested diff merge base unreadable');
+      if (forks.length > 1) throw Object.assign(new Error(
+        `ambiguous-merge-base: head ${head}, merge bases ${forks.join(', ')}; rebase or rebuild it on origin/main, do not re-audit`),
+      { code: 'ambiguous-merge-base' });
       const result = spawnSync('git', ['diff', '--quiet', '--no-ext-diff', '--no-textconv',
         '--ignore-submodules=none', `${base}...${head}`, '--'],
       { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });

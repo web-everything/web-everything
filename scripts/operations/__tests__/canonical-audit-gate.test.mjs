@@ -107,7 +107,7 @@ describe('empty net diff admission', () => {
   it.each(['', 'short', `${base}\n${other}`])('refuses an unresolved or ambiguous merge base %j', fork => {
     const fingerprint = vi.fn(() => fp);
     const { result, exec } = probe({ fork, fingerprint });
-    expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing' });
+    expect(result).toMatchObject({ ok: false, reason: fork.includes('\n') ? 'ambiguous-merge-base' : 'canonical-audit-missing' });
     expect(exec.mock.calls.some(([, args]) => args.includes('diff'))).toBe(false);
     expect(fingerprint).not.toHaveBeenCalled();
   });

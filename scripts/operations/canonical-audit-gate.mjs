@@ -83,6 +83,11 @@ export function checkCanonicalAuditForOpen({ repo = process.cwd(), ref, sha, env
   try {
     fetchMain();
     const fork = run('git', ['-C', repo, 'merge-base', '--all', '--end-of-options', 'origin/main', fullSha]);
+    const forks = fork.split(/\s+/);
+    if (forks.length > 1 && forks.every(validSha)) return {
+      ok: false, reason: 'ambiguous-merge-base', record: null, sha: fullSha,
+      message: `head ${fullSha}, merge bases ${forks.join(', ')}; rebase or rebuild it on origin/main, do not re-audit`,
+    };
     if (!validSha(fork)) throw new Error('net diff merge base unavailable or ambiguous');
     let empty = true;
     try {

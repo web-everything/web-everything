@@ -37,6 +37,7 @@ export const HOME_REASONS = Object.freeze({
   'check-red': 'refused',
   'canonical-audit-missing': 'refused', 'canonical-audit-weakened': 'refused',
   'empty-net-diff': 'refused',
+  'ambiguous-merge-base': 'refused',
   // Create-time soak declaration guard — add replay evidence or a body waiver before pushing.
   'soak-declaration': 'refused',
   // we:xniq7xs — the open-PR backpressure limit refused a NEW pr-land open over the per-repo cap (the ref

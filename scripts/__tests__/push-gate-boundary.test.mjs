@@ -117,6 +117,7 @@ describe('command pins', () => {
   });
 
   const auditCalls = [
+    "run('git', ['merge-base', '--all', '--end-of-options', base, head], { timeout: 30000 });",
     "run('git', ['ls-remote', '--heads', 'origin', pattern], { timeout: 30000 });",
     "spawnSync('git', ['merge-base', '--is-ancestor', basis, head]);",
     "run('git', ['diff', '--name-only', '--no-renames', '-z', `${basis}..${head}`, '--'], { timeout: 30000 });",
@@ -132,7 +133,7 @@ describe('command pins', () => {
     for (let replaced = 0; replaced < auditCalls.length; replaced++) {
       const source = cp + auditCalls.map((call, index) => index === replaced
         ? "spawnSync('git', ['push', 'origin', head]);" : call).join('\n');
-      expect(findRawPushes(source, file)).toHaveLength(6);
+      expect(findRawPushes(source, file)).toHaveLength(7);
       expect(() => admit({ [file]: source }, entries)).toThrow(/command/);
     }
   });
@@ -144,7 +145,7 @@ describe('command pins', () => {
     for (const call of [`spawnSync('git', ${quietArgs});`, `run('git', ${quietArgs}, 30000);`]) {
       expect(findRawPushes(cp + call)).toHaveLength(1);
     }
-    // Fixture-only reads represent the five already reviewed sites and the new quiet probe.
+    // Fixture-only reads represent all seven reviewed audit read sites.
     const source = cp + auditCalls.join('\n');
     const path = join(fixtureRoot, file);
     mkdirSync(join(fixtureRoot, 'scripts/operations'), { recursive: true });
@@ -154,7 +155,7 @@ describe('command pins', () => {
     writeFileSync(path, source + "\nspawnSync('git', ['push', 'origin', head]);");
     expect(() => admit({ [file]: readFileSync(path, 'utf8') }, entries)).toThrow(/command/);
     writeFileSync(path, source + `\nspawnSync('git', ${quietArgs});`);
-    expect(() => admit({ [file]: readFileSync(path, 'utf8') }, entries)).toThrow(/raw push count 7/);
+    expect(() => admit({ [file]: readFileSync(path, 'utf8') }, entries)).toThrow(/raw push count 8/);
   });
 
   it('command pins reject a raw git push even when the site count stays unchanged', () => {
