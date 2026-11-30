@@ -599,7 +599,7 @@ describe('main-fix jump enqueue', () => {
     jumpFixture(({ enqueue, order }) => {
       expect(enqueue({ sameHeadAdmission: () => ({ hold: false }) })).toMatchObject({ ok: false, unconfirmed: true,
         jump: { requested: true, applied: false, error: 'x' } });
-      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'arrival', 'membership']);
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'pr view', 'arrival', 'membership']);
     }, { states: [false, false, false] });
   });
 
@@ -638,14 +638,14 @@ describe('main-fix jump enqueue', () => {
         const sameHeadAdmission = vi.fn().mockReturnValueOnce({ hold: false }).mockImplementationOnce(fresh);
         expect(enqueue({ sameHeadAdmission })).toMatchObject({ ok: false, held: true, reason: 'mq-same-head-failed' });
         expect(sameHeadAdmission).toHaveBeenCalledTimes(2);
-        expect(order).toEqual(['pr view', 'membership', 'jump', 'membership']);
+        expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'pr view']);
       });
     });
 
   it('refuses fallback without a fresh admission callback', () => {
     jumpFixture(({ enqueue, order }) => {
       expect(enqueue()).toMatchObject({ ok: false, held: true, reason: 'mq-same-head-failed' });
-      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership']);
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'pr view']);
     });
   });
 
@@ -653,7 +653,7 @@ describe('main-fix jump enqueue', () => {
     jumpFixture(({ enqueue, order }) => {
       expect(enqueue({ sameHeadAdmission: () => ({ hold: false }) })).toEqual({ ok: false, error: String(fallbackError.message ?? fallbackError),
         jump: { requested: true, applied: false, error: 'x' } });
-      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'arrival']);
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'pr view', 'arrival']);
     }, { fallbackError });
   });
 
@@ -663,12 +663,60 @@ describe('main-fix jump enqueue', () => {
     }, { jumpError: `${'x'.repeat(500)}\nsecond line` });
   });
 
+  it('revalidates the base-dependent workflow hold and approval license before a fallback mutation', () => {
+    [
+      { name: 'same-head retarget', retarget: true },
+      { name: 'same base branch advanced', advance: true },
+      { name: 'old workflow approval is no longer licensed', retarget: true, licensedInitially: true },
+      { name: 'fresh diff unreadable', retarget: true, unreadable: true },
+    ].forEach(({ name, retarget, advance, licensedInitially, unreadable }) => {
+      jumpFixture(({ enqueue, exec, calls, order }) => {
+        let changed = false;
+        const oldTip = 'b'.repeat(40), newTip = 'c'.repeat(40);
+        const oldWorkflow = '.github/workflows/ci.yml';
+        const newWorkflow = '.github/workflows/merge-gate.yml';
+        const humanOnlyLicense = vi.fn(() => ({ licensed: !changed && licensedInitially === true,
+          tier: 'exact', reason: 'no current approval' }));
+        const guardedExec = (cmd, args) => {
+          const base = changed && retarget ? 'release' : 'main';
+          const tip = changed && advance ? newTip : oldTip;
+          if (cmd === 'git') {
+            calls.push([cmd, args]);
+            if (args[0] === 'ls-remote') return `${tip}\trefs/heads/${base}\n`;
+            if (args[0] === 'rev-parse') return tip;
+            if (args[0] === 'diff') {
+              if (unreadable) throw new Error('pinned diff unreadable');
+              expect(args.at(-1)).toBe(`${tip}...${HEAD}`);
+              return `${newWorkflow}\0`;
+            }
+            if (['fetch', 'cat-file'].includes(args[0])) return '';
+            throw new Error(`unexpected git command: ${args.join(' ')}`);
+          }
+          const out = exec(cmd, args);
+          if (args[0] === 'pr') return JSON.stringify({ ...JSON.parse(out), baseRefName: base });
+          if (args.some(arg => arg.includes('jump:true'))) changed = true;
+          return out;
+        };
+        const result = enqueue({ exec: guardedExec, humanOnlyLicense, sameHeadAdmission: () => ({ hold: false }),
+          preparedSurface: { headSha: HEAD, base: 'main', baseSha: oldTip,
+            files: licensedInitially ? [oldWorkflow] : ['scripts/fixture.mjs'] } });
+        expect(result, name).toMatchObject({ ok: false, held: true, humanOnly: !unreadable,
+          retryable: unreadable === true, reason: unreadable ? 'unreadable' : 'workflow-edit',
+          paths: unreadable ? [] : [newWorkflow] });
+        expect(order, name).toEqual(['pr view', 'membership', 'jump', 'membership', 'pr view']);
+        expect(calls.filter(([, args]) => args.some(arg => arg.startsWith('query=mutation'))), name).toHaveLength(1);
+        expect(humanOnlyLicense, name).toHaveBeenCalledTimes(unreadable ? 0 : licensedInitially ? 2 : 1);
+        if (licensedInitially) expect(humanOnlyLicense.mock.calls.map(([hold]) => hold.paths)).toEqual([[oldWorkflow], [newWorkflow]]);
+      });
+    });
+  });
+
   it('a refused jump re-reads the queue, re-admits, then enqueues once in arrival order', () => {
     jumpFixture(({ enqueue, order, calls }) => {
       const sameHeadAdmission = vi.fn(() => ({ hold: false }));
       expect(enqueue({ sameHeadAdmission })).toMatchObject({ ok: true, entry: { id: expect.any(String) },
         jump: { requested: true, applied: false, error: expect.stringContaining('x') } });
-      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'arrival', 'membership']);
+      expect(order).toEqual(['pr view', 'membership', 'jump', 'membership', 'pr view', 'arrival', 'membership']);
       expect(sameHeadAdmission).toHaveBeenCalledTimes(2);
       expect(calls.filter(([, args]) => args.includes(`query=${ENQUEUE_MUTATION}`))).toHaveLength(1);
     });

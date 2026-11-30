@@ -304,23 +304,8 @@ function readBaseTip({ base, cwd, exec }) {
   } catch { return null; }
 }
 
-/**
- * Enqueue one PR. Never throws. `{ok:true, entry}` / `{ok:true, already:true}` / `{ok:false, error}`; a PR whose
- * diff touches a workflow file (or whose change list cannot be fully read) comes back `{ok:false, held:true,
- * humanOnly, error}` and is never enqueued.
- * PINNED TO ONE COMMIT: the PR's live head must equal `headSha` (else it moved since the drain judged it — held,
- * retryable), the workflow-edit refusal reads the change list OF `headSha` (`readPinnedChangedFiles`), and the
- * mutation carries `expectedHeadOid: headSha`, so GitHub refuses the entry if the head moves after the read. The
- * refusal and the queue entry therefore always describe the same commit.
- * @param {{repo:string, num:number, headSha:string, cwd:string, exec?:Function, humanOnlyLicense?:Function}} o
- *   `cwd`: a clone of `repo`. `humanOnlyLicense(hold)` may authorize a human-only hold with a proven tier;
- *   absent, unreadable or unlicensed evidence retains the hold. Successful results carry `licensedBy`.
- *   `sameHeadAdmission()` revalidates the drain's timeline admission immediately before a fresh mutation;
- *   already-queued bookkeeping skips it, and unreadable decisions retain the hold.
- *   `jump:true` asks for the front once per fresh enqueue, never bypassing a gate; a refused jump re-reads queue state
- *   and admission before one arrival-order fallback. Unknown outcomes and gate refusals retain the failure.
- */
-export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false }) {
+/** Re-read the live head/base, pinned workflow surface and any human-only license before a fresh enqueue. */
+function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense }) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo)) || !Number.isInteger(Number(num))) {
     return { ok: false, held: true, humanOnly: false, retryable: true, reason: 'unreadable', paths: [], error: 'changed files unreadable (repo or PR number is malformed)' };
   }
@@ -353,6 +338,31 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
   const licensed = license?.licensed === true && ['exact', 'numbering', 'mechanical'].includes(license.tier);
   const licenseResult = licensed ? { licensedBy: license.tier } : {};
   if (hold.hold && !licensed) return { ok: false, held: true, humanOnly: hold.humanOnly, retryable: hold.retryable === true, reason: hold.reason, paths: hold.paths, error: read.error ? `${hold.error}: ${read.error}` : hold.error, ...(license?.reason ? { licenseReason: license.reason } : {}) };
+  return { ok: true, nodeId, licenseResult };
+}
+
+/**
+ * Enqueue one PR. Never throws. `{ok:true, entry}` / `{ok:true, already:true}` / `{ok:false, error}`; a PR whose
+ * diff touches a workflow file (or whose change list cannot be fully read) comes back `{ok:false, held:true,
+ * humanOnly, error}` and is never enqueued.
+ * PINNED TO ONE COMMIT: the PR's live head must equal `headSha` (else it moved since the drain judged it — held,
+ * retryable), the workflow-edit refusal reads the change list OF `headSha` (`readPinnedChangedFiles`), and the
+ * mutation carries `expectedHeadOid: headSha`, so GitHub refuses the entry if the head moves after the read. The
+ * refusal and the queue entry therefore always describe the same commit.
+ * @param {{repo:string, num:number, headSha:string, cwd:string, exec?:Function, humanOnlyLicense?:Function}} o
+ *   `cwd`: a clone of `repo`. `humanOnlyLicense(hold)` may authorize a human-only hold with a proven tier;
+ *   absent, unreadable or unlicensed evidence retains the hold. Successful results carry `licensedBy`.
+ *   `sameHeadAdmission()` revalidates the drain's timeline admission immediately before a fresh mutation;
+ *   already-queued bookkeeping skips it, and unreadable decisions retain the hold.
+ *   `jump:true` asks for the front once per fresh enqueue, never bypassing a gate; a refused jump re-reads queue state,
+ *   the live head/base, workflow surface, license and admission before one arrival-order fallback.
+ *   Unknown outcomes and gate refusals retain the failure.
+ */
+export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false }) {
+  const readSurface = () => readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense });
+  const surface = readSurface();
+  if (!surface.ok) return surface;
+  let { nodeId, licenseResult } = surface;
   const queueState = () => readMergeQueueState({ repo, pr: num, readJson: args => JSON.parse(exec('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1024 * 1024 }) || '{}') });
   const existing = queueState();
   if (jump === true && (typeof existing.inQueue !== 'boolean' || existing.head !== headSha)) return { ok: false, held: true, reason: 'unreadable', error: 'jump refused: queue membership or head unreadable/moved — re-judge before retrying' };
@@ -405,6 +415,9 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
   if (typeof queue.inQueue !== 'boolean') return { ok: false, error: 'jump outcome unknown: merge queue state unreadable' };
   if (queue.head !== headSha) return { ok: false, held: true, reason: 'head-moved', error: 'jump outcome head does not match judged head — re-judge before retrying' };
   if (queue.inQueue) return { ok: true, already: true, ...licenseResult, jump: { requested: true, applied: 'unknown' } };
+  const fallbackSurface = readSurface();
+  if (!fallbackSurface.ok) return fallbackSurface;
+  ({ nodeId, licenseResult } = fallbackSurface);
   const fallbackDenied = admit(true);
   if (fallbackDenied) return fallbackDenied;
   return { ...send(false), jump: { requested: true, applied: false, error: String(result.error).split('\n')[0].replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 300) } };
