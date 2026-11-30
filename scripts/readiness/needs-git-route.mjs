@@ -7,8 +7,21 @@ import { isAbsolute, join, relative, resolve, sep, posix } from 'node:path';
 export const NEEDS_GIT_REASON = 'needs-git';
 const MAX_BYTES = 1024 * 1024;
 
-// String-aware: quoted/template literals are kept verbatim, only real comments are dropped.
-const stripComments = (t) => t.replace(/('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m, str) => str ?? ' ');
+// This lightweight lexer cannot distinguish regex literals from division. A slash outside a string
+// or definite comment, or an interpolated template, makes a graph proof unproven before it can hide
+// a dependency. Direct detection retains the original text in that case, preferring extra Git evidence.
+const stripComments = (t, {requireProof = false} = {}) => {
+  let uncertain = false;
+  const code = t.replace(/('(?:\\(?:\r\n|[\s\S])|[^'\\\r\n])*'|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"|`(?:\\[\s\S]|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n\r\u2028\u2029]*|\//g, (m, str) => {
+    if (m === '/' || (str?.startsWith('`') && str.includes('${'))) {
+      if (requireProof) throw new Error('source-lexing-unproven');
+      uncertain = true;
+      return m;
+    }
+    return str ?? ' ';
+  });
+  return uncertain ? t : code;
+};
 // A test spawns git when it reaches child_process (any import form or alias) AND names git as an executable:
 // a quoted git / git-path literal or a shell string starting with git. Mocked spawns without a child_process
 // import, comments and prose are not flagged. A declared helper matches an import specifier by basename only.
@@ -132,15 +145,14 @@ function transitiveGitScan({cwd, readFile, helpers}) {
   };
   const dependency = (importer, specifier) => {
     const path = posix.join(posix.dirname(importer), specifier);
-    for (const candidate of [path, ...['.mjs', '.js', '.cjs', '.ts'].map(ext => path + ext), posix.join(path, 'index.mjs')]) {
-      try { return resolveModule(candidate); }
-      catch (error) { if (error?.code !== 'ENOENT') throw error; }
-    }
-    throw new Error('import-unresolved');
+    // Node require, ESM and Vitest do not share extension/directory resolution rules. Without a
+    // loader proof, never choose a possibly harmless sibling over the module actually executed.
+    if (!CODE_FILE.test(path)) throw new Error('import-loader-unproven');
+    return resolveModule(path);
   };
   const visit = resolved => {
     if (modules.has(resolved.id)) return modules.get(resolved.id);
-    const code = stripComments(resolved.text);
+    const code = stripComments(resolved.text, {requireProof: true});
     const node = {...resolved, parents: new Set(), child: CHILD.test(code), git: GIT_LITERAL.test(code),
       direct: sourceNeedsGit(resolved.text, {helpers})};
     modules.set(node.id, node); // visiting set also breaks cycles
@@ -158,6 +170,8 @@ function transitiveGitScan({cwd, readFile, helpers}) {
       specifiers.push(literal[2]);
     }
     for (const specifier of specifiers) {
+      // Escapes may encode the relative prefix itself; do not mistake such an edge for a bare import.
+      if (specifier.includes('\\')) throw new Error('import-escape-unproven');
       if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
       visit(dependency(node.id, specifier)).parents.add(node);
     }

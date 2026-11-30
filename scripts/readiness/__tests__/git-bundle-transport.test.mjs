@@ -280,6 +280,26 @@ describe('R593 client and routing', () => {
     expect(detectTestNeedsGit(options)).toBe(true);
     expect(routeNeedsGit(options)).toEqual({local: false});
   });
+  it.each(['commonjs-extension-order', 'regex-before-reexport'])(
+    'retains Git for an unproven loader/lexer fixture without routing it local: %s', async kind => {
+      const cwd = join(root, 'unproven');
+      await fs.mkdir(cwd);
+      const files = kind === 'commonjs-extension-order' ? {
+        'package.json': '{"type":"commonjs"}',
+        'entry.test.cjs': "require('./helper').run();",
+        'helper.mjs': 'export function run() {}',
+        'helper.js': "exports.run = () => require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD']);",
+      } : {
+        'entry.test.mjs': "import {run} from './bridge.mjs'; run();",
+        'bridge.mjs': String.raw`const lineComment = /\/\//; export {run} from './helper.mjs';`,
+        'helper.mjs': "import {execFileSync} from 'node:child_process'; export function run() { execFileSync('git', ['rev-parse', 'HEAD']); }",
+      };
+      for (const [file, text] of Object.entries(files)) await fs.writeFile(join(cwd, file), text);
+      const entry = kind === 'commonjs-extension-order' ? 'entry.test.cjs' : 'entry.test.mjs';
+      const options = {cwd, argv: ['vitest', 'run', entry]};
+      expect(detectTestNeedsGit(options)).toBe(true);
+      expect(routeNeedsGit(options)).toEqual({local: false});
+    });
   it('defaults to rsync and only an exact git-bundle selects the bundle', () => {
     expect(resolveTransport(undefined)).toBe('rsync'); expect(resolveTransport('bundle')).toBe('rsync');
     expect(resolveTransport('git-bundle')).toBe('git-bundle');

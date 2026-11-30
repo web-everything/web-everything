@@ -17,6 +17,31 @@ describe('transitive bundle git proof', () => {
     return {unproven: selectionUnproven(options), local: routeNeedsGit(options), reads};
   };
   const gitModule = "import 'node:child_process'; execute('git', []);";
+  it.each(['require', 'import'])(
+    'keeps extensionless %s resolution unproven instead of choosing an ESM-first helper', loader => {
+      const result = scan({'entry.test.cjs': `${loader}('./helper');`,
+        'helper.mjs': 'export function run() {}',
+        'helper.js': "const {execFileSync} = require('node:child_process'); exports.run = () => execFileSync('git', ['rev-parse', 'HEAD']);"},
+      ['entry.test.cjs']);
+      expect(result.unproven).toBe(true);
+      expect(result.local).toEqual({local: false});
+    });
+  it.each([
+    String.raw`const lineComment = /\/\//;`,
+    String.raw`const blockComment = /\/\*/;`,
+    'const quote = /["/]/;',
+    'const ratio = 4 / 2;',
+  ])('keeps ambiguous slash syntax unproven before a transitive re-export: %s', prefix => {
+    const result = scan({'entry.test.mjs': "import {run} from './bridge.mjs'; run();",
+      'bridge.mjs': prefix + " export {run} from './helper.mjs';",
+      'helper.mjs': gitModule});
+    expect(result.unproven).toBe(true);
+  });
+  it.each(['\r', '\u2028', '\u2029'])(
+    'ends a line comment at JavaScript line terminator %j', newline => {
+      expect(scan({'entry.test.mjs': `// comment${newline}export {run} from './helper.mjs';`,
+        'helper.mjs': gitModule}).unproven).toBe(true);
+    });
   it.each([
     "import {run} from './git.mjs';",
     "import './git.mjs';",
@@ -67,18 +92,54 @@ describe('transitive bundle git proof', () => {
     expect(scan({'entry.test.mjs': "import './literal.mjs'; import './process.mjs';",
       'literal.mjs': "execute('git', []);", 'process.mjs': "import 'node:child_process';"}).unproven).toBe(false);
   });
-  it('uses exact, extension and directory precedence', () => {
+  it('keeps loader-dependent exact, extension and directory precedence unproven', () => {
     const files = {'entry.test.mjs': "import './x'; import './dir';", x: 'export {};', 'x.mjs': gitModule,
       'x.js': gitModule, 'dir/index.mjs': 'export {};'};
-    expect(scan(files).unproven).toBe(false);
+    expect(scan(files).unproven).toBe(true);
     delete files.x;
     files['x.mjs'] = 'export {};';
     const result = scan(files);
-    expect(result.unproven).toBe(false);
-    expect(result.reads).toContain('x.mjs');
+    expect(result.unproven).toBe(true);
+    expect(result.reads).not.toContain('x.mjs');
     expect(result.reads).not.toContain('x.js');
-    expect(result.reads).toContain('dir/index.mjs');
+    expect(result.reads).not.toContain('dir/index.mjs');
   });
+  it.each(["import './helper.js';", "require('./helper.js');"])(
+    'follows an explicit file without guessing siblings: %s', source => {
+      const files = {'entry.test.mjs': source, 'helper.js': 'export {};', 'helper.mjs': gitModule};
+      const result = scan(files);
+      expect(result.unproven).toBe(false);
+      expect(result.reads).toContain('helper.js');
+      expect(result.reads).not.toContain('helper.mjs');
+      files['helper.js'] = gitModule;
+      expect(scan(files).unproven).toBe(true);
+    });
+  it.each(["require('./dir');", "import './helper';"])(
+    'does not claim a pure result for loader fallback %s', source => {
+      expect(scan({'entry.test.mjs': source, 'dir/index.mjs': 'export {};',
+        'dir/package.json': '{"main":"../git.js"}', 'helper.ts': 'export {};', 'git.js': gitModule}).unproven).toBe(true);
+    });
+  it('keeps pure slash syntax unproven while proving slashes in strings and real comments', () => {
+    expect(scan({'entry.test.mjs': String.raw`const regex = /\/\//;`}).unproven).toBe(true);
+    expect(scan({'entry.test.mjs': 'const ratio = 4 / 2;'}).unproven).toBe(true);
+    expect(scan({'entry.test.mjs': String.raw`const text = '/\\/'; /* comment / */ // comment /`}).unproven).toBe(false);
+  });
+  it.each([
+    String.raw`import {run} from '.\x2fhelper.mjs';`,
+    String.raw`export {run} from '\u002e/helper.mjs';`,
+    String.raw`require('.\x2fhelper.js');`,
+    String.raw`import('\u002e/helper.mjs');`,
+    "const text = `${'`//'}escaped`; export {run} from './helper.mjs';",
+  ])('keeps escaped specifiers and interpolated templates unproven: %s', source => {
+    expect(scan({'entry.test.mjs': source, 'helper.mjs': gitModule, 'helper.js': gitModule}).unproven).toBe(true);
+  });
+  it.each(['\n', '\r\n'])(
+    'preserves a continued quoted string containing comment syntax at %j', newline => {
+      const prefix = "const text = 'continued\\" + newline + "//'; ";
+      expect(scan({'entry.test.mjs': prefix + "export {run} from './helper.mjs';",
+        'helper.mjs': gitModule}).unproven).toBe(true);
+      expect(scan({'entry.test.mjs': prefix + 'export {};'}).unproven).toBe(false);
+    });
   it.each(['import(target)', 'require(target)', "import('./' + target)"])(
     'ships the bundle for nonliteral dependency %s', source => {
       expect(scan({'entry.test.mjs': "import './helper.mjs';", 'helper.mjs': source}).unproven).toBe(true);
@@ -121,12 +182,13 @@ describe('transitive bundle git proof', () => {
     const reads = [];
     const result = scan({}, ['entry.test.mjs'], {readFile: p => {
       reads.push(p);
-      if (p === 'entry.test.mjs') return "import './blocked';";
-      if (p === 'blocked') throw Object.assign(new Error('denied'), {code: 'EACCES'});
+      if (p === 'entry.test.mjs') return "import './blocked.js';";
+      if (p === 'blocked.js') throw Object.assign(new Error('denied'), {code: 'EACCES'});
       return 'export {};';
     }});
     expect(result.unproven).toBe(true);
-    expect(reads).not.toContain('blocked.mjs');
+    expect(reads).toContain('blocked.js');
+    expect(reads).not.toContain('blocked.js.mjs');
   });
   it('uses normalized identities for injected reads', () => {
     const result = scan({'entry.test.mjs': "import './nested/../x.mjs'; import './x.mjs';", 'x.mjs': 'export {};'});
@@ -161,6 +223,9 @@ describe('sourceNeedsGit', () => {
   });
   it('detects declared git helper imports', () => {
     expect(sourceNeedsGit("import { x } from '../git-helper.mjs';", { helpers: ['git-helper.mjs'] })).toBe(true);
+  });
+  it('retains direct Git evidence after ambiguous slash syntax', () => {
+    expect(sourceNeedsGit(String.raw`const regex = /\/\//; import 'node:child_process'; spawnSync('git', []);`)).toBe(true);
   });
   it('does not flag prose or non-spawn mentions', () => {
     expect(sourceNeedsGit("const msg = 'run git later'; execFileSync('node', ['x'])")).toBe(false);
