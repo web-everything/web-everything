@@ -117,10 +117,27 @@ function liveGh(args, env) {
     stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 }));
 }
 
+/** Only the reader's REST GETs and explicit GraphQL queries may cross the gh seam. */
+export function readOnlyGhRequest(args) {
+  const refuse = () => { throw Error('read-only request refused'); };
+  if (!Array.isArray(args) || args[0] !== 'api' || args.some(arg => typeof arg !== 'string')) return refuse();
+  if (args.length === 2 && args[1].startsWith('repos/')) {
+    return { args: [...args, '--method', 'GET'], method: 'GET' };
+  }
+  if (args[1] !== 'graphql' || args.length < 4 || args.length % 2 !== 0) return refuse();
+  const queries = [];
+  for (let i = 2; i < args.length; i += 2) {
+    if (!['-f', '-F'].includes(args[i]) || !/^[A-Za-z][A-Za-z0-9_]*=/.test(args[i + 1])) return refuse();
+    if (args[i + 1].startsWith('query=')) queries.push(args[i + 1].slice(6));
+  }
+  if (queries.length !== 1 || !/^\s*query\b/u.test(queries[0]) || /\bmutation\b/u.test(queries[0])) return refuse();
+  return { args: [...args, '--method', 'POST'], method: 'POST' };
+}
+
 export function reportUnknownLabelSwaps({ runsDir, pr: filterPr = null, now, timeoutMs,
   env = process.env, gh = args => liveGh(args, env), readDir = readdirSync } = {}) {
   const summary = { type: 'summary', candidates: 0, outcomes: {}, reasons: {}, unreadableRecords: [],
-    excludedAbandoned: 0, ghCalls: { GET: 0 }, note: evidenceNote };
+    excludedAbandoned: 0, ghCalls: { GET: 0, POST: 0 }, note: evidenceNote };
   let names;
   let files;
   try {
@@ -143,12 +160,13 @@ export function reportUnknownLabelSwaps({ runsDir, pr: filterPr = null, now, tim
   }
   const otherAttempts = runs.flatMap(run => run.effects.filter(e => e.type === 'review.label-swap').map(entry => ({ run, entry })));
   const cache = new Map();
-  // Force GET even for the shared reader's GraphQL count query. No header cache writes or cached evidence.
+  // GraphQL queries require POST; REST reads use GET. Neither permits a mutation.
   const readGh = args => {
-    if (args[0] !== 'api' || args.includes('--method') || args.includes('-X')) throw Error('read-only request refused');
-    summary.ghCalls.GET++;
-    return gh([...args, '--method', 'GET']);
+    const request = readOnlyGhRequest(args);
+    summary.ghCalls[request.method]++;
+    return gh(request.args);
   };
+  // No header cache writes or cached evidence, including when the caller enables caching.
   const getMetadata = path => ghRestGetJson(path, { env: { ...env, WE_GH_ETAG_CACHE: '0', WE_GH_ETAG_DIR: '' },
     // The injected gh port returns parsed JSON; header caching is disabled for this evidence report.
     exec: (_file, args) => JSON.stringify(readGh(args.filter(arg => arg !== '-i'))) }).json;

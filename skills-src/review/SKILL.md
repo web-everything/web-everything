@@ -137,6 +137,9 @@ existing human path takes over. A single slow GitHub read can still outlast the 
 what a read of the PR shows: `landed` (this attempt's verdict comment and the target labels are both
 present), `not-landed` (complete reads show no comment from this attempt), or `unknown` with a reason.
 It only reads: it never writes a run record, a label or a comment, and its verdict is evidence, not a settlement.
+Read-only transport includes REST GET and GraphQL query POST; mutations are refused and the ETag cache is disabled.
+Before opening a PR that changes this reporter, capture live `landed` or `not-landed` output and hand-check
+the reported outcomes against the full PR thread; fixture output alone does not satisfy that acceptance proof.
 
 An accept that the label home refuses before any CLI write, because a same-head red-team send-back stands or its evidence is unreadable, is recorded `failed`, never UNKNOWN; the sink trusts only the CLI's structured refusal (boolean `refused: true`, the exact reason, `to` accepted), never the text, because the same text can follow a posted comment.
 

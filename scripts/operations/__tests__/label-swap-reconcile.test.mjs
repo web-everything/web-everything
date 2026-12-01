@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,10 +18,24 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...await importOriginal(), execFileSync: refuse, spawnSync: refuse, execSync: refuse, spawn: refuse };
 });
 
-import { classifyUnknownLabelSwap, reportUnknownLabelSwaps, runLabelSwapReconcileCli } from '../label-swap-reconcile.mjs';
+import { classifyUnknownLabelSwap, reportUnknownLabelSwaps, runLabelSwapReconcileCli, readOnlyGhRequest } from '../label-swap-reconcile.mjs';
 import { newRunRecord } from '../run-record.mjs';
 import { buildVerdictComment, runReviewLabelCli } from '../../review-set-label.mjs';
 import { resolveLoopTimeoutMs } from '../review-job.mjs';
+import * as restReads from '../../lib/gh-rest-read.mjs';
+import { GH_ARGV } from '../../lib/review-label-provider.mjs';
+
+// Shared by the in-process and native-Node fakes: model gh's method inference and GitHub's contract.
+function fakeGhReadRequest(args) {
+  const methodIndex = args.indexOf('--method');
+  const method = methodIndex < 0 ? (args.includes('-f') || args.includes('-F') ? 'POST' : 'GET') : args[methodIndex + 1];
+  const path = args.find(a => a.startsWith('repos/')) ?? args[1];
+  const query = args.find(a => a.startsWith('query='))?.slice(6);
+  if (path === 'graphql') {
+    if (method !== 'POST' || !/^\s*query\b/u.test(query ?? '')) throw Error('GraphQL reads require POST with a query');
+  } else if (method !== 'GET') throw Error(`unexpected write: ${method}`);
+  return { method, path };
+}
 
 const head = 'a'.repeat(40);
 const attemptAt = Date.parse('2026-11-30T12:00:00Z');
@@ -63,11 +77,8 @@ function scriptedGh({ comments = fixture().comments, pr = fixture().pr, count = 
   issueCount = count, pageError = false, metadataError = false } = {}) {
   const calls = [];
   const gh = args => {
-    const methodIndex = args.indexOf('--method');
-    const method = methodIndex < 0 ? (args.includes('-f') || args.includes('-F') ? 'POST' : 'GET') : args[methodIndex + 1];
-    const path = args.find(a => a.startsWith('repos/')) ?? args[1];
+    const { method, path } = fakeGhReadRequest(args);
     calls.push({ method, path });
-    if (method !== 'GET') throw Error(`unexpected write: ${method}`);
     if (path === 'graphql') return { data: { repository: { pullRequest: { comments: { totalCount: count } } } } };
     if (path.includes('/comments?')) {
       if (pageError) throw Error('page timeout');
@@ -90,6 +101,35 @@ beforeEach(() => {
   vi.stubEnv('CLAUDE_CODE_SESSION_ID', 'fixture-independent-session');
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
+
+describe('gh read-only contract', () => {
+  it('sends the shared comment count query as POST and REST metadata as GET', () => {
+    const query = readOnlyGhRequest(GH_ARGV.readCommentsTotalCount(repo, 7));
+    expect(query.method).toBe('POST');
+    expect(fakeGhReadRequest(query.args)).toEqual({ method: 'POST', path: 'graphql' });
+    const rest = readOnlyGhRequest(['api', `repos/${repo}/pulls/7`]);
+    expect(rest.method).toBe('GET');
+    expect(fakeGhReadRequest(rest.args)).toEqual({ method: 'GET', path: `repos/${repo}/pulls/7` });
+  });
+  it('the shared fake refuses GraphQL GET instead of fabricating a count proof', () => {
+    expect(() => fakeGhReadRequest([...GH_ARGV.readCommentsTotalCount(repo, 7), '--method', 'GET']))
+      .toThrow('GraphQL reads require POST');
+  });
+  it.each([
+    ['pr', 'comment', '7'],
+    ['api', 'graphql'],
+    ['api', 'graphql', '-f', 'query=mutation{addComment{clientMutationId}}'],
+    ['api', 'graphql', '-f', 'query= \nmutation Named{addComment{clientMutationId}}'],
+    ['api', 'graphql', '-f', 'query=query{viewer{login}} mutation{addComment{clientMutationId}}'],
+    ['api', 'graphql', '-f', 'query=query{viewer{login}}', '-f', 'query=mutation{addComment{clientMutationId}}'],
+    ['api', 'graphql', '--input', 'payload.json'],
+    ['api', `repos/${repo}/issues/7/comments`, '-f', 'body=write'],
+    ...['--method', '-X'].map(flag => ['api', 'graphql', '-f', 'query=query{viewer{login}}', flag, 'POST']),
+    ...['--method=POST', '-XPOST'].map(flag => ['api', 'graphql', '-f', 'query=query{viewer{login}}', flag]),
+  ].map(args => [args]))('refuses mutation and method/payload overrides: %j', args => {
+    expect(() => readOnlyGhRequest(args)).toThrow('read-only request refused');
+  });
+});
 
 describe('classify UNKNOWN label swaps', () => {
   it('a matching comment plus target labels and head reports landed', () => {
@@ -186,7 +226,7 @@ describe('complete, read-only report', () => {
     comments[500] = comment({ id: 'IC_500' });
     const r = report({ comments });
     expect(r.rows[0]).toMatchObject({ outcome: 'landed', commentId: 'IC_500' });
-    expect(r.summary.ghCalls).toEqual({ GET: 9 });
+    expect(r.summary.ghCalls).toEqual({ GET: 8, POST: 1 });
   });
   it.each([
     ['count mismatch', { count: 2 }], ['duplicate id', { comments: [comment(), comment()] }],
@@ -225,12 +265,23 @@ describe('complete, read-only report', () => {
     other.run.pending = null; other.entry.status = 'applied'; save(other);
     expect(report().rows[0].reason).toBe('overlap');
   });
-  it('the report makes only GET calls and caches reads per repository/PR', () => {
+  it('the report uses REST GET and GraphQL query POST and caches reads per repository/PR', () => {
     save(); save(fixture({ id: 'review-pr-second' }));
     const r = report();
     expect(r.calls).toHaveLength(4);
-    expect(r.calls.every(c => c.method === 'GET')).toBe(true);
-    expect(r.summary.ghCalls).toEqual({ GET: 4 });
+    expect(r.calls.filter(c => c.method === 'POST')).toEqual([{ method: 'POST', path: 'graphql' }]);
+    expect(r.calls.filter(c => c.method === 'GET')).toHaveLength(3);
+    expect(r.summary.ghCalls).toEqual({ GET: 3, POST: 1 });
+  });
+  it('disables ETag cache reads and writes even when the caller enables a cache directory', () => {
+    save();
+    const read = vi.spyOn(restReads, 'ghRestGetJson');
+    report({}, { env: { HOME: dir, WE_GH_ETAG_CACHE: '1', WE_GH_ETAG_DIR: join(dir, 'cache') } });
+    expect(read).toHaveBeenCalledTimes(2);
+    for (const [, options] of read.mock.calls) {
+      expect(options.env).toMatchObject({ WE_GH_ETAG_CACHE: '0', WE_GH_ETAG_DIR: '' });
+    }
+    expect(existsSync(join(dir, 'cache'))).toBe(false);
   });
   it('refuses an unreadable or missing runs directory instead of reporting an empty census', () => {
     expect(() => report({}, { runsDir: join(dir, 'missing') })).toThrow(/discovery.*operator/i);
@@ -304,19 +355,25 @@ describe('production render drift pins', () => {
   });
 });
 
-it('the CLI leaves every run file and a legacy per-clone runs folder byte-identical', async () => {
+it('the CLI leaves the entire HOME tree and the resolver’s actual legacy runs folder byte-identical, with a migration positive control', async () => {
   save();
   const legacy = join(dir, 'clone', '.operations', 'runs'); mkdirSync(legacy, { recursive: true });
   writeFileSync(join(legacy, 'review-pr-legacy.json'), JSON.stringify(fixture({ id: 'review-pr-legacy' }).run));
-  const hash = folder => Object.fromEntries(readdirSync(folder).filter(n => n.endsWith('.json')).map(n =>
-    [n, createHash('sha256').update(readFileSync(join(folder, n))).digest('hex')]));
-  const before = { shared: hash(dir), legacy: hash(legacy) };
+  const hash = folder => Object.fromEntries(readdirSync(folder, { withFileTypes: true }).map(entry =>
+    [entry.name, entry.isDirectory() ? hash(join(folder, entry.name))
+      : createHash('sha256').update(readFileSync(join(folder, entry.name))).digest('hex')]));
   // The child invokes the real CLI parser with injected network + clock. Settings are fixture data too.
   const loader = join(dir, 'loader.mjs');
   writeFileSync(loader, `export async function load(url, context, next) {
     const result = await next(url, context);
     if (url.endsWith('/settings-files.mjs')) return { ...result, source: String(result.source)
       + '\\nreadSettings = () => ({}); readDeclaredSettings = () => ({settings:{},errors:[],owners:{},sources:[]});' };
+    if (url.endsWith('/run-store.mjs')) {
+      const original = "export const RUNS_ROOT = resolve(HERE, '..', '..');";
+      if (!String(result.source).includes(original)) throw Error('legacy-root injection no longer matches');
+      return { ...result, source: String(result.source).replace(original,
+        'export const RUNS_ROOT = ' + ${JSON.stringify(JSON.stringify(join(dir, 'clone')))} + ';') };
+    }
     return result;
   }`);
   const runner = join(dir, 'runner.mjs');
@@ -327,8 +384,15 @@ it('the CLI leaves every run file and a legacy per-clone runs folder byte-identi
     os.homedir = () => process.env.HOME; os.hostname = () => 'fixture-host';
     os.userInfo = () => ({uid:1,gid:1,username:'fixture',homedir:process.env.HOME,shell:''});
     syncBuiltinESMExports();
+    if (process.argv.includes('--migration-control')) {
+      const {resolveRunsDir, runsDir} = await import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'run-store.mjs')).href)});
+      console.log(JSON.stringify({legacy:runsDir(), shared:resolveRunsDir()}));
+      process.exit(0);
+    }
     const {runLabelSwapReconcileCli} = await import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'label-swap-reconcile.mjs')).href)});
+    const fakeGhReadRequest = ${fakeGhReadRequest.toString()};
     const gh = args => {
+      fakeGhReadRequest(args);
       if (args.includes('graphql')) return {data:{repository:{pullRequest:{comments:{totalCount:0}}}}};
       const path = args.find(a => a.startsWith('repos/'));
       if (path.includes('/comments?')) return [];
@@ -341,12 +405,20 @@ it('the CLI leaves every run file and a legacy per-clone runs folder byte-identi
   const { execFileSync } = await vi.importActual('node:child_process');
   const env = { PATH: '', HOME: dir, TMPDIR: dir, WE_SHARED_RUNS_DIR: dir, WE_PLATFORM_PREFERENCES_FILE: join(dir, 'clone', 'preferences.json') };
   writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+  const before = hash(dir);
   for (const args of [[`--runs-dir=${dir}`, '--json'], ['--json']]) {
     const stdout = execFileSync(process.execPath, ['--no-warnings', '--experimental-loader', pathToFileURL(loader).href, runner, ...args],
       { cwd: join(dir, 'clone'), env, encoding: 'utf8', timeout: 20_000, maxBuffer: 1024 * 1024 });
     const lines = stdout.trim().split('\n').map(s => JSON.parse(s));
     expect(lines[0]).toMatchObject({ runId: 'review-pr-fixture', outcome: 'not-landed' });
-    expect(lines.at(-1)).toMatchObject({ type: 'summary', candidates: 1, ghCalls: { GET: 4 } });
-    expect({ shared: hash(dir), legacy: hash(legacy) }).toEqual(before);
+    expect(lines.at(-1)).toMatchObject({ type: 'summary', candidates: 1, ghCalls: { GET: 3, POST: 1 } });
+    expect(hash(dir)).toEqual(before);
+    expect(existsSync(join(dir, '.claude', 'conveyor', 'gh-etag'))).toBe(false);
   }
+  const control = execFileSync(process.execPath, ['--no-warnings', '--experimental-loader', pathToFileURL(loader).href, runner, '--migration-control'],
+    { cwd: join(dir, 'clone'), env, encoding: 'utf8', timeout: 20_000, maxBuffer: 1024 * 1024 });
+  expect(JSON.parse(control)).toEqual({ legacy, shared: dir });
+  expect(existsSync(join(legacy, 'review-pr-legacy.json'))).toBe(false);
+  expect(readFileSync(join(dir, 'review-pr-legacy.json'), 'utf8')).toBe(JSON.stringify(fixture({ id: 'review-pr-legacy' }).run));
+  expect(hash(dir)).not.toEqual(before);
 });
