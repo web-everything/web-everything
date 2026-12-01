@@ -96,7 +96,7 @@ import { laterReviewHold } from '../lib/accept-carry-forward.mjs';
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
-import { planRedTeamRecovery, trustedAcceptOwesRedTeam, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from '../lib/review-red-team-on-skip.mjs';
+import { planRedTeamRecovery, trustedAcceptOwesRedTeam, trustedAcceptMatchesReview, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult } from '../lib/red-team-run-result.mjs';
 import { classifyRedTeamSkip, isRealHead, safeErrorText, settleRedTeamSkip } from '../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
@@ -529,7 +529,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         }
         attempted = true;
         writeStatus(input, { env, ...(witness ? { expectedSha256: witness.rawWriter.sha256 } : {}),
-          ...(queued && input.redTeamMode === 'fresh' && isRealHead(input.loopPayload?.trustedAcceptHead)
+          ...(queued && input.redTeamMode && isRealHead(input.loopPayload?.trustedAcceptHead)
             ? { admissionGuard: () => assertTrustedAcceptAdmission(readWitness(key), witness) } : {}) });
         if (queued) {
           stored = witness ? readWitness(key).rawWriter.parsed : readStatus(key);
@@ -1591,12 +1591,15 @@ function runReviewArc({
       const pinned = stored?.head === head && loopPayload?.findings?.read?.netBasis?.rev === head;
       if (pinned && !cardOnlyRecovery && loopPayload.carriedFrom == null && !redTeamOwedFor(loopPayload)) {
         try {
-          if (typeof io.readSourceRedTeamStatus === 'function' && typeof io.readRedTeamAcceptEvidence === 'function'
-            && io.readSourceRedTeamStatus({ repo: planned.repo, pr: planned.pr, head }) == null) {
-            const fresh = io.readRedTeamAcceptEvidence({ repo: planned.repo, pr: planned.pr });
-            if (fresh?.headSha === head && trustedAcceptOwesRedTeam({ loopPayload, head,
-              comments: fresh.comments, reviews: fresh.reviews, labels: fresh.labels })) {
-              loopPayload = { ...loopPayload, trustedAcceptHead: head };
+          if (typeof io.readSourceRedTeamStatus === 'function' && typeof io.readRedTeamAcceptEvidence === 'function') {
+            const sourceStatus = io.readSourceRedTeamStatus({ repo: planned.repo, pr: planned.pr, head });
+            // Retry proof must bind to this unchanged review; admission still owns seat/count/claim checks.
+            if (sourceStatus == null || trustedAcceptMatchesReview(sourceStatus, loopPayload, head)) {
+              const fresh = io.readRedTeamAcceptEvidence({ repo: planned.repo, pr: planned.pr });
+              if (fresh?.headSha === head && trustedAcceptOwesRedTeam({ loopPayload, head,
+                comments: fresh.comments, reviews: fresh.reviews, labels: fresh.labels })) {
+                loopPayload = { ...loopPayload, trustedAcceptHead: head };
+              }
             }
           }
         } catch (error) {

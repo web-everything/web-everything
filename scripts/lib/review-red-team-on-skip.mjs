@@ -10,6 +10,7 @@ import { runBacklogOnlyPrep, readBacklogOnlyNetFiles } from './red-team-backlog-
 import { createGhProvider } from './review-label-provider.mjs';
 import { isUnderTest } from './under-test.mjs';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { hostname } from 'node:os';
 import { pidIdentity, pidNamespace, pidStartTime } from './pid-alive.mjs';
 import { writeJsonAtomic } from './atomic-json-file.mjs';
@@ -70,19 +71,46 @@ export function noRedTeamStateRefusal(w) {
     ? null : TRUSTED_ACCEPT_STATE_REFUSAL;
 }
 
+/** A persisted proof belongs only to the unchanged review, never just to its head. */
+export function trustedAcceptMatchesReview(status, loopPayload, head) {
+  const stored = status?.loopPayload;
+  if (!isRealHead(head) || status?.head !== head || stored?.trustedAcceptHead !== head
+    || stored?.verdict?.verdict !== VERDICTS.CHANGES || !redTeamOwedFor(stored)
+    || loopPayload?.findings?.read?.netBasis?.rev !== head) return false;
+  const { trustedAcceptHead: _storedProof, ...priorReview } = stored;
+  const { trustedAcceptHead: _newProof, ...newestReview } = loopPayload;
+  return isDeepStrictEqual(priorReview, newestReview);
+}
+
+// Restore the proof only for an evidenced failed-seat retry or a completed pass's effects resume.
+const trustedAcceptRecoveryWitness = w => {
+  if (!w || w.ok === false || !Array.isArray(w.seats) || typeof w.markers?.retry !== 'boolean'
+    || !Object.hasOwn(w.markers, 'redispatch') || w.markers.redispatch != null
+    || !trustedAcceptMatchesReview(w.rawWriter?.parsed, w.newest, w.head)) return false;
+  const raw = w.rawWriter.parsed, completed = w.seats.some(completedRedTeamSeat);
+  const result = normalizeRedTeamResult(raw.result);
+  return (!w.markers.retry && failedRedTeamRetry(raw, {
+    failedSeatCount: w.seats.filter(r => !completedRedTeamSeat(r)).length, completedRecorded: completed }))
+    || (completed && raw.status === 'finished' && ['ran', 'resumed'].includes(result.priorResult)
+      && result.priorComment !== 'posted');
+};
+
 /** Called after writer CAS, under the status claim and before any write. */
 export function assertTrustedAcceptAdmission(fresh, captured) {
-  if (noRedTeamStateRefusal(fresh) !== null || noRedTeamStateRefusal(captured) !== null
+  if ((noRedTeamStateRefusal(fresh) !== null && !trustedAcceptRecoveryWitness(fresh))
+    || (noRedTeamStateRefusal(captured) !== null && !trustedAcceptRecoveryWitness(captured))
     || !Object.hasOwn(fresh.rawWriter, 'sha256') || !Object.hasOwn(captured.rawWriter, 'sha256')
     || typeof captured.evidenceSha256 !== 'string'
-    || fresh.rawWriter.sha256 !== captured.rawWriter.sha256 || fresh.evidenceSha256 !== captured.evidenceSha256) {
+    || fresh.rawWriter.sha256 !== captured.rawWriter.sha256 || fresh.evidenceSha256 !== captured.evidenceSha256
+    || !isDeepStrictEqual(fresh.markers, captured.markers)) {
     throw Error(TRUSTED_ACCEPT_STATE_REFUSAL);
   }
 }
 
 /** Pure decision on a raw witness. Probes and time are supplied by the caller. */
 export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
-  if (trustedAcceptHead != null) {
+  const trustedRecovery = trustedAcceptRecoveryWitness(w);
+  if (trustedAcceptHead != null && !trustedRecovery) {
     const refusal = noRedTeamStateRefusal(w);
     if (refusal) return { mode: 'skip', why: refusal };
   }
@@ -90,7 +118,8 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   const raw = w.rawWriter.parsed;
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
-  const payload = isRealHead(trustedAcceptHead) && w.newest ? { ...w.newest, trustedAcceptHead } : w.newest;
+  const payload = (isRealHead(trustedAcceptHead) || trustedRecovery) && w.newest
+    ? { ...w.newest, trustedAcceptHead: trustedAcceptHead ?? w.head } : w.newest;
   if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;

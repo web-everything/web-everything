@@ -113,7 +113,7 @@ describe('trusted accept production admission', () => {
       readFile: () => '{}', readEvidence: () => ({ inFlight: false, recorded: false, seatRecorded: false }),
       now: () => Date.now(), exec: () => { throw Error('host calls forbidden'); }, log, ...(writeStatus ? { writeStatus } : {}) });
     const input = () => ({ repo, pr, loopPayload: { ...f.readWitness().newest, trustedAcceptHead: head }, status: 'queued', redTeamMode: 'fresh' });
-    const job = statusIo => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' }, {
+    const job = (statusIo, overrides = {}, redTeamMode = 'fresh') => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode }, {
       root: f.dir, now: () => Date.now(), newActorId: () => 'fixture-actor', liveHead: () => head,
       readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
       acquireLane: () => ({ lanePath: join(f.dir, 'lane-7') }), releaseLane: () => {}, log, report: () => {},
@@ -123,6 +123,7 @@ describe('trusted accept production admission', () => {
       readRedTeamAcceptEvidence: () => ({ headSha: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
         comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' } }] }),
       redTeamStatus: statusIo.redTeamStatus, clearRedTeamQueued: () => {}, runRedTeam: runner,
+      ...overrides,
     });
     return { ...f, scorecards, provider, runner, makeIo, input, job, admit: () => makeIo().redTeamStatus(input()),
       newRun: join(f.env.WE_SHARED_RUNS_DIR, 'review-pr-7537-newer.json') };
@@ -143,6 +144,104 @@ describe('trusted accept production admission', () => {
     expect(f.admit().redTeamAdmission.queued).toMatchObject({ status: 'queued', loopPayload: { trustedAcceptHead: head, verdict: { verdict: 'changes' } } });
     expect(readFileSync(f.run, 'utf8')).toBe(review);
   });
+  function failFirstPass(f) {
+    const review = readFileSync(f.run, 'utf8');
+    f.runner.mockImplementation(input => {
+      const rows = JSON.parse(readFileSync(f.scorecards, 'utf8'));
+      rows.push({ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'unparseable' });
+      writeFileSync(f.scorecards, JSON.stringify(rows));
+      evidence.recordRedTeamStatus({ repo, pr, loopPayload: input.loopPayload, status: 'finished', result: 'failed' }, { env: f.env });
+      return { status: 'failed', findings: [], comment: { status: 'not-posted' } };
+    });
+    const overrides = { readSourceRedTeamStatus: () => evidence.readRedTeamStatus(f.key) };
+    expect(f.job(f.makeIo(), overrides).outcome).toBe('red-team-only');
+    expect(f.runner).toHaveBeenCalledOnce();
+    expect(readFileSync(f.run, 'utf8')).toBe(review);
+    return { review, overrides };
+  }
+  it('planner, job and atomic admission allow one failed trusted-accept retry on the unchanged review', () => {
+    const f = fresh(), { review, overrides } = failFirstPass(f);
+    const readEvidence = () => evidence.readDrainRedTeamEvidence({ ...f.key, now: Date.now(),
+      scanSettings: { env: f.env, file: {}, platform: {} }, readScorecards: () => JSON.parse(readFileSync(f.scorecards, 'utf8')) });
+    const planned = recovery.planRedTeamOnSkip({ repo, refusals: [{ prNumber: pr, kind: 'already-reviewed-head', headSha: head }],
+      rawPrs: [{ number: pr, headRefOid: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' } }] }],
+      readEvidence, readStatus: () => evidence.readRedTeamStatus(f.key), readWitness: f.readWitness,
+      readCarry: () => null, setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map(), now: Date.now() });
+    expect(planned[0]).toMatchObject({ action: 'dispatch', mode: 'fresh' });
+    expect(recovery.planRedTeamRecovery(f.readWitness(), { now: Date.now(), probe: f.probe }))
+      .toMatchObject({ mode: 'fresh', retry: true, payload: { trustedAcceptHead: head } });
+    expect(f.job(f.makeIo(), overrides).outcome).toBe('red-team-only');
+    expect(f.runner).toHaveBeenCalledTimes(2);
+    expect(f.runner.mock.calls[1][0].redTeamAdmission).toMatchObject({ retrySpent: true, queued: { retryCount: 1 } });
+    expect(existsSync(`${f.path}.retry-1`)).toBe(true);
+    expect(f.job(f.makeIo(), overrides).outcome).not.toBe('red-team-only');
+    expect(f.runner).toHaveBeenCalledTimes(2);
+    expect(readFileSync(f.run, 'utf8')).toBe(review);
+  });
+  it.each(['failed', { status: 'failed' }, 'ran', { status: 'ran' }])('recovers the failed-seat result encoding %j', result => {
+    const f = fresh(); failFirstPass(f);
+    writeFileSync(f.path, JSON.stringify({ ...JSON.parse(readFileSync(f.path, 'utf8')), result }));
+    expect(recovery.planRedTeamRecovery(f.readWitness(), { now: Date.now(), probe: f.probe }))
+      .toMatchObject({ mode: 'fresh', retry: true });
+    expect(f.admit().redTeamAdmission).toMatchObject({ retrySpent: true, queued: { retryCount: 1 } });
+  });
+  it.each([false, true])('resumes completed trusted-accept effects after failed-seat retry=%s', retried => {
+    const f = fresh(), { overrides } = failFirstPass(f);
+    if (retried) f.admit();
+    writeFileSync(f.scorecards, JSON.stringify([{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok' }]));
+    evidence.recordRedTeamStatus({ repo, pr, loopPayload: f.input().loopPayload, status: 'finished',
+      result: { status: 'ran', comment: { status: 'error' } } }, { env: f.env });
+    expect(recovery.planRedTeamRecovery(f.readWitness(), { now: Date.now(), probe: f.probe }))
+      .toMatchObject({ mode: 'resume', retry: false, payload: { trustedAcceptHead: head } });
+    f.runner.mockImplementation(input => {
+      expect(input.redTeamMode).toBe('resume');
+      expect(input.redTeamAdmission).not.toHaveProperty('retrySpent');
+      return { status: 'resumed', findings: [], comment: { status: 'error' } };
+    });
+    expect(f.job(f.makeIo(), overrides, 'resume').outcome).toBe('red-team-only');
+    expect(f.runner).toHaveBeenCalledTimes(2);
+    expect(existsSync(`${f.path}.retry-1`)).toBe(retried);
+  });
+  it.each(['no seats', 'completed seat', 'second failed seat', 'spent count', 'retry marker', 'redispatch',
+    'new review', 'changed read', 'unflagged', 'wrong flag', 'carried', 'queued', 'posted result'])(
+    'refuses failed trusted-accept retry with %s before writes', kind => {
+      const f = fresh(); failFirstPass(f);
+      const status = JSON.parse(readFileSync(f.path, 'utf8'));
+      if (kind === 'no seats') writeFileSync(f.scorecards, '[]');
+      if (kind === 'completed seat') writeFileSync(f.scorecards, JSON.stringify([{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok' }]));
+      if (kind === 'second failed seat') writeFileSync(f.scorecards, JSON.stringify(Array(2).fill({ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'unparseable' })));
+      if (kind === 'spent count') status.retryCount = 1;
+      if (kind === 'retry marker') plant(f, 'retry');
+      if (kind === 'redispatch') plant(f, 'redispatch');
+      if (kind === 'new review') plant(f, 'new review');
+      if (kind === 'changed read') status.loopPayload.findings.read.diffText = '+another diff';
+      if (kind === 'unflagged') delete status.loopPayload.trustedAcceptHead;
+      if (kind === 'wrong flag') status.loopPayload.trustedAcceptHead = 'b'.repeat(40);
+      if (kind === 'carried') status.loopPayload.carriedFrom = 'b'.repeat(40);
+      if (kind === 'queued') status.status = 'queued';
+      if (kind === 'posted result') status.result = { status: 'failed', comment: { status: 'posted' } };
+      writeFileSync(f.path, JSON.stringify(status));
+      const before = snapshot(f);
+      expect(recovery.planRedTeamRecovery(f.readWitness(), { now: Date.now(), probe: f.probe }).mode).toBe('skip');
+      expect(() => f.admit()).toThrow();
+      expect(snapshot(f)).toEqual(before);
+      expect(f.runner).toHaveBeenCalledOnce();
+    });
+  it.each(['seat', 'retry', 'new review', 'failed'])(
+    'rechecks failed trusted-accept retry under the claim when %s changes', kind => {
+      const f = fresh(); failFirstPass(f); let planted;
+      const io = f.makeIo((value, options) => {
+        if (kind === 'seat') writeFileSync(f.scorecards, '[]');
+        else plant(f, kind);
+        planted = snapshot(f);
+        return evidence.recordRedTeamStatus(value, options);
+      });
+      expect(() => io.redTeamStatus(f.input())).toThrow();
+      expect(planted).toBeDefined();
+      expect(snapshot(f)).toEqual(planted);
+      expect(f.runner).toHaveBeenCalledOnce();
+    });
   it.each(['unflagged', 'other head', 'carried'])('refuses %s changes at production admission', kind => {
     const f = fresh(), input = f.input(), before = snapshot(f);
     if (kind === 'unflagged') delete input.loopPayload.trustedAcceptHead;
