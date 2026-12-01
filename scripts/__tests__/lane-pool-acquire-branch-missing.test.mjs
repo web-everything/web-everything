@@ -118,7 +118,7 @@ describe('acquire with an unpinned integration branch', () => {
     expect(result.stderr).toContain('origin has no branch lane/missing');
     untouched(before);
   });
-  it.each(['--branch=lane/../bad', '--branch', '--branch='])(
+  it.each(['--branch=lane/../bad', '--branch', '--branch=', '--branch=lane/trailing\u00a0'])(
     'invalid name %s is refused before ls-remote', branch => {
       const before = snapshot(), result = acquire([branch]);
       expect(result.status, result.stderr).toBe(1);

@@ -2719,7 +2719,7 @@ async function cmdAcquire(repo) {
   // The ordinary fetch still verifies origin/main before reset. Alternate integration
   // branches need this early existence check so a typo cannot send acquire through the pool.
   if (flags.branch !== undefined && flags.branch !== 'main' && flags.at === undefined) {
-    if (typeof flags.branch !== 'string') fail('--branch requires a valid branch name');
+    if (typeof flags.branch !== 'string' || /\s/u.test(flags.branch)) fail('--branch requires a valid branch name');
     try { git(['check-ref-format', `refs/heads/${flags.branch}`], tmpdir()); }
     catch { fail('--branch requires a valid branch name'); }
     const probe = liveRemoteBranchProbe(repo, flags.branch);
