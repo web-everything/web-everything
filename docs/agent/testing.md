@@ -1088,10 +1088,16 @@ Process liveness helpers shared by drain evidence and review jobs live in the de
 
 Daemon rebuild dispatch dry-runs force `WE_WORKER_WRAPPER=off` so injected spawners capture both fix and
 review prompts. Missing or blank captures fail; synthetic review PRs inject an allowed CI gate so the brief
-check cannot silently skip dispatch. Wrapped launches also refuse sentinel PRs (`9xxxxx`) and session slugs
-ending in that sentinel unless `smokeRealWorker.allowSentinel` resolves true through the shared cascade
-(`scripts/settings/smoke-real-worker.json`, env `WE_SMOKE_ALLOW_REAL_WORKER=1|true`). The deliberate overlay
-real-worker smoke sets this opt-in itself. Test refusal with an injected launcher, for every default-on role.
+check cannot silently skip dispatch. Inside `defaultClaudeProvider`, a `fix` or `ci-heal` launch on either
+the wrapped or the `claude --bg` branch is admitted only when a sentinel PR or slug (`9xxxxx`) has
+`allowSentinel` true (an explicit io value wins; otherwise the request's effective env, then the tool setting,
+then the platform preference, then false) and a real-range ci-heal has github.com confirm that exact PR is
+open, except a PR-less `main-red` heal and the default reader under a test runner; any other launch refuses
+with `WORKER_LAUNCH_REFUSED` before the provider's own side effects (the sink may already have prepared the
+scratch session directory). The deliberate overlay real-worker smoke sets this opt-in itself. Test refusal
+with an injected launcher, for every default-on role. The dispatch-lane fix path is not covered by the
+open-PR read; it relies on its lane-ref lookup. The overlay smoke's worker is named
+`overlay-smoke-<kind>-999998`, outside every repair reader's grammar.
 
 ## Wrapped worker verification waits
 

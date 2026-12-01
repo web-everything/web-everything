@@ -607,7 +607,7 @@ describe('(e) buildAgentArgv with a table, and resolveWorkerModel\'s own shape',
 
   it.each(LAUNCH_KINDS)('the Claude provider forwards the %s kind to model resolution', (launchKind) => {
     let argv;
-    defaultClaudeProvider({ prompt: payload.prompt, launchKind }, {
+    defaultClaudeProvider({ prompt: payload.prompt, launchKind, ...(launchKind === 'ci-heal' ? { pr: 743, repo: 'we' } : {}) }, {
       spawnAgent: (args) => { argv = args; return 'backgrounded · abc123 · worker'; },
     });
     expect(argv.filter((arg) => arg === '--model')).toHaveLength(1);

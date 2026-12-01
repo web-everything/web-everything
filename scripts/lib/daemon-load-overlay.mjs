@@ -509,7 +509,7 @@ async function runRealDispatchSmokeAttempt({
   const nonce = randomUUID();
   const kind = settings.smokeKind;
   const pr = '999998';
-  const slug = `${kind}-${pr}`;
+  const slug = `overlay-smoke-${kind}-${pr}`;
   const sessionId = randomUUID();
   const prompt = dispatchSmokePrompt({ tree, store, marker, nonce, slug, kind, pr });
   const childEnv = { ...env, OPERATION_COMPLETIONS_DIR: store, WE_POSTMORTEM_MODE: 'off', WE_SMOKE_ALLOW_REAL_WORKER: '1' }; // Deliberate real-worker sentinel smoke.
