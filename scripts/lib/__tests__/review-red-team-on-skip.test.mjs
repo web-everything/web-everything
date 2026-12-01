@@ -43,6 +43,8 @@ describe('clean-main-merge red-team carry', () => {
     const o = runFixture({ cwd, env: { WE_PLATFORM_PREFERENCES_FILE: join(cwd, 'missing-policy') }, rawPrs: [raw],
       plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head, nominatedBy: 'clean-merge' }] },
       setting: { enabled: true, cleanMergeCarry: true, retryCooldownMin: 30 },
+      probe: { host: 'fixture-host', namespace: 'fixture-namespace', isAlive: () => { throw Error('unexpected process read'); },
+        readPidStart: () => { throw Error('unexpected process birth read'); } },
       readEvidence: () => ({ ok: true, inFlight: false, queued: false, recorded: false, seatRecorded: false }),
       readStatus: () => null, readSeal: () => null, readCarry: () => null, readWitness: () => ({ rawWriter: { parsed: null } }),
       readReviewRuns: () => [], headNeverReviewed: () => false, readCarriedCheck: ({ head }) => owed.has(head),
@@ -68,6 +70,67 @@ describe('clean-main-merge red-team carry', () => {
     expect(redTeamEnqueueHold({ pr, head, comments: raw.comments, recorded: true })).toBeNull();
     expect(latestAcceptRecord(raw.comments, [])).toMatchObject({ sha: P, laterVerdict: false, laterBodyDerivedHold: false });
     expect(o.dispatch).not.toHaveBeenCalled();
+  }));
+  it.each(['different contribution', 'source unreadable', 'head unreadable'])('refuses carry when P and H patch IDs have %s', kind => use(f => {
+    const reads = [];
+    f.o.cleanMergePatchId = ({ sha }) => {
+      reads.push(sha);
+      if (kind === 'source unreadable' && sha === P || kind === 'head unreadable' && sha === head) return null;
+      return sha === P && kind === 'different contribution' ? M : patchId;
+    };
+    expect(runRedTeamOnSkip(f.o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('patch-id') });
+    expect(reads).toContain(P);
+    expect(f.events).toEqual([]); expect(f.o.dispatch).not.toHaveBeenCalled();
+  }));
+  it.each(['bare reviewed-SHA', 'changes-requested comment', 'acceptance of another SHA'])('refuses %s as acceptance of P', kind => use(f => {
+    f.raw.comments[0] = chainTrusted(kind === 'bare reviewed-SHA' ? `<!-- reviewed-sha: ${P} -->`
+      : kind === 'changes-requested comment' ? `🔁 review — changes requested\n<!-- reviewed-sha: ${P} -->`
+        : `✅ review — accepted\n<!-- reviewed-sha: ${M} -->`);
+    expect(runRedTeamOnSkip(f.o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('acceptance') });
+    expect(f.events).toEqual([]); expect(f.o.dispatch).not.toHaveBeenCalled();
+  }));
+  it.each(['queued', 'inFlight', 'recorded', 'seatRecorded', 'completedRecorded', 'cleanRecorded',
+    'unreadable', 'throws', 'missing flag', 'ambiguous flag'])('carried-check retry reads and refuses %s evidence before publication', kind => use(f => {
+    f.o.publishCarriedCheck.mockReturnValue({ ok: false, reason: 'fixture publication interrupted' });
+    runRedTeamOnSkip(f.o);
+    expect(f.raw.comments.filter(c => c.body.includes('review-verdict-carried'))).toHaveLength(1);
+    f.o.publishCarriedCheck.mockClear(); f.events.splice(0);
+    const clear = { ok: true, inFlight: false, queued: false, recorded: false, seatRecorded: false };
+    const reader = vi.fn(() => {
+      if (kind === 'throws') throw Error('fixture evidence unreadable');
+      if (kind === 'unreadable') return null;
+      if (kind === 'missing flag') return { ok: true, queued: false, recorded: false, seatRecorded: false };
+      return { ...clear, [kind === 'ambiguous flag' ? 'queued' : kind]: kind === 'ambiguous flag' ? null : true };
+    });
+    f.o.readEvidence = reader;
+    expect(runRedTeamOnSkip(f.o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('evidence') });
+    expect(reader).toHaveBeenCalled();
+    expect(f.o.publishCarriedCheck).not.toHaveBeenCalled(); expect(f.events).toEqual([]);
+    expect(f.raw.comments.filter(c => c.body.includes('review-verdict-carried'))).toHaveLength(1);
+    expect(f.o.dispatch).not.toHaveBeenCalled();
+  }));
+  it.each(['queued', 'inFlight', 'unreadable'])('carried-check retry rechecks %s evidence inside the lock', kind => use(f => {
+    f.o.publishCarriedCheck.mockReturnValue({ ok: false, reason: 'fixture publication interrupted' });
+    runRedTeamOnSkip(f.o); f.o.publishCarriedCheck.mockClear(); f.events.splice(0);
+    const clear = f.o.readEvidence;
+    let locked = false;
+    f.o.withCarryLock = (_key, fn) => { locked = true; try { return fn(); } finally { locked = false; } };
+    f.o.readEvidence = () => !locked ? clear() : kind === 'unreadable' ? null : { ...clear(), [kind]: true };
+    expect(runRedTeamOnSkip(f.o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('evidence') });
+    expect(f.o.publishCarriedCheck).not.toHaveBeenCalled(); expect(f.events).toEqual([]);
+    expect(f.o.dispatch).not.toHaveBeenCalled();
+  }));
+  it('work queued after the carried comment prevents the first check publication', () => use(f => {
+    const post = f.o.postCarriedComment;
+    let queued = false;
+    f.o.readEvidence = () => ({ ok: true, queued, inFlight: false, recorded: false, seatRecorded: false });
+    f.o.postCarriedComment = args => {
+      post(args);
+      queued = true;
+    };
+    expect(runRedTeamOnSkip(f.o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('evidence') });
+    expect(f.events).toEqual(['mark', 'post']); expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+    expect(f.o.dispatch).not.toHaveBeenCalled();
   }));
   it.each([
     ['setting off', f => { f.o.setting.cleanMergeCarry = false; }, 'cleanMergeCarry'],

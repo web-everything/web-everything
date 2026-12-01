@@ -546,6 +546,9 @@ function cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, rea
   const proof = cleanMergeSource({ repo, pr, head });
   if (proof?.ok !== true || !isRealHead(proof.fromSha) || !isRealHead(proof.mainParent))
     throw Error(`clean-merge proof refused: ${proof?.reason ?? 'unreadable proof'}; inspect local Git evidence`);
+  const sourceAcceptance = provenAcceptance({ comments: rawPr.comments, reviews: rawPr.reviews, labels: rawPr.labels, head: proof.fromSha });
+  if (!sourceAcceptance || !/^\s*✅ review — accepted(?:\s|$)/.test(rawPr.comments[sourceAcceptance.index].body))
+    throw Error('clean-merge acceptance missing: require a recorded accepted verdict on exactly P; retain hold for fresh review');
   for (const sealHead of [head, proof.fromSha]) {
     const reason = storedSealRefusal({ repo, pr, head: sealHead, env, readSeal, readStatus });
     if (reason) throw Error(reason);
@@ -574,8 +577,11 @@ function cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readS
   if (!isPublishableRedTeamResult(parseRedTeamComment(advisory))) throw Error('clean-merge source is not publishable after re-keying');
   const freshProof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
   if (freshProof.fromSha !== proof.fromSha || freshProof.mainParent !== proof.mainParent) throw Error('clean-merge proof changed during validation');
+  const sourcePatchId = cleanMergePatchId?.({ sha: proof.fromSha });
+  if (!isRealHead(sourcePatchId)) throw Error('clean-merge source patch-id unreadable; retain hold for a fresh red team');
   const patchId = cleanMergePatchId?.({ sha: head });
   if (!isRealHead(patchId)) throw Error('clean-merge patch-id unreadable; inspect contribution before retrying');
+  if (sourcePatchId !== patchId) throw Error('clean-merge contribution patch-id mismatch; retain hold for a fresh red team');
   return { ...proof, body: `${buildVerdictCarriedMarker({ fromSha: proof.fromSha, toSha: head, patchId })}\nReview verdict carried across an identical contribution.\n${advisory}` };
 }
 
@@ -615,6 +621,14 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       } : null;
     const resultOnHead = () => {
       if (cleanMerge) {
+        // A result comment must never bypass queued/running or recorded work, including during a locked re-plan.
+        let evidence;
+        try { evidence = readEvidence({ repo, pr, head }); }
+        catch (error) { return skip(`clean-merge red-team evidence unreadable: ${safeErrorText(error)}; retain owed check for a later complete tick`); }
+        if (!evidence || evidence.ok === false || evidence.inFlight !== false || evidence.recorded !== false
+          || evidence.seatRecorded !== false
+          || [evidence.queued, evidence.completedRecorded, evidence.cleanRecorded].some(flag => flag !== undefined && flag !== false))
+          return skip('clean-merge red-team evidence busy or unreadable; retain owed check and retry after work settles');
         const result = redTeamResultCommentForHead(rawPr.comments, pr, head);
         if (!result?.carriedFrom) return skip('newest result on H is not this clean-merge carry');
         const proof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
@@ -1019,7 +1033,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     return result;
   },
   abandon = key => abandonStaleRedTeamRun({ ...key, env }),
-  now = Date.now, lastDispatch: history = lastDispatch, preferLane, settle = settleRedTeamSkip, syncLabels = syncRedTeamStatusLabels,
+  now = Date.now, probe = recoveryProbe(), lastDispatch: history = lastDispatch, preferLane, settle = settleRedTeamSkip, syncLabels = syncRedTeamStatusLabels,
   publishCheck = null,
   // #6606: the carried-check outbox and its republisher. Test runs need explicit IO for both, as for publishCheck.
   readCarriedCheck = isUnderTest() || isUnderTest(env) ? () => false : key => readCarriedCheckUnpublished({ ...key, env }),
@@ -1096,7 +1110,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
       now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
       cleanMergeSource, cleanMergePatchId, readFixClaim,
-      recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
+      recoveryOptions: { now: at, probe, deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
       try {

@@ -44,6 +44,39 @@ describe('clean main merge proof', () => {
     expect(f.exec.mock.calls.some(([, args]) => args[0] === 'fetch')).toBe(false);
   });
   it('refuses a hand-resolved conflicted merge (non-empty remerge-diff)', () => expect(proveCleanMainMerge(fixture(true)).ok).toBe(false));
+  it('refuses a merge with an extra edit even when a configured textconv driver hides its remerge-diff', () => {
+    const f = fixture();
+    writeFileSync(join(f.cwd, 'topic'), 'undisclosed edit\n'); f.git('add', 'topic');
+    f.head = f.git('commit-tree', f.git('write-tree'), '-p', f.fromSha, '-p', f.mainParent, '-m', 'merge with extra edit');
+    writeFileSync(join(f.cwd, '.git', 'info', 'attributes'), 'topic diff=hidden\n');
+    f.git('config', 'diff.hidden.textconv', 'printf hidden');
+    expect(f.git('show', '--remerge-diff', '--format=', '--no-color', '--no-ext-diff', f.head)).toBe('');
+    expect(proveCleanMainMerge(f)).toMatchObject({ ok: false, reason: expect.stringContaining('remerge-diff is not empty') });
+  });
+  it('ignores configured submodule omissions and sanitizes ambient Git configuration for proof and contribution reads', () => {
+    const f = fixture();
+    writeFileSync(join(f.cwd, 'foreign-config'), '[diff]\n\tignoreSubmodules = all\n');
+    const env = { PATH: process.env.PATH, HOME: f.cwd, GIT_CONFIG_NOSYSTEM: '0', GIT_CONFIG_GLOBAL: join(f.cwd, 'foreign-config'),
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_0: 'all',
+      GIT_CONFIG_PARAMETERS: "'diff.ignoreSubmodules=all'", GIT_EXTERNAL_DIFF: 'untrusted-driver' };
+    const exec = vi.fn((file, args, options) => {
+      expect(options.env.GIT_CONFIG_NOSYSTEM).toBe('1');
+      expect(options.env.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+      expect(options.env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+      expect(options.env.GIT_EXTERNAL_DIFF).toBeUndefined();
+      const settings = Object.fromEntries(Array.from({ length: Number(options.env.GIT_CONFIG_COUNT) }, (_, i) =>
+        [options.env[`GIT_CONFIG_KEY_${i}`], options.env[`GIT_CONFIG_VALUE_${i}`]]));
+      expect(settings['diff.ignoreSubmodules']).toBe('none');
+      if (args[0] === 'show' || args[0] === 'diff') expect(args).toEqual(expect.arrayContaining([
+        '--no-textconv', '--no-ext-diff', '--ignore-submodules=none',
+      ]));
+      return execFileSync(file, args, options);
+    });
+    expect(proveCleanMainMerge({ ...f, exec, env }).ok).toBe(true);
+    expect(cleanMergePatchId({ ...f, exec, env, sha: f.head })).toMatch(/^[0-9a-f]{40}$/);
+    expect(exec.mock.calls.some(([, args]) => args[0] === 'show')).toBe(true);
+    expect(exec.mock.calls.some(([, args]) => args[0] === 'diff')).toBe(true);
+  });
   it.each(['git error', 'timeout', 'output over 1 MiB', 'unknown --remerge-diff', 'unknown output'])('refuses %s', kind => {
     const f = fixture(), real = f.exec;
     f.exec = (file, args, options) => {

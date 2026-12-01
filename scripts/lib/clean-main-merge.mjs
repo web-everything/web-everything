@@ -8,6 +8,12 @@ const refusal = reason => ({ ok: false, reason: `clean-main-merge proof refused:
 
 function gitReader({ exec, cwd, env = process.env }) {
   if (typeof exec !== 'function' || typeof cwd !== 'string' || !cwd) throw Error('checkout or git reader missing');
+  // Ambient Git overrides must not redirect object reads or supply diff drivers/configuration.
+  const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
+  Object.assign(gitEnv, { GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1',
+    GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_0: 'none',
+    GIT_CONFIG_KEY_1: 'core.attributesFile', GIT_CONFIG_VALUE_1: '/dev/null' });
   let failed = false;
   return (file, args, options = {}) => {
     if (failed) throw Error('prior Git read failed; no fallback permitted');
@@ -15,8 +21,10 @@ function gitReader({ exec, cwd, env = process.env }) {
       // contributionPatchId's generic object reader offers a fetch fallback. This proof is local-only.
       if (file !== 'git' || !['cat-file', 'rev-parse', 'rev-list', 'merge-base', 'show', 'diff', 'patch-id'].includes(args?.[0]))
         throw Error('non-local Git operation refused');
-      const out = exec(file, args, { ...options, cwd, encoding: 'utf8', timeout: TIMEOUT,
-        maxBuffer: options.maxBuffer ?? LIMIT, env: { ...env, GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0' } });
+      const readArgs = ['show', 'diff'].includes(args[0])
+        ? [args[0], '--no-textconv', '--no-ext-diff', '--ignore-submodules=none', ...args.slice(1)] : args;
+      const out = exec(file, readArgs, { ...options, cwd, encoding: 'utf8', timeout: TIMEOUT,
+        maxBuffer: options.maxBuffer ?? LIMIT, env: gitEnv });
       if (typeof out !== 'string' && !Buffer.isBuffer(out)) throw Error('Git output unreadable');
       if (Buffer.byteLength(out) > (options.maxBuffer ?? LIMIT)) throw Error('Git output exceeded bound');
       return String(out);
