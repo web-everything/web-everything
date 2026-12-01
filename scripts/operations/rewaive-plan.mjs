@@ -5,6 +5,9 @@
  * It only (1) names the exact audit command and (2) composes the waiver request from the new head's OWN findings.
  *   node scripts/operations/rewaive-plan.mjs --ref=<lane> [--json] [--file-request]
  * Exit: 0 ok/plan, 1 refuse (or --file-request while not in state "request"), 3 request op missing/failed.
+ * Damaged or invalid waiver-request evidence always refuses. Every damaged span is reported as
+ * {source:"waiver-requests", line, endLine, kind:"syntax"|"invalid-record"|"split-record", blocking:true}.
+ * Positions are 1-based physical lines, inclusive, in encounter order; diagnostics never change the verdict.
  * Basis rule (no search, no fallback): walk the first-parent chain from tip's parent; the FIRST commit with ANY raw
  * audit record is B. B must be a full WEAKENED audit with a non-revoked waiver whose findings are byte-equal.
  */
@@ -65,7 +68,7 @@ export function classifyFindings(findings, { changed = [], added = [] } = {}, wa
   });
 }
 
-function defaultLoaders({ env, repo }) {
+function defaultLoaders({ env, repo, malformed }) {
   const home = typeof env.HOME === 'string' && env.HOME.trim() ? env.HOME : homedir();
   const full = { ...env, HOME: home };
   const tool = readAuditSettings();
@@ -77,8 +80,10 @@ function defaultLoaders({ env, repo }) {
     const platform = readPlatformPreferences({ env: full, readFile: readFileSync, warn });
     if (platform.errors.length) throw new Error('platform preferences unreadable');
     const list = loadRuledWeakened({ platform: platform.prefs.prototypeLoad?.ruledWeakened, tool: tool.ruledWeakened,
-      fs: { readFileSync }, env: full, warn });
-    if (warnings.length) throw new Error(`waiver evidence warnings: ${warnings[0].slice(0, 100)}`);
+      fs: { readFileSync }, env: full, warn, onDamage: d => malformed.push(d) });
+    if (warnings.length) throw new Error(malformed.length
+      ? `${malformed.length} damaged spans; restore or archive the waiver request log lines listed, then retry`
+      : `waiver evidence warnings: ${warnings[0].slice(0, 100)}`);
     return list;
   };
   return { loadRecords, loadWaivers };
@@ -86,9 +91,11 @@ function defaultLoaders({ env, repo }) {
 
 /** IO wrapper: pinned git env, read-only git, then the pure planner. Any throw is a refuse. */
 export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSync, loadRecords, loadWaivers, revoked, baseOk: baseOkIn, maxWalk = MAX_WALK }) {
+  const malformed = [];
   try {
     if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(String(ref)) || String(ref).includes('..')) return refuse('bad-ref');
-    const loaders = loadRecords && loadWaivers ? { loadRecords, loadWaivers } : defaultLoaders({ env, repo });
+    const defaults = loadRecords && loadWaivers ? {} : defaultLoaders({ env, repo, malformed });
+    const loaders = { loadRecords: loadRecords ?? defaults.loadRecords, loadWaivers: loadWaivers ?? defaults.loadWaivers };
     const base = { PATH: env.PATH, HOME: env.HOME, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
     const gitDir = String(proc('git', ['-C', repo, 'rev-parse', '--absolute-git-dir'], { env: base, encoding: 'utf8' })).trim();
     const genv = { ...base, GIT_DIR: gitDir, GIT_WORK_TREE: repo };
@@ -118,16 +125,18 @@ export function runPlan({ repo, ref, env = process.env, exec: proc = execFileSyn
     }
     return out;
   } catch (error) {
-    return refuse('error', { detail: String(error?.message || error).slice(0, 200) });
+    return refuse('error', { detail: String(error?.message || error).slice(0, 200),
+      ...(malformed.length ? { malformed } : {}) });
   }
 }
 
-export function runCli({ argv, repo = process.cwd(), env = process.env, loadRecords, loadWaivers, baseOk, stdout = s => process.stdout.write(s),
+export function runCli({ argv, repo = process.cwd(), env = process.env, loadRecords, loadWaivers, baseOk, exec, stdout = s => process.stdout.write(s),
   spawn = spawnSync } = {}) {
   const flag = n => argv.find(a => a === `--${n}` || a.startsWith(`--${n}=`));
   const ref = flag('ref')?.split('=').slice(1).join('=');
-  const out = runPlan({ repo, ref, env, loadRecords, loadWaivers, baseOk });
+  const out = runPlan({ repo, ref, env, loadRecords, loadWaivers, baseOk, exec });
   const text = argv.includes('--json') ? JSON.stringify(out) : [`state: ${out.state}${out.reason ? ` (${out.reason})` : ''}`,
+    ...(out.malformed || []).map(d => `damaged waiver-log lines ${d.line}-${d.endLine} (${d.kind}): blocking`),
     ...(out.command ? [out.command] : []), ...(out.table || []).map(t => `${t.class}\t${t.file ?? '-'}\tsameTextAsWaived=${t.sameTextAsWaived}`)].join('\n');
   stdout(`${text}\n`);
   if (!argv.includes('--file-request')) return { code: out.state === 'refuse' ? 1 : 0, plan: out };

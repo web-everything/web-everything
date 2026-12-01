@@ -365,3 +365,53 @@ describe('declared ruled-weakened-add writer', () => {
     expect(parseOperationArgv(wiring.declaration, [...argv(), '--actor=last']).input.actor).toBe('last');
   });
 });
+
+
+describe('waiver damage observer', () => {
+  const damage = (line, endLine, kind) => ({ source: 'waiver-requests', line, endLine, kind, blocking: true });
+  const read = (body, extra = {}) => {
+    const warn = vi.fn();
+    const revoked = withdrawnRevocations({ env, fs: { readFileSync: () => body }, warn, ...extra });
+    return { warn, revoked };
+  };
+  it('onDamage observes but never suppresses', () => {
+    const body = [
+      { ref: 'lane/fix', sha: null }, { ref: 'lane/other', sha: null }, {},
+    ].map(JSON.stringify).join('\n') + '\nbroken';
+    const plain = read(body), onDamage = vi.fn(), observed = read(body, { onDamage });
+    expect(observed.warn.mock.calls).toEqual(plain.warn.mock.calls);
+    expect(observed.revoked(entry())).toBe(plain.revoked(entry()));
+    expect(onDamage.mock.calls.map(([d]) => d)).toEqual([
+      damage(1, 1, 'invalid-record'), damage(2, 2, 'invalid-record'), damage(3, 3, 'invalid-record'), damage(4, 4, 'syntax'),
+    ]);
+    const failed = read(body, { onDamage: () => { throw Error('hostile text'); } });
+    expect(failed.warn).toHaveBeenCalledTimes(8);
+    expect(failed.warn.mock.calls.filter(([s]) => s.includes('observer failed'))).toEqual(Array(4).fill(['WARNING: waiver damage observer failed']));
+    expect(failed.revoked(entry())).toBe(plain.revoked(entry()));
+  });
+  it('throwing observer preserves subsequent diagnostics and revocations', () => {
+    const body = '{}\n' + JSON.stringify({ ref: 'lane/fix', sha: SHA, withdrawn: true }) + '\nbroken';
+    const onDamage = vi.fn(() => { throw Error('observer'); });
+    const out = read(body, { onDamage });
+    expect(onDamage.mock.calls.map(([d]) => d)).toEqual([damage(1, 1, 'invalid-record'), damage(3, 3, 'syntax')]);
+    expect(out.revoked(entry())).toBe(true);
+    expect(out.warn.mock.calls.map(([s]) => s)).toEqual([
+      'WARNING: waiver damage observer failed', expect.stringContaining('line 1:'),
+      'WARNING: waiver damage observer failed', expect.stringContaining('line 3:'),
+    ]);
+  });
+  it('physical-line spans include blank lines and CRLF', () => {
+    const onDamage = vi.fn();
+    read('\r\n{}\r\n\r\n{"reason":"a\r\nb"}\r\n', { onDamage });
+    expect(onDamage.mock.calls.map(([d]) => d)).toEqual([damage(2, 2, 'invalid-record'), damage(4, 5, 'split-record')]);
+  });
+  it('legacy withdrawal requires absent ruling, never null or empty ruling', () => {
+    for (const ruling of [null, '']) {
+      const onDamage = vi.fn();
+      const out = read(JSON.stringify({ ref: 'lane/fix', sha: SHA, withdrawn: true, ruling }), { onDamage });
+      expect(out.revoked(entry())).toBe(false);
+      expect(onDamage).toHaveBeenCalledWith(damage(1, 1, 'invalid-record'));
+    }
+    expect(read(JSON.stringify({ ref: 'lane/fix', sha: SHA, withdrawn: true })).revoked(entry())).toBe(true);
+  });
+});
