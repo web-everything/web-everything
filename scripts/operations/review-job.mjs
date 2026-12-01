@@ -98,7 +98,10 @@ import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
 import { planRedTeamRecovery, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews,
   bouncedNominationHold, readBouncedStatusAt, readBouncedStrictEvidence } from '../lib/review-red-team-on-skip.mjs';
-import { readLiveFixClaim } from '../conveyor/fix-procedure.mjs';
+import { FIXING_KIND, isLiveFixClaim } from '../conveyor/fix-procedure.mjs';
+import { fixDispatchClaimRoot, fixDispatchResource, validateFixClaimMeta } from '../conveyor/fix-claim-store.mjs';
+import { lockDirFor, readClaimEvidence } from '../readiness/file-locks.mjs';
+import { resolveCoordinationRoot } from './coordination-root.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult } from '../lib/red-team-run-result.mjs';
 import { classifyRedTeamSkip, isRealHead, safeErrorText, settleRedTeamSkip } from '../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
@@ -107,7 +110,7 @@ import { RED_TEAM_STATUS_LABEL_META } from '../lib/red-team-status-label-meta.mj
 import { publishAttention } from './needs-you-feed.mjs';
 
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -426,8 +429,24 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   readStrictEvidence = key => readBouncedStrictEvidence({ ...key, env }),
   readStatusAt = key => readBouncedStatusAt({ ...key, env }),
   readFixClaim = ({ repo, pr }) => {
-    const claim = readLiveFixClaim({ repo: repoKeyForSlug(repo), pr: Number(pr), nowMs: now() });
-    return claim == null ? null : { who: claim.meta?.who };
+    const repoKey = repoKeyForSlug(repo);
+    if (!repoKey) throw Error('fix claim repo unknown');
+    const resource = fixDispatchResource({ repo: repoKey, pr: Number(pr), kind: FIXING_KIND });
+    const claimDir = lockDirFor(fixDispatchClaimRoot(resolveCoordinationRoot({ env })), resource);
+    // Only a missing claim directory proves absence. An existing directory with a
+    // missing/corrupt/unreadable entry must reach the job's claim-unreadable refusal.
+    try {
+      if (!lstatSync(claimDir).isDirectory()) throw Error('invalid fix claim directory');
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+    const { entry } = readClaimEvidence(claimDir, { readFile });
+    if (typeof entry.owner !== 'string' || !entry.owner.trim() || entry.path !== resource
+      || !validateFixClaimMeta(entry.meta) || entry.meta.repo !== repoKey
+      || entry.meta.pr !== Number(pr) || entry.meta.kind !== FIXING_KIND
+      || typeof entry.meta.who !== 'string' || !entry.meta.who.trim()) throw Error('invalid fix claim evidence');
+    return isLiveFixClaim(entry, now()) ? { who: entry.meta.who } : null;
   },
   readComments: injectedReadComments, redTeamResultVisible,
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),

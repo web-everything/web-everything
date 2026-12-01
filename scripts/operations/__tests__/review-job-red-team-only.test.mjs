@@ -25,6 +25,8 @@ import { readStore } from '../../conveyor/run-scorecard-store.mjs';
 import { bouncedRedTeamNomination } from '../../lib/red-team-run-result.mjs';
 import { needsPublish, publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
 import { sweepAdvisoryLabels } from '../../conveyor/advisory-label-sweep.mjs';
+import { fixDispatchClaimRoot, fixDispatchResource } from '../../conveyor/fix-claim-store.mjs';
+import { lockDirFor, makeLockEntry } from '../../readiness/file-locks.mjs';
 
 describe('REDTEAM-PENDING-BOUNCED-HEAD-R2 writer and seat', () => {
   const replayHead = '69967cc6e6a7f19eef301075a1b031e73dd6060d', replayPr = 7629;
@@ -132,6 +134,48 @@ describe('REDTEAM-PENDING-BOUNCED-HEAD-R2 writer and seat', () => {
     return { root, env, storePath, path, key, io, live, loopPayload, control, read, evidence, writes, admissions, executions, run,
       clean: () => { spies.forEach(spy => spy.mockRestore()); syncBuiltinESMExports(); rmSync(root, { recursive: true, force: true }); } };
   }
+  it('bounced admission refuses corrupt, unreadable or incomplete fix claims through the production reader', () => {
+    const kinds = ['corrupt', 'unreadable', 'missing-entry', 'invalid-time', 'invalid-meta', 'wrong-resource',
+      'live', 'absent', 'expired'];
+    for (const kind of kinds) {
+      const f = replayJob();
+      const coordinationRoot = join(f.root, 'coordination');
+      const resource = fixDispatchResource({ repo: 'we', pr: replayPr, kind: 'fixing' });
+      const claimDir = lockDirFor(fixDispatchClaimRoot(coordinationRoot), resource);
+      const claimPath = join(claimDir, 'lock.json');
+      const originalStatus = readFileSync(f.path, 'utf8');
+      vi.stubEnv('WE_COORDINATION_ROOT', coordinationRoot);
+      try {
+        mkdirSync(claimDir, { recursive: true });
+        const entry = makeLockEntry('fixer:repair', resource, new Date(clock).toISOString(), null,
+          { repo: 'we', pr: replayPr, kind: 'fixing', who: 'repair', branch: 'lane/repair', ttlMinutes: 20 });
+        if (kind === 'invalid-time') entry.heartbeatAt = 'unknown';
+        if (kind === 'invalid-meta') delete entry.meta.who;
+        if (kind === 'wrong-resource') entry.path = `${resource}-other`;
+        if (kind === 'expired') entry.heartbeatAt = new Date(clock - 21 * 60_000).toISOString();
+        if (kind === 'absent') rmSync(claimDir, { recursive: true });
+        else if (kind === 'unreadable') mkdirSync(claimPath);
+        else if (kind !== 'missing-entry') writeFileSync(claimPath, kind === 'corrupt' ? '{broken' : JSON.stringify(entry));
+        const env = { ...f.env, WE_COORDINATION_ROOT: coordinationRoot };
+        const production = productionJobIo({ root: f.root, env, now: () => clock,
+          exec: () => { throw Error('no external reads'); }, log: () => {} });
+        f.io.readFixClaim = production.readFixClaim;
+        const result = f.run();
+        if (['absent', 'expired'].includes(kind)) {
+          expect(result.redTeam?.status, kind).toBe('ran');
+          expect(f.admissions, kind).toHaveLength(1);
+        } else {
+          expect(result, kind).toMatchObject({ outcome: 'red-team-not-owed',
+            reason: `bounced nomination not eligible: ${kind === 'live' ? 'draft-or-claimed' : 'claim-unreadable'}` });
+          expect(f.admissions, kind).toHaveLength(0);
+          expect(f.executions, kind).toHaveLength(0);
+          expect(readFileSync(f.path, 'utf8'), kind).toBe(originalStatus);
+          expect(existsSync(`${f.path}.retry-1`), kind).toBe(false);
+        }
+      } finally { vi.unstubAllEnvs(); f.clean(); }
+    }
+  });
+
   it('REDTEAM-PENDING-BOUNCED-HEAD-R2: the #7629 replay is admitted and runs exactly one primary red-team call', () => {
     const f = replayJob();
     try {
