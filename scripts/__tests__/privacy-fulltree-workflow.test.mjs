@@ -1,7 +1,8 @@
 // @vitest-environment node
 // @repo-scanning-test scope=files
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +60,59 @@ describe('privacy-fulltree workflow contract', () => {
   it('pins all triggers, the daily schedule, main concurrency exception, trusted checkout and scan command', () => {
     assertContract(workflowSource);
   });
+  it.each(['trusted', 'bootstrap', 'tree-failure', 'trusted-show-failure', 'candidate-show-failure'])(
+    'executes the actual shell selection with bounded Git responses: %s', mode => {
+      const bin = join(root, 'bin'), runner = join(root, 'runner');
+      mkdirSync(bin); mkdirSync(runner);
+      symlinkSync(process.execPath, join(bin, 'node'));
+      // A process-level Git seam keeps this shell regression independent of .git writes/network.
+      // Success cases prove the script reaches a runnable launcher; errors must never run one.
+      writeFileSync(join(bin, 'git'), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2), mode = process.env.FIXTURE_MODE;
+fs.appendFileSync(process.env.CALLS, JSON.stringify(args) + '\\n');
+switch (args[0]) {
+  case 'fetch': break;
+  case 'rev-parse': console.log(process.env.GITHUB_SHA); break;
+  case 'merge-base': console.log(process.env.TRUSTED); break;
+  case 'ls-tree':
+    if (mode === 'tree-failure') process.exit(128);
+    if (mode === 'trusted' || mode === 'trusted-show-failure')
+      console.log('100644 blob ' + 'c'.repeat(40) + '\\tscripts/ci/privacy-fulltree-entry.mjs');
+    break;
+  case 'show':
+    if (mode.endsWith('show-failure')) process.exit(128);
+    console.log('import { writeFileSync } from "node:fs"; writeFileSync(process.env.RAN, JSON.stringify({ source: '
+      + JSON.stringify(args[1]) + ', argv: process.argv.slice(2) }));');
+    break;
+  default: process.exit(99);
+}
+`, { mode: 0o755 });
+      const C = 'b'.repeat(40), T = 'a'.repeat(40);
+      const callsPath = join(root, 'calls'), ran = join(root, 'ran');
+      const script = yaml.safeLoad(workflowSource).jobs['privacy-fulltree'].steps.find(step => step.name === 'scan').run;
+      const result = spawnSync('/bin/bash', ['-c', script], { cwd: root, timeout: 10000, maxBuffer: 4096,
+        env: { PATH: bin, HOME: root, RUNNER_TEMP: runner, GITHUB_REF: 'refs/pull/1/merge',
+          GITHUB_SHA: C, TRUSTED: T, FIXTURE_MODE: mode, CALLS: callsPath, RAN: ran } });
+      expect(result.error).toBeUndefined();
+      expect(result.signal).toBeNull();
+      const calls = readFileSync(callsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const shows = calls.filter(args => args[0] === 'show');
+      if (mode.endsWith('failure')) {
+        expect(result.status).not.toBe(0);
+        expect(existsSync(ran)).toBe(false);
+        expect(shows).toEqual(mode === 'tree-failure' ? [] : [
+          ['show', (mode === 'trusted-show-failure' ? T : C) + ':scripts/ci/privacy-fulltree-entry.mjs'],
+        ]);
+      } else {
+        expect(result.status).toBe(0);
+        const selected = mode === 'trusted' ? T : C;
+        expect(shows).toEqual([['show', selected + ':scripts/ci/privacy-fulltree-entry.mjs']]);
+        expect(JSON.parse(readFileSync(ran, 'utf8'))).toEqual({
+          source: selected + ':scripts/ci/privacy-fulltree-entry.mjs', argv: ['--commit', C, '--trusted', T],
+        });
+      }
+    });
   it('no other workflow defines a privacy-fulltree job id or name', () => {
     const files = readdirSync(join(root, '.github/workflows')).map(name => '.github/workflows/' + name);
     for (const path of scopedScanFiles(files)) {
