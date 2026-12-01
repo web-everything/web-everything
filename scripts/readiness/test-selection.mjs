@@ -363,7 +363,9 @@ export function selectTests({ base = 'origin/main', runGit, env = process.env, s
 // Reused for the LOCAL agent gate (`verify-lane`, #3372), that meant nearly every real PR fell back to the full
 // suite — observed 2026-09-25: several fixers each running the 10+ minute suite at once, host load 1.8/core,
 // starving lane pickup and every review. The local gate is NOT the authority: CI still runs the full, unshrunk
-// suite on every PR and on `main`, so a local miss costs one CI round-trip, never a merged regression. The local
+// suite on every PR and on `main`, so a local miss costs one CI round-trip, never a merged regression
+// — except a regression reachable only from a test that CI quarantines at that moment (quarantine mode not
+// `stop`, test not changed by the PR); the next main-push CI run, which applies no quarantine excludes, catches it. The local
 // policy therefore shrinks by default and falls back to the full suite ONLY where `vitest related`'s static
 // module graph genuinely cannot see the effect of a change:
 //   • supply chain — `package.json` / a lockfile (every test's dependency set moves);
@@ -412,28 +414,36 @@ export function isLocalFullSuiteTrigger(path) {
  *   • any {@link isLocalFullSuiteTrigger} path, or any deleted non-test file ⇒ full, naming the paths.
  *   • otherwise ⇒ shrink: `relatedFiles` = the changed, still-present files (a `__snapshots__/x.snap` maps to its
  *     test `x`), handed to `vitest related` by the caller.
- * @param {{changedFiles: string[]|null, deletedFiles?: string[], optOut?: boolean}} args
+ * `orphanDeleted` exempts only proven orphan deletions, never config/dependency triggers (DEL-ORPHAN-1).
+ * @param {{changedFiles: string[]|null, deletedFiles?: string[], optOut?: boolean, orphanDeleted?: string[]|null}} args
  * @returns {{mode: 'full'|'shrink', relatedFiles: string[], triggerFiles: string[], deletedSourceFiles: string[], reasons: string[]}}
  */
-export function decideLocalSelection({ changedFiles, deletedFiles = [], optOut = false } = {}) {
+export function decideLocalSelection({ changedFiles, deletedFiles = [], optOut = false, orphanDeleted = null } = {}) {
   const full = (reasons, extra = {}) => ({ mode: 'full', relatedFiles: [], triggerFiles: [], deletedSourceFiles: [], reasons, ...extra });
   if (optOut) return full([`${SELECTION_FLAG}=0 — full suite (explicit opt-out of the local diff selection)`]);
   if (changedFiles === null || changedFiles === undefined) return full(['could not compute the diff against the merge-base — full suite (never shrink on an unknown diff)']);
   const files = Array.from(new Set(changedFiles.map(String).filter(Boolean))).sort();
   if (files.length === 0) return full(['empty diff against the merge-base — full suite (no selection basis)']);
   const deleted = new Set((deletedFiles || []).map(String));
-  const triggerFiles = files.filter(isLocalFullSuiteTrigger);
-  const deletedSourceFiles = files.filter((f) => deleted.has(f) && !isTestFile(f) && !SNAPSHOT_FILE.test(f) && /\.(c|m)?[jt]sx?$/.test(f));
+  const orphans = new Set(orphanDeleted ?? []);
+  const exempt = (f) => deleted.has(f) && orphans.has(f) && !LOCAL_FULL_SUITE_TRIGGERS.some(re => re.test(f));
+  const triggers = files.filter(isLocalFullSuiteTrigger);
+  const deletedSources = files.filter((f) => deleted.has(f) && !isTestFile(f) && !SNAPSHOT_FILE.test(f) && /\.(c|m)?[jt]sx?$/.test(f));
+  const triggerFiles = triggers.filter(f => !exempt(f));
+  const deletedSourceFiles = deletedSources.filter(f => !exempt(f));
+  const exemptCount = new Set([...triggers, ...deletedSources].filter(exempt)).size;
   const reasons = [];
   if (triggerFiles.length) reasons.push(`config / setup / dependency / shared-test-helper file(s) changed (${triggerFiles.join(', ')}) — full suite (the module graph cannot scope these)`);
   if (deletedSourceFiles.length) reasons.push(`source file(s) deleted (${deletedSourceFiles.join(', ')}) — full suite (their importers are no longer findable through the module graph)`);
-  if (reasons.length) return full(reasons, { triggerFiles, deletedSourceFiles });
+  const broad = reasons.length > 0;
+  if (exemptCount) reasons.push(`${exemptCount} deleted path(s) have no importer or naming file in the post-change tree — not a full-suite trigger (DEL-ORPHAN-1)`);
+  if (broad) return full(reasons, { triggerFiles, deletedSourceFiles });
   const relatedFiles = Array.from(new Set(files
     .filter((f) => !deleted.has(f))
     .map((f) => { const m = SNAPSHOT_FILE.exec(f); return m ? f.replace(SNAPSHOT_FILE, `$1${m[2]}`) : f; }))).sort();
   return {
     mode: 'shrink', relatedFiles, triggerFiles: [], deletedSourceFiles: [],
-    reasons: [`${files.length} changed path(s), none a config/setup/dependency/shared-helper trigger — running only the tests they reach (\`vitest related\`) plus tests that name them; CI still runs the full suite`],
+    reasons: [...reasons, `${files.length} changed path(s), none a config/setup/dependency/shared-helper trigger — running only the tests they reach (\`vitest related\`) plus tests that name them; CI still runs the full suite`],
   };
 }
 

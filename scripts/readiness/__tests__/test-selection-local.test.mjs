@@ -8,6 +8,36 @@ import { describe, it, expect } from 'vitest';
 import { decideLocalSelection, decideSelection, isLocalFullSuiteTrigger, referencedTestNeedles } from '../test-selection.mjs';
 
 describe('decideLocalSelection (xpnhz4o)', () => {
+  it('orphan deletions drop out of the full-suite triggers', () => {
+    const deletedFiles = ['bun-trial/env-stub.ts', 'bun-trial/setup.ts', 'bun-trial/tools/port.mjs',
+      'bun-trial/scripts/conveyor/__tests__/pr-file-test-helpers.mjs'];
+    const edits = Array.from({ length: 9 }, (_, i) => `scripts/edit-${i}.mjs`);
+    const d = decideLocalSelection({ changedFiles: [...deletedFiles, ...edits], deletedFiles, orphanDeleted: deletedFiles });
+    expect(d).toMatchObject({ mode: 'shrink', triggerFiles: [], deletedSourceFiles: [], relatedFiles: edits });
+    expect(d.reasons).toContain('4 deleted path(s) have no importer or naming file in the post-change tree — not a full-suite trigger (DEL-ORPHAN-1)');
+  });
+
+  it('orphanDeleted null or omitted is byte-identical to today', () => {
+    const args = { changedFiles: ['scripts/gone.mjs'], deletedFiles: ['scripts/gone.mjs'] };
+    const today = { mode: 'full', relatedFiles: [], triggerFiles: [], deletedSourceFiles: ['scripts/gone.mjs'],
+      reasons: ['source file(s) deleted (scripts/gone.mjs) — full suite (their importers are no longer findable through the module graph)'] };
+    expect(decideLocalSelection(args)).toEqual(today);
+    expect(decideLocalSelection({ ...args, orphanDeleted: null })).toEqual(today);
+  });
+
+  it('a deleted config trigger is never exempt', () => {
+    const deletedFiles = ['vitest.config.ts', 'package.json'];
+    const d = decideLocalSelection({ changedFiles: deletedFiles, deletedFiles, orphanDeleted: deletedFiles });
+    expect(d.mode).toBe('full');
+    expect(d.triggerFiles).toEqual(['package.json', 'vitest.config.ts']);
+    expect(d.deletedSourceFiles).toEqual(['vitest.config.ts']);
+  });
+
+  it('an orphan entry that is not a deletion exempts nothing', () => {
+    const args = { changedFiles: ['scripts/__tests__/helper.mjs'] };
+    expect(decideLocalSelection({ ...args, orphanDeleted: args.changedFiles })).toEqual(decideLocalSelection(args));
+  });
+
   it('SHRINKS an ordinary scripts/ change — the case the CI policy sends to the full suite', () => {
     expect(decideSelection({ changedFiles: ['scripts/guard-bash.mjs'], flagEnabled: true }).mode).toBe('full');
     const d = decideLocalSelection({ changedFiles: ['scripts/guard-bash.mjs', 'skills-src/conveyor/fix-agent-brief.md'] });

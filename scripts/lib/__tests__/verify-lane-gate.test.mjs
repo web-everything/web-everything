@@ -11,9 +11,9 @@
  *   being correct can never silently drift from what ships.
  */
 import { describe, it, expect } from 'vitest';
-import { execSync, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import { LANE_RELEASE_LITTER_ALLOWLIST } from '../lane-litter.mjs';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync, unlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -23,6 +23,9 @@ import { localChangedSet } from '../verify-lane-gate.mjs';
 import { selectionRequiredResult, selectionRefusalFromOutput } from '../verify-lane-gate.mjs';
 
 import { ciOnlyDecision, hostSaturation } from '../verify-ci-only.mjs';
+import { validateVerifySettings } from '../verify-settings.mjs';
+import { relatedSelection } from '../verify-lane-gate.mjs';
+import { scanCommands } from '../repo-scan-tests.mjs';
 
 // Historical refusal cases model a saturated host; never sample this test runner's host.
 const resolveDefaultGate = options => resolveGate({ saturation: () => ({ saturated: true }), ...options });
@@ -53,6 +56,338 @@ function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {}, or
 
 /** Factor 1 = vitest's own timeouts, i.e. the exact pre-WE_VERIFY_TEST_TIMEOUT_FACTOR command. */
 const TODAY = Object.freeze({ WE_VERIFY_TEST_TIMEOUT_FACTOR: '1' });
+
+describe('DEL-ORPHAN-1 post-change deletion lookup', () => {
+  const FULL = 'npx vitest run && node scripts/check-standards.mjs';
+  const guards = ['fx/__tests__/guard-a.test.mjs', 'fx/__tests__/guard-b.test.mjs'];
+  const fixture = 'scripts/lib/__tests__/__fixtures__/gone.json';
+  const T3 = scaledTimeoutFlags(3);
+  const noMatch = () => { throw Object.assign(new Error('exit 1'), { status: 1, stdout: '' }); };
+  const record = (file, line) => `${file}\0${1}\0${line}\n`;
+  const exts = ['mjs', 'cjs', 'js', 'jsx', 'ts', 'tsx', 'mts', 'cts', 'json'];
+  const grepPrefix = ['grep', '--no-color', '--no-column', '--untracked', '--no-textconv', '-z', '-n', '-F'];
+
+  // Every reader and git operation targets this temporary tree or explicit synthetic evidence.
+  // In particular, neither default settings nor the host's saturation/remote/cwd are consulted.
+  function withTree({ deleted = ['fx/gone.mjs'], changed = deleted, files = {}, untracked = [],
+    grep = noMatch, intercept, reader, missingReader = false, settings = {}, realGit = false } = {}, check) {
+    const root = mkdtempSync(join(tmpdir(), 'del-orphan-'));
+    const texts = { ...Object.fromEntries(guards.map(f => [f, '// guard'])), ...files };
+    const fileConfig = validateVerifySettings({ selection: 'pr', relatedMode: 'import-only', testTimeoutFactor: 3,
+      relatedMaxTests: 40, relatedDepth: 2, alwaysRunTests: guards, standards: 'always',
+      skipLocalForCardOnly: false, shardMinTests: 0, ...settings });
+    const calls = [];
+    const gitEnv = { PATH: process.env.PATH, TMPDIR: root, HOME: root, XDG_CONFIG_HOME: root,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
+      GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+      GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+      GIT_AUTHOR_DATE: '2026-12-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-12-01T00:00:00Z' };
+    const git = args => execFileSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8',
+      timeout: 5000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const put = (p, text) => {
+      mkdirSync(join(root, p, '..'), { recursive: true });
+      writeFileSync(join(root, p), text);
+    };
+    try {
+      for (const [p, text] of Object.entries(texts)) put(p, text);
+      if (realGit) {
+        git(['init', '-q']);
+        for (const p of deleted) put(p, '{}');
+        git(['add', '.']);
+        git(['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture']);
+        for (const p of deleted) unlinkSync(join(root, p));
+      }
+      for (const p of untracked) put(p, texts[p] ?? '// untracked');
+      const readRepoFile = reader ? p => reader(p, root) : p => p === 'scripts/check-standards.mjs'
+        ? 'export {};' : readFileSync(join(root, p), 'utf8');
+      const runGit = args => {
+        calls.push(args);
+        if (intercept) { const result = intercept(args); if (result !== undefined) return result; }
+        if (args[0] === 'remote') return 'https://github.com/web-everything/web-everything.git';
+        if (realGit) return git(args[0] === 'merge-base' ? ['rev-parse', 'HEAD'] : args);
+        if (args[0] === 'merge-base') return 'deadbeef';
+        if (args[0] === 'diff') return (args.includes('--diff-filter=D') ? deleted : changed).join('\n');
+        if (args[0] === 'ls-files') return (args.includes('--cached')
+          ? [...new Set([...Object.keys(texts), ...untracked])] : untracked).join('\n');
+        if (args[0] === 'grep') return grep(args);
+        throw new Error(`unexpected fixture Git call: ${JSON.stringify(args)}`);
+      };
+      const options = { env: {}, runGit, readRepoFile: missingReader ? undefined : readRepoFile,
+        fileExists: p => !deleted.includes(p), fileConfig, scripts: ['test:unit', 'check:standards'],
+        saturation: () => ({ saturated: false, known: true }) };
+      check({ gate: overrides => resolveDefaultGate({ ...options, ...overrides }), options, calls, root, git, put, readRepoFile });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+
+  function expectSelected(gate, changedFiles, tests) {
+    const testCommand = `npx vitest run ${tests.map(p => `'${p}'`).join(' ')} --passWithNoTests${T3}`;
+    const scans = scanCommands({ changedFiles, fileExists: () => true }).map(c => c + T3);
+    expect(scans.length).toBeGreaterThan(0);
+    const standardsCommand = `npm run check:standards -- --local --files='${[...changedFiles].sort().join(',')}'`;
+    expect(gate.testCommand).toBe(testCommand);
+    expect(gate.scanCommands).toEqual(scans);
+    expect(gate.standardsCommand).toBe(standardsCommand);
+    expect(gate.command).toBe([testCommand, ...scans, standardsCommand].join(' && '));
+  }
+
+  it('deletion-only orphan diff runs exactly guards, scan and standards', () => {
+    withTree({}, ({ gate, calls }) => {
+      const result = gate();
+      expect(result.decision.selection).toMatchObject({ status: 'capped-fallback', tests: guards });
+      expectSelected(result, ['fx/gone.mjs'], guards);
+      expect(result.decision.orphanDeletions).toMatchObject({ status: 'ok', candidates: ['fx/gone.mjs'],
+        exempt: ['fx/gone.mjs'], importers: {}, namedBy: {} });
+      expect(calls.find(a => a[0] === 'grep')).toEqual([...grepPrefix, '-e', 'fx/gone', '--',
+        ...exts.map(e => `:(glob)**/*.${e}`), ':(exclude,glob)**/node_modules/**']);
+    });
+  });
+
+  const error = props => { throw Object.assign(new Error('fixture lookup failure'), props); };
+  it.each([
+    ['ls-files throws', { intercept: a => a[0] === 'ls-files' && a.includes('--cached') ? error({ status: 2 }) : undefined }],
+    ['non-deleted source unreadable', { files: { 'fx/a.mjs': '' }, reader: p => p === 'fx/a.mjs' ? error({ code: 'EACCES' }) : 'export {};' }],
+    ['grep exit 2', { grep: () => error({ status: 2 }) }],
+    ['grep exit 1 with stdout', { grep: () => error({ status: 1, stdout: 'partial' }) }],
+    ['grep killed', { grep: () => error({ status: null, signal: 'SIGKILL' }) }],
+    ['grep timed out', { grep: () => error({ code: 'ETIMEDOUT', signal: 'SIGTERM' }) }],
+    ['grep missing status', { grep: () => error({}) }],
+    ['second grep exit 2', { deleted: [fixture], grep: a => a.includes(`:(glob)scripts/lib/__tests__/**/*.mjs`) ? error({ status: 2 }) : noMatch() }],
+    ['missing readRepoFile', { missingReader: true }],
+    ['reader returns missing text', { reader: p => p === 'scripts/check-standards.mjs' ? 'export {};' : undefined }],
+  ])('lookup error keeps FULL on an idle host: %s', (_name, config) => {
+    withTree(config, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions).toMatchObject({ status: 'error', exempt: [] });
+      expect(result.decision.orphanDeletions.reason).toMatch(/DEL-ORPHAN-1/);
+    });
+  });
+
+  it.each([{ saturated: true }, { known: false }])('lookup error on a saturated or unknown host stays blocked: %j', host => {
+    withTree({ grep: () => error({ status: 2 }) }, ({ gate }) => {
+      const result = gate({ saturation: () => host });
+      expect(result.decision.mode).toBe('blocked');
+      expect(result.command).toBeNull();
+    });
+  });
+
+  it('opt-out skips the lookup', () => {
+    withTree({}, ({ gate, calls }) => {
+      const result = gate({ env: { WE_DIFF_TEST_SELECTION: '0' } });
+      expect(result.decision.mode).toBe('blocked');
+      expect(result.command).toBeNull();
+      expect(result.decision.orphanDeletions).toBeUndefined();
+      expect(calls.some(a => a[0] === 'grep' || (a[0] === 'ls-files' && a.includes('--cached')))).toBe(false);
+    });
+  });
+
+  it('unstaged deleted sources in ls-files are excluded from lookup reads', () => {
+    withTree({ intercept: a => a[0] === 'ls-files' && a.includes('--cached')
+      ? ['fx/gone.mjs', ...guards].join('\n') : undefined }, ({ gate }) => {
+      expect(gate().decision.orphanDeletions).toMatchObject({ status: 'ok', exempt: ['fx/gone.mjs'] });
+    });
+  });
+
+  it.each(['listing', 'source', 'grep', 'argv'])('oversized %s refuses exemption with an operator fallback', kind => {
+    const oversized = 'x'.repeat(8 * 1024 * 1024 + 1);
+    const config = kind === 'listing' ? { intercept: a => a[0] === 'ls-files' && a.includes('--cached') ? oversized : undefined }
+      : kind === 'source' ? { reader: p => p === 'scripts/check-standards.mjs' ? 'export {};' : oversized }
+        : kind === 'grep' ? { grep: () => oversized } : { deleted: [`fx/${'x'.repeat(32_000)}.mjs`] };
+    withTree(config, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions).toMatchObject({ status: 'error', exempt: [] });
+      expect(result.decision.orphanDeletions.reason).toContain('explicit affected-test --gate');
+    });
+  });
+
+  it.each([
+    ['deleted source with a relative importer keeps FULL', 'a/gone.mjs', 'a/b.test.mjs', "import '../a/gone.mjs';"],
+    ['comment between import and specifier still counts', 'a/gone.mjs', 'a/b.test.mjs', "import /* c */ '../a/gone.mjs';"],
+    ['ambiguous specifier keeps FULL', 'lib/x.ts', 'lib/a.test.mjs', "import './x.js';"],
+    ['deleted fixture imported by a test keeps FULL', fixture, 'scripts/lib/__tests__/a.test.mjs', "import data from './__fixtures__/gone.json';"],
+    ['plain-pass edge survives a comment marker inside a string', 'fx/gone.mjs', 'fx/a.test.mjs', "const glob = '/*'; import './gone.mjs'; const end = '*/';"],
+  ])('%s', (_name, deleted, importer, text) => {
+    withTree({ deleted: [deleted], files: { [importer]: text } }, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions.importers).toEqual({ [deleted]: [importer] });
+      expect(result.decision.orphanDeletions.exempt).toEqual([]);
+    });
+  });
+
+  it.each([false, true])('deleted source named by a tracked or UNTRACKED test keeps FULL (untracked=%s)', untracked => {
+    const test = 'fx/a.test.mjs';
+    withTree({ files: { [test]: "const p = 'fx/gone';" }, untracked: untracked ? [test] : [],
+      grep: () => record(test, "const p = 'fx/gone';") }, ({ gate, calls }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions.namedBy).toEqual({ 'fx/gone.mjs': [test] });
+      expect(calls.find(a => a[0] === 'grep')).toContain('--untracked');
+    });
+  });
+
+  it('mixed add+delete keeps FULL when the added file imports the deleted path', () => {
+    withTree({ changed: ['fx/gone.mjs'], untracked: ['fx/new.mjs'], files: { 'fx/new.mjs': "import './gone.mjs';" } }, ({ gate }) => {
+      expect(gate().command).toBe(FULL);
+    });
+  });
+
+  it('mixed add+delete keeps FULL when the added part is a trigger', () => {
+    withTree({ changed: ['fx/gone.mjs', 'package.json'] }, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.triggerFiles).toEqual(['package.json']);
+      expect(result.decision.orphanDeletions.exempt).toEqual(['fx/gone.mjs']);
+    });
+  });
+
+  it('orphan deletions plus ordinary edits shrink to the edits related tests', () => {
+    const tests = Array.from({ length: 5 }, (_, i) => `fx/__tests__/t${i + 1}.test.mjs`);
+    withTree({ changed: ['fx/hub.mjs', 'fx/gone.mjs'], settings: { relatedMaxTests: 3 },
+      files: { 'fx/hub.mjs': 'export {};', ...Object.fromEntries(tests.map(t => [t, "import '../hub.mjs';"])) } }, ({ gate, options }) => {
+      const result = gate();
+      expect(result.decision.selection).toMatchObject({ status: 'selection-truncated', tests: tests.slice(0, 3), droppedCount: 2 });
+      expectSelected(result, ['fx/gone.mjs', 'fx/hub.mjs'], tests.slice(0, 3));
+      const plan = alwaysRunPlan({ declared: options.fileConfig.alwaysRunTests, fileExists: options.fileExists,
+        scanCommands: result.scanCommands, testTimeoutFactor: result.decision.testTimeoutFactor });
+      expect(plan).toMatchObject({ files: guards, skipped: [],
+        command: `npx vitest run '${guards[0]}' '${guards[1]}'${T3}` });
+    });
+  });
+
+  it.each([true, false])('shared-dir helper: sibling naming keeps FULL; another shared root does not (sibling=%s)', sibling => {
+    const deleted = 'bun-trial/scripts/conveyor/__tests__/pr-file-test-helpers.mjs';
+    const root = 'bun-trial/scripts/conveyor/__tests__/';
+    const test = sibling ? `${root}a.test.mjs` : 'scripts/conveyor/__tests__/a.test.mjs';
+    withTree({ deleted: [deleted], files: { [test]: "import './pr-file-test-helpers.mjs';" },
+      grep: a => sibling && a.includes(`:(glob)${root}**/*.mjs`) ? record(test, "import './pr-file-test-helpers.mjs';") : noMatch() }, ({ gate }) => {
+      const result = gate();
+      expect(result.decision.mode).toBe(sibling ? 'full' : 'shrink');
+      expect(result.decision.orphanDeletions.exempt).toEqual(sibling ? [] : [deleted]);
+    });
+  });
+
+  it('a warm graphCache cannot hide an unreadable source', () => {
+    let unreadable = false;
+    withTree({ files: { 'fx/live.mjs': '' }, reader: p => {
+      if (unreadable && p === 'fx/live.mjs') throw new Error('EACCES');
+      return 'export {};';
+    } }, ({ gate, options }) => {
+      relatedSelection({ targets: ['fx/live.mjs'], ...options, settings: options.fileConfig });
+      unreadable = true;
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions.status).toBe('error');
+    });
+  });
+
+  it('per-path attribution names only the candidate present in a matching line', () => {
+    withTree({ deleted: ['fx/a.mjs', 'fx/b.mjs'], grep: () => record('fx/t.test.mjs', '// fx/a') }, ({ gate }) => {
+      const result = gate();
+      expect(result.decision.orphanDeletions.namedBy).toEqual({ 'fx/a.mjs': ['fx/t.test.mjs'] });
+      expect(result.decision.orphanDeletions.exempt).toEqual(['fx/b.mjs']);
+    });
+  });
+
+  it('deleted fixture named by a test keeps FULL', () => {
+    const test = 'scripts/lib/__tests__/a.test.mjs';
+    withTree({ deleted: [fixture], files: { [test]: "const p = '__fixtures__/gone.json';" },
+      grep: a => a.includes(':(glob)scripts/lib/__tests__/**/*.mjs') ? record(test, "const p = '__fixtures__/gone.json';") : noMatch() }, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions.namedBy).toEqual({ [fixture]: [test] });
+    });
+  });
+
+  it('orphan deleted fixture shrinks directly under DEL-ORPHAN-1', () => {
+    withTree({ deleted: [fixture] }, ({ gate }) => {
+      const result = gate();
+      expect(result.decision.mode).toBe('shrink');
+      expect(result.decision.reasons.join(' ')).toContain('DEL-ORPHAN-1');
+      expect(result.decision.reasons.join(' ')).not.toContain('shared helpers/fixtures use the related-test graph');
+      expect(result.decision.orphanDeletions.exempt).toEqual([fixture]);
+      expect(result.decision.selection).toMatchObject({ status: 'capped-fallback', tests: guards });
+      expectSelected(result, [fixture], guards);
+    });
+  });
+
+  it('malformed grep-1 record keeps every grep-1 candidate non-orphan', () => {
+    const deleted = ['fx/a.mjs', 'fx/b.mjs'];
+    const raw = 'Binary file fx/blob.json matches';
+    withTree({ deleted, grep: () => `${raw}\n` }, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions).toMatchObject({ status: 'ok', exempt: [],
+        namedBy: Object.fromEntries(deleted.map(p => [p, [raw]])) });
+    });
+  });
+
+  it('malformed grep-2 record affects only that roots candidates', () => {
+    const deleted = ['r1/__tests__/h1.mjs', 'r2/__tests__/h2.mjs', 'fx/c.mjs'];
+    withTree({ deleted, grep: a => a.includes(':(glob)r1/__tests__/**/*.mjs') ? 'junk-without-separators\n' : noMatch() }, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions.namedBy).toEqual({ [deleted[0]]: ['junk-without-separators'] });
+      expect(result.decision.orphanDeletions.exempt).toEqual(['fx/c.mjs', deleted[1]]);
+      expect(result.decision.triggerFiles).toEqual([deleted[0]]);
+      expect(result.decision.deletedSourceFiles).toEqual([deleted[0]]);
+    });
+  });
+
+  it('real git: grep no-match is no match, not an error; an untracked naming test blocks exemption', () => {
+    withTree({ realGit: true, files: { 'fx/live.mjs': 'export {};' } }, ({ gate, put }) => {
+      const orphan = gate();
+      expect(orphan.decision.orphanDeletions).toMatchObject({ status: 'ok', exempt: ['fx/gone.mjs'] });
+      put('fx/t.test.mjs', "const p = 'fx/gone';");
+      const named = gate();
+      expect(named.command).toBe(FULL);
+      expect(named.decision.orphanDeletions).toMatchObject({ status: 'ok', exempt: [], namedBy: { 'fx/gone.mjs': ['fx/t.test.mjs'] } });
+    });
+  });
+
+  it('real git: overlapping needles leave both candidates non-orphan, including color and column configuration', () => {
+    const deleted = ['scripts/lib.mjs', 'lib/verify-lane-gate.mjs'];
+    withTree({ realGit: true, deleted, files: { 'x.test.mjs': '// see scripts/lib/verify-lane-gate.mjs' } }, ({ gate, git, calls }) => {
+      const plain = gate();
+      expect(plain.command).toBe(FULL);
+      const namedBy = Object.fromEntries(deleted.map(p => [p, ['x.test.mjs']]));
+      expect(plain.decision.orphanDeletions).toMatchObject({ status: 'ok', namedBy, exempt: [] });
+      git(['config', 'color.grep', 'always']);
+      git(['config', 'grep.column', 'true']);
+      const colored = gate();
+      expect(colored.command).toBe(FULL);
+      expect(colored.decision.orphanDeletions.namedBy).toEqual(namedBy);
+      expect(colored.decision.orphanDeletions.exempt).toEqual([]);
+      for (const args of calls.filter(a => a[0] === 'grep')) {
+        expect(args).toContain('--no-color');
+        expect(args).toContain('--no-column');
+      }
+    });
+  });
+
+  it('real git: a glob metacharacter in the shared root is escaped', () => {
+    const deleted = 'pkg[1]/__tests__/__fixtures__/gone.json';
+    const test = 'pkg[1]/__tests__/a.test.mjs';
+    withTree({ realGit: true, deleted: [deleted], files: { [test]: "const p = '__fixtures__/gone.json';",
+      'pkg1/__tests__/b.test.mjs': "const p = '__fixtures__/gone.json';" } }, ({ gate, calls }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions).toMatchObject({ status: 'ok', exempt: [], namedBy: { [deleted]: [test] } });
+      expect(calls.filter(a => a[0] === 'grep')[1]).toEqual([...grepPrefix, '-e', '__fixtures__/gone.json', '--',
+        ...exts.map(e => `:(glob)pkg\\[1\\]/__tests__/**/*.${e}`), ':(exclude,glob)**/node_modules/**']);
+    });
+  });
+
+  it('real git: a binary file naming a deleted path keeps it non-orphan', () => {
+    withTree({ realGit: true, files: { 'fx/blob.json': 'x\0y fx/gone z' } }, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions).toMatchObject({ status: 'ok', exempt: [],
+        namedBy: { 'fx/gone.mjs': ['Binary file fx/blob.json matches'] } });
+    });
+  });
+});
 
 it('untrusted standards script and missing sibling validator both refuse fallback', () => {
   const root = mkdtempSync(join(tmpdir(), 'verify-fallback-harden-'));

@@ -17,7 +17,9 @@
  * a subagent can't background them and yield"). `pr-land.mjs` / the drain still wait for and require CI's real
  * full-suite check before merging — see `scripts/lib/lane-verify.mjs`'s own docs: "the required GitHub `test`
  * check — a red tree also fails it." So a false-green from this LOCAL shrink costs, at worst, a wasted local
- * round-trip (a lane that looked locally green bounces at the real CI gate) — never a merged regression. That is
+ * round-trip (a lane that looked locally green bounces at the real CI gate) — never a merged regression
+ * — except a regression reachable only from a test that CI quarantines at that moment (quarantine mode not
+ * `stop`, test not changed by the PR); the next main-push CI run, which applies no quarantine excludes, catches it. That is
  * a materially different, and much smaller, risk than the "post-land red under the sole writer" scenario
  * #2681/#3361 (still open, dispatch-freeze dormant) exists to guard against.
  *
@@ -84,7 +86,7 @@ import { isAllowlistedLitterPath } from './lane-litter.mjs';
 import { isCardOnlyDiff, isCardPath, isDocsPath } from '../ci-card-only.mjs';
 import { queueLaneOf } from '../readiness/heavy-queue-projection.mjs';
 import { scanCommands } from './repo-scan-tests.mjs';
-import { buildReverseImportGraph, selectRelatedTests, isVitestTestFile, testDepths } from './related-test-selection.mjs';
+import { buildReverseImportGraph, selectRelatedTests, isVitestTestFile, testDepths, isGraphSourceFile, relativeSpecifierBases, specifierBasesResolvingTo } from './related-test-selection.mjs';
 import { handoffHome } from './handoff-path.mjs';
 
 const defaultFileConfig = loadVerifySettingsFile();
@@ -568,9 +570,23 @@ function resolveGateFromBase({ base, runGit, env, scripts, fileExists, readRepoF
     ? { mode: 'shrink', relatedFiles: [], triggerFiles: [], deletedSourceFiles: [], reasons: ['untracked lane scratch only — no Vitest targets remain'] }
     : decideLocalSelection({ changedFiles: vitestChangedFiles, deletedFiles: vitestDeletedFiles, optOut });
 
+  const deleted = new Set(vitestDeletedFiles);
+  const candidates = [...new Set([...local.deletedSourceFiles, ...local.triggerFiles.filter(f => deleted.has(f))])].sort();
+  let orphanDeletions;
+  if (!optOut && candidates.length) {
+    const lookup = deletedPathLookup({ candidates, deletedFiles: vitestDeletedFiles, runGit, readRepoFile });
+    const exempt = lookup.status === 'ok' ? candidates.filter(f => !lookup.importers[f] && !lookup.namedBy[f]
+      && !LOCAL_FULL_SUITE_TRIGGERS.some(re => re.test(f))) : [];
+    orphanDeletions = { importers: {}, namedBy: {}, ...lookup, candidates, exempt };
+    local = { ...decideLocalSelection({ changedFiles: vitestChangedFiles, deletedFiles: vitestDeletedFiles,
+      optOut, orphanDeleted: lookup.status === 'ok' ? exempt : null }), orphanDeletions };
+    if (lookup.status === 'error') local.reasons.push(lookup.reason);
+  }
+
   // Shared helpers are ordinary graph inputs locally; literal references supplement dynamic reads.
   // Shared inputs can shrink; remaining broad selections consult host capacity below.
   if (local.mode === 'full' && !optOut && local.triggerFiles.length && !local.deletedSourceFiles.length
+      && !local.triggerFiles.some(f => deleted.has(f) && !orphanDeletions?.exempt.includes(f))
       && local.triggerFiles.every((f) => !LOCAL_FULL_SUITE_TRIGGERS.some((re) => re.test(f)))) {
     const ordinary = decideLocalSelection({
       changedFiles: vitestChangedFiles.filter((f) => !local.triggerFiles.includes(f)),
@@ -825,6 +841,88 @@ export function localChangedSet({ base = 'origin/main', runGit }) {
     return { changedFiles: Array.from(new Set([...tracked, ...untracked])).sort(), deletedFiles, untrackedFiles: untracked };
   } catch {
     return null;
+  }
+}
+
+const DELETED_LOOKUP_EXTS = ['mjs', 'cjs', 'js', 'jsx', 'ts', 'tsx', 'mts', 'cts', 'json'];
+const DELETED_LOOKUP_SOURCE_EXT = /\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts)$/;
+const DELETED_LOOKUP_SHARED_ROOT = /^(.*?(?:^|\/)(?:__tests__|__fixtures__|__mocks__|test-utils|test-helpers)\/)/;
+const DELETED_LOOKUP_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * DEL-ORPHAN-1: prove absence against the current tracked AND untracked tree, never graphCache.
+ * Git failures and unreadable sources keep broad scope. Ambiguous matching records conservatively name
+ * every candidate in that call. The caller owns Git execution bounds; oversized lookup inputs also refuse.
+ */
+function deletedPathLookup({ candidates, deletedFiles, runGit, readRepoFile }) {
+  let stage = 'source reader';
+  const boundedText = (text) => {
+    if (typeof text !== 'string' || Buffer.byteLength(text) > DELETED_LOOKUP_MAX_BYTES)
+      throw new Error('missing, malformed or oversized lookup text');
+    return text;
+  };
+  const importers = new Map();
+  const namedBy = new Map();
+  const add = (map, path, file) => {
+    if (!map.has(path)) map.set(path, new Set());
+    map.get(path).add(file);
+  };
+  const needle = p => p.replace(DELETED_LOOKUP_SOURCE_EXT, '');
+  const globEscape = s => s.replace(/[*?[\]\\]/g, '\\$&');
+  const grep = (entries, root = '') => {
+    stage = root ? `naming grep under ${root}` : 'repo naming grep';
+    const needles = [...new Set(entries.map(([, n]) => n))];
+    const args = ['grep', '--no-color', '--no-column', '--untracked', '--no-textconv', '-z', '-n', '-F',
+      ...needles.flatMap(n => ['-e', n]), '--',
+      ...DELETED_LOOKUP_EXTS.map(e => `:(glob)${globEscape(root)}**/*.${e}`),
+      ':(exclude,glob)**/node_modules/**'];
+    if (Buffer.byteLength(args.join('\0')) > 32_000) throw new Error('oversized lookup argv');
+    let output;
+    try { output = runGit(args); }
+    catch (error) {
+      // execFileSync throws on grep's ordinary no-match exit. No other failure proves absence.
+      if (error?.status === 1 && !error.signal && !error.code
+          && (typeof error.stdout === 'string' || Buffer.isBuffer(error.stdout)) && error.stdout.length === 0) return;
+      throw error;
+    }
+    boundedText(output);
+    // -z -n: filename NUL line-number NUL matching-line LF. Never use -o: needles may overlap.
+    for (const raw of output.split('\n').filter(Boolean)) {
+      const record = /^([^\0]+)\0([1-9][0-9]*)\0([^\0]*)$/.exec(raw);
+      for (const [path, n] of entries) {
+        if (!record || record[3].includes(n)) add(namedBy, path, record ? record[1] : raw);
+      }
+    }
+  };
+  try {
+    if (typeof readRepoFile !== 'function') throw new Error('reader unavailable');
+    stage = 'post-change ls-files';
+    const listed = boundedText(runGit(['ls-files', '--cached', '--others', '--exclude-standard']));
+    const deleted = new Set(deletedFiles);
+    const files = [...new Set(gitPathLines(listed))].filter(f => !deleted.has(f) && isGraphSourceFile(f));
+    const pathsByBase = new Map();
+    for (const p of candidates) for (const base of specifierBasesResolvingTo(p)) add(pathsByBase, base, p);
+    for (const file of files) {
+      stage = `source read ${file}`;
+      const text = boundedText(readRepoFile(file));
+      const bases = new Set([...relativeSpecifierBases(file, text),
+        ...relativeSpecifierBases(file, text.replace(/\/\*[\s\S]*?\*\//g, ' '))]);
+      for (const base of bases) for (const path of pathsByBase.get(base) ?? []) add(importers, path, file);
+    }
+    grep(candidates.map(p => [p, needle(p)]));
+    const roots = new Map();
+    for (const p of candidates) {
+      const root = DELETED_LOOKUP_SHARED_ROOT.exec(p)?.[1];
+      if (!root) continue;
+      if (!roots.has(root)) roots.set(root, []);
+      roots.get(root).push([p, needle(p.slice(root.length))]);
+    }
+    for (const [root, entries] of roots) grep(entries, root);
+    const sorted = map => Object.fromEntries([...map].sort(([a], [b]) => a.localeCompare(b))
+      .map(([p, files]) => [p, [...files].sort()]));
+    return { status: 'ok', importers: sorted(importers), namedBy: sorted(namedBy) };
+  } catch {
+    return { status: 'error', reason: `DEL-ORPHAN-1: ${stage} incomplete — keep broad scope; restore readable evidence or supply an explicit affected-test --gate; use CI for exhaustive verification.` };
   }
 }
 

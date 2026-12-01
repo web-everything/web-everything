@@ -129,9 +129,9 @@ describe('shadow never changes the decision (checklist 7)', () => {
 
 describe('related-test-selection pinned baseline after explicit-list cap', () => {
   it('file bytes equal the explicit-list cap baseline', () => {
-    // sha256 after the designed explicit-list cap change (pinned: no live git access in tests).
+    // sha256 after the designed explicit-list cap change (pinned: no live git access in tests). Updated for DEL-ORPHAN-1 comment-only qualifier.
     const here = readFileSync('scripts/lib/related-test-selection.mjs', 'utf8');
-    expect(createHash('sha256').update(here).digest('hex')).toBe('d85852ccf305d361d2bc93b6f8367c098875cbc7025c1a21384de15894ab5412');
+    expect(createHash('sha256').update(here).digest('hex')).toBe('5b7000de89b40ba8463deacbb0d516434878155157419a7709bd30ff46371af2');
   });
   it('resolvedImportsOf snapshot: unchanged behaviour on main regex', () => {
     const files = new Set(['a/x.mjs', 'a/y.mjs', 'a/z.mjs']);

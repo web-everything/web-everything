@@ -6129,7 +6129,9 @@ never be pointed, by a caller's own explicit `--gate=`/dispatch configuration, a
 `test-shard` jobs (`.github/workflows/ci.yml`, 4 shards) remain the sole full-suite AUTHORITY** a landing PR
 depends on — `we:scripts/lib/verify-lane-gate.mjs`'s own header already states this distinction (a local
 false-green costs, at worst, a wasted round-trip that bounces at the real CI gate; it can never merge a
-regression, since `pr-land`/the drain independently require CI's own green `test` check).
+regression, since `pr-land`/the drain independently require CI's own green `test` check) — except a regression
+reachable only from a test that CI quarantines at that moment (quarantine mode not `stop`, test not changed by
+the PR); the next main-push CI run, which applies no quarantine excludes, catches it.
 
 **This rule governs deliberate caller configuration — it does NOT reach into, or narrow, the selection engine's
 own sound automatic fallback to full.** `we:scripts/readiness/test-selection.mjs#decideLocalSelection` already,
@@ -6141,6 +6143,22 @@ declining to guess, not an instance of this rule being violated** — this rulin
 initially conflate the two (see the amendment folded into #4294 below), and states the correction: the rule
 targets a CALLER choosing the full suite as a matter of course (a hardcoded `--gate=` override, a brief that
 always names the full command), never the engine's own documented, safety-motivated automatic fallback.
+
+**Amendment 2026-12-01 (DEL-ORPHAN-1):** a deleted path that the local selector would treat as a full-suite trigger (a deleted source file, or a deleted non-test file under a shared test directory) stops being one only when all of these hold — the lookup of the post-change working tree (tracked and untracked) completed without error; no graph source file in that tree has a relative import specifier that resolves to the path; no source or JSON file in that tree contains the path's naming needle; for a path under a shared test directory, no source or JSON file under that directory's outermost shared root contains the path's root-relative needle; and the path is not a config or dependency trigger — while a deleted shared-directory path that fails any of these keeps the full suite even where the shared-helper shrink would otherwise apply.
+DEL-ORPHAN-1 accepts this residual for deleted paths the lookup cannot see (a computed path, or an alias without the repo path).
+
+- **Needle:** the repo-relative deleted path with a trailing `.mjs`, `.cjs`, `.js`, `.jsx`, `.ts`, `.tsx`,
+  `.mts` or `.cts` removed; other extensions stay. Naming uses fixed strings, never basenames.
+- **Pathspecs:** nine separate `:(glob)**/*.<ext>` entries for those eight source extensions plus `json`,
+  and `:(exclude,glob)**/node_modules/**`. Read tracked and untracked files with text conversion disabled.
+- **Shared root:** the prefix through the first `__tests__`, `__fixtures__`, `__mocks__`, `test-utils` or
+  `test-helpers` segment. Also search that root for the root-relative needle, applying the same extension rule;
+  escape glob metacharacters only in the literal root after `:(glob)`, keeping the `**/*.<ext>` tail intact.
+- **Incomplete evidence:** a missing reader, unreadable source, failed lookup or ambiguous grep output never
+  establishes an orphan. Keep the full fallback on a known-idle host; otherwise hold for an explicit affected-test
+  gate or CI. Malformed matching records conservatively name every candidate in that grep call.
+  Lookup text is bounded to 8 MiB per listing, source or grep result, and grep argv to 32,000 bytes;
+  exceeding either bound keeps that same fallback.
 
 **The full local run stays available as an explicit, deliberate override** — `we:scripts/verify-lane.mjs
 --gate="npm run test:unit && npm run check:standards"` — for a caller with a specific reason to distrust the

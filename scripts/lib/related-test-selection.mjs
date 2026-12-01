@@ -19,7 +19,9 @@
  * part of the test, not a separate hop).
  *
  * SAFETY. This only shapes the LOCAL, pre-CI gate. CI's required `test` job still runs the full suite on every PR,
- * so a dropped far-away test can cost a CI round-trip, never a merged regression. `maxTests: 0` turns it off. Pure:
+ * so a dropped far-away test can cost a CI round-trip, never a merged regression — except a regression reachable
+ * only from a test that CI quarantines at that moment (quarantine mode not `stop`, test not changed by the PR);
+ * the next main-push CI run, which applies no quarantine excludes, catches it. `maxTests: 0` turns it off. Pure:
  * the caller injects the file list and a reader.
  */
 
