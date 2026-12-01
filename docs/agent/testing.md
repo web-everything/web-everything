@@ -1088,8 +1088,10 @@ Process liveness helpers shared by drain evidence and review jobs live in the de
 
 Daemon rebuild dispatch dry-runs force `WE_WORKER_WRAPPER=off` so injected spawners capture both fix and
 review prompts. Missing or blank captures fail; synthetic review PRs inject an allowed CI gate so the brief
-check cannot silently skip dispatch. Inside `defaultClaudeProvider`, a `fix` or `ci-heal` launch on either
-the wrapped or the `claude --bg` branch is admitted only when a sentinel PR or slug (`9xxxxx`) has
+check cannot silently skip dispatch. `routeDispatchProvider` checks repair admission before choosing
+Claude, probation, mechanical or policy fallback adapters. Direct `defaultClaudeProvider` callers
+retain the same check on both the wrapped and the `claude --bg` branches. Admission requires a sentinel
+PR or slug (`9xxxxx`) to have
 `allowSentinel` true (an explicit io value wins; otherwise the request's effective env, then the tool setting,
 then the platform preference, then false) and a real-range ci-heal has github.com confirm that exact PR is
 open, except a PR-less `main-red` heal; test environment variables never authorize a launch. Tests inject
@@ -1101,6 +1103,10 @@ validation; only a sentinel PR or a slug-only smoke with no PR supplied skips th
 with an injected launcher, for every default-on role. The dispatch-lane fix path is not covered by the
 open-PR read; it relies on its lane-ref lookup. The overlay smoke's worker is named
 `overlay-smoke-<kind>-999998`, outside every repair reader's grammar.
+
+When changing dispatch admission, search `scripts/conveyor/soak/breaks` for the affected providers
+and replay every matching break. PR-backed CI-heal soak fixtures must inject `readLivePr`;
+`dispatch-soak-pr-inventory.test.mjs` checks those fixture call sites in the normal unit gate.
 
 ## Wrapped worker verification waits
 

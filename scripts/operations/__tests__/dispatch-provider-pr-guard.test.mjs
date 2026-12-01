@@ -60,6 +60,31 @@ function launched(f) {
 }
 
 describe.each([false, true])('provider guard wrapped=%s', wrapped => {
+  it.each([null, undefined])('opted-in slug-only ci-heal launches without a PR read (%s)', pr => {
+    const f = setup(wrapped, { pr, sessionSlug: 'ci-heal-999998' }, { allowSentinel: true });
+    launched(f);
+    expect(f.seams.readLivePr).not.toHaveBeenCalled();
+    expect(githubRun).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['default environment', undefined, '1', {}, {}, true],
+    ['explicit empty environment', {}, '1', {}, {}, false],
+    ['environment over settings', { WE_SMOKE_ALLOW_REAL_WORKER: 'false' }, '1', { allowSentinel: true }, { allowSentinel: true }, false],
+    ['environment authorization', { WE_SMOKE_ALLOW_REAL_WORKER: 'true' }, '0', { allowSentinel: false }, { allowSentinel: false }, true],
+    ['tool over platform', {}, '0', { allowSentinel: false }, { allowSentinel: true }, false],
+    ['tool authorization', {}, '0', { allowSentinel: true }, { allowSentinel: false }, true],
+    ['platform authorization', {}, '0', {}, { allowSentinel: true }, true],
+    ['false fallback', {}, '0', {}, {}, false],
+  ])('sentinel authorization respects default environment and settings precedence: %s',
+    (_name, spawnEnv, ambient, tool, platform, allowed) => {
+      vi.stubEnv('WE_SMOKE_ALLOW_REAL_WORKER', ambient);
+      const resolveSmoke = vi.fn(options => resolveSmokeRealWorker({ ...options, tool, platform, log: false }));
+      const f = setup(wrapped, { pr: 999998, spawnEnv }, { resolveSmoke });
+      if (spawnEnv === undefined) delete f.request.spawnEnv;
+      if (allowed) launched(f); else refused(f, 'smoke-sentinel');
+      expect(resolveSmoke).toHaveBeenCalledWith({ env: spawnEnv ?? process.env });
+      expect(f.seams.readLivePr).not.toHaveBeenCalled();
+    });
   it.each([
     ['sentinel PR', { pr: 999998, sessionSlug: 'ci-heal-999998' }, {}],
     ['slug-only fix', { launchKind: 'fix', pr: undefined, sessionSlug: 'fix-900002' }, {}],
@@ -185,6 +210,75 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
       expect(f.seams.spawnAgent).not.toHaveBeenCalled();
       expect(f.seams.launchWrapped).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('provider-neutral repair admission', () => {
+  const routes = ['claude', 'probation', 'mechanical', 'codex fallback'];
+  function routeFixture(route) {
+    const agent = vi.fn(() => 'agent'), probation = vi.fn(() => 'probation'), mechanical = vi.fn(() => 'mechanical');
+    const readLivePr = vi.fn(() => ({ open: false, refusal: 'pr-not-open' }));
+    const request = { launchKind: 'ci-heal', repo: 'we', pr, spawnEnv: {}, reportModel: vi.fn() };
+    const options = { agent, probation, readLivePr, scriptExists: () => true,
+      registry: { 'ci-heal': { provider: mechanical, runScript: 'fixture.mjs' } } };
+    if (route === 'probation') {
+      request.probationWorker = { id: 'codex', provider: 'codex', taskType: 'ci-heal' };
+      options.probationLaunch = 'on';
+    }
+    if (route === 'mechanical') options.modes = { 'ci-heal': 'mechanical' };
+    if (route === 'codex fallback') {
+      request.policyRoute = { provider: 'codex', model: 'gpt-5', effort: 'high', fallback: [{ provider: 'claude' }] };
+      options.providerAvailable = provider => provider === 'claude';
+      options.resolveCodexRoute = () => ({ model: 'gpt-5', effort: 'high', retry: [] });
+    }
+    return { agent, probation, mechanical, readLivePr, request, options };
+  }
+  it.each(routes)('refuses a closed-PR ci-heal before the %s route', route => {
+    const { request, options, readLivePr, agent, probation, mechanical } = routeFixture(route);
+    expect(() => io.routeDispatchProvider(request, options)).toThrow(expect.objectContaining({
+      code: 'WORKER_LAUNCH_REFUSED', refusal: 'pr-not-open', notApplied: true,
+    }));
+    expect(readLivePr).toHaveBeenCalledWith({ repo, pr });
+    expect(agent).not.toHaveBeenCalled();
+    expect(probation).not.toHaveBeenCalled();
+    expect(mechanical).not.toHaveBeenCalled();
+    expect(request.reportModel).not.toHaveBeenCalled();
+  });
+  it.each(routes.flatMap(route => [
+    [route, 999998, 'smoke-sentinel'], [route, 'invalid', 'pr-malformed'], [route, pr, 'pr-unreadable'],
+  ]))('%s refuses repair PR %s with %s', (route, pr, refusal) => {
+    const f = routeFixture(route);
+    f.request.pr = pr;
+    f.options.allowSentinel = false;
+    f.readLivePr.mockImplementation(() => { throw new Error('unavailable evidence'); });
+    expect(() => io.routeDispatchProvider(f.request, f.options)).toThrow(expect.objectContaining({
+      code: 'WORKER_LAUNCH_REFUSED', refusal, notApplied: true,
+    }));
+    expect(f.agent).not.toHaveBeenCalled();
+    expect(f.probation).not.toHaveBeenCalled();
+    expect(f.mechanical).not.toHaveBeenCalled();
+  });
+  it.each(routes)('an open PR reaches the intended %s adapter', route => {
+    const f = routeFixture(route);
+    f.readLivePr.mockReturnValue({ open: true });
+    expect(io.routeDispatchProvider(f.request, f.options)).toBe(route === 'codex fallback' || route === 'claude' ? 'agent' : route);
+    expect(f.agent.mock.calls.length + f.probation.mock.calls.length + f.mechanical.mock.calls.length).toBe(1);
+  });
+  it.each(['probation', 'mechanical'])('the default sink refuses a closed PR on its %s route and releases the lane', async route => {
+    const f = routeFixture(route), releaseLane = vi.fn();
+    const sinks = io.createDispatchSinks({
+      root: join(scratch, 'probe-root'), ...f.options, releaseLane,
+      mintSessionId: () => 'fixture', sessionCwdFor: () => join(scratch, 'session'), ensureSessionCwd: p => p,
+      reserveLane: () => ({ reserved: true, lane: 2, session: 'fixture' }),
+      resolveSettingsEnv: () => null, resolveLaneGrant: () => ({}), grantLanePermission: () => {},
+      resolveWorktreeIsolation: () => ({}), ensureWorktreeIsolation: () => {},
+    });
+    await expect(sinks[DISPATCH_EFFECT](f.request)).rejects.toMatchObject({
+      code: 'WORKER_LAUNCH_REFUSED', refusal: 'pr-not-open', notApplied: true,
+    });
+    expect(releaseLane).toHaveBeenCalledTimes(1);
+    expect(f.probation).not.toHaveBeenCalled();
+    expect(f.mechanical).not.toHaveBeenCalled();
   });
 });
 

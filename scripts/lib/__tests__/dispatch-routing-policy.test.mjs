@@ -386,12 +386,14 @@ it.each(['fix', 'ci-heal'])('%s retries Astra high before Claude only on definit
   const seen = [];
   const wrapper = request => { seen.push(request.policyRoute.model); throw Object.assign(new Error('not started'), { notApplied: true }); };
   const agent = request => { seen.push(request.table.model); return 'session'; };
-  expect(routeDispatchProvider({ launchKind: kind, policyRoute: route }, {
+  expect(routeDispatchProvider({ launchKind: kind, policyRoute: route, pr: 42, repo: 'we' }, {
+    readLivePr: () => ({ open: true }),
     registry: { [kind]: { runScript: 'wrapper.mjs', provider: wrapper } }, scriptExists: () => true, agent,
   })).toBe('session');
   expect(seen).toEqual(['gpt-6.1-sol', 'gpt-6-astra', 'claude-sonnet-5-5']);
   seen.length = 0;
-  expect(() => routeDispatchProvider({ launchKind: kind, policyRoute: route }, {
+  expect(() => routeDispatchProvider({ launchKind: kind, policyRoute: route, pr: 42, repo: 'we' }, {
+    readLivePr: () => ({ open: true }),
     registry: { [kind]: { runScript: 'wrapper.mjs', provider: () => { throw new Error('indeterminate'); } } }, scriptExists: () => true, agent,
   })).toThrow('indeterminate');
   expect(seen).toEqual([]);

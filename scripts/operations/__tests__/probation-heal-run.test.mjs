@@ -124,17 +124,17 @@ describe('routeDispatchProvider — the probation branch', () => {
   it('on + a worker → the probation provider, not claude', () => {
     const agent = vi.fn(() => 'claude-handle');
     const probation = vi.fn(() => 'pid:1');
-    expect(routeDispatchProvider(req, { agent, probation, probationLaunch: 'on', scriptExists: () => true })).toBe('pid:1');
+    expect(routeDispatchProvider(req, { agent, probation, readLivePr: () => ({ open: true }), probationLaunch: 'on', scriptExists: () => true })).toBe('pid:1');
     expect(agent).not.toHaveBeenCalled();
   });
   it('off (the direct-call default) → claude, exactly as before', () => {
     const agent = vi.fn(() => 'claude-handle');
     const probation = vi.fn();
-    expect(routeDispatchProvider(req, { agent, probation })).toBe('claude-handle');
+    expect(routeDispatchProvider(req, { agent, probation, readLivePr: () => ({ open: true }) })).toBe('claude-handle');
     expect(probation).not.toHaveBeenCalled();
   });
   it('a missing run script is refused before any process', () => {
-    expect(() => routeDispatchProvider(req, { agent: vi.fn(), probation: vi.fn(), probationLaunch: 'on', scriptExists: () => false })).toThrow(/not in this checkout/);
+    expect(() => routeDispatchProvider(req, { agent: vi.fn(), probation: vi.fn(), readLivePr: () => ({ open: true }), probationLaunch: 'on', scriptExists: () => false })).toThrow(/not in this checkout/);
   });
 });
 

@@ -60,6 +60,7 @@ describe('real wrapped Claude routing at dispatch boundaries', () => {
     expect(checkClaudeLaunchRoute(claudeLaunchRouteFor({ policyRoute })).ok).toBe(false);
     const launch = vi.fn(() => ({ wrapperPid: 8 }));
     expect(routeDispatchProvider({ ...request, policyRoute }, {
+      readLivePr: () => ({ open: true }),
       agent: providerWith(realWrapper(launch)), modes: { 'ci-heal': 'agent' },
       registry: {}, providerAvailable: provider => provider === 'claude',
     })).toBe('pid:8');

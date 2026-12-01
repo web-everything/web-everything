@@ -37,7 +37,7 @@ export default {
   run: isolated(async () => {
     const root = process.env.SOAK_TREE_ROOT || fileURLToPath(new URL('../../../../', import.meta.url));
     const load = path => import(pathToFileURL(join(root, path)).href);
-    const { defaultClaudeProvider, createDispatchSinks } = await load('scripts/operations/dispatch-lane-io.mjs');
+    const { defaultClaudeProvider, createDispatchSinks, routeDispatchProvider } = await load('scripts/operations/dispatch-lane-io.mjs');
     const { launchWrappedClaudeWorker } = await load('scripts/operations/worker-wrapper-launch.mjs');
     const { dispatchFix } = await load('scripts/conveyor/reconcile-fix-dispatch.mjs');
     const { DISPATCH_EFFECT } = await load('scripts/operations/dispatch-lane.mjs');
@@ -54,7 +54,7 @@ export default {
     for (const shape of [{}, { extraArgs: ['--model', 'opus'], modelReason: 'operator pin' }]) {
       const count = specs.length;
       try {
-        const handle = defaultClaudeProvider({ ...request, ...shape }, { wrapKind: () => true, launchWrapped: wrap });
+        const handle = defaultClaudeProvider({ ...request, ...shape }, { readLivePr: () => ({ open: true }), wrapKind: () => true, launchWrapped: wrap });
         if (handle !== 'pid:42' || specs.length !== count + 1 || specs.at(-1).route.provider !== 'claude') {
           violations.push('sibling CI heal did not launch exactly one Claude worker with route evidence');
         }
@@ -86,6 +86,7 @@ export default {
       sessionCwdFor: () => '/unused', ensureSessionCwd: p => p, resolveSettingsEnv: () => null,
       resolveLaneGrant: () => ({}), grantLanePermission: () => {}, ensureWorktreeIsolation: () => {},
       provider: r => defaultClaudeProvider({ ...r, advisorFor: request.advisorFor }, {
+        readLivePr: () => ({ open: true }),
         wrapKind: () => true, launchWrapped: wrap,
       }),
     });
@@ -99,6 +100,34 @@ export default {
       if (!e.notApplied || released !== 1) violations.push('guard refusal did not release the lane as proven not started');
     }
     if (specs.length !== count) violations.push('refused route started a process');
+    // PR #7747: repair admission must precede every provider route, not just Claude.
+    for (const route of ['claude', 'probation', 'mechanical', 'codex-fallback']) {
+      for (const pr of [42, 999998]) {
+        let launches = 0;
+        const launch = () => { launches++; return 'pid:42'; };
+        const options = { agent: launch, probation: launch, probationLaunch: 'on',
+          allowSentinel: false, readLivePr: () => ({ open: false, refusal: 'pr-not-open' }),
+          scriptExists: () => true, registry: { 'ci-heal': { provider: launch, runScript: 'fixture.mjs' } },
+        };
+        const repair = { launchKind: 'ci-heal', pr, repo: 'we', spawnEnv: {} };
+        if (route === 'probation') repair.probationWorker = { id: 'codex', provider: 'codex', taskType: 'ci-heal' };
+        if (route === 'mechanical') options.modes = { 'ci-heal': 'mechanical' };
+        if (route === 'codex-fallback') {
+          repair.policyRoute = { provider: 'codex', model: 'gpt-6-astra', fallback: [{ provider: 'claude' }] };
+          options.providerAvailable = provider => provider === 'claude';
+          options.resolveCodexRoute = () => ({ model: 'gpt-6-astra', retry: [] });
+        }
+        try {
+          routeDispatchProvider(repair, options);
+          violations.push(`${route}: refused repair PR ${pr} was admitted`);
+        } catch (e) {
+          if (e.code !== 'WORKER_LAUNCH_REFUSED' || e.refusal !== (pr === 42 ? 'pr-not-open' : 'smoke-sentinel')) {
+            violations.push(`${route}: repair PR ${pr} had an unexpected refusal`);
+          }
+        }
+        if (launches) violations.push(`${route}: refused repair PR ${pr} started a process`);
+      }
+    }
     return { violations };
   }),
   judge: report => report.violations,

@@ -1531,8 +1531,10 @@ export function createDispatchSinks({
   // agy-launcher-probation — `on`/`off`, read ONCE here like `modes` (see `probationLaunchFromEnv`).
   probationLaunch = probationLaunchFromEnv(),
   providerAvailable = dispatchProviderAvailable,
+  readLivePr = (query) => readLivePrState(query),
   provider = (request) => routeDispatchProvider(request, {
-    modes, registry, scriptExists, providerAvailable, agent: (r) => defaultClaudeProvider(r, { spawnAgent }), probationLaunch,
+    modes, registry, scriptExists, providerAvailable, readLivePr,
+    agent: (r) => defaultClaudeProvider(r, { spawnAgent, readLivePr }), probationLaunch,
   }),
   mintSessionId = () => randomUUID(),
   now = () => new Date(),
@@ -1836,12 +1838,17 @@ export function routeDispatchProvider(request, {
   probation = probationWorkerDetachedProvider,
   providerAvailable = () => true,
   resolveCodexRoute = resolveCodexTaskRoute,
+  allowSentinel,
+  resolveSmoke = resolveSmokeRealWorker,
+  readLivePr = (query) => readLivePrState(query),
 } = {}) {
   const kind = String(request?.launchKind || 'build');
   const grouped = Boolean(request?.groupMembers?.length);
   if (grouped && !['build', 'prepare-item'].includes(kind)) {
     throw notApplied(`dispatch-lane: grouped requests are unsupported for ${kind}`);
   }
+  // Admission precedes route selection, executor reporting and every launch adapter.
+  assertRepairPrAdmission(request, { allowSentinel, resolveSmoke, readLivePr });
   const launchAgent = r => {
     if (grouped) throw notApplied('dispatch-lane: grouped requests require a group-capable worker provider');
     return agent(r);
@@ -1901,6 +1908,7 @@ export function routeDispatchProvider(request, {
       return routeDispatchProvider({ ...request, policyRoute: { ...remaining[0], fallback: remaining.slice(1), ...(vetoes.length ? { vetoes } : {}) },
         probationWorker: workerFor(remaining[0]) }, {
         modes, registry, agent, scriptExists, probationLaunch, probation, providerAvailable,
+        allowSentinel, resolveSmoke, readLivePr,
         // The resolved retry array is already expanded; never restart the primary on recursion.
         resolveCodexRoute: () => ({ ...remaining[0], retry: remaining.slice(1).filter(r => r.provider === 'codex') }),
       });
@@ -1971,36 +1979,13 @@ export function readLivePrState({ repo, pr }, {
   }
 }
 
-/**
- * THE DEFAULT provider port implementation (#3579) — Claude's own. Translates the port's CLI-independent
- * request into {@link buildAgentArgv}'s payload shape, hands the resulting argv to `spawnAgent`, and answers
- * with THE ID THE CLI ITSELF PRINTED (#3331) rather than the pre-minted `sessionId` the CLI discards.
- *
- * THE FALLBACK IS `request.sessionId`, DELIBERATELY, and it is exactly the pre-#3331 behaviour: when stdout
- * cannot be parsed (a CLI whose banner changes shape, a `spawnAgent` that returns nothing) there is no better
- * handle to be had, and the sink must still record SOMETHING `in-flight` — recording `null` instead would push
- * every such dispatch into the executor's `unknown` bucket, which only a person can close out. So an
- * unparseable spawn degrades to the old, unmatchable handle; it never gets worse than before.
- *
- * @param {{sessionId:string, cwd:string, prompt:string, sessionSlug?:string, num?:string, extraArgs?:string[], systemPromptFile?:string|null, settingsEnv?:Record<string,string>|null}} request
- * @param {{spawnAgent?: Function}} [io]
- * @returns {string}
- */
-export function defaultClaudeProvider(request, {
-  spawnAgent = (argv, opts) => defaultSpawnAgent(argv, opts),
-  // 117 S3b (D7 FINAL) — a fix / ci-heal launched here runs to completion through the detached worker wrapper instead
-  // of `claude --bg` (same argv, `-p` + `--json-schema`, a v2 completion record). `false` keeps the old spawn exactly.
-  wrapKind = (kind) => WRAPPABLE_LAUNCH_KINDS.includes(kind) && workerWrapperEnabledFor(kind),
-  launchWrapped = launchWrappedClaudeWorker,
-  resolveRoute = resolveOperationRoute,
+/** Shared admission for the provider router and direct Claude callers; returns effective smoke opt-in. */
+function assertRepairPrAdmission(request, {
   allowSentinel,
   resolveSmoke = resolveSmokeRealWorker,
   readLivePr = (query) => readLivePrState(query),
 } = {}) {
   const env = request.spawnEnv ?? process.env;
-  if (request?.groupMembers?.length) {
-    throw notApplied('dispatch-lane: grouped requests require a group-capable worker provider');
-  }
   const kind = String(request.launchKind || 'build');
   if (kind === 'fix' || kind === 'ci-heal') {
     if (typeof allowSentinel !== 'boolean') allowSentinel = resolveSmoke({ env }).allowSentinel;
@@ -2010,7 +1995,7 @@ export function defaultClaudeProvider(request, {
     const slugPr = String(request.sessionSlug ?? '').match(/-(9\d{5})$/)?.[1];
     const sentinelPr = isSmokeSentinelPr(request.pr) ? request.pr : slugPr;
     if (sentinelPr != null) {
-      if (allowSentinel !== true) refuse('smoke-sentinel', `operations: refusing to launch a real claude worker for smoke sentinel PR #${sentinelPr} (set smokeRealWorker.allowSentinel or WE_SMOKE_ALLOW_REAL_WORKER=1 to allow)`);
+      if (allowSentinel !== true) refuse('smoke-sentinel', `operations: refusing to launch a real worker for smoke sentinel PR #${sentinelPr} (set smokeRealWorker.allowSentinel or WE_SMOKE_ALLOW_REAL_WORKER=1 to allow)`);
     }
     // A smoke slug requires opt-in, but cannot exempt a supplied real or malformed PR.
     const deliberateSmoke = isSmokeSentinelPr(request.pr) || (request.pr == null && slugPr != null);
@@ -2030,6 +2015,40 @@ export function defaultClaudeProvider(request, {
       }
     }
   }
+  return allowSentinel;
+}
+
+/**
+ * THE DEFAULT provider port implementation (#3579) — Claude's own. Translates the port's CLI-independent
+ * request into {@link buildAgentArgv}'s payload shape, hands the resulting argv to `spawnAgent`, and answers
+ * with THE ID THE CLI ITSELF PRINTED (#3331) rather than the pre-minted `sessionId` the CLI discards.
+ *
+ * THE FALLBACK IS `request.sessionId`, DELIBERATELY, and it is exactly the pre-#3331 behaviour: when stdout
+ * cannot be parsed (a CLI whose banner changes shape, a `spawnAgent` that returns nothing) there is no better
+ * handle to be had, and the sink must still record SOMETHING `in-flight` — recording `null` instead would push
+ * every such dispatch into the executor's `unknown` bucket, which only a person can close out. So an
+ * unparseable spawn degrades to the old, unmatchable handle; it never gets worse than before.
+ *
+ * @param {{sessionId:string, cwd:string, prompt:string, sessionSlug?:string, num?:string, extraArgs?:string[], systemPromptFile?:string|null, settingsEnv?:Record<string,string>|null}} request
+ * @param {{spawnAgent?: Function}} [io]
+ * @returns {string}
+ */
+export function defaultClaudeProvider(request, {
+  spawnAgent = (argv, opts) => defaultSpawnAgent(argv, opts),
+  // Both the wrapped and claude --bg branches retain admission for direct callers.
+  wrapKind = (kind) => WRAPPABLE_LAUNCH_KINDS.includes(kind) && workerWrapperEnabledFor(kind),
+  launchWrapped = launchWrappedClaudeWorker,
+  resolveRoute = resolveOperationRoute,
+  allowSentinel,
+  resolveSmoke = resolveSmokeRealWorker,
+  readLivePr = (query) => readLivePrState(query),
+} = {}) {
+  const env = request.spawnEnv ?? process.env;
+  if (request?.groupMembers?.length) {
+    throw notApplied('dispatch-lane: grouped requests require a group-capable worker provider');
+  }
+  const kind = String(request.launchKind || 'build');
+  allowSentinel = assertRepairPrAdmission(request, { allowSentinel, resolveSmoke, readLivePr });
   // #x2psfwz — a PR_KIND session name (`review-`/`fix-`/`ci-heal-`/`inspect-<PR>`) carries NO attempt suffix
   // (session-slug.mjs's `mintSessionSlug` forbids one for these kinds), so a round-2 dispatch for the SAME PR
   // reuses the EXACT name round 1 used. Round 1's own agent brief wrote a completion record under that name
