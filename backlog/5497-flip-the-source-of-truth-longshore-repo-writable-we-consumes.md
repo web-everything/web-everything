@@ -3,7 +3,10 @@ bornAs: x2cpivn
 kind: story
 size: 5
 parent: "5488"
-status: open
+status: parked
+parkedReason: maturityGated
+maturityTrigger: "adoptionSignal: blueprint stage S7 exit, drain flipped to the kernel (held: no card yet for this precondition)"
+dateParked: "2026-12-01"
 blockedBy: ["5496", "5490"]
 scope: ["we:package.json", "we:package-lock.json", "we:packages/longshore/**", "we:.github/workflows/ci.yml"]
 dateOpened: "2026-10-08"
