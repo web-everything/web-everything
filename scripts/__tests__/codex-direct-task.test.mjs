@@ -24,6 +24,7 @@ import {
   PID_START_TIMEOUT_MS, JOB_RECORD_INIT_DEADLINE_MS,
   CODEX_CLI,
   DEFAULT_TIMEOUT_MS,
+  GATE_ADMISSION_WAIT_MS,
   DEFAULT_INSTALL_TIMEOUT_MS,
   DEFAULT_CLONE_TIMEOUT_MS,
   GIT_STEP_TIMEOUT_MS,
@@ -53,6 +54,8 @@ import {
   runCodexDirectExec,
   codexDirectTask,
 } from '../codex-direct-task.mjs';
+
+const GATE_CAPABILITIES = "flags.local === true; flags['wait-ms']";
 
 const CODEX_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../codex-direct-task.mjs');
 
@@ -866,7 +869,7 @@ describe('runGate — none/standards/full, never commits', () => {
   it.each(['standards', 'related', 'full'])('awaits async %s gate success and failure', async mode => {
     const execFn = vi.fn(() => { throw new Error('synchronous gate must not run'); });
     const asyncExecFn = vi.fn(async () => 'gate output');
-    const options = { dir: '/d', mode, execFn, asyncExecFn, existsFn: () => true };
+    const options = { dir: '/d', mode, execFn, asyncExecFn, env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES };
     expect(await runGate(options)).toMatchObject({ pass: true, steps: [{ output: 'gate output' }] });
     asyncExecFn.mockRejectedValueOnce(Object.assign(new Error('failed'), { stdout: 'gate failed', stderr: '' }));
     expect(await runGate(options)).toMatchObject({ pass: false, steps: [{ output: 'gate failed' }] });
@@ -926,8 +929,8 @@ describe('runGate — none/standards/full, never commits', () => {
 
   it('standards gate goes through heavy-admission when the wrapper exists, direct when absent', () => {
     const execFn = vi.fn(() => 'ok');
-    const wrapped = runGate({ dir: '/d', mode: 'standards', execFn, env: {}, existsFn: () => true });
-    expect(wrapped.steps[0].cmd).toBe('node scripts/readiness/heavy-admission.mjs run -- npm run check:standards');
+    const wrapped = runGate({ dir: '/d', mode: 'standards', execFn, env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES });
+    expect(wrapped.steps[0].cmd).toBe('node scripts/readiness/heavy-admission.mjs run --local --wait-ms=600000 -- npm run check:standards');
     const direct = runGate({ dir: '/d', mode: 'standards', execFn, env: {}, existsFn: () => false });
     expect(direct.steps[0].cmd).toBe('npm run check:standards');
     const held = runGate({ dir: '/d', mode: 'standards', execFn, env: { WE_HEAVY_ADMISSION_HELD: '1' }, existsFn: () => true });
@@ -936,10 +939,10 @@ describe('runGate — none/standards/full, never commits', () => {
 
   it('wrapped gate keeps failing, and exit 124 is gate-unconfirmed, never a pass', () => {
     const fail = (status) => () => { throw Object.assign(new Error('x'), { status }); };
-    const r1 = runGate({ dir: '/d', mode: 'standards', execFn: fail(1), env: {}, existsFn: () => true });
+    const r1 = runGate({ dir: '/d', mode: 'standards', execFn: fail(1), env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES });
     expect(r1).toMatchObject({ pass: false });
     expect(r1.unavailable).toBeUndefined();
-    const r124 = runGate({ dir: '/d', mode: 'standards', execFn: fail(124), env: {}, existsFn: () => true });
+    const r124 = runGate({ dir: '/d', mode: 'standards', execFn: fail(124), env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES });
     expect(r124).toMatchObject({ pass: false, unavailable: 'gate-unconfirmed' });
   });
 
@@ -972,6 +975,261 @@ describe('runGate — none/standards/full, never commits', () => {
   });
 });
 
+describe('run-end standards evidence', () => {
+  let dir;
+  let logFile;
+  const epoch = 1_700_000_000_000;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'we-gate-evidence-'));
+    logFile = join(dir, 'metadata', 'gate.log');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const options = () => ({ dir, mode: 'standards', env: {}, existsFn: () => true,
+    readFileFn: () => GATE_CAPABILITIES, logFile, nowFn: () => epoch });
+  const text = () => readFileSync(logFile, 'utf8');
+
+  it('gate admission wait leaves at least 15 min of the wrapper wall', () => {
+    expect(GATE_ADMISSION_WAIT_MS).toBe(600000);
+    expect(GATE_ADMISSION_WAIT_MS + 15 * 60000).toBeLessThanOrEqual(DEFAULT_TIMEOUT_MS);
+  });
+  it.each([undefined, '0', 'false'])('standards gate runs locally with held=%s and a bounded admission wait', held => {
+    const execFn = vi.fn(() => 'ok');
+    const env = { WE_HEAVY_ADMISSION_HELD: held };
+    runGate({ ...options(), env, execFn });
+    expect(execFn.mock.calls[0].slice(0, 2)).toEqual(['node',
+      ['scripts/readiness/heavy-admission.mjs', 'run', '--local', '--wait-ms=600000', '--', 'npm', 'run', 'check:standards']]);
+  });
+  it.each(['wrapped', 'held', 'direct'])('standards env strips forge dispatch on %s without mutating the caller', path => {
+    const env = { WE_FORGE_GATE_DISPATCH: '1', LANE_POOL_ROOT: dir,
+      ...(path === 'held' ? { WE_HEAVY_ADMISSION_HELD: '1' } : {}) };
+    const original = { ...env };
+    const execFn = vi.fn(() => 'ok');
+    runGate({ ...options(), env, existsFn: () => path !== 'direct', execFn });
+    expect(execFn.mock.calls[0][2].env).not.toHaveProperty('WE_FORGE_GATE_DISPATCH');
+    expect(execFn.mock.calls[0][2].env.LANE_POOL_ROOT).toBe(dir);
+    expect(env).toEqual(original);
+  });
+  it.each(['', 'flags.local === true', "flags['wait-ms']", 'ENOENT', 'EACCES', 'unreadable'])('incomplete or unreadable wrapper %s fails closed and never runs or writes', evidence => {
+    const execFn = vi.fn();
+    const readFileFn = () => {
+      if (['ENOENT', 'EACCES', 'unreadable'].includes(evidence)) throw Object.assign(new Error(evidence), evidence === 'unreadable' ? {} : { code: evidence });
+      return evidence;
+    };
+    const result = runGate({ ...options(), readFileFn, execFn });
+    expect(result).toMatchObject({ ran: false, unavailable: 'gate-unavailable', pass: false });
+    expect(result.steps[0].output).toContain(['ENOENT', 'EACCES', 'unreadable'].includes(evidence) ? evidence : 'predates run --local/--wait-ms');
+    expect(execFn).not.toHaveBeenCalled();
+    expect(() => text()).toThrow();
+  });
+  it.each(['held', 'absent', 'full', 'related'])('%s never reads wrapper capabilities', path => {
+    const readFileFn = vi.fn(() => { throw Error('must not read'); });
+    const result = runGate({ ...options(), mode: ['full', 'related'].includes(path) ? path : 'standards',
+      env: path === 'held' ? { WE_HEAVY_ADMISSION_HELD: '1' } : {}, existsFn: () => path !== 'absent', readFileFn, execFn: () => '' });
+    expect(result.pass).toBe(true);
+    expect(readFileFn).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('exit 75 is gate-deferred on async=%s, keeps the slot/host deferral evidence', asyncPath => {
+    const exec = () => { throw Object.assign(new Error('deferred'), { status: 75, stdout: '',
+      stderr: 'admission-deferred: no slot after waiting 600s (exit 75)\nheavy-command admission deferred: host overloaded\n' }); };
+    const check = result => {
+      expect(result).toMatchObject({ pass: false, unavailable: 'gate-deferred' });
+      expect(text()).toContain('exit=75 signal=null ms=0 unavailable=gate-deferred pass=false');
+      expect(text()).toContain('no slot after waiting 600s');
+    };
+    const result = runGate({ ...options(), ...(asyncPath ? { asyncExecFn: exec } : { execFn: exec }) });
+    return asyncPath ? result.then(check) : check(result);
+  });
+  it.each([0, 75, 124])('sync ETIMEDOUT wins over status %s', status => {
+    const result = runGate({ ...options(), execFn: () => { throw Object.assign(Error('timeout'), { code: 'ETIMEDOUT', status }); } });
+    expect(result).toMatchObject({ pass: false, unavailable: 'gate-timeout' });
+  });
+  it.each([0, 1, 75, 124])('keeps both streams and truthful header for exit %s', async status => {
+    const result = await runGate({ ...options(), asyncExecFn: (_bin, _args, opts) =>
+      detachedGateExecFn(process.execPath, ['-e', `process.stdout.write('out'); process.stderr.write('err'); process.exit(${status})`], opts) });
+    expect(result.pass).toBe(status === 0);
+    expect(result.steps[0].output).toBe('outerr');
+    expect(text()).toContain(`exit=${status} signal=null ms=0 unavailable=${status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : 'none'} pass=${status === 0}`);
+    expect(text()).toContain('out\n--- stderr ---\nerr');
+    expect(result.logFile).toBe(logFile);
+  });
+  it('empty stderr remains empty and diagnostic is separate; string mode preserves its legacy diagnostic', async () => {
+    await runGate({ ...options(), asyncExecFn: (_b, _a, opts) => detachedGateExecFn(process.execPath, ['-e', 'process.exit(7)'], opts) });
+    expect(text()).toContain('--- stderr ---\n\n--- diagnostic ---\ngate exited 7');
+    await expect(detachedGateExecFn(process.execPath, ['-e', 'process.exit(7)'], { cwd: dir, env: {} })).rejects.toMatchObject({ stderr: 'gate exited 7' });
+  });
+  it.each(['sleep', 'ignores SIGTERM', 'detached descendant'])('own deadline is gate-timeout for %s with bounded settlement', async variant => {
+    const pidFile = join(dir, 'descendant.pid');
+    const sleeper = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 5000,
+      prelude: variant === 'ignores SIGTERM' ? "process.on('SIGTERM',()=>{});" : '' });
+    const script = variant === 'detached descendant'
+      ? `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { detached: true, stdio: 'inherit' }); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref(); ${sleeper}`
+      : sleeper;
+    try {
+      const result = await runGate({ ...options(), nowFn: Date.now, timeoutMs: 300,
+        asyncExecFn: (_b, _a, opts) => detachedGateExecFn(process.execPath, ['-e', script], { ...opts, closeGraceMs: 200 }) });
+      expect(result).toMatchObject({ pass: false, unavailable: 'gate-timeout' });
+      const ms = Number(text().match(/ ms=(\d+)/)[1]);
+      expect(ms).toBeGreaterThanOrEqual(300); expect(ms).toBeLessThanOrEqual(1000);
+      expect(text()).toContain('signal=SIGKILL');
+    } finally {
+      try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* no live descendant */ }
+    }
+  });
+  it.each(['signal', 'maxBuffer', 'spawn error'])('%s is plain FAIL with no timeout name and an evidence header', async variant => {
+    const result = await runGate({ ...options(), asyncExecFn: (_b, _a, opts) => detachedGateExecFn(
+      variant === 'spawn error' ? join(dir, 'missing') : process.execPath,
+      ['-e', variant === 'signal' ? "process.kill(process.pid, 'SIGTERM')" : "console.log('x'.repeat(4096))"],
+      { ...opts, maxBuffer: 1024 }) });
+    expect(result.pass).toBe(false); expect(result.unavailable).toBeUndefined();
+    expect(text()).toContain('unavailable=none pass=false');
+    if (variant === 'signal') expect(text()).toContain('signal=SIGTERM');
+  });
+  it('round one truncates and later rounds append; none and unavailable cannot erase parent evidence', () => {
+    mkdirSync(dirname(logFile)); writeFileSync(logFile, 'old');
+    runGate({ ...options(), execFn: () => 'one' });
+    expect(text()).not.toContain('old');
+    runGate({ ...options(), round: 2, execFn: () => 'two' });
+    const before = text();
+    runGate({ ...options(), mode: 'none' });
+    runGate({ ...options(), readFileFn: () => '' });
+    expect(text()).toBe(before);
+    expect(text().match(/# gate round /g)).toHaveLength(2);
+    expect(text()).toContain(new Date(epoch).toISOString());
+  });
+  it.each([524288, 524289, 600000])('each stream keeps its last 524288 bytes from %s bytes', bytes => {
+    const stream = 'a'.repeat(bytes - 4) + 'tail';
+    runGate({ ...options(), execFn: () => ({ stdout: stream, stderr: stream, status: 0, signal: null }) });
+    const marker = `[truncated ${bytes - 524288} bytes]`;
+    expect(text().split('tail')).toHaveLength(3);
+    expect(text().includes('[truncated')).toBe(bytes > 524288);
+    if (bytes > 524288) expect(text().split(marker)).toHaveLength(3);
+    const [stdout, stderr] = text().split('\n--- stderr ---\n');
+    const expected = bytes > 524288 ? `${marker}\n${stream.slice(-524288)}` : stream;
+    expect(stdout.slice(stdout.indexOf('\n') + 1)).toBe(expected);
+    expect(stderr).toBe(expected + '\n');
+  });
+  it.each([false, true])('log write failure preserves pass=%s and reports logError', pass => {
+    writeFileSync(join(dir, 'file'), 'not a directory');
+    const result = runGate({ ...options(), logFile: join(dir, 'file', 'gate.log'), execFn: () => {
+      if (!pass) throw Object.assign(Error('red'), { status: 1 }); return 'green';
+    } });
+    expect(result.pass).toBe(pass); expect(result.logError).toMatch(/ENOTDIR|EEXIST/);
+    expect(result.logFile).toBeUndefined();
+  });
+});
+
+describe('foreground gate reports and cancellation', () => {
+  let dir;
+  let env;
+  let args;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'we-foreground-gate-'));
+    const wrapper = join(dir, 'scripts', 'readiness', 'heavy-admission.mjs');
+    mkdirSync(dirname(wrapper), { recursive: true });
+    writeFileSync(wrapper, GATE_CAPABILITIES);
+    const worker = join(dir, 'gate.cjs');
+    writeFileSync(worker, `
+      const fs = require('node:fs');
+      fs.writeFileSync(process.env.GATE_PID, String(process.pid));
+      const countFile = process.env.GATE_COUNT;
+      let round = 0; try { round = Number(fs.readFileSync(countFile, 'utf8')); } catch {}
+      fs.writeFileSync(countFile, String(round + 1));
+      if (process.env.GATE_SLEEP === '1') { ${keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 30000 })} }
+      else {
+        for (let i=1;i<=45;i++) console.log('line-' + i);
+        process.stderr.write('heavy-command admission deferred: host overloaded\\n');
+        process.exit(Number(process.env.GATE_CODES.split(',')[round] || '0'));
+      }
+    `);
+    // Execute the fixture wrapper itself: its real streams and exit status feed the gate report.
+    writeFileSync(wrapper, `// ${GATE_CAPABILITIES}\nimport { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\n` + readFileSync(worker, 'utf8'));
+    const preload = join(dir, 'preload.mjs');
+    writeFileSync(preload, `
+      import cp from 'node:child_process';
+      import { writeFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { EventEmitter } from 'node:events';
+      const spawn = cp.spawn;
+      cp.execFileSync = (_bin, argv) => argv.includes('--absolute-git-dir') ? process.env.GIT_METADATA : argv.includes('rev-parse') ? 'sha' : argv.includes('diff') ? 'net diff' : '';
+      ${preflightChild.toString()}
+      let reviews = 0;
+      cp.spawn = (bin, argv, options) => {
+        const probe = preflightChild(argv); if (probe) return probe;
+        if (bin === 'node' || bin === 'npm') return spawn(process.execPath, [${JSON.stringify(wrapper)}], options);
+        const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        child.stdin = { on() {}, end() { queueMicrotask(() => {
+          if (argv.includes('--ephemeral')) writeFileSync(argv[argv.indexOf('-o')+1], JSON.stringify({ findings: reviews++ === 0 ? ['repair defect'] : [] }));
+          child.stdout.emit('data', Buffer.from('{"type":"thread.started","thread_id":"fixture-thread"}\\n{"type":"turn.completed"}\\n'));
+          child.emit('close', 0);
+        }); } }; child.kill = () => {}; return child;
+      };
+      syncBuiltinESMExports();
+    `);
+    env = { HOME: dir, CODEX_HOME: join(dir, 'codex-home'), CODEX_JOBS_DIR: dir,
+      LANE_POOL_ROOT: join(dir, 'pool'), TMPDIR: dir, VITEST: 'true', NODE_OPTIONS: `--import=${preload}`,
+      WE_BUILD_SELF_REVIEW_ENABLED: 'false', WE_BUILD_SANDBOX_PREFLIGHT: 'warn', WE_CODEX_TRANSCRIPT_CHECK_MODE: 'off',
+      GATE_PID: join(dir, 'gate.pid'), GATE_COUNT: join(dir, 'gate.count'), GATE_CODES: '75', GIT_METADATA: join(dir, 'metadata') };
+    args = [CODEX_SCRIPT, '--task=fixture', `--dir=${dir}`, `--repo-root=${dir}`, '--gate=standards', '--no-stream'];
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  it.each([false, true])('foreground CLI keeps a deferral tail and gate log, JSON=%s', json => {
+    const child = spawnSync(process.execPath, [...args, ...(json ? ['--json'] : [])], { cwd: dir, env, encoding: 'utf8', timeout: 10000 });
+    expect(child.error).toBeUndefined(); expect(child.status, child.stderr).toBe(json ? 0 : 1);
+    const logFile = join(env.GIT_METADATA, 'codex-direct-task-gate.log');
+    const log = readFileSync(logFile, 'utf8');
+    expect(log).toContain('exit=75'); expect(log).toContain('heavy-command admission deferred: host overloaded');
+    if (json) expect(JSON.parse(child.stdout).gate).toMatchObject({ pass: false, unavailable: 'gate-deferred', logFile });
+    else {
+      expect(child.stdout).toContain('gate (standards): gate-deferred');
+      expect(child.stdout).toContain(`gate log: ${logFile}`);
+      expect(child.stdout).toContain('line-45'); expect(child.stdout).not.toContain('line-1\n');
+      expect(child.stdout.match(/heavy-command admission deferred/g)).toHaveLength(1);
+    }
+  });
+  it('unreadable wrapper returns a normal report with the short unavailable message and never runs', () => {
+    const wrapper = join(dir, 'scripts', 'readiness', 'heavy-admission.mjs');
+    rmSync(wrapper); mkdirSync(wrapper);
+    const child = spawnSync(process.execPath, args, { cwd: dir, env, encoding: 'utf8', timeout: 10000 });
+    expect(child.status, child.stderr).toBe(1);
+    expect(child.stdout).toContain('gate (standards): gate-unavailable');
+    expect(child.stdout).toContain('— gate unavailable: cannot read heavy-admission');
+    expect(child.stdout).toContain('EISDIR');
+    expect(() => readFileSync(env.GATE_PID)).toThrow();
+    expect(() => readFileSync(join(env.GIT_METADATA, 'codex-direct-task-gate.log'))).toThrow();
+  });
+  it('a red repair gate records a failed internal job even in JSON mode', () => {
+    env.WE_BUILD_SELF_REVIEW_ENABLED = 'true'; env.GATE_CODES = '0,75';
+    // Bootstrap ownership without a host process probe.
+    const boot = `import { writeFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url';
+      writeFileSync(${JSON.stringify(join(dir, 'repair-job.json'))}, JSON.stringify({ id:'repair-job', pid:process.pid, status:'running', exitCode:null, resultPath:'repair-result.json', startedAt:'2026-01-01T00:00:00Z' }));
+      process.argv = [process.execPath, ...${JSON.stringify([...args, '--job=repair-job', '--json'])}];
+      await import(pathToFileURL(process.argv[1]).href);`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', boot], { cwd: dir, env, encoding: 'utf8', timeout: 10000 });
+    expect(child.error).toBeUndefined(); expect(child.status, child.stderr).toBe(1);
+    expect(child.stdout, child.stderr).not.toBe('');
+    const report = JSON.parse(child.stdout);
+    expect(report.selfReview.repairGateRed).toBe(true);
+    expect(report.gate.unavailable).toBe('gate-deferred');
+    expect(JSON.parse(readFileSync(join(dir, 'repair-job.json'), 'utf8'))).toMatchObject({ status: 'failed', exitCode: 1 });
+    expect(readFileSync(report.gate.logFile, 'utf8').match(/# gate round /g)).toHaveLength(2);
+  });
+  it('foreground CLI cancel kills the gate process group', async () => {
+    env.GATE_SLEEP = '1';
+    const child = spawn(process.execPath, args, { cwd: dir, env, stdio: 'ignore' });
+    const closed = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+    let gatePid;
+    try {
+      await vi.waitFor(() => { gatePid = Number(readFileSync(env.GATE_PID, 'utf8')); expect(gatePid).toBeGreaterThan(0); }, { timeout: 5000 });
+      child.kill('SIGTERM');
+      expect(await closed).toMatchObject({ code: null, signal: 'SIGTERM' });
+      await vi.waitFor(() => expect(() => process.kill(gatePid, 0)).toThrow(), { timeout: 3000 });
+    } finally {
+      try { child.kill('SIGKILL'); } catch { /* gone */ }
+      try { process.kill(gatePid, 'SIGKILL'); } catch { /* gone */ }
+    }
+  }, 10000);
+});
+
 describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an injected spawnFn + execFn', () => {
   /** Same fakeSpawn shape `judge-spawn.test.mjs` uses — records argv/stdin, replays canned stdout. */
   function fakeSpawn(stdout, { code = 0, chunks } = {}) {
@@ -996,7 +1254,7 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
   it('awaits the async gate again after a self-review repair and omits the output schema on resume', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'we-direct-regate-'));
     mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
-    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), GATE_CAPABILITIES);
     const { fn } = fakeSpawn('{"type":"thread.started","thread_id":"builder"}\n');
     const spawnFn = vi.fn(fn);
     const outputSchemaFile = join(dir, 'seat.schema.json');
@@ -1022,6 +1280,39 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    ['gate-deferred', { status: 75 }], ['gate-timeout', { timedOut: true }],
+    [undefined, { status: 1 }], ['gate-unconfirmed', { status: 124 }],
+  ])('named outcome %s survives the self-review repair gate', async (unavailable, failure) => {
+    const dir = mkdtempSync(join(tmpdir(), 'we-repair-evidence-'));
+    const gitDir = join(dir, 'worktree-metadata');
+    writeFileSync(join(dir, '.git'), `gitdir: ${gitDir}\n`);
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), GATE_CAPABILITIES);
+    const execFn = (_bin, args) => args.includes('--absolute-git-dir') ? gitDir : args.includes('rev-parse') ? 'sha' : args.includes('diff') ? 'net diff' : '';
+    const gateExecFn = vi.fn().mockResolvedValueOnce({ stdout: 'initial', stderr: '', status: 0, signal: null })
+      .mockRejectedValueOnce(Object.assign(Error('red repair'), failure, { stderr: 'repair evidence' }));
+    const { fn } = fakeSpawn('{"type":"thread.started","thread_id":"builder"}\n');
+    const env = { HOME: dir, CODEX_HOME: join(dir, 'codex'), LANE_POOL_ROOT: join(dir, 'pool'),
+      WE_BUILD_SANDBOX_PREFLIGHT: 'warn', WE_CODEX_TRANSCRIPT_CHECK_MODE: 'off' };
+    try {
+      const report = await codexDirectTask({ dir, repoRoot: dir, task: 'fixture', gate: 'standards', selfReview: true,
+        env, execFn, spawnFn: fn, gateExecFn, selfReviewFn: async () => {
+          // Nested review cannot truncate either of the parent's gate rounds.
+          runGate({ mode: 'none', logFile: join(gitDir, 'codex-direct-task-gate.log') });
+          return ['repair'];
+        }, stream: false, log: false, readQuotaFn: () => ({ quota: null, rolloutFile: null }),
+        loadTranscriptCheck: async () => ({ checkRunTranscript: () => ({ pass: true }) }) });
+      expect(report.gate.pass).toBe(false); expect(report.gate.unavailable).toBe(unavailable);
+      expect(report.selfReview).toEqual({ rounds: 1, notes: [], repairGateRed: true });
+      const log = readFileSync(join(gitDir, 'codex-direct-task-gate.log'), 'utf8');
+      expect(log.match(/# gate round /g)).toHaveLength(2);
+      expect(log).toContain('initial'); expect(log).toContain('repair evidence');
+      expect(report.gate.logFile).toBe(join(gitDir, 'codex-direct-task-gate.log'));
+      expect(cliExitCode(report)).toBe(1); expect(cliExitCode(report, { json: true })).toBe(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it.each([
@@ -1621,6 +1912,11 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
         writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(argv));
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        if (_bin === 'npm' || _bin === 'node') {
+          child.kill = () => {};
+          setImmediate(() => child.emit('close', 0));
+          return child;
+        }
         child.stdin = { on() {}, end() { setTimeout(() => {
           child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'turn.completed' }) + '\\n'));
           child.emit('close', 0);
@@ -1662,6 +1958,11 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
         const probe = preflightChild(argv); if (probe) return probe;
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        if (_bin === 'npm' || _bin === 'node') {
+          child.kill = () => {};
+          setImmediate(() => child.emit('close', 0));
+          return child;
+        }
         child.stdin = { on() {}, end() { setTimeout(() => {
           child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'turn.completed' }) + '\\n'));
           child.emit('close', 0);
@@ -1703,6 +2004,11 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
         const probe = preflightChild(argv); if (probe) return probe;
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        if (_bin === 'npm' || _bin === 'node') {
+          child.kill = () => {};
+          setImmediate(() => child.emit('close', ${gateGreen ? 0 : 1}));
+          return child;
+        }
         child.stdin = { on() {}, end() { setTimeout(() => {
           child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'turn.completed' }) + '\\n'));
           child.emit('close', ${runCode});

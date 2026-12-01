@@ -490,13 +490,13 @@ describe('Codex completion wiring', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  // A failed repair turn or a red repair gate stops the Codex build; it never returns a report as if repaired.
+  // A failed repair turn throws; a red repair gate returns a failed report with its evidence intact.
   it.each([
     ['the builder emitted no thread id', { threadId: false }, 'self-review requires the original builder session'],
     ['the resumed turn exits non-zero', { repairCode: 1 }, 'self-review builder failed'],
     ['the resumed turn times out', { repairHangs: true }, 'self-review builder failed'],
     ['the repair gate is red', { repairGateRed: true }, 'self-review repair gate is red'],
-  ])('a real codexDirectTask rejects when %s', async (_name, { threadId = true, repairCode = 0, repairHangs = false, repairGateRed = false }, message) => {
+  ])('a real codexDirectTask fails when %s', async (_name, { threadId = true, repairCode = 0, repairHangs = false, repairGateRed = false }, message) => {
     const { EventEmitter } = await import('node:events');
     const { mkdtempSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
@@ -535,10 +535,16 @@ describe('Codex completion wiring', () => {
     };
     const review = vi.fn(async () => ['file:1 defect']);
     try {
-      await expect(codexDirectTask({ dir, task: 'change', timeoutMs: repairHangs ? 50 : 0,
+      const pending = codexDirectTask({ dir, task: 'change', timeoutMs: repairHangs ? 50 : 0,
         env: { ...process.env, WE_BUILD_SELF_REVIEW_ENABLED: 'true', WE_BUILD_FINAL_GATE: 'full' },
-        execFn, spawnFn, selfReviewFn: review, readQuotaFn: () => ({ quota: null, rolloutFile: null }), stream: false, log: () => {} }))
-        .rejects.toThrow(message);
+        execFn, spawnFn, selfReviewFn: review, readQuotaFn: () => ({ quota: null, rolloutFile: null }), stream: false, log: () => {} });
+      if (repairGateRed) {
+        const report = await pending;
+        expect(report.gate.pass).toBe(false);
+        expect(report.selfReview).toEqual({ rounds: 1, notes: [], repairGateRed: true });
+        expect(cliExitCode(report)).toBe(1);
+        expect(cliExitCode(report, { json: true })).toBe(1);
+      } else await expect(pending).rejects.toThrow(message);
       expect(review).toHaveBeenCalledTimes(1);
       expect(spawns).toHaveLength(threadId ? 2 : 1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -668,5 +674,13 @@ describe('Codex completion wiring', () => {
       expect(readFileSync(logFile, 'utf8')).toBe('{"original":true}\n{"repair":true}\n');
       expect(existsSync(output)).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+
+describe('repair gate exit contract', () => {
+  it.each([false, true])('repairGateRed remains nonzero in JSON=%s even if other fields are green', json => {
+    const report = { exitCode: 0, timedOut: false, gate: { pass: true }, selfReview: { repairGateRed: true } };
+    expect(cliExitCode(report, { json })).toBe(1);
   });
 });
