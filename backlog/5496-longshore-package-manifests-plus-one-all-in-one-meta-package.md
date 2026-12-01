@@ -4,7 +4,6 @@ kind: story
 size: 2
 parent: "5488"
 status: open
-blockedBy: ["5492"]
 scope: ["we:packages/longshore/*/package.json", "we:packages/longshore/package.json"]
 dateOpened: "2026-10-08"
 tags: []
