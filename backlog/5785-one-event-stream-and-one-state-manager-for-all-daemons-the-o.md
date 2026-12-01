@@ -3,6 +3,7 @@ bornAs: xqux73p
 kind: decision
 parent: "3383"
 status: open
+scope: ["we:scripts/conveyor/pr-events-worker/worker.mjs", "we:scripts/conveyor/pr-events-worker/core.mjs", "we:scripts/lib/pr-events.mjs", "we:scripts/lib/pr-event-feed.mjs", "we:scripts/lib/pr-snapshot-store.mjs", "we:scripts/lib/pr-facts.mjs", "we:scripts/lib/verdict-ledger-io.mjs", "we:scripts/operations/operator-queue.mjs", "we:scripts/operations/run-store.mjs", "we:scripts/lib/resource-admission.mjs", "we:scripts/lib/lane-lease.mjs", "we:scripts/lane-pool.mjs", "we:scripts/conveyor/queue-store.mjs", "we:scripts/operations/action-store.mjs", "we:scripts/readiness/heavy-admission.mjs", "we:scripts/readiness/file-locks.mjs", "we:scripts/operations/agent-activity-io.mjs", "we:scripts/operations/coroner-extract.mjs", "we:scripts/lib/daemon-jobs-runtime.mjs", "we:scripts/lib/daemon-jobs.mjs", "we:scripts/lib/policy-cascade.mjs", "we:scripts/lib/git-transport-branch.mjs", "we:docs/agent/platform-decisions.md"]
 dateOpened: "2026-10-10"
 relatedTo: ["5452", "4601", "4086", "5767", "4609", "3007", "2626", "4282", "5712", "5488", "8629"]
 relatedReport: reports/2026-10-10-event-stream-state-manager.md

@@ -3,6 +3,7 @@ bornAs: xpd5nhi
 kind: epic
 parent: "2445"
 status: open
+scope: ["we:scripts/lib/merge-gate-ci.mjs", "we:scripts/conveyor/decide.mjs"]
 dateOpened: "2026-10-08"
 tags: []
 relatedTo: ["5785", "8629", "8628", "8627", "8634"]
