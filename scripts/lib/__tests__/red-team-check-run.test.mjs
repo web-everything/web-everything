@@ -1,4 +1,16 @@
 // @vitest-environment node
+import {
+  INVALID_APP_ID,
+  SYNTHETIC_APP_ID,
+  SYNTHETIC_OVERRIDE_APP_ID,
+  SYNTHETIC_PLATFORM_APP_ID,
+  SYNTHETIC_REVIEWER_FIRST_INSTALLATION_ID,
+  SYNTHETIC_REVIEWER_SECOND_INSTALLATION_ID,
+  SYNTHETIC_REVIEWER_THIRD_INSTALLATION_ID,
+  SYNTHETIC_CONFIGURED_REVIEWER_APP_ID,
+  SYNTHETIC_CONFIGURED_WORKER_APP_ID,
+} from './fixtures/synthetic-github-ids.mjs';
+import shippedRedTeamSettings from '../../settings/red-team.json';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,7 +60,7 @@ describe('redTeamGate.source cutover cascade', () => {
 
 const HEAD = 'a'.repeat(40);
 const OLD_HEAD = 'b'.repeat(40);
-const APP_ID = 5037855; // WE_APP_ID repository variable
+const APP_ID = Number(shippedRedTeamSettings.redTeamGate.appId); // WE_APP_ID repository variable
 let api;
 
 describe('red-team check run contract', () => {
@@ -1566,7 +1578,7 @@ describe('bounded reads (round-4 finding): every red-team GitHub read asks for o
     const { readRedTeamCheckFact } = await import('../red-team-check-run.mjs');
     const calls = [];
     const gh = (args, opts) => { calls.push({ args, opts }); return JSON.stringify({ total_count: 0, check_runs: [] }); };
-    readRedTeamCheckFact({ repo: 'o/r', pr: 7, headSha: head, appId: 5037855, gh });
+    readRedTeamCheckFact({ repo: 'o/r', pr: 7, headSha: head, appId: APP_ID, gh });
     expect(calls).toHaveLength(1);
     expect(calls[0].args).toEqual(['api', `repos/o/r/commits/${head}/check-runs?check_name=red-team&filter=all&per_page=100`]);
     expect(calls[0].opts).toMatchObject({ maxBuffer: 4 * 1024 * 1024, timeout: 60_000 });
@@ -1585,17 +1597,17 @@ describe('bounded reads (round-4 finding): every red-team GitHub read asks for o
   it('a response over the 100-run bound fails closed', async () => {
     const { readRedTeamCheckFact } = await import('../red-team-check-run.mjs');
     const gh = () => JSON.stringify({ total_count: 101, check_runs: Array.from({ length: 100 }, (_, i) => ({ id: i + 1 })) });
-    expect(readRedTeamCheckFact({ repo: 'o/r', pr: 7, headSha: head, appId: 5037855, gh }))
+    expect(readRedTeamCheckFact({ repo: 'o/r', pr: 7, headSha: head, appId: APP_ID, gh }))
       .toMatchObject({ ok: false, reason: expect.stringMatching(/100-run bound/) });
   });
 });
 
 // #6535 operator send-backs (2026-11-12, R903) and ruling R907 (setting R905): the daemon never sets WE_APP_ID, the
-// reviewer App (5267537) holds only checks:read, and every installed App gets HTTP 403 on Actions variables. The id is
+// reviewer App holds only checks:read, and every installed App gets HTTP 403 on Actions variables. The id is
 // the `redTeamGate.appId` setting (env WE_APP_ID as its top layer), never a runtime variable read, and every red-team
-// write runs as today's App (5037855), whatever role the calling daemon plays.
+// write runs as today's App, whatever role the calling daemon plays.
 describe('WE App id resolver and the red-team writer identity (#6535 operator send-back, R907)', () => {
-  const WE_APP = '5037855', REVIEWER_APP = 5267537;
+  const WE_APP = String(shippedRedTeamSettings.redTeamGate.appId), REVIEWER_APP = SYNTHETIC_CONFIGURED_REVIEWER_APP_ID;
   const head = 'c'.repeat(40);
   beforeAll(async () => { api = await import('../red-team-check-run.mjs'); });
   // Models GitHub: the App a call authenticates as follows the shim role in its env. Only today's App may create a
@@ -1631,7 +1643,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
   const daemonEnv = () => ({ PATH: '/bin', WE_GITHUB_APP_ROLE: 'reviewer' }); // the review daemon: no WE_APP_ID
   const args = { repo: 'o/r', pr: 7, headSha: head };
 
-  it('(1) a daemon env without WE_APP_ID resolves 5037855 from the setting; the writer gets that id, never 5267537, and no variable is read', () => {
+  it('(1) a daemon env without WE_APP_ID resolves the configured App from the setting; the writer gets that id, never the reviewer App, and no variable is read', () => {
     const fake = daemonGh();
     const publish = vi.fn(api.publishRedTeamPolicyClearCheck);
     const result = api.createPolicyClearPublisher({ env: daemonEnv(), run: fake.run, publish })(args);
@@ -1644,11 +1656,11 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
     expect(fake.runs[0]).toMatchObject({ app: { id: Number(WE_APP) }, conclusion: 'success', external_id: 'o/r#7' });
   });
 
-  it('the shipped setting is the trusted App id 5037855, resolved from the tool layer with its source logged', () => {
+  it('the shipped setting is the trusted App identity, resolved from the tool layer with its source logged', () => {
     const lines = [];
     expect(api.resolveWeAppId({ env: {}, platform: {}, log: line => lines.push(line) }))
       .toEqual({ ok: true, appId: WE_APP, source: 'tool' });
-    expect(lines).toEqual([expect.stringMatching(/redTeamGate\.appId: appId=5037855 \(tool\)/)]);
+    expect(lines).toEqual([expect.stringMatching(new RegExp(`redTeamGate\\.appId: appId=${WE_APP} \\(tool\\)`))]);
   });
 
   it('(2) a reviewer-role identity in the env is never used for a write', () => {
@@ -1701,12 +1713,12 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
       return { run, runs, calls, statuses };
     };
 
-    it('resolves 5037855 from the setting for a daemon env without WE_APP_ID, and the check POST runs as today\'s App', () => {
+    it('resolves the configured App from the setting for a daemon env without WE_APP_ID, and the check POST runs as today\'s App', () => {
       const fake = liveDaemonGh();
       const env = { ...daemonEnv(), GH_TOKEN: 'fixture-role-token', WE_RED_TEAM_CHECK_LOCK_DIR: lockDir };
       const writer = api.createLiveCheckPublisher({ env, run: fake.run });
       // A caller's args can never replace the resolved id, the env or the writer's gh.
-      const result = writer.publish({ ...args, appId: '1', env: {}, gh: () => { throw Error('caller gh used'); },
+      const result = writer.publish({ ...args, appId: String(SYNTHETIC_APP_ID), env: {}, gh: () => { throw Error('caller gh used'); },
         readLive: () => ({ headRefOid: head, labels: [] }), readComments: () => [resultComment()],
         readStandingRuling: () => null, holdFn: () => null });
       expect(result).toMatchObject({ ok: true });
@@ -1771,8 +1783,8 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
 
   it('an on-demand refresh for the legacy role mints today\'s App only, never a configured role App', async () => {
     const { buildIdentityChain, LEGACY_ROLE } = await import('../github-app-identity.mjs');
-    const app = id => ({ appId: id, installations: { o: '1' }, key: { file: '/k.pem' } });
-    const identity = { roles: { reviewer: app('5267537'), worker: app('5267514') }, invalid: [], anyConfigured: true, callerRoles: {} };
+    const app = id => ({ appId: id, installations: { o: String(SYNTHETIC_APP_ID) }, key: { file: '/k.pem' } });
+    const identity = { roles: { reviewer: app(String(SYNTHETIC_CONFIGURED_REVIEWER_APP_ID)), worker: app(String(SYNTHETIC_CONFIGURED_WORKER_APP_ID)) }, invalid: [], anyConfigured: true, callerRoles: {} };
     const chain = buildIdentityChain({ requestedRole: LEGACY_ROLE, identity, env: {}, cachePath: '/c/web-everything.json' });
     expect(chain.steps).toEqual([]);
     expect(chain.candidates.map(c => c.role)).toEqual([LEGACY_ROLE]);
@@ -1785,7 +1797,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
     ['without appId', { tool: { redTeamGate: { source: 'both' } } }],
     ['empty', { tool: { redTeamGate: { appId: '' } } }],
     ['not an id', { tool: { redTeamGate: { appId: 'abc' } } }],
-    ['zero', { tool: { redTeamGate: { appId: 0 } } }],
+    ['zero', { tool: { redTeamGate: { appId: INVALID_APP_ID } } }],
     ['at an unreadable path', { path: new URL('data:application/json,{not json') }],
   ])('(3) a setting that is %s yields the existing fail-closed reason, with no publication', (_label, layer) => {
     const fake = daemonGh();
@@ -1804,11 +1816,11 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
   });
 
   it('cascade: platform < tool < WE_APP_ID env; an invalid layer is ignored, never read as "no id"', () => {
-    const tool = { redTeamGate: { appId: 5037855 } };
+    const tool = { redTeamGate: { appId: APP_ID } };
     expect(api.resolveWeAppId({ env: {}, tool, platform: {} })).toEqual({ ok: true, appId: WE_APP, source: 'tool' });
-    expect(api.resolveWeAppId({ env: {}, tool, platform: { appId: 77 } })).toEqual({ ok: true, appId: WE_APP, source: 'tool' });
-    expect(api.resolveWeAppId({ env: {}, tool: {}, platform: { appId: 77 } })).toEqual({ ok: true, appId: '77', source: 'platform' });
-    expect(api.resolveWeAppId({ env: { WE_APP_ID: '42' }, tool, platform: { appId: 77 } })).toEqual({ ok: true, appId: '42', source: 'env' });
+    expect(api.resolveWeAppId({ env: {}, tool, platform: { appId: SYNTHETIC_PLATFORM_APP_ID } })).toEqual({ ok: true, appId: WE_APP, source: 'tool' });
+    expect(api.resolveWeAppId({ env: {}, tool: {}, platform: { appId: SYNTHETIC_PLATFORM_APP_ID } })).toEqual({ ok: true, appId: String(SYNTHETIC_PLATFORM_APP_ID), source: 'platform' });
+    expect(api.resolveWeAppId({ env: { WE_APP_ID: String(SYNTHETIC_OVERRIDE_APP_ID) }, tool, platform: { appId: SYNTHETIC_PLATFORM_APP_ID } })).toEqual({ ok: true, appId: String(SYNTHETIC_OVERRIDE_APP_ID), source: 'env' });
     expect(api.resolveWeAppId({ env: { WE_APP_ID: 'bad' }, tool, platform: {} })).toEqual({ ok: true, appId: WE_APP, source: 'tool' });
     expect(api.resolveWeAppId({ env: { WE_APP_ID: '' }, tool, platform: {} })).toEqual({ ok: true, appId: WE_APP, source: 'tool' });
     // A log that throws never changes the answer.
@@ -1834,7 +1846,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
       const cache = (name, token) => {
         const path = join(dir, `${name}.json`);
         // Synthetic fixture values only.
-        writeFileSync(path, JSON.stringify({ v: 2, installationId: '1', appId: name, token, expiresAt: new Date(Date.now() + 3600e3).toISOString() }));
+        writeFileSync(path, JSON.stringify({ v: 2, installationId: String(SYNTHETIC_APP_ID), appId: name, token, expiresAt: new Date(Date.now() + 3600e3).toISOString() }));
         return path;
       };
       const gh = join(dir, 'real-gh');
@@ -1843,8 +1855,8 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
       const shim = join(dir, 'shim.cjs');
       writeFileSync(shim, renderGhShimScript({ realGhPath: gh, cachePath: cache('legacy', 'fixture-legacy'),
         ghThrottleCliPath: join(dir, 'missing-throttle'), refreshCliPath: join(dir, 'missing-refresh'),
-        roleTable: { reviewer: { cachePath: cache('reviewer', 'fixture-reviewer'), installations: { o: '1' } },
-          worker: { cachePath: cache('worker', 'fixture-worker'), installations: { o: '1' } } } }));
+        roleTable: { reviewer: { cachePath: cache('reviewer', 'fixture-reviewer'), installations: { o: String(SYNTHETIC_APP_ID) } },
+          worker: { cachePath: cache('worker', 'fixture-worker'), installations: { o: String(SYNTHETIC_APP_ID) } } } }));
       const as = role => spawnSync(process.execPath, [shim, 'api', 'rate_limit'], { cwd: dir, encoding: 'utf8',
         env: { PATH: process.env.PATH, HOME: dir, WE_GITHUB_APP_ROLE: role } });
       const legacy = as('legacy');
@@ -1876,7 +1888,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
       const cache = (name, token) => {
         const path = join(dir, `${name}.json`);
         // Synthetic fixture values only.
-        writeFileSync(path, JSON.stringify({ v: 2, installationId: '1', appId: name, token, expiresAt: new Date(Date.now() + 3600e3).toISOString() }));
+        writeFileSync(path, JSON.stringify({ v: 2, installationId: String(SYNTHETIC_APP_ID), appId: name, token, expiresAt: new Date(Date.now() + 3600e3).toISOString() }));
         return path;
       };
       const gh = join(dir, 'real-gh');
@@ -1889,8 +1901,8 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
       const shim = join(dir, 'shim.cjs');
       writeFileSync(shim, renderGhShimScript({ realGhPath: gh, cachePath: join(dir, 'legacy-absent.json'),
         ghThrottleCliPath: join(dir, 'missing-throttle'), refreshCliPath: refresh,
-        roleTable: { reviewer: { cachePath: cache('reviewer', 'fixture-reviewer'), installations: { o: '1' } },
-          worker: { cachePath: cache('worker', 'fixture-worker'), installations: { o: '1' } } } }));
+        roleTable: { reviewer: { cachePath: cache('reviewer', 'fixture-reviewer'), installations: { o: String(SYNTHETIC_APP_ID) } },
+          worker: { cachePath: cache('worker', 'fixture-worker'), installations: { o: String(SYNTHETIC_APP_ID) } } } }));
       const call = extra => spawnSync(process.execPath, [shim, 'api', 'rate_limit'], { cwd: dir, encoding: 'utf8',
         env: { PATH: process.env.PATH, HOME: dir, WE_GITHUB_APP_ROLE: 'legacy', ...extra } });
 
@@ -1913,7 +1925,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
   // Round 11 coverage (#6535): ensureFreshGithubAppEnv's explicit `legacy` branch mints today's App only. The process
   // role (env or caller map) cannot override it, and `legacy` is never selectable from the env.
   describe('ensureFreshGithubAppEnv with role legacy (the shim\'s on-demand refresh for the red-team writer)', () => {
-    const TODAY = '5037855', REVIEWER = '5267537', WORKER = '5267514';
+    const TODAY = String(shippedRedTeamSettings.redTeamGate.appId), REVIEWER = String(SYNTHETIC_CONFIGURED_REVIEWER_APP_ID), WORKER = String(SYNTHETIC_CONFIGURED_WORKER_APP_ID);
     const dirs = [];
     afterEach(async () => {
       const { rmSync } = await import('node:fs');
@@ -1928,7 +1940,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
       const { OWNER_INSTALLATIONS } = await import('../github-app-installations.mjs');
       const dir = mkdtempSync(join(tmpdir(), 'red-team-legacy-refresh-'));
       dirs.push(dir);
-      const installations = { 'web-everything': '91', 'frontier-ui': '92', plateauapp: '93' };
+      const installations = { 'web-everything': String(SYNTHETIC_REVIEWER_FIRST_INSTALLATION_ID), 'frontier-ui': String(SYNTHETIC_REVIEWER_SECOND_INSTALLATION_ID), plateauapp: String(SYNTHETIC_REVIEWER_THIRD_INSTALLATION_ID) };
       // Both a process role App and the worker App are configured, so neither the role resolution (auth-env) nor
       // the chain builder (`buildIdentityChain`'s legacy order) can let a role App stand in unnoticed.
       const identity = resolveDeliveryIdentity({ tool: {

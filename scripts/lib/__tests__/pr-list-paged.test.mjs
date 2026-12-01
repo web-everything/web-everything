@@ -2,6 +2,7 @@
  * @file scripts/lib/__tests__/pr-list-paged.test.mjs
  * @description Hermetic paging, gh-shape mapping, heavy-field freshness and policy cascade probes.
  */
+import { SYNTHETIC_GATE_APP_ID, SYNTHETIC_OVERRIDE_APP_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -252,9 +253,9 @@ describe('light paging', () => {
     const check = id => ({ __typename: 'CheckRun', name: 'red-team', status: 'IN_PROGRESS', conclusion: null, startedAt: 's', completedAt: null,
       detailsUrl: 'https://example.invalid/x', databaseId: id, checkSuite: { app: null, workflowRun: null } });
     const n = node(1, { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [check(777)] } } } }] } });
-    const exec = vi.fn().mockReturnValueOnce(page([n])).mockReturnValueOnce(JSON.stringify({ app: { id: 5037855, slug: 'web-everything' } }));
+    const exec = vi.fn().mockReturnValueOnce(page([n])).mockReturnValueOnce(JSON.stringify({ app: { id: SYNTHETIC_GATE_APP_ID, slug: 'web-everything' } }));
     const row = listOpenPrsLightPaged({ repo, exec, pageSize: 20 }).rows[0].statusCheckRollup[0];
-    expect(row).toMatchObject({ name: 'red-team', appId: 5037855, appSlug: 'web-everything' });
+    expect(row).toMatchObject({ name: 'red-team', appId: SYNTHETIC_GATE_APP_ID, appSlug: 'web-everything' });
     expect(exec.mock.calls[1][1]).toEqual(['api', `repos/${repo}/check-runs/777`]);
     // an unreadable REST answer leaves the app empty (the planner then fails closed)
     const bad = vi.fn().mockReturnValueOnce(page([n])).mockImplementationOnce(() => { throw new Error('boom'); });
@@ -273,7 +274,7 @@ describe('light paging', () => {
           : page(externalNodes(ids.slice(0, 20)), true, 'next', 21);
       }
       lookedUp.push(Number(args[1].split('/').at(-1)));
-      return JSON.stringify({ app: { id: 5037855, slug: 'web-everything' } });
+      return JSON.stringify({ app: { id: SYNTHETIC_GATE_APP_ID, slug: 'web-everything' } });
     });
     const read = () => listOpenPrsLightPaged({ repo: 'starvation/success', exec, pageSize: 20 });
     const first = read();
@@ -283,7 +284,7 @@ describe('light paging', () => {
     const second = read();
     expect(lookedUp).toHaveLength(1);
     expect(lookedUp[0]).toBe(797);
-    expect(second.rows.at(-1).statusCheckRollup[0]).toMatchObject({ appId: 5037855, appSlug: 'web-everything' });
+    expect(second.rows.at(-1).statusCheckRollup[0]).toMatchObject({ appId: SYNTHETIC_GATE_APP_ID, appSlug: 'web-everything' });
   });
   it('rotates past failed and malformed app reads while unknown checks stay closed', () => {
     const ids = Array.from({ length: 41 }, (_, i) => 1000 + i);
@@ -355,13 +356,13 @@ describe('light paging', () => {
     const exec = vi.fn((_file, args) => {
       if (args[1] === 'graphql') return page([n], false, null, 1);
       calls++;
-      return '{"app":{"id":5037855,"slug":"web-everything"}}';
+      return `{\"app\":{\"id\":${SYNTHETIC_GATE_APP_ID},\"slug\":\"web-everything\"}}`;
     });
     for (const [expectedCalls, resolved] of [[20, 20], [20, 40], [1, 41]]) {
       calls = 0;
       const { rows } = listOpenPrsLightPaged({ repo: 'starvation/many-checks', exec, pageSize: 100 });
       expect(calls).toBe(expectedCalls);
-      expect(rows[0].statusCheckRollup.filter(c => c.appId === 5037855)).toHaveLength(resolved);
+      expect(rows[0].statusCheckRollup.filter(c => c.appId === SYNTHETIC_GATE_APP_ID)).toHaveLength(resolved);
     }
   });
   it('evicts old repository lookup state with fresh reads as the fallback', () => {
@@ -378,7 +379,7 @@ describe('light paging', () => {
     expect(rows[0].statusCheckRollup[0].appId).toBe(42);
   });
   it('binds persisted app provenance to the repository and current check ID', () => {
-    const state = { repo: 'provenance/old', cursor: 7000, apps: { 7000: { appId: 42, appSlug: 'old-app' } } };
+    const state = { repo: 'provenance/old', cursor: 7000, apps: { 7000: { appId: SYNTHETIC_OVERRIDE_APP_ID, appSlug: 'old-app' } } };
     let ids = [7000];
     const exec = vi.fn((_file, args) => {
       if (args[1] === 'graphql') return page(externalNodes(ids), false, null, ids.length);
@@ -387,7 +388,7 @@ describe('light paging', () => {
     const read = () => listOpenPrsLightPaged({ repo: 'provenance/new', exec, pageSize: 100, checkAppState: state });
     expect(read().rows[0].statusCheckRollup[0].appId).toBeNull();
     expect(state.apps).toEqual({});
-    state.apps[7000] = { appId: 42, appSlug: 'old-app' };
+    state.apps[7000] = { appId: SYNTHETIC_OVERRIDE_APP_ID, appSlug: 'old-app' };
     ids = [7001];
     expect(read().rows[0].statusCheckRollup[0].appId).toBeNull();
     expect(state.apps).toEqual({});

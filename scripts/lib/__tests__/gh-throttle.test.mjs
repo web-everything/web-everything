@@ -9,6 +9,7 @@
  *   Also proves #3670's addition: the per-minute points budget (a REAL temp lock root, same discipline as the
  *   concurrency semaphore) and the sidecar call/exhausted-retry log.
  */
+import { SYNTHETIC_PROVENANCE_INSTALLATION_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -81,7 +82,7 @@ describe('isRateLimitShaped — real GitHub secondary/primary rate-limit phrasin
     expect(isRateLimitShaped('gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)')).toBe(true);
   });
   it('matches the documented primary-rate-limit phrasing', () => {
-    expect(isRateLimitShaped('API rate limit exceeded for installation ID 123.')).toBe(true);
+    expect(isRateLimitShaped(`API rate limit exceeded for installation ID ${SYNTHETIC_PROVENANCE_INSTALLATION_ID}.`)).toBe(true);
   });
   it('matches the abuse-detection phrasing (GitHub’s older secondary-limit wording)', () => {
     expect(isRateLimitShaped('You have triggered an abuse detection mechanism.')).toBe(true);
@@ -141,9 +142,9 @@ const PRIMARY_EXHAUSTED_TRACE = [
   '< X-Ratelimit-Remaining: 0',
   '< X-Ratelimit-Reset: 2000000000',
   '',
-  '{"message":"API rate limit exceeded for installation ID 123."}',
+  `{\"message\":\"API rate limit exceeded for installation ID ${SYNTHETIC_PROVENANCE_INSTALLATION_ID}.\"}`,
   '',
-  'gh: API rate limit exceeded for installation ID 123. (HTTP 403)',
+  `gh: API rate limit exceeded for installation ID ${SYNTHETIC_PROVENANCE_INSTALLATION_ID}. (HTTP 403)`,
 ].join('\n');
 
 describe('parseGhDebugResponseHeaders — GH_DEBUG=api trace parsing', () => {

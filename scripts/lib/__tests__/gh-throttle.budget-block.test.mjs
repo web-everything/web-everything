@@ -8,6 +8,12 @@
  *   calling GitHub; the other resource (REST) and other identities are untouched; a secondary limit keeps its
  *   own retry path; and a landed write marks the shared open-PR snapshot dirty.
  */
+import {
+  SYNTHETIC_APP_ID,
+  SYNTHETIC_CLI_INSTALLATION_ID,
+  SYNTHETIC_PROVENANCE_INSTALLATION_ID,
+  SYNTHETIC_RETIRED_INSTALLATION_ID,
+} from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -20,7 +26,7 @@ import {
 
 const NOW = Date.parse('2026-09-27T05:13:00Z');
 const RESET = '2026-09-27T05:19:56Z';
-const EXHAUSTED = 'GraphQL: API rate limit already exceeded for installation ID 163880042.\n';
+const EXHAUSTED = `GraphQL: API rate limit already exceeded for installation ID ${SYNTHETIC_RETIRED_INSTALLATION_ID}.\n`;
 const APP_ENV = { GH_TOKEN: 'ghs_notARealToken', HOME: '/h' };
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'gh-budget-'));
@@ -42,7 +48,7 @@ describe('pure classifiers', () => {
   });
   it('primaryExhaustedResource: the live GraphQL text → graphql; REST primary → core; secondary → null', () => {
     expect(primaryExhaustedResource(EXHAUSTED)).toBe('graphql');
-    expect(primaryExhaustedResource('gh: API rate limit exceeded for installation ID 1. (HTTP 403)')).toBe('core');
+    expect(primaryExhaustedResource(`gh: API rate limit exceeded for installation ID ${SYNTHETIC_APP_ID}. (HTTP 403)`)).toBe('core');
     expect(primaryExhaustedResource('You have exceeded a secondary rate limit.')).toBe(null);
     expect(primaryExhaustedResource('HTTP 404')).toBe(null);
   });
@@ -185,18 +191,18 @@ describe('installation provenance (#4652)', () => {
     expect(ghAuthIdentity(first)).toBe('app-installation-123');
     expect(ghAuthIdentity(bound('123', 'ghs_synthetic_rotated'))).toBe(ghAuthIdentity(first));
     expect(ghAuthIdentity(bound('456', 'ghs_synthetic_second'))).toBe('app-installation-456');
-    expect(ghAuthProvenance(first)).toEqual({ kind: 'installation', installationId: '123', source: 'cache' });
+    expect(ghAuthProvenance(first)).toEqual({ kind: 'installation', installationId: String(SYNTHETIC_PROVENANCE_INSTALLATION_ID), source: 'cache' });
     expect(ghAuthProvenance({ ...first, GH_TOKEN: 'gho_synthetic_personal' })).toEqual({ kind: 'personal-token' });
     expect(ghAuthProvenance({ ...first, GH_TOKEN: 'ghs_synthetic_unbound' })).toEqual({ kind: 'installation', installationId: null, source: 'unknown' });
     expect(ghAuthProvenance({ GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'test/repo', GITHUB_TOKEN: 'ghs_synthetic_action' })).toEqual({ kind: 'actions', repository: 'test/repo' });
-    expect(ghAuthIdentity({ GH_TOKEN: 'ghs_synthetic_unknown', WE_GITHUB_APP_INSTALLATION_ID: '123' })).toBe('app');
+    expect(ghAuthIdentity({ GH_TOKEN: 'ghs_synthetic_unknown', WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_PROVENANCE_INSTALLATION_ID) })).toBe('app');
   });
   it('records effective child provenance and never its token or binding hash', () => {
     const lockRoot = tmp();
     const env = bound('123', 'ghs_synthetic_child');
     runGhSync(['pr', 'view', '1'], { env, throttle: throttleOpts(lockRoot, { exec: () => '{}' }) });
     const raw = readFileSync(ghThrottleLogPath(lockRoot), 'utf8');
-    expect(JSON.parse(raw.trim())).toMatchObject({ id: 'app-installation-123', auth: { installationId: '123', source: 'cache' } });
+    expect(JSON.parse(raw.trim())).toMatchObject({ id: 'app-installation-123', auth: { installationId: String(SYNTHETIC_PROVENANCE_INSTALLATION_ID), source: 'cache' } });
     expect(raw).not.toContain(env.GH_TOKEN);
     expect(raw).not.toContain(env.WE_GH_AUTH_TOKEN_HASH);
   });
@@ -213,7 +219,7 @@ it('CLI call records carry the effective installation provenance (#4652)', () =>
     spawn: () => ({ status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }),
   });
   const raw = readFileSync(ghThrottleLogPath(lockRoot), 'utf8');
-  expect(JSON.parse(raw.trim())).toMatchObject({ outcome: 'call', id: 'app-installation-987', auth: { kind: 'installation', installationId: '987', source: 'mint' } });
+  expect(JSON.parse(raw.trim())).toMatchObject({ outcome: 'call', id: 'app-installation-987', auth: { kind: 'installation', installationId: String(SYNTHETIC_CLI_INSTALLATION_ID), source: 'mint' } });
   expect(raw).not.toContain(token);
   expect(raw).not.toContain(env.WE_GH_AUTH_TOKEN_HASH);
 });

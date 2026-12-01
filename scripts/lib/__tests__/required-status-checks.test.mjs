@@ -5,6 +5,7 @@
  * live failure with no cache uses only the repo's declared set, or reports unavailable. The
  * `gh` reader is injected throughout, so every branch is reachable with no network and no credential.
  */
+import { SYNTHETIC_ACTIONS_APP_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -303,7 +304,7 @@ describe('defaultReadRequiredStatusChecks', () => {
   it('reads classic checks off the branch body (contexts ∪ checks[].context) — the App-token-readable endpoint', () => {
     const live = JSON.stringify({ name: 'main', protected: true, protection: { enabled: true, required_status_checks: {
       enforcement_level: 'non_admins', contexts: ['test', 'smoke'],
-      checks: [{ app_id: 15368, context: 'test' }, { app_id: 15368, context: 'checks-only' }],
+      checks: [{ app_id: SYNTHETIC_ACTIONS_APP_ID, context: 'test' }, { app_id: SYNTHETIC_ACTIONS_APP_ID, context: 'checks-only' }],
     } } });
     const gh = bothSources(JSON.stringify([[requiredRule('test', 'soak-replay-gate')]]), live);
     expect(defaultReadRequiredStatusChecks({ gh })).toEqual(['test', 'soak-replay-gate', 'smoke', 'checks-only']);

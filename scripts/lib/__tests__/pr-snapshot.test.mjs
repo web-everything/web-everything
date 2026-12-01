@@ -6,6 +6,7 @@
  *   share ONE paged refresh with cached heavy hydration; a write (dirty marker) forces a refresh after the floor; full pages advance cursors; a failed fetch throws (never a silent double spend); tests/cwd repos are never served from disk; and
  *   every wired pass reader actually reads the snapshot instead of calling `gh`.
  */
+import { SYNTHETIC_ACTIONS_APP_ID, SYNTHETIC_APP_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, chmodSync, existsSync, readFileSync, utimesSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,7 @@ const PRS = Array.from({ length: 14 }, (_, i) => ({
   rowsHead: null, rowsComplete: false, number: 100 + i, title: `t${i}`, body: `b${i}`, url: `u${i}`, isDraft: false, createdAt: 'c', updatedAt: 'u',
   headRefName: `lane/x${i}`, headRefOid: `abc${i}`, baseRefName: 'main', isCrossRepository: false, reviewDecision: 'APPROVED', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
   labels: [{ name: 'ready-to-merge' }], files: [{ path: 'a.mjs' }], comments: [{ body: 'hi' }], statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED',
-    startedAt: 's', completedAt: 'e', detailsUrl: 'url', workflowName: 'build', appSlug: 'github-actions', appId: 15368 }],
+    startedAt: 's', completedAt: 'e', detailsUrl: 'url', workflowName: 'build', appSlug: 'github-actions', appId: SYNTHETIC_ACTIONS_APP_ID }],
 }));
 
 const PAGING = { pageSize: 20, pageRetries: 1, heavyMaxAgeSeconds: 600, source: { pageSize: 'standard' } };
@@ -339,7 +340,7 @@ describe('readSharedOpenPrs — one fetch serves the fleet', () => {
   });
 
   it('a failed refresh THROWS PrListUnreadableError (the direct read would hit the same wall — never a double spend)', () => {
-    const exec = () => { const e = new Error('GraphQL: API rate limit already exceeded for installation ID 1'); e.status = 1; throw e; };
+    const exec = () => { const e = new Error(`GraphQL: API rate limit already exceeded for installation ID ${SYNTHETIC_APP_ID}`); e.status = 1; throw e; };
     expect(() => readSharedOpenPrs(opts({ fields: 'number', exec }))).toThrow(/rate limit/);
   });
 });

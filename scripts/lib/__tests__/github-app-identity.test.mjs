@@ -4,6 +4,24 @@
  * today's App, byte-for-byte. A configured role whose App is missing or fails falls back to the worker App, then
  * today's App, and says so loudly (log + per-caller status the github-app-config smell reads).
  */
+import {
+  SYNTHETIC_APP_ID,
+  SYNTHETIC_ENV_APP_ID,
+  SYNTHETIC_MERGER_APP_ID,
+  SYNTHETIC_MERGER_FIRST_INSTALLATION_ID,
+  SYNTHETIC_MERGER_SECOND_INSTALLATION_ID,
+  SYNTHETIC_MERGER_THIRD_INSTALLATION_ID,
+  SYNTHETIC_OBSERVER_APP_ID,
+  SYNTHETIC_OBSERVER_INSTALLATION_ID,
+  SYNTHETIC_REVIEWER_APP_ID,
+  SYNTHETIC_REVIEWER_FIRST_INSTALLATION_ID,
+  SYNTHETIC_REVIEWER_SECOND_INSTALLATION_ID,
+  SYNTHETIC_REVIEWER_THIRD_INSTALLATION_ID,
+  SYNTHETIC_WORKER_APP_ID,
+  SYNTHETIC_WORKER_FIRST_INSTALLATION_ID,
+  SYNTHETIC_WORKER_SECOND_INSTALLATION_ID,
+  SYNTHETIC_WORKER_THIRD_INSTALLATION_ID,
+} from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,9 +40,9 @@ import { readPrivateKeyRef } from '../github-app-token.mjs';
 import { worktreeGitEnv } from '../git-transport-branch.mjs';
 import githubAppConfigSmell from '../../conveyor/health-smells/github-app-config.mjs';
 
-const REVIEWER = { appId: '900001', installations: { 'web-everything': '91', 'frontier-ui': '92', plateauapp: '93' }, key: { file: '/keys/reviewer.pem' }, botLogin: 'plateau-reviewer[bot]' };
-const MERGER = { appId: '900002', installations: { 'web-everything': '81', 'frontier-ui': '82', plateauapp: '83' }, key: { keychain: { service: 'plateau-merger-app', account: 'ops' } }, botLogin: 'plateau-merger[bot]' };
-const WORKER = { appId: '900003', installations: { 'web-everything': '71', 'frontier-ui': '72', plateauapp: '73' }, key: { file: '/keys/worker.pem' }, botLogin: 'plateau-worker[bot]' };
+const REVIEWER = { appId: String(SYNTHETIC_REVIEWER_APP_ID), installations: { 'web-everything': String(SYNTHETIC_REVIEWER_FIRST_INSTALLATION_ID), 'frontier-ui': String(SYNTHETIC_REVIEWER_SECOND_INSTALLATION_ID), plateauapp: String(SYNTHETIC_REVIEWER_THIRD_INSTALLATION_ID) }, key: { file: '/keys/reviewer.pem' }, botLogin: 'plateau-reviewer[bot]' };
+const MERGER = { appId: String(SYNTHETIC_MERGER_APP_ID), installations: { 'web-everything': String(SYNTHETIC_MERGER_FIRST_INSTALLATION_ID), 'frontier-ui': String(SYNTHETIC_MERGER_SECOND_INSTALLATION_ID), plateauapp: String(SYNTHETIC_MERGER_THIRD_INSTALLATION_ID) }, key: { keychain: { service: 'plateau-merger-app', account: 'ops' } }, botLogin: 'plateau-merger[bot]' };
+const WORKER = { appId: String(SYNTHETIC_WORKER_APP_ID), installations: { 'web-everything': String(SYNTHETIC_WORKER_FIRST_INSTALLATION_ID), 'frontier-ui': String(SYNTHETIC_WORKER_SECOND_INSTALLATION_ID), plateauapp: String(SYNTHETIC_WORKER_THIRD_INSTALLATION_ID) }, key: { file: '/keys/worker.pem' }, botLogin: 'plateau-worker[bot]' };
 
 describe('resolveDeliveryIdentity — the policy cascade', () => {
   it('defaults every role to today\'s App (nothing configured)', () => {
@@ -36,9 +54,9 @@ describe('resolveDeliveryIdentity — the policy cascade', () => {
 
   it('env beats tool beats platform, per role, and logs the source', () => {
     const id = resolveDeliveryIdentity({
-      platform: { reviewer: { ...REVIEWER, appId: '1' }, merger: MERGER },
+      platform: { reviewer: { ...REVIEWER, appId: String(SYNTHETIC_APP_ID) }, merger: MERGER },
       tool: { reviewer: REVIEWER },
-      env: { WE_DELIVERY_IDENTITY: JSON.stringify({ merger: { ...MERGER, appId: '777' } }) },
+      env: { WE_DELIVERY_IDENTITY: JSON.stringify({ merger: { ...MERGER, appId: String(SYNTHETIC_ENV_APP_ID) } }) },
     });
     expect(id.roles.reviewer.appId).toBe('900001');
     expect(id.sources.reviewer).toBe('tool');
@@ -54,7 +72,7 @@ describe('resolveDeliveryIdentity — the policy cascade', () => {
   });
 
   it('accepts installations keyed by repo slug, collapsed to the owner', () => {
-    const id = resolveDeliveryIdentity({ tool: { observer: { appId: '5', installations: { 'plateauapp/plateau-app': '55' }, key: { file: '/k' } } } });
+    const id = resolveDeliveryIdentity({ tool: { observer: { appId: String(SYNTHETIC_OBSERVER_APP_ID), installations: { 'plateauapp/plateau-app': String(SYNTHETIC_OBSERVER_INSTALLATION_ID) }, key: { file: '/k' } } } });
     expect(id.roles.observer.installations).toEqual({ plateauapp: '55' });
   });
 });
@@ -85,7 +103,7 @@ describe('role declaration', () => {
 });
 
 describe('buildIdentityChain — role → worker → today\'s App', () => {
-  const legacyEnv = { WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: OWNER_INSTALLATIONS['web-everything'], WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k' };
+  const legacyEnv = { WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: OWNER_INSTALLATIONS['web-everything'], WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k' };
   it('nothing configured: only today\'s App, and it is not a fallback', () => {
     const c = buildIdentityChain({ requestedRole: 'reviewer', identity: resolveDeliveryIdentity({}), env: legacyEnv, cachePath: '/c/web-everything.json' });
     expect(c.candidates.map((x) => x.role)).toEqual(['legacy']);
@@ -126,7 +144,7 @@ describe('key by name — resolved on the host, never a committed path', () => {
   it('dir set: the role App is the first candidate, keyed by the resolved file', () => {
     const identity = resolveDeliveryIdentity({ tool: { reviewer: NAMED } });
     const c = buildIdentityChain({ requestedRole: 'reviewer', identity, env: { [KEY_DIR_ENV]: '/keys' }, cachePath: '/c/web-everything.json' });
-    expect(c.candidates[0]).toMatchObject({ role: 'reviewer', appId: '900001', privateKeyPath: '/keys/plateau-reviewer.pem' });
+    expect(c.candidates[0]).toMatchObject({ role: 'reviewer', appId: String(SYNTHETIC_REVIEWER_APP_ID), privateKeyPath: '/keys/plateau-reviewer.pem' });
     expect(c.skipped).toEqual([{ role: 'worker', reason: 'unconfigured' }]); // the next link, not a fallback: reviewer is first
   });
   it('dir unset: the role is skipped as key-dir-unset — a loud fallback, never silent', () => {
@@ -239,7 +257,7 @@ function setup({ identity, roleTable }) {
   const minted = [];
   const errors = [];
   const callerFiles = {};
-  const env = { WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: OWNER_INSTALLATIONS['web-everything'], WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k', PATH: '/usr/bin' };
+  const env = { WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: OWNER_INSTALLATIONS['web-everything'], WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k', PATH: '/usr/bin' };
   const shimPath = join(dir, 'shim.js');
   const run = (opts = {}) => ensureFreshGithubAppEnv({
     env, cachePath, statusPath: join(dir, 'status.json'), now: Date.now(), identity,
@@ -271,7 +289,7 @@ describe('dry run — a fake second App config', () => {
   it('the review daemon resolves to the reviewer App, and its gh calls post as it', async () => {
     const t = setup({ identity, roleTable: null });
     const r = await t.run({ caller: 'review-daemon.mjs', installShim: roleShim(t) });
-    expect(r).toMatchObject({ applied: true, role: 'reviewer', requestedRole: 'reviewer', appId: '900001' });
+    expect(r).toMatchObject({ applied: true, role: 'reviewer', requestedRole: 'reviewer', appId: String(SYNTHETIC_REVIEWER_APP_ID) });
     expect(t.env.WE_GITHUB_APP_ROLE).toBe('reviewer');
     expect(existsSync(join(t.dir, 'web-everything.app-900001.91.json'))).toBe(true);
     const out = t.gh(['pr', 'view', '1', '--repo', 'web-everything/web-everything'], { WE_GITHUB_APP_ROLE: 'reviewer' });
@@ -282,7 +300,7 @@ describe('dry run — a fake second App config', () => {
   it('the drain resolves to the merger App (keychain key reference)', async () => {
     const t = setup({ identity, roleTable: null });
     const r = await t.run({ caller: 'merge-ai-prs.mjs', readKeyRef: () => 'PEM' });
-    expect(r).toMatchObject({ applied: true, role: 'merger', requestedRole: 'merger', appId: '900002' });
+    expect(r).toMatchObject({ applied: true, role: 'merger', requestedRole: 'merger', appId: String(SYNTHETIC_MERGER_APP_ID) });
     expect(t.minted).toContain('900002/81');
   });
 

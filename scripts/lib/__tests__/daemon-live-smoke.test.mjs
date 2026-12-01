@@ -21,6 +21,7 @@
  *   PASSED through the pre-fix `{...env, ...shimEnv}` composition (reproduced inline, since that's exactly the
  *   bug this item removes).
  */
+import { SYNTHETIC_APP_ID, SYNTHETIC_INSTALLATION_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, readFileSync, cpSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1651,7 +1652,7 @@ describe('ghDispatchedSessionEnv — pure composition (#4072)', () => {
   it('strips the inherited token even when App auth IS configured and the shim resolves — never lets an ambient token ride under the PATH override', () => {
     const out = ghDispatchedSessionEnv(
       {
-        WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: '2', WE_GITHUB_APP_PRIVATE_KEY_PATH: '/x/key.pem',
+        WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/x/key.pem',
         PATH: '/opt/homebrew/bin', GH_TOKEN: AMBIENT_STALE,
       },
       {
@@ -1666,7 +1667,7 @@ describe('ghDispatchedSessionEnv — pure composition (#4072)', () => {
   it('a real cwd write (settings.local.json) still never leaks the ambient token into the returned env', () => {
     const out = ghDispatchedSessionEnv(
       {
-        WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: '2', WE_GITHUB_APP_PRIVATE_KEY_PATH: '/x/key.pem',
+        WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/x/key.pem',
         PATH: '/opt/homebrew/bin', GITHUB_TOKEN: AMBIENT_STALE,
       },
       { pathEnv: '/opt/homebrew/bin', dir: '/shim', exists: () => true, writeFile: vi.fn(), chmod: vi.fn(), mkdir: vi.fn() },
@@ -1718,7 +1719,7 @@ describe("the gate's gh-api-repo / gh-pr-list checks — must FAIL exactly like 
     const runChild = vi.fn(fakeGh);
     const ghChildEnv = ghDispatchedSessionEnv(
       {
-        WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: '2', WE_GITHUB_APP_PRIVATE_KEY_PATH: '/x/key.pem',
+        WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/x/key.pem',
         PATH: '/opt/homebrew/bin', GH_TOKEN: AMBIENT_STALE_TOKEN,
       },
       { pathEnv: '/opt/homebrew/bin', dir: '/shim', exists: () => true, writeFile: vi.fn(), chmod: vi.fn(), mkdir: vi.fn() },
@@ -2301,7 +2302,7 @@ describe('GitHub auth in the smoke — fresh token per attempt; a probed 401 is 
 describe('a check that ran out of TIME under load is environment, never code (live 2026-09-26 22:37Z)', () => {
   // The exact detail the wev-review-daemon recorded at 22:37:48Z (smoke-rejected → fallback-plain-main → #2773
   // named a suspect and dropped). lane-pool-list had spent 120905ms.
-  const RECORDED_2237Z = 'lane-pool list --acquirable failed: exited 1: ✗ list --acquirable scan exceeded its 120000ms budget at lane-47 (pool "web-everything" under /Users/nicolasgilbert/workspace/.lanes/web-everything) — refusing to return a partial/unsound answer. Raise --scan-timeout-ms / LANE_POOL_LIST_SCAN_TIMEOUT_MS, or check for a hung git (#xn432dz)';
+  const RECORDED_2237Z = 'lane-pool list --acquirable failed: exited 1: ✗ list --acquirable scan exceeded its 120000ms budget at lane-47 (pool "web-everything" under /Users/user/workspace/.lanes/web-everything) — refusing to return a partial/unsound answer. Raise --scan-timeout-ms / LANE_POOL_LIST_SCAN_TIMEOUT_MS, or check for a hung git (#xn432dz)';
   const noAuth = async ({ env }) => ({ env: { ...env }, refresh: null });
 
   /** A fake host: the lane-pool list child "takes" `listMs[attempt]` of virtual time and fails with the recorded

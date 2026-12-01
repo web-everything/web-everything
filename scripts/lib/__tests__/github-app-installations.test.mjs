@@ -1,3 +1,4 @@
+import { SYNTHETIC_APP_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,9 +13,9 @@ import { ensureFreshGithubAppEnv, resolveGithubAppEnvConfig, CACHE_VERSION } fro
 
 describe('owner -> installation selection', () => {
   it('maps each new org to its installation, case-insensitively', () => {
-    expect(installationForOwner('web-everything')).toBe('167640002');
-    expect(installationForOwner('Frontier-UI')).toBe('167639957');
-    expect(installationForOwner('plateauapp')).toBe('167639975');
+    expect(installationForOwner('web-everything')).toBe(String(OWNER_INSTALLATIONS["web-everything"]));
+    expect(installationForOwner('Frontier-UI')).toBe(String(OWNER_INSTALLATIONS["frontier-ui"]));
+    expect(installationForOwner('plateauapp')).toBe(String(OWNER_INSTALLATIONS["plateauapp"]));
   });
   it('returns null for an unknown owner (personal-auth fallback), including the retired personal account', () => {
     expect(installationForOwner('chalbert')).toBeNull();
@@ -26,9 +27,9 @@ describe('owner -> installation selection', () => {
     expect(installationMap({ WE_GITHUB_APP_INSTALLATIONS: '{not json' })).toEqual(OWNER_INSTALLATIONS);
   });
   it('remaps the legacy personal installation id to the web-everything org installation', () => {
-    expect(remapLegacyInstallationId(LEGACY_PERSONAL_INSTALLATION_ID)).toBe('167640002');
+    expect(remapLegacyInstallationId(LEGACY_PERSONAL_INSTALLATION_ID)).toBe(String(OWNER_INSTALLATIONS["web-everything"]));
     expect(remapLegacyInstallationId('999')).toBe('999');
-    expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: '163880042', WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k' }).installationId).toBe('167640002');
+    expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(LEGACY_PERSONAL_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k' }).installationId).toBe(String(OWNER_INSTALLATIONS["web-everything"]));
   });
   it('reads the owner from gh argv forms', () => {
     expect(ownerFromGhArgv(['pr', 'list', '--repo', 'frontier-ui/frontierui'])).toBe('frontier-ui');
@@ -136,7 +137,7 @@ describe('minter keeps one cache per installation', () => {
   it('mints and caches every mapped installation, and applies the primary to GH_TOKEN', async () => {
     const files = {};
     const minted = [];
-    const env = { WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: '163880042', WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k' };
+    const env = { WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(LEGACY_PERSONAL_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k' };
     const exp = new Date(Date.now() + 3600e3).toISOString();
     const result = await ensureFreshGithubAppEnv({
       env, cachePath: '/c/web-everything.json', now: Date.now(),
@@ -146,9 +147,9 @@ describe('minter keeps one cache per installation', () => {
       writeStatus: () => {}, log: { error() {} },
     });
     expect(result.applied).toBe(true);
-    expect(env.GH_TOKEN).toBe('tok-167640002');
-    expect(minted.sort()).toEqual(['167639957', '167639975', '167640002']);
-    for (const id of ['167640002', '167639957', '167639975']) {
+    expect(env.GH_TOKEN).toBe(`tok-${OWNER_INSTALLATIONS["web-everything"]}`);
+    expect(minted.sort()).toEqual([String(OWNER_INSTALLATIONS["frontier-ui"]), String(OWNER_INSTALLATIONS["plateauapp"]), String(OWNER_INSTALLATIONS["web-everything"])]);
+    for (const id of [String(OWNER_INSTALLATIONS["web-everything"]), String(OWNER_INSTALLATIONS["frontier-ui"]), String(OWNER_INSTALLATIONS["plateauapp"])]) {
       expect(files[`/c/web-everything.${id}.json`].token).toBe(`tok-${id}`);
     }
   });
@@ -163,7 +164,7 @@ describe('generated shim picks the token by repo owner', () => {
     const cachePath = join(dir, 'web-everything.json');
     const exp = new Date(Date.now() + 3600e3).toISOString();
     for (const [owner, id] of Object.entries(OWNER_INSTALLATIONS)) {
-      writeFileSync(installationCachePath(cachePath, id), JSON.stringify({ v: CACHE_VERSION, appId: '1', installationId: id, token: `T-${owner}`, expiresAt: exp }));
+      writeFileSync(installationCachePath(cachePath, id), JSON.stringify({ v: CACHE_VERSION, appId: String(SYNTHETIC_APP_ID), installationId: id, token: `T-${owner}`, expiresAt: exp }));
     }
     const shim = join(dir, 'shim.js');
     writeFileSync(shim, renderGhShimScript({ realGhPath: fakeGh, cachePath, ghThrottleCliPath: join(dir, 'missing-throttle.mjs') }));

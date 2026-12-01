@@ -4,6 +4,11 @@
  * resolve to a Repository", and the whole pass died. With `perOwner`, every owner keeps its own cached token and
  * `gh` goes through the shim, which picks the token by the target repo's owner.
  */
+import {
+  SYNTHETIC_APP_ID,
+  SYNTHETIC_INSTALLATION_ID,
+  SYNTHETIC_ROUTING_INSTALLATION_ID,
+} from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +19,7 @@ import { renderGhShimScript } from '../gh-app-shim.mjs';
 import { ensureFreshGithubAppEnv, withGithubAppAuth, CACHE_VERSION } from '../github-app-auth-env.mjs';
 
 const PERMS = { metadata: 'read', pull_requests: 'write', issues: 'write', contents: 'write', workflows: 'write', checks: 'read', statuses: 'read', actions: 'read' };
-const baseEnv = () => ({ WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: OWNER_INSTALLATIONS['web-everything'], WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k', PATH: '/usr/bin' });
+const baseEnv = () => ({ WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: OWNER_INSTALLATIONS['web-everything'], WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k', PATH: '/usr/bin' });
 
 // A fake `gh` that behaves like GitHub: a token only resolves repos of the owner whose installation minted it.
 const FAKE_GH = `#!/usr/bin/env node
@@ -110,7 +115,7 @@ describe('canonical owner routes to the worker App installation', () => {
     const { resolveDeliveryIdentity, shimRoleTable } = await import('../github-app-identity.mjs');
     const dir = mkdtempSync(join(tmpdir(), 'gh-first-tick-'));
     try {
-      const identity = resolveDeliveryIdentity({ tool: { worker: { appId: '2', installations: { 'web-everything': '222' }, key: { file: '/fixture/key' } } } });
+      const identity = resolveDeliveryIdentity({ tool: { worker: { appId: String(SYNTHETIC_INSTALLATION_ID), installations: { 'web-everything': String(SYNTHETIC_ROUTING_INSTALLATION_ID) }, key: { file: '/fixture/key' } } } });
       const cachePath = join(dir, 'cache.json');
       const invoked = join(dir, 'invoked');
       const fakeGh = join(dir, 'fake-gh');
@@ -124,7 +129,7 @@ describe('canonical owner routes to the worker App installation', () => {
         tickResult = spawnSync(process.execPath, [existsSync(shim) ? shim : fakeGh, 'auth', 'token'], { cwd: dir, env, encoding: 'utf8' });
       } }, {
         env, identity, role: 'worker', daemon: true, perOwner: true, cachePath, now, writeStatus() {},
-        readCache: () => ({ v: CACHE_VERSION, appId: '2', installationId: '222', token: 'fixture-app', expiresAt: new Date(now + 20 * 60e3).toISOString() }),
+        readCache: () => ({ v: CACHE_VERSION, appId: String(SYNTHETIC_INSTALLATION_ID), installationId: String(SYNTHETIC_ROUTING_INSTALLATION_ID), token: 'fixture-app', expiresAt: new Date(now + 20 * 60e3).toISOString() }),
         canReadKey: () => true, mint: async () => { throw Error('fixture network failure'); }, log: { error() {} },
         installShim: async () => {
           writeFileSync(shim, renderGhShimScript({ realGhPath: fakeGh, cachePath, roleTable: shimRoleTable({ identity, cachePath }),
@@ -152,7 +157,7 @@ describe('canonical owner routes to the worker App installation', () => {
         const r = spawnSync('/usr/bin/git', gitArgs, { cwd: dir, encoding: 'utf8' });
         expect(r.status, r.stderr).toBe(0);
       }
-      const identity = resolveDeliveryIdentity({ tool: { worker: { appId: '2', installations: { 'web-everything': '222' }, key: { file: '/fixture/worker-key' } } } });
+      const identity = resolveDeliveryIdentity({ tool: { worker: { appId: String(SYNTHETIC_INSTALLATION_ID), installations: { 'web-everything': String(SYNTHETIC_ROUTING_INSTALLATION_ID) }, key: { file: '/fixture/worker-key' } } } });
       const cachePath = join(dir, 'cache.json');
       const ghPath = join(dir, 'fake-gh');
       const shimPath = join(dir, 'shim.cjs');

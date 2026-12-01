@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { SYNTHETIC_GATE_APP_ID } from './fixtures/synthetic-github-ids.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
@@ -182,8 +183,8 @@ describe('status persistence and check publication share one claim', () => {
       expect(checks[0]).not.toHaveProperty('conclusion');
       expect(checks[0].output.summary).toContain(RED_TEAM_UNSEALED_HOLD_PREFIX);
       // In progress is not a pass: merge-gate still holds the head.
-      expect(evaluateRedTeamCheckFact({ repo: f.repo, pr: f.pr, headSha: f.head, appId: 5037855,
-        checkRuns: [{ ...checks[0], id: 1, app: { id: 5037855 } }] }).ok).toBe(false);
+      expect(evaluateRedTeamCheckFact({ repo: f.repo, pr: f.pr, headSha: f.head, appId: SYNTHETIC_GATE_APP_ID,
+        checkRuns: [{ ...checks[0], id: 1, app: { id: SYNTHETIC_GATE_APP_ID } }] }).ok).toBe(false);
     });
 
     // Self-review must-fix: the seat's comment was withheld (secret scrub) or its post failed, so the thread has no result.
@@ -246,7 +247,7 @@ describe('status persistence and check publication share one claim', () => {
   });
 
   it('successful completion followed by failed publication of a terminal failure keeps the hold and attempts the failure supersede', () => {
-    const f = fixture(), appId = 5037855, runs = [], attempts = [];
+    const f = fixture(), appId = SYNTHETIC_GATE_APP_ID, runs = [], attempts = [];
     const input = { ...f, loopPayload: payload(f.head), status: 'finished' };
     const options = { env: f.env, log: () => {}, sealFinished: sealAtFinish(f),
       comments: [cleanResultComment(f)],
@@ -310,7 +311,7 @@ describe('status persistence and check publication share one claim', () => {
       .toMatch(/unreadable.*operator must inspect/);
   });
   it.each(['pending', 'running'])('success then failed %s publication attempts a failure supersede and reports published:false', status => {
-    const f = fixture(), appId = 5037855, runs = [], attempts = [], logs = [];
+    const f = fixture(), appId = SYNTHETIC_GATE_APP_ID, runs = [], attempts = [], logs = [];
     const input = { ...f, loopPayload: payload(f.head) };
     const options = {
       env: f.env, sealFinished: sealAtFinish(f),
@@ -515,7 +516,7 @@ describe('status persistence and check publication share one claim', () => {
   });
 
   it('prevents reversed publication order so a newer pending hold remains authoritative', () => {
-    const f = fixture(), appId = 5037855, runs = [];
+    const f = fixture(), appId = SYNTHETIC_GATE_APP_ID, runs = [];
     const input = { ...f, loopPayload: payload(f.head) };
     let competingError;
     const publish = ({ payload: check }) => {

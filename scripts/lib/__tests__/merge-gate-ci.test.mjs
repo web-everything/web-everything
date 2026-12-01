@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { SYNTHETIC_GATE_APP_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -69,10 +70,10 @@ const manifestBody = `${MANIFEST_BODY_BEGIN}\n${JSON.stringify({ item: '123', bl
 describe('red-team check run merge gate', () => {
   it('merge-group members sharing a head require their own PR-bound red-team check', () => {
     const gh = () => JSON.stringify({ total_count: 1, check_runs: [{ id: 1, name: 'red-team', head_sha: HEAD,
-      external_id: 'o/r#7', app: { id: 5037855 }, status: 'completed', conclusion: 'success' }] });
+      external_id: 'o/r#7', app: { id: SYNTHETIC_GATE_APP_ID }, status: 'completed', conclusion: 'success' }] });
     const members = [7, 8].map(num => evaluatePrGates(facts({ num, pr: { number: num },
       duplicateIds: { main: [], group: [] }, redTeamCheck: readRedTeamCheckFact({ repo: 'o/r', pr: num,
-        headSha: HEAD, appId: 5037855, gh }) }), { mergeEvent: 'merge_group' }));
+        headSha: HEAD, appId: SYNTHETIC_GATE_APP_ID, gh }) }), { mergeEvent: 'merge_group' }));
     expect(members[0].ok).toBe(true);
     expect(members[1].results).toContainEqual(expect.objectContaining({ id: 'red-team', status: 'hold',
       reason: expect.stringMatching(/o\/r#8.*external_id/) }));
@@ -399,13 +400,13 @@ const evaluated = (facts, id) => evaluatePrGates(facts).results.find((row) => ro
 
 describe('gatherPrFacts red-team publication hold', () => {
   const GH_SUCCESS = [/commits\/a{40}\/check-runs/, JSON.stringify({ total_count: 1, check_runs: [{ id: 1, name: 'red-team',
-    head_sha: HEAD, external_id: 'o/r#7', app: { id: 5037855 }, status: 'completed', conclusion: 'success' }] })];
+    head_sha: HEAD, external_id: 'o/r#7', app: { id: SYNTHETIC_GATE_APP_ID }, status: 'completed', conclusion: 'success' }] })];
   const holdEnv = (source, { hold = false } = {}) => {
     const root = checkout({ backlog: false });
     const runs = join(root, 'runs');
     mkdirSync(join(root, 'red-team-status'), { recursive: true });
     if (hold) writeFileSync(join(root, 'red-team-status', `${encodeURIComponent('o/r')}-7-${HEAD}.json.unpublished`), '{"status":"finished"}');
-    return { WE_SHARED_RUNS_DIR: runs, WE_APP_ID: '5037855', WE_RED_TEAM_GATE_SOURCE: source };
+    return { WE_SHARED_RUNS_DIR: runs, WE_APP_ID: String(SYNTHETIC_GATE_APP_ID), WE_RED_TEAM_GATE_SOURCE: source };
   };
 
   const GH_NO_HOLD = [/commits\/a{40}\/status\?/, JSON.stringify({ total_count: 0, statuses: [] })];
@@ -459,7 +460,7 @@ describe('gatherPrFacts red-team publication hold', () => {
   it('a hold set, a new round posted and the hold cleared between the two reads still holds (check re-read)', () => {
     let checkReads = 0;
     const IN_PROGRESS = JSON.stringify({ total_count: 2, check_runs: [JSON.parse(GH_SUCCESS[1]).check_runs[0],
-      { id: 2, name: 'red-team', head_sha: HEAD, external_id: 'o/r#7', app: { id: 5037855 }, status: 'in_progress', conclusion: null }] });
+      { id: 2, name: 'red-team', head_sha: HEAD, external_id: 'o/r#7', app: { id: SYNTHETIC_GATE_APP_ID }, status: 'in_progress', conclusion: null }] });
     const facts = gather([GH_PR, [GH_SUCCESS[0], () => (++checkReads === 1 ? GH_SUCCESS[1] : IN_PROGRESS)], GH_LATEST_SUCCESS,
       history({ state: 'success', creator: { login: 'web-everything[bot]' } }, { state: 'failure', creator: { login: 'web-everything[bot]' } })],
     { env: holdEnv('check-run') });
@@ -473,7 +474,7 @@ describe('gatherPrFacts red-team publication hold', () => {
     let checkReads = 0;
     let held = false;
     const NEWER_SUCCESS = JSON.stringify({ total_count: 2, check_runs: [JSON.parse(GH_SUCCESS[1]).check_runs[0],
-      { id: 2, name: 'red-team', head_sha: HEAD, external_id: 'o/r#7', app: { id: 5037855 }, status: 'completed', conclusion: 'success' }] });
+      { id: 2, name: 'red-team', head_sha: HEAD, external_id: 'o/r#7', app: { id: SYNTHETIC_GATE_APP_ID }, status: 'completed', conclusion: 'success' }] });
     const exec = fakeExec([GH_PR, [GH_SUCCESS[0], () => {
       if (++checkReads === 1) return GH_SUCCESS[1];
       held = true;
@@ -523,7 +524,7 @@ describe('gatherPrFacts red-team publication hold', () => {
 
   // The writer (drain host) and CI do NOT share a filesystem: only GitHub carries the hold between them.
   it('already queued member rejects an unpublished newer round (separate CI storage)', () => {
-    const github = { checkRuns: [{ id: 1, name: 'red-team', head_sha: HEAD, external_id: 'o/r#7', app: { id: 5037855 },
+    const github = { checkRuns: [{ id: 1, name: 'red-team', head_sha: HEAD, external_id: 'o/r#7', app: { id: SYNTHETIC_GATE_APP_ID },
       status: 'completed', conclusion: 'success' }], statuses: [] };
     const writerGh = args => {
       const statusPost = /^repos\/o\/r\/statuses\/(a{40})$/.exec(args[1]);
@@ -549,7 +550,7 @@ describe('gatherPrFacts red-team publication hold', () => {
     // Publication recovers: the running check posts, the hold clears, and the in-progress check still holds.
     const recovered = recordRedTeamStatus(status, { env: writerEnv, log: () => {}, appWriterProbe: () => {},
       gh: (args, opts) => { writerGh(args); github.statuses.unshift({ id: github.statuses.length + 10, creator: { login: 'web-everything[bot]' }, ...JSON.parse(opts.input) }); return ''; },
-      postCheckRun: ({ payload: check }) => { github.checkRuns.push({ ...check, id: github.checkRuns.length + 1, app: { id: 5037855 } }); return { ok: true }; } });
+      postCheckRun: ({ payload: check }) => { github.checkRuns.push({ ...check, id: github.checkRuns.length + 1, app: { id: SYNTHETIC_GATE_APP_ID } }); return { ok: true }; } });
     expect(recovered).toEqual({ published: true });
     expect(github.statuses[0]).toMatchObject({ context: RED_TEAM_PUBLICATION_CONTEXT, state: 'success' });
     expect(ci().redTeamCheck).toMatchObject({ ok: false, reason: expect.stringMatching(/in progress/) });
@@ -564,7 +565,7 @@ describe('gatherPrFacts red-team publication hold', () => {
   it('a hold stored under the canonical lowercase slug holds a mixed-case --repo', () => {
     const facts = gather([[/pr view 7 .*--json number,title/, () => prJson()], [/commits\/a{40}\/check-runs/,
       JSON.stringify({ total_count: 1, check_runs: [{ id: 1, name: 'red-team', head_sha: HEAD, external_id: 'O/R#7',
-        app: { id: 5037855 }, status: 'completed', conclusion: 'success' }] })]],
+        app: { id: SYNTHETIC_GATE_APP_ID }, status: 'completed', conclusion: 'success' }] })]],
     { repo: 'O/R', env: holdEnv('check-run', { hold: true }) });
     expect(facts.redTeamCheck).toMatchObject({ ok: false, reason: expect.stringMatching(/not confirmed published/) });
   });

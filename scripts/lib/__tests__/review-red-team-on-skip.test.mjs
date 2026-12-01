@@ -1,3 +1,4 @@
+import { SYNTHETIC_GATE_APP_ID, SYNTHETIC_PROVENANCE_INSTALLATION_ID } from './fixtures/synthetic-github-ids.mjs';
 import { runGhSync } from '../gh-throttle.mjs';
 import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
@@ -2630,7 +2631,7 @@ describe('R756 independent backlog-only pass', () => {
 // recovery then skipped the head for good because the carried result was on it. The outbox marker keeps the head owed
 // until a re-validation confirms the check; the recovery pass retries it from live evidence.
 describe('#6606 carried check recovered after a transient verification failure', () => {
-  const APP = 5037855;
+  const APP = SYNTHETIC_GATE_APP_ID;
   const carry = () => ({ author: { login: 'web-everything', type: 'Bot' }, created_at: '2026-11-07T12:00:00Z', body: [
     `<!-- review-verdict-carried from=${'b'.repeat(40)} to=${head} patch-id=${'c'.repeat(40)} -->`,
     'Review verdict carried across an identical contribution.',
@@ -3206,7 +3207,7 @@ describe('result-on-head check recovery', () => {
       const gh = vi.fn(() => JSON.stringify({ total_count: 0, check_runs: [] }));
       const sealStored = vi.fn();
       const o = options({ env, readSeal: readSealedStatus, sealStored, isLegacyRan: () => stored.result === 'ran',
-        publishCheck: args => publishRedTeamPolicyClearCheck({ ...args, env, appId: '123', gh }) });
+        publishCheck: args => publishRedTeamPolicyClearCheck({ ...args, env, appId: String(SYNTHETIC_PROVENANCE_INSTALLATION_ID), gh }) });
       expect(runRedTeamOnSkip(o).rows[0].settleError).toContain('result check not posted');
       expect(sealStored).not.toHaveBeenCalled();
       expect(gh).toHaveBeenCalled();

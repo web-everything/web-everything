@@ -1,3 +1,4 @@
+import { SYNTHETIC_GATE_APP_ID } from './fixtures/synthetic-github-ids.mjs';
 import { readQueuePlannerBlock } from '../red-team-queue-state.mjs';
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
@@ -254,7 +255,7 @@ describe('enqueue delegates red-team verdicts to merge-gate', () => {
   });
 
   it.each([true, false])('check-run refuses a newer pending round after initial success (fresh pending label=%s)', withLabel => {
-    const appId = 5037855;
+    const appId = SYNTHETIC_GATE_APP_ID;
     const runs = [{ id: 1, name: 'red-team', head_sha: HEAD, external_id: `${LOCAL}#5283`, app: { id: appId }, status: 'completed', conclusion: 'success' }];
     const readRedTeamEvidence = vi.fn(() => ({ scheduled: true, inFlight: true }));
     const readRedTeamCheck = vi.fn(() => evaluateRedTeamCheckFact({ repo: LOCAL, pr: 5283, headSha: HEAD, appId, checkRuns: runs }));
@@ -579,7 +580,7 @@ describe('enqueue delegates red-team verdicts to merge-gate', () => {
       const key = { repo: LOCAL, pr: 5283, head: HEAD, env };
       const input = { repo: LOCAL, pr: 5283, loopPayload: { verdict: { verdict: 'accept' },
         findings: { read: { netBasis: { rev: HEAD } } } } };
-      const runs = [], attempts = [], appId = 5037855;
+      const runs = [], attempts = [], appId = SYNTHETIC_GATE_APP_ID;
       const clean = [{ author: { login: 'web-everything' }, body:
         `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` }];
       // Seal at finish (#6535, R907): the seat seals its clean result before the one finished check is written.

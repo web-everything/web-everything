@@ -4,6 +4,14 @@
  *   read/write, the mint call, the repo listing, the clock, the `process.env` mutation) is injected — no real fs,
  *   no real network, no real GitHub App needed.
  */
+import {
+  SYNTHETIC_APP_ID,
+  SYNTHETIC_GATE_APP_ID,
+  SYNTHETIC_INSTALLATION_ID,
+  SYNTHETIC_PRIMARY_OWNER_INSTALLATION_ID,
+  SYNTHETIC_UNCONFIGURED_INSTALLATION_ID,
+  SYNTHETIC_WORKER_INSTALLATION_ID,
+} from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
@@ -29,9 +37,9 @@ import {
 const NOOP_STATUS = { writeStatus: () => {} };
 
 const CONFIGURED_ENV = {
-  WE_GITHUB_APP_ID: '5037855',
-  WE_GITHUB_APP_INSTALLATION_ID: '555000111',
-  WE_GITHUB_APP_PRIVATE_KEY_PATH: '/Users/x/.secrets/github-apps/web-everything.pem',
+  WE_GITHUB_APP_ID: String(SYNTHETIC_GATE_APP_ID),
+  WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_UNCONFIGURED_INSTALLATION_ID),
+  WE_GITHUB_APP_PRIVATE_KEY_PATH: '/Users/user/.secrets/github-apps/web-everything.pem',
 };
 
 /** A fully-configured installation: every required permission at its required level, every repo visible. */
@@ -46,7 +54,7 @@ const selectedInfo = vi.fn(async () => ({ permissions: FULL_PERMS, repositorySel
 describe('resolveGithubAppEnvConfig — opt-in, all three or none', () => {
   it('returns the config when all three env vars are set', () => {
     expect(resolveGithubAppEnvConfig(CONFIGURED_ENV)).toEqual({
-      appId: '5037855', installationId: '555000111', privateKeyPath: '/Users/x/.secrets/github-apps/web-everything.pem',
+      appId: String(SYNTHETIC_GATE_APP_ID), installationId: String(SYNTHETIC_UNCONFIGURED_INSTALLATION_ID), privateKeyPath: '/Users/user/.secrets/github-apps/web-everything.pem',
     });
   });
 
@@ -55,7 +63,7 @@ describe('resolveGithubAppEnvConfig — opt-in, all three or none', () => {
   });
 
   it('returns null on a PARTIAL configuration — a two-thirds opt-in is almost certainly a typo, never a real intent', () => {
-    expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: '2' })).toBeNull();
+    expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_INSTALLATION_ID) })).toBeNull();
     expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_PRIVATE_KEY_PATH: '/x.pem' })).toBeNull();
   });
 
@@ -191,8 +199,8 @@ describe('ensureFreshGithubAppEnv — the IO shell, every effect injected', () =
     });
     expect(result).toEqual({ applied: true, reason: 'ok' });
     expect(mint).toHaveBeenCalledWith({
-      appId: '5037855', installationId: '555000111',
-      privateKeyPath: '/Users/x/.secrets/github-apps/web-everything.pem', now: NOW,
+      appId: String(SYNTHETIC_GATE_APP_ID), installationId: String(SYNTHETIC_UNCONFIGURED_INSTALLATION_ID),
+      privateKeyPath: '/Users/user/.secrets/github-apps/web-everything.pem', now: NOW,
     });
     expect(writeCache).toHaveBeenCalledWith(expect.any(String), { v: CACHE_VERSION, appId: CONFIGURED_ENV.WE_GITHUB_APP_ID, installationId: CONFIGURED_ENV.WE_GITHUB_APP_INSTALLATION_ID, token: 'ghs_fresh', expiresAt: '2026-09-23T13:00:00Z' });
     expect(setEnv).toHaveBeenCalledWith('ghs_fresh');
@@ -411,19 +419,19 @@ describe('withGithubAppAuth — refresh at the top of every tick, never on a tim
 
 describe('defaultCachePath — one shared cache, keyed by home dir only, never per-process', () => {
   it('is deterministic for a given home dir, so two independent daemons resolve the SAME file', () => {
-    expect(defaultCachePath('/Users/op')).toBe(defaultCachePath('/Users/op'));
-    expect(defaultCachePath('/Users/op')).toContain('/Users/op/.claude/github-app-token/');
+    expect(defaultCachePath('/Users/test')).toBe(defaultCachePath('/Users/test'));
+    expect(defaultCachePath('/Users/test')).toContain('/Users/test/.claude/github-app-token/');
   });
 });
 
 describe('defaultStatusPath — one shared status file, sibling of the cache, keyed by home dir only', () => {
   it('is deterministic for a given home dir, so two independent daemons resolve the SAME file', () => {
-    expect(defaultStatusPath('/Users/op')).toBe(defaultStatusPath('/Users/op'));
-    expect(defaultStatusPath('/Users/op')).toContain('/Users/op/.claude/github-app-token/');
+    expect(defaultStatusPath('/Users/test')).toBe(defaultStatusPath('/Users/test'));
+    expect(defaultStatusPath('/Users/test')).toContain('/Users/test/.claude/github-app-token/');
   });
 
   it('is a DIFFERENT file from the token cache — a status read must never accidentally return a cache entry', () => {
-    expect(defaultStatusPath('/Users/op')).not.toBe(defaultCachePath('/Users/op'));
+    expect(defaultStatusPath('/Users/test')).not.toBe(defaultCachePath('/Users/test'));
   });
 });
 
@@ -554,8 +562,8 @@ import {
 describe('half-configured App auth (2026-10-09 drain incident)', () => {
   const NOW = Date.parse('2026-10-09T13:21:00Z');
   const policy = { auth: 'app', personalExceptions: {} };
-  const halfEnv = { WE_GITHUB_APP_INSTALLATION_ID: '555000111', WE_GITHUB_APP_PRIVATE_KEY_PATH: '/synthetic/key.pem' };
-  const fullEnv = { ...halfEnv, WE_GITHUB_APP_ID: '5037855' };
+  const halfEnv = { WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_UNCONFIGURED_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/synthetic/key.pem' };
+  const fullEnv = { ...halfEnv, WE_GITHUB_APP_ID: String(SYNTHETIC_GATE_APP_ID) };
   const dirs = [];
   const scratch = () => {
     const dir = mkdtempSync(join(tmpdir(), 'we-app-half-config-'));
@@ -718,7 +726,7 @@ describe('daemon refresh lookahead and legacy fallback liveness', () => {
   // delivery.identity, an unreadable auth policy) must still stop the daemon, never fall through to its cycle.
   const PRE_GUARD_FAILURES = {
     'malformed identity env': {
-      env: { WE_DELIVERY_IDENTITY: JSON.stringify({ worker: { appId: '1', key: { file: '/fixture.pem' }, installations: { 'web-everything': { toString: null } } } }) },
+      env: { WE_DELIVERY_IDENTITY: JSON.stringify({ worker: { appId: String(SYNTHETIC_APP_ID), key: { file: '/fixture.pem' }, installations: { 'web-everything': { toString: null } } } }) },
       opts: { policy: { auth: 'app' } },
     },
     'identity that throws on read': {
@@ -793,13 +801,13 @@ describe('daemon refresh lookahead and legacy fallback liveness', () => {
   it('installs the daemon refusal shim before a failed early refresh and before the tick', async () => {
     const { resolveDeliveryIdentity } = await import('../github-app-identity.mjs');
     const now = Date.now();
-    const identity = resolveDeliveryIdentity({ tool: { worker: { appId: '2', installations: { 'web-everything': '22' }, key: { file: '/fixture/worker-key' } } } });
+    const identity = resolveDeliveryIdentity({ tool: { worker: { appId: String(SYNTHETIC_INSTALLATION_ID), installations: { 'web-everything': String(SYNTHETIC_WORKER_INSTALLATION_ID) }, key: { file: '/fixture/worker-key' } } } });
     const events = [];
     const env = { GITHUB_TOKEN: 'fixture-personal' };
     const wrapped = withGithubAppAuth({ tickOnce: () => { events.push('tick'); } }, {
       ...NOOP_STATUS, env, identity, role: 'worker', daemon: true, perOwner: true, now,
       cachePath: '/fixture/cache.json',
-      readCache: () => ({ v: CACHE_VERSION, appId: '2', installationId: '22', token: 'fixture-worker', expiresAt: new Date(now + 20 * 60e3).toISOString() }),
+      readCache: () => ({ v: CACHE_VERSION, appId: String(SYNTHETIC_INSTALLATION_ID), installationId: String(SYNTHETIC_WORKER_INSTALLATION_ID), token: 'fixture-worker', expiresAt: new Date(now + 20 * 60e3).toISOString() }),
       canReadKey: () => true,
       installShim: async () => { events.push('shim'); return { ok: true }; },
       mint: async () => { events.push('mint'); throw Error('fixture network unavailable'); },
@@ -829,11 +837,11 @@ describe('daemon refresh lookahead and legacy fallback liveness', () => {
     const { DAEMON_REFRESH_BUFFER_MS } = await import('../github-app-auth-env.mjs');
     expect(DAEMON_REFRESH_BUFFER_MS).toBe(30 * 60 * 1000);
     const now = Date.now();
-    const env = { WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: '11', WE_GITHUB_APP_PRIVATE_KEY_PATH: '/fixture/key', WE_GITHUB_APP_INSTALLATIONS: JSON.stringify({ 'web-everything': '11', 'frontier-ui': '22', plateauapp: '11' }) };
+    const env = { WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_PRIMARY_OWNER_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/fixture/key', WE_GITHUB_APP_INSTALLATIONS: JSON.stringify({ 'web-everything': '11', 'frontier-ui': '22', plateauapp: '11' }) };
     const mint = vi.fn(async ({ installationId }) => ({ token: 'fixture-minted', expiresAt: new Date(now + 3600e3).toISOString(), permissions: FULL_PERMS }));
     const result = await ensureFreshGithubAppEnv({
       ...NOOP_STATUS, env, daemon, caller: 'buffer-probe', cachePath: '/fixture/cache.json', now,
-      readCache: (path) => ({ v: CACHE_VERSION, appId: '1', installationId: path.includes('.22.') ? '22' : '11', token: 'fixture-cached', expiresAt: new Date(now + 20 * 60e3).toISOString() }),
+      readCache: (path) => ({ v: CACHE_VERSION, appId: String(SYNTHETIC_APP_ID), installationId: path.includes('.22.') ? String(SYNTHETIC_WORKER_INSTALLATION_ID) : String(SYNTHETIC_PRIMARY_OWNER_INSTALLATION_ID), token: 'fixture-cached', expiresAt: new Date(now + 20 * 60e3).toISOString() }),
       writeCache: vi.fn(), mint, getInstallationInfo: async () => ({ repositorySelection: 'all' }),
       perOwner: true, installShim: async () => ({ ok: true }), required: { permissions: {}, repos: [] },
       log: { error() {} },
@@ -847,7 +855,7 @@ describe('daemon refresh lookahead and legacy fallback liveness', () => {
   ('refreshes legacy after the role applies, without replacing role outcome (legacy failure=%s, role source=%s)', async (failLegacy, source) => {
     const { resolveDeliveryIdentity } = await import('../github-app-identity.mjs');
     const now = Date.now();
-    const identity = resolveDeliveryIdentity({ tool: { worker: { appId: '2', installations: { 'web-everything': '22' }, key: { file: '/fixture/worker-key' } } } });
+    const identity = resolveDeliveryIdentity({ tool: { worker: { appId: String(SYNTHETIC_INSTALLATION_ID), installations: { 'web-everything': String(SYNTHETIC_WORKER_INSTALLATION_ID) }, key: { file: '/fixture/worker-key' } } } });
     const env = { ...CONFIGURED_ENV };
     const setEnv = vi.fn();
     const mint = vi.fn(async ({ appId }) => {
@@ -860,13 +868,13 @@ describe('daemon refresh lookahead and legacy fallback liveness', () => {
     const result = await ensureFreshGithubAppEnv({
       writeStatus, writeCallerStatus, caller: 'fixture-daemon', env, identity, role: 'worker', daemon: true, now, cachePath: '/fixture/cache.json',
       readCache: (path) => source === 'cache' && path !== '/fixture/cache.json'
-        ? { v: CACHE_VERSION, appId: '2', installationId: '22', token: 'fixture-worker', expiresAt: new Date(now + 3600e3).toISOString() }
+        ? { v: CACHE_VERSION, appId: String(SYNTHETIC_INSTALLATION_ID), installationId: String(SYNTHETIC_WORKER_INSTALLATION_ID), token: 'fixture-worker', expiresAt: new Date(now + 3600e3).toISOString() }
         : null,
       writeCache, mint, canReadKey: () => true,
       getInstallationInfo: async () => ({ repositorySelection: 'all' }), required: { permissions: {}, repos: [] },
       extraInstallations: false, setEnv, installShim: async () => ({ ok: true }), log: { error() {} },
     });
-    expect(result).toEqual({ applied: true, reason: 'ok', role: 'worker', requestedRole: 'worker', appId: '2' });
+    expect(result).toEqual({ applied: true, reason: 'ok', role: 'worker', requestedRole: 'worker', appId: String(SYNTHETIC_INSTALLATION_ID) });
     expect(mint.mock.calls.map(([a]) => a.appId)).toEqual(source === 'mint' ? ['2', CONFIGURED_ENV.WE_GITHUB_APP_ID] : [CONFIGURED_ENV.WE_GITHUB_APP_ID]);
     expect(setEnv).toHaveBeenCalledTimes(1);
     expect(setEnv).toHaveBeenCalledWith('fixture-worker');

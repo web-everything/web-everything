@@ -21,6 +21,7 @@
  * would spend or mutate the real account) — each derivation is spelled out at its test. Only credential-bearing
  * lines were redacted from the captures (`Authorization`, `X-Github-Request-Id`).
  */
+import { SYNTHETIC_RATE_LIMIT_INSTALLATION_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -160,9 +161,9 @@ describe('stripGhDebug — golden fixtures from the pinned real gh binary (#4309
   it('a rate-limit error (DERIVED from the real 404 trace: remaining 0, GitHub\'s exhaustion message) keeps the error, reads the headers', () => {
     const text = fx('pr-view-404.debug.stderr')
       .replace('X-Ratelimit-Remaining: 4963', 'X-Ratelimit-Remaining: 0')
-      .replace(/^GraphQL: .*$/m, 'GraphQL: API rate limit already exceeded for installation ID 1234. (rateLimit)');
+      .replace(/^GraphQL: .*$/m, `GraphQL: API rate limit already exceeded for installation ID ${SYNTHETIC_RATE_LIMIT_INSTALLATION_ID}. (rateLimit)`);
     const { stderr, responses } = stripGhDebug(text);
-    expect(stderr).toBe('GraphQL: API rate limit already exceeded for installation ID 1234. (rateLimit)\n');
+    expect(stderr).toBe(`GraphQL: API rate limit already exceeded for installation ID ${SYNTHETIC_RATE_LIMIT_INSTALLATION_ID}. (rateLimit)\n`);
     expect(rateLimitRecords(responses)[0].rem).toBe(0);
   });
 

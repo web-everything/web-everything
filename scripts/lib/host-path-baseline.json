@@ -20,7 +20,6 @@
     "scripts/conveyor/flows/review.flow.json": 1,
     "scripts/conveyor/health-smells/__tests__/machine-overload.test.mjs": 1,
     "scripts/conveyor/soak/breaks/lease-reaper-hand-briefed-owner-invisible.mjs": 2,
-    "scripts/lib/__tests__/daemon-live-smoke.test.mjs": 1,
     "scripts/lib/__tests__/fixtures/red-main-hold-windows-2026-10.json": 1,
     "scripts/lib/pr-state-io.mjs": 1,
     "scripts/operations/__fixtures__/claude-agents-payload.json": 12,

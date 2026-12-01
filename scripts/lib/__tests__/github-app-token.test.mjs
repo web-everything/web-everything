@@ -5,8 +5,15 @@
  *   signature is checked with `crypto.verify`, not just asserted to be "some string". `mintInstallationToken`
  *   is exercised entirely over injected fakes — no real fs, no real network.
  */
+import {
+  SYNTHETIC_APP_ID,
+  SYNTHETIC_GATE_APP_ID,
+  SYNTHETIC_JWT_APP_ID,
+  SYNTHETIC_RETIRED_INSTALLATION_ID,
+} from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
+import { scanText } from '../privacy-terms.mjs';
 import {
   buildAppJwt, mintInstallationToken, defaultSign, MAX_JWT_LIFETIME_SECONDS, CLOCK_DRIFT_TOLERANCE_SECONDS,
   getInstallationInfo,
@@ -14,6 +21,20 @@ import {
 
 const FAKE_PEM_PATH = '/fake/path/key.pem';
 const fakePemReader = () => vi.fn(() => 'fake-pem-contents');
+
+describe('shared synthetic GitHub identity fixtures', () => {
+  it('keeps App and installation fixtures distinct, numeric and detectable', async () => {
+    const { SYNTHETIC_APP_ID, SYNTHETIC_INSTALLATION_ID } = await import('./fixtures/synthetic-github-ids.mjs');
+    for (const id of [SYNTHETIC_APP_ID, SYNTHETIC_INSTALLATION_ID]) {
+      expect(Number.isSafeInteger(id)).toBe(true);
+      expect(id).toBeGreaterThan(0);
+    }
+    expect(SYNTHETIC_APP_ID).not.toBe(SYNTHETIC_INSTALLATION_ID);
+    const content = JSON.stringify({ appId: SYNTHETIC_APP_ID, installationId: SYNTHETIC_INSTALLATION_ID });
+    expect(scanText(content, { path: 'fixtures/identity.json', operatorUsername: '' })
+      .map(hit => hit.pattern)).toEqual(['account-id', 'account-id']);
+  });
+});
 
 // A fixture keypair, generated once for this test file — NOT a real GitHub App's key, never written to disk.
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -32,7 +53,7 @@ function decodeJwt(jwt) {
 
 describe('buildAppJwt — pure, verified against a real fixture keypair', () => {
   it('produces a JWT whose signature genuinely verifies against the matching public key', () => {
-    const jwt = buildAppJwt({ appId: '12345', privateKeyPem: PEM, now: 1_700_000_000_000 });
+    const jwt = buildAppJwt({ appId: String(SYNTHETIC_JWT_APP_ID), privateKeyPem: PEM, now: 1_700_000_000_000 });
     const { signingInput, signature } = decodeJwt(jwt);
     const ok = cryptoVerify(
       'RSA-SHA256',
@@ -45,7 +66,7 @@ describe('buildAppJwt — pure, verified against a real fixture keypair', () => 
 
   it('a signature verified against the WRONG public key fails — proves the check above is not a tautology', () => {
     const { publicKey: otherPub } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const jwt = buildAppJwt({ appId: '12345', privateKeyPem: PEM, now: 1_700_000_000_000 });
+    const jwt = buildAppJwt({ appId: String(SYNTHETIC_JWT_APP_ID), privateKeyPem: PEM, now: 1_700_000_000_000 });
     const { signingInput, signature } = decodeJwt(jwt);
     const ok = cryptoVerify(
       'RSA-SHA256',
@@ -57,23 +78,23 @@ describe('buildAppJwt — pure, verified against a real fixture keypair', () => 
   });
 
   it('header is alg:RS256, typ:JWT', () => {
-    const jwt = buildAppJwt({ appId: '1', privateKeyPem: PEM, now: 1_700_000_000_000 });
+    const jwt = buildAppJwt({ appId: String(SYNTHETIC_APP_ID), privateKeyPem: PEM, now: 1_700_000_000_000 });
     expect(decodeJwt(jwt).header).toEqual({ alg: 'RS256', typ: 'JWT' });
   });
 
   it('iss is the appId, passed through unchanged (works for either the numeric App ID or the newer Client ID form)', () => {
-    expect(decodeJwt(buildAppJwt({ appId: 5037855, privateKeyPem: PEM, now: 0 })).payload.iss).toBe(5037855);
+    expect(decodeJwt(buildAppJwt({ appId: SYNTHETIC_GATE_APP_ID, privateKeyPem: PEM, now: 0 })).payload.iss).toBe(SYNTHETIC_GATE_APP_ID);
     expect(decodeJwt(buildAppJwt({ appId: 'Iv23lixf1FHpAeZCuXOL', privateKeyPem: PEM, now: 0 })).payload.iss).toBe('Iv23lixf1FHpAeZCuXOL');
   });
 
   it('iat is backdated exactly CLOCK_DRIFT_TOLERANCE_SECONDS — GitHub\'s own recommended clock-drift tolerance', () => {
     const now = 1_700_000_000_000;
-    const { payload } = decodeJwt(buildAppJwt({ appId: '1', privateKeyPem: PEM, now }));
+    const { payload } = decodeJwt(buildAppJwt({ appId: String(SYNTHETIC_APP_ID), privateKeyPem: PEM, now }));
     expect(payload.iat).toBe(Math.floor(now / 1000) - CLOCK_DRIFT_TOLERANCE_SECONDS);
   });
 
   it('exp is iat + MAX_JWT_LIFETIME_SECONDS — GitHub\'s own documented maximum, never exceeded', () => {
-    const { payload } = decodeJwt(buildAppJwt({ appId: '1', privateKeyPem: PEM, now: 1_700_000_000_000 }));
+    const { payload } = decodeJwt(buildAppJwt({ appId: String(SYNTHETIC_APP_ID), privateKeyPem: PEM, now: 1_700_000_000_000 }));
     expect(payload.exp - payload.iat).toBe(MAX_JWT_LIFETIME_SECONDS);
     expect(MAX_JWT_LIFETIME_SECONDS).toBe(600);
     expect(CLOCK_DRIFT_TOLERANCE_SECONDS).toBe(60);
@@ -81,7 +102,7 @@ describe('buildAppJwt — pure, verified against a real fixture keypair', () => 
 
   it('the injected sign function receives exactly the signing input and the pem, nothing else', () => {
     const sign = vi.fn(() => 'fake-sig');
-    const jwt = buildAppJwt({ appId: '1', privateKeyPem: PEM, now: 0, sign });
+    const jwt = buildAppJwt({ appId: String(SYNTHETIC_APP_ID), privateKeyPem: PEM, now: 0, sign });
     expect(sign).toHaveBeenCalledTimes(1);
     const [signingInput, pem] = sign.mock.calls[0];
     expect(pem).toBe(PEM);
@@ -90,7 +111,7 @@ describe('buildAppJwt — pure, verified against a real fixture keypair', () => 
 
   it('refuses a missing appId or privateKeyPem', () => {
     expect(() => buildAppJwt({ privateKeyPem: PEM })).toThrow(/appId is required/);
-    expect(() => buildAppJwt({ appId: '1' })).toThrow(/privateKeyPem is required/);
+    expect(() => buildAppJwt({ appId: String(SYNTHETIC_APP_ID) })).toThrow(/privateKeyPem is required/);
   });
 });
 
@@ -105,8 +126,8 @@ describe('defaultSign', () => {
 
 describe('mintInstallationToken — IO shell over injected fakes (no real fs, no real network)', () => {
   const okArgs = () => ({
-    appId: '5037855',
-    installationId: '163880042',
+    appId: String(SYNTHETIC_GATE_APP_ID),
+    installationId: String(SYNTHETIC_RETIRED_INSTALLATION_ID),
     privateKeyPath: FAKE_PEM_PATH,
     readKey: fakePemReader(),
     buildJwt: vi.fn(() => 'fake.jwt.token'),
@@ -120,9 +141,9 @@ describe('mintInstallationToken — IO shell over injected fakes (no real fs, no
     }));
     const result = await mintInstallationToken({ ...args, fetchImpl });
     expect(args.readKey).toHaveBeenCalledWith('/fake/path/key.pem');
-    expect(args.buildJwt).toHaveBeenCalledWith({ appId: '5037855', privateKeyPem: 'fake-pem-contents', now: expect.any(Number) });
+    expect(args.buildJwt).toHaveBeenCalledWith({ appId: String(SYNTHETIC_GATE_APP_ID), privateKeyPem: 'fake-pem-contents', now: expect.any(Number) });
     expect(fetchImpl).toHaveBeenCalledWith(
-      'https://api.github.com/app/installations/163880042/access_tokens',
+      `https://api.github.com/app/installations/${SYNTHETIC_RETIRED_INSTALLATION_ID}/access_tokens`,
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({
@@ -157,9 +178,9 @@ describe('mintInstallationToken — IO shell over injected fakes (no real fs, no
   it('refuses a missing appId, installationId, or privateKeyPath before ever touching fs/network', async () => {
     const readKey = vi.fn();
     const fetchImpl = vi.fn();
-    await expect(mintInstallationToken({ installationId: '1', privateKeyPath: 'x', readKey, fetchImpl })).rejects.toThrow(/appId is required/);
-    await expect(mintInstallationToken({ appId: '1', privateKeyPath: 'x', readKey, fetchImpl })).rejects.toThrow(/installationId is required/);
-    await expect(mintInstallationToken({ appId: '1', installationId: '1', readKey, fetchImpl })).rejects.toThrow(/privateKeyPath is required/);
+    await expect(mintInstallationToken({ installationId: String(SYNTHETIC_APP_ID), privateKeyPath: 'x', readKey, fetchImpl })).rejects.toThrow(/appId is required/);
+    await expect(mintInstallationToken({ appId: String(SYNTHETIC_APP_ID), privateKeyPath: 'x', readKey, fetchImpl })).rejects.toThrow(/installationId is required/);
+    await expect(mintInstallationToken({ appId: String(SYNTHETIC_APP_ID), installationId: String(SYNTHETIC_APP_ID), readKey, fetchImpl })).rejects.toThrow(/privateKeyPath is required/);
     expect(readKey).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -380,8 +401,8 @@ describe('mintInstallationToken — permission subset', () => {
 
 describe('getInstallationInfo — IO shell over injected fakes (no real fs, no real network)', () => {
   const okArgs = () => ({
-    appId: '5037855',
-    installationId: '163880042',
+    appId: String(SYNTHETIC_GATE_APP_ID),
+    installationId: String(SYNTHETIC_RETIRED_INSTALLATION_ID),
     privateKeyPath: FAKE_PEM_PATH,
     readKey: fakePemReader(),
     buildJwt: vi.fn(() => 'fake.jwt.token'),
@@ -395,9 +416,9 @@ describe('getInstallationInfo — IO shell over injected fakes (no real fs, no r
     }));
     const result = await getInstallationInfo({ ...args, fetchImpl });
     expect(args.readKey).toHaveBeenCalledWith('/fake/path/key.pem');
-    expect(args.buildJwt).toHaveBeenCalledWith({ appId: '5037855', privateKeyPem: 'fake-pem-contents', now: expect.any(Number) });
+    expect(args.buildJwt).toHaveBeenCalledWith({ appId: String(SYNTHETIC_GATE_APP_ID), privateKeyPem: 'fake-pem-contents', now: expect.any(Number) });
     expect(fetchImpl).toHaveBeenCalledWith(
-      'https://api.github.com/app/installations/163880042',
+      `https://api.github.com/app/installations/${SYNTHETIC_RETIRED_INSTALLATION_ID}`,
       expect.objectContaining({
         headers: expect.objectContaining({
           Authorization: 'Bearer fake.jwt.token',
@@ -435,9 +456,9 @@ describe('getInstallationInfo — IO shell over injected fakes (no real fs, no r
   it('refuses a missing appId, installationId, or privateKeyPath before ever touching fs/network', async () => {
     const readKey = vi.fn();
     const fetchImpl = vi.fn();
-    await expect(getInstallationInfo({ installationId: '1', privateKeyPath: 'x', readKey, fetchImpl })).rejects.toThrow(/appId is required/);
-    await expect(getInstallationInfo({ appId: '1', privateKeyPath: 'x', readKey, fetchImpl })).rejects.toThrow(/installationId is required/);
-    await expect(getInstallationInfo({ appId: '1', installationId: '1', readKey, fetchImpl })).rejects.toThrow(/privateKeyPath is required/);
+    await expect(getInstallationInfo({ installationId: String(SYNTHETIC_APP_ID), privateKeyPath: 'x', readKey, fetchImpl })).rejects.toThrow(/appId is required/);
+    await expect(getInstallationInfo({ appId: String(SYNTHETIC_APP_ID), privateKeyPath: 'x', readKey, fetchImpl })).rejects.toThrow(/installationId is required/);
+    await expect(getInstallationInfo({ appId: String(SYNTHETIC_APP_ID), installationId: String(SYNTHETIC_APP_ID), readKey, fetchImpl })).rejects.toThrow(/privateKeyPath is required/);
     expect(readKey).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
