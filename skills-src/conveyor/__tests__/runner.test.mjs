@@ -499,7 +499,7 @@ describe('summarizeMechanicalPassError — the real error, not just execFileSync
     // `.message` after the "Command failed: ..." line — this is the shape the OLD `.split(\'\\n\')[0]` threw
     // away, live, for the one session-reaper.mjs failure this file's own commit is fixing.
     const e = new Error(
-      'Command failed: node /Users/x/scripts/conveyor/session-reaper.mjs\n' +
+      'Command failed: node scripts/conveyor/session-reaper.mjs\n' +
         '  ⚠ abcd1234: stop failed after 3 attempts (dispatch-abort: `claude stop abcd1234` failed: some transient CLI lock) — left for the next tick\n' +
         'session-reaper: 40 session(s) listed · 12 stopped, 1 failed · 27 kept',
     );

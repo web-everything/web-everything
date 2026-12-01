@@ -35,7 +35,7 @@ import { cascadePolicy } from './policy-cascade.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat } from './red-team-run-result.mjs';
 
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
-import { isLaterVerdictBody, latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
+import { isKnownMachineBody, isLaterVerdictBody, latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
 import { restampRecord, strandedNumberingRecords } from './numbering-carry.mjs';
 import { parseClearedHumanProse } from './review-escalation.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
@@ -528,6 +528,30 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
 }
 
 /** Only clean-merge nominations use these stricter readers; untagged carries retain their existing contract. */
+// A carried parent can inherit the recorded acceptance only through unique, ordered,
+// trusted envelopes. Validate the whole thread first so later holds still refuse it.
+function cleanMergeAcceptance(rawPr, head) {
+  const { comments, reviews, labels } = rawPr;
+  const root = latestAcceptRecord(comments, reviews);
+  const acceptance = root && provenAcceptance({ comments, reviews, labels, head: root.sha });
+  if (!acceptance || !/^\s*✅ review — accepted(?:\s|$)/.test(comments[acceptance.index].body)) return null;
+  let target = head, before = comments.length;
+  const visited = new Set();
+  while (target !== acceptance.sha) {
+    if (visited.has(target)) return null;
+    visited.add(target);
+    const edges = comments.map((comment, index) => ({ comment, index, marker: parseVerdictCarriedMarker(comment.body) }))
+      .filter(edge => edge.marker?.toSha === target);
+    if (edges.length !== 1) return null;
+    const edge = edges[0];
+    if (edge.index <= acceptance.index || edge.index >= before
+      || !isTrustedMarkerAuthor(edge.comment)
+      || !isKnownMachineBody(edge.comment.body, edge.comment, { comments, acceptIndex: acceptance.index })) return null;
+    target = edge.marker.fromSha; before = edge.index;
+  }
+  return acceptance;
+}
+
 function cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource }) {
   if (![readSeal, readStatus, readFixClaim, cleanMergeSource].every(reader => typeof reader === 'function'))
     throw Error('clean-merge evidence unreadable: required reader unavailable; inspect before retrying');
@@ -546,8 +570,8 @@ function cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, rea
   const proof = cleanMergeSource({ repo, pr, head });
   if (proof?.ok !== true || !isRealHead(proof.fromSha) || !isRealHead(proof.mainParent))
     throw Error(`clean-merge proof refused: ${proof?.reason ?? 'unreadable proof'}; inspect local Git evidence`);
-  const sourceAcceptance = provenAcceptance({ comments: rawPr.comments, reviews: rawPr.reviews, labels: rawPr.labels, head: proof.fromSha });
-  if (!sourceAcceptance || !/^\s*✅ review — accepted(?:\s|$)/.test(rawPr.comments[sourceAcceptance.index].body))
+  const sourceAcceptance = cleanMergeAcceptance(rawPr, proof.fromSha);
+  if (!sourceAcceptance)
     throw Error('clean-merge acceptance missing: require a recorded accepted verdict on exactly P; retain hold for fresh review');
   for (const sealHead of [head, proof.fromSha]) {
     const reason = storedSealRefusal({ repo, pr, head: sealHead, env, readSeal, readStatus });
@@ -573,7 +597,11 @@ function cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readS
   if (source.parsed.findings.length !== 0) throw Error('clean-merge source has findings');
   if (latestRedTeamResultPosition(rawPr.comments, pr) !== source.commentIndex) throw Error('clean-merge source is not the newest result');
   if (liveResultGateState(rawPr.comments, pr, proof.fromSha).outcomes.size !== 0) throw Error('clean-merge source has a gate outcome');
-  const advisory = source.comment.body.replace(redTeamMarker(pr, proof.fromSha), redTeamMarker(pr, head));
+  const carried = parseVerdictCarriedMarker(source.comment.body);
+  const prefix = carried ? `${buildVerdictCarriedMarker(carried)}\nReview verdict carried across an identical contribution.\n` : '';
+  // Re-key only the advisory; wrapping the previous envelope would nest carry markers.
+  const sourceBody = prefix && source.comment.body.startsWith(prefix) ? source.comment.body.slice(prefix.length) : source.comment.body;
+  const advisory = sourceBody.replace(redTeamMarker(pr, proof.fromSha), redTeamMarker(pr, head));
   if (!isPublishableRedTeamResult(parseRedTeamComment(advisory))) throw Error('clean-merge source is not publishable after re-keying');
   const freshProof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
   if (freshProof.fromSha !== proof.fromSha || freshProof.mainParent !== proof.mainParent) throw Error('clean-merge proof changed during validation');

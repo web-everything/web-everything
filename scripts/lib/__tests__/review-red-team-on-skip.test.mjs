@@ -211,6 +211,26 @@ describe('clean-main-merge red-team carry', () => {
     for (const [{ body }] of f.o.postCarriedComment.mock.calls) expect(body.match(/review-verdict-carried/g)).toHaveLength(1);
     expect(latestAcceptRecord(f.raw.comments, []).laterBodyDerivedHold).toBe(false);
   }));
+  it.each(['missing edge', 'duplicate edge', 'untrusted edge', 'out-of-order edge', 'cycle', 'later hold'])(
+    'carried parent refuses %s without another publication', kind => use(f => {
+      expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('carry-merge');
+      const edge = f.raw.comments.at(-1);
+      if (kind === 'missing edge') edge.body = edge.body.slice(edge.body.indexOf(redTeamMarker(pr, head)));
+      if (kind === 'duplicate edge') f.raw.comments.push({ ...edge });
+      if (kind === 'untrusted edge') { edge.author = { login: 'outsider' }; edge.viewerDidAuthor = false; }
+      if (kind === 'out-of-order edge') { f.raw.comments.pop(); f.raw.comments.unshift(edge); }
+      if (kind === 'cycle') edge.body = edge.body.replace(`from=${P}`, `from=${head}`);
+      if (kind === 'later hold') f.raw.comments.push(chainTrusted('🔁 review — changes requested'));
+      const next = 'f'.repeat(40); f.raw.headRefOid = next;
+      f.o.plan.refusals[0].headSha = next;
+      f.o.cleanMergeSource = () => ({ ok: true, fromSha: head, mainParent: M });
+      f.o.markCarriedCheck.mockClear(); f.o.postCarriedComment.mockClear(); f.o.publishCarriedCheck.mockClear();
+      expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('skip');
+      expect(f.o.markCarriedCheck).not.toHaveBeenCalled();
+      expect(f.o.postCarriedComment).not.toHaveBeenCalled();
+      expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+      expect(f.o.dispatch).not.toHaveBeenCalled();
+    }));
   it.each(['resumable', 'ci-held', 'never-reviewed', 'queued', 'running', 'stale-abandoned'])('m nomination with %s early recovery evidence never dispatches', kind => use(f => {
     if (['queued', 'running', 'stale-abandoned'].includes(kind)) {
       f.o.readWitness = () => ({ ok: true, rawWriter: { parsed: { status: kind === 'stale-abandoned' ? 'finished' : kind, staleAbandoned: kind === 'stale-abandoned' } } });
