@@ -1,7 +1,4 @@
 {
-  "bun-trial/scripts/conveyor/__tests__/duplicate-pr-watch.test.mjs": 1,
-  "bun-trial/scripts/conveyor/__tests__/parked-pr-progress-watch.test.mjs": 1,
-  "bun-trial/scripts/conveyor/__tests__/reconcile-pass-required-checks.test.mjs": 1,
   "scripts/__tests__/review-set-label.gh-throttle-fidelity.test.mjs": 7,
   "scripts/conveyor/__tests__/build-delivery-evidence.test.mjs": 4,
   "scripts/conveyor/__tests__/duplicate-pr-watch.test.mjs": 1,
