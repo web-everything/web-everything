@@ -2956,7 +2956,10 @@ describe('#3332: the planner\'s fix and CI-heal lists reach the spawner', () => 
     const outcome = await applyPendingEffects(run, {
       sinks: createDispatchSinks({
         root: PRIMARY,
-        spawnAgent: (argv, opts) => { spawned.push({ argv, opts }); return ''; },
+        provider: request => defaultClaudeProvider(request, {
+          readLivePr: () => ({ open: true }),
+          spawnAgent: (argv, opts) => { spawned.push({ argv, opts }); return ''; },
+        }),
         mintSessionId: () => 'sess-3332',
         now: () => new Date(NOW),
       }),

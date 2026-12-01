@@ -7,8 +7,15 @@ import { DISPATCH_EFFECT } from '../dispatch-lane.mjs';
 import { resolveSmokeRealWorker } from '../../lib/smoke-real-worker.mjs';
 import { ghRepoSlug } from '../../lib/constellation-repos.mjs';
 
+const githubRun = vi.hoisted(() => vi.fn(() => { throw new Error('unstubbed GitHub read'); }));
+vi.mock('../../lib/gh-throttle.mjs', async importOriginal => ({
+  ...await importOriginal(), execFileSyncThrottled: githubRun,
+}));
+
 let scratch;
 beforeEach(() => {
+  githubRun.mockReset();
+  githubRun.mockImplementation(() => { throw new Error('unstubbed GitHub read'); });
   scratch = mkdtempSync(join(tmpdir(), 'provider-pr-guard-'));
   vi.stubEnv('OPERATION_COMPLETIONS_DIR', scratch);
   vi.stubEnv('WE_LANE_SALVAGE_DIR', join(scratch, 'salvage'));
@@ -65,6 +72,24 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
     refused(f, 'smoke-sentinel');
     if (options.allowSentinel === undefined) expect(f.seams.resolveSmoke).toHaveBeenCalledWith({ env: f.request.spawnEnv });
   });
+  it.each([
+    ['VITEST', '1', 'closed', () => response('CLOSED'), 'pr-not-open'],
+    ['WE_UNDER_TEST', '0', 'closed', () => response('CLOSED'), 'pr-not-open'],
+    ['VITEST', '1', 'reader error', () => { throw new Error('reader unavailable'); }, 'pr-unreadable'],
+    ['VITEST', '1', 'open', () => response(), null],
+  ])('%s=%s default reader: %s', (key, value, _state, run, refusal) => {
+    vi.stubEnv('VITEST', '');
+    vi.stubEnv('WE_UNDER_TEST', '');
+    vi.stubEnv(key, value);
+    githubRun.mockImplementation(run);
+    const f = setup(wrapped, {}, { readLivePr: undefined });
+    if (refusal) refused(f, refusal); else launched(f);
+    expect(githubRun).toHaveBeenCalledTimes(1);
+    expect(githubRun.mock.calls[0][0]).toBe('gh');
+    expect(githubRun.mock.calls[0][1]).toEqual([
+      'pr', 'view', String(pr), '--repo', `github.com/${repo}`, '--json', 'number,state,url',
+    ]);
+  });
   it('effective env opt-in admits the deliberate smoke without a PR read', () => {
     const f = setup(wrapped, { pr: 999998, spawnEnv: { WE_SMOKE_ALLOW_REAL_WORKER: '1' } });
     launched(f);
@@ -78,7 +103,7 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
       [pr, () => { throw Object.assign(new Error('gh failed'), { stderr: 'Could not resolve to a PullRequest' }); }, 'pr-not-found'],
       ['invalid', () => response(), 'pr-malformed'],
     ]) {
-      const readLivePr = vi.fn(query => io.readLivePrState(query, { run, hermetic: false }));
+      const readLivePr = vi.fn(query => io.readLivePrState(query, { run }));
       const f = setup(wrapped, { pr: candidate, sessionSlug: 'ci-heal-999998' }, { allowSentinel: true, readLivePr });
       refused(f, refusal);
       if (refusal === 'pr-malformed') expect(readLivePr).not.toHaveBeenCalled();
@@ -97,7 +122,7 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
     expect(f.seams.launchWrapped).not.toHaveBeenCalled();
   });
   it.each(outcomes)('live evidence: %s', (_name, run, verdict) => {
-    const f = setup(wrapped, {}, { readLivePr: vi.fn(q => io.readLivePrState(q, { run, hermetic: false })) });
+    const f = setup(wrapped, {}, { readLivePr: vi.fn(q => io.readLivePrState(q, { run })) });
     if (verdict.open) launched(f); else refused(f, verdict.refusal);
   });
   it.each([undefined, null, '', 'abc', 0, -1, 1.5, NaN, '9007199254740993', '1'.repeat(400)])('malformed PR refuses before lookup: %s', pr => {
@@ -165,21 +190,21 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
 
 describe('readLivePrState', () => {
   it.each(outcomes)('%s', (_name, run, verdict) => {
-    expect(io.readLivePrState({ repo, pr }, { run, hermetic: false })).toEqual(verdict);
+    expect(io.readLivePrState({ repo, pr }, { run })).toEqual(verdict);
   });
   it('a PR on another host never admits a launch; argv and env pin github.com', () => {
     vi.stubEnv('GH_HOST', 'ghe.example.com');
     const run = vi.fn(() => response());
-    expect(io.readLivePrState({ repo, pr }, { run, hermetic: false })).toEqual({ open: true });
+    expect(io.readLivePrState({ repo, pr }, { run })).toEqual({ open: true });
     expect(run).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith(['pr', 'view', String(pr), '--repo', `github.com/${repo}`, '--json', 'number,state,url'], {
       encoding: 'utf8', timeout: 30_000, maxBuffer: 1048576,
       env: { ...process.env, GH_HOST: 'github.com' }, throttle: { noMemo: true },
     });
   });
-  it('the default reader under a test runner does not call gh', () => {
-    const run = vi.fn();
-    expect(io.readLivePrState({ repo, pr }, { run })).toEqual({ open: true });
-    expect(run).not.toHaveBeenCalled();
+  it('an injected runner must confirm the PR even under a test runner', () => {
+    const run = vi.fn(() => response('CLOSED'));
+    expect(io.readLivePrState({ repo, pr }, { run })).toEqual({ open: false, refusal: 'pr-not-open' });
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });

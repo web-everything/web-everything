@@ -1092,7 +1092,8 @@ check cannot silently skip dispatch. Inside `defaultClaudeProvider`, a `fix` or 
 the wrapped or the `claude --bg` branch is admitted only when a sentinel PR or slug (`9xxxxx`) has
 `allowSentinel` true (an explicit io value wins; otherwise the request's effective env, then the tool setting,
 then the platform preference, then false) and a real-range ci-heal has github.com confirm that exact PR is
-open, except a PR-less `main-red` heal and the default reader under a test runner; any other launch refuses
+open, except a PR-less `main-red` heal; test environment variables never authorize a launch. Tests inject
+the PR-state reader (or its GitHub runner). Any other launch refuses
 with `WORKER_LAUNCH_REFUSED` before the provider's own side effects (the sink may already have prepared the
 scratch session directory). The deliberate overlay real-worker smoke sets this opt-in itself. Test refusal
 with a sentinel slug and opt-in as well: a supplied real or malformed ci-heal PR still passes through PR

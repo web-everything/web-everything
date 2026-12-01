@@ -82,7 +82,6 @@ import { laneRefItemNum, laneRefAttemptTag, sessionSlugAttemptTag } from '../con
 import { parseSessionSlug } from '../conveyor/session-slug.mjs';
 import { classifyPr } from '../conveyor/pr-watch.mjs';
 import { deleteCompletion } from './completion-store.mjs';
-import { isUnderTest } from '../lib/under-test.mjs';
 import { isSmokeSentinelPr, resolveSmokeRealWorker } from '../lib/smoke-real-worker.mjs';
 // #4174 — the WORKSPACE root (the shared parent of every primary checkout AND `.lanes/`), so a dispatched
 // session's cwd can be computed as a sibling of the checkout rather than a path inside it. Imported from the
@@ -1950,9 +1949,7 @@ export function routeDispatchProvider(request, {
 /** Confirm a PR on the canonical GitHub host; unreadable evidence never authorizes a worker. */
 export function readLivePrState({ repo, pr }, {
   run = (args, opts) => execFileSyncThrottled('gh', args, opts),
-  hermetic = isUnderTest(),
 } = {}) {
-  if (hermetic) return { open: true };
   const refuse = (refusal) => ({ open: false, refusal });
   try {
     const result = JSON.parse(run([
