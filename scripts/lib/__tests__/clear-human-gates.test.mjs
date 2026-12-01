@@ -158,6 +158,24 @@ describe('clear-human exact-head five-gate decider', () => {
   it('untrusted malformed or undated markers are inert', () => assertChronologyGroup('c4'));
   it('empty and marker-only threads refuse without throwing', () => assertChronologyGroup('c5'));
   it('admits all five gates', () => expect(decideClearHumanGates(green())).toEqual({ ok: true, missing: [] }));
+  it('refuses a trusted advisory whose Net basis base is not a full 40-hex SHA', () => {
+    for (const labels of [['advisory:accepted'], ['review:human', 'review:accepted']]) {
+      const noteWithBase = value => ({ ...advisory(), body: advisory().body.replace(`${base}..`, `${value}..`) });
+      for (const value of ['b', base.slice(1), `${base}b`, 'g'.repeat(40), '']) {
+        const note = noteWithBase(value);
+        const result = decideClearHumanGates(green({ labels, comments: [reviewed(head), note] }));
+        expect(result.ok, `${labels.join(',')}: base ${JSON.stringify(value)}`).toBe(false);
+        expect(result.missing).toContain('review: malformed trusted advisory; dispatch an exact-head advisory review');
+        expect(decideClearHumanGates(green({ labels,
+          comments: [reviewed(head), note, advisory(head, 'accept', '2026-11-29T01:00:00Z')] })))
+          .toEqual({ ok: true, missing: [] });
+      }
+      for (const value of [base, base.toUpperCase()]) {
+        expect(decideClearHumanGates(green({ labels, comments: [reviewed(head), noteWithBase(value)] })))
+          .toEqual({ ok: true, missing: [] });
+      }
+    }
+  });
   it('refuses a trusted accept with contradictory full-head Net basis lines', () => {
     const comment = { ...advisory(), body: `**Verdict:** accept\nNet basis: \`${base}..${head}\`\nNet basis: \`${base}..${'c'.repeat(40)}\`` };
     refused({ labels: ['advisory:accepted'], comments: [comment] }, /review:/);

@@ -56,7 +56,10 @@ export function decideClearHumanGates({ repo, headSha, labels, comments, rollup,
     const newest = tied.length === 1 ? tied[0] : undefined;
     const basisLines = newest?.comment.body.match(/^Net basis:[^\r\n]*/gim) ?? [];
     const newestVerdictLines = newest?.comment.body.match(/^\*\*Verdict:\*\*[^\r\n]*/gim) ?? [];
-    const malformed = newest && (parseAdvisories([newest.comment]).length !== 1 || basisLines.length !== 1 || newestVerdictLines.length !== 1);
+    // The shared parser accepts SHA prefixes and returns only the head.
+    const basisBase = basisLines[0]?.match(/^Net basis: `([a-f0-9]+)\.\./i)?.[1];
+    const malformed = newest && (parseAdvisories([newest.comment]).length !== 1 || basisLines.length !== 1 || newestVerdictLines.length !== 1
+      || !fullSha(basisBase));
     if (malformed && !unpinnedBasis(newest.comment.body) && !degradedBasis(newest.comment.body))
       missing.push('review: malformed trusted advisory; dispatch an exact-head advisory review');
     const unpinnedNewest = !!newest && (unpinnedBasis(newest.comment.body) || degradedBasis(newest.comment.body));
