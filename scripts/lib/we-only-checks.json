@@ -1,6 +1,7 @@
 [
   {
     "file": "scripts/lib/judge-spawn.mjs",
+    "repoLiteral": "web-everything/web-everything",
     "reason": "The PR-bound probe-directory guard deliberately accepts only WE's exact repository slug before allocating a rev<PR> scratch directory and writing WE probe attribution; other repositories retain their caller-supplied temp environment."
   },
   {

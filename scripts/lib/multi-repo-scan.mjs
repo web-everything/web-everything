@@ -8,7 +8,11 @@ export function isScannedFile(file) {
     && !/(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|$)|\.test\./.test(file);
 }
 
-export function scanMultiRepo(source) {
+export function scanMultiRepo(source, { file, allowlist = [] } = {}) {
+  const exemptLiterals = new Set(allowlist
+    .filter((entry) => typeof file === 'string' && entry?.file === file
+      && typeof entry.repoLiteral === 'string' && entry.repoLiteral.length > 0)
+    .map((entry) => entry.repoLiteral));
   const tree = ts.createSourceFile('source.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const findings = [];
   const printer = ts.createPrinter({ removeComments: true });
@@ -70,7 +74,7 @@ export function scanMultiRepo(source) {
       const value = ts.isTemplateExpression(node) ? node.head.text + node.templateSpans.map((span) => '${'
         + printer.printNode(ts.EmitHint.Expression, span.expression, tree) + '}' + span.literal.text).join('') : node.text;
       const slugs = new RegExp('(?:web-everything/' + 'web-everything|frontier-ui/' + 'frontierui|plateauapp/' + 'plateau-app)');
-      if (slugs.test(value)) add(node, 'repo-literal');
+      if (slugs.test(value) && !exemptLiterals.has(value)) add(node, 'repo-literal');
       // Only shell command strings, not diagnostic prose quoting CLI names.
       let parent = node.parent;
       while (parent && (ts.isBinaryExpression(parent) || ts.isParenthesizedExpression(parent))) parent = parent.parent;
@@ -110,6 +114,17 @@ export function validateAllowlist(entries, sources) {
       || words.split(' ').filter((word) => !['this', 'file', 'is', 'for', 'the', 'a', 'an', 'only', 'by', 'design', 'implements', 'checks'].includes(word))
         .every((word) => filename.split(' ').includes(word))) errors.push(`${file}: specific reason required (40+ characters)`);
     if (sources.has(file) && scanMultiRepo(sources.get(file)).length === 0) errors.push(`${file}: remove this entry (no remaining violation)`);
+    if (entry && Object.hasOwn(entry, 'repoLiteral')) {
+      const { repoLiteral } = entry;
+      const source = sources.get(file);
+      // A literal exception must actually suppress an exact string node in this file.
+      // Comparing scans also rejects prose, comments and unrelated/stale repository slugs.
+      if (typeof repoLiteral !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repoLiteral)
+        || typeof source !== 'string'
+        || scanMultiRepo(source).length === scanMultiRepo(source, { file, allowlist: [entry] }).length) {
+        errors.push(`${file}: repoLiteral must name an exact, present repository literal`);
+      }
+    }
   }
   return errors;
 }

@@ -41,7 +41,20 @@ describe('judge-spawn repository exemption (DISK-HYGIENE.S2)', () => {
       .toEqual(['repo-literal']);
   });
 
-  it.each([null, '', 835, false, ['web-everything/web-everything'], 'missing/repository'])
+  it('does not apply the literal exemption to a different or unspecified file', () => {
+    for (const otherFile of ['scripts/lib/other.mjs', undefined]) {
+      expect(scanMultiRepo(source, { file: otherFile, allowlist }).map(({ rule }) => rule))
+        .toEqual(['repo-literal']);
+    }
+  });
+
+  it('rejects an exemption whose literal exists only in a comment or longer string', () => {
+    for (const text of [`// '${repoLiteral}'`, `const message = '${repoLiteral} is pinned';`]) {
+      expect(validateAllowlist([entry], new Map([[file, text]])).join()).toContain('repoLiteral');
+    }
+  });
+
+  it.each([null, '', 835, false, ['web-everything/web-everything'], 'missing/repository', undefined, {}, ' web-everything/web-everything'])
     ('rejects malformed or stale literal exemptions: %j', value => {
       expect(validateAllowlist([{ ...entry, repoLiteral: value }], new Map([[file, source]])).join())
         .toContain('repoLiteral');
