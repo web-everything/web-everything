@@ -1,12 +1,14 @@
 // R971: regression fixtures intentionally quote private-host patterns.
 // Escape synthetic home-path separators in source to satisfy the host-path ratchet; runtime fixtures stay literal.
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { gzipSync, deflateSync, deflateRawSync } from 'node:zlib';
 import { partitionLocal, partitionFindings } from '../../readiness/claimScope.mjs';
 import { PATTERNS, scanText, loadAllowlist, selectChangedFiles, introducedFindings, decodePrivacyContent } from '../privacy-terms.mjs';
+import privacyPolicySource from '../../settings/privacy-terms-allowlist.json?raw';
+import daemonFixtureSource from './daemon-jobs-runtime.test.mjs?raw';
+import source from '../../check-standards.mjs?raw';
 
 const digest = text => createHash('sha256').update(text).digest('hex');
 const policy = (entries = []) => ({ entries, operatorUsernameSha256: [digest('syntheticoperator')] });
@@ -152,9 +154,9 @@ describe('R971 privacy terms', () => {
     expect(scanText(text)).toEqual(scanText(text));
   });
   it('loads exact daemon fixture lines without exempting new terms or new uses of the same term', () => {
-    const allowlist = loadAllowlist(readFileSync('scripts/settings/privacy-terms-allowlist.json', 'utf8'));
+    const allowlist = loadAllowlist(privacyPolicySource);
     const path = 'scripts/lib/__tests__/daemon-jobs-runtime.test.mjs';
-    const fixture = readFileSync(path, 'utf8');
+    const fixture = daemonFixtureSource;
     expect(scanText(fixture, { path, allowlist }).filter(hit => hit.pattern === 'machine-name')).toEqual([]);
     expect(scanText(`${fixture}\nconst newPrivateHost = 'MacBook';`, { path, allowlist })
       .filter(hit => hit.pattern === 'machine-name')).toHaveLength(1);
@@ -633,7 +635,6 @@ describe('R972 tier-three patterns', () => {
 });
 
 // Execute the actual standards producer block with injected IO; no full standards subprocess.
-const source = readFileSync('scripts/check-standards.mjs', 'utf8');
 const block = source.slice(source.indexOf('// R971 privacy changed-file check:'), source.indexOf('// End R971 privacy changed-file check.'));
 const localBlock = source.slice(source.indexOf('// R972 privacy findings are mandatory'),
   source.indexOf('mark("Local / per-lane gating'));
@@ -998,5 +999,21 @@ describe('PR 7008 compression headers and wrapped base64', () => {
       ratio = timeScan(block(300000)) / Math.max(base, 20);
     }
     expect(ratio).toBeLessThan(3.2);
+  });
+});
+
+describe('D1 fixed home placeholder token', () => {
+  it('/Users/you/ is a placeholder home', () => {
+    expect(scanText('/Users/you/x', { operatorUsername: '', allowlist: policy() })).toEqual([]);
+  });
+
+  it.each([
+    '/Users/YOU/',
+    '/Users/youx/',
+    '/Users/your/',
+  ])('keeps the non-placeholder home %s as a finding', text => {
+    expect(scanText(text, { operatorUsername: '', allowlist: policy() })).toEqual([
+      { pattern: 'home-path', line: 1, match: text.slice(0, -1) },
+    ]);
   });
 });

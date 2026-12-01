@@ -2362,6 +2362,54 @@
       "matchSha256": "22423ebcf8167430ec454d9be455cc0646979c63aa0bfc2ca34b5783d4eb3926",
       "lineSha256": "48909e367acae369601c04a654ef4ca17aab7d2e8af4c96c2b9bc1e209c8f4be",
       "reason": "R972 policy excerpt quotes the synthetic inventory App ID; exemption requires the exact policy path, match and source line."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/YOU",
+      "matchSha256": "b003ce834bf13a36dbdfa83b9d585761c861811bc6da04daf449a1d4a03ca7ea",
+      "lineSha256": "95d85c32fbc64762d622c16cb549a0217648eaa138d8cacc099c5d7685557689",
+      "reason": "D1 synthetic negative fixture proves home placeholders remain case-sensitive and match complete tokens only."
+    },
+    {
+      "path": "scripts/settings/privacy-terms-allowlist.json",
+      "pattern": "home-path",
+      "matchText": "/Users/YOU",
+      "matchSha256": "b003ce834bf13a36dbdfa83b9d585761c861811bc6da04daf449a1d4a03ca7ea",
+      "lineSha256": "493c2c3a084e72424054c44b518e50f61638079ba811182187d2981833b42387",
+      "reason": "D1 policy excerpt quotes a synthetic negative fixture; exact match and line only."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/youx",
+      "matchSha256": "16cc3edf93e5468bf7ee0503f59cab8bd08d1d2cf90782f467c5a3b930f83b15",
+      "lineSha256": "34090f0f1c3de2adc9ac8ae0f4d2e58beb313986395287a58f34be482788825b",
+      "reason": "D1 synthetic negative fixture proves home placeholders remain case-sensitive and match complete tokens only."
+    },
+    {
+      "path": "scripts/settings/privacy-terms-allowlist.json",
+      "pattern": "home-path",
+      "matchText": "/Users/youx",
+      "matchSha256": "16cc3edf93e5468bf7ee0503f59cab8bd08d1d2cf90782f467c5a3b930f83b15",
+      "lineSha256": "76c439cee6b3ac3bb3e06bb55668854e5ac8d9340d26b47da448c499cf13c09f",
+      "reason": "D1 policy excerpt quotes a synthetic negative fixture; exact match and line only."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/your",
+      "matchSha256": "7781077ca75067fc59ff92919c21337ba59319c1e97b9bf40de07adc4501e270",
+      "lineSha256": "2770758a78a3910c12f3a070319135dd0b30f19637745b79c3ac3db01ce9b56e",
+      "reason": "D1 synthetic negative fixture proves home placeholders remain case-sensitive and match complete tokens only."
+    },
+    {
+      "path": "scripts/settings/privacy-terms-allowlist.json",
+      "pattern": "home-path",
+      "matchText": "/Users/your",
+      "matchSha256": "7781077ca75067fc59ff92919c21337ba59319c1e97b9bf40de07adc4501e270",
+      "lineSha256": "d3ec6184915974977e1250a4952bdc2206ab23167de7d3ca2d7cc61f67b7126b",
+      "reason": "D1 policy excerpt quotes a synthetic negative fixture; exact match and line only."
     }
   ]
 }
