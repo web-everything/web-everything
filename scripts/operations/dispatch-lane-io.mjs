@@ -2014,7 +2014,10 @@ export function defaultClaudeProvider(request, {
     const sentinelPr = isSmokeSentinelPr(request.pr) ? request.pr : slugPr;
     if (sentinelPr != null) {
       if (allowSentinel !== true) refuse('smoke-sentinel', `operations: refusing to launch a real claude worker for smoke sentinel PR #${sentinelPr} (set smokeRealWorker.allowSentinel or WE_SMOKE_ALLOW_REAL_WORKER=1 to allow)`);
-    } else if (kind === 'ci-heal' && !(request.pr == null && request.reason === 'main-red')) {
+    }
+    // A smoke slug requires opt-in, but cannot exempt a supplied real or malformed PR.
+    const deliberateSmoke = isSmokeSentinelPr(request.pr) || (request.pr == null && slugPr != null);
+    if (kind === 'ci-heal' && !deliberateSmoke && !(request.pr == null && request.reason === 'main-red')) {
       const validType = typeof request.pr === 'number' || (typeof request.pr === 'string' && /^[1-9]\d*$/.test(request.pr));
       if (!validType) refuse('pr-malformed');
       const pr = Number(request.pr);

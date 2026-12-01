@@ -1095,6 +1095,8 @@ then the platform preference, then false) and a real-range ci-heal has github.co
 open, except a PR-less `main-red` heal and the default reader under a test runner; any other launch refuses
 with `WORKER_LAUNCH_REFUSED` before the provider's own side effects (the sink may already have prepared the
 scratch session directory). The deliberate overlay real-worker smoke sets this opt-in itself. Test refusal
+with a sentinel slug and opt-in as well: a supplied real or malformed ci-heal PR still passes through PR
+validation; only a sentinel PR or a slug-only smoke with no PR supplied skips that read. Test refusal
 with an injected launcher, for every default-on role. The dispatch-lane fix path is not covered by the
 open-PR read; it relies on its lane-ref lookup. The overlay smoke's worker is named
 `overlay-smoke-<kind>-999998`, outside every repair reader's grammar.

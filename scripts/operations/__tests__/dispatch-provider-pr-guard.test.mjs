@@ -72,6 +72,22 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
     expect(f.seams.readLivePr).not.toHaveBeenCalled();
     if (wrapped) expect(f.seams.launchWrapped.mock.calls[0][0].allowRealSentinel).toBe(true);
   });
+  it('sentinel slug opt-in still validates real and malformed ci-heal PRs', () => {
+    for (const [candidate, run, refusal] of [
+      [pr, () => response('CLOSED'), 'pr-not-open'],
+      [pr, () => { throw Object.assign(new Error('gh failed'), { stderr: 'Could not resolve to a PullRequest' }); }, 'pr-not-found'],
+      ['invalid', () => response(), 'pr-malformed'],
+    ]) {
+      const readLivePr = vi.fn(query => io.readLivePrState(query, { run, hermetic: false }));
+      const f = setup(wrapped, { pr: candidate, sessionSlug: 'ci-heal-999998' }, { allowSentinel: true, readLivePr });
+      refused(f, refusal);
+      if (refusal === 'pr-malformed') expect(readLivePr).not.toHaveBeenCalled();
+      else {
+        expect(readLivePr).toHaveBeenCalledTimes(1);
+        expect(readLivePr).toHaveBeenCalledWith({ repo, pr });
+      }
+    }
+  });
   it.each([undefined, 999998])('the group refusal stays ahead of the PR guard (%s)', pr => {
     const f = setup(wrapped, { pr, groupMembers: ['124'] });
     expect(f.run).toThrow(/group/i);
