@@ -60,13 +60,37 @@ const pendingAbandonment = w => w.markers.redispatch?.priorWriter === w.rawWrite
   && w.markers.redispatch?.evidence === w.evidenceSha256
   && typeof w.markers.redispatch?.abandonedAt === 'string';
 
+const TRUSTED_ACCEPT_STATE_REFUSAL = 'trusted-accept pass needs a head with no red-team state';
+
+/** Shared early and in-claim boundary. Incomplete witnesses cannot prove absence. */
+export function noRedTeamStateRefusal(w) {
+  return w && w.ok !== false && w.rawWriter && Object.hasOwn(w.rawWriter, 'parsed')
+    && w.rawWriter.parsed == null && Array.isArray(w.seats) && w.seats.length === 0
+    && w.markers?.retry === false && Object.hasOwn(w.markers, 'redispatch') && w.markers.redispatch == null
+    ? null : TRUSTED_ACCEPT_STATE_REFUSAL;
+}
+
+/** Called after writer CAS, under the status claim and before any write. */
+export function assertTrustedAcceptAdmission(fresh, captured) {
+  if (noRedTeamStateRefusal(fresh) !== null || noRedTeamStateRefusal(captured) !== null
+    || !Object.hasOwn(fresh.rawWriter, 'sha256') || !Object.hasOwn(captured.rawWriter, 'sha256')
+    || typeof captured.evidenceSha256 !== 'string'
+    || fresh.rawWriter.sha256 !== captured.rawWriter.sha256 || fresh.evidenceSha256 !== captured.evidenceSha256) {
+    throw Error(TRUSTED_ACCEPT_STATE_REFUSAL);
+  }
+}
+
 /** Pure decision on a raw witness. Probes and time are supplied by the caller. */
-export function planRedTeamRecovery(w, { now, probe, deadlineMs, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
+export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
+  if (trustedAcceptHead != null) {
+    const refusal = noRedTeamStateRefusal(w);
+    if (refusal) return { mode: 'skip', why: refusal };
+  }
   if (w?.ok === false) return { mode: 'skip', why: w.reason };
   const raw = w.rawWriter.parsed;
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
-  const payload = w.newest;
+  const payload = isRealHead(trustedAcceptHead) && w.newest ? { ...w.newest, trustedAcceptHead } : w.newest;
   if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;
@@ -328,6 +352,18 @@ function publishableClearGuard({ labels, acceptance, comments, reviews, settlesP
     return 'invalid acceptance re-stamp; withdraw stranded records before recovery';
   }
   return null;
+}
+
+/** A trusted exact-head accept may owe a pass without rewriting the stored changes verdict. PURE. */
+export function trustedAcceptOwesRedTeam(input = {}) {
+  try {
+    const { loopPayload, comments, reviews, labels, head } = input;
+    if (!isRealHead(head) || !loopPayload?.verdict || typeof loopPayload.verdict !== 'object'
+      || loopPayload.verdict.verdict !== VERDICTS.CHANGES || loopPayload.carriedFrom != null
+      || loopPayload.findings?.read?.netBasis?.rev !== head) return false;
+    const acceptance = provenAcceptance({ comments, reviews, labels, head });
+    return acceptance !== null && publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true }) === null;
+  } catch { return false; } // An unreadable proof leaves the existing hold intact.
 }
 
 /** Normalize both persisted production result shapes at the recovery boundary. */
@@ -682,7 +718,10 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         && proveMove({ fromSha: evidence.loopPayload.findings.read.netBasis.rev, toSha: head })?.ok === true;
       const status = unfinishedCarry ? evidence.status : readStatus({ repo, pr, head });
       const pendingCardOnly = cardOnlySkipSettlementCandidate({ ...evidence, status }, head);
-      const owed = redTeamOwedFor(evidence?.loopPayload);
+      const noRedTeamState = status == null && evidence.status == null && evidence.recorded === false
+        && evidence.seatRecorded === false && evidence.completedRecorded !== true && evidence.inFlight === false && !evidence.queued;
+      const owed = redTeamOwedFor(evidence?.loopPayload) || (noRedTeamState && trustedAcceptOwesRedTeam({
+        loopPayload: evidence?.loopPayload, comments: rawPr.comments, reviews, labels: rawPr.labels, head }));
       const verdict = evidence?.loopPayload?.verdict?.verdict;
       const finishedNotOwed = [evidence?.status, status].every(candidate => candidate?.status === 'finished'
         && normalizeRedTeamResult(candidate.result).priorResult === 'not-owed'

@@ -1,11 +1,16 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync, renameSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync, renameSync } from 'node:fs';
+import * as trustedFs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir, hostname } from 'node:os';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pidAlive, pidIdentity, pidNamespace, pidStartTime } from '../../lib/pid-alive.mjs';
+import * as trustedPids from '../../lib/pid-alive.mjs';
+import { redTeamOwedFor } from '../../lib/review-red-team-policy.mjs';
+import * as trustedGate from '../../lib/red-team-gate.mjs';
+import { DEFAULT_ROUTING_POLICY } from '../../lib/dispatch-routing-policy.mjs';
 import { withFileLock } from '../../lib/atomic-json-file.mjs';
 import * as evidence from '../../lib/drain-red-team-evidence.mjs';
 import * as recovery from '../../lib/review-red-team-on-skip.mjs';
@@ -17,6 +22,11 @@ import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { resumeRedTeamCarry } from '../../lib/red-team-carry-machine.mjs';
 
 const interruption = vi.hoisted(() => ({ boundary: null }));
+const trustedHost = vi.hoisted(() => ({ active: false }));
+vi.mock('node:os', async original => {
+  const os = await original();
+  return { ...os, hostname: () => trustedHost.active ? 'fixture-host' : os.hostname() };
+});
 // Keep process metadata deterministic even where the OS sandbox prohibits ps.
 // Numeric PID liveness and all claim/status filesystem operations remain real.
 vi.mock('../../lib/pid-alive.mjs', async importOriginal => {
@@ -72,6 +82,155 @@ function fixture({ status = 'running', foreign = false, seats = [], ageMs } = {}
   const admit = () => io.redTeamStatus({ repo, pr, loopPayload: readWitness().newest, status: 'queued', redTeamMode: seats.some(seat => seat.status === 'ok') ? 'resume' : 'fresh' });
   return { dir, env, key, path, run, seats, probe, readWitness, decide, abandon, io, admit };
 }
+
+describe('trusted accept production admission', () => {
+  beforeEach(() => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+    vi.spyOn(trustedPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+    vi.spyOn(trustedPids, 'pidStartTime').mockReturnValue('fixture-start');
+    trustedHost.active = true;
+    vi.spyOn(trustedGate, 'readRedTeamProbes').mockReturnValue({ value: { skipCardOnly: false, recheckReadsRepo: false } });
+    const read = trustedFs.readFileSync;
+    vi.spyOn(trustedFs, 'readFileSync').mockImplementation((path, ...args) => {
+      if (String(path).endsWith('/scripts/settings/review-red-team-on-skip.json')) return '{}';
+      return read(path, ...args);
+    });
+  });
+  afterEach(() => { trustedHost.active = false; vi.restoreAllMocks(); vi.useRealTimers(); });
+  function fresh() {
+    const f = fixture(); rmSync(f.path);
+    vi.spyOn(process, 'cwd').mockReturnValue(f.dir);
+    f.env.HOME = f.dir;
+    f.env.WE_PLATFORM_PREFERENCES_FILE = join(f.dir, 'policy.json'); writeFileSync(f.env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+    const review = { ...JSON.parse(readFileSync(f.run, 'utf8')), verdict: { verdict: 'changes' } };
+    writeFileSync(f.run, JSON.stringify(review));
+    const scorecards = join(f.dir, 'scorecards.json'); writeFileSync(scorecards, '[]');
+    f.readWitness = () => evidence.readRecoveryWitness({ ...f.key, now: Date.now(),
+      scanSettings: { env: f.env, file: {}, platform: {} }, readScorecards: () => JSON.parse(readFileSync(scorecards, 'utf8')) });
+    const provider = vi.fn(), runner = vi.fn(), log = vi.fn();
+    const makeIo = writeStatus => createReviewJobIo({ root: f.dir, env: f.env, readWitness: f.readWitness,
+      recoveryProbe: { host: 'fixture-host', namespace: 'fixture-namespace', isAlive: () => false },
+      readFile: () => '{}', readEvidence: () => ({ inFlight: false, recorded: false, seatRecorded: false }),
+      now: () => Date.now(), exec: () => { throw Error('host calls forbidden'); }, log, ...(writeStatus ? { writeStatus } : {}) });
+    const input = () => ({ repo, pr, loopPayload: { ...f.readWitness().newest, trustedAcceptHead: head }, status: 'queued', redTeamMode: 'fresh' });
+    const job = statusIo => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' }, {
+      root: f.dir, now: () => Date.now(), newActorId: () => 'fixture-actor', liveHead: () => head,
+      readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+      acquireLane: () => ({ lanePath: join(f.dir, 'lane-7') }), releaseLane: () => {}, log, report: () => {},
+      prepareLane: () => ({ head }), fetchRedTeamHead: () => ({ head }),
+      readRedTeamOnlyPayload: () => ({ head, loopPayload: f.readWitness().newest }),
+      readSourceRedTeamStatus: () => null,
+      readRedTeamAcceptEvidence: () => ({ headSha: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' } }] }),
+      redTeamStatus: statusIo.redTeamStatus, clearRedTeamQueued: () => {}, runRedTeam: runner,
+    });
+    return { ...f, scorecards, provider, runner, makeIo, input, job, admit: () => makeIo().redTeamStatus(input()),
+      newRun: join(f.env.WE_SHARED_RUNS_DIR, 'review-pr-7537-newer.json') };
+  }
+  const snapshot = f => Object.fromEntries([f.path, `${f.path}.retry-1`, `${f.path}.stale-redispatch-1`, f.scorecards, f.run, f.newRun]
+    .map(path => [path, existsSync(path) ? readFileSync(path, 'utf8') : null]));
+  function plant(f, kind) {
+    if (kind === 'seat') writeFileSync(f.scorecards, JSON.stringify([{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'unparseable' }]));
+    else if (kind === 'retry') writeFileSync(`${f.path}.retry-1`, 'spent');
+    else if (kind === 'redispatch') writeFileSync(`${f.path}.stale-redispatch-1`, JSON.stringify({ writer: 'other', evidence: 'other' }));
+    else if (kind === 'new review') writeFileSync(f.newRun, JSON.stringify({ ...JSON.parse(readFileSync(f.run, 'utf8')),
+      id: 'review-pr-7537-newer', stepTimings: readStartedAt('2026-11-30T11:00:00Z').stepTimings }));
+    else writeFileSync(f.path, JSON.stringify({ repo, pr, head, status: kind === 'placeholder' ? 'queued' : 'finished',
+      result: kind === 'placeholder' ? null : 'failed', pid: 99999999, host: 'fixture-host', pidNamespace: 'fixture-namespace' }));
+  }
+  it('admits a flagged changes payload through production status IO without rewriting the review', () => {
+    const f = fresh(), review = readFileSync(f.run, 'utf8');
+    expect(f.admit().redTeamAdmission.queued).toMatchObject({ status: 'queued', loopPayload: { trustedAcceptHead: head, verdict: { verdict: 'changes' } } });
+    expect(readFileSync(f.run, 'utf8')).toBe(review);
+  });
+  it.each(['unflagged', 'other head', 'carried'])('refuses %s changes at production admission', kind => {
+    const f = fresh(), input = f.input(), before = snapshot(f);
+    if (kind === 'unflagged') delete input.loopPayload.trustedAcceptHead;
+    if (kind === 'other head') input.loopPayload.trustedAcceptHead = 'b'.repeat(40);
+    if (kind === 'carried') input.loopPayload.carriedFrom = 'b'.repeat(40);
+    expect(() => f.makeIo().redTeamStatus(input)).toThrow('newest review does not owe a pass');
+    expect(snapshot(f)).toEqual(before);
+  });
+  it.each(['failed', 'placeholder', 'seat', 'retry', 'redispatch'])('refuses %s present before witness capture without writes or calls', kind => {
+    const f = fresh(), input = f.input(); plant(f, kind); const before = snapshot(f);
+    expect(() => { const admitted = f.makeIo().redTeamStatus(input); f.runner(admitted); f.provider(); })
+      .toThrow('trusted-accept pass needs a head with no red-team state');
+    expect(snapshot(f)).toEqual(before); expect(f.runner).not.toHaveBeenCalled(); expect(f.provider).not.toHaveBeenCalled();
+    expect(f.job(f.makeIo()).outcome).toBe('blocked-on-infra');
+    expect(snapshot(f)).toEqual(before); expect(f.runner).not.toHaveBeenCalled();
+  });
+  it.each(['seat', 'retry', 'redispatch', 'new review', 'failed'])('refuses %s appearing between witness capture and the status claim', kind => {
+    const f = fresh(), input = f.input(); let planted;
+    const io = f.makeIo((value, options) => { plant(f, kind); planted = snapshot(f); return evidence.recordRedTeamStatus(value, options); });
+    expect(() => { const admitted = io.redTeamStatus(input); f.runner(admitted); f.provider(); })
+      .toThrow(kind === 'failed' ? 'raw recovery writer changed' : 'trusted-accept pass needs a head with no red-team state');
+    expect(planted).toBeDefined(); expect(snapshot(f)).toEqual(planted);
+    expect(existsSync(`${f.path}.unpublished`)).toBe(false);
+    expect(existsSync(`${f.path}.retry-1`)).toBe(kind === 'retry');
+    expect(f.runner).not.toHaveBeenCalled(); expect(f.provider).not.toHaveBeenCalled();
+    expect(f.job(io).outcome).toBe('blocked-on-infra');
+    expect(snapshot(f)).toEqual(planted); expect(f.runner).not.toHaveBeenCalled();
+  });
+  it('admits through the same write wrapper when no evidence appears', () => {
+    const f = fresh(), write = vi.fn(evidence.recordRedTeamStatus);
+    expect(f.makeIo(write).redTeamStatus(f.input()).redTeamAdmission.queued.status).toBe('queued');
+    expect(write).toHaveBeenCalledOnce();
+  });
+  it('dead flagged queued passes remain held by the unflagged newest review', () => {
+    const f = fresh(), input = f.input();
+    writeFileSync(f.path, JSON.stringify({ repo, pr, head, status: 'queued', loopPayload: input.loopPayload,
+      pid: 99999999, host: 'fixture-host', pidNamespace: 'fixture-namespace' }));
+    expect(recovery.planRedTeamRecovery(f.readWitness(), { now: Date.now(), probe: f.probe })).toMatchObject({ mode: 'skip', why: 'newest review does not owe a pass' });
+  });
+  it('atomic admission refuses unreadable and ambiguous fresh witnesses', () => {
+    const f = fresh(), captured = f.readWitness();
+    for (const fresh of [undefined, null, {}, { ok: false, reason: 'unreadable' }, { ...captured, rawWriter: null }, { ...captured, seats: null }, { ...captured, markers: {} }]) {
+      expect(() => recovery.assertTrustedAcceptAdmission(fresh, captured)).toThrow('trusted-accept pass needs a head with no red-team state');
+    }
+  });
+  it.each(['unflagged', 'admitted', 'mismatch'])('runner JSON boundary: %s changes payload', async kind => {
+    const f = fresh(), input = f.input(), loop = join(f.dir, 'runner-loop.json'), admissionPath = join(f.dir, 'admission.json');
+    if (kind === 'unflagged') delete input.loopPayload.trustedAcceptHead;
+    else {
+      const admitted = f.makeIo().redTeamStatus(input).redTeamAdmission;
+      writeFileSync(admissionPath, JSON.stringify(admitted));
+      if (kind === 'mismatch') writeFileSync(f.path, JSON.stringify({ ...admitted.queued, admissionId: 'another-job' }));
+    }
+    writeFileSync(loop, JSON.stringify(input.loopPayload));
+    const comments = [], rows = [];
+    const provider = vi.fn(async () => ({ report: { exitCode: 0,
+      lastMessage: JSON.stringify({ lenses: { 'red-team': { verdict: 'accept', findings: [] } } }) } }));
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const runnerIo = {
+      now: () => Date.now(), log: () => {}, readRecords: () => rows,
+      readRedTeamStatus: () => evidence.readRedTeamStatus(f.key), readRecoveryComments: () => comments,
+      readRoutingPolicy: () => structuredClone(DEFAULT_ROUTING_POLICY), readSeatSettings: () => ({ tool: {}, platform: {} }),
+      readAiRouting: () => ({ value: { 'red-team': { coordinator: {}, executors: 'inherit' } } }),
+      cliAvailable: p => p === 'codex', reserveCalls: () => ({ used: 0, callIds: ['fixture-call'] }),
+      makeScratch: () => f.dir, removeScratch: () => {}, writeFile: () => {}, readHeadMessage: () => '',
+      runSeat: provider, runRecheck: () => { throw Error('empty findings need no recheck'); },
+      append: row => rows.push(row), logTrial: () => {}, listComments: () => comments,
+      postComment: ({ body }) => comments.push({ body, author: { login: 'web-everything' } }),
+      redTeamStatus: value => evidence.recordRedTeamStatus(value, { env: f.env }),
+    };
+    try {
+      await runExtraSeatsCli(['red-team', `--pr=${pr}`, `--repo=${repo}`, `--lane=${f.dir}`, `--loop-json=${loop}`,
+        '--red-team-mode=fresh', ...(kind === 'unflagged' ? [] : [`--red-team-admission=${admissionPath}`])], { redTeamIo: runnerIo });
+      const result = JSON.parse(stdout.mock.calls.at(-1)[0]);
+      if (kind === 'unflagged') expect(result).toEqual({ status: 'not-owed', reason: 'review verdict is changes, not accept' });
+      else if (kind === 'mismatch') expect(result).toEqual({ status: 'not-owed', deferredByGuard: true, invalidAdmission: true,
+        reason: 'queued admission mismatch; inspect stored evidence before retrying — no call launched' });
+      else {
+        expect(result.status).toBe('ran');
+        const stored = evidence.readRedTeamStatus(f.key);
+        expect(stored).toMatchObject({ status: 'finished', result: 'ran', loopPayload: { trustedAcceptHead: head } });
+        expect(redTeamOwedFor(stored.loopPayload)).toBe(true);
+      }
+      expect(provider).toHaveBeenCalledTimes(kind === 'admitted' ? 1 : 0);
+    } finally { stdout.mockRestore(); stderr.mockRestore(); }
+  });
+});
 
 describe('recovery probe process state', () => {
   function processProbe(f, exec) {

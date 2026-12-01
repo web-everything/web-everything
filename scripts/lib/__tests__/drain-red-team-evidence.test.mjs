@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,9 @@ import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
 import { pidStartTime } from '../pid-alive.mjs';
+import * as claimPids from '../pid-alive.mjs';
+import * as claimGate from '../red-team-gate.mjs';
+import { createHash } from 'node:crypto';
 import { reviewRunIndexPath } from '../review-run-index.mjs';
 import { readRedTeamCarry, resumeRedTeamCarry } from '../red-team-carry-machine.mjs';
 import { evaluateRedTeamCheckFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
@@ -21,6 +24,12 @@ import * as escalatedReview from '../../operations/review-pr.mjs';
 import * as escalatedJury from '../jury-core.mjs';
 import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
 import { NOW as ESC_NOW, redTeamFixture } from '../../conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs';
+
+const claimHost = vi.hoisted(() => ({ active: false }));
+vi.mock('node:os', async original => {
+  const os = await original();
+  return { ...os, hostname: () => claimHost.active ? 'fixture-host' : os.hostname() };
+});
 
 describe('#7385 red-team evidence after the owed advisory', () => {
   const policyFixture = usePolicyFixture(ESC_NOW);
@@ -73,6 +82,49 @@ const sealAtFinish = (f, { findings = [], comments = [cleanResultComment(f)], ca
 const payload = head => ({ verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } });
 
 describe('status persistence and check publication share one claim', () => {
+  describe('trusted-accept claim guard', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      claimHost.active = true;
+      vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+      vi.spyOn(claimGate, 'readRedTeamProbes').mockReturnValue({ value: { skipCardOnly: false } });
+    });
+    afterEach(() => { claimHost.active = false; vi.restoreAllMocks(); vi.useRealTimers(); });
+  it('admissionGuard runs inside the status claim before any write', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+    const guard = vi.fn(() => {
+      expect(existsSync(`${path}.retry-claim`)).toBe(true);
+      expect(existsSync(path)).toBe(false);
+    });
+    try {
+      recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued' }, { env: f.env, admissionGuard: guard });
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(existsSync(`${path}.retry-claim`)).toBe(false);
+    } finally { pid.mockRestore(); }
+  });
+  it('a throwing admissionGuard leaves no writer, hold or retry marker and releases the claim', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+    const guardError = Error('fixture admission refused'), publish = vi.fn();
+    try {
+      expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued', retryCount: 1 },
+        { env: f.env, postCheckRun: publish, admissionGuard: () => { throw guardError; } })).toThrow(guardError);
+      for (const suffix of ['', '.unpublished', '.retry-1', '.retry-claim']) expect(existsSync(`${path}${suffix}`)).toBe(false);
+      expect(publish).not.toHaveBeenCalled();
+    } finally { pid.mockRestore(); }
+  });
+  it('writer hash validation precedes admissionGuard', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start'), guard = vi.fn();
+    try {
+      const input = { ...f, loopPayload: payload(f.head), status: 'queued' };
+      recordRedTeamStatus(input, { env: f.env });
+      expect(() => recordRedTeamStatus(input, { env: f.env, expectedSha256: createHash('sha256').update('prior bytes').digest('hex'), admissionGuard: guard }))
+        .toThrow('raw recovery writer changed');
+      expect(guard).not.toHaveBeenCalled();
+    } finally { pid.mockRestore(); }
+  });
+  });
   it.each(['pending', 'running', 'finished'])('under-test %s writes without an injected publisher never call gh or create a publication hold', status => {
     const f = fixture();
     const gh = vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('real gh forbidden'); });
