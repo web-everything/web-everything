@@ -22,9 +22,9 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/node</string>
-    <string>/Users/YOU/workspace/webeverything/skills-src/conveyor/supervisor.mjs</string>
+    <string>/Users/example/workspace/webeverything/skills-src/conveyor/supervisor.mjs</string>
   </array>
-  <key>WorkingDirectory</key><string>/Users/YOU/workspace/webeverything</string>
+  <key>WorkingDirectory</key><string>/Users/example/workspace/webeverything</string>
   <!-- RunAtLoad + KeepAlive: residency survives crash, logout/login, reboot, and sleep by construction —
        launchd is the OS-level supervisor of THIS process; this process is in turn the supervisor of
        runner.mjs. ThrottleInterval guards against launchd itself relaunching faster than the supervisor's own
@@ -32,8 +32,8 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>/Users/YOU/workspace/webeverything/.conveyor-supervisor/supervisor.log</string>
-  <key>StandardErrorPath</key><string>/Users/YOU/workspace/webeverything/.conveyor-supervisor/supervisor.log</string>
+  <key>StandardOutPath</key><string>/Users/example/workspace/webeverything/.conveyor-supervisor/supervisor.log</string>
+  <key>StandardErrorPath</key><string>/Users/example/workspace/webeverything/.conveyor-supervisor/supervisor.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>

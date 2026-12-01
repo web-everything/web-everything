@@ -38,7 +38,7 @@ describe('review daemon App auth', () => {
     const cachePath = join(dir, 'web-everything.json');
     const shimPath = join(dir, 'shim.js');
     const byId = Object.fromEntries(Object.entries(OWNER_INSTALLATIONS).map(([o, id]) => [id, o]));
-    const env = { WE_GITHUB_APP_ID: '1', WE_GITHUB_APP_INSTALLATION_ID: OWNER_INSTALLATIONS['web-everything'], WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k', PATH: '/usr/bin' };
+    const env = { WE_GITHUB_APP_ID: String(1), WE_GITHUB_APP_INSTALLATION_ID: OWNER_INSTALLATIONS['web-everything'], WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k', PATH: '/usr/bin' };
     const exp = new Date(Date.now() + 3600e3).toISOString();
     let seen;
     const effects = withGithubAppAuth({
