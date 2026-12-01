@@ -53,6 +53,10 @@ describe('transitive bundle git proof', () => {
     String.raw`const loader = module; loader['requ\u0069re']('./helper.cjs');`,
     'typeof require;',
     'import.source(target);',
+    "import.source('./helper.cjs');",
+    'import.defer(target);',
+    "import.defer('./helper.cjs');",
+    'const load = import.source; load(target);',
     'export type {Value} from target;',
   ])('keeps an unclassified loader token unproven: %s', source => {
     const result = scan({'entry.test.cjs': source,
@@ -63,6 +67,7 @@ describe('transitive bundle git proof', () => {
   });
   it.each([
     'const url = import.meta.url;',
+    "const url = import.meta.resolve('./helper.cjs');",
     'export const x = 1;',
     'export let x = 1;',
     'export var x = 1;',

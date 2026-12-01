@@ -145,7 +145,12 @@ function moduleEvidence(id, text, helpers) {
       literals.push(node.moduleSpecifier.text);
       return;
     }
-    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) return;
+    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+      // Only import.meta is metadata. Other parser-recognized import phases may load
+      // code, so keep them unproven until their dependency semantics are supported.
+      if (node.name.text !== 'meta') throw new Error('import-unproven');
+      return;
+    }
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
       || ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
       if (node.questionDotToken || !node.arguments.length) throw new Error('import-unproven');
