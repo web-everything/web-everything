@@ -5,7 +5,7 @@
  */
 import { op } from './registry.mjs';
 import { compute, effect } from './step-kinds.mjs';
-import { QUESTION_HASH, findAudit, isAcceptedQuestionHash, resolvePriorQuestionHashes } from './codex-audit.mjs';
+import { QUESTION_HASH, findAudit, hasConflictingVerdict, isAcceptedQuestionHash, resolvePriorQuestionHashes } from './codex-audit.mjs';
 import { carriesAcross } from '../lib/net-diff-fingerprint.mjs';
 export const PROTOTYPE_LOAD_OP = 'prototype-load';
 export const PROTOTYPE_LOAD_EFFECT = 'prototype-load.apply';
@@ -160,7 +160,8 @@ export function canonicalAuditEvidence(records, sha, covers = () => true, liveFp
   });
   const decisions = (head) => [...new Set(list.filter((r) => r?.head === head && r.base !== head).map((r) => r.base))]
     .map((base) => ({ base, record: findAudit(list, { head, base, questionHash: QUESTION_HASH, ...auditOptions }) })).filter((d) => d.record);
-  const own = decisions(sha);
+  const wellFormed = (r) => Array.isArray(r.findings) && r.findings.every((f) => typeof f === 'string');
+  const own = decisions(sha).filter((d) => wellFormed(d.record));
   // Only string heads carry (main #6353): a non-string head that stringifies to a sha never aliases a real one, and
   // findAudit refuses non-string head/base, so a non-string base never decides either.
   const carriedHeads = new Set(list.filter((r) => typeof r?.head === 'string' && r.head !== sha && validSha(r.head) && carriesAcross(r.fingerprint, liveFp)).map((r) => r.head));
@@ -183,20 +184,19 @@ export function canonicalAuditEvidence(records, sha, covers = () => true, liveFp
   };
   // Unruled own WEAKENED stops before git; a matching ruling still needs canonical base coverage.
   if (own.some((d) => d.record.verdict === 'WEAKENED' && !ruled(d.record))) return { ok: false, reason: 'weakened' };
-  // Round 3: a live-head WEAKENED that findAudit cannot use (contradictory findings, unparsable time) must not vanish
-  // and leave the live head looking unaudited, which would let a carried pass decide. Only a foreign question is ignored.
-  // The same holds for a PRIOR-question WEAKENED still inside its accepted window (round 5): it is a real negative
-  // verdict on this head that findAudit may reject (contradictory findings), so the veto judges it by the same
-  // acceptance rule, with the same defaults, and an expired or unknown hash stays ignored.
   const { priorQuestionHashes = resolvePriorQuestionHashes(), now = Date.now() } = auditOptions ?? {};
-  // The veto holds per BASE, not only when the live head has no decision at all (a usable pass on base X must not hide
-  // an unusable WEAKENED on base Y). A base with a usable decision is judged by findAudit alone, so a superseded record
-  // never blocks forever. A CARRIED head is deliberately not widened: "carry veto follows findAudit" (round 4) pins that
-  // an unusable record on a carried head never blocks the carry.
-  if (list.some((r) => r?.head === sha && r.base !== sha && r.verdict === 'WEAKENED'
-    // An unparsable time cannot place the record outside its window, so it is judged by the hash's own expiry alone
-    // (fail closed, matching a current-question record, which blocks whatever its time).
-    && isAcceptedQuestionHash(r.questionHash, { priorQuestionHashes, now, at: Number.isFinite(Date.parse(text(r.at))) ? r.at : undefined }) && !own.some((d) => d.base === r.base))) return { ok: false, reason: 'weakened' };
+  // Unusable live-head negatives veto even an older same-base pass. Only a later usable, well-formed audit of that
+  // base can clear them; a prior-question audit cannot clear a current-question candidate. Carried heads stay unchanged.
+  if (list.some((r, i) => {
+    if (r?.head !== sha || r.base === sha
+      // An invalid time cannot prove a record is outside an accepted prior hash's window (fail closed).
+      || !isAcceptedQuestionHash(r.questionHash, { priorQuestionHashes, now, at: Number.isFinite(Date.parse(text(r.at))) ? r.at : undefined })) return false;
+    const binding = { ...auditOptions, head: sha, base: r.base, questionHash: QUESTION_HASH, priorQuestionHashes, now };
+    if (wellFormed(r) && (findAudit([r], binding)
+      || !(r.verdict === 'WEAKENED' || hasConflictingVerdict(r.verdict, r.findings)))) return false;
+    const later = findAudit(list.slice(i + 1), binding);
+    return !later || !wellFormed(later) || (r.questionHash === QUESTION_HASH && later.questionHash !== QUESTION_HASH);
+  })) return { ok: false, reason: 'weakened' };
   // Round 6: a carried head's PRIOR-question WEAKENED that findAudit would accept on its own can be hidden by an unusable
   // current-question record for the same head+base (findAudit lets even an unusable current record block the prior
   // fallback, which is right for a PASS but fail-open for a NEGATIVE verdict). Such a record keeps vetoing, judged by

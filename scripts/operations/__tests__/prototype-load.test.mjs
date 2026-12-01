@@ -3,7 +3,7 @@
  * WHY (incident 2026-10-22): pin main preservation, ready evidence, adopt-before-remove, stale
  * replacement, and adoption refusal with injected doubles, plus real Git adoption probes.
  */
-import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
+import { afterAll, beforeAll, afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import nodeFs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -21,6 +21,7 @@ import { urgentSignature } from '../urgent-verify-marker.mjs';
 const urgentKey = Buffer.alloc(32, 7);
 import * as prototypeLoad from '../prototype-load.mjs';
 import { QUESTION_HASH, main as auditMain } from '../codex-audit.mjs';
+import * as auditCore from '../codex-audit.mjs';
 import { resolveOperation } from '../run.mjs';
 import { createRegistry } from '../registry.mjs';
 import { startRun, advance } from '../engine.mjs';
@@ -423,6 +424,98 @@ const auditRecord = (overrides = {}) => ({
   questionHash: QUESTION_HASH, verdict: 'NOT WEAKENED', findings: [], ...overrides,
 });
 const auditLines = (records) => records.map(record => JSON.stringify(record)).join('\n') + '\n';
+
+describe('canonical audit unusable-negative veto', () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const PRIOR = 'c'.repeat(64), UNKNOWN = 'd'.repeat(64);
+  const options = { now, priorQuestionHashes: [{ hash: PRIOR, acceptUntil: '2026-12-02T00:00:00Z' }] };
+  const pass = (over = {}) => auditRecord({ at: '2026-11-30T10:00:00Z', ...over });
+  const evidence = (records, extra = {}) => prototypeLoad.canonicalAuditEvidence(records, SHA, () => true, null, { ...options, ...extra });
+  const malformed = ['WEAKENED', null, {}, 7, [null], [{}]];
+  const negatives = [
+    ['bad timestamp', { verdict: 'WEAKENED', at: 'bad' }],
+    ['contradictory pass', { findings: ['WEAKENED'] }],
+    ['contradictory weakening', { verdict: 'WEAKENED', findings: ['NOT WEAKENED'] }],
+  ];
+  let dir, priorPolicy;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'canonical-audit-veto-'));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    priorPolicy = vi.spyOn(auditCore, 'resolvePriorQuestionHashes').mockReturnValue(options.priorQuestionHashes);
+  });
+  afterEach(() => {
+    priorPolicy.mockRestore();
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each(negatives)('canonical evaluator refuses unusable later negative records: %s', (_, over) => {
+    expect(evidence([pass(), pass(over)])).toEqual({ ok: false, reason: 'weakened' });
+    expect(evidence([pass(), pass({ ...over, base: MERGE })])).toEqual({ ok: false, reason: 'weakened' });
+  });
+  it.each(malformed.map(findings => [JSON.stringify(findings), findings]))('canonical evaluator refuses malformed findings shapes: %s', (_, findings) => {
+    expect(evidence([pass({ findings })])).toEqual({ ok: false, reason: 'weakened' });
+    expect(evidence([pass(), pass({ findings })])).toEqual({ ok: false, reason: 'weakened' });
+  });
+  it.each(negatives)('canonical evaluator preserves legitimate later re-audit supersession: %s', (_, over) => {
+    // An earlier self-reported timestamp still supersedes when appended later.
+    const later = pass({ at: '2026-11-29T12:00:00Z' });
+    expect(evidence([pass(), pass(over), later])).toEqual({ ok: true, record: later });
+    expect(evidence([pass(over), later])).toEqual({ ok: true, record: later });
+  });
+  it('a prior-question pass cannot clear a current-question unusable negative', () => {
+    expect(evidence([pass(), pass({ verdict: 'WEAKENED', at: 'bad' }), pass({ questionHash: PRIOR })]))
+      .toEqual({ ok: false, reason: 'weakened' });
+  });
+  it('a malformed-findings WEAKENED is never ruled even with matching waiver findings', () => {
+    const findings = [null];
+    const ruledWeakened = { record: { sha: SHA }, ruledWeakened: { ruling: 'R396', findings } };
+    expect(evidence([pass({ verdict: 'WEAKENED', findings })], { ruledWeakened }))
+      .toEqual({ ok: false, reason: 'weakened' });
+  });
+  it('a usable ruled WEAKENED remains admissible', () => {
+    const findings = ['disclosed weakening'];
+    const record = pass({ verdict: 'WEAKENED', findings });
+    expect(evidence([record], { ruledWeakened: { record: { sha: SHA }, ruledWeakened: { ruling: 'R396', findings } } }))
+      .toEqual({ ok: true, record });
+  });
+  it('an expired or unknown question hash never supplies an unusable-negative veto', () => {
+    const record = pass();
+    for (const questionHash of [PRIOR, UNKNOWN]) {
+      expect(evidence([record, pass({ questionHash, verdict: 'WEAKENED', at: 'bad' })], {
+        priorQuestionHashes: [{ hash: PRIOR, acceptUntil: '2026-11-29T00:00:00Z' }],
+      })).toEqual({ ok: true, record });
+    }
+  });
+  it('canonical evaluator preserves exact question head and base binding', () => {
+    const record = pass();
+    for (const over of [{ questionHash: UNKNOWN }, { head: MERGE }, { base: SHA }]) {
+      expect(evidence([record, pass({ verdict: 'WEAKENED', at: 'bad', ...over })])).toEqual({ ok: true, record });
+    }
+    expect(evidence([record, pass({ verdict: 'WEAKENED', at: 'bad' }), pass({ base: MERGE })]))
+      .toEqual({ ok: false, reason: 'weakened' });
+  });
+
+  const loaderFixture = (root, records) => fixture({ root, audits: auditLines(records), ready: '', auditBaseInMain: TREE,
+    fingerprint: () => null,
+    settings: { workspaceRoot: root, daemons: { control: { label: 'fixture.control', clone: 'fixture-clone', repo: join(root, 'repo') } } },
+  });
+  it.each(malformed.map(findings => [JSON.stringify(findings), findings]))('prototype loader refuses malformed findings from the audit ledger: %s', async (_, findings) => {
+    const f = loaderFixture(dir, [pass({ findings })]);
+    expect(await f.run()).toMatchObject({ ok: false, registered: false, stopReason: 'no-canonical-audit',
+      canonicalAudit: { ok: false, reason: 'weakened' } });
+    expect(f.calls.filter(({ cmd }) => cmd === 'node')).toEqual([]);
+    expect(f.admitted).toEqual([]);
+  });
+  it.each(negatives)('prototype loader refuses unusable later negatives from the audit ledger: %s', async (_, over) => {
+    const f = loaderFixture(dir, [pass(), pass(over)]);
+    expect(await f.run()).toMatchObject({ ok: false, registered: false, stopReason: 'no-canonical-audit',
+      canonicalAudit: { ok: false, reason: 'weakened' } });
+    expect(f.calls.filter(({ cmd }) => cmd === 'node')).toEqual([]);
+    expect(f.admitted).toEqual([]);
+  });
+});
 
 describe('prototype-load daemon code repository routing', () => {
   const weRepo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -2601,16 +2694,19 @@ describe('canonicalAuditEvidence fingerprint carry (R503)', () => {
         expect(carry(pass, live({ base: Y, ...bad }))).toEqual({ ok: false, reason: 'weakened' });
         expect(carry(pass, live({ base: Y, questionHash: QUESTION_HASH, ...bad }))).toEqual({ ok: false, reason: 'weakened' });
         expect(carry(live({ base: Y, ...bad }), pass)).toEqual({ ok: false, reason: 'weakened' });
-        // a base with a usable decision is judged by findAudit alone: an unusable WEAKENED on the same base does not block
-        expect(carry(pass, live({ base: TREE, ...bad }))).toMatchObject({ ok: true });
+        // An unusable later negative vetoes even on a base with an older usable decision.
+        expect(carry(pass, live({ base: TREE, ...bad }))).toEqual({ ok: false, reason: 'weakened' });
+        expect(carry(live({ base: TREE, ...bad }), pass)).toEqual({ ok: true, record: pass });
       });
       it('variant: an unparsable time on an unexpired prior-hash WEAKENED still blocks (fail closed), unless the hash expired', () => {
         expect(carry(carried(), live({ at: 'not-a-date', findings: ['NOT WEAKENED'] }))).toEqual({ ok: false, reason: 'weakened' });
         expect(carry(live({ at: 'not-a-date', findings: ['NOT WEAKENED'] }), carried())).toEqual({ ok: false, reason: 'weakened' });
         expect(carry(carried(), live({ at: 'not-a-date', questionHash: 'd'.repeat(64) }))).toEqual({ ok: true, record: carried() });
       });
-      it('a prior-question NOT WEAKENED on the live head never blocks the carried pass', () => {
-        expect(carry(carried(), live({ verdict: 'NOT WEAKENED', findings: ['WEAKENED'] }))).toEqual({ ok: true, record: carried() });
+      it('a prior-question NOT WEAKENED with contradictory findings blocks the carried pass', () => {
+        expect(carry(carried(), live({ verdict: 'NOT WEAKENED', findings: ['WEAKENED'] }))).toEqual({ ok: false, reason: 'weakened' });
+        expect(carry(carried(), live({ verdict: 'NOT WEAKENED', findings: ['WEAKENED'], at: '2026-08-01T00:00:00Z' })))
+          .toEqual({ ok: true, record: carried() });
       });
     });
   });
