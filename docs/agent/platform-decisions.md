@@ -6162,6 +6162,23 @@ initially conflate the two (see the amendment folded into #4294 below), and stat
 targets a CALLER choosing the full suite as a matter of course (a hardcoded `--gate=` override, a brief that
 always names the full command), never the engine's own documented, safety-motivated automatic fallback.
 
+**Amendment 2026-12-01 (PHASE-BUDGET-1):** The main Vitest invocation of the engine's automatic full
+fallback receives a tracked-test budget: `need = count × 3 s`, with a 120-minute cap. Every other gate shape
+and phase retains `floor = min(phaseTimeoutMs, cap)`. When `need ≤ cap`, the budget is `max(floor, need)`;
+over the cap it is exactly the cap, with more Vitest workers inside the admitted slot's CPU share. Only an
+unreadable or invalid count (including a bounded Git read timing out) falls back to the floor with
+`count-unreadable` or `count-invalid`. An explicit `WE_VERIFY_PHASE_TIMEOUT_MS` wins for every phase and is
+still capped. `phaseBudgetPerTestMs` defaults to 3,000 (0..60,000; zero disables sizing) and `phaseBudgetCapMs`
+to 7,200,000 (1,000..21,600,000); both are built-in settings resolved through the existing policy cascade.
+Verify-lane announces one nonce-authenticated budget line before the gate starts. For eligible sources, the
+dispatch whole-gate ceiling is `max(base, budget.ms + budget.floorMs)`, using that same value;
+`VERIFY_DISPATCH_TIMEOUT_MS` sets the base and cannot undercut it. Detached results retain the effective
+ceiling. Exceeding a sized main-phase budget or its extended gate ceiling is an infrastructure failure,
+`budget-exceeded`, with no test verdict, and never triggers a smaller selection. Later scan, standards and
+queue timeouts retain their own ceilings and `verify-timeout` classification. A budget failure can defer to
+CI under the existing exact-SHA, open-only rules. Planned workers and workers actually applied locally under
+a held slot are recorded separately; remote routes receive no worker override.
+
 **The full local run stays available as an explicit, deliberate override** — `we:scripts/verify-lane.mjs
 --gate="npm run test:unit && npm run check:standards"` — for a caller with a specific reason to distrust the
 diff-driven selection for one run, or a checkout CI cannot reach. `we:scripts/push-if-green.mjs`'s own default

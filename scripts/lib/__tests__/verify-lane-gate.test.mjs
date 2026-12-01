@@ -22,6 +22,8 @@ import { phaseAdmissionPlan, localPhaseReason } from '../verify-remote-routing.m
 import { localChangedSet } from '../verify-lane-gate.mjs';
 import { selectionRequiredResult, selectionRefusalFromOutput } from '../verify-lane-gate.mjs';
 
+import { keepAliveScript } from '../test-keepalive.mjs';
+import * as phaseGate from '../verify-lane-gate.mjs';
 import { ciOnlyDecision, hostSaturation } from '../verify-ci-only.mjs';
 
 // Historical refusal cases model a saturated host; never sample this test runner's host.
@@ -1904,5 +1906,55 @@ describe('related gate routing in a sibling checkout without the WE admission wr
       expect(run.status).toBe(0);
       expect(readFileSync(join(dir, 'wrapper-args'), 'utf8')).toBe('run -- npx vitest run src/a.test.ts --passWithNoTests');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+
+describe('PHASE-BUDGET-1 tracked inventory', () => {
+  it.each([
+    ['a.test.mjs\0b.test.ts\0c.mjs\0', { ok: true, count: 2 }],
+    ['a.test.mjs\0a.test.mjs\0', { ok: true, count: 1 }],
+    ['x/node_modules/y.test.mjs\0z.test.mjs\0', { ok: true, count: 1 }],
+    ['-x.test.mjs\0', { ok: true, count: 1 }],
+    ['', { ok: false, reason: 'count-invalid' }],
+    [Array.from({ length: 100001 }, (_, n) => `${n}.test.mjs\0`).join(''), { ok: false, reason: 'count-invalid' }],
+    ['a.test.mjs', { ok: false, reason: 'count-unreadable' }],
+    [null, { ok: false, reason: 'count-unreadable' }],
+  ])('countTrackedTests contract %#', (output, result) => {
+    expect(phaseGate.countTrackedTests(() => output)).toEqual(result);
+  });
+  it('countTrackedTests refuses a throwing git', () => {
+    expect(phaseGate.countTrackedTests(() => { throw new Error('git timed out'); }))
+      .toEqual({ ok: false, reason: 'count-unreadable' });
+  });
+  it('a hung git count falls back within its bound and kills the shim', async () => {
+    const { chmodSync } = await import('node:fs');
+    const root = mkdtempSync(join(tmpdir(), 'bounded-count-'));
+    try {
+      const shim = join(root, 'git');
+      writeFileSync(shim, `#!${process.execPath}\nconst { writeFileSync } = require('node:fs');\nwriteFileSync(${JSON.stringify(join(root, 'pid'))}, String(process.pid));\n${keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 60000 })}\n`);
+      chmodSync(shim, 0o755);
+      const started = performance.now();
+      const count = phaseGate.countTrackedTests(phaseGate.makeBoundedCountGit({ cwd: root,
+        env: { PATH: root, HOME: root }, timeoutMs: 500 }));
+      expect(count).toEqual({ ok: false, reason: 'count-unreadable' });
+      expect(performance.now() - started).toBeLessThan(2000);
+      const pid = Number(readFileSync(join(root, 'pid'), 'utf8'));
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it.each([false, true])('full fallback records its budget and keeps the exact command (unreadable=%s)', unreadable => {
+    const options = { runGit: fakeGit(['package.json']), env: {}, fileConfig: { phaseTimeoutMs: 1800000 },
+      saturation: () => ({ saturated: false, known: true }), cpus: 30, admissionCap: 2,
+      countGit: () => { if (unreadable) throw new Error('count failed');
+        return Array.from({ length: 2750 }, (_, n) => `${n}.test.mjs\0`).join(''); } };
+    const resolved = resolveDefaultGate(options);
+    expect(resolved.command).toBe('npx vitest run && node scripts/check-standards.mjs');
+    expect(resolved.decision.phaseBudget).toEqual({ ms: unreadable ? 1800000 : 7200000,
+      source: unreadable ? 'flat' : 'sized-capped', reason: unreadable ? 'count-unreadable' : null,
+      testCount: unreadable ? null : 2750, needMs: unreadable ? null : 8250000,
+      floorMs: 1800000, capMs: 7200000, workers: unreadable ? null : 8 });
+    expect(matchRequestedDefaultGate({ gate: 'npx vitest run && node scripts/check-standards.mjs',
+      env: {}, resolved, resolveUnder: () => resolved })).toBe(resolved);
   });
 });

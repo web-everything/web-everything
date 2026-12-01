@@ -1304,3 +1304,22 @@ it('markerNonceSuffix formats a hex nonce and fails closed to empty on anything 
     expect(markerNonceSuffix(bad)).toBe('');
   }
 });
+
+
+describe('PHASE-BUDGET-1 durable infrastructure', () => {
+  it('budget-exceeded is a durable infrastructure reason and finish preserves its budget', async () => {
+    const budget = { ms: 7200000, source: 'sized-capped', reason: null, testCount: 2750,
+      needMs: 8250000, floorMs: 1800000, capMs: 7200000, workers: 8, workersApplied: 8 };
+    const input = { timedOutPhase: 'vitest', ceilingMs: 7200000 };
+    const infrastructure = verificationInfrastructureFailure({ ...input, budget });
+    expect(infrastructure).toMatchObject({ reason: 'budget-exceeded', phase: 'vitest', ceilingMs: 7200000,
+      budgetMs: 7200000, needMs: 8250000, testCount: 2750, workers: 8, workersApplied: 8 });
+    expect(verifyFinishBody({ phaseBudget: budget }, { exitCode: 2, infrastructure }))
+      .toMatchObject({ status: 'infrastructure-failure', infrastructure, phaseBudget: budget });
+    expect(verificationInfrastructureFailure({ ...input, budget: { ...budget, source: 'flat' } }))
+      .toEqual(verificationInfrastructureFailure(input));
+    const { markTreeKillUnverified } = await import('../lib/tree-watchdog.mjs');
+    expect(markTreeKillUnverified(infrastructure)).toMatchObject({ ...infrastructure,
+      treeKill: 'unverified', detail: expect.stringContaining('sized vitest budget') });
+  });
+});

@@ -818,7 +818,10 @@ death evidence to reclaim it. Legacy unstamped spares retain TTL recovery.
 The host queue needs write access to the admission pool's parent as well as the pool:
 `releaseLockDirIf` atomically renames a lock to a sibling tombstone before removal.
 An `EPERM` on that rename is an admission infrastructure failure, not a suite result.
-Keep the host queue; do not switch to a private pool or run tests directly.
+Keep the host queue; do not switch to a private pool or run tests directly. For a temporary-cwd probe,
+point the admission wrapper at the existing host pool with `LANE_POOL_ROOT`; otherwise an existing
+`.lanes` directory beside that cwd can select the wrong pool before Vitest starts. Keep fixture pool
+roots isolated inside the tests.
 
 ## Prepare throughput
 
@@ -2833,7 +2836,7 @@ observation, and exhaustion retain the normal red/escalation path. Inject `loadH
 to probe both transitions, write failure, and the unchanged no-push kinds.
 
 `verify.gateCeiling` defaults to `load-scaled`, using rebuild smoke's bounded load/core
-factor; `fixed` restores 30 minutes. `VERIFY_DISPATCH_TIMEOUT_MS` is an absolute override.
+factor; `fixed` restores 30 minutes. `VERIFY_DISPATCH_TIMEOUT_MS` sets the base ceiling; never undercuts the announced gate budget.
 The gate job records the same resolved budget its supervisor used; admission waits
 still consume only the separate queue ceiling. Reconcile probes bound PIDs each pass
 and must discard a previous `pidAlive` value if the new probe is unknown.

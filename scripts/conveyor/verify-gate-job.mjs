@@ -605,7 +605,7 @@ export function createVerifyGateJobs({
           log(`verify-daemon: gate job ${r.id} for ${where} finished with no result`);
         } else {
           const verdict = res.marker ? ` — marker ${res.marker.status}${res.marker.sha ? ` @ ${String(res.marker.sha).slice(0, 8)}` : ''}` : '';
-          log(`verify-daemon: gate job ${r.id} for ${where} settled: ${res.outcome}${res.timedOutPhase ? ` (${res.timedOutPhase}-phase ceiling)` : ''}${verdict} [attempt ${r.job.attempts}]`);
+          log(`verify-daemon: gate job ${r.id} for ${where} settled: ${res.outcome}${res.timedOutPhase ? ` (${res.timedOutPhase}-phase ceiling)` : ''}${verdict} [attempt ${r.job.attempts}]${res.gateCeilingMs != null ? ` [gate ceiling ${res.gateCeilingMs}ms]` : ''}`);
           if (res.outcome === 'timed-out') failure = { pool: input.pool, lane: input.lane, sha: input.headSha, timedOut: true, timedOutPhase: res.timedOutPhase };
           else if (res.outcome === 'failed') failure = { pool: input.pool, lane: input.lane, sha: input.headSha };
         }
@@ -613,6 +613,7 @@ export function createVerifyGateJobs({
         if (res?.timedOutPhase === 'gate' && requeueGateCeiling({ dir: input.dir, headSha: input.headSha,
           afterJob: r.id, runId: input.runId, requestStartedAt: input.requestStartedAt,
           timedOutPhase: res.timedOutPhase, ceilingMs: res.gateCeilingMs ?? resolveGateCeiling().ms,
+          gateCeilingExtension: res.gateCeilingExtension,
           enqueue: marker => this.launch({ ...input, marker, runId: randomUUID() }) })) {
           log(`verify-daemon: requeued ${r.id} with capped-fallback gate`);
           failure = null;
@@ -716,12 +717,16 @@ export async function runGateStep({
   onGate = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pidExists = pidExistsDefault,
   groupExists = groupExistsDefault, listJobs = () => createJobStore(jobsDir).list(), scanLane = findLaneGatePidsDefault,
   supervisorHandle = selfHandleOrNull, onGateSettled = () => {},
+  gateCeiling = resolveGateCeiling(), now = () => new Date().toISOString(),
 }) {
-  const gateCeiling = resolveGateCeiling();
+  let ran = null, error = null, recorded = null;
   const deps = { probe, pidExists, groupExists };
   const where = `${input.pool}/lane-${input.lane} @ ${String(input.headSha).slice(0, 8)}`;
   const finish = (result) => {
-    const full = { ...result, attempt, finishedAt: new Date().toISOString(), ...gateCeilings(gateCeiling) };
+    const full = { ...result, attempt, finishedAt: now(), ...gateCeilings(gateCeiling),
+      gateCeilingMs: ran?.gateCeilingMs ?? error?.gateCeilingMs ?? recorded?.gateCeilingMs ?? gateCeiling.ms,
+      gateCeilingExtension: ran?.gateCeilingExtension ?? error?.gateCeilingExtension ?? recorded?.gateCeilingExtension ?? null,
+      phaseBudget: ran?.phaseBudget ?? error?.phaseBudget ?? recorded?.phaseBudget ?? null };
     writeJson(resultPath(jobsDir, jobId), full);
     log(`[verify-gate-job ${jobId}] ${full.finishedAt} ${where}: ${full.outcome}`);
     return { outcome: full.outcome };
@@ -786,7 +791,7 @@ export async function runGateStep({
   // Only once this job's gate is proven gone (or none was started) does the lane pass on; otherwise the tick does it later.
   const release = (why) => { try { releaseLaneClaim(jobsDir, claim, { by: jobId, why }); } catch {} };
   const noGate = (why) => {
-    try { writeJson(gatePath(jobsDir, jobId), { pid: null, handle: null, none: true, why, runId: input.runId, dir: input.dir, at: new Date().toISOString(), attempt }); }
+    try { writeJson(gatePath(jobsDir, jobId), { pid: null, handle: null, none: true, why, runId: input.runId, dir: input.dir, at: now(), attempt }); }
     catch { return; } // the record still says pending: the lane stays held (never "none" by accident)
     release(why);
   };
@@ -806,7 +811,7 @@ export async function runGateStep({
   // a gate no sidecar names. A pending record proves nothing gone (it has no pid), so it holds the lane until a person
   // releases it — that window is this write plus a synchronous spawn.
   try {
-    writeJson(gatePath(jobsDir, jobId), { pid: null, handle: null, pending: true, runId: input.runId, dir: input.dir, at: new Date().toISOString(), attempt });
+    writeJson(gatePath(jobsDir, jobId), { pid: null, handle: null, pending: true, runId: input.runId, dir: input.dir, at: now(), attempt });
   } catch (e) {
     release('no gate recorded or started');
     return refuse(`could not record the gate before spawning it (${errLine(e)}); not started`);
@@ -815,14 +820,12 @@ export async function runGateStep({
   // 4. The gate — the same code, ceilings and settlement as the in-process sweep.
   // The record is kept in memory and only ever rewritten whole: re-reading it from disk could read back nothing
   // (a torn or unreadable file) and shrink it to a record that names no gate while that gate runs.
-  let recorded = null;
   let unrecorded = null;
   let spawnedPid = null;
   const record = (rec) => { writeJson(gatePath(jobsDir, jobId), rec); recorded = rec; };
   let ok = true;
-  let error = null;
   try {
-    await runGate({
+    ran = await runGate({
       gateCeiling,
       pool: input.pool, lane: input.lane, dir: input.dir, headSha: input.headSha, runId: input.runId,
       marker: { ...marker, suites: input.suites ?? marker.suites, startedAt: input.requestStartedAt ?? marker.startedAt },
@@ -830,7 +833,7 @@ export async function runGateStep({
       onSpawn: (pid) => {
         spawnedPid = pid;
         onGate(pid); // first: a SIGTERM from here on kills the gate even if the sidecar write below fails
-        const base = { pid, handle: null, runId: input.runId, dir: input.dir, spawnedAt: new Date().toISOString(), attempt };
+        const base = { pid, handle: null, runId: input.runId, dir: input.dir, spawnedAt: now(), attempt };
         // The pid lands BEFORE the start-time read (a `ps` that can take seconds): a supervisor that dies inside it
         // leaves a record whose process group is still checked, not a pending one found only by its leader's argv.
         try { record(base); } catch (e) {
@@ -845,8 +848,12 @@ export async function runGateStep({
           try { record({ ...base, handle: formatJobHandle({ host: hostName(), pid, procStart }) }); } catch {} // the pid-only record stands
         }
       },
+      onExtension: ({ gateCeilingMs, gateCeilingExtension, phaseBudget }) => {
+        if (!recorded) throw new Error('phase-budget-record-missing: cannot persist an extension before the gate pid');
+        record({ ...recorded, gateCeilingMs, gateCeilingExtension, phaseBudget });
+      },
       onGateStarted: () => {
-        if (recorded) record({ ...recorded, gateStartedAt: new Date().toISOString() });
+        if (recorded) record({ ...recorded, gateStartedAt: now() });
       },
     });
   } catch (e) {
@@ -860,7 +867,7 @@ export async function runGateStep({
   if (spawnedPid == null) noGate('not spawned');
   // A gate whose record never landed keeps the lane: its sidecar still says pending, which nothing can prove gone.
   else if (!unrecorded && recorded && gateState(recorded, deps) === 'dead') {
-    try { record({ ...recorded, gone: true, goneAt: new Date().toISOString() }); } catch {}
+    try { record({ ...recorded, gone: true, goneAt: now() }); } catch {}
     release('gate proven gone');
   }
   else log(`[verify-gate-job ${jobId}] attempt ${attempt}: gate pid ${spawnedPid} is not yet proven gone — the lane stays claimed until it is`);

@@ -20,7 +20,7 @@ export const DEFERRED_OPEN_MODES = Object.freeze(['park', 'label-on-green', 'ope
 const OVERRIDABLE_GATE_STATUSES = Object.freeze(['absent', 'unverified', 'untracked', 'infrastructure-failure']);
 
 /** The only infrastructure reasons that may defer to CI (verificationInfrastructureFailure + remote termination). */
-export const DEFERRABLE_INFRA_REASONS = Object.freeze(['verify-unsettled', 'verify-timeout', 'verify-signal', 'remote-termination-unconfirmed']);
+export const DEFERRABLE_INFRA_REASONS = Object.freeze(['verify-unsettled', 'verify-timeout', 'budget-exceeded', 'verify-signal', 'remote-termination-unconfirmed']);
 const validInfra = i => !!i && typeof i === 'object' && !Array.isArray(i) && DEFERRABLE_INFRA_REASONS.includes(i.reason) && typeof i.detail === 'string' && i.detail.length > 0;
 
 /** Pure. Null unless there is an exact sha and infra evidence. */
@@ -119,6 +119,10 @@ export function disclosureFor(infrastructure) {
     const ms = Number.isSafeInteger(i.ceilingMs) && i.ceilingMs > 0 ? `${i.ceilingMs}ms ` : '';
     const phase = i.phase === 'queue' || i.phase === 'gate' ? `${i.phase}-phase ` : '';
     fact = `the verify process tree was killed after the ${ms}${phase}ceiling`;
+  } else if (i.reason === 'budget-exceeded') {
+    const ms = Number.isSafeInteger(i.budgetMs) && i.budgetMs > 0 ? `${i.budgetMs}ms ` : '';
+    const tests = Number.isSafeInteger(i.testCount) && i.testCount >= 1 && i.testCount <= 100_000 ? ` (${i.testCount} tests)` : '';
+    fact = `the verify process tree was killed after the ${ms}sized vitest budget${tests}`;
   } else if (i.reason === 'verify-signal') {
     fact = `the verify process ended on ${SIGNAL_NAME.test(String(i.signal)) ? i.signal : 'a signal'}`;
   } else if (i.reason === 'verify-unsettled') {

@@ -108,7 +108,7 @@ it.each([1, 75].flatMap(remoteExit => [false, true].flatMap(phaseAdmission => [f
     ranOnPhases: {}, phaseMs: {}, remoteUnconfirmed: false, phaseTimeout: null, vitestAdmittedLocally: false,
     resolvedGate: null, slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
     heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(), ADMISSION_LOCK_ROOT: '', ADMISSION_CAP: 1,
-    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, MARKER_NONCE_SUFFIX: '', performance,
+    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
     process: { stderr: { write: vi.fn() } },
   };
   const timedRunGate = runInNewContext(`${source.slice(start, end)}; timedRunGate`, context);
@@ -146,8 +146,8 @@ it.each([1, 75].flatMap(remoteExit => [false, true].flatMap(phaseAdmission => [f
     return;
   }
   expect(runGate).toHaveBeenCalledTimes(2);
-  expect(runGate).toHaveBeenNthCalledWith(1, 'npm run check:standards', undefined, { forgeDispatch: true });
-  expect(runGate).toHaveBeenNthCalledWith(2, 'npm run check:standards', undefined, { forgeDispatch: true });
+  expect(runGate).toHaveBeenNthCalledWith(1, 'npm run check:standards', undefined, { forgeDispatch: true, timeout: { ms: 10000, source: 'file', workers: null } });
+  expect(runGate).toHaveBeenNthCalledWith(2, 'npm run check:standards', undefined, { forgeDispatch: true, timeout: { ms: 10000, source: 'file', workers: null } });
   expect(acquireAdmission).not.toHaveBeenCalled();
   expect(context.releaseOwnedSlot).not.toHaveBeenCalled();
   expect(context.setInterval).not.toHaveBeenCalled();
@@ -203,7 +203,7 @@ it('keeps the first remote red when the Forge confirm run reports no location', 
     ranOnPhases: {}, phaseMs: {}, remoteUnconfirmed: false, phaseTimeout: null, vitestAdmittedLocally: false,
     resolvedGate: null, slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
     heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(), ADMISSION_LOCK_ROOT: '', ADMISSION_CAP: 1,
-    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, MARKER_NONCE_SUFFIX: '', performance,
+    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
     process: { stderr: { write: vi.fn() } },
   };
   const result = await runInNewContext(`${source.slice(start, end)}; timedRunGate`, context)('standardsMs', 'npm run check:standards');
@@ -229,7 +229,7 @@ it('keeps an unlocated Forge confirm infrastructure verdict (124) instead of rep
     ranOnPhases: {}, phaseMs: {}, remoteUnconfirmed: false, phaseTimeout: null, vitestAdmittedLocally: false,
     resolvedGate: null, slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
     heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(), ADMISSION_LOCK_ROOT: '', ADMISSION_CAP: 1,
-    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, MARKER_NONCE_SUFFIX: '', performance,
+    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
     process: { stderr: { write: vi.fn() } },
   };
   const result = await runInNewContext(`${source.slice(start, end)}; timedRunGate`, context)('standardsMs', 'npm run check:standards');

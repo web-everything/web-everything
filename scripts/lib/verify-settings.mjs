@@ -58,8 +58,11 @@ export const BUILT_IN_VERIFY_SETTINGS = Object.freeze({
   // verify-lane kills the phase's whole process tree and records an infrastructure timeout (never a pass), so a
   // hung run cannot hold a heavy slot for hours (2026-10-20: a 454-file vitest run sat idle 8h42m). Admission
   // waits do not count: the timer starts once the phase holds its slot. 30 min sits above the p99 whole-gate
-  // hold (22.6 min under load) and matches verify-dispatch's own gate ceiling.
+  // hold (22.6 min under load). The automatic full fallback sizes its main phase separately:
+  // docs/agent/platform-decisions.md#local-gate-never-full-suite-by-default (PHASE-BUDGET-1).
   phaseTimeoutMs: 30 * 60_000,
+  phaseBudgetPerTestMs: 3_000,
+  phaseBudgetCapMs: 120 * 60_000,
   // How often verify-lane refreshes the heavy-admission slot it holds while the gate runs. Capped at half the
   // 60-min slot lease (ADMISSION_LEASE_MINUTES), so a live gate always beats before its lease can expire.
   slotHeartbeatMs: 5 * 60_000,
@@ -95,6 +98,8 @@ const rules = {
   revertRedMaxFiles: value => Number.isSafeInteger(value) && value >= 1 && value <= 200,
   selection: value => ['since-last-green', 'pr'].includes(value),
   phaseTimeoutMs: value => Number.isSafeInteger(value) && value >= 1_000 && value <= 6 * 60 * 60_000,
+  phaseBudgetPerTestMs: value => Number.isSafeInteger(value) && value >= 0 && value <= 60_000,
+  phaseBudgetCapMs: value => Number.isSafeInteger(value) && value >= 1_000 && value <= 21_600_000,
   slotHeartbeatMs: value => Number.isSafeInteger(value) && value >= 1_000 && value <= 30 * 60_000,
   alwaysRunTests: value => Array.isArray(value) && value.length <= 50
     // Each entry becomes a vitest file argument: it must start with a word character (never `-`, so `-u` / `--bail`
@@ -112,6 +117,7 @@ const envKeys = {
   relatedMaxTests: 'WE_VERIFY_RELATED_MAX_TESTS', relatedDepth: 'WE_VERIFY_RELATED_DEPTH',
   alwaysRunTests: 'WE_VERIFY_ALWAYS_RUN_TESTS', skipLocalForCardOnly: 'WE_VERIFY_SKIP_LOCAL_FOR_CARD_ONLY',
   revertRed: 'WE_VERIFY_REVERT_RED', revertRedSince: 'WE_VERIFY_REVERT_RED_SINCE', revertRedMaxFiles: 'WE_VERIFY_REVERT_RED_MAX_FILES',
+  phaseBudgetPerTestMs: 'WE_VERIFY_PHASE_BUDGET_PER_TEST_MS', phaseBudgetCapMs: 'WE_VERIFY_PHASE_BUDGET_CAP_MS',
   selection: 'WE_VERIFY_SELECTION', phaseTimeoutMs: 'WE_VERIFY_PHASE_TIMEOUT_MS', slotHeartbeatMs: 'WE_VERIFY_SLOT_HEARTBEAT_MS',
 };
 const booleanKeys = new Set(['sharedGreenReuse', 'phaseAdmission', 'matchRequestVariants', 'runAllPhases', 'skipLocalForCardOnly']);
@@ -161,7 +167,7 @@ export function resolveVerifySettings({ fileConfig, env = {} } = {}) {
     sources[key] = fileKeys.get(validated).has(key) ? 'file' : 'default';
     let value = verifyEnvValue(key, env);
     if (booleanKeys.has(key)) value = value === '0' ? false : value === '1' ? true : undefined;
-    else if (['retryFailed', 'shardMinTests', 'shardSize', 'shardParallel', 'testTimeoutFactor', 'fastTargets', 'relatedMaxTests', 'relatedDepth', 'revertRedMaxFiles', 'phaseTimeoutMs', 'slotHeartbeatMs'].includes(key)) {
+    else if (['retryFailed', 'shardMinTests', 'shardSize', 'shardParallel', 'testTimeoutFactor', 'fastTargets', 'relatedMaxTests', 'relatedDepth', 'revertRedMaxFiles', 'phaseTimeoutMs', 'slotHeartbeatMs', 'phaseBudgetPerTestMs', 'phaseBudgetCapMs'].includes(key)) {
       value = value != null && String(value).trim() !== '' ? Number(value) : undefined;
     }
     else if (key === 'alwaysRunTests') {
@@ -175,4 +181,75 @@ export function resolveVerifySettings({ fileConfig, env = {} } = {}) {
     }
   }
   return { values, sources };
+}
+
+
+/** The floor applies to every phase, including phases after a sized main invocation. */
+export function phaseBudgetFloor({ values, sources }) {
+  const ms = Math.min(values.phaseTimeoutMs, values.phaseBudgetCapMs);
+  return { ms, source: sources.phaseTimeoutMs + (ms < values.phaseTimeoutMs ? '-capped' : '') };
+}
+
+/** Grow only inside the admitted slot's CPU share; null preserves Vitest's default worker policy. */
+export function planWorkers({ needMs, capMs, cpus, admissionCap, env = {} }) {
+  if (!Number.isFinite(needMs) || !Number.isFinite(capMs) || capMs <= 0 || needMs <= capMs
+      || !Number.isSafeInteger(cpus) || cpus < 1 || !Number.isSafeInteger(admissionCap) || admissionCap < 1) return null;
+  const slotShare = Math.floor(cpus / admissionCap);
+  const wanted = 4 * Math.ceil(needMs / capMs);
+  const workers = Math.min(slotShare, wanted, 256, env.CI === 'true' ? 8 : 256);
+  return workers > 4 ? workers : null;
+}
+
+/** Pure selection budget, resolved once before admission; dispatch consumes the authenticated value verbatim. */
+export function resolvePhaseBudget({ values, sources, fullFallback = false, countResult, cpus, admissionCap, env = {} }) {
+  const floor = phaseBudgetFloor({ values, sources });
+  const budget = { ms: floor.ms, source: 'flat', reason: null, testCount: null, needMs: null,
+    floorMs: floor.ms, capMs: values.phaseBudgetCapMs, workers: null };
+  if (sources.phaseTimeoutMs === 'env') return { ...budget, source: floor.source };
+  if (!fullFallback) return { ...budget, reason: 'not-full-fallback' };
+  if (values.phaseBudgetPerTestMs === 0) return { ...budget, reason: 'sizing-off' };
+  if (!countResult?.ok) return { ...budget,
+    reason: countResult?.reason === 'count-invalid' ? 'count-invalid' : 'count-unreadable' };
+  if (!Number.isSafeInteger(countResult.count) || countResult.count < 1 || countResult.count > 100_000)
+    return { ...budget, reason: 'count-invalid' };
+  const needMs = countResult.count * values.phaseBudgetPerTestMs;
+  return { ...budget, ms: Math.min(budget.capMs, Math.max(floor.ms, needMs)),
+    source: needMs <= floor.ms ? 'flat-floor' : needMs <= budget.capMs ? 'sized' : 'sized-capped',
+    testCount: countResult.count, needMs,
+    workers: planWorkers({ needMs, capMs: budget.capMs, cpus, admissionCap, env }) };
+}
+
+export const EXTENDING_BUDGET_SOURCES = Object.freeze(['sized', 'sized-capped', 'env', 'env-capped']);
+export function gateCeilingFor(budget, baseMs) {
+  return EXTENDING_BUDGET_SOURCES.includes(budget?.source) ? Math.max(baseMs, budget.ms + budget.floorMs) : baseMs;
+}
+
+export function formatBudgetLine(budget, nonceSuffix = '') {
+  const field = value => value ?? '-';
+  return `verify-lane: vitest phase budget ${budget.ms}ms (source=${budget.source}; reason=${field(budget.reason)}; tests=${field(budget.testCount)}; needMs=${field(budget.needMs)}; floorMs=${budget.floorMs}; capMs=${budget.capMs}; workers=${field(budget.workers)})${nonceSuffix}\n`;
+}
+
+/** Parsing and eligibility are separate: a complete but ineligible line still consumes the dispatcher's slot. */
+export function parseBudgetLine(line, nonceSuffix) {
+  if (typeof line !== 'string' || line.length > 4096 || typeof nonceSuffix !== 'string' || !nonceSuffix
+      || !line.endsWith(`${nonceSuffix}\n`)) return null;
+  const body = line.slice(0, -nonceSuffix.length - 1);
+  const match = /^verify-lane: vitest phase budget (\d+)ms \(source=([a-z-]+); reason=([a-z-]+); tests=(\d+|-); needMs=(\d+|-); floorMs=(\d+); capMs=(\d+); workers=(\d+|-)\)$/.exec(body);
+  if (!match) return null;
+  const [, msText, source, reasonText, testsText, needText, floorText, capText, workersText] = match;
+  const num = text => text === '-' ? null : Number(text);
+  const ms = num(msText), reason = reasonText === '-' ? null : reasonText,
+    testCount = num(testsText), needMs = num(needText), floorMs = num(floorText), capMs = num(capText), workers = num(workersText);
+  const bounded = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;
+  if (![ms, floorMs, capMs].every(n => bounded(n, 1000, 21_600_000))
+      || !['sized', 'sized-capped', 'flat-floor', 'flat', 'env', 'env-capped', 'file-capped', 'default-capped'].includes(source)
+      || (reason !== null && !['count-unreadable', 'count-invalid', 'sizing-off', 'not-full-fallback'].includes(reason))
+      || (testCount !== null && !bounded(testCount, 1, 100_000))
+      || (needMs !== null && !bounded(needMs, 0, 6_000_000_000))
+      || (workers !== null && !bounded(workers, 5, 256))
+      || floorMs > capMs || ms > capMs
+      || (source === 'sized' && (testCount === null || ms !== needMs))
+      || (source === 'sized-capped' && (testCount === null || ms !== capMs || needMs <= capMs))
+      || (source === 'flat' && reason === null)) return null;
+  return { ms, source, reason, testCount, needMs, floorMs, capMs, workers };
 }

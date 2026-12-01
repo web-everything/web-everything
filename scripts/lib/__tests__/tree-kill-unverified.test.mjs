@@ -337,3 +337,14 @@ describe('shard outcome', () => {
     if (unverified !== undefined) expect(order.indexOf('settled')).toBeLessThan(order.indexOf('accessor'));
   });
 });
+
+
+it('PHASE-BUDGET-1: an unverified tree kill tags budget-exceeded too', async () => {
+  const { markTreeKillUnverified } = await import('../tree-watchdog.mjs');
+  const infrastructure = { reason: 'budget-exceeded', phase: 'vitest', ceilingMs: 2000, budgetMs: 2000,
+    needMs: 60000, testCount: 1, workers: null, workersApplied: null, detail: 'x' };
+  expect(markTreeKillUnverified(infrastructure)).toEqual({ ...infrastructure, treeKill: 'unverified',
+    detail: 'verification infrastructure failure: tree kill UNVERIFIED after the 2000ms sized vitest budget (1 tests); the process list could not be read in full, so descendants may still be running; no test verdict. Check for leftover processes before retrying.' });
+  const signal = { reason: 'verify-signal', detail: 'x' };
+  expect(markTreeKillUnverified(signal)).toBe(signal);
+});

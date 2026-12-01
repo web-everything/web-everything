@@ -359,3 +359,20 @@ describe('wiring (source pins)', () => {
     expect(reset.match(/clearDeferredMarker\(GIT_DIR\)/g)).toHaveLength(2);
   });
 });
+
+
+describe('PHASE-BUDGET-1 deferral', () => {
+  it.each([['vitest', 2000], ['gate', 3000]])('budget-exceeded defers to CI like a timeout: %s', (phase, budgetMs) => {
+    const infrastructure = { reason: 'budget-exceeded', phase, ceilingMs: phase === 'gate' ? 4000 : 2000,
+      budgetMs, needMs: 60000, testCount: 1, workers: null, workersApplied: null, detail: 'budget exhausted' };
+    const record = buildDeferredRecord({ sha: SHA, infrastructure, recordedAt: '2026-12-01T00:00:00Z' });
+    expect(record).toMatchObject({ status: 'deferred-to-ci', reason: 'budget-exceeded' });
+    expect(disclosureFor(infrastructure)).toBe(`lane verify deferred to CI: budget-exceeded - the verify process tree was killed after the ${budgetMs}ms sized vitest budget (1 tests); no test verdict (details in the lane verify marker and log)`);
+    for (const [gate, headSha, mode] of [[{ ok: false, status: 'red' }, SHA, 'open-only'],
+      [infraGate, OTHER, 'open-only'], [infraGate, SHA, 'land']])
+      expect(deferredToCiDecision({ gate, deferred: record, headSha, mode }).ok).toBe(false);
+    expect(buildDeferredRecord({ sha: 'bad', infrastructure, recordedAt: 'fixed' })).toBeNull();
+    expect(disclosureFor({ ...infrastructure, budgetMs: 'x', testCount: 100001 }))
+      .toBe('lane verify deferred to CI: budget-exceeded - the verify process tree was killed after the sized vitest budget; no test verdict (details in the lane verify marker and log)');
+  });
+});

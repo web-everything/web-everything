@@ -35,7 +35,8 @@ import { resolveOperation } from '../operations/run.mjs';
 import { runOperationCli } from '../operations/cli-adapter.mjs';
 import { createMemoryRunStore } from '../operations/run-store.mjs';
 
-const namedSuitesCommand = `npx vitest run ${JSON.parse(readFileSync(resolve(process.cwd(), 'scripts/verify-settings.json'), 'utf8')).alwaysRunTests.slice().sort().map(shellQuote).join(' ')} --passWithNoTests`;
+const TEST_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const namedSuitesCommand = `npx vitest run ${JSON.parse(readFileSync(resolve(TEST_REPO_ROOT, 'scripts/verify-settings.json'), 'utf8')).alwaysRunTests.slice().sort().map(shellQuote).join(' ')} --passWithNoTests`;
 
 // Selection fixtures explicitly opt into the related-selection policy.
 beforeEach(() => {
@@ -44,7 +45,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-const VERIFY_LANE = resolve(process.cwd(), 'scripts/verify-lane.mjs');
+const VERIFY_LANE = resolve(TEST_REPO_ROOT, 'scripts/verify-lane.mjs');
 const OTHER_SHA = 'b'.repeat(40); // "Y" — the sha the overlapping run's marker belongs to (never this HEAD)
 
 function seedVerifyServer(root, options = {}) {
@@ -2947,5 +2948,115 @@ describe('R913 build gate opt-in provenance', () => {
     const gate = resolve(() => ({ finalGate: 'full', sources: { finalGate: source } }),
       () => ['test:unit', 'check:standards'], () => ({ changedFiles: ['scripts/x.mjs'], untrackedFiles: [] }), () => '');
     expect(gate.command).toBe('npm run test:unit && npm run check:standards');
+  });
+});
+
+
+describe('PHASE-BUDGET-1 CLI evidence', () => {
+  function phaseFixture({ full = true, hang = 'vitest', nonce = null } = {}) {
+    const moduleUrl = path => pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), path)).href;
+    const settingsPath = join(dir, '.git', 'budget-settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ phaseTimeoutMs: 1800000, selection: 'pr',
+      alwaysRunTests: hang === 'scan' ? ['guard.test.mjs'] : [], retryFailed: 0, isolatedRetry: 'off',
+      standards: 'always', phaseAdmission: true, runAllPhases: true }));
+    const settingsUrl = moduleUrl('../lib/verify-settings.mjs');
+    const saturationUrl = moduleUrl('../lib/verify-ci-only.mjs');
+    const admissionUrl = moduleUrl('../readiness/heavy-admission.mjs');
+    const watchdogUrl = moduleUrl('../lib/tree-watchdog.mjs');
+    const watchdogModule = 'data:text/javascript,' + encodeURIComponent(`
+export function runTreeWatchdog({pid, deadline, flag}, port) {
+ const timer = setTimeout(async () => {
+  if (Atomics.compareExchange(flag, 0, 0, 1) !== 0) return;
+  const { readFileSync } = await import('node:fs');
+  const child = Number(readFileSync(${JSON.stringify(join(dir, '.git', 'phase.pid'))}, 'utf8'));
+  process.kill(child, 'SIGKILL'); if (child !== pid) process.kill(pid, 'SIGKILL');
+  Atomics.store(flag, 0, 2); port.postMessage('fired'); port.postMessage('swept'); port.close();
+ }, Math.max(0, deadline - Date.now()));
+ port.on('message', () => { clearTimeout(timer); port.close(); });
+}`);
+    const gateUrl = moduleUrl('../lib/verify-lane-gate.mjs');
+    const loader = join(dir, '.git', 'budget-loader.mjs');
+    writeFileSync(loader, `export async function load(url, context, next) {
+  const result = await next(url, context);
+  if (url === ${JSON.stringify(settingsUrl)}) return { ...result, source: String(result.source)
+    .replace('export function loadVerifySettingsFile(path = defaultVerifySettingsPath()',
+      'export function loadVerifySettingsFile(path = ' + ${JSON.stringify(JSON.stringify(settingsPath))}) };
+  if (url === ${JSON.stringify(saturationUrl)}) return { ...result, source: String(result.source)
+    .replace('export function hostSaturation(', 'function originalHostSaturation(')
+    + '\\nexport const hostSaturation = () => ({ saturated: false, known: true });' };
+  if (url === ${JSON.stringify(gateUrl)}) return { ...result, source: String(result.source)
+    .replace('export function resolveDefaultGate(', 'function originalResolveDefaultGate(')
+    .replace('export function captureVerifierIdentity(', 'function originalCaptureVerifierIdentity(')
+    + '\\nexport const captureVerifierIdentity = () => ({ sha: ' + ${JSON.stringify(JSON.stringify('a'.repeat(40)))} + ', scriptsClean: true });'
+    + '\\nexport const resolveDefaultGate = options => originalResolveDefaultGate({ ...options, cpus: 30, admissionCap: 2 });' };
+  if (url === ${JSON.stringify(watchdogUrl)}) return { ...result, source: String(result.source)
+    .replace('export function startTreeWatchdog(', 'function originalStartTreeWatchdog(')
+    + '\\nexport const startTreeWatchdog = options => originalStartTreeWatchdog({ ...options, moduleUrl: ' + ${JSON.stringify(JSON.stringify(watchdogModule))} + ' });' };
+  if (url === ${JSON.stringify(admissionUrl)}) return { ...result, source: String(result.source)
+    .replace('export async function acquireSlotBlocking(', 'async function originalAcquireSlotBlocking(')
+    .replace('export function heartbeatOwnedSlot(', 'function originalHeartbeatOwnedSlot(')
+    .replace('export function releaseOwnedSlot(', 'function originalReleaseOwnedSlot(')
+    + '\\nexport const acquireSlotBlocking = async () => ({ok: true, slot: 0, waitedMs: 0});'
+    + '\\nexport const heartbeatOwnedSlot = () => true; export const releaseOwnedSlot = () => true;' };
+  return result;
+}`);
+    mkdirSync(join(dir, 'bin'));
+    mkdirSync(join(dir, 'scripts'));
+    mkdirSync(join(dir, 'tmp'));
+    const stub = `#!${process.execPath}
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const guard = args.includes('guard.test.mjs');
+if ((${JSON.stringify(hang)} === 'vitest' && !guard) || (${JSON.stringify(hang)} === 'scan' && guard)) {
+  writeFileSync('.git/phase.pid', String(process.pid)); process.stdout.write('stub-progress-line\\n'); ${keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 20000 })}
+} else {
+ const report = args.find(a => a.startsWith('--outputFile.json='));
+ if (report) writeFileSync(report.slice('--outputFile.json='.length), JSON.stringify({ testResults: [{ name: process.cwd() + '/only.test.mjs', status: 'passed', assertionResults: [] }] }));
+}
+`;
+    writeFileSync(join(dir, 'bin', 'npx'), stub); chmodSync(join(dir, 'bin', 'npx'), 0o755);
+    writeFileSync(join(dir, 'scripts/check-standards.mjs'), hang === 'standards' ? "import {writeFileSync} from 'node:fs'; writeFileSync('.git/phase.pid', String(process.pid)); " + keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 20000 }) : '// fixture validator' );
+    writeFileSync(join(dir, 'only.test.mjs'), '// fixture test');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { 'test:unit': 'true' } }));
+    writeFileSync(join(dir, '.gitignore'), 'pool/\ncoordination/\n');
+    execFileSync('git', ['add', '.'], { cwd: dir });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'budget fixture'], { cwd: dir });
+    execFileSync('git', ['branch', 'origin/main'], { cwd: dir });
+    if (hang === 'scan') writeFileSync(join(dir, 'guard.test.mjs'), '// untracked fixture guard');
+    writeFileSync(join(dir, full ? 'package.json' : 'notes.md'), full
+      ? JSON.stringify({ type: 'module', scripts: { 'test:unit': 'true' }, fixture: 'broad' }) : 'selection fixture');
+    const preferences = join(dir, '.git', 'preferences.json');
+    writeFileSync(preferences, JSON.stringify({ heavyAdmission: { remote: { enabled: false }, cap: 2 } }));
+    const preload = 'data:text/javascript,' + encodeURIComponent(`import { register } from 'node:module'; register(${JSON.stringify(pathToFileURL(loader).href)});`);
+    const env = { ...gateScrubbedEnv(), CI: 'false', HOME: dir, PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+      NODE_OPTIONS: `--import=${preload}`, TMPDIR: join(dir, 'tmp'), LANE_POOL_ROOT: join(dir, 'pool'),
+      WE_COORDINATION_ROOT: join(dir, 'coordination'), WE_PLATFORM_PREFERENCES: preferences,
+      ...(full ? { WE_VERIFY_PHASE_BUDGET_CAP_MS: '2000', WE_VERIFY_PHASE_BUDGET_PER_TEST_MS: '60000' } : {}),
+      ...(nonce ? { WE_VERIFY_MARKER_NONCE: nonce } : {}) };
+    const r = spawnSync(process.execPath, [fileURLToPath(moduleUrl('../verify-lane.mjs')), '--json'],
+      { cwd: dir, env, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024 });
+    expect(r.error, r.stderr).toBeUndefined();
+    return { ...r, marker: JSON.parse(readFileSync(marker(), 'utf8')) };
+  }
+  it.each([null, 'ab'.repeat(16)])('prints one authenticated budget line before the gate starts: %s', nonce => {
+    const r = phaseFixture({ full: false, hang: null, nonce });
+    const expected = 'verify-lane: vitest phase budget 1800000ms (source=flat; reason=not-full-fallback; tests=-; needMs=-; floorMs=1800000; capMs=7200000; workers=-)'
+      + (nonce ? ` [nonce=${nonce}]` : '');
+    const lines = r.stderr.split('\n').filter(line => line.startsWith('verify-lane: vitest phase budget '));
+    expect(lines).toEqual([expected]);
+    expect(r.stderr.indexOf(expected)).toBeLessThan(r.stderr.indexOf('⏱ gate execution starting'));
+  });
+  it('a sized watchdog timeout persists on the final marker with output and worker provenance', () => {
+    const r = phaseFixture();
+    expect(r.marker).toMatchObject({ status: 'infrastructure-failure', phaseBudget: { source: 'sized-capped', workersApplied: 15 },
+      infrastructure: { reason: 'budget-exceeded', phase: 'vitest', ceilingMs: 2000, budgetMs: 2000,
+        needMs: 60000, testCount: 1, workers: 15, workersApplied: 15, outputTail: expect.arrayContaining([expect.stringContaining('stub-progress-line')]) } });
+    expect(r.stderr).toContain('killed its process tree');
+    expect(r.marker.infrastructure).not.toHaveProperty('treeKill');
+  });
+  it.each(['scan', 'standards'])('later-phase timeouts after a sized main stay verify-timeout: %s', phase => {
+    const r = phaseFixture({ hang: phase });
+    expect(r.marker.infrastructure).toMatchObject({ reason: 'verify-timeout', phase, ceilingMs: 2000 });
+    expect(r.marker.infrastructure).not.toHaveProperty('budgetMs');
   });
 });

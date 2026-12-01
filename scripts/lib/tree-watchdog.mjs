@@ -154,8 +154,10 @@ export function startTreeWatchdog({ pid, timeoutMs, kill = {}, heartbeat = null,
 
 /** Preserve the timeout verdict and all evidence while reporting incomplete process-list evidence. */
 export function markTreeKillUnverified(infrastructure) {
-  if (infrastructure?.reason !== 'verify-timeout') return infrastructure;
-  const { ceilingMs, phase } = infrastructure;
+  if (!['verify-timeout', 'budget-exceeded'].includes(infrastructure?.reason)) return infrastructure;
+  const { ceilingMs, phase, budgetMs, testCount } = infrastructure;
+  const limit = infrastructure.reason === 'budget-exceeded'
+    ? `${budgetMs}ms sized vitest budget (${testCount} tests)` : `${ceilingMs}ms ${phase}-phase ceiling`;
   return { ...infrastructure, treeKill: 'unverified',
-    detail: `verification infrastructure failure: tree kill UNVERIFIED after the ${ceilingMs}ms ${phase}-phase ceiling; the process list could not be read in full, so descendants may still be running; no test verdict. Check for leftover processes before retrying.` };
+    detail: `verification infrastructure failure: tree kill UNVERIFIED after the ${limit}; the process list could not be read in full, so descendants may still be running; no test verdict. Check for leftover processes before retrying.` };
 }

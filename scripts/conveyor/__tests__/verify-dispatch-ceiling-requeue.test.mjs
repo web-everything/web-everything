@@ -248,3 +248,30 @@ it.each([
     expect(f.enqueue).not.toHaveBeenCalled();
   }
 });
+
+
+it.each([
+  { phaseBudget: { source: 'sized' } }, { phaseBudget: { source: 'sized-capped' } },
+  { infrastructure: { reason: 'budget-exceeded' } }, { extension: { source: 'sized' } },
+  { extension: { source: 'sized-capped' } },
+])('PHASE-BUDGET-1 explicit guards refuse a sized run before gateTail is consulted: %j', fields => {
+  const f = ceilingFixture();
+  const { extension, ...markerFields } = fields;
+  Object.assign(f.marker(), markerFields);
+  const original = structuredClone(f.marker());
+  const fallbackGate = vi.fn(f.options.fallbackGate), writeMarker = vi.fn();
+  expect(dispatch.requeueGateCeiling({ ...f.options, fallbackGate, writeMarker,
+    gateCeilingExtension: extension ? { baseMs: 1500, budgetMs: 3000, floorMs: 1000, toMs: 4000, ...extension } : null })).toBe(false);
+  expect(fallbackGate).not.toHaveBeenCalled();
+  expect(writeMarker).not.toHaveBeenCalled();
+  expect(f.enqueue).not.toHaveBeenCalled();
+  expect(f.marker()).toEqual(original);
+});
+it('PHASE-BUDGET-1 full fallback refusal and env-extended selected requeue remain unchanged', () => {
+  const full = ceilingFixture();
+  full.marker().suites = 'npx vitest run && node scripts/check-standards.mjs';
+  expect(dispatch.requeueGateCeiling(full.options)).toBe(false);
+  const env = ceilingFixture();
+  expect(dispatch.requeueGateCeiling({ ...env.options, gateCeilingExtension: {
+    baseMs: 1500, budgetMs: 3000, floorMs: 1000, toMs: 4000, source: 'env' } })).toBe(true);
+});

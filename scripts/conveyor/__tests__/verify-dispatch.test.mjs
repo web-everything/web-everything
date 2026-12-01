@@ -14,6 +14,8 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync
 import { resolve, join } from 'node:path';
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';
 import { tmpdir } from 'node:os';
+import { dirname } from 'node:path';
+import * as budgetSettings from '../../lib/verify-settings.mjs';
 import { resolveGateCeiling, runLaneGate, laneNeedsVerifyDispatch, inFlightSuperseded, sameVerifyRequest, resolveSupersedePolicy, resolveMaxInFlight, laneIndicesIn, spawnGateBounded, runVerifyDispatch, recordKilledVerification, GATE_STARTED_MARKER, GATE_QUEUED_MARKER, processGroupMayExist, killOrphanGroup, dispatchedRunState, killAdoptedGroup } from '../verify-dispatch.mjs';
 import { heldSlots, admissionLockRoot } from '../../readiness/heavy-admission.mjs';
 import { acquireRunnerLease, makeOwner } from '../../../skills-src/conveyor/runner-lock.mjs';
@@ -1411,5 +1413,92 @@ describe('load-scaled gate ceiling (#5233)', () => {
       log: line => lines.push(line), spawnGate: (args, opts) => { seen.push(opts); return Promise.resolve({ pid: 1 }); } });
     expect(seen[0].gateCeilingMs).toBe(120 * 60_000);
     expect(lines.join(' ')).toMatch(/load-scaled.*platform/);
+  });
+});
+
+
+describe('PHASE-BUDGET-1 authenticated dispatch budgets', () => {
+  const budget = { ms: 3000, floorMs: 1000, capMs: 7200000, source: 'sized',
+    reason: null, testCount: 1, needMs: 3000, workers: null };
+  const extension = { baseMs: 1500, budgetMs: 3000, floorMs: 1000, toMs: 4000, source: 'sized' };
+  function gate(lines, { duration = 3500, split = false, logFile = false, baseMs = 1500, requeue = false } = {}) {
+    const script = join(base, 'budget-child.mjs');
+    const payload = lines.map(line => line === 'MARKER' ? '⏱ gate execution starting (fixture)\n' : line).join('');
+    writeFileSync(script, `const nonce = ' [nonce=' + process.env.WE_VERIFY_MARKER_NONCE + ']';
+const text = ${JSON.stringify(payload)}.replaceAll('[TAG]', nonce);
+${split ? "process.stderr.write(text.slice(0, 25)); setTimeout(() => process.stderr.write(text.slice(25)), 40);" : 'process.stderr.write(text);'}
+${requeue ? "setTimeout(() => process.stderr.write('⏳ gate queueing for admission (phase: scan)' + nonce + '\\n'), 100);" : ''}
+${keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: duration + 1000, postlude: `setTimeout(() => process.exit(0), ${duration});` })}`);
+    return spawnGateBounded([script], { queueCeilingMs: 1000, gateCeilingMs: baseMs,
+      env: { PATH: dirname(process.execPath), HOME: base }, cwd: base, now: () => performance.now(),
+      ...(logFile ? { logPath: join(base, 'budget.log'), tailIntervalMs: 10 } : {}) });
+  }
+  const line = b => budgetSettings.formatBudgetLine(b, '[TAG]');
+  it.each([
+    ['pipe', {}], ['split pipe', { split: true }], ['file-tail', { logFile: true }],
+  ])('an eligible sized line extends to gateCeilingFor via %s', async (_name, options) => {
+    await expect(gate([line(budget), 'MARKER'], options)).resolves.toMatchObject({
+      gateCeilingMs: 4000, gateCeilingExtension: extension, phaseBudget: budget });
+  });
+  it('the first of two budget lines wins', async () => {
+    await expect(gate([line(budget), line({ ...budget, ms: 6000, needMs: 6000 }), 'MARKER']))
+      .resolves.toMatchObject({ gateCeilingMs: 4000, gateCeilingExtension: extension });
+  });
+  it.each([
+    ['flat-floor', b => [line({ ...b, ms: 1000, source: 'flat-floor', needMs: 500 }), 'MARKER']],
+    ['flat', b => [line({ ...b, ms: 1000, source: 'flat', reason: 'count-unreadable', testCount: null, needMs: null }), 'MARKER']],
+    ['malformed', b => [line(b).replace('3000ms', 'abcms'), 'MARKER']],
+    ['late', b => ['MARKER', line(b)]],
+    ['ineligible-first', b => [line({ ...b, ms: 1000, source: 'flat-floor', needMs: 500 }), line(b), 'MARKER']],
+    ['malformed-first', b => [line(b).replace('3000ms', 'abcms'), line(b), 'MARKER']],
+  ])('flat, malformed and late lines keep the base exactly: %s', async (_name, lines) => {
+    const started = performance.now();
+    await expect(gate(lines(budget))).rejects.toMatchObject({ timedOutPhase: 'gate',
+      gateCeilingMs: 1500, gateCeilingExtension: null });
+    expect(performance.now() - started).toBeGreaterThanOrEqual(1400);
+    expect(performance.now() - started).toBeLessThan(2600);
+  });
+  it.each([false, true])('marker-before-budget-in-one-chunk (file=%s)', async logFile => {
+    await expect(gate(['MARKER', line(budget)], { logFile })).rejects.toMatchObject({
+      timedOutPhase: 'gate', gateCeilingMs: 1500, gateCeilingExtension: null });
+  });
+  it('env phase override extends only when larger than the dispatcher base', async () => {
+    const envBudget = { ...budget, ms: 1000, source: 'env', needMs: null, testCount: null };
+    await expect(gate([line(envBudget), 'MARKER'], { duration: 1800 })).resolves.toMatchObject({
+      gateCeilingMs: 2000, gateCeilingExtension: { ...extension, budgetMs: 1000, toMs: 2000, source: 'env' } });
+    await expect(gate([line(envBudget), 'MARKER'], { duration: 100, baseMs: 2500 })).resolves.toMatchObject({
+      gateCeilingMs: 2500, gateCeilingExtension: null });
+  });
+  it('queue-phase kill retains its queue provenance even with an extension', async () => {
+    await expect(gate([line(budget), 'MARKER'], { duration: 10000, requeue: true })).rejects.toMatchObject({
+      timedOutPhase: 'queue', gateCeilingMs: 4000, gateCeilingExtension: extension, phaseBudget: budget });
+  });
+  it('a killed extended gate records the effective ceiling and budget', async () => {
+    const error = await gate([line(budget), 'MARKER'], { duration: 10000 }).catch(e => e);
+    expect(error).toMatchObject({ gateCeilingMs: 4000, gateCeilingExtension: extension });
+    const expected = { sha: 'fixture-head', status: 'running', runId: 'budget-run', suites: 'selected', treeHash: null };
+    const path = join(laneDir, '.git', '.lane-verify');
+    writeFileSync(path, JSON.stringify(expected));
+    recordKilledVerification(laneDir, expected, error, error.gateCeilingMs);
+    expect(JSON.parse(readFileSync(path, 'utf8')).infrastructure).toMatchObject({
+      reason: 'budget-exceeded', phase: 'gate', ceilingMs: 4000, budgetMs: 3000 });
+    writeFileSync(path, JSON.stringify(expected));
+    recordKilledVerification(laneDir, expected, { ...error, timedOutPhase: 'queue' }, 1000);
+    expect(JSON.parse(readFileSync(path, 'utf8')).infrastructure).toMatchObject({
+      reason: 'verify-timeout', phase: 'queue', ceilingMs: 1000 });
+    expect(JSON.parse(readFileSync(path, 'utf8')).infrastructure).not.toHaveProperty('budgetMs');
+  });
+  it('VERIFY_DISPATCH_TIMEOUT_MS never undercuts the budget and reports its extension', async () => {
+    const onExtension = vi.fn();
+    const log = vi.fn();
+    const result = await runLaneGate({ pool: 'fixture', lane: 1, dir: laneDir, headSha: 'head', marker: {}, runId: 'fixture',
+      gateCeiling: { ms: 1500, source: 'env' }, logPath: join(base, 'run.log'), log, onExtension,
+      spawnGate: (_args, options) => {
+        options.onExtension({ gateCeilingMs: 4000, gateCeilingExtension: extension, phaseBudget: budget });
+        return Promise.resolve({ pid: 1234, gateCeilingMs: 4000, gateCeilingExtension: extension, phaseBudget: budget });
+      } });
+    expect(result.gateCeilingMs).toBe(4000);
+    expect(onExtension).toHaveBeenCalledWith({ gateCeilingMs: 4000, gateCeilingExtension: extension, phaseBudget: budget });
+    expect(log).toHaveBeenCalledWith('  gate ceiling extended to 4000ms (vitest phase budget 3000ms + floor 1000ms)');
   });
 });

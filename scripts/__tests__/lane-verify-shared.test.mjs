@@ -23,8 +23,9 @@ const producerEnv = () => Object.fromEntries(Object.entries(process.env).filter(
 const producerGit = (command, argv, options) => execFileSync(command, argv, { ...options,
   env: { ...options.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
 
-const source = readFileSync(join(process.cwd(), 'scripts/verify-lane.mjs'), 'utf8');
-const sharedPath = join(process.cwd(), 'scripts/lib/verify-shared-marker.mjs');
+const TEST_REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const source = readFileSync(join(TEST_REPO_ROOT, 'scripts/verify-lane.mjs'), 'utf8');
+const sharedPath = join(TEST_REPO_ROOT, 'scripts/lib/verify-shared-marker.mjs');
 // On the red run, each guarantee fails explicitly at its missing API, rather than failing test collection.
 const store = existsSync(sharedPath) ? await import(sharedPath) : {};
 let root, coordRoot, laneA, sha, mergeBase;
@@ -110,6 +111,7 @@ it.each(['system', 'global'])('producer fixture isolates %s filters while produc
 });
 
 const policyVariations = {
+  WE_VERIFY_PHASE_BUDGET_PER_TEST_MS: ['3000', '2000'], WE_VERIFY_PHASE_BUDGET_CAP_MS: ['7200000', '3600000'],
   WE_BUILD_SANDBOX_PREFLIGHT: ['warn', 'enforce'],
   WE_BUILD_FINAL_GATE: ['full', 'related'], WE_BUILD_FINAL_GATE_STANDARDS: ['always', 'selected'], WE_DIFF_TEST_SELECTION: ['0', '1'],
   WE_VERIFY_SHARD_MIN_TESTS: ['0', '12'], WE_VERIFY_SHARD_SIZE: ['12', '6'], WE_VERIFY_SHARD_PARALLEL: ['3', '2'],
@@ -286,7 +288,7 @@ it.each(['finalGate', 'finalGateStandards'])('policy provenance refuses reuse fo
 });
 // Exercise the actual policy functions in fresh process-like contexts, with only filesystem IO injected.
 // This also checks that verifier paths derive from the module URL, independently of the target checkout.
-const policySource = readFileSync(join(process.cwd(), 'scripts/lib/verify-lane-gate.mjs'), 'utf8');
+const policySource = readFileSync(join(TEST_REPO_ROOT, 'scripts/lib/verify-lane-gate.mjs'), 'utf8');
 const policyStart = policySource.indexOf('const TOOLING_ROOT');
 const policyEnd = policySource.indexOf('/**\n * PR 7008', policyStart);
 function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = resolveBuildPolicy, initialize = true } = {}) {
