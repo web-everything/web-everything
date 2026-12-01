@@ -42,6 +42,8 @@ export default {
     const { dispatchFix } = await load('scripts/conveyor/reconcile-fix-dispatch.mjs');
     const { DISPATCH_EFFECT } = await load('scripts/operations/dispatch-lane.mjs');
     const violations = [];
+    let prReads = 0;
+    const readLivePr = () => { prReads++; return { open: true }; };
     const specs = [];
     const wrap = options => launchWrappedClaudeWorker({ ...options,
       launch: spec => { specs.push(spec); return { wrapperPid: 42 }; },
@@ -53,12 +55,14 @@ export default {
     };
     for (const shape of [{}, { extraArgs: ['--model', 'opus'], modelReason: 'operator pin' }]) {
       const count = specs.length;
+      const readsBefore = prReads;
       try {
-        const handle = defaultClaudeProvider({ ...request, ...shape }, { wrapKind: () => true, launchWrapped: wrap });
+        const handle = defaultClaudeProvider({ ...request, ...shape }, { readLivePr, wrapKind: () => true, launchWrapped: wrap });
         if (handle !== 'pid:42' || specs.length !== count + 1 || specs.at(-1).route.provider !== 'claude') {
           violations.push('sibling CI heal did not launch exactly one Claude worker with route evidence');
         }
       } catch (e) { violations.push(`sibling CI heal refused: ${e.message}`); }
+      if (prReads === readsBefore) violations.push('sibling CI heal skipped its PR read');
     }
     for (const executor of ['codex', 'antigravity']) {
       const count = specs.length;
@@ -86,10 +90,11 @@ export default {
       sessionCwdFor: () => '/unused', ensureSessionCwd: p => p, resolveSettingsEnv: () => null,
       resolveLaneGrant: () => ({}), grantLanePermission: () => {}, ensureWorktreeIsolation: () => {},
       provider: r => defaultClaudeProvider({ ...r, advisorFor: request.advisorFor }, {
-        wrapKind: () => true, launchWrapped: wrap,
+        readLivePr, wrapKind: () => true, launchWrapped: wrap,
       }),
     });
     const count = specs.length;
+    const readsBefore = prReads;
     try {
       await sinks[DISPATCH_EFFECT]({ ...request, lane: 2, routing: {
         policyRoute: { provider: 'codex', fallback: [{ provider: 'claude' }] },
@@ -98,8 +103,9 @@ export default {
     } catch (e) {
       if (!e.notApplied || released !== 1) violations.push('guard refusal did not release the lane as proven not started');
     }
+    if (prReads === readsBefore) violations.push('refused route skipped its PR read');
     if (specs.length !== count) violations.push('refused route started a process');
-    return { violations };
+    return { violations, prReads };
   }),
   judge: report => report.violations,
 };

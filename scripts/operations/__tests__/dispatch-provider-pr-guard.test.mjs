@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import * as io from '../dispatch-lane-io.mjs';
 import { DISPATCH_EFFECT } from '../dispatch-lane.mjs';
 import { resolveSmokeRealWorker } from '../../lib/smoke-real-worker.mjs';
@@ -60,6 +61,30 @@ function launched(f) {
 }
 
 describe.each([false, true])('provider guard wrapped=%s', wrapped => {
+  it.each([null, undefined])('opted-in slug-only ci-heal launches without a PR read (%s)', pr => {
+    const f = setup(wrapped, { pr, sessionSlug: 'ci-heal-999998' }, { allowSentinel: true });
+    launched(f);
+    expect(f.seams.readLivePr).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['omitted spawnEnv', undefined, '1', {}, {}, true],
+    ['empty spawnEnv', {}, '1', {}, {}, false],
+    ['env allows over both settings', { WE_SMOKE_ALLOW_REAL_WORKER: '1' }, '0', { allowSentinel: false }, { allowSentinel: false }, true],
+    ['env refuses over both settings', { WE_SMOKE_ALLOW_REAL_WORKER: '0' }, '1', { allowSentinel: true }, { allowSentinel: true }, false],
+    ['tool allows over platform', {}, '0', { allowSentinel: true }, { allowSentinel: false }, true],
+    ['tool refuses over platform', {}, '1', { allowSentinel: false }, { allowSentinel: true }, false],
+    ['platform allows', {}, '0', {}, { allowSentinel: true }, true],
+    ['platform refuses', {}, '1', {}, { allowSentinel: false }, false],
+  ])('sentinel authorization respects default environment and settings precedence: %s', (_name, spawnEnv, ambient, tool, platform, allowed) => {
+    vi.stubEnv('WE_SMOKE_ALLOW_REAL_WORKER', ambient);
+    const resolveSmoke = vi.fn(({ env }) => resolveSmokeRealWorker({ env, tool, platform, log: false }));
+    const f = setup(wrapped, { pr: 999998, spawnEnv }, { resolveSmoke });
+    if (spawnEnv === undefined) delete f.request.spawnEnv;
+    if (allowed) launched(f); else refused(f, 'smoke-sentinel');
+    expect(resolveSmoke).toHaveBeenCalledWith({ env: spawnEnv ?? process.env });
+    expect(f.seams.readLivePr).not.toHaveBeenCalled();
+    if (allowed && wrapped) expect(f.seams.launchWrapped.mock.calls[0][0].allowRealSentinel).toBe(true);
+  });
   it.each([
     ['sentinel PR', { pr: 999998, sessionSlug: 'ci-heal-999998' }, {}],
     ['slug-only fix', { launchKind: 'fix', pr: undefined, sessionSlug: 'fix-900002' }, {}],
@@ -185,6 +210,57 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
       expect(f.seams.spawnAgent).not.toHaveBeenCalled();
       expect(f.seams.launchWrapped).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('route soak PR fixture', () => {
+  function runBreak() {
+    return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
+      `const { default: b } = await import(process.argv[1]); console.log(JSON.stringify(await b.run()));`,
+      join(__dirname, '../../conveyor/soak/breaks/claude-launch-route-boundaries.mjs'),
+    ], { cwd: scratch, env: { SOAK_TREE_ROOT: scratch, TMPDIR: scratch }, encoding: 'utf8', timeout: 10000, maxBuffer: 1048576 }));
+  }
+  function fixture(skipRead = false) {
+    vi.stubEnv('SOAK_TREE_ROOT', scratch);
+    const modules = {
+      'scripts/operations/dispatch-lane.mjs': `export const DISPATCH_EFFECT = 'dispatch';`,
+      'scripts/operations/worker-wrapper-launch.mjs': `export function launchWrappedClaudeWorker(o) {
+        return 'pid:' + o.launch(o).wrapperPid;
+      }`,
+      'scripts/conveyor/reconcile-fix-dispatch.mjs': `export function dispatchFix(r, o) {
+        o.stampRunner();
+        return { agentId: o.launchWrapped({ route: { reason: 'wrapped ' + o.executorDecision.executor + ' task: Claude supervisor' } }) };
+      }`,
+      'scripts/operations/dispatch-lane-io.mjs': `export function defaultClaudeProvider(r, o) {
+        ${skipRead ? '' : `if (!o.readLivePr || o.readLivePr({ repo: 'fixture/sibling', pr: r.pr }).open !== true) throw new Error('pr-not-open');`}
+        if (r.routing) throw Object.assign(new Error('route refused'), { notApplied: true });
+        return o.launchWrapped({ route: { provider: 'claude' } });
+      }
+      export function createDispatchSinks(o) {
+        return { dispatch: async r => {
+          try { return o.provider(r); } catch (e) { o.releaseLane(); throw e; }
+        } };
+      }`,
+    };
+    for (const [path, source] of Object.entries(modules)) {
+      const full = join(scratch, path);
+      mkdirSync(join(full, '..'), { recursive: true });
+      writeFileSync(full, source);
+    }
+  }
+  it('injects open PR evidence into every ci-heal provider call without GitHub', async () => {
+    fixture();
+    const report = runBreak();
+    expect(report.violations).toEqual([]);
+    expect(report.prReads).toBe(3);
+    expect(githubRun).not.toHaveBeenCalled();
+  });
+  it('fails closed when a ci-heal provider bypasses its PR reader', async () => {
+    fixture(true);
+    const report = runBreak();
+    expect(report.violations.filter(v => v.includes('PR read'))).toHaveLength(3);
+    expect(report.prReads).toBe(0);
+    expect(githubRun).not.toHaveBeenCalled();
   });
 });
 
