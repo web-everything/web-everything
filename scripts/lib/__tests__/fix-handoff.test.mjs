@@ -1,4 +1,5 @@
 import { it, expect } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,10 +63,19 @@ it('wakes from the directory event with the stat poll outside the test window', 
   const dir = mkdtempSync(join(tmpdir(), 'fix-handoff-fast-'));
   let timer;
   try {
-    const pending = createFixHandoffSleep({ dir, statPollMs: 600_000 })(60_000);
-    await new Promise(r => setTimeout(r, 100)); // let the watcher arm and the poll's initial stat complete
+    let directoryEvent;
+    let closed = false;
+    const pending = createFixHandoffSleep({ dir, statPollMs: 600_000,
+      watchDir: (watchedDir, callback) => {
+        expect(watchedDir).toBe(dir);
+        directoryEvent = callback;
+        return Object.assign(new EventEmitter(), { close: () => { closed = true; } });
+      },
+    })(60_000);
     signalFixDispatch({ repo: 'o/r', pr: 4, label: 'status:ci-red' }, { dir });
+    directoryEvent('rename', 'wake');
     await expect(Promise.race([pending, new Promise(r => { timer = setTimeout(() => r('too-slow'), 10_000); })])).resolves.toBe('handoff');
+    expect(closed).toBe(true);
   } finally { clearTimeout(timer); rmSync(dir, { recursive: true, force: true }); }
 }, 15_000);
 it('falls back to the stat poll when the directory event never fires', async () => {

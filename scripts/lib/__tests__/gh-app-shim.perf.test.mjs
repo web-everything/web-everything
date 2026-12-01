@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderGhShimScript, defaultGhThrottleCliPath } from '../gh-app-shim.mjs';
+import { nodeHomePreload } from '../../__tests__/fixtures/node-home-env.mjs';
 import { collectImportClosure } from '../import-closure.mjs';
 
 const CLEAN = {
@@ -35,7 +36,7 @@ function fixture() {
   spawnSync('/usr/bin/git', ['remote', 'add', 'origin', 'git@github.com:chalbert/web-everything.git'], { cwd: repo });
   const log = join(dir, 'spawns.log');
   const preload = join(dir, 'count.cjs');
-  writeFileSync(preload, `const cp = require('node:child_process'); const fs = require('node:fs');
+  writeFileSync(preload, nodeHomePreload + `const cp = require('node:child_process'); const fs = require('node:fs');
 for (const name of ['spawnSync', 'spawn']) { const orig = cp[name]; cp[name] = function (file, ...rest) {
   try { fs.appendFileSync(${JSON.stringify(log)}, require('node:path').basename(String(file)) + '\\n'); } catch {}
   return orig.call(this, file, ...rest); }; }

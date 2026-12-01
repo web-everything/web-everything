@@ -10,15 +10,15 @@ import { mkdtempSync, rmSync, mkdirSync, realpathSync, symlinkSync, writeFileSyn
 import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import {
   classifyCommandKind, DEFAULT_FAST_MAX_FILES,
   DEFAULT_ADMISSION_CAP, DEFAULT_TIMEOUT_MS, DEFAULT_ADMISSION_CEILING_MS, ADMISSION_SWITCH_ENV,
   ADMISSION_LEASE_MINUTES, resolveCap, resolveTimeoutMs, resolveCeilingMs, isAdmissionOff, slotPath,
   tryAcquireSlot, releaseOwnedSlot, heldSlots, probeSlotHolderLiveness,
   markWaiting, clearWaiting, listWaiting,
-  acquireSlotBlocking, admissionStatus, isOldestLiveWaiter, isDeadOwnerWaiter,
-  runUnderAdmission, runWithRemoteDecision, decideRemote, shellQuoteWord,
+  acquireSlotBlocking as acquireSlotBlockingImpl, admissionStatus, isOldestLiveWaiter, isDeadOwnerWaiter,
+  runUnderAdmission as runUnderAdmissionImpl, runWithRemoteDecision as runWithRemoteDecisionImpl, decideRemote, shellQuoteWord,
   WAITING_TTL_MINUTES, ADMISSION_HELD_ENV, classifyWaiter, reapStaleWaiters, reapHistory, waiterRepo,
   admissionLockRoot, admissionBypassReason, poolRootOf, admittedArgv, admittedShellCommand, HEAVY_ADMISSION_CLI,
   DEFAULT_LOAD_ADMISSION_BACKSTOP_PER_CORE, LOAD_ADMISSION_BACKSTOP_PER_CORE_ENV, LOAD_ADMISSION_SWITCH_ENV,
@@ -38,6 +38,11 @@ import {
 import { utcDayKey } from '../../operations/telemetry-summary-io.mjs';
 import { acquireLockDir, makeLockEntry, readLockEntry } from '../file-locks.mjs';
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';
+
+// Queue and routing fixtures supply host evidence; explicit overload cases override it.
+const acquireSlotBlocking = options => acquireSlotBlockingImpl({ hostAdmission: () => ({ admitted: true }), ...options });
+const runUnderAdmission = options => runUnderAdmissionImpl({ hostAdmission: () => ({ admitted: true }), ...options });
+const runWithRemoteDecision = options => runWithRemoteDecisionImpl({ hostOverloaded: () => false, loadPerCore: () => 0, ...options });
 
 // In-process fixtures use a no-op; subprocess fixtures inherit the explicit off switch.
 vi.mock('../../lib/resource-admission.mjs', () => ({ shadowAdmission: vi.fn(), admit: vi.fn(), decideAdmission: vi.fn(), readSnapshot: vi.fn() }));
@@ -165,7 +170,7 @@ describe('CLI relative --repo', () => {
     const env = { ...process.env };
     delete env.LANE_POOL_ROOT;
     execFileSync(process.execPath, [
-      resolve('scripts/readiness/heavy-admission.mjs'),
+      join(dirname(fileURLToPath(import.meta.url)), '../heavy-admission.mjs'),
       'acquire', '--repo=.', '--cap=1', '--json',
     ], { cwd: repo, env, encoding: 'utf8' });
     const held = heldSlots({ lockRoot: join(lockRoot, '.lanes', '.admission', 'heavy'), cap: 1 });
@@ -756,7 +761,7 @@ function cliEnv(poolRoot, extra = {}) {
   delete env.CI; delete env.WE_HEAVY_ADMISSION; delete env[ADMISSION_HELD_ENV];
   return env;
 }
-const CLI = resolve('scripts/readiness/heavy-admission.mjs');
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '../heavy-admission.mjs');
 
 describe('admissionBypassReason — when the wrapper is a pass-through', () => {
   it('queues by default', () => expect(admissionBypassReason({ env: {}, poolExists: true })).toBeNull());
@@ -2375,7 +2380,7 @@ describe('main-fix queue priority — red-main repair waiters are class P0 (deli
       const cls = classifyWaiterPriority({ purpose: ${JSON.stringify(value)} }, priority);
       const r = await acquireSlotBlocking({ lockRoot: ${JSON.stringify(lockRoot)}, cap: 1, owner: 'MF', kind: 'files', pollMs: 10, ceilingMs: 1000, canDefer: true,
         policy: { settings: { ...ADMISSION_POLICY_STANDARD, priority }, sources: {}, invalid: [], ignored: [] },
-        readLease: () => ({ purpose: ${JSON.stringify(value)}, holder: null, session: null }), log: (m) => logs.push(m), env: {} });
+        hostAdmission: () => ({ admitted: true }), readLease: () => ({ purpose: ${JSON.stringify(value)}, holder: null, session: null }), log: (m) => logs.push(m), env: {} });
       console.log(JSON.stringify({ cls: cls.class, ok: r.ok, promoted: logs.some((m) => m.includes('class P0')), ms: Date.now() - t0 }));`;
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', script],
       { encoding: 'utf8', timeout: 8000, env: { ...process.env, WE_RESOURCE_SHADOW: 'off', WE_RESOURCE_CUTOVER: 'shadow' } });

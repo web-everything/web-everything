@@ -274,7 +274,7 @@ describe('remote controls', () => {
   });
   function fixture(remote={}) {
     const root=scratch(),lockRoot=join(root,'heavy');
-    return {host:'forge',targetExec:async()=>({code:0}),argv:command,policy:policy(remote),cwd:root,env:{},lockRoot,clock:()=>now,
+    return {host:'forge',targetExec:async()=>({code:0}),argv:command,policy:policy(remote),cwd:root,env:{},lockRoot,clock:()=>now,hostOverloaded:()=>false,loadPerCore:()=>0,
       readTelemetry:vi.fn(async()=>sample()),remoteExec:vi.fn(async()=>({mode:'remote',code:0})),log:vi.fn()};
   }
   describe('forge-slots-stuck coroner signal through runWithRemoteDecision',()=>{
@@ -387,7 +387,7 @@ describe('remote controls', () => {
       import {easternTimestamp} from ${JSON.stringify(runnerURL)};
       await runWithRemoteDecision({targetExec:async()=>({code:0}),
         argv:${JSON.stringify(command)},cwd:${JSON.stringify(f.cwd)},env:{},lockRoot:${JSON.stringify(f.lockRoot)},
-        clock:()=>${now},log:()=>{},
+        clock:()=>${now},log:()=>{},hostOverloaded:()=>false,loadPerCore:()=>0,
         policy:resolveAdmissionPolicy({platform:{remote:{enabled:true,mode:'always',maxConcurrent:1}}}),
         readTelemetry:async()=>({sampledAtET:easternTimestamp(${now}),cores:8,loadPerCore:0.1,memFreePct:90,activeRuns:0,recent:[]}),
         remoteExec:()=>new Promise((resolve,reject)=>{

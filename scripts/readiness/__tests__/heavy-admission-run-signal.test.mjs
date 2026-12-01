@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { runUnderAdmission } from '../heavy-admission.mjs';
 
 const killed = signal => () => { throw Object.assign(new Error('killed'), { status: null, signal }); };
-const base = () => ({ lockRoot: mkdtempSync(join(tmpdir(), 'ha-sig-')), cap: 1, owner: 'sig-test', command: 'x', log: () => {}, env: {} });
+const base = () => ({ lockRoot: mkdtempSync(join(tmpdir(), 'ha-sig-')), cap: 1, owner: 'sig-test', command: 'x', hostAdmission: () => ({ admitted: true }), log: () => {}, env: {} });
 
 describe('runUnderAdmission: a signal-killed child is an infrastructure exit, never plain 1', () => {
   it('SIGKILL under admission exits 128+9', async () => {

@@ -3,8 +3,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { runUnderAdmission, admittedArgv, heldSlots } from '../heavy-admission.mjs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runUnderAdmission as runUnderAdmissionImpl, admittedArgv, heldSlots } from '../heavy-admission.mjs';
+
+const runUnderAdmission = options => runUnderAdmissionImpl({ hostAdmission: () => ({ admitted: true }), ...options });
 
 const T0 = Date.parse('2026-09-03T12:00:00.000Z');
 let lockRoot;
@@ -57,7 +60,7 @@ describe('runUnderAdmission — run ceiling counted from slot grant', () => {
     await expectGone(Number(readFileSync(pidFile, 'utf8')));
     // Wrapper killed with SIGKILL: no handler runs, the watchdog must reap the group.
     const pidFile3 = join(lockRoot, 'pid3');
-    const url = `file://${join(process.cwd(), 'scripts/readiness/heavy-admission.mjs')}`;
+    const url = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../heavy-admission.mjs')).href;
     const wrapper = spawn(process.execPath, ['--input-type=module', '-e',
       `import{runUnderAdmission}from${JSON.stringify(url)};await runUnderAdmission({lockRoot:${JSON.stringify(lockRoot)},cap:1,owner:'W',command:${JSON.stringify(`sleep 60 & echo $! > ${pidFile3}; wait`)},runCeilingMs:60000,bypass:'no-pool',log:()=>{}});`], { stdio: ['ignore', 'ignore', 'inherit'] });
     // `echo $! > file` creates the file before it writes the pid: existsSync alone can read '' (Number('') === 0, and

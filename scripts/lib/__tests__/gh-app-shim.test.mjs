@@ -20,7 +20,9 @@ import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync, existsSync, statSync, mkdirSync, realpathSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { nodeHomeEnv, nodeHomePreload } from '../../__tests__/fixtures/node-home-env.mjs';
 import { attributeSpend } from '../gh-spend.mjs';
 import {
   defaultShimDir, shimGhPath, resolveRealGhBinary, renderGhShimScript, ensureGhShim, ghShimPathOverride,
@@ -79,14 +81,19 @@ afterAll(() => {
 // `defaultPoolRoot`/`ghThrottleLockRoot` both honor — no new plumbing, just pinning it here.
 let PRE_EXISTING_LANE_POOL_ROOT;
 let THROTTLE_TEST_LOCK_ROOT;
+let inheritedNodeOptions;
 beforeAll(() => {
   PRE_EXISTING_LANE_POOL_ROOT = process.env.LANE_POOL_ROOT;
   THROTTLE_TEST_LOCK_ROOT = mkdtempSync(join(tmpdir(), 'we-gh-shim-throttle-lock-'));
   process.env.LANE_POOL_ROOT = THROTTLE_TEST_LOCK_ROOT;
+  inheritedNodeOptions = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = nodeHomeEnv(THROTTLE_TEST_LOCK_ROOT).NODE_OPTIONS;
 });
 afterAll(() => {
   if (PRE_EXISTING_LANE_POOL_ROOT === undefined) delete process.env.LANE_POOL_ROOT;
   else process.env.LANE_POOL_ROOT = PRE_EXISTING_LANE_POOL_ROOT;
+  if (inheritedNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+  else process.env.NODE_OPTIONS = inheritedNodeOptions;
   rmSync(THROTTLE_TEST_LOCK_ROOT, { recursive: true, force: true });
 });
 
@@ -621,7 +628,19 @@ describe('renderGhShimScript — sets WE_GH_THROTTLE_CALLER on the throttle CLI 
     const shimPath = join(dir, 'gh');
     writeFileSync(shimPath, renderGhShimScript({ realGhPath: realGh, cachePath: join(dir, 'cache.json'), ghThrottleCliPath: relayCli }));
     chmodSync(shimPath, 0o755);
-    const env = { ...process.env, ...NOT_A_DAEMON, GH_TOKEN: undefined, GH_CALLER: undefined, CLAUDE_CODE_SESSION_ID: undefined };
+    const preload = join(dir, 'parent-command.cjs');
+    writeFileSync(preload, nodeHomePreload + `
+const cp = require('node:child_process');
+const spawnSync = cp.spawnSync;
+cp.spawnSync = (file, args, options) => {
+  if (file !== '/bin/ps') return spawnSync(file, args, options);
+  require('node:assert/strict').deepEqual(args, ['-o', 'command=', '-p', String(process.ppid)]);
+  return { status: 0, stdout: process.env.FIXTURE_PARENT_COMMAND + '\\n', stderr: '' };
+};
+require('node:module').syncBuiltinESMExports();
+`);
+    const env = { ...process.env, ...NOT_A_DAEMON, GH_TOKEN: undefined, GH_CALLER: undefined, CLAUDE_CODE_SESSION_ID: undefined,
+      NODE_OPTIONS: '--require ' + JSON.stringify(preload), FIXTURE_PARENT_COMMAND: '/bin/sh -c fixture' };
     return { dir, shimPath, env };
   }
   const callerOf = (r) => JSON.parse(r.stdout).caller;
@@ -641,7 +660,7 @@ describe('renderGhShimScript — sets WE_GH_THROTTLE_CALLER on the throttle CLI 
     try {
       const script = join(dir, 'ci-heal-mark.mjs');
       writeFileSync(script, `import { spawnSync } from 'node:child_process';\nconst r = spawnSync(${JSON.stringify(shimPath)}, ['pr', 'comment', '1'], { encoding: 'utf8' });\nprocess.stdout.write(r.stdout);\n`);
-      const r = spawnSync(process.execPath, [script], { encoding: 'utf8', env: { ...env, CLAUDE_CODE_SESSION_ID: 'must-not-win' } });
+      const r = spawnSync(process.execPath, [script], { encoding: 'utf8', env: { ...env, CLAUDE_CODE_SESSION_ID: 'must-not-win', FIXTURE_PARENT_COMMAND: process.execPath + ' ' + script } });
       expect(callerOf(r)).toBe('ci-heal-mark.mjs');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, SPAWN_TIMEOUT_MS);
@@ -1173,7 +1192,7 @@ require(${JSON.stringify(shim)});
   it('refresh CLI emits just a safe one-line failure with no configured App', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gh-refresh-cli-'));
     try {
-      const r = spawnSync(process.execPath, [join(process.cwd(), 'scripts/lib/github-app-refresh-cli.mjs'), '--role=worker'], {
+      const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '../github-app-refresh-cli.mjs'), '--role=worker'], {
         encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, WE_DELIVERY_IDENTITY: 'none', WE_POLICY_CASCADE_LOG: '1' },
       });
       expect(r.status).toBe(1);

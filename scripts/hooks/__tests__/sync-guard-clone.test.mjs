@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -7,6 +7,8 @@ import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+afterEach(() => vi.unstubAllEnvs());
 
 const script = resolve(dirname(fileURLToPath(import.meta.url)), '../sync-guard-clone.mjs');
 const { LEGACY, lockWaitMs, readRecord, reclaim } = await import('../sync-guard-clone.mjs');
@@ -17,8 +19,19 @@ function fixture() {
   const origin=join(temp,'origin with spaces'); mkdirSync(origin);
   const clone=join(temp,'dedicated guard clone');
   const env={...process.env,WE_GUARD_CLONE:clone,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'};
+  const preload = join(temp, 'process-evidence.cjs');
+  writeFileSync(preload, `const cp = require('node:child_process');
+const exec = cp.execFileSync;
+cp.execFileSync = (file, args, options) => {
+  if (file === 'ps' && !process.env.WE_GUARD_FIXTURE_PS_PASSTHROUGH && args.at(-1) === ${JSON.stringify(String(process.pid))}) return 'Thu Jan 01 00:00:00 2026\\n';
+  return exec(file, args, options);
+};
+require('node:module').syncBuiltinESMExports();
+`);
+  env.NODE_OPTIONS = [env.NODE_OPTIONS, '--require ' + JSON.stringify(preload)].filter(Boolean).join(' ');
   for(const key of Object.keys(env)) if(key.startsWith('GIT_') && !['GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM'].includes(key)) delete env[key];
-  const git=(cwd,...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd,env,encoding:'utf8',timeout:30_000,maxBuffer:1024*1024}).trim();
+  // Fixture construction must not launch the configured fsmonitor while seeding hostile config.
+  const git=(cwd,...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',...args],{cwd,env,encoding:'utf8',timeout:30_000,maxBuffer:1024*1024}).trim();
   git(origin,'init','-b','main'); git(origin,'config','user.name','Fixture'); git(origin,'config','user.email','fixture@example.test');
   writeFileSync(join(origin,'guard'),'first'); git(origin,'add','.'); git(origin,'commit','-qm','first');
   const repo=join(temp,'operated'); git(temp,'clone','--',origin,repo);
@@ -608,6 +621,7 @@ console.log(revision);
   it.each(['fails', 'prints junk'])('treats unavailable process-start evidence as live when ps %s', kind => {
     const f = fixture(); expect(f.run().status).toBe(0);
     const bin = join(f.temp, 'ps-shim'); mkdirSync(bin);
+    f.env.WE_GUARD_FIXTURE_PS_PASSTHROUGH = '1';
     writeFileSync(join(bin, 'ps'), kind === 'fails' ? '#!/bin/sh\nexit 1\n' : '#!/bin/sh\necho "not a date"\n', { mode: 0o755 });
     f.env.PATH = `${bin}:${f.env.PATH}`;
     f.env.WE_GUARD_LOCK_WAIT_MS = '50';
@@ -652,6 +666,11 @@ console.log(revision);
   });
   it('reclaims a lock directory from an earlier revision only when its owner record is dead', () => {
     const temp = realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'guard-reclaim-'))); temps.push(temp);
+    // This in-process import may use native builtin bindings, so supply the process
+    // start evidence at the executable boundary rather than relying on a module spy.
+    const bin = realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'guard-process-evidence-'))); temps.push(bin);
+    writeFileSync(join(bin, 'ps'), '#!/bin/sh\nprintf \'Thu Jan 01 00:00:00 2026\\n\'\n', { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
     const lock = join(temp, 'clone.guard-lock');
     const record = `${process.pid} 0 reclaimer\n`;
     mkdirSync(lock);
