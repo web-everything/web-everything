@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!--
+	Replace /Users/example with your home directory in every path before copying (it is a placeholder, like the App values).
 	The review daemon runs from its OWN dedicated clone (wev-review-daemon). Its V8 heap cap comes from
 	scripts/settings/node-heap-cap.json (key review-daemon); keep the flag below equal to it (a test pins this).
 
@@ -14,7 +15,7 @@
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/Users/you/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>
 		<string>120000</string>
 		<key>WE_GH_THROTTLE_PERSONAL_ROUTE</key>
@@ -40,19 +41,19 @@
 	<string>Standard</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/you/.nvm/versions/node/v22.1.0/bin/node</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin/node</string>
 		<string>--max-old-space-size=4608</string>
-		<string>/Users/you/workspace/wev-review-daemon/skills-src/conveyor/review-daemon.mjs</string>
+		<string>/Users/example/workspace/wev-review-daemon/skills-src/conveyor/review-daemon.mjs</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/you/workspace/wev-review-daemon/.conveyor/review-daemon.log</string>
+	<string>/Users/example/workspace/wev-review-daemon/.conveyor/review-daemon.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/you/workspace/wev-review-daemon/.conveyor/review-daemon.log</string>
+	<string>/Users/example/workspace/wev-review-daemon/.conveyor/review-daemon.log</string>
 	<key>ThrottleInterval</key>
 	<integer>60</integer>
 	<key>WorkingDirectory</key>
-	<string>/Users/you/workspace/wev-review-daemon</string>
+	<string>/Users/example/workspace/wev-review-daemon</string>
 </dict>
 </plist>

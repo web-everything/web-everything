@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!--
+	Replace /Users/example with your home directory in every path before copying (it is a placeholder, like the App values).
 	The fix-dispatch daemon runs from its OWN dedicated clone, not the review daemon's. Sharing one clone made
 	the two daemons' self-sync rebuilds starve each other on the per-clone lock (2026-10-07 stalls).
 
@@ -17,7 +18,7 @@
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/Users/you/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>
 		<string>120000</string>
 		<key>WE_FIX_BORROW_BUILD_SLOTS</key>
@@ -47,19 +48,19 @@
 	<string>Standard</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/you/.nvm/versions/node/v22.1.0/bin/node</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin/node</string>
 		<string>--max-old-space-size=4096</string>
-		<string>/Users/you/workspace/wev-fix-daemon/skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs</string>
+		<string>/Users/example/workspace/wev-fix-daemon/skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/you/workspace/wev-fix-daemon/.conveyor/fix-dispatch-daemon.log</string>
+	<string>/Users/example/workspace/wev-fix-daemon/.conveyor/fix-dispatch-daemon.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/you/workspace/wev-fix-daemon/.conveyor/fix-dispatch-daemon.log</string>
+	<string>/Users/example/workspace/wev-fix-daemon/.conveyor/fix-dispatch-daemon.log</string>
 	<key>ThrottleInterval</key>
 	<integer>60</integer>
 	<key>WorkingDirectory</key>
-	<string>/Users/you/workspace/wev-fix-daemon</string>
+	<string>/Users/example/workspace/wev-fix-daemon</string>
 </dict>
 </plist>

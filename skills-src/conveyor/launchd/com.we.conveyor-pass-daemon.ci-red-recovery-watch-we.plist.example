@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!--
+	Replace /Users/example with your home directory in every path before copying (it is a placeholder, like the App values).
 	The CI-red recovery watcher (backlog x5uqim1, #4075/#3383), pass `ci-red-recovery-watch-we`. A PR whose required
 	check failed while main's own CI was red (or outage-cancelled) is refused by reconcile as `owed-ci-rerun`: "owed a
 	mechanical rebase onto main by scripts/conveyor/ci-red-recovery-watch.mjs". The manifest entry in
@@ -28,7 +29,7 @@
 		<key>PASS_DAEMON_SELF_SYNC</key>
 		<string>1</string>
 		<key>PATH</key>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>WE_GITHUB_APP_ID</key>
 		<string>&lt;app-id&gt;</string>
 		<key>WE_GITHUB_APP_INSTALLATION_ID</key>
@@ -42,19 +43,19 @@
 	<string>com.we.conveyor-pass-daemon.ci-red-recovery-watch-we</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin/node</string>
-		<string>/Users/nicolasgilbert/workspace/wev-pass-readers/skills-src/conveyor/pass-daemon.mjs</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin/node</string>
+		<string>/Users/example/workspace/wev-pass-readers/skills-src/conveyor/pass-daemon.mjs</string>
 		<string>--pass=ci-red-recovery-watch-we</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-pass-readers/.conveyor/pass-daemon.ci-red-recovery-watch-we.log</string>
+	<string>/Users/example/workspace/wev-pass-readers/.conveyor/pass-daemon.ci-red-recovery-watch-we.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-pass-readers/.conveyor/pass-daemon.ci-red-recovery-watch-we.log</string>
+	<string>/Users/example/workspace/wev-pass-readers/.conveyor/pass-daemon.ci-red-recovery-watch-we.log</string>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 	<key>WorkingDirectory</key>
-	<string>/Users/nicolasgilbert/workspace/wev-pass-readers</string>
+	<string>/Users/example/workspace/wev-pass-readers</string>
 </dict>
 </plist>

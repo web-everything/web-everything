@@ -34,15 +34,6 @@
     "scripts/operations/__tests__/review-seat-runner.test.mjs": 7,
     "scripts/operations/__tests__/sweep-orphan-backlog-cards.test.mjs": 1,
     "scripts/operator/converge.py": 2,
-    "scripts/operator/dispatch.mjs": 2,
-    "skills-src/conveyor/launchd/com.we.build-dispatch-daemon.plist.example": 9,
-    "skills-src/conveyor/launchd/com.we.conveyor-pass-daemon.advisory-label-sweep-we.plist.example": 6,
-    "skills-src/conveyor/launchd/com.we.conveyor-pass-daemon.ci-red-recovery-watch-we.plist.example": 6,
-    "skills-src/conveyor/launchd/com.we.conveyor-pass-daemon.load-flake-reverify.plist.example": 6,
-    "skills-src/conveyor/launchd/com.we.dispatcher.plist.example": 8,
-    "skills-src/conveyor/launchd/com.we.health-watch.plist.example": 8,
-    "skills-src/conveyor/launchd/com.we.heavy-run-sample.plist.example": 7,
-    "skills-src/conveyor/launchd/com.we.resource-sampler.plist.example": 6,
-    "skills-src/conveyor/launchd/com.we.verify-daemon.plist.example": 10
+    "scripts/operator/dispatch.mjs": 2
   }
 }

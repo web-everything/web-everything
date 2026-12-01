@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!--
+	Replace /Users/example with your home directory in every path before copying (it is a placeholder, like the App values).
 	STAGED, NOT INSTALLED (#4077, health daemon slice 1; ruling #4065). The operator installs it by hand; no
 	session writes into ~/Library/LaunchAgents/ or runs `launchctl` on the operator's behalf.
 
@@ -33,7 +34,7 @@
 		<key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>
 		<string>120000</string>
 		<key>PATH</key>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>WE_GITHUB_APP_ID</key>
 		<string>&lt;app-id&gt;</string>
 		<key>WE_GITHUB_APP_INSTALLATION_ID</key>
@@ -41,9 +42,9 @@
 		<key>WE_GITHUB_APP_PRIVATE_KEY_PATH</key>
 		<string>&lt;path-to-private-key.pem&gt;</string>
 		<key>CONVEYOR_STATE_ROOT</key>
-		<string>/Users/nicolasgilbert/workspace/webeverything</string>
+		<string>/Users/example/workspace/webeverything</string>
 		<key>HEALTH_WATCH_LOGS_DIR</key>
-		<string>/Users/nicolasgilbert/workspace/wev-review-daemon/.conveyor</string>
+		<string>/Users/example/workspace/wev-review-daemon/.conveyor</string>
 		<key>PASS_DAEMON_SELF_SYNC</key>
 		<string>1</string>
 	</dict>
@@ -53,19 +54,19 @@
 	<string>com.we.health-watch</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin/node</string>
-		<string>/Users/nicolasgilbert/workspace/.daemon-clones/wev-health-watch/current/skills-src/conveyor/pass-daemon.mjs</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin/node</string>
+		<string>/Users/example/workspace/.daemon-clones/wev-health-watch/current/skills-src/conveyor/pass-daemon.mjs</string>
 		<string>--pass=health-watch</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-health-watch/.conveyor/health-watch.log</string>
+	<string>/Users/example/workspace/wev-health-watch/.conveyor/health-watch.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-health-watch/.conveyor/health-watch.log</string>
+	<string>/Users/example/workspace/wev-health-watch/.conveyor/health-watch.log</string>
 	<key>ThrottleInterval</key>
 	<integer>60</integer>
 	<key>WorkingDirectory</key>
-	<string>/Users/nicolasgilbert/workspace/.daemon-clones/wev-health-watch/current</string>
+	<string>/Users/example/workspace/.daemon-clones/wev-health-watch/current</string>
 </dict>
 </plist>

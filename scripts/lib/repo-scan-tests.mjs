@@ -45,6 +45,14 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'skills-src/conveyor/__tests__/launchd-templates.test.mjs',
+    scope: 'files',
+    why: 'placeholder checks scope template artifacts; existing launchd invariants retain the complete fixture inventory',
+    matches: (f) => /^skills-src\/conveyor\/(?:launchd\/)?com\.we\..*\.plist\.example$/.test(f),
+    inputs: ['skills-src/conveyor/__tests__/launchd-templates.test.mjs', 'scripts/lib/privacy-terms.mjs',
+      'scripts/settings/privacy-terms-allowlist.json', 'scripts/lib/node-heap-cap.mjs', 'scripts/verify-settings.json'],
+  },
+  {
     test: 'scripts/__tests__/review-set-label.accept-keeps-sendback.test.mjs',
     scope: 'files',
     why: 'pins the production pre-write refusal shape; runtime fixtures distinguish it from a post-comment refusal',
