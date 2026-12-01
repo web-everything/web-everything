@@ -1,8 +1,6 @@
 {
   "$comment": "Ratchet baseline of tracked files that still carry a real host home path (operator rule 2026-10-13). May only shrink; scripts/lint-host-paths.mjs fails on any new file, any count increase, and any stale entry. Cleanup card: xovnemq.",
   "files": {
-    "bun-trial/scripts/conveyor/__tests__/ci-heal-mark.test.mjs": 1,
-    "bun-trial/scripts/conveyor/__tests__/health-watch.test.mjs": 1,
     "scripts/__tests__/bootstrap-session.test.mjs": 2,
     "scripts/__tests__/lane-pool-root-and-shallow.test.mjs": 4,
     "scripts/__tests__/learnings-drop.test.mjs": 5,
