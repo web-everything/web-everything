@@ -646,12 +646,17 @@ describe('codex-audit runner registration', () => {
   });
 });
 
+// Pin policy and time: selector fixtures must never consult host preferences or the wall clock.
+const selectAudit = (records, sha) => prototypeLoad.canonicalAuditEvidence(records, sha, () => true, null, {
+  priorQuestionHashes: [], now: Date.parse('2026-12-01T12:00:00Z'),
+});
+
 describe('canonicalAuditEvidence', () => {
   it('exports a pure selector returning the matching NOT WEAKENED record', () => {
     const record = Object.freeze(auditRecord());
     const records = Object.freeze([record]);
-    expect(prototypeLoad.canonicalAuditEvidence(records, SHA)).toEqual({ ok: true, record });
-    expect(prototypeLoad.canonicalAuditEvidence(records, SHA).record).toBe(record);
+    expect(selectAudit(records, SHA)).toEqual({ ok: true, record });
+    expect(selectAudit(records, SHA).record).toBe(record);
   });
   it.each([
     ['empty records', []],
@@ -660,34 +665,37 @@ describe('canonicalAuditEvidence', () => {
     ['invalid date', [auditRecord({ at: 'not-a-date' })]],
     ['missing date', [auditRecord({ at: undefined })]],
   ])('returns no-record for %s', (_, records) => {
-    expect(prototypeLoad.canonicalAuditEvidence(records, SHA)).toEqual({ ok: false, reason: 'no-record' });
+    expect(selectAudit(records, SHA)).toEqual({ ok: false, reason: 'no-record' });
   });
   it('returns weakened for a matching WEAKENED record', () => {
-    expect(prototypeLoad.canonicalAuditEvidence([auditRecord({ verdict: 'WEAKENED' })], SHA))
+    expect(selectAudit([auditRecord({ verdict: 'WEAKENED' })], SHA))
       .toEqual({ ok: false, reason: 'weakened' });
   });
   it('the later-appended record decides, whatever timestamps it reports', () => {
     const pass = auditRecord(), weak = auditRecord({ at: '2026-10-21T12:00:00Z', verdict: 'WEAKENED' });
-    expect(prototypeLoad.canonicalAuditEvidence([pass, weak], SHA)).toEqual({ ok: false, reason: 'weakened' });
-    expect(prototypeLoad.canonicalAuditEvidence([weak, pass], SHA).ok).toBe(true);
+    expect(selectAudit([pass, weak], SHA)).toEqual({ ok: false, reason: 'weakened' });
+    expect(selectAudit([weak, pass], SHA).ok).toBe(true);
   });
   it('a pass over another base never masks a WEAKENED audit of a different base (fail closed)', () => {
     const later = auditRecord({ at: '2026-10-21T12:00:00Z', base: MERGE });
-    expect(prototypeLoad.canonicalAuditEvidence([later, auditRecord({ verdict: 'WEAKENED' })], SHA))
+    expect(selectAudit([later, auditRecord({ verdict: 'WEAKENED' })], SHA))
       .toEqual({ ok: false, reason: 'weakened' });
   });
   it('equal timestamps resolve by append order, so a later WEAKENED beats an earlier pass', () => {
     const records = [auditRecord(), auditRecord({ verdict: 'WEAKENED' })];
-    expect(prototypeLoad.canonicalAuditEvidence(records, SHA)).toEqual({ ok: false, reason: 'weakened' });
+    expect(selectAudit(records, SHA)).toEqual({ ok: false, reason: 'weakened' });
   });
-  it('ignores newer foreign hashes, other heads and invalid dates when selecting a canonical record', () => {
+  it('ignores newer foreign hashes, other heads and invalid-date passes when selecting a canonical record', () => {
     const record = auditRecord();
     const newer = { at: '2026-10-22T12:00:00Z', verdict: 'WEAKENED' };
-    expect(prototypeLoad.canonicalAuditEvidence([record,
+    expect(selectAudit([record,
       auditRecord({ ...newer, questionHash: 'foreign-question' }),
       auditRecord({ ...newer, head: MERGE }),
-      auditRecord({ ...newer, at: 'not-a-date' }),
+      auditRecord({ at: 'not-a-date' }),
     ], SHA)).toEqual({ ok: true, record });
+    // An invalid-date negative cannot prove it is stale and must still veto the pass.
+    expect(selectAudit([record, auditRecord({ ...newer, at: 'not-a-date' })], SHA))
+      .toEqual({ ok: false, reason: 'weakened' });
   });
 });
 
@@ -695,11 +703,12 @@ describe('canonicalAuditEvidence hardening', () => {
   it('ignores an empty-diff audit (base equals head) that would mask a WEAKENED audit of the real change', () => {
     const weak = auditRecord({ verdict: 'WEAKENED' });
     const empty = auditRecord({ base: SHA, at: '2026-10-22T12:00:00Z' });
-    expect(prototypeLoad.canonicalAuditEvidence([weak, empty], SHA)).toEqual({ ok: false, reason: 'weakened' });
+    expect(selectAudit([weak, empty], SHA)).toEqual({ ok: false, reason: 'weakened' });
   });
   it('rejects a NOT WEAKENED record whose findings contradict the verdict', () => {
     const bad = auditRecord({ findings: ['WEAKENED'] });
-    expect(prototypeLoad.canonicalAuditEvidence([bad], SHA)).toEqual({ ok: false, reason: 'no-record' });
+    // Contradictory findings are negative evidence, not merely an absent passing audit.
+    expect(selectAudit([bad], SHA)).toEqual({ ok: false, reason: 'weakened' });
   });
 });
 
@@ -762,7 +771,7 @@ describe('prototype-load ruled-WEAKENED admission', () => {
 
 describe('prototype-load canonical audit admission', () => {
   it('has no tool-file mode: admission always refuses without canonical evidence', () => {
-    const shipped = JSON.parse(nodeFs.readFileSync(join(process.cwd(), 'scripts/settings/prototype-load.json'), 'utf8'));
+    const shipped = JSON.parse(nodeFs.readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../settings/prototype-load.json'), 'utf8'));
     expect(shipped).not.toHaveProperty('canonicalAuditMode');
   });
   it.each([
@@ -1497,7 +1506,7 @@ describe('prototype-load', () => {
     },
   );
   it('sanitizes and bounds thrown combined-test errors in every persisted refusal field', async () => {
-    const repoPath = process.cwd().replace(/\/$/, '');
+    const repoPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
     const raw = `unavailable \u0000${repoPath}/private.mjs /home/test/secret /tmp/private-log \n` + 'x'.repeat(400);
     const f = fixture({ list: ['lane/old'], conflicts: ['lane/old'],
       combinedTest: () => { throw new Error(raw); } });
@@ -3384,7 +3393,7 @@ describe('refuse-only safety properties P1–P9', () => {
     expect(f.calls.some((c) => c.args[0] === 'push')).toBe(false);
   });
   it('real settings R786 (#6588), R790 (a7200c728), R796 (166689d) pass the canonical ruled gate using fake IO', async () => {
-    const shipped = JSON.parse(nodeFs.readFileSync('scripts/settings/prototype-load.json', 'utf8'));
+    const shipped = JSON.parse(nodeFs.readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../settings/prototype-load.json'), 'utf8'));
     for (const ruling of ['R786', 'R790', 'R796']) {
       const entry = shipped.ruledWeakened.find((e) => e.ruling === ruling);
       expect(entry, ruling).toBeDefined();
@@ -3727,7 +3736,7 @@ describe('default test check-run reader (production wiring)', () => {
   ])('refuses on %s', async (_, options) => { await refused(ghFixture(options), options.checks?.check_runs?.[0]?.conclusion === 'failure' ? 'ci-test-failed' : options.fail === 'runs' || options.runs ? 'ci-workflows-unreadable' : options.checks?.check_runs?.[0]?.app?.id === 1 ? 'ci-test-check-missing' : 'ci-checks-unreadable'); });
 });
 
-const shippedRuledSettings = JSON.parse(nodeFs.readFileSync('scripts/settings/prototype-load.json', 'utf8'));
+const shippedRuledSettings = JSON.parse(nodeFs.readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../settings/prototype-load.json'), 'utf8'));
 it.skipIf(!shippedRuledSettings.ruledWeakened.some((e) => e.ruling === 'R803'))('real settings #6603 R803 passes the canonical ruled gate (requires its settings entry)', async () => {
   const entry = shippedRuledSettings.ruledWeakened.find((e) => e.ruling === 'R803');
   expect(entry).toBeDefined();
