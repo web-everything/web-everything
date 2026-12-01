@@ -1,5 +1,9 @@
 [
   {
+    "file": "scripts/lib/judge-spawn.mjs",
+    "reason": "The PR-bound probe-directory guard deliberately accepts only WE's exact repository slug before allocating a rev<PR> scratch directory and writing WE probe attribution; other repositories retain their caller-supplied temp environment."
+  },
+  {
     "file": "scripts/operations/urgent-verify-marker.mjs",
     "reason": "The urgent receipt verifier mirrors WE CI's pinned Frontier UI checkout repository and rejects workflow drift; these exact repository literals authenticate the required sibling source, rather than select an implicit gh target."
   },
