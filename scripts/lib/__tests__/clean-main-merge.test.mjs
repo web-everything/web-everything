@@ -101,4 +101,17 @@ describe('clean main merge proof', () => {
     expect(cleanMergePatchId({ exec, cwd: roots[0] ?? tmpdir(), mainRef: 'main', sha: 'a'.repeat(40) })).toBeNull();
     expect(exec.mock.calls.some(([, args]) => args[0] === 'fetch')).toBe(false);
   });
+  it('patch-id adapter caps the contribution reader at 1 MiB and refuses oversized output without fallback', () => {
+    const sha = 'a'.repeat(40), patchId = 'b'.repeat(40);
+    const exec = vi.fn((_file, args) => {
+      if (args[0] === 'cat-file') return '';
+      if (args[0] === 'merge-base') return `${sha}\n`;
+      if (args[0] === 'diff') return 'é'.repeat(1024 * 1024); // 2 MiB, even though only 1 Mi characters.
+      if (args[0] === 'patch-id') return `${patchId} ${sha}\n`;
+      throw Error(`unexpected Git read: ${args[0]}`);
+    });
+    expect(cleanMergePatchId({ exec, cwd: tmpdir(), mainRef: 'main', sha })).toBeNull();
+    expect(exec.mock.calls.every(([, , options]) => options.maxBuffer === 1024 * 1024)).toBe(true);
+    expect(exec.mock.calls.some(([, args]) => args[0] === 'patch-id' || args[0] === 'fetch')).toBe(false);
+  });
 });

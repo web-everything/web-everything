@@ -24,9 +24,9 @@ function gitReader({ exec, cwd, env = process.env }) {
       const readArgs = ['show', 'diff'].includes(args[0])
         ? [args[0], '--no-textconv', '--no-ext-diff', '--ignore-submodules=none', ...args.slice(1)] : args;
       const out = exec(file, readArgs, { ...options, cwd, encoding: 'utf8', timeout: TIMEOUT,
-        maxBuffer: options.maxBuffer ?? LIMIT, env: gitEnv });
+        maxBuffer: LIMIT, env: gitEnv });
       if (typeof out !== 'string' && !Buffer.isBuffer(out)) throw Error('Git output unreadable');
-      if (Buffer.byteLength(out) > (options.maxBuffer ?? LIMIT)) throw Error('Git output exceeded bound');
+      if (Buffer.byteLength(out) > LIMIT) throw Error('Git output exceeded bound');
       return String(out);
     } catch (error) { failed = true; throw error; }
   };

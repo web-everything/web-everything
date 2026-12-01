@@ -552,8 +552,8 @@ function cleanMergeAcceptance(rawPr, head) {
   return acceptance;
 }
 
-function cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource }) {
-  if (![readSeal, readStatus, readFixClaim, cleanMergeSource].every(reader => typeof reader === 'function'))
+function cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource }) {
+  if (![readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource].every(reader => typeof reader === 'function'))
     throw Error('clean-merge evidence unreadable: required reader unavailable; inspect before retrying');
   if (!Array.isArray(rawPr?.comments) || rawPr.comments.some(c => typeof c?.body !== 'string')) throw Error('clean-merge comments unreadable');
   if (!Array.isArray(rawPr.reviews)) throw Error('PR reviews unreadable; inspect formal reviews before clean-merge carry');
@@ -573,6 +573,12 @@ function cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, rea
   const sourceAcceptance = cleanMergeAcceptance(rawPr, proof.fromSha);
   if (!sourceAcceptance)
     throw Error('clean-merge acceptance missing: require a recorded accepted verdict on exactly P; retain hold for fresh review');
+  let sourceEvidence;
+  try { sourceEvidence = readEvidence({ repo, pr, head: proof.fromSha }); }
+  catch (error) { throw Error(`clean-merge source red-team evidence unreadable: ${safeErrorText(error)}; inspect source evidence`); }
+  if (!sourceEvidence || sourceEvidence.ok === false || sourceEvidence.inFlight !== false
+    || sourceEvidence.queued !== undefined && sourceEvidence.queued !== false)
+    throw Error('clean-merge source red-team evidence busy or unreadable; wait for work to settle or inspect source evidence');
   for (const sealHead of [head, proof.fromSha]) {
     const reason = storedSealRefusal({ repo, pr, head: sealHead, env, readSeal, readStatus });
     if (reason) throw Error(reason);
@@ -584,7 +590,7 @@ function cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, rea
   return proof;
 }
 
-function cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readStatus, readFixClaim, cleanMergeSource, cleanMergePatchId }) {
+function cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource, cleanMergePatchId }) {
   const proof = cleanMergeSource?.({ repo, pr, head });
   if (proof?.ok !== true || !isRealHead(proof.fromSha) || !isRealHead(proof.mainParent))
     throw Error(`clean-merge proof refused: ${proof?.reason ?? 'unreadable proof'}`);
@@ -602,8 +608,11 @@ function cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readS
   // Re-key only the advisory; wrapping the previous envelope would nest carry markers.
   const sourceBody = prefix && source.comment.body.startsWith(prefix) ? source.comment.body.slice(prefix.length) : source.comment.body;
   const advisory = sourceBody.replace(redTeamMarker(pr, proof.fromSha), redTeamMarker(pr, head));
-  if (!isPublishableRedTeamResult(parseRedTeamComment(advisory))) throw Error('clean-merge source is not publishable after re-keying');
-  const freshProof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
+  const parsed = parseRedTeamComment(advisory);
+  if (!isPublishableRedTeamResult(parsed)) throw Error('clean-merge source is not publishable after re-keying');
+  if (parsed.completedReview !== true || parsed.policyClear === true)
+    throw Error('clean-merge source is not a completed no-break red team; retain hold for a fresh red team');
+  const freshProof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource });
   if (freshProof.fromSha !== proof.fromSha || freshProof.mainParent !== proof.mainParent) throw Error('clean-merge proof changed during validation');
   const sourcePatchId = cleanMergePatchId?.({ sha: proof.fromSha });
   if (!isRealHead(sourcePatchId)) throw Error('clean-merge source patch-id unreadable; retain hold for a fresh red team');
@@ -658,8 +667,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           || [evidence.queued, evidence.completedRecorded, evidence.cleanRecorded].some(flag => flag !== undefined && flag !== false))
           return skip('clean-merge red-team evidence busy or unreadable; retain owed check and retry after work settles');
         const result = redTeamResultCommentForHead(rawPr.comments, pr, head);
-        if (!result?.carriedFrom) return skip('newest result on H is not this clean-merge carry');
-        const proof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
+        if (!result?.carriedFrom || result.parsed.completedReview !== true || result.parsed.policyClear === true)
+          return skip('newest result on H is not this clean-merge carry');
+        const proof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource });
         const marker = parseVerdictCarriedMarker(rawPr.comments[result.commentIndex]?.body);
         if (result.carriedFrom !== proof.fromSha || marker?.fromSha !== proof.fromSha || marker.toSha !== head
           || !isPublishableRedTeamResult(result.parsed)) return skip('newest result on H is not this clean-merge carry');
@@ -764,7 +774,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       const reviews = Array.isArray(rawPr.reviews) ? rawPr.reviews : null;
       const acceptance = accepted ? latestAcceptRecord(rawPr.comments, reviews) : null;
       if (cleanMerge) {
-        const carried = cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readStatus,
+        const carried = cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readStatus, readEvidence,
           readFixClaim, cleanMergeSource, cleanMergePatchId });
         return { ...row, action: 'carry-merge', from: carried.fromSha,
           why: `red-team no-break carried across a clean main merge (P=${carried.fromSha}, parent2=${carried.mainParent}, remerge-diff empty)` };
@@ -1194,7 +1204,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       const rawPr = freshSettlement(row);
       if (!rawPr) throw Error('fresh settlement refused clean-merge retry');
       const proof = cleanMergeGuard({ repo, pr: row.prNumber, head: row.head, rawPr, env,
-        readSeal, readStatus, readFixClaim, cleanMergeSource });
+        readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource });
       const result = redTeamResultCommentForHead(rawPr.comments, row.prNumber, row.head);
       const marker = result && parseVerdictCarriedMarker(rawPr.comments[result.commentIndex]?.body);
       if (!result || marker?.toSha !== row.head || marker.fromSha !== proof.fromSha || result.carriedFrom !== proof.fromSha)
@@ -1305,13 +1315,13 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
               const rawPr = freshSettlement(row);
               if (!rawPr) throw Error('fresh settlement refused clean-merge carry');
               const carried = cleanMergeCarry({ ...key, rawPr, evidence: readEvidence(key), env,
-                readSeal, readStatus, readFixClaim, cleanMergeSource, cleanMergePatchId });
+                readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource, cleanMergePatchId });
               // Re-read claims and seals immediately before the first write, after all Git work.
-              cleanMergeGuard({ ...key, rawPr: freshSettlement(row), env, readSeal, readStatus, readFixClaim, cleanMergeSource });
+              cleanMergeGuard({ ...key, rawPr: freshSettlement(row), env, readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource });
               markCarriedCheck(key);
               const beforeComment = freshSettlement(row);
               if (!beforeComment) throw Error('fresh settlement refused before carried comment');
-              cleanMergeGuard({ ...key, rawPr: beforeComment, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
+              cleanMergeGuard({ ...key, rawPr: beforeComment, env, readSeal, readStatus, readEvidence, readFixClaim, cleanMergeSource });
               postCarriedComment({ repo, pr: row.prNumber, head: row.head, body: carried.body });
               carriedCheckRetryGuard({ ...row, action: 'publish-carried-check' });
               const out = publishCarriedCheck({ pr: row.prNumber, headSha: row.head });

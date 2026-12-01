@@ -71,6 +71,70 @@ describe('clean-main-merge red-team carry', () => {
     expect(latestAcceptRecord(raw.comments, [])).toMatchObject({ sha: P, laterVerdict: false, laterBodyDerivedHold: false });
     expect(o.dispatch).not.toHaveBeenCalled();
   }));
+  it('policy-clear is not a completed no-break red team, before carry, at the write boundary or on an owed retry', () => {
+    ['planning', 'write boundary', 'owed retry'].forEach(stage => use(f => {
+      const policyClear = h => `${redTeamMarker(pr, h)}\nRed team not required on this head: card-only diff`;
+      if (stage === 'planning') f.raw.comments[1] = chainTrusted(policyClear(P));
+      else if (stage === 'write boundary') {
+        const lock = f.o.withCarryLock;
+        f.o.withCarryLock = (key, fn) => {
+          f.raw.comments[1] = chainTrusted(policyClear(P));
+          return lock(key, fn);
+        };
+      } else {
+        f.raw.comments.push(chainTrusted(`${buildVerdictCarriedMarker({ fromSha: P, toSha: head, patchId })}\nReview verdict carried across an identical contribution.\n${policyClear(head)}`));
+        f.o.readCarriedCheck = () => true;
+      }
+      if (stage !== 'write boundary') expect(f.decide()).toMatchObject({ action: 'skip',
+        why: expect.stringMatching(/completed no-break|newest result on H is not this clean-merge carry/) });
+      expect(runRedTeamOnSkip(f.o).rows[0]).toMatchObject({ action: 'skip',
+        why: expect.stringMatching(stage === 'write boundary' ? /evidence changed before settlement/
+          : /completed no-break|newest result on H is not this clean-merge carry/) });
+      expect(f.events).toEqual([]);
+      expect(f.o.markCarriedCheck).not.toHaveBeenCalled();
+      expect(f.o.postCarriedComment).not.toHaveBeenCalled();
+      expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+      expect(f.o.dispatch).not.toHaveBeenCalled();
+    }));
+  });
+  it('source P queued, in-flight or unreadable work refuses carry and owed retries at every write boundary', () => {
+    ['queued', 'inFlight', 'unreadable', 'throws', 'missing inFlight', 'malformed queued'].forEach(kind => {
+      ['planning', 'lock', 'after mark', 'after post', 'owed retry', 'retry lock'].forEach(stage => use(f => {
+        const clear = f.o.readEvidence;
+        let held = stage === 'planning';
+        f.o.readEvidence = vi.fn(key => {
+          if (key.head !== P) return clear(key);
+          if (!held) return { ...clear(key), recorded: true, seatRecorded: true, completedRecorded: true };
+          if (kind === 'throws') throw Error('fixture source evidence unreadable');
+          if (kind === 'unreadable') return null;
+          if (kind === 'missing inFlight') return { queued: false };
+          return { ...clear(key), [kind === 'malformed queued' ? 'queued' : kind]: kind === 'malformed queued' ? null : true };
+        });
+        if (stage.includes('retry')) {
+          f.o.publishCarriedCheck.mockReturnValue({ ok: false, reason: 'fixture publication interrupted' });
+          expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('skip');
+          expect(f.raw.comments.filter(c => c.body.includes('review-verdict-carried'))).toHaveLength(1);
+          f.events.splice(0);
+          f.o.markCarriedCheck.mockClear(); f.o.postCarriedComment.mockClear(); f.o.publishCarriedCheck.mockClear();
+          if (stage === 'owed retry') held = true;
+        }
+        if (stage === 'lock' || stage === 'retry lock') {
+          const lock = f.o.withCarryLock;
+          f.o.withCarryLock = (key, fn) => { held = true; return lock(key, fn); };
+        } else if (stage === 'after mark' || stage === 'after post') {
+          const name = stage === 'after mark' ? 'markCarriedCheck' : 'postCarriedComment';
+          const write = f.o[name];
+          f.o[name] = vi.fn(args => { write(args); held = true; });
+        }
+        expect(runRedTeamOnSkip(f.o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('source red-team evidence') });
+        expect(f.o.readEvidence).toHaveBeenCalledWith({ repo, pr, head: P });
+        expect(f.events).toEqual(stage === 'after post' ? ['mark', 'post'] : stage === 'after mark' ? ['mark'] : []);
+        expect(f.o.readCarriedCheck({ repo, pr, head })).toBe(['after mark', 'after post', 'owed retry', 'retry lock'].includes(stage));
+        expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+        expect(f.o.dispatch).not.toHaveBeenCalled();
+      }));
+    });
+  });
   it.each(['different contribution', 'source unreadable', 'head unreadable'])('refuses carry when P and H patch IDs have %s', kind => use(f => {
     const reads = [];
     f.o.cleanMergePatchId = ({ sha }) => {
