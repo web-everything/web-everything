@@ -21,6 +21,9 @@
 
 import { describe, it, expect } from 'vitest';
 import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { judgeSpawn, buildJudgeArgv, deriveSessionId, JUDGE_CLI } from '../judge-spawn.mjs';
 
 const LIVE = process.env.WE_JUDGE_SPAWN_LIVE === '1';
@@ -39,6 +42,29 @@ const INPUT = 'Review this change: a function `half(n)` was added that returns `
 
 // The cheapest model, a hard budget ceiling, and one call — this suite must stay cents, not dollars.
 const CHEAP = { model: 'haiku', effort: 'low', budget: 0.25 };
+
+// Explicitly live: this case is excluded from ordinary hermetic runs and needs an acquired juror lane.
+describe.skipIf(!LIVE || !process.env.WE_JUDGE_SPAWN_LIVE_LANE)('eligible real-CLI probe (requires WE_JUDGE_SPAWN_LIVE_LANE)', () => {
+  it('an eligible Bash juror runs Bash under its allocated TMPDIR and returns a validated verdict', async () => {
+    const probeRoot = mkdtempSync(join(tmpdir(), 'judge-live-probe-'));
+    try {
+      const result = await judgeSpawn({
+        mandate: MANDATE + '\nFirst run `printf ok > "$TMPDIR/live-marker"` with Bash.',
+        input: INPUT, shape: SHAPE, ...CHEAP, retries: 0,
+        allowedTools: ['Bash'], probeRepo: 'web-everything/web-everything', probePr: 7702, probeRoot,
+        cwd: process.env.WE_JUDGE_SPAWN_LIVE_LANE,
+      });
+      const [name] = readdirSync(probeRoot);
+      expect(name).toMatch(/^rev7702\./);
+      expect(readFileSync(join(probeRoot, name, 'live-marker'), 'utf8')).toBe('ok');
+      expect(Object.keys(result.value).sort()).toEqual(['finding', 'verdict']);
+      expect(SHAPE.properties.verdict.enum).toContain(result.value.verdict);
+      expect(typeof result.value.finding).toBe('string');
+      expect(result.value.finding.length).toBeGreaterThan(0);
+      expect(result.stopReason).toBe('tool_use');
+    } finally { rmSync(probeRoot, { recursive: true, force: true }); }
+  }, 180_000);
+});
 
 describe.skipIf(!LIVE)('judgeSpawn against a REAL claude process (set WE_JUDGE_SPAWN_LIVE=1)', () => {
   it('returns a validated object matching the ENFORCED shape, and names the actor that judged', async () => {

@@ -20,7 +20,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import {
@@ -106,9 +106,21 @@ describe('the recorded `--bare` trap is a gate, not a comment', () => {
     // and this test goes red because the spawn starts.
     let started = false;
     const spawnFn = () => { started = true; };
-    await expect(judgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, model: '--bare', sessionId: SID, spawnFn }))
-      .rejects.toThrow(/refusing to spawn with --bare/);
-    expect(started).toBe(false);
+    const root = mkdtempSync(join(tmpdir(), 'judge-refused-probe-'));
+    const probeRoot = join(root, 'probes');
+    const cwd = join(root, '.lanes', 'fixture', 'lane-731');
+    mkdirSync(probeRoot);
+    mkdirSync(cwd, { recursive: true });
+    const logs = [];
+    try {
+      await expect(judgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, model: '--bare', sessionId: SID, spawnFn,
+        allowedTools: ['Bash'], probePr: 7702, probeRepo: 'web-everything/web-everything', probeRoot, cwd,
+        retries: 0, env: {}, cli: 'fixture-cli', log: line => logs.push(line),
+      })).rejects.toThrow(/refusing to spawn with --bare/);
+      expect(started).toBe(false);
+      expect(readdirSync(probeRoot)).toEqual([]);
+      expect(logs.filter(line => line.startsWith('judge-spawn: probe-dir'))).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
 
@@ -940,23 +952,37 @@ describe('assertLaneCwd', () => {
 
   it('judgeSpawn refuses before spawning — the check is on the path to the process, not beside it', async () => {
     let spawned = false;
+    const probeRoot = mkdtempSync(join(tmpdir(), 'judge-refused-probe-'));
+    const logs = [];
+    try {
     await expect(judgeSpawn({
       mandate: 'm', input: 'i', shape: { type: 'object' }, runId: 'r', lens: 'correctness',
+      probePr: 7702, probeRepo: 'web-everything/web-everything', probeRoot, log: line => logs.push(line),
       allowedTools: ['Bash'], cwd: '/ws/webeverything',
       spawnFn: () => { spawned = true; throw new Error('should not reach'); },
     })).rejects.toThrow(/refusing to spawn a TOOL-BEARING juror/);
     expect(spawned).toBe(false);
+    expect(readdirSync(probeRoot)).toEqual([]);
+    expect(logs.filter(line => line.startsWith('judge-spawn: probe-dir'))).toEqual([]);
+    } finally { rmSync(probeRoot, { recursive: true, force: true }); }
   });
 
   // THE DEFAULT ITSELF, pinned at the spawn boundary: an omitted cwd must not become `process.cwd()`.
   it('judgeSpawn refuses a tool-bearing spawn with NO cwd, rather than inheriting its own', async () => {
     let spawned = false;
+    const probeRoot = mkdtempSync(join(tmpdir(), 'judge-refused-probe-'));
+    const logs = [];
+    try {
     await expect(judgeSpawn({
       mandate: 'm', input: 'i', shape: { type: 'object' }, runId: 'r', lens: 'correctness',
+      probePr: 7702, probeRepo: 'web-everything/web-everything', probeRoot, log: line => logs.push(line),
       allowedTools: ['Bash'],
       spawnFn: () => { spawned = true; throw new Error('should not reach'); },
     })).rejects.toThrow(/no `cwd` was supplied/);
     expect(spawned).toBe(false);
+    expect(readdirSync(probeRoot)).toEqual([]);
+    expect(logs.filter(line => line.startsWith('judge-spawn: probe-dir'))).toEqual([]);
+    } finally { rmSync(probeRoot, { recursive: true, force: true }); }
   });
 
   // A tool-free juror still spawns with no cwd — the directory is immaterial when nothing can write.

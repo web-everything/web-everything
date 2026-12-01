@@ -79,8 +79,8 @@ import { CLAUDE_HELPER_MODEL_DEFAULT, resolveClaudeHelperRoute } from './claude-
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { resolve as resolvePath, dirname, join } from 'node:path';
-import { realpathSync, statSync, existsSync, readFileSync } from 'node:fs';
+import { resolve as resolvePath, dirname, join, basename } from 'node:path';
+import { realpathSync, statSync, existsSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { markWorkerEnv } from '../operations/session-role.mjs';
 // #landing-freeze-2779 — a juror's spawn (below) built its env straight off the caller's `env` (default
 // `process.env`) with no sanitize step, the same gap named in full in
@@ -826,6 +826,35 @@ export function loadedContextTokens(usage = {}) {
   return n('input_tokens') + n('cache_creation_input_tokens') + n('cache_read_input_tokens');
 }
 
+export const PROBE_DIR_RULE = "Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.";
+
+/** Allocate once per juror, after validation. Only the tmp-hygiene sweeper may remove probe directories. */
+function setupProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, lens, sessionId, now, log }) {
+  const report = (outcome) => log(`judge-spawn: probe-dir ${outcome}`);
+  if (!allowedTools?.includes('Bash')) { report('none (tool-free)'); return null; }
+  if (probeRepo !== 'web-everything/web-everything') { report('none (not-we-repo)'); return null; }
+  if (!Number.isInteger(probePr) || probePr < 100 || probePr > 999999) {
+    report('none (pr-out-of-range)'); return null;
+  }
+  const errno = (error) => /^[A-Z][A-Z0-9_]*$/.test(error?.code) ? error.code : 'UNKNOWN';
+  let dir;
+  try { dir = mkdtempSync(join(probeRoot, `rev${probePr}.`)); }
+  catch (error) { report(`unavailable (${errno(error)})`); return null; }
+  try {
+    writeFileSync(join(dir, '.we-probe.json'), JSON.stringify({
+      runId: runId ?? null, lens: lens ?? null, pr: probePr, repo: probeRepo, sessionId,
+      createdAt: new Date(now()).toISOString(),
+    }), { flag: 'wx' });
+  } catch (error) {
+    // Even an unattributed directory stays usable and retained; the log carries its run identity.
+    const safe = (value) => String(value ?? '-').replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+    report(`${basename(dir)} created; attribution unwritten (${errno(error)}) run=${safe(runId)} lens=${safe(lens)} session=${sessionId}`);
+    return dir;
+  }
+  report(`${basename(dir)} created`);
+  return dir;
+}
+
 /**
  * THE ONE FUNCTION A `judge` STEP CALLS. Spawns a tool-free juror and returns its validated answer.
  *
@@ -853,6 +882,10 @@ export function loadedContextTokens(usage = {}) {
  * @param {number} [opts.retries] - retries for unparseable stdout; otherwise resolved from settings.
  * @param {(line: string) => void} [opts.log] - retry diagnostics.
  * @param {Function} [opts.spawnFn] - injectable `child_process.spawn`, for tests.
+ * @param {number} [opts.probePr] - PR identity for Bash juror scratch; only integers 100..999999 qualify.
+ * @param {string} [opts.probeRepo] - only the exact web-everything/web-everything slug qualifies.
+ * @param {string} [opts.probeRoot] - allocation root, injectable for hermetic fixtures.
+ * @param {() => number} [opts.now] - clock for attribution and elapsed time.
  * @returns {Promise<{value: object, sessionId: string, costUsd: number, durationMs: number,
  *                    wallMs: number, numTurns: number, stopReason: string, usage: object,
  *                    loadedContextTokens: number, argv: string[], attempts: number, failedAttempts: object[]}>}
@@ -875,6 +908,10 @@ export async function judgeSpawn({
   cli = JUDGE_CLI,
   timeoutMs = JUDGE_TIMEOUT_MS,
   allowedTools = null,
+  probePr,
+  probeRepo,
+  probeRoot = '/private/tmp',
+  now = Date.now,
   spawnFn = nodeSpawn,
   retries,
   log = (line) => { try { process.stderr.write(line + '\n'); } catch { /* best effort */ } },
@@ -894,7 +931,7 @@ export async function judgeSpawn({
   // it decides between a stable name and a one-off — it no longer touches the seed's contents.
   const seed = (runId || lens)
     ? sessionSeed([runId, lens])
-    : `judge:${Date.now()}:${Math.random()}`;
+    : `judge:${now()}:${Math.random()}`;
   const sid = sessionId ?? deriveSessionId(seed);
   assertLaneCwd(cwd, allowedTools);
   // Only reached for a tool-free juror, which cannot write and for which the directory is immaterial.
@@ -904,8 +941,14 @@ export async function judgeSpawn({
   if (retries !== undefined && !isValidRetryCount(retries)) {
     throw new RangeError(`judge-spawn: \`retries\` must be an integer from 0 to ${UNPARSEABLE_RETRY_SETTING.max}, got ${typeof retries === 'number' ? retries : typeof retries}`);
   }
+  // Validate the entire first recipe, including flag-shaped values, before allocating or logging scratch.
+  const firstArgv = buildJudgeArgv({ mandate, shape, model, effort, budget, sessionId: sid, allowedTools });
+  assertNoForbiddenArgv(firstArgv);
   const setting = retries === undefined ? resolveUnparseableRetries({ env }) : { value: retries, source: 'caller' };
   retries = setting.value;
+  const probeDir = setupProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, lens, sessionId: sid, now, log });
+  const childEnv = probeDir ? { ...env, TMPDIR: probeDir, TMP: probeDir, TEMP: probeDir } : env;
+  if (probeDir) mandate += '\n\n' + PROBE_DIR_RULE;
   const total = 1 + retries;
   const failedAttempts = [];
   let wallMs = 0;
@@ -916,7 +959,7 @@ export async function judgeSpawn({
     // Belt-and-braces: the trap can never reach a real process, even if `buildJudgeArgv` is later edited.
     assertNoForbiddenArgv(argv);
 
-    const startedAt = Date.now();
+    const startedAt = now();
     // THE KILL RESOLVES, IT DOES NOT REJECT (#3203). It used to reject, which threw away every byte the juror had
     // already written — and a tool-bearing juror at the wall has usually done most of the review. Killing and
     // then settling with the accumulated streams turns total loss into a parse attempt: often the answer IS
@@ -924,7 +967,7 @@ export async function judgeSpawn({
     const { stdout, stderr, code, signal, timedOut } = await new Promise((resolve, reject) => {
       let child;
       try {
-        child = spawnFn(cli, argv, { cwd: spawnCwd, env: markWorkerEnv(sanitizeSpawnEnv(env)), stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawnFn(cli, argv, { cwd: spawnCwd, env: markWorkerEnv(sanitizeSpawnEnv(childEnv)), stdio: ['pipe', 'pipe', 'pipe'] });
       } catch (e) {
         reject(new Error(`judge-spawn: could not start \`${cli}\`: ${e.message}`));
         return;
@@ -967,7 +1010,7 @@ export async function judgeSpawn({
       child.stdin?.end(input);
     });
 
-    const thisAttemptMs = Date.now() - startedAt;
+    const thisAttemptMs = now() - startedAt;
     wallMs += thisAttemptMs;
     // A KILLED JUROR IS TRIED, NOT DISCARDED. The wall is a bound on runaway, and a juror that emitted its
     // answer and then failed to exit has produced a perfectly good review — the old code threw it away along

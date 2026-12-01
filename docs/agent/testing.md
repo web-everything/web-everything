@@ -3354,6 +3354,18 @@ must wake it again after that run (`enqueue-on-event.test.mjs`, "pre-staged gree
 
 ## Review scratch disk retention
 
+An eligible review juror's probe dir is `/private/tmp/rev<PR>.<random>`: only a request whose
+`allowedTools` includes `Bash`, whose `probeRepo` is exactly `web-everything/web-everything`, and whose
+`probePr` is an integer from 100 to 999999 qualifies. After all input validation, `judgeSpawn` allocates
+once per call, reuses the dir across retries, and writes `.we-probe.json` with run, lens, PR, repo,
+session and creation-time attribution (absent run/lens are explicit nulls). Successful allocation sets
+the child `TMPDIR`, `TMP` and `TEMP` and appends the mandate rule requiring every throwaway copy,
+clone and probe file under `$TMPDIR`; a failed attribution write retains both effects and logs the
+run identity. Ineligible calls and failed allocation keep the existing env and mandate, with one
+named probe-dir diagnostic per validated call. The review process never deletes this probe dir or
+registers it for exit/signal cleanup; removal belongs to the tmp-hygiene sweeper alone, after its
+holder-detection activation gate is met. This differs from the owned seat-checkout lifecycle below.
+
 Review seats use independent shallow pinned checkouts: a released lane's objects cannot be
 borrowed safely across reset/GC. Own the scratch immediately after allocation, clean failed
 setup as well as the run's `finally`, and register catchable signal/exit cleanup. SIGKILL and

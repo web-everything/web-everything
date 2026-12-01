@@ -1979,6 +1979,13 @@ describe('the judge request is never built from unvalidated input', () => {
 // operation grants them — and the isolation `--tools ""` used to provide is replaced structurally, by the
 // spawn's lane cwd and its derived session id, neither of which depends on the juror cooperating.
 describe('#3072 the review juror is tool-bearing', () => {
+  it('buildReviewJudgeRequest sets probePr and probeRepo from read', () => {
+    const read = { repo: 'web-everything/web-everything', pr: 7702, title: 'fixture', body: '', netChangedFiles: ['fixture.mjs'], diffText: 'fixture diff' };
+    for (const lens of [DEFAULT_LENS, SECURITY_LENS]) {
+      expect(buildReviewJudgeRequest({ read, lens })).toMatchObject({ probePr: read.pr, probeRepo: read.repo });
+    }
+  });
+
   it('the judge request carries an explicit tool allow-list', () => {
     const { request: req } = atConfirm({ ...registryFor(), input: BASE_INPUT });
     expect(req.allowedTools).toEqual([...REVIEW_JUROR_TOOLS]);
