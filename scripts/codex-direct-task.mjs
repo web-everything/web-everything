@@ -1032,10 +1032,16 @@ export function runGate({ dir, mode, execFn = defaultExecFn, asyncExecFn, env = 
   const cmd = `${bin} ${args.join(' ')}`;
   const started = nowFn();
   const finish = (value, error) => {
-    const streams = typeof value === 'string' ? { stdout: value, stderr: '', status: 0, signal: null } : value ?? {};
+    const streams = typeof value === 'string' || Buffer.isBuffer(value)
+      ? { stdout: value, stderr: '', status: 0, signal: null } : value ?? {};
     const stdout = String(streams.stdout ?? '');
     const stderr = String(streams.stderr ?? (error && !streams.diagnostic ? error.message : '') ?? '');
-    const status = streams.status ?? (typeof streams.code === 'number' ? streams.code : null);
+    // execFileSync returns text/Buffer; promisified execFile resolves both streams without a status.
+    // Only infer success for that output shape when no explicit status/code or execution error exists.
+    const outputOnly = !error && streams.status === undefined && streams.code === undefined
+      && !streams.signal && streams.timedOut !== true
+      && [streams.stdout, streams.stderr].every(stream => typeof stream === 'string' || Buffer.isBuffer(stream));
+    const status = streams.status ?? (typeof streams.code === 'number' ? streams.code : outputOnly ? 0 : null);
     const signal = streams.signal ?? null;
     const timedOut = error && (asyncExecFn ? error.timedOut === true : error.code === 'ETIMEDOUT');
     const name = timedOut ? 'gate-timeout' : status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : null;

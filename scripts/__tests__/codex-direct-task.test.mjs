@@ -12,7 +12,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, statSync, symlinkSync } from 'node:fs';
 import * as nativeFs from 'node:fs';
 import fsPromises from 'node:fs/promises';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -987,6 +988,58 @@ describe('run-end standards evidence', () => {
   const options = () => ({ dir, mode: 'standards', env: {}, existsFn: () => true,
     readFileFn: () => GATE_CAPABILITIES, logFile, nowFn: () => epoch });
   const text = () => readFileSync(logFile, 'utf8');
+
+  it.each(['standards', 'related', 'full'])('preserves successful execFileSync Buffer output in %s mode', mode => {
+    const result = runGate({ ...options(), mode, execFn: (_bin, _args, opts) =>
+      execFileSync(process.execPath, ['-e', "process.stdout.write('green ✓')"], opts) });
+    expect(result).toMatchObject({ pass: true, steps: [{ pass: true, output: 'green ✓' }] });
+    expect(text()).toContain('exit=0 signal=null ms=0 unavailable=none pass=true');
+    expect(text()).toContain('green ✓');
+  });
+  it.each(['standards', 'related', 'full'])('preserves successful promisified execFile streams in %s mode', async mode => {
+    const result = await runGate({ ...options(), mode, asyncExecFn: (_bin, _args, opts) =>
+      promisify(execFile)(process.execPath, ['-e', "process.stdout.write('green ✓'); process.stderr.write('warning ✓')"], opts) });
+    expect(result).toMatchObject({ pass: true, steps: [{ pass: true, output: 'green ✓warning ✓' }] });
+    expect(text()).toContain('exit=0 signal=null ms=0 unavailable=none pass=true');
+    expect(text()).toContain('green ✓\n--- stderr ---\nwarning ✓');
+  });
+  it.each(['buffer', 'utf8'])('accepts empty and stderr-only promisified execFile output with encoding=%s', async encoding => {
+    const exec = promisify(execFile);
+    const empty = await runGate({ ...options(), asyncExecFn: (_b, _a, opts) =>
+      exec(process.execPath, ['-e', ''], { ...opts, encoding }) });
+    expect(empty).toMatchObject({ pass: true, steps: [{ output: '' }] });
+    const stderrOnly = await runGate({ ...options(), asyncExecFn: (_b, _a, opts) =>
+      exec(process.execPath, ['-e', "process.stderr.write('warning')"], { ...opts, encoding }) });
+    expect(stderrOnly).toMatchObject({ pass: true, steps: [{ output: 'warning' }] });
+  });
+  it('accepts an empty execFileSync Buffer', () => {
+    const result = runGate({ ...options(), execFn: (_b, _a, opts) =>
+      execFileSync(process.execPath, ['-e', ''], opts) });
+    expect(result).toMatchObject({ pass: true, steps: [{ output: '' }] });
+  });
+  it.each([false, true])('retains real Node executor failure and output on async=%s', async asyncPath => {
+    const childArgs = ['-e', "process.stdout.write('red'); process.stderr.write('failed'); process.exit(7)"];
+    const executor = (_b, _a, opts) => asyncPath
+      ? promisify(execFile)(process.execPath, childArgs, { ...opts, encoding: 'buffer' })
+      : execFileSync(process.execPath, childArgs, { ...opts, encoding: 'buffer' });
+    const result = await runGate({ ...options(), ...(asyncPath ? { asyncExecFn: executor } : { execFn: executor }) });
+    expect(result).toMatchObject({ pass: false, steps: [{ pass: false, output: 'redfailed' }] });
+    expect(text()).toContain('exit=7 signal=null ms=0 unavailable=none pass=false');
+  });
+  it.each([
+    { stdout: 'incomplete', stderr: '', status: null },
+    { stdout: 'incomplete', stderr: '', code: null },
+    { stdout: 'failed', stderr: '', status: 7 },
+    { stdout: 'failed', stderr: '', code: 7 },
+    { stdout: 'signalled', stderr: '', signal: 'SIGTERM' },
+    { stdout: 'timed out', stderr: '', timedOut: true },
+    { stdout: 42, stderr: '' },
+    { stdout: '', stderr: {} },
+    {}, undefined,
+  ])('does not infer success over explicit failure or unknown evidence: %j', async value => {
+    expect(runGate({ ...options(), execFn: () => value }).pass).toBe(false);
+    expect((await runGate({ ...options(), asyncExecFn: async () => value })).pass).toBe(false);
+  });
 
   it('gate admission wait leaves at least 15 min of the wrapper wall', () => {
     expect(GATE_ADMISSION_WAIT_MS).toBe(600000);
