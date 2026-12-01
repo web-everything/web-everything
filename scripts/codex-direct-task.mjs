@@ -712,10 +712,13 @@ export const defaultExecFn = (bin, args, opts = {}) =>
 /** How long a gate may hold its pipes after it exited or failed before the wrapper settles without `close`. */
 export const GATE_CLOSE_GRACE_MS = 2000;
 
+/** Local standards admission budget, leaving at least fifteen minutes for the gate itself. */
+export const GATE_ADMISSION_WAIT_MS = 600000;
+
 /** Detached gates must yield to signal handlers, including while npm's descendants run. */
 export function detachedGateExecFn(bin, args, opts = {}) {
   return new Promise((resolveExec, reject) => {
-    const { timeout = DEFAULT_TIMEOUT_MS, maxBuffer = 50 * 1024 * 1024, closeGraceMs = GATE_CLOSE_GRACE_MS,
+    const { timeout = DEFAULT_TIMEOUT_MS, maxBuffer = 50 * 1024 * 1024, closeGraceMs = GATE_CLOSE_GRACE_MS, bothStreams = false,
       ...spawnOpts } = opts;
     const child = nodeSpawn(bin, args, { ...spawnOpts, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const output = { stdout: [], stderr: [] };
@@ -725,6 +728,7 @@ export function detachedGateExecFn(bin, args, opts = {}) {
     let graceTimer;
     let exitStatus = { code: null, signal: null };
     let settled = false;
+    let exited = false;
     const killGroup = () => {
       try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
@@ -734,6 +738,7 @@ export function detachedGateExecFn(bin, args, opts = {}) {
       clearTimeout(graceTimer);
       process.removeListener('SIGINT', onSigint);
       process.removeListener('SIGTERM', onSigterm);
+      process.removeListener('SIGHUP', onSighup);
     };
     const settle = (code, signal) => {
       if (settled) return;
@@ -743,8 +748,9 @@ export function detachedGateExecFn(bin, args, opts = {}) {
       const stderr = Buffer.concat(output.stderr).toString('utf8');
       if (failure || code !== 0 || signal) {
         const error = failure ?? Object.assign(new Error(`gate exited ${signal ?? code}`), { status: code });
-        reject(Object.assign(error, { stdout, stderr: stderr || error.message }));
-      } else resolveExec(stdout);
+        reject(Object.assign(error, { stdout, stderr: bothStreams ? stderr : stderr || error.message,
+          status: code, signal, ...(bothStreams ? { diagnostic: error.message } : {}) }));
+      } else resolveExec(bothStreams ? { stdout, stderr, status: 0, signal: null } : stdout);
     };
     // A descendant that left the process group (its own `detached`/setsid) survives the group kill and can
     // hold the inherited pipes forever, so `close` may never come: stop reading and settle on our own.
@@ -760,10 +766,24 @@ export function detachedGateExecFn(bin, args, opts = {}) {
     const cancel = signal => {
       killGroup();
       removeListeners();
-      process.kill(process.pid, signal);
+      // Reap the killed leader before re-raising, so foreground cancellation leaves no orphan zombie.
+      // An already-exited leader or an escaped descendant cannot stretch cancellation beyond the grace.
+      let raised = false;
+      const raise = () => {
+        if (raised) return;
+        raised = true;
+        removeListeners();
+        process.kill(process.pid, signal);
+      };
+      if (exited) raise();
+      else {
+        child.once('exit', raise);
+        timer = setTimeout(raise, closeGraceMs);
+      }
     };
     const onSigint = () => cancel('SIGINT');
     const onSigterm = () => cancel('SIGTERM');
+    const onSighup = () => cancel('SIGHUP');
     const fail = error => { failure ??= error; killGroup(); startGrace(); };
     for (const stream of ['stdout', 'stderr']) {
       child[stream].on('data', chunk => {
@@ -778,25 +798,24 @@ export function detachedGateExecFn(bin, args, opts = {}) {
     child.once('error', error => {
       failure ??= error;
       killGroup();
-      if (settled) return;
-      settled = true;
-      removeListeners();
-      reject(error);
+      settle(null, null);
     });
     child.once('close', (code, signal) => settle(code, signal));
     // A failed parent can exit before descendants close their inherited pipes.
     child.once('exit', (code, signal) => {
+      exited = true;
       exitStatus = { code, signal };
       if (code !== 0 || signal) killGroup();
       startGrace();
     });
     if (timeout > 0) {
-      timer = setTimeout(() => fail(new Error(`gate timed out after ${timeout}ms`)), timeout);
+      timer = setTimeout(() => fail(Object.assign(new Error(`gate timed out after ${timeout}ms`), { timedOut: true })), timeout);
       timer.unref();
     }
     // Run before the internal-job listener exits and writes the failed job record.
     process.prependListener('SIGINT', onSigint);
     process.prependListener('SIGTERM', onSigterm);
+    process.prependListener('SIGHUP', onSighup);
   });
 }
 
@@ -980,44 +999,81 @@ export function captureDiff({ dir, startSha, execFn = defaultExecFn }) {
  * @param {(path: string) => boolean} [opts.existsFn]
  * @returns {{ran: boolean, mode: string, steps: {cmd: string, pass: boolean, output: string}[], pass: boolean, unavailable?: string}}
  */
-export function runGate({ dir, mode, execFn = defaultExecFn, asyncExecFn, env = process.env, existsFn = existsSync }) {
+export function runGate({ dir, mode, execFn = defaultExecFn, asyncExecFn, env = process.env, existsFn = existsSync,
+  readFileFn = readFileSync, timeoutMs = DEFAULT_TIMEOUT_MS, logFile, round = 1, nowFn = Date.now }) {
   if (mode === 'none' || !mode) return { ran: false, mode: 'none', steps: [], pass: true };
   if (!['full', 'related', 'standards'].includes(mode)) throw new Error('invalid build gate');
+  const unavailable = (cmd, output) => ({ ran: false, mode, unavailable: 'gate-unavailable', pass: false,
+    steps: [{ cmd, pass: false, output }] });
   if (mode !== 'standards' && !existsFn(join(dir, 'scripts', 'verify-lane.mjs'))) {
-    return { ran: false, mode, unavailable: 'gate-unavailable', pass: false, steps: [{ cmd: 'node scripts/verify-lane.mjs', pass: false,
-      output: `gate unavailable: ${mode} needs scripts/verify-lane.mjs, which this checkout does not have; pass --gate=standards or --gate=none for it` }] };
+    return unavailable('node scripts/verify-lane.mjs',
+      `gate unavailable: ${mode} needs scripts/verify-lane.mjs, which this checkout does not have; pass --gate=standards or --gate=none for it`);
   }
-  const plan = mode === 'full'
-    ? [['node', ['scripts/verify-lane.mjs', 'run', '--gate=npm run test:unit && npm run check:standards']]]
-    : mode === 'related' ? [['node', ['scripts/verify-lane.mjs', 'run']]]
-      : [['npm', ['run', 'check:standards']]];
-  // Route the heavy standards gate through the target dir's own admission wrapper (so heavyAdmission.remote can
-  // offload it to Forge). Skipped when the wrapper is absent or we already hold admission (no double-wrapping);
-  // the wrapper passes the gate's exit code through unchanged.
+  let [bin, args] = mode === 'full'
+    ? ['node', ['scripts/verify-lane.mjs', 'run', '--gate=npm run test:unit && npm run check:standards']]
+    : mode === 'related' ? ['node', ['scripts/verify-lane.mjs', 'run']]
+      : ['npm', ['run', 'check:standards']];
   const admissionCli = join('scripts', 'readiness', 'heavy-admission.mjs');
-  if (mode === 'standards' && !env.WE_HEAVY_ADMISSION_HELD && existsFn(join(dir, admissionCli))) {
-    plan[0] = ['node', [admissionCli, 'run', '--', ...plan[0].flat()]];
+  if (mode === 'standards' && env.WE_HEAVY_ADMISSION_HELD !== '1' && existsFn(join(dir, admissionCli))) {
+    let source;
+    try { source = String(readFileFn(join(dir, admissionCli), 'utf8')); }
+    catch (error) {
+      return unavailable(`node ${admissionCli}`, `gate unavailable: cannot read heavy-admission at ${dir} (${error.code ?? error.message}); the gate did not run`);
+    }
+    if (!source.includes('flags.local === true') || !source.includes("flags['wait-ms']")) {
+      return unavailable(`node ${admissionCli}`, `gate unavailable: heavy-admission at ${dir} predates run --local/--wait-ms (needs 9b67ed431f or later)`);
+    }
+    [bin, args] = ['node', [admissionCli, 'run', '--local', `--wait-ms=${GATE_ADMISSION_WAIT_MS}`, '--', bin, ...args]];
   }
-  const gateEnv = mode === 'related' ? { ...env, WE_BUILD_FINAL_GATE: 'related' } : env;
-  const [bin, args] = plan[0];
-  const result = (pass, output) => ({ ran: true, mode, pass,
-    steps: [{ cmd: `${bin} ${args.join(' ')}`, pass, output }] });
-  const failed = e => {
-    const r = result(false, `${e.stdout ?? ''}${e.stderr ?? e.message ?? ''}`);
-    // Exit 124 from the admission wrapper = remote termination unconfirmed: never a pass, named distinctly.
-    if (e.status === 124 || e.code === 124) r.unavailable = 'gate-unconfirmed';
-    return r;
+  // Even a held slot must not let the inner standards wrapper dispatch remotely.
+  const gateEnv = mode === 'standards' ? { ...env }
+    : mode === 'related' ? { ...env, WE_BUILD_FINAL_GATE: 'related' } : env;
+  if (mode === 'standards') delete gateEnv.WE_FORGE_GATE_DISPATCH;
+  const cmd = `${bin} ${args.join(' ')}`;
+  const started = nowFn();
+  const finish = (value, error) => {
+    const streams = typeof value === 'string' || Buffer.isBuffer(value)
+      ? { stdout: value, stderr: '', status: 0, signal: null } : value ?? {};
+    const stdout = String(streams.stdout ?? '');
+    const stderr = String(streams.stderr ?? (error && !streams.diagnostic ? error.message : '') ?? '');
+    // execFileSync returns text/Buffer; promisified execFile fulfills with only the two streams.
+    // Infer success only for that complete fulfilled shape, preserving explicit unknown/failure status.
+    const outputOnly = !error && streams.status === undefined && streams.code === undefined
+      && [streams.stdout, streams.stderr].every(stream => typeof stream === 'string' || Buffer.isBuffer(stream));
+    const status = streams.status ?? (typeof streams.code === 'number' ? streams.code : outputOnly ? 0 : null);
+    const signal = streams.signal ?? null;
+    const timedOut = error && (asyncExecFn ? error.timedOut === true : error.code === 'ETIMEDOUT');
+    const name = timedOut ? 'gate-timeout' : status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : null;
+    const pass = !error && status === 0 && !signal && streams.timedOut !== true;
+    const ms = nowFn() - started;
+    const result = { ran: true, mode, pass, steps: [{ cmd, pass, output: stdout + stderr }], ...(name ? { unavailable: name } : {}) };
+    if (logFile) {
+      // Bound streams independently in bytes; keep the header and any diagnostic intact.
+      const tail = stream => {
+        const bytes = Buffer.from(stream);
+        const limit = 524288;
+        return bytes.length > limit
+          ? Buffer.concat([Buffer.from(`[truncated ${bytes.length - limit} bytes]\n`), bytes.subarray(-limit)]) : bytes;
+      };
+      const record = Buffer.concat([
+        Buffer.from(`# gate round ${round} ${new Date(nowFn()).toISOString()} cmd=${cmd} exit=${status} signal=${signal} ms=${ms} unavailable=${name ?? 'none'} pass=${pass}\n`),
+        tail(stdout), Buffer.from('\n--- stderr ---\n'), tail(stderr),
+        Buffer.from(streams.diagnostic ? `\n--- diagnostic ---\n${streams.diagnostic}\n` : '\n'),
+      ]);
+      try {
+        mkdirSync(dirname(logFile), { recursive: true });
+        if (round === 1) writeFileSync(logFile, record); else appendFileSync(logFile, record);
+        result.logFile = logFile;
+      } catch (writeError) { result.logError = writeError.message; }
+    }
+    return result;
   };
   if (asyncExecFn) {
-    return Promise.resolve().then(() => asyncExecFn(bin, args, { cwd: dir, env: gateEnv }))
-      .then(output => result(true, output), failed);
+    return Promise.resolve().then(() => asyncExecFn(bin, args, { cwd: dir, env: gateEnv, timeout: timeoutMs, bothStreams: true }))
+      .then(output => finish(output), error => finish(error, error));
   }
-  try {
-    // Same wall the async gate gets: a descendant holding the pipes must not block the sync gate forever.
-    return result(true, execFn(bin, args, { cwd: dir, env: gateEnv, timeout: DEFAULT_TIMEOUT_MS }));
-  } catch (e) {
-    return failed(e);
-  }
+  try { return finish(execFn(bin, args, { cwd: dir, env: gateEnv, timeout: timeoutMs })); }
+  catch (error) { return finish(error, error); }
 }
 
 // ── impure: the real codex exec spawn, streaming JSONL to a log file + (optionally) stdout ─────────
@@ -1455,25 +1511,33 @@ async function runCodexDirectTask({
   let lastMessage = null;
   try { lastMessage = readFileSync(run.outputLastMessageFile, 'utf8'); } catch { lastMessage = null; }
 
-  const executeGate = () => runGate({ dir: targetDir, mode: gate, execFn, asyncExecFn: gateExecFn, env, existsFn });
+  let gateRound = 0;
+  const executeGate = () => runGate({ dir: targetDir, mode: gate, execFn, asyncExecFn: gateExecFn, env, existsFn,
+    logFile: join(gitDir, 'codex-direct-task-gate.log'), round: ++gateRound });
   let gateResult = review ? runGate({ mode: 'none' }) : await executeGate();
-  const selfReview = !review && run.code === 0 && !run.timedOut && gateResult.pass ? await runBuildSelfReview({
-    policy, dir: targetDir, env, ...(selfReviewFn ? { review: selfReviewFn } : {}),
-    readDiff: () => boundedSelfReviewDiff(() => captureDiff({ dir: targetDir, startSha, execFn }).diff),
-    fix: async prompt => {
-      if (!summary.threadId) throw new Error('self-review requires the original builder session');
-      await preflight();
-      const fixed = await withCodexUsage({ model, effort, taskKind: 'fix', caller, repo, pr, card, cwd: targetDir },
-        () => runCodexDirectExec({ dir: targetDir, task: prompt, route, model, effort,
-          timeoutMs, logFile: resolvedLogFile, stream, spawnFn, gitDir, writableRoots, tempRoot, env,
-          policy: briefPolicy, resumeThreadId: summary.threadId }), { env });
-      if (fixed.code !== 0 || fixed.timedOut) throw new Error('self-review builder failed');
-      events.push(...parseJsonlEvents(fixed.stdout));
-      summary = summarizeEvents(events);
-      try { lastMessage = readFileSync(fixed.outputLastMessageFile, 'utf8'); } catch { lastMessage = null; }
-    },
-    gate: async () => { gateResult = await executeGate(); return gateResult.pass; },
-  }) : { skipped: true, rounds: 0, notes: [] };
+  let selfReview;
+  try {
+    selfReview = !review && run.code === 0 && !run.timedOut && gateResult.pass ? await runBuildSelfReview({
+      policy, dir: targetDir, env, ...(selfReviewFn ? { review: selfReviewFn } : {}),
+      readDiff: () => boundedSelfReviewDiff(() => captureDiff({ dir: targetDir, startSha, execFn }).diff),
+      fix: async prompt => {
+        if (!summary.threadId) throw new Error('self-review requires the original builder session');
+        await preflight();
+        const fixed = await withCodexUsage({ model, effort, taskKind: 'fix', caller, repo, pr, card, cwd: targetDir },
+          () => runCodexDirectExec({ dir: targetDir, task: prompt, route, model, effort,
+            timeoutMs, logFile: resolvedLogFile, stream, spawnFn, gitDir, writableRoots, tempRoot, env,
+            policy: briefPolicy, resumeThreadId: summary.threadId }), { env });
+        if (fixed.code !== 0 || fixed.timedOut) throw new Error('self-review builder failed');
+        events.push(...parseJsonlEvents(fixed.stdout));
+        summary = summarizeEvents(events);
+        try { lastMessage = readFileSync(fixed.outputLastMessageFile, 'utf8'); } catch { lastMessage = null; }
+      },
+      gate: async () => { gateResult = await executeGate(); return gateResult.pass; },
+    }) : { skipped: true, rounds: 0, notes: [] };
+  } catch (error) {
+    if (error.message !== 'self-review repair gate is red' || gateResult.pass) throw error;
+    selfReview = { rounds: gateRound - 1, notes: [], repairGateRed: true };
+  }
   const diff = captureDiff({ dir: targetDir, startSha, execFn });
 
   // #x8wbivt Fork 4: surface the quota signal for any run that actually persisted a rollout (an `--ephemeral`
@@ -1843,7 +1907,7 @@ function transcriptCheckFailed(check) {
 
 /** Process exit status for a completed run; see the file header's "Exit status". */
 export function cliExitCode(report, { json = false } = {}) {
-  if (transcriptCheckFailed(report.transcriptCheck)) return 1;
+  if (transcriptCheckFailed(report.transcriptCheck) || report.selfReview?.repairGateRed) return 1;
   if (json) return 0;
   return report.exitCode !== 0 || report.timedOut || !report.gate.pass ? 1 : 0;
 }
@@ -1851,7 +1915,7 @@ export function cliExitCode(report, { json = false } = {}) {
 /** Internal job records preserve a nonzero task code independently of the foreground contract. */
 function jobExitCode(report) {
   if (report.exitCode !== 0) return report.exitCode || 1;
-  if (transcriptCheckFailed(report.transcriptCheck)) return 1;
+  if (transcriptCheckFailed(report.transcriptCheck) || report.selfReview?.repairGateRed) return 1;
   return report.timedOut || !report.gate.pass ? 1 : 0;
 }
 
@@ -1981,7 +2045,7 @@ async function main() {
       cloneExecFn: flags.job ? detachedGateExecFn : undefined,
       cloneTimeoutMs: DEFAULT_CLONE_TIMEOUT_MS,
       installTimeoutMs: DEFAULT_INSTALL_TIMEOUT_MS,
-      gateExecFn: flags.job ? detachedGateExecFn : undefined,
+      gateExecFn: detachedGateExecFn,
       wireOriginToRemote: Boolean(flags['wire-origin-to-remote']),
       clearRolloutAfterRun: Boolean(flags['clear-rollout-after-run']),
       review: Boolean(flags.review),
@@ -2026,9 +2090,17 @@ async function main() {
       for (const c of report.diff.commits) console.log(`    ${c}`);
     }
     console.log(report.diff.hasChanges ? `\n${report.diff.diffStat}` : '\n  (no changes)');
+    if (report.selfReview.repairGateRed) console.log('  self-review repair gate is red');
     if (report.gate.ran || report.gate.unavailable) {
       console.log(`\n  gate (${report.gate.mode}): ${report.gate.unavailable ?? (report.gate.pass ? 'PASS' : 'FAIL')}`);
-      for (const s of report.gate.steps) console.log(`    ${s.pass ? '✓' : '✗'} ${s.cmd}${report.gate.unavailable ? ` — ${s.output}` : ''}`);
+      for (const s of report.gate.steps) {
+        console.log(`    ${s.pass ? '✓' : '✗'} ${s.cmd}${report.gate.unavailable === 'gate-unavailable' ? ` — ${s.output}` : ''}`);
+        if (!s.pass && report.gate.unavailable !== 'gate-unavailable') {
+          console.log(s.output.trimEnd().split('\n').slice(-40).map(line => `    ${line}`).join('\n'));
+        }
+      }
+      if (report.gate.logFile) console.log(`    gate log: ${report.gate.logFile}`);
+      if (report.gate.logError) console.log(`    gate log not written: ${report.gate.logError}`);
     }
     if (report.selfReview.notes.length) console.log(renderSelfReviewNotes(report.selfReview));
     console.log(removed
