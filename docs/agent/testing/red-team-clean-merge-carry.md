@@ -1,0 +1,19 @@
+## Red-team carry across a clean main merge
+
+A red-team no-break result on head P may be carried to head H on clean-main-merge proof only by the review daemon's red-team planner. That proof holds only when H is a two-parent merge whose first parent is P, whose second parent is on main, and whose remerge-diff is empty. The carry happens only when every check in this file passes on freshly read evidence. Anything unreadable holds the PR.
+
+This contract governs only rows tagged `nominatedBy: 'clean-merge'`, including retries of their owed checks. Untagged patch-id carries, policy-clear re-stamps and card-only moves retain their existing paths.
+
+Git reads use the daemon checkout and `mainRef`, a 10 second timeout and a 1 MiB proof output limit. H, both parents and main must be locally readable; no fetch may establish proof. A nonempty remerge-diff, unsupported flag, timeout, oversized output or missing object refuses carry. Contribution patch IDs use the same checkout, ref and timeout.
+
+P's newest trusted result must have zero findings, remain publishable when re-keyed to H, be newest on the PR and have no gate outcomes. Neither head may have a holding or unreadable seal. H must have no result, queued/in-flight/recorded pass or stored status. Readable formal reviews, acceptance, labels and comments must permit publication. A live or uncertain fix claim holds.
+
+`reviewRedTeamOnSkip.cleanMergeCarry` defaults true, resolves through the shared policy cascade and accepts `WE_REVIEW_RED_TEAM_CLEAN_MERGE_CARRY=0|1`. Each tick logs its effective value and source.
+
+Feed reason `m` requires acceptance, no holds or blocked label and a fresh claim read. It nominates either a proven clean merge with a parent result, or an owed check whose newest result is a carried envelope from that clean merge's first parent. Missing or throwing readers disable nomination. The queue persists the tag, adds it to existing same-head entries and restores it on complete and incomplete inventory passes after restart. Unknown persisted tag values corrupt the queue; head changes remove the tag. Tagged rows can only carry, retry their carried check or explicitly skip; they never dispatch any review or seat, including unfinished-review and dead-owner recovery paths.
+
+Execution re-reads head, labels, comments, reviews, claims, proof and seals at the write boundary under a carry lock. The claim read is the final IO after Git and seal reads before both marking owed and posting the comment; a claim appearing during a proof still refuses the write. Optional queued/completion flags may be absent or false; malformed flags hold. It marks the check owed before posting the existing verdict-carry envelope, then publishes through the shared durable publisher. A failed mark posts nothing; a failed post publishes nothing; a failed check leaves the owe for retry. Carried sources use the shared result record's inner advisory, producing exactly one envelope even across successive clean merges.
+
+Tagged retries re-plan from fresh evidence before stamping the cooldown, require a null claim, readable unheld formal reviews and a publishable acceptance, and check seals on H and the envelope's source. Failed guards skip without publishing, settling or clearing the owed marker; they still stamp the cooldown. Unknown evidence requires operator inspection or a later complete tick, never fallback dispatch.
+
+Regression coverage lives in `clean-main-merge.test.mjs`, `red-team-feed.test.mjs`, `red-team-dispatch-queue.test.mjs`, `review-red-team-on-skip.test.mjs` and `review-daemon-red-team-on-skip.test.mjs`. Tests inject IO and clocks, use temporary stores and local Git objects, and also run from a temporary cwd. Run settings registry generation, standards and the full soak before prototype loading. Live proof remains pending until daemon reason `m`, carry, successful head check and removal of the drain's red-team-pending refusal are observed within three ticks.

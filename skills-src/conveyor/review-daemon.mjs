@@ -104,6 +104,9 @@ import { sampleHost } from '../../scripts/lib/host-sample.mjs';
 import { DEFAULT_MAX_REVIEW_DISPATCH_PER_TICK, loadHostOverloadSettings } from '../../scripts/lib/host-overload-settings.mjs';
 import { runRedTeamOnSkip } from '../../scripts/lib/review-red-team-on-skip.mjs';
 import { createRedTeamFeed } from '../../scripts/lib/red-team-feed.mjs';
+import { proveCleanMainMerge, cleanMergePatchId } from '../../scripts/lib/clean-main-merge.mjs';
+import { readCarriedCheckUnpublished } from '../../scripts/lib/drain-red-team-evidence.mjs';
+import { readLiveDrainClaim } from '../../scripts/conveyor/fix-procedure.mjs';
 import { createRedTeamDispatchQueue, loadRedTeamQueueFloor, raiseReviewStartsPerTick, runWithRedTeamQueue, readLiveRedTeamPr } from '../../scripts/lib/red-team-dispatch-queue.mjs';
 import { syncResultOnHeadLabels } from '../../scripts/lib/red-team-result-label-sync.mjs';
 import { runGateCatchUp } from '../../scripts/lib/red-team-gate-catchup.mjs';
@@ -1543,6 +1546,7 @@ export function runAutoAuditShadow({ repo, rawPrs, mode, check, seen = autoAudit
 }
 let lastRedTeamQueueFloorLine;
 export function cliReviewTickOpts({ log = console, factCache = null, listCommands, readLivePr = readLiveRedTeamPr, leaseHeld = () => true,
+  exec = execFileSync, cwd = SESSION_REAPER_REPO_ROOT, mainRef = 'origin/main', readFixClaim = key => readLiveDrainClaim(key),
   dispatchWithLease = (dispatch, args) => dispatch({ ...args, leaseHeld }) } = {}) {
   const factsProvider = withFactsLabels(createGhProvider());
   const livePrs = new Map();
@@ -1641,7 +1645,12 @@ export function cliReviewTickOpts({ log = console, factCache = null, listCommand
       try {
         runAutoAuditShadow({ repo: o.repo, rawPrs, log });
       } catch { /* Audit observation must never block the capacity queue. */ }
-      const options = { ...o, rawPrs,
+      const proofCwd = o.cwd ?? cwd, proofExec = o.exec ?? exec, proofMain = o.mainRef ?? mainRef;
+      const options = { ...o, rawPrs, exec: proofExec, cwd: proofCwd, mainRef: proofMain,
+        cleanMergeSource: o.cleanMergeSource ?? (key => proveCleanMainMerge({ ...key, exec: proofExec, cwd: proofCwd, mainRef: proofMain })),
+        cleanMergePatchId: o.cleanMergePatchId ?? (key => cleanMergePatchId({ ...key, exec: proofExec, cwd: proofCwd, mainRef: proofMain })),
+        carriedCheckOwed: o.carriedCheckOwed ?? (key => readCarriedCheckUnpublished(key)),
+        readFixClaim: o.readFixClaim ?? readFixClaim,
         dispatch: d => {
           if (!leaseHeld()) throw Error('dispatch lease lost');
           const refusal = assertCapability(o.repo, 'review', { resolveProfile: o.resolveProfile });

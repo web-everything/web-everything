@@ -199,6 +199,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
         || !Number.isSafeInteger(entry.pr) || entry.pr < 1 || !isRealHead(entry.head)
         || entry.key !== `${entry.repo}#${entry.pr}` || keys.has(entry.key)
         || (entry.blocked !== undefined && !NON_RUNNABLE_REASONS.has(entry.blocked))
+        || (entry.nominatedBy !== undefined && entry.nominatedBy !== 'clean-merge')
         || (entry.lastProbeTurn !== undefined && (!Number.isSafeInteger(entry.lastProbeTurn) || entry.lastProbeTurn < 0))
         || !Number.isFinite(entry.enqueuedAt) || !Number.isInteger(entry.attempts) || entry.attempts < 0) return false;
       keys.add(entry.key);
@@ -257,7 +258,8 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
         try {
           const pr = read({ repo, pr: entry.pr });
           return pr?.state === 'OPEN' && pr.headRefOid === entry.head && pr.isDraft === false
-            && Array.isArray(pr.comments) ? [{ ...pr, number: entry.pr }] : [];
+            && Array.isArray(pr.comments) ? [{ ...pr, number: entry.pr,
+              ...(entry.nominatedBy === 'clean-merge' ? { nominatedBy: 'clean-merge' } : {}) }] : [];
         } catch { return []; }
       });
     },
@@ -287,6 +289,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
         if (persisted.has(entry) && pr.headRefOid !== entry.head) {
           // Re-key in place, preserving FIFO position; stale planner rows are deferred until they match.
           entry.head = pr.headRefOid; entry.attempts = 0;
+          delete entry.nominatedBy;
           delete entry.blocked; delete entry.blockedReason; delete entry.lastProbeTurn;
           changed(`re-key ${entry.key}: live head changed; position preserved`);
         }
@@ -333,9 +336,16 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
       }
       for (const candidate of candidates) {
         const pr = Number(candidate.pr), key = `${repo}#${pr}`;
-        if (!Number.isSafeInteger(pr) || pr < 1 || !isRealHead(candidate.head)
-          || entries.some(entry => entry.key === key)) continue;
-        entries.push({ key, repo, pr, head: candidate.head, enqueuedAt: now(), attempts: 0 });
+        if (!Number.isSafeInteger(pr) || pr < 1 || !isRealHead(candidate.head)) continue;
+        const existing = entries.find(entry => entry.key === key);
+        if (existing) {
+          if (existing.head === candidate.head && candidate.nominatedBy === 'clean-merge' && existing.nominatedBy !== 'clean-merge') {
+            existing.nominatedBy = 'clean-merge'; changed(`tag ${key}: clean-merge nomination`);
+          }
+          continue;
+        }
+        entries.push({ key, repo, pr, head: candidate.head, enqueuedAt: now(), attempts: 0,
+          ...(candidate.nominatedBy === 'clean-merge' ? { nominatedBy: 'clean-merge' } : {}) });
         changed(`enqueue ${key}`);
       }
     },
@@ -490,11 +500,17 @@ const readableCapacity = capacity => !!capacity && typeof capacity.lanes === 'nu
 export function runWithRedTeamQueue({ queue, repo, plan, rawPrs, capacity: rawCapacity, run, log = () => {},
   floor, readCpuIdlePct, readLivePr, inventoryComplete = true, readSkipCardOnly = () => readRedTeamProbes().value.skipCardOnly, readNetFiles = args => isUnderTest() ? { ok: false } : readBacklogOnlyNetFiles(args), ...rest }) {
   const transaction = transactions.get(queue)?.();
+  const restoreTag = row => {
+    if (row.kind !== 'already-reviewed-head') return row;
+    const head = row.headSha ?? rawPrs?.find(pr => Number(pr.number) === Number(row.prNumber))?.headRefOid;
+    return queue.entries().some(entry => entry.repo === repo && entry.pr === Number(row.prNumber)
+      && entry.head === head && entry.nominatedBy === 'clean-merge') ? { ...row, nominatedBy: 'clean-merge' } : row;
+  };
   try {
     if (!inventoryComplete) {
       const confirmed = queue.confirmedBlocked({ repo, readLivePr });
       const refusals = (plan?.refusals ?? []).filter(row => row.kind === 'already-reviewed-head'
-        && confirmed.some(pr => pr.number === Number(row.prNumber) && pr.headRefOid === row.headSha));
+        && confirmed.some(pr => pr.number === Number(row.prNumber) && pr.headRefOid === row.headSha)).map(restoreTag);
       const probeKeys = new Set(refusals.map(row => `${repo}#${Number(row.prNumber)}`));
       const capacity = normalizeCapacity(rawCapacity);
       const admitted = queue.admit(repo, 0, { probeKeys, allowProbes: readableCapacity(capacity), maxProbes: floor?.maxProbesPerTick });
@@ -530,8 +546,9 @@ export function runWithRedTeamQueue({ queue, repo, plan, rawPrs, capacity: rawCa
           }
         } catch { /* Unreadable evidence retains normal queue admission. */ }
       }
-      if (cardOnly) cardOnlyCandidates.push({ pr: number, head });
-      else candidates.push({ pr: number, head });
+      const candidate = { pr: number, head, ...(restoreTag(row).nominatedBy === 'clean-merge' ? { nominatedBy: 'clean-merge' } : {}) };
+      if (cardOnly && candidate.nominatedBy !== 'clean-merge') cardOnlyCandidates.push(candidate);
+      else candidates.push(candidate);
     }
     const capacity = normalizeCapacity(rawCapacity);
     // Unreadable capacity admits nothing (fail closed), so a card-only PR queues like any other then.
@@ -579,7 +596,7 @@ export function runWithRedTeamQueue({ queue, repo, plan, rawPrs, capacity: rawCa
       }
     }
     // Bypassed card-only rows go last so queued code PRs claim the runner's capacity first.
-    const kept = (plan?.refusals ?? []).filter(row => !held.has(Number(row.prNumber)));
+    const kept = (plan?.refusals ?? []).filter(row => !held.has(Number(row.prNumber))).map(restoreTag);
     const refusals = [...kept.filter(row => !bypassed.has(Number(row.prNumber))), ...kept.filter(row => bypassed.has(Number(row.prNumber)))];
     // Replace admitted candidate slots in FIFO order while preserving unrelated rows and metadata.
     const queuedRows = admitted.flatMap(entry => refusals.filter(row =>

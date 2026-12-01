@@ -136,6 +136,46 @@ function inputs(prs, extra = {}) {
   };
 }
 
+describe('clean-merge queue provenance', () => {
+  it('sync stores a new tag, adds it to an existing same-head entry, keeps it sticky and drops it on head change', () => {
+    const f = fixture(), q = f.queue, tag = { pr: 7, head: head(7), nominatedBy: 'clean-merge' };
+    q.sync(repo, [tag]); expect(q.entries()[0].nominatedBy).toBe('clean-merge');
+    q.sync(repo, [{ pr: 7, head: head(7) }]); expect(q.entries()[0].nominatedBy).toBe('clean-merge');
+    q.sync(repo, [{ pr: 7, head: head(8) }]); expect(q.entries()[0]).not.toHaveProperty('nominatedBy');
+    q.sync(repo, [{ pr: 7, head: head(8), nominatedBy: 'clean-merge' }]);
+    expect(f.open().entries()[0].nominatedBy).toBe('clean-merge');
+    q.reconcile({ readLivePr: () => ({ state: 'OPEN', headRefOid: head(9), comments: [] }) });
+    expect(q.entries()[0]).not.toHaveProperty('nominatedBy');
+  });
+  it.each([undefined, 'clean-merge', 'unknown', null])('load validates nominatedBy=%s and preserves corrupt input', nominatedBy => {
+    const f = fixture(); f.queue.sync(repo, [{ pr: 7, head: head(7) }]);
+    const data = JSON.parse(f.files.get(f.file)); if (nominatedBy !== undefined) data[0].nominatedBy = nominatedBy;
+    f.files.set(f.file, JSON.stringify(data));
+    const valid = nominatedBy === undefined || nominatedBy === 'clean-merge';
+    expect(f.open().entries()).toHaveLength(valid ? 1 : 0);
+    if (!valid) expect([...f.files.keys()].some(path => path.includes('.corrupt-'))).toBe(true);
+  });
+  it.each([true, false])('confirmedBlocked and runWithRedTeamQueue restore same-head tags with inventoryComplete=%s', inventoryComplete => {
+    const raw = { number: 7, state: 'OPEN', isDraft: false, headRefOid: head(7), comments: [], labels: [] };
+    const f = fixture({ readLivePr: () => raw });
+    f.queue.sync(repo, [{ pr: 7, head: head(7), nominatedBy: 'clean-merge' }]);
+    f.queue.admit(repo, 1);
+    f.queue.settle(repo, { rows: [{ prNumber: 7, action: 'skip', why: 'proof refused' }] });
+    const q = f.open(); expect(q.confirmedBlocked({ repo })[0].nominatedBy).toBe('clean-merge');
+    const run = vi.fn(() => ({ rows: [] }));
+    runWithRedTeamQueue({ ...inputs([7]), rawPrs: [raw], queue: q, run, inventoryComplete,
+      readLivePr: () => raw, readNetFiles: () => ({ ok: false }), readSkipCardOnly: () => false,
+      floor: { minConcurrent: 0, maxProbesPerTick: 1 } });
+    expect(run.mock.calls[0][0].plan.refusals[0].nominatedBy).toBe('clean-merge');
+  });
+  it('untagged entries and refusals stay untagged', () => {
+    const f = fixture(), run = vi.fn(() => ({ rows: [{ prNumber: 7, action: 'skip', why: 'fixture retains entry' }] }));
+    runWithRedTeamQueue({ ...inputs([7]), queue: f.queue, run, readNetFiles: () => ({ ok: false }), readSkipCardOnly: () => false });
+    expect(f.queue.entries()[0]).not.toHaveProperty('nominatedBy');
+    expect(run.mock.calls[0][0].plan.refusals[0]).not.toHaveProperty('nominatedBy');
+  });
+});
+
 function started(options) {
   const prs = options.plan.refusals.filter(row => row.kind === 'already-reviewed-head');
   return {

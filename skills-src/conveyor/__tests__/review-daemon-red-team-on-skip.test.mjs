@@ -9,7 +9,7 @@ vi.mock('../../../scripts/lib/operator-override-reader.mjs', async importOrigina
   const actual = await importOriginal();
   return { ...actual, readOperatorOverrides: options => actual.readOperatorOverrides({ ...options, file: options?.file ?? operatorFixture.file }) };
 });
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runRedTeamOnSkip } from '../../../scripts/lib/review-red-team-on-skip.mjs';
@@ -23,6 +23,147 @@ import * as hostSample from '../../../scripts/lib/host-sample.mjs';
 import * as operatorOverrideReader from '../../../scripts/lib/operator-override-reader.mjs';
 import { planReconcile } from '../../../scripts/conveyor/reconcile-core.mjs';
 import { buildReviewedShaMarker } from '../../../scripts/lib/review-escalation.mjs';
+import { createRedTeamFeed } from '../../../scripts/lib/red-team-feed.mjs';
+import { createRedTeamDispatchQueue, runWithRedTeamQueue } from '../../../scripts/lib/red-team-dispatch-queue.mjs';
+import { redTeamMarker } from '../../../scripts/lib/red-team-gate.mjs';
+import { renderRedTeamComment } from '../../../scripts/operations/review-extra-seats.mjs';
+
+function cleanCarryHarness() {
+  const root = mkdtempSync(join(tmpdir(), 'daemon-clean-carry-')), file = join(root, 'queue.json'), owed = join(root, 'owed');
+  const repo = 'fixture/project', pr = 987, P = 'b'.repeat(40), H = 'a'.repeat(40);
+  const trusted = body => ({ body, author: { login: 'web-everything' }, createdAt: '2026-11-30T12:00:00Z' });
+  const raw = { number: pr, headRefOid: H, state: 'OPEN', isDraft: false, labels: ['review:accepted'], reviews: [],
+    comments: [trusted(`✅ review — accepted\n<!-- reviewed-sha: ${P} -->`),
+      trusted(renderRedTeamComment({ pr, rev: P, provider: 'fixture', model: 'fixture', findings: [], foldedVerdict: 'accept', findingClasses: {} }))] };
+  let time = 2_000_000, stage = null, checkOk = false, onLock = () => {};
+  const env = { WE_PLATFORM_PREFERENCES_FILE: join(root, 'policy.json'), WE_SHARED_RUNS_DIR: join(root, 'runs') };
+  const readers = { cleanMergeSource: vi.fn(() => ({ ok: true, fromSha: P, mainParent: 'c'.repeat(40) })),
+    carriedCheckOwed: () => existsSync(owed), readFixClaim: vi.fn(() => null) };
+  const dispatch = vi.fn(), post = vi.fn(({ body }) => { raw.comments.push(trusted(body)); if (stage === 'post') throw Error('crash after post'); });
+  const publish = vi.fn(() => { if (!checkOk) return { ok: false, reason: 'fixture failed check' }; rmSync(owed, { force: true }); return { ok: true }; });
+  const log = vi.fn();
+  const ports = { repo, cwd: root, env, setting: { enabled: true, cleanMergeCarry: true, retryCooldownMin: 30 },
+    now: () => time, readEvidence: () => ({ ok: true, inFlight: false, queued: false, recorded: false, seatRecorded: false }),
+    readStatus: () => null, sealReader: () => null, readSeal: args => ports.sealReader(args), readCarry: () => null, readWitness: () => ({ rawWriter: { parsed: null } }),
+    readReviewRuns: () => [], headNeverReviewed: () => false, readCarriedCheck: () => existsSync(owed),
+    cleanMergeSource: args => readers.cleanMergeSource(args), cleanMergePatchId: () => 'd'.repeat(40),
+    readFixClaim: args => readers.readFixClaim(args), provider: { readPrState: () => raw },
+    readComments: () => raw.comments, readCompleteReviews: () => raw.reviews, readHeadFiles: () => ({ ok: false }),
+    dispatch, log, escalate: vi.fn(), syncLabels: vi.fn(),
+    withCarryLock: (_key, fn) => { onLock(); return fn(); },
+    markCarriedCheck: () => { writeFileSync(owed, 'owed fixture attempt\n'); if (stage === 'mark') throw Error('crash after mark'); },
+    postCarriedComment: post, publishCarriedCheck: publish };
+  const open = () => createRedTeamDispatchQueue({ file, now: () => time, env, reprobeDir: null, readLivePr: () => raw,
+    readStatus: ports.readStatus, readCarry: ports.readCarry, readCarriedCheck: ports.readCarriedCheck,
+    readCheckFact: () => checkOk && !existsSync(owed) ? { ok: true } : { ok: false, reason: 'no red-team check run on head' } });
+  let queue = open(), history = new Map();
+  const feed = () => createRedTeamFeed({ now: () => time, log, ...readers });
+  let feeder = feed();
+  return { raw, root, ports, readers, dispatch, post, publish, log, P, H, repo, pr,
+    setStage: value => { stage = value; }, setCheckOk: () => { checkOk = true; },
+    beforeAction: fn => { onLock = fn; }, marker: () => readFileSync(owed, 'utf8'), entries: () => queue.entries(),
+    restart: () => { queue = open(); history = new Map(); feeder = feed(); }, advance: () => { time += 31 * 60_000; },
+    tick: ({ inventoryComplete = true, tagged = false } = {}) => {
+      const plan = feeder({ repo, rawPrs: [raw], inventoryComplete, plan: { refusals: tagged || !inventoryComplete
+        ? [{ kind: 'already-reviewed-head', prNumber: pr, headSha: H, ...(tagged ? { nominatedBy: 'clean-merge' } : {}) }] : [] } });
+      return runWithRedTeamQueue({ ...ports, queue, plan, rawPrs: [raw], lastDispatch: history, inventoryComplete,
+        capacity: { lanes: 1, remainingStarts: 1 }, floor: { minConcurrent: 0, maxProbesPerTick: 1 },
+        readLivePr: () => raw, readSkipCardOnly: () => false, readNetFiles: () => ({ ok: false }), run: runRedTeamOnSkip });
+    }, close: () => rmSync(root, { recursive: true, force: true }) };
+}
+it.each(['mark', 'post', 'publish', 'queue retention'])('clean-merge outbox restart after %s retains H and posts exactly one comment', stage => {
+  const f = cleanCarryHarness();
+  try {
+    f.setStage(stage); expect(f.tick().rows[0].action).toBe('skip');
+    expect(f.entries()[0]).toMatchObject({ head: f.H, nominatedBy: 'clean-merge' });
+    f.restart(); f.setStage(null); f.setCheckOk(); f.advance();
+    const row = f.tick().rows[0]; expect(['carry-merge', 'publish-carried-check']).toContain(row.action);
+    expect(f.raw.comments.filter(c => c.body.includes('review-verdict-carried'))).toHaveLength(1);
+    expect(f.dispatch).not.toHaveBeenCalled();
+    expect(f.log.mock.calls.flat().join('\n')).toContain('reason=m');
+  } finally { f.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+it.each(['claim', 'uncertain claim', 'claim throws', 'formal review', 'reviews unreadable', 'seal H', 'seal P', 'seal throws', 'head', 'hold label'])('tagged retry after restart holds for %s and preserves owed bytes', kind => {
+  const f = cleanCarryHarness();
+  try {
+    f.tick(); const before = f.marker(); f.restart(); f.setCheckOk(); f.publish.mockClear(); f.advance();
+    f.beforeAction(() => {
+      if (kind === 'claim') f.readers.readFixClaim = () => ({ who: 'fixer' });
+      if (kind === 'uncertain claim') f.readers.readFixClaim = () => ({ uncertain: true });
+      if (kind === 'claim throws') f.readers.readFixClaim = () => { throw Error('claim unreadable'); };
+      if (kind === 'formal review') f.raw.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'human' }, submittedAt: '2026-12-01T00:00:00Z' }];
+      if (kind === 'reviews unreadable') f.raw.reviews = null;
+      if (kind.startsWith('seal ')) f.ports.sealReader = ({ head }) => { if (kind === 'seal throws') throw Error('seal unreadable'); return head === (kind === 'seal H' ? f.H : f.P) ? { unreadable: true } : null; };
+      if (kind === 'head') f.raw.headRefOid = 'e'.repeat(40);
+      if (kind === 'hold label') f.raw.labels.push('hold:fix');
+    });
+    expect(f.tick().rows[0].action).toBe('skip'); expect(f.publish).not.toHaveBeenCalled();
+    expect(f.marker()).toBe(before); expect(f.raw.comments.filter(c => c.body.includes('review-verdict-carried'))).toHaveLength(1);
+    expect(f.dispatch).not.toHaveBeenCalled();
+  } finally { f.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+it('tagged retry guard precedes cooldown stamp and a failed guard still throttles retries', () => {
+  const f = cleanCarryHarness();
+  try {
+    f.tick(); f.restart(); f.publish.mockClear(); f.setCheckOk();
+    let locked = 0;
+    f.beforeAction(() => { locked++; f.raw.reviews = null; });
+    expect(f.tick().rows[0].action).toBe('skip'); expect(locked).toBe(1);
+    f.raw.reviews = []; expect(f.tick().rows[0].why).toContain('cooldown'); expect(locked).toBe(1);
+    f.beforeAction(() => {}); f.advance(); expect(f.tick().rows[0].action).toBe('publish-carried-check');
+    expect(f.publish).toHaveBeenCalledOnce();
+  } finally { f.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+it('persisted m planner-skip restores provenance after restart with incomplete inventory and never dispatches a full review', () => {
+  const f = cleanCarryHarness();
+  try {
+    f.ports.setting.cleanMergeCarry = false; expect(f.tick().rows[0].action).toBe('skip');
+    f.restart(); f.readers.cleanMergeSource = () => { throw Error('proof unavailable after restart'); };
+    expect(f.tick({ inventoryComplete: false }).rows[0]).toMatchObject({ action: 'skip', nominatedBy: 'clean-merge' });
+    expect(f.dispatch).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.publish).not.toHaveBeenCalled();
+  } finally { f.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+it('an owed marker under a newer ordinary result does not nominate m and a tagged row never publish-results', () => {
+  const f = cleanCarryHarness();
+  try {
+    f.tick(); f.raw.comments.push({ ...f.raw.comments.at(-1), body: `${redTeamMarker(f.pr, f.H)}\n### Post-accept red team — no break found` });
+    f.restart(); f.publish.mockClear(); expect(f.tick().rows).toEqual([]);
+    expect(f.tick({ tagged: true }).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('newest result') });
+    expect(f.publish).not.toHaveBeenCalled(); expect(f.dispatch).not.toHaveBeenCalled();
+  } finally { f.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+
+it('CLI binds clean-merge proof and patch-id readers to the daemon cwd and mainRef, refusing missing objects', () => {
+  const root = mkdtempSync(join(tmpdir(), 'daemon-carry-readers-'));
+  const H = 'a'.repeat(40), P = 'b'.repeat(40), M = 'c'.repeat(40), calls = [];
+  const exec = vi.fn((file, args, options) => {
+    calls.push([file, args, options]);
+    if (args[0] === 'cat-file') return '';
+    if (args[0] === 'rev-parse') return `${M}\n`;
+    if (args[0] === 'rev-list') return `${H} ${P} ${M}\n`;
+    if (args[0] === 'merge-base') return args.includes('--is-ancestor') ? '' : `${M}\n`;
+    if (args[0] === 'show') return '';
+    if (args[0] === 'diff') return 'fixture patch';
+    if (args[0] === 'patch-id') return `${'d'.repeat(40)} fixture\n`;
+    throw Error(`unported fixture command ${args[0]}`);
+  });
+  try {
+    vi.spyOn(resultLabelSync, 'syncResultOnHeadLabels').mockImplementation(({ rawPrs }) => ({ rawPrs }));
+    vi.spyOn(gateCatchUp, 'runGateCatchUp').mockReturnValue({});
+    const recovery = vi.spyOn(redTeamRecovery, 'runRedTeamOnSkip').mockReturnValue({ rows: [], dispatched: [] });
+    vi.stubEnv('WE_RED_TEAM_DISPATCH_QUEUE', 'off');
+    const production = cliReviewTickOpts({ cwd: root, mainRef: 'fixture/main', exec,
+      readFixClaim: () => null, readLivePr: () => null, log: { error: vi.fn() } });
+    production.redTeamOnSkip({ repo: 'fixture/project', plan: { refusals: [] }, rawPrs: [] });
+    const options = recovery.mock.calls[0][0];
+    expect(options.cleanMergeSource({ head: H })).toMatchObject({ ok: true, fromSha: P });
+    expect(options.cleanMergePatchId({ sha: H })).toBe('d'.repeat(40));
+    expect(calls.every(([, , options]) => options.cwd === root && options.timeout === 10_000)).toBe(true);
+    expect(calls.some(([, args]) => args.includes('origin/main'))).toBe(false);
+    exec.mockImplementation(() => { throw Error('missing object'); });
+    expect(options.cleanMergeSource({ head: H }).ok).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
 
 // cliReviewTickOpts keeps a module-level queue bound to the first file it sees, so every test in this
 // file shares one temp queue file (never the operator's real one) and the directory is removed at the end.

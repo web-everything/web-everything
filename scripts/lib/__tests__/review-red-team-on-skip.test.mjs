@@ -28,6 +28,140 @@ import { tmpdir } from 'node:os';
 import { createRedTeamDispatchQueue, runWithRedTeamQueue } from '../red-team-dispatch-queue.mjs';
 import { A as chainA, C as chainC, D as chainD, accepted as chainAccept, trusted as chainTrusted,
   note as machineNote, recovered as retryRecovered, chain } from './fixtures/accepted-never-started.mjs';
+import { buildVerdictCarriedMarker, parseVerdictCarriedMarker } from '../review-verdict-carried-marker.mjs';
+import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
+
+describe('clean-main-merge red-team carry', () => {
+  const P = 'b'.repeat(40), M = 'c'.repeat(40), patchId = 'd'.repeat(40);
+  function setup(over = {}) {
+    const cwd = mkdtempSync(join(tmpdir(), 'carry-planner-'));
+    const comments = [chainAccept(P), chainTrusted(renderRedTeamComment({ pr, rev: P,
+      provider: 'fixture', model: 'fixture', findings: [], foldedVerdict: 'accept', findingClasses: {} }))];
+    const raw = { number: pr, state: 'OPEN', isDraft: false, headRefOid: head, comments, reviews: [], labels: ['review:accepted'] };
+    let locked = false;
+    const events = [], owed = new Set();
+    const o = runFixture({ cwd, env: { WE_PLATFORM_PREFERENCES_FILE: join(cwd, 'missing-policy') }, rawPrs: [raw],
+      plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head, nominatedBy: 'clean-merge' }] },
+      setting: { enabled: true, cleanMergeCarry: true, retryCooldownMin: 30 },
+      readEvidence: () => ({ ok: true, inFlight: false, queued: false, recorded: false, seatRecorded: false }),
+      readStatus: () => null, readSeal: () => null, readCarry: () => null, readWitness: () => ({ rawWriter: { parsed: null } }),
+      readReviewRuns: () => [], headNeverReviewed: () => false, readCarriedCheck: ({ head }) => owed.has(head),
+      cleanMergeSource: () => ({ ok: true, fromSha: P, mainParent: M }), cleanMergePatchId: () => patchId,
+      readFixClaim: vi.fn(() => null), provider: { readPrState: () => raw }, readComments: () => raw.comments,
+      readCompleteReviews: () => raw.reviews, readHeadFiles: () => ({ ok: false }),
+      withCarryLock: (_key, fn) => { locked = true; try { return fn(); } finally { locked = false; } },
+      markCarriedCheck: vi.fn(({ head }) => { expect(locked).toBe(true); events.push('mark'); owed.add(head); }),
+      postCarriedComment: vi.fn(({ body }) => { expect(locked).toBe(true); events.push('post'); raw.comments.push(chainTrusted(body)); }),
+      publishCarriedCheck: vi.fn(({ headSha }) => { expect(locked).toBe(true); events.push('publish'); owed.delete(headSha); return { ok: true }; }),
+      escalate: vi.fn(), log: vi.fn(), ...over });
+    return { o, raw, events, close: () => rmSync(cwd, { recursive: true, force: true }),
+      decide: () => planRedTeamOnSkip({ ...o, refusals: o.plan.refusals, now: o.now() })[0] };
+  }
+  const use = (fn, over) => { const f = setup(over); try { return fn(f); } finally { f.close(); } };
+  it('carry-merge on a proven clean merge with a no-break parent; marks owed before posting and publishing', () => use(({ o, raw, events, decide }) => {
+    expect(decide()).toMatchObject({ action: 'carry-merge', from: P });
+    expect(runRedTeamOnSkip(o).rows[0].action).toBe('carry-merge');
+    expect(events).toEqual(['mark', 'post', 'publish']);
+    const body = o.postCarriedComment.mock.calls[0][0].body;
+    expect(parseVerdictCarriedMarker(body)).toEqual({ fromSha: P, toSha: head, patchId });
+    expect(redTeamForHead(raw.comments, pr, head)?.findings).toEqual([]);
+    expect(redTeamEnqueueHold({ pr, head, comments: raw.comments, recorded: true })).toBeNull();
+    expect(latestAcceptRecord(raw.comments, [])).toMatchObject({ sha: P, laterVerdict: false, laterBodyDerivedHold: false });
+    expect(o.dispatch).not.toHaveBeenCalled();
+  }));
+  it.each([
+    ['setting off', f => { f.o.setting.cleanMergeCarry = false; }, 'cleanMergeCarry'],
+    ['proof refused', f => { f.o.cleanMergeSource = () => ({ ok: false, reason: 'not a merge' }); }, 'proof refused'],
+    ['fix claim', f => { f.o.readFixClaim = () => ({ who: 'fixer' }); }, 'fix claim'],
+    ['unreadable claim', f => { f.o.readFixClaim = () => { throw Error('claim read'); }; }, 'unreadable'],
+    ['status on H', f => { f.o.readStatus = ({ head: h }) => h === head ? {} : null; }, 'state'],
+    ['queued', f => { f.o.readEvidence = () => ({ queued: true, inFlight: false }); }, 'in flight'],
+    ['recorded', f => { f.o.readEvidence = () => ({ queued: false, inFlight: false, recorded: true }); }, 'state'],
+    ['malformed queued flag', f => { f.o.readEvidence = () => ({ queued: null, inFlight: false, recorded: false, seatRecorded: false }); }, 'state'],
+    ['malformed completed flag', f => { f.o.readEvidence = () => ({ queued: false, inFlight: false, recorded: false, seatRecorded: false, completedRecorded: 'unknown' }); }, 'state'],
+    ['seal on P', f => { f.o.readSeal = ({ head: h }) => h === P ? { unreadable: true } : null; }, 'seal'],
+    ['seal on H', f => { f.o.readSeal = ({ head: h }) => h === head ? { unreadable: true } : null; }, 'seal'],
+    ['unreadable seal', f => { f.o.readSeal = () => { throw Error('seal unreadable'); }; }, 'unreadable'],
+    ['unreadable status', f => { f.o.readStatus = () => { throw Error('status unreadable'); }; }, 'unreadable'],
+    ['unreadable reviews', f => { f.raw.reviews = null; }, 'reviews unreadable'],
+    ['later formal verdict', f => { f.raw.reviews = [{ state: 'CHANGES_REQUESTED', submittedAt: '2026-12-01T00:00:00Z', author: { login: 'human' } }]; }, 'formal review hold'],
+    ['later verdict', f => { f.raw.comments.push(chainTrusted('🔁 review — changes requested')); }, 'hold'],
+    ['hold label', f => { f.raw.labels.push('hold:fix'); }, 'label'],
+    ['untrusted source', f => { f.raw.comments[1].author = { login: 'outsider' }; f.raw.comments[1].viewerDidAuthor = false; }, 'source'],
+    ['malformed source', f => { f.raw.comments[1].body = redTeamMarker(pr, P); }, 'publishable'],
+    ['newer result', f => { f.raw.comments.push(chainTrusted(`${redTeamMarker(pr, M)}\nno findings`)); }, 'newest'],
+    ['gate on P', f => { f.raw.comments.push(chainTrusted(`<!-- we:red-team-gate pr=${pr} rev=${P} outcome=no-send-back -->`)); }, 'gate'],
+    ['findings', f => { f.raw.comments[1].body = renderRedTeamComment({ pr, rev: P, provider: 'fixture', model: 'fixture', findings: [{ summary: 'break', file: 'a.mjs', line: 1 }], findingClasses: {} }); }, 'findings'],
+    ['patch-id unreadable', f => { f.o.cleanMergePatchId = () => null; }, 'patch-id'],
+  ])('m nomination refuses %s without dispatch, comment or check', (_name, change, reason) => use(f => {
+    change(f); const result = runRedTeamOnSkip(f.o);
+    expect(result.rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining(reason) });
+    expect(f.o.dispatch).not.toHaveBeenCalled(); expect(f.o.markCarriedCheck).not.toHaveBeenCalled();
+    expect(f.o.postCarriedComment).not.toHaveBeenCalled(); expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+  }));
+  it.each(['head', 'labels', 'claim', 'uncertain claim', 'throwing claim'])('%s changes after planning → zero publication', kind => use(f => {
+    const original = f.o.cleanMergePatchId;
+    f.o.cleanMergePatchId = args => { const id = original(args);
+      if (kind === 'head') f.o.provider.readPrState = () => ({ ...f.raw, headRefOid: M });
+      else if (kind === 'labels') f.o.provider.readPrState = () => ({ ...f.raw, labels: ['review:accepted', 'hold:fix'] });
+      else f.o.readFixClaim.mockImplementation(() => kind === 'throwing claim' ? (() => { throw Error('unreadable claim'); })() : { uncertain: kind === 'uncertain claim' });
+      return id; };
+    expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('skip'); expect(f.events).toEqual([]);
+  }));
+  it('dry run posts nothing', () => use(f => { f.o.dryRun = true; runRedTeamOnSkip(f.o); expect(f.events).toEqual([]); }));
+  it('fix claim appears during the final proof before mark-owed → zero publication', () => use(f => {
+    let liveReads = 0, arm = false, held = false;
+    f.o.provider.readPrState = () => { liveReads++; return f.raw; };
+    f.o.cleanMergePatchId = () => { if (liveReads === 2) arm = true; return patchId; };
+    f.o.cleanMergeSource = () => { if (arm) held = true; return { ok: true, fromSha: P, mainParent: M }; };
+    f.o.readFixClaim = () => held ? { who: 'fixer' } : null;
+    expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('skip');
+    expect(f.o.markCarriedCheck).not.toHaveBeenCalled(); expect(f.o.postCarriedComment).not.toHaveBeenCalled();
+    expect(f.o.publishCarriedCheck).not.toHaveBeenCalled(); expect(f.o.dispatch).not.toHaveBeenCalled();
+  }));
+  it('fix claim appears during the last patch-id read before the comment → no comment or check', () => use(f => {
+    let liveReads = 0, held = false;
+    f.o.provider.readPrState = () => { liveReads++; return f.raw; };
+    f.o.cleanMergePatchId = () => { if (liveReads === 3) held = true; return patchId; };
+    f.o.readFixClaim = () => held ? { who: 'fixer' } : null;
+    expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('skip');
+    expect(f.o.postCarriedComment).not.toHaveBeenCalled(); expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+    expect(f.o.dispatch).not.toHaveBeenCalled();
+  }));
+  it.each(['mark', 'post', 'publish'])('%s fails → stops without fallthrough', kind => use(f => {
+    const key = { mark: 'markCarriedCheck', post: 'postCarriedComment', publish: 'publishCarriedCheck' }[kind];
+    f.o[key] = vi.fn(() => { throw Error(`${kind} failed`); });
+    const row = runRedTeamOnSkip(f.o).rows[0]; expect(row.action).toBe('skip');
+    if (kind === 'mark') expect(f.o.postCarriedComment).not.toHaveBeenCalled();
+    if (kind !== 'publish') expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+    expect(f.o.dispatch).not.toHaveBeenCalled();
+  }));
+  it('carried parent and a chain of two clean merges produce one valid envelope per head', () => use(f => {
+    const previous = 'e'.repeat(40);
+    const rootBody = renderRedTeamComment({ pr, rev: previous, provider: 'fixture', model: 'fixture', findings: [], foldedVerdict: 'accept', findingClasses: {} });
+    f.raw.comments = [chainAccept(previous), chainTrusted(rootBody), chainTrusted(`${buildVerdictCarriedMarker({ fromSha: previous, toSha: P, patchId })}\nReview verdict carried across an identical contribution.\n${rootBody.replace(redTeamMarker(pr, previous), redTeamMarker(pr, P))}`)];
+    expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('carry-merge');
+    const next = 'f'.repeat(40); f.raw.headRefOid = next;
+    f.o.plan.refusals[0].headSha = next; f.o.cleanMergeSource = () => ({ ok: true, fromSha: head, mainParent: M });
+    expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('carry-merge');
+    expect(redTeamForHead(f.raw.comments, pr, next)?.findings).toEqual([]);
+    for (const [{ body }] of f.o.postCarriedComment.mock.calls) expect(body.match(/review-verdict-carried/g)).toHaveLength(1);
+    expect(latestAcceptRecord(f.raw.comments, []).laterBodyDerivedHold).toBe(false);
+  }));
+  it.each(['resumable', 'ci-held', 'never-reviewed', 'queued', 'running', 'stale-abandoned'])('m nomination with %s early recovery evidence never dispatches', kind => use(f => {
+    if (['queued', 'running', 'stale-abandoned'].includes(kind)) {
+      f.o.readWitness = () => ({ ok: true, rawWriter: { parsed: { status: kind === 'stale-abandoned' ? 'finished' : kind, staleAbandoned: kind === 'stale-abandoned' } } });
+    } else { f.o.readEvidence = () => ({ ok: false, reason: 'review-unfinished' }); f.o.headNeverReviewed = () => true; }
+    expect(runRedTeamOnSkip(f.o).rows[0].action).toBe('skip'); expect(f.events).toEqual([]); expect(f.o.dispatch).not.toHaveBeenCalled();
+  }));
+  it.each(['0', '1', 'garbage'])('cleanMergeCarry environment %s resolves and logs source', value => {
+    resetCascadeLogForTest(); const log = vi.fn();
+    const resolved = resolveReviewRedTeamOnSkip({ env: { WE_REVIEW_RED_TEAM_CLEAN_MERGE_CARRY: value, WE_POLICY_CASCADE_LOG: '1' },
+      platform: {}, operatorOverride: {}, readFile: () => '{"cleanMergeCarry":true}', log });
+    expect(resolved.value.cleanMergeCarry).toBe(value !== '0'); expect(resolved.sources.cleanMergeCarry).toBe(value === 'garbage' ? 'tool' : 'env');
+    expect(log.mock.calls.flat().join('\n')).toContain(`cleanMergeCarry=${value !== '0'}`);
+  });
+});
 
 describe('accepted never started queue-to-planner settlement', () => {
   const outcomes = [
@@ -1158,8 +1292,8 @@ describe('settings cascade', () => {
 
   it('loads the default tool settings from the filesystem under Vite', () => {
     const resolved = resolveReviewRedTeamOnSkip({ env: { WE_PLATFORM_PREFERENCES_FILE: '/missing-test-policy' } });
-    expect(resolved.value).toEqual({ enabled: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3 });
-    expect(resolved.sources).toMatchObject({ enabled: 'tool', retryCooldownMin: 'tool', staleRedispatchDailyCap: 'tool', ciHeldRecordRetryMax: 'tool' });
+    expect(resolved.value).toEqual({ enabled: true, cleanMergeCarry: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3 });
+    expect(resolved.sources).toMatchObject({ enabled: 'tool', cleanMergeCarry: 'tool', retryCooldownMin: 'tool', staleRedispatchDailyCap: 'tool', ciHeldRecordRetryMax: 'tool' });
   });
   it('environment disables recovery and logs its source', () => {
     resetCascadeLogForTest(); const log = vi.fn();
@@ -1187,7 +1321,7 @@ describe('settings cascade', () => {
   it('malformed tool and environment values retain lower layers', () => {
     const resolved = resolveReviewRedTeamOnSkip({ env: { WE_REVIEW_RED_TEAM_ON_SKIP: 'garbage', WE_REVIEW_RED_TEAM_ON_SKIP_RETRY_COOLDOWN_MIN: '-1', WE_PLATFORM_PREFERENCES_FILE: '/missing-test-policy' },
       readFile: () => '{"enabled":"bad","retryCooldownMin":-1}' });
-    expect(resolved.value).toEqual({ enabled: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3 });
+    expect(resolved.value).toEqual({ enabled: true, cleanMergeCarry: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3 });
   });
 });
 

@@ -1,0 +1,6 @@
+{
+  "description": "Carry a trusted red-team no-break result across a proven clean merge of main; unknown evidence keeps the hold.",
+  "owner": "scripts/settings/review-red-team-on-skip.json",
+  "changeVia": "pr",
+  "instant": false
+}

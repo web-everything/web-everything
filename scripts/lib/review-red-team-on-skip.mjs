@@ -1,7 +1,7 @@
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { assertReviewRunEvidence, readNamedCandidates } from './review-run-index.mjs';
 import { listRunIds, readRun, sharedRunsDir } from '../operations/run-store.mjs';
 import { assertRunRecord, isValidRunId } from '../operations/run-record.mjs';
@@ -12,12 +12,16 @@ import { isUnderTest } from './under-test.mjs';
 import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import { pidIdentity, pidNamespace, pidStartTime } from './pid-alive.mjs';
-import { writeJsonAtomic } from './atomic-json-file.mjs';
+import { withFileLock, writeJsonAtomic } from './atomic-json-file.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
-  readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
-import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision } from './red-team-gate.mjs';
+  readCarriedCheckUnpublished, markCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
+import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision,
+  isPublishableRedTeamResult, liveResultGateState } from './red-team-gate.mjs';
+import { proveCleanMainMerge, cleanMergePatchId as readCleanMergePatchId } from './clean-main-merge.mjs';
+import { buildVerdictCarriedMarker, parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
+import { readLiveDrainClaim } from '../conveyor/fix-procedure.mjs';
 import { redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -373,22 +377,24 @@ export function cardOnlySkipSettlementCandidate(evidence, head) {
     && !evidence.inFlight && !evidence.queued;
 }
 
-export function resolveReviewRedTeamOnSkip({ env = process.env, log, readFile = readFileSync,
+export function resolveReviewRedTeamOnSkip({ env = process.env, log, readFile = readFileSync, platform, operatorOverride,
   toolPath = join(dirname(fileURLToPath(import.meta.url)), '../settings/review-red-team-on-skip.json') } = {}) {
   let tool;
-  try { const data = JSON.parse(readFile(toolPath, 'utf8')); tool = { enabled: data.enabled, retryCooldownMin: data.retryCooldownMin, staleRedispatchDailyCap: data.staleRedispatchDailyCap, ciHeldRecordRetryMax: data.ciHeldRecordRetryMax }; } catch { /* lower layers */ }
+  try { const data = JSON.parse(readFile(toolPath, 'utf8')); tool = { enabled: data.enabled, cleanMergeCarry: data.cleanMergeCarry, retryCooldownMin: data.retryCooldownMin, staleRedispatchDailyCap: data.staleRedispatchDailyCap, ciHeldRecordRetryMax: data.ciHeldRecordRetryMax }; } catch { /* lower layers */ }
   const raw = env.WE_REVIEW_RED_TEAM_ON_SKIP;
   const cooldown = env.WE_REVIEW_RED_TEAM_ON_SKIP_RETRY_COOLDOWN_MIN;
   const ciHeldMax = env.WE_REVIEW_RED_TEAM_ON_SKIP_CI_HELD_RECORD_RETRY_MAX;
   const dailyCap = env.WE_REVIEW_RED_TEAM_ON_SKIP_STALE_REDISPATCH_DAILY_CAP;
+  const cleanMerge = env.WE_REVIEW_RED_TEAM_CLEAN_MERGE_CARRY;
   return cascadePolicy('reviewRedTeamOnSkip', tool, {
-    env, log, standard: { enabled: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3 },
+    env, log, platform, operatorOverride, standard: { enabled: true, cleanMergeCarry: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3 },
     envValues: { ciHeldRecordRetryMax: typeof ciHeldMax === 'string' && /^\d+$/.test(ciHeldMax) ? Number(ciHeldMax) : ciHeldMax || undefined,
       enabled: raw === '0' ? false : raw === '1' ? true : raw || undefined,
+      cleanMergeCarry: cleanMerge === '0' ? false : cleanMerge === '1' ? true : cleanMerge || undefined,
       retryCooldownMin: typeof cooldown === 'string' && /^\d+$/.test(cooldown) ? Number(cooldown) : cooldown || undefined,
       staleRedispatchDailyCap: typeof dailyCap === 'string' && /^\d+$/.test(dailyCap) ? Number(dailyCap) : dailyCap || undefined },
     valid: { ciHeldRecordRetryMax: v => Number.isSafeInteger(v) && v >= 0 && v <= 10,
-      enabled: v => typeof v === 'boolean', retryCooldownMin: v => Number.isSafeInteger(v) && v >= 0,
+      enabled: v => typeof v === 'boolean', cleanMergeCarry: v => typeof v === 'boolean', retryCooldownMin: v => Number.isSafeInteger(v) && v >= 0,
       staleRedispatchDailyCap: v => Number.isSafeInteger(v) && v >= 1 },
   });
 }
@@ -521,6 +527,58 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
   return null;
 }
 
+/** Only clean-merge nominations use these stricter readers; untagged carries retain their existing contract. */
+function cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource }) {
+  if (![readSeal, readStatus, readFixClaim, cleanMergeSource].every(reader => typeof reader === 'function'))
+    throw Error('clean-merge evidence unreadable: required reader unavailable; inspect before retrying');
+  if (!Array.isArray(rawPr?.comments) || rawPr.comments.some(c => typeof c?.body !== 'string')) throw Error('clean-merge comments unreadable');
+  if (!Array.isArray(rawPr.reviews)) throw Error('PR reviews unreadable; inspect formal reviews before clean-merge carry');
+  if (laterReviewHold(rawPr.reviews)) throw Error('formal review hold prevents clean-merge carry');
+  if (!Array.isArray(rawPr.labels) || rawPr.labels.some(label => {
+    const name = typeof label === 'string' ? label : label?.name;
+    return typeof name !== 'string' || !name || name.startsWith('hold:');
+  })) throw Error('unreadable or hold label prevents clean-merge carry');
+  const acceptance = latestAcceptRecord(rawPr.comments, rawPr.reviews);
+  const refusal = publishableClearGuard({ labels: rawPr.labels, acceptance, comments: rawPr.comments, reviews: rawPr.reviews });
+  if (refusal) throw Error(refusal);
+  if (!Array.isArray(rawPr.labels) || !rawPr.labels.some(l => (typeof l === 'string' ? l : l?.name) === 'review:accepted') || !acceptance)
+    throw Error('clean-merge acceptance unreadable or missing');
+  const proof = cleanMergeSource({ repo, pr, head });
+  if (proof?.ok !== true || !isRealHead(proof.fromSha) || !isRealHead(proof.mainParent))
+    throw Error(`clean-merge proof refused: ${proof?.reason ?? 'unreadable proof'}; inspect local Git evidence`);
+  for (const sealHead of [head, proof.fromSha]) {
+    const reason = storedSealRefusal({ repo, pr, head: sealHead, env, readSeal, readStatus });
+    if (reason) throw Error(reason);
+  }
+  // Git/seal reads may take time. The claim read must be the last IO before the caller writes.
+  let claim;
+  try { claim = readFixClaim({ repo, pr }); } catch (error) { throw Error(`clean-merge fix claim unreadable: ${safeErrorText(error)}`); }
+  if (claim !== null) throw Error('clean-merge fix claim holds; wait for the claim to settle');
+  return proof;
+}
+
+function cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readStatus, readFixClaim, cleanMergeSource, cleanMergePatchId }) {
+  const proof = cleanMergeSource?.({ repo, pr, head });
+  if (proof?.ok !== true || !isRealHead(proof.fromSha) || !isRealHead(proof.mainParent))
+    throw Error(`clean-merge proof refused: ${proof?.reason ?? 'unreadable proof'}`);
+  if (!evidence || evidence.inFlight !== false || evidence.recorded !== false || evidence.seatRecorded !== false
+    || [evidence.queued, evidence.completedRecorded, evidence.cleanRecorded].some(flag => flag !== undefined && flag !== false)
+    || readStatus({ repo, pr, head }) !== null || evidence.status?.head === head)
+    throw Error('live head already has red-team state or state unreadable');
+  const source = redTeamResultCommentForHead(rawPr.comments, pr, proof.fromSha);
+  if (!source) throw Error('clean-merge source result missing or untrusted');
+  if (source.parsed.findings.length !== 0) throw Error('clean-merge source has findings');
+  if (latestRedTeamResultPosition(rawPr.comments, pr) !== source.commentIndex) throw Error('clean-merge source is not the newest result');
+  if (liveResultGateState(rawPr.comments, pr, proof.fromSha).outcomes.size !== 0) throw Error('clean-merge source has a gate outcome');
+  const advisory = source.comment.body.replace(redTeamMarker(pr, proof.fromSha), redTeamMarker(pr, head));
+  if (!isPublishableRedTeamResult(parseRedTeamComment(advisory))) throw Error('clean-merge source is not publishable after re-keying');
+  const freshProof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
+  if (freshProof.fromSha !== proof.fromSha || freshProof.mainParent !== proof.mainParent) throw Error('clean-merge proof changed during validation');
+  const patchId = cleanMergePatchId?.({ sha: head });
+  if (!isRealHead(patchId)) throw Error('clean-merge patch-id unreadable; inspect contribution before retrying');
+  return { ...proof, body: `${buildVerdictCarriedMarker({ fromSha: proof.fromSha, toSha: head, patchId })}\nReview verdict carried across an identical contribution.\n${advisory}` };
+}
+
 /**
  * PURE: readers are injected; each refusal produces one decision, including unreadable evidence.
  *
@@ -532,12 +590,14 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
 export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, readStatus, now, env = process.env,
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
-  headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false }) {
+  headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false,
+  cleanMergeSource, cleanMergePatchId, readFixClaim }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
     const rawPr = (rawPrs ?? []).find(p => Number(p?.number) === pr);
     const head = rawPr?.headRefOid ?? null;
-    const row = { prNumber: pr, head, action: 'skip' };
+    const cleanMerge = refusal.nominatedBy === 'clean-merge';
+    const row = { prNumber: pr, head, action: 'skip', ...(cleanMerge ? { nominatedBy: 'clean-merge' } : {}) };
     const skip = why => ({ ...row, why });
     // #6606: a verdict carry settles the head with a result but no round, so nothing else republishes its check. While
     // its outbox marker says the check is unconfirmed, a result on head is not settled: republish from live evidence,
@@ -554,6 +614,15 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         escalationContext: 'red-team result already on head but red-team:pending is still set; the drain/job label sync did not settle it',
       } : null;
     const resultOnHead = () => {
+      if (cleanMerge) {
+        const result = redTeamResultCommentForHead(rawPr.comments, pr, head);
+        if (!result?.carriedFrom) return skip('newest result on H is not this clean-merge carry');
+        const proof = cleanMergeGuard({ repo, pr, head, rawPr, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
+        const marker = parseVerdictCarriedMarker(rawPr.comments[result.commentIndex]?.body);
+        if (result.carriedFrom !== proof.fromSha || marker?.fromSha !== proof.fromSha || marker.toSha !== head
+          || !isPublishableRedTeamResult(result.parsed)) return skip('newest result on H is not this clean-merge carry');
+        if (readCarriedCheck({ repo, pr, head }) !== true) return skip('clean-merge carried check is not owed or is unreadable');
+      }
       // An owed carried check is the carried-check republisher's: a carried result has no sealed stored status for this
       // head, so the result-check recovery below would refuse it on every tick and the republisher would never run.
       if (carriedCheckOwed()) {
@@ -565,6 +634,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           ? skip('carried red-team check unconfirmed; retry cooldown active')
           : { ...row, action: 'publish-carried-check', why: 'carried red-team check unconfirmed; republishing from live evidence' };
       }
+      if (cleanMerge) return skip('clean-merge carried check is not owed');
       if (readCheckFact) {
         const fact = readCheckFact({ repo, pr, headSha: head });
         if (fact?.ok !== true && fact?.reason === 'no red-team check run on head')
@@ -582,6 +652,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         || (why === 'later verdict or hold supersedes acceptance'
           && rawPr.labels?.some(label => (typeof label === 'string' ? label : label?.name) === 'review:accepted'))) ? { escalate: true } : {}) });
     const dispatchDecision = decision => {
+      if (cleanMerge) return skip(`clean-merge nomination never dispatches: ${decision.why}`);
       const last = lastDispatch.get(`${repo}#${pr}@${head}`);
       if (last != null && now - last < setting.retryCooldownMin * 60_000) return skip('retry cooldown active');
       return { ...row, ...decision };
@@ -625,6 +696,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
     };
     try {
       if (!setting.enabled) return skip('reviewRedTeamOnSkip.enabled=false');
+      if (cleanMerge && setting.cleanMergeCarry !== true) return skip('reviewRedTeamOnSkip.cleanMergeCarry=false or unreadable');
       if (!isRealHead(head) || (refusal.headSha != null && refusal.headSha !== head)) return skip('live head missing or changed');
       // Unknown comments cannot establish that no result was published.
       if (!Array.isArray(rawPr.comments)) return skip('PR comments unreadable');
@@ -649,6 +721,12 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       if (evidence?.inFlight || evidence?.queued) return skip('red-team pass in flight');
       const reviews = Array.isArray(rawPr.reviews) ? rawPr.reviews : null;
       const acceptance = accepted ? latestAcceptRecord(rawPr.comments, reviews) : null;
+      if (cleanMerge) {
+        const carried = cleanMergeCarry({ repo, pr, head, rawPr, evidence, env, readSeal, readStatus,
+          readFixClaim, cleanMergeSource, cleanMergePatchId });
+        return { ...row, action: 'carry-merge', from: carried.fromSha,
+          why: `red-team no-break carried across a clean main merge (P=${carried.fromSha}, parent2=${carried.mainParent}, remerge-diff empty)` };
+      }
       if (acceptance?.sha === head
         && evidence?.inFlight === false && evidence.recorded !== true && evidence.seatRecorded !== true
         && evidence.completedRecorded !== true && readStatus({ repo, pr, head }) == null
@@ -815,7 +893,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       // Even a policy-settlement fallback must not turn a spent retry into fresh provider work.
       if (mode === 'fresh' && status?.retryCount >= 1) return skip('red-team retry already spent; inspect stored evidence');
       return dispatchDecision({ action: 'dispatch', mode, why: mode === 'resume' ? 'recorded pass needs its result comment/effects' : 'head never had a red-team pass' });
-    } catch { return skip('red-team evidence unreadable; inspect stored evidence before retrying'); }
+    } catch (error) { return skip(cleanMerge ? `clean-merge refused: ${safeErrorText(error)}` : 'red-team evidence unreadable; inspect stored evidence before retrying'); }
   });
 }
 
@@ -915,6 +993,19 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     : readBacklogOnlyNetFiles(key),
   exec = execFileSync, cwd = process.cwd(), mainRef = 'origin/main',
   proveMove = move => proveCardOnlyHeadMove({ ...move, exec, cwd, mainRef }),
+  cleanMergeSource = key => proveCleanMainMerge({ ...key, exec, cwd, mainRef, env }),
+  cleanMergePatchId = key => readCleanMergePatchId({ ...key, exec, cwd, mainRef, env }),
+  readFixClaim = key => readLiveDrainClaim(key),
+  // Serialize the carry transaction, including fresh reads and every outbox/comment/check write.
+  // The durable check publisher also takes its existing check lock internally.
+  withCarryLock = (key, fn) => {
+    const dir = redTeamStatusDir(env); mkdirSync(dir, { recursive: true });
+    const id = createHash('sha256').update(`${key.repo.toLowerCase()}#${key.pr}@${key.head}`).digest('hex');
+    return withFileLock(join(dir, `${id}.clean-merge.lock`), fn, { timeoutMs: 3_000 });
+  },
+  markCarriedCheck = key => markCarriedCheckUnpublished({ ...key, env }),
+  postCarriedComment = ({ repo, pr, body }) => runGhSync(['pr', 'comment', String(pr), `--repo=${repo}`, '--body-file', '-'],
+    { input: body, env, timeout: 60_000, maxBuffer: 1024 * 1024 }),
   readWitness = readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
     ? key => readRecoveryWitness({ ...key, env }) : null,
   headNeverReviewed = key => headNeverReviewedFromRuns({ ...key, env }),
@@ -970,7 +1061,9 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
   const note = line => { try { log(safeLine(line)); } catch { /* diagnostic only */ } };
   try {
     const at = now();
-    const resolved = setting ?? resolveReviewRedTeamOnSkip({ env, log: note }).value;
+    const effective = setting ? { value: setting } : resolveReviewRedTeamOnSkip({ env, log: note });
+    const resolved = effective.value;
+    if (!setting) note(`review-daemon: reviewRedTeamOnSkip.cleanMergeCarry=${resolved.cleanMergeCarry} (${effective.sources.cleanMergeCarry})`);
     const refusals = plan?.refusals ?? [];
     // Reconcile rows omit formal reviews. Read recovery candidates, including unaccepted not-owed heads,
     // once per PR, without mutating the daemon's shared snapshot. Failed/oversized
@@ -984,7 +1077,8 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       if (!resolved.enabled || Array.isArray(rawPr?.reviews) || !isRealHead(head)
         || !refusals.some(r => r?.kind === 'already-reviewed-head' && Number(r.prNumber) === pr
           && (r.headSha == null || r.headSha === head))
-        || !Array.isArray(rawPr.comments) || redTeamForHead(rawPr.comments, pr, head)
+        || !Array.isArray(rawPr.comments) || (redTeamForHead(rawPr.comments, pr, head)
+          && !refusals.some(r => Number(r.prNumber) === pr && r.nominatedBy === 'clean-merge'))
         || !Array.isArray(rawPr.labels) || !rawPr.labels.some(label =>
           // review:pending is the parked run's own retained label: a ruled referral-blocked review resumes through
           // fullReviewDecision, which needs the formal reviews even when no accept or red-team label is present.
@@ -1001,6 +1095,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
       now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
+      cleanMergeSource, cleanMergePatchId, readFixClaim,
       recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
@@ -1047,9 +1142,21 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
         holdUnfinishedReview(row);
         return null;
       }
-      if (fresh?.action !== row.action || fresh.settle !== row.settle || fresh.head !== row.head) {
-        throw Error('evidence changed before settlement');
+      if (fresh?.action !== row.action || fresh.settle !== row.settle || fresh.head !== row.head
+        || row.action === 'carry-merge' && fresh.from !== row.from) {
+        throw Error(`evidence changed before settlement${row.nominatedBy === 'clean-merge' ? `: ${fresh?.why ?? 'unreadable plan'}` : ''}`);
       }
+      return rawPr;
+    };
+    const carriedCheckRetryGuard = row => {
+      const rawPr = freshSettlement(row);
+      if (!rawPr) throw Error('fresh settlement refused clean-merge retry');
+      const proof = cleanMergeGuard({ repo, pr: row.prNumber, head: row.head, rawPr, env,
+        readSeal, readStatus, readFixClaim, cleanMergeSource });
+      const result = redTeamResultCommentForHead(rawPr.comments, row.prNumber, row.head);
+      const marker = result && parseVerdictCarriedMarker(rawPr.comments[result.commentIndex]?.body);
+      if (!result || marker?.toSha !== row.head || marker.fromSha !== proof.fromSha || result.carriedFrom !== proof.fromSha)
+        throw Error('newest result on H is not this clean-merge carry');
       return rawPr;
     };
     const publicationAttempts = new Set();
@@ -1114,7 +1221,21 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       if (row.action === 'publish-carried-check') {
         if (dryRun) row.why = 'dry run (carried check)';
         else if (!publishCarriedCheck) row.why = 'carried check publisher unavailable';
-        else {
+        else if (row.nominatedBy === 'clean-merge') {
+          try {
+            withCarryLock({ repo, pr: row.prNumber, head: row.head }, () => {
+              // The re-plan must not observe its own cooldown stamp. A failed guard is stamped too.
+              try { carriedCheckRetryGuard(row); }
+              finally { history.set(carriedCheckRetryKey(repo, row.prNumber, row.head), at); }
+              const out = publishCarriedCheck({ pr: row.prNumber, headSha: row.head });
+              if (out?.ok !== true) throw Error(`carried check not published: ${out?.reason ?? 'unreadable publisher result'}; operator must inspect check history`);
+              row.why = 'carried red-team check republished from live evidence';
+            });
+          } catch (error) {
+            history.set(carriedCheckRetryKey(repo, row.prNumber, row.head), at);
+            row.action = 'skip'; row.why = `clean-merge retry refused: ${safeErrorText(error)}`;
+          }
+        } else {
           // One attempt per cooldown, success or not: each attempt costs a bounded handful of GitHub reads and writes.
           history.set(carriedCheckRetryKey(repo, row.prNumber, row.head), at);
           let out;
@@ -1130,6 +1251,31 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
             row.escalationContext = `carried check not published: ${safeErrorText(out?.reason ?? 'unknown error')}`;
             escalateRow(row);
           }
+        }
+      }
+      if (row.action === 'carry-merge') {
+        if (dryRun) row.why = 'dry run (carry-merge)';
+        else {
+          try {
+            if (typeof publishCarriedCheck !== 'function') throw Error('carried check publisher unavailable; operator must inspect');
+            withCarryLock({ repo, pr: row.prNumber, head: row.head }, () => {
+              const key = { repo, pr: row.prNumber, head: row.head };
+              const rawPr = freshSettlement(row);
+              if (!rawPr) throw Error('fresh settlement refused clean-merge carry');
+              const carried = cleanMergeCarry({ ...key, rawPr, evidence: readEvidence(key), env,
+                readSeal, readStatus, readFixClaim, cleanMergeSource, cleanMergePatchId });
+              // Re-read claims and seals immediately before the first write, after all Git work.
+              cleanMergeGuard({ ...key, rawPr: freshSettlement(row), env, readSeal, readStatus, readFixClaim, cleanMergeSource });
+              markCarriedCheck(key);
+              const beforeComment = freshSettlement(row);
+              if (!beforeComment) throw Error('fresh settlement refused before carried comment');
+              cleanMergeGuard({ ...key, rawPr: beforeComment, env, readSeal, readStatus, readFixClaim, cleanMergeSource });
+              postCarriedComment({ repo, pr: row.prNumber, head: row.head, body: carried.body });
+              carriedCheckRetryGuard({ ...row, action: 'publish-carried-check' });
+              const out = publishCarriedCheck({ pr: row.prNumber, headSha: row.head });
+              if (out?.ok !== true) throw Error(`carried check not published: ${out?.reason ?? 'unreadable publisher result'}; operator must inspect check history`);
+            });
+          } catch (error) { row.action = 'skip'; row.why = `clean-merge carry failed: ${safeErrorText(error)}`; }
         }
       }
       if (row.action === 'carry') {
