@@ -1,9 +1,23 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pinnedFixture } from './pinned-fixture.mjs';
+
+const FIXED_NOW = 1806570000000;
+function isolatedGuardRun(f, cwd, target) {
+  const clock = join(f.temp, 'isolated-clock.mjs');
+  writeFileSync(clock, `Date.now = () => ${FIXED_NOW};`);
+  utimesSync(join(f.clone, '.git/FETCH_HEAD'), FIXED_NOW / 1000, FIXED_NOW / 1000);
+  return spawnSync(process.execPath, [join(f.clone, 'scripts/hooks/run-pinned-guard.mjs'), 'scripts/guard-lane.mjs'], {
+    cwd, env: { HOME: f.env.HOME, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+      WE_GUARD_ORIGIN: f.primary, WE_GUARD_LOCK_WAIT_MS: '0', NODE_OPTIONS: '--import=' + pathToFileURL(clock).href },
+    encoding: 'utf8', timeout: 10000, maxBuffer: 65536,
+    input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: target } }),
+  });
+}
 
 const fixtures = [];
 afterEach(() => {
@@ -57,7 +71,7 @@ describe('last-good pinned guard snapshot', () => {
     const readers = `${f.clone}.guard-snapshot-readers`;
     mkdirSync(readers);
     writeFileSync(join(readers, `${process.pid}-abcdef`), '');
-    const result = spawnSync(process.execPath, [resolve('scripts/hooks/sync-guard-clone.mjs'), `--origin=${f.primary}`], { cwd: f.lane, env: f.env, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '../sync-guard-clone.mjs'), `--origin=${f.primary}`], { cwd: f.lane, env: f.env, encoding: 'utf8' });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toContain('last-good snapshot publication warning');
     expect(readFileSync(join(good, '.guard-good.json'), 'utf8')).toBe(previous);
@@ -103,7 +117,7 @@ const {value}=await import('./dependency.mjs'); console.log(value);`);
     f.git(f.primary, 'add', 'scripts'); f.git(f.primary, 'commit', '-qm', 'reader fixture');
     f.git(f.clone, 'config', 'we.guardClone', f.clone);
     const syncEnv = { ...f.env, WE_GUARD_CLONE: f.clone, WE_GUARD_LOCK_WAIT_MS: '5000' };
-    const syncArgs = [resolve('scripts/hooks/sync-guard-clone.mjs'), `--origin=${f.primary}`];
+    const syncArgs = [join(dirname(fileURLToPath(import.meta.url)), '../sync-guard-clone.mjs'), `--origin=${f.primary}`];
     const initial = spawnSync(process.execPath, syncArgs, { cwd: f.lane, env: syncEnv, encoding: 'utf8' });
     expect(initial.status, initial.stderr).toBe(0);
     lock(f);
@@ -154,6 +168,16 @@ const {value}=await import('./dependency.mjs'); console.log(value);`);
     expect(result.stderr).not.toContain('waiting');
     expect(readdirSync(`${f.clone}.guard-readers`)).toEqual([]);
   });
+  it('the last-good guard denies a primary edit from an outside Git checkout cwd during sync', () => {
+    const f = fixture();
+    const good = snapshot(f);
+    const marker = join(good, '.guard-good.json');
+    writeFileSync(marker, JSON.stringify({ ...JSON.parse(readFileSync(marker, 'utf8')), syncedAt: FIXED_NOW }));
+    lock(f);
+    const cwd = join(f.temp, 'outside/checkout'); mkdirSync(cwd, { recursive: true }); f.git(cwd, 'init', '-q');
+    const result = isolatedGuardRun(f, cwd, join(dirname(f.clone), 'webeverything/probe.ts'));
+    expect(result.status, result.stderr).toBe(2); expect(result.stderr).toContain('edit BLOCKED'); expect(result.stderr).toContain('last-good snapshot');
+  });
   it('keeps the real guard allow and deny decisions under a live sync lock', () => {
     const f = fixture(); snapshot(f); lock(f);
     expect(f.run(f.lane, 'scripts/guard-lane.mjs', { tool_name: 'Bash', tool_input: { command: 'echo hello' } }).status).toBe(0);
@@ -203,7 +227,7 @@ fs.appendFileSync(${JSON.stringify(evidence)},JSON.stringify({stage,marker:fs.ex
 process.exit(cp.spawnSync(${JSON.stringify(realCp)},args,{stdio:'inherit'}).status??2);
 `, { mode: 0o755 });
     f.env.PATH = `${bin}:${f.env.PATH}`;
-    const run = () => spawnSync(process.execPath, [resolve('scripts/hooks/sync-guard-clone.mjs'), `--origin=${f.primary}`], { cwd: f.lane, env: f.env, encoding: 'utf8', timeout: 30_000 });
+    const run = () => spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '../sync-guard-clone.mjs'), `--origin=${f.primary}`], { cwd: f.lane, env: f.env, encoding: 'utf8', timeout: 30_000 });
     let result = run(); expect(result.status, result.stderr).toBe(0);
     expect(lstatSync(good).isDirectory()).toBe(true);
     expect(existsSync(join(good, '.git'))).toBe(false);

@@ -147,6 +147,7 @@
     "scripts/graduation-import-check.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":5},
     "scripts/guard-bash.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":8},
     "scripts/guard-git-push.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":1},
+    "scripts/guard-lane-install.mjs": {"status":"pending-migration","reason":"One read-only run('git', ...) call in the install preflight: git -C <dedicated guard clone> config --get-all remote.origin.url. Verify the clone matches the requested origin before probing the pinned launcher or writing settings; no push or ref mutation.","sites":1,"commands":[["config","--get-all"]]},
     "scripts/guard-prototype-tracker.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":3},
     "scripts/held-cards-io.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":3},
     "scripts/hooks/run-pinned-guard.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":13},
