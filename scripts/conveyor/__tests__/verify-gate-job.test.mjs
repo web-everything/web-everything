@@ -1166,3 +1166,67 @@ it('load-scaled gate ceiling: settlement records the exact budget given to super
     else process.env.VERIFY_DISPATCH_TIMEOUT_MS = prior;
   }
 });
+
+
+describe('PHASE-BUDGET-1 detached evidence',()=>{
+  it.each([false,true])('job result carries the effective ceiling (timeout=%s)',async timeout=>{
+    const extension={baseMs:1500,budgetMs:3000,floorMs:1000,toMs:4000,source:'sized-capped'};
+    const input={...INPUT,dir:join(dir,'lane')};mkdirSync(input.dir);
+    const running={status:'running',sha:input.headSha,startedAt:input.requestStartedAt};
+    await runGateStep({jobId:'sized',input,jobsDir:dir,log:()=>{},gateCeiling:{ms:1500,source:'env'},now:()=>new Date(AT),
+      probe:()=> 'dead',pidExists:()=>false,groupExists:()=>false,readStart:()=> 'fixture-start',kill:()=>{},
+      laneState:()=>({headSha:input.headSha,marker:running}),runGate:async o=>{
+        o.onSpawn(4242);o.onExtension({gateCeilingMs:4000,gateCeilingExtension:extension});
+        expect(JSON.parse(readFileSync(gatePath(dir,'sized'),'utf8'))).toMatchObject({gateCeilingMs:4000,gateCeilingExtension:extension});
+        const result={pid:4242,gateCeilingMs:4000,gateCeilingExtension:extension};
+        if(timeout)throw Object.assign(Error('ceiling'),result,{timedOutPhase:'gate'});
+        return result;
+      }});
+    expect(JSON.parse(readFileSync(resultPath(dir,'sized'),'utf8'))).toMatchObject({outcome:timeout?'timed-out':'green',gateCeilingMs:4000,gateCeilingExtension:extension});
+  });
+  it('a relaunched attempt kills its predecessor and never inherits its ceiling',async()=>{
+    const input={...INPUT,dir:join(dir,'lane')};mkdirSync(input.dir);
+    writeFileSync(gatePath(dir,'again'),JSON.stringify({pid:777,handle:'h:777:x',gateCeilingMs:4000}));
+    let alive=true;const kill=vi.fn(()=>{alive=false});
+    await runGateStep({jobId:'again',input,jobsDir:dir,attempt:2,log:()=>{},gateCeiling:{ms:1500,source:'env'},now:()=>new Date(AT),
+      probe:()=>alive?'alive':'dead',pidExists:()=>false,groupExists:()=>false,readStart:()=> 'fixture-start',kill,sleep:async()=>{},
+      laneState:()=>({headSha:input.headSha,marker:{status:'running',sha:input.headSha,startedAt:input.requestStartedAt}}),
+      runGate:async()=>({pid:4242,gateCeilingMs:1500,gateCeilingExtension:null})});
+    expect(kill).toHaveBeenCalledWith(-777,'SIGKILL');
+    expect(JSON.parse(readFileSync(resultPath(dir,'again'),'utf8'))).toMatchObject({gateCeilingMs:1500,gateCeilingExtension:null});
+  });
+});
+
+
+it('PHASE-BUDGET-1 extension survives daemon restart and prevents a selected requeue from stored evidence',async()=>{
+  const lane=join(dir,'lane'),bin=join(dir,'bin');mkdirSync(lane);mkdirSync(bin);mkdirSync(join(lane,'.git'));
+  const input={...INPUT,dir:lane,suites:'npx vitest run own.test.mjs'};
+  const extension={baseMs:1500,budgetMs:3000,floorMs:1000,toMs:4000,source:'sized-capped'};
+  const marker={sha:input.headSha,status:'infrastructure-failure',runId:input.runId,suites:input.suites};
+  writeFileSync(join(lane,'.git/.lane-verify'),JSON.stringify(marker));
+  writeFileSync(join(bin,'git'),`#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);
+    fs.appendFileSync(${JSON.stringify(join(dir,'git-calls'))},JSON.stringify(args)+'\\n');
+    if(args.includes('rev-parse'))console.log(args.includes('--absolute-git-dir')?${JSON.stringify(join(lane,'.git'))}:${JSON.stringify(input.headSha)});
+    else process.exit(99);`,{mode:0o755});
+  const priorPath=process.env.PATH;process.env.PATH=bin;
+  try {
+    const q=enqueueJob({store,kindDef:VERIFY_GATE_JOB_KIND,input,codeSha:'c0de',at:AT});
+    store.update(q.id,r=>markClaimed(markLaunching(r,{at:AT}),{at:AT,handle:'h:1:s',host:'h',pid:1,procStart:'s'}));
+    writeFileSync(gatePath(dir,q.id),JSON.stringify({pid:999,handle:'h:999:s',gateCeilingMs:4000,gateCeilingExtension:extension,gateStartedAt:AT}));
+    const logs=[],failures=[],inFlight=new Map();let alive=true;
+    // A new registry re-attaches to the surviving supervisor; it never launches another gate.
+    const jobs=createVerifyGateJobs({store,cloneRoot:dir,readHead:()=> 'c0de',reattach:async()=>({actions:[]}),snapshot:{},evict:()=>{},
+      launchJobs:false,now:()=>Date.parse(AT),log:line=>logs.push(line),onSettled:failure=>failures.push(failure),
+      probe:()=>alive?'alive':'dead',pidExists:()=>false,groupExists:()=>false,scanLane:()=>[],kill:()=>{}});
+    await jobs.sync(inFlight);expect(inFlight.get(lane)).toMatchObject({jobId:q.id,pid:999});
+    store.update(q.id,r=>markSucceeded(r,{at:AT}));alive=false;
+    writeFileSync(resultPath(dir,q.id),JSON.stringify({outcome:'timed-out',timedOutPhase:'gate',gateCeilingMs:4000,gateCeilingExtension:extension}));
+    await jobs.sync(inFlight);
+    expect(logs.some(line=>line.includes('(gate-phase ceiling)')&&line.includes('gateCeilingMs=4000'))).toBe(true);
+    expect(logs.some(line=>line.includes('requeued'))).toBe(false);
+    expect(failures).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(lane,'.git/.lane-verify'),'utf8'))).toEqual(marker);
+    const calls=readFileSync(join(dir,'git-calls'),'utf8').trim().split('\n').map(JSON.parse);
+    expect(calls.some(args=>args.includes('diff'))).toBe(false);
+  } finally {if(priorPath===undefined)delete process.env.PATH;else process.env.PATH=priorPath;}
+});

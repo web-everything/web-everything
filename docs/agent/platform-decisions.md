@@ -6142,6 +6142,24 @@ initially conflate the two (see the amendment folded into #4294 below), and stat
 targets a CALLER choosing the full suite as a matter of course (a hardcoded `--gate=` override, a brief that
 always names the full command), never the engine's own documented, safety-motivated automatic fallback.
 
+**Amendment 2026-12-01 (PHASE-BUDGET-1):** The main Vitest invocation of the engine's
+automatic full fallback uses its tracked test count: `need = count × 3 s`. Other gate shapes
+and phases retain `floor = min(phaseTimeoutMs, cap)`. At or below the 120-minute cap the
+budget is `max(floor, need)`; above it the budget is exactly the cap, with more Vitest workers
+within the admitted slot's CPU share. Only an unreadable or invalid count (including a bounded
+git read timing out) retains the floor with `count-unreadable` or `count-invalid`. Explicit
+`WE_VERIFY_PHASE_TIMEOUT_MS` overrides sizing for every phase and remains capped. The
+built-in `phaseBudgetPerTestMs` and `phaseBudgetCapMs` settings resolve through the verify
+policy cascade and log their values and sources.
+
+Exceeding a sized budget is an infrastructure failure, `budget-exceeded`, with no test
+verdict; it is never red and never replaced by a smaller selection. It may defer to CI under
+the same exact-sha and open-mode restrictions as `verify-timeout`. verify-lane announces one
+nonce-authenticated budget line before execution. For eligible sources the dispatch ceiling
+is `max(base, budget.ms + budget.floorMs)`, using that same budget. `VERIFY_DISPATCH_TIMEOUT_MS`
+sets the base and never undercuts it. Detached gate records and results preserve the effective
+ceiling and extension, including across daemon restart; a new attempt resolves its own budget.
+
 **The full local run stays available as an explicit, deliberate override** — `we:scripts/verify-lane.mjs
 --gate="npm run test:unit && npm run check:standards"` — for a caller with a specific reason to distrust the
 diff-driven selection for one run, or a checkout CI cannot reach. `we:scripts/push-if-green.mjs`'s own default

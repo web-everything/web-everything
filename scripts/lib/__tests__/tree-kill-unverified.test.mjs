@@ -337,3 +337,88 @@ describe('shard outcome', () => {
     if (unverified !== undefined) expect(order.indexOf('settled')).toBeLessThan(order.indexOf('accessor'));
   });
 });
+
+
+it('PHASE-BUDGET-1 an unverified tree kill tags budget-exceeded too', () => {
+  const infrastructure={reason:'budget-exceeded',phase:'vitest',ceilingMs:2000,budgetMs:2000,needMs:60000,testCount:1,workers:null,workersApplied:null,detail:'x'};
+  expect(watchdogModule.markTreeKillUnverified(infrastructure)).toEqual({...infrastructure,treeKill:'unverified',
+    detail:'verification infrastructure failure: tree kill UNVERIFIED after the 2000ms sized vitest budget (1 tests); the process list could not be read in full, so descendants may still be running; no test verdict. Check for leftover processes before retrying.'});
+  const signal={reason:'verify-signal'};
+  expect(watchdogModule.markTreeKillUnverified(signal)).toBe(signal);
+});
+
+
+function sizedCliFixture({phase='vitest',nonce=true,full=true}={}) {
+  const f=fixture('readable'), {root}=f;
+  // All mutable inputs, process probes, settings and identity are fixture-owned.
+  const git=join(root,'bin/git');
+  let gitSource=readFileSync(git,'utf8');
+  gitSource=gitSource.replace("else if (['status', 'diff', 'ls-files', 'log', 'show', 'rev-list'].includes(command)) {}",
+    `else if(command==='ls-files' && args.includes('--cached')) process.stdout.write('a.test.mjs\\0');
+     else if(command==='diff' && !args.includes('--diff-filter=D')) console.log(${JSON.stringify(full?'package.json':'source.mjs')});
+     else if (['status', 'diff', 'ls-files', 'log', 'show', 'rev-list'].includes(command)) {}`);
+  writeFileSync(git,gitSource);
+  writeFileSync(join(root,'verify-settings.json'),JSON.stringify({phaseTimeoutMs:1800000,phaseBudgetPerTestMs:full?60000:3000,
+    phaseBudgetCapMs:full?2000:7200000,selection:'pr',relatedMode:'import-only',alwaysRunTests:phase==='scan'?['guard.test.mjs']:[],
+    phaseAdmission:true,retryFailed:0,isolatedRetry:'off',revertRed:'off'}));
+  const saturationUrl=pathToFileURL(join(scripts,'lib/verify-ci-only.mjs')).href;
+  const admissionUrl=pathToFileURL(join(scripts,'readiness/heavy-admission.mjs')).href;
+  const original=join(root,'loader.mjs');
+  const prior=readFileSync(original,'utf8').replace('export async function load(', 'async function originalLoad(');
+  writeFileSync(original,prior+`
+    export async function load(url,context,next) {
+      const result=await originalLoad(url,context,next);
+      if(url===${JSON.stringify(saturationUrl)}) return {...result,source:String(result.source).replace('export function hostSaturation(','function realHostSaturation(')
+        +'\\nexport const hostSaturation=()=>({known:true,saturated:false});'};
+      if(url===${JSON.stringify(admissionUrl)}) return {...result,source:String(result.source)
+        .replace('export async function acquireSlotBlocking(','async function realAcquireSlotBlocking(')
+        .replace('export function heartbeatOwnedSlot(','function realHeartbeatOwnedSlot(')
+        .replace('export function releaseOwnedSlot(','function realReleaseOwnedSlot(')
+        +'\\nexport const acquireSlotBlocking=async()=>({ok:true,slot:0,waitedMs:0});export const heartbeatOwnedSlot=()=>{};export const releaseOwnedSlot=()=>{};'};
+      return result;
+    }`);
+  const preload=join(root,'preload.mjs');
+  writeFileSync(preload,readFileSync(preload,'utf8')+`
+    os.cpus=()=>Array.from({length:30},()=>({}));os.loadavg=()=>[0,0,0];syncBuiltinESMExports();
+    delete process.env.WE_VERIFY_PHASE_TIMEOUT_MS;
+    process.env.WE_HEAVY_ADMISSION_CAP='2';
+    ${nonce?"process.env.WE_VERIFY_MARKER_NONCE='ab'.repeat(16);":''}
+  `);
+  writeFileSync(join(root,'bin/node'),`#!/bin/sh\nexec '${process.execPath.replaceAll("'","'\"'\"'")}' \"$@\"\n`,{mode:0o755});
+  mkdirSync(join(root,'scripts'));
+  writeFileSync(join(root,'package.json'),JSON.stringify({scripts:{'test:unit':'true','check:standards':'true'}}));
+  writeFileSync(join(root,'guard.test.mjs'),'// fixture guard');
+  writeFileSync(join(root,'source.mjs'),'// fixture source');
+  const hang=keepAliveScript({anchorPid:process.pid,maxLifetimeMs:10000,prelude:"import {writeFileSync} from 'node:fs';writeFileSync('gate.pid',String(process.pid));console.log('stub-progress-line');"});
+  writeFileSync(join(root,'scripts/check-standards.mjs'),phase==='standards'?hang:'// fixture validator');
+  writeFileSync(join(root,'bin/npx'),`#!${process.execPath}\nconst {writeFileSync}=require('node:fs');writeFileSync('gate.pid',String(process.pid));
+    const args=process.argv.slice(2);const guard=args.includes('guard.test.mjs');
+    if(${full} && ((guard && ${JSON.stringify(phase)}==='scan') || (!guard && ${JSON.stringify(phase)}==='vitest'))) {
+      ${keepAliveScript({anchorPid:process.pid,maxLifetimeMs:10000,prelude:"console.log('stub-progress-line');"})}
+    } else {
+      const out=args.find(a=>a.startsWith('--outputFile.json='));
+      if(out)writeFileSync(out.slice('--outputFile.json='.length),JSON.stringify({testResults:[{name:process.cwd()+'/guard.test.mjs',assertionResults:[{status:'passed'}]}]}));
+    }
+  `,{mode:0o755});
+  return f;
+}
+it.each(['vitest','scan','standards'])('PHASE-BUDGET-1 real CLI persists the timed-out %s call budget',phase=>{
+  const f=sizedCliFixture({phase});
+  const result=f.run([join(scripts,'verify-lane.mjs'),'--json']);
+  expect(existsSync(join(f.root,'.git/.lane-verify')),result.stdout+'\n'+result.stderr).toBe(true);
+  const marker=JSON.parse(readFileSync(join(f.root,'.git/.lane-verify'),'utf8'));
+  expect(marker.phaseBudget).toMatchObject({source:'sized-capped',ms:2000,workers:15});
+  expect(marker.infrastructure,result.stdout+'\n'+result.stderr).toMatchObject({reason:phase==='vitest'?'budget-exceeded':'verify-timeout',phase,ceilingMs:2000});
+  if(phase==='vitest') {
+    expect(marker.infrastructure).toMatchObject({budgetMs:2000,needMs:60000,testCount:1,workers:15,workersApplied:15});
+    expect(marker.infrastructure.outputTail).toContain('stub-progress-line');
+  } else expect(marker.infrastructure).not.toHaveProperty('budgetMs');
+  expect(result.stderr).toContain('killed its process tree');expect(marker.infrastructure).not.toHaveProperty('treeKill');
+},15000);
+it.each([true,false])('PHASE-BUDGET-1 real CLI announces one budget before the marker nonce=%s',nonce=>{
+  const f=sizedCliFixture({phase:'none',nonce,full:false});
+  const result=f.run([join(scripts,'verify-lane.mjs'),'--json']);
+  const line='verify-lane: vitest phase budget 1800000ms (source=flat; reason=not-full-fallback; tests=-; needMs=-; floorMs=1800000; capMs=7200000; workers=-)'+(nonce?' [nonce='+ 'ab'.repeat(16)+']':'');
+  expect(result.stderr.split('\n').filter(l=>l.startsWith('verify-lane: vitest phase budget '))).toEqual([line]);
+  expect(result.stderr.indexOf(line)).toBeLessThan(result.stderr.indexOf('⏱ gate execution starting'));
+});

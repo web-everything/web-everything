@@ -1,3 +1,4 @@
+import { keepAliveScript } from '../test-keepalive.mjs';
 /**
  * @file scripts/lib/__tests__/verify-lane-gate.test.mjs
  * @description Executable proof for #3372 + #3395: `verify-lane.mjs`'s default gate must invoke the diff-driven
@@ -1904,5 +1905,46 @@ describe('related gate routing in a sibling checkout without the WE admission wr
       expect(run.status).toBe(0);
       expect(readFileSync(join(dir, 'wrapper-args'), 'utf8')).toBe('run -- npx vitest run src/a.test.ts --passWithNoTests');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+
+import * as budgetGate from '../verify-lane-gate.mjs';
+describe('PHASE-BUDGET-1 tracked inventory', () => {
+  it('countTrackedTests contract', () => {
+    for(const [input,result] of [['a.test.mjs\0b.test.ts\0c.mjs\0',{ok:true,count:2}],
+      ['a.test.mjs\0a.test.mjs\0',{ok:true,count:1}],['x/node_modules/y.test.mjs\0z.test.mjs\0',{ok:true,count:1}],
+      ['-x.test.mjs\0',{ok:true,count:1}],['',{ok:false,reason:'count-invalid'}],
+      [Array.from({length:100001},(_,i)=>`${i}.test.mjs\0`).join(''),{ok:false,reason:'count-invalid'}],
+      ['a.test.mjs',{ok:false,reason:'count-unreadable'}],[42,{ok:false,reason:'count-unreadable'}]]) {
+      expect(budgetGate.countTrackedTests(()=>input)).toEqual(result);
+    }
+    expect(budgetGate.countTrackedTests(()=>{throw Error('ETIMEDOUT')})).toEqual({ok:false,reason:'count-unreadable'});
+  });
+  it('a hung git count falls back within its bound', () => {
+    const root=mkdtempSync(join(tmpdir(),'budget-count-'));
+    try {
+      mkdirSync(join(root,'bin'));
+      const shim=join(root,'bin/git');
+      writeFileSync(shim,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(join(root,'git.pid'))},String(process.pid));${keepAliveScript({anchorPid:process.pid,maxLifetimeMs:60000})}\n`,{mode:0o755});
+      const started=performance.now();
+      expect(budgetGate.countTrackedTests(budgetGate.makeBoundedCountGit({cwd:root,env:{PATH:join(root,'bin')},timeoutMs:500})))
+        .toEqual({ok:false,reason:'count-unreadable'});
+      expect(performance.now()-started).toBeLessThan(2000);
+      const pid=Number(readFileSync(join(root,'git.pid'),'utf8'));
+      expect(()=>process.kill(pid,0)).toThrowError(expect.objectContaining({code:'ESRCH'}));
+    } finally { rmSync(root,{recursive:true,force:true}); }
+  });
+  it('full fallback records its budget and keeps the exact command; an old request still matches', () => {
+    for(const unreadable of [false,true]) {
+      const options={runGit:fakeGit(['package.json']),env:{},fileConfig:{selection:'pr'},cpus:30,admissionCap:2,
+        saturation:()=>({known:true,saturated:false}),countGit:()=>{if(unreadable)throw Error('unreadable');return Array.from({length:2750},(_,i)=>`${i}.test.mjs\0`).join('');}};
+      const resolved=resolveDefaultGate(options);
+      expect(resolved.command).toBe('npx vitest run && node scripts/check-standards.mjs');
+      expect(resolved.decision.phaseBudget).toEqual(unreadable
+        ? {ms:1800000,source:'flat',reason:'count-unreadable',testCount:null,needMs:null,floorMs:1800000,capMs:7200000,workers:null}
+        : {ms:7200000,source:'sized-capped',reason:null,testCount:2750,needMs:8250000,floorMs:1800000,capMs:7200000,workers:8});
+      expect(matchRequestedDefaultGate({gate:'npx vitest run && node scripts/check-standards.mjs',env:{},resolved,resolveUnder:()=>resolved})).toBeTruthy();
+    }
   });
 });

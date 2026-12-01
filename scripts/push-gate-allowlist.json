@@ -268,7 +268,7 @@
     "scripts/lib/validate-rules-anchors.cjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":1},
     "scripts/lib/verdict-ledger-io.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":1},
     "scripts/lib/verify-base-rerun.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":2},
-    "scripts/lib/verify-lane-gate.mjs": {"status":"pending-migration","reason":"S2: existing unresolved git reads plus the bounded hardened policyGit port and six injected Git reads for startup identity and sibling alias evidence.","sites":21},
+    "scripts/lib/verify-lane-gate.mjs": {"status":"pending-migration","reason":"S2: existing unresolved git reads plus the bounded hardened policyGit port and six injected Git reads for startup identity and sibling alias evidence. makeBoundedCountGit adds a bounded, hardened, read-only ls-files -z --cached inventory for phase-budget test counts.","sites":22},
     "scripts/lib/verify-revert-red.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":1},
     "scripts/lib/we-scan-cache.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":5},
     "scripts/lint-locus-prefix.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":1},

@@ -248,3 +248,20 @@ it.each([
     expect(f.enqueue).not.toHaveBeenCalled();
   }
 });
+
+
+it.each(['sized','sized-capped','budget-exceeded','extension'])('PHASE-BUDGET-1 explicit guards refuse %s before gateTail', source => {
+  const f=ceilingFixture();
+  if(source==='extension') f.options.gateCeilingExtension={baseMs:1500,budgetMs:3000,floorMs:1000,toMs:4000,source:'sized'};
+  else if(source==='budget-exceeded') f.marker().infrastructure={reason:source};
+  else f.marker().phaseBudget={source};
+  const before=structuredClone(f.marker());
+  f.options.fallbackGate=vi.fn(f.options.fallbackGate);f.options.writeMarker=vi.fn();
+  expect(dispatch.requeueGateCeiling(f.options)).toBe(false);
+  expect(f.options.fallbackGate).not.toHaveBeenCalled();expect(f.options.writeMarker).not.toHaveBeenCalled();expect(f.enqueue).not.toHaveBeenCalled();
+  expect(f.marker()).toEqual(before);
+});
+it.each([null,{source:'env',baseMs:1500,budgetMs:3000,floorMs:1000,toMs:4000}])('PHASE-BUDGET-1 selected flat/env keeps requeue %j', gateCeilingExtension => {
+  const f=ceilingFixture({gateCeilingExtension});
+  expect(dispatch.requeueGateCeiling(f.options)).toBe(true);
+});

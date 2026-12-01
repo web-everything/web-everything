@@ -359,3 +359,14 @@ describe('wiring (source pins)', () => {
     expect(reset.match(/clearDeferredMarker\(GIT_DIR\)/g)).toHaveLength(2);
   });
 });
+
+
+it('PHASE-BUDGET-1 budget-exceeded defers to CI like a timeout', () => {
+  for(const [phase,budgetMs] of [['vitest',2000],['gate',3000]]) {
+    const infrastructure={reason:'budget-exceeded',phase,ceilingMs:budgetMs+1000,budgetMs,testCount:1,detail:'sized budget exceeded'};
+    expect(buildDeferredRecord({sha:SHA,infrastructure,recordedAt:'2026-12-01T00:00:00Z'})).toMatchObject({status:'deferred-to-ci',reason:'budget-exceeded'});
+    expect(disclosureFor(infrastructure)).toBe(`lane verify deferred to CI: budget-exceeded - the verify process tree was killed after the ${budgetMs}ms sized vitest budget (1 tests); no test verdict (details in the lane verify marker and log)`);
+    expect(buildDeferredRecord({sha:'wrong',infrastructure,recordedAt:'2026-12-01T00:00:00Z'})).toBeNull();
+    expect(disclosureFor({...infrastructure,budgetMs:'x',testCount:100001})).toBe('lane verify deferred to CI: budget-exceeded - the verify process tree was killed after the sized vitest budget; no test verdict (details in the lane verify marker and log)');
+  }
+});

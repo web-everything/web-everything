@@ -1,3 +1,4 @@
+import { keepAliveScript } from '../lib/test-keepalive.mjs';
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -329,7 +330,7 @@ describe('verify-lane --local', () => {
         ranOnPhases: {}, phaseMs: {}, remoteUnconfirmed: false, phaseTimeout: null,
         slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
         clearTimeout, heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(),
-        SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, MARKER_NONCE_SUFFIX: '', performance,
+        SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
       };
       parseCli(context, local);
       const acquireAdmission = runInNewContext(`${source.slice(admissionStart, admissionEnd)}; acquireAdmission`, context);
@@ -370,7 +371,7 @@ describe('verify-lane --local', () => {
         expect(context.acquireSlotBlocking).toHaveBeenCalledTimes(1);
         expect(context.decidePhaseRemote).not.toHaveBeenCalled();
         expect(executed).toBe(localCommand);
-        expect(context.runGate).toHaveBeenNthCalledWith(1, localCommand, undefined, { forgeDispatch: false });
+        expect(context.runGate).toHaveBeenNthCalledWith(1, localCommand, undefined, { forgeDispatch: false, timeout: { ms: 10000, source: 'file', workers: null } });
         expect(args).toEqual([]);
         expect(options.env).not.toHaveProperty('WE_FORGE_GATE_DISPATCH');
         expect(options.env.WE_HEAVY_ADMISSION_HELD).toBe('1');
@@ -393,5 +394,67 @@ describe('verify-lane --local', () => {
         else expect(options.env.WE_FORGE_GATE_DISPATCH).toBe('1');
       }
     }
+  });
+});
+
+
+import { spawn as budgetSpawn } from 'node:child_process';
+import { startTreeWatchdog as budgetWatchdog } from '../lib/tree-watchdog.mjs';
+function phaseBudgetHarness({workers=null,remote=false,sourceLabel='file'}={}) {
+  const root=mkdtempSync(join(tmpdir(),'phase-budget-execution-'));
+  const context={
+    FORCE_LOCAL:false,REPO:root,process:{env:{},pid:123,stderr:{write:vi.fn()}},
+    PHASE_TIMEOUT_MS:1000,PHASE_TIMEOUT_SOURCE:sourceLabel,
+    PHASE_BUDGET:{ms:3000,source:'sized',reason:null,testCount:1,needMs:3000,floorMs:1000,capMs:7200000,workers},
+    phaseAdmission:false,admission:{ok:!remote,remote},firstPhaseAdmission:{ok:!remote,remote},currentAdmission:{ok:!remote,remote},
+    phaseAdmissionPlan:({command})=>({command,takeLocalSlot:!remote}),
+    shouldConfirmRemoteRed:()=>false,remoteInfrastructureFailure:()=>null,phaseRunLocation:()=>({location:remote?'remote':'local'}),
+    readRemoteReport:()=>[],createFailureCollector:()=>({push(){},finish:()=>null}),createOutputTail:()=>({push(){},finish:()=>[]}),
+    mkdtempSync,rmSync,join,tmpdir,spawn:vi.fn(budgetSpawn),randomBytes:()=>Buffer.from('fixture'),Buffer,
+    SHARD_LOCAL_ENV,SCAN_FILES_ENV,SCAN_ROOT_ENV,ADMISSION_HELD_ENV:'WE_HEAVY_ADMISSION_HELD',MAX_TIMEOUT_LOG_BYTES:10000,
+    GATE_PHASE_MARKER_ENV:'WE_VERIFY_GATE_PHASE_123',HEAVY_ADMISSION_MODULE:'data:text/javascript,export const heartbeatOwnedSlot=()=>{}',ADMISSION_LOCK_ROOT:root,ADMISSION_CAP:1,SLOT_HEARTBEAT_MS:60000,
+    // The worker supervises only our child. No ps, pgrep, real checkout or host state is read.
+    startTreeWatchdog:options=>budgetWatchdog({...options,heartbeat:null,moduleUrl:'data:text/javascript,'+encodeURIComponent(`
+      export function runTreeWatchdog({pid,deadline,flag},port) {
+        const timer=setTimeout(()=>{Atomics.store(flag,0,1);process.kill(pid,'SIGKILL');Atomics.store(flag,0,2);port.postMessage('swept');port.close();},Math.max(0,deadline-Date.now()));
+        port.on('message',()=>{clearTimeout(timer);port.close()});
+      }`)}),
+    setInterval,clearInterval,setTimeout,clearTimeout,performance,writeAllSync:()=>{},
+    heartbeatOwnedSlot:()=>{},releaseOwnedSlot:()=>{},slotHeartbeat:null,
+    ranOnPhases:{},phaseMs:{},recordOutcome:()=>{},buildPhaseOutcome:x=>x,resolvedGate:{decision:{}},phaseTimeout:null,
+  };
+  const start=source.indexOf('async function runGate('),end=source.indexOf('// #5141',start);
+  context.runGate=runInNewContext(`${source.slice(start,end)}; runGate`,context);
+  const timedStart=source.indexOf('async function timedRunGate('),timedEnd=source.indexOf('// runVitestOnBase',timedStart);
+  return {context,run:runInNewContext(`${source.slice(timedStart,timedEnd)}; timedRunGate`,context),cleanup:()=>rmSync(root,{recursive:true,force:true})};
+}
+describe('PHASE-BUDGET-1 per-call execution',()=>{
+  it.each([[2000,false],[10000,true]])('a sized main call enforces its own budget: child %i',async(duration,timedOut)=>{
+    const f=phaseBudgetHarness();const started=performance.now();
+    try {
+      const result=await f.run('vitestMs',process.execPath,['-e',keepAliveScript({anchorPid:process.pid,maxLifetimeMs:duration-1})],{mainVitest:true});
+      expect(result).toMatchObject({timeoutMs:3000,timeoutSource:'sized'});
+      expect(Boolean(result.timedOut)).toBe(timedOut);
+      expect(result.exitCode===0).toBe(!timedOut);
+      const elapsed=performance.now()-started;expect(elapsed).toBeGreaterThan(timedOut?2900:1900);expect(elapsed).toBeLessThan(timedOut?4500:2900);
+      if(timedOut)expect(f.context.process.stderr.write.mock.calls.flat().join('')).toContain('phase exceeded phaseTimeoutMs=3000 (sized)');
+    } finally {f.cleanup();}
+  },10000);
+  it.each([['standardsMs',{},'file'],['scanMs',{},'file'],['vitestMs',{outcomeKey:'vitest-retry'},'file'],['vitestMs',{},'file'],['standardsMs',{},'file-capped']])('every non-main call keeps the floor %s %j %s',async(phase,options,sourceLabel)=>{
+    const f=phaseBudgetHarness({sourceLabel});const started=performance.now();
+    try {
+      const result=await f.run(phase,process.execPath,['-e',keepAliveScript({anchorPid:process.pid,maxLifetimeMs:10000})],options);
+      expect(result).toMatchObject({timedOut:true,timeoutMs:1000,timeoutSource:sourceLabel});
+      expect(performance.now()-started).toBeGreaterThan(900);expect(performance.now()-started).toBeLessThan(2500);
+    } finally {f.cleanup();}
+  },10000);
+  it.each([['vitestMs',true,false,8],['standardsMs',false,false,null],['vitestMs',true,true,null]])('workers override only on a local held-slot main %s %s %s',async(phase,mainVitest,remote,workers)=>{
+    const f=phaseBudgetHarness({workers:8,remote});
+    try {
+      const result=await f.run(phase,process.execPath,['-e',''],{mainVitest});
+      const env=f.context.spawn.mock.calls[0][2].env;
+      expect(result.timeout.workers).toBe(workers);
+      if(workers)expect(env.WE_VITEST_MAX_WORKERS).toBe('8');else expect(env).not.toHaveProperty('WE_VITEST_MAX_WORKERS');
+    } finally {f.cleanup();}
   });
 });
