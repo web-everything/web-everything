@@ -1,4 +1,6 @@
 import { runGhSync } from '../gh-throttle.mjs';
+import * as trustedRecovery from '../review-red-team-on-skip.mjs';
+import { redTeamOwedFor } from '../review-red-team-policy.mjs';
 import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
 import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
@@ -104,6 +106,99 @@ function fixture(over = {}) {
     now: 2_000_000, setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(), ...over };
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
+
+describe('red-team owed after a trusted accept', () => {
+  const trusted = (body, at) => ({ body, author: { login: OPERATOR_LOGINS[0] }, createdAt: `2026-11-30T00:00:0${at}Z` });
+  const skipRow = { prNumber: pr, head, action: 'skip', why: 'stored review does not owe a red team',
+    escalate: true, escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look' };
+  function check(fn) {
+    const root = mkdtempSync(join(tmpdir(), 'trusted-accept-planner-'));
+    try {
+      const raw = { number: pr, headRefOid: head, reviews: [], labels: ['review:accepted', 'red-team:pending', 'ready-to-merge'],
+        comments: [trusted('🔁 review — changes requested', 1), trusted(`✅ review — accepted\nRecorded by orchestrator via claude-code-chat\n<!-- reviewed-sha: ${head} -->`, 2),
+          trusted(`<!-- approval-prevention-filed:${head} -->\nFiled the prevention guard(s) owed by ${repo}#${pr}'s independent review, mechanically, on approval (operator rule, 2026-09-27) — backlog/999-fixture.md (#999).`, 3)] };
+      const evidence = { loopPayload: { ...payload(), verdict: { verdict: 'changes' } }, inFlight: false, recorded: false, seatRecorded: false };
+      const options = fixture({ env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, rawPrs: [raw],
+        readEvidence: () => evidence, readStatus: () => null, readSeal: () => null, readCarry: () => null,
+        readReviewRuns: () => [], headNeverReviewed: () => false, readCarriedCheck: () => false,
+        proveMove: () => ({ ok: false }) });
+      fn({ raw, evidence, options, row: () => planRedTeamOnSkip(options)[0] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  it('trusted accept on a changes head dispatches a fresh red team', () => check(({ row }) => {
+    expect(row()).toEqual({ prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' });
+  }));
+  it('accepts gh label objects', () => check(({ raw, row }) => {
+    raw.labels = raw.labels.map(name => ({ name }));
+    expect(row()).toEqual({ prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' });
+  }));
+  it.each([
+    ['unreadable reviews', f => { delete f.raw.reviews; }],
+    ['later changes', f => f.raw.comments.push(trusted('🔁 review — changes requested', 4))],
+    ['later free text', f => f.raw.comments.push(trusted('Please inspect this again', 4))],
+    ['later formal changes', f => { f.raw.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'reviewer' }, submittedAt: '2026-11-30T00:00:04Z' }]; }],
+    ['earlier formal changes', f => { f.raw.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'reviewer' }, submittedAt: '2026-11-29T00:00:00Z' }]; }],
+    ['historical COMMENTED', f => { f.raw.reviews = [{ state: 'COMMENTED', author: { login: 'reviewer' }, submittedAt: '2026-11-29T00:00:00Z' }]; }],
+    ['review human hold', f => f.raw.labels.push('review:human')],
+    ['blocked hold', f => f.raw.labels.push('red-team:blocked')],
+    ['review status hold', f => f.raw.labels.push('review-status:sent-back')],
+    ['untrusted accept', f => { f.raw.comments[1].author.login = 'outsider'; }],
+    ['wrong accept head', f => { f.raw.comments[1].body = f.raw.comments[1].body.replace(head, 'b'.repeat(40)); }],
+    ['bare marker', f => { f.raw.comments[1].body = `<!-- reviewed-sha: ${head} -->`; }],
+    ['missing accepted label', f => { f.raw.labels = ['red-team:pending']; }],
+    ['malformed label', f => f.raw.labels.push({ name: '' })],
+    ['malformed comment', f => f.raw.comments.push({ body: null })],
+    ['unreadable status', f => { f.options.readStatus = () => { throw Error('status unreadable'); }; }],
+  ])('holds without settling or clearing: %s', (_, change) => check(f => {
+    change(f);
+    expect(f.row().action).toBe('skip');
+    expect(f.row()).not.toHaveProperty('settle');
+  }));
+  it.each(['needs-human', 'prevention-outstanding', 'carried', 'finished-not-owed', 'failed', 'ran', 'recorded', 'seatRecorded'])(
+    'pins the existing %s disposition', kind => check(f => {
+      if (['needs-human', 'prevention-outstanding'].includes(kind)) f.evidence.loopPayload.verdict.verdict = kind;
+      if (kind === 'carried') f.evidence.loopPayload.carriedFrom = 'b'.repeat(40);
+      if (kind === 'recorded' || kind === 'seatRecorded') f.evidence[kind] = true;
+      if (['finished-not-owed', 'failed', 'ran'].includes(kind)) {
+        const status = { status: 'finished', result: kind === 'finished-not-owed' ? 'not-owed' : kind === 'ran' ? { status: 'ran', comment: { status: 'error' } } : 'failed' };
+        f.evidence.status = status; f.options.readStatus = () => status;
+        if (kind === 'failed') Object.assign(f.evidence, { failedSeatCount: 1, completedRecorded: false });
+      }
+      expect(f.row()).toEqual(kind === 'prevention-outstanding'
+        ? { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' } : skipRow);
+    }));
+  it('retains the full review for an older stored head', () => check(f => {
+    f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40);
+    expect(f.row()).toEqual({ prNumber: pr, head, action: 'review', why: 'unprovable head move needs a full review' });
+  }));
+  it.each(['failed', 'ran'])('retains already-owed %s recovery', kind => check(f => {
+    f.evidence.loopPayload.verdict.verdict = 'accept';
+    const status = { status: 'finished', result: kind === 'ran' ? { status: 'ran', comment: { status: 'error' } } : 'failed' };
+    f.evidence.status = status; f.options.readStatus = () => status;
+    Object.assign(f.evidence, kind === 'failed' ? { failedSeatCount: 1, completedRecorded: false } : { completedRecorded: true, recorded: true, seatRecorded: true });
+    expect(f.row()).toEqual({ prNumber: pr, head, action: 'dispatch', mode: kind === 'ran' ? 'resume' : 'fresh',
+      why: kind === 'ran' ? 'recorded pass needs its result comment/effects' : 'head never had a red-team pass' });
+  }));
+  it('the shared predicate refuses throwing and incomplete evidence', () => check(f => {
+    const input = { loopPayload: f.evidence.loopPayload, head, ...f.raw };
+    expect(trustedRecovery.trustedAcceptOwesRedTeam(input)).toBe(true);
+    expect(trustedRecovery.trustedAcceptOwesRedTeam(null)).toBe(false);
+    expect(trustedRecovery.trustedAcceptOwesRedTeam(new Proxy({}, { get() { throw Error('unreadable input'); } }))).toBe(false);
+    expect(trustedRecovery.trustedAcceptOwesRedTeam({ ...input, comments: new Proxy([], { get() { throw Error('unreadable'); } }) })).toBe(false);
+    for (const loopPayload of [null, {}, { verdict: null }, { verdict: 'changes' }, { ...input.loopPayload, carriedFrom: head }]) {
+      expect(trustedRecovery.trustedAcceptOwesRedTeam({ ...input, loopPayload })).toBe(false);
+    }
+  }));
+  it.each([
+    [head, null, true], ['b'.repeat(40), null, false], ['a', null, false], ['A'.repeat(40), null, false],
+    [42, null, false], [null, null, false], [head, 'b'.repeat(40), false],
+  ])('policy flag %j carried %j owes=%s', (trustedAcceptHead, carriedFrom, expected) => {
+    expect(redTeamOwedFor({ ...payload(), verdict: { verdict: 'changes' }, trustedAcceptHead, carriedFrom })).toBe(expected);
+  });
+  it.each([['accept', true], ['needs-human', false], ['prevention-outstanding', false]])('leaves %s policy unchanged', (verdict, expected) => {
+    expect(redTeamOwedFor({ ...payload(), verdict: { verdict }, trustedAcceptHead: head })).toBe(expected);
+  });
+});
 
 describe('accepted never started later-hold escalation', () => {
   it.each([true, false])('guardedSkip preserves skip and escalates only with review:accepted=%s', labelled => {
