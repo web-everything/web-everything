@@ -124,6 +124,8 @@ Code: we:bun-trial/setup.ts (native `--preload` replacing we:vitest.setup.ts), w
 (codemod), we:bun-trial/tools/measure.sh, 47 test copies mirrored under we:bun-trial/scripts/. vitest, package scripts and CI are
 untouched. Run: `bun test --parallel=4 --preload we:bun-trial/setup.ts <files in we:bun-trial/slice.txt, prefixed bun-trial/>`.
 
+2026-12-01: PRIVACY-SCRUB-S3 removed `bun-trial/` from main; restore with `git checkout b67af91ea9 -- bun-trial`.
+
 Slice: 17 slowest by recent vitest timing, 22 mock-module files, 8 plain. 2126 vitest tests; bun passes all but 13
 (gh-app-shim 7, docket-refresh 5, judge-spawn firmlink 1).
 
