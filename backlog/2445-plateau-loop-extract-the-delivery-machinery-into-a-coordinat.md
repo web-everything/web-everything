@@ -4,6 +4,7 @@ kind: epic
 status: open
 dateOpened: "2026-07-11"
 relatedReport: "reports/2026-07-12-program-plateau-loop.md"
+scope: ["we:reports/2026-07-12-program-plateau-loop.md", "plateau-app:tools/dev-panel/drain-daemon.html"]
 tags: [delivery-machinery, coordinator, plateau]
 ---
 
