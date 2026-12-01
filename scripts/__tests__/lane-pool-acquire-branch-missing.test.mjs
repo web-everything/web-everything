@@ -1,4 +1,4 @@
-/** Fixed-source integration test: extracts only the named branch probe; all runtime state is private. */
+/** Fixed-source integration test: extracts named Git readers and probes; all runtime state is private. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -118,6 +118,17 @@ describe('acquire with an unpinned integration branch', () => {
     expect(result.stderr).toContain('origin has no branch lane/missing');
     untouched(before);
   });
+  it('a pushed branch with trailing Unicode whitespace acquires with its exact name', () => {
+    const branch = 'lane/target\u00a0';
+    git(['check-ref-format', `refs/heads/${branch}`]);
+    git(['push', '--quiet', origin, `HEAD:refs/heads/${branch}`]);
+    const result = run('acquire', [`--branch=${branch}`, '--lane=1', '--wait-ms=0', '--json']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ branch });
+    const actual = execFileSync(realGit, ['symbolic-ref', '--short', 'HEAD'],
+      { cwd: lanes[0], env, encoding: 'utf8', timeout: 5000 });
+    expect(actual).toBe(`${branch}\n`);
+  }, 30000);
   it.each(['--branch=lane/../bad', '--branch', '--branch='])(
     'invalid name %s is refused before ls-remote', branch => {
       const before = snapshot(), result = acquire([branch]);
@@ -256,5 +267,51 @@ describe('branch probe isolates lane config', () => {
     const h = harness();
     expect(h.probe({}, 'lane/target')).toEqual({ ok: false, exists: false });
     expect(h.calls).toEqual([]); expect(h.removed).toEqual([]);
+  });
+});
+
+describe('branch probe through the production Git wrappers', () => {
+  const whitespace = ['\u00a0', '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004',
+    '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200a', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff'];
+  function harness(output) {
+    const source = readFileSync(script, 'utf8');
+    const wrappers = source.slice(source.indexOf('const git = '), source.indexOf('\nconst { cleanIgnoredBuildOutput }'));
+    const probe = /function liveRemoteBranchProbe\([^]*?\n\}/.exec(source)?.[0];
+    return new Function('readGit', 'execRead', 'laneTransportArgs', 'defaultGitTimeoutOpt', 'readOnlyGitEnv',
+      'scanTimeoutOpt', 'BOUNDED_NETWORK_GIT', 'boundedGitCommand', 'BOUNDED_GIT_GRACE_MS',
+      'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv',
+      `${wrappers}\n${probe}\nreturn { git, probe: liveRemoteBranchProbe };`)(
+      () => output, () => output, args => args, () => ({ timeout: 5000 }), () => ({}), () => ({}),
+      new Set(['ls-remote']), () => ({ file: 'fixture-git', args: [] }), 1000,
+      () => '/fixture/probe', () => '/fixture', join, dirname, () => {}, laneGitHardeningEnv,
+      { env: {} }, resolve, scrubGitRepoEnv,
+    );
+  }
+  it.each(whitespace)('preserves valid trailing Unicode whitespace %j through tryGit and the remote probe', suffix => {
+    const branch = `lane/target${suffix}`;
+    const h = harness(`${sha}\trefs/heads/${branch}\n`);
+    expect(h.probe({ originUrl: '/fixture/origin.git' }, branch)).toEqual({ ok: true, exists: true });
+  });
+  it.each(['symbolic-ref', 'ls-remote'])('preserves data whitespace and removes only the final line terminator for %s', command => {
+    for (const ending of ['', '\n', '\r\n']) {
+      const value = '\u00a0lane/target\u2003';
+      expect(harness(value + ending).git([command], '/fixture')).toBe(value);
+    }
+  });
+  it('fingerprints the exact HEAD ref and its tip when its name ends in Unicode whitespace', () => {
+    const source = /function laneVerdictFingerprint\([^]*?\n\}/.exec(readFileSync(script, 'utf8'))?.[0];
+    expect(source).toBeTypeOf('string');
+    const branch = 'lane/target\u00a0';
+    const files = new Map([
+      ['/fixture/.git/HEAD', `ref: refs/heads/${branch}\n`],
+      [`/fixture/.git/refs/heads/${branch}`, `${sha}\n`],
+      [`/fixture/.git/refs/remotes/origin/${branch}`, `${sha}\n`],
+    ]);
+    const fingerprint = new Function('readFileSync', 'statSync', 'join', 'LEASE_FILENAME',
+      `${source}; return laneVerdictFingerprint;`)(path => {
+      if (!files.has(path)) throw Error('missing ref');
+      return files.get(path);
+    }, () => ({ mtimeMs: 1, size: 1 }), join, '.lane-lease');
+    expect(fingerprint('/fixture', branch)).toBe(`ref: refs/heads/${branch}|${sha}|${sha}|1:1|1:1|1:1`);
   });
 });

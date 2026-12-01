@@ -290,9 +290,10 @@ const BOUNDED_NETWORK_GIT = new Set(['fetch', 'clone', 'ls-remote']);
 const git = (args, cwd, opts = {}) => {
   const full = laneTransportArgs(args);
   const options = { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...defaultGitTimeoutOpt(), ...readOnlyGitEnv(args), ...scanTimeoutOpt(), ...opts };
-  if (!BOUNDED_NETWORK_GIT.has(args[0])) return readGit(full, options).trim(); // #74d: throws on failure/oversize
+  // Strip only the final record terminator: Unicode whitespace can be part of a Git ref or path.
+  if (!BOUNDED_NETWORK_GIT.has(args[0])) return readGit(full, options).replace(/\r?\n$/, ''); // #74d: throws on failure/oversize
   const bounded = boundedGitCommand(full, options.timeout);
-  return execRead(bounded.file, bounded.args, { ...options, timeout: options.timeout + BOUNDED_GIT_GRACE_MS }).trim();
+  return execRead(bounded.file, bounded.args, { ...options, timeout: options.timeout + BOUNDED_GIT_GRACE_MS }).replace(/\r?\n$/, '');
 };
 const gitQuiet = (args, cwd, opts = {}) => {
   const options = { cwd, encoding: 'utf8', stdio: ['ignore', 'ignore', 'inherit'], timeout: NETWORK_GIT_TIMEOUT_MS, killSignal: 'SIGKILL', env: LANE_GIT_ENV, ...opts };
@@ -1289,8 +1290,7 @@ function porcelainPaths(porcelain) {
   const out = [];
   for (const line of porcelain.split('\n')) {
     if (!line.trim()) continue;
-    // `tryGit` trims its output, so the FIRST line may have lost the leading space of its "XY " status column
-    // (" M a" arrives as "M a") — match the 1-2 status chars rather than slicing a fixed 3.
+    // Accept both intact "XY " status columns and legacy trimmed first records (" M a" became "M a").
     const m = /^[ MTADRCU?!]{1,2} (.+)$/.exec(line);
     if (!m) return null;
     const rest = m[1];
@@ -4479,7 +4479,7 @@ function treeSignature(dir, probeStartMs = null) {
   const lsArgs = ['ls-files', '-z'];
   let listing;
   try {
-    // NOT `git()`: its `.trim()` would eat leading whitespace off the first path (that file would then read as gone).
+    // Keep this NUL-delimited listing raw, including any newline at the end of a path.
     listing = readGit(lsArgs, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], ...defaultGitTimeoutOpt(), ...readOnlyGitEnv(lsArgs), ...scanTimeoutOpt() });
   } catch { return null; }
   if (listing.includes('�')) return null; // a non-UTF-8 path decoded lossily could not be stat'd: no trustworthy signature
@@ -4513,8 +4513,8 @@ function laneVerdictFingerprint(dir, branch) {
     const gitDir = join(dir, '.git');
     const readRef = (ref) => { try { return readFileSync(join(gitDir, ref), 'utf8').trim(); } catch { return '-'; } };
     const statSig = (p) => { try { const s = statSync(join(gitDir, p)); return `${s.mtimeMs}:${s.size}`; } catch { return '-'; } };
-    const head = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim();
-    const tip = head.startsWith('ref: ') ? readRef(head.slice(5).trim()) : head;
+    const head = readFileSync(join(gitDir, 'HEAD'), 'utf8').replace(/\r?\n$/, '');
+    const tip = head.startsWith('ref: ') ? readRef(head.slice(5)) : head;
     const index = statSync(join(gitDir, 'index'));
     return [head, tip, readRef(`refs/remotes/origin/${branch}`), statSig('packed-refs'), `${index.mtimeMs}:${index.size}`, statSig(LEASE_FILENAME)].join('|');
   } catch {
@@ -5910,7 +5910,7 @@ function cmdReclaimSalvage(repo, { n, dir, dryRun, lease, proof }) {
             // HEAD's subject only names THIS lane's work when HEAD is not already on origin (else it is main's tip).
             const ahead = Number(readGit(['rev-list', '--count', `origin/${repo.branch}..HEAD`], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], ...readOnlyGitEnv(['rev-list']) }).trim()) || 0;
             const subject = ahead ? readGit(['log', '-1', '--format=%s'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], ...readOnlyGitEnv(['log']) }).trim() : '';
-            const branch = readGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], ...readOnlyGitEnv(['rev-parse']) }).trim();
+            const branch = readGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], ...readOnlyGitEnv(['rev-parse']) }).replace(/\r?\n$/, '');
             return guessCardIds({ paths: [...trackedModifiedPaths, ...untrackedPaths], commitSubject: subject, branch });
           } catch { return []; }
         })(),
