@@ -1,7 +1,7 @@
 /** Exact-head, fail-closed R1035 admission for the clear-human CLI. */
-import { parseReviewedSha } from './review-escalation.mjs';
+import { parseReviewedSha, REVIEWED_SHA_MARKER } from './review-escalation.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
-import { latestAdvisory, parseAdvisories, trustedAdvisoryComments, labelNames } from './advisory-labels.mjs';
+import { parseAdvisories, trustedAdvisoryComments, labelNames } from './advisory-labels.mjs';
 import { DECLARED_REQUIRED_STATUS_CHECKS } from './required-status-checks.mjs';
 import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
 
@@ -18,7 +18,8 @@ const safeName = value => String(value).replace(/[^a-zA-Z0-9 .:/()_-]/g, '?').sl
 // review, never an acceptance record and never corrupt evidence.
 const unpinnedBasis = body => /^Net basis: `(?:[a-f0-9]{40}|\?)\.\.(?:[a-f0-9]{40}|\?)`/im.test(body)
   && /^Net basis: `[^`]*\?[^`]*`/im.test(body);
-const degradedBasis = body => /^⚠️ DEGRADED BASIS \(`[^`\r\n]+`\) — the net diff vs current main could not be resolved,/m.test(body);
+const degradedBasis = body => /^⚠️ DEGRADED BASIS \(`[^`\r\n]+`\) — the net diff vs current main could not be resolved,/im.test(body);
+const ADVISORY_SHAPE = /^(?:\*\*Verdict:\*\*|Net basis:|\*\*Advisory outcome:\*\*|(?:⚠️?[ \t]*)?DEGRADED BASIS)/im;
 
 export function decideClearHumanGates({ repo, headSha, labels, comments, rollup, requiredChecks,
   securityChecks, codeScanning, redTeamClear, audit } = {}) {
@@ -34,35 +35,53 @@ export function decideClearHumanGates({ repo, headSha, labels, comments, rollup,
   const commentsValid = Array.isArray(comments) && comments.every(comment => typeof comment?.body === 'string'
     && typeof (comment.author?.login ?? comment.user?.login) === 'string'
     && (comment.author?.login ?? comment.user?.login).trim());
+  const markerComments = commentsValid ? comments.filter(isTrustedMarkerAuthor).filter(comment =>
+    comment.body.match(new RegExp(`<!--\\s*${REVIEWED_SHA_MARKER}\\s*:`, 'gi'))) : [];
   if (!commentsValid) missing.push('review: comments unreadable');
-  else if (trustedAdvisoryComments(comments).some(comment => /^(?:\*\*Verdict:\*\*|Net basis:)/m.test(comment.body)
+  else if (trustedAdvisoryComments(comments).some(comment => ADVISORY_SHAPE.test(comment.body)
     && (typeof comment.createdAt !== 'string' || !Number.isFinite(Date.parse(comment.createdAt)))))
     missing.push('review: trusted advisory timestamp missing or invalid; obtain complete timestamped comments before retrying');
+  else if (markerComments.some(comment => typeof comment.createdAt !== 'string' || !Number.isFinite(Date.parse(comment.createdAt))))
+    missing.push('review: trusted reviewed-sha timestamp missing or invalid; obtain complete timestamped comments before retrying');
   else {
     const trusted = trustedAdvisoryComments(comments);
     // Include unparsable notes in chronology so a new bad note cannot expose an
     // older accept. A fresh exact-head review supersedes the bad/unpinned note.
-    const newest = trusted.map((comment, index) => ({ comment, index, time: Date.parse(comment.createdAt) || 0 }))
-      .filter(({ comment }) => /^(?:\*\*Verdict:\*\*|Net basis:)/m.test(comment.body))
-      .sort((a, b) => b.time - a.time || b.index - a.index)[0];
+    const notes = trusted.filter(comment => ADVISORY_SHAPE.test(comment.body))
+      .map(comment => ({ comment, time: Date.parse(comment.createdAt) }));
+    const top = notes.reduce((latest, note) => Math.max(latest, note.time), -Infinity);
+    const tied = notes.filter(note => note.time === top);
+    if (tied.length > 1)
+      missing.push('review: trusted advisories share the newest timestamp; dispatch a fresh exact-head advisory review');
+    const newest = tied.length === 1 ? tied[0] : undefined;
     const basisLines = newest?.comment.body.match(/^Net basis:[^\r\n]*/gim) ?? [];
-    const newestVerdictLines = newest?.comment.body.match(/^\*\*Verdict:\*\*[^\r\n]*/gm) ?? [];
+    const newestVerdictLines = newest?.comment.body.match(/^\*\*Verdict:\*\*[^\r\n]*/gim) ?? [];
     const malformed = newest && (parseAdvisories([newest.comment]).length !== 1 || basisLines.length !== 1 || newestVerdictLines.length !== 1);
     if (malformed && !unpinnedBasis(newest.comment.body) && !degradedBasis(newest.comment.body))
       missing.push('review: malformed trusted advisory; dispatch an exact-head advisory review');
     const unpinnedNewest = !!newest && (unpinnedBasis(newest.comment.body) || degradedBasis(newest.comment.body));
-    const advisory = malformed || unpinnedNewest ? undefined : latestAdvisory(trusted);
+    const advisory = !newest || malformed || unpinnedNewest ? undefined : parseAdvisories([newest.comment])[0];
     const advisoryAtHead = !!head && fullSha(advisory?.head) && advisory.head.toLowerCase() === head;
     // The shared parser's legacy fallback treats every non-changes verdict as accept.
     // Admission needs positive evidence instead; an outcome line, if present, owns the decision.
-    const advisoryBody = trusted[advisory?.index]?.body ?? '';
+    const advisoryBody = advisory ? newest.comment.body : '';
     const outcomeLines = advisoryBody.match(/^\*\*Advisory outcome:\*\*[^\r\n]*/gim) ?? [];
-    const verdictLines = advisoryBody.match(/^\*\*Verdict:\*\*[^\r\n]*/gm) ?? [];
+    const verdictLines = advisoryBody.match(/^\*\*Verdict:\*\*[^\r\n]*/gim) ?? [];
     const advisoryAccepts = verdictLines.length === 1 && (outcomeLines.length
       ? outcomeLines.length === 1 && /^\*\*Advisory outcome:\*\*[ \t]+(?:accept|`accept`)(?:[ \t]*|[ \t]+—[^\r\n]*)$/i.test(outcomeLines[0])
       : /^\*\*Verdict:\*\*[ \t]+(?:accept|✅ pass — no blocking findings)[ \t]*$/i.test(verdictLines[0]));
     if (!advisoryAtHead) missing.push('review: newest trusted advisory must name the exact full head; dispatch an advisory review');
-    const reviewed = parseReviewedSha(comments.filter(isTrustedMarkerAuthor));
+    const topMarkerTime = markerComments.reduce((latest, comment) => Math.max(latest, Date.parse(comment.createdAt)), -Infinity);
+    const records = markerComments.filter(comment => Date.parse(comment.createdAt) === topMarkerTime).map(comment => ({
+      count: comment.body.match(new RegExp(`<!--\\s*${REVIEWED_SHA_MARKER}\\s*:`, 'gi')).length,
+      sha: parseReviewedSha([comment]),
+    }));
+    let reviewed = null;
+    if (records.some(record => record.count !== 1 || record.sha === null))
+      missing.push('review: malformed trusted reviewed-sha record; re-record acceptance at the exact head');
+    else if (new Set(records.map(record => record.sha)).size > 1)
+      missing.push('review: trusted reviewed-sha records share the newest timestamp with different heads; re-record acceptance at the exact head');
+    else reviewed = records[0]?.sha ?? null;
     const accepted = !!head && fullSha(reviewed) && reviewed === head && names.includes('review:accepted');
     if (!accepted && !(advisoryAtHead && advisoryAccepts && advisory.outcome === 'accept' && names.includes('advisory:accepted')))
       missing.push('review: no full-head record with its live acceptance label');

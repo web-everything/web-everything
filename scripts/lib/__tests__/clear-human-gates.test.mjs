@@ -10,9 +10,9 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-29T00:
 afterEach(() => { vi.useRealTimers(); });
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), base = 'b'.repeat(40);
-const advisory = (sha = head, outcome = 'accept') => ({ author: { login: 'chalbert' },
-  body: `**Verdict:** ${outcome}\n**Advisory outcome:** ${outcome}\nNet basis: \`${base}..${sha}\``, createdAt: '2026-11-29T00:00:00Z' });
-const reviewed = sha => ({ author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${sha} -->` });
+const advisory = (sha = head, outcome = 'accept', createdAt = '2026-11-29T00:00:00Z') => ({ author: { login: 'chalbert' },
+  body: `**Verdict:** ${outcome}\n**Advisory outcome:** ${outcome}\nNet basis: \`${base}..${sha}\``, createdAt });
+const reviewed = (sha, createdAt = '2026-11-28T00:00:00Z') => ({ author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${sha} -->`, createdAt });
 const required = [...DECLARED_REQUIRED_STATUS_CHECKS[repo]];
 const rows = [...required, 'CodeQL'].map(name => ({ name, conclusion: 'SUCCESS' }));
 const green = (extra = {}) => ({ repo, headSha: head, labels: ['review:human', 'review:accepted', 'advisory:accepted'],
@@ -32,7 +32,131 @@ function assertNonCompletedChecks(decide) {
   }
 }
 
+// All chronology evidence is supplied in memory; no host, checkout, cwd or remote reads.
+const chronologyCases = (() => {
+  const cases = [];
+  const labelSets = [['advisory:accepted'], ['review:human', 'review:accepted']];
+  const reviewLabels = [labelSets[1]];
+  const t1 = '2026-11-29T00:00:01Z', t2 = '2026-11-29T00:00:02Z', t5 = '2026-11-29T00:00:05Z';
+  const sameT5 = '2026-11-29T00:00:05.000Z', later = '2026-11-29T01:00:00Z';
+  const other = 'c'.repeat(40);
+  const note = (body, createdAt = later) => ({ ...advisory(), body, createdAt });
+  const degraded = '⚠️ DEGRADED BASIS (`x`) — the net diff vs current main could not be resolved, x';
+  const add = (group, name, comments, reason, labels = labelSets, missing) => {
+    for (const set of labels) cases.push({ group, name: `${name}: ${set.join(',')}`, comments, labels: set, reason, missing });
+  };
+  const olderAcceptance = body => [reviewed(head), advisory(), note(body)];
+  for (const body of ['net basis: corrupt', 'NET BASIS: corrupt', '**verdict:** changes',
+    `**VERDICT:** accept\nnet basis: \`${base}..${other}\``]) {
+    add(1, body, olderAcceptance(body), /review:/);
+  }
+  const undated = note('net basis: corrupt');
+  delete undated.createdAt;
+  add(1, 'undated lowercase basis', [reviewed(head), advisory(), undated], /timestamp/,
+    labelSets, ['review: trusted advisory timestamp missing or invalid; obtain complete timestamped comments before retrying']);
+  add(2, 'newer other-head marker precedes older head marker in the array',
+    [reviewed(other, t5), advisory(head, 'changes', t2), reviewed(head, t1)], /no full-head record/, reviewLabels);
+  for (const createdAt of [undefined, null, '', 'not-a-date', {}, ['2026-11-30T00:00:00Z'], 2026]) {
+    add(3, `invalid marker time ${JSON.stringify(createdAt)}`, [advisory(), { ...reviewed(head), createdAt }], /timestamp/,
+      labelSets, ['review: trusted reviewed-sha timestamp missing or invalid; obtain complete timestamped comments before retrying']);
+  }
+  for (const verdict of ['**verdict:** changes', '**VERDICT:** changes']) {
+    add(4, verdict, [reviewed(head), note(`**Verdict:** accept\n${verdict}\nNet basis: \`${base}..${head}\``)],
+      /malformed trusted advisory/, reviewLabels);
+  }
+  add(5, 'lowercase degraded line in a parsed acceptance',
+    [note(`${advisory().body}\n${degraded.toLowerCase()}`)], /exact full head/, [labelSets[0]]);
+  const malformedMarkers = [
+    `<!-- REVIEWED-SHA: ${other} -->`,
+    `<!-- reviewed-sha: ${other} -->\n<!-- reviewed-sha: ${head} -->`,
+    `<!-- reviewed-sha: ${head} -->\n<!-- reviewed-sha: ${head} -->`,
+    `<!-- reviewed-sha: corrupt -->\n<!-- reviewed-sha: ${head} -->`,
+    '<!-- reviewed-sha: corrupt -->',
+    `<!-- reviewed-sha : ${head} -->`,
+  ];
+  for (const body of malformedMarkers) {
+    add(6, body, [reviewed(head), advisory(head, 'changes'), note(body)], /malformed trusted reviewed-sha/);
+  }
+  for (const body of ['**Advisory outcome:** changes', '**advisory outcome:** changes', degraded, degraded.toLowerCase()]) {
+    add(7, body, olderAcceptance(body), body.startsWith('**') ? /malformed trusted advisory/ : /exact full head/);
+  }
+  for (const outcome of ['accept', 'changes']) {
+    for (const timestamp of [t5, sameT5]) {
+      add(8, `advisory tie accept + ${outcome} at ${timestamp}`,
+        [reviewed(head), advisory(head, 'accept', t5), advisory(head, outcome, timestamp)], /share the newest timestamp/);
+    }
+  }
+  for (const timestamp of [t5, sameT5]) {
+    add(8, `marker tie with different heads at ${timestamp}`,
+      [advisory(head, 'changes'), reviewed(other, t5), reviewed(head, timestamp)],
+      /share the newest timestamp with different heads/, reviewLabels);
+  }
+  for (const body of ['Net basis: corrupt', degraded]) {
+    add(9, body, [reviewed(head), advisory(head, 'accept', t5), note(body, sameT5)], /share the newest timestamp/);
+  }
+  add('c1', 'newer exact-head marker',
+    [reviewed(other, t1), advisory(head, 'changes', t2), reviewed(head, t5)], null, reviewLabels);
+  for (const timestamp of [t5, sameT5]) {
+    add('c2', `same-head marker tie at ${timestamp}`,
+      [advisory(head, 'changes'), reviewed(head, t5), reviewed(head, timestamp)], null, reviewLabels);
+  }
+  for (const body of malformedMarkers.slice(0, 2)) {
+    add('c3', `older malformed marker ${body}`,
+      [note(body, t1), advisory(head, 'changes', t2), reviewed(head, t5)], null, reviewLabels);
+    add('c3', `newer malformed marker ${body}`,
+      [reviewed(head, t1), advisory(head, 'changes', t2), note(body, t5)], /malformed trusted reviewed-sha/, reviewLabels);
+  }
+  for (const [body, createdAt] of [
+    [`<!-- REVIEWED-SHA: ${other} -->`, later],
+    [`<!-- reviewed-sha: ${other} -->`, undefined],
+    [`<!-- reviewed-sha: ${other} -->\n<!-- reviewed-sha: ${head} -->`, later],
+  ]) {
+    add('c4', `untrusted ${body}`, [reviewed(head), advisory(), { ...note(body), author: { login: 'attacker' }, createdAt }], null);
+  }
+  add('c5', 'empty thread', [], /review:/);
+  add('c5', 'marker-only thread', [reviewed(head)], /advisory/);
+  return cases;
+})();
+
+function assertChronologyGroup(group) {
+  for (const entry of chronologyCases.filter(entry => entry.group === group)) {
+    const result = decideClearHumanGates(green({ labels: entry.labels, comments: entry.comments }));
+    if (entry.missing) expect(result, entry.name).toEqual({ ok: false, missing: entry.missing });
+    else if (entry.reason) {
+      expect(result.ok, entry.name).toBe(false);
+      expect(result.missing.join('; '), entry.name).toMatch(entry.reason);
+    } else expect(result, entry.name).toEqual({ ok: true, missing: [] });
+  }
+}
+
 describe('clear-human exact-head five-gate decider', () => {
+  it('a newer trusted advisory-shaped note in any letter case supersedes an older acceptance', () => assertChronologyGroup(1));
+  it('reviewed-sha is chosen by parsed timestamp, not array order', () => assertChronologyGroup(2));
+  it('an unparseable reviewed-sha timestamp refuses', () => assertChronologyGroup(3));
+  it('a Verdict line in any letter case counts toward the single-Verdict rule', () => assertChronologyGroup(4));
+  it('a degraded-basis line in any letter case is never acceptance', () => assertChronologyGroup(5));
+  it('a malformed or multiple newest reviewed-sha marker refuses', () => assertChronologyGroup(6));
+  it('a newer standalone outcome or degraded-basis note supersedes an older acceptance', () => assertChronologyGroup(7));
+  it('same newest advisory time refuses, whatever the notes say', () => assertChronologyGroup(8));
+  it('a tie is decided before any body is read', () => {
+    assertChronologyGroup(9);
+    for (const entry of chronologyCases.filter(entry => entry.group === 9)) {
+      const result = decideClearHumanGates(green({ labels: entry.labels, comments: entry.comments }));
+      expect(decideClearHumanGates(green({ labels: entry.labels, comments: [...entry.comments].reverse() })), entry.name).toEqual(result);
+      expect(result.missing.join('; '), entry.name).not.toMatch(/malformed trusted advisory/);
+    }
+  });
+  it('the decision does not depend on comment order', () => {
+    for (const entry of chronologyCases) {
+      const result = decideClearHumanGates(green({ labels: entry.labels, comments: entry.comments }));
+      expect(decideClearHumanGates(green({ labels: entry.labels, comments: [...entry.comments].reverse() })), entry.name).toEqual(result);
+    }
+  });
+  it('a newer exact-head marker supersedes an older other-head marker', () => assertChronologyGroup('c1'));
+  it('same-time reviewed-sha records naming the same head accept', () => assertChronologyGroup('c2'));
+  it('a newer valid marker supersedes an older malformed marker', () => assertChronologyGroup('c3'));
+  it('untrusted malformed or undated markers are inert', () => assertChronologyGroup('c4'));
+  it('empty and marker-only threads refuse without throwing', () => assertChronologyGroup('c5'));
   it('admits all five gates', () => expect(decideClearHumanGates(green())).toEqual({ ok: true, missing: [] }));
   it('refuses a trusted accept with contradictory full-head Net basis lines', () => {
     const comment = { ...advisory(), body: `**Verdict:** accept\nNet basis: \`${base}..${head}\`\nNet basis: \`${base}..${'c'.repeat(40)}\`` };
@@ -130,7 +254,7 @@ describe('clear-human exact-head five-gate decider', () => {
   it.each([reviewed(head), advisory()])('refuses forged records %j', comment =>
     refused({ comments: [{ ...comment, author: { login: 'attacker' } }] }, /review/));
   it('refuses a newer malformed trusted advisory beside an older accept', () =>
-    refused({ comments: [advisory(), { ...advisory(), body: '**Verdict:** accept\nNet basis: corrupt' }] }, /malformed.*advisory/));
+    refused({ comments: [advisory(), { ...advisory(head, 'accept', '2026-11-29T01:00:00Z'), body: '**Verdict:** accept\nNet basis: corrupt' }] }, /malformed.*advisory/));
   it('refuses missing or invalid trusted advisory timestamps instead of exposing an older acceptance', () => {
     const malformed = { ...advisory(), body: '**Verdict:** accept\nNet basis: corrupt' };
     const newer = '2026-11-30T00:00:00Z';
@@ -161,7 +285,7 @@ describe('clear-human exact-head five-gate decider', () => {
   it('an exact-head advisory remedies a malformed trusted advisory', () => {
     const corrupt = { ...advisory(), body: 'Net basis: corrupt' };
     refused({ comments: [corrupt] }, /malformed.*advisory/);
-    expect(decideClearHumanGates(green({ comments: [corrupt, advisory()] })).ok).toBe(true);
+    expect(decideClearHumanGates(green({ comments: [corrupt, advisory(head, 'accept', '2026-11-29T01:00:00Z')] })).ok).toBe(true);
   });
   it.each([[base, head], [null, head], [base, null], [null, null]])('accepts or ignores producer basis shapes base=%s rev=%s', (base, rev) => {
     const read = { repo, pr: 7, disposition: 'needs-human', netBasis: { base, rev }, netChangedFiles: [] };
@@ -174,7 +298,7 @@ describe('clear-human exact-head five-gate decider', () => {
       const result = decideClearHumanGates(green({ comments: [note] }));
       expect(result.missing.join('; ')).not.toMatch(/malformed/);
       if (base === null || rev === null) expect(result.ok).toBe(false);
-      expect(decideClearHumanGates(green({ comments: [note, advisory()] })).ok).toBe(true);
+      expect(decideClearHumanGates(green({ comments: [note, advisory(head, 'accept', '2026-11-29T01:00:00Z')] })).ok).toBe(true);
     }
   });
   it.each(['ref-unresolved', 'diff-failed'])('ignores the producer degraded advisory basis: %s', degradedReason => {
@@ -183,11 +307,11 @@ describe('clear-human exact-head five-gate decider', () => {
     const note = { ...advisory(), body };
     const result = decideClearHumanGates(green({ comments: [note] }));
     expect(result.ok).toBe(false); expect(result.missing.join('; ')).not.toMatch(/malformed/);
-    expect(decideClearHumanGates(green({ comments: [note, advisory()] })).ok).toBe(true);
-    refused({ comments: [advisory(), note] }, /newest trusted advisory/);
+    expect(decideClearHumanGates(green({ comments: [note, advisory(head, 'accept', '2026-11-29T01:00:00Z')] })).ok).toBe(true);
+    refused({ comments: [advisory(), { ...note, createdAt: '2026-11-29T01:00:00Z' }] }, /newest trusted advisory/);
   });
   it('reads a blocking advisory at comment 101', () => refused({ labels: ['advisory:accepted'],
-    comments: [advisory(), ...Array.from({ length: 99 }, () => ({ author: { login: 'attacker' }, body: 'noise' })), advisory(head, 'changes')] }, /review/));
+    comments: [advisory(), ...Array.from({ length: 99 }, () => ({ author: { login: 'attacker' }, body: 'noise' })), advisory(head, 'changes', '2026-11-29T01:00:00Z')] }, /review/));
   it.each([undefined, false, 'clear', { roundCapped: true }])('refuses red team %j', redTeamClear =>
     refused({ redTeamClear }, /red team.*record-red-team-ruling/));
   it.each(['PENDING', 'FAILURE', 'NEUTRAL', 'SKIPPED', ''])('requires SUCCESS for required and security rows: %s', conclusion => {
