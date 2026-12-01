@@ -63,8 +63,8 @@ export function updateRegistry(file, fn) {
 }
 export function ghExec(env = process.env) {
   return (args) => env.WE_FREE_SCOPE_GH_BIN
-    ? execFileSync(env.WE_FREE_SCOPE_GH_BIN, args, { encoding: 'utf8' })
-    : runGhSync(args, { encoding: 'utf8' });
+    ? execFileSync(env.WE_FREE_SCOPE_GH_BIN, args, { encoding: 'utf8', timeout: 120e3, maxBuffer: 8 * 1024 * 1024 })
+    : runGhSync(args, { encoding: 'utf8', timeout: 120e3, maxBuffer: 8 * 1024 * 1024 });
 }
 /** `gh pr list --limit` page size. A page this full may have been cut off, so it is never trusted as complete. */
 export const OPEN_PR_LIMIT = 200;
@@ -88,27 +88,36 @@ export function defaultGitDirFor(repo, { root = repoRoot, env = process.env } = 
   return fs.existsSync(path.join(dir, '.git')) ? dir : null;
 }
 /**
- * Each PR's NET file set from git (xl5oele): the head commit against its merge-base with current `<remote>/<base>`.
- * One fetch brings `<base>` up to date plus every PR head not already present (by `refs/pull/<n>/head`, no ref or
- * FETCH_HEAD written). A failed fetch is not fatal: heads already present are still diffed, and a stale base only
- * widens a set (never narrows it). Returns Map(number → { ok, files, added } | { ok: false, reason }).
+ * Each PR's NET file set from git. `baseSha` pins the host's sampled base commit: fetch only missing objects,
+ * writing neither refs nor FETCH_HEAD; an unavailable base refuses every row (`baseUnavailable`).
+ * Prep-local invariant free-scope-base-confirmed (FREE-SCOPE-FALSE-OCCUPIED, 2026-11-30).
+ * Without `baseSha`, retain the legacy `<remote>/<base>` fetch and merge-base argv for other callers.
+ * Returns Map(number → { ok, files, added } | { ok: false, reason }).
  */
-export function readNetFileSets({ dir, rows, git, remote = 'origin', base = 'main' }) {
+export function readNetFileSets({ dir, rows, git, remote = 'origin', base = 'main', baseSha }) {
   const out = new Map();
   const fail = (row, reason) => out.set(row.number, { ok: false, reason });
+  const failBase = (reason) => { for (const row of rows) out.set(row.number, { ok: false, reason, baseUnavailable: true }); return out; };
+  if (baseSha !== undefined && (typeof baseSha !== 'string' || !SHA.test(baseSha))) return failBase('base commit id is malformed');
   if (!dir) { for (const row of rows) fail(row, 'no local checkout of this repo'); return out; }
   const valid = rows.filter((row) => Number.isInteger(row.number) && row.number > 0 && SHA.test(String(row.headRefOid || '')));
   for (const row of rows) if (!valid.includes(row)) fail(row, 'no usable head commit id');
   if (!valid.length) return out;
-  const present = (sha) => { try { git(dir, ['cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
-  const missing = valid.filter((row) => !present(row.headRefOid));
+  const present = (sha) => { try { git(dir, ['cat-file', '-e', `${sha}^{commit}`]); return { ok: true }; } catch (error) { return { ok: false, reason: firstLine(error) }; } };
+  const baseMissing = baseSha !== undefined && !present(baseSha).ok;
+  const missing = valid.filter((row) => !present(row.headRefOid).ok);
+  let fetchError;
   try {
-    git(dir, ['fetch', '--quiet', '--no-write-fetch-head', '--end-of-options', remote,
-      `+refs/heads/${base}:refs/remotes/${remote}/${base}`, ...missing.map((row) => `refs/pull/${row.number}/head`)]);
-  } catch { /* offline or a head gone: diff whatever is present; the rest falls back below */ }
+    if (baseSha === undefined || baseMissing || missing.length) git(dir, ['fetch', '--quiet', '--no-write-fetch-head',
+      ...(baseSha === undefined ? [] : ['--no-tags', '--refmap=']), '--end-of-options', remote,
+      ...(baseSha === undefined ? [`+refs/heads/${base}:refs/remotes/${remote}/${base}`] : baseMissing ? [baseSha] : []),
+      ...missing.map((row) => `refs/pull/${row.number}/head`)]);
+  } catch (error) { fetchError = firstLine(error); }
+  const baseRead = baseSha === undefined ? undefined : present(baseSha);
+  if (baseRead && !baseRead.ok) return failBase(`base commit ${baseSha} unavailable after fetch: ${fetchError || baseRead.reason}; restore base access and retry`);
   for (const row of valid) {
     try {
-      const mergeBase = String(git(dir, ['merge-base', '--end-of-options', `${remote}/${base}`, row.headRefOid])).split('\n')[0].trim();
+      const mergeBase = String(git(dir, ['merge-base', '--end-of-options', baseSha ?? `${remote}/${base}`, row.headRefOid])).split('\n')[0].trim();
       if (!SHA.test(mergeBase)) throw new Error('no merge-base with the base branch');
       // --no-renames: a rename holds both its old and new path. -z: paths are NUL-separated, never quoted.
       const raw = String(git(dir, ['diff', '--no-ext-diff', '--no-renames', '--name-status', '-z', '--end-of-options', mergeBase, row.headRefOid]));
@@ -125,36 +134,53 @@ export function readNetFileSets({ dir, rows, git, remote = 'origin', base = 'mai
 }
 /** GitHub's paginated files API for one PR (up to GH_API_FILE_CAP files). A rename holds both paths. */
 export function readPagedFiles({ repo, number, exec }) {
+  const files = [], added = [];
   try {
     const raw = exec(['api', '--paginate', `repos/${repo}/pulls/${number}/files?per_page=100`,
       '--jq', '.[] | {s: .status, f: .filename, p: .previous_filename}']);
-    const files = [], added = [];
     for (const line of String(raw).split(/\r?\n/).filter((l) => l.trim())) {
       const row = JSON.parse(line);
       if (!row || typeof row.f !== 'string') throw new Error('unexpected files API row');
       files.push(row.f);
       if (typeof row.p === 'string' && row.p) files.push(row.p);
+      else if (row.s === 'renamed') throw new Error('renamed files API row lacks previous_filename');
       if (row.s === 'added') added.push(row.f);
     }
     return { ok: true, files, added };
-  } catch (error) { return { ok: false, reason: firstLine(error) }; }
+  } catch (error) { return { ok: false, files, added, reason: firstLine(error) }; }
 }
 export function readOpenPrs({ repos = DEFAULT_REPOS, exec, git = gitExec(), gitDirFor = (repo) => defaultGitDirFor(repo) }) {
   const prs = [], unreadable = [];
   for (const repo of repos) {
     try {
       const rows = JSON.parse(exec(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(OPEN_PR_LIMIT), '--json', 'number,title,url,headRefOid,files']));
-      const net = readNetFileSets({ dir: gitDirFor(repo), rows, git });
+      const dir = gitDirFor(repo);
+      let baseSha, baseError;
+      if (dir && rows.some((row) => SHA.test(String(row.headRefOid || '')))) {
+        try {
+          const raw = exec(['api', `repos/${repo}/git/ref/heads/main`, '--jq', '.object.sha']);
+          if (typeof raw !== 'string' || !SHA.test(raw.trim())) throw new Error('expected one full 40-hex commit id');
+          baseSha = raw.trim();
+        } catch (error) { baseError = `host base id unreadable: ${firstLine(error)}; restore base access and retry`; }
+      }
+      const net = baseError ? new Map(rows.map((row) => [row.number, { ok: false, reason: baseError }]))
+        : readNetFileSets({ dir, rows, git, baseSha });
+      baseError ??= [...net.values()].find((read) => read.baseUnavailable)?.reason;
       const why = [];
+      if (baseError) {
+        why.push(baseError);
+        process.stderr.write(`free-scope: ${repo}: ${baseError.replace(/[\x00-\x1f\x7f-\x9f]/g, '')}\n`);
+      }
       if (rows.length >= OPEN_PR_LIMIT) why.push(`open PR list hit the ${OPEN_PR_LIMIT}-row limit and may be truncated`);
       for (const { number, title, url, files: listedFiles = [] } of rows) {
         const listed = { ok: true, files: listedFiles.map((f) => f.path), added: listedFiles.filter((f) => f.changeType === 'ADDED').map((f) => f.path) };
         const netRead = net.get(number);
-        // The paginated API costs one call per PR, so only ask it when git failed AND the cheap list is capped.
-        const paged = !netRead?.ok && listed.files.length >= GH_LIST_FILE_CAP ? readPagedFiles({ repo, number, exec }) : undefined;
-        const choice = choosePrFileSet({ net: netRead, paged, listed });
+        // Short rename lists omit old paths. Only a complete paged read can replace an unavailable git set.
+        const rename = !netRead?.ok && listedFiles.some((file) => file.changeType === 'RENAMED');
+        const paged = !netRead?.ok && (rename || listed.files.length >= GH_LIST_FILE_CAP) ? readPagedFiles({ repo, number, exec }) : undefined;
+        const choice = choosePrFileSet({ net: netRead, paged, listed: rename ? { ok: false, reason: 'rename paths require a complete files API read' } : listed });
         // An unresolved PR still holds every file it listed, but the snapshot is incomplete: never "free".
-        const { files, added } = choice.source ? choice : listed;
+        const { files, added } = choice.source ? choice : { files: [...new Set([...listed.files, ...(paged?.files || [])])], added: listed.added };
         if (!choice.source) why.push(`PR #${number} ${choice.reason}`);
         // `added` (only when non-empty): the files this PR creates. The assessor lets a brand-new backlog card through.
         prs.push({ repo, number, title, url, files, ...(added.length ? { added } : {}), source: choice.source || 'github-list-capped' });
