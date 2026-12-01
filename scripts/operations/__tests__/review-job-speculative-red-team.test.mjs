@@ -767,3 +767,50 @@ it('discard remains terminal when spend accounting fails', () => {
   expect(out).toMatchObject({ status: 'discarded', reason: 'review bounced', spend: { status: 'error' } });
   expect(finished).toBe(false);
 });
+
+
+describe('REDTEAM-RUNNING-NO-PROCESS discard head binding', () => {
+  function discard({ pass = PASS, reserved = { rev: REV }, loop = { stopped: 'step-refused', error: 'effect-halted: drive-run:unknown' } } = {}) {
+    const root = mkdtempSync(join(process.env.TMPDIR, 'discard-head-'));
+    const writes = [], logs = [];
+    try {
+      const { io } = jobIo({ over: {
+        root, now: () => NOW, acquireLane: () => ({ lanePath: join(root, 'lane-fixture') }),
+        startSpeculativeRedTeam: () => ({ pid: 4242, readSink: join(root, 'read.json'), passFile: join(root, 'pass.json'), startedAt: NOW }),
+        runLoop: () => ({ status: 1, stdout: JSON.stringify(loop), stderr: '' }),
+        cancelSpeculativeRedTeam: () => ({ spec: pass, reserved }),
+        redTeamStatus: input => writes.push(input), log: line => logs.push(line),
+      } });
+      const out = runReviewJob({ pr: 10, repo: REPO, pid: 1 }, io);
+      return { out, writes, logs, lanePath: join(root, 'lane-fixture') };
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  it("a blocked-on-infra discard writes not-owed under the speculative pass's own head, never undefined", () => {
+    const r = discard();
+    expect(r.out.outcome).toBe('blocked-on-infra');
+    expect(r.writes).toHaveLength(1);
+    expect(r.writes[0]).toMatchObject({ status: 'finished', result: 'not-owed', loopPayload: { findings: { read: { netBasis: { rev: REV } } } } });
+  });
+  it('reservation head is used when the pass has none', () => {
+    expect(discard({ pass: null }).writes[0]?.loopPayload?.findings?.read?.netBasis?.rev).toBe(REV);
+  });
+  it('pass head takes precedence over a different reservation head', () => {
+    const passHead = 'c'.repeat(40), reservationHead = 'd'.repeat(40);
+    const r = discard({ pass: { ...PASS, rev: passHead }, reserved: { rev: reservationHead } });
+    expect(r.writes).toHaveLength(1);
+    expect(r.writes[0].loopPayload.findings.read.netBasis.rev).toBe(passHead);
+  });
+  it('a malformed pass head falls back to the reservation head', () => {
+    expect(discard({ pass: { ...PASS, rev: 'undefined' } }).writes[0]?.loopPayload?.findings?.read?.netBasis?.rev).toBe(REV);
+  });
+  it('no real head anywhere: no write and the log line', () => {
+    const r = discard({ pass: null, reserved: { rev: 'bad' } });
+    expect(r.writes).toEqual([]);
+    expect(r.logs).toContain('red-team (speculative) discard status not written: no real head; the stall sweep settles it');
+  });
+  it('a real loop head is unchanged', () => {
+    const loop = payload('changes', read('b'.repeat(40)));
+    const r = discard({ loop });
+    expect(r.writes).toEqual([{ pr: 10, repo: REPO, slug: 'review-10', lanePath: r.lanePath, loopPayload: loop, status: 'finished', result: 'not-owed' }]);
+  });
+});

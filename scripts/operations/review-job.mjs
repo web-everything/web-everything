@@ -928,7 +928,8 @@ export function settleSpeculativeRedTeam({ spec, accepted, out, input }, io) {
       const reason = `review ${out.outcome} with verdict ${out.verdict ?? 'none'} — not accept`;
       const spend = io.recordDiscardedRedTeam({ pr: out.pr, repo: out.repo, pass, reserved, reason });
       log(`discarded (${reason}); pass ${pass?.status ?? (reserved ? 'in flight, killed' : 'not started')}; spend ${spend?.status ?? '-'}`);
-      return { decision: 'discard', passStatus: pass?.status ?? (reserved ? 'killed-in-flight' : 'not-started'), spend, timings: timings(pass), seatTimings: speculativeSeatTimings(pass, reserved), result: null };
+      const head = isRealHead(pass?.rev) ? pass.rev : isRealHead(reserved?.rev) ? reserved.rev : null;
+      return { decision: 'discard', head, passStatus: pass?.status ?? (reserved ? 'killed-in-flight' : 'not-started'), spend, timings: timings(pass), seatTimings: speculativeSeatTimings(pass, reserved), result: null };
     }
     // The loop is over: if it never wrote the read sink (a failed sink write, a loop that stopped before its read
     // step), the speculative pass can never get a read. Call it off now and run the sequential pass, rather than
@@ -1264,7 +1265,15 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
         ...(refundRetry ? { refundRetry: true } : {}) });
     }
   }
-  else if (spec && seatsBox.input && !seatsBox.admissionFailed) io.redTeamStatus?.({ ...seatsBox.input, status: 'finished', result: 'not-owed' });
+  else if (spec && seatsBox.input && !seatsBox.admissionFailed) {
+    const loopPayload = seatsBox.input.loopPayload;
+    if (isRealHead(loopPayload?.findings?.read?.netBasis?.rev)) io.redTeamStatus?.({ ...seatsBox.input, status: 'finished', result: 'not-owed' });
+    else if (isRealHead(out.redTeamSpeculative?.head)) {
+      const pinned = { ...loopPayload, findings: { ...loopPayload?.findings, read: { ...loopPayload?.findings?.read,
+        netBasis: { ...loopPayload?.findings?.read?.netBasis, rev: out.redTeamSpeculative.head } } } };
+      io.redTeamStatus?.({ ...seatsBox.input, loopPayload: pinned, status: 'finished', result: 'not-owed' });
+    } else io.log('red-team (speculative) discard status not written: no real head; the stall sweep settles it');
+  }
   // x1b8hlo — THE RED-TEAM GATE: a confirmed `broken` break on the live head goes back to the fixer (review:changes
   // through review-set-label, bounded by the round cap); a confirmed `degraded` one becomes a follow-up card. Same
   // containment as above: a crash is a status in `redTeamGate`, and it never accepts or clears anything.
