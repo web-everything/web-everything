@@ -26,9 +26,9 @@ const allowlist = JSON.parse(readScanned('scripts/lib/we-only-checks.json')).fil
 
 it('keeps every scanned source repo-explicit or specifically allowlisted', () => {
   expect(validateAllowlist(allowlist, sources)).toEqual([]);
-  const exempt = new Set(allowlist.map(({ file }) => file));
+  const exempt = new Set(allowlist.filter(entry => !Object.hasOwn(entry, 'repoLiteral')).map(({ file }) => file));
   const violations = [...sources].filter(([file]) => !exempt.has(file))
-    .flatMap(([file, source]) => scanMultiRepo(source).map((finding) => ({ file, ...finding })));
+    .flatMap(([file, source]) => scanMultiRepo(source, { file, allowlist }).map((finding) => ({ file, ...finding })));
   expect(violations).toEqual([]);
 });
 

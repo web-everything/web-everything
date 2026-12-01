@@ -2069,7 +2069,10 @@ the older local-ledger blind-rewrite behavior is unchanged.
 The pure TypeScript-AST scanner ignores comments, checks repository scoping on gh
 calls, and rejects duplicated constellation slugs. Specific exceptions live in
 `scripts/lib/we-only-checks.json`; an exception with no remaining finding fails
-with “remove this entry”. This is a Vitest contract, not a standards-gate rule.
+with “remove this entry”. A `repoLiteral` selector exempts only that exact string
+value from the repository-literal rule; repo-less gh calls in the same file or on
+the same line still fail. Malformed or unmatched selectors fail validation.
+This is a Vitest contract, not a standards-gate rule.
 The isolated parked-review workflow cannot import the shared table; its table is
 pinned to `CONSTELLATION_REPOS` by `scripts/lib/__tests__/review-core.test.mjs`.
 
