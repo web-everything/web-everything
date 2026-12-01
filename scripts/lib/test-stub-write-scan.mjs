@@ -25,6 +25,16 @@ export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 const SELF = 'scripts/lib/__tests__/test-stub-write-scan.test.mjs';
 const WRITER = 'writeExecutableSync from scripts/lib/__tests__/helpers/write-executable.mjs';
 
+function unparenthesize(node) {
+  while (node && ts.isParenthesizedExpression(node)) node = node.expression;
+  return node;
+}
+
+function literalString(node) {
+  const value = unparenthesize(node);
+  return value && (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) ? value.text : null;
+}
+
 /** Whether a repo-relative tracked path is inside this rule's source boundary. */
 export function isStubWriteSource(file) {
   return file !== SELF && !/(?:^|\/)(?:node_modules|bun-trial)\//.test(file)
@@ -57,8 +67,10 @@ export function findStubWrites(source, filename = 'source.ts') {
     comments(ts.getLeadingCommentRanges(source, node.pos));
     comments(ts.getTrailingCommentRanges(source, node.end));
     if (ts.isCallExpression(node)) {
-      const name = ts.isIdentifier(node.expression) ? node.expression.text
-        : ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : null;
+      const expression = unparenthesize(node.expression);
+      const name = ts.isIdentifier(expression) ? expression.text
+        : ts.isPropertyAccessExpression(expression) ? expression.name.text
+        : ts.isElementAccessExpression(expression) ? literalString(expression.argumentExpression) : null;
       if (['writeFileSync', 'writeFile', 'copyFileSync', 'chmodSync', 'chmod'].includes(name)) {
         const target = node.arguments[name === 'copyFileSync' ? 1 : 0]?.getText(tree).trim();
         if (target && ['writeFileSync', 'writeFile', 'copyFileSync'].includes(name)) written.add(target);
@@ -68,16 +80,20 @@ export function findStubWrites(source, filename = 'source.ts') {
     ts.forEachChild(node, visit);
   }
   visit(tree);
-  const executable = node => node && ts.isNumericLiteral(node)
-    && /^0[oO][0-7](?:_?[0-7])*$/.test(node.getText(tree)) && (Number(node.getText(tree).replaceAll('_', '')) & 0o111) !== 0;
+  const executable = value => {
+    const node = unparenthesize(value);
+    return node && ts.isNumericLiteral(node)
+      && /^0[oO][0-7](?:_?[0-7])*$/.test(node.getText(tree)) && (Number(node.getText(tree).replaceAll('_', '')) & 0o111) !== 0;
+  };
   return calls.filter(({ node, name, target }) => {
     const line = lineAt(node.getStart(tree));
     if (exemptions.has(line) || exemptions.has(line - 1)) return false;
     if (name === 'chmodSync' || name === 'chmod') return written.has(target) && executable(node.arguments[1]);
     if (name !== 'writeFileSync' && name !== 'writeFile') return false;
-    const options = node.arguments[2];
+    const options = unparenthesize(node.arguments[2]);
     return options && ts.isObjectLiteralExpression(options) && options.properties.some(p => ts.isPropertyAssignment(p)
-      && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === 'mode' && executable(p.initializer));
+      && (ts.isComputedPropertyName(p.name) ? literalString(p.name.expression)
+        : ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : null) === 'mode' && executable(p.initializer));
   }).map(({ node }) => ({ line: lineAt(node.getStart(tree)), kind: 'exec-stub-writer', text: node.getText(tree) }));
 }
 

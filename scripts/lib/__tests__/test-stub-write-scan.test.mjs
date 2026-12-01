@@ -26,6 +26,16 @@ function fixture(files = {}, baseline = {}) {
 }
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
+function expectSites(source, lines) {
+  const result = checkStubWriteBaseline('unused', { files: [FILE], read: file => {
+    if (file === BASELINE_PATH) return '{}';
+    if (file === FILE) return source;
+    throw new Error(`Unexpected fixture read: ${file}`);
+  } });
+  expect(result.findings[FILE]?.map(hit => hit.line) ?? [], source).toEqual(lines);
+  expect(result.regressions, source).toEqual(lines.length ? [{ file: FILE, count: lines.length, allowed: 0 }] : []);
+}
+
 describe('exec-stub-writer detector', () => {
   it('flags a new inline stub write in a file with no baseline entry', () => {
     const result = checkStubWriteBaseline(fixture({ [FILE]: UNSAFE }), { files: [FILE] });
@@ -34,6 +44,64 @@ describe('exec-stub-writer detector', () => {
     expect(result.message).toContain(`${FILE}:1`);
     expect(result.message).toContain('writeExecutableSync');
     expect(result.message).toContain('scripts/lib/__tests__/helpers/write-executable.mjs');
+  });
+  it('ratchets computed literal filesystem calls while preserving exclusions and opt-outs', () => {
+    for (const source of [
+      'fs["writeFileSync"](gh, content, { mode: 0o755 });',
+      "fs['writeFile'](gh, content, { mode: 0o700 }, done);",
+      'fs["writeFileSync"](gh, content); fs["chmodSync"](gh, 0o755);',
+      'await fs.promises["writeFile"](gh, content); await fs.promises["chmod"](gh, 0o755);',
+      'fs["copyFileSync"](source, gh); fs["chmodSync"](gh, 0o755);',
+      'writeFileSync(gh, content); fs["chmodSync"](gh, 0o755);',
+      'fs["writeFileSync"](gh, content); chmodSync(gh, 0o755);',
+      '(fs[("writeFileSync")])(gh, content, { mode: 0o755 });',
+      'fs[`writeFileSync`](gh, content, { mode: 0o755 });',
+      'fs["writeFileSync"](gh, content, { mode: 0o755 }); // stub-write-ok: short',
+    ]) expectSites(source, [1]);
+    for (const source of [
+      'fs["writeFileSync"](gh, content, { mode: 0o644 });',
+      'mkdirSync(dir); fs["chmodSync"](dir, 0o755);',
+      'fs["copyFileSync"](gh, dest); fs["chmodSync"](gh, 0o755);',
+      '// fs["writeFileSync"](gh, content, { mode: 0o755 });',
+      'const s = \'fs["writeFileSync"](gh, content, { mode: 0o755 });\';',
+      'fs["writeFileSync"](gh, content, { mode: 0o755 }); // stub-write-ok: Child process owns this fixture',
+    ]) expectSites(source, []);
+  });
+  it('ratchets parenthesized octal write and chmod modes while preserving literal-mode rules', () => {
+    for (const source of [
+      'writeFileSync(gh, content, { mode: (0o755) });',
+      'writeFile(gh, content, { mode: (((0O7_00))) }, done);',
+      'writeFileSync(gh, content); chmodSync(gh, ((0o010)));',
+      'writeFile(gh, content, done); chmod(gh, (0o001), done);',
+      'copyFileSync(source, gh); chmodSync(gh, (0o755));',
+      'writeFileSync(gh, content, { mode: (0o755) }); // stub-write-ok:',
+    ]) expectSites(source, [1]);
+    for (const source of [
+      'writeFileSync(gh, content, { mode: ((0o644)) });',
+      'writeFileSync(gh, content); chmodSync(gh, (0o600));',
+      'mkdirSync(dir); chmodSync(dir, (0o755));',
+      'writeFileSync(gh, content, { mode: (493) });',
+      'writeFileSync(gh, content, { mode: ("0o755") });',
+      'writeFileSync(gh, content, { mode: (0o755) }); // stub-write-ok: Child process owns this fixture',
+    ]) expectSites(source, []);
+  });
+  it('ratchets parenthesized options and computed literal mode keys without treating nested data as options', () => {
+    for (const source of [
+      'writeFileSync(gh, content, ({ mode: 0o755 }));',
+      'writeFile(gh, content, ((({ mode: 0o700 }))), done);',
+      'writeFileSync(gh, content, { ["mode"]: 0o755 });',
+      "writeFile(gh, content, { ['mode']: 0o010 }, done);",
+      'writeFileSync(gh, content, (({ [("mode")]: ((0o001)) })));',
+      'writeFileSync(gh, content, { [`mode`]: 0o755 });',
+      'writeFileSync(gh, content, ({ ["mode"]: 0o755 })); // stub-write-ok: short',
+    ]) expectSites(source, [1]);
+    expectSites('writeFileSync(\n  gh, content, (({ ["mode"]: (0o755) }))\n);', [1]);
+    for (const source of [
+      'writeFileSync(gh, content, ({ ["mode"]: 0o644 }));',
+      'writeFileSync(gh, content, ({ extra: { ["mode"]: 0o755 } }));',
+      'writeFileSync(gh, content, { ["other"]: 0o755 });',
+      'writeFileSync(gh, content, ({ ["mode"]: 0o755 })); // stub-write-ok: Child process owns this fixture',
+    ]) expectSites(source, []);
   });
   it.each([
     ['inline 755', UNSAFE],
