@@ -12,7 +12,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, statSync, symlinkSync } from 'node:fs';
 import * as nativeFs from 'node:fs';
 import fsPromises from 'node:fs/promises';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -987,6 +988,38 @@ describe('run-end standards evidence', () => {
   const options = () => ({ dir, mode: 'standards', env: {}, existsFn: () => true,
     readFileFn: () => GATE_CAPABILITIES, logFile, nowFn: () => epoch });
   const text = () => readFileSync(logFile, 'utf8');
+
+  it('retains successful execFileSync Buffer output in the result and log', () => {
+    const result = runGate({ ...options(), execFn: () => execFileSync(process.execPath,
+      ['-e', "process.stdout.write('green')"], { timeout: 5000 }) });
+    expect(result).toMatchObject({ pass: true, steps: [{ pass: true, output: 'green' }] });
+    expect(text()).toContain('exit=0 signal=null ms=0 unavailable=none pass=true');
+    expect(text()).toContain('\ngreen\n--- stderr ---\n');
+  });
+  it.each(['utf8', 'buffer'])('retains successful promisified execFile %s streams in the result and log', async encoding => {
+    const result = await runGate({ ...options(), asyncExecFn: () => promisify(execFile)(process.execPath,
+      ['-e', "process.stdout.write('green'); process.stderr.write('detail')"], { encoding, timeout: 5000 }) });
+    expect(result).toMatchObject({ pass: true, steps: [{ pass: true, output: 'greendetail' }] });
+    expect(text()).toContain('exit=0 signal=null ms=0 unavailable=none pass=true');
+    expect(text()).toContain('\ngreen\n--- stderr ---\ndetail');
+  });
+  it.each([false, true])('keeps unknown or explicitly failed executor results closed on async=%s', async asyncPath => {
+    const streams = { stdout: 'out', stderr: 'err' };
+    const results = [undefined, {}, { stdout: 'partial' }, { ...streams, status: null }, { ...streams, code: null },
+      { ...streams, status: 1 }, { ...streams, code: 1 }, { ...streams, signal: 'SIGTERM' }, { ...streams, timedOut: true }];
+    for (const value of results) {
+      const result = await runGate({ ...options(), ...(asyncPath ? { asyncExecFn: async () => value } : { execFn: () => value }) });
+      expect(result.pass).toBe(false);
+      expect(text()).toContain('pass=false');
+    }
+  });
+  it.each([1, 75, 124])('keeps rejected promisified execFile exit %s failed with both streams', async status => {
+    const result = await runGate({ ...options(), asyncExecFn: () => promisify(execFile)(process.execPath,
+      ['-e', `process.stdout.write('out'); process.stderr.write('err'); process.exit(${status})`], { encoding: 'buffer', timeout: 5000 }) });
+    expect(result).toMatchObject({ pass: false, steps: [{ pass: false, output: 'outerr' }] });
+    expect(result.unavailable).toBe(status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : undefined);
+    expect(text()).toContain(`exit=${status} signal=null ms=0`);
+  });
 
   it('gate admission wait leaves at least 15 min of the wrapper wall', () => {
     expect(GATE_ADMISSION_WAIT_MS).toBe(600000);
