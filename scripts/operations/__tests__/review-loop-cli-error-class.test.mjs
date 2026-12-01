@@ -5,18 +5,115 @@
  * failed filing leaves the state as it was) — the end-to-end negatives live in review-loop-cli.test.mjs
  * ("error-class" describe); this file pins the classifier and the static ban on `.message` in output.
  */
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import fs, { readFileSync, writeFileSync, mkdtempSync, symlinkSync, chmodSync, statSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { URL as NodeURL } from 'node:url';
 import { describe, it, expect, vi } from 'vitest';
 
 import * as cli from '../review-loop-cli.mjs';
+import { notApplied } from '../effect-executor.mjs';
+import { createRegistry, op } from '../registry.mjs';
+import { effect, judge } from '../step-kinds.mjs';
+import { createMemoryRunStore } from '../run-store.mjs';
 
 // Inject descriptor operations into the real writer. Builtin module mocks can
 // miss imports captured before the mock, including the hermetic fs wrappers.
 
-const SOURCE = readFileSync(join(process.cwd(), 'scripts/operations/review-loop-cli.mjs'), 'utf8');
-const CLASSES = ['auth', 'network', 'rate-limit', 'not-found', 'parse', 'unknown'];
+const SOURCE = readFileSync(new NodeURL('../review-loop-cli.mjs', import.meta.url), 'utf8');
+const CLASSES = ['auth', 'network', 'rate-limit', 'not-found', 'parse', 'publish-held', 'publish-void', 'unknown'];
+
+describe('publish refusal classes', () => {
+  const NOW = '2026-12-01T12:00:00.000Z';
+  const isolated = usePolicyFixture(Date.parse(NOW));
+  const held = 'review held: CI still pending on reviewed head; effect deferred: job deadline near';
+  const voided = 'review void: head moved or CI became red';
+
+  it('publish classes need strict notApplied === true', () => {
+    expect(cli.ERROR_CLASSES).toEqual(CLASSES);
+    for (const message of [held, voided]) {
+      expect(cli.classifyErrorClass(new Error(message))).toBe('unknown');
+      for (const flag of ['true', 1, {}, false, undefined, null]) {
+        expect(cli.classifyErrorClass(Object.assign(new Error(message), { notApplied: flag }))).toBe('unknown');
+      }
+    }
+    expect(cli.classifyErrorClass(notApplied(held))).toBe('publish-held');
+    expect(cli.classifyErrorClass(notApplied(voided))).toBe('publish-void');
+    expect(cli.classifyErrorClass(new Error('review held: CI timed out'))).toBe('network');
+    expect(cli.classifyErrorClass({ notApplied: true, message: { toString: () => held } })).toBe('unknown');
+  });
+
+  it('misleading prefixes fall through to the regex list', () => {
+    for (const message of [' review held: x', 'Review held: x', 'review held x',
+      'error: review void: x', 'review voided: x']) {
+      expect(cli.classifyErrorClass(notApplied(message))).toBe('unknown');
+    }
+    expect(cli.classifyErrorClass(notApplied(' Review held: timed out'))).toBe('network');
+    expect(cli.classifyErrorClass(notApplied('error: review void: 404'))).toBe('not-found');
+    expect(cli.classifyErrorClass(notApplied('effect deferred: job deadline near: before publish checks'))).toBe('unknown');
+  });
+
+  it('a proven refusal keeps its class over regex-bearing suffixes', () => {
+    for (const [message, expected] of [
+      ['review held: timed out 404', 'publish-held'],
+      ['review void: 401 Bearer abc', 'publish-void'],
+      ['review held: rate limit 429', 'publish-held'],
+    ]) expect(cli.classifyErrorClass(notApplied(message))).toBe(expected);
+  });
+
+  it('a throwing getter yields no proof and never throws', () => {
+    for (const key of ['notApplied', 'message']) {
+      const error = { notApplied: true, message: held };
+      Object.defineProperty(error, key, { get() { throw new Error('unreadable proof'); } });
+      expect(() => cli.classifyErrorClass(error)).not.toThrow();
+      expect(CLASSES).toContain(cli.classifyErrorClass(error));
+      expect(cli.classifyErrorClass(error)).toBe('unknown');
+    }
+  });
+
+  it('a secret-bearing refusal prints only its class', async () => {
+    const logPath = join(isolated.root, 'debug.log');
+    const uid = statSync(isolated.root).uid;
+    const never = vi.fn(() => { throw new Error('unexpected IO'); });
+    const declaration = op('publish-error-probe', {
+      input: { actor: { type: 'string', required: false } },
+      record: effect({ effects: () => [{ type: 'review.label-swap' }] }),
+      after: effect({ effects: () => [{ type: 'fixture.write' }] }),
+      unusedJudge: judge({ request: never }),
+    });
+    const registry = createRegistry(); registry.register(declaration);
+    const stdout = [];
+    const outSpy = vi.spyOn(process.stdout, 'write').mockImplementation(chunk => { stdout.push(String(chunk)); return true; });
+    let out;
+    try {
+      out = await cli.runReviewLoopOnce({
+        declaration, registry, argv: [`--cwd=${isolated.root}`, '--json'], store: createMemoryRunStore(),
+        sinks: { 'review.label-swap': () => { throw notApplied('review held: Authorization: Bearer test-secret-xyz'); },
+          'fixture.write': never },
+        makeJudge: () => never, mintRunId: () => 'publish-secret-fixture', now: () => NOW, clock: () => Date.parse(NOW),
+        appendLearning: never, fileItem: never, findFiledPrevention: never, findFiledRoundCards: never,
+        findResumableRun: () => null, readResumePr: never, readAcceptancePr: never, cardReadable: never,
+        acceptPolicy: { value: { unattendedAcceptRequiresCleanReferrals: true } },
+        redTeamOnSkipSettings: () => ({ value: { ciHeldRecordRetryMax: 3 } }),
+        advisorySettings: never, recordAdvisoryShadow: never, recordAdvisoryLoops: never, recordAdvisoryRating: never,
+        diagnostics: { correlationId: () => 'fixture-correlation', log: (site, error) => cli.writeErrorDebugLog(site, error,
+          { HOME: isolated.root, REVIEW_LOOP_CLI_DEBUG_LOG: logPath }, { getuid: () => uid, now: () => NOW }) },
+      });
+      // The executable prints these returned lines; also capture any direct writes from a sink.
+      for (const line of out.lines) process.stdout.write(`${line}\n`);
+    } finally { outSpy.mockRestore(); }
+    expect(out.code).toBe(1);
+    expect(JSON.parse(out.lines[0])).toMatchObject({ stopped: 'effect-halted', error: 'drive-run:publish-held',
+      correlationId: 'fixture-correlation', debugLog: 'written' });
+    expect(stdout.join('')).not.toContain('test-secret-xyz');
+    expect(JSON.stringify(JSON.parse(out.lines[0]))).not.toContain('test-secret-xyz');
+    expect(readFileSync(logPath, 'utf8')).toContain('test-secret-xyz');
+    expect(readFileSync(logPath, 'utf8')).toContain('drive-run correlation-id=fixture-correlation');
+    expect(statSync(logPath).mode & 0o777).toBe(0o600);
+    expect(never).not.toHaveBeenCalled();
+  });
+});
 
 describe('classifyErrorClass', () => {
   it('an error carrying a Bearer token prints only its error class', () => {
