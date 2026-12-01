@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
+import { readLivePushHold } from '../reconcile-fix-dispatch.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +12,40 @@ import {
 } from '../advisory-label-sweep.mjs';
 
 const rawSweep = (options = {}) => realSweep({ listUnpublishedStatuses: () => [], ...options });
+
+it.each([false, true])('REDTEAM-PENDING-BOUNCED-HEAD-R2: the #7629 replay stays nominated through settle, fresh pass and acceptance; pending leaves only with a result (break=%s)', broken => {
+  const root = mkdtempSync(join(tmpdir(), 'bounced-sweep-'));
+  try {
+    const repo = 'web-everything/web-everything', head = '69967cc6e6a7f19eef301075a1b031e73dd6060d';
+    const labels = ['review:changes', 'merge-status:conflicting', 'review-round:6', 'status:ci-red', 'red-team:pending', 'size:over-cap'];
+    const live = { number: 7629, headRefOid: head, labels, comments: [], reviews: [] };
+    const readPr = vi.fn(() => live), setLabels = vi.fn((_repo, _pr, { add, remove }) => {
+      live.labels = live.labels.filter(label => !remove.includes(label)); if (add) live.labels.push(add);
+    });
+    const readHold = () => readLivePushHold({ repo, pr: 7629 }, { env: {}, hermetic: false, killFile: join(root, 'kill'),
+      stat: () => { throw Object.assign(Error('absent'), { code: 'ENOENT' }); },
+      run: () => JSON.stringify({ state: 'OPEN', labels: live.labels.map(name => ({ name })) }) });
+    let evidence = { status: { status: 'finished', result: 'not-owed', head }, recorded: false, seatRecorded: false, inFlight: false };
+    const sweep = () => rawSweep({ repo, env: {}, listPrs: () => [live], readPr, readStatusEvidence: () => evidence,
+      provider: { ensureLabel: vi.fn(), setLabels }, log: () => {} });
+    sweep(); expect(readHold()).toEqual({ code: 'hold-label', reason: 'red-team:pending' });
+    evidence = { ...evidence, inFlight: true }; sweep();
+    live.labels = [...live.labels.filter(label => label !== 'review:changes'), 'review:accepted']; sweep();
+    expect(setLabels).not.toHaveBeenCalled();
+    evidence = { ...evidence, inFlight: false, recorded: true, seatRecorded: true };
+    live.comments.push({ author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: 7629, rev: head,
+      provider: 'codex', model: 'fixture', foldedVerdict: broken ? 'changes' : 'accept', findings: broken ? [{
+        summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'broken',
+        confirmedByRecheck: true, file: 'scripts/x.mjs', filesRead: ['scripts/x.mjs'],
+      }] : [] }) });
+    sweep();
+    expect(readPr).toHaveBeenCalledTimes(4);
+    for (const [key] of readPr.mock.calls) expect(key.number).toBe(7629);
+    expect(setLabels).toHaveBeenCalledTimes(1);
+    expect(setLabels).toHaveBeenCalledWith(repo, 7629, { add: broken ? 'red-team:blocked' : 'red-team:clear', remove: ['red-team:pending'] });
+    if (broken) expect(readHold()?.reason).not.toBe('red-team:pending'); else expect(readHold()).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 const HEAD = 'fd37ce270'.padEnd(40, 'a');
 const NEW_HEAD = 'b'.repeat(40);

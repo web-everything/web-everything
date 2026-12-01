@@ -16,8 +16,241 @@ import { proveCardOnlyHeadMove } from '../../lib/card-only-head-move.mjs';
 import { createReviewJobIo as productionJobIo, execReadRaw, prepareReviewArc, runReviewJob, dispatchReviewJob, writeJobRecord, redTeamRunnerArgs } from '../review-job.mjs';
 import { createExtraSeatsIo } from '../review-extra-seats.mjs';
 import { newRunRecord, writeRun } from '../run-store.mjs';
+import * as pidReaders from '../../lib/pid-alive.mjs';
+import osReaders from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
+import { createHash } from 'node:crypto';
+import { statSync, utimesSync } from 'node:fs';
+import { readStore } from '../../conveyor/run-scorecard-store.mjs';
+import { bouncedRedTeamNomination } from '../../lib/red-team-run-result.mjs';
+import { needsPublish, publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
+import { sweepAdvisoryLabels } from '../../conveyor/advisory-label-sweep.mjs';
 
-vi.mock('../../lib/red-team-status-labels.mjs', () => ({ syncRedTeamStatusLabels: vi.fn() }));
+describe('REDTEAM-PENDING-BOUNCED-HEAD-R2 writer and seat', () => {
+  const replayHead = '69967cc6e6a7f19eef301075a1b031e73dd6060d', replayPr = 7629;
+  const clock = Date.parse('2026-12-01T15:41:00Z');
+  function replayJob() {
+    const root = mkdtempSync(join(tmpdir(), 'bounced-job-'));
+    const spies = [vi.spyOn(pidReaders, 'pidStartTime').mockReturnValue('fixture-start'),
+      vi.spyOn(pidReaders, 'pidNamespace').mockReturnValue('fixture-ns'),
+      vi.spyOn(osReaders, 'hostname').mockReturnValue('fixture-host'),
+      vi.spyOn(osReaders, 'homedir').mockReturnValue(root), vi.spyOn(process, 'cwd').mockReturnValue(root)];
+    syncBuiltinESMExports();
+    const env = { WE_UNDER_TEST: '1', WE_SHARED_RUNS_DIR: join(root, 'runs'),
+      CONVEYOR_STATE_ROOT: join(root, 'state'), WE_RED_TEAM_GATE_SOURCE: 'both',
+      WE_REVIEW_SEAT_CAP_CODEX: '50', WE_REVIEW_SEAT_CAP_AGY_CLAUDE: '0', WE_REVIEW_SEAT_CAP_AGY_GEMINI: '0' };
+    const storePath = join(root, 'scorecards.json');
+    const loopPayload = { verdict: { verdict: 'changes' }, findings: { read: {
+      netBasis: { rev: replayHead }, diffText: 'diff --git a/scripts/x.mjs b/scripts/x.mjs\n+guard();',
+      netChangedFiles: ['scripts/x.mjs'],
+    } } };
+    const labels = ['review:changes', 'merge-status:conflicting', 'review-round:6', 'status:ci-red', 'red-team:pending', 'size:over-cap'];
+    const live = { labels, isDraft: false, headRefOid: replayHead };
+    const key = { repo, pr: replayPr, head: replayHead, env };
+    const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${replayPr}-${replayHead}.json`);
+    const write = (input, options = {}) => recordRedTeamStatus(input, { ...options, env,
+      host: 'fixture-host', namespace: 'fixture-ns', readPidStart: () => 'fixture-start' });
+    write({ repo, pr: replayPr, loopPayload, status: 'finished', result: 'not-owed' });
+    utimesSync(path, new Date(clock - 61 * 60_000), new Date(clock - 61 * 60_000));
+    const read = () => readRedTeamStatus(key);
+    const evidence = () => ({ status: read(), loopPayload, inFlight: false, recorded: false,
+      seatRecorded: false, completedRecorded: false });
+    const writes = [], admissions = [], executions = [];
+    const control = { cap: false, failRunning: false, failComment: false, tamper: null };
+    // Real job runner argv and files cross the synchronous process boundary into the seat CLI.
+    const source = `
+      import cp from 'node:child_process';
+      import os from 'node:os';
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
+      cp.execFileSync = (file) => { if (file === 'ps') return 'fixture-start'; throw Error('unexpected external call: ' + file); };
+      os.hostname = () => 'fixture-host'; os.homedir = () => fixture.root;
+      fs.readlinkSync = () => 'fixture-ns'; syncBuiltinESMExports();
+      Date.now = () => fixture.clock;
+      const { runExtraSeatsCli } = await import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../review-extra-seats.mjs')).href)});
+      const { recordRedTeamStatus, readRedTeamStatus } = await import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../../lib/drain-red-team-evidence.mjs')).href)});
+      const { readStore, writeStore } = await import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../../conveyor/run-scorecard-store.mjs')).href)});
+      const { DEFAULT_ROUTING_POLICY } = await import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../../lib/dispatch-routing-policy.mjs')).href)});
+      const calls = { provider: 0, status: 0 }, comments = [];
+      const store = fixture.store;
+      const io = {
+        now: () => fixture.clock, log: () => {}, newId: () => 'bounced-call',
+        readSeatSettings: () => ({ tool: {}, platform: {} }), readAiRouting: () => ({}),
+        readRoutingPolicy: () => ({ ...DEFAULT_ROUTING_POLICY, operations: { ...DEFAULT_ROUTING_POLICY.operations,
+          'review-seat:red-team': { provider: 'codex', model: 'sol', fallback: [] } } }),
+        readRecords: (options = {}) => readStore({ path: store, ...options }).records,
+        readRedTeamStatus: () => readRedTeamStatus(fixture.key), readRecoveryComments: () => [],
+        redTeamStatus: input => { calls.status++; recordRedTeamStatus(input, { env: process.env,
+          host: 'fixture-host', namespace: 'fixture-ns', readPidStart: () => 'fixture-start' });
+          if (input.status === 'running' && fixture.control.failRunning) throw Error('publication failed');
+          return { published: true }; },
+        cliAvailable: provider => provider === 'codex',
+        reserveCalls: () => fixture.control.cap ? { used: 50, callIds: [] } : { used: 0, callIds: ['bounced-call'] },
+        releaseCalls: () => {}, makeScratch: () => fixture.root, removeScratch: () => {}, writeFile: () => {},
+        readHeadMessage: () => '', writeRawAnswer: () => 'raw.txt',
+        runSeat: async () => { calls.provider++; return { exitCode: 0, report: { lastMessage: JSON.stringify({ lenses: { 'red-team': { verdict: 'accept', findings: [] } } }) } }; },
+        runRecheck: () => { throw Error('empty findings need no re-check'); },
+        append: row => { const current = readStore({ path: store, strict: true }); writeStore({ ...current, records: [...current.records, row] }, { path: store }); },
+        listComments: () => comments, postComment: ({ body }) => { if (fixture.control.failComment) throw Error('comment failed'); comments.push({ body, author: { login: 'web-everything' } }); },
+      };
+      const stdout = process.stdout.write.bind(process.stdout); let result;
+      process.stdout.write = text => { result = JSON.parse(text); return true; };
+      await runExtraSeatsCli(fixture.argv, { redTeamIo: io });
+      stdout(JSON.stringify({ result, calls, comments }));
+    `;
+    const production = productionJobIo({ root, env, now: () => clock, readStatus: read,
+      recoveryProbe: { host: 'fixture-host', namespace: 'fixture-ns', isAlive: () => false, readPidStart: () => 'fixture-start' },
+      readEvidence: evidence, readStrictEvidence: evidence, readStatusAt: () => statSync(path).mtimeMs,
+      readFixClaim: () => null, readSeatRecords: () => [], log: () => {},
+      readWitness: () => { const bytes = readFileSync(path); return { rawWriter: {
+        parsed: read(), sha256: createHash('sha256').update(bytes).digest('hex') }, newest: loopPayload, head: replayHead, markers: {}, seats: [] }; },
+      writeStatus: (input, options) => { writes.push(input); return write(input, options); },
+      spawnNode: (_node, args) => {
+        const flag = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+        const admissionPath = flag('red-team-admission');
+        const admission = JSON.parse(readFileSync(admissionPath, 'utf8')); admissions.push(admission);
+        expect(read()).toMatchObject({ status: 'queued', retryCount: 1 });
+        expect(existsSync(`${path}.retry-1`)).toBe(true);
+        if (control.tamper) { control.tamper(admission); writeFileSync(admissionPath, JSON.stringify(admission)); }
+        const argv = args.slice(args.indexOf('red-team'));
+        const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', source], {
+          cwd: root, env: { ...env, HOME: root, TMPDIR: root, PATH: '' }, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
+          input: JSON.stringify({ root, clock, argv, key, store: storePath, control }),
+        });
+        const observed = JSON.parse(stdout); executions.push(observed);
+        return { status: 0, stdout: JSON.stringify(observed.result), stderr: '' };
+      },
+    });
+    const io = fakeIo({ root, now: () => clock, liveHead: () => replayHead,
+      acquireLane: () => ({ lanePath: join(root, 'lane-1') }), prepareLane: () => ({ head: replayHead }),
+      fetchRedTeamHead: () => ({ head: replayHead }), readRedTeamOnlyPayload: () => ({ head: replayHead, loopPayload }),
+      readRedTeamPr: () => live, readFixClaim: () => null, readRedTeamStatus: read,
+      readStatusAt: () => statSync(path).mtimeMs, readStrictEvidence: evidence,
+      planRedTeamMode: production.planRedTeamMode, redTeamStatus: production.redTeamStatus, runRedTeam: production.runRedTeam });
+    const run = (mode = 'fresh') => runReviewJob({ repo, pr: replayPr, redTeamOnly: true, redTeamMode: mode }, io);
+    return { root, env, storePath, path, key, io, live, loopPayload, control, read, evidence, writes, admissions, executions, run,
+      clean: () => { spies.forEach(spy => spy.mockRestore()); syncBuiltinESMExports(); rmSync(root, { recursive: true, force: true }); } };
+  }
+  it('REDTEAM-PENDING-BOUNCED-HEAD-R2: the #7629 replay is admitted and runs exactly one primary red-team call', () => {
+    const f = replayJob();
+    try {
+      expect(f.run().redTeam?.status).toBe('ran');
+      expect(f.executions.map(e => e.calls.provider)).toEqual([1]);
+      expect(f.admissions[0].prior).toEqual({ repo, pr: replayPr, head: replayHead, status: 'finished', result: 'not-owed' });
+      expect(bouncedRedTeamNomination(f.admissions[0].prior, replayHead)).toBe(true);
+      expect(readStore({ path: f.storePath, strict: true }).records).toEqual([
+        expect.objectContaining({ seat: 'red-team', repo, pr: replayPr, rev: replayHead, status: 'ok' })]);
+      expect(f.read()).toMatchObject({ status: 'finished', result: 'ran', retryCount: 1 });
+      expect(f.live.labels).toContain('red-team:pending');
+    } finally { f.clean(); }
+  });
+  it.each(['fresh', 'auto'].flatMap(mode => ['accepted', 'pending', 'draft', 'claim', 'head', 'strict', 'young', 'age'].map(kind => ({ mode, kind }))))(
+    'start-time live re-check refuses $kind via $mode before any write', ({ mode, kind }) => {
+      const f = replayJob();
+      try {
+        let reason;
+        if (kind === 'accepted' || kind === 'pending') { f.live.labels.push(`review:${kind}`); reason = 'labels'; }
+        if (kind === 'draft') { f.live.isDraft = true; reason = 'draft-or-claimed'; }
+        if (kind === 'claim') { f.io.readFixClaim = () => ({ who: 'fixer' }); reason = 'draft-or-claimed'; }
+        if (kind === 'head') { f.live.headRefOid = 'b'.repeat(40); reason = 'head'; }
+        if (kind === 'strict') { f.io.readStrictEvidence = () => { throw Error('EACCES'); }; reason = 'evidence-unreadable'; }
+        if (kind === 'young') { f.io.readStatusAt = () => clock - 59 * 60_000; reason = 'age'; }
+        if (kind === 'age') { f.io.readStatusAt = () => { throw Error('EIO'); }; reason = 'age-unreadable'; }
+        expect(f.run(mode)).toMatchObject({ outcome: 'red-team-not-owed', reason: `bounced nomination not eligible: ${reason}` });
+        expect(f.writes).toEqual([]); expect(f.executions).toEqual([]);
+      } finally { f.clean(); }
+    });
+  it.each(['result', 'pid', 'spent', 'seat row'])('seat refuses tampered %s without a call or a seat status write', kind => {
+    const f = replayJob();
+    try {
+      f.control.tamper = admission => {
+        if (kind === 'result') admission.prior.result = 'ran';
+        if (kind === 'pid') { admission.pid++; admission.queued.pid++; }
+        if (kind === 'spent') admission.prior.retryCount = 1;
+        if (kind === 'seat row') writeFileSync(f.storePath, JSON.stringify({ version: 1, records: [{
+          dispatchKind: 'review-seat', seat: 'red-team', repo, pr: replayPr, rev: replayHead, status: 'ok' }] }));
+      };
+      f.run();
+      const observed = f.executions[0];
+      expect(observed.result).toMatchObject({ deferredByGuard: true });
+      expect(observed.result.reason).toContain(kind === 'result' ? 'red-team admission result changed'
+        : kind === 'pid' ? 'queued admission mismatch' : 'bounced nomination not admissible');
+      expect(observed.calls).toEqual({ provider: 0, status: 0 });
+    } finally { f.clean(); }
+  });
+  it.each(['labels', 'claim', 'head', 'status', 'evidence'])(
+    're-reads %s after fetch immediately before queued admission', kind => {
+      const f = replayJob();
+      try {
+        f.io.fetchRedTeamHead = () => {
+          if (kind === 'labels') f.live.labels.push('review:pending');
+          if (kind === 'claim') f.io.readFixClaim = () => ({ who: 'fixer' });
+          if (kind === 'head') f.live.headRefOid = 'b'.repeat(40);
+          if (kind === 'status') f.io.readRedTeamStatus = () => ({ ...f.read(), retryCount: 1 });
+          if (kind === 'evidence') f.io.readStrictEvidence = () => ({ ...f.evidence(), seatRecorded: true });
+          return { head: replayHead };
+        };
+        expect(f.run()).toMatchObject({ outcome: 'red-team-not-owed',
+          reason: `bounced nomination not eligible: ${kind === 'claim' ? 'draft-or-claimed' : kind}` });
+        expect(f.writes).toEqual([]); expect(f.executions).toEqual([]);
+      } finally { f.clean(); }
+    });
+  it('REDTEAM-PENDING-BOUNCED-HEAD-R2: a queued pre-call deferral refunds the allowance and the next admission runs exactly one call', () => {
+    const f = replayJob();
+    try {
+      f.control.cap = true; expect(f.run().redTeam).toMatchObject({ status: 'skipped', deferredByCap: true });
+      expect(f.executions[0].calls.provider).toBe(0);
+      expect(f.read()).toMatchObject({ status: 'finished', result: 'not-owed' });
+      expect(f.read().retryCount).toBeUndefined(); expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+      expect(bouncedRedTeamNomination(f.read(), replayHead)).toBe(true);
+      utimesSync(f.path, new Date(clock - 61 * 60_000), new Date(clock - 61 * 60_000));
+      f.control.cap = false; expect(f.run().redTeam.status).toBe('ran');
+      expect(f.executions.map(e => e.calls.provider)).toEqual([0, 1]);
+      expect(f.read()).toMatchObject({ status: 'finished', result: 'ran', retryCount: 1 });
+    } finally { f.clean(); }
+  });
+  it('REDTEAM-PENDING-BOUNCED-HEAD-R2: a lost admission falls back to today’s escalation, with pending kept', () => {
+    const f = replayJob();
+    try {
+      f.control.failRunning = true; expect(f.run().redTeam).toMatchObject({ deferredByGuard: true });
+      expect(f.executions[0].calls.provider).toBe(0); expect(f.read().retryCount).toBe(1);
+      const [row] = planRedTeamOnSkip({ repo, env: {}, now: clock, setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(),
+        refusals: [{ kind: 'already-reviewed-head', prNumber: replayPr }],
+        rawPrs: [{ number: replayPr, ...f.live, comments: [], reviews: [] }], readStatus: f.read,
+        readEvidence: f.evidence, readStrictEvidence: f.evidence, readStatusAt: () => clock - 61 * 60_000 });
+      expect(row).toMatchObject({ action: 'skip', escalate: true, nominationRefused: 'status' });
+      expect(f.live.labels).toContain('red-team:pending');
+    } finally { f.clean(); }
+  });
+  it('REDTEAM-PENDING-BOUNCED-HEAD-R2: a failed result publication recovers without a second call', () => {
+    const f = replayJob();
+    try {
+      f.control.failComment = true; expect(f.run().redTeam.status).toBe('ran');
+      expect(f.read()).toMatchObject({ status: 'finished', result: 'ran' }); expect(needsPublish(f.read())).toBe(true);
+      const comments = [], postComment = vi.fn(({ body }) => comments.push({ body, author: { login: 'web-everything' } }));
+      const publish = input => publishStoredRedTeamResult({ ...input, statusDir: redTeamStatusDir(f.env),
+        now: () => new Date(clock).toISOString(), publishNeedsYou: vi.fn(),
+        listComments: () => comments, postComment,
+        readSeatRow: () => readStore({ path: f.storePath, strict: true }).records[0] });
+      sweepAdvisoryLabels({ repo, listPrs: () => [{ number: replayPr, ...f.live }], listUnpublishedStatuses: () => [f.read()],
+        provider: { setLabels: vi.fn(), ensureLabel: vi.fn(), readComments: () => comments, postComment: (_repo, _pr, body) => postComment({ body }) },
+        readPr: () => ({ number: replayPr, ...f.live, comments, reviews: [] }), listRunIds: () => [], readSeal: () => null,
+        readStatusEvidence: f.evidence, publishStored: publish, log: () => {} });
+      expect(postComment).toHaveBeenCalledTimes(1);
+      expect(f.executions.map(e => e.calls.provider)).toEqual([1]);
+      writeFileSync(f.path, JSON.stringify({ ...f.read(), result: 'ran' }));
+      writeFileSync(f.storePath, JSON.stringify({ version: 1, records: [] }));
+      comments.length = 0; postComment.mockClear();
+      expect(publish({ status: f.read() })).toMatchObject({ status: 'held' });
+      expect(postComment).not.toHaveBeenCalled();
+    } finally { f.clean(); }
+  });
+});
+
+vi.mock('../../lib/red-team-status-labels.mjs', async importOriginal => ({
+  ...await importOriginal(), syncRedTeamStatusLabels: vi.fn(),
+}));
 vi.mock('../../lib/atomic-json-file.mjs', async importOriginal => {
   const actual = await importOriginal();
   return { ...actual, writeJsonAtomic: vi.fn(actual.writeJsonAtomic) };

@@ -1766,6 +1766,28 @@ describe('red-team wait deadline never merges without a result (redTeam.deadline
     expect(enqueuedAny(h)).toBe(false);
   });
 
+  it('REDTEAM-PENDING-BOUNCED-HEAD-R2: wait-disabled admission never enqueues while the bounced head carries pending, before or after acceptance', () => {
+    // Recorded #7629 label replay; the existing drain harness injects all remote/state IO.
+    const root = mkdtempSync(join(tmpdir(), 'bounced-drain-'));
+    try {
+      const replayHead = '69967cc6e6a7f19eef301075a1b031e73dd6060d';
+      const local = { strategyExtra: { cwd: root }, statePath: join(root, 'drain.json') };
+      const env = { WE_UNDER_TEST: '1', WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: 'false' };
+      const bounced = harness({ ...local, strategy: 'github-merge-queue', env, now: () => 1_000,
+        ghView: { 7629: { state: 'OPEN', headRefOid: replayHead, labels: ['review:changes', 'red-team:pending'], id: 'PR_NODE' } },
+        labels: ['review:changes', 'red-team:pending'] });
+      expect(bounced.s.enqueue({ num: 7629 }, replayHead, { comments: [] })).toMatchObject({ enqueued: false, kind: 'sent-back' });
+      const accepted = harness({ ...local, strategy: 'github-merge-queue', env, now: () => 1_000,
+        labels: [...ACCEPTED, 'red-team:pending'], liveComments: [clean] });
+      expect(accepted.s.enqueue({ num: 5283 }, HEAD, { comments: [clean] })).toMatchObject({
+        enqueued: false, kind: 'red-team-pending', reason: 'state is red-team:pending' });
+      const cleared = harness({ ...local, strategy: 'github-merge-queue', env, now: () => 1_000,
+        labels: [...ACCEPTED, 'red-team:clear'], liveComments: [clean] });
+      expect(cleared.s.enqueue({ num: 5283 }, HEAD, { comments: [clean] })).toMatchObject({ enqueued: true });
+      expect(enqueuedAny(bounced)).toBe(false); expect(enqueuedAny(accepted)).toBe(false); expect(enqueuedAny(cleared)).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('a result for a DIFFERENT head never releases the hold', () => {
     const { h, clock } = pastDeadline();
     h.s.enqueue({ num: 5283 }, HEAD, { comments: [] });

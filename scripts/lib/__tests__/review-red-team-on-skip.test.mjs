@@ -1,4 +1,6 @@
 import { runGhSync } from '../gh-throttle.mjs';
+import { bouncedRedTeamNomination } from '../red-team-run-result.mjs';
+import * as scorecardStore from '../../conveyor/run-scorecard-store.mjs';
 import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
 import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
@@ -9,7 +11,7 @@ import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
 import * as numbering from '../numbering-carry.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { cardOnlyHeadMoveCandidate, normalizeRedTeamResult, planRedTeamRecovery, planRedTeamOnSkip, recoveryProbe, runRedTeamOnSkip, resolveReviewRedTeamOnSkip,
-  CARRIED_CHECK_ESCALATION } from '../review-red-team-on-skip.mjs';
+  CARRIED_CHECK_ESCALATION, bouncedNominationHold } from '../review-red-team-on-skip.mjs';
 import { assertMainNotStale, PreStartDispatchRefusalError } from '../main-staleness.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { resetCascadeLogForTest } from '../policy-cascade.mjs';
@@ -104,6 +106,147 @@ function fixture(over = {}) {
     now: 2_000_000, setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(), ...over };
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
+
+describe('REDTEAM-PENDING-BOUNCED-HEAD-R2', () => {
+  // Recorded #7629 replay. Never consult the closed PR or a host status/store.
+  const replayHead = '69967cc6e6a7f19eef301075a1b031e73dd6060d';
+  const now = Date.parse('2026-12-01T15:41:00Z');
+  function replay() {
+    const loopPayload = { verdict: { verdict: 'changes' }, findings: { read: {
+      netBasis: { rev: replayHead }, diffText: 'diff --git a/scripts/x.mjs b/scripts/x.mjs\n+guard();',
+      netChangedFiles: ['scripts/x.mjs'],
+    } } };
+    const status = { repo, pr: 7629, head: replayHead, status: 'finished', result: 'not-owed', loopPayload };
+    const evidence = { ok: true, loopPayload, status, inFlight: false, recorded: false,
+      seatRecorded: false, completedRecorded: false };
+    return { status, evidence, options: fixture({ env: {}, now,
+      refusals: [{ kind: 'already-reviewed-head', prNumber: 7629, headSha: replayHead }],
+      rawPrs: [{ number: 7629, headRefOid: replayHead, isDraft: false, comments: [], reviews: [],
+        labels: ['review:changes', 'merge-status:conflicting', 'review-round:6', 'status:ci-red', 'red-team:pending', 'size:over-cap'] }],
+      readEvidence: () => evidence, readStrictEvidence: () => evidence, readStatus: () => status,
+      readStatusAt: () => now - 61 * 60_000, readCarry: () => null, readSeal: null, readReviewRuns: () => [],
+    }) };
+  }
+  it('REDTEAM-PENDING-BOUNCED-HEAD-R2: the recorded #7629 replay gets one fresh red-team dispatch', () => {
+    expect(planRedTeamOnSkip(replay().options)).toEqual([{ prNumber: 7629, head: replayHead,
+      action: 'dispatch', mode: 'fresh',
+      why: 'bounced head holds red-team:pending with no pass owed; one fresh red-team pass for a real result' }]);
+  });
+  it('REDTEAM-PENDING-BOUNCED-HEAD-R2: recovery admits the settled replay without abandonment', () => {
+    const { status, evidence } = replay();
+    expect(planRedTeamRecovery({ head: replayHead, rawWriter: { parsed: status }, newest: evidence.loopPayload },
+      { now, env: {}, setting: {} })).toEqual({ rawWriter: { parsed: status }, executionPrior: status,
+      payload: evidence.loopPayload, mode: 'fresh', retry: true, why: 'bounced head: one fresh pass' });
+  });
+  const eligibility = () => {
+    const f = replay();
+    return { labels: f.options.rawPrs[0].labels, isDraft: false, fixClaim: null, head: replayHead,
+      status: f.status, statusAt: now - 61 * 60_000, now, evidence: f.evidence };
+  };
+  it('accepts the status projection serialized by the job without needing its payload', () => {
+    const { status } = replay();
+    expect(bouncedRedTeamNomination(status, replayHead)).toBe(true);
+    const { loopPayload: _payload, ...projection } = status;
+    expect(bouncedRedTeamNomination(projection, replayHead)).toBe(true);
+    expect(bouncedNominationHold(eligibility())).toBeNull();
+  });
+  it.each([
+    { retryCount: 1 }, { result: { status: 'not-owed' } }, { status: 'error' }, { status: 'running', pid: 69367 },
+    { head: 'b'.repeat(40) }, { head: null },
+  ])('refuses ineligible status %j', patch => {
+    expect(bouncedRedTeamNomination({ ...replay().status, ...patch }, replayHead)).toBe(false);
+  });
+  const failures = [
+    ...['review:accepted', 'advisory:accepted', 'review:human', 'review:pending', 'red-team:blocked', 'red-team:clear']
+      .map(label => [label, 'labels', f => f.labels.push(label)]),
+    ...['review:changes', 'red-team:pending'].map(label => [`missing ${label}`, 'labels', f => { f.labels = f.labels.filter(l => l !== label); }]),
+    ['draft', 'draft-or-claimed', f => { f.isDraft = true; }],
+    ['claimed', 'draft-or-claimed', f => { f.fixClaim = { who: 'fixer' }; }],
+    ['spent', 'status', f => { f.status.retryCount = 1; }],
+    ['unpinned', 'read', f => { f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40); }],
+    ['blank diff', 'read', f => { f.evidence.loopPayload.findings.read.diffText = '   \n'; }],
+    ['unknown verdict', 'read', f => { f.evidence.loopPayload.verdict.verdict = 'unknown'; }],
+    ['carried', 'read', f => { f.evidence.loopPayload.carriedFrom = replayHead; }],
+    ['card-only', 'card-only', f => { f.evidence.loopPayload.findings.read.netChangedFiles = ['backlog/7629-replay.md']; }],
+    ['young', 'age', f => { f.statusAt = now - 3_599_999; }],
+    ...[null, NaN, Infinity, now + 1].map(at => [`unreadable age ${at}`, 'age-unreadable', f => { f.statusAt = at; }]),
+    ...[null, [], Object.create({ inherited: true })].map(value => ['non-plain evidence', 'evidence', f => { f.evidence = value; }]),
+    ...[['ok', false], ['inFlight', true], ['inFlight', undefined], ['queued', true], ['recorded', true],
+      ['recorded', undefined], ['seatRecorded', true], ['seatRecorded', undefined], ['completedRecorded', true]]
+      .map(([key, value]) => [`evidence ${key}=${value}`, 'evidence', f => { f.evidence[key] = value; }]),
+    ['status mismatch', 'evidence', f => { f.evidence.status = { ...f.status, retryCount: 0 }; }],
+  ];
+  it.each(failures)('eligibility refuses %s with %s', (_name, reason, mutate) => {
+    const f = eligibility(); mutate(f);
+    expect(bouncedNominationHold(f)).toBe(reason);
+  });
+  it('admits exactly at the heuristic boundary and preserves the dispatch cooldown', () => {
+    expect(bouncedNominationHold({ ...eligibility(), statusAt: now - 3_600_000 })).toBeNull();
+    const { options } = replay(); options.lastDispatch.set(`${repo}#7629@${replayHead}`, now - 1);
+    expect(planRedTeamOnSkip(options)[0]).toEqual({ prNumber: 7629, head: replayHead, action: 'skip', why: 'retry cooldown active' });
+  });
+  it.each(failures.filter(([name]) => !name.startsWith('non-plain') && !name.startsWith('missing') && !name.startsWith('evidence inFlight')))(
+    'nomination refuses %s with the original escalation plus %s', (_name, reason, mutate) => {
+      const f = eligibility(); mutate(f);
+      const { options } = replay();
+      options.rawPrs[0] = { ...options.rawPrs[0], labels: f.labels, isDraft: f.isDraft, fixClaim: f.fixClaim };
+      options.readStatus = () => f.status;
+      options.readEvidence = () => ({ ...replay().evidence, loopPayload: f.evidence.loopPayload, status: f.status });
+      options.readStrictEvidence = () => f.evidence;
+      options.readStatusAt = () => f.statusAt;
+      expect(planRedTeamOnSkip(options)[0]).toEqual({ prNumber: 7629, head: replayHead, action: 'skip',
+        why: 'stored review does not owe a red team', escalate: true,
+        escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look', nominationRefused: reason });
+    });
+  it.each(['running', 'object deferral', 'error', 'pending absent', 'in flight', 'result on head'])(
+    'preserves the unchanged-main row for %s', kind => {
+      const f = replay();
+      const expected = { prNumber: 7629, head: replayHead, action: 'skip' };
+      if (kind === 'running') Object.assign(f.status, { status: 'running', pid: 69367 });
+      if (kind === 'error') f.status.result = 'error';
+      if (kind === 'object deferral') f.status.result = { status: 'not-owed', deferredByGuard: true };
+      if (kind === 'pending absent') f.options.rawPrs[0].labels = ['review:changes'];
+      if (kind === 'in flight') f.evidence.inFlight = true;
+      if (kind === 'result on head') f.options.rawPrs[0].comments = [{ author: { login: 'web-everything' },
+        body: `${redTeamMarker(7629, replayHead)}\n### Post-accept red team — no break found\nThe red team tried to break this change and reported nothing.` }];
+      Object.assign(expected, kind === 'in flight' ? { why: 'red-team pass in flight' }
+        : kind === 'result on head' ? { why: 'red-team result already on head', escalate: true,
+          escalationContext: 'red-team result already on head but red-team:pending is still set; the drain/job label sync did not settle it' }
+        : { why: 'stored review does not owe a red team', ...(kind === 'pending absent' ? {} : { escalate: true,
+          escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look' }) });
+      expect(planRedTeamOnSkip(f.options)[0]).toEqual(expected);
+    });
+  it.each(['malformed', 'unreadable', 'absent'])(
+    'REDTEAM-PENDING-BOUNCED-HEAD-R2: a %s scorecard store is read strictly', kind => {
+      const dir = mkdtempSync(join(tmpdir(), 'bounced-scorecards-'));
+      try {
+        const path = join(dir, 'store.json');
+        if (kind === 'malformed') writeFileSync(path, '{not json');
+        const f = replay();
+        f.options.readStrictEvidence = () => {
+          const store = scorecardStore.readStore({ path, strict: true, ...(kind === 'unreadable'
+            ? { exists: () => true, read: () => { throw Object.assign(Error('EACCES'), { code: 'EACCES' }); } } : {}) });
+          expect(store.records).toEqual([]); return f.evidence;
+        };
+        expect(planRedTeamOnSkip(f.options)[0]).toMatchObject(kind === 'absent' ? { action: 'dispatch' }
+          : { action: 'skip', escalate: true, nominationRefused: 'evidence-unreadable' });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  it('un-injected test readers refuse age without reading the real scorecard store', () => {
+    const spy = vi.spyOn(scorecardStore, 'readStore');
+    try {
+      const f = replay(); delete f.options.readStatusAt; delete f.options.readStrictEvidence;
+      expect(planRedTeamOnSkip(f.options)[0]).toMatchObject({ action: 'skip', nominationRefused: 'age-unreadable' });
+      expect(spy).not.toHaveBeenCalled();
+    } finally { spy.mockRestore(); }
+  });
+  it.each([{ retryCount: 1 }, { status: 'running' }, { carriedFrom: replayHead }])('recovery keeps refusing %j', patch => {
+    const f = replay();
+    if (patch.carriedFrom) f.evidence.loopPayload.carriedFrom = patch.carriedFrom; else Object.assign(f.status, patch);
+    expect(planRedTeamRecovery({ head: replayHead, rawWriter: { parsed: f.status }, newest: f.evidence.loopPayload },
+      { now, env: {}, setting: {} }).mode).toBe('skip');
+  });
+});
 
 describe('accepted never started later-hold escalation', () => {
   it.each([true, false])('guardedSkip preserves skip and escalates only with review:accepted=%s', labelled => {

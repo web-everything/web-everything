@@ -32,3 +32,10 @@ export function failedRedTeamRetry(status, { failedSeatCount, completedRecorded 
     && completedRecorded === false && failedSeatCount === 1
     && (result?.comment?.status ?? result?.comment) !== 'posted';
 }
+
+/** A bounced head's discarded or settled speculation, retry unspent: one fresh pass may replace its false pending. PURE. */
+export function bouncedRedTeamNomination(status, head) {
+  return status?.status === 'finished' && status.result === 'not-owed'
+    && (status.retryCount === undefined || status.retryCount === 0)
+    && typeof head === 'string' && /^[0-9a-f]{40}$/i.test(head) && status.head === head;
+}

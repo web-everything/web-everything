@@ -1,6 +1,7 @@
 import { CONFIRMED_BREAKS_DEFAULTS, parseRedTeamComment, planRedTeamActions } from '../../lib/red-team-gate.mjs';
 import { FINDING_CLASSES } from '../../lib/finding-class-policy.mjs';
 import { readRoutingPolicy } from '../../lib/dispatch-routing-policy-io.mjs';
+import { DEFAULT_ROUTING_POLICY } from '../../lib/dispatch-routing-policy.mjs';
 /**
  * #4194 — ADDED NON-CLAUDE REVIEW SEATS: advisory lenses + one extra juror routed to Codex/Gemini through the
  * direct-task scripts, BESIDE Claude's mandatory seats. No real codex/agy/git/GitHub process: every effect is a fake.
@@ -39,6 +40,47 @@ import { EventEmitter } from 'node:events';
 
 const REPO = 'web-everything/web-everything';
 const NOW = Date.parse('2026-09-26T15:00:00Z');
+
+describe('REDTEAM-PENDING-BOUNCED-HEAD-R2 seat CLI', () => {
+  it.each(['absent', 'malformed', 'mismatched', 'owed control'])(
+    'REDTEAM-PENDING-BOUNCED-HEAD-R2: the red-team CLI never self-admits a not-owed payload (%s)', async kind => {
+      const root = mkdtempSync(join(tmpdir(), 'bounced-cli-'));
+      const head = '69967cc6e6a7f19eef301075a1b031e73dd6060d';
+      const loopPayload = { verdict: { verdict: kind === 'owed control' ? 'accept' : 'changes' }, findings: { read: {
+        netBasis: { rev: head }, diffText: 'diff --git a/scripts/x.mjs b/scripts/x.mjs\n+guard();', netChangedFiles: ['scripts/x.mjs'],
+      } } };
+      const status = { repo: REPO, pr: 7629, head, status: 'finished', result: 'not-owed', loopPayload };
+      const readStatus = vi.fn(() => kind === 'owed control' ? null : status);
+      const provider = vi.fn(), writeStatus = vi.fn(), reserve = vi.fn(() => ({ used: 80, callIds: [] }));
+      const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        const loopPath = join(root, 'loop.json'), admissionPath = join(root, 'admission.json');
+        writeFileSync(loopPath, JSON.stringify(loopPayload));
+        writeFileSync(admissionPath, kind === 'malformed' ? '{not json' : JSON.stringify({ schema: 1, pid: 42,
+          prior: status, queued: { ...status, pid: 42, status: 'queued', result: null, retryCount: 1 } }));
+        const { io } = fakeSeatIo({ readRedTeamStatus: readStatus, redTeamStatus: writeStatus,
+          readRecords: () => [], readRecoveryComments: () => [], makeScratch: () => root,
+          readHeadMessage: () => '', readAiRouting: () => ({}),
+          readRoutingPolicy: () => ({ ...DEFAULT_ROUTING_POLICY, operations: { ...DEFAULT_ROUTING_POLICY.operations,
+            'review-seat:red-team': { provider: 'codex', model: 'sol', fallback: [] } } }),
+          cliAvailable: () => true, reserveCalls: reserve, runSeat: provider });
+        await runExtraSeatsCli(['red-team', '--pr=7629', `--repo=${REPO}`, `--lane=${root}`, `--loop-json=${loopPath}`,
+          '--red-team-mode=fresh', ...(['malformed', 'mismatched'].includes(kind) ? [`--red-team-admission=${admissionPath}`] : [])], { redTeamIo: io });
+        const result = JSON.parse(stdout.mock.calls.at(-1)[0]);
+        if (kind === 'owed control') {
+          expect(result).toMatchObject({ status: 'skipped', deferredByCap: true });
+          expect(reserve).toHaveBeenCalled();
+        } else {
+          expect(result).toMatchObject({ status: 'not-owed', deferredByGuard: true });
+          expect(result.reason).toContain(kind === 'absent' ? 'bounced pass needs job admission'
+            : kind === 'malformed' ? 'red-team admission unreadable' : 'queued admission mismatch');
+          expect(reserve).not.toHaveBeenCalled();
+        }
+        expect(provider).not.toHaveBeenCalled(); expect(writeStatus).not.toHaveBeenCalled();
+      } finally { stdout.mockRestore(); stderr.mockRestore(); rmSync(root, { recursive: true, force: true }); }
+    });
+});
 
 const CARBON_PROMOTION_CASES = [
   { name: 'unpromoted (default)', env: { [PROVIDER_CAP_ENV['agy-gemini']]: '5' }, promoted: false, seatCount: 2 },

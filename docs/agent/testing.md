@@ -361,6 +361,8 @@ result/effects-only resume. Preserve the failed status through queued admission 
 seat guard can independently recheck the same bound. The R100 regressions in
 `review-red-team-on-skip`, `drain-red-team-evidence`, and `review-job-red-team-only` cover these paths.
 
+Bounced re-nomination: a head with live `review:changes` and `red-team:pending`, none of `review:accepted`, `advisory:accepted`, `review:human`, `review:pending`, `red-team:blocked` or `red-team:clear`, not a draft, not fix-claimed and not card-only, with a non-blank pinned review diff, whose red-team status is `finished`/`not-owed` for that head with an unspent retry and at least 60 minutes old (a heuristic delay), no seat row (scorecards read strictly) and no pass running or queued, gets one non-refundable primary execution allowance per head for an ordinary `fresh` red-team pass, re-checked live when the job starts and bound to the job's queued admission at the seat; a pre-call deferral that the existing writer refunds while the status is still `queued` returns the allowance, and at most one primary red-team execution (plus its existing Claude re-check) follows, nothing here writes a label, and any outcome other than a published result falls back to today's escalation.
+
 The post-accept re-check reads a separate, self-contained checkout pinned to `read.netBasis.rev`,
 never the released review lane's current HEAD or the red-team probe's working tree. Its Claude
 juror uses `judge-spawn.mjs` with `Read`, `Glob`, and `Grep` only, in an independent lane-shaped

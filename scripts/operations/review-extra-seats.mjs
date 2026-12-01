@@ -8,7 +8,7 @@ import { recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir } from '../lib
 import { publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCheckRunIsEvidence } from '../lib/red-team-check-run.mjs';
 import { normalizeRedTeamResult } from '../lib/review-red-team-on-skip.mjs';
-import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun } from '../lib/red-team-run-result.mjs';
+import { bouncedRedTeamNomination, failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun } from '../lib/red-team-run-result.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
@@ -1766,11 +1766,12 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
 export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = process.env, post = true, record = true, resumeOnly = false, redTeamMode, redTeamAdmission } = {}, io = createRedTeamIo({ env })) {
   try {
     if (!redTeamEnabled(env)) return { status: 'disabled', reason: `${RED_TEAM_ENV}=${env?.[RED_TEAM_ENV] ?? ''} ${EXTRA_SEATS_ENV}=${env?.[EXTRA_SEATS_ENV] ?? ''}`.trim() };
-    if (!redTeamOwedFor(loopPayload)) return { status: 'not-owed', reason: notOwedReason(loopPayload) };
+    const notOwed = !redTeamOwedFor(loopPayload);
+    if (notOwed && redTeamMode !== 'fresh') return { status: 'not-owed', reason: notOwedReason(loopPayload) };
     const read = loopPayload?.findings?.read;
     let recovery;
     if (redTeamMode !== undefined) {
-      recovery = redTeamRecoveryGuard({ pr, repo, head: read?.netBasis?.rev, redTeamMode, redTeamAdmission }, io);
+      recovery = redTeamRecoveryGuard({ pr, repo, head: read?.netBasis?.rev, redTeamMode, redTeamAdmission, notOwed }, io);
       if (recovery.status) return recovery;
     }
     const recording = record !== false && loopPayload?.replay !== true;
@@ -1784,7 +1785,7 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
 }
 
 /** Recovery alone requires complete evidence. Normal full reviews retain their existing policy. */
-function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission }, io) {
+function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, notOwed }, io) {
   const refuse = (reason, terminal = false) => ({ status: 'not-owed', ...(!terminal ? { deferredByGuard: true } : {}),
     reason: `${reason}; inspect stored evidence before retrying — no call launched` });
   if (!['fresh', 'resume'].includes(redTeamMode) || typeof repo !== 'string' || !repo.trim()
@@ -1818,12 +1819,15 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission },
     comments = io.readRecoveryComments({ pr, repo });
     if (!Array.isArray(comments)) throw Error('invalid comments');
   } catch { return refuse('PR comments unreadable'); }
-  if (redTeamForHead(comments, pr, head)) return refuse('red-team result already on head', true);
+  if (redTeamForHead(comments, pr, head)) return refuse('red-team result already on head', !notOwed);
   if (redTeamMode === 'fresh') {
     const rows = seatRows(records).filter(row => row.seat === RED_TEAM_SEAT.seat && row.repo === repo
       && Number(row.pr) === Number(pr) && row.rev === head);
-    const retry = failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !completedRedTeamSeat(row)).length,
-      completedRecorded: rows.some(completedRedTeamSeat) });
+    if (notOwed && redTeamAdmission === undefined) return refuse('bounced pass needs job admission');
+    const retry = notOwed ? bouncedRedTeamNomination(status, head) && rows.length === 0
+      : failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !completedRedTeamSeat(row)).length,
+        completedRecorded: rows.some(completedRedTeamSeat) });
+    if (notOwed && !retry) return refuse('bounced nomination not admissible');
     // The status reader folds a surviving retry marker into retryCount. Check the admitted record too:
     // admission may have replaced a restored placeholder prior with null while the marker still stands.
     if (!retry && [status, admittedStatus].some(row => row?.retryCount !== undefined && row.retryCount !== 0)) return refuse('red-team retry already spent');

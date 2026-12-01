@@ -28,7 +28,8 @@ import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryF
   POLICY_CLEAR_HOLD_OWED } from './red-team-check-run.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
 import { cascadePolicy } from './policy-cascade.mjs';
-import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat } from './red-team-run-result.mjs';
+import { bouncedRedTeamNomination, failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat } from './red-team-run-result.mjs';
+import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { isLaterVerdictBody, latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
@@ -67,6 +68,10 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, env = process.e
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
   const payload = w.newest;
+  if (!redTeamOwedFor(payload) && !payload?.carriedFrom && payload?.findings?.read?.netBasis?.rev === w.head
+    && bouncedRedTeamNomination(raw, w.head)) {
+    return { rawWriter: w.rawWriter, executionPrior: raw, payload, mode: 'fresh', retry: true, why: 'bounced head: one fresh pass' };
+  }
   if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;
@@ -521,15 +526,50 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
   return null;
 }
 
+/** Strict reads are opt-in for this nomination alone. Test callers must supply fixture readers. */
+export function readBouncedStrictEvidence({ env = process.env, ...key }) {
+  if (isUnderTest() || isUnderTest(env)) return null;
+  return readDrainRedTeamEvidence({ ...key, env,
+    readScorecards: () => readStore({ path: resolveScorecardStorePath(env), strict: true }).records });
+}
+
+export function readBouncedStatusAt({ env = process.env, repo, pr, head }) {
+  if (isUnderTest() || isUnderTest(env)) return null;
+  return statSync(join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${Number(pr)}-${head}.json`)).mtimeMs;
+}
+
+/** Pure eligibility, shared by nomination and the live job check. First refusal retains pending. */
+export function bouncedNominationHold({ labels, isDraft, fixClaim, head, status, statusAt, now, evidence }) {
+  if (!Array.isArray(labels)) return 'labels';
+  const names = labels.map(label => typeof label === 'string' ? label : label?.name);
+  if (names.some(name => typeof name !== 'string') || !names.includes('review:changes') || !names.includes('red-team:pending')
+    || ['review:accepted', 'advisory:accepted', 'review:human', 'review:pending', 'red-team:blocked', 'red-team:clear'].some(name => names.includes(name))) return 'labels';
+  if (isDraft === true || fixClaim?.who) return 'draft-or-claimed';
+  if (!bouncedRedTeamNomination(status, head)) return 'status';
+  if (!evidence || typeof evidence !== 'object'
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(evidence))) return 'evidence';
+  const payload = evidence.loopPayload, read = payload?.findings?.read;
+  if (read?.netBasis?.rev !== head || !(typeof read?.diffText === 'string' && read.diffText.trim().length > 0)
+    || !Object.values(VERDICTS).includes(payload?.verdict?.verdict) || payload?.carriedFrom != null) return 'read';
+  if (redTeamCardOnly(read)) return 'card-only';
+  if (!Number.isFinite(statusAt) || !Number.isFinite(now) || statusAt > now) return 'age-unreadable';
+  if (now - statusAt < 3_600_000) return 'age';
+  if (evidence.ok === false || evidence.inFlight !== false || evidence.queued
+    || evidence.recorded !== false || evidence.seatRecorded !== false || evidence.completedRecorded === true
+    || JSON.stringify(evidence.status) !== JSON.stringify(status)) return 'evidence';
+  return null;
+}
+
 /**
  * PURE: readers are injected; each refusal produces one decision, including unreadable evidence.
- *
  * @verdicts-partial the planner is not a verdict reducer. It names only `accept` and `prevention-outstanding`: a stored
  *   `accept` (or a judge-accepted `prevention-outstanding`) with a provable accept comment on the live head may settle
  *   a kept `red-team:pending`. Every other stored verdict flows through the evidence and owed-ness checks unchanged,
  *   so a verdict added to the enum needs no branch here.
  */
 export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, readStatus, now, env = process.env,
+  readStatusAt = key => readBouncedStatusAt({ ...key, env }),
+  readStrictEvidence = key => readBouncedStrictEvidence({ ...key, env }),
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
   headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false }) {
@@ -781,12 +821,27 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
             || [evidence.status, status].every(candidate => candidate?.status === 'finished'
               && normalizeRedTeamResult(candidate.result).priorResult === 'not-owed'))
           && evidence.recorded !== true && evidence.seatRecorded !== true) {
-          if (acceptance?.sha !== head) return notOwed();
+          if (acceptance?.sha !== head) return { ...notOwed(),
+            ...(!owed && finishedNotOwed && keepsPending && !acceptedReview ? { nominationRefused: 'labels' } : {}) };
           const context = { labels: rawPr.labels, acceptance, comments: rawPr.comments, reviews, settlesPending: true };
           const refusal = publishableClearGuard(context);
           if (refusal) return { ...guardedSkip(refusal), ...provenanceEscalation };
           if (keepsPending && !acceptedReview && !judgeAccepted) return notOwed();
           return { ...row, action: 'clear', why: 'not owed (stored review)' };
+        }
+        if (!owed && finishedNotOwed && keepsPending && !acceptedReview) {
+          const refused = reason => ({ ...notOwed(), nominationRefused: reason });
+          let statusAt;
+          try { statusAt = readStatusAt({ repo, pr, head }); }
+          catch { return refused('age-unreadable'); }
+          if (!Number.isFinite(statusAt) || !Number.isFinite(now) || statusAt > now) return refused('age-unreadable');
+          try {
+            const hold = bouncedNominationHold({ labels: rawPr.labels, isDraft: rawPr.isDraft, fixClaim: rawPr.fixClaim,
+              head, status, statusAt, now, evidence: readStrictEvidence({ repo, pr, head }) });
+            if (hold) return refused(hold);
+            return dispatchDecision({ action: 'dispatch', mode: 'fresh',
+              why: 'bounced head holds red-team:pending with no pass owed; one fresh red-team pass for a real result' });
+          } catch { return refused('evidence-unreadable'); }
         }
         if (!owed || finishedNotOwed) return notOwed();
       }
@@ -897,6 +952,8 @@ export const carriedCheckPublisher = ({ repo, env = process.env, run = runGhSync
 export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log = () => {}, dryRun = false,
   env = process.env, setting,
   readEvidence = readDrainRedTeamEvidence, readStatus = readRedTeamStatus,
+  readStrictEvidence = key => readBouncedStrictEvidence({ ...key, env }),
+  readStatusAt = key => readBouncedStatusAt({ ...key, env }),
   readCarry = key => readRedTeamCarry({ ...key, env }),
   readReviewRuns = isUnderTest() || isUnderTest(env) ? () => [] : readReviewRunEvidence,
   readReviews, readCompleteReviews,
@@ -999,7 +1056,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       return { ...rawPr, reviews };
     });
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
-      readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
+      readEvidence, readStatus, readStrictEvidence, readStatusAt, readReviewRuns, readCheckFact, readSeal, env,
       now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
       recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
