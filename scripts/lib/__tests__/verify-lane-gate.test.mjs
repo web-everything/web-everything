@@ -216,6 +216,26 @@ describe('DEL-ORPHAN-1 post-change deletion lookup', () => {
     });
   });
 
+  it('line comments between import tokens keep referenced deletions FULL', () => {
+    const files = {
+      'fx/side-effect.test.mjs': "const url = 'https://example.invalid'; import // c\n './gone.mjs';",
+      'fx/from.test.mjs': "import { x } from /* block */ // c\r\n './gone.mjs';",
+      'fx/export.test.mjs': "export { x } from // c\r './gone.mjs';",
+      'fx/dynamic.test.mjs': "import /* block */ ( // c\u2028 './gone.mjs' // c\u2029 );",
+      'fx/require.test.mjs': "require // c\n ( // c\n './gone.mjs' // c\n );",
+      'fx/plain.test.mjs': "const marker = '//'; import './gone.mjs';",
+    };
+    Object.entries(files).forEach(([importer, text]) => withTree({ files: { [importer]: text } }, ({ gate }) => {
+      const result = gate();
+      expect(result.command).toBe(FULL);
+      expect(result.decision.orphanDeletions).toMatchObject({ status: 'ok', exempt: [], namedBy: {},
+        importers: { 'fx/gone.mjs': [importer] } });
+      const blocked = gate({ saturation: () => ({ saturated: true }) });
+      expect(blocked.decision.mode).toBe('blocked');
+      expect(blocked.command).toBeNull();
+    }));
+  });
+
   it.each([false, true])('deleted source named by a tracked or UNTRACKED test keeps FULL (untracked=%s)', untracked => {
     const test = 'fx/a.test.mjs';
     withTree({ files: { [test]: "const p = 'fx/gone';" }, untracked: untracked ? [test] : [],
@@ -249,6 +269,31 @@ describe('DEL-ORPHAN-1 post-change deletion lookup', () => {
       const result = gate();
       expect(result.decision.selection).toMatchObject({ status: 'selection-truncated', tests: tests.slice(0, 3), droppedCount: 2 });
       expectSelected(result, ['fx/gone.mjs', 'fx/hub.mjs'], tests.slice(0, 3));
+      const plan = alwaysRunPlan({ declared: options.fileConfig.alwaysRunTests, fileExists: options.fileExists,
+        scanCommands: result.scanCommands, testTimeoutFactor: result.decision.testTimeoutFactor });
+      expect(plan).toMatchObject({ files: guards, skipped: [],
+        command: `npx vitest run '${guards[0]}' '${guards[1]}'${T3}` });
+    });
+  });
+
+  it('orphan deletion plus shared-helper edit retains ordinary source tests', () => {
+    const helper = 'fx/__tests__/helper.mjs';
+    const source = 'fx/live.mjs';
+    const tests = ['fx/helper.test.mjs', 'fx/ordinary.test.mjs'];
+    const changed = ['fx/gone.mjs', helper, source];
+    withTree({ changed, files: {
+      [helper]: 'export {};',
+      [source]: 'export {};',
+      [tests[0]]: "import './__tests__/helper.mjs';",
+      [tests[1]]: "import './live.mjs';",
+      'fx/unrelated.test.mjs': 'export {};',
+    } }, ({ gate, options }) => {
+      const result = gate();
+      expect(result.decision.mode).toBe('shrink');
+      expect(result.decision.orphanDeletions).toMatchObject({ status: 'ok', exempt: ['fx/gone.mjs'] });
+      expect(result.decision.relatedFiles).toEqual([helper, source]);
+      expect(result.decision.selection.tests).toEqual(tests);
+      expectSelected(result, changed, tests);
       const plan = alwaysRunPlan({ declared: options.fileConfig.alwaysRunTests, fileExists: options.fileExists,
         scanCommands: result.scanCommands, testTimeoutFactor: result.decision.testTimeoutFactor });
       expect(plan).toMatchObject({ files: guards, skipped: [],

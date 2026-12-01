@@ -588,14 +588,20 @@ function resolveGateFromBase({ base, runGit, env, scripts, fileExists, readRepoF
   if (local.mode === 'full' && !optOut && local.triggerFiles.length && !local.deletedSourceFiles.length
       && !local.triggerFiles.some(f => deleted.has(f) && !orphanDeletions?.exempt.includes(f))
       && local.triggerFiles.every((f) => !LOCAL_FULL_SUITE_TRIGGERS.some((re) => re.test(f)))) {
-    const ordinary = decideLocalSelection({
-      changedFiles: vitestChangedFiles.filter((f) => !local.triggerFiles.includes(f)),
+    const ordinaryFiles = vitestChangedFiles.filter((f) => !local.triggerFiles.includes(f));
+    // A helper-only diff already has its selection basis in triggerFiles. Otherwise preserve the
+    // proven exemptions, and never consume the empty relatedFiles of a full-mode refusal.
+    const ordinary = ordinaryFiles.length ? decideLocalSelection({
+      changedFiles: ordinaryFiles,
       deletedFiles: vitestDeletedFiles,
-    });
-    local = { ...local, mode: 'shrink',
-      relatedFiles: [...new Set([...ordinary.relatedFiles, ...local.triggerFiles])].sort(),
-      reasons: ['shared helpers/fixtures use the related-test graph plus reference discovery locally; CI owns exhaustive coverage'],
-    };
+      orphanDeleted: orphanDeletions?.status === 'ok' ? orphanDeletions.exempt : null,
+    }) : { mode: 'shrink', relatedFiles: [] };
+    if (ordinary.mode === 'shrink') {
+      local = { ...local, mode: 'shrink',
+        relatedFiles: [...new Set([...ordinary.relatedFiles, ...local.triggerFiles])].sort(),
+        reasons: ['shared helpers/fixtures use the related-test graph plus reference discovery locally; CI owns exhaustive coverage'],
+      };
+    }
   }
   const blocked = (reasons, extra = {}) => ({ command: null, gateReasons: [], decision: {
     ...local, mode: 'blocked', reasons, changedFiles, standards, settingsSource, relatedMode, referencedTests: [], targets: [], ...extra,
@@ -905,8 +911,13 @@ function deletedPathLookup({ candidates, deletedFiles, runGit, readRepoFile }) {
     for (const file of files) {
       stage = `source read ${file}`;
       const text = boundedText(readRepoFile(file));
+      // Preserve quoted strings (including URLs) while exposing imports across line/block comments.
+      // Union with BOTH existing passes: a lexical ambiguity can add edges, never remove one.
+      const withoutComments = text.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*/g,
+        token => token.startsWith('/') ? ' ' : token);
       const bases = new Set([...relativeSpecifierBases(file, text),
-        ...relativeSpecifierBases(file, text.replace(/\/\*[\s\S]*?\*\//g, ' '))]);
+        ...relativeSpecifierBases(file, text.replace(/\/\*[\s\S]*?\*\//g, ' ')),
+        ...relativeSpecifierBases(file, withoutComments)]);
       for (const base of bases) for (const path of pathsByBase.get(base) ?? []) add(importers, path, file);
     }
     grep(candidates.map(p => [p, needle(p)]));
