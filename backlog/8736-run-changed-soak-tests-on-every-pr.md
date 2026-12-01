@@ -1,4 +1,5 @@
 ---
+bornAs: xh7s9q2
 kind: task
 status: open
 scope: ["we:scripts/conveyor/soak/", "we:scripts/lib/daemon-soak-scope.mjs", "we:.github/workflows/ci.yml"]
