@@ -312,9 +312,18 @@ describe('operator routing overrides', () => {
     const warn = vi.fn();
     expect(readPlatformPreferences({ env: {}, readFile, warn }).prefs).toEqual({ routingOverrides: {}, other: 1 });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('ignoring routingOverrides'));
-    expect(readPlatformPreferences({ env: { WE_PLATFORM_PREFERENCES_FILE: 'operator.json' }, readFile: path => {
+    const readReplacement = vi.fn(path => {
       expect(path).toBe('operator.json'); return '{"routingOverrides":{}}';
-    } }).prefs).toEqual({ routingOverrides: {} });
+    });
+    readFile.mockClear();
+    // Replacement selection applies to routing; protected overlay reads still use the trusted paths.
+    const replaced = readPlatformPreferences({ env: { WE_PLATFORM_PREFERENCES_FILE: 'operator.json' },
+      readFile: readReplacement, readTrustedFile: readFile });
+    expect(replaced).toEqual({ prefs: { routingOverrides: {} }, errors: [] });
+    expect(readReplacement).toHaveBeenCalledTimes(1);
+    expect(readReplacement).toHaveBeenCalledWith('operator.json', 'utf8');
+    expect(readFile).toHaveBeenCalledWith(PLATFORM_PREFERENCES_PATH, 'utf8');
+    expect(readFile).not.toHaveBeenCalledWith('operator.json', 'utf8');
   });
 
   it('uses effort-suffixed Sonnet aliases accepted by the agy catalog while accepting historical persisted ids', () => {
