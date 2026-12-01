@@ -2410,6 +2410,22 @@
       "matchSha256": "7781077ca75067fc59ff92919c21337ba59319c1e97b9bf40de07adc4501e270",
       "lineSha256": "d3ec6184915974977e1250a4952bdc2206ab23167de7d3ca2d7cc61f67b7126b",
       "reason": "D1 policy excerpt quotes a synthetic negative fixture; exact match and line only."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "network-name",
+      "matchText": "tailscale-hostname: you",
+      "matchSha256": "d64521d5feca36af4c7c78f29d631e525c4f224749668e3e034c4017e4fb6619",
+      "lineSha256": "7b96a0a5c4c8c3eb2904d4b0e6f6cf4b1f33d9af1d0475ca6396a82d228ceb9f",
+      "reason": "Synthetic regression fixture preserves network-name detection for the home-only placeholder."
+    },
+    {
+      "path": "scripts/settings/privacy-terms-allowlist.json",
+      "pattern": "network-name",
+      "matchText": "tailscale-hostname: you",
+      "matchSha256": "d64521d5feca36af4c7c78f29d631e525c4f224749668e3e034c4017e4fb6619",
+      "lineSha256": "ca3b75b5a2bc9d267d555d05ff9fb88b5b7f44794546858cf1104e9e0b87160b",
+      "reason": "Synthetic regression fixture preserves network-name detection for the home-only placeholder."
     }
   ]
 }

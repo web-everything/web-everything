@@ -1016,4 +1016,21 @@ describe('D1 fixed home placeholder token', () => {
       { pattern: 'home-path', line: 1, match: text.slice(0, -1) },
     ]);
   });
+
+  it('still detects you as a network name', () => {
+    const text = 'tailscale-hostname: you';
+    expect(scanText(text, { operatorUsername: '', allowlist: policy() })).toEqual([
+      { pattern: 'network-name', line: 1, match: text },
+    ]);
+  });
+
+  it('still detects local operator you and YOU without matching identity digests', () => {
+    for (const operatorUsername of ['you', 'YOU']) {
+      for (const text of ['you', 'YOU']) {
+        expect(scanText(text, { operatorUsername, allowlist: policy() })).toEqual([
+          { pattern: 'operator-username', line: 1, match: text },
+        ]);
+      }
+    }
+  });
 });

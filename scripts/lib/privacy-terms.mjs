@@ -109,11 +109,13 @@ export function decodePrivacyContent(content, { onCompressionError = () => {} } 
 }
 
 // R972: only complete, fixed template tokens are exempt; prefixes can be real identities.
-const PLACEHOLDERS = new Set(['example', 'test', 'demo', 'sample', 'placeholder', 'user', 'you',
+const PLACEHOLDERS = new Set(['example', 'test', 'demo', 'sample', 'placeholder', 'user',
   'username', 'runner', 'name', '<name>', '<user>', '<username>', '${user}', '$HOME', '${HOME}', '~',
   'your-name', 'your_name', 'your-user', 'your_user', 'your-username', 'your_username',
   'your-worker', 'your_worker', 'your-service', 'your_service']);
 const isPlaceholder = token => PLACEHOLDERS.has(token);
+// D1 extends home paths only; network names and local accounts retain their prior exemptions.
+const HOME_PLACEHOLDERS = new Set([...PLACEHOLDERS, 'you']);
 // Generic execution accounts (container root, CI and image defaults) are not private identities, so
 // the local account adds no pattern; committed identity digests still apply under them.
 const GENERIC_ACCOUNTS = new Set(['root', 'admin', 'administrator', 'nobody', 'daemon', 'www-data', 'node',
@@ -522,7 +524,7 @@ function scanPrivacyView(text, { path = '', allowlist = { entries: [], operatorU
       continue;
     }
     for (const match of text.matchAll(new RegExp(source, pattern.flags))) {
-      if (pattern.id === 'home-path' && isPlaceholder(match[1] ?? match[2] ?? match[3])) continue;
+      if (pattern.id === 'home-path' && HOME_PLACEHOLDERS.has(match[1] ?? match[2] ?? match[3])) continue;
       if (pattern.id === 'private-service-url' && SERVICE_PLACEHOLDERS.has(match[0])) continue;
       if (pattern.id === 'network-name' && (NETWORK_PLACEHOLDERS.has(match[0])
         || (match[1] && isPlaceholder(match[1])))) continue;
