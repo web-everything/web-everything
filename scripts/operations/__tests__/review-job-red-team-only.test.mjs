@@ -214,6 +214,31 @@ describe('trusted accept red-team-only admission', () => {
     expect(f.io.redTeamStatus.mock.calls[0][0]).toMatchObject({ status: 'queued', loopPayload: { trustedAcceptHead: head, verdict: { verdict: 'changes' } } });
     expect(f.loopPayload).not.toHaveProperty('trustedAcceptHead');
   }));
+  it('re-proves a trusted accept when retrying its failed flagged pass', () => check(f => {
+    f.io.readSourceRedTeamStatus = () => ({ head, status: 'finished', result: 'failed',
+      loopPayload: { ...f.loopPayload, trustedAcceptHead: head } });
+    f.io.readRedTeamAcceptEvidence = vi.fn(() => f.live);
+    expect(f.run().outcome).toBe('red-team-only');
+    expect(f.io.readRedTeamAcceptEvidence).toHaveBeenCalledTimes(1);
+    expect(f.io.runRedTeam).toHaveBeenCalledTimes(1);
+    expect(f.io.runRedTeam.mock.calls[0][0].loopPayload.trustedAcceptHead).toBe(head);
+    expect(f.loopPayload).not.toHaveProperty('trustedAcceptHead');
+  }));
+  it.each(['later verdict', 'unreadable reviews', 'moved head', 'untrusted accept', 'spent retry', 'changed review'])(
+    'failed trusted-accept retry still refuses %s', kind => check(f => {
+      const prior = { head, status: 'finished', result: 'failed',
+        loopPayload: structuredClone({ ...f.loopPayload, trustedAcceptHead: head }) };
+      f.io.readSourceRedTeamStatus = () => prior;
+      if (kind === 'later verdict') f.live.comments.push(comment('🔁 review — changes requested', 4));
+      if (kind === 'unreadable reviews') f.live.reviews = null;
+      if (kind === 'moved head') f.live.headSha = 'b'.repeat(40);
+      if (kind === 'untrusted accept') f.live.comments[1].author.login = 'outsider';
+      if (kind === 'spent retry') prior.retryCount = 1;
+      if (kind === 'changed review') f.loopPayload.findings.read.diffText = '+different';
+      expect(f.run().outcome).toBe('red-team-not-owed');
+      expect(f.io.runRedTeam).not.toHaveBeenCalled();
+      expect(f.io.redTeamStatus).not.toHaveBeenCalled();
+    }));
   it.each([
     ['missing reader', f => { delete f.io.readRedTeamAcceptEvidence; }],
     ['throwing reader', f => { f.io.readRedTeamAcceptEvidence = () => { throw Error('read failed'); }; }],

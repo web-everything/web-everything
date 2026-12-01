@@ -1,5 +1,6 @@
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { assertReviewRunEvidence, readNamedCandidates } from './review-run-index.mjs';
@@ -70,9 +71,32 @@ export function noRedTeamStateRefusal(w) {
     ? null : TRUSTED_ACCEPT_STATE_REFUSAL;
 }
 
+/** A failed pass may retain its proof only for the identical, uncarried review.
+ * Seat counts and durable retry markers are checked by recovery/admission below.
+ */
+export function trustedAcceptFailedSource(loopPayload, status, head) {
+  const prior = status?.loopPayload;
+  if (!isRealHead(head) || status?.head !== head || prior?.trustedAcceptHead !== head
+    || loopPayload?.trustedAcceptHead != null && loopPayload.trustedAcceptHead !== head
+    || !redTeamOwedFor(prior) || prior.verdict?.verdict !== VERDICTS.CHANGES
+    || status.status !== 'finished' || !['failed', 'ran'].includes(normalizeRedTeamResult(status.result).priorResult)
+    || normalizeRedTeamResult(status.result).priorComment === 'posted'
+    || ![undefined, 0].includes(status.retryCount)) return false;
+  const { trustedAcceptHead: _priorFlag, ...original } = prior;
+  const { trustedAcceptHead: _currentFlag, ...current } = loopPayload ?? {};
+  return isDeepStrictEqual(original, current);
+}
+
+const trustedAcceptRetryWitness = w => w?.ok !== false && Array.isArray(w?.seats)
+  && w?.markers?.retry === false && Object.hasOwn(w.markers, 'redispatch') && w.markers.redispatch == null
+  && trustedAcceptFailedSource(w.newest, w.rawWriter?.parsed, w.head)
+  && failedRedTeamRetry(w.rawWriter.parsed, { failedSeatCount: w.seats.filter(r => !completedRedTeamSeat(r)).length,
+    completedRecorded: w.seats.some(completedRedTeamSeat) });
+
 /** Called after writer CAS, under the status claim and before any write. */
 export function assertTrustedAcceptAdmission(fresh, captured) {
-  if (noRedTeamStateRefusal(fresh) !== null || noRedTeamStateRefusal(captured) !== null
+  if (!(noRedTeamStateRefusal(fresh) === null && noRedTeamStateRefusal(captured) === null
+      || trustedAcceptRetryWitness(fresh) && trustedAcceptRetryWitness(captured))
     || !Object.hasOwn(fresh.rawWriter, 'sha256') || !Object.hasOwn(captured.rawWriter, 'sha256')
     || typeof captured.evidenceSha256 !== 'string'
     || fresh.rawWriter.sha256 !== captured.rawWriter.sha256 || fresh.evidenceSha256 !== captured.evidenceSha256) {
@@ -84,13 +108,14 @@ export function assertTrustedAcceptAdmission(fresh, captured) {
 export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
   if (trustedAcceptHead != null) {
     const refusal = noRedTeamStateRefusal(w);
-    if (refusal) return { mode: 'skip', why: refusal };
+    if (refusal && !(trustedAcceptHead === w?.head && trustedAcceptRetryWitness(w))) return { mode: 'skip', why: refusal };
   }
   if (w?.ok === false) return { mode: 'skip', why: w.reason };
   const raw = w.rawWriter.parsed;
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
-  const payload = isRealHead(trustedAcceptHead) && w.newest ? { ...w.newest, trustedAcceptHead } : w.newest;
+  const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
+  const payload = isRealHead(provenHead) && w.newest ? { ...w.newest, trustedAcceptHead: provenHead } : w.newest;
   if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;
