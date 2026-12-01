@@ -878,8 +878,13 @@ export function isAwaitingPermission(agent) {
  * @returns {number}
  */
 export function countUnresolvedStandDowns(comments, options = {}) {
-  if (!Array.isArray(comments)) return 0;
-  let n = 0;
+  return unresolvedStandDownIndices(comments, options).length;
+}
+
+/** The existing hold reader's thread indices, with the same exclusions and evidence. */
+export function unresolvedStandDownIndices(comments, options = {}) {
+  if (!Array.isArray(comments)) return [];
+  const indices = [];
   for (let i = 0; i < comments.length; i += 1) {
     const c = comments[i];
     if (!standDownComments([c], options).length) continue;
@@ -890,9 +895,9 @@ export function countUnresolvedStandDowns(comments, options = {}) {
     if (isStandDownSuperseded(comments, i)) continue;
     if (isAdvisoryMechanismStandDownSuperseded(comments, i)) continue;
     if (isOperatorAnswerStandDownSuperseded(comments, i)) continue;
-    n += 1;
+    indices.push(i);
   }
-  return n;
+  return indices;
 }
 
 /** How long after a review/fix session reports `blocked-on-infra` before it counts as finished, so the PR is

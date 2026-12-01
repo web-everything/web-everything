@@ -25,7 +25,8 @@ at 100. A lapse still requires a trusted author, a non-superseded hold, lapse-on
 holds-across-heads disabled, and a date strictly later than the stand-down; no recognized reason
 is required. A superseding ordinary `rearm-review` answer requires an already-answered legacy
 hold at `status:answered-waiting-fixer` and a readable head date at or before its timestamp
-(equality allowed). Answering an unresolved hold needs no date. `--no-code-owed` continues to
+(equality allowed). Answering an unresolved hold needs no date, except the one lazy read a
+leftover or release check needs. `--no-code-owed` continues to
 refuse headless targets. Named-head holds keep SHA identity and need no date lookup.
 
 The shared `head-commit-date.mjs` reader requires injected execution and clock functions, a
@@ -46,6 +47,51 @@ re-arm eligibility, as already possible for shorter PRs; strong ordinary-answer 
 remains the LEGACY-ANSWER-HEAD-BINDING follow-up. Immediately before posting a legacy superseding
 answer (and before returning a preview), re-read the live head again and refuse a changed or
 unreadable head. The unbound comment still has a residual gap between that final read and post.
+
+### Release preview (no release yet)
+
+`--release-for=<answerId> --preview` inspects an existing head-bound no-code rearm-review
+answer. It must be the latest valid answer naming an earlier terminal stand-down, and its
+head must equal the live head. Alternatively, `--disposition=rearm-review --no-code-owed
+--releases=<id>@<sha256>[,<id>@<sha256>…] --preview` inspects a pending answer. The two
+release flags are preview-only: without `--preview` they refuse before any read with
+`release writes are not enabled in this build (STANDDOWN-RERECORD-RELEASE.S2)`. No release
+record or answer field is written, and no hold reader honours a release in this build.
+
+Candidates come from the strict unresolved-record indices, oldest first, before the
+named terminal record. Each must be an allowlisted author's unbound stand-down with a
+durable id and timestamp. The verified live head's commit date must be at or before that
+timestamp, and the latest fix claim before it must prefix the live head. The answer must
+be a no-code rearm-review answer bound to that head and naming the trusted head-bound
+terminal record. Between the candidate and target there must be no trusted fix-begin,
+review verdict, rearm or no-change marker, no-code receipt, head-bound terminal record,
+or accepted operator answer. Unknown or unreadable evidence makes a candidate ineligible.
+
+Each row includes the lowercase SHA-256 of
+`JSON.stringify(span.map(c => [String(c.id), c.body]))`, with both endpoints included.
+Ids must be normalized GraphQL node ids; the complete REST reader performs this
+normalization. Missing ids or non-string bodies refuse the digest. Body edits and
+deletions change it; author and timestamp metadata are not hashed. Eligibility still
+checks that metadata separately.
+
+Release previews always replace the view's comment list with a complete paginated read,
+proved against GraphQL totalCount and unique ids (at most ten 100-row pages; a full final
+page refuses). A failure names the complete-thread error; inspect the full thread before
+retrying. One lazy, SHA-verified head-date read supplies candidate evidence; failure leaves
+all candidates ineligible. Labels must be complete; red-team blocked or pending refuses.
+
+The JSON includes `commentsComplete`, `eligibleReleases` (id, eligibility, first refusal
+reason, digest), `releasesFlag`, and `leftover`, with no answer body. Eligible id/digest
+pairs form E. A supplied `--releases` must equal E as a set; empty E refuses. Flags accept
+1–20 unique ids with lowercase 64-hex digests. After subtracting E from the real reader's
+unresolved indices, any leftover refuses and names its ids: the PR would stay held.
+
+Ordinary answers and previews likewise run the real unresolved reader with the pending
+answer before returning or posting. A leftover refuses without writing. Short threads
+retain the ordinary view read; a view with 100 or more comments requires the same complete
+read before target selection. A date is read lazily only if an unbound leftover needs it,
+sharing the existing legacy head-date lookup (at most one per invocation). Existing
+reader exclusions and ordinary preview JSON remain unchanged.
 
 Optional `--disposition=rearm-review` clears earlier fix claims and the reviewed-head baseline when a trusted
 answer names the latest terminal stand-down in the fix window. A trusted `--no-code-owed` answer records the
