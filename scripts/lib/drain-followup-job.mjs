@@ -233,7 +233,7 @@ export function followupSteps(deps) {
         const gitAt = (a) => exec('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
         // "Is this the cwd" means the job worktree OR the pass's checkout: a primary that IS the pass's cwd was
         // already synced inline, and a second writer there would race the pass's own sweep and git index.
-        // `.native` folds case on a case-insensitive volume (APFS), so `/Users/Foo/x` and `/Users/foo/x` compare equal.
+        // `.native` folds case on a case-insensitive volume (APFS), so `/Users/user/Docs/x` and `/Users/user/docs/x` compare equal.
         const isCwd = (p) => { try { const r = realpathSync.native(p); return r === realpathSync.native(cwd) || (!!input.passCwd && r === realpathSync.native(input.passCwd)); } catch { return false; } };
         const r = syncPrimaryOnLand({ exec: gitAt, primary: input.primary, hinted: !!input.primaryHinted, isCwd });
         return { primarySync: { synced: !!r.synced, reason: r.reason, at: now() } };

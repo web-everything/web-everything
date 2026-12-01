@@ -47,6 +47,10 @@ every secret, identity, or personal document.
 Do not rewrite history unless a secret leaks. If one does, rotate or revoke it
 and arrange the necessary history cleanup.
 
+## Runtime host defaults (R972)
+
+Runtime code that needs a host path derives it from the home folder (`os.homedir()`, `os.path.expanduser("~")`) or reads it from host configuration, after any environment override; a host-specific value that cannot be derived (such as CI runner roots) lives only in host configuration, and when such a value is missing, a measurement or state-reading operation reports the result as unmeasured or as a probe error, never a committed literal or a silent default. Configuration inspection may still report a degraded budget with exit 0 (`forge-disk-budget.mjs --json`).
+
 ## Threat model (R984)
 
 The check guards against accidental leaks: plain text and common encodings (URL, base64, JSON-escaped). Deliberate obfuscation is out of scope, such as compressed or concatenated streams, split or concatenated strings, and other encoder tricks. It runs on changed files only; existing hits are cleaned up in follow-up batches.

@@ -26,9 +26,21 @@ import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
 import { explainWhy, lastMentionLine } from './operator-why.mjs';
 
+/** Standing approval delegation; the structured switch, not prose edits, revokes it. */
+export function delegationStands(doc) {
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!object(doc) || !object(doc.delivery)) return false;
+  const delivery = doc.delivery, value = delivery.orchestratorDelegatesJudgement?.value;
+  return typeof value === 'string' && value.trim().length > 0
+    && (!Object.hasOwn(delivery, 'humanApprovalDelegation')
+      || (object(delivery.humanApprovalDelegation) && delivery.humanApprovalDelegation.value === 'orchestrator'));
+}
+
 export function createWhyReader({
   root = REPO_ROOT, home = homedir(), coordinationRoot = resolveCoordinationRoot(), run = execFileSync,
   listFiles = readdirSync, readText = path => readFileSync(path, 'utf8'), pathExists = existsSync,
+  env = process.env,
+  readDelegation = () => JSON.parse(readText(env.WE_OPERATOR_SETTINGS ?? join(home, 'workspace', '.operations', 'handoff', 'operator-settings.json'))),
   tail = tailFile, listPlists = listDaemonPlistFiles, readPlist = path => readPlistAsJson(path, { exec: run }),
   readCard = createClaimReader({ root, listFiles, readText, exec: run }),
   readComments = (pr, repo) => readCompletePrComments(pr, { repo, exec: run }),
@@ -52,6 +64,9 @@ export function createWhyReader({
     const allPrs = safe(pr ? 'open PRs' : 'linked PRs', () => { const rows = listPrs(repo, { state: pr ? 'open' : 'all' }); if (!Array.isArray(rows)) throw new Error('expected PR array'); if (rows.length >= 10000) gaps.push({ source: pr ? 'open PRs' : 'linked PRs', error: 'listing may be truncated' }); return rows; }, []);
     if (pr) {
       facts.pr = safe('PR state', () => JSON.parse(run('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'number,state,isDraft,labels,headRefOid,mergeable,statusCheckRollup,commits'], { encoding: 'utf8', timeout: 60000, maxBuffer: 32 * 1024 * 1024 })), {});
+      if ((facts.pr.labels ?? []).some(label => (label.name ?? label) === 'review:human')) {
+        facts.humanHoldDelegated = safe('delegation setting', () => delegationStands(readDelegation()), false);
+      }
       const comments = safe('comments', () => readComments(pr, repo), null);
       if (comments) {
         facts.pr.comments = comments;
@@ -87,7 +102,7 @@ export function createWhyReader({
       facts.linkedPrs = allPrs.filter(p => String(cardForPr(p)) === subject.id).sort((a, b) => Number(b.state === 'OPEN') - Number(a.state === 'OPEN') || b.number - a.number);
       // A single linked PR uses the same explanation, without enumerating all ownership sessions/lanes.
       if (facts.card.status === 'active' && facts.linkedPrs[0]) {
-        const linkedFacts = createWhyReader({ root, home, coordinationRoot, run, listFiles, readText, pathExists, tail, listPlists, readPlist, readCard, readComments, readOwnershipSettings, readRequiredChecks, readChecks, readClaims, readBuildHolds, readBackoffs, readPrepareFailures, readAgents, listPrs, now })({ pr: facts.linkedPrs[0].number, repo });
+        const linkedFacts = createWhyReader({ root, home, coordinationRoot, run, listFiles, readText, pathExists, env, readDelegation, tail, listPlists, readPlist, readCard, readComments, readOwnershipSettings, readRequiredChecks, readChecks, readClaims, readBuildHolds, readBackoffs, readPrepareFailures, readAgents, listPrs, now })({ pr: facts.linkedPrs[0].number, repo });
         facts.linkedPrs[0] = { ...facts.linkedPrs[0], explanation: explainWhy(linkedFacts) };
         gaps.push(...linkedFacts.gaps.map(g => ({ ...g, source: `linked PR ${g.source}` })));
       }

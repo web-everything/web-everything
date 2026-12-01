@@ -16,7 +16,7 @@
  *      own drain-history read already uses (that module's own header: "this module never reads
  *      `plateau:.drain-daemon/history.jsonl` itself [directly with fs]" — it goes through this same helper).
  *      This file uses it for the SAME file, one directory default pinned to the path the card names
- *      (`/Users/nicolasgilbert/workspace/plateau-app/.drain-daemon/history.jsonl`), overridable for tests.
+ *      (`~/workspace/plateau-app/.drain-daemon/history.jsonl`), overridable for tests.
  *   5. `readGithubAppStatus` / `defaultStatusPath` (`../lib/github-app-auth-env.mjs`) — the SAME shared status
  *      file `we:scripts/conveyor/github-app-status.mjs` already reports off of.
  *   6. `node scripts/lane-pool.mjs status --json` — the SAME real subprocess read every existing lane-pool

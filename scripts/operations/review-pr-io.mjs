@@ -940,6 +940,14 @@ export const BODY_FILE_REFUSALS = Object.freeze([
 ]);
 export const isBodyFileRefusal = text => typeof text === 'string' && BODY_FILE_REFUSALS.some(p => p.test(text));
 
+// Pinned to decideSetLabel by the sink tests. The same text can follow a posted comment, so only
+// the CLI's boolean pre-write refusal proves that no verdict comment, ledger row or label was written.
+export const SAME_HEAD_SEND_BACK_REFUSAL = 'accept refused — same-head red-team send-back stands or its evidence is unreadable; push the fix or retry the evidence read before accepting; nothing was changed';
+export function isSameHeadSendBackRefusal(parsed, payload) {
+  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+    && payload?.to === 'accepted' && parsed.refused === true && parsed.error === SAME_HEAD_SEND_BACK_REFUSAL;
+}
+
 const PRE_WRITE_REFUSALS = Object.freeze([
   ...BODY_FILE_REFUSALS,
   // The operator freshness guard runs at CLI entry, before any write. Require its full no-write evidence.
@@ -1861,6 +1869,9 @@ export function createReviewPrSinks({
         stdout = String(runNode(argv, { cwd }));
       } catch (e) {
         stdout = String((e && e.stdout) || '');
+        const parsed = safeJson(stdout);
+        if (isSameHeadSendBackRefusal(parsed, payload))
+          throw notApplied(`review-set-label.mjs refused before any write: ${parsed.error}`, { argv });
         const text = parseCliError(stdout) || String((e && e.message) || e).split('\n').filter(Boolean).pop() || 'review-set-label.mjs failed';
         if (isPreWriteRefusal(text)) {
           // PROVABLY nothing landed → `failed`, retried on the next pass.
@@ -1877,6 +1888,7 @@ export function createReviewPrSinks({
       } finally { cleanup(); }
       const parsed = safeJson(stdout);
       if (parsed && parsed.error) {
+        if (isSameHeadSendBackRefusal(parsed, payload)) throw notApplied(`review-set-label.mjs refused: ${parsed.error}`, { argv });
         if (isPreWriteRefusal(parsed.error)) throw notApplied(`review-set-label.mjs refused: ${parsed.error}`, { argv });
         throw new Error(`review-set-label.mjs reported an error and its outcome is UNKNOWN: ${parsed.error}`);
       }
