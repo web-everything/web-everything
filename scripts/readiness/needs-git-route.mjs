@@ -3,7 +3,10 @@
 // supplies readFile. Wiring into heavy-admission's decideRemote is a separate one-line follow-up.
 import { readFileSync, statSync, realpathSync, readdirSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep, posix } from 'node:path';
-import ts from 'typescript';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+let parser;
 
 export const NEEDS_GIT_REASON = 'needs-git';
 const MAX_BYTES = 1024 * 1024;
@@ -122,6 +125,9 @@ const movesRoot = (argv) => argv.some((a) => typeof a === 'string' && a.startsWi
 // escaped module names and compact declarations all have distinct syntax nodes. The existing
 // TypeScript dependency handles JS/TS/JSX without executing code or resolving external packages.
 function moduleEvidence(id, text, helpers) {
+  // Admission is also imported by no-install CI entry points. Load the parser only
+  // for a graph proof; a missing package throws into selectionUnproven's closed path.
+  const ts = parser ??= require('typescript');
   const source = ts.createSourceFile(id, text, ts.ScriptTarget.Latest, true);
   if (source.parseDiagnostics.length) throw new Error('source-parsing-unproven');
   const specifiers = [], literals = [];
