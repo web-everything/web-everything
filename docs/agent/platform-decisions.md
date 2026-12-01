@@ -4395,6 +4395,26 @@ human-only). Implementation follow-on: the guard clause in `we:scripts/review-se
 ("Gate `clear-human` on a posted advisory review for the current head"), `blockedBy` nothing (ratified in
 the same lane it was filed from), numbered on land.
 
+The exact-head admission predicate that the CLI will call is specified in [clear-human admission is decided by one pure function](#clear-human-gates-fail-closed).
+
+---
+
+### clear-human admission is decided by one pure, exact-head, fail-closed function {#clear-human-gates-fail-closed}
+
+**Authority: R1035; CLEAR-HUMAN-GATES-FAIL-CLOSED (2026-11-29), slice CLEAR-HUMAN-GATES-DECIDER (2026-11-30).**
+
+`decideClearHumanGates` (scripts/lib/clear-human-gates.mjs) admits only when all five gates hold at one exact full 40-hex head: a trusted accepted review record, red team clear, every declared and live required check and every declared security check `SUCCESS` (every other check completed and `SUCCESS`, `NEUTRAL` or `SKIPPED`), zero open code-scanning alerts, and an exact-head canonical audit record. Any absent, unreadable, malformed or possibly truncated input refuses with a named reason.
+
+Acceptance is one of two alternatives, both needing the newest trusted advisory to parse and name this full head: that advisory's explicit `accept` with `advisory:accepted` (one `Advisory outcome: accept` line, or for a legacy note without one, the exact verdict `accept` or `✅ pass — no blocking findings`), or a trusted reviewed-sha at this head with `review:accepted`. The newest trusted advisory-shaped note is malformed, and grants nothing, unless it has exactly one `Net basis:` line whose base and head are both full 40-hex SHAs, and exactly one `**Verdict:**` line. Notes with an unresolved (`?`) endpoint or a degraded basis are unpinned evidence, never acceptance. A fresh exact-head advisory supersedes an older malformed note.
+
+Chronology uses parsed `createdAt` only, never comment order. A trusted comment is advisory-shaped when a line starts, in any letter case, with `**Verdict:**`, `Net basis:`, `**Advisory outcome:**` or the degraded-basis warning, so every note any reader in the decision can read is in the set. Every advisory-shaped note, and every trusted comment carrying a `<!-- reviewed-sha:` marker in any letter case, must have a string `createdAt` that parses to a finite time, or admission is refused. The newest advisory-shaped note decides; two notes at the same newest parsed time refuse, whatever they say. `**Verdict:**` lines and the degraded-basis line count in any letter case. The reviewed-sha record is the single marker of the newest marker comment; if a newest marker comment has no readable marker or more than one marker, or two newest marker comments name different heads, admission is refused. An older malformed marker is superseded by a newer valid one. Untrusted comments are never evidence. Reordering the comments never changes the decision.
+
+Check evidence is read one row at a time by one reader, and each row is exactly one kind. A check run (`__typename` `CheckRun`, or a row with `name` and no `__typename`) counts only with `status` `COMPLETED` and its own `conclusion`; it carries no `context` or `state`, and its `state` is never read. A commit status (`__typename` `StatusContext`, or a row with `context` and no `name`) is read only from its own non-empty `state` and carries no `name`, `status` or `conclusion`. A row that is neither kind, or mixes both, is malformed and refuses. A missing status, an empty or missing conclusion, or an empty state is incomplete evidence and refuses. Required and security checks must read `SUCCESS`; every other check must read `SUCCESS`, `NEUTRAL` or `SKIPPED`. Hold checks are skipped by name only after the row reads as one kind.
+
+The exact check names `merge-gate` and `review-gate` (any letter case) are hold checks that this ceremony itself clears. They are dropped from the live required set, and their rows in the check rollup are skipped, so a pending or failed hold row never refuses. Near-miss names (`merge-gate-v2`, `pre-review-gate`) stay required and are judged like any other check.
+
+The function does no per-call I/O. Its imported trust configuration (trusted marker authors, read from env and bot settings when marker-authorship.mjs loads) is fixed at import time. Its caller must supply fresh evidence bound to the same head: labels, the complete comment thread, the check rollup, the live required checks, the security checks, code-scanning alerts, the red-team flag and the audit record. Until the wiring slice lands, nothing on main calls it.
+
 ---
 
 ### A proven self-authored `review:pending` PR clears through `clear-operator` — `clear-human`'s twin one tier down, gated to a proven self-clear {#clear-operator-proven-self-clear-only}
