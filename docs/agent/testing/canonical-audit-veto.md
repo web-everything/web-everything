@@ -6,6 +6,9 @@ rejects a WEAKENED or conflicting verdict. An older usable decision on that base
 hide it. The result is `{ok:false, reason:'weakened'}` and the loader stops before adding
 an overlay. Append a valid re-audit to repair the evidence before retrying.
 
+A usable prior-question WEAKENED still vetoes when an unusable current-question record
+suppresses it in the full ledger. A passing audit on another base cannot hide it.
+
 Only a well-formed decision selected by `findAudit` from the later ledger entries for
 the same head and base clears the veto. Ledger order decides supersession; timestamps
 still undergo `findAudit` validation. A prior-question decision cannot clear a

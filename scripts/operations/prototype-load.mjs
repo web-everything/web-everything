@@ -192,7 +192,11 @@ export function canonicalAuditEvidence(records, sha, covers = () => true, liveFp
       // An invalid time cannot prove a record is outside an accepted prior hash's window (fail closed).
       || !isAcceptedQuestionHash(r.questionHash, { priorQuestionHashes, now, at: Number.isFinite(Date.parse(text(r.at))) ? r.at : undefined })) return false;
     const binding = { ...auditOptions, head: sha, base: r.base, questionHash: QUESTION_HASH, priorQuestionHashes, now };
-    if (wellFormed(r) && (findAudit([r], binding)
+    // An unusable current-question record suppresses prior fallback in the full ledger. A prior negative that is
+    // usable in isolation must still veto when hidden that way.
+    const usable = wellFormed(r) && findAudit([r], binding)
+      && (r.questionHash === QUESTION_HASH || findAudit(list, binding));
+    if (wellFormed(r) && (usable
       || !(r.verdict === 'WEAKENED' || hasConflictingVerdict(r.verdict, r.findings)))) return false;
     const later = findAudit(list.slice(i + 1), binding);
     return !later || !wellFormed(later) || (r.questionHash === QUESTION_HASH && later.questionHash !== QUESTION_HASH);

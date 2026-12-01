@@ -501,6 +501,22 @@ describe('canonical audit unusable-negative veto', () => {
     fingerprint: () => null,
     settings: { workspaceRoot: root, daemons: { control: { label: 'fixture.control', clone: 'fixture-clone', repo: join(root, 'repo') } } },
   });
+  it('a usable prior-question WEAKENED hidden by an unusable current-question pass still vetoes admission', async () => {
+    const otherBasePass = pass();
+    const weak = pass({ base: MERGE, questionHash: PRIOR, verdict: 'WEAKENED', findings: ['guard removed'] });
+    const unusable = pass({ base: MERGE, at: 'bad' });
+    const records = [otherBasePass, weak, unusable];
+    expect(evidence([otherBasePass, weak])).toEqual({ ok: false, reason: 'weakened' });
+    expect(evidence(records)).toEqual({ ok: false, reason: 'weakened' });
+    expect(evidence([otherBasePass, unusable, weak])).toEqual({ ok: false, reason: 'weakened' });
+    const f = loaderFixture(dir, records);
+    expect(await f.run()).toMatchObject({ ok: false, registered: false, stopReason: 'no-canonical-audit',
+      canonicalAudit: { ok: false, reason: 'weakened' } });
+    expect(f.calls.filter(({ cmd }) => cmd === 'node')).toEqual([]);
+    expect(f.admitted).toEqual([]);
+    const repaired = pass({ base: MERGE });
+    expect(evidence([...records, repaired])).toEqual({ ok: true, record: repaired });
+  });
   it.each(malformed.map(findings => [JSON.stringify(findings), findings]))('prototype loader refuses malformed findings from the audit ledger: %s', async (_, findings) => {
     const f = loaderFixture(dir, [pass({ findings })]);
     expect(await f.run()).toMatchObject({ ok: false, registered: false, stopReason: 'no-canonical-audit',
