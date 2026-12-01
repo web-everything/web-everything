@@ -108,6 +108,7 @@ describe('refusals are proven not started at every site', () => {
   it.each(['guard', 'smoke sentinel'])('the lane sink releases its reservation for a %s refusal', async kind => {
     const releaseLane = vi.fn();
     const sinks = createDispatchSinks({ root: '/repo', mintSessionId: () => sessionId,
+      readLivePr: () => ({ open: true }),
       reserveLane: () => ({ reserved: true, lane: 2, session: 'ci-heal-42' }), releaseLane,
       sessionCwdFor: () => '/unused', ensureSessionCwd: p => p, resolveSettingsEnv: () => null,
       resolveLaneGrant: () => ({}), grantLanePermission: vi.fn(), ensureWorktreeIsolation: vi.fn(),

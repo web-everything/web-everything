@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as io from '../dispatch-lane-io.mjs';
 import { DISPATCH_EFFECT } from '../dispatch-lane.mjs';
 import { resolveSmokeRealWorker } from '../../lib/smoke-real-worker.mjs';
 import { ghRepoSlug } from '../../lib/constellation-repos.mjs';
+import ts from 'typescript';
 
 const githubRun = vi.hoisted(() => vi.fn(() => { throw new Error('unstubbed GitHub read'); }));
 vi.mock('../../lib/gh-throttle.mjs', async importOriginal => ({
@@ -97,6 +98,30 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
     expect(f.seams.readLivePr).not.toHaveBeenCalled();
     if (wrapped) expect(f.seams.launchWrapped.mock.calls[0][0].allowRealSentinel).toBe(true);
   });
+  it.each([null, undefined])('opted-in slug-only ci-heal launches without a PR read (%s)', pr => {
+    const f = setup(wrapped, { pr, sessionSlug: 'ci-heal-999998', spawnEnv: { WE_SMOKE_ALLOW_REAL_WORKER: '1' } });
+    launched(f);
+    expect(f.seams.readLivePr).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['default process environment', undefined, '1', {}, {}, true],
+    ['explicit empty environment', {}, '1', {}, {}, false],
+    ['environment allows over settings', { WE_SMOKE_ALLOW_REAL_WORKER: '1' }, '', { allowSentinel: false }, { allowSentinel: false }, true],
+    ['environment refuses over settings', { WE_SMOKE_ALLOW_REAL_WORKER: '0' }, '', { allowSentinel: true }, { allowSentinel: true }, false],
+    ['tool allows over platform', {}, '', { allowSentinel: true }, { allowSentinel: false }, true],
+    ['tool refuses over platform', {}, '', { allowSentinel: false }, { allowSentinel: true }, false],
+    ['platform allows', {}, '', {}, { allowSentinel: true }, true],
+    ['platform refuses', {}, '', {}, { allowSentinel: false }, false],
+    ['false fallback', {}, '', {}, {}, false],
+  ])('sentinel authorization respects default environment and settings precedence: %s', (_name, spawnEnv, ambient, tool, platform, allowed) => {
+    vi.stubEnv('WE_SMOKE_ALLOW_REAL_WORKER', ambient);
+    const resolveSmoke = vi.fn(options => resolveSmokeRealWorker({ ...options, tool, platform, log: false }));
+    const f = setup(wrapped, { pr: 999998, spawnEnv }, { resolveSmoke });
+    if (spawnEnv === undefined) delete f.request.spawnEnv;
+    if (allowed) launched(f); else refused(f, 'smoke-sentinel');
+    expect(resolveSmoke).toHaveBeenCalledWith({ env: spawnEnv ?? process.env });
+    expect(f.seams.readLivePr).not.toHaveBeenCalled();
+  });
   it('sentinel slug opt-in still validates real and malformed ci-heal PRs', () => {
     for (const [candidate, run, refusal] of [
       [pr, () => response('CLOSED'), 'pr-not-open'],
@@ -168,6 +193,7 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
     const f = setup(wrapped);
     const sinks = io.createDispatchSinks({
       root: join(scratch, 'probe-root'), repo: boundRepo, modes: {}, probationLaunch: 'off',
+      readLivePr: f.seams.readLivePr, resolveSmoke: f.seams.resolveSmoke,
       provider: request => io.defaultClaudeProvider({ ...f.request, ...request, table: f.request.table }, f.seams),
       mintSessionId: () => 'fixture', now: () => new Date('2026-12-01T12:00:00Z'),
       sessionCwdFor: () => join(scratch, 'session'), ensureSessionCwd: path => { mkdirSync(path, { recursive: true }); return path; },
@@ -185,6 +211,59 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
       expect(f.seams.spawnAgent).not.toHaveBeenCalled();
       expect(f.seams.launchWrapped).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe.each(['claude', 'probation', 'mechanical', 'codex fallback'])('provider-neutral repair admission: %s', route => {
+  function sink(readLivePr) {
+    const starts = vi.fn(() => 'pid:123');
+    const selected = vi.fn(request => io.routeDispatchProvider(request, {
+      agent: request => starts('claude', request), probation: request => starts('probation', request),
+      probationLaunch: 'on', scriptExists: () => true,
+      modes: { 'ci-heal': route === 'mechanical' ? 'mechanical' : 'agent' },
+      registry: { 'ci-heal': { provider: request => starts('mechanical', request), runScript: 'fixture.mjs' } },
+      providerAvailable: provider => route !== 'codex fallback' || provider !== 'codex',
+      resolveCodexRoute: () => ({ model: 'gpt-5.3-codex', effort: 'high', retry: [] }),
+    }));
+    const releaseLane = vi.fn();
+    const sinks = io.createDispatchSinks({
+      root: scratch, repo: 'we', spawnEnv: {}, readLivePr,
+      resolveSmoke: options => resolveSmokeRealWorker({ ...options, tool: {}, platform: {}, log: false }),
+      provider: selected, reserveLane: () => ({ reserved: true, lane: 2 }), releaseLane,
+      mintSessionId: () => 'fixture', sessionCwdFor: () => scratch, ensureSessionCwd: path => path,
+      resolveSettingsEnv: () => null, resolveLaneGrant: () => ({}), grantLanePermission: () => {},
+      resolveWorktreeIsolation: () => ({}), ensureWorktreeIsolation: () => {},
+    });
+    const payload = { prompt: 'Repair CI', launchKind: 'ci-heal', pr, sessionSlug: `ci-heal-${pr}`,
+      ...(route === 'probation' ? { probationWorker: { id: 'fixture', taskType: 'ci-heal', provider: 'codex', model: 'gpt-5.3-codex' } } : {}),
+      ...(route === 'codex fallback' ? { routing: { policyRoute: { provider: 'codex', model: 'gpt-5.3-codex', effort: 'high', fallback: [{ provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high' }] } } } : {}),
+    };
+    return { starts, selected, releaseLane, run: patch => sinks[DISPATCH_EFFECT]({ ...payload, ...patch }) };
+  }
+  it.each([
+    ['closed PR', {}, () => ({ open: false, refusal: 'pr-not-open' }), 'pr-not-open'],
+    ['unreadable PR', {}, () => { throw new Error('unavailable'); }, 'pr-unreadable'],
+    ['fixture PR', { pr: 999998 }, () => ({ open: true }), 'smoke-sentinel'],
+    ['malformed PR', { pr: 'invalid' }, () => ({ open: true }), 'pr-malformed'],
+  ])('refuses %s before provider selection and releases the lane', async (_name, patch, verdict, refusal) => {
+    const readLivePr = vi.fn(verdict), f = sink(readLivePr);
+    await expect(f.run(patch)).rejects.toMatchObject({ notApplied: true, code: 'WORKER_LAUNCH_REFUSED', refusal });
+    expect(f.starts).not.toHaveBeenCalled();
+    expect(f.selected).not.toHaveBeenCalled();
+    expect(f.releaseLane).toHaveBeenCalledTimes(1);
+    expect(readLivePr).toHaveBeenCalledTimes(['pr-malformed', 'smoke-sentinel'].includes(refusal) ? 0 : 1);
+  });
+  it('an open PR reaches the intended route exactly once', async () => {
+    const readLivePr = vi.fn(() => ({ open: true })), f = sink(readLivePr);
+    await f.run();
+    expect(readLivePr).toHaveBeenCalledTimes(1);
+    expect(readLivePr).toHaveBeenCalledWith({ repo, pr });
+    expect(f.starts).toHaveBeenCalledTimes(1);
+    expect(f.starts.mock.calls[0][0]).toBe(route === 'codex fallback' ? 'claude' : route);
+    const request = f.starts.mock.calls[0][1];
+    if (route === 'probation') expect(request.probationWorker?.id).toBe('fixture');
+    if (route === 'codex fallback') expect(request.policyRoute?.provider).toBe('claude');
+    expect(f.releaseLane).not.toHaveBeenCalled();
   });
 });
 
@@ -206,5 +285,49 @@ describe('readLivePrState', () => {
     const run = vi.fn(() => response('CLOSED'));
     expect(io.readLivePrState({ repo, pr }, { run })).toEqual({ open: false, refusal: 'pr-not-open' });
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('soak repair provider inventory', () => {
+  function missingReaders(source) {
+    const file = ts.createSourceFile('break.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const missing = [];
+    const visit = node => {
+      if (ts.isCallExpression(node)) {
+        const name = node.expression.getText(file).split('.').at(-1);
+        const index = name === 'defaultClaudeProvider' ? 1 : name === 'createDispatchSinks' ? 0 : -1;
+        if (index >= 0) {
+          const options = node.arguments[index];
+          if (!options || !ts.isObjectLiteralExpression(options)
+            || !options.properties.some(property => property.name?.getText(file) === 'readLivePr')) {
+            missing.push(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return missing;
+  }
+  it('every PR-backed ci-heal soak provider and sink injects readLivePr', () => {
+    const dir = join(io.REPO_ROOT, 'scripts/conveyor/soak/breaks');
+    const missing = [];
+    for (const name of readdirSync(dir).filter(name => name.endsWith('.mjs') && !name.endsWith('.test.mjs'))) {
+      const source = readFileSync(join(dir, name), 'utf8');
+      if (!/\b(?:defaultClaudeProvider|createDispatchSinks)\s*\(/.test(source) || !source.includes('ci-heal')) continue;
+      // This scenario only dispatches PR-less main-red owners; its identity test owes no GitHub read.
+      if (name === 'ci-heal-owner-inherits-observer-role.mjs') {
+        expect(source).toMatch(/pr: null, reason: 'main-red'/);
+        // A new PR-backed fixture in this file must not inherit the main-red exemption.
+        expect(source.match(/\bpr\s*:/g)).toHaveLength(1);
+        continue;
+      }
+      missing.push(...missingReaders(source).map(line => `${name}:${line}`));
+    }
+    expect(missing).toEqual([]);
+  });
+  it('a reader on one call cannot hide an unstubbed sibling call', () => {
+    expect(missingReaders("defaultClaudeProvider(r, { readLivePr: stub });\ndefaultClaudeProvider(r, {});\ncreateDispatchSinks({});"))
+      .toEqual([2, 3]);
   });
 });

@@ -2961,6 +2961,7 @@ describe('#3332: the planner\'s fix and CI-heal lists reach the spawner', () => 
           spawnAgent: (argv, opts) => { spawned.push({ argv, opts }); return ''; },
         }),
         mintSessionId: () => 'sess-3332',
+        readLivePr: () => ({ open: true }),
         now: () => new Date(NOW),
       }),
       store: createMemoryRunStore(),

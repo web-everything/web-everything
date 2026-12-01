@@ -1531,8 +1531,12 @@ export function createDispatchSinks({
   // agy-launcher-probation — `on`/`off`, read ONCE here like `modes` (see `probationLaunchFromEnv`).
   probationLaunch = probationLaunchFromEnv(),
   providerAvailable = dispatchProviderAvailable,
+  allowSentinel,
+  resolveSmoke = resolveSmokeRealWorker,
+  readLivePr = (query) => readLivePrState(query),
   provider = (request) => routeDispatchProvider(request, {
-    modes, registry, scriptExists, providerAvailable, agent: (r) => defaultClaudeProvider(r, { spawnAgent }), probationLaunch,
+    modes, registry, scriptExists, providerAvailable,
+    agent: (r) => defaultClaudeProvider(r, { spawnAgent, allowSentinel, resolveSmoke, readLivePr }), probationLaunch,
   }),
   mintSessionId = () => randomUUID(),
   now = () => new Date(),
@@ -1623,6 +1627,11 @@ export function createDispatchSinks({
       let wrappedPid = null;
       let handle;
       try {
+        // Provider-neutral admission: custom, probation and mechanical providers owe the same repair guard.
+        assertRepairPrAdmission(payload, {
+          repo: payload?.repo ?? repo ?? undefined, env: spawnEnv ?? process.env,
+          allowSentinel, resolveSmoke, readLivePr,
+        });
         handle = await provider({
           reportAttempt: (id) => { attemptId = id; },
           // 117 S3b — the provider ran this launch through the detached worker wrapper (its pid is the runner).
@@ -1650,7 +1659,7 @@ export function createDispatchSinks({
           effectKey: ctx?.key,
           // #3645/#3640 — WHICH KIND, WHICH LANE UNDER WHAT SCOPE, and (repairs) WHICH PR AND WHY. Already on
           // the effect payload; part of the port's request because a MECHANICAL provider (a wrapper, not an
-          // agent reading a brief) needs them as data. The Claude provider checks the repair PR before launch.
+          // agent reading a brief) needs them as data. Admission is checked before calling any provider.
           launchKind: payload?.launchKind,
           groupMembers: payload?.groupMembers,
           lane: payload?.lane,
@@ -1971,6 +1980,40 @@ export function readLivePrState({ repo, pr }, {
   }
 }
 
+/** Shared repair admission for sink dispatches and direct Claude calls. Returns the effective smoke opt-in. */
+function assertRepairPrAdmission(request, { repo: targetRepo, env, allowSentinel, resolveSmoke, readLivePr }) {
+  const kind = String(request.launchKind || 'build');
+  if (kind === 'fix' || kind === 'ci-heal') {
+    if (typeof allowSentinel !== 'boolean') allowSentinel = resolveSmoke({ env }).allowSentinel;
+    const refuse = (refusal, message = `operations: refusing to launch ${kind}: ${refusal}`) => {
+      throw notApplied(message, { code: 'WORKER_LAUNCH_REFUSED', refusal });
+    };
+    const slugPr = String(request.sessionSlug ?? '').match(/-(9\d{5})$/)?.[1];
+    const sentinelPr = isSmokeSentinelPr(request.pr) ? request.pr : slugPr;
+    if (sentinelPr != null) {
+      if (allowSentinel !== true) refuse('smoke-sentinel', `operations: refusing to launch a real worker for smoke sentinel PR #${sentinelPr} (set smokeRealWorker.allowSentinel or WE_SMOKE_ALLOW_REAL_WORKER=1 to allow)`);
+    }
+    // A smoke slug requires opt-in, but cannot exempt a supplied real or malformed PR.
+    const deliberateSmoke = isSmokeSentinelPr(request.pr) || (request.pr == null && slugPr != null);
+    if (kind === 'ci-heal' && !deliberateSmoke && !(request.pr == null && request.reason === 'main-red')) {
+      const validType = typeof request.pr === 'number' || (typeof request.pr === 'string' && /^[1-9]\d*$/.test(request.pr));
+      if (!validType) refuse('pr-malformed');
+      const pr = Number(request.pr);
+      if (!Number.isSafeInteger(pr) || pr <= 0) refuse('pr-malformed');
+      if (!targetRepo) refuse('repo-missing');
+      let repo;
+      try { repo = ghRepoSlug(targetRepo); } catch { refuse('repo-unresolved'); }
+      let verdict;
+      try { verdict = readLivePr({ repo, pr }); } catch { refuse('pr-unreadable'); }
+      if (verdict?.open !== true) {
+        refuse(verdict?.open === false && typeof verdict.refusal === 'string' && verdict.refusal
+          ? verdict.refusal : 'pr-unreadable');
+      }
+    }
+  }
+  return allowSentinel;
+}
+
 /**
  * THE DEFAULT provider port implementation (#3579) — Claude's own. Translates the port's CLI-independent
  * request into {@link buildAgentArgv}'s payload shape, hands the resulting argv to `spawnAgent`, and answers
@@ -2002,34 +2045,8 @@ export function defaultClaudeProvider(request, {
     throw notApplied('dispatch-lane: grouped requests require a group-capable worker provider');
   }
   const kind = String(request.launchKind || 'build');
-  if (kind === 'fix' || kind === 'ci-heal') {
-    if (typeof allowSentinel !== 'boolean') allowSentinel = resolveSmoke({ env }).allowSentinel;
-    const refuse = (refusal, message = `operations: refusing to launch ${kind}: ${refusal}`) => {
-      throw notApplied(message, { code: 'WORKER_LAUNCH_REFUSED', refusal });
-    };
-    const slugPr = String(request.sessionSlug ?? '').match(/-(9\d{5})$/)?.[1];
-    const sentinelPr = isSmokeSentinelPr(request.pr) ? request.pr : slugPr;
-    if (sentinelPr != null) {
-      if (allowSentinel !== true) refuse('smoke-sentinel', `operations: refusing to launch a real claude worker for smoke sentinel PR #${sentinelPr} (set smokeRealWorker.allowSentinel or WE_SMOKE_ALLOW_REAL_WORKER=1 to allow)`);
-    }
-    // A smoke slug requires opt-in, but cannot exempt a supplied real or malformed PR.
-    const deliberateSmoke = isSmokeSentinelPr(request.pr) || (request.pr == null && slugPr != null);
-    if (kind === 'ci-heal' && !deliberateSmoke && !(request.pr == null && request.reason === 'main-red')) {
-      const validType = typeof request.pr === 'number' || (typeof request.pr === 'string' && /^[1-9]\d*$/.test(request.pr));
-      if (!validType) refuse('pr-malformed');
-      const pr = Number(request.pr);
-      if (!Number.isSafeInteger(pr) || pr <= 0) refuse('pr-malformed');
-      if (!request.repo) refuse('repo-missing');
-      let repo;
-      try { repo = ghRepoSlug(request.repo); } catch { refuse('repo-unresolved'); }
-      let verdict;
-      try { verdict = readLivePr({ repo, pr }); } catch { refuse('pr-unreadable'); }
-      if (verdict?.open !== true) {
-        refuse(verdict?.open === false && typeof verdict.refusal === 'string' && verdict.refusal
-          ? verdict.refusal : 'pr-unreadable');
-      }
-    }
-  }
+  // Keep direct provider calls guarded as well as sink dispatches; never trust a caller-supplied admission flag.
+  allowSentinel = assertRepairPrAdmission(request, { repo: request.repo, env, allowSentinel, resolveSmoke, readLivePr });
   // #x2psfwz — a PR_KIND session name (`review-`/`fix-`/`ci-heal-`/`inspect-<PR>`) carries NO attempt suffix
   // (session-slug.mjs's `mintSessionSlug` forbids one for these kinds), so a round-2 dispatch for the SAME PR
   // reuses the EXACT name round 1 used. Round 1's own agent brief wrote a completion record under that name
