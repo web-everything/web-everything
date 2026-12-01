@@ -1003,8 +1003,50 @@ describe('PR 7008 compression headers and wrapped base64', () => {
 });
 
 describe('D1 fixed home placeholder token', () => {
-  it('/Users/you/ is a placeholder home', () => {
-    expect(scanText('/Users/you/x', { operatorUsername: '', allowlist: policy() })).toEqual([]);
+  it.each([
+    'skills-src/conveyor/launchd/a.plist.example',
+    'skills-src/conveyor/a.plist.example',
+  ])('/Users/you/ is a placeholder home only in template %s', path => {
+    expect(scanText('/Users/you/x', { path, operatorUsername: '', allowlist: policy() })).toEqual([]);
+  });
+
+  it.each([
+    '',
+    'scripts/x.mjs',
+    'docs/x.md',
+    'skills-src/conveyor/a.plist',
+    'skills-src/conveyor/a.plist.example.bak',
+    'x/skills-src/a.plist.example',
+    '/skills-src/conveyor/a.plist.example',
+  ])('refuses the you home exemption outside an exact relative template path: %s', path => {
+    expect(scanText('/Users/you/x', { path, operatorUsername: '', allowlist: policy() })).toEqual([
+      { pattern: 'home-path', line: 1, match: '/Users/you' },
+    ]);
+  });
+
+  it('refuses the you home exemption when the path is missing', () => {
+    expect(scanText('/Users/you/x', { operatorUsername: '', allowlist: policy() })).toEqual([
+      { pattern: 'home-path', line: 1, match: '/Users/you' },
+    ]);
+  });
+
+  it.each([
+    ['/home/you/x', '/home/you'],
+    [String.raw`C:\Users\you\x`, String.raw`\Users\you`],
+  ])('keeps non-template home %s as a finding across platforms', (text, match) => {
+    expect(scanText(text, { path: 'scripts/x.mjs', operatorUsername: '', allowlist: policy() })).toEqual([
+      { pattern: 'home-path', line: 1, match },
+    ]);
+  });
+
+  it.each([
+    '/Users/YOU/x',
+    '/Users/youx/x',
+    '/Users/your/x',
+  ])('keeps the non-placeholder home %s as a finding even in a template', text => {
+    expect(scanText(text, { path: 'skills-src/conveyor/a.plist.example', operatorUsername: '', allowlist: policy() })).toEqual([
+      { pattern: 'home-path', line: 1, match: text.slice(0, -2) },
+    ]);
   });
 
   it.each([

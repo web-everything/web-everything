@@ -2426,6 +2426,110 @@
       "matchSha256": "d64521d5feca36af4c7c78f29d631e525c4f224749668e3e034c4017e4fb6619",
       "lineSha256": "ca3b75b5a2bc9d267d555d05ff9fb88b5b7f44794546858cf1104e9e0b87160b",
       "reason": "Synthetic regression fixture preserves network-name detection for the home-only placeholder."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/you",
+      "matchSha256": "3989875e2857bb81533d212f9748e14bad6062c2b52198bb9989803f7b031271",
+      "lineSha256": "e771256869898c75ad9cdd543fc97703a56689a96c47e79b1913d8d37bb88328",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/you",
+      "matchSha256": "3989875e2857bb81533d212f9748e14bad6062c2b52198bb9989803f7b031271",
+      "lineSha256": "23f50ed7b5efc3dda08abb95e7d01202fac37449c35996614a7be27f28125f8f",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/you",
+      "matchSha256": "3989875e2857bb81533d212f9748e14bad6062c2b52198bb9989803f7b031271",
+      "lineSha256": "b225ade6bd42469cc9afd15f02126561d450e1f5edc8a83bb7bf205a914ae181",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/you",
+      "matchSha256": "3989875e2857bb81533d212f9748e14bad6062c2b52198bb9989803f7b031271",
+      "lineSha256": "14bbcf57311c9b452be82a7f1d1895319f22242997755629f091f661b7197ab6",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/you",
+      "matchSha256": "3989875e2857bb81533d212f9748e14bad6062c2b52198bb9989803f7b031271",
+      "lineSha256": "8b6d29c27fc22e5a60d207ad6354790f5bb2c06459870b6f94134f0a2624ba2b",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/home/you",
+      "matchSha256": "cf7b4ec918702c87d7a0e4e4ecc62b8b0f8cdb79f73ff9ca1b8ef6a343c378c2",
+      "lineSha256": "b7b0612d3a72d5db3daf87133a911a1114781a9edbcbcfd8bee911c43f3a131e",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "\u005cUsers\u005cyou",
+      "matchSha256": "13a3c06ccbeda5ec860a5307e44487280233fdea0f9c66ddfb79731a8e6ab2a4",
+      "lineSha256": "0137292af2f275c53f9384b4142f779f9af78e000d315a0e47cc006467134842",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/YOU",
+      "matchSha256": "b003ce834bf13a36dbdfa83b9d585761c861811bc6da04daf449a1d4a03ca7ea",
+      "lineSha256": "a0478016beadaf63a2638b1337fa49a1e391253ca05d4b3832894279018c52c8",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/youx",
+      "matchSha256": "16cc3edf93e5468bf7ee0503f59cab8bd08d1d2cf90782f467c5a3b930f83b15",
+      "lineSha256": "c24a97c3f45df1f3674fa292118c6b20900f04fbffc4f096cbb6a11f7ca864e1",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/lib/__tests__/privacy-terms.test.mjs",
+      "pattern": "home-path",
+      "matchText": "/Users/your",
+      "matchSha256": "7781077ca75067fc59ff92919c21337ba59319c1e97b9bf40de07adc4501e270",
+      "lineSha256": "2fd7881583f8ac3a29d26c41ee9c359731d1e2824e424b59335e337d3920f108",
+      "reason": "D1 synthetic fixture proves the you home exemption is limited to exact template paths and tokens."
+    },
+    {
+      "path": "scripts/settings/privacy-terms-allowlist.json",
+      "pattern": "home-path",
+      "matchText": "/Users/you",
+      "matchSha256": "3989875e2857bb81533d212f9748e14bad6062c2b52198bb9989803f7b031271",
+      "lineSha256": "c45747b3c6eddd933bca670b77bb11f9d3fa52947308336a845520da66082385",
+      "reason": "D1 policy excerpt quotes a synthetic home fixture; exact match and line only."
+    },
+    {
+      "path": "scripts/settings/privacy-terms-allowlist.json",
+      "pattern": "home-path",
+      "matchText": "/home/you",
+      "matchSha256": "cf7b4ec918702c87d7a0e4e4ecc62b8b0f8cdb79f73ff9ca1b8ef6a343c378c2",
+      "lineSha256": "4e48288da21dccfe9873f949d1087cf89cdb1c69968bebbe5f7146f1e91c9672",
+      "reason": "D1 policy excerpt quotes a synthetic home fixture; exact match and line only."
+    },
+    {
+      "path": "scripts/settings/privacy-terms-allowlist.json",
+      "pattern": "home-path",
+      "matchText": "\u005cUsers\u005cyou",
+      "matchSha256": "13a3c06ccbeda5ec860a5307e44487280233fdea0f9c66ddfb79731a8e6ab2a4",
+      "lineSha256": "e32bd421c9abd8f167f89857edcf8e2c5e9734ba5359dc694e63af3d346f6431",
+      "reason": "D1 policy excerpt quotes a synthetic home fixture; exact match and line only."
     }
   ]
 }

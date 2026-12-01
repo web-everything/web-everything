@@ -29,7 +29,7 @@ Every file is scanned in UTF-8, latin1 with NULs as separators, and UTF-16LE/BE
 at both byte alignments. No encoding heuristic, density or format signature suppresses
 any view; findings retain occurrence counts while duplicate decoding views are deduplicated.
 Only exact tokens from a fixed placeholder list are exempt; placeholder prefixes receive no exemption.
-The `you` token is exempt only in home paths; network names and local operator
+The `you` token is exempt only as a home token inside `skills-src/**/*.plist.example` templates; network names and local operator
 usernames (including case variants) retain their existing detection.
 Each line is scanned raw and with HTML entities decoded, tags replaced by spaces,
 zero-width characters removed and Unicode NFKC normalisation applied.

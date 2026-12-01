@@ -114,8 +114,8 @@ const PLACEHOLDERS = new Set(['example', 'test', 'demo', 'sample', 'placeholder'
   'your-name', 'your_name', 'your-user', 'your_user', 'your-username', 'your_username',
   'your-worker', 'your_worker', 'your-service', 'your_service']);
 const isPlaceholder = token => PLACEHOLDERS.has(token);
-// D1 extends home paths only; network names and local accounts retain their prior exemptions.
-const HOME_PLACEHOLDERS = new Set([...PLACEHOLDERS, 'you']);
+// D1: only repo-relative launchd templates may use the exact home token "you".
+const YOU_HOME_TEMPLATE = /^skills-src\/(?:[^/]+\/)*[^/]+\.plist\.example$/;
 // Generic execution accounts (container root, CI and image defaults) are not private identities, so
 // the local account adds no pattern; committed identity digests still apply under them.
 const GENERIC_ACCOUNTS = new Set(['root', 'admin', 'administrator', 'nobody', 'daemon', 'www-data', 'node',
@@ -524,7 +524,10 @@ function scanPrivacyView(text, { path = '', allowlist = { entries: [], operatorU
       continue;
     }
     for (const match of text.matchAll(new RegExp(source, pattern.flags))) {
-      if (pattern.id === 'home-path' && HOME_PLACEHOLDERS.has(match[1] ?? match[2] ?? match[3])) continue;
+      if (pattern.id === 'home-path') {
+        const token = match[1] ?? match[2] ?? match[3];
+        if (isPlaceholder(token) || (token === 'you' && YOU_HOME_TEMPLATE.test(path))) continue;
+      }
       if (pattern.id === 'private-service-url' && SERVICE_PLACEHOLDERS.has(match[0])) continue;
       if (pattern.id === 'network-name' && (NETWORK_PLACEHOLDERS.has(match[0])
         || (match[1] && isPlaceholder(match[1])))) continue;
