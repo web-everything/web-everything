@@ -36,18 +36,18 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/node</string>
-    <string>/Users/YOU/workspace/webeverything/skills-src/conveyor/pass-daemon.mjs</string>
+    <string>/Users/username/workspace/webeverything/skills-src/conveyor/pass-daemon.mjs</string>
     <string>--pass=stuck-pr-watch-we</string>
   </array>
-  <key>WorkingDirectory</key><string>/Users/YOU/workspace/webeverything</string>
+  <key>WorkingDirectory</key><string>/Users/username/workspace/webeverything</string>
   <!-- RunAtLoad + KeepAlive: residency survives crash, logout/login, reboot, and sleep by construction — same
        shape as every other pass-daemon watcher. ThrottleInterval guards against launchd itself relaunching
        faster than pass-daemon.mjs's own per-pass lease/backoff would. -->
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>/Users/YOU/workspace/webeverything/.conveyor/pass-daemon.stuck-pr-watch-we.log</string>
-  <key>StandardErrorPath</key><string>/Users/YOU/workspace/webeverything/.conveyor/pass-daemon.stuck-pr-watch-we.log</string>
+  <key>StandardOutPath</key><string>/Users/username/workspace/webeverything/.conveyor/pass-daemon.stuck-pr-watch-we.log</string>
+  <key>StandardErrorPath</key><string>/Users/username/workspace/webeverything/.conveyor/pass-daemon.stuck-pr-watch-we.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>

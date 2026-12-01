@@ -23,8 +23,9 @@ const producerEnv = () => Object.fromEntries(Object.entries(process.env).filter(
 const producerGit = (command, argv, options) => execFileSync(command, argv, { ...options,
   env: { ...options.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
 
-const source = readFileSync(join(process.cwd(), 'scripts/verify-lane.mjs'), 'utf8');
-const sharedPath = join(process.cwd(), 'scripts/lib/verify-shared-marker.mjs');
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const source = readFileSync(join(repoRoot, 'scripts/verify-lane.mjs'), 'utf8');
+const sharedPath = join(repoRoot, 'scripts/lib/verify-shared-marker.mjs');
 // On the red run, each guarantee fails explicitly at its missing API, rather than failing test collection.
 const store = existsSync(sharedPath) ? await import(sharedPath) : {};
 let root, coordRoot, laneA, sha, mergeBase;
@@ -131,7 +132,7 @@ it.each(Object.entries(policyVariations))('policy variation %s cannot reuse anot
 });
 it('policy key ratchet covers every new WE_* read automatically and exceptions have reasons', () => {
   for (const file of ['verify-lane.mjs', 'lib/verify-lane-gate.mjs', 'lib/verify-settings.mjs', 'lib/build-policy.mjs']) {
-    const names = new Set(readFileSync(join(process.cwd(), 'scripts', file), 'utf8').match(/\bWE_[A-Z0-9_]+\b/g) ?? []);
+    const names = new Set(readFileSync(join(repoRoot, 'scripts', file), 'utf8').match(/\bWE_[A-Z0-9_]+\b/g) ?? []);
     names.add('WE_NEW_UNREVIEWED_KNOB');
     for (const name of names) {
       if (Object.hasOwn(gate.NON_POLICY_ENV, name)) expect(gate.NON_POLICY_ENV[name].length).toBeGreaterThan(10);
@@ -287,15 +288,15 @@ it.each(['finalGate', 'finalGateStandards'])('policy provenance refuses reuse fo
 });
 // Exercise the actual policy functions in fresh process-like contexts, with only filesystem IO injected.
 // This also checks that verifier paths derive from the module URL, independently of the target checkout.
-const policySource = readFileSync(join(process.cwd(), 'scripts/lib/verify-lane-gate.mjs'), 'utf8');
+const policySource = readFileSync(join(repoRoot, 'scripts/lib/verify-lane-gate.mjs'), 'utf8');
 const policyStart = policySource.indexOf('const TOOLING_ROOT');
 const policyEnd = policySource.indexOf('/**\n * PR 7008', policyStart);
-function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = resolveBuildPolicy, initialize = true } = {}) {
+function policyProcess({ runGit, buildPolicy = ({ env }) => resolveBuildPolicy({ env, tool: {}, platform: {} }), initialize = true } = {}) {
   expect(policyStart).toBeGreaterThan(-1);
   expect(policyEnd).toBeGreaterThan(policyStart);
   const functions = policySource.slice(policyStart, policyEnd).replace(/\bexport /g, '').replaceAll('import.meta.url', 'moduleUrl');
   return runInNewContext(`${functions}\n${initialize ? 'initializeVerifierIdentity();' : ''}\n({verifyPolicyInputs, verifyPolicyKey, initializeVerifierIdentity});`, {
-    moduleUrl: pathToFileURL(join(process.cwd(), 'scripts/lib/verify-lane-gate.mjs')).href,
+    moduleUrl: pathToFileURL(join(repoRoot, 'scripts/lib/verify-lane-gate.mjs')).href,
     fileURLToPath, dirname, join, relative, sep, createHash, laneGitHardeningEnv, hardenLaneGitArgs, resolveBuildPolicy: buildPolicy,
     SIBLING_PATHS: { plugs: '../frontierui/plugs', webtheme: '../frontierui/webtheme' },
     execFileSync: (_command, args, options) => runGit(args, options.cwd),
@@ -304,13 +305,18 @@ function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = r
   });
 }
 it('standard-sourced full cannot reuse env-sourced full even with identical effective gate values', () => {
-  const isolated = policyProcess({ buildPolicy: ({ env }) => resolveBuildPolicy({ env, tool: {}, platform: {} }) });
+  // Provenance depends on policy sources, not the operator checkout or sibling repositories.
+  const isolated = policyProcess({ runGit: args => args.includes('rev-parse') ? sha : '' });
   const env = { WE_BUILD_FINAL_GATE: 'full', WE_BUILD_FINAL_GATE_STANDARDS: 'always' };
   expect(isolated.verifyPolicyInputs({})).toMatchObject({ finalGate: 'full', finalGateStandards: 'always',
     sources: { finalGate: 'standard', finalGateStandards: 'standard' } });
   expect(isolated.verifyPolicyInputs(env)).toMatchObject({ finalGate: 'full', finalGateStandards: 'always',
     sources: { finalGate: 'env', finalGateStandards: 'env' } });
-  expect(isolated.verifyPolicyKey({})).not.toBe(isolated.verifyPolicyKey(env));
+  const standardKey = isolated.verifyPolicyKey({});
+  const envKey = isolated.verifyPolicyKey(env);
+  expect(standardKey).toMatch(/^[a-f0-9]{64}$/);
+  expect(envKey).toMatch(/^[a-f0-9]{64}$/);
+  expect(standardKey).not.toBe(envKey);
 });
 it('policy helper initialization defers Git until explicitly requested, then freezes identity', () => {
   let calls = 0;
@@ -332,7 +338,7 @@ it('entry points freeze verifier identity before repository work and after pr-la
   expect(producerCapture).toBeGreaterThan(-1);
   expect(producerCapture).toBeGreaterThan(source.indexOf('  process.exit(0);'));
   expect(producerCapture).toBeLessThan(source.indexOf('for (const a of process.argv.slice(2))'));
-  const landSource = readFileSync(join(process.cwd(), 'scripts/pr-land.mjs'), 'utf8');
+  const landSource = readFileSync(join(repoRoot, 'scripts/pr-land.mjs'), 'utf8');
   const capture = landSource.indexOf('  initializeVerifierIdentity();');
   expect(capture).toBeGreaterThan(landSource.indexOf("reason: 'bad-delegation'"));
   expect(capture).toBeLessThan(landSource.indexOf("const refSha = tryGit(['rev-parse', SRC])"));
@@ -484,7 +490,7 @@ function countedRunner(run, { maxBytes = 1024 * 1024, listing, listingError = fa
   const sharedTestCounts = [];
   const runner = runInNewContext(`${source.slice(start, end).replaceAll('import.meta.url', 'moduleUrl')}\n({runCountedTestGate, complete: () => sharedFullPhaseComplete});`, {
     sharedTestCounts, sharedFullPhaseComplete: false, REPO: laneA, checkoutHasRetryableTestUnit: () => true,
-    moduleUrl: pathToFileURL(join(process.cwd(), 'scripts/verify-lane.mjs')).href, fileURLToPath, URL, realpathSync, fullPhaseInventory: store.fullPhaseInventory,
+    moduleUrl: pathToFileURL(join(repoRoot, 'scripts/verify-lane.mjs')).href, fileURLToPath, URL, realpathSync, fullPhaseInventory: store.fullPhaseInventory,
     execFileSync: (_command, argv, options) => {
       expect(JSON.parse(argv[1])).toEqual({ options: {}, filters: [] });
       expect(options.timeout).toBe(60_000); expect(options.maxBuffer).toBe(maxBytes);
