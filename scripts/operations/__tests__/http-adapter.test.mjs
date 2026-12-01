@@ -146,6 +146,7 @@ describe('codex-audit runner output', () => {
           if (testCase.resolveError) throw new Error('unknown ref');
           return (ref === 'origin/main' ? 'a' : 'b').repeat(40);
         },
+        isDiffEmpty: vi.fn(() => false),
         runCodex: async () => testCase.answer,
         appendRecord: vi.fn(() => { if (testCase.recordError) throw new Error('read-only store'); }),
         now: () => '2026-11-02T12:00:00.000Z',

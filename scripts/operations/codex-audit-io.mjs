@@ -51,7 +51,8 @@ function readReport(stdout) {
 export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
   scratchRoot = tmpdir(), fs = realFs, spawnSync = realSpawnSync,
   launcherPath = fileURLToPath(new NodeURL('../codex-direct-task.mjs', import.meta.url)) } = {}) {
-  const run = (command, args, timeout, env, maxBuffer = 8 * 1024 * 1024) => {
+  // Named options keep argv calls compatible with the push gate's command pins.
+  const run = (command, args, { timeout, env, maxBuffer = 8 * 1024 * 1024 }) => {
     const result = spawnSync(command, args, { cwd, encoding: 'utf8', maxBuffer, timeout, ...(env ? { env } : {}) });
     const name = command === process.execPath ? 'codex launcher' : command;
     if (result.error) {
@@ -64,7 +65,7 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
     return result.stdout;
   };
   const recordPath = () => resolveAuditRecordPath(readAuditSettings((p, enc) => fs.readFileSync(p, enc)), { home, cwd });
-  const remoteHeads = pattern => run('git', ['ls-remote', '--heads', 'origin', pattern], 30_000)
+  const remoteHeads = pattern => run('git', ['ls-remote', '--heads', 'origin', pattern], { timeout: 30_000 })
     .trim().split('\n').filter(Boolean).map(line => {
       const match = /^([a-fA-F0-9]{40})\t(refs\/heads\/[^\s]+)$/.exec(line);
       if (!match) throw new Error('unreadable remote heads');
@@ -82,6 +83,22 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
     },
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     nowMs: () => Date.now(),
+    isDiffEmpty(base, head) {
+      const forks = run('git', ['merge-base', '--all', '--end-of-options', base, head], { timeout: 30_000 })
+        .trim().split(/\s+/);
+      if (!forks.every(sha => /^[a-fA-F0-9]{40}$/.test(sha))) throw new Error('requested diff merge base unreadable');
+      if (forks.length > 1) throw Object.assign(new Error(
+        `ambiguous-merge-base: head ${head}, merge bases ${forks.join(', ')}; rebase or rebuild it on origin/main, do not re-audit`),
+      { code: 'ambiguous-merge-base' });
+      const result = spawnSync('git', ['diff', '--quiet', '--no-ext-diff', '--no-textconv',
+        '--ignore-submodules=none', `${base}...${head}`, '--'],
+      { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });
+      if (result.error || result.signal || (result.status !== 0 && result.status !== 1)
+        || String(result.stdout ?? '').trim() || String(result.stderr ?? '').trim()) {
+        throw new Error('requested diff unreadable');
+      }
+      return result.status === 0;
+    },
     readRecords: () => fs.readFileSync(recordPath(), 'utf8').split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)),
     isAncestor(basis, head) {
       if (basis === head) return false;
@@ -90,10 +107,10 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
       if (result.error || (result.status !== 0 && result.status !== 1)) throw new Error('ancestry unavailable');
       return result.status === 0;
     },
-    diffFiles: (basis, head) => run('git', ['diff', '--name-only', '--no-renames', '-z', `${basis}..${head}`, '--'], 30_000)
+    diffFiles: (basis, head) => run('git', ['diff', '--name-only', '--no-renames', '-z', `${basis}..${head}`, '--'], { timeout: 30_000 })
       .split('\0').filter(Boolean),
     fingerprint: (base, head) => netDiffFingerprint(cwd, base, head),
-    resolveSha: ref => run('git', ['rev-parse', '--verify', `${ref}^{commit}`], 30_000).trim(),
+    resolveSha: ref => run('git', ['rev-parse', '--verify', `${ref}^{commit}`], { timeout: 30_000 }).trim(),
     runCodex(prompt, scope) {
       if (scope !== undefined) {
         if (!/^[a-fA-F0-9]{40}\.\.\.?[a-fA-F0-9]{40}$/.test(scope?.range ?? '')
@@ -102,13 +119,13 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
         }
         // A failed/truncated read throws before model launch; run() caps output at 8 MiB.
         const diff = run('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-renames',
-          `--unified=${scope.hunkContextLines}`, scope.range, '--'], 30_000);
+          `--unified=${scope.hunkContextLines}`, scope.range, '--'], { timeout: 30_000 });
         if (typeof diff !== 'string') throw new Error('missing hunk evidence');
         prompt += `\n${FENCED_DATA_RULE}\n${fenceUntrusted('material', diff)}\n`;
       }
       const scratch = fs.mkdtempSync(join(scratchRoot, 'codex-audit-'));
       try {
-        const indexPath = resolve(cwd, run('git', ['rev-parse', '--git-path', 'index'], 30_000).trim());
+        const indexPath = resolve(cwd, run('git', ['rev-parse', '--git-path', 'index'], { timeout: 30_000 }).trim());
         const scratchIndex = join(scratch, 'index');
         try { fs.copyFileSync(indexPath, scratchIndex); }
         catch (error) {
@@ -118,8 +135,8 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
         const taskFile = join(scratch, 'task.md');
         fs.writeFileSync(taskFile, prompt, { encoding: 'utf8', mode: 0o600 });
         const report = readReport(run(process.execPath, [launcherPath, '--review', '--json',
-          '--gate=none', `--task-file=${taskFile}`, `--dir=${cwd}`], 30 * 60_000,
-          { ...process.env, GIT_INDEX_FILE: scratchIndex }, 32 * 1024 * 1024));
+          '--gate=none', `--task-file=${taskFile}`, `--dir=${cwd}`], { timeout: 30 * 60_000,
+          env: { ...process.env, GIT_INDEX_FILE: scratchIndex }, maxBuffer: 32 * 1024 * 1024 }));
         if (!report) throw new Error('codex report missing');
         if (report.timedOut !== false) throw new Error('codex timed out');
         if (report.exitCode !== 0) throw new Error(`codex exit code ${report.exitCode}`);

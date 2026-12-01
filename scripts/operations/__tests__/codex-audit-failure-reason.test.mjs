@@ -44,7 +44,7 @@ describe('audit failure reasons (never a bare failure, never a pass)', () => {
   });
   it('main prints the specific reason, exits 3, records nothing, for a missing verdict line', async () => {
     const errors = [];
-    const deps = { resolveSha: async r => r === 'x' ? BASE : HEAD, runCodex: async () => 'I looked at it.\nLooks fine.',
+    const deps = { resolveSha: async r => r === 'x' ? BASE : HEAD, isDiffEmpty: vi.fn(() => false), runCodex: async () => 'I looked at it.\nLooks fine.',
       appendRecord: vi.fn(), now: () => 't', stdout: vi.fn(), stderr: t => errors.push(t) };
     expect(await main(['--base=x', `--head=${HEAD}`], deps)).toBe(3);
     expect(errors.join('')).toMatch(/UNPARSEABLE.*no verdict line/);
@@ -52,7 +52,7 @@ describe('audit failure reasons (never a bare failure, never a pass)', () => {
   });
   it('main prints the io reason from a thrown runCodex', async () => {
     const errors = [];
-    const deps = { resolveSha: async r => r === 'x' ? BASE : HEAD, runCodex: async () => { throw new Error('overflow: output exceeded maxBuffer'); },
+    const deps = { resolveSha: async r => r === 'x' ? BASE : HEAD, isDiffEmpty: vi.fn(() => false), runCodex: async () => { throw new Error('overflow: output exceeded maxBuffer'); },
       appendRecord: vi.fn(), now: () => 't', stdout: vi.fn(), stderr: t => errors.push(t) };
     expect(await main(['--base=x', `--head=${HEAD}`], deps)).toBe(3);
     expect(errors.join('')).toMatch(/UNPARSEABLE.*overflow/);

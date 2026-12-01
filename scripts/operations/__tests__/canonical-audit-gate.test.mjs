@@ -1,9 +1,21 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { classifySubmit, describeSubmit } from '../open-pr.mjs';
+import { blocker, formatBlockers } from '../../lib/open-pr-preflight.mjs';
 import { checkCanonicalAuditForOpen } from '../canonical-audit-gate.mjs';
 import { QUESTION_HASH } from '../codex-audit.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+
+const isolatedPolicy = vi.hoisted(() => ({ active: false }));
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal();
+  return { ...actual, readFileSync: (path, ...args) => isolatedPolicy.active && String(path).endsWith('settings/codex-audit.json')
+    ? '{"audit":{}}' : actual.readFileSync(path, ...args) };
+});
 
 // The audit writer (codex-audit-io.mjs) reads the settings beside its own script; the gate must read the
 // same file, never <target repo>/scripts/settings (a sibling repo has none).
@@ -14,6 +26,158 @@ const ref = 'lane/audit-gate';
 const green = { head: sha, base, questionHash: QUESTION_HASH, at: '2026-11-17T00:00:00Z', verdict: 'NOT WEAKENED', findings: [] };
 const weak = { ...green, verdict: 'WEAKENED', findings: ['missing guard'] };
 const waiver = { ref, sha, ruling: 'R123', findings: weak.findings };
+
+describe('empty net diff admission', () => {
+  let root, prefs;
+  const fp = 'd'.repeat(64);
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'empty-net-diff-'));
+    prefs = join(root, 'preferences.json');
+    writeFileSync(prefs, '{}');
+    writeFileSync(join(root, 'writer.json'), JSON.stringify({ auditRecordPath: join(root, 'audit.jsonl') }));
+    writeFileSync(join(root, 'audit.jsonl'), [green, { ...green, head: other, fingerprint: fp }].map(JSON.stringify).join('\n'));
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', prefs);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-18T00:00:00Z'));
+    isolatedPolicy.active = true;
+  });
+  afterEach(() => {
+    isolatedPolicy.active = false;
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  function probe({ empty = false, quietError, fork = base, fingerprintDiff = '+change', fetchError, fingerprint } = {}) {
+    const events = [];
+    const exec = vi.fn((command, args, options) => {
+      expect(command).toBe('git');
+      expect(args.slice(0, 2)).toEqual(['-C', root]);
+      events.push(args[2]);
+      if (args[2] === 'rev-parse') return sha;
+      if (args[2] === 'merge-base') return fork;
+      if (args[2] === 'diff' && args.includes('--quiet')) {
+        expect(options).toMatchObject({ timeout: 30_000, maxBuffer: expect.any(Number) });
+        if (quietError) throw quietError;
+        if (!empty) throw Object.assign(new Error('different'), { status: 1 });
+        return '';
+      }
+      if (args[2] === 'diff') return fingerprintDiff;
+      throw new Error(`unexpected git call: ${args.join(' ')}`);
+    });
+    const fetchMain = vi.fn(() => { events.push('fetch'); if (fetchError) throw fetchError; });
+    const readFile = vi.fn(path => readFileSync(path === WRITER_SETTINGS ? join(root, 'writer.json') : path, 'utf8'));
+    const result = checkCanonicalAuditForOpen({ repo: root, ref: 'lane/fixture-empty', sha, exec, fetchMain,
+      ancestor: () => true, env: { HOME: root, WE_PLATFORM_PREFERENCES_FILE: prefs }, readFile, warn: () => {},
+      ...(fingerprint ? { liveFingerprint: fingerprint } : {}) });
+    return { result, exec, fetchMain, readFile, events };
+  }
+  it('refuses an empty net diff before fingerprint lookup even with exact-head passing evidence', () => {
+    const fingerprint = vi.fn(() => fp);
+    const { result, exec, events } = probe({ empty: true, fingerprint });
+    expect(result).toMatchObject({ ok: false, reason: 'empty-net-diff', record: null, sha });
+    expect(result.message).toContain(sha);
+    expect(result.message).toContain(base);
+    expect(result.message).toContain('no net change against origin/main; nothing to open');
+    expect(result.message).not.toContain('codex-audit');
+    expect(fingerprint).not.toHaveBeenCalled();
+    expect(events.indexOf('fetch')).toBeLessThan(events.indexOf('diff'));
+    expect(exec).toHaveBeenCalledWith('git', ['-C', root, 'diff', '--quiet', '--no-ext-diff', '--no-textconv',
+      '--ignore-submodules=none', '--end-of-options', base, sha], expect.any(Object));
+  });
+  it('keeps a non-empty exact-head audit on the normal admission path', () => {
+    const fingerprint = vi.fn(() => fp);
+    const { result, fetchMain } = probe({ fingerprint });
+    expect(result).toMatchObject({ ok: true, sha, record: green });
+    expect(fingerprint).toHaveBeenCalledOnce();
+    expect(fetchMain).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ['git failed', Object.assign(new Error('bad diff'), { status: 128 })],
+    ['timeout', Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', status: 1 })],
+    ['signal', Object.assign(new Error('killed'), { signal: 'SIGTERM', status: 1 })],
+    ['unknown status', new Error('unknown')],
+  ])('holds unreadable net diff evidence (%s) without fingerprint fallback', (_name, quietError) => {
+    const fingerprint = vi.fn(() => fp);
+    const { result } = probe({ quietError, fingerprint });
+    expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing', record: null });
+    expect(result.message).toContain('net diff');
+    expect(fingerprint).not.toHaveBeenCalled();
+  });
+  it.each(['', 'short', `${base}\n${other}`])('refuses an unresolved or ambiguous merge base %j', fork => {
+    const fingerprint = vi.fn(() => fp);
+    const { result, exec } = probe({ fork, fingerprint });
+    expect(result).toMatchObject({ ok: false, reason: fork.includes('\n') ? 'ambiguous-merge-base' : 'canonical-audit-missing' });
+    expect(exec.mock.calls.some(([, args]) => args.includes('diff'))).toBe(false);
+    expect(fingerprint).not.toHaveBeenCalled();
+  });
+  it('does not inspect or admit a net diff after main refresh fails', () => {
+    const fingerprint = vi.fn(() => fp);
+    const { result, exec } = probe({ fetchError: new Error('offline'), fingerprint });
+    expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing' });
+    expect(exec.mock.calls.some(([, args]) => args.includes('diff'))).toBe(false);
+    expect(fingerprint).not.toHaveBeenCalled();
+  });
+  it('keeps a non-empty diff with a null fingerprint refused as a Git computation failure', () => {
+    const { result } = probe({ fingerprintDiff: '' });
+    expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing' });
+    expect(result.message).toContain('fingerprint could not be computed (git failed)');
+    expect(result.message).not.toContain('empty fingerprint');
+  });
+  it('classifies the terminal refusal and gives rebuild advice without an audit loop', () => {
+    const { result } = probe({ empty: true });
+    const detail = formatBlockers([blocker('canonical-audit', result.reason, result.message, sha)]);
+    const submitted = classifySubmit({ status: 3, stdout: JSON.stringify({ reason: result.reason, detail }) });
+    expect(submitted).toMatchObject({ outcome: 'refused', reason: 'empty-net-diff' });
+    expect(describeSubmit(submitted)).toMatchObject({ failed: true });
+    expect(detail).toContain('the branch has no change against main (for example, a fix pass reverted the whole change); re-prep or rebuild, do not re-audit');
+    expect(detail).not.toContain('codex-audit');
+  });
+  it('refuses a real criss-cross head by name and lists every merge base without an audit loop', () => {
+    const at = '2026-11-18T00:00:00Z';
+    const env = { PATH: process.env.PATH, HOME: root, XDG_CONFIG_HOME: root, TMPDIR: root,
+      WE_PLATFORM_PREFERENCES_FILE: prefs, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no-global-config'),
+      GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+      GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
+      GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at };
+    const git = (args, input = '') => execFileSync('git', args, { cwd: root, env, input, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024 }).trim();
+    git(['init', '-q', '--initial-branch=main']);
+    const tree = git(['mktree']);
+    const commit = (message, parents = [], t = tree) => git(['commit-tree', t, ...parents.flatMap(p => ['-p', p])], message);
+    const start = commit('start'), left = commit('left', [start]), right = commit('right', [start]);
+    const mainHead = commit('main merge', [left, right]);
+    const blob = git(['hash-object', '-w', '--stdin'], 'changed\n');
+    const changedTree = git(['mktree'], `100644 blob ${blob}\tsample.txt\n`);
+    const head = commit('branch merge', [right, left], changedTree);
+    git(['update-ref', 'refs/remotes/origin/main', mainHead]);
+    expect(git(['merge-base', '--all', 'origin/main', head]).split('\n').sort()).toEqual([left, right].sort());
+    writeFileSync(join(root, 'audit.jsonl'), JSON.stringify({ ...green, head }));
+    const fingerprint = vi.fn(() => fp), ancestor = vi.fn(() => true), fetchMain = vi.fn();
+    const exec = vi.fn((command, args, options) => {
+      expect(command).toBe('git');
+      expect(args.slice(0, 2)).toEqual(['-C', root]);
+      expect(options).toMatchObject({ timeout: 30_000, maxBuffer: expect.any(Number) });
+      return execFileSync(command, args, { ...options, env });
+    });
+    const result = checkCanonicalAuditForOpen({ repo: root, ref: 'lane/fixture-criss-cross', sha: head, env,
+      exec, fetchMain, ancestor, liveFingerprint: fingerprint, warn: () => {},
+      readFile: path => readFileSync(path === WRITER_SETTINGS ? join(root, 'writer.json') : path, 'utf8') });
+    expect(result).toMatchObject({ ok: false, reason: 'ambiguous-merge-base', record: null, sha: head });
+    for (const sha of [head, left, right]) expect(result.message).toContain(sha);
+    expect(result.message).not.toContain('codex-audit');
+    expect(fetchMain).toHaveBeenCalledOnce();
+    expect(fingerprint).not.toHaveBeenCalled();
+    expect(ancestor).not.toHaveBeenCalled();
+    expect(exec.mock.calls.some(([, args]) => args.includes('diff'))).toBe(false);
+    const detail = formatBlockers([blocker('canonical-audit', result.reason, result.message, head)]);
+    expect(detail).toContain('the branch has several merge bases with main; rebase or rebuild it on origin/main, do not re-audit');
+    expect(detail).not.toContain('codex-audit');
+    const submitted = classifySubmit({ status: 3, stdout: JSON.stringify({ reason: result.reason, detail }) });
+    expect(submitted).toMatchObject({ outcome: 'refused', reason: 'ambiguous-merge-base' });
+    expect(describeSubmit(submitted)).toMatchObject({ failed: true });
+  });
+});
+
 function fixture({ records = [green], auditText, tool = {}, writerSettings, targetSettings, platform = {}, resolved = sha, fetchMain = () => {}, ancestor = () => true, readOverride, liveFingerprint = () => null, execOverride, auditAt = '/fixture-home/audit.jsonl', opsStore } = {}) {
   const reads = [], calls = [];
   const env = { HOME: '/fixture-home', WE_PLATFORM_PREFERENCES_FILE: '/fixture-prefs' };
@@ -29,7 +193,9 @@ function fixture({ records = [green], auditText, tool = {}, writerSettings, targ
     const error = new Error('missing'); error.code = 'ENOENT'; throw error;
   };
   const result = checkCanonicalAuditForOpen({ repo: '/repo', ref, sha: 'aaaaaaa', env, readFile, fetchMain, ancestor, liveFingerprint,
-    exec: (cmd, args) => { calls.push([cmd, args]); return execOverride ? execOverride(args, resolved) : resolved; } });
+    exec: (cmd, args) => { calls.push([cmd, args]);
+      if (args.includes('--quiet')) throw Object.assign(new Error('fixture has changes'), { status: 1 });
+      return execOverride ? execOverride(args, resolved) : resolved; } });
   return { result, reads, calls };
 }
 describe('canonical audit before opening a PR', () => {
@@ -202,7 +368,8 @@ describe('canonical audit before opening a PR', () => {
       const reads = [];
       const record = JSON.stringify(green);
       const result = checkCanonicalAuditForOpen({ repo: '/repo', ref, sha, env: { HOME: value, WE_PLATFORM_PREFERENCES_FILE: '/fixture-prefs' },
-        fetchMain: () => {}, ancestor: () => true, liveFingerprint: () => null, exec: () => sha, warn: () => {},
+        fetchMain: () => {}, ancestor: () => true, liveFingerprint: () => null,
+        exec: (_command, args) => { if (args.includes('--quiet')) throw Object.assign(new Error('fixture has changes'), { status: 1 }); return sha; }, warn: () => {},
         readFile: path => { reads.push(path); if (path === WRITER_SETTINGS) return JSON.stringify({ auditRecordPath: '~/audit.jsonl' });
           if (path === '/fixture-prefs') return '{}'; if (path === join(homedir(), 'audit.jsonl')) return record;
           throw Object.assign(new Error('missing'), { code: 'ENOENT' }); } });
