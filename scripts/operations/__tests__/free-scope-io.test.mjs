@@ -7,10 +7,11 @@ import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { lockIdFor } from '../../readiness/file-locks.mjs';
 import { withPathLock } from '../../readiness/with-lock.mjs';
-import { defaultRegistryPath, readRegistry, writeRegistry, updateRegistry, ghExec, readOpenPrs, findCardFile, readCardScope, collectFreeScope, defaultGitDirFor } from '../free-scope-io.mjs';
+import { defaultRegistryPath, readRegistry, writeRegistry, updateRegistry, ghExec, readNetFileSets, readOpenPrs, findCardFile, readCardScope, collectFreeScope, defaultGitDirFor } from '../free-scope-io.mjs';
 import { assessFreeScope } from '../free-scope.mjs';
 import { main } from '../free-scope-cli.mjs';
 import { writeExecutableSync } from '../../lib/__tests__/helpers/write-executable.mjs';
@@ -56,13 +57,14 @@ it('collects all three repos and resolves Frontier UI under the injected home', 
   fs.mkdirSync(path.join(fuiDir, '.git'), { recursive: true });
   const fixtureEnv = { ...env, HOME: home };
   const exec = vi.fn((args) => {
+    if (args[0] === 'api') return 'b'.repeat(40);
     expect(args.slice(0, 2)).toEqual(['pr', 'list']);
     return JSON.stringify([{ number: 55, title: 'Fixture', url: 'u', headRefOid: 'a'.repeat(40), files: [{ path: 'blocks/x.ts' }] }]);
   });
-  const git = vi.fn(() => { throw new Error('fixture git unavailable'); });
+  const git = vi.fn((dir, args) => { if (args[0] === 'cat-file') return ''; throw new Error('fixture git unavailable'); });
   const gitDirFor = vi.fn((repo) => defaultGitDirFor(repo, { root, env: fixtureEnv }));
   const result = collectFreeScope({ files: 'fui:blocks/x.ts', root, env: fixtureEnv, now, exec, git, gitDirFor });
-  expect(exec.mock.calls.map(([args]) => args[args.indexOf('--repo') + 1]))
+  expect(exec.mock.calls.filter(([args]) => args[0] === 'pr').map(([args]) => args[args.indexOf('--repo') + 1]))
     .toEqual(['web-everything/web-everything', 'frontier-ui/frontierui', 'plateauapp/plateau-app']);
   expect(gitDirFor.mock.results.map(({ value }) => value)).toEqual([root, fuiDir, null]);
   expect(git.mock.calls.some(([dir]) => dir === fuiDir)).toBe(true);
@@ -256,7 +258,7 @@ it('reports unknown, refuses bad usage and keeps help side effect free', () => {
   for (const args of [[], ['register', '--files=x.mjs'], ['--bogus'], ['--files=x.mjs', '--exclude-pr=bad'], ['register', '--agent=x', '--files=x.mjs', '--ttl-hours=0']]) expect(cli(args).code).toBe(2);
   expect(cli(['--help'], { collect: () => { throw new Error('must not collect'); } }).code).toBe(0);
   expect(fs.existsSync(registry)).toBe(false);
-  const out = execFileSync(process.execPath, ['scripts/operations/run.mjs', 'free-scope', '--help'], { encoding: 'utf8', env: { ...process.env, ...env, WE_FREE_SCOPE_GH_BIN: '/nonexistent-gh' } });
+  const out = execFileSync(process.execPath, [path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../run.mjs'), 'free-scope', '--help'], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env, WE_FREE_SCOPE_GH_BIN: '/nonexistent-gh' } });
   expect(out).toContain('read(compute) → assess(compute)');
 });
 it('keeps which PR files are newly ADDED, so a new backlog card is never read as holding the folder', () => {
@@ -265,4 +267,118 @@ it('keeps which PR files are newly ADDED, so a new backlog card is never read as
   const [p] = readOpenPrs({ repos: ['fixture/repo'], exec }).prs;
   expect(p.files).toEqual(['backlog/x1-new.md', 'backlog/x2-old.md']);
   expect(p.added).toEqual(['backlog/x1-new.md']);
+});
+
+const BASE = 'b'.repeat(40), HEAD = 'a'.repeat(40);
+const prRow = (number = 1) => ({ number, title: 'Fixture', url: 'u', headRefOid: HEAD, files: [{ path: 'held.mjs' }] });
+function hostFixture({ rows = [prRow()], base = BASE, paged = '', git } = {}) {
+  const exec = vi.fn((args) => {
+    if (args[0] === 'pr') return JSON.stringify(rows);
+    if (args[1] === 'repos/fixture/repo/git/ref/heads/main') {
+      if (base instanceof Error) throw base;
+      return base;
+    }
+    if (paged instanceof Error) throw paged;
+    return paged;
+  });
+  git ??= vi.fn((dir, args) => {
+    expect(dir).toBe(root);
+    if (args[0] === 'cat-file' && args[2] === `${BASE}^{commit}`) return '';
+    throw new Error('fixture head unavailable');
+  });
+  const snapshot = collectFreeScope({ files: 'repo:held.mjs,repo:unheld.mjs', root, env, now, registryPath: registry,
+    repos: ['fixture/repo'], exec, git, gitDirFor: () => root });
+  return { snapshot, exec, git };
+}
+function expectUnknown(snapshot) {
+  expect(snapshot.unreadable).toHaveLength(1);
+  expect(snapshot.unreadable[0].repo).toBe('fixture/repo');
+  expect(assessFreeScope(snapshot).files.map(({ state }) => state)).toEqual(['occupied', 'unknown']);
+  expect(cli(['check', '--files=repo:unheld.mjs'], { collect: () => ({ ...snapshot, files: ['repo:unheld.mjs'] }) }).code).toBe(2);
+}
+it.each([new Error('HTTP 502'), new Error('deferred'), new Error('ETIMEDOUT'), '', 'bad', `${BASE}\n${HEAD}`, null])(
+  'an unreadable, deferred or malformed host base id makes unheld files unknown, never free, and warns once: %s', (base) => {
+    const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const { snapshot, exec, git } = hostFixture({ base, rows: [prRow(), prRow(2)] });
+    expectUnknown(snapshot);
+    expect(git).not.toHaveBeenCalled();
+    expect(exec.mock.calls.filter(([args]) => args[0] === 'api')).toEqual([
+      [['api', 'repos/fixture/repo/git/ref/heads/main', '--jq', '.object.sha']],
+    ]);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning.mock.calls[0][0]).toMatch(/free-scope.*fixture\/repo.*base/i);
+  });
+it('one repo\'s unconfirmed base leaves another repo\'s git sets intact and the verdict not free', () => {
+  const git = vi.fn((dir, args) => {
+    expect(dir).toBe(path.join(root, 'good'));
+    if (args[0] === 'merge-base') return BASE;
+    return args[0] === 'diff' ? 'M\0exact.mjs\0' : '';
+  });
+  const result = readOpenPrs({ repos: ['fixture/bad', 'fixture/good'], git, gitDirFor: (repo) => path.join(root, repo.split('/')[1]),
+    exec: (args) => {
+      if (args[0] === 'pr') return JSON.stringify([prRow()]);
+      if (args[1].includes('/bad/')) throw new Error('host base unavailable');
+      return BASE;
+    } });
+  expect(result.unreadable).toEqual([{ repo: 'fixture/bad', error: expect.stringMatching(/base.*host base unavailable/) }]);
+  expect(result.prs.map(({ source, files }) => [source, files])).toEqual([['github-list', ['held.mjs']], ['git', ['exact.mjs']]]);
+  expect(assessFreeScope({ ...result, files: ['we:unheld.mjs'], agents: [], nowMs: now() }).status).toBe('unknown');
+});
+it.each([null, []])('without a git dir or usable head the host-list behaviour is unchanged: %s', (heads) => {
+  const rows = heads === null ? [prRow()] : [{ ...prRow(), headRefOid: 'bad' }];
+  const exec = vi.fn(() => JSON.stringify(rows));
+  const git = vi.fn(() => { throw new Error('unexpected git'); });
+  const result = readOpenPrs({ repos: ['fixture/repo'], exec, git, gitDirFor: () => heads === null ? null : root });
+  expect(result.unreadable).toEqual([]);
+  expect(result.prs[0].source).toBe('github-list');
+  expect(exec).toHaveBeenCalledTimes(1);
+  expect(git).not.toHaveBeenCalled();
+});
+const renameRows = [{ ...prRow(), files: [{ path: 'held.mjs', changeType: 'RENAMED' }] }];
+const rename = JSON.stringify({ s: 'renamed', f: 'held.mjs', p: 'old.mjs' });
+it('a rename keeps both paths held when there is no git set', () => {
+  const { snapshot } = hostFixture({ rows: renameRows, paged: rename });
+  expect(snapshot.unreadable).toEqual([]);
+  expect(snapshot.prs[0]).toMatchObject({ source: 'github-api', files: ['held.mjs', 'old.mjs'] });
+  expect(assessFreeScope({ ...snapshot, files: ['repo:old.mjs'] }).status).toBe('occupied');
+});
+it.each([
+  ['a rename whose paged read fails makes unheld files unknown, never free', new Error('HTTP 502'), ['held.mjs']],
+  ['a rename whose paged read hits the 3000 cap keeps holders and is unknown', Array.from({ length: 3000 }, (_, i) => JSON.stringify({ s: 'modified', f: `page/${i}` })).join('\n'), ['held.mjs', 'page/2999']],
+  ['a renamed API row without its old path keeps holders and is unknown', JSON.stringify({ s: 'renamed', f: 'new.mjs' }), ['held.mjs', 'new.mjs']],
+  ['a valid rename followed by a malformed one keeps both earlier paths held', `${rename}\n${JSON.stringify({ s: 'renamed', f: 'later.mjs' })}`, ['held.mjs', 'old.mjs', 'later.mjs']],
+  ['a failed parse preserves paths accumulated before it', `${rename}\n{bad`, ['held.mjs', 'old.mjs']],
+])('%s', (name, paged, held) => {
+  const { snapshot } = hostFixture({ rows: renameRows, paged });
+  expectUnknown(snapshot);
+  for (const file of held) expect(assessFreeScope({ ...snapshot, files: [`repo:${file}`] }).status).toBe('occupied');
+});
+it('with baseSha and all objects present there is no fetch', () => {
+  const git = vi.fn((dir, args) => args[0] === 'merge-base' ? BASE : '');
+  expect(readNetFileSets({ dir: root, rows: [prRow()], git, baseSha: BASE }).get(1)).toMatchObject({ ok: true });
+  expect(git.mock.calls.some(([, args]) => args[0] === 'fetch')).toBe(false);
+  expect(git.mock.calls.find(([, args]) => args[0] === 'merge-base')[1]).toEqual(['merge-base', '--end-of-options', BASE, HEAD]);
+});
+it('with baseSha only missing objects are fetched', () => {
+  let fetched = false;
+  const git = vi.fn((dir, args) => {
+    if (args[0] === 'cat-file' && !fetched && args[2] !== `${HEAD}^{commit}`) throw new Error('missing object');
+    if (args[0] === 'fetch') fetched = true;
+    return args[0] === 'merge-base' ? BASE : '';
+  });
+  const result = readNetFileSets({ dir: root, rows: [prRow(), { ...prRow(2), headRefOid: 'c'.repeat(40) }], git, baseSha: BASE });
+  expect([...result.values()].every(({ ok }) => ok)).toBe(true);
+  expect(git.mock.calls.filter(([, args]) => args[0] === 'fetch').map(([, args]) => args)).toEqual([
+    ['fetch', '--quiet', '--no-write-fetch-head', '--no-tags', '--refmap=', '--end-of-options', 'origin', BASE, 'refs/pull/2/head'],
+  ]);
+});
+it('without baseSha the reader runs the same git argv', () => {
+  const git = vi.fn((dir, args) => args[0] === 'merge-base' ? BASE : '');
+  readNetFileSets({ dir: root, rows: [prRow()], git });
+  expect(git.mock.calls.map(([, args]) => args)).toEqual([
+    ['cat-file', '-e', `${HEAD}^{commit}`],
+    ['fetch', '--quiet', '--no-write-fetch-head', '--end-of-options', 'origin', '+refs/heads/main:refs/remotes/origin/main'],
+    ['merge-base', '--end-of-options', 'origin/main', HEAD],
+    ['diff', '--no-ext-diff', '--no-renames', '--name-status', '-z', '--end-of-options', BASE, HEAD],
+  ]);
 });

@@ -7,10 +7,11 @@
  *   atomic rename on disk — including two back-to-back updates that must both survive.
  */
 import { it, expect } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { collectFreeScope, readRegistry, updateRegistry } from '../free-scope-io.mjs';
+import { tmpdir } from 'node:os';
+import { collectFreeScope, readNetFileSets, readRegistry, updateRegistry } from '../free-scope-io.mjs';
 import { assessFreeScope, registerScope } from '../free-scope.mjs';
 import { withRealRepo, withBareOrigin } from './helpers/real-repo.mjs';
 
@@ -86,7 +87,10 @@ it('reads each PR head against its merge-base with current main, through a real 
     const bin = join(tmp, 'gh-stale');
     writeFileSync(bin, `#!/usr/bin/env node
 const args = process.argv.slice(2);
-if (args[0] === 'api') { process.stderr.write('HTTP 502\\n'); process.exit(1); }
+if (args[0] === 'api') {
+  if (args[1].endsWith('/git/ref/heads/main')) { console.log('${tipOf('main')}'); process.exit(0); }
+  process.stderr.write('HTTP 502\\n'); process.exit(1);
+}
 const repo = args[args.indexOf('--repo') + 1];
 process.stdout.write(repo === 'web-everything/web-everything' ? ${JSON.stringify(JSON.stringify(rows))} : '[]');
 `);
@@ -114,5 +118,107 @@ process.stdout.write(repo === 'web-everything/web-everything' ? ${JSON.stringify
     expect(degraded.unreadable).toHaveLength(1);
     expect(degraded.unreadable[0].error).toMatch(/PR #2 git: .*; github api: HTTP 502; lists 100 files/);
     expect(assessFreeScope(degraded).status).toBe('unknown');
+  });
+});
+
+// All history, refs, config, clocks and remotes here are private to this fixture. No host git config,
+// checkout, network, home, registry or process evidence participates in these regressions.
+async function withHostBaseRepo(fn) {
+  const tmp = mkdtempSync(join(tmpdir(), 'free-scope-host-base-'));
+  const origin = join(tmp, 'origin.git'), clone = join(tmp, 'clone');
+  const env = { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0', GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+    GIT_AUTHOR_DATE: '2026-11-30T12:00:00Z', GIT_COMMITTER_DATE: '2026-11-30T12:00:00Z' };
+  const git = (dir, args, extra = {}) => execFileSync('git', ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+    '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-C', dir, ...args],
+  { cwd: tmp, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 10_000, maxBuffer: 1 << 20, ...extra });
+  let serial = 0;
+  const seed = (files, parent, ref) => {
+    const indexEnv = { ...env, GIT_INDEX_FILE: join(tmp, `index-${serial++}`) };
+    if (parent) git(origin, ['read-tree', parent], { env: indexEnv });
+    for (const [file, content] of Object.entries(files)) {
+      const blob = git(origin, ['hash-object', '-w', '--stdin'], { input: content }).trim();
+      git(origin, ['update-index', '--add', '--cacheinfo', `100644,${blob},${file}`], { env: indexEnv });
+    }
+    const tree = git(origin, ['write-tree'], { env: indexEnv }).trim();
+    const sha = git(origin, ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', 'fixture']).trim();
+    git(origin, ['update-ref', ref, sha]);
+    return sha;
+  };
+  try {
+    git(tmp, ['init', '--bare', '--template=', '-b', 'main', origin]);
+    const old = seed({ 'jury-core.mjs': 'old\n' }, null, 'refs/heads/main');
+    git(tmp, ['clone', '--quiet', '--no-local', '--template=', origin, clone]);
+    const base = seed({ 'jury-core.mjs': 'new main\n' }, old, 'refs/heads/new-main');
+    const head = seed({ 'pr.mjs': 'PR\n' }, base, 'refs/pull/1/head');
+    const rows = [{ number: 1, title: 'Fixture', url: 'u', headRefOid: head,
+      files: [{ path: 'pr.mjs' }, { path: 'jury-core.mjs' }] }];
+    const collect = ({ host = base, dir = clone } = {}) => collectFreeScope({ files: 'repo:pr.mjs,repo:jury-core.mjs,repo:unheld.mjs', root: dir,
+      env: { HOME: tmp }, now: () => Date.parse('2026-11-30T12:00:00Z'), registryPath: join(tmp, 'none.json'),
+      repos: ['fixture/repo'], git, gitDirFor: () => dir, exec: (args) => {
+        if (args[0] === 'pr') return JSON.stringify(rows);
+        if (args[1] !== 'repos/fixture/repo/git/ref/heads/main') throw new Error('unexpected paged read');
+        return host;
+      } });
+    await fn({ tmp, origin, clone, git, seed, old, base, head, rows, collect });
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+it('a stale local origin/main never turns main\'s own changes into PR holds', async () => {
+  await withHostBaseRepo(({ tmp, origin, clone, git, old, base, head, collect }) => {
+    expect(git(clone, ['rev-parse', 'origin/main']).trim()).toBe(old);
+    const refs = git(clone, ['for-each-ref']);
+    const snapshot = collect();
+    expect(snapshot.unreadable).toEqual([]);
+    expect(snapshot.prs[0]).toMatchObject({ source: 'git', files: ['pr.mjs'] });
+    expect(assessFreeScope(snapshot).files.map(({ state }) => state)).toEqual(['occupied', 'free', 'free']);
+    expect(snapshot.prs[0].files).toEqual(git(clone, ['diff', '--no-renames', '--name-only',
+      git(clone, ['merge-base', base, head]).trim(), head]).trim().split('\n'));
+    expect(git(clone, ['for-each-ref'])).toBe(refs);
+    // Frozen host evidence must give identical holders from a clone with a current main.
+    git(origin, ['update-ref', 'refs/heads/main', base]);
+    const current = join(tmp, 'current');
+    git(tmp, ['clone', '--quiet', '--no-local', '--template=', origin, current]);
+    expect(collect({ dir: current }).prs).toEqual(snapshot.prs);
+  });
+});
+it('a local ref or tag named origin/main does not change the diff base', async () => {
+  await withHostBaseRepo(({ clone, git, base, head, collect }) => {
+    // Make the objects available without using the reader's fetch path.
+    git(clone, ['fetch', '--no-write-fetch-head', '--no-tags', '--refmap=', 'origin', base, 'refs/pull/1/head']);
+    git(clone, ['update-ref', 'refs/heads/origin/main', head]);
+    git(clone, ['update-ref', 'refs/tags/origin/main', head]);
+    const snapshot = collect();
+    expect(snapshot.unreadable).toEqual([]);
+    expect(snapshot.prs[0]).toMatchObject({ source: 'git', files: ['pr.mjs'] });
+  });
+});
+it('a host base commit that cannot be fetched makes unheld files unknown, never free', async () => {
+  await withHostBaseRepo(({ clone, git, old, collect }) => {
+    const snapshot = collect({ host: 'f'.repeat(40) });
+    expect(git(clone, ['rev-parse', 'origin/main']).trim()).toBe(old);
+    expect(snapshot.unreadable).toEqual([{ repo: 'fixture/repo', error: expect.stringMatching(/base.*f{40}/) }]);
+    expect(snapshot.prs[0]).toMatchObject({ source: 'github-list', files: ['pr.mjs', 'jury-core.mjs'] });
+    expect(assessFreeScope(snapshot).files.map(({ state }) => state)).toEqual(['occupied', 'occupied', 'unknown']);
+  });
+});
+it('the net set is exact against the sampled host id, including a revert of a main change', async () => {
+  await withHostBaseRepo(({ clone, git, seed, old, base, rows, collect }) => {
+    const head = seed({ 'jury-core.mjs': 'old\n' }, base, 'refs/pull/1/head');
+    rows[0].headRefOid = head;
+    expect(collect().prs[0]).toMatchObject({ source: 'git', files: ['jury-core.mjs'] });
+    expect(git(clone, ['diff', '--no-renames', '--name-only', git(clone, ['merge-base', old, head]).trim(), head])).toBe('');
+  });
+});
+it('a baseSha fetch leaves every ref and FETCH_HEAD unchanged', async () => {
+  await withHostBaseRepo(({ origin, clone, git, base, head, rows }) => {
+    git(origin, ['update-ref', 'refs/tags/advertised', head]);
+    git(clone, ['config', '--add', 'remote.origin.fetch', '+refs/pull/*/head:refs/remotes/pr/*']);
+    const fetchHead = join(clone, '.git/FETCH_HEAD');
+    writeFileSync(fetchHead, 'fixture FETCH_HEAD\n');
+    const refs = git(clone, ['for-each-ref']);
+    expect(readNetFileSets({ dir: clone, rows, git, baseSha: base }).get(1)).toMatchObject({ ok: true, files: ['pr.mjs'] });
+    expect(git(clone, ['for-each-ref'])).toBe(refs);
+    expect(readFileSync(fetchHead, 'utf8')).toBe('fixture FETCH_HEAD\n');
   });
 });
