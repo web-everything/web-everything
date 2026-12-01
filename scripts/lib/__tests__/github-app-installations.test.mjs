@@ -1,4 +1,4 @@
-import { SYNTHETIC_APP_ID } from './fixtures/synthetic-github-ids.mjs';
+import { SYNTHETIC_APP_ID, SYNTHETIC_RETIRED_INSTALLATION_ID } from './fixtures/synthetic-github-ids.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,10 +12,17 @@ import { renderGhShimScript } from '../gh-app-shim.mjs';
 import { ensureFreshGithubAppEnv, resolveGithubAppEnvConfig, CACHE_VERSION } from '../github-app-auth-env.mjs';
 
 describe('owner -> installation selection', () => {
+  const ownerMap = Object.freeze({
+    'web-everything': '1000001',
+    'frontier-ui': '1000002',
+    plateauapp: '1000003',
+  });
+  const installationConfig = { ownerInstallations: ownerMap, legacyInstallationId: String(SYNTHETIC_RETIRED_INSTALLATION_ID) };
+
   it('maps each new org to its installation, case-insensitively', () => {
-    expect(installationForOwner('web-everything')).toBe(String(OWNER_INSTALLATIONS["web-everything"]));
-    expect(installationForOwner('Frontier-UI')).toBe(String(OWNER_INSTALLATIONS["frontier-ui"]));
-    expect(installationForOwner('plateauapp')).toBe(String(OWNER_INSTALLATIONS["plateauapp"]));
+    expect(installationForOwner('web-everything', {}, ownerMap)).toBe('1000001');
+    expect(installationForOwner('Frontier-UI', {}, ownerMap)).toBe('1000002');
+    expect(installationForOwner('plateauapp', {}, ownerMap)).toBe('1000003');
   });
   it('returns null for an unknown owner (personal-auth fallback), including the retired personal account', () => {
     expect(installationForOwner('chalbert')).toBeNull();
@@ -27,9 +34,9 @@ describe('owner -> installation selection', () => {
     expect(installationMap({ WE_GITHUB_APP_INSTALLATIONS: '{not json' })).toEqual(OWNER_INSTALLATIONS);
   });
   it('remaps the legacy personal installation id to the web-everything org installation', () => {
-    expect(remapLegacyInstallationId(LEGACY_PERSONAL_INSTALLATION_ID)).toBe(String(OWNER_INSTALLATIONS["web-everything"]));
-    expect(remapLegacyInstallationId('999')).toBe('999');
-    expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(LEGACY_PERSONAL_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k' }).installationId).toBe(String(OWNER_INSTALLATIONS["web-everything"]));
+    expect(remapLegacyInstallationId('930002', {}, installationConfig)).toBe('1000001');
+    expect(remapLegacyInstallationId('999', {}, installationConfig)).toBe('999');
+    expect(resolveGithubAppEnvConfig({ WE_GITHUB_APP_ID: String(SYNTHETIC_APP_ID), WE_GITHUB_APP_INSTALLATION_ID: String(SYNTHETIC_RETIRED_INSTALLATION_ID), WE_GITHUB_APP_PRIVATE_KEY_PATH: '/k' }, installationConfig).installationId).toBe('1000001');
   });
   it('reads the owner from gh argv forms', () => {
     expect(ownerFromGhArgv(['pr', 'list', '--repo', 'frontier-ui/frontierui'])).toBe('frontier-ui');

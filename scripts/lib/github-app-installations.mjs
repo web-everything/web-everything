@@ -27,8 +27,8 @@ export const LEGACY_PERSONAL_INSTALLATION_ID = '163880042';
 export const DEFAULT_OWNER = 'web-everything';
 
 /** The effective owner->installation map: the built-in one, overlaid by `WE_GITHUB_APP_INSTALLATIONS` (JSON). */
-export function installationMap(env = process.env) {
-  const map = { ...OWNER_INSTALLATIONS };
+export function installationMap(env = process.env, ownerInstallations = OWNER_INSTALLATIONS) {
+  const map = { ...ownerInstallations };
   const raw = env && env.WE_GITHUB_APP_INSTALLATIONS;
   if (raw) {
     try {
@@ -42,17 +42,19 @@ export function installationMap(env = process.env) {
 }
 
 /** The installation id for a repo owner, or `null` when the owner is unknown (-> personal auth). */
-export function installationForOwner(owner, env = process.env) {
+export function installationForOwner(owner, env = process.env, ownerInstallations = OWNER_INSTALLATIONS) {
   if (!owner) return null;
-  const map = installationMap(env);
+  const map = installationMap(env, ownerInstallations);
   const key = String(owner).toLowerCase();
   return Object.hasOwn(map, key) ? map[key] : null;
 }
 
 /** A legacy personal installation id becomes the default owner's installation; anything else is unchanged. */
-export function remapLegacyInstallationId(installationId, env = process.env) {
-  return String(installationId) === LEGACY_PERSONAL_INSTALLATION_ID
-    ? (installationForOwner(DEFAULT_OWNER, env) ?? String(installationId))
+export function remapLegacyInstallationId(installationId, env = process.env, {
+  ownerInstallations = OWNER_INSTALLATIONS, legacyInstallationId = LEGACY_PERSONAL_INSTALLATION_ID,
+} = {}) {
+  return String(installationId) === legacyInstallationId
+    ? (installationForOwner(DEFAULT_OWNER, env, ownerInstallations) ?? String(installationId))
     : String(installationId);
 }
 

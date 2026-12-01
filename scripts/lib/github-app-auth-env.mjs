@@ -148,16 +148,17 @@ export function defaultStatusPath(home = homedir()) {
  * process is almost certainly a typo, not an intentional two-thirds opt-in, so it refuses closed (falls back
  * to personal auth) rather than guessing which piece is missing.
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ownerInstallations?: Record<string, string>, legacyInstallationId?: string}} [installationConfig]
  * @returns {{appId:string, installationId:string, privateKeyPath:string}|null}
  */
-export function resolveGithubAppEnvConfig(env = process.env) {
+export function resolveGithubAppEnvConfig(env = process.env, installationConfig) {
   const appId = env.WE_GITHUB_APP_ID;
   const installationId = env.WE_GITHUB_APP_INSTALLATION_ID;
   const privateKeyPath = env.WE_GITHUB_APP_PRIVATE_KEY_PATH;
   if (!appId || !installationId || !privateKeyPath) return null;
   // The retired personal-account installation id is remapped to the web-everything org's installation, so a
   // launchd plist that still carries the old id keeps minting a token that covers the moved repos.
-  return { appId, installationId: remapLegacyInstallationId(installationId, env), privateKeyPath };
+  return { appId, installationId: remapLegacyInstallationId(installationId, env, installationConfig), privateKeyPath };
 }
 
 /** The three opt-in env vars, in the order {@link diagnoseGithubAppEnvConfig} reports them. */

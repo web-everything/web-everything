@@ -2,6 +2,7 @@
 import {
   INVALID_APP_ID,
   SYNTHETIC_APP_ID,
+  SYNTHETIC_GATE_APP_ID,
   SYNTHETIC_OVERRIDE_APP_ID,
   SYNTHETIC_PLATFORM_APP_ID,
   SYNTHETIC_REVIEWER_FIRST_INSTALLATION_ID,
@@ -1607,7 +1608,8 @@ describe('bounded reads (round-4 finding): every red-team GitHub read asks for o
 // the `redTeamGate.appId` setting (env WE_APP_ID as its top layer), never a runtime variable read, and every red-team
 // write runs as today's App, whatever role the calling daemon plays.
 describe('WE App id resolver and the red-team writer identity (#6535 operator send-back, R907)', () => {
-  const WE_APP = String(shippedRedTeamSettings.redTeamGate.appId), REVIEWER_APP = SYNTHETIC_CONFIGURED_REVIEWER_APP_ID;
+  const WE_APP = '930001', REVIEWER_APP = SYNTHETIC_CONFIGURED_REVIEWER_APP_ID;
+  const tool = { redTeamGate: { appId: SYNTHETIC_GATE_APP_ID } };
   const head = 'c'.repeat(40);
   beforeAll(async () => { api = await import('../red-team-check-run.mjs'); });
   // Models GitHub: the App a call authenticates as follows the shim role in its env. Only today's App may create a
@@ -1641,12 +1643,13 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
     return { run, runs, calls };
   };
   const daemonEnv = () => ({ PATH: '/bin', WE_GITHUB_APP_ROLE: 'reviewer' }); // the review daemon: no WE_APP_ID
+  const resolveAppId = () => api.resolveWeAppId({ env: daemonEnv(), tool, platform: {} });
   const args = { repo: 'o/r', pr: 7, headSha: head };
 
   it('(1) a daemon env without WE_APP_ID resolves the configured App from the setting; the writer gets that id, never the reviewer App, and no variable is read', () => {
     const fake = daemonGh();
     const publish = vi.fn(api.publishRedTeamPolicyClearCheck);
-    const result = api.createPolicyClearPublisher({ env: daemonEnv(), run: fake.run, publish })(args);
+    const result = api.createPolicyClearPublisher({ env: daemonEnv(), run: fake.run, publish, resolveAppId })(args);
     expect(result).toEqual({ ok: true });
     expect(publish).toHaveBeenCalledTimes(1);
     expect(publish.mock.calls[0][0].appId).toBe(WE_APP);
@@ -1656,16 +1659,16 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
     expect(fake.runs[0]).toMatchObject({ app: { id: Number(WE_APP) }, conclusion: 'success', external_id: 'o/r#7' });
   });
 
-  it('the shipped setting is the trusted App identity, resolved from the tool layer with its source logged', () => {
+  it('the injected setting is the trusted App identity, resolved from the tool layer with its source logged', () => {
     const lines = [];
-    expect(api.resolveWeAppId({ env: {}, platform: {}, log: line => lines.push(line) }))
+    expect(api.resolveWeAppId({ env: {}, tool, platform: {}, log: line => lines.push(line) }))
       .toEqual({ ok: true, appId: WE_APP, source: 'tool' });
     expect(lines).toEqual([expect.stringMatching(new RegExp(`redTeamGate\\.appId: appId=${WE_APP} \\(tool\\)`))]);
   });
 
   it('(2) a reviewer-role identity in the env is never used for a write', () => {
     const fake = daemonGh();
-    api.createPolicyClearPublisher({ env: daemonEnv(), run: fake.run })(args);
+    api.createPolicyClearPublisher({ env: daemonEnv(), run: fake.run, resolveAppId })(args);
     const writes = fake.calls.filter(c => c.args.includes('POST'));
     expect(writes.length).toBeGreaterThan(0);
     expect(writes.every(c => c.role === 'legacy' && c.app === Number(WE_APP))).toBe(true);
@@ -1716,7 +1719,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
     it('resolves the configured App from the setting for a daemon env without WE_APP_ID, and the check POST runs as today\'s App', () => {
       const fake = liveDaemonGh();
       const env = { ...daemonEnv(), GH_TOKEN: 'fixture-role-token', WE_RED_TEAM_CHECK_LOCK_DIR: lockDir };
-      const writer = api.createLiveCheckPublisher({ env, run: fake.run });
+      const writer = api.createLiveCheckPublisher({ env, run: fake.run, resolveAppId });
       // A caller's args can never replace the resolved id, the env or the writer's gh.
       const result = writer.publish({ ...args, appId: String(SYNTHETIC_APP_ID), env: {}, gh: () => { throw Error('caller gh used'); },
         readLive: () => ({ headRefOid: head, labels: [] }), readComments: () => [resultComment()],
@@ -1745,7 +1748,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
         return JSON.stringify({ total_count: 0, check_runs: [] });
       });
       const env = { ...daemonEnv(), WE_RED_TEAM_CHECK_LOCK_DIR: lockDir };
-      const result = api.createLiveCheckPublisher({ env, run }).publish({ ...args, readLive: () => ({ headRefOid: head, labels: [] }),
+      const result = api.createLiveCheckPublisher({ env, run, resolveAppId }).publish({ ...args, readLive: () => ({ headRefOid: head, labels: [] }),
         readComments: () => [resultComment()], readStandingRuling: () => null, holdFn: () => null });
       expect(result).toMatchObject({ ok: false, remoteHold: true });
       const holds = calls.filter(c => c.args.includes('POST') && String(c.args[1]).includes('/statuses/'));
@@ -1765,7 +1768,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
         return JSON.stringify(history);
       });
       const env = { ...daemonEnv(), JOB_ONLY: '1' };
-      expect(api.createLiveCheckPublisher({ env, run }).clearHold({ ...args, env: {} })).toMatchObject({ ok: true, cleared: true });
+      expect(api.createLiveCheckPublisher({ env, run, resolveAppId }).clearHold({ ...args, env: {} })).toMatchObject({ ok: true, cleared: true });
       const writes = calls.filter(c => c.args.includes('POST'));
       expect(writes).toHaveLength(1);
       expect(writes[0].env).toEqual({ ...env, WE_GITHUB_APP_ROLE: 'legacy', WE_GH_DAEMON_CALLER: 'red-team-writer', WE_GH_AUTH_PERSONAL_FALLBACK: 'refuse' });
@@ -1816,7 +1819,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
   });
 
   it('cascade: platform < tool < WE_APP_ID env; an invalid layer is ignored, never read as "no id"', () => {
-    const tool = { redTeamGate: { appId: APP_ID } };
+    const tool = { redTeamGate: { appId: WE_APP } };
     expect(api.resolveWeAppId({ env: {}, tool, platform: {} })).toEqual({ ok: true, appId: WE_APP, source: 'tool' });
     expect(api.resolveWeAppId({ env: {}, tool, platform: { appId: SYNTHETIC_PLATFORM_APP_ID } })).toEqual({ ok: true, appId: WE_APP, source: 'tool' });
     expect(api.resolveWeAppId({ env: {}, tool: {}, platform: { appId: SYNTHETIC_PLATFORM_APP_ID } })).toEqual({ ok: true, appId: String(SYNTHETIC_PLATFORM_APP_ID), source: 'platform' });
