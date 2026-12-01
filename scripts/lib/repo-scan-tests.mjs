@@ -45,6 +45,15 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/lib/__tests__/test-stub-write-scan.test.mjs',
+    scope: 'files',
+    why: 'new executable test stubs must use the child-process writer; per-file inline-write counts may not grow',
+    matches: (f) => f !== 'scripts/lib/__tests__/test-stub-write-scan.test.mjs'
+      && !/(?:^|\/)(?:node_modules|bun-trial)\//.test(f) && /\.(mjs|js|ts|tsx)$/.test(f)
+      && (/\.test\.(mjs|js|ts|tsx)$/.test(f) || /(?:^|\/)__tests__\//.test(f) || f.startsWith('scripts/conveyor/soak/breaks/')),
+    inputs: ['scripts/lib/test-stub-write-scan.mjs', 'scripts/test-stub-write-baseline.json', 'scripts/lib/__tests__/test-stub-write-scan.test.mjs'],
+  },
+  {
     test: 'scripts/__tests__/review-set-label.accept-keeps-sendback.test.mjs',
     scope: 'files',
     why: 'pins the production pre-write refusal shape; runtime fixtures distinguish it from a post-comment refusal',
