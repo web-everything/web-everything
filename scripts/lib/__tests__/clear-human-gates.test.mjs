@@ -131,6 +131,33 @@ describe('clear-human exact-head five-gate decider', () => {
     refused({ comments: [{ ...comment, author: { login: 'attacker' } }] }, /review/));
   it('refuses a newer malformed trusted advisory beside an older accept', () =>
     refused({ comments: [advisory(), { ...advisory(), body: '**Verdict:** accept\nNet basis: corrupt' }] }, /malformed.*advisory/));
+  it('refuses missing or invalid trusted advisory timestamps instead of exposing an older acceptance', () => {
+    const malformed = { ...advisory(), body: '**Verdict:** accept\nNet basis: corrupt' };
+    const newer = '2026-11-30T00:00:00Z';
+    const reason = 'review: trusted advisory timestamp missing or invalid; obtain complete timestamped comments before retrying';
+    for (const labels of [['advisory:accepted'], ['review:accepted']]) {
+      for (const note of [advisory(), advisory(head, 'changes'), malformed]) {
+        for (const createdAt of [undefined, null, '', 'not-a-date', {}, ['2026-11-30T00:00:00Z'], 2026]) {
+          const uncertain = { ...note, createdAt };
+          if (createdAt === undefined) delete uncertain.createdAt;
+          for (const thread of [[advisory(), uncertain], [uncertain, advisory()]]) {
+            expect(decideClearHumanGates(green({ labels, comments: [reviewed(head), ...thread] })))
+              .toEqual({ ok: false, missing: [reason] });
+          }
+        }
+      }
+      const datedMalformed = { ...malformed, createdAt: newer };
+      refused({ labels, comments: [reviewed(head), advisory(), datedMalformed] }, /malformed.*advisory/);
+      refused({ labels, comments: [reviewed(head), datedMalformed, advisory()] }, /malformed.*advisory/);
+      const untrusted = { ...malformed, author: { login: 'attacker' }, createdAt: undefined };
+      expect(decideClearHumanGates(green({ labels, comments: [reviewed(head), advisory(), untrusted] })))
+        .toEqual({ ok: true, missing: [] });
+    }
+    const datedChanges = { ...advisory(head, 'changes'), createdAt: newer };
+    refused({ labels: ['advisory:accepted'], comments: [advisory(), datedChanges] }, /no full-head record/);
+    expect(decideClearHumanGates(green({ labels: ['advisory:accepted'], comments: [datedChanges,
+      { ...advisory(), createdAt: '2026-12-01T00:00:00Z' }] }))).toEqual({ ok: true, missing: [] });
+  });
   it('an exact-head advisory remedies a malformed trusted advisory', () => {
     const corrupt = { ...advisory(), body: 'Net basis: corrupt' };
     refused({ comments: [corrupt] }, /malformed.*advisory/);

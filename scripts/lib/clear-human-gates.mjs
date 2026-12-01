@@ -35,6 +35,9 @@ export function decideClearHumanGates({ repo, headSha, labels, comments, rollup,
     && typeof (comment.author?.login ?? comment.user?.login) === 'string'
     && (comment.author?.login ?? comment.user?.login).trim());
   if (!commentsValid) missing.push('review: comments unreadable');
+  else if (trustedAdvisoryComments(comments).some(comment => /^(?:\*\*Verdict:\*\*|Net basis:)/m.test(comment.body)
+    && (typeof comment.createdAt !== 'string' || !Number.isFinite(Date.parse(comment.createdAt)))))
+    missing.push('review: trusted advisory timestamp missing or invalid; obtain complete timestamped comments before retrying');
   else {
     const trusted = trustedAdvisoryComments(comments);
     // Include unparsable notes in chronology so a new bad note cannot expose an
