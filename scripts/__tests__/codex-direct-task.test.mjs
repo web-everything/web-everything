@@ -883,11 +883,11 @@ describe('runGate — none/standards/full, never commits', () => {
     { label: 'output limit', script: 'console.log("x".repeat(4096))', options: { maxBuffer: 1024 }, rejects: true },
     { label: 'spawn error', bin: 'missing-codex-gate-executable', rejects: true },
   ])('async gate cleans signal listeners after $label', async ({ script, options, rejects, bin }) => {
-    const counts = ['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal));
+    const counts = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => process.listenerCount(signal));
     const pending = detachedGateExecFn(bin ?? process.execPath, ['-e', script ?? ''], options);
     if (rejects) await expect(pending).rejects.toThrow();
     else expect(await pending).toContain('gate output');
-    expect(['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal))).toEqual(counts);
+    expect(['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => process.listenerCount(signal))).toEqual(counts);
   });
 
   // A descendant in its own process group survives the group kill and keeps the gate's pipes open, so
@@ -1213,15 +1213,15 @@ describe('foreground gate reports and cancellation', () => {
     expect(JSON.parse(readFileSync(join(dir, 'repair-job.json'), 'utf8'))).toMatchObject({ status: 'failed', exitCode: 1 });
     expect(readFileSync(report.gate.logFile, 'utf8').match(/# gate round /g)).toHaveLength(2);
   });
-  it('foreground CLI cancel kills the gate process group', async () => {
+  it.each(['SIGTERM', 'SIGHUP'])('foreground CLI cancel %s kills the gate process group', async signal => {
     env.GATE_SLEEP = '1';
     const child = spawn(process.execPath, args, { cwd: dir, env, stdio: 'ignore' });
     const closed = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
     let gatePid;
     try {
       await vi.waitFor(() => { gatePid = Number(readFileSync(env.GATE_PID, 'utf8')); expect(gatePid).toBeGreaterThan(0); }, { timeout: 5000 });
-      child.kill('SIGTERM');
-      expect(await closed).toMatchObject({ code: null, signal: 'SIGTERM' });
+      child.kill(signal);
+      expect(await closed).toMatchObject({ code: null, signal });
       await vi.waitFor(() => expect(() => process.kill(gatePid, 0)).toThrow(), { timeout: 3000 });
     } finally {
       try { child.kill('SIGKILL'); } catch { /* gone */ }

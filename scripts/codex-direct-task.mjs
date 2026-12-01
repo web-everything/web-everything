@@ -738,6 +738,7 @@ export function detachedGateExecFn(bin, args, opts = {}) {
       clearTimeout(graceTimer);
       process.removeListener('SIGINT', onSigint);
       process.removeListener('SIGTERM', onSigterm);
+      process.removeListener('SIGHUP', onSighup);
     };
     const settle = (code, signal) => {
       if (settled) return;
@@ -782,6 +783,7 @@ export function detachedGateExecFn(bin, args, opts = {}) {
     };
     const onSigint = () => cancel('SIGINT');
     const onSigterm = () => cancel('SIGTERM');
+    const onSighup = () => cancel('SIGHUP');
     const fail = error => { failure ??= error; killGroup(); startGrace(); };
     for (const stream of ['stdout', 'stderr']) {
       child[stream].on('data', chunk => {
@@ -813,6 +815,7 @@ export function detachedGateExecFn(bin, args, opts = {}) {
     // Run before the internal-job listener exits and writes the failed job record.
     process.prependListener('SIGINT', onSigint);
     process.prependListener('SIGTERM', onSigterm);
+    process.prependListener('SIGHUP', onSighup);
   });
 }
 
