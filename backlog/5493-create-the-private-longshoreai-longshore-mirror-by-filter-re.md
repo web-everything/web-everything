@@ -3,7 +3,9 @@ bornAs: xgqueiz
 kind: story
 size: 5
 parent: "5488"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-01"
 blockedBy: ["5492"]
 scope: ["we:scripts/longshore-mirror/**", "we:docs/agent/longshore-mirror.md"]
 dateOpened: "2026-10-08"
@@ -24,3 +26,5 @@ Ruling S5: extract packages/longshore with its full history (including earlier p
 ## Non-goals
 
 - [N1] Making it public (needs the flip and a fresh scan, ruling S6).
+
+Closed 2026-12-01: superseded by the ratified target direction (operator 07:19 ET) and decision:incubation-home option B (07:53 ET): no in-WE incubation or mirror; roles move onto the new kernel stage by stage (blueprint stage exits S4-S7). Operator may veto by reopening.

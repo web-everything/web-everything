@@ -3,7 +3,9 @@ bornAs: xuxad3w
 kind: story
 size: 8
 parent: "5488"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-01"
 blockedBy: ["5489", "5485", "5487", "5483", "5491"]
 scope: ["we:packages/longshore/**", "we:scripts/conveyor/**", "we:scripts/operations/**", "we:scripts/readiness/**", "we:scripts/backlog/**", "we:scripts/backlog.mjs"]
 dateOpened: "2026-10-08"
@@ -24,3 +26,5 @@ Mechanical move of the Longshore-bound code into packages/longshore/{core,backlo
 
 - [N1] Creating the Longshore repo (the mirror slice does that).
 - [N2] Removing the shims (they stay until the flip).
+
+Closed 2026-12-01: superseded by the ratified target direction (operator 07:19 ET) and decision:incubation-home option B (07:53 ET): no in-WE incubation or mirror; roles move onto the new kernel stage by stage (blueprint stage exits S4-S7). Operator may veto by reopening.
