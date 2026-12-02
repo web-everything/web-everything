@@ -1462,12 +1462,38 @@ describe('guard-bash — shared tokenizer redirects across wrapper-peeling guard
     ['timeout&>x 10 gh pr merge 1 --admin', /pr-merge-gate/],
     ['env&>x git push --force', /force/],
   ])('denies the reported shared-tokenizer bypass through hook stdin: %s', (command, reason) => {
-    const output = execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
-      input: JSON.stringify({ tool_input: { command } }), encoding: 'utf8', timeout: 10000,
-    });
-    expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
-      permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(reason),
-    });
+    const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
+    try {
+      const output = execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
+        cwd: join(dirname(fileURLToPath(import.meta.url)), '..', '..'),
+        env: { ...process.env, WE_HOOK_ROOT: cwd },
+        input: JSON.stringify({ cwd, tool_input: { command } }), encoding: 'utf8', timeout: 10000,
+      });
+      expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(reason),
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+  it('denies a redirected merge through hook stdin at a primary cwd', () => {
+    const root = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
+    const cwd = join(root, 'web-everything', 'web-everything');
+    mkdirSync(cwd, { recursive: true });
+    try {
+      const output = execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
+        cwd: join(dirname(fileURLToPath(import.meta.url)), '..', '..'),
+        env: { ...process.env, WE_HOOK_ROOT: cwd },
+        input: JSON.stringify({ cwd, tool_input: { command: 'env&>x gh pr merge 1 --admin' } }),
+        encoding: 'utf8', timeout: 10000,
+      });
+      expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny',
+        permissionDecisionReason: expect.stringMatching(/blocked at primary cwd/),
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1481,14 +1507,21 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     expect(decide(quoted)).toBeNull();
   });
   it('offers a working quoted read before the escape hatch through hook stdin', () => {
-    const hook = command => JSON.parse(execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
-      input: JSON.stringify({ tool_input: { command } }), encoding: 'utf8', timeout: 10000,
-    }) || '{}');
-    expect(hook('gh api repos/$R/pulls/$N').hookSpecificOutput).toMatchObject({
-      permissionDecision: 'deny',
-      permissionDecisionReason: expect.stringMatching(/quote[\s\S]*RAW_PR_CREATE_OK=1/i),
-    });
-    expect(hook('gh api "repos/$R/pulls/$N"').hookSpecificOutput?.permissionDecision).not.toBe('deny');
+    const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
+    try {
+      const hook = command => JSON.parse(execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
+        cwd: join(dirname(fileURLToPath(import.meta.url)), '..', '..'),
+        env: { ...process.env, WE_HOOK_ROOT: cwd },
+        input: JSON.stringify({ cwd, tool_input: { command } }), encoding: 'utf8', timeout: 10000,
+      }) || '{}');
+      expect(hook('gh api repos/$R/pulls/$N').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny',
+        permissionDecisionReason: expect.stringMatching(/quote[\s\S]*RAW_PR_CREATE_OK=1/i),
+      });
+      expect(hook('gh api "repos/$R/pulls/$N"').hookSpecificOutput?.permissionDecision).not.toBe('deny');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
   it.each(['2>/dev/null', '2>>"$LOG"', '0</dev/null', '3<>/dev/null',
     '2>&1', '0<&3', '10>/dev/null', '2>|/dev/null'].flatMap(redirect => [
