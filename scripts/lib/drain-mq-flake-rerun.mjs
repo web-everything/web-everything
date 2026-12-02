@@ -1,11 +1,14 @@
 /**
  * Bounded Actions attempt matching. Check-run IDs are never Actions job IDs.
- * MQ-RERUN-1: request rerun-failed-jobs once per validated candidate set within a run,
- * per process scope. Claims precede POSTs and survive refusals; a new tail earns a new claim.
- * This endpoint reruns failed AND cancelled jobs and their dependents. Budget exhaustion
- * stops the batch without claiming that run; a refused POST holds but permits the next run.
+ * MQ-RERUN-1: claims are per job (${repo}#${id}), per process scope. Request a run only
+ * when none of its validated candidate jobs was claimed. Claims precede POSTs and survive
+ * refusals; a new tail job id (maxFailures > 1) earns a new claim.
+ * The run endpoint also reruns cancelled jobs, needed for the aggregator; rerun results only feed classification.
+ * Budget exhaustion stops the batch without claiming that run.
+ * Continuing after refusal matches main: it left the next run's claim unspent and POSTed it on the next sighting.
  * MQ-RERUN-2: exclude only fully validated, identical-timestamp failure copies, computed
  * from immutable input. Keep the lowest Actions job id; duplicate ids make a bucket ambiguous.
+ * Identical start AND end in one run and name cannot be two sequential executions.
  * Later executions (including aggregator failures) remain failure evidence at the existing cap.
  */
 const claims = new WeakMap();
@@ -166,17 +169,18 @@ export function requestMqReruns({ attempts, repo, exec, scope = exec, eligible, 
     runs.get(job.run).push(job.id);
   }
   const requests = [...runs].sort(([a], [b]) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))
-    .map(([run, jobs]) => ({ run, key: `${repo}#run:${run}#jobs:${jobs.sort((a, b) => a - b).join(',')}` }));
+    .map(([run, jobs]) => ({ run, keys: jobs.sort((a, b) => a - b).map(id => `${repo}#${id}`) }));
   let spent = claims.get(scope);
   if (!spent) { spent = new Set(); claims.set(scope, spent); }
-  if (spent.size + requests.filter(({ key }) => !spent.has(key)).length > 10000)
+  const unclaimed = requests.filter(({ keys }) => keys.every(key => !spent.has(key)));
+  if (spent.size + unclaimed.reduce((total, { keys }) => total + keys.length, 0) > 10000)
     return { reason: 'rerun claim limit reached; operator must inspect Actions and enqueue manually' };
   let accepted = 0, refused = 0;
-  for (const { run, key } of requests) {
-    if (spent.has(key)) continue;
+  for (const { run, keys } of requests) {
+    if (keys.some(key => spent.has(key))) continue;
     try { spend(); }
     catch { return { reason: 'rerun evidence budget exhausted; operator must inspect failed jobs and enqueue manually' }; }
-    spent.add(key);
+    for (const key of keys) spent.add(key);
     try {
       exec('gh', ['api', '-X', 'POST', `repos/${repo}/actions/runs/${run}/rerun-failed-jobs`], {
         encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,

@@ -217,7 +217,80 @@ const post = run => ['api', '-X', 'POST', `repos/${repo}/actions/runs/${run}/rer
 const mapped = candidateJobs => ({ confirmed: false, candidates: candidateJobs.map(job => job.id), candidateJobs });
 const copied = id => ({ id, name: 'unit', why: 'copied-job' });
 
-describe('MQ-RERUN-1: one request per validated candidate set in each run', () => {
+describe('MQ-RERUN-1: per-job claims with one request per unclaimed run', () => {
+  it('refused run R {a,b}: a later {a} sighting makes no POST or budget spend', () => {
+    const scope = {}, exec = vi.fn(() => { throw new Error('422 refused'); });
+    const jobs = [{ id: 1, run: '201' }, { id: 2, run: '201' }];
+    expect(requestMqReruns({ attempts: mapped(jobs), repo, exec, scope, eligible: true }).reason).toBe(refused);
+    expect(exec.mock.calls.map(call => call[1])).toEqual([post('201')]);
+    const replacement = vi.fn(() => ''), spend = vi.fn();
+    expect(requestMqReruns({ attempts: mapped([jobs[0]]), repo, exec: replacement, scope, spend, eligible: true }).reason).toBe(requested);
+    expect(replacement).not.toHaveBeenCalled();
+    expect(spend).not.toHaveBeenCalled();
+  });
+
+  it('requested run R {a,b}: a later {a,c} sighting makes no POST or budget spend and leaves c unclaimed', () => {
+    const scope = {}, exec = vi.fn(() => ''), spend = vi.fn();
+    const a = { id: 1, run: '201' }, b = { id: 2, run: '201' }, c = { id: 3, run: '201' };
+    expect(requestMqReruns({ attempts: mapped([a, b]), repo, exec, scope, spend, eligible: true }).reason).toBe(requested);
+    expect(exec.mock.calls.map(call => call[1])).toEqual([post('201')]);
+    exec.mockClear(); spend.mockClear();
+    expect(requestMqReruns({ attempts: mapped([a, c]), repo, exec, scope, spend, eligible: true }).reason).toBe(requested);
+    expect(exec).not.toHaveBeenCalled();
+    expect(spend).not.toHaveBeenCalled();
+    requestMqReruns({ attempts: mapped([c]), repo, exec, scope, spend, eligible: true });
+    expect(exec.mock.calls.map(call => call[1])).toEqual([post('201')]);
+    expect(spend).toHaveBeenCalledTimes(1);
+  });
+
+  it('claims every job by repository and id even when its next mapping names another run', () => {
+    const scope = {}, exec = vi.fn(() => ''), spend = vi.fn();
+    requestMqReruns({ attempts: mapped([{ id: 1, run: '201' }, { id: 2, run: '201' }]), repo, exec, scope, eligible: true });
+    exec.mockClear();
+    requestMqReruns({ attempts: mapped([{ id: 2, run: '202' }]), repo, exec, scope, spend, eligible: true });
+    expect(exec).not.toHaveBeenCalled();
+    expect(spend).not.toHaveBeenCalled();
+    requestMqReruns({ attempts: mapped([{ id: 2, run: '202' }]), repo: 'fixture/other', exec, scope, spend, eligible: true });
+    expect(exec.mock.calls.map(call => call[1])).toEqual([['api', '-X', 'POST', 'repos/fixture/other/actions/runs/202/rerun-failed-jobs']]);
+    expect(spend).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([9999, 9998])('claim ceiling counts jobs: %s spent plus two new jobs in one run', count => {
+    const scope = {}, exec = vi.fn(() => ''), spend = vi.fn();
+    const request = jobs => requestMqReruns({ attempts: mapped(jobs), repo, exec, scope, spend, eligible: true });
+    for (let id = 1; id <= count; id++) request([{ id, run: '201' }]);
+    exec.mockClear(); spend.mockClear();
+    const jobs = [{ id: count + 1, run: '202' }, { id: count + 2, run: '202' }];
+    expect(request(jobs).reason).toBe(count === 9999
+      ? 'rerun claim limit reached; operator must inspect Actions and enqueue manually' : requested);
+    expect(exec.mock.calls.map(call => call[1])).toEqual(count === 9999 ? [] : [post('202')]);
+    expect(spend).toHaveBeenCalledTimes(count === 9999 ? 0 : 1);
+    if (count === 9999) {
+      expect(request([jobs[0]]).reason).toBe(requested);
+      expect(exec.mock.calls.map(call => call[1])).toEqual([post('202')]);
+      expect(spend).toHaveBeenCalledTimes(1);
+    } else {
+      exec.mockClear(); spend.mockClear();
+      expect(request([jobs[1]]).reason).toBe(requested);
+      expect(exec).not.toHaveBeenCalled();
+      expect(spend).not.toHaveBeenCalled();
+    }
+  });
+
+  it('reordered overlapping candidates skip only the claimed run, preserving ascending POST order', () => {
+    const jobs = [{ id: 1, run: '100' }, { id: 2, run: '9' }, { id: 10, run: '100' }];
+    for (const order of [jobs, [...jobs].reverse(), [jobs[1], jobs[0], jobs[2]]]) {
+      const scope = {}, exec = vi.fn(() => ''), spend = vi.fn();
+      requestMqReruns({ attempts: mapped(order), repo, exec, scope, eligible: true });
+      expect(exec.mock.calls.map(call => call[1])).toEqual([post('9'), post('100')]);
+      exec.mockClear();
+      const overlap = [{ id: 1, run: '100' }, { id: 11, run: '100' }, { id: 3, run: '8' }, { id: 4, run: '200' }];
+      requestMqReruns({ attempts: mapped(overlap), repo, exec, scope, spend, eligible: true });
+      expect(exec.mock.calls.map(call => call[1])).toEqual([post('8'), post('200')]);
+      expect(spend).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it('aggregator-first failure: two failed checks in one run, aggregator id highest, send ONE rerun-failed-jobs POST and no per-job POST', () => {
     const attempts = inspect([actionsCheck(99, { name: 'daemon-soak' }), actionsCheck(21, { name: 'soak-shard (5)' })]);
     expect(attempts.candidateJobs).toEqual([{ id: 99, run: '201' }, { id: 21, run: '201' }]);
