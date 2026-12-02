@@ -3791,7 +3791,8 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
     const dispatch = vi.fn();
     const held = { ...entry, mqFailureRecovery: { repo: 'web-everything/web-everything', pr: entry.prNumber,
       head: entry.headRefOid, evidence: { complete: true, testFiles: ['tests/failure.test.mjs'], assertions: ['break'] } } };
-    const options = { dispatch, refreshMqFailure, mqFailureLedger: { readFixFallback: () => false },
+    const options = { dispatch, refreshMqFailure, readMqRouteLiveState: () => ({ headRefOid: entry.headRefOid, state: 'OPEN', isDraft: false,
+      mergeStateStatus: 'CLEAN', baseRefName: 'main', labels: [] }), mqFailureLedger: { readFixFallback: () => false },
       mqFailureIo: { readHead: () => entry.headRefOid }, fetchItemlessDiffPaths: () => ['src/unrelated.mjs'] };
     const result = run({ ...options, readPushHold: () => ({ code: 'hold-label', reason: 'review:human' }) }, [held]);
     expect(refreshMqFailure).not.toHaveBeenCalled();
@@ -3807,7 +3808,8 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
       mqFailureRecovery: { repo: 'web-everything/web-everything', pr: entry.prNumber,
         head: entry.headRefOid, evidence: { complete: true, testFiles: ['tests/failure.test.mjs'], assertions: ['break'] } } };
     const contexts = [];
-    const result = run({ refreshMqFailure, mqFailureLedger: { readFixFallback: () => false },
+    const result = run({ refreshMqFailure, readMqRouteLiveState: () => ({ headRefOid: entry.headRefOid, state: 'OPEN', isDraft: false,
+      mergeStateStatus: 'CLEAN', baseRefName: 'main', labels: [] }), mqFailureLedger: { readFixFallback: () => false },
       mqFailureIo: { readHead: () => entry.headRefOid }, fetchItemlessDiffPaths: () => ['src/unrelated.mjs'],
       readPushHold: context => { contexts.push(context); return readLivePushHold(context, { hermetic: false,
         run: () => JSON.stringify({ state: 'OPEN', labels: held.labels.map(name => ({ name })) }) }); },
