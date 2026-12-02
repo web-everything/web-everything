@@ -384,7 +384,8 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
           if (failure.reason === 'no review capacity left') continue;
           if (nonRunnable(failure)) {
             const code = failure.skipped ? 'planner-skip' : failure.reason;
-            const namedSkip = failure.skipped && row?.action === 'skip' && isRedTeamNotOwedCauseCode(row.reasonCode);
+            const namedSkip = failure.skipped && row?.action === 'skip'
+              && isRedTeamNotOwedCauseCode(row.reasonCode) && row.reasonCode !== 'unknown';
             let evidence = failure.skipped ? failure.reason : (failure.why ?? failure.detail ?? row?.why
               ?? (code === 'review-unfinished' ? 'review of this head has not finished' : undefined));
             if (namedSkip && boundedReason(evidence)) {
@@ -402,7 +403,6 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
               }
               const blockChanged = writeBlock(entry, { code, evidence });
               if (blockChanged) changed(`blocked ${entry.key}: ${entry.blockedReason}`);
-              if (namedSkip) continue; // A diagnosed hold is durable; only changed evidence needs another block note.
             }
           }
           const detail = nonRunnable(failure) ? '' : `: ${boundedReason(failure.reason) ?? 'reason missing'}`;

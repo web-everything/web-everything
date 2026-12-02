@@ -2165,3 +2165,65 @@ describe('RT-NOT-OWED-1 queue no-repeat', () => {
     expect(f.entries()[0]).toMatchObject({ attempts: 0, blockedReason: why });
   }));
 });
+
+describe('RED-TEAM-PENDING-NOT-OWED-DEADLOCK stuck-entry rotation', () => {
+  const why = 'stored review does not owe a red team';
+  function checkAttempts(maxAttempts, fn) {
+    const root = mkdtempSync(join(tmpdir(), 'not-owed-attempts-'));
+    const file = join(root, 'queue.json'), logs = [];
+    const open = () => createRedTeamDispatchQueue({ file, maxAttempts,
+      now: () => 2_000_000, reprobeDir: null, log: line => logs.push(line),
+      env: { WE_SHARED_RUNS_DIR: join(root, 'runs') },
+      readLivePr: ({ pr }) => ({ state: 'OPEN', isDraft: false, headRefOid: head(pr),
+        comments: [], labels: ['red-team:pending'] }),
+      readStatus: () => null, readCarry: () => null, readCarriedCheck: () => false,
+      readCheckFact: () => ({ ok: false, reason: 'fixture has no check' }) });
+    let queue = open();
+    try {
+      queue.sync(repo, candidates([1, 2, 3]));
+      logs.length = 0;
+      fn({
+        skip(reasonCode) {
+          // After the first skip, probe only the blocked head; its neighbours keep waiting.
+          const blocked = queue.entries().find(entry => entry.pr === 1).blocked;
+          expect(queue.admit(repo, blocked ? 0 : 1, { maxProbes: 1 }).map(entry => entry.pr)).toEqual([1]);
+          queue.settle(repo, { rows: [{ prNumber: 1, action: 'skip', why, reasonCode }] });
+        },
+        entries: () => queue.entries(), persisted: () => JSON.parse(readFileSync(file, 'utf8')),
+        restart: () => { queue = open(); }, logs,
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+
+  it.each([2, 4])('diagnosed skips count every attempt and rotate at maxAttempts=%i across restart', maxAttempts => {
+    checkAttempts(maxAttempts, f => {
+      for (let pass = 1; pass <= maxAttempts * 2; pass++) {
+        f.skip('stored-basis-missing');
+        const attempts = pass % maxAttempts;
+        const expected = { attempts, blocked: 'planner-skip',
+          blockedReason: `${why} [cause=stored-basis-missing]` };
+        expect(f.entries().find(entry => entry.pr === 1)).toMatchObject(expected);
+        expect(f.persisted().find(entry => entry.pr === 1)).toMatchObject(expected);
+        expect(numbers(f.entries())).toEqual(pass < maxAttempts ? [1, 2, 3] : [2, 3, 1]);
+        expect(f.logs.filter(line => line === `${prefix}requeue ${repo}#1: ${why}`))
+          .toHaveLength(Math.floor(pass / maxAttempts));
+        if (pass === 1) f.restart();
+      }
+      expect(f.logs.filter(line => line.includes(`blocked ${repo}#1:`))).toHaveLength(1);
+    });
+  });
+
+  it('unknown counts like an undiagnosed skip and never becomes a diagnosed block', () => {
+    checkAttempts(2, f => {
+      f.skip('unknown');
+      expect(f.entries()[0]).toMatchObject({ attempts: 1, blocked: 'planner-skip', blockedReason: why });
+      expect(f.logs).toContain(`${prefix}hold ${repo}#1: attempt 1/2`);
+      f.restart();
+      f.skip('unknown');
+      expect(numbers(f.entries())).toEqual([2, 3, 1]);
+      expect(f.persisted().find(entry => entry.pr === 1)).toMatchObject({ attempts: 0, blockedReason: why });
+      expect(f.logs).toContain(`${prefix}requeue ${repo}#1: ${why}`);
+      expect(f.logs.some(line => line.includes('cause=unknown'))).toBe(false);
+    });
+  });
+});
