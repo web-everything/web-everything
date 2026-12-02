@@ -4528,11 +4528,11 @@ function prePrReviewBypass(head) {
   return found.includes('literal') ? 'literal' : found.includes('dynamic') ? 'dynamic' : null;
 }
 
-/** Read raw creation argv without evaluating shell expansions or consulting gh configuration.
+/** Read raw PR operation argv without evaluating shell expansions or consulting gh configuration.
  * Keep quote provenance: '$GH' is literal text, while "$GH" is an unreadable command.
  * kind 'merge' reuses the same `gh api` argv reading (dequoted, percent-decoded endpoint) to find a
- * PR merge: PUT on pulls/<n>/merge, or a GraphQL merge / auto-merge / enqueue mutation. */
-function rawPrCreation(head, kind = 'create') {
+ * PR merge: `pr merge`, PUT on pulls/<n>/merge, or a GraphQL merge / auto-merge / enqueue mutation. */
+function rawPrOperation(head, kind = 'create') {
   // Mask expansion-bearing words before stripping redirects across word boundaries. This keeps
   // substitutions (and redirects inside them) opaque, while `gh > out pr create` retains its argv.
   // Separate outer redirects first, so their variable targets are discarded just like literal targets.
@@ -4580,15 +4580,18 @@ function rawPrCreation(head, kind = 'create') {
   if (!skipFlags()) {
     // A splitting value alone still does not identify an unknown launcher as gh.
     if (hidden(0) && !words.slice(i).some(word => ['pr', 'api'].includes(word))) return null;
-    return 'dynamic';
+    // Unknown command shapes keep the existing creation fallback; only an identified merge
+    // adds the independent merge escape requirement.
+    return kind === 'create' ? 'dynamic' : null;
   }
   // An unknown launcher AND unknown subcommand alone do not identify a gh operation (`$CMD $ARG`).
   // A visible `gh` still fails closed on its subcommand; an unknown launcher with visible `pr`/`api`
   // continues below. Leave other launchers to their own guards, including dynamic Node invocations.
-  if (hidden(i)) return hidden(0) ? null : 'dynamic';
+  if (hidden(i)) return hidden(0) || kind === 'merge' ? null : 'dynamic';
   if (words[i] === 'pr') {
     i += 1;
-    if (!skipFlags() || hidden(i)) return 'dynamic';
+    if (!skipFlags() || hidden(i)) return kind === 'create' ? 'dynamic' : null;
+    if (kind === 'merge') return words[i] === 'merge' ? 'pr-merge' : null;
     if (['create', 'new'].includes(words[i])) return uncertain ? 'dynamic' : 'literal';
     return null;
   }
@@ -4952,8 +4955,8 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
   }
 
   // Reuse command-position normalization so paths/env wrappers match, but quoted prose does not.
-  const creation = rawPrCreation(s)
-    ?? (/^gh(?:\s|$)/.test(canon) ? rawPrCreation(canon) : null);
+  const creation = rawPrOperation(s)
+    ?? (/^gh(?:\s|$)/.test(canon) ? rawPrOperation(canon) : null);
   if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && creation === 'dynamic')
     return 'The gh command carries a shell expansion or opaque API payload that could hide raw PR creation without the `authored-by-actor` stamp. For ordinary reads, quote expansions inside values (for example, gh api "repos/$REPO/pulls/$PR" or gh -R "$REPO" pr view 1). Write the command, subcommand and API query literally; for PR creation, use the open-pr operation. Operator fallback: prefix `RAW_PR_CREATE_OK=1`.';
   if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && creation === 'literal')
@@ -4973,23 +4976,23 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
   // review by an agent that just shells the merge itself — no malice required. Scoped narrowly: `gh pr view`/
   // `checks`/`comment`/`edit --add-label` and a read-only GET on the `.../merge` path (checking merged
   // status) are untouched; only an actual `gh pr merge` invocation or a MUTATING (`PUT`) REST call to the
-  // merge endpoint fires. `atCommand`/`heads` (built above) already carry this segment through the same
-  // wrapper/env/quote normalization (`canonicalCommand`) the push arm uses, and `decide`'s nested-command
+  // merge endpoint fires. Creation and merge use the same argv reader, including persistent flags and
+  // redirects between command words, plus wrapper/env/quote normalization and `decide`'s nested-command
   // recursion (`withNestedCommands`) re-runs `reason` on a `bash -c "gh pr merge …"` string the same way it
   // does for a disguised push — so this arm gets that coverage for free rather than re-implementing it.
   if (!/\bWE_MERGE_BREAK_GLASS=1\b/.test(s)) {
-    if (atCommand(/^gh\s+pr\s+merge\b/))
+    const merge = rawPrOperation(s, 'merge')
+      ?? (/^gh(?:\s|$)/.test(canon) ? rawPrOperation(canon, 'merge') : null);
+    if (merge === 'pr-merge')
       return 'a raw `gh pr merge` bypasses `scripts/lib/pr-merge-gate.mjs`\'s `assertMayMerge` — the ONE place a PR may merge to `main` (#2290\'s sole-writer invariant) — and, upstream of it, the review-escalation check (`review:pending`/`review:human`) that only runs inside the drain\'s own `classifyPr` call path (merge-ai-prs.mjs). That lets a drain-shaped PR merge straight past review. Apply the `ready-to-merge` label and let the drain land it (`node scripts/pr-land.mjs`, or the `/drain` skill) — that path calls `assertMayMerge` and is unaffected. Emergency-only escape (logged loudly): prefix `WE_MERGE_BREAK_GLASS=1`.';
     // The REST route to the same endpoint: `gh api repos/<owner>/<repo>/pulls/<n>/merge` MUTATED with `-X
     // PUT`/`--method PUT` (also the glued `-XPUT` form) — GitHub's merge endpoint requires PUT; a bare GET on
     // the same path only checks merged status and is left alone. The GraphQL mergePullRequest /
-    // enablePullRequestAutoMerge mutations are the same merge. Read the argv the way gh will (rawPrCreation's parser): dequoted and percent-decoded endpoint,
+    // enablePullRequestAutoMerge mutations are the same merge. The shared parser reads dequoted and percent-decoded endpoints,
     // pflag method spellings (-iX PUT, -XPUT, -X=PUT). An expanded PR number, endpoint or method
     // value may be the merge, so it fails closed like the raw-creation arm.
-    if (atCommand(/^gh\s+api\b/)) {
-      if (rawPrCreation(s, 'merge') ?? (/^gh(?:\s|$)/.test(canon) ? rawPrCreation(canon, 'merge') : null))
-        return 'a `gh api …/pulls/<n>/merge -X PUT` (or a GraphQL merge mutation, or a PUT/unreadable method on an endpoint holding a shell expansion, which may be that path) is the REST equivalent of a raw `gh pr merge` — the same bypass of `scripts/lib/pr-merge-gate.mjs`\'s `assertMayMerge` (#2290\'s sole-writer invariant) and the review-escalation check behind it. Apply the `ready-to-merge` label and let the drain land it (`node scripts/pr-land.mjs`, or the `/drain` skill). Emergency-only escape (logged loudly): prefix `WE_MERGE_BREAK_GLASS=1`.';
-    }
+    if (merge)
+      return 'a `gh api …/pulls/<n>/merge -X PUT` (or a GraphQL merge mutation, or a PUT/unreadable method on an endpoint holding a shell expansion, which may be that path) is the REST equivalent of a raw `gh pr merge` — the same bypass of `scripts/lib/pr-merge-gate.mjs`\'s `assertMayMerge` (#2290\'s sole-writer invariant) and the review-escalation check behind it. Apply the `ready-to-merge` label and let the drain land it (`node scripts/pr-land.mjs`, or the `/drain` skill). Emergency-only escape (logged loudly): prefix `WE_MERGE_BREAK_GLASS=1`.';
   }
 
   // #3627 — the delivery agent's OWN Bash session (spawned by `scripts/operations/deliver-item-wrapper.mjs`'s
