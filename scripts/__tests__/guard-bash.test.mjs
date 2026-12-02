@@ -20,7 +20,7 @@ import {
   isTreeWritingBuildRun, isGeneratorScriptRun, isFileWriteRedirect, primaryTreeWriteReason,
   daemonCloneWriteReason,
   mainSessionDelegateNudge, hasLeadingEnvEscape, canonicalCommand, shellTokens, stripHeredocBodies,
-  splitSegments, runnerInvocation, parseSegments, unparseableReason, heredocScan,
+  splitSegments, runnerInvocation, parseSegments, unparseableReason, heredocScan, envSplitString,
   nestedCommandStrings, fileWriteTargets, collateralStepsNotice, mergeBreakGlassUsed,
   rawHeavyCommandReason, vitestRunFileTargetCount,
 } from '../guard-bash.mjs';
@@ -1415,13 +1415,19 @@ describe('guard-bash — differential write-shape table (#2108 review r5)', () =
 describe('guard-bash — shared tokenizer redirects across wrapper-peeling guards', () => {
   // Pin headWords through canonicalCommand itself: raw-create's shellWords pre-pass can
   // otherwise hide a regression in the shared tokenizer from end-to-end creation tests.
-  const redirects = ['&>x', ' &> x', '&>>x', ' &>> x', ' 2>&1', ' 2>& 1',
-    ' 10>&2', ' 10>& 2', '&>"log file"', ' &>> "$LOG"'];
+  // Operator/target spacing is independent; fd digits must stay separate from the
+  // preceding executable (env2 is a different command, not env with fd 2).
+  const redirects = ['&>', '&>>'].flatMap(operator =>
+    ['', ' '].flatMap(before => ['', ' '].map(after => `${before}${operator}${after}x`)))
+    .concat([' 2>&1', ' 2>& 1', ' 10>&2', ' 10>& 2', '&>"log file"', ' &>> "$LOG"']);
   const wrappers = [['env', ''], ['timeout', ' 10'], ['sudo', ''], ['command', '']];
   const prefixes = wrappers.flatMap(([wrapper, args]) =>
     redirects.map(redirect => `${wrapper}${redirect}${args}`));
   it.each(prefixes)('canonicalCommand peels a redirected wrapper directly: %s', prefix => {
     expect(canonicalCommand(`${prefix} gh pr view 1`)).toBe('gh pr view 1');
+  });
+  it.each(redirects)('envSplitString keeps its command across a redirect: %s', redirect => {
+    expect(envSplitString(`env${redirect} -S "gh pr view" 1`)).toBe('gh pr view 1');
   });
   const land = ['pr', 'land'].join('-');
   const guards = [
@@ -1473,6 +1479,16 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
   ])('recommends quoting before the escape hatch for an ambiguous read: %s', (command, quoted) => {
     expect(decide(command)).toMatch(/quote[\s\S]*RAW_PR_CREATE_OK=1/i);
     expect(decide(quoted)).toBeNull();
+  });
+  it('offers a working quoted read before the escape hatch through hook stdin', () => {
+    const hook = command => JSON.parse(execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
+      input: JSON.stringify({ tool_input: { command } }), encoding: 'utf8', timeout: 10000,
+    }) || '{}');
+    expect(hook('gh api repos/$R/pulls/$N').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+      permissionDecisionReason: expect.stringMatching(/quote[\s\S]*RAW_PR_CREATE_OK=1/i),
+    });
+    expect(hook('gh api "repos/$R/pulls/$N"').hookSpecificOutput?.permissionDecision).not.toBe('deny');
   });
   it.each(['2>/dev/null', '2>>"$LOG"', '0</dev/null', '3<>/dev/null',
     '2>&1', '0<&3', '10>/dev/null', '2>|/dev/null'].flatMap(redirect => [
