@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as clean from '../clean-main-merge.mjs';
+import { validateCleanMergeCarry } from '../review-red-team-on-skip.mjs';
+import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 
 const P = 'a'.repeat(40), H = 'b'.repeat(40), M = 'c'.repeat(40), ID = 'd'.repeat(40);
 const dirs = [];
@@ -11,6 +13,7 @@ afterEach(() => { dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force
 function fixture() {
   const cwd = mkdtempSync(join(tmpdir(), 's2-git-')); dirs.push(cwd);
   const exec = vi.fn((_file, args) => {
+    if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) return `${cwd}\n`;
     if (args[0] === 'rev-list') return `${H} ${P} ${M}\n`;
     if (args[0] === 'merge-base' && args[1] !== '--is-ancestor') return M;
     if (args[0] === 'patch-id') return `${ID} ${H}\n`;
@@ -148,3 +151,58 @@ it('S2 proof real clean two-parent merge carries from first parent on configured
   expect(clean.cleanMergeSource({ ...f, head })).toMatchObject({ ok: true, fromSha: p, mainParent: m });
   expect(clean.cleanMergePatchId({ ...f, sha: p })).toBe(clean.cleanMergePatchId({ ...f, sha: head }));
 });
+
+it('S2 subdirectory patch-ids include outside changes and refuse a partial-patch carry', () => {
+  const { cwd } = fixture(), subdir = join(cwd, 'sub');
+  const env = { PATH: process.env.PATH, HOME: cwd, TMPDIR: cwd, XDG_CONFIG_HOME: cwd,
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+    GIT_AUTHOR_DATE: '2026-12-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-12-01T00:00:00Z' };
+  const git = args => execFileSync('git', args, { cwd, env, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024 });
+  git(['init', '-q', '--template=', '-b', 'main']); git(['config', 'core.hooksPath', '/dev/null']);
+  mkdirSync(subdir); writeFileSync(join(subdir, 'inside'), 'base\n'); writeFileSync(join(cwd, 'outside'), 'base\n');
+  git(['add', '.']); git(['commit', '-qm', 'base']); git(['checkout', '-qb', 'work']);
+  writeFileSync(join(subdir, 'inside'), 'work\n'); writeFileSync(join(cwd, 'outside'), 'shared change\n');
+  git(['commit', '-qam', 'work']); const from = git(['rev-parse', 'HEAD']).trim();
+  git(['checkout', '-q', 'main']); writeFileSync(join(cwd, 'outside'), 'shared change\n');
+  git(['commit', '-qam', 'main already contains the outside change']);
+  git(['checkout', '-q', 'work']); git(['merge', '--no-ff', '-qm', 'clean merge', 'main']);
+  const head = git(['rev-parse', 'HEAD']).trim(), options = { cwd, env, exec: execFileSync, mainRef: 'main' };
+  expect(clean.cleanMergeSource({ ...options, cwd: subdir, head }).ok).toBe(true);
+  const rootFrom = clean.cleanMergePatchId({ ...options, sha: from }), rootHead = clean.cleanMergePatchId({ ...options, sha: head });
+  expect(rootFrom).toMatch(/^[0-9a-f]{40}$/); expect(rootHead).toMatch(/^[0-9a-f]{40}$/); expect(rootFrom).not.toBe(rootHead);
+  const patchIds = [from, head].map(sha => clean.cleanMergePatchId({ ...options, cwd: subdir, sha }));
+  expect.soft(patchIds).toEqual([rootFrom, rootHead]);
+  const pr = 42, trusted = body => ({ body, author: { login: 'web-everything' } });
+  const status = { head: from, status: 'finished', result: { status: 'ran', findings: [], comment: { status: 'posted' } } };
+  const readFixClaim = vi.fn(() => null);
+  const decision = validateCleanMergeCarry({ mode: 'first', repo: 'fixture/repo', pr, head, env,
+    rawPr: { state: 'OPEN', isDraft: false, labels: ['review:accepted'], reviews: [], comments: [
+      trusted(`✅ review — accepted\n<!-- reviewed-sha: ${from} -->`),
+      trusted(renderRedTeamComment({ pr, rev: from, findings: [], provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'accept' })),
+    ] }, setting: { cleanMergeCarry: true },
+    cleanMergeSource: key => clean.cleanMergeSource({ ...options, cwd: subdir, ...key }),
+    cleanMergePatchId: key => clean.cleanMergePatchId({ ...options, cwd: subdir, ...key }), readFixClaim,
+    readWitness: () => ({ ok: true, rawWriter: { parsed: null } }), readSeal: () => null,
+    readStatus: key => key.head === from ? status : null,
+    readEvidence: key => key.head === from ? { ok: true, inFlight: false, queued: false, scheduled: false, completedRecorded: true, status }
+      : { ok: true, inFlight: false, queued: false, scheduled: false, recorded: false, seatRecorded: false, status: null },
+    readCarryPost: () => null, readCarriedCheckState: () => 'absent' });
+  expect(decision).toEqual({ ok: false, why: 'clean-merge patch-ids differ or unreadable' });
+  expect(readFixClaim).not.toHaveBeenCalled();
+});
+
+it.each(['missing', 'empty', 'relative', 'ambiguous', 'timeout'])(
+  'S2 patch-id refuses an unresolved repository root: %s', kind => {
+    const f = fixture(), original = f.exec.getMockImplementation();
+    f.exec.mockImplementation((file, args, options) => {
+      if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) {
+        if (kind === 'missing' || kind === 'timeout') throw Error(kind);
+        return kind === 'empty' ? '' : kind === 'relative' ? 'relative/repo\n' : `${f.cwd}\n${f.cwd}\n`;
+      }
+      return original(file, args, options);
+    });
+    expect(clean.cleanMergePatchId({ ...f, sha: H })).toBeNull();
+    expect(f.exec.mock.calls.map(([, args]) => args)).toEqual([['rev-parse', '--show-toplevel']]);
+  });

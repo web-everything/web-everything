@@ -819,6 +819,7 @@ it('S2 H7 shared Git budget: validation <=18, first tick <=62, retry <=44, m(iv)
   const clean = await import('../../../scripts/lib/clean-main-merge.mjs');
   const { planRedTeamFeed } = await import('../../../scripts/lib/red-team-feed.mjs');
   const exec = vi.fn((_file, args) => args[0] === 'rev-list' ? `${f.H} ${f.P} ${f.M}` :
+    args[0] === 'rev-parse' && args.includes('--show-toplevel') ? `${f.root}\n` :
     args[0] === 'merge-base' && args[1] !== '--is-ancestor' ? f.M : args[0] === 'patch-id' ? `${f.ID} ${f.H}` : '');
   f.o.cleanMergeSource = key => clean.cleanMergeSource({ ...key, exec, cwd: f.root, env: {}, mainRef: 'origin/main' });
   f.o.cleanMergePatchId = key => clean.cleanMergePatchId({ ...key, exec, cwd: f.root, env: {}, mainRef: 'origin/main' });

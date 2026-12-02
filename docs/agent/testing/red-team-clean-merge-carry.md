@@ -51,6 +51,10 @@ including unreadable records, without label/proof/claim requirements. Finished m
 absent marker and a visible carried envelope whose normalized digest matches the record.
 Missing or throwing feed readers disable nomination. Queue provenance is unchanged.
 
+Patch-id reads resolve `git rev-parse --show-toplevel` through the bounded reader and
+run the shared contribution reader from that root, including changes outside a supplied
+subdirectory. An unreadable, missing or ambiguous root refuses the carry.
+
 All proof and patch-id Git reads use a fresh local reader, with no fetch or lazy fetch,
 no replace objects, no ambient Git environment/global/system configuration, no textconv
 or external diff, and visible submodule differences. Each read has a non-raisable 10

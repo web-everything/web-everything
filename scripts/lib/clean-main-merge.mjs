@@ -1,5 +1,6 @@
 /** Local-only, bounded Git evidence for carrying a completed red team across a clean main merge. */
 import { execFileSync } from 'node:child_process';
+import { isAbsolute } from 'node:path';
 import { contributionPatchId } from './rebase-verdict-carry.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -39,16 +40,21 @@ export function cleanMergeSource({ head, exec = execFileSync, cwd, env = process
     git(['cat-file', '-e', `${head}^{commit}`]);
     const [actual, fromSha, mainParent, ...extra] = git(['rev-list', '--parents', '-n', '1', head]).trim().split(/\s+/);
     if (actual !== head || !SHA.test(fromSha ?? '') || !SHA.test(mainParent ?? '') || extra.length) return refuse('clean-merge needs exactly two parents');
-    for (const sha of [fromSha, mainParent, mainRef]) git(['cat-file', '-e', `${sha}^{commit}`]);
+    for (const sha of [fromSha, mainParent]) git(['cat-file', '-e', `${sha}^{commit}`]);
+    // This also verifies mainRef; keep the proof budget for root resolution on both patch-id reads.
     git(['merge-base', '--is-ancestor', mainParent, mainRef]);
     if (git(['show', '--remerge-diff', '--format=', '--no-color', head]) !== '') return refuse('clean-merge remerge-diff is not empty');
     return { ok: true, fromSha, mainParent };
   } catch (error) { return refuse(`clean-merge proof refused: ${String(error.message).split('\n')[0]}`); }
 }
 
-/** Bind the shared contribution reader to the same local checkout/ref and non-raisable resource bounds. */
+/** Resolve the checkout root so the shared reader's relative pathspec covers the whole contribution. */
 export function cleanMergePatchId({ sha, exec = execFileSync, cwd, env = process.env, mainRef = 'origin/main' } = {}) {
   if (!validLocation(cwd, mainRef) || !SHA.test(sha ?? '')) return null;
-  try { return contributionPatchId({ sha, base: mainRef, exec: gitReader({ exec, cwd, env }) }); }
+  try {
+    const root = gitReader({ exec, cwd, env })('git', ['rev-parse', '--show-toplevel']).replace(/\n$/, '');
+    if (!isAbsolute(root) || /[\0\r\n]/.test(root)) return null;
+    return contributionPatchId({ sha, base: mainRef, exec: gitReader({ exec, cwd: root, env }) });
+  }
   catch { return null; } // An unreadable proof never authorizes a carry.
 }
