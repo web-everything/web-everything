@@ -1,3 +1,4 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 /**
  * @file promote-draft-pr-dispatch.test.mjs — draft-first PRs (operator-approved 2026-09-27):
  *   `runReconcilePromoteDraftDispatch`, the mechanical pass that calls `gh pr ready` on every PR
@@ -687,7 +688,7 @@ describe('fresh review-status:draft-withdrawn label guard', () => {
 
 import { runReconcileFixDispatch } from '../../conveyor/reconcile-fix-dispatch.mjs';
 // D2: the real mechanical executor, with hermetic IO and writer stdout.
-import { buildOperatorAnswer, NO_CODE_REARM_RECEIPT } from '../../conveyor/stand-down-answer-core.mjs';
+import { buildOperatorAnswer, NO_CODE_REARM_RECEIPT, readNoCodeRedTeamStatus } from '../../conveyor/stand-down-answer-core.mjs';
 import { buildStandDownComment } from '../../conveyor/stand-down.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 import { readCompletePrComments } from '../../conveyor/pr-comments-complete.mjs';
@@ -714,12 +715,128 @@ Fix defect`);
   function setup(over = {}) {
     const posted = [];
     const postComment = vi.fn(({ comment }) => posted.push(c('receipt', comment))), rearm = vi.fn(() => ({ status: 0, stdout: json(['review:pending']) }));
-    const options = { root: '/repo', checkStaleness: FRESH, provider: { ready: vi.fn() }, reconcile: () => ({ dispatch: [entry], refusals: [] }), readPrLabels: () => ['review:changes'], readThread: () => [...thread(), ...posted], readClaim: () => null, postComment, rearm,
+    const options = { root: lockRoot, now: () => 1000, checkStaleness: FRESH, provider: { ready: vi.fn() }, reconcile: () => ({ dispatch: [entry], refusals: [] }), readRedTeamStatus: () => ({ unreadable: true }), readPrLabels: () => ['review:changes'], readThread: () => [...thread(), ...posted], readClaim: () => null, postComment, rearm,
       acquireRearmLock: args => acquireNoCodeRearmLock({ ...args, root: lockRoot }, {
         stamp: () => ({ runnerStart: 'test-process-birth' }), identity: () => ({ alive: true }),
       }), ...over };
     return { options, postComment, rearm, run: () => runReconcilePromoteDraftDispatch(options) };
   }
+
+  describe('pre-verdict pending executor admission', () => {
+    usePolicyFixture('2026-12-02T17:00:00Z');
+    const labels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
+      'status:answered-waiting-fixer', 'red-team:pending'];
+    const pending = (over = {}) => setup({ acquireRearmLock: () => () => {}, readPrLabels: () => labels, readRedTeamStatus: vi.fn(() => null), ...over });
+    const refused = (s, why) => {
+      expect(s.run().refusals).toContainEqual({ pr: 42, kind: 'rearm-no-code-stale', why });
+      expect(s.postComment).not.toHaveBeenCalled(); expect(s.rearm).not.toHaveBeenCalled();
+    };
+    it('pending-only rearm-no-code posts receipt and spawns rearm', () => {
+      const s = pending();
+      expect(s.run().dispatched).toContainEqual({ pr: 42, kind: 'rearm-no-code' });
+      expect(s.postComment).toHaveBeenCalledTimes(1);
+      expect(s.postComment).toHaveBeenCalledWith({ repoSlug: 'web-everything/web-everything',
+        prNumber: 42, comment: NO_CODE_REARM_RECEIPT('answer', head) });
+      expect(s.rearm).toHaveBeenCalledTimes(1);
+      expect(s.rearm).toHaveBeenCalledWith({ repoSlug: 'web-everything/web-everything',
+        prNumber: 42, expectHead: head, answerId: 'answer' });
+      expect(s.options.readRedTeamStatus).toHaveBeenCalledTimes(2);
+      expect(s.options.readRedTeamStatus).toHaveBeenNthCalledWith(1, { repo: 'web-everything/web-everything', pr: 42, head });
+    });
+    it.each(['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'])(
+      'pending blocks when accepted: %s', label => refused(pending({ readPrLabels: () => [...labels, label] }), 'red-team hold stands'));
+    it.each([
+      [{ status: 'queued' }, 'red-team pass in flight'], [{ status: 'running' }, 'red-team pass in flight'],
+      [{ status: 'finished', result: 'ran' }, 'red-team pass in flight'], [{ unreadable: true }, 'red-team status unreadable'],
+      [undefined, 'red-team status unreadable'],
+    ])('pending blocks on stored status %j', (status, why) => refused(pending({ readRedTeamStatus: () => status }), why));
+    it('throwing status port refuses before receipt', () => {
+      refused(pending({ readRedTeamStatus: () => { throw Error('store failed'); } }), 'red-team status unreadable');
+    });
+    it.each([false, true].flatMap(pending => [false, true].map(accepted => ({ pending, accepted }))))(
+      'red-team:blocked always refuses: %j', ({ pending: hasPending, accepted }) => {
+        const readRedTeamStatus = vi.fn(() => null);
+        refused(pending({ readRedTeamStatus, readPrLabels: () => ['review:changes', 'red-team:blocked',
+          ...(hasPending ? ['red-team:pending'] : []), ...(accepted ? ['review:accepted'] : [])] }), 'red-team hold stands');
+        expect(readRedTeamStatus).not.toHaveBeenCalled();
+      });
+    it.each([
+      ['non-string body', () => [...thread(), c('bad', null)]],
+      ['null comment', () => [...thread(), null]],
+    ])('fail closed before receipt: %s', (_, readThread) => {
+      refused(pending({ readThread }), 'red-team evidence unreadable');
+    });
+    it.each([
+      ['queued status', () => ({ status: 'queued' }), labels, 'red-team pass in flight'],
+      ['unreadable status', () => undefined, labels, 'red-team status unreadable'],
+      ['throwing status', () => { throw Error('read failed'); }, labels, 'red-team status unreadable'],
+      ['accepted label', () => null, [...labels, 'review:accepted'], 'red-team hold stands'],
+      ['blocked label', () => null, [...labels, 'red-team:blocked'], 'red-team hold stands'],
+      ['pending removed with accept', () => null, ['review:changes', 'review:accepted'], 'red-team hold stands'],
+    ])('post-receipt re-check refuses %s', (_, secondStatus, secondLabels, why) => {
+      const readRedTeamStatus = vi.fn().mockReturnValueOnce(null).mockImplementation(secondStatus);
+      const readPrLabels = vi.fn().mockReturnValueOnce(labels).mockReturnValue(secondLabels);
+      const s = pending({ readRedTeamStatus, readPrLabels });
+      expect(s.run().refusals).toContainEqual({ pr: 42, kind: 'rearm-no-code-stale', why: `after receipt: ${why}` });
+      expect(s.postComment).toHaveBeenCalledTimes(1); expect(s.rearm).not.toHaveBeenCalled();
+      expect(readPrLabels).toHaveBeenNthCalledWith(2, { repoSlug: 'web-everything/web-everything', prNumber: 42, expectHead: head });
+    });
+    it('label re-check throw refuses and releases the same exclusion', () => {
+      const readPrLabels = vi.fn().mockReturnValueOnce(labels).mockImplementation(() => { throw Error('labels failed'); });
+      const release = vi.fn();
+      const s = pending({ readPrLabels, acquireRearmLock: () => release });
+      expect(s.run().refusals).toContainEqual({ pr: 42, kind: 'rearm-no-code-stale', why: 'after receipt: labels failed' });
+      expect(s.postComment).toHaveBeenCalledTimes(1); expect(s.rearm).not.toHaveBeenCalled(); expect(release).toHaveBeenCalledTimes(1);
+    });
+    it('post-receipt thread marker blocks before the child inside the same lock', () => {
+      let locked = false;
+      const posted = [];
+      const s = pending({ acquireRearmLock: () => { locked = true; return () => { locked = false; }; },
+        readRedTeamStatus: () => { expect(locked).toBe(true); return null; },
+        readThread: () => [...thread(), ...posted],
+        postComment: vi.fn(({ comment }) => {
+          expect(locked).toBe(true);
+          posted.push(c('receipt', comment), c('result', `<!-- we:red-team-advisory pr=42 rev=${head} -->`));
+        }) });
+      expect(s.run().refusals).toContainEqual({ pr: 42, kind: 'rearm-no-code-stale', why: 'after receipt: red-team hold stands' });
+      expect(s.options.postComment).toHaveBeenCalledTimes(1); expect(s.rearm).not.toHaveBeenCalled(); expect(locked).toBe(false);
+    });
+    it('pending-free entry never reads red-team status or re-reads labels', () => {
+      const readRedTeamStatus = vi.fn(() => { throw Error('unexpected status read'); });
+      const readPrLabels = vi.fn(() => ['review:changes']);
+      const s = setup({ acquireRearmLock: () => () => {}, readRedTeamStatus, readPrLabels });
+      expect(s.run().dispatched).toContainEqual({ pr: 42, kind: 'rearm-no-code' });
+      expect(readRedTeamStatus).not.toHaveBeenCalled(); expect(readPrLabels).toHaveBeenCalledTimes(1);
+    });
+    it.each([false, true])('replays supplied #7672 facts with a populated store (queued after receipt: %s)', queued => {
+      const capturedHead = '566c9206bd687a4b263031baf0c78b85727539c3';
+      const capturedEntry = { ...entry, prNumber: 7672, expectHead: capturedHead };
+      const posted = [];
+      const capturedThread = thread().map(comment => ({ ...comment, body: comment.body.replaceAll(head, capturedHead) }));
+      const env = { WE_SHARED_RUNS_DIR: lockRoot + '/runs' };
+      const listDir = vi.fn(() => Array.from({ length: 5835 }, (_, i) => `other-head-${i}.json`));
+      const read = vi.fn(() => { throw Error('no matching file should be read'); });
+      let reads = 0;
+      const s = pending({ reconcile: () => ({ dispatch: [capturedEntry], refusals: [] }),
+        readThread: () => [...capturedThread, ...posted],
+        postComment: vi.fn(({ comment }) => posted.push(c('receipt', comment))),
+        readRedTeamStatus: identity => ++reads === 2 && queued ? { status: 'queued' }
+          : readNoCodeRedTeamStatus({ ...identity, env, listDir, read }) });
+      const result = s.run();
+      expect(posted).toEqual([c('receipt', NO_CODE_REARM_RECEIPT('answer', capturedHead))]);
+      expect(read).not.toHaveBeenCalled();
+      if (queued) {
+        expect(result.refusals).toContainEqual({ pr: 7672, kind: 'rearm-no-code-stale', why: 'after receipt: red-team pass in flight' });
+        expect(s.rearm).not.toHaveBeenCalled();
+      } else {
+        expect(result.dispatched).toContainEqual({ pr: 7672, kind: 'rearm-no-code' });
+        expect(s.rearm).toHaveBeenCalledTimes(1);
+      expect(s.rearm).toHaveBeenCalledWith({ repoSlug: 'web-everything/web-everything', prNumber: 7672,
+          expectHead: capturedHead, answerId: 'answer' });
+        expect(listDir).toHaveBeenCalledTimes(2);
+      }
+    });
+  });
   it('overlapping executors consume one answer only once', () => {
     const posted = [];
     let overlap, contender;
@@ -934,12 +1051,119 @@ Fix defect`);
     if (mode === 'adoption') expect(result.yieldedForAdoption).toBe(true);
     expect(s.options.rearm).toHaveBeenCalledTimes(1);
   });
-  it('rearm loop defers every entry when planning exhausts the deadline', () => {
-    let time = 0;
-    const s = setup({ now: () => time, deadlineAt: 10, reconcile: () => { time = 11; return { dispatch: [entry], refusals: [] }; } });
-    expect(s.run()).toMatchObject({ handled: 0, deferred: [42] });
-    expect(s.postComment).not.toHaveBeenCalled();
-    expect(s.rearm).not.toHaveBeenCalled();
+  describe('rearm deadline starvation', () => {
+    const policy = usePolicyFixture('2026-12-02T21:00:00Z');
+    beforeEach(() => {
+      rmSync(lockRoot, { recursive: true, force: true });
+      lockRoot = mkdtempSync(join(policy.root, 'executor-'));
+    });
+
+    it('finishes the first rearm entry when planning exhausts the deadline', () => {
+      let time = 0;
+      const s = setup({ now: () => time, deadlineAt: 10,
+        reconcile: () => { time = 11; return { dispatch: [entry], refusals: [] }; },
+      });
+      expect(s.run()).toMatchObject({ handled: 1, deferred: [], nextCursor: null,
+        dispatched: [{ pr: 42, kind: 'rearm-no-code' }], refusals: [] });
+      expect(s.postComment).toHaveBeenCalledTimes(1);
+      expect(s.postComment).toHaveBeenCalledWith({ repoSlug: 'web-everything/web-everything',
+        prNumber: 42, comment: NO_CODE_REARM_RECEIPT('answer', head) });
+      expect(s.rearm).toHaveBeenCalledTimes(1);
+      expect(s.rearm).toHaveBeenCalledWith({ repoSlug: 'web-everything/web-everything',
+        prNumber: 42, expectHead: head, answerId: 'answer' });
+    });
+
+    it.each([
+      ['in PR order without a cursor', undefined, 42, 43],
+      ['rotated to the cursor', 43, 43, 42],
+      ['wrapping beyond the last PR', 44, 42, 43],
+    ])('attempts at most one over-budget rearm %s and carries the deferred cursor', (_, cursor, first, deferred) => {
+      let time = 0;
+      const s = setup({ now: () => time, deadlineAt: 10, cursor,
+        reconcile: () => { time = 11; return { dispatch: [{ ...entry, prNumber: 43 }, entry], refusals: [] }; },
+      });
+      expect(s.run()).toMatchObject({ handled: 1, deferred: [deferred], nextCursor: deferred,
+        dispatched: [{ pr: first, kind: 'rearm-no-code' }], refusals: [] });
+      expect(s.postComment).toHaveBeenCalledTimes(1);
+      expect(s.postComment).toHaveBeenCalledWith(expect.objectContaining({ prNumber: first }));
+      expect(s.rearm).toHaveBeenCalledTimes(1);
+      expect(s.rearm).toHaveBeenCalledWith(expect.objectContaining({ prNumber: first }));
+    });
+
+    it.each([
+      [[41, 42], [100, 101]],
+      [[100, 101], [41, 42]],
+      [[41, 100], [42, 101]],
+    ])('advances both queues across expired passes with promotion failures and lock refusals (%j, %j)', (promotions, rearms) => {
+      let time = 0, cursor;
+      const ready = vi.fn(() => { throw Error('promotion unavailable'); });
+      const acquireRearmLock = vi.fn(() => { throw Error('lock unavailable'); });
+      const s = setup({ now: () => time, provider: { ready }, acquireRearmLock,
+        reconcile: () => { time += 11; return { dispatch: [
+          ...promotions.map(prNumber => ({ kind: 'promote-draft', prNumber, headRefOid: head })),
+          ...rearms.map(prNumber => ({ ...entry, prNumber })),
+        ], refusals: [] }; },
+        readHeadCheckState: ALWAYS_GREEN, readComments: () => [], clearAwaitingCi: NOOP_STATUS,
+        resolveProfile: () => ({ capabilities: { review: true } }),
+        readPrLabels: ({ prNumber }) => promotions.includes(prNumber) ? [] : ['review:changes'],
+      });
+      const cursors = Array.from({ length: 6 }, () => {
+        const result = runReconcilePromoteDraftDispatch({ ...s.options, cursor, deadlineAt: time + 10 });
+        cursor = result.nextCursor;
+        expect(result.handled).toBe(2);
+        return cursor;
+      });
+      expect(new Set(ready.mock.calls.map(([prNumber]) => prNumber))).toEqual(new Set(promotions));
+      expect(new Set(acquireRearmLock.mock.calls.map(([args]) => args.prNumber)), `cursors: ${cursors}`).toEqual(new Set(rearms));
+      expect(s.postComment).not.toHaveBeenCalled();
+      expect(s.rearm).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 11])('adoption after planning defers even the first rearm at time %s', plannedTime => {
+      let time = 0, yieldNow = false;
+      const acquireRearmLock = vi.fn(() => () => {});
+      const s = setup({ now: () => time, deadlineAt: 10, shouldYield: () => yieldNow, acquireRearmLock,
+        reconcile: () => { time = plannedTime; yieldNow = true; return { dispatch: [entry], refusals: [] }; },
+      });
+      expect(s.run()).toMatchObject({ handled: 0, deferred: [42], nextCursor: 42,
+        yieldedForAdoption: true, dispatched: [] });
+      expect(acquireRearmLock).not.toHaveBeenCalled();
+      expect(s.postComment).not.toHaveBeenCalled();
+      expect(s.rearm).not.toHaveBeenCalled();
+    });
+
+    it('refuses a queued red-team status on the first over-budget rearm before any receipt or writer', () => {
+      let time = 0;
+      const readRedTeamStatus = vi.fn(() => ({ status: 'queued' }));
+      const s = setup({ now: () => time, deadlineAt: 10, readRedTeamStatus,
+        readPrLabels: () => ['review:changes', 'red-team:pending'],
+        reconcile: () => { time = 11; return { dispatch: [entry], refusals: [] }; },
+      });
+      expect(s.run()).toMatchObject({ handled: 1, deferred: [], dispatched: [],
+        refusals: [{ pr: 42, kind: 'rearm-no-code-stale', why: 'red-team pass in flight' }] });
+      expect(readRedTeamStatus).toHaveBeenCalledTimes(1);
+      expect(readRedTeamStatus).toHaveBeenCalledWith({ repo: 'web-everything/web-everything', pr: 42, head });
+      expect(s.postComment).not.toHaveBeenCalled();
+      expect(s.rearm).not.toHaveBeenCalled();
+    });
+
+    it('attempts the first rearm independently after a promote entry exhausts the deadline', () => {
+      let time = 0;
+      const ready = vi.fn(() => { time = 11; });
+      const s = setup({ now: () => time, deadlineAt: 10, provider: { ready },
+        reconcile: () => ({ dispatch: [{ kind: 'promote-draft', prNumber: 41, headRefOid: head }, entry], refusals: [] }),
+        readHeadCheckState: ALWAYS_GREEN, readComments: () => [], clearAwaitingCi: NOOP_STATUS,
+        resolveProfile: () => ({ capabilities: { review: true } }),
+        readPrLabels: ({ prNumber }) => prNumber === 41 ? [] : ['review:changes'],
+      });
+      expect(s.run()).toMatchObject({ handled: 2, deferred: [], nextCursor: null,
+        dispatched: [{ pr: 41, kind: 'promote-draft' }, { pr: 42, kind: 'rearm-no-code' }], refusals: [] });
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(ready).toHaveBeenCalledWith(41);
+      expect(s.postComment).toHaveBeenCalledTimes(1);
+      expect(s.rearm).toHaveBeenCalledTimes(1);
+      expect(s.rearm).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 42 }));
+    });
   });
   it.each(['review:pending', 'review:human'])('confirms exactly once from observed %s and pins the head', label => {
     const s = setup({ rearm: vi.fn(() => ({ status: 0, stdout: `diagnostic\n${json([label])}\n` })) });

@@ -8,13 +8,16 @@ import { computeMainRedWindows, isWithinRedWindow, isMainCurrentlyRed } from './
 import { readSettings } from '../lib/settings-files.mjs';
 
 export const FIX_HOLD_LABEL = 'hold:fix';
+export function resolveFixHoldLabel(env = process.env) {
+  return env.WE_FIX_HOLD_LABEL || FIX_HOLD_LABEL;
+}
 export const fixLoopLedgerPath = (env = process.env) => env.WE_FIX_LOOP_LEDGER || join(homedir(), '.claude', 'conveyor', 'fix-loop-ledger.jsonl');
 export const fixDispatchKillFile = (env = process.env) => env.WE_FIX_DISPATCH_KILL_FILE || join(homedir(), '.claude', 'conveyor', 'fix-dispatch.kill');
 export function fixDispatchKilled({ env = process.env, exists = existsSync } = {}) {
   return exists(fixDispatchKillFile(env));
 }
 export function hasFixHoldLabel(labels, env = process.env) {
-  const label = env.WE_FIX_HOLD_LABEL || FIX_HOLD_LABEL;
+  const label = resolveFixHoldLabel(env);
   return (labels ?? []).some(value => (typeof value === 'string' ? value : value?.name) === label);
 }
 const readPlatformPreferences = () => {

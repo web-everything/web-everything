@@ -17,13 +17,16 @@ import { assertMainNotStale, PreStartDispatchRefusalError } from '../main-stalen
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { resetCascadeLogForTest } from '../policy-cascade.mjs';
 import { readDrainRedTeamEvidence, readRedTeamStatus, recordRedTeamStatus, redTeamStatusDir,
-  readCarriedCheckUnpublished, publishCarriedCheckDurably, markCarriedCheckUnpublished } from '../drain-red-team-evidence.mjs';
+  readRecoveryWitness, readCarriedCheckUnpublished, publishCarriedCheckDurably, markCarriedCheckUnpublished } from '../drain-red-team-evidence.mjs';
+import { createReviewJobIo } from '../../operations/review-job.mjs';
+import * as claimPids from '../pid-alive.mjs';
+import * as statusLabels from '../red-team-status-labels.mjs';
 import { publishRedTeamCheckFromLive, evaluateRedTeamCheckFact, clearLivePublicationHold,
   readRedTeamPublicationHoldFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
 import { newRunRecord, writeRun } from '../../operations/run-store.mjs';
 import { RESUME_MAX_ATTEMPTS, refusedReferralsAreRuled, reviewRunEvidence } from '../../conveyor/review-referral-hold.mjs';
 import { buildOperatorRulingComment, mandatoryReferralReviewer, normalizeFinding, referralFindingKey, renderReferralRecord } from '../jury-core.mjs';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -91,6 +94,11 @@ vi.mock('../gh-throttle.mjs', async importOriginal => ({
 vi.mock('../../operations/needs-you-feed.mjs', async importOriginal => ({
   ...await importOriginal(), publishAttention: vi.fn(),
 }));
+const claimHost = vi.hoisted(() => ({ active: false }));
+vi.mock('node:os', async original => {
+  const os = await original();
+  return { ...os, hostname: () => claimHost.active ? 'fixture-host' : os.hostname() };
+});
 // Pin the live merger identity alongside legacy authors; hermetic settings omit
 // the host's configured App roles. Exercise the real marker-authorship gate.
 vi.mock('../github-app-identity.mjs', async importOriginal => {
@@ -200,19 +208,92 @@ describe('stale pre-accept status (planner)', () => {
     f.options.readWitness = vi.fn(() => f.w);
     expect(f.row()).toEqual(dispatched); expect(f.options.readWitness).toHaveBeenCalledTimes(1);
   }));
-  it('cooldown expiry and daemon restart each allow another dispatch while the file still qualifies; no daily cap', () => check(f => {
-    f.options.lastDispatch.set(`${repo}#${pr}@${head}`, now);
-    expect(f.row()).toMatchObject({ action: 'skip', why: 'retry cooldown active' });
-    f.options.now += 30 * 60_000;
-    expect(f.row()).toEqual(dispatched);
-    f.options.now = now; f.options.lastDispatch = new Map();
-    expect(f.row()).toEqual(dispatched);
-  }));
-  it('backward clock rewrite can qualify once more but a clock behind acceptance never qualifies', () => check(f => {
-    f.w.statusAt = now; expect(f.row().action).toBe('skip');
-    f.w.statusAt = acceptedAt - 1; expect(f.row()).toEqual(dispatched);
-    f.options.now = acceptedAt - 1; expect(f.row().action).toBe('skip');
-  }));
+  describe('stale pre-accept exception is one-shot', () => {
+    it('a status carrying loopPayload.trustedAcceptHead is never stale pre-accept: a finished not-owed status with mtime before the accept but a trustedAcceptHead flag does not qualify, so no second dispatch', () => check(f => {
+      f.status.loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+      expect(trustedRecovery.staleNotOwedWitness(f.w, { head, acceptedAt, now })).toBe(false);
+      expect(f.row()).toMatchObject({ action: 'skip', reasonCode: 'red-team-state-present' });
+      expect(trustedRecovery.noRedTeamStateRefusal(f.w, { acceptedAt, now })).toBeTruthy();
+      expect(planRedTeamRecovery(f.w, { trustedAcceptHead: head, acceptedAt, now, env: {}, setting: f.options.setting }).mode).toBe('skip');
+      expect(() => trustedRecovery.assertTrustedAcceptAdmission(f.w, f.w, { acceptedAt, now })).toThrow();
+    }));
+    it.each([false, '', 'malformed', 'b'.repeat(40)])('a present trustedAcceptHead flag %j refuses the stale exception', flag => check(f => {
+      f.status.loopPayload = { trustedAcceptHead: flag };
+      expect(trustedRecovery.staleNotOwedWitness(f.w, { head, acceptedAt, now })).toBe(false);
+      expect(f.row().action).toBe('skip');
+    }));
+    it('a throwing trustedAcceptHead read refuses the stale exception', () => check(f => {
+      f.status.loopPayload = { get trustedAcceptHead() { throw Error('unreadable flag'); } };
+      expect(trustedRecovery.staleNotOwedWitness(f.w, { head, acceptedAt, now })).toBe(false);
+    }));
+    it('cooldown expiry does not dispatch again after a flagged finished not-owed status', () => check(f => {
+      expect(f.row()).toEqual(dispatched);
+      f.status.loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+      f.options.lastDispatch.set(`${repo}#${pr}@${head}`, now);
+      expect(f.row().action).toBe('skip');
+      f.options.now += 30 * 60_000;
+      expect(f.row()).toMatchObject({ action: 'skip', reasonCode: 'red-team-state-present' });
+    }));
+    it('a daemon restart with a fresh lastDispatch does not dispatch again after a flagged finished not-owed status', () => check(f => {
+      expect(f.row()).toEqual(dispatched);
+      f.status.loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+      f.options.lastDispatch = new Map();
+      expect(f.row()).toMatchObject({ action: 'skip', reasonCode: 'red-team-state-present' });
+    }));
+    it('a backward clock step after the first dispatch does not qualify a flagged finished not-owed status', () => check(f => {
+      expect(f.row()).toEqual(dispatched);
+      f.status.loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+      f.w.statusAt = now; expect(f.row().action).toBe('skip');
+      f.w.statusAt = acceptedAt - 1; expect(f.row().action).toBe('skip');
+      f.options.now = acceptedAt - 1; expect(f.row().action).toBe('skip');
+    }));
+    it.each(['ran', 'failed', 'not-owed'])('trusted-accept lifecycle persists trustedAcceptHead through queued and terminal %s writes', result => check(f => {
+      claimHost.active = true;
+      const start = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+      const namespace = vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+      const labels = vi.spyOn(statusLabels, 'syncRedTeamStatusLabels').mockReturnValue({});
+      try {
+        const env = { ...f.options.env, WE_PLATFORM_PREFERENCES_FILE: join(f.root, 'policy.json') };
+        writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+        const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+        mkdirSync(redTeamStatusDir(env), { recursive: true });
+        writeFileSync(path, JSON.stringify(f.status));
+        utimesSync(path, statusAt / 1000, statusAt / 1000);
+        // The review is read through the real witness scanner, from a temporary store.
+        writeRun({ ...newRunRecord({ id: 'review-pr-one-shot', op: 'review-pr', input: { repo, pr } }),
+          ...f.evidence.loopPayload }, env.WE_SHARED_RUNS_DIR);
+        const readStoredWitness = () => readRecoveryWitness({ repo, pr, head, env, now, readScorecards: () => [] });
+        const calls = [];
+        const comments = f.raw.comments.map((comment, index) => ({ ...comment, id: `IC_fixture_${index}` }));
+        const job = createReviewJobIo({ root: f.root, env, now: () => now, readWitness: readStoredWitness,
+          readSeatRecords: () => [], recoveryProbe: { host: 'fixture-host', namespace: 'fixture-namespace', isAlive: () => false },
+          readEvidence: () => ({ ...f.evidence, status: readStoredWitness().rawWriter.parsed }),
+          exec: (file, args) => {
+            expect(file).toBe('gh');
+            expect(existsSync(`${path}.retry-claim`)).toBe(true);
+            calls.push(args);
+            if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: head, labels: f.raw.labels });
+            if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
+            if (args[1]?.includes('/issues/')) return JSON.stringify(comments);
+            if (args[1]?.includes('/pulls/')) return '[]';
+            throw Error(`unexpected fixture IO: ${args.join(' ')}`);
+          } });
+        const loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+        for (const status of ['queued', 'finished']) {
+          job.redTeamStatus({ repo, pr, loopPayload, status,
+            ...(status === 'queued' ? { redTeamMode: 'fresh', acceptedAt } : { result }) });
+          // Simulate the job writing after a backward clock step. The durable flag
+          // must close the exception even when the filesystem timestamp qualifies.
+          utimesSync(path, statusAt / 1000, statusAt / 1000);
+          const witness = readStoredWitness();
+          expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ status, loopPayload: { trustedAcceptHead: head } });
+          expect(witness.rawWriter.parsed.loopPayload.trustedAcceptHead).toBe(head);
+          expect(trustedRecovery.staleNotOwedWitness(witness, { head, acceptedAt, now })).toBe(false);
+        }
+        expect(calls.length).toBeGreaterThan(0);
+      } finally { claimHost.active = false; start.mockRestore(); namespace.mockRestore(); labels.mockRestore(); }
+    }));
+  });
   it('dispatch replacement terminates the exception and a post-accept not-owed blocks another dispatch', () => check(f => {
     expect(f.row()).toEqual(dispatched);
     f.status.status = 'queued'; f.evidence.queued = true; delete f.options.readWitness;

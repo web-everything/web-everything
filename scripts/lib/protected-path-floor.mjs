@@ -326,6 +326,8 @@ export const LOCK_USERS = Object.freeze([
   'scripts/operations/completion-store.mjs', 'scripts/operations/coroner-pr-postmortem.mjs',
   'scripts/operations/daemon-status-io.mjs', 'scripts/operations/deliver-item-wrapper.mjs',
   'scripts/operations/delivery-metrics.mjs', 'scripts/operations/dispatch-lane-io.mjs',
+  // The fix-hold release op holds a per-PR lock dir through file-locks.mjs.
+  'scripts/operations/fix-hold-io.mjs',
   'scripts/operations/free-scope-io.mjs', 'scripts/operations/land-advance-gate.mjs',
   'scripts/operations/needs-you-feed.mjs', 'scripts/operations/operator-controls-io.mjs',
   'scripts/operations/prepare-stamp-land.mjs', 'scripts/operations/probation-build-run.mjs',

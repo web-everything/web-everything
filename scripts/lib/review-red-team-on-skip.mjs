@@ -63,14 +63,15 @@ const pendingAbandonment = w => w.markers.redispatch?.priorWriter === w.rawWrite
 
 const TRUSTED_ACCEPT_STATE_REFUSAL = 'trusted-accept pass needs a head with no red-team state';
 
-/** STALE-NOTOWED-1. A finished, unspent not-owed writer is effectively absent only
+/** STALE-NOTOWED-2. A finished, unspent not-owed writer is effectively absent only
  * when its finite statusAt is strictly before the proven same-head acceptedAt and
  * now >= acceptedAt. Require a raw parsed object, empty seats and explicit empty
  * retry/redispatch markers; posted comments, deferrals, retries and abandonment
  * exclude it. Missing/malformed/throwing evidence refuses. This only admits a
  * dispatch, never settlement or removal. Keep rawWriter intact for CAS and restore
- * statusAt on rollback. S1 has only the process-local dispatch cooldown: a restart,
- * cooldown expiry or backward clock rewrite can admit another qualifying pass.
+ * statusAt on rollback. A non-null loopPayload.trustedAcceptHead excludes a pass's
+ * own status regardless of file time, restart or cooldown: at most one completed,
+ * non-refunded admission per head while its flagged status remains present.
  */
 export function staleNotOwedWitness(w, options = {}) {
   try {
@@ -86,6 +87,7 @@ export function staleNotOwedWitness(w, options = {}) {
     const raw = w.rawWriter.parsed;
     const { priorResult, priorComment } = normalizeRedTeamResult(raw.result);
     return raw.head === head && raw.status === 'finished' && priorResult === 'not-owed'
+      && raw.loopPayload?.trustedAcceptHead == null
       && priorComment !== 'posted' && !raw.result?.deferredByGuard && !raw.result?.deferredByCap
       && (raw.retryCount === undefined || raw.retryCount === 0) && !raw.staleAbandoned;
   } catch { return false; }
