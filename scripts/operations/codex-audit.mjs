@@ -18,7 +18,7 @@ const clean = text => stripVTControlCharacters(text).replace(/[\x00-\x09\x0b-\x1
 const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
 
 // Check whole verdict lines, including controls/Unicode that can disguise a contradiction.
-function hasConflictingVerdict(verdict, findings) {
+export function hasConflictingVerdict(verdict, findings) {
   const opposite = verdict === 'NOT WEAKENED' ? 'WEAKENED' : 'NOT WEAKENED';
   return findings.some(line => typeof line === 'string' && [...line.split(LINE_BREAK), ...clean(line).split(LINE_BREAK)].some(part =>
     clean(part).normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim() === opposite));
@@ -227,6 +227,13 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
       deps.stderr(`Cannot resolve commits. ${USAGE}`);
       return 2;
     }
+    // Check the caller's full range before delta reuse can substitute a smaller one.
+    const empty = await deps.isDiffEmpty(base, head);
+    if (empty !== false) {
+      if (empty !== true) throw new Error('requested diff unreadable');
+      deps.stderr(`empty-diff: ${base}...${head}: nothing to audit; re-prep or rebuild the change before retrying.\n`);
+      return 3;
+    }
     const settings = resolveEfficiencySettings();
     const pending = await debounce(deps, flags, head, settings.minutes);
     if (pending?.superseded) return 4;
@@ -269,6 +276,11 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
     deps.stdout(flags.json ? `${JSON.stringify(result)}\n` : `${[verdict, ...findings].join('\n')}\n`);
     return verdict === 'NOT WEAKENED' ? 0 : 1;
   } catch (error) {
+    if (error?.code === 'ambiguous-merge-base') {
+      // Preserve every validated merge base, rather than truncating terminal rebuild advice.
+      (deps?.stderr ?? stderr ?? (text => process.stderr.write(text)))(`${clean(error.message)}\n`);
+      return 3;
+    }
     const reason = clean(String(error?.message ?? 'unknown failure')).slice(0, 300);
     (deps?.stderr ?? stderr ?? (text => process.stderr.write(text)))(`UNPARSEABLE audit (${reason}): incomplete or failed evidence; retry or request human review of the full diff.\n`);
     return 3;

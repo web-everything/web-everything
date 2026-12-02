@@ -50,7 +50,11 @@ export async function exercise(root) {
       throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     };
     return gate.checkCanonicalAuditForOpen({ repo: '/repo', ref: REF, sha: H, readFile, fetchMain: () => {}, ancestor: () => true,
-      liveFingerprint: () => null, warn: () => {}, env: { HOME: '/soak-home', WE_PLATFORM_PREFERENCES_FILE: '/soak-prefs' }, exec: () => H });
+      liveFingerprint: () => null, warn: () => {}, env: { HOME: '/soak-home', WE_PLATFORM_PREFERENCES_FILE: '/soak-prefs' },
+      exec: (_command, args) => {
+        if (args.includes('diff') && args.includes('--quiet')) throw Object.assign(new Error('fixture has changes'), { status: 1 });
+        return H;
+      } });
   };
   const unapproved = gateWith(null);
   if (unapproved.ok || unapproved.reason !== 'canonical-audit-weakened') violations.push(`unapproved request: expected canonical-audit-weakened, got ${unapproved.ok ? 'ok' : unapproved.reason}`);

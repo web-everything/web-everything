@@ -1,7 +1,7 @@
 /** @file Hermetic standalone audit contract and real-adapter boundary tests. */
 import { createHash } from 'node:crypto';
 import * as realFs from 'node:fs';
-import { spawnSync as realSpawnSync } from 'node:child_process';
+import { execFileSync, spawnSync as realSpawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, URL as NodeURL } from 'node:url';
@@ -32,6 +32,7 @@ function fixture(answer = 'NOT WEAKENED') {
   const records = [], output = [], errors = [];
   const deps = {
     resolveSha: vi.fn(ref => ref === 'origin/main' ? BASE : HEAD),
+    isDiffEmpty: vi.fn(() => false),
     runCodex: vi.fn(async () => answer),
     appendRecord: vi.fn(record => { records.push(record); }),
     now: () => AT,
@@ -39,6 +40,226 @@ function fixture(answer = 'NOT WEAKENED') {
   };
   return { deps, records, output, errors };
 }
+
+describe('empty requested audit diff', () => {
+  let root, cwd;
+  beforeEach(() => {
+    root = realFs.mkdtempSync(join(tmpdir(), 'empty-audit-'));
+    cwd = join(root, 'repo');
+    realFs.mkdirSync(cwd);
+    const prefs = join(root, 'preferences.json');
+    realFs.writeFileSync(prefs, '{}');
+    realFs.writeFileSync(join(root, 'writer.json'), JSON.stringify({ auditRecordPath: join(root, 'records.jsonl') }));
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', prefs);
+    settingsOverride.text = '{"audit":{"delta":{"maxFiles":5}}}';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(AT));
+  });
+  afterEach(() => {
+    settingsOverride.text = null;
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    realFs.rmSync(root, { recursive: true, force: true });
+  });
+  function requested({ empty = false, failure, mergeBase = { status: 0, stdout: BASE } } = {}) {
+    const output = [], errors = [], records = [];
+    const fs = { ...realFs,
+      readFileSync: (path, ...args) => realFs.readFileSync(String(path).endsWith('settings/prototype-load.json')
+        ? join(root, 'writer.json') : path, ...args),
+      appendFileSync: vi.fn((path, text, options) => { records.push(JSON.parse(text)); realFs.appendFileSync(path, text, options); }),
+    };
+    const spawnSync = vi.fn((command, args, options) => {
+      expect(options.cwd).toBe(cwd);
+      if (command === 'git') {
+        if (args[0] === 'merge-base') {
+          expect(args).toEqual(['merge-base', '--all', '--end-of-options', BASE, HEAD]);
+          expect(options).toMatchObject({ timeout: 30_000, maxBuffer: expect.any(Number) });
+          return mergeBase;
+        }
+        if (args[0] === 'rev-parse' && args.includes('--verify')) return { status: 0, stdout: args.at(-1).startsWith('origin/main') ? BASE : HEAD };
+        if (args[0] === 'diff') {
+          expect(options).toMatchObject({ timeout: 30_000, maxBuffer: expect.any(Number) });
+          if (failure) return failure;
+          if (args.includes('--quiet')) return { status: empty ? 0 : 1, stdout: '' };
+          return { status: 0, stdout: empty ? '' : 'diff --git a/sample.txt b/sample.txt\n@@ -1 +1 @@\n-before\n+after\n' };
+        }
+        if (args[0] === 'rev-parse' && args.includes('--git-path')) return { status: 0, stdout: '.git/index\n' };
+        throw new Error(`unexpected git call: ${args.join(' ')}`);
+      }
+      expect(command).toBe(process.execPath);
+      return { status: 0, stdout: JSON.stringify({ exitCode: 0, timedOut: false, lastMessage: 'NOT WEAKENED' }) };
+    });
+    const deps = createAuditDeps({ cwd, home: root, scratchRoot: root, fs, spawnSync, launcherPath: join(root, 'launcher.mjs') });
+    Object.assign(deps, { now: () => AT, nowMs: () => Date.parse(AT), fingerprint: vi.fn(() => null),
+      stdout: text => output.push(text), stderr: text => errors.push(text),
+      readRecords: vi.fn(() => [{ base: BASE, head: 'c'.repeat(40), at: AT, questionHash: QUESTION_HASH,
+        verdict: 'NOT WEAKENED', findings: [] }]), isAncestor: vi.fn(() => true), diffFiles: vi.fn(() => ['sample.txt']),
+      branchTip: vi.fn(() => HEAD), findBranch: vi.fn(() => 'lane/fixture-empty'), sleep: vi.fn(),
+    });
+    return { deps, spawnSync, fs, output, errors, records };
+  }
+  it('refuses an empty caller full range before delta reuse, model launch, or record persistence', async () => {
+    // requested() enables delta reuse and supplies a passing ancestor with a small delta.
+    // Keep the real diff adapter: the empty result must come from the caller's full range.
+    const f = requested({ empty: true });
+    const isDiffEmpty = vi.spyOn(f.deps, 'isDiffEmpty');
+    const runCodex = vi.spyOn(f.deps, 'runCodex');
+    const appendRecord = vi.spyOn(f.deps, 'appendRecord');
+
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(isDiffEmpty).toHaveBeenCalledOnce();
+    expect(isDiffEmpty).toHaveBeenCalledWith(BASE, HEAD);
+    expect(f.spawnSync).toHaveBeenCalledWith('git', ['diff', '--quiet', '--no-ext-diff', '--no-textconv',
+      '--ignore-submodules=none', `${BASE}...${HEAD}`, '--'], expect.objectContaining({ cwd, timeout: 30_000 }));
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.deps.isAncestor).not.toHaveBeenCalled();
+    expect(f.deps.diffFiles).not.toHaveBeenCalled();
+    expect(runCodex).not.toHaveBeenCalled();
+    expect(appendRecord).not.toHaveBeenCalled();
+    expect(f.records).toEqual([]);
+    expect(f.errors.join('')).toContain('empty-diff');
+  });
+  it.each([false, true])('refuses empty-diff before the model or delta reuse and appends no record (json=%s)', async json => {
+    const f = requested({ empty: true });
+    expect(await main([...ARGS, '--now', ...(json ? ['--json'] : [])], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('empty-diff');
+    expect(f.errors.join('')).toContain('nothing to audit');
+    expect(f.errors.join('')).toContain(HEAD);
+    expect(f.output).toEqual([]);
+    expect(f.records).toEqual([]);
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+    expect(realFs.existsSync(join(root, 'records.jsonl'))).toBe(false);
+    expect(f.spawnSync.mock.calls.every(([command]) => command === 'git')).toBe(true);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.deps.fingerprint).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['missing object', { status: 128, stdout: '' }],
+    ['timeout', { status: 1, error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) }],
+    ['oversized output', { status: 1, error: Object.assign(new Error('oversized'), { code: 'ENOBUFS' }) }],
+    ['killed', { status: 1, signal: 'SIGTERM', stdout: '' }],
+    ['ambiguous status', { status: null, stdout: '' }],
+  ])('refuses unreadable requested diff (%s) without model or record fallback', async (_name, failure) => {
+    const f = requested({ failure });
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.output).toEqual([]);
+    expect(f.errors.join('')).toContain('retry or request human review');
+    expect(f.spawnSync.mock.calls.every(([command]) => command === 'git')).toBe(true);
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+  });
+  it('checks the exact requested non-empty range before auditing and preserves normal persistence', async () => {
+    const f = requested();
+    // No prior basis: this exercises the normal full audit rather than a delta.
+    f.deps.readRecords.mockReturnValue([]);
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(0);
+    expect(f.spawnSync).toHaveBeenCalledWith('git', ['diff', '--quiet', '--no-ext-diff', '--no-textconv',
+      '--ignore-submodules=none', `${BASE}...${HEAD}`, '--'], expect.objectContaining({ cwd, timeout: 30_000 }));
+    expect(f.spawnSync.mock.calls.filter(([command]) => command !== 'git')).toHaveLength(1);
+    expect(f.records).toHaveLength(1);
+    expect(f.records[0]).toMatchObject({ base: BASE, head: HEAD, verdict: 'NOT WEAKENED' });
+    expect(f.output.join('')).toBe('NOT WEAKENED\n');
+  });
+  it.each([undefined, null, 'yes'])('refuses a non-boolean diff result %j before delta reuse, the model, or persistence', async empty => {
+    const f = requested();
+    f.deps.isDiffEmpty = vi.fn(() => empty);
+    const runCodex = vi.spyOn(f.deps, 'runCodex');
+    const appendRecord = vi.spyOn(f.deps, 'appendRecord');
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('requested diff unreadable');
+    expect(f.output).toEqual([]);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.deps.isAncestor).not.toHaveBeenCalled();
+    expect(f.deps.diffFiles).not.toHaveBeenCalled();
+    expect(runCodex).not.toHaveBeenCalled();
+    expect(appendRecord).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+    expect(f.records).toEqual([]);
+  });
+  it('refuses a missing diff dependency instead of assuming a changed range', async () => {
+    const f = requested();
+    delete f.deps.isDiffEmpty;
+    const runCodex = vi.spyOn(f.deps, 'runCodex');
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('isDiffEmpty');
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(runCodex).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+  it('refuses a real criss-cross requested range by name and lists its head and every merge base', async () => {
+    const env = { PATH: process.env.PATH, HOME: root, XDG_CONFIG_HOME: root, TMPDIR: root,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no-global-config'),
+      GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+      GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
+      GIT_AUTHOR_DATE: AT, GIT_COMMITTER_DATE: AT };
+    const git = (args, input = '') => execFileSync('git', args, { cwd, env, input, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024 }).trim();
+    git(['init', '-q', '--initial-branch=main']);
+    const tree = git(['mktree']);
+    const commit = (message, parents = [], t = tree) => git(['commit-tree', t, ...parents.flatMap(p => ['-p', p])], message);
+    const start = commit('start'), left = commit('left', [start]), right = commit('right', [start]);
+    const mainHead = commit('main merge', [left, right]);
+    const blob = git(['hash-object', '-w', '--stdin'], 'changed\n');
+    const changedTree = git(['mktree'], `100644 blob ${blob}\tsample.txt\n`);
+    const head = commit('branch merge', [right, left], changedTree);
+    git(['update-ref', 'refs/remotes/origin/main', mainHead]);
+    expect(git(['merge-base', '--all', 'origin/main', head]).split('\n').sort()).toEqual([left, right].sort());
+    const f = requested();
+    const deps = createAuditDeps({ cwd, home: root, scratchRoot: root, fs: f.fs,
+      spawnSync: (command, args, options) => {
+        expect(command).toBe('git');
+        expect(options).toMatchObject({ cwd, timeout: 30_000, maxBuffer: expect.any(Number) });
+        return realSpawnSync(command, args, { ...options, env });
+      } });
+    f.deps.isDiffEmpty = deps.isDiffEmpty;
+    f.deps.resolveSha = deps.resolveSha;
+    const runCodex = vi.spyOn(f.deps, 'runCodex');
+    expect(await main(['--base=origin/main', `--head=${head}`, '--now'], f.deps)).toBe(3);
+    const message = f.errors.join('');
+    expect(message).toContain('ambiguous-merge-base');
+    for (const sha of [head, left, right]) expect(message).toContain(sha);
+    expect(message).toContain('rebase or rebuild it on origin/main, do not re-audit');
+    expect(message).not.toMatch(/run .*codex-audit/);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(runCodex).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+  it('preserves every merge base and rebuild advice beyond the generic error truncation limit', async () => {
+    const forks = ['c', 'd', 'e', 'f', '1', '2'].map(c => c.repeat(40));
+    const f = requested({ mergeBase: { status: 0, stdout: forks.join('\n') } });
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    const message = f.errors.join('');
+    expect(message).toContain('ambiguous-merge-base');
+    for (const sha of [HEAD, ...forks]) expect(message).toContain(sha);
+    expect(message).toContain('rebase or rebuild it on origin/main, do not re-audit');
+    expect(f.spawnSync.mock.calls.some(([, args]) => args[0] === 'diff')).toBe(false);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+  it.each([
+    { status: 0, stdout: '' },
+    { status: 0, stdout: `${BASE}\nnot-a-sha` },
+    { status: 128, stdout: BASE },
+    { status: 1, error: Object.assign(new Error('oversized'), { code: 'ENOBUFS' }) },
+    { status: 1, error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) },
+  ])('refuses unreadable merge-base evidence before diff or audit: %j', async mergeBase => {
+    const f = requested({ mergeBase });
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('retry or request human review');
+    expect(f.errors.join('')).not.toContain('ambiguous-merge-base');
+    expect(f.spawnSync.mock.calls.some(([, args]) => args[0] === 'diff')).toBe(false);
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+  it('keeps unrelated quiet-diff stderr unreadable', async () => {
+    const f = requested({ failure: { status: 1, stdout: '', stderr: 'warning: unrelated probe problem' } });
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(3);
+    expect(f.errors.join('')).toContain('requested diff unreadable');
+    expect(f.errors.join('')).not.toContain('ambiguous-merge-base');
+    expect(f.deps.readRecords).not.toHaveBeenCalled();
+    expect(f.fs.appendFileSync).not.toHaveBeenCalled();
+  });
+});
 
 describe('canonical audit', () => {
   it('pins the question text and its sha256 hash', () => {
@@ -279,6 +500,7 @@ function adapter(report = { exitCode: 0, timedOut: false, lastMessage: 'NOT WEAK
     copyFileSync: vi.fn(), writeFileSync: vi.fn(), rmSync: vi.fn(), mkdirSync: vi.fn(), appendFileSync: vi.fn() };
   const spawnSync = vi.fn(command => ({ status: 0, stdout: command === 'git' ? '.git/index\n' : JSON.stringify(report) }));
   const deps = createAuditDeps({ cwd: '/repo', home: '/home/test', scratchRoot: '/scratch', fs, spawnSync, ...options });
+  deps.isDiffEmpty = vi.fn(() => false);
   return { deps, fs, spawnSync };
 }
 

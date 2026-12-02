@@ -87,6 +87,7 @@ function defaultProducer({ direct = false, dry = false, check = false, failMain 
       }
       if (a[0] === 'fetch') throw new Error("couldn't find remote ref");
       if (a[0] === 'merge-base') return a.includes('--is-ancestor') ? '' : ${JSON.stringify(base)};
+      if (a[0] === 'diff' && a.includes('--quiet')) throw Object.assign(new Error('fixture has changes'), { status: 1 });
       if (a[0] === 'diff') return a.includes('--name-only') ? 'docs/guide.md\\n'
         : a.includes('--name-status') ? 'M\\tdocs/guide.md\\n'
         : 'diff --git a/docs/guide.md b/docs/guide.md\\n+documentation only\\n';
@@ -202,7 +203,11 @@ describe('open-pr canonical gate', () => {
   it.each([false, true])('allows a real green record and pins the published sha, dry run=%s', dry => {
     const record = { head: sha, base, questionHash: QUESTION_HASH, at: '2026-11-17T00:00:00Z', verdict: 'NOT WEAKENED', findings: [] };
     const { run, spawn } = runner(request => checkCanonicalAuditForOpen({ ...request,
-      env: { WE_PLATFORM_PREFERENCES_FILE: '/prefs' }, exec: () => sha, fetchMain: () => {}, ancestor: () => true, liveFingerprint: () => null,
+      env: { WE_PLATFORM_PREFERENCES_FILE: '/prefs' },
+      exec: (_command, args) => {
+        if (args.includes('diff') && args.includes('--quiet')) throw Object.assign(new Error('fixture has changes'), { status: 1 });
+        return sha;
+      }, fetchMain: () => {}, ancestor: () => true, liveFingerprint: () => null,
       readFile: path => path === '/prefs' ? '{}' : path.endsWith('prototype-load.json') ? '{"auditRecordPath":"audit.jsonl"}' : JSON.stringify(record),
     }));
     expect(run({ argv: ['--ref=lane/audit', ...(dry ? ['--dry-run'] : [])] }).outcome).toBe('opened');

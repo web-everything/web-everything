@@ -1,4 +1,5 @@
 // Forge disk budget: default budget, strict parser and loader (R951c, designs/forge-space-budget.md section 2).
+// PUBLIC-CONTENT.md#runtime-host-defaults-r972: CI roots come only from host configuration; absent roots are unmeasured.
 // Node builtins only: this file is installed on the Forge host and streamed over ssh for dry-runs.
 // Also the scheduler core (cleaners, refusal counters, atomic state.json). Not wired into forge-cache-prune.mjs or forge-setup.sh yet (S1b).
 import {closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statfsSync, unlinkSync, writeSync} from 'node:fs';
@@ -20,7 +21,7 @@ export const DEFAULT_BUDGET = Object.freeze({
     bases: {pct: 2},
     receipts: {pct: 0.5, maxFiles: 5000, telemetryAgeHours: 48, consumedAgeHours: 24},
     tmp: {pct: 2.5, maxAgeHours: 48},
-    ci: {pct: 12, paths: ['/home/runner-we', '/home/runner-pl']},
+    ci: {pct: 12, paths: []},
     system: {pct: 4},
   },
 });

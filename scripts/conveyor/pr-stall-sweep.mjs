@@ -12,6 +12,10 @@
  */
 import fs, { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeSync, closeSync, unlinkSync } from 'node:fs';
 import { types } from 'node:util';
+import { execFileSync } from 'node:child_process';
+import { readStatusSnapshot as defaultReadStatusSnapshot, deadRunOwed, planDeadRedTeamRun, settleDeadRedTeamRun } from '../lib/red-team-dead-run-settle.mjs';
+import { readNamedCandidates, assertReviewRunEvidence } from '../lib/review-run-index.mjs';
+import { NAME_RE, readRun, sharedRunsDir } from '../operations/run-store.mjs';
 import { own, asText, optText, isoDate, denseArray, plainCopy, label, errText } from '../lib/strict-read.mjs';
 import { runGhSync } from '../lib/gh-throttle.mjs';
 import { homedir, hostname } from 'node:os';
@@ -269,12 +273,16 @@ export function planStallActions(items, { history = [], now, limits }) {
   let hour = spending(history).filter((h) => Date.parse(h.ts) >= now - 3_600_000).length;
   const perHead = new Map();
   const livePerHead = new Map();
+  const effectPerHead = new Map();
   const perAction = new Map();
   const bucket = it => `${it.prHead}|${it.action}`;
   for (const h of done) perAction.set(bucket(h), (perAction.get(bucket(h)) ?? 0) + 1);
   // Shadow restarts retain R452's separate allowance. Live restarts also obey the shared
   // ceiling, including historical shadow restarts and intent/did spend since the latest reset.
   for (const h of done) livePerHead.set(h.prHead, (livePerHead.get(h.prHead) ?? 0) + 1);
+  // Settlement spends the shared durable-action allowance. Shadow observations must
+  // not strand a head when its action is subsequently enabled.
+  for (const h of done) if (h.phase !== 'would-do') effectPerHead.set(h.prHead, (effectPerHead.get(h.prHead) ?? 0) + 1);
   for (const h of done) if (h.action !== 'restart-red-team') perHead.set(h.prHead, (perHead.get(h.prHead) ?? 0) + 1);
   const seen = new Set(done.map((h) => `${h.key}|${h.action}`));
   const once = new Set(done.map((h) => h.onceKey).filter(Boolean));
@@ -287,8 +295,9 @@ export function planStallActions(items, { history = [], now, limits }) {
     const restartFull = restart
       && (!CLASSIFY_VALID.maxRedTeamRestartsPerHead(restartCap) || (perAction.get(bucket(it)) ?? 0) >= restartCap);
     const liveRestart = restart && limits.actionModes?.['restart-red-team'] === 'on';
+    const settle = it.action === 'settle-dead-red-team-run';
     const headFull = (!restart || liveRestart)
-      && ((liveRestart ? livePerHead : perHead).get(it.prHead) ?? 0) >= limits.maxActionsPerPrHead;
+      && ((settle ? effectPerHead : liveRestart ? livePerHead : perHead).get(it.prHead) ?? 0) >= limits.maxActionsPerPrHead;
     const why = act.length >= limits.maxActionsPerSweep ? 'per-sweep cap' : hour >= limits.maxActionsPerHour ? 'per-hour cap'
       : restartFull ? 'red-team restart per-head cap; operator must inspect the pending head'
         : headFull ? 'per-PR-head cap' : null;
@@ -296,6 +305,7 @@ export function planStallActions(items, { history = [], now, limits }) {
     act.push(it); seen.add(`${it.key}|${it.action}`); if (it.onceKey) once.add(it.onceKey);
     perAction.set(bucket(it), (perAction.get(bucket(it)) ?? 0) + 1); hour += 1;
     livePerHead.set(it.prHead, (livePerHead.get(it.prHead) ?? 0) + 1);
+    if (liveRestart || settle) effectPerHead.set(it.prHead, (effectPerHead.get(it.prHead) ?? 0) + 1);
     if (!restart) perHead.set(it.prHead, (perHead.get(it.prHead) ?? 0) + 1);
   }
   return { act, held };
@@ -356,8 +366,45 @@ const ghFiles = (gh) => (repo, n) => {
  * One pass. Only the restart opt-in can mutate, via the shared manual-pass dispatcher.
  * `gh` remains a read-only seam; `dispatchRestart` is the sole execution seam.
  */
+// Same bounded discovery/validated reader used by the never-reviewed proof. No index hint can prove absence.
+function readDeadRunReviewRecords({ repo, pr, env }) {
+  const runsDir = env.OPERATION_RUNS_DIR?.trim() || sharedRunsDir(env);
+  const candidates = readNamedCandidates(runsDir, repo, pr);
+  if (!candidates || candidates.ids.length > 400) throw Error('direct review scan capped or unreadable; operator must inspect');
+  const versions = new Map();
+  const identity = id => {
+    const stat = statSync(join(runsDir, `${id}.json`));
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw Error('review record oversized; operator must inspect');
+    return JSON.stringify([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
+  };
+  const runs = candidates.ids.map(id => {
+    const before = identity(id);
+    const run = readRun(id, runsDir); assertReviewRunEvidence(run);
+    const named = NAME_RE.exec(id);
+    if (run.id !== id || named && (run.op !== 'review-pr' || Number(run.input?.pr) !== Number(named[1]))) throw Error('review run filename and identity disagree; operator must inspect');
+    if (identity(id) !== before) throw Error('review record changed during scan; operator must inspect');
+    versions.set(id, before);
+    return run;
+  });
+  const after = readNamedCandidates(runsDir, repo, pr);
+  if (!after || after.snapshot !== candidates.snapshot || candidates.ids.some(id => identity(id) !== versions.get(id))) {
+    throw Error('review scan changed; operator must inspect');
+  }
+  return runs;
+}
+
 export async function runStallSweep({ now = Date.now(), env = process.env, state = {}, settings, gh = (_f, a, o) => runGhSync(a, o),
   read, readFiles,
+  readStatusSnapshot = defaultReadStatusSnapshot, readWitness = readRecoveryWitness,
+  readReviewRuns = readDeadRunReviewRecords,
+  readLiveJobs = () => execFileSync('ps', ['-axo', 'pid,etime,command'], { encoding: 'utf8', timeout: 5000, maxBuffer: 4 * 1024 * 1024 }),
+  readPrFacts = ({ repo, pr }) => {
+    const facts = JSON.parse(gh('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,labels'],
+      { encoding: 'utf8', timeout: 120_000, maxBuffer: 1024 * 1024 }));
+    return { head: facts.headRefOid, labels: facts.labels?.map(l => typeof l === 'string' ? l : l?.name) };
+  },
+  settleDeadRun = settleDeadRedTeamRun,
+  confirmedBreaks = readConfirmedBreaks, judgeSettings = resolveRoundJudgeMode,
   readPrHead = ({ repo, pr }) => JSON.parse(gh('gh', ['pr', 'view', String(pr), '-R', repo, '--json', 'headRefOid'],
     { encoding: 'utf8', timeout: 120_000, maxBuffer: 1024 * 1024 })).headRefOid,
   readRedTeamStatus = defaultReadRedTeamStatus,
@@ -400,13 +447,21 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
   const report = assessPrSweep(raw);
   const prs = new Map(raw.prs.map((p) => [`${p.repo}#${p.number}`, p]));
   const files = readFiles ?? ghFiles(gh);
-  const breaks = readConfirmedBreaks({ env }); // {value, source}: the red-team break-class mapping the judge uses
-  const judgeCfg = resolveRoundJudgeMode({ env, log: () => {} }); // `rounds.judge.maxGrants`, the judge's own ceiling
-  const pending = [];
-  async function pendingEvidence(row, head) {
+  const breaks = confirmedBreaks({ env }); // {value, source}: the red-team break-class mapping the judge uses
+  const judgeCfg = judgeSettings({ env, log: () => {} }); // `rounds.judge.maxGrants`, the judge's own ceiling
+  const pending = [], deadRuns = [];
+  let assessPs;
+  async function deadRunProof(key, snapshot, labels) {
+    try {
+      const witness = await readWitness({ ...key, now });
+      const runs = witness?.ok === false && witness.reason === 'review-unfinished' ? await readReviewRuns(key) : undefined;
+      return deadRunOwed({ snapshot, witness, head: key.head, labels, runs });
+    } catch (error) { return { owed: null, why: `review proof unreadable: ${msg(error)}; operator must inspect` }; }
+  }
+  async function pendingEvidence(row, head, preRead) {
     let status; let ownerAlive = null;
     try {
-      status = await readRedTeamStatus({ repo: row.repo, pr: row.number, head, env });
+      status = preRead ? preRead.parsed : await readRedTeamStatus({ repo: row.repo, pr: row.number, head, env });
       if (status !== null) {
         const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
         if (!object(status) || status.unreadable
@@ -438,7 +493,7 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
             ownerAlive = !start || !status.pidStart || start === status.pidStart;
           }
         } else if (Number.isSafeInteger(status.pid) && status.pid > 0) {
-          const statusAt = await readStatusAt({ repo: row.repo, pr: row.number, head, env });
+          const statusAt = preRead ? preRead.statusAt : await readStatusAt({ repo: row.repo, pr: row.number, head, env });
           // Only a probe that answers exactly false counts as dead (null = unknown holds), and the record must
           // have been silent past the sweep's own stale-run window, not only the 30 minute foreign-host floor.
           const sameTable = status.pidNamespace == null || status.pidNamespace === local.namespace;
@@ -485,8 +540,32 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
       continue;
     }
     const c = classifyStall(context);
-    // An unreadable row or unreadable evidence anywhere makes the whole pass incomplete (it still reaches the operator).
+    // Settlement must pass the same evidence checks and state-lane policy as every other action.
     if (c?.reason?.startsWith('fail-closed: classifier error') || c?.action === 'unreadable-evidence' || verdict?.evidence?.failClosed) readFailed = true;
+    const labels = pr.labels.map(l => typeof l === 'string' ? l : l.name);
+    if (c && c.lane !== 'operator' && !verdict?.evidence?.failClosed && labels.includes('red-team:pending')) {
+      const key = { repo: row.repo, pr: row.number, head, env };
+      let snapshot;
+      try { snapshot = await readStatusSnapshot(key); } catch (error) { snapshot = { unreadable: msg(error) }; }
+        // A leftover pending label may have no status at the current head. Keep normal classification.
+        if (snapshot === null) {
+          items.push({ ...c, ...metadata });
+          continue;
+        }
+      if (snapshot?.unreadable || !snapshot?.parsed || !/^[0-9a-f]{64}$/.test(snapshot.sha256 ?? '')) {
+        readFailed = true;
+        base.errors.push(`red-team ${row.repo}#${row.number}: status snapshot unreadable (${msg(snapshot?.unreadable ?? 'missing snapshot or digest')}); operator must inspect`);
+      }
+      const entry = snapshot?.parsed ? await pendingEvidence(row, head, snapshot) : { ownerAlive: null };
+      if (assessPs === undefined) {
+        try { assessPs = { text: await readLiveJobs() }; } catch (error) { assessPs = { unreadable: msg(error) }; }
+      }
+      const owed = await deadRunProof(key, snapshot, labels);
+      const decision = planDeadRedTeamRun({ snapshot, ownerAlive: entry.ownerAlive, liveJobs: raw.liveJobs,
+        psText: assessPs.text, labels, owed, nowMs: now });
+      deadRuns.push({ context, metadata, snapshot, decision });
+      if (decision.kind !== 'none' && decision.kind !== 'wait') continue;
+    }
     if (c) items.push({ ...c, ...metadata });
   }
 
@@ -517,6 +596,24 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
       restarts: restarts.length, minutesSinceLastRestart: latest === null ? null : (now - latest) / 60_000 } });
     if (c?.reason?.startsWith('fail-closed: classifier error')) readFailed = true;
     if (c) items.push({ ...c, ...metadata });
+  }
+  if (historyOk) for (const dead of deadRuns) {
+    const { metadata, snapshot, decision } = dead;
+    const liveKey = `${metadata.prHead}:dead-red-team-run:${snapshot?.sha256?.slice(0, 16) ?? 'unreadable'}`;
+    const attempts = history.filter(h => h.key === liveKey && h.action === 'settle-dead-red-team-run');
+    const interrupted = attempts.some(h => h.phase === 'error')
+      || attempts.some(h => h.phase === 'intent') && !attempts.some(h => h.phase === 'did');
+    const action = interrupted && ['queued', 'running'].includes(snapshot?.parsed?.status) ? 'red-team-dead-run-interrupted'
+      : decision.kind === 'settle' && cfg.systemActions?.['restart-red-team'] === false ? 'red-team-dead-run-settle-off'
+        : decision.kind;
+    if (action === 'settle') {
+      const shadow = cfg.actionModes?.['restart-red-team'] !== 'on';
+      items.push({ ...metadata, lane: 'system', action: 'settle-dead-red-team-run',
+        key: liveKey + (shadow ? ':shadow' : ''), sha256: snapshot.sha256, reason: decision.reason });
+    } else if (action.startsWith('red-team-dead-run-')) {
+      items.push({ ...metadata, lane: 'operator', action, key: `${liveKey}:${action}`,
+        reason: `${decision.reason}; ${action}; operator must inspect ${liveKey}` });
+    }
   }
   if (!historyOk) {
     for (const pr of raw.prs) {
@@ -553,13 +650,16 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
   const logged = new Set(history.map((h) => `${h.phase}|${h.key}|${h.action}|${h.held ?? ''}`));
   const fresh = (r) => !logged.has(`${r.phase}|${r.key}|${r.action}|${r.held ?? ''}`);
   const live = i => i.action === 'restart-red-team' && cfg.actionModes?.['restart-red-team'] === 'on';
+  const settleLive = item => item.action === 'settle-dead-red-team-run' && cfg.actionModes?.['restart-red-team'] === 'on';
   const note = cfg.mode === 'on' ? { modeNote: 'global on is not implemented; only the restart action opt-in executes' } : {};
   const records = [
     { ts, phase: 'pass', mode: cfg.mode, stalled: items.length, incomplete, historyOk, readFailed, settings: { value: cfg, sources: s.sources },
       // Policies owned by other features' readers, logged with value and source on every pass.
       inputs: { stalledAfterMinutes: { value: report.stalledAfterMinutes, source: raw.stalledAfterSource ?? stalledAfterSource(env) }, confirmedBreaks: breaks, judgeMaxGrants: { value: judgeCfg.maxGrants, line: judgeCfg.line } }, unreadable: raw.unreadable.slice(0, 5), errorsTotal: base.errors.length, errors: base.errors.slice(0, 5),
       lanes: Object.fromEntries(['system', 'policy', 'operator'].map((l) => [l, items.filter((i) => i.lane === l).length])) },
-    ...plan.act.filter(i => !live(i)).map((i) => ({ ts, phase: 'would-do', mode: cfg.mode, ...note, ...i })),
+    ...plan.act.filter(i => !live(i) && !settleLive(i)).map((i) => ({ ts, phase: 'would-do', mode: cfg.mode, ...note, ...i })),
+    ...deadRuns.filter(d => d.decision.kind === 'wait').map(d => ({ ...d.metadata, ts, phase: 'would-skip',
+      action: 'settle-dead-red-team-run', key: `${d.metadata.prHead}:dead-red-team-run:wait`, held: d.decision.reason })).filter(fresh),
     ...plan.held.map((i) => ({ ts, phase: 'would-skip', mode: cfg.mode, ...i })).filter(fresh),
     ...[...items, ...suppressed].filter((i) => i.lane === 'operator' && (!incomplete || i.fileList?.state === 'file-list-over-cap' || i.action === 'repair-audit-history'))
       .map((i) => ({ ts, phase: 'operator', mode: cfg.mode, ...i })).filter(fresh),
@@ -646,6 +746,64 @@ export async function runStallSweep({ now = Date.now(), env = process.env, state
       base.errors.push(`restart: ${msg(e)}`);
       record({ ...i, ts, phase: 'error', error: msg(e) });
       break; // No retry or subsequent dispatch after any error.
+    }
+  }
+  if (!incomplete && !base.errors.length) for (const item of plan.act.filter(settleLive)) {
+    try {
+      const latestAudit = readAuditHistory(outDir);
+      if (!latestAudit.complete) throw Error('settle audit unreadable; operator must inspect');
+      const skip = held => record({ ...item, ts, phase: 'would-skip', held });
+      const evidenceFailure = held => {
+        incomplete = true; readFailed = true;
+        base.errors.push(`settle evidence: ${held}`);
+        skip(held);
+        record({ ...records[0], incomplete: true, readFailed: true, errorsTotal: base.errors.length, errors: base.errors.slice(0, 5) });
+      };
+      if (spending(latestAudit.records).filter(r => Date.parse(r.ts) === now).length >= cfg.maxActionsPerSweep) {
+        skip('per-sweep cap'); continue;
+      }
+      const admission = planStallActions([item], { history: latestAudit.records, now, limits: cfg });
+      if (!admission.act.length) { skip(admission.held[0]?.held ?? 'settle already has durable intent/did; operator must inspect'); continue; }
+      const key = { repo: item.repo, pr: item.pr, head: item.head, env };
+      let currentSnapshot;
+      try { currentSnapshot = await readStatusSnapshot(key); }
+      catch (error) { evidenceFailure(`status unreadable: ${msg(error)}; operator must inspect`); break; }
+      if (currentSnapshot?.unreadable || !currentSnapshot?.parsed || !/^[0-9a-f]{64}$/.test(currentSnapshot.sha256 ?? '')) {
+        evidenceFailure('status unreadable; operator must inspect'); break;
+      }
+      if (currentSnapshot.sha256 !== item.sha256) { skip('status bytes changed; operator must inspect'); continue; }
+      const assessedDead = deadRuns.find(d => d.metadata.prHead === item.prHead);
+      const owner = assessedDead ? await pendingEvidence(assessedDead.context.row, item.head, currentSnapshot) : null;
+      if (readFailed || owner?.ownerAlive == null) {
+        evidenceFailure('settle liveness unreadable; operator must inspect'); break;
+      }
+      if (owner?.ownerAlive !== false) { skip('settle owner death not proven; operator must inspect'); continue; }
+      let psText, facts;
+      try { psText = await readLiveJobs(); }
+      catch (error) { evidenceFailure(`ps unreadable: ${msg(error)}; operator must inspect`); break; }
+      try { facts = await readPrFacts(key); }
+      catch (error) { evidenceFailure(`PR facts unreadable: ${msg(error)}; operator must inspect`); break; }
+      if (!shaValid(facts?.head) || !Array.isArray(facts.labels) || !facts.labels.every(l => typeof l === 'string' && l.trim())) {
+        evidenceFailure('PR head/labels unreadable; operator must inspect'); break;
+      }
+      if (facts.head !== item.head || facts.labels.includes('review:accepted') || facts.labels.includes('review:pending')) {
+        skip('PR head/labels changed or unreadable; operator must inspect'); continue;
+      }
+      const owed = await deadRunProof(key, currentSnapshot, facts.labels);
+      if (owed?.owed == null) { evidenceFailure(`settle review proof unreadable: ${owed?.why ?? 'missing proof'}`); break; }
+      const decision = planDeadRedTeamRun({ snapshot: currentSnapshot, ownerAlive: false,
+        liveJobs: [], psText, labels: facts.labels, owed, nowMs: now });
+      if (decision.kind === 'wait') { evidenceFailure(`settle evidence refused: ${decision.reason}`); break; }
+      if (decision.kind !== 'settle' || owed?.owed !== false) { skip(`settle recheck refused: ${decision.reason}`); continue; }
+      record({ ...item, ts, phase: 'intent', mode: cfg.mode });
+      const outcome = await settleDeadRun({ ...key, snapshot: currentSnapshot });
+      if (typeof outcome?.published !== 'boolean') throw Error('settle publication result unreadable; operator must inspect');
+      record({ ...item, ts, phase: 'did', mode: cfg.mode, published: outcome.published });
+    } catch (error) {
+      incomplete = true;
+      base.errors.push(`settle: ${msg(error)}`);
+      record({ ...item, ts, phase: 'error', error: msg(error) });
+      break; // Stop settlement after the first error; operator must inspect, never retry.
     }
   }
   for (const r of records.filter((x) => x.phase === 'would-do')) log(`pr-stall-sweep (${cfg.mode}) would ${r.action} ${r.prHead} [${r.lane}]: ${r.reason}`);

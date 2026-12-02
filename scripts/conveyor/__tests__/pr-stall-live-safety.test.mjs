@@ -1,14 +1,16 @@
 /** Live restart safety contracts, with isolated mutations proving each assertion detects a removed guard. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe,expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runStallSweep, STALL_SWEEP_DEFAULTS, resolveStallSweepSettings } from '../pr-stall-sweep.mjs';
+import { deadRunFixture } from '../soak/breaks/red-team-dead-speculative-run-never-settled.mjs';
 import { resetRestartCounter } from '../pr-stall-reset.mjs';
+import { importMutant } from '../../lib/__fixtures__/import-mutant.mjs';
 
-const sourceUrl = pathToFileURL(resolve('scripts/conveyor/pr-stall-sweep.mjs'));
+const sourceUrl = pathToFileURL(resolve(fileURLToPath(import.meta.url), '../../pr-stall-sweep.mjs'));
 const source = fs.readFileSync(sourceUrl, 'utf8');
 const REPO = 'web-everything/web-everything';
 const HEAD = 'a'.repeat(40);
@@ -150,12 +152,9 @@ function options(dir, patch = {}) {
 // Match once or fail: a moved guard must never silently turn into an untested mutation.
 // Only the imported in-memory copy changes; checkout bytes remain untouched.
 async function loadCopy(find, replacement) {
-  if (find !== undefined) expect(source.split(find)).toHaveLength(2);
-  const changed = (find === undefined ? source : source.replace(find, replacement))
-    .replace(/(\bfrom\s*)(['"])(\.\.?\/[^'"\n]+)\2/g,
-      (_match, prefix, quote, path) => prefix + quote + new URL(path, sourceUrl).href + quote)
-    .replaceAll('import.meta.url', JSON.stringify(sourceUrl.href));
-  return import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(changed).toString('base64'));
+  if (find !== undefined && typeof find !== 'function') expect(source.split(find)).toHaveLength(2);
+  const changed = typeof find === 'function' ? find(source) : find === undefined ? source : source.replace(find, replacement);
+  return importMutant(changed, sourceUrl);
 }
 
 async function unknownOwner(run) {
@@ -329,8 +328,81 @@ async function shadowDefault(run) {
   expect(records(input.dir).map(r => r.phase)).toEqual(['pass', 'would-do']);
 }
 
+async function settleGuarantee(run, check) {
+  const f = await deadRunFixture();
+  try {
+    const writes = [];
+    f.options.settleDeadRun = async () => {
+      writes.push(f.records().map(r => r.phase));
+      if (check === 'error') throw Error('fixture settle failed');
+      return { published: false };
+    };
+    if (check === 'owner') { let probes = 0; f.options.probe.isAlive = () => ++probes > 1; }
+    if (check === 'switch') f.options.settings.value.actionModes = { 'restart-red-team': 'shadow' };
+    if (check === 'error') {
+      const second = { ...f.row, number: 7630 };
+      const firstRead = f.options.read;
+      f.options.read = () => ({ ...firstRead(), prs: [f.row, second] });
+      const { readStatusSnapshot } = await import('../../lib/red-team-dead-run-settle.mjs');
+      const original = readStatusSnapshot(f.key);
+      f.options.readStatusSnapshot = key => ({ ...original, parsed: { ...original.parsed, pr: key.pr } });
+      // The witness proof needs the PR identity in its complete direct scan.
+      f.options.readReviewRuns = key => [{ ...f.run, input: { ...f.run.input, pr: key.pr } }];
+      f.options.readWitness = key => ({ ok: false, reason: 'review-unfinished', settleBounds: { unfinishedUndecided: false,
+        unfinishedHit: { id: f.run.id, run: { ...f.run, input: { ...f.run.input, pr: key.pr } } } } });
+    }
+    await run(f.options);
+    if (check === 'owner' || check === 'switch') expect(writes).toEqual([]);
+    else if (check === 'intent') expect(writes).toEqual([['pass', 'intent']]);
+    else expect(writes).toHaveLength(1);
+  } finally { f.cleanup(); }
+}
+
+async function settleEvidenceStops(run) {
+  const first = await deadRunFixture(), second = await deadRunFixture({ pr: 7665 });
+  try {
+    const { readStatusSnapshot } = await import('../../lib/red-team-dead-run-settle.mjs');
+    const snapshots = new Map([first, second].map(f => [f.key.pr, readStatusSnapshot(f.key)]));
+    const read = first.options.read;
+    first.options.read = () => ({ ...read(), prs: [first.row, second.row] });
+    let firstReads = 0;
+    first.options.readStatusSnapshot = key => {
+      if (key.pr === first.key.pr && ++firstReads === 2) throw Error('first status unreadable at execute');
+      return snapshots.get(key.pr);
+    };
+    first.options.readWitness = key => ({ newest: { ...snapshots.get(key.pr).parsed.loopPayload, pending: null } });
+    first.options.readPrFacts = key => ({ head: key.head, labels: first.row.labels });
+    first.options.settleDeadRun = vi.fn(() => ({ published: false }));
+    const out = await run(first.options);
+    expect(out.act.filter(i => i.action === 'settle-dead-red-team-run')).toHaveLength(2);
+    expect(firstReads).toBe(2);
+    expect(out.incomplete).toBe(true);
+    expect(out.records).toContainEqual(expect.objectContaining({ phase: 'pass', incomplete: true, readFailed: true }));
+    expect(first.options.settleDeadRun).not.toHaveBeenCalled();
+  } finally { first.cleanup(); second.cleanup(); }
+}
+const removeSettleEvidenceStops = original => {
+  const start = original.indexOf('if (!incomplete && !base.errors.length) for (const item of plan.act.filter(settleLive))');
+  expect(start).toBeGreaterThan(0);
+  const body = original.slice(start);
+  expect(body.split('); break;')).toHaveLength(9);
+  expect(body.split('if (readFailed || owner?.ownerAlive == null)')).toHaveLength(2);
+  return original.slice(0, start) + body.replaceAll('); break;', '); continue;')
+    .replace('if (readFailed || owner?.ownerAlive == null)', 'if (owner?.ownerAlive == null)');
+};
+
 const reread = ['const current = readAuditHistory(outDir);', 'const current = { records: history, complete: historyOk };'];
 const guarantees = [
+  ['unreadable settlement evidence stops a later candidate with healthy evidence under the same lock',
+    settleEvidenceStops, removeSettleEvidenceStops],
+  ['settle refuses without proven owner death', run => settleGuarantee(run, 'owner'),
+    'if (owner?.ownerAlive !== false)', 'if (false)'],
+  ['settle intent precedes the write', run => settleGuarantee(run, 'intent'),
+    "record({ ...item, ts, phase: 'intent', mode: cfg.mode });", ''],
+  ['settle stops after the first error', run => settleGuarantee(run, 'error'),
+    'break; // Stop settlement after the first error; operator must inspect, never retry.', ''],
+  ['settle requires the live switch', run => settleGuarantee(run, 'switch'),
+    "item.action === 'settle-dead-red-team-run' && cfg.actionModes?.['restart-red-team'] === 'on'", "item.action === 'settle-dead-red-team-run'"],
   ['unknown ownership refuses execution', unknownOwner, 'if (entry?.ownerAlive !== false)', 'if (false)'],
   ['exclusive lock refuses another owner without an audit write', heldLock, "fs.openSync(lock, 'wx')", "fs.openSync(lock, 'w')"],
   ['an aged lock whose holder is dead is reclaimed', deadHolderReclaimed, 'reclaimStaleLock(lock);', ''],

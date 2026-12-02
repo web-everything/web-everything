@@ -4,6 +4,7 @@ kind: epic
 parent: "3383"
 status: open
 relatedReport: reports/2026-09-23-conveyor-multi-repo-gap-map.md
+scope: ["we:scripts/lib/constellation-repos.mjs"]
 dateOpened: "2026-09-23"
 tags: []
 ---

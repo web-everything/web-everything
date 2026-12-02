@@ -3,8 +3,10 @@ bornAs: xs1r68q
 kind: story
 size: 2
 parent: "5488"
-status: open
-blockedBy: ["5492"]
+status: parked
+parkedReason: maturityGated
+maturityTrigger: "adoptionSignal: blueprint ready; serves the hybrid path stage S8 packaging (held: blueprint not ready, per Research 10:50)"
+dateParked: "2026-12-01"
 scope: ["we:packages/longshore/*/package.json", "we:packages/longshore/package.json"]
 dateOpened: "2026-10-08"
 tags: []

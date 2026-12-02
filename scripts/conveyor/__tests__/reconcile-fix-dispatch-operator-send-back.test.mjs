@@ -102,12 +102,17 @@ describe('SENDBACK-FIX-ADMISSION E4 launch boundary', () => {
   }
 
   it('E4 operator send-back launches through red-team:pending at admission and at the final dispatchFix re-read (#7490 supplied shape)', () => {
-    const readPushHold = vi.fn(liveHold);
+    const readEvents = [];
+    const readPushHold = vi.fn(context => {
+      readEvents.push([...events]);
+      return liveHold(context);
+    });
     const result = run({ readPushHold });
     expect(result.refusals).toEqual([]);
     expect(result.dispatched).toHaveLength(1);
-    // Admission, post-capacity, post-brief, then the provider's actual spawn boundary.
-    expect(readPushHold).toHaveBeenCalledTimes(4);
+    // Pre-read, admission, post-capacity, post-brief, then the provider's actual spawn boundary.
+    expect(readPushHold).toHaveBeenCalledTimes(5);
+    expect(readEvents).toEqual([[], [], [], ['claim'], ['claim']]);
     expect(spawnAgent).toHaveBeenCalledTimes(1);
     expect(spawnAgent.mock.calls[0][0].at(-1)).toContain('# Operator send-back');
     expect(spawnAgent.mock.calls[0][0].at(-1)).toContain(fixture.operatorBody);
@@ -116,8 +121,11 @@ describe('SENDBACK-FIX-ADMISSION E4 launch boundary', () => {
   });
 
   const expectBlockedAtRead = holdAt => {
-    const readPushHold = vi.fn(context => liveHold(context, readPushHold.mock.calls.length < holdAt ? {}
-      : { labels: [...fixture.pr.labels, { name: 'red-team:blocked' }] }));
+    const readPushHold = vi.fn(context => {
+      expect(events).toEqual(readPushHold.mock.calls.length > 3 ? ['claim'] : []);
+      return liveHold(context, readPushHold.mock.calls.length < holdAt ? {}
+        : { labels: [...fixture.pr.labels, { name: 'red-team:blocked' }] });
+    });
     const result = run({ readPushHold });
     expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
     expect(readPushHold).toHaveBeenCalledTimes(holdAt);
@@ -126,11 +134,11 @@ describe('SENDBACK-FIX-ADMISSION E4 launch boundary', () => {
   };
 
   it('E4 final dispatchFix re-read refuses when red-team:blocked appears: zero spawns, claim released', () => {
-    expectBlockedAtRead(3);
+    expectBlockedAtRead(4);
   });
 
   it('E4 spawn-boundary re-read refuses when red-team:blocked appears: zero spawns, claim released', () => {
-    expectBlockedAtRead(4);
+    expectBlockedAtRead(5);
   });
 
   it.each(['label', 'kill'])('E4 operator hold added during launch preparation blocks spawn and clearing it permits retry (%s)', kind => {
@@ -145,7 +153,7 @@ describe('SENDBACK-FIX-ADMISSION E4 launch boundary', () => {
     expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold',
       why: expect.stringContaining(kind === 'label' ? 'hold:fix' : 'fix-dispatch-killed') }));
     expect(result.dispatched).toEqual([]);
-    expect(readPushHold).toHaveBeenCalledTimes(4);
+    expect(readPushHold).toHaveBeenCalledTimes(5);
     expect(spawnAgent).not.toHaveBeenCalled();
     expect(events).toEqual(['claim', 'release']);
 

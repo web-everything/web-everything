@@ -14,7 +14,7 @@
 	  1. Replace <app-id>, <installation-id>, and <path-to-private-key.pem> below with the real GitHub App
 	     values (see ~/.claude/github-app-token/ or wherever the operator keeps them) — NEVER commit the
 	     real values into this repo; this file only ever holds placeholders.
-	  2. Confirm the WorkingDirectory clone (/Users/nicolasgilbert/workspace/wev-review-daemon) is the
+	  2. Confirm the WorkingDirectory clone (/Users/example/workspace/wev-review-daemon) is the
 	     Dispatcher's own dedicated checkout, on `main`, clean — the same clone the standalone Review daemon
 	     already runs from. The --self-sync flag below is what turns self-sync ON (runner.mjs's
 	     `wireSelfSyncAndAppAuth` — keeps the clone caught up with `origin/main` between ticks and restarts
@@ -42,13 +42,14 @@
 	     writes it from the primary); if the dispatcher's scorecard rows must join the shared history, give the
 	     store its own root rather than pin CONVEYOR_STATE_ROOT at the conveyor-state directory, which would
 	     move the dispatcher's queue away from the one the operator clears.
+	Replace /Users/example with your home directory in every path before copying (it is a placeholder, like the App values).
 	-->
 	<key>Label</key>
 	<string>com.we.dispatcher</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin/node</string>
-		<string>/Users/nicolasgilbert/workspace/wev-review-daemon/skills-src/conveyor/runner.mjs</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin/node</string>
+		<string>/Users/example/workspace/wev-review-daemon/skills-src/conveyor/runner.mjs</string>
 		<string>--json</string>
 		<string>--self-sync</string>
 		<string>--skip-pass=reconcile-fix-dispatch</string>
@@ -61,7 +62,7 @@
 		<key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>
 		<string>120000</string>
 		<key>PATH</key>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>WE_GITHUB_APP_ID</key>
 		<string>&lt;app-id&gt;</string>
 		<key>WE_GITHUB_APP_INSTALLATION_ID</key>
@@ -69,14 +70,14 @@
 		<key>WE_GITHUB_APP_PRIVATE_KEY_PATH</key>
 		<string>&lt;path-to-private-key.pem&gt;</string>
 		<key>CONVEYOR_STATE_ROOT</key>
-		<string>/Users/nicolasgilbert/workspace/webeverything</string>
+		<string>/Users/example/workspace/webeverything</string>
 	</dict>
 	<key>WorkingDirectory</key>
-	<string>/Users/nicolasgilbert/workspace/wev-review-daemon</string>
+	<string>/Users/example/workspace/wev-review-daemon</string>
 	<key>StandardOutPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-review-daemon/.conveyor/dispatcher.log</string>
+	<string>/Users/example/workspace/wev-review-daemon/.conveyor/dispatcher.log</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-review-daemon/.conveyor/dispatcher.log</string>
+	<string>/Users/example/workspace/wev-review-daemon/.conveyor/dispatcher.log</string>
 	<key>KeepAlive</key>
 	<true/>
 	<key>RunAtLoad</key>

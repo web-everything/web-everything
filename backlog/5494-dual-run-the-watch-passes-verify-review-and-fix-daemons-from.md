@@ -3,7 +3,9 @@ bornAs: xmoufta
 kind: story
 size: 5
 parent: "5488"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-01"
 blockedBy: ["5493"]
 scope: ["we:scripts/daemons/shadow-compare.mjs", "we:scripts/daemons/__tests__/shadow-compare.test.mjs"]
 dateOpened: "2026-10-08"
@@ -23,3 +25,5 @@ Point one daemon role at a time at a Longshore mirror clone, with a WE-clone twi
 ## Non-goals
 
 - [N1] Build-dispatch and the drain (next slice).
+
+Closed 2026-12-01: superseded by the ratified target direction (operator 07:19 ET) and decision:incubation-home option B (07:53 ET): no in-WE incubation or mirror; roles move onto the new kernel stage by stage (blueprint stage exits S4-S7). Operator may veto by reopening. The shadow/zero-diff soak lives on as exit:S5.1/S6.1; drain-last as S7.

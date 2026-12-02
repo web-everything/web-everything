@@ -2141,7 +2141,7 @@ export function runReconcileFixDispatch({
   dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true',
   // PUSH-GATE-S4 — live hold read right before any launch; injectable so tests read nothing.
   readPushHold = readLivePushHold,
-  readPushHoldOptions,
+  readPushHoldOptions, regionReader, holderStateReader,
   root = REPO_ROOT,
   repo = null,
   // This pass targets WE when repo is omitted, including idle restacks. Pin the shared
@@ -2368,11 +2368,15 @@ export function runReconcileFixDispatch({
     recordUnsupported({ repo: repoKey, rows: [...reviews, ...ciHealRefusals], path: unsupportedPath });
   }
   // PUSH-GATE-S4 — live hold read; a hold or any unreadable evidence is a refusal, never a launch or a push.
-  const pushHoldRefusal = (entry, { mechanicalRefresh = false } = {}) => {
+  const readAdmissionHold = (entry, { mechanicalRefresh = false } = {}) => {
     let hold;
     try { hold = readPushHold({ repo: repoKey, pr: Number(entry.pr ?? entry.prNumber), branch: entry.laneRef ?? entry.headRefName,
       ...(!mechanicalRefresh ? { repair: entry } : {}) }, readPushHoldOptions); }
     catch { hold = { code: 'unreadable', reason: 'Cannot read live labels/push authority; restore evidence before retrying' }; }
+    return hold;
+  };
+  const pushHoldRefusal = (entry, options) => {
+    const hold = readAdmissionHold(entry, options);
     return hold ? { pr: Number(entry.pr ?? entry.prNumber), kind: 'push-hold',
       why: `PR #${entry.pr ?? entry.prNumber} not launched: ${hold.code} (${hold.reason})` } : null;
   };
@@ -2520,8 +2524,8 @@ export function runReconcileFixDispatch({
   const scopePolicy = resolveFixScopePolicy();
   const priorityPrs = resolveOperatorPriorityPrs().prs;
   // As with net-scope, unit dispatch runs must not contact origin. The reader has its own hermetic git tests.
-  const regionReader = isUnderTestEnv() ? null : createRegionReader({ root });
-  const holderStateReader = isUnderTestEnv() ? null : createHolderStateReader({ repo: ghRepoSlug(repoKey) });
+  if (regionReader === undefined) regionReader = isUnderTestEnv() ? null : createRegionReader({ root });
+  if (holderStateReader === undefined) holderStateReader = isUnderTestEnv() ? null : createHolderStateReader({ repo: ghRepoSlug(repoKey) });
   const holderEntries = new Map();
   for (const [pr, e] of [
     ...(reconciled.openPrFiles ?? []).map(e => [Number(e.pr), e]),
@@ -2542,11 +2546,24 @@ export function runReconcileFixDispatch({
   const landingState = landingBlockedState ?? (isUnderTestEnv() ? null
     : createLandingHolderBlockedState({ repo: ghRepoSlug(repoKey) }));
   const landingBlockedSince = landingState?.read() ?? new Map();
+  const pushHeld = new Map();
+  if (!dryRun) fixStep('push-hold-preread', () => {
+    const eligible = stackOrder.planned.filter(e => !('restack' in e) && e.labels?.some(l => PUSH_HOLD_LABELS.includes(l) || l === FIX_HOLD_LABEL));
+    const stepStart = stepNow(); let reads = 0;
+    for (const entry of eligible.slice(0, 8)) {
+      if (stepNow() - stepStart >= 60000) {
+        stepLog(`reconcile-fix-dispatch: push-hold-preread budget spent after ${reads} reads; ${eligible.length - reads} rows kept`); break;
+      }
+      const hold = readAdmissionHold(entry); reads++;
+      if (hold?.code === 'hold-label' || hold?.code === 'pr-not-open') pushHeld.set(entry.pr, { pr: entry.pr, kind: 'push-hold',
+        why: `PR #${entry.pr} not launched: ${hold.code} (${hold.reason})` });
+    }
+  });
   const scopeFilter = fixStep('scope-filter', () => filterFixesByInFlightScope(
     stackOrder.planned, listBuildClaims(), claims, {
       urgentPrs, stackAbove: stackOrder.stackAbove, policy: scopePolicy, regionOverlap, priorityPrs, holderEntries,
       holderState: holderStateReader ? pr => holderStateReader.stateFor(pr) : null, landingHolders,
-      now, landingBlockedSince,
+      now, landingBlockedSince, pushHeldPrs: new Set(pushHeld.keys()),
     },
   ));
   if (!dryRun) {
@@ -2561,11 +2578,13 @@ export function runReconcileFixDispatch({
     console.error(`reconcile-fix-dispatch: fix-scope PR #${d.pr} ${d.decision === 'admitted' ? 'admitted past' : 'blocked by'} #${d.holder} — ${d.rule}: ${d.why} [${d.setting}]`);
   }
   let planned = scopeFilter.planned;
+  const heldPeerBypass = applyHeldPeerBypass(planned, scopeFilter.heldPeersBypassed, pushHeld);
+  planned = heldPeerBypass.planned;
   if (cursor != null) {
     const start = planned.findIndex(entry => entry.pr === cursor);
     if (start > 0) planned = [...planned.slice(start), ...planned.slice(0, start)];
   }
-  const refusals = [...guardRefusals, ...ciHealRefusals, ...planRefusals, ...stackOrder.refusals, ...scopeFilter.refusals];
+  const refusals = [...guardRefusals, ...ciHealRefusals, ...planRefusals, ...stackOrder.refusals, ...scopeFilter.refusals, ...heldPeerBypass.refusals];
   // Card xjddimd — log the class each owed PR WOULD get (shadow). Best-effort; reads nothing the pass uses.
   const priorityShadowResult = priorityShadow
     ? priorityShadow({ planned: plannedAll, ranks: scopeFilter.ranks, refusals: scopeFilter.refusals, dispatchEntries, repoKey }) : null;
@@ -3183,6 +3202,16 @@ export function dropTerminalFixClaims(claims, reconcileRefusals = [], { repoKey 
   return { claims: kept, released };
 }
 
+export function applyHeldPeerBypass(planned, bypassed, pushHeld) {
+  const peers = new Set(bypassed);
+  const refusals = [...peers].map(pr => {
+    const refusal = pushHeld.get(pr);
+    if (!refusal) throw new Error(`push-held peer #${pr} missing refusal; refusing dispatch pass`);
+    return refusal;
+  });
+  return { planned: peers.size ? planned.filter(e => !peers.has(e.pr)) : planned, refusals };
+}
+
 /**
  * #4295 — refuse a planned fix whose changed-file scope overlaps work already in flight, so build+fix and fix+fix on
  * the same files serialize instead of racing. Pure. In-flight = a live BUILD claim (`meta.{num,scope}`; the same
@@ -3192,6 +3221,10 @@ export function dropTerminalFixClaims(claims, reconcileRefusals = [], { repoKey 
  * work: a finite older population cannot be starved by new arrivals of any fan-out.
  * Ties retain waiting episode, review:human, then PR number. A claim with no scope never blocks
  * (unknown, not proven overlapping). The refusal is transient (`scope-overlap`): re-planned next pass.
+ * A definitely push-held same-pass peer (pushHeldPrs) may be passed only under region granularity,
+ * landing-holder wait on and active-session holds, with every shared region readable, trial merge clean,
+ * and readable holder state not near landing. heldPeersBypassed reports peers the caller must refuse
+ * this pass. Unknown keeps the hold; existing conflict and aging admissions are unchanged.
  * @param {Array<{pr:number, itemNum:string|null, scope:string[]}>} planned
  * @param {Array<{meta?:{num?:string, scope?:string[]}}>} buildClaims
  * @param {Array<{meta?:{pr?:number, scope?:string[]}}>} fixClaims
@@ -3234,7 +3267,7 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
   rebaseExempt = defaultRebaseExempt,
   stackAbove = new Map(),
   policy = null, regionOverlap = null, priorityPrs = new Set(), holderEntries = new Map(),
-  holderState = null, landingHolders = [], landingBlockedSince = new Map(),
+  holderState = null, landingHolders = [], landingBlockedSince = new Map(), pushHeldPrs = new Set(),
 } = {}) {
   const accepted = [];
   const refusals = [];
@@ -3242,6 +3275,7 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
   const released = [];
   const scopeDecisions = [];
   const landingHolds = [];
+  const heldPeersBypassed = new Set();
   const settings = policy?.value;
   const wait = settings?.waitForLandingHolder;
   const priority = e => settings?.priorityBypass && (priorityPrs.has(Number(e.pr)) || e.mainFix === true
@@ -3312,6 +3346,7 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
     }
     const protectedIds = new Set();
     const protectedHolds = new Map();
+    const heldPeerCandidates = new Set();
     let blockers = urgentPrs.has(entry.pr) ? [] : inFlight.filter((c) => {
       if (!overlapsInFlight(scopeFor(entry), [overlapClaim(c)])) return false;
       if (!settings) return true; // Public API compatibility: historical policy when omitted.
@@ -3319,8 +3354,8 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
         decide(entry, c, 'holdMode', false, 'fixer heartbeat exceeds claim TTL'); return false;
       }
       let observation = { overlap: true, why: 'shared file held' };
+      const results = [];
       if (settings.overlapGranularity === 'region') {
-        const results = [];
         for (const file of scopeFor(entry) ?? []) {
           for (const held of stripProseScope(c.scope) ?? []) {
             if (!overlapsInFlight([file], [{ scope: [held] }])) continue;
@@ -3354,12 +3389,28 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
           observation = { overlap: true, why: d.why, failedClosed: d.failedClosed, rule: 'waitForLandingHolder' };
         }
       }
+      let kept = '';
+      if (pushHeldPrs.has(c.pr) && acceptedIds.has(c.id) && !c.claim && !c.build && !c.landing) {
+        kept = settings.overlapGranularity !== 'region' || wait?.enabled !== true || settings.holdMode !== 'active-session' ? 'policy'
+          : landingHolders.some(h => h.pr === c.pr) ? 'holder landing'
+          : !results.length || results.some(r => r.failedClosed === true) ? 'region unreadable'
+          : results.some(r => r.conflict === true) || observation.rule ? 'conflict' : '';
+        if (!kept) {
+          let d;
+          try { d = landingHolderDecision({ state: typeof holderState === 'function' ? holderState(c.pr) : null, setting: wait }); } catch { /* unreadable keeps hold */ }
+          kept = !d || d.failedClosed ? 'holder state unreadable' : d.hold !== false ? 'holder landing' : '';
+        }
+        if (!kept) {
+          decide(entry, c, 'overlapGranularity', false, `peer #${c.pr} held from launch this pass (push hold); regions readable, trial merge clean, holder not near landing — admitted`);
+          heldPeerCandidates.add(c.pr); return false;
+        }
+      }
       if (priority(entry) && !acceptedIds.has(c.id) && (!priority(c) || stalled(c))) {
         decide(entry, c, 'priorityBypass', false, stalled(c) ? 'priority candidate passes stalled holder' : 'priority candidate passes non-priority holder');
         return false;
       }
       decide(entry, c, settings.priorityBypass && priority(entry) ? 'priorityBypass' : (observation.rule ?? 'overlapGranularity'), true,
-        acceptedIds.has(c.id) ? 'overlapping fix already accepted this pass' : observation.why, observation.failedClosed);
+        (acceptedIds.has(c.id) ? 'overlapping fix already accepted this pass' : observation.why) + (kept ? `; push-held peer kept: ${kept}` : ''), observation.failedClosed);
       return true;
     });
     // Record only actual protected blockers; explicit priority/urgent bypass semantics stay unchanged.
@@ -3395,6 +3446,7 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
       });
       continue;
     }
+    for (const pr of heldPeerCandidates) heldPeersBypassed.add(pr);
     acceptedIds.add(`fix PR #${entry.pr}`);
     if (bypassed.length) {
       const admit = { waitedMinutes, maxWaitMinutes, bypassed: [...new Set(bypassed)] };
@@ -3423,5 +3475,5 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
     group.waitedMinutes = Math.floor(elapsed / 60000);
     return maxWaitMinutes != null && elapsed >= maxWaitMinutes * 60000;
   });
-  return { planned: accepted, refusals, ranks: orderedRanks, landingHolds, landingEscalations, ...(policy ? { scopeDecisions } : {}), ...(agedAdmits.length ? { agedAdmits } : {}) };
+  return { planned: accepted, refusals, ranks: orderedRanks, landingHolds, landingEscalations, heldPeersBypassed: [...heldPeersBypassed], ...(policy ? { scopeDecisions } : {}), ...(agedAdmits.length ? { agedAdmits } : {}) };
 }

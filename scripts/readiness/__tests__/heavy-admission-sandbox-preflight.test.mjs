@@ -185,6 +185,8 @@ describe('launcher sandbox boundary', () => {
   function harness({ change, spawnError, errorEvent = false, timeoutMs = 0, review = false, repair = false, resumeThreadId, missingProbe = false, gate = 'standards', closeGraceMs, holdOpen = false, workerProbe = false } = {}) {
     const { dir, root } = fixture();
     const cwd = join(dir, 'checkout'); fs.mkdirSync(cwd);
+    fs.mkdirSync(join(cwd, 'scripts', 'readiness'), { recursive: true });
+    fs.writeFileSync(join(cwd, 'scripts', 'readiness', 'heavy-admission.mjs'), "flags.local === true; flags['wait-ms']");
     const env = { LANE_POOL_ROOT: join(dir, 'pool'), CODEX_HOME: join(dir, 'codex-home'), HOME: dir, PATH: '', VITEST: 'true', WE_BUILD_SANDBOX_PREFLIGHT: 'enforce', REPAIR: repair ? '1' : '0' };
     const logs = [];
     const calls = []; let builders = 0; let probes = 0;
@@ -246,6 +248,7 @@ describe('launcher sandbox boundary', () => {
     expect(report.sandboxPreflights).toEqual([expect.objectContaining({ success: false, operation: 'worker', code: 'EPERM' })]);
     expect(h.logs.join('\n')).toContain('sandbox preflight (warn):');
     expect(h.builders).toBe(1); expect(h.gateExecFn).toHaveBeenCalled();
+    expect(fs.readFileSync(join(h.cwd, '.git', 'codex-direct-task-gate.log'), 'utf8')).toContain('# gate round 1 ');
   });
   for (const mode of ['warn', 'enforce']) {
     it(mode === 'warn' ? 'warn failure continues with recorded evidence' : 'enforce failure stops before worker and gate', async () => {

@@ -753,6 +753,7 @@ export function recordRedTeamStatus(input, options = {}) {
   mkdirSync(dirname(path), { recursive: true });
   return withRedTeamStatusClaim(path, () => {
     if (Object.hasOwn(options, 'expectedSha256') && digest(optionalBytes(path)) !== options.expectedSha256) throw Error('raw recovery writer changed');
+    options.admissionGuard?.();
     // Every transition may invalidate a prior success, including a terminal
     // failure. Keep its hold durable until publication is confirmed.
     // A write that throws persisted nothing and attempts no publication, so it must not leave a hold of its

@@ -89,7 +89,11 @@ function fixture() {
     baseRefName: 'main', labels: [...LABELS], joinedInputs: ji, advisoryHandoff: true, scope: ['we:scripts/fixture.mjs'] };
   const state = { claimed: false, view: { state: 'OPEN', headRefOid: H, labels: [...LABELS],
     baseRefName: 'main', mergeable: 'MERGEABLE' } };
-  const run = vi.fn(() => JSON.stringify({ ...state.view, labels: state.view.labels.map(name => ({ name })) }));
+  const claimedAtRead = [];
+  const run = vi.fn(() => {
+    claimedAtRead.push(state.claimed);
+    return JSON.stringify({ ...state.view, labels: state.view.labels.map(name => ({ name })) });
+  });
   const readPushHoldOptions = { hermetic: false, env: {}, run, stat: absent, killFile: join(root, 'fix-dispatch.kill') };
   const read = () => readLivePushHold({ repo: 'we', pr: 7, repair: planned }, readPushHoldOptions);
   const acquireClaim = vi.fn(() => { expect(state.claimed).toBe(false); state.claimed = true; return { ok: true }; });
@@ -125,13 +129,15 @@ function fixture() {
     sessionCwdFor: () => cwd, ensureSessionCwd: () => cwd, spawnAgent, prepareResume,
     listAgentsAll: () => [{ id: SESSION, sessionId: SESSION }], stop: unexpected, wait: unexpected,
     readPushHold: readLivePushHold, readPushHoldOptions });
-  return { state, run, read, planned, readPushHoldOptions, options, spawnAgent, releaseClaim, fresh, resume };
+  return { state, run, claimedAtRead, read, planned, readPushHoldOptions, options, spawnAgent, releaseClaim, fresh, resume };
 }
 
 it('fresh launch spawns through the real final read', () => {
   const f = fixture(); const result = f.fresh();
   expect(result.refusals).toEqual([]); expect(result.dispatched).toHaveLength(1);
-  expect(f.run).toHaveBeenCalledTimes(4); expect(f.spawnAgent).toHaveBeenCalledTimes(1);
+  // Planning pre-read, admission, post-capacity, post-brief, then the provider's spawn boundary.
+  expect(f.run).toHaveBeenCalledTimes(5); expect(f.spawnAgent).toHaveBeenCalledTimes(1);
+  expect(f.claimedAtRead).toEqual([false, false, false, true, true]);
 });
 it('resume spawns through the real final read', () => {
   const f = fixture(); expect(f.read()).toBeNull();

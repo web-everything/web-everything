@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { scanScope, scanRoot, scopedScanFiles } from '../lib/repo-scan-tests.mjs';
 import { fileURLToPath } from 'node:url';
 import { findRawPushes, isLintedScript } from '../lib/push-gate-lint.mjs';
+import pushGateAllowlist from '../push-gate-allowlist.json';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const cp = "import { execFileSync, spawnSync, execSync } from 'node:child_process';\n";
@@ -93,6 +94,69 @@ describe('command pins', () => {
       [fixtureFile]: { ...pinned[fixtureFile], commands },
     });
   }
+
+  it('pins canonical audit reads against same-count push substitutions', () => {
+    const file = 'scripts/operations/canonical-audit-gate.mjs';
+    const calls = [
+      "run('git', ['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${sha}^{commit}`]);",
+      "run('git', ['-C', repo, 'fetch', 'origin', 'main']);",
+      "run('git', ['-C', repo, 'merge-base', '--is-ancestor', base, head]);",
+      "run('git', ['-C', repo, 'rev-list', '--parents', '-n', '1', head]);",
+      "run('git', ['-C', repo, 'merge-base', '--all', '--end-of-options', 'origin/main', head]);",
+      "run('git', ['-C', repo, 'diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--end-of-options', fork, head]);",
+    ];
+    const entries = { [file]: pushGateAllowlist.entries[file] };
+    expect(() => admit({ [file]: cp + calls.join('\n') }, entries)).not.toThrow();
+    // Replace either reviewed site, or both added probes, without exceeding the allowance.
+    for (const replaced of [...calls.map((_, index) => [index]), [4, 5]]) {
+      const source = cp + calls.map((call, index) => replaced.includes(index)
+        ? "spawnSync('git', ['push', 'origin', head]);" : call).join('\n');
+      expect(findRawPushes(source, file)).toHaveLength(6);
+      expect(() => admit({ [file]: source }, entries)).toThrow(/command/);
+    }
+  });
+
+  const auditCalls = [
+    "run('git', ['merge-base', '--all', '--end-of-options', base, head], { timeout: 30000 });",
+    "run('git', ['ls-remote', '--heads', 'origin', pattern], { timeout: 30000 });",
+    "spawnSync('git', ['merge-base', '--is-ancestor', basis, head]);",
+    "run('git', ['diff', '--name-only', '--no-renames', '-z', `${basis}..${head}`, '--'], { timeout: 30000 });",
+    "run('git', ['rev-parse', '--verify', `${ref}^{commit}`], { timeout: 30000 });",
+    "run('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', `--unified=${context}`, range, '--'], { timeout: 30000 });",
+    "spawnSync('git', ['diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', `${base}...${head}`, '--']);",
+  ];
+
+  it('pins standalone audit reads against same-count push substitutions', () => {
+    const file = 'scripts/operations/codex-audit-io.mjs';
+    const entries = { [file]: pushGateAllowlist.entries[file] };
+    expect(() => admit({ [file]: cp + auditCalls.join('\n') }, entries)).not.toThrow();
+    for (let replaced = 0; replaced < auditCalls.length; replaced++) {
+      const source = cp + auditCalls.map((call, index) => index === replaced
+        ? "spawnSync('git', ['push', 'origin', head]);" : call).join('\n');
+      expect(findRawPushes(source, file)).toHaveLength(7);
+      expect(() => admit({ [file]: source }, entries)).toThrow(/command/);
+    }
+  });
+
+  it('admits the read-only empty-audit probe while still refusing an additional audit push', () => {
+    const file = 'scripts/operations/codex-audit-io.mjs';
+    // Both forms remain unresolved to the guard because the requested range is dynamic.
+    const quietArgs = "['diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', `${base}...${head}`, '--']";
+    for (const call of [`spawnSync('git', ${quietArgs});`, `run('git', ${quietArgs}, 30000);`]) {
+      expect(findRawPushes(cp + call)).toHaveLength(1);
+    }
+    // Fixture-only reads represent all seven reviewed audit read sites.
+    const source = cp + auditCalls.join('\n');
+    const path = join(fixtureRoot, file);
+    mkdirSync(join(fixtureRoot, 'scripts/operations'), { recursive: true });
+    writeFileSync(path, source);
+    const entries = { [file]: pushGateAllowlist.entries[file] };
+    expect(() => admit({ [file]: readFileSync(path, 'utf8') }, entries)).not.toThrow();
+    writeFileSync(path, source + "\nspawnSync('git', ['push', 'origin', head]);");
+    expect(() => admit({ [file]: readFileSync(path, 'utf8') }, entries)).toThrow(/command/);
+    writeFileSync(path, source + `\nspawnSync('git', ${quietArgs});`);
+    expect(() => admit({ [file]: readFileSync(path, 'utf8') }, entries)).toThrow(/raw push count 8/);
+  });
 
   it('command pins reject a raw git push even when the site count stays unchanged', () => {
     expect(() => admitCall("spawnSync('git', ['-C', dir, 'rev-parse', '--verify', ref]);")).not.toThrow();

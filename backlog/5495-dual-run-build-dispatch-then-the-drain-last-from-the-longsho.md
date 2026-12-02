@@ -3,7 +3,9 @@ bornAs: xh1pxjn
 kind: story
 size: 5
 parent: "5488"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-01"
 blockedBy: ["5494"]
 scope: ["we:scripts/daemons/shadow-compare.mjs"]
 dateOpened: "2026-10-08"
@@ -22,3 +24,5 @@ Finish the one-role-at-a-time switch-over: build-dispatch, then the drain (com.p
 ## Non-goals
 
 - [N1] Making the Longshore repo writable (the flip).
+
+Closed 2026-12-01: superseded by the ratified target direction (operator 07:19 ET) and decision:incubation-home option B (07:53 ET): no in-WE incubation or mirror; roles move onto the new kernel stage by stage (blueprint stage exits S4-S7). Operator may veto by reopening. The shadow/zero-diff soak lives on as exit:S5.1/S6.1; drain-last as S7.

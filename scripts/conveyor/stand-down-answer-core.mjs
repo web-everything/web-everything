@@ -1,10 +1,59 @@
 /** Operator ceremony record for we:scripts/conveyor/stand-down-answer.mjs. Pure readers. */
+import { createHash } from 'node:crypto';
 import { AUTOMATION_LOGINS, OPERATOR_LOGINS, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { standDownComments, standDownHead, isStandDownSuperseded, isLoadFlakeStandDown } from './stand-down.mjs';
 import { rearmWindow, REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER } from './rearm-review.mjs';
 import { isAdvisoryMechanismStandDownSuperseded } from './advisory-fix-mark.mjs';
 
 export const OPERATOR_ANSWER_MARKER = '<!-- conveyor-stand-down-answer:v1 -->';
+
+/** Bind an inclusive span of normalized node ids and exact bodies, never display metadata. */
+export function releaseSpanDigest(comments, from, to) {
+  if (!Array.isArray(comments) || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)
+    || from < 0 || from > to || to >= comments.length) return null;
+  try {
+    const span = comments.slice(from, to + 1);
+    for (const c of span) if (c?.id == null || typeof c.body !== 'string') return null;
+    return createHash('sha256').update(JSON.stringify(span.map(c => [String(c.id), c.body]))).digest('hex');
+  } catch { return null; } // Unreadable span is never approval evidence.
+}
+
+/** Preview only. The caller supplies strict unresolved indices; no hold reader consumes these rows. */
+export function legacyReleaseCandidates(comments, { candidateIndices, targetIndex, answer, headRefOid, headChangedAt } = {}) {
+  if (!Array.isArray(comments) || !Array.isArray(candidateIndices) || !Number.isSafeInteger(targetIndex)
+    || targetIndex < 0 || targetIndex >= comments.length) return [];
+  return [...new Set(candidateIndices)].filter(i => Number.isSafeInteger(i) && i >= 0 && i < targetIndex)
+    .sort((a, b) => a - b).map(index => {
+      const row = { id: null, index, eligible: false, why: 'unreadable', digest: null };
+      try {
+        const legacy = comments[index], target = comments[targetIndex];
+        const trusted = c => isTrustedMarkerAuthor({ ...c, viewerDidAuthor: false });
+        row.id = legacy.id == null ? null : String(legacy.id);
+        row.digest = releaseSpanDigest(comments, index, targetIndex);
+        if (!trusted(legacy) || legacy.id == null || standDownHead(legacy.body) !== null) row.why = 'unbound';
+        else if (typeof headRefOid !== 'string' || !/^[a-f0-9]{40}$/i.test(headRefOid)
+          || !Number.isFinite(Date.parse(headChangedAt)) || !Number.isFinite(Date.parse(legacy.createdAt))
+          || Date.parse(headChangedAt) > Date.parse(legacy.createdAt)) row.why = 'head-evidence';
+        else {
+          const claim = rearmWindow(comments.slice(0, index + 1)).claims.at(-1);
+          const targetHead = standDownHead(target.body);
+          if (typeof claim !== 'string' || !headRefOid.toLowerCase().startsWith(claim.toLowerCase())) row.why = 'raised-at-head';
+          else if (!isNoCodeRearmAnswer(answer) || typeof answer.head !== 'string' || !/^[a-f0-9]{40}$/i.test(answer.head)
+            || answer.head.toLowerCase() !== headRefOid.toLowerCase() || answer.standDownId !== String(target.id)
+            || !trusted(target) || !isTerminalStandDown(target) || !targetHead || targetHead.length < 7
+            || !headRefOid.toLowerCase().startsWith(targetHead.toLowerCase())) row.why = 'answer';
+          else if (comments.slice(index + 1, targetIndex).some(c => parseOperatorAnswer(c) || (trusted(c) && (
+            /^\s*🔒 conveyor fix-begin — fix claim held/.test(c.body)
+            || /^\s*(?:✅|🔁)\s+(?:human\s+)?review\s+[—-]/i.test(c.body)
+            || [REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER].some(m => c.body?.trimStart().startsWith(m))
+            || parseNoCodeRearmReceipt(c) || (isTerminalStandDown(c) && standDownHead(c.body) !== null))))) row.why = 'between';
+          else row.why = row.digest === null ? 'digest' : null;
+        }
+        row.eligible = row.why === null;
+      } catch { row.why = 'unreadable'; row.eligible = false; }
+      return row;
+    });
+}
 
 /**
  * #3850 (live 2026-10-04) — STRUCTURED DISPOSITIONS. An answer that rules the PR itself should not land (e.g.
