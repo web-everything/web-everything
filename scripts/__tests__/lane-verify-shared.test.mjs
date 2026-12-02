@@ -299,7 +299,8 @@ function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = r
   expect(policyEnd).toBeGreaterThan(policyStart);
   const functions = policySource.slice(policyStart, policyEnd).replace(/\bexport /g, '').replaceAll('import.meta.url', 'moduleUrl');
   return runInNewContext(`${functions}\n${initialize ? 'initializeVerifierIdentity();' : ''}\n({verifyPolicyInputs, verifyPolicyKey, initializeVerifierIdentity});`, {
-    moduleUrl: pathToFileURL(join(TEST_ROOT, 'scripts/lib/verify-lane-gate.mjs')).href,
+    // Resolve startup identity and sibling aliases exclusively inside the temporary fixture.
+    moduleUrl: pathToFileURL(join(laneA, 'scripts/lib/verify-lane-gate.mjs')).href,
     fileURLToPath, dirname, join, relative, sep, createHash, laneGitHardeningEnv, hardenLaneGitArgs, resolveBuildPolicy: buildPolicy,
     SIBLING_PATHS: { plugs: '../frontierui/plugs', webtheme: '../frontierui/webtheme' },
     execFileSync: (_command, args, options) => runGit(args, options.cwd),

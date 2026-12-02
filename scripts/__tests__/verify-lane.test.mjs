@@ -31,6 +31,7 @@ import { readLockEntry } from '../readiness/file-locks.mjs';
 import { verifyFinishBody } from '../lib/lane-verify.mjs';
 import { GATE_STARTED_MARKER, GATE_QUEUED_MARKER } from '../conveyor/verify-dispatch.mjs';
 import { CARD_ONLY_SKIP_GATE, shellQuote } from '../lib/verify-lane-gate.mjs';
+import { BUDGET_LINE_PREFIX, parseBudgetLine } from '../lib/verify-settings.mjs';
 import { resolveOperation } from '../operations/run.mjs';
 import { runOperationCli } from '../operations/cli-adapter.mjs';
 import { createMemoryRunStore } from '../operations/run-store.mjs';
@@ -2140,7 +2141,13 @@ export async function load(url, context, nextLoad) {
     const later = lines.filter(line => line.startsWith(`⏳ ${GATE_QUEUED_MARKER}`) || line.startsWith(`⏱ ${GATE_STARTED_MARKER} (phase:`));
     expect(later).toHaveLength(4);
     for (const line of later) expect(line.endsWith(` [nonce=${nonce}]`)).toBe(true);
-    expect(lines.filter(line => line.includes(nonce)).length).toBe(later.length);
+    // The phase-budget receipt is also authenticated; no other output may expose the nonce.
+    const budgets = lines.filter(line => line.startsWith(BUDGET_LINE_PREFIX));
+    expect(budgets).toHaveLength(1);
+    expect(budgets[0].endsWith(` [nonce=${nonce}]`)).toBe(true);
+    expect(parseBudgetLine(budgets[0] + '\n', ` [nonce=${nonce}]`)).not.toBeNull();
+    expect(parseBudgetLine(budgets[0] + '\n', ' [nonce=wrong]')).toBeNull();
+    expect(lines.filter(line => line.includes(nonce)).length).toBe(later.length + budgets.length);
     for (const call of f.calls()) expect(call.nonce).toBeNull();
   });
 

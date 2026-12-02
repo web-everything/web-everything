@@ -38,18 +38,18 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/node</string>
-    <string>/Users/YOU/workspace/wev-merge-daemon/skills-src/conveyor/pass-daemon.mjs</string>
+    <string>/opt/example/workspace/wev-merge-daemon/skills-src/conveyor/pass-daemon.mjs</string>
     <string>--pass=merge-orphan-sweep</string>
   </array>
-  <key>WorkingDirectory</key><string>/Users/YOU/workspace/wev-merge-daemon</string>
+  <key>WorkingDirectory</key><string>/opt/example/workspace/wev-merge-daemon</string>
   <!-- RunAtLoad + KeepAlive: residency survives crash, logout/login, reboot, and sleep by construction — same
        shape as every other pass-daemon watcher. ThrottleInterval guards against launchd itself relaunching
        faster than pass-daemon.mjs's own per-pass lease/backoff would. -->
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>/Users/YOU/workspace/wev-merge-daemon/.conveyor/pass-daemon.merge-orphan-sweep.log</string>
-  <key>StandardErrorPath</key><string>/Users/YOU/workspace/wev-merge-daemon/.conveyor/pass-daemon.merge-orphan-sweep.log</string>
+  <key>StandardOutPath</key><string>/opt/example/workspace/wev-merge-daemon/.conveyor/pass-daemon.merge-orphan-sweep.log</string>
+  <key>StandardErrorPath</key><string>/opt/example/workspace/wev-merge-daemon/.conveyor/pass-daemon.merge-orphan-sweep.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>

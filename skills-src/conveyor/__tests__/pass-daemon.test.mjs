@@ -535,9 +535,9 @@ describe('passEnvFor — the pass child env is read at spawn time (2026-10-09 pe
   it('sees the gh shim PATH that refreshAuth put on the env AFTER the daemon started', () => {
     const env = { PATH: '/usr/bin' };
     const atStart = passEnvFor('lease-reaper', env); // BEFORE: the old code spawned every pass with this snapshot
-    env.PATH = '/home/.claude/github-app-token/gh-shim.d/abc:/usr/bin'; // what per-owner refreshAuth does
+    env.PATH = '/opt/example/auth/github-app-token/gh-shim.d/abc:/usr/bin'; // what per-owner refreshAuth does
     expect(atStart.PATH).toBe('/usr/bin');
-    expect(passEnvFor('lease-reaper', env)).toEqual({ PATH: '/home/.claude/github-app-token/gh-shim.d/abc:/usr/bin', GH_CALLER: 'lease-reaper' });
+    expect(passEnvFor('lease-reaper', env)).toEqual({ PATH: '/opt/example/auth/github-app-token/gh-shim.d/abc:/usr/bin', GH_CALLER: 'lease-reaper' });
   });
 
   it('main() builds the env per spawn, never once before the loop', async () => {

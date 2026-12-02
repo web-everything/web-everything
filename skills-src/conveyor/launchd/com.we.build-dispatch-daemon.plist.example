@@ -12,7 +12,7 @@
 	     automation executes code from (we:scripts/lib/automation-home.mjs#controlClonePath; the gh shim's throttle
 	     CLI resolves here too). This daemon runs FROM it with --self-sync, so the daemon rebuild machinery keeps it
 	     on origin/main between ticks (same machinery as the review daemon):
-	       git clone https://github.com/web-everything/web-everything /Users/nicolasgilbert/workspace/wev-control
+	       git clone https://github.com/web-everything/web-everything /opt/example/workspace/wev-control
 	     then `npm ci` in it.
 	  2. Move the cleared queue out of the primary checkout, once (the old file is left untouched):
 	       node scripts/conveyor/queue.mjs migrate --dry-run   # then without --dry-run
@@ -34,8 +34,8 @@
 	<string>com.we.build-dispatch-daemon</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin/node</string>
-		<string>/Users/nicolasgilbert/workspace/wev-control/skills-src/conveyor/build-dispatch-daemon.mjs</string>
+		<string>/opt/example/.nvm/versions/node/v22.1.0/bin/node</string>
+		<string>/opt/example/workspace/wev-control/skills-src/conveyor/build-dispatch-daemon.mjs</string>
 		<string>--live</string>
 		<string>--self-sync</string>
 		<string>--max-concurrent=3</string>
@@ -46,13 +46,13 @@
 		<key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>
 		<string>120000</string>
 		<key>PATH</key>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/opt/example/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>WE_BUILD_DISPATCH_MODE</key>
 		<string>mechanical</string>
 		<key>CONVEYOR_STATE_ROOT</key>
-		<string>/Users/nicolasgilbert/.claude/daemon-self-sync-state/conveyor-state</string>
+		<string>/opt/example/.claude/daemon-self-sync-state/conveyor-state</string>
 		<key>OPERATION_RUNS_DIR</key>
-		<string>/Users/nicolasgilbert/workspace/.operations/coordination/build-dispatch-runs</string>
+		<string>/opt/example/workspace/.operations/coordination/build-dispatch-runs</string>
 		<key>WE_GITHUB_APP_ID</key>
 		<string>&lt;app-id&gt;</string>
 		<key>WE_GITHUB_APP_INSTALLATION_ID</key>
@@ -61,11 +61,11 @@
 		<string>&lt;path-to-private-key.pem&gt;</string>
 	</dict>
 	<key>WorkingDirectory</key>
-	<string>/Users/nicolasgilbert/workspace/wev-control</string>
+	<string>/opt/example/workspace/wev-control</string>
 	<key>StandardOutPath</key>
-	<string>/Users/nicolasgilbert/workspace/.operations/coordination/build-dispatch-daemon.log</string>
+	<string>/opt/example/workspace/.operations/coordination/build-dispatch-daemon.log</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/nicolasgilbert/workspace/.operations/coordination/build-dispatch-daemon.log</string>
+	<string>/opt/example/workspace/.operations/coordination/build-dispatch-daemon.log</string>
 	<key>KeepAlive</key>
 	<true/>
 	<key>RunAtLoad</key>

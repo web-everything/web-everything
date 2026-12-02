@@ -34,7 +34,7 @@ describe('launchd templates', () => {
     expect(template).toContain('scripts/conveyor/pass-daemons/pr-postmortem-pass.mjs');
     expect(template).toContain('--repo='); expect(template).toContain('--watch');
     expect(template).toContain('&lt;app-id&gt;'); expect(template).toContain('&lt;installation-id&gt;');
-    expect(template).not.toMatch(/\/Users\/|\/home\//);
+    expect(template).not.toMatch(/\/(?:Users|home)\//);
   });
 
   it('pins the load-flake reverify settings', () => {
