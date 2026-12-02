@@ -2,6 +2,7 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
+import * as completeComments from '../../conveyor/pr-comments-complete.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { assertTrustedAcceptAdmission, planRedTeamOnSkip, planRedTeamRecovery, staleNotOwedWitness } from '../review-red-team-on-skip.mjs';
 import { tmpdir } from 'node:os';
@@ -141,6 +142,7 @@ describe('card-only carry round publication', () => {
       isAlive: () => { throw Error('unexpected pid probe'); }, readPidStart: () => 'fixture-start' });
     const writeStatus = vi.fn((value, options) => recordRedTeamStatus(value, { ...options, gh,
       host: 'fixture-host', namespace: 'fixture-namespace', readPidStart: () => 'fixture-start', log: () => {} }));
+    const writerComments = vi.spyOn(completeComments, 'readCompletePrComments');
     const options = { env, lanePath: root, readLive: () => JSON.parse(gh(['pr', 'view', String(key.pr)])),
       readComments: () => JSON.parse(gh(['api', `repos/${key.repo}/issues/${key.pr}/comments`])),
       readEvidence: () => state() ? drain() : sourceEvidence, writeStatus,
@@ -149,7 +151,7 @@ describe('card-only carry round publication', () => {
       postResult: ({ body }) => gh(['api', `repos/${key.repo}/issues/${key.pr}/comments`, '--method', 'POST', '--input', '-'],
         { input: JSON.stringify({ body }) }) };
     const run = () => resumeRedTeamCarry(input, createRedTeamCarryIo(options));
-    return { key, input, live, order, checks, publications, state, gh, drain, writeStatus, options, run };
+    return { key, input, live, order, checks, publications, state, gh, drain, writeStatus, writerComments, options, run };
   }
 
   it('carry posts its result before the round check (integration)', () => {
@@ -159,7 +161,9 @@ describe('card-only carry round publication', () => {
       output: { title: 'Red team clear', summary: expect.not.stringContaining('unknown(missing)') } })]);
     expect(f.order).toEqual(['label', 'comment', 'check']);
     expect(f.writeStatus).toHaveBeenCalledTimes(1);
-    expect(f.writeStatus.mock.calls[0][1].comments).toEqual(f.live.comments);
+    // The status writer must observe the posted result through its own read under the claim.
+    expect(f.writerComments).toHaveReturnedWith(f.live.comments);
+    expect(f.writerComments.mock.invocationCallOrder[0]).toBeGreaterThan(f.writeStatus.mock.invocationCallOrder[0]);
     expect(f.publications.at(-1)).toMatchObject({ context: 'red-team/publication #42', state: 'success' });
     expect(f.state().step).toBe('done');
     expect(readRedTeamPublicationHold(f.key)).toBeNull();
