@@ -34,6 +34,18 @@ const OTHER = 'b'.repeat(40);
 const T0 = Date.parse('2026-08-02T00:00:00.000Z');
 const min = (n) => n * 60_000;
 
+it('PHASE-BUDGET-1 budget-exceeded is a durable infrastructure reason', () => {
+  const budget = { ms: 7200000, source: 'sized-capped', needMs: 8250000, testCount: 2750, workers: 8, workersApplied: 8 };
+  const i = verificationInfrastructureFailure({ timedOutPhase: 'vitest', ceilingMs: 7200000, budget });
+  expect(i).toMatchObject({ reason: 'budget-exceeded', phase: 'vitest', ceilingMs: 7200000,
+    budgetMs: 7200000, needMs: 8250000, testCount: 2750, workers: 8, workersApplied: 8 });
+  expect(verifyFinishBody({ sha: SHA, phaseBudget: budget }, { exitCode: 2, infrastructure: i }))
+    .toMatchObject({ status: 'infrastructure-failure', infrastructure: i, phaseBudget: budget });
+  const old = verificationInfrastructureFailure({ timedOutPhase: 'vitest', ceilingMs: 7200000 });
+  expect(verificationInfrastructureFailure({ timedOutPhase: 'vitest', ceilingMs: 7200000, budget: { ...budget, source: 'flat' } })).toEqual(old);
+  expect(old.reason).toBe('verify-timeout');
+});
+
 describe('marker lifecycle bodies (running → green/red)', () => {
   it('verifyStartBody stamps a running marker keyed to the sha, finish fields null', () => {
     const r = verifyStartBody({ sha: SHA, suites: 'npm run test:unit', startedAt: '2026-08-02T00:00:00.000Z' });

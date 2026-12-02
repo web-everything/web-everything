@@ -65,7 +65,7 @@
 import { hostSaturation } from './verify-ci-only.mjs';
 import { repoKeyForSlug, DEFAULT_REPO_KEY } from './constellation-repos.mjs';
 import { canonicalRepoSlug } from './lane-alternates.mjs';
-import { loadVerifySettingsFile, resolveVerifySettings } from './verify-settings.mjs';
+import { loadVerifySettingsFile, resolveVerifySettings, resolvePhaseBudget } from './verify-settings.mjs';
 import { resolveBuildPolicy } from './build-policy.mjs';
 
 import { createHash } from 'node:crypto';
@@ -195,6 +195,24 @@ function gitPathLines(out, { trim = false } = {}) {
 
 /** The pathspecs `testsNaming` greps — every vitest test-file suffix (PR #2680 review: one list, pinned by a test). */
 export const VITEST_TEST_PATHSPECS = Object.freeze(['*.test.ts', '*.test.tsx', '*.test.js', '*.test.jsx', '*.test.mjs', '*.test.cjs', '*.test.mts', '*.test.cts']);
+
+/** A separate bounded, untrimmed inventory read; the lane's general git adapter is never used here. */
+export function makeBoundedCountGit({ cwd, env, timeoutMs = 10_000 }) {
+  return () => execFileSync('git', hardenLaneGitArgs(['ls-files', '-z', '--cached']), {
+    cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs,
+    killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+export function countTrackedTests(countGit) {
+  let output;
+  try { output = countGit(); } catch { return { ok: false, reason: 'count-unreadable' }; }
+  if (typeof output !== 'string' || (output !== '' && !output.includes('\0'))) return { ok: false, reason: 'count-unreadable' };
+  const paths = output.split('\0');
+  if (paths.at(-1) === '') paths.pop();
+  const count = new Set(paths.filter(path => isVitestTestFile(path) && !path.split('/').includes('node_modules'))).size;
+  return count < 1 || count > 100_000 ? { ok: false, reason: 'count-invalid' } : { ok: true, count };
+}
 
 /** Local discovery policy, resolved from environment, file, then safe built-ins. */
 export function verifyRelatedMode(env, fileConfig = defaultFileConfig) {
@@ -473,9 +491,15 @@ export function phaseAdmissionKind({ phase, decision, standardsScoped, env, file
  * @param {{base?: string, runGit: (args:string[]) => string, env?: Record<string,string|undefined>, scripts?: Iterable<string>|null, fileExists?: (repoRelativePath: string) => boolean, saturation?: () => {saturated: boolean, reason?: string}}} args
  * @returns {{ command: string, gateReasons: string[], decision: import('../readiness/test-selection.mjs').SelectionDecision & {changedFiles: string[]|null} }}
  */
-export function resolveDefaultGate({ base = 'origin/main', runGit, env = process.env, scripts, fileExists, readRepoFile, fileConfig = defaultFileConfig, allowCardOnlySkip = true, hasGreen, saturation = hostSaturation } = {}) {
+export function resolveDefaultGate({ base = 'origin/main', runGit, env = process.env, scripts, fileExists, readRepoFile, fileConfig = defaultFileConfig, allowCardOnlySkip = true, hasGreen, saturation = hostSaturation, countGit, cpus, admissionCap } = {}) {
   const args = { runGit, env, scripts, fileExists, readRepoFile, fileConfig, allowCardOnlySkip, saturation };
-  const withMode = (gate, selectionMode) => ({ ...gate, decision: { ...gate.decision, selectionMode } });
+  const withMode = (gate, selectionMode) => {
+    const fullFallback = gate.decision.mode === 'full' && gate.testCommand === 'npx vitest run';
+    const settings = resolveVerifySettings({ fileConfig, env });
+    const phaseBudget = resolvePhaseBudget({ ...settings, fullFallback,
+      countResult: fullFallback ? countTrackedTests(countGit) : null, cpus, admissionCap, env });
+    return { ...gate, decision: { ...gate.decision, selectionMode, phaseBudget } };
+  };
   const setting = resolveVerifySettings({ fileConfig, env }).values.selection;
   if (setting !== 'since-last-green') return withMode(resolveGateFromBase({ ...args, base }), { mode: 'pr', reason: `verify.selection is '${setting}'` });
   // #xgqwuq5 — select from the delta since this PR's last green when that range is only the PR's own commits.

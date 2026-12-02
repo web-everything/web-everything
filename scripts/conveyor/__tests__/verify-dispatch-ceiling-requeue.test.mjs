@@ -13,6 +13,29 @@ export function ceilingFixture(overrides = {}) {
     fallbackGate: () => ({ command: "npx vitest run 'own.test.mjs'", selection: { status: 'capped-fallback', tests: ['own.test.mjs'] } }), ...overrides };
   return { options, enqueue, marker: () => marker };
 }
+it.each([
+  { phaseBudget: { source: 'sized' } }, { phaseBudget: { source: 'sized-capped' } },
+  { infrastructure: { reason: 'budget-exceeded' } }, { extension: 'sized' }, { extension: 'sized-capped' },
+])('PHASE-BUDGET-1 explicit guards refuse a sized run before gateTail is consulted: %j', fields => {
+  const f = ceilingFixture();
+  const { extension, ...markerFields } = fields;
+  Object.assign(f.marker(), markerFields);
+  if (extension) f.options.gateCeilingExtension = { baseMs: 1500, budgetMs: 3000, floorMs: 1000, toMs: 4000, source: extension };
+  const before = structuredClone(f.marker());
+  f.options.writeMarker = vi.fn(); f.options.fallbackGate = vi.fn();
+  expect(dispatch.requeueGateCeiling(f.options)).toBe(false);
+  expect(f.options.fallbackGate).not.toHaveBeenCalled();
+  expect(f.options.writeMarker).not.toHaveBeenCalled();
+  expect(f.enqueue).not.toHaveBeenCalled();
+  expect(f.marker()).toEqual(before);
+});
+it('PHASE-BUDGET-1 full fallback still refuses and env-selected extension still requeues', () => {
+  const f = ceilingFixture();
+  f.marker().suites = 'npx vitest run && node scripts/check-standards.mjs';
+  expect(dispatch.requeueGateCeiling(f.options)).toBe(false);
+  const selected = ceilingFixture({ gateCeilingExtension: { baseMs: 1500, budgetMs: 3000, floorMs: 1000, toMs: 4000, source: 'env' } });
+  expect(dispatch.requeueGateCeiling(selected.options)).toBe(true);
+});
 it('a gate-ceiling timeout requeues once with the capped gate and the marker records requeue.afterJob', () => {
   const f = ceilingFixture();
   expect(dispatch.requeueGateCeiling(f.options)).toBe(true);

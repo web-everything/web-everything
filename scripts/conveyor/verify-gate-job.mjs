@@ -605,7 +605,7 @@ export function createVerifyGateJobs({
           log(`verify-daemon: gate job ${r.id} for ${where} finished with no result`);
         } else {
           const verdict = res.marker ? ` — marker ${res.marker.status}${res.marker.sha ? ` @ ${String(res.marker.sha).slice(0, 8)}` : ''}` : '';
-          log(`verify-daemon: gate job ${r.id} for ${where} settled: ${res.outcome}${res.timedOutPhase ? ` (${res.timedOutPhase}-phase ceiling)` : ''}${verdict} [attempt ${r.job.attempts}]`);
+          log(`verify-daemon: gate job ${r.id} for ${where} settled: ${res.outcome}${res.timedOutPhase ? ` (${res.timedOutPhase}-phase ceiling)` : ''}${res.gateCeilingMs ? ` [gate ceiling ${res.gateCeilingMs}ms]` : ''}${verdict} [attempt ${r.job.attempts}]`);
           if (res.outcome === 'timed-out') failure = { pool: input.pool, lane: input.lane, sha: input.headSha, timedOut: true, timedOutPhase: res.timedOutPhase };
           else if (res.outcome === 'failed') failure = { pool: input.pool, lane: input.lane, sha: input.headSha };
         }
@@ -613,6 +613,7 @@ export function createVerifyGateJobs({
         if (res?.timedOutPhase === 'gate' && requeueGateCeiling({ dir: input.dir, headSha: input.headSha,
           afterJob: r.id, runId: input.runId, requestStartedAt: input.requestStartedAt,
           timedOutPhase: res.timedOutPhase, ceilingMs: res.gateCeilingMs ?? resolveGateCeiling().ms,
+          gateCeilingExtension: res.gateCeilingExtension,
           enqueue: marker => this.launch({ ...input, marker, runId: randomUUID() }) })) {
           log(`verify-daemon: requeued ${r.id} with capped-fallback gate`);
           failure = null;
@@ -716,12 +717,18 @@ export async function runGateStep({
   onGate = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pidExists = pidExistsDefault,
   groupExists = groupExistsDefault, listJobs = () => createJobStore(jobsDir).list(), scanLane = findLaneGatePidsDefault,
   supervisorHandle = selfHandleOrNull, onGateSettled = () => {},
+  gateCeiling = resolveGateCeiling(), now = () => new Date(), host = hostName,
 }) {
-  const gateCeiling = resolveGateCeiling();
+  let recorded = null;
+  let ran = null;
+  let error = null;
   const deps = { probe, pidExists, groupExists };
   const where = `${input.pool}/lane-${input.lane} @ ${String(input.headSha).slice(0, 8)}`;
   const finish = (result) => {
-    const full = { ...result, attempt, finishedAt: new Date().toISOString(), ...gateCeilings(gateCeiling) };
+    const full = { ...result, attempt, finishedAt: now().toISOString(), ...gateCeilings(gateCeiling),
+      gateCeilingMs: ran?.gateCeilingMs ?? error?.gateCeilingMs ?? recorded?.gateCeilingMs ?? gateCeiling.ms,
+      gateCeilingExtension: ran?.gateCeilingExtension ?? error?.gateCeilingExtension ?? recorded?.gateCeilingExtension ?? null,
+      phaseBudget: ran?.phaseBudget ?? error?.phaseBudget ?? recorded?.phaseBudget ?? null };
     writeJson(resultPath(jobsDir, jobId), full);
     log(`[verify-gate-job ${jobId}] ${full.finishedAt} ${where}: ${full.outcome}`);
     return { outcome: full.outcome };
@@ -815,14 +822,12 @@ export async function runGateStep({
   // 4. The gate — the same code, ceilings and settlement as the in-process sweep.
   // The record is kept in memory and only ever rewritten whole: re-reading it from disk could read back nothing
   // (a torn or unreadable file) and shrink it to a record that names no gate while that gate runs.
-  let recorded = null;
   let unrecorded = null;
   let spawnedPid = null;
   const record = (rec) => { writeJson(gatePath(jobsDir, jobId), rec); recorded = rec; };
   let ok = true;
-  let error = null;
   try {
-    await runGate({
+    ran = await runGate({
       gateCeiling,
       pool: input.pool, lane: input.lane, dir: input.dir, headSha: input.headSha, runId: input.runId,
       marker: { ...marker, suites: input.suites ?? marker.suites, startedAt: input.requestStartedAt ?? marker.startedAt },
@@ -830,7 +835,8 @@ export async function runGateStep({
       onSpawn: (pid) => {
         spawnedPid = pid;
         onGate(pid); // first: a SIGTERM from here on kills the gate even if the sidecar write below fails
-        const base = { pid, handle: null, runId: input.runId, dir: input.dir, spawnedAt: new Date().toISOString(), attempt };
+        const base = { pid, handle: null, runId: input.runId, dir: input.dir, spawnedAt: now().toISOString(), attempt,
+          gateCeilingMs: gateCeiling.ms, gateCeilingExtension: null };
         // The pid lands BEFORE the start-time read (a `ps` that can take seconds): a supervisor that dies inside it
         // leaves a record whose process group is still checked, not a pending one found only by its leader's argv.
         try { record(base); } catch (e) {
@@ -842,11 +848,15 @@ export async function runGateStep({
         let procStart = null;
         try { procStart = readStart(pid); } catch {}
         if (procStart) {
-          try { record({ ...base, handle: formatJobHandle({ host: hostName(), pid, procStart }) }); } catch {} // the pid-only record stands
+          try { record({ ...base, handle: formatJobHandle({ host: host(), pid, procStart }) }); } catch {} // the pid-only record stands
         }
       },
       onGateStarted: () => {
-        if (recorded) record({ ...recorded, gateStartedAt: new Date().toISOString() });
+        if (recorded) record({ ...recorded, gateStartedAt: now().toISOString() });
+      },
+      onExtension: ({ gateCeilingMs, gateCeilingExtension, phaseBudget }) => {
+        if (!recorded) throw new Error('gate budget extension arrived before its pid was recorded');
+        record({ ...recorded, gateCeilingMs, gateCeilingExtension, phaseBudget });
       },
     });
   } catch (e) {

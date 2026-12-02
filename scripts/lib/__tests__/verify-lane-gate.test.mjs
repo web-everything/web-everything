@@ -23,6 +23,52 @@ import { localChangedSet } from '../verify-lane-gate.mjs';
 import { selectionRequiredResult, selectionRefusalFromOutput } from '../verify-lane-gate.mjs';
 
 import { ciOnlyDecision, hostSaturation } from '../verify-ci-only.mjs';
+import * as budgetGate from '../verify-lane-gate.mjs';
+import { keepAliveScript } from '../test-keepalive.mjs';
+
+describe('PHASE-BUDGET-1 tracked inventory', () => {
+  it.each([
+    ['a.test.mjs\0b.test.ts\0c.mjs\0', { ok: true, count: 2 }],
+    ['a.test.mjs\0a.test.mjs\0', { ok: true, count: 1 }],
+    ['x/node_modules/y.test.mjs\0z.test.mjs\0', { ok: true, count: 1 }],
+    ['-x.test.mjs\0', { ok: true, count: 1 }],
+    ['', { ok: false, reason: 'count-invalid' }],
+    [Array.from({ length: 100001 }, (_, i) => `${i}.test.mjs\0`).join(''), { ok: false, reason: 'count-invalid' }],
+    ['a.test.mjs', { ok: false, reason: 'count-unreadable' }],
+    [undefined, { ok: false, reason: 'count-unreadable' }],
+  ])('countTrackedTests contract %#', (output, result) => {
+    expect(budgetGate.countTrackedTests(() => output)).toEqual(result);
+  });
+  it('a throwing count is unreadable', () => {
+    expect(budgetGate.countTrackedTests(() => { throw new Error('git timed out'); }))
+      .toEqual({ ok: false, reason: 'count-unreadable' });
+  });
+  it('a hung git count falls back within its bound and its process is gone', () => {
+    const root = mkdtempSync(join(tmpdir(), 'budget-count-'));
+    try {
+      const pidFile = join(root, 'git.pid');
+      writeFileSync(join(root, 'git'), `#!${process.execPath}\n${keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 60000,
+        prelude: `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));` })}\n`, { mode: 0o755 });
+      const started = performance.now();
+      expect(budgetGate.countTrackedTests(budgetGate.makeBoundedCountGit({ cwd: root, env: { PATH: root }, timeoutMs: 500 })))
+        .toEqual({ ok: false, reason: 'count-unreadable' });
+      expect(performance.now() - started).toBeLessThan(2000);
+      const pid = Number(readFileSync(pidFile, 'utf8'));
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it.each([false, true])('full fallback records its budget and keeps the exact command (unreadable=%s)', unreadable => {
+    const countGit = () => { if (unreadable) throw new Error('fixture git unreadable'); return Array.from({ length: 2750 }, (_, i) => `${i}.test.mjs\0`).join(''); };
+    const gate = resolveGate({ runGit: fakeGit(['package.json']), env: {}, fileConfig: { phaseTimeoutMs: 1800000 },
+      saturation: () => ({ saturated: false, known: true }), countGit, cpus: 30, admissionCap: 2 });
+    expect(gate.command).toBe('npx vitest run && node scripts/check-standards.mjs');
+    expect(gate.decision.phaseBudget).toEqual(unreadable
+      ? { ms: 1800000, source: 'flat', reason: 'count-unreadable', testCount: null, needMs: null, floorMs: 1800000, capMs: 7200000, workers: null }
+      : { ms: 7200000, source: 'sized-capped', reason: null, testCount: 2750, needMs: 8250000, floorMs: 1800000, capMs: 7200000, workers: 8 });
+    expect(matchRequestedDefaultGate({ gate: 'npx vitest run && node scripts/check-standards.mjs', env: {}, resolved: gate, resolveUnder: () => gate }))
+      .toBe(gate);
+  });
+});
 
 // Historical refusal cases model a saturated host; never sample this test runner's host.
 const resolveDefaultGate = options => resolveGate({ saturation: () => ({ saturated: true }), ...options });
