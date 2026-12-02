@@ -64,8 +64,9 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
       if (!Array.isArray(resultComments) || !redTeamForHead(resultComments, state.pr, state.head)) {
         throw Error('carry result not observed before status projection; retry');
       }
+      // FLOW-DMN-117: this cache proves visibility only; the writer re-reads under its status claim.
       writeStatus({ ...key(state), loopPayload: state.loopPayload, status: 'finished',
-        result: { status: 'skipped', policy: 'card-only' } }, { env, comments: resultComments });
+        result: { status: 'skipped', policy: 'card-only' } }, { env });
     },
     labelApplied(state) {
       const current = readLive(key(state));

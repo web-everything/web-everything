@@ -216,6 +216,45 @@ describe('card-only carry round publication', () => {
       expect(f.checks).toEqual([]);
     });
 
+  it.each(['before status claim', 'publication setup'])(
+    'FLOW-DMN-117: a send-back arriving during %s keeps the carried head held', boundary => {
+      const f = carryFixture();
+      const claim = join(redTeamStatusDir(f.key.env),
+        `${encodeURIComponent(f.key.repo)}-${f.key.pr}-${f.key.head}.json.retry-claim`);
+      const sendBack = () => {
+        expect(f.live.comments).toHaveLength(1);
+        f.live.comments.push({ id: 'IC_send_back', createdAt: new Date().toISOString(),
+          author: { login: 'web-everything' },
+          body: renderRedTeamComment({ pr: f.key.pr, rev: f.key.head, provider: 'fixture', model: 'fixture',
+            recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ category: 'correctness', impact: 'broken',
+              summary: 'confirmed break arriving after the carry cache read', confirmedByRecheck: true }] }) });
+      };
+      const writeStatus = f.writeStatus.getMockImplementation();
+      if (boundary === 'before status claim') f.writeStatus.mockImplementationOnce((value, options) => {
+        expect(existsSync(claim)).toBe(false);
+        sendBack();
+        return writeStatus(value, options);
+      });
+      const gh = f.gh.getMockImplementation(), threadReadsUnderClaim = [];
+      f.gh.mockImplementation((args, options) => {
+        if (boundary === 'publication setup' && args[1] === 'installation/repositories?per_page=1') {
+          expect(existsSync(claim)).toBe(true);
+          sendBack();
+        }
+        if (args.includes('--paginate')) threadReadsUnderClaim.push(existsSync(claim));
+        return gh(args, options);
+      });
+
+      expect(f.run).toThrow(/carry refused/);
+      expect(f.checks.some(check => check.conclusion === 'success')).toBe(false);
+      expect(f.checks).toMatchObject([{ conclusion: 'failure', output: { title: 'Red team held',
+        summary: expect.stringContaining('confirmed a break requiring send-back') } }]);
+      expect(threadReadsUnderClaim).toEqual([true]);
+      expect(redTeamEnqueueHold({ ...f.input, comments: f.live.comments }))
+        .toBe('post-accept red team confirmed a break requiring send-back');
+      expect(f.state().step).toBe('comment');
+    });
+
   it.each(['send-back', 'later verdict'])('a later verdict still wins: %s', kind => {
     const f = carryFixture();
     f.options.checkpoint = step => {
