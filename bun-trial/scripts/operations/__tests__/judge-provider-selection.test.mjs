@@ -451,6 +451,25 @@ describe('createDefaultJudge - a codex-routed request never carries the lane cwd
 describe('createDefaultJudge - the REAL review-pr requests route correctly through ONE factory (PR #2117 review: dispatch/`--provider=codex` composed path)', () => {
   const read = { repo: 'o/r', pr: 1, title: 't', body: '', netChangedFiles: ['a.mjs'], diffText: 'diff' };
 
+  it('a WE review request reaches the claude provider with probePr and probeRepo', async () => {
+    const calls = [];
+    const judge = createDefaultJudge({ now: () => 1796155200000, provider: async request => { calls.push(request); return { value: {}, costUsd: 0 }; } });
+    const read = { repo: 'web-everything/web-everything', pr: 7702, title: 'fixture', body: '', netChangedFiles: ['fixture.mjs'], diffText: 'fixture diff' };
+    await judge(buildReviewJudgeRequest({ read, lens: DEFAULT_LENS }));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ probePr: 7702, probeRepo: read.repo });
+  });
+
+  it('the codex advisory request carries neither', async () => {
+    codexJudgeSpawnCalls.length = 0;
+    const judge = createDefaultJudge({ checkProviderHold: () => null, now: () => 1796155200000 });
+    const read = { repo: 'web-everything/web-everything', pr: 7702, title: 'fixture', body: '', netChangedFiles: ['fixture.mjs'], diffText: 'fixture diff' };
+    await judge(buildReviewAdvisoryJudgeRequest({ read }));
+    expect(codexJudgeSpawnCalls).toHaveLength(1);
+    expect(codexJudgeSpawnCalls[0]).not.toHaveProperty('probePr');
+    expect(codexJudgeSpawnCalls[0]).not.toHaveProperty('probeRepo');
+  });
+
   it('a mandatory (tool-bearing) seat goes to the claude provider WITH its lane cwd and tools; the advisory seat goes to codex with NO tools, NO cwd, NO Claude model', async () => {
     const claudeCalls = [];
     const claudeStub = async (req) => { claudeCalls.push(req); return { value: {}, costUsd: 0 }; };

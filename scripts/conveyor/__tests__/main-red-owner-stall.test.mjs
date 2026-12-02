@@ -1,17 +1,18 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as core from '../main-ci-red-core.mjs';
-import { probeAndOwnMainCi, readFixPrCi } from '../main-ci-red-io.mjs';
+import { probeAndOwnMainCi, readFixPrCi, readFailingTests, ledgerPathIn } from '../main-ci-red-io.mjs';
 import mainSmell from '../health-smells/main-ci-red.mjs';
 import { decideDelivery } from '../../lib/quiet-hours.mjs';
 import { emptyHealthState, stepEpisodes, planActions } from '../health-watch-core.mjs';
 import { NOTIFY_EVEN_IN_SHADOW } from '../health-smells-notify-list.mjs';
 
 // card 302: recorded facts, private ledgers, no GitHub or dispatch.
-const facts = JSON.parse(readFileSync('scripts/conveyor/__tests__/fixtures/main-red-owner-stall-2026-10-14.json'));
-const quietSettings = JSON.parse(readFileSync('scripts/quiet-hours-settings.json'));
+const facts = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures/main-red-owner-stall-2026-10-14.json')));
+const quietSettings = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../quiet-hours-settings.json')));
 const isolated = { mainCiRedRerunCancelledTip: false, mainCiRedFlakeSignaturePattern: '', mainCiRedMergeGroupFlakeEvidence: false };
 const at = (time) => Date.parse('2026-10-14T' + time + 'Z');
 const state = core.mainRedState(facts.mainRuns);
@@ -325,5 +326,164 @@ describe('card 302 pure boundaries', () => {
     expect(read([facts.ownerRun])).toMatchObject(ci);
     expect(read([{ ...facts.ownerRun, databaseId: 2, createdAt: '2026-10-14T07:40:00Z', status: 'in_progress' }, facts.ownerRun]))
       .toMatchObject({ pending: true, completedAt: ci.completedAt });
+  });
+});
+
+
+// FAILURE-RECORD-MAIN-WRITERS: fresh private ledger, explicit facts and every effect injected.
+// This harness deliberately does not reuse the historical card-302 replay or its checkout fixtures.
+async function recordReplay({ kind = 'owner', failing, dispatchResult = { handle: 'fixture:1' }, dispatchError, ledger = {} }, check) {
+  const dir = mkdtempSync(join(tmpdir(), 'failure-record-owner-'));
+  const now = Date.parse('2026-12-01T20:00:00Z');
+  const firstSha = 'abcdef0123456789abcdef0123456789abcdef0123';
+  const runs = [
+    { databaseId: 1, headSha: '1234567890abcdef', createdAt: '2026-12-01T18:00:00Z', status: 'completed', conclusion: 'success' },
+    { databaseId: 2, headSha: firstSha, createdAt: '2026-12-01T19:00:00Z', status: 'completed', conclusion: 'failure', attempt: 1 },
+  ];
+  const prs = kind === 'combine' ? [51, 55].map((number, i) => ({
+    number, title: 'fix red main', state: 'OPEN', author: { login: 'app/web-everything' },
+    createdAt: `2026-12-01T19:${i ? '20' : '10'}:00Z`, headRefName: `lane/fixture-${number}`,
+  })) : [];
+  const readLedger = () => JSON.parse(readFileSync(ledgerPathIn(dir), 'utf8'));
+  const key = kind === 'combine' ? core.combineKey({ from: [{ pr: 51 }], carrier: 55 }) : firstSha;
+  let reserved;
+  const dispatch = vi.fn(async () => {
+    reserved = structuredClone(readLedger()[key]);
+    if (dispatchError) throw dispatchError;
+    return dispatchResult;
+  });
+  const readPrCi = vi.fn((pr) => {
+    if (kind !== 'combine') throw new Error('unexpected PR CI read');
+    return { status: 'red', failedJobs: [pr.number === 51 ? 'integration' : 'unit'], passedJobs: [pr.number === 51 ? 'unit' : 'integration'] };
+  });
+  const rerun = vi.fn(() => { throw new Error('unexpected rerun'); });
+  const env = { WE_ORCHESTRATOR_ASKS_PATH: join(dir, 'asks.jsonl') };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(now);
+  try {
+    writeFileSync(ledgerPathIn(dir), JSON.stringify(ledger));
+    const result = await probeAndOwnMainCi({
+      dir, now, weRoot: dir, repoSlug: 'fixture/repo', dryRun: false,
+      config: { mainCiRedOwnerDispatch: true, mainCiRedCombineFixPrs: true, mainCiRedFlakeRerun: false },
+      readRuns: () => ({ runs: structuredClone(runs), ...(failing === undefined ? {} : { failing }) }),
+      readPrs: () => structuredClone(prs), listAgents: async () => [], gates: async () => ({ killed: false, fixGate: { admit: true } }),
+      dispatch, publishPriority: vi.fn(), publishState: vi.fn(), rerun, readPrCi,
+    });
+    await check({ result, reserved, settled: readLedger()[key], ledger: readLedger(), ledgerText: readFileSync(ledgerPathIn(dir), 'utf8'), dispatch, firstSha, now, env });
+    expect(rerun).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const recordCases = [
+  { name: 'two distinct strings', tests: ['a.test.mjs > first', 'a.test.mjs > second', 'a.test.mjs > first'],
+    fields: { findings: ['unlocated#1', 'unlocated#2'], findingsTotal: 2 } },
+  { name: 'truncation', tests: Array.from({ length: 201 }, (_, i) => `title ${i}`),
+    fields: { findings: Array.from({ length: 200 }, (_, i) => `unlocated#${i + 1}`), findingsTotal: 201, findingsTruncated: true } },
+  { name: 'unavailable tests', fields: { findings: 'none', evidenceUnknown: true } },
+];
+
+describe('failure record owner and combine writers', () => {
+  for (const kind of ['owner', 'combine']) {
+    const jobs = kind === 'combine' ? ['integration', 'unit'] : ['integration'];
+    it.each(recordCases)(`${kind} findings through reservation and settlement: $name`, async ({ tests, fields }) => {
+      await recordReplay({ kind, failing: { jobs, ...(tests ? { tests } : {}) } }, ({ reserved, settled, dispatch, firstSha, now }) => {
+        const prFields = kind === 'owner' ? { pr: 'none', card: `main-red-${firstSha.slice(0, 9)}` } : { pr: 55 };
+        const sessionSlug = kind === 'owner' ? core.ownerSessionSlug(firstSha) : 'main-fix-combine-55';
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(reserved).toEqual({ at: now, status: 'dispatching',
+          ...(kind === 'owner' ? { sessionSlug, latestRedSha: firstSha } : { carrier: 55 }), ...prFields, ...fields });
+        expect(settled).toEqual({ ...reserved, status: 'dispatched', sessionSlug, handle: 'fixture:1' });
+        if (tests?.length === 3) console.info(`FRF replay ${kind}: ${JSON.stringify(settled)}`);
+      });
+    });
+
+    it.each(recordCases)(`${kind} thrown dispatch retains metadata: $name`, async ({ tests, fields }) => {
+      await recordReplay({ kind, failing: { jobs, ...(tests ? { tests } : {}) }, dispatchError: new Error('uncertain start') }, ({ reserved, settled }) => {
+        expect(reserved).toMatchObject({ status: 'dispatching', ...fields });
+        expect(settled).toEqual({ ...reserved, status: kind === 'owner' ? 'dispatch-unknown' : 'dispatched',
+          sessionSlug: kind === 'owner' ? reserved.sessionSlug : 'main-fix-combine-55', handle: null,
+          ...(kind === 'owner' ? { error: 'uncertain start' } : {}),
+        });
+        if (kind === 'combine') expect(settled).not.toHaveProperty('error');
+      });
+    });
+
+    it.each(['held result', 'notApplied throw'])(`${kind} removes the reservation on %s`, async (outcome) => {
+      await recordReplay({ kind, failing: { jobs, tests: ['title'] },
+        ...(outcome === 'held result' ? { dispatchResult: { held: true, reason: 'gate-held' } }
+          : { dispatchError: Object.assign(new Error('not started'), { notApplied: true }) }),
+      }, ({ reserved, settled, dispatch }) => {
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(reserved).toMatchObject({ status: 'dispatching', findings: ['unlocated#1'], findingsTotal: 1 });
+        expect(settled).toBeUndefined();
+      });
+    });
+  }
+
+  it('owner dispatch-unknown result retains findings and error', async () => {
+    await recordReplay({ failing: { jobs: ['integration'], tests: ['title'] }, dispatchResult: { unknown: true } }, ({ reserved, settled }) => {
+      expect(reserved).toMatchObject({ findings: ['unlocated#1'], findingsTotal: 1, pr: 'none' });
+      expect(settled).toEqual({ ...reserved, status: 'dispatch-unknown', handle: null, error: true });
+    });
+  });
+
+  it.each([undefined, { jobs: [] }])('owner omitted failing evidence or empty jobs gives plain none: %j', async (failing) => {
+    await recordReplay({ failing }, ({ reserved, settled }) => {
+      for (const row of [reserved, settled]) {
+        expect(row.findings).toBe('none');
+        expect(row).not.toHaveProperty('evidenceUnknown');
+        expect(row).not.toHaveProperty('findingsTotal');
+        expect(row).not.toHaveProperty('findingsTruncated');
+      }
+    });
+  });
+
+  it('producer-to-ledger uses distinct kept annotation strings without copying title text', async () => {
+    const annotations = [
+      { annotation_level: 'failure', path: 'a.test.mjs', title: 'unsafe $(title) first' },
+      { annotation_level: 'failure', path: '.github', title: 'filtered path' },
+      { annotation_level: 'warning', path: 'a.test.mjs', title: 'filtered warning' },
+      { annotation_level: 'failure', path: 'a.test.mjs', title: 'unsafe $(title) first' },
+      { annotation_level: 'failure', path: 'a.test.mjs', title: 'unsafe $(title) second' },
+      { annotation_level: 'failure', path: 'b.test.mjs', title: 'x'.repeat(350) },
+    ];
+    const exec = vi.fn((bin, args) => {
+      expect(bin).toBe('gh');
+      expect(args).toEqual(['api', 'repos/fixture/repo/check-runs/42/annotations?per_page=50']);
+      return JSON.stringify(annotations);
+    });
+    const tests = readFailingTests(42, { exec, repoSlug: 'fixture/repo' });
+    expect(tests).toEqual(['unsafe $(title) first', 'unsafe $(title) first', 'unsafe $(title) second', 'x'.repeat(300)]);
+    await recordReplay({ failing: { jobs: ['integration'], tests } }, ({ reserved, settled }) => {
+      for (const row of [reserved, settled]) {
+        expect(row).toMatchObject({ findings: ['unlocated#1', 'unlocated#2', 'unlocated#3'], findingsTotal: 3 });
+        expect(JSON.stringify(row)).not.toContain('unsafe');
+        expect(JSON.stringify(row)).not.toContain('xxx');
+      }
+    });
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+
+  it('old-row replay keeps lookup, stalled-owner fields and persisted bytes unchanged', async () => {
+    const firstSha = 'abcdef0123456789abcdef0123456789abcdef0123';
+    const old = { at: Date.parse('2026-12-01T19:10:00Z'), sessionSlug: 'fixture-historical-owner', handle: 'fixture:old' };
+    const ledger = { [firstSha]: old, _reruns: { 88: { at: old.at, kind: 'flake', status: 'issued' } } };
+    await recordReplay({ ledger }, ({ result, dispatch, ledger: after, ledgerText, now }) => {
+      expect(core.findOwner({ firstRed: { sha: firstSha }, ledger })).toEqual({
+        kind: 'dispatched', ref: old.sessionSlug, detail: `dispatched ${new Date(old.at).toISOString()}`,
+      });
+      expect(core.findOwner({ firstRed: { sha: 'other-red' }, ledger })).toEqual(result.owner);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(result.decision).toEqual({ owed: false, reason: 'owned', why: `dispatched ${old.sessionSlug}` });
+      expect(result.ownerStall).toEqual(core.assessOwnerProgress({
+        state: { status: 'red', firstRed: { sha: firstSha, runId: 2, attempt: 1, rerunRequested: false } }, owner: result.owner,
+        ownerPrs: [], ledgerEntry: old, now, settings: core.mainCiRedSettings(),
+      }));
+      expect(after).toEqual(ledger);
+      expect(ledgerText).toBe(JSON.stringify(ledger));
+    });
   });
 });

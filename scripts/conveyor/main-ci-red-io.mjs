@@ -28,6 +28,7 @@ import {
   mainCiRedSettingSource, assessOwnerProgress, planEscalation, planStalledRecovery,
 } from './main-ci-red-core.mjs';
 import { writeMainRedPriority, writeMainRedState } from '../lib/main-red-priority.mjs';
+import { normalizeFailingTests } from '../lib/failure-record-fields.mjs';
 
 // Preserve the owner module's public reader API while sharing one read-only implementation.
 import { DEFAULT_REPO_SLUG, probeMainCiRuns, readFixPrCi, readOpenPrsForOwner } from './main-ci-red-probe.mjs';
@@ -137,7 +138,8 @@ export async function probeAndOwnMainCi({
       ledger._reruns ??= {};
       const prev = ledger._reruns[plan.runId];
       if (Object.hasOwn(ledger._reruns, plan.runId) && !(plan.retry && (prev?.rounds ?? 1) < FLAKE_RERUN_ROUNDS)) return;
-      ledger._reruns[plan.runId] = { at: now, kind: plan.kind, sha: plan.sha, reason: plan.reason, status: 'requested', rounds: prev ? (prev.rounds ?? 1) + 1 : 1 };
+      ledger._reruns[plan.runId] = { at: now, kind: plan.kind, sha: plan.sha, reason: plan.reason, status: 'requested', rounds: prev ? (prev.rounds ?? 1) + 1 : 1,
+        pr: 'none', card: `main-red-${plan.sha.slice(0, 9)}`, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs) };
       writeJsonAtomic(ledgerPath, ledger);
       reserved = true;
     }, { timeoutMs: 30_000 });
@@ -270,7 +272,8 @@ export async function probeAndOwnMainCi({
       // coming. A `dispatched` entry (even with no handle — it may have started) is never reclaimed.
       const stale = l[key]?.status === 'dispatching' && now - (Number(l[key].at) || 0) >= settings.mainCiRedPriorityTtlMs;
       if (l[key] && !stale) return;
-      l[key] = { at: now, status: 'dispatching', carrier: combine.deadlock.carrier };
+      l[key] = { at: now, status: 'dispatching', carrier: combine.deadlock.carrier,
+        pr: combine.deadlock.carrier, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs) };
       writeJsonAtomic(path, l);
       owed = true;
     }, { timeoutMs: 30_000 });
@@ -310,7 +313,8 @@ export async function probeAndOwnMainCi({
     const decision = decideOwner({ state, now, settings, owner, prs, killed, fixGate, rerunPending });
     result = { ...base, owner, decision };
     if (!decision.owed || dryRun) return;
-    ledger[sha] = { at: now, sessionSlug, status: 'dispatching', latestRedSha: state.latestRed.sha };
+    ledger[sha] = { at: now, sessionSlug, status: 'dispatching', latestRedSha: state.latestRed.sha,
+      pr: 'none', card: `main-red-${state.firstRed.sha.slice(0, 9)}`, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs) };
     writeJsonAtomic(path, ledger);
   });
   if (!result.decision?.owed || dryRun) return withProgress(result);
@@ -326,7 +330,7 @@ export async function probeAndOwnMainCi({
     const ledger = readOwnerLedger(path);
     // A refused launch started nothing: drop the reservation so the next tick may try again.
     if (out?.held) delete ledger[sha];
-    else ledger[sha] = { at: now, sessionSlug, status: out?.unknown ? 'dispatch-unknown' : 'dispatched', handle: out?.handle ?? null, latestRedSha: state.latestRed.sha, ...(out?.unknown ? { error: out.unknown } : {}) };
+    else ledger[sha] = { ...ledger[sha], at: now, sessionSlug, status: out?.unknown ? 'dispatch-unknown' : 'dispatched', handle: out?.handle ?? null, latestRedSha: state.latestRed.sha, ...(out?.unknown ? { error: out.unknown } : {}) };
     writeJsonAtomic(path, ledger);
   });
   if (out?.held) return { ...result, owner: null, decision: { owed: true, reason: 'dispatch-held', why: out.reason } };
