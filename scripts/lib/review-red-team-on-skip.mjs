@@ -22,7 +22,7 @@ import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTea
 import { redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
-import { isRealHead, safeErrorText, settleRedTeamSkip } from './red-team-skip-outcome.mjs';
+import { isRealHead, safeErrorText, settleRedTeamSkip, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
 import { PreStartDispatchRefusalError } from './main-staleness.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryFact, resolveWeAppId,
@@ -63,8 +63,39 @@ const pendingAbandonment = w => w.markers.redispatch?.priorWriter === w.rawWrite
 
 const TRUSTED_ACCEPT_STATE_REFUSAL = 'trusted-accept pass needs a head with no red-team state';
 
+/** STALE-NOTOWED-2. A finished, unspent not-owed writer is effectively absent only
+ * when its finite statusAt is strictly before the proven same-head acceptedAt and
+ * now >= acceptedAt. Require a raw parsed object, empty seats and explicit empty
+ * retry/redispatch markers; posted comments, deferrals, retries and abandonment
+ * exclude it. Missing/malformed/throwing evidence refuses. This only admits a
+ * dispatch, never settlement or removal. Keep rawWriter intact for CAS and restore
+ * statusAt on rollback. A non-null loopPayload.trustedAcceptHead excludes a pass's
+ * own status regardless of file time, restart or cooldown: at most one completed,
+ * non-refunded admission per head while its flagged status remains present.
+ */
+export function staleNotOwedWitness(w, options = {}) {
+  try {
+    const { head, acceptedAt, now } = options;
+    const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (!isRealHead(head) || !w || w.ok === false || w.head !== head
+      || !object(w.rawWriter) || !Object.hasOwn(w.rawWriter, 'parsed')
+      || !object(w.rawWriter.parsed) || !Array.isArray(w.seats) || w.seats.length !== 0
+      || !object(w.markers) || !Object.hasOwn(w.markers, 'retry') || w.markers.retry !== false
+      || !Object.hasOwn(w.markers, 'redispatch') || w.markers.redispatch !== null
+      || !Number.isFinite(w.statusAt) || !Number.isFinite(acceptedAt) || !Number.isFinite(now)
+      || w.statusAt >= acceptedAt || now < acceptedAt) return false;
+    const raw = w.rawWriter.parsed;
+    const { priorResult, priorComment } = normalizeRedTeamResult(raw.result);
+    return raw.head === head && raw.status === 'finished' && priorResult === 'not-owed'
+      && raw.loopPayload?.trustedAcceptHead == null
+      && priorComment !== 'posted' && !raw.result?.deferredByGuard && !raw.result?.deferredByCap
+      && (raw.retryCount === undefined || raw.retryCount === 0) && !raw.staleAbandoned;
+  } catch { return false; }
+}
+
 /** Shared early and in-claim boundary. Incomplete witnesses cannot prove absence. */
-export function noRedTeamStateRefusal(w) {
+export function noRedTeamStateRefusal(w, { acceptedAt, now } = {}) {
+  if (staleNotOwedWitness(w, { head: w?.head, acceptedAt, now })) return null;
   return w && w.ok !== false && w.rawWriter && Object.hasOwn(w.rawWriter, 'parsed')
     && w.rawWriter.parsed == null && Array.isArray(w.seats) && w.seats.length === 0
     && w.markers?.retry === false && Object.hasOwn(w.markers, 'redispatch') && w.markers.redispatch == null
@@ -94,24 +125,26 @@ const trustedAcceptRetryWitness = w => w?.ok !== false && Array.isArray(w?.seats
     completedRecorded: w.seats.some(completedRedTeamSeat) });
 
 /** Called after writer CAS, under the status claim and before any write. */
-export function assertTrustedAcceptAdmission(fresh, captured) {
-  if (!(noRedTeamStateRefusal(fresh) === null && noRedTeamStateRefusal(captured) === null
+export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now } = {}) {
+  const times = { acceptedAt, now };
+  if (!(noRedTeamStateRefusal(fresh, times) === null && noRedTeamStateRefusal(captured, times) === null
       || trustedAcceptRetryWitness(fresh) && trustedAcceptRetryWitness(captured))
     || !Object.hasOwn(fresh.rawWriter, 'sha256') || !Object.hasOwn(captured.rawWriter, 'sha256')
     || typeof captured.evidenceSha256 !== 'string'
-    || fresh.rawWriter.sha256 !== captured.rawWriter.sha256 || fresh.evidenceSha256 !== captured.evidenceSha256) {
+    || fresh.rawWriter.sha256 !== captured.rawWriter.sha256 || fresh.evidenceSha256 !== captured.evidenceSha256
+    || staleNotOwedWitness(captured, { head: captured.head, ...times }) && fresh.statusAt !== captured.statusAt) {
     throw Error(TRUSTED_ACCEPT_STATE_REFUSAL);
   }
 }
 
 /** Pure decision on a raw witness. Probes and time are supplied by the caller. */
-export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
+export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, acceptedAt, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
   if (trustedAcceptHead != null) {
-    const refusal = noRedTeamStateRefusal(w);
+    const refusal = noRedTeamStateRefusal(w, { acceptedAt, now });
     if (refusal && !(trustedAcceptHead === w?.head && trustedAcceptRetryWitness(w))) return { mode: 'skip', why: refusal };
   }
   if (w?.ok === false) return { mode: 'skip', why: w.reason };
-  const raw = w.rawWriter.parsed;
+  const raw = staleNotOwedWitness(w, { head: trustedAcceptHead, acceptedAt, now }) ? null : w.rawWriter.parsed;
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
@@ -380,15 +413,57 @@ function publishableClearGuard({ labels, acceptance, comments, reviews, settlesP
 }
 
 /** A trusted exact-head accept may owe a pass without rewriting the stored changes verdict. PURE. */
-export function trustedAcceptOwesRedTeam(input = {}) {
+export function trustedAcceptProof(input = {}) {
   try {
     const { loopPayload, comments, reviews, labels, head } = input;
     if (!isRealHead(head) || !loopPayload?.verdict || typeof loopPayload.verdict !== 'object'
       || loopPayload.verdict.verdict !== VERDICTS.CHANGES || loopPayload.carriedFrom != null
-      || loopPayload.findings?.read?.netBasis?.rev !== head) return false;
+      || loopPayload.findings?.read?.netBasis?.rev !== head) return null;
     const acceptance = provenAcceptance({ comments, reviews, labels, head });
-    return acceptance !== null && publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true }) === null;
-  } catch { return false; } // An unreadable proof leaves the existing hold intact.
+    return acceptance !== null && publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true }) === null
+      ? { acceptedAt: Date.parse(acceptance.at) } : null;
+  } catch { return null; } // An unreadable proof leaves the existing hold intact.
+}
+
+export function trustedAcceptOwesRedTeam(input = {}) { return trustedAcceptProof(input) !== null; }
+
+/** PURE. Explain only a valid not-owed proof; unreadable evidence retains the existing unnamed hold. */
+export function redTeamNotOwedCause(input = {}) {
+  try {
+    const { loopPayload, comments, reviews, labels, head, noRedTeamState } = input;
+    const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (!isRealHead(head) || !Array.isArray(comments) || comments.some(c => typeof c?.body !== 'string')
+      || !Array.isArray(labels) || labels.some(label => {
+        const name = typeof label === 'string' ? label : record(label) ? label.name : undefined;
+        return typeof name !== 'string' || !name.trim();
+      }) || typeof noRedTeamState !== 'boolean'
+      || (loopPayload != null && !record(loopPayload))
+      || (loopPayload?.verdict != null && !record(loopPayload.verdict))) return null;
+    const cause = (code, rawEvidence) => {
+      const evidence = boundedNotOwedEvidence(rawEvidence);
+      return { code, ...(evidence ? { evidence } : {}) };
+    };
+    if (loopPayload?.verdict == null) return cause('no-stored-review');
+    if (loopPayload.verdict.verdict !== VERDICTS.CHANGES) return cause('stored-verdict-not-changes', loopPayload.verdict.verdict);
+    if (loopPayload.carriedFrom != null) return cause('stored-carried');
+    const basis = loopPayload.findings?.read?.netBasis?.rev;
+    if (typeof basis !== 'string' || !basis.trim()) return cause('stored-basis-missing');
+    if (basis !== head) return cause('stored-basis-other-head');
+    if (!labels.some(label => (typeof label === 'string' ? label : label.name) === 'review:accepted')) return cause('accept-label-missing');
+    if (!Array.isArray(reviews)) return cause('accept-not-proven', 'reviews-unreadable');
+    if (laterReviewHold(reviews)) return cause('accept-not-proven', 'formal-review-hold');
+    const acceptance = provenAcceptance({ comments, reviews, labels, head });
+    if (!acceptance) {
+      const record = latestAcceptRecord(comments, reviews);
+      const body = comments[record?.index]?.body;
+      return cause('accept-not-proven', record?.sha !== head || !/^\s*✅/.test(body) || isLaterVerdictBody(body)
+        ? 'no-accept-record-on-head' : 'later-verdict-or-hold');
+    }
+    const refusal = publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true });
+    if (refusal) return cause('clear-guard', refusal);
+    if (!noRedTeamState) return cause('red-team-state-present');
+    return cause('unknown');
+  } catch { return null; } // A diagnostic failure cannot loosen or rename an unreadable proof.
 }
 
 /** Normalize both persisted production result shapes at the recovery boundary. */
@@ -691,8 +766,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       if (!Array.isArray(rawPr.comments)) return skip('PR comments unreadable');
       const journal = readCarry({ repo, pr, head });
       if (redTeamForHead(rawPr.comments, pr, head) && (!journal || journal.step === 'done')) return resultOnHead();
+      let witness;
       if (readWitness) {
-        const w = readWitness({ repo, pr, head });
+        const w = witness = readWitness({ repo, pr, head });
         if (w?.ok === false) return failedRead(w);
         if (['queued', 'running'].includes(w.rawWriter.parsed?.status) || w.rawWriter.parsed?.staleAbandoned) {
           const recovery = planRedTeamRecovery(w, { ...recoveryOptions, setting });
@@ -742,13 +818,26 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       const movedCardOnly = cardOnlyHeadMoveCandidate(evidence, head)
         && proveMove({ fromSha: evidence.loopPayload.findings.read.netBasis.rev, toSha: head })?.ok === true;
       const status = unfinishedCarry ? evidence.status : readStatus({ repo, pr, head });
-      const pendingCardOnly = cardOnlySkipSettlementCandidate({ ...evidence, status }, head);
-      const noRedTeamState = status == null && evidence.status == null && evidence.recorded === false
-        && evidence.seatRecorded === false && evidence.completedRecorded !== true && evidence.inFlight === false && !evidence.queued;
-      const owed = redTeamOwedFor(evidence?.loopPayload) || (noRedTeamState && trustedAcceptOwesRedTeam({
-        loopPayload: evidence?.loopPayload, comments: rawPr.comments, reviews, labels: rawPr.labels, head }));
-      const verdict = evidence?.loopPayload?.verdict?.verdict;
-      const finishedNotOwed = [evidence?.status, status].every(candidate => candidate?.status === 'finished'
+      const proof = trustedAcceptProof({ loopPayload: evidence?.loopPayload,
+        comments: rawPr.comments, reviews, labels: rawPr.labels, head });
+      const matchesStatus = w => w?.repo === repo && Number(w.pr) === pr && w.head === head
+        && isDeepStrictEqual(w.rawWriter?.parsed, status);
+      let staleNotOwed = false;
+      if (proof && readWitness && isDeepStrictEqual(status, evidence.status)
+        && evidence.recorded === false && evidence.seatRecorded === false && evidence.completedRecorded !== true
+        && evidence.inFlight === false && !evidence.queued) {
+        if (!matchesStatus(witness)) witness = readWitness({ repo, pr, head });
+        staleNotOwed = matchesStatus(witness) && staleNotOwedWitness(witness, { head, acceptedAt: proof.acceptedAt, now });
+      }
+      const effStatus = staleNotOwed ? null : status;
+      const effEvidence = staleNotOwed ? { ...evidence, status: undefined } : evidence;
+      const pendingCardOnly = cardOnlySkipSettlementCandidate({ ...effEvidence, status: effStatus }, head);
+      const noRedTeamState = effStatus == null && effEvidence.status == null && effEvidence.recorded === false
+        && effEvidence.seatRecorded === false && effEvidence.completedRecorded !== true && effEvidence.inFlight === false && !effEvidence.queued;
+      const owed = redTeamOwedFor(effEvidence?.loopPayload) || (noRedTeamState && trustedAcceptOwesRedTeam({
+        loopPayload: effEvidence?.loopPayload, comments: rawPr.comments, reviews, labels: rawPr.labels, head }));
+      const verdict = effEvidence?.loopPayload?.verdict?.verdict;
+      const finishedNotOwed = [effEvidence?.status, effStatus].every(candidate => candidate?.status === 'finished'
         && normalizeRedTeamResult(candidate.result).priorResult === 'not-owed'
         && !candidate.result?.deferredByGuard && !candidate.result?.deferredByCap);
       // R895: an operator clear-human ceremony is an additional acceptance source, bound to this
@@ -766,6 +855,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       const provenanceEscalation = keepsPending && !acceptedReview ? { escalate: true,
         escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look' } : {};
       const notOwed = (why = 'stored review does not owe a red team') => {
+        const cause = keepsPending && !acceptedReview ? redTeamNotOwedCause({ loopPayload: effEvidence?.loopPayload,
+          comments: rawPr.comments, reviews, labels: rawPr.labels, head, noRedTeamState }) : null;
+        const diagnostic = cause ? { reasonCode: cause.code, ...(cause.evidence ? { reasonEvidence: cause.evidence } : {}) } : {};
         // Review labels independently block merge; thread/formal holds still forbid settlement.
         const acceptance = latestAcceptRecord(rawPr.comments, reviews);
         const hold = reviews === null || laterReviewHold(reviews)
@@ -773,23 +865,23 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
             : rawPr.comments.some(comment => isLaterVerdictBody(comment?.body)));
         const refusal = publishableClearGuard({ labels: rawPr.labels, acceptance,
           comments: rawPr.comments, reviews, settlesPending: true });
-        const canSettle = !hold && !refusal && acceptedReview && recordedNotOwed && evidence?.loopPayload?.findings?.read?.netBasis?.rev === head
-          && evidence.inFlight === false && !evidence.queued
-          && evidence.recorded === false && evidence.seatRecorded === false;
+        const canSettle = !hold && !refusal && acceptedReview && recordedNotOwed && effEvidence?.loopPayload?.findings?.read?.netBasis?.rev === head
+          && effEvidence.inFlight === false && !effEvidence.queued
+          && effEvidence.recorded === false && effEvidence.seatRecorded === false;
         const sealRefusal = canSettle
-          ? storedSealRefusal({ repo, pr, head, env, readSeal, statuses: [evidence?.status, status] }) : null;
-        if (sealRefusal) return { ...skip(why), ...provenanceEscalation, settleError: sealRefusal };
-        return { ...skip(why), ...provenanceEscalation, ...(canSettle ? { settle: 'not-owed' } : {}) };
+          ? storedSealRefusal({ repo, pr, head, env, readSeal, statuses: [effEvidence?.status, effStatus] }) : null;
+        if (sealRefusal) return { ...skip(why), ...provenanceEscalation, ...diagnostic, settleError: sealRefusal };
+        return { ...skip(why), ...provenanceEscalation, ...diagnostic, ...(canSettle ? { settle: 'not-owed' } : {}) };
       };
       // A missing live-head review requires the full loop; stale reads cannot authorize a red-team-only pass.
-      const storedHead = evidence?.loopPayload?.findings?.read?.netBasis?.rev;
+      const storedHead = effEvidence?.loopPayload?.findings?.read?.netBasis?.rev;
       const needsReview = !movedCardOnly && !pendingCardOnly && !unfinishedCarry && accepted
-        && (evidence?.loopPayload == null || (isRealHead(storedHead) && storedHead !== head))
-        && evidence?.inFlight === false && !evidence.queued
-        && evidence.recorded === false && evidence.seatRecorded === false
-        && evidence.completedRecorded !== true && evidence.cleanRecorded !== true
-        && (evidence.status == null || (isRealHead(evidence.status.head) && evidence.status.head !== head))
-        && readStatus({ repo, pr, head }) == null;
+        && (effEvidence?.loopPayload == null || (isRealHead(storedHead) && storedHead !== head))
+        && effEvidence?.inFlight === false && !effEvidence.queued
+        && effEvidence.recorded === false && effEvidence.seatRecorded === false
+        && effEvidence.completedRecorded !== true && effEvidence.cleanRecorded !== true
+        && (effEvidence.status == null || (isRealHead(effEvidence.status.head) && effEvidence.status.head !== head))
+        && (staleNotOwed ? effStatus : readStatus({ repo, pr, head })) == null;
       const fullReviewDecision = (why, { referralsRuled = false } = {}) => {
         // R640: pending is a merge hold, and does not prevent the full review.
         // Once every refused referral is ruled, the daemon's own "referrals need a ruling" pause notice (trusted author
@@ -822,29 +914,29 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           { referralsRuled: true });
       }
       if (!movedCardOnly && !pendingCardOnly && (!owed || accepted || finishedNotOwed)) {
-        if (evidence?.inFlight || evidence?.queued) return skip('red-team pass in flight');
-        if (evidence?.loopPayload?.findings?.read?.netBasis?.rev === head
+        if (effEvidence?.inFlight || effEvidence?.queued) return skip('red-team pass in flight');
+        if (effEvidence?.loopPayload?.findings?.read?.netBasis?.rev === head
           && accepted
           && (() => {
-            const status = readStatus({ repo, pr, head });
+            const effStatus = staleNotOwed ? null : readStatus({ repo, pr, head });
             // An accepting review with no status still owes its normal pass.
             // Both the selected evidence and the live status must permit clearing:
             // a raw reread must not resurrect a status discarded for a newer acceptance.
-            return (status == null && !owed) || (evidence.seatRecorded === false
-              && [evidence.status, status].every(candidate => candidate?.status === 'finished'
+            return (effStatus == null && !owed) || (effEvidence.seatRecorded === false
+              && [effEvidence.status, effStatus].every(candidate => candidate?.status === 'finished'
                 && normalizeRedTeamResult(candidate.result).priorResult === 'not-owed'
                 && !candidate.result?.deferredByGuard && !candidate.result?.deferredByCap));
           })()
           // The stored verdict may predate the acceptance (a round-budget accept leaves `changes` behind);
           // a finished not-owed status on this accepted head settles as policy-clear (R100/R338).
-          && (redTeamRequired(evidence.loopPayload?.verdict?.verdict)
+          && (redTeamRequired(effEvidence.loopPayload?.verdict?.verdict)
             // A judge/round-budget accept (provable accept comment on this head) leaves prevention-outstanding stored.
             // A red-team-only job returns not-owed for it WITHOUT writing a status, so dispatching one would only
             // re-run that no-op each cooldown; with no red-team state at all, settle the kept pending label here.
-            || (keepsPending && judgeAccepted && evidence.status == null && status == null)
-            || [evidence.status, status].every(candidate => candidate?.status === 'finished'
+            || (keepsPending && judgeAccepted && effEvidence.status == null && effStatus == null)
+            || [effEvidence.status, effStatus].every(candidate => candidate?.status === 'finished'
               && normalizeRedTeamResult(candidate.result).priorResult === 'not-owed'))
-          && evidence.recorded !== true && evidence.seatRecorded !== true) {
+          && effEvidence.recorded !== true && effEvidence.seatRecorded !== true) {
           if (acceptance?.sha !== head) return notOwed();
           const context = { labels: rawPr.labels, acceptance, comments: rawPr.comments, reviews, settlesPending: true };
           const refusal = publishableClearGuard(context);
@@ -854,36 +946,37 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         }
         if (!owed || finishedNotOwed) return notOwed();
       }
-      if (!movedCardOnly && evidence.loopPayload?.findings?.read?.netBasis?.rev !== head) return skip('stored review does not match live head');
-      if (evidence.inFlight || evidence.queued) return skip('red-team pass in flight');
-      const { priorResult: prior, priorComment: comment } = normalizeRedTeamResult(status?.result);
-      const completedSeat = evidence.completedRecorded === true || evidence.cleanRecorded === true;
+      if (!movedCardOnly && effEvidence.loopPayload?.findings?.read?.netBasis?.rev !== head) return skip('stored review does not match live head');
+      if (effEvidence.inFlight || effEvidence.queued) return skip('red-team pass in flight');
+      const { priorResult: prior, priorComment: comment } = normalizeRedTeamResult(effStatus?.result);
+      const completedSeat = effEvidence.completedRecorded === true || effEvidence.cleanRecorded === true;
       // A null completion alone is unknown. Only the recovery reader's normalization
       // of an originally queued writer can make it a never-started placeholder.
-      const placeholder = redTeamStatusWithoutRun(status, { originalStatus: evidence.status });
+      const placeholder = redTeamStatusWithoutRun(effStatus, { originalStatus: effEvidence.status });
       let mode;
-      if (movedCardOnly && (status != null || evidence.completedRecorded === true)) return skip('live head already has red-team state');
+      if (movedCardOnly && (effStatus != null || effEvidence.completedRecorded === true)) return skip('live head already has red-team state');
       if (comment === 'posted') return skip('result posted; comment not visible yet');
       // Only one explicitly failed seat permits a fresh retry. Successful execution
       // can resume effects even when its verdict contains confirmed breaks.
-      if (movedCardOnly || failedRedTeamRetry(status, evidence)) mode = 'fresh';
-      else if (status?.status === 'finished' && (['ran', 'resumed'].includes(prior) || status.result === 'resumed')
-        && (completedSeat || (!placeholder && typeof status.result === 'object'
-          && evidence.recorded === true && evidence.completedRecorded !== false))) {
+      if (movedCardOnly || failedRedTeamRetry(effStatus, effEvidence)) mode = 'fresh';
+      else if (effStatus?.status === 'finished' && (['ran', 'resumed'].includes(prior) || effStatus.result === 'resumed')
+        && (completedSeat || (!placeholder && typeof effStatus.result === 'object'
+          && effEvidence.recorded === true && effEvidence.completedRecorded !== false))) {
         mode = 'resume';
-      } else if (redTeamSkipNeedsSettlement(status)) mode = 'fresh';
-      else if (placeholder && (evidence.seatRecorded === false
-        || (evidence.seatRecorded === undefined && evidence.recorded === false))) mode = 'fresh';
-      else if (status == null && evidence.recorded === false) mode = 'fresh';
-      else return skip(`prior result ${typeof prior === 'string' ? prior : 'unknown'} (status ${status?.status ?? 'missing'}); not re-run`);
+      } else if (redTeamSkipNeedsSettlement(effStatus)) mode = 'fresh';
+      else if (placeholder && (effEvidence.seatRecorded === false
+        || (effEvidence.seatRecorded === undefined && effEvidence.recorded === false))) mode = 'fresh';
+      else if (effStatus == null && effEvidence.recorded === false) mode = 'fresh';
+      else return skip(`prior result ${typeof prior === 'string' ? prior : 'unknown'} (status ${effStatus?.status ?? 'missing'}); not re-run`);
       // Even a policy-settlement fallback must not turn a spent retry into fresh provider work.
-      if (mode === 'fresh' && status?.retryCount >= 1) return skip('red-team retry already spent; inspect stored evidence');
+      if (mode === 'fresh' && effStatus?.retryCount >= 1) return skip('red-team retry already spent; inspect stored evidence');
       return dispatchDecision({ action: 'dispatch', mode, why: mode === 'resume' ? 'recorded pass needs its result comment/effects' : 'head never had a red-team pass' });
     } catch { return skip('red-team evidence unreadable; inspect stored evidence before retrying'); }
   });
 }
 
 const lastDispatch = new Map();
+const notedNotOwedCauses = new Set(); // Process lifetime; persisted publication receipts independently dedupe restarts.
 /** Cooldown key of a carried-check republish, separate from a round dispatch's key on the same head. */
 const carriedCheckRetryKey = (repo, pr, head) => `${repo}#${pr}@${head}#carried-check`;
 export const CARRIED_CHECK_ESCALATION = 'carried red-team check not confirmed after retry; operator must inspect the head\'s check history';
@@ -983,10 +1076,10 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     ? key => readRecoveryWitness({ ...key, env }) : null,
   headNeverReviewed = key => headNeverReviewedFromRuns({ ...key, env }),
   settlePending = settlePendingFor({ provider, env }),
-  escalate = ({ repo, pr, head, why }) => {
+  escalate = ({ repo, pr, head, why, cause }) => {
     if (isUnderTest() || isUnderTest(env)) return;
     let error;
-    const result = settleRedTeamSkip({ repo, pr, head, redTeam: { status: 'skipped', reason: why },
+    const result = settleRedTeamSkip({ repo, pr, head, redTeam: { status: 'skipped', reason: why, ...(cause ? { cause } : {}) },
       io: { env, publishNeedsYou: publishAttention, log: message => { error = safeErrorText(message); } } });
     if (error) throw Error(error);
     return result;
@@ -1069,8 +1162,13 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
       try {
-        if (row.escalationContext) note(`review-daemon: ${repo}#${row.prNumber} ${row.why}: ${row.escalationContext}`);
-        const result = escalate({ repo, pr: row.prNumber, head: row.head, why: row.why });
+        const cause = isRedTeamNotOwedCauseCode(row.reasonCode) ? row.reasonCode : undefined;
+        const noteKey = cause ? JSON.stringify([repo, row.prNumber, row.head, cause]) : null;
+        if (row.escalationContext && (!cause || !notedNotOwedCauses.has(noteKey))) {
+          note(`review-daemon: ${repo}#${row.prNumber} ${row.why}: ${row.escalationContext}${cause ? ` cause=${cause}` : ''}`);
+          if (cause) notedNotOwedCauses.add(noteKey);
+        }
+        const result = escalate({ repo, pr: row.prNumber, head: row.head, why: row.why, ...(cause ? { cause } : {}) });
         if (result?.error || result?.outcome === 'error') {
           row.settleError = safeErrorText(result.error ?? result.reason ?? 'unknown error');
         }

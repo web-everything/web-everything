@@ -5,7 +5,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { isUnderTest } from './under-test.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { daemonEventsPath } from './daemon-events.mjs';
 import { dirname, join } from 'node:path';
 import { hostname } from 'node:os';
@@ -943,7 +943,12 @@ export function restoreRecoveryWriter(key, witness, admissionId) {
     // No runner was admitted. Refund only the spend this queued writer introduced.
     if (writer.retryCount === 1 && witness.markers?.retry === false) rmSync(`${path}.retry-1`, { force: true });
     if (witness.rawWriter.parsed === null) rmSync(path, { force: true });
-    else writeJsonAtomic(path, witness.rawWriter.parsed);
+    else {
+      writeJsonAtomic(path, witness.rawWriter.parsed);
+      // No model ran: preserve the captured pre-accept time as well as the writer.
+      // An unknown time keeps the later mtime, so stale-not-owed admission holds.
+      if (Number.isFinite(witness.statusAt)) utimesSync(path, statSync(path).atime, witness.statusAt / 1000);
+    }
   });
 }
 

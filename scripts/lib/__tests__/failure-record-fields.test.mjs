@@ -23,6 +23,16 @@ const FRF_V1 =
   {"name":"card-dash","kind":"pr","value":{"pr":"none","card":"-a"},"ok":false},
   {"name":"none","kind":"findings","value":"none","ok":true},
   {"name":"location","kind":"findings","value":["a.mjs:1"],"ok":true},
+  {"name":"esc","kind":"findings","value":["\u001b[2Ja.mjs:1"],"ok":false},
+  {"name":"nul","kind":"findings","value":["a\u0000.mjs:1"],"ok":false},
+  {"name":"del","kind":"findings","value":["a\u007f.mjs:1"],"ok":false},
+  {"name":"backslash-traversal","kind":"findings","value":["a\\..\\b.mjs:1"],"ok":false},
+  {"name":"backslash","kind":"findings","value":["a\\b.mjs:1"],"ok":false},
+  {"name":"bidi-override","kind":"findings","value":["a\u202eb.mjs:1"],"ok":false},
+  {"name":"space","kind":"findings","value":["a b.mjs:1"],"ok":false},
+  {"name":"tilde","kind":"findings","value":["~/x.mjs:1"],"ok":false},
+  {"name":"ok-path","kind":"findings","value":["scripts/lib/a-b_c.test.mjs:12"],"ok":true},
+  {"name":"unlocated-3","kind":"findings","value":["unlocated#3"],"ok":true},
   {"name":"unlocated","kind":"findings","value":["unlocated#2"],"ok":true},
   {"name":"empty","kind":"findings","value":[],"ok":false},
   {"name":"missing-line","kind":"findings","value":["a.mjs"],"ok":false},
@@ -86,6 +96,12 @@ describe('FRF-V1 serialization', () => {
     for (const [pr, card] of [[null, undefined], [undefined, 'a'], ['55', 'a'], [0, 'a'], [null, '.a']]) {
       expect(() => toPrFields(pr, card)).toThrow();
     }
+  });
+
+  it('rejects the whole findings list when a valid entry is followed by a bad path', () => {
+    expect(validFindings(['a.mjs:1', 'a\u0000.mjs:1'])).toEqual({
+      ok: false, error: expect.stringContaining('invalid-findings'),
+    });
   });
 
   it('refuses malformed containers, non-string entries and sparse findings', () => {

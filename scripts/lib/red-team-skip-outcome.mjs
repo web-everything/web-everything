@@ -23,6 +23,20 @@ export function isRealHead(value) {
   return typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value);
 }
 
+/** RT-NOT-OWED-1: diagnostic causes never authorize settlement or dispatch. */
+export const RED_TEAM_NOT_OWED_CAUSE_CODES = Object.freeze([
+  'no-stored-review', 'stored-verdict-not-changes', 'stored-carried', 'stored-basis-missing',
+  'stored-basis-other-head', 'accept-label-missing', 'accept-not-proven', 'clear-guard',
+  'red-team-state-present', 'unknown',
+]);
+export const isRedTeamNotOwedCauseCode = code => typeof code === 'string' && RED_TEAM_NOT_OWED_CAUSE_CODES.includes(code);
+
+/** Optional evidence is bounded at its producer as well as at the queue boundary. */
+export function boundedNotOwedEvidence(value) {
+  if (typeof value !== 'string') return undefined;
+  return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || undefined;
+}
+
 const reasonPrefix = 'red team skipped (', reasonSuffix = '); not cleared';
 const embeddedReason = item => item.reason.slice(reasonPrefix.length, -reasonSuffix.length);
 const boundReason = reason => sanitizeForFeed(reason, 80);
@@ -32,6 +46,7 @@ const normalizeItem = item => ({ ...item,
 });
 function itemKey(item) {
   const identity = [item.repo, item.pr, item.head, embeddedReason(item)];
+  if (isRedTeamNotOwedCauseCode(item.cause)) identity.push(item.cause);
   if (!isRealHead(item.head)) {
     if (typeof item.attemptId !== 'string' || !item.attemptId) throw Error('missing pending attempt identity');
     identity.push(item.attemptId);
@@ -115,7 +130,8 @@ function flushPending(io, note) {
             || !(isRealHead(item.head) || item.head === 'unknown')
             || item.kind !== `red-team-skip-${name.slice(0, 26)}`
             || typeof item.reason !== 'string' || !item.reason.startsWith(reasonPrefix)
-            || !item.reason.endsWith(reasonSuffix) || typeof item.title !== 'string') {
+            || !item.reason.endsWith(reasonSuffix) || typeof item.title !== 'string'
+            || (Object.hasOwn(item, 'cause') && !isRedTeamNotOwedCauseCode(item.cause))) {
             throw Error(`invalid pending red-team skip record ${name}`);
           }
           item = normalizeItem(item);
@@ -196,7 +212,9 @@ export function settleRedTeamSkip(input = {}) {
       }
     }
     reason = boundReason(reason);
-    const item = normalizeItem({ repo, pr, head, reason: `${reasonPrefix}${reason}${reasonSuffix}`, title: '',
+    const cause = isRedTeamNotOwedCauseCode(redTeam?.cause) ? redTeam.cause : undefined;
+    const item = normalizeItem({ repo, pr, head, reason: `${reasonPrefix}${reason}${reasonSuffix}`,
+      title: cause ? `cause=${cause}` : '', ...(cause ? { cause } : {}),
       ...(!realHead ? { attemptId: input.runId || randomUUID() } : {}) });
     const key = itemKey(item);
     item.kind = `red-team-skip-${key.slice(0, 26)}`;

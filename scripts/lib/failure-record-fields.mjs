@@ -2,6 +2,7 @@
  * Failure-record serialization contract:
  * designs/failure-record-pr-findings-deep-prep-2026-12-01.md#spec (handoff).
  * FRF-V1 in __tests__/failure-record-fields.test.mjs pins the shared validators.
+ * Findings paths contain only A-Z, a-z, 0-9, dot, underscore, slash and hyphen.
  * CI annotation normalization below is specific to the main-repo writers.
  */
 const MAX_FINDINGS = 200;
@@ -33,7 +34,7 @@ export function toPrFields(pr, card) {
 function validEntry(value) {
   if (typeof value !== 'string' || lineTerminator.test(value)) return false;
   if (/^unlocated#[1-9][0-9]*$/.test(value)) return true;
-  const location = /^([^:\s]+):[1-9][0-9]*$/.exec(value);
+  const location = /^([A-Za-z0-9._\/-]+):[1-9][0-9]*$/.exec(value);
   if (!location) return false;
   const path = location[1];
   return !path.startsWith('/') && !path.startsWith('-') && !path.startsWith('..')
