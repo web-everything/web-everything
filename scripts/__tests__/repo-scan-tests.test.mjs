@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFERRED_SCAN_TESTS, REPO_SCAN_TESTS, SCAN_FILES_ENV, SCAN_ROOT_ENV, SCAN_TEST_TAG,
@@ -165,10 +165,10 @@ const SCANNER_SHAPES = [
   /(?:const walk = |function walk\()/,
   /readdirSync\(\s*(?:resolve|join)\((?:ROOT|root)/,
 ];
-// REPO-SCAN-LIST-1: list tests through their authoritative tracked paths. Descendants of an index-mode
-// 120000 link are excluded by policy, even if the link is replaced by a divergent/unique directory copy
-// or is missing on disk. Ordinary untracked tests remain visible. Incomplete Git evidence must throw.
-const trackedTests = (cwd = root, run = execFileSync) => {
+// REPO-SCAN-LIST-1: exclude a descendant of an index-mode 120000 link only when the indexed target
+// supplies the same relative test through an independently listed path with identical bytes. Unique or
+// divergent copies and ordinary untracked tests remain visible. Incomplete duplicate evidence must throw.
+const trackedTests = (cwd = root, run = execFileSync, read = readFileSync) => {
   const options = { encoding: 'utf8', maxBuffer: 1 << 28, cwd };
   const listed = run('git', ['ls-files', '-z', '-co', '--exclude-standard', '--', '*.test.mjs', '*.test.ts', '*.test.js'], options);
   if (typeof listed !== 'string') throw new TypeError('REPO-SCAN-LIST-1: test listing must be UTF-8 text');
@@ -179,10 +179,34 @@ const trackedTests = (cwd = root, run = execFileSync) => {
   for (const entry of index ? index.slice(0, -1).split('\0') : []) {
     const record = /^([0-9]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9])\t([\s\S]+)$/i.exec(entry);
     if (!record) throw new Error('REPO-SCAN-LIST-1: malformed index record');
-    if (record[1] === '120000') links.push(`${record[4]}/`);
+    if (record[1] === '120000') {
+      if (record[3] !== '0' || links.some((link) => link.path === record[4])) {
+        throw new Error('REPO-SCAN-LIST-1: ambiguous indexed link');
+      }
+      links.push({ path: record[4], prefix: `${record[4]}/`, oid: record[2] });
+    }
   }
-  return listed.split('\0').filter((f) => f && !f.includes('node_modules')
-    && !links.some((prefix) => f.startsWith(prefix)));
+  const files = listed.split('\0').filter((f) => f && !f.includes('node_modules'));
+  const authoritative = new Set(files.filter((f) => !links.some((link) => f.startsWith(link.prefix))));
+  return files.filter((file) => {
+    const link = links.find((entry) => file.startsWith(entry.prefix));
+    if (!link) return true;
+    if (link.target === undefined) {
+      const target = run('git', ['cat-file', 'blob', link.oid], { ...options, timeout: 5_000 });
+      if (typeof target !== 'string' || !target || target.includes('\0') || Buffer.byteLength(target) > 4096) {
+        throw new Error('REPO-SCAN-LIST-1: invalid indexed link target');
+      }
+      link.target = target;
+    }
+    const canonical = relative(cwd, resolve(cwd, dirname(link.path), link.target, file.slice(link.prefix.length)));
+    // An outside or separately excluded target cannot account for this file in either guard.
+    if (isAbsolute(canonical) || canonical === '..' || canonical.startsWith('../') || !authoritative.has(canonical)) return true;
+    try {
+      return !read(join(cwd, file)).equals(read(join(cwd, canonical)));
+    } catch (cause) {
+      throw new Error('REPO-SCAN-LIST-1: duplicate bytes unreadable', { cause });
+    }
+  });
 };
 
 describe('trackedTests (REPO-SCAN-LIST-1)', () => {
@@ -235,6 +259,92 @@ describe('trackedTests (REPO-SCAN-LIST-1)', () => {
     expect(list()).toEqual([target]);
   }));
 
+  const scannerSource = `// ${SCAN_TEST_TAG} scope=files\n// ls-files cwd: root\n`;
+  const fixtureFindings = (cwd, files) => ({
+    unaccounted: files.filter((file) => file !== target
+      && SCANNER_SHAPES.some((shape) => shape.test(readFileSync(join(cwd, file), 'utf8')))),
+    tagged: files.filter((file) => readFileSync(join(cwd, file), 'utf8').includes(`${SCAN_TEST_TAG} scope=`)),
+  });
+
+  it('materialized identical copy is deduped and both guards pass', () => withRepo(({ cwd, write, commit, copyLink, list }) => {
+    write(target, scannerSource);
+    commit();
+    copyLink();
+    const files = list();
+    expect(files).toEqual([target]);
+    expect(fixtureFindings(cwd, files)).toEqual({ unaccounted: [], tagged: [target] });
+  }));
+
+  it('materialized divergent copy is counted and both guards detect it', () => withRepo(({ cwd, write, commit, copyLink, list }) => {
+    write(target, scannerSource);
+    commit();
+    copyLink();
+    const divergent = `${link}/conveyor/__tests__/a.test.mjs`;
+    write(divergent, `${scannerSource}// divergent\n`);
+    const files = list();
+    expect(files).toEqual([divergent, target]);
+    expect(fixtureFindings(cwd, files)).toEqual({ unaccounted: [divergent], tagged: [divergent, target] });
+  }));
+
+  it('extra test only in the materialized directory is counted and both guards detect it', () => withRepo(({ cwd, write, commit, copyLink, list }) => {
+    write(target, scannerSource);
+    commit();
+    copyLink();
+    const extra = `${link}/conveyor/__tests__/b.test.mjs`;
+    write(extra, scannerSource);
+    const files = list();
+    expect(files).toEqual([extra, target]);
+    expect(fixtureFindings(cwd, files)).toEqual({ unaccounted: [extra], tagged: [extra, target] });
+  }));
+
+  it('a retargeted live symlink cannot replace the indexed target as duplicate evidence', () => withRepo(({ cwd, run, write }) => {
+    rmSync(join(cwd, link));
+    write('other-src/conveyor/__tests__/a.test.mjs', '// divergent target\n');
+    symlinkSync('../other-src', join(cwd, link));
+    const alias = `${link}/conveyor/__tests__/a.test.mjs`;
+    const listedAlias = (command, args, options) => {
+      const result = run(command, args, options);
+      return args.includes('-co') ? `${result}${alias}\0` : result;
+    };
+    expect(trackedTests(cwd, listedAlias)).toContain(alias);
+  }));
+
+  it('missing canonical bytes refuse duplicate exclusion', () => withRepo(({ cwd, copyLink, list }) => {
+    copyLink();
+    rmSync(join(cwd, target));
+    expect(() => list()).toThrow();
+  }));
+
+  it.each([
+    ['throws', new Error('fixture blob failed')],
+    ['times out', Object.assign(new Error('fixture blob timed out'), { code: 'ETIMEDOUT' })],
+    ['returns a non-string', null],
+    ['is empty', ''],
+    ['contains a NUL', '../skills-src\0'],
+    ['is oversized', 'x'.repeat(4097)],
+  ])('fail closed: indexed link target %s', (_name, failure) => withRepo(({ cwd, run, copyLink }) => {
+    copyLink();
+    let reads = 0;
+    const injected = (command, args, options) => {
+      if (args[0] !== 'cat-file') return run(command, args, options);
+      reads++;
+      if (failure instanceof Error) throw failure;
+      return failure;
+    };
+    expect(() => trackedTests(cwd, injected)).toThrow();
+    expect(reads).toBe(1);
+  }));
+
+  it.each(['canonical', 'copy'])('fail closed: %s byte read fails', (which) => withRepo(({ cwd, run, copyLink }) => {
+    copyLink();
+    const failed = join(cwd, which === 'canonical' ? target : `${link}/conveyor/__tests__/a.test.mjs`);
+    const read = (path) => {
+      if (path === failed) throw Object.assign(new Error('fixture read refused'), { code: 'EACCES' });
+      return readFileSync(path);
+    };
+    expect(() => trackedTests(cwd, run, read)).toThrow();
+  }));
+
   it('intact symlink lists the target once', () => withRepo(({ list }) => {
     expect(list()).toEqual([target]);
   }));
@@ -268,11 +378,15 @@ describe('trackedTests (REPO-SCAN-LIST-1)', () => {
     expect(list()).toEqual([target]);
   }));
 
-  it('divergent or unique copy under the link is not listed', () => withRepo(({ copyLink, write, list }) => {
+  it('divergent and unique copies under the link are both listed', () => withRepo(({ copyLink, write, list }) => {
     copyLink();
     write(`${link}/conveyor/__tests__/a.test.mjs`, '// divergent copy\n');
     write(`${link}/conveyor/__tests__/b.test.mjs`, '// unique copy\n');
-    expect(list()).toEqual([target]);
+    expect(list()).toEqual([
+      `${link}/conveyor/__tests__/a.test.mjs`,
+      `${link}/conveyor/__tests__/b.test.mjs`,
+      target,
+    ]);
   }));
 
   it('untracked new test is still listed', () => withRepo(({ write, list }) => {
@@ -333,13 +447,20 @@ describe('trackedTests (REPO-SCAN-LIST-1)', () => {
     ['tab', 'link\tname', 40],
     ['newline', 'link\nname', 40],
     ['spaces', 'link name', 64],
-  ])('valid-record path containing %s survives the first-tab split', (_name, path, hashLength) => withRepo(({ cwd }) => {
-    let calls = 0;
-    const run = () => ++calls === 1
-      ? `${target}\0${path}/hidden.test.mjs\0`
-      : `120000 ${'b'.repeat(hashLength)} 0\t${path}\0`;
+  ])('valid-record path containing %s survives the first-tab split', (_name, path, hashLength) => withRepo(({ cwd, write }) => {
+    const alias = `${path}/conveyor/__tests__/a.test.mjs`;
+    write(alias);
+    const oid = 'b'.repeat(hashLength);
+    const calls = [];
+    const run = (command, args) => {
+      calls.push([command, args]);
+      if (calls.length === 1) return `${target}\0${alias}\0`;
+      if (calls.length === 2) return `120000 ${oid} 0\t${path}\0`;
+      expect([command, args]).toEqual(['git', ['cat-file', 'blob', oid]]);
+      return 'skills-src';
+    };
     expect(trackedTests(cwd, run)).toEqual([target]);
-    expect(calls).toBe(2);
+    expect(calls).toHaveLength(3);
   }));
 
   it('empty index still lists untracked tests', () => withRepo(({ cwd }) => {
@@ -364,14 +485,21 @@ describe('trackedTests (REPO-SCAN-LIST-1)', () => {
     ]);
   }));
 
-  it('large index parses', () => withRepo(({ cwd }) => {
+  it('large index parses', () => withRepo(({ cwd, run: realRun, copyLink }) => {
+    copyLink();
     const record = `100644 ${sha} 0\tfixture/large-index-entry.mjs\0`;
-    const large = record.repeat(Math.ceil((3 << 20) / record.length)) + `120000 ${sha} 0\t${link}\0`;
+    const large = record.repeat(Math.ceil((3 << 20) / record.length));
     expect(Buffer.byteLength(large)).toBeGreaterThanOrEqual(3 << 20);
     let calls = 0;
-    const run = () => ++calls === 1 ? `${target}\0${link}/hidden.test.mjs\0` : large;
+    const run = (command, args, options) => {
+      calls++;
+      const result = realRun(command, args, options);
+      if (calls === 2) return large + result;
+      if (calls === 3) expect(args[0]).toBe('cat-file');
+      return result;
+    };
     expect(trackedTests(cwd, run)).toEqual([target]);
-    expect(calls).toBe(2);
+    expect(calls).toBe(3);
   }));
 });
 
