@@ -6,7 +6,7 @@
 import { op } from './registry.mjs';
 import { compute, effect } from './step-kinds.mjs';
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY, ghRepoSlug } from '../lib/constellation-repos.mjs';
-import { FIX_HOLD_LABEL } from '../conveyor/fix-loop-ledger.mjs';
+import { FIX_HOLD_LABEL, resolveFixHoldLabel } from '../conveyor/fix-loop-ledger.mjs';
 
 export const FIX_HOLD_RELEASE_OP = 'fix-hold-release';
 const SHA = /^[0-9a-f]{40}(?![\s\S])/;
@@ -34,10 +34,10 @@ function validate(input) {
 
 function holdSet(env) {
   const override = env.WE_FIX_HOLD_LABEL;
-  if (override !== undefined && (typeof override !== 'string' || !/^hold:[a-z0-9-]+(?![\s\S])/.test(override))) {
+  if (override !== undefined && override !== '' && (typeof override !== 'string' || !/^hold:[a-z0-9-]+(?![\s\S])/.test(override))) {
     throw new TypeError('fix-hold-release: WE_FIX_HOLD_LABEL must match ^hold:[a-z0-9-]+$');
   }
-  return [...new Set([FIX_HOLD_LABEL, ...(override === undefined ? [] : [override])])];
+  return [...new Set([FIX_HOLD_LABEL, resolveFixHoldLabel(env)])];
 }
 
 function labelNames(value) {

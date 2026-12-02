@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createFixHoldSinks } from '../fix-hold-io.mjs';
 import { FIX_HOLD_RELEASE_OP, fixHoldReleaseOperation, finishFixHoldRelease } from '../fix-hold.mjs';
 import { createRegistry, isReadOnlyOperation } from '../registry.mjs';
 import { runOperationCli } from '../cli-adapter.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
-import { lockDirFor } from '../../readiness/file-locks.mjs';
+import { lockDirFor, makeLockEntry } from '../../readiness/file-locks.mjs';
+import { hasFixHoldLabel, resolveFixHoldLabel } from '../../conveyor/fix-loop-ledger.mjs';
 import { withRealRepo } from './helpers/real-repo.mjs';
 
 const repo = 'example/fixture', head = 'a'.repeat(40), movedHead = 'b'.repeat(40);
@@ -353,7 +354,20 @@ describe('fix-hold-release', () => {
     expect(f.gh.mock.calls[2][0]).toEqual(['api', `repos/${repo}/pulls/42`]);
   });
 
-  it.each(['review:human', 'red-team:pending', 'ready-to-merge', '', 'hold:fix\n', 'hold:UPPER'])('refuses invalid hold override %j before IO', async override => {
+  it.each([undefined, '', 'hold:fix', 'hold:fix-x'])('gate and release agree on the effective hold label for override %j', async override => {
+    const env = override === undefined ? {} : { WE_FIX_HOLD_LABEL: override };
+    const effective = override || 'hold:fix';
+    expect(resolveFixHoldLabel(env)).toBe(effective);
+    expect(hasFixHoldLabel(labels([effective]), env)).toBe(true);
+    expect(hasFixHoldLabel([effective], env)).toBe(true);
+    expect(hasFixHoldLabel(labels(otherLabels), env)).toBe(false);
+    const f = fixture([pull([effective, ...otherLabels]), deleted, labels(otherLabels), pull(otherLabels)], { env });
+    expect(await f.run()).toMatchObject({ ok: true, status: 'released', labelsRemoved: [effective] });
+    expect(writes(f).map(([args]) => args.at(-1))).toEqual([`repos/${repo}/issues/42/labels/${encodeURIComponent(effective)}`]);
+    expect(f.append.mock.calls[0][0].detail.holdSet).toEqual([...new Set(['hold:fix', effective])]);
+  });
+
+  it.each(['review:human', 'red-team:pending', 'ready-to-merge', 'hold:fix\n', 'hold:UPPER', ' ', null, false, 0, 42])('refuses invalid hold override %j before IO', async override => {
     const f = fixture([], { env: { WE_FIX_HOLD_LABEL: override } });
     await expect(f.run()).rejects.toThrow(/WE_FIX_HOLD_LABEL/);
     expect(f.gh).not.toHaveBeenCalled();
@@ -499,14 +513,45 @@ describe('fix-hold-release', () => {
     expect(readdirSync(root)).toEqual([]);
   });
 
-  it('the production lock refuses incomplete ownership without probing or reclaiming the host', async () => {
+  it('production lock reports unconfirmed when ownership changes before release', async () => {
+    const key = `fix-hold-release:${repo}#42`;
+    const held = lockDirFor(root, key);
+    const replacement = JSON.stringify(makeLockEntry('replacement-owner', key, '2026-12-02T17:00:00.000Z', null,
+      { writerToken: 'replacement-token' }));
+    const f = fixture([], { lock: undefined });
+    const replies = [pull(), deleted, [], pull([])];
+    f.gh.mockImplementation(() => {
+      const reply = replies.shift();
+      if (!replies.length) writeFileSync(join(held, 'lock.json'), replacement);
+      return typeof reply === 'string' ? reply : JSON.stringify(reply);
+    });
+    const result = await f.run();
+    expect(result).toMatchObject({ ok: false, refused: true, status: 'unconfirmed', labelsRemoved: ['hold:fix'],
+      detail: expect.stringMatching(/lock release unconfirmed; inspect the host lock and PR/) });
+    expect(f.gh).toHaveBeenCalledTimes(4);
+    expect(f.append.mock.calls.at(-1)[0].detail).toMatchObject({ ...result, stage: 'outcome' });
+    expect(readFileSync(join(held, 'lock.json'), 'utf8')).toBe(replacement);
+    expect(readdirSync(held)).toEqual(['lock.json']);
+  });
+
+  it.each([
+    ['production lock refuses unknown ownership without reclaiming', null],
+    ['production lock refuses malformed ownership without reclaiming', '{unreadable'],
+    ['production lock refuses incomplete ownership without reclaiming', JSON.stringify({ owner: 'other-owner' })],
+    ['production lock refuses current ownership without reclaiming', JSON.stringify(makeLockEntry('other-owner',
+      `fix-hold-release:${repo}#42`, '2026-12-02T17:00:00.000Z', null, { writerToken: 'other-token' }))],
+    ['production lock refuses valid stale ownership without takeover', JSON.stringify(makeLockEntry('other-owner',
+      `fix-hold-release:${repo}#42`, '2000-01-01T00:00:00.000Z', null, { writerToken: 'other-token' }))],
+  ])('%s', async (_name, contents) => {
     const held = lockDirFor(root, `fix-hold-release:${repo}#42`);
     mkdirSync(held);
-    writeFileSync(join(held, 'lock.json'), '{unreadable');
+    if (contents !== null) writeFileSync(join(held, 'lock.json'), contents);
     const f = fixture([], { lock: undefined });
-    expect(await f.run()).toMatchObject({ ok: false, status: 'failed', detail: expect.stringMatching(/lock.*inspect/i) });
+    expect(await f.run()).toMatchObject({ ok: false, status: 'failed', detail: expect.stringMatching(/lock unavailable.*inspect/i) });
     expect(f.gh).not.toHaveBeenCalled();
-    expect(readdirSync(held)).toEqual(['lock.json']);
+    expect(readdirSync(root)).toEqual([basename(held)]);
+    expect(readdirSync(held)).toEqual(contents === null ? [] : ['lock.json']);
+    if (contents !== null) expect(readFileSync(join(held, 'lock.json'), 'utf8')).toBe(contents);
   });
 
   it('writes real intent and outcome audit rows and cleans the lock in a disposable fixture', async () => {
