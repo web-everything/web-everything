@@ -164,8 +164,11 @@ describe('red-team owed after a trusted accept', () => {
         f.evidence.status = status; f.options.readStatus = () => status;
         if (kind === 'failed') Object.assign(f.evidence, { failedSeatCount: 1, completedRecorded: false });
       }
+      const diagnostic = kind === 'needs-human'
+        ? { reasonCode: 'stored-verdict-not-changes', reasonEvidence: 'needs-human' }
+        : { reasonCode: kind === 'carried' ? 'stored-carried' : 'red-team-state-present' };
       expect(f.row()).toEqual(kind === 'prevention-outstanding'
-        ? { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' } : skipRow);
+        ? { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' } : { ...skipRow, ...diagnostic });
     }));
   it('retains the full review for an older stored head', () => check(f => {
     f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40);
@@ -3351,4 +3354,153 @@ it('a recovered result check settles the next pass without a recovery seat', () 
   expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: 'red-team result already on head' });
   expect(o.publishCheck).toHaveBeenCalledTimes(1);
   expect(o.dispatch).not.toHaveBeenCalled();
+});
+
+describe('RT-NOT-OWED-1 cause function and planner routing', () => {
+  const old = 'b'.repeat(40);
+  const comment = (body, second = 1) => ({ body, author: { login: OPERATOR_LOGINS[0] },
+    createdAt: `2026-12-01T00:00:0${second}Z` });
+  const input = () => ({ head, noRedTeamState: true,
+    loopPayload: { verdict: { verdict: 'changes' }, findings: { read: { netBasis: { rev: head } } } },
+    comments: [comment(`✅ review — accepted\nRecorded by orchestrator via claude-code-chat\n<!-- reviewed-sha: ${head} -->`),
+      comment('<!-- drain-review-coverage-reason -->\nThe recorded verdict names no revision range.', 2)],
+    reviews: [], labels: ['review:accepted', 'red-team:pending'] });
+  const cause = f => trustedRecovery.redTeamNotOwedCause(f);
+  const cases = [
+    ['null payload', f => { f.loopPayload = null; }, 'no-stored-review'],
+    ['undefined payload', f => { f.loopPayload = undefined; }, 'no-stored-review'],
+    ['missing verdict', f => { delete f.loopPayload.verdict; }, 'no-stored-review'],
+    ['null verdict', f => { f.loopPayload.verdict = null; }, 'no-stored-review'],
+    ['needs-human', f => { f.loopPayload.verdict.verdict = 'needs-human'; }, 'stored-verdict-not-changes', 'needs-human'],
+    ['carried', f => { f.loopPayload.carriedFrom = old; }, 'stored-carried'],
+    ['missing basis', f => { delete f.loopPayload.findings.read.netBasis.rev; }, 'stored-basis-missing'],
+    ['number basis', f => { f.loopPayload.findings.read.netBasis.rev = 12; }, 'stored-basis-missing'],
+    ['object basis', f => { f.loopPayload.findings.read.netBasis.rev = {}; }, 'stored-basis-missing'],
+    ['other head', f => { f.loopPayload.findings.read.netBasis.rev = old; }, 'stored-basis-other-head'],
+    ['missing label', f => { f.labels = ['red-team:pending']; }, 'accept-label-missing'],
+    ['wrong accept head', f => { f.comments[0].body = f.comments[0].body.replace(head, old); }, 'accept-not-proven', 'no-accept-record-on-head'],
+    ['later drain park', f => { f.comments.push(comment('<!-- drain-park-reason -->\n⏸ **Parked for review by the drain**\nNeeds human review', 3)); }, 'accept-not-proven', 'later-verdict-or-hold'],
+    ['formal changes', f => { f.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'reviewer' } }]; }, 'accept-not-proven', 'formal-review-hold'],
+    ['unreadable reviews', f => { f.reviews = null; }, 'accept-not-proven', 'reviews-unreadable'],
+    ['clear guard', f => { f.labels.push('review:changes'); }, 'clear-guard', 'conflicting label prevents policy-clear'],
+    ['state present', f => { f.noRedTeamState = false; }, 'red-team-state-present'],
+    ['all conditions hold', () => {}, 'unknown'],
+  ];
+  it.each(cases)('cause function: %s', (_name, change, code, evidence) => {
+    const f = input(); change(f);
+    const before = structuredClone(f);
+    expect(cause(f)).toEqual({ code, ...(evidence ? { evidence } : {}) });
+    expect(f).toEqual(before);
+  });
+  it.each([
+    ['verdict before carry, missing basis and missing accept', f => {
+      f.loopPayload.verdict.verdict = 'needs-human'; f.loopPayload.carriedFrom = old;
+      delete f.loopPayload.findings.read.netBasis.rev; f.comments = [];
+    }, 'stored-verdict-not-changes'],
+    ['carry before missing basis', f => { f.loopPayload.carriedFrom = old; delete f.loopPayload.findings.read.netBasis.rev; }, 'stored-carried'],
+    ['basis before missing label', f => { delete f.loopPayload.findings.read.netBasis.rev; f.labels = []; }, 'stored-basis-missing'],
+    ['formal hold before missing accept and later hold', f => {
+      f.reviews = [{ state: 'CHANGES_REQUESTED' }]; f.comments = [comment('🔁 review — changes requested')];
+    }, 'accept-not-proven', 'formal-review-hold'],
+    ['unreadable reviews before missing accept', f => { f.reviews = {}; f.comments = []; }, 'accept-not-proven', 'reviews-unreadable'],
+  ])('cause function precedence: %s', (_name, change, code, evidence) => {
+    const f = input(); change(f);
+    expect(cause(f)).toMatchObject({ code, ...(evidence ? { evidence } : {}) });
+  });
+  it.each([
+    ['bad head', f => { f.head = 'unknown'; }],
+    ['non-array comments', f => { f.comments = {}; }],
+    ['non-string body', f => { f.comments.push({ body: null }); }],
+    ['non-array labels', f => { f.labels = {}; }],
+    ...[null, 12, {}, { name: '' }].map(label => [`bad label ${JSON.stringify(label)}`, f => { f.labels.push(label); }]),
+    ...['changes', 12, true, [], () => {}].map((value, i) => [`malformed payload ${i}`, f => { f.loopPayload = value; }]),
+    ...['changes', 12, []].map((value, i) => [`malformed verdict ${i}`, f => { f.loopPayload.verdict = value; }]),
+    ['throwing getter', f => { Object.defineProperty(f.loopPayload, 'verdict', { get() { throw Error('unreadable'); } }); }],
+  ])('cause function fails closed: %s', (_name, change) => {
+    const f = input(); change(f);
+    expect(cause(f)).toBeNull();
+  });
+  it('cause function bounds and normalizes evidence before returning it', () => {
+    const f = input(); f.loopPayload.verdict.verdict = `\u0000  needs\n\t human\u202e ${'x'.repeat(200)}`;
+    expect(cause(f)).toEqual({ code: 'stored-verdict-not-changes', evidence: `needs human ${'x'.repeat(200)}`.slice(0, 120) });
+    f.loopPayload.verdict.verdict = '\n\u0000  ';
+    expect(cause(f)).toEqual({ code: 'stored-verdict-not-changes' });
+  });
+
+  const base = { prNumber: pr, head, action: 'skip', why: 'stored review does not owe a red team',
+    escalate: true, escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look' };
+  function planner(check) {
+    const root = mkdtempSync(join(tmpdir(), 'not-owed-cause-'));
+    try {
+      const f = input();
+      const raw = { number: pr, headRefOid: head, ...f };
+      const evidence = { loopPayload: f.loopPayload, inFlight: false, queued: false, recorded: false, seatRecorded: false };
+      const options = fixture({ env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, rawPrs: [raw],
+        readEvidence: () => evidence, readStatus: () => null, readSeal: () => null, readCarry: () => null,
+        readReviewRuns: () => [], headNeverReviewed: () => false, readCarriedCheck: () => false,
+        proveMove: () => ({ ok: false }) });
+      check({ f, raw, evidence, options, row: () => planRedTeamOnSkip(options)[0] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  it('stored changes review without netBasis.rev, proven accept on the live head, red-team:pending: planner row is a skip with escalate true and reasonCode stored-basis-missing', () => planner(({ raw, evidence, row }) => {
+    delete evidence.loopPayload.findings.read.netBasis.rev;
+    const before = structuredClone(raw);
+    expect(row()).toEqual({ ...base, reasonCode: 'stored-basis-missing' });
+    expect(raw).toEqual(before);
+  }));
+  it.each(cases)('planner routing and unchanged labels: %s', (name, change, code, evidenceText) => planner(f => {
+    change(f.f);
+    f.evidence.loopPayload = f.f.loopPayload;
+    Object.assign(f.raw, { comments: f.f.comments, reviews: f.f.reviews, labels: f.f.labels });
+    if (!f.f.noRedTeamState) f.options.readStatus = () => ({ status: 'finished', result: 'not-owed' });
+    const labels = structuredClone(f.raw.labels);
+    const row = f.row();
+    if (['null payload', 'undefined payload', 'other head'].includes(name)) {
+      expect(row).toEqual({ prNumber: pr, head, action: 'review', why: 'unprovable head move needs a full review' });
+    } else if (['all conditions hold'].includes(name)) {
+      expect(row).toEqual({ prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' });
+    } else {
+      expect(row).toEqual({ ...base, reasonCode: code, ...(evidenceText ? { reasonEvidence: evidenceText } : {}) });
+    }
+    expect(f.raw.labels).toEqual(labels);
+    expect(row).not.toHaveProperty('settle');
+  }));
+  it.each(['missing', 'other-head'])('planner routing: %s with an in-flight pass has no code', kind => planner(({ evidence, row }) => {
+    if (kind === 'missing') delete evidence.loopPayload;
+    else evidence.loopPayload.findings.read.netBasis.rev = old;
+    evidence.inFlight = true;
+    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: 'red-team pass in flight' });
+  }));
+  it('planner routing: a guarded full review retains its legacy row without a code', () => planner(({ raw, evidence, row }) => {
+    delete evidence.loopPayload; raw.labels.push('review:changes');
+    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: 'conflicting label prevents policy-clear', escalate: true });
+  }));
+  it.each(['fresh', 'finished'])('planner routing: stored accept still dispatches or clears (%s)', state => planner(({ raw, evidence, options, row }) => {
+    evidence.loopPayload.verdict.verdict = 'accept';
+    if (state === 'finished') {
+      const status = { status: 'finished', result: 'not-owed' };
+      evidence.status = status; options.readStatus = () => status;
+    }
+    const labels = [...raw.labels];
+    expect(row()).toEqual(state === 'fresh'
+      ? { prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' }
+      : { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' });
+    expect(raw.labels).toEqual(labels);
+  }));
+  it('planner routing: no pending label is byte-identical to the legacy skip', () => planner(({ raw, evidence, row }) => {
+    delete evidence.loopPayload.findings.read.netBasis.rev; raw.labels = ['review:accepted'];
+    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: base.why });
+  }));
+  it('planner routing: operator clearance on a stored needs-human review is byte-identical', () => planner(({ raw, evidence, row }) => {
+    evidence.loopPayload.verdict.verdict = 'needs-human';
+    raw.comments = [comment(`✅ review — \`review:human\` cleared via the sanctioned path\n\nCleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).\n\n<!-- cleared-human: operator -->\n<!-- reviewed-sha: ${head} -->`)];
+    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: base.why, settle: 'not-owed' });
+  }));
+  it.each(['malformed comments', 'throwing evidence'])('fail closed: %s retains the frozen base row', kind => planner(({ raw, evidence, row }) => {
+    delete evidence.loopPayload.findings.read.netBasis.rev;
+    if (kind === 'malformed comments') raw.comments.push({ body: null });
+    else Object.defineProperty(evidence.loopPayload, 'carriedFrom', { get() { throw Error('unreadable evidence'); } });
+    expect(row()).toEqual(kind === 'malformed comments' ? base
+      : { prNumber: pr, head, action: 'skip', why: 'red-team evidence unreadable; inspect stored evidence before retrying' });
+  }));
 });
