@@ -450,6 +450,19 @@ describe('trusted accept red-team-only admission', () => {
         return jobModule.createReviewOwnershipReader({ env: { HOME: f.root, PATH: '', WE_CLAUDE_AGENTS_CACHE_TTL_MS: '60000' }, exec,
           listJobs: opts => { expect(opts).toEqual({ readOnly: true }); return [ownRow()]; }, listWrapped: () => [] });
       }
+      it('malformed object rows without ownership identity refuse at both proof sites and preserve the stale writer', () => owned(f => {
+        const exec = vi.fn(() => JSON.stringify([{ state: 'working' }]));
+        const readRows = reader(f, exec);
+        f.controls.readRows = readRows;
+        refused(f);
+        expect(f.writes).toEqual([]);
+        expect(f.io.log).toHaveBeenCalledWith(expect.stringContaining(
+          'reviewing-label ownership refused: listing-malformed; keeping hold; inspect live review owners before retrying'));
+        expect(exec).toHaveBeenCalledTimes(1);
+        f.controls.readRows = () => [ownRow()];
+        race(f, () => { f.controls.readRows = readRows; });
+        expect(exec).toHaveBeenCalledTimes(2);
+      }));
       it('production ownership reader fails closed: bypasses seeded cache and reads a fresh competitor every time', () => owned(f => {
         const env = { HOME: f.root, PATH: '', WE_CLAUDE_AGENTS_CACHE_TTL_MS: '60000' };
         const cache = { env, dir: join(f.root, 'agents-cache'), now: () => Date.now() };

@@ -353,7 +353,14 @@ function soleReviewingLabelOwner({ slug, pr, repo }, io) {
     const rows = io.readOwnershipRows();
     // Test the marker before any filter/spread can discard its non-enumerable evidence.
     if (!Array.isArray(rows) || Object.hasOwn(rows, 'incomplete')) return refuse('listing-incomplete');
-    if (rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) return refuse('listing-malformed');
+    if (rows.some(row => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return true;
+      // Without either identity, a possible label source would silently evade the competitor check.
+      const named = typeof row.name === 'string' && row.name.trim().length > 0;
+      const numbered = (typeof row.pr === 'number' || typeof row.pr === 'string')
+        && Number.isSafeInteger(Number(row.pr)) && Number(row.pr) > 0;
+      return !named && !numbered;
+    })) return refuse('listing-malformed');
     const own = rows.filter(row => row.kind === 'review-job' && row.name === slug && row.pid === process.pid
       && Number(row.pr) === pr && row.repo === repo);
     if (own.length !== 1) return refuse('own-row-not-unique');
