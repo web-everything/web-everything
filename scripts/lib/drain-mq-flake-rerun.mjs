@@ -1,4 +1,13 @@
-/** Bounded Actions attempt matching. Check-run IDs are never Actions job IDs. */
+/**
+ * Bounded Actions attempt matching. Check-run IDs are never Actions job IDs.
+ * MQ-RERUN-1: request rerun-failed-jobs once per validated candidate set within a run,
+ * per process scope. Claims precede POSTs and survive refusals; a new tail earns a new claim.
+ * This endpoint reruns failed AND cancelled jobs and their dependents. Budget exhaustion
+ * stops the batch without claiming that run; a refused POST holds but permits the next run.
+ * MQ-RERUN-2: exclude only fully validated, identical-timestamp failure copies, computed
+ * from immutable input. Keep the lowest Actions job id; duplicate ids make a bucket ambiguous.
+ * Later executions (including aggregator failures) remain failure evidence at the existing cap.
+ */
 const claims = new WeakMap();
 const stamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
 const completed = check => check.status === 'completed' && Number.isFinite(stamp(check.completed_at));
@@ -11,6 +20,32 @@ export function mqActionsJob(check, repo) {
       || `${match[1]}/${match[2]}` !== repo || !Number.isSafeInteger(Number(match[4]))) return null;
     return { run: match[3], id: Number(match[4]) };
   } catch { return null; }
+}
+
+function withoutCopiedFailures(checks, repo, commit) {
+  const buckets = new Map();
+  for (const check of checks) {
+    const job = mqActionsJob(check, repo);
+    const start = stamp(check.started_at), end = stamp(check.completed_at);
+    if (!job || check.head_sha !== commit || typeof check.name !== 'string' || !check.name.trim()
+      || check.app?.slug !== 'github-actions' || check.app?.id !== 15368
+      || !completed(check) || check.conclusion !== 'failure'
+      || !Number.isFinite(start) || start > end) continue;
+    const key = JSON.stringify([job.run, check.name, start, end]);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push({ check, id: job.id });
+  }
+  const copies = new Set(), ignored = [];
+  for (const bucket of buckets.values()) {
+    if (bucket.length < 2 || new Set(bucket.map(member => member.id)).size !== bucket.length) continue;
+    bucket.sort((a, b) => a.id - b.id);
+    for (const { check, id } of bucket.slice(1)) {
+      copies.add(check);
+      ignored.push({ id, name: check.name, why: 'copied-job' });
+    }
+  }
+  ignored.sort((a, b) => a.id - b.id);
+  return { checks: checks.filter(check => !copies.has(check)), ignored };
 }
 
 /**
@@ -46,13 +81,14 @@ function mqChain(checks, repo, commit, original, removedAt) {
 }
 
 /** Only complete, commit-bound history can establish a flake or authorize a rerun. */
-export function inspectMqReruns({ checks, repo, commit, removedAt, maxFailures = 1 }) {
+export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, maxFailures = 1 }) {
+  const { checks, ignored } = withoutCopiedFailures(rawChecks, repo, commit);
   const failed = checks.filter(check => check.conclusion === 'failure');
   // Beyond the single-rerun default, refused evidence must hold: a reason keeps the main-red fallback from retrying.
   const refusal = maxFailures === 1 ? undefined : 'rerun chain evidence invalid or ambiguous; operator must inspect failed jobs and enqueue manually';
-  const unavailable = { checks, confirmed: false, candidates: [], reason: refusal };
+  const unavailable = { checks, ignored, confirmed: false, candidates: [], candidateJobs: [], reason: refusal };
   if (!Number.isSafeInteger(maxFailures) || maxFailures < 1 || maxFailures > 3) return unavailable;
-  if (!failed.length) return { checks, confirmed: false, candidates: [] };
+  if (!failed.length) return { checks, ignored, confirmed: false, candidates: [], candidateJobs: [] };
   const groups = new Map();
   for (const check of failed) {
     const job = mqActionsJob(check, repo);
@@ -63,7 +99,7 @@ export function inspectMqReruns({ checks, repo, commit, removedAt, maxFailures =
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(check);
   }
-  const originals = [], candidates = [];
+  const originals = [], candidates = [], candidateJobs = [];
   let confirmed = true, retryFailed = false, worst = 0;
   for (const failures of groups.values()) {
     failures.sort((a, b) => stamp(a.completed_at) - stamp(b.completed_at));
@@ -76,7 +112,10 @@ export function inspectMqReruns({ checks, repo, commit, removedAt, maxFailures =
       worst = Math.max(worst, chain.failures);
       if (chain.failures >= maxFailures) retryFailed = true;
       if (chain.state !== 'confirmed') confirmed = false;
-      if (chain.state === 'candidate') candidates.push(chain.candidate);
+      if (chain.state === 'candidate') {
+        candidates.push(chain.candidate);
+        candidateJobs.push({ id: chain.candidate, run: originalJob.run });
+      }
       continue;
     }
     const attempts = checks.filter(check => check.id !== original.id && check.name === original.name
@@ -87,7 +126,10 @@ export function inspectMqReruns({ checks, repo, commit, removedAt, maxFailures =
     if (failures.length > 1) retryFailed = true;
     if (attempts.length !== 1 || !completed(attempts[0]) || attempts[0].conclusion !== 'success'
       || stamp(attempts[0].completed_at) < stamp(attempts[0].started_at)) confirmed = false;
-    if (!attempts.length && failures.length === 1) candidates.push(originalJob.id);
+    if (!attempts.length && failures.length === 1) {
+      candidates.push(originalJob.id);
+      candidateJobs.push(originalJob);
+    }
   }
   const originalIds = new Set(originals.map(check => check.id));
   // Leave unrelated unknown/in-progress checks visible to the caller's fail-closed validation.
@@ -97,8 +139,9 @@ export function inspectMqReruns({ checks, repo, commit, removedAt, maxFailures =
       && mqActionsJob(check, repo)?.run === mqActionsJob(original, repo).run
       && stamp(check.started_at) > stamp(original.completed_at);
   }));
-  return { checks: selected, confirmed: confirmed && !retryFailed, failures: worst || undefined,
+  return { checks: selected, ignored, confirmed: confirmed && !retryFailed, failures: worst || undefined,
     candidates: retryFailed ? [] : [...new Set(candidates)],
+    candidateJobs: retryFailed ? [] : candidateJobs,
     reason: retryFailed ? `rerun failed${maxFailures > 1 ? ` ${worst}/${maxFailures}` : ''}; operator must inspect failed jobs and enqueue manually`
       : !confirmed && !candidates.length ? 'rerun pending or incomplete; operator must inspect failed jobs before retrying' : null };
 }
@@ -111,23 +154,38 @@ export function requestMqReruns({ attempts, repo, exec, scope = exec, eligible, 
   if (attempts.candidates.length > 10)
     return { reason: 'failed jobs exceed 10-job limit; operator must inspect failed jobs and enqueue manually' };
   if (!attempts.candidates.length) return { reason: null };
+  const missingRun = { reason: 'rerun run evidence missing; operator must inspect failed jobs and enqueue manually' };
+  const ids = new Set(attempts.candidates), mappedIds = new Set(), runs = new Map();
+  if (ids.size !== attempts.candidates.length || !Array.isArray(attempts.candidateJobs)
+    || attempts.candidateJobs.length !== ids.size) return missingRun;
+  for (const job of attempts.candidateJobs) {
+    if (!job || !Number.isSafeInteger(job.id) || job.id < 1 || !ids.has(job.id) || mappedIds.has(job.id)
+      || typeof job.run !== 'string' || !/^[1-9][0-9]*(?![\s\S])/.test(job.run)) return missingRun;
+    mappedIds.add(job.id);
+    if (!runs.has(job.run)) runs.set(job.run, []);
+    runs.get(job.run).push(job.id);
+  }
+  const requests = [...runs].sort(([a], [b]) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))
+    .map(([run, jobs]) => ({ run, key: `${repo}#run:${run}#jobs:${jobs.sort((a, b) => a - b).join(',')}` }));
   let spent = claims.get(scope);
   if (!spent) { spent = new Set(); claims.set(scope, spent); }
-  if (spent.size + attempts.candidates.filter(id => !spent.has(`${repo}#${id}`)).length > 10000)
+  if (spent.size + requests.filter(({ key }) => !spent.has(key)).length > 10000)
     return { reason: 'rerun claim limit reached; operator must inspect Actions and enqueue manually' };
-  try {
-    for (const id of attempts.candidates) {
-      const key = `${repo}#${id}`;
-      if (spent.has(key)) continue;
-      spend();
-      spent.add(key);
-      exec('gh', ['api', '-X', 'POST', `repos/${repo}/actions/jobs/${id}/rerun`], {
+  let accepted = 0, refused = 0;
+  for (const { run, key } of requests) {
+    if (spent.has(key)) continue;
+    try { spend(); }
+    catch { return { reason: 'rerun evidence budget exhausted; operator must inspect failed jobs and enqueue manually' }; }
+    spent.add(key);
+    try {
+      exec('gh', ['api', '-X', 'POST', `repos/${repo}/actions/runs/${run}/rerun-failed-jobs`], {
         encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 },
       });
-    }
-    return { reason: 'rerun requested; wait for successful rerun evidence before enqueueing' };
-  } catch {
-    return { reason: 'rerun request refused or unreadable; operator must inspect Actions before retrying' };
+      accepted++;
+    } catch { refused++; }
   }
+  return { reason: accepted && refused ? 'rerun requested for some runs and refused for others; operator must inspect Actions before retrying'
+    : refused ? 'rerun request refused or unreadable; operator must inspect Actions before retrying'
+      : 'rerun requested; wait for successful rerun evidence before enqueueing' };
 }

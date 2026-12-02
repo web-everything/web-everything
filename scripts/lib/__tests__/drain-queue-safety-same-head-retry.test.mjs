@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
 import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
 import * as mqReruns from '../drain-mq-flake-rerun.mjs';
+import * as policyCascade from '../policy-cascade.mjs';
+import * as settingsFiles from '../settings-files.mjs';
 
 // A merge-queue failed_checks removal whose ONLY failing tests are in the active red-main quarantine
 // earns exactly one retry per head. Everything else (and anything unreadable) stays declined.
@@ -66,6 +68,78 @@ function fixture(test) {
 }
 
 const declined = f => f.log.mock.calls.map(([line]) => line).filter(line => /^mq-same-head-retry-declined:/.test(line));
+
+describe('S1 copy histories through mqSameHeadGuard', () => {
+  const actualCascade = policyCascade.cascadePolicy;
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'mq-s1-copies-'));
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({ drain: {} });
+    vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((policy, tool, options) =>
+      actualCascade(policy, tool, { ...options, env: {}, platform: {}, operatorOverride: {} }));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const historyFixture = (test, { secondAggregator = false, cancelledRegroup = false } = {}) => fixture(f => {
+    const removedAt = Date.parse(removed().createdAt);
+    const c = (id, name, start, end, conclusion = 'failure') => ({
+      id: id + 1000, name, status: 'completed', conclusion, head_sha: mergeCommit,
+      app: { slug: 'github-actions', id: 15368 },
+      started_at: new Date(removedAt + start).toISOString(), completed_at: new Date(removedAt + end).toISOString(),
+      details_url: `https://github.com/${repo}/actions/runs/800/job/${id}`,
+      output: { title: '', summary: '' },
+    });
+    const name = cancelledRegroup ? 'test' : 'soak-shard (5)';
+    f.checks = [c(31, name, -240_000, -180_000), c(41, name, -240_000, -180_000),
+      ...(cancelledRegroup ? [c(32, 'cancelled-job', -120_000, -60_000, 'cancelled')]
+        : [c(32, 'daemon-soak', -120_000, -60_000)]),
+      ...(secondAggregator ? [c(42, 'daemon-soak', 60_000, 120_000)] : [])];
+    f.logs = { 31: 'AssertionError: fixture failure\n', 32: 'AssertionError: fixture failure\n' };
+    f.list = { ok: false, error: 'fixture has no quarantine' };
+    const base = f.exec;
+    f.exec = vi.fn((command, args, options) => {
+      if (args.includes('POST') && args.at(-1) === `repos/${repo}/actions/runs/800/rerun-failed-jobs`) return '';
+      if (args.some(arg => arg.includes('/actions/workflows/ci.yml/runs?'))) return JSON.stringify({ total_count: 0, workflow_runs: [] });
+      return base(command, args, options);
+    });
+    f.guard = () => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log, now: NOW,
+      readFreeze: () => ({ frozen: false, source: 'fixture' }),
+      quarantine: { readList: () => f.list, now: () => NOW } });
+    test(f);
+  });
+  const posts = f => f.exec.mock.calls.filter(([, args]) => args.includes('POST')).map(([, args]) => args);
+
+  it('#7754 shape still holds for the genuine second aggregator failure after ignoring the shard copy', () => historyFixture(f => {
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
+    expect(posts(f)).toEqual([]);
+  }, { secondAggregator: true }));
+
+  it('cancelled-regroup with copies still holds because cleaned candidates are fewer than raw failed records', () => historyFixture(f => {
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('job attempt evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually');
+    expect(posts(f)).toEqual([]);
+  }, { cancelledRegroup: true }));
+
+  it('copy-only history is a candidate and sends one rerun-failed-jobs POST for the run', () => historyFixture(f => {
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun requested; wait for successful rerun evidence before enqueueing');
+    expect(posts(f)).toEqual([['api', '-X', 'POST', `repos/${repo}/actions/runs/800/rerun-failed-jobs`]]);
+    expect(f.guard().hold).toBe(true);
+    expect(posts(f)).toHaveLength(1);
+    expect(f.exec.mock.calls.some(([, args]) => args.includes(`repos/${repo}/actions/jobs/41/logs`))).toBe(false);
+  }));
+});
 
 function causePreferences(fn) {
   const root = mkdtempSync(join(tmpdir(),'same-head-cause-'));
@@ -640,7 +714,7 @@ describe('merge-queue same-head retry for evidence-backed flakes', () => {
         completed_at: new Date(REMOVED_AT + 120_000).toISOString() });
       const base = f.exec;
       f.exec = vi.fn((command, args, opts) => {
-        if (command === 'gh' && JSON.stringify(args) === JSON.stringify(['api', '-X', 'POST', `repos/${repo}/actions/jobs/31/rerun`])) return '';
+        if (command === 'gh' && JSON.stringify(args) === JSON.stringify(['api', '-X', 'POST', `repos/${repo}/actions/runs/800/rerun-failed-jobs`])) return '';
         return base(command, args, opts);
       });
     };
@@ -655,7 +729,7 @@ describe('merge-queue same-head retry for evidence-backed flakes', () => {
     it('an overlong line no longer blocks the rerun request', () => overlongSetup(f => {
       const result = f.guard();
       expect(result.hold).toBe(true);
-      expect(posts(f).map(([, args]) => args)).toEqual([['api', '-X', 'POST', `repos/${repo}/actions/jobs/31/rerun`]]);
+      expect(posts(f).map(([, args]) => args)).toEqual([['api', '-X', 'POST', `repos/${repo}/actions/runs/800/rerun-failed-jobs`]]);
       expect(result.reason).toContain('rerun requested; wait for successful rerun evidence before enqueueing');
       expect(result.reason).not.toContain('512-character');
     }, f => rerunFixture(f)));
@@ -847,7 +921,7 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
       if (runId && f.runs[runId]) return JSON.stringify(f.runs[runId]);
       const jobsRun = /\/actions\/runs\/(\d+)\/jobs$/.exec(path)?.[1];
       if (jobsRun && f.runJobs[jobsRun]) return page(endpoint, 'jobs', f.runJobs[jobsRun]);
-      if (/\/actions\/jobs\/\d+\/rerun$/.test(path) && args.includes('POST')) return '';
+      if (/\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(path) && args.includes('POST')) return '';
       const jobId = /\/actions\/jobs\/(\d+)$/.exec(path)?.[1];
       if (jobId && f.jobs[jobId]) return JSON.stringify(f.jobs[jobId]);
       const annId = /\/check-runs\/(\d+)\/annotations$/.exec(path)?.[1];
@@ -1205,7 +1279,7 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
     expect(f.exec.mock.calls.filter(([, args]) => args.includes(`repos/${repo}/actions/artifacts/8001/zip`))).toHaveLength(1);
     expect(f.exec.mock.calls.filter(([, args]) => args.some(a => a.includes(`commits/${mergeCommit}/check-runs`)))).toHaveLength(1);
     expect(f.guard().hold).toBe(false);
-    expect(f.exec.mock.calls.filter(([, args]) => args.includes('POST') && args.includes(`repos/${repo}/actions/jobs/31/rerun`))).toHaveLength(1);
+    expect(f.exec.mock.calls.filter(([, args]) => args.includes('POST') && args.includes(`repos/${repo}/actions/runs/800/rerun-failed-jobs`))).toHaveLength(1);
     const logReads = f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/jobs\/\d+\/logs$/.test(arg)));
     expect(logReads).toHaveLength(2); // One read per guard invocation, shared by the staged readers.
     expect(logReads.every(([, args]) => args.includes('--allow-escape-sequences'))).toBe(true);
