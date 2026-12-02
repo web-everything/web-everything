@@ -1596,8 +1596,8 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
   });
   it.each([
     'gh api "$EP" -f head=h', 'gh api "repos/$R/pulls" -f head=h',
-    'gh api "$EP" -X POST', 'gh api "$EP" -X "$METHOD"',
-    'gh api -X POST "$EP"', 'gh api -f head=h "repos/$R/pulls"',
+    'gh api "$EP" -X POST',
+    'gh api -X POST "$EP"','gh api -f head=h "repos/$R/pulls"',
     'gh api "$EP" --input body.json', 'gh api "$EP" -F head=h',
     'gh api $EP', 'gh api $EP -X GET',
     'gh api *', 'gh api {-XPOST,repos/a/b/pulls}',
@@ -1606,6 +1606,12 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
   ])('denies opaque API endpoints that can create and opaque GraphQL fields: %s', command => {
     expect(decide(command)).toMatch(/expansion/);
     expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it('an opaque endpoint with an opaque method may also be a merge, so it needs both escapes', () => {
+    const command = 'gh api "$EP" -X "$METHOD"';
+    expect(decide(command)).toMatch(/expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toMatch(/assertMayMerge/);
+    expect(decide(`RAW_PR_CREATE_OK=1 WE_MERGE_BREAK_GLASS=1 ${command}`)).toBeNull();
   });
   it.each(['env', 'sudo', 'timeout 10', 'nohup'].flatMap(wrapper =>
     ['$GH', '"$GH"', '$(printf gh)'].flatMap(command =>
@@ -2167,6 +2173,26 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
       expect(decide(`gh api ${endpoint}`) || '').not.toMatch(/REST equivalent/);
       expect(decide(`gh api ${endpoint} -X GET`) || '').not.toMatch(/REST equivalent/);
     });
+  it.each([
+    'gh api "$EP" -X PUT', 'gh api "${EP}" --method PUT', 'gh api "$(echo repos/a/b/pulls/1/merge)" -X PUT',
+    'gh api "repos/a/b/pulls/1/m"erge -X PUT', 'gh api repos/a/b/pul""ls/1/merge -X PUT',
+    'gh api repos/a/b/pulls/1/%6Derge -X PUT', 'gh api repos%2Fa%2Fb/pulls/1/merge -X PUT',
+    'gh api https://github.example/api/v3/repos/a/b/pulls/1/merge -X PUT', 'gh api /repos/a/b//pulls/1/merge/ -X PUT',
+    'gh api repos/a/b/pulls/1/merge?x=1 -X PUT', 'env gh api "repos/a/b/pulls/1/m"erge -iX PUT',
+  ])('blocks the sibling REST merge read the way gh parses the endpoint: %s', command => {
+    blockedMerge(command.startsWith('gh api "') ? `RAW_PR_CREATE_OK=1 ${command}` : command);
+    allowed(`WE_MERGE_BREAK_GLASS=1 RAW_PR_CREATE_OK=1 ${command}`);
+    expect(decide(command.replace(/PUT/, 'GET')) || '').not.toMatch(/assertMayMerge/);
+  });
+  it.each([
+    "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+    "gh api graphql -F query='mutation { mergePullRequest , (input: {}) { clientMutationId } }'",
+  ])('blocks the GraphQL merge mutation like the REST merge: %s', command => {
+    blockedMerge(command);
+    allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
+    allowed(command.replace(/mutation\s*\{\s*\w+/, 'query { viewer'));
+  });
   it('does NOT block a read-only `gh api …/pulls/<n>/merge` (no mutating method — checks merged status)', () => {
     allowed('gh api repos/acme/web-everything/pulls/1234/merge');
     allowed('gh api repos/acme/web-everything/pulls/1234/merge -X GET');
