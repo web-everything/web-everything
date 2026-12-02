@@ -633,6 +633,8 @@ export function validateCleanMergeCarry({ mode, repo, pr, head, rawPr, setting, 
     if (setting?.cleanMergeCarry !== true) return refuse('clean-merge carry setting off');
     if (![cleanMergeSource, cleanMergePatchId, readFixClaim, readEvidence, readStatus, readWitness, readCarryPost,
       readCarriedCheckState].every(reader => typeof reader === 'function')) return refuse('clean-merge reader unavailable');
+    if (rawPr?.state !== 'OPEN') return refuse('clean-merge PR not open');
+    if (rawPr.isDraft !== false) return refuse('clean-merge PR draft or draft state unreadable');
     const { labels, comments, reviews } = rawPr ?? {};
     if (!Array.isArray(labels) || labels.some(l => typeof (typeof l === 'string' ? l : l?.name) !== 'string')) return refuse('PR labels unreadable');
     const names = labels.map(l => typeof l === 'string' ? l : l.name);

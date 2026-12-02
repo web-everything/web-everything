@@ -651,6 +651,64 @@ async function s2Execution(run) {
   try { await run({ o, raw, state, source, tick, paths, root, env, repo, pr, P, H, M, ID, mkdirSync, writeFileSync }); }
   finally { rmSync(root, { recursive: true, force: true }); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
 }
+it('S2-feed setting off preserves ordinary full-review recovery and keeps owned heads fail closed', () => s2Execution(async f => {
+  const { createRedTeamFeed } = await import('../../../scripts/lib/red-team-feed.mjs');
+  const feed = createRedTeamFeed({ now: f.o.now, hasLiveProcess: () => false });
+  const plan = { refusals: [] };
+  f.raw.labels.push('red-team:pending'); f.raw.updatedAt = '2026-12-01T00:00:00Z';
+  const nominated = { kind: 'already-reviewed-head', prNumber: f.pr, headSha: f.H, nominatedBy: 'clean-merge' };
+  expect(feed({ ...f.o, plan }).refusals).toEqual([nominated]);
+  f.o.cleanMergeSource.mockClear(); f.o.setting.cleanMergeCarry = false;
+  const fed = feed({ ...f.o, plan });
+  expect(fed.refusals).toEqual([{ kind: 'already-reviewed-head', prNumber: f.pr, headSha: f.H }]);
+  expect(redTeamRecovery.planRedTeamOnSkip({ ...f.o, refusals: fed.refusals, now: f.state.now })[0])
+    .toMatchObject({ action: 'review', why: 'unprovable head move needs a full review' });
+  expect(f.o.cleanMergeSource).not.toHaveBeenCalled();
+  f.raw.labels = ['review:accepted'];
+  for (const record of [{ state: 'posted', bodyDigest: 'a'.repeat(64), at: '2026-12-01T00:00:00Z' }, 'unreadable']) {
+    f.o.readCarryPost = () => record;
+    const owned = feed({ ...f.o, plan });
+    expect(owned.refusals).toEqual([nominated]);
+    expect(redTeamRecovery.planRedTeamOnSkip({ ...f.o, refusals: owned.refusals, now: f.state.now })[0])
+      .toMatchObject({ action: 'skip', carryStuck: true, why: 'clean-merge carry setting off' });
+  }
+  expect(f.o.postCarryComment).not.toHaveBeenCalled(); expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+  expect(f.o.dispatch).not.toHaveBeenCalled();
+}));
+
+it('S2-exec fresh revalidation refuses closed, draft and unknown PR eligibility before any carry effect', async () => {
+  const ineligible = [{ state: 'CLOSED', isDraft: false }, { state: 'CLOSED', isDraft: true },
+    { state: 'MERGED', isDraft: false }, { state: 'OPEN', isDraft: true }, { state: undefined },
+    { state: null }, { state: 'open' }, { isDraft: undefined }, { isDraft: null }, { isDraft: 'false' }, { isDraft: 0 }];
+  for (const phase of ['first', 'after-post', 'retry']) {
+    for (const changed of ineligible) await s2Execution(f => {
+      let record;
+      if (phase === 'retry') {
+        f.o.publishCarriedCheck.mockReturnValueOnce({ ok: false, reason: 'fixture leaves check owed' });
+        expect(f.tick().rows[0].action).toBe('carry-merge');
+        expect(f.o.postCarryComment).toHaveBeenCalledTimes(1); expect(f.state.marker).toBe('owed');
+        record = readFileSync(f.paths().post, 'utf8');
+        f.o.lastDispatch = new Map();
+      }
+      f.o.markCarriedCheck.mockClear(); f.o.postCarryComment.mockClear(); f.o.publishCarriedCheck.mockClear();
+      f.o.escalate.mockClear(); f.o.cleanMergeSource.mockClear();
+      let reads = 0;
+      f.o.provider.readPrState = vi.fn(() => phase === 'after-post' && ++reads === 1 ? { ...f.raw } : { ...f.raw, ...changed });
+      expect(f.tick().rows[0]).toMatchObject({ action: 'skip' });
+      expect(f.o.provider.readPrState).toHaveBeenCalled();
+      expect(f.o.markCarriedCheck).toHaveBeenCalledTimes(phase === 'after-post' ? 1 : 0);
+      expect(f.o.postCarryComment).toHaveBeenCalledTimes(phase === 'after-post' ? 1 : 0);
+      expect(f.o.publishCarriedCheck).not.toHaveBeenCalled(); expect(f.o.dispatch).not.toHaveBeenCalled();
+      expect(f.state.marker).toBe(phase === 'first' ? 'absent' : 'owed');
+      expect(existsSync(f.paths().post)).toBe(phase !== 'first');
+      if (record) expect(readFileSync(f.paths().post, 'utf8')).toBe(record);
+      const mode = phase === 'first' ? 'first' : 'retry';
+      expect(redTeamRecovery.validateCleanMergeCarry({ ...f.o, rawPr: { ...f.raw, ...changed }, pr: f.pr, head: f.H, mode }))
+        .toMatchObject({ ok: false, why: expect.stringMatching(/^clean-merge PR /) });
+    });
+  }
+});
+
 it('S2-exec first carry records before posting and publishes through a fresh retry validator', () => s2Execution(f => {
   expect(f.tick().rows[0]).toMatchObject({ action: 'carry-merge', validated: 'first' });
   expect(f.state.posted).toHaveLength(1); expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(1);

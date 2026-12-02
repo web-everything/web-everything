@@ -3364,7 +3364,7 @@ describe('S2 one final clean-merge validator', () => {
       const source = trusted(renderRedTeamComment({ pr, rev: P, findings: [], provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'accept' }));
       const accept = trusted(`✅ review — accepted\n<!-- reviewed-sha: ${P} -->`);
       const body = `<!-- review-verdict-carried from=${P} to=${H} patch-id=${ID} -->\nReview verdict carried across an identical contribution.\n${source.body.replace(redTeamMarker(pr, P), redTeamMarker(pr, H))}`;
-      const raw = { number: pr, headRefOid: H, labels: ['review:accepted'], comments: [accept, source], reviews: [] };
+      const raw = { number: pr, state: 'OPEN', isDraft: false, headRefOid: H, labels: ['review:accepted'], comments: [accept, source], reviews: [] };
       const status = { head: P, status: 'finished', result: { status: 'ran', findings: [], comment: { status: 'posted' } } };
       const empty = { ok: true, inFlight: false, queued: false, scheduled: false, recorded: false,
         seatRecorded: false, completedRecorded: false, cleanRecorded: false, status: null };

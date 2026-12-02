@@ -16,6 +16,8 @@ Ownership comes exclusively from `<sha256(repo#pr@head)>.clean-merge-post.json` 
 can introduce a first carry only when H has no result. Existing patch-id carries without
 records retain their ordinary path, even with a stale nomination tag.
 
+Both modes require `state: 'OPEN'` and `isDraft: false`, including each fresh execution
+re-plan before posting or publishing. Missing or unknown eligibility refuses the carry.
 Both modes require readable labels, comments and formal reviews; no holds, later verdict,
 blocked label, fix claim, stored seal, pending writer or incomplete result. P's witness
 must have no writer, or a finished writer without abandonment. Its evidence and status
@@ -41,8 +43,10 @@ identity. Pre-validator skips do not start this timer. Confirmed publication rem
 marker; a leftover refusal stamp is inert. The publisher's confirmed GitHub check is the
 authority, and no record finalization is needed.
 
-Feed `m(i)` nominates accepted, unclaimed, unheld heads without results or records when
-the proof and source result exist. Feed `m(iv)` nominates any unfinished owned open head,
+Feed `m(i)` requires `cleanMergeCarry === true` and nominates accepted, unclaimed, unheld
+heads without results or records when the proof and source result exist. With the setting
+off, never-owned heads retain ordinary full-review recovery. Feed `m(iv)` remains active
+regardless of the setting and nominates any unfinished owned open head,
 including unreadable records, without label/proof/claim requirements. Finished means an
 absent marker and a visible carried envelope whose normalized digest matches the record.
 Missing or throwing feed readers disable nomination. Queue provenance is unchanged.
@@ -56,6 +60,9 @@ the standard → platform → tool → environment cascade; `WE_REVIEW_RED_TEAM_
 accepts 0/1. Effective value and source are logged each tick.
 
 Tests use temporary roots and injected external IO, clocks, claims, Git and witnesses.
+The setting-off regression checks ordinary recovery and retained ownership. The fresh
+eligibility regression changes PR state after nomination, after the comment post, and
+before an owned retry; closed, draft and unknown states post/publish nothing further.
 Run the scoped suites, related tests and the temporary-cwd pass through heavy admission.
 The Orchestrator owns full soak, adoption and qualifying-PR live proof; unit tests alone
 do not establish that the live drain has cleared this shape.

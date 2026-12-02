@@ -12,7 +12,7 @@
  *   quiet for more than 30 minutes AND the injected `hasLiveProcess` reader says no process holds it. Without that
  *   reader the quiet path stays off (fail closed).
  */
-import { carryBodyDigest } from './review-red-team-on-skip.mjs';
+import { carryBodyDigest, resolveReviewRedTeamOnSkip } from './review-red-team-on-skip.mjs';
 import { parseReviewedSha } from './review-escalation.mjs';
 import { redTeamForHead, redTeamResultCommentForHead } from './red-team-gate.mjs';
 
@@ -22,7 +22,7 @@ const names = labels => (Array.isArray(labels) ? labels : []).map(l => typeof l 
 const isHold = name => name === 'review:held-mechanical' || name === 'hold:fix' || name.startsWith('hold:');
 
 /** PURE. Returns `[{ prNumber, headSha, reason: 'a'|'c' }]`. */
-export function planRedTeamFeed({ plan, rawPrs, now = Date.now(), hasLiveProcess, repo, cleanMergeSource, readFixClaim, readCarryPost, readCarriedCheckState } = {}) {
+export function planRedTeamFeed({ plan, rawPrs, now = Date.now(), hasLiveProcess, repo, setting, cleanMergeSource, readFixClaim, readCarryPost, readCarriedCheckState } = {}) {
   // nothing-owed describes ordinary review work, not a red-team nomination or a safety hold.
   // Preserve every other refusal (including unknown kinds) and every planned dispatch as a blocker.
   const taken = new Set([...(plan?.refusals ?? []).filter(row => row?.kind !== 'nothing-owed'), ...(plan?.dispatch ?? [])]
@@ -43,7 +43,7 @@ export function planRedTeamFeed({ plan, rawPrs, now = Date.now(), hasLiveProcess
           if (!finished) out.push({ prNumber: number, headSha: head, reason: 'm', nominatedBy: 'clean-merge' });
           continue;
         }
-        if (Array.isArray(pr.labels) && labels.includes('review:accepted') && !labels.some(isHold)
+        if (setting?.cleanMergeCarry === true && Array.isArray(pr.labels) && labels.includes('review:accepted') && !labels.some(isHold)
           && !labels.includes('red-team:blocked') && readFixClaim({ repo, pr: number }) === null && !redTeamForHead(pr.comments, number, head)) {
           const proof = cleanMergeSource(key);
           if (proof?.ok === true && HEAD.test(proof.fromSha ?? '') && redTeamForHead(pr.comments, number, proof.fromSha)) {
@@ -67,12 +67,17 @@ export function planRedTeamFeed({ plan, rawPrs, now = Date.now(), hasLiveProcess
 /** Stateful feeder: returns the plan with the nominated refusals appended; logs once per repo, PR and head. */
 export function createRedTeamFeed({ log = () => {}, now = Date.now, hasLiveProcess, cleanMergeSource, readFixClaim, readCarryPost, readCarriedCheckState } = {}) {
   const seen = new Set();
-  return function feed({ repo, plan, rawPrs, inventoryComplete = true,
+  return function feed({ repo, plan, rawPrs, inventoryComplete = true, env = process.env, setting,
     cleanMergeSource: proof = cleanMergeSource, readFixClaim: claim = readFixClaim,
     readCarryPost: post = readCarryPost, readCarriedCheckState: marker = readCarriedCheckState }) {
     if (inventoryComplete === false) return plan;
     let rows;
-    try { rows = planRedTeamFeed({ plan, rawPrs, now: now(), hasLiveProcess, repo, cleanMergeSource: proof, readFixClaim: claim, readCarryPost: post, readCarriedCheckState: marker }); } catch { return plan; }
+    try {
+      const resolved = setting ?? ([proof, claim, post, marker].every(reader => typeof reader === 'function')
+        ? resolveReviewRedTeamOnSkip({ env, log }).value : undefined);
+      rows = planRedTeamFeed({ plan, rawPrs, now: now(), hasLiveProcess, repo, setting: resolved,
+        cleanMergeSource: proof, readFixClaim: claim, readCarryPost: post, readCarriedCheckState: marker });
+    } catch { return plan; }
     if (!rows.length) return plan;
     for (const row of rows) {
       const key = `${repo}#${row.prNumber}@${row.headSha}`;

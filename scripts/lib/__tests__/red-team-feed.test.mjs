@@ -83,6 +83,7 @@ describe('red-team feed', () => {
 describe('S2 clean merge feed', () => {
   function options() {
     return { repo, plan: {}, rawPrs: [pr({ labels: ['review:accepted'], comments: [finished, { ...gate, body: gate.body.replace(head, 'b'.repeat(40)) }] })], now: NOW,
+      setting: { cleanMergeCarry: true },
       cleanMergeSource: vi.fn(() => ({ ok: true, fromSha: 'b'.repeat(40), mainParent: 'c'.repeat(40) })),
       readCarryPost: vi.fn(() => null), readFixClaim: vi.fn(() => null), readCarriedCheckState: vi.fn(() => 'owed') };
   }
