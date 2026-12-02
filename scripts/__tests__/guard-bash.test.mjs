@@ -1581,6 +1581,10 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
         'gh api "$EP/comments" -X POST --input body.json',
         'gh api repos/a/b/pulls/1/merge -iX PUT',
         'gh api repos/a/b/pulls/1/merge -isX "PUT"',
+        'gh api repos/a/b/pulls/1/merge -iX "$METHOD"',
+        'gh api "repos/a/b/pulls/$N/merge" -X PUT',
+        'gh api repos/a/b/pulls/1/%6Derge -X PUT',
+        "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'",
       ];
       for (const command of commands) {
         const result = JSON.parse(execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
@@ -1597,7 +1601,7 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
   });
   it.each([
     'gh api "$EP" -f head=h', 'gh api "repos/$R/pulls" -f head=h',
-    'gh api "$EP" -X POST', 'gh api "$EP" -X "$METHOD"',
+    'gh api "$EP" -X POST',
     'gh api -X POST "$EP"', 'gh api -f head=h "repos/$R/pulls"',
     'gh api "$EP" --input body.json', 'gh api "$EP" -F head=h',
     'gh api $EP', 'gh api $EP -X GET',
@@ -2154,6 +2158,61 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
       allowed(command.replace(/put/i, 'GET'));
       allowed(command.replace(/put/i, '=PUT'));
     });
+  it('an opaque endpoint with an opaque method may also be a merge, so it needs both escapes', () => {
+    const command = 'gh api "$EP" -X "$METHOD"';
+    expect(decide(command)).toMatch(/expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toMatch(/assertMayMerge/);
+    expect(decide(`RAW_PR_CREATE_OK=1 WE_MERGE_BREAK_GLASS=1 ${command}`)).toBeNull();
+  });
+  it('malformed endpoint encoding needs the merge escape only when the method may be PUT', () => {
+    const command = 'RAW_PR_CREATE_OK=1 gh api repos/a/b/%ZZ';
+    allowed(`${command} -X POST`);
+    allowed(`${command} -X GET`);
+    blockedMerge(`${command} -iX PUT`);
+    blockedMerge(`${command} -X "$METHOD"`);
+    allowed(`WE_MERGE_BREAK_GLASS=1 ${command} -iX PUT`);
+  });
+  it.each(['-X "$M"', '-iX "$M"', '-X$M', '-iX=$M', '--method "$M"', '--method=$M', '-X "$(printf PUT)"', '-X `printf PUT`'])(
+    'blocks the sibling REST merge when the method value is an expansion: %s', method => {
+      const command = `gh api repos/a/b/pulls/1/merge ${method}`;
+      blockedMerge(command);
+      blockedMerge(`gh api ${method} repos/a/b/pulls/1/merge`);
+      allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
+    });
+  it.each(['"repos/a/b/pulls/$N/merge"', '"repos/a/b/pulls/${N}/merge"', '"repos/$R/pulls/$N/merge"', '"repos/a/b/pulls/$(cat n)/merge"'])(
+    'blocks the sibling REST merge when the PR number is an expansion: %s', endpoint => {
+      blockedMerge(`gh api ${endpoint} -X PUT`);
+      blockedMerge(`gh api ${endpoint} -iX PUT`);
+      allowed(`WE_MERGE_BREAK_GLASS=1 gh api ${endpoint} -X PUT`);
+      expect(decide(`gh api ${endpoint}`) || '').not.toMatch(/REST equivalent/);
+      expect(decide(`gh api ${endpoint} -X GET`) || '').not.toMatch(/REST equivalent/);
+    });
+  it.each([
+    'gh api "$EP" -X PUT', 'gh api "${EP}" --method PUT', 'gh api "$(echo repos/a/b/pulls/1/merge)" -X PUT',
+    'gh api "repos/a/b/pulls/1/m"erge -X PUT', 'gh api repos/a/b/pul""ls/1/merge -X PUT',
+    'gh api repos/a/b/pulls/1/%6Derge -X PUT', 'gh api repos%2Fa%2Fb/pulls/1/merge -X PUT',
+    'gh api https://github.example/api/v3/repos/a/b/pulls/1/merge -X PUT', 'gh api /repos/a/b//pulls/1/merge/ -X PUT',
+    'gh api repos/a/b/pulls/1/merge?x=1 -X PUT', 'env gh api "repos/a/b/pulls/1/m"erge -iX PUT',
+  ])('blocks the sibling REST merge read the way gh parses the endpoint: %s', command => {
+    blockedMerge(command.startsWith('gh api "') ? `RAW_PR_CREATE_OK=1 ${command}` : command);
+    allowed(`WE_MERGE_BREAK_GLASS=1 RAW_PR_CREATE_OK=1 ${command}`);
+    expect(decide(command.replace(/PUT/, 'GET')) || '').not.toMatch(/assertMayMerge/);
+  });
+  it.each([
+    "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+    "gh api graphql -F query='mutation { mergePullRequest , (input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation{mergePullRequest # c\n(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+    "gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+  ])('blocks the GraphQL merge mutation like the REST merge: %s', command => {
+    blockedMerge(command);
+    allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
+    allowed(command.replace(/mutation\s*\{\s*\w+/, 'query { viewer'));
+  });
+  it('a merge field named only in a GraphQL comment or string is data, not a merge', () => {
+    allowed("gh api graphql -f query='query { viewer { login } } # mergePullRequest(x)'");
+    allowed("gh api graphql -f query='query { search(query: \"mergePullRequest(\") { issueCount } }'");
+  });
   it('does NOT block a read-only `gh api …/pulls/<n>/merge` (no mutating method — checks merged status)', () => {
     allowed('gh api repos/acme/web-everything/pulls/1234/merge');
     allowed('gh api repos/acme/web-everything/pulls/1234/merge -X GET');
