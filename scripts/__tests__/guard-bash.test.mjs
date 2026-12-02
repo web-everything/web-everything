@@ -1579,6 +1579,7 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
       const commands = [
         'gh api "repos/$R/issues" -f title=t -f head=feature -f base=main',
         'gh api "$EP/comments" -X POST --input body.json',
+        'gh api repos/a/b/pulls/1/merge -iX PUT',
         'gh api repos/a/b/pulls/1/merge -isX "PUT"',
       ];
       for (const command of commands) {
@@ -2149,6 +2150,7 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
       blockedMerge(`env ${command}`);
       blockedMerge(`gh api ${method} repos/a/b/pulls/1/merge`);
       allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
+      expect(mergeBreakGlassUsed(`WE_MERGE_BREAK_GLASS=1 ${command}`)).toBe(true);
       allowed(command.replace(/put/i, 'GET'));
       allowed(command.replace(/put/i, '=PUT'));
     });
