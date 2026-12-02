@@ -7,6 +7,7 @@ import { readFileSync, appendFileSync, mkdirSync, statSync, openSync, readSync, 
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { ghRepoSlug } from '../constellation-repos.mjs';
+import { toPrFields, validFindings } from '../failure-record-fields.mjs';
 
 const MAX_READ = 4 * 1024 * 1024;
 
@@ -26,7 +27,17 @@ function readBounded(file) {
   } finally { closeSync(fd); }
 }
 
-export function raiseOrchestratorAsk({ key, kind = 'pin-moved', ask, evidence, env = process.env, now = () => new Date().toISOString(), fs = {} }) {
+export function raiseOrchestratorAsk({ key, kind = 'pin-moved', ask, evidence, pr, card, findings, findingsTotal, findingsTruncated, env = process.env, now = () => new Date().toISOString(), fs = {} }) {
+  // Refuse malformed failure records before even reading the dedupe store.
+  let prFields;
+  try { prFields = toPrFields(pr, card); }
+  catch (error) { return { ok: false, asked: false, error: String(error?.message || error) }; }
+  const verdict = validFindings(findings, { total: findingsTotal, truncated: findingsTruncated });
+  if (!verdict.ok) return { ok: false, asked: false, error: verdict.error };
+  const findingFields = { findings,
+    ...(findingsTotal !== undefined ? { findingsTotal } : {}),
+    ...(findingsTruncated !== undefined ? { findingsTruncated } : {}),
+  };
   const { read = readBounded, append = appendFileSync, mkdir = mkdirSync } = fs;
   // Tests never write the operator's real asks file: they must point WE_ORCHESTRATOR_ASKS_PATH somewhere temporary.
   if (!env.WE_ORCHESTRATOR_ASKS_PATH && (process.env.VITEST || env.VITEST)) return { ok: true, asked: false };
@@ -39,7 +50,7 @@ export function raiseOrchestratorAsk({ key, kind = 'pin-moved', ask, evidence, e
     }
     mkdir(dirname(file), { recursive: true });
     const prefix = text && !text.endsWith('\n') ? '\n' : '';
-    append(file, `${prefix}${JSON.stringify({ at: now(), repo: ghRepoSlug('we'), kind, key, ask, evidence })}\n`);
+    append(file, `${prefix}${JSON.stringify({ at: now(), repo: ghRepoSlug('we'), kind, key, ask, evidence, ...prFields, ...findingFields })}\n`);
     return { ok: true, asked: true };
   } catch (error) {
     return { ok: false, asked: false, error: String(error?.message || error) };
@@ -55,5 +66,8 @@ export function askPinMoved({ ref, pr, adopted, newTip, env, ...rest }) {
     evidence: { ref, pr: pr ?? null, adopted, newTip },
     env,
     ...rest,
+    pr,
+    ...(pr === null ? { card: `pin-moved-${short(adopted)}` } : {}),
+    findings: 'none',
   });
 }
