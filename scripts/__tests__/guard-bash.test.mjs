@@ -1548,7 +1548,7 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     'gh api "repos/$REPO/pulls/$N"', 'gh api "repos/$REPO/pulls"',
     'gh api "repos/$REPO/actions/runs/$ID"',
     'gh api "repos/{owner}/{repo}/pulls/$PR/files" --paginate',
-    'gh api "repos/$REPO/issues/$N/comments" -f body=hi',
+    'gh api repos/a/b/issues/1/comments -f body=hi',
     'gh api "$URL"', 'gh api user 2>"$LOG"', 'gh api user &>"$LOG"',
     'gh api "$URL" --paginate --slurp',
     'gh api user&>>"$LOG"', 'gh api user 2>$(printf log)',
@@ -1560,6 +1560,39 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     'gh api "repos/$REPO/pulls" -X GET -f state=open',
   ])('allows API reads and unrelated writes with variable paths: %s', command => {
     expect(decide(command)).toBeNull();
+  });
+  it.each([
+    '"repos/$R/issues"', '"$EP/comments"', '"${EP}/comments"',
+    '"repos/$REPO/issues/$N/comments"',
+    '"repos/${R}/issues/$N/comments"', '"$EP"/comments',
+    '"$(printf repos/a/b/pulls?ignored=)/comments"', '"`printf repos/a/b/pulls#ignored=`/comments"',
+  ])('denies variable endpoints whose expansion moves the trailing resource into a query: %s', endpoint => {
+    const command = `gh api ${endpoint} -f title=t -f head=feature -f base=main`;
+    expect(decide(command)).toMatch(/expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    expect(decide(`${command} -X GET`)).toBeNull();
+    expect(decide(`gh api ${endpoint}`)).toBeNull();
+  });
+  it.each(['?', '#'])('blocks endpoint delimiter injection through hook stdin: %s', delimiter => {
+    const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
+    try {
+      const commands = [
+        'gh api "repos/$R/issues" -f title=t -f head=feature -f base=main',
+        'gh api "$EP/comments" -X POST --input body.json',
+        'gh api repos/a/b/pulls/1/merge -isX "PUT"',
+      ];
+      for (const command of commands) {
+        const result = JSON.parse(execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
+          cwd: join(dirname(fileURLToPath(import.meta.url)), '..', '..'),
+          env: { ...process.env, WE_HOOK_ROOT: cwd,
+            R: `a/b/pulls${delimiter}ignored=`, EP: `repos/a/b/pulls${delimiter}ignored=` },
+          input: JSON.stringify({ cwd, tool_input: { command } }), encoding: 'utf8', timeout: 10000,
+        }) || '{}');
+        expect(result.hookSpecificOutput, command).toMatchObject({ permissionDecision: 'deny' });
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
   it.each([
     'gh api "$EP" -f head=h', 'gh api "repos/$R/pulls" -f head=h',
@@ -2108,6 +2141,16 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
       expect(mergeBreakGlassUsed(`WE_MERGE_BREAK_GLASS=1 ${command}`)).toBe(true);
       allowed(command.replace('PUT', 'GET'));
       allowed(command.replace('PUT', '=PUT'));
+    });
+  it.each(['-iX PUT', '-sX PUT', '-isX PUT', '-siX PUT', '-iX "PUT"', "-sX 'PUT'", '-isX put'])(
+    'blocks the sibling REST merge clustered method with a separate value: %s', method => {
+      const command = `gh api repos/a/b/pulls/1/merge ${method}`;
+      blockedMerge(command);
+      blockedMerge(`env ${command}`);
+      blockedMerge(`gh api ${method} repos/a/b/pulls/1/merge`);
+      allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
+      allowed(command.replace(/put/i, 'GET'));
+      allowed(command.replace(/put/i, '=PUT'));
     });
   it('does NOT block a read-only `gh api …/pulls/<n>/merge` (no mutating method — checks merged status)', () => {
     allowed('gh api repos/acme/web-everything/pulls/1234/merge');

@@ -4657,9 +4657,9 @@ function rawPrCreation(head) {
   const canPost = dynamicMethod || splitApiValue || (method ? method.toUpperCase() === 'POST' : payload);
   if (!canPost) return null;
   if (dynamicEndpoint) {
-    // A literal trailing resource such as /comments cannot be the PR collection or GraphQL.
-    const resource = /\/([\w-]+)$/.exec(path)?.[1];
-    return resource && !['pulls', 'graphql'].includes(resource) ? null : 'dynamic';
+    // An opaque expansion can contain ? or #, turning even a literal /comments suffix
+    // into query/fragment text after a PR collection. Only known non-POST calls are safe.
+    return 'dynamic';
   }
   if (!/^\/?repos\/[^/]+\/[^/]+\/pulls$/.test(path)) return null;
   if (dynamicMethod || splitApiValue) return 'dynamic';
@@ -4963,7 +4963,7 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
       const toks = shellTokens(s);
       const isPut = (t) => /^put$/i.test(t);
       const hasPutMethod = toks.some((t, i) => {
-        if (/^-x$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
+        if (/^-[is]*x$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
         if (/^-[is]*x=?put$/i.test(t.text)) return true;
         if (/^--method$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
         const eq = t.text.match(/^--method=(.+)$/i);
