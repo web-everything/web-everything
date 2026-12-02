@@ -1090,6 +1090,35 @@ Fix defect`);
       expect(s.rearm).toHaveBeenCalledWith(expect.objectContaining({ prNumber: first }));
     });
 
+    it.each([
+      [[41, 42], [100, 101]],
+      [[100, 101], [41, 42]],
+      [[41, 100], [42, 101]],
+    ])('advances both queues across expired passes with promotion failures and lock refusals (%j, %j)', (promotions, rearms) => {
+      let time = 0, cursor;
+      const ready = vi.fn(() => { throw Error('promotion unavailable'); });
+      const acquireRearmLock = vi.fn(() => { throw Error('lock unavailable'); });
+      const s = setup({ now: () => time, provider: { ready }, acquireRearmLock,
+        reconcile: () => { time += 11; return { dispatch: [
+          ...promotions.map(prNumber => ({ kind: 'promote-draft', prNumber, headRefOid: head })),
+          ...rearms.map(prNumber => ({ ...entry, prNumber })),
+        ], refusals: [] }; },
+        readHeadCheckState: ALWAYS_GREEN, readComments: () => [], clearAwaitingCi: NOOP_STATUS,
+        resolveProfile: () => ({ capabilities: { review: true } }),
+        readPrLabels: ({ prNumber }) => promotions.includes(prNumber) ? [] : ['review:changes'],
+      });
+      const cursors = Array.from({ length: 6 }, () => {
+        const result = runReconcilePromoteDraftDispatch({ ...s.options, cursor, deadlineAt: time + 10 });
+        cursor = result.nextCursor;
+        expect(result.handled).toBe(2);
+        return cursor;
+      });
+      expect(new Set(ready.mock.calls.map(([prNumber]) => prNumber))).toEqual(new Set(promotions));
+      expect(new Set(acquireRearmLock.mock.calls.map(([args]) => args.prNumber)), `cursors: ${cursors}`).toEqual(new Set(rearms));
+      expect(s.postComment).not.toHaveBeenCalled();
+      expect(s.rearm).not.toHaveBeenCalled();
+    });
+
     it.each([0, 11])('adoption after planning defers even the first rearm at time %s', plannedTime => {
       let time = 0, yieldNow = false;
       const acquireRearmLock = vi.fn(() => () => {});

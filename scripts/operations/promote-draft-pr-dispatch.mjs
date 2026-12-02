@@ -632,7 +632,14 @@ export function runReconcilePromoteDraftDispatch({
       refusals.push({ pr: entry.prNumber, kind: 'close-failed', why: String((e && e.message) || e).split('\n')[0] });
     }
   }
-  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, refusals, reconcileRefusals: reconciled.refusals?.length ?? 0, reconcileRefusalDetails: reconciled.refusals };
+  let nextCursor = deferred[0] ?? null;
+  if (deadlineAt != null || cursor != null) {
+    // Both action kinds rotate by this shared cursor. Resume at the next deferred PR in that same
+    // circular order: insertion order favours promotion deferrals and can starve later rearms forever.
+    const deferredInPrOrder = [...deferred].sort((a, b) => a - b);
+    nextCursor = deferredInPrOrder.find(pr => pr >= cursor) ?? deferredInPrOrder[0] ?? null;
+  }
+  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor, dispatched, refusals, reconcileRefusals: reconciled.refusals?.length ?? 0, reconcileRefusalDetails: reconciled.refusals };
 }
 
 const IS_CLI = process.argv[1] && new URL(import.meta.url).pathname === process.argv[1];
