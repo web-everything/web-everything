@@ -847,7 +847,7 @@ let slotHeartbeat = null;
 // verify-admission — the hard per-phase ceiling (verify setting `phaseTimeoutMs`, logged with its source).
 const PHASE_TIMEOUT_MS = PHASE_FLOOR.ms;
 const PHASE_TIMEOUT_SOURCE = PHASE_FLOOR.source;
-process.stderr.write(`verify-lane: phase timeout ${PHASE_SETTINGS.values.phaseTimeoutMs}ms (phaseTimeoutMs, ${PHASE_SETTINGS.sources.phaseTimeoutMs})\n`);
+process.stderr.write(`verify-lane: phase timeout ${PHASE_TIMEOUT_MS}ms (phaseTimeoutMs, ${PHASE_TIMEOUT_SOURCE})\n`);
 let phaseTimeout = null;
 let treeKillUnverified = false;
 // Last 200 scrubbed output lines of the first phase that timed out or was killed (persisted on the infrastructure record).
@@ -867,16 +867,22 @@ const HEAVY_ADMISSION_MODULE = new URL('./readiness/heavy-admission.mjs', import
 // PR #2982 round-2 review — re-sample the tree hash after the admission wait (and again after the gate, below):
 // a worker editing while this run queued or ran means the gate did not see the start-of-run tree.
 const preGateTreeHash = MODE === 'run' ? null : treeHashNow();
+function emitBudgetSuperseded(detail) {
+  emit({ sha: headSha, status: 'superseded', reason: 'superseded', exitCode: null,
+    detail: `${detail}; no marker written for this run.` }, 3);
+}
 if (MODE !== 'run') {
   const live = readMarker();
   if (!live || live.corrupt || live.status !== 'running' || live.sha !== headSha
       || live.suites !== GATE || (DISPATCHED_RUN && live.runId !== flags['run-id'])) {
-    throw new Error('verify-lane: phase budget marker ownership lost before gate start; refusing execution');
+    if (admission.ok) releaseOwnedSlot({ lockRoot: ADMISSION_LOCK_ROOT, cap: ADMISSION_CAP, owner: REPO });
+    emitBudgetSuperseded('phase budget marker ownership lost before gate start; refusing execution');
   }
   writeMarker({ ...live, phaseBudget: { ...PHASE_BUDGET, workersApplied: null } });
 }
 process.stderr.write(`⏱ gate execution starting (suites: ${GATE})\n`);
 let exitCode = 0;
+let gateSuperseded = null;
 let signal = null;
 let failureDetails;
 let retriedFailures = [];
@@ -1051,7 +1057,7 @@ async function timedRunGate(phase, command, args, { outcomeKey, mainVitest = fal
           glob: /[*?\[]/.test(match[0].replace(/'[^']*'|"(?:[^"\\]|\\.)*"|\\./gs, '')),
         });
       }
-      const refusal = () => { throw new Error('verify-lane: --local requires a selected Vitest command in the shard wrapper; use an unprefixed literal node path and an &&-joined gate'); };
+      const refusal = () => { throw Object.assign(new Error('verify-lane: --local requires a selected Vitest command in the shard wrapper; use an unprefixed literal node path and an &&-joined gate'), { classification: 'infrastructure' }); };
       if (offset !== command.length) {
         // An expansion can hide the entire wrapper path. Incomplete parsing cannot prove
         // local routing, even when neither the raw command nor its parsed prefix names it.
@@ -1112,7 +1118,7 @@ async function timedRunGate(phase, command, args, { outcomeKey, mainVitest = fal
           // Keep the validated wrapper: it owns the executed-file completeness check, split retry and
           // budget. A scoped SHARD_LOCAL_ENV assignment keeps its shards on this host under our slot,
           // so it requires a slot we actually hold; without one the wrapper would route on its own.
-          if (!currentAdmission.ok) throw new Error('verify-lane: --local shard wrapper needs a held admission slot, but admission timed out; retry when capacity frees');
+          if (!currentAdmission.ok) throw Object.assign(new Error('verify-lane: --local shard wrapper needs a held admission slot, but admission timed out; retry when capacity frees'), { classification: 'infrastructure' });
           plan.command = `${plan.command.slice(0, words[start].start)}${SHARD_LOCAL_ENV}=1 ${plan.command.slice(words[start].start)}`;
         }
       }
@@ -1127,7 +1133,7 @@ async function timedRunGate(phase, command, args, { outcomeKey, mainVitest = fal
       const live = readMarker();
       if (!live || live.corrupt || live.status !== 'running' || live.sha !== headSha
           || live.suites !== GATE || (DISPATCHED_RUN && live.runId !== flags['run-id'])) {
-        throw new Error('verify-lane: phase budget marker ownership lost at main call; refusing execution');
+        throw Object.assign(new Error('phase budget marker ownership lost at main call; refusing execution'), { classification: 'superseded' });
       }
       writeMarker({ ...live, phaseBudget: { ...PHASE_BUDGET, workersApplied: timeout.workers } });
     }
@@ -1164,7 +1170,7 @@ async function timedRunGate(phase, command, args, { outcomeKey, mainVitest = fal
     if (kind) recordOutcome(outcomeKey ?? kind, { ...buildPhaseOutcome({ ...result, kind, decision: resolvedGate?.decision }), ...(remoteFailure ? { reason: 'remote-termination-unconfirmed', infrastructure: remoteFailure } : {}) });
     return result;
   } catch (error) {
-    if (kind) recordOutcome(outcomeKey ?? kind, buildPhaseOutcome({ kind, signal: error?.signal,
+    if (kind && error?.classification !== 'superseded') recordOutcome(outcomeKey ?? kind, buildPhaseOutcome({ kind, signal: error?.signal,
       exitCode: Number.isFinite(error?.status) ? error.status : 2, decision: resolvedGate?.decision }));
     throw error;
   } finally {
@@ -1405,14 +1411,19 @@ try {
       runBase: (files) => withBaseRerunSlot(() => runVitestOnBase({ git, repo: REPO, baseSha, files, tmp: tmpdir(), spawnFn: spawn, collectorFactory: createFailureCollector, fs: nodeFs })) });
   }
 } catch (e) {
-  signal = e?.signal || null;
-  exitCode = Number.isFinite(e && e.status) ? e.status : 2;
+  if (e?.classification === 'superseded') gateSuperseded = e.message;
+  else {
+    signal = e?.signal || null;
+    exitCode = Number.isFinite(e && e.status) ? e.status : 2;
+  }
 } finally {
   if (alwaysRunReportDir) rmSync(alwaysRunReportDir, { recursive: true, force: true });
   gateMs = performance.now() - gateStarted;
   clearInterval(slotHeartbeat);
   if ((!phaseAdmission && admission.ok) || firstPhaseAdmission?.ok) releaseOwnedSlot({ lockRoot: ADMISSION_LOCK_ROOT, cap: ADMISSION_CAP, owner: REPO });
 }
+// Refusal is not a test verdict. Cleanup above runs before exiting, and the replacement marker stays intact.
+if (gateSuperseded) emitBudgetSuperseded(gateSuperseded);
 
 // #5466 — the revert-red check, inside the fixer's own verify: on a GREEN gate for a fix push (the fix role's own await
 // record names exactly this head), revert the fix's source changes, run only the tests it added or changed, and record
