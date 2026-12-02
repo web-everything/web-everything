@@ -158,6 +158,23 @@ describe('timeout cancel phases', () => {
     expect(callsOf(f.exec).filter(c=>isCleanup(c)&&JSON.parse(c.input).cancel)).toHaveLength(1);
   });
 
+  it('preserves a verified command failure when a cancelling finish owns the receipt', async () => {
+    const f=fixture({runCode:7}), original=f.exec, controller=new AbortController();
+    f.cancelSignal=controller.signal;
+    f.clock=()=>1000;
+    f.exec=vi.fn(async call=>{
+      const result=await original(call);
+      if (isCleanup(call) && !JSON.parse(call.input).cancel) {
+        controller.abort();
+        return {code:1,stdout:''};
+      }
+      return result;
+    });
+    expect(await runRemote(f)).toEqual({mode:'remote',code:7,run:expect.stringMatching(/^r-[a-f0-9]{32}$/)});
+    expect(callsOf(f.exec).filter(c=>isCleanup(c)&&JSON.parse(c.input).cancel)).toHaveLength(1);
+    expect(f.local).not.toHaveBeenCalled();
+  });
+
   it('a cancellation-owned finish overrides a valid receipt matching the earlier run result', async () => {
     const f=fixture(), original=f.exec, controller=new AbortController();
     let matchingReceipt;

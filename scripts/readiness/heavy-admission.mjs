@@ -1581,7 +1581,7 @@ export async function runWithRemoteDecision({
   let signalHandlers = [];
   // A kill that lands while a result is being recorded is honoured: exit with the signal code, keeping `terminated` as is.
   const killedExit = () => signalled ? { handled: true, exitCode: 128 + CLIENT_SIGNAL_NUMBERS[signalled], signal: signalled } : null;
-  const confirmFinished = async (stopped = new Promise(() => {}), signal) => {
+  const confirmFinished = async (stopped = new Promise(() => {}), signal, acceptEvidence = () => true) => {
     if (!executionRun || signalled) return false;
     const gaveUpAt = clock();
     let probeTimer;
@@ -1597,7 +1597,7 @@ export async function runWithRemoteDecision({
         signalPromise, stopped,
       ]);
       const sampledAt = Date.parse(telemetry?.sampledAtET), age = clock() - sampledAt;
-      if (signalled || !(sampledAt > gaveUpAt && age >= -60_000 && age <= 30_000)
+      if (signalled || !acceptEvidence() || !(sampledAt > gaveUpAt && age >= -60_000 && age <= 30_000)
         || runVerdict(telemetry, executionRun) !== 'finished') return false;
       terminated = true;
       log(`heavy-admission: remote run ${executionRun} finished per fresh telemetry; termination confirmed without a verified receipt, rerunning through local admission\n`);
@@ -1652,6 +1652,15 @@ export async function runWithRemoteDecision({
         notifyDispatch();
       },
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
+        // Keep valid identity even if persistence fails, but retain the sidecar's
+        // validation boundary before allowing an in-memory late-result match.
+        if (typeof run !== 'string' || !/^r-[a-f0-9]{32}(?![\s\S])/.test(run)
+          || (metadata?.nonce !== undefined && (typeof metadata.nonce !== 'string' || !/^[a-f0-9]{32}(?![\s\S])/.test(metadata.nonce)))
+          || (metadata?.slot !== undefined && (typeof metadata.slot !== 'string' || !/^forge-exec(?:-[1-9]\d*)?(?![\s\S])/.test(metadata.slot)))) {
+          executionRun = null;
+          log('heavy-admission: invalid remote run identity; termination remains unconfirmed\n');
+          return;
+        }
         executionRun = run;
         if (metadata) log(`heavy-admission: remote run ${oneLine(run)} slot ${oneLine(metadata?.slot ?? 'unknown')} nonce ${oneLine(metadata?.nonce ?? '').slice(0,8)}\n`);
         try {
@@ -1740,9 +1749,14 @@ export async function runWithRemoteDecision({
         const ackMs = resolveTimeoutCancelAckWaitMs(env);
         log(`heavy-admission: timeout cancel delivery=${deliveryMs}ms (${env?.WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS'}), ack=${ackMs}ms (${env?.WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS'})\n`);
         if (!executionRun) log('heavy-admission: remote timeout with no known run id; cancel intent recorded\n');
+        const deliveryDeadline = clock() + deliveryMs;
+        const withinEvidenceWindow = () => clock() <= (dispatchedAt === null ? deliveryDeadline : dispatchedAt + ackMs);
         cancelController.abort();
         const retained = retryCancel ? Promise.resolve().then(() => retryCancel()).catch(() => null) : new Promise(() => {});
         const usable = answer => {
+          // A zero-delay deadline timer can lose to an already-settled promise.
+          // Judge evidence when it is observed, against the absolute deadline.
+          if (!withinEvidenceWindow()) return new Promise(() => {});
           if (['cancelled','not-started'].includes(answer?.mode) && answer.terminated === true) return answer;
           if (answer?.mode === 'remote' && Number.isInteger(answer.code) && answer.code >= 0 && answer.code <= 254
             && executionRun !== null && answer.run === executionRun) return answer;
@@ -1756,7 +1770,7 @@ export async function runWithRemoteDecision({
           const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), ms); });
           const probe = (async () => {
             while (ms > 0 && !polling.signal.aborted) {
-              if (await confirmFinished(stopped, polling.signal)) return {mode:'cancelled',terminated:true,telemetry:true};
+              if (await confirmFinished(stopped, polling.signal, withinEvidenceWindow)) return {mode:'cancelled',terminated:true,telemetry:true};
               if (!polling.signal.aborted) await abortableSleep(2000, polling.signal);
             }
             return new Promise(() => {});

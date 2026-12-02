@@ -2528,7 +2528,15 @@ matches this dispatch's non-null in-memory run ID. A confirmed non-start, a run/
 cancel receipt, or fresh `finished` telemetry permits local fallback. Missing or malformed
 evidence never does. No dispatch or termination by delivery expiry, or no termination by
 the acknowledgement deadline, keeps exit 124 and both markers. Evidence beyond the applicable
-deadline is ignored. Failed marker persistence keeps the run identity in memory for cancellation.
+deadline is ignored, even when the event loop observes an already-settled receipt before
+an expired deadline timer runs. Timestamp evidence observation against the absolute deadline;
+apply the same bound before accepting fresh telemetry. Failed marker persistence keeps a
+validated run identity in memory for cancellation; malformed run, nonce or slot values cannot
+establish that identity. A matching verified command failure retains its exit code even when
+the cancelling finish owns the receipt. The hermetic regressions are
+`preserves a verified command failure when a cancelling finish owns the receipt`,
+`rejects a malformed in-memory run identity despite a matching late command result`, and
+`refuses an already-settled receipt observed after the absolute acknowledgement deadline`.
 A client signal wins throughout all windows. A settled unconfirmed executor can offer one
 retained cancel during timeout grace; ownership is claimed before spawning and cannot reopen
 on callback failure or an ambiguous receipt. Ordinary unconfirmed failure before timeout
