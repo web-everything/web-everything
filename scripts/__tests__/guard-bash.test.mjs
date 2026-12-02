@@ -1412,7 +1412,35 @@ describe('guard-bash — differential write-shape table (#2108 review r5)', () =
   });
 });
 
+describe('guard-bash — combined redirects preserve sibling guards', () => {
+  it.each([
+    ['node scripts/pr-land.mjs --skipPrePrReview&>x', /--skipPrePrReview/],
+    ['node scripts/pr-land.mjs --skipPrePrReview&>>x', /--skipPrePrReview/],
+    ['node&>/dev/null scripts/operations/run.mjs open-pr --skipPrePrReview', /--skipPrePrReview/],
+    ['env&>x gh pr merge 1 --admin', /raw `gh pr merge`/],
+    ['timeout&>x 10 gh pr merge 1 --admin', /raw `gh pr merge`/],
+    ['sudo&>/dev/null gh pr merge 1', /raw `gh pr merge`/],
+    ['env&>x git push --force', /direct push to `main`/],
+    ['env&>>x git push origin main', /direct push to `main`/],
+  ])('denies the sibling guard bypass: %s', (command, message) => {
+    expect(decide(command)).toMatch(message);
+  });
+  it.each([
+    ['env&>x gh pr merge 1 --admin', 'gh pr merge 1 --admin'],
+    ['env&>>x git push origin main', 'git push origin main'],
+  ])('canonicalizes the wrapper with a combined redirect: %s', (command, expected) => {
+    expect(canonicalCommand(command)).toBe(expected);
+  });
+  it.each(['echo "env&>x gh pr merge 1"', "env '&>x' true"])(
+    'allows literal combined redirect text: %s', command => {
+      expect(decide(command)).toBeNull();
+    });
+});
+
 describe('guard-bash — raw PR creation loses the author stamp', () => {
+  it('explains quoting value expansions for an unquoted API read', () => {
+    expect(decide('gh api repos/$REPO/pulls/$PR')).toMatch(/quote/i);
+  });
   it.each(['2>/dev/null', '2>>"$LOG"', '0</dev/null', '3<>/dev/null',
     '2>&1', '0<&3', '10>/dev/null', '2>|/dev/null'].flatMap(redirect => [
     `gh ${redirect} pr create`, `gh pr ${redirect} new`,
