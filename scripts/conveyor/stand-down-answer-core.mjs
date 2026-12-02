@@ -1,5 +1,8 @@
 /** Operator ceremony record for we:scripts/conveyor/stand-down-answer.mjs. Pure readers. */
 import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
+import { readStoredRedTeamStatus, sealedStatusPath } from '../lib/red-team-sealed-status.mjs';
 import { AUTOMATION_LOGINS, OPERATOR_LOGINS, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { standDownComments, standDownHead, isStandDownSuperseded, isLoadFlakeStandDown } from './stand-down.mjs';
 import { rearmWindow, REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER } from './rearm-review.mjs';
@@ -300,9 +303,58 @@ export function noCodeRearmWindowHonours(comments, answer, headRefOid) {
   return rearmWindow(comments.slice(0, beforeAt)).wouldHonour(candidate);
 }
 
+/** Absence is evidence only in a readable, populated store using the writers' exact path. */
+export function readNoCodeRedTeamStatus({ repo, pr, head, env = process.env, listDir = readdirSync, read = readStoredRedTeamStatus } = {}) {
+  const unreadable = why => ({ unreadable: true, why });
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$(?![\s\S])/.test(repo)
+    || !['number', 'string'].includes(typeof pr) || !Number.isSafeInteger(Number(pr)) || !/^[1-9]\d*$(?![\s\S])/.test(String(pr))
+    || typeof head !== 'string' || head.length !== 40 || !/^[0-9a-f]{40}$/.test(head)) return unreadable('identity');
+  let path, listing;
+  try {
+    path = sealedStatusPath({ repo, pr, head }, env);
+    listing = listDir(dirname(path));
+  } catch { return unreadable('store unreadable'); }
+  if (!Array.isArray(listing) || !listing.every(name => typeof name === 'string')) return unreadable('store unreadable');
+  if (!listing.some(name => name.endsWith('.json'))) return unreadable('store empty');
+  if (!listing.includes(basename(path))) return null;
+  try {
+    const status = read({ repo, pr, head, env });
+    if (status === null) return unreadable('status vanished');
+    return status && typeof status === 'object' && !Array.isArray(status) ? status : unreadable('read failed');
+  } catch { return unreadable('read failed'); }
+}
+
+/** A pending label may precede acceptance; only complete evidence can distinguish that state. */
+export function redTeamPendingBlocksNoCodeRearm({ labels, comments, headRefOid, redTeamStatus } = {}) {
+  const held = reason => ({ blocks: true, reason });
+  if (!Array.isArray(labels) || !labels.every(l => typeof l === 'string')
+    || !Array.isArray(comments) || !comments.every(c => typeof c?.body === 'string')
+    || typeof headRefOid !== 'string' || headRefOid.length !== 40 || !/^[0-9a-f]{40}$/i.test(headRefOid)) {
+    return held('red-team evidence unreadable');
+  }
+  if (labels.some(l => ['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'].includes(l))) return held('red-team hold stands');
+  for (const comment of comments) {
+    if (!isTrustedMarkerAuthor(comment) || !(comment.author?.login ?? comment.user?.login)) continue;
+    for (const match of comment.body.matchAll(/<!-- we:red-team-advisory pr=\d+ rev=([0-9a-f]{7,64}) -->/gi)) {
+      if (headRefOid.toLowerCase().startsWith(match[1].toLowerCase())) return held('red-team hold stands');
+    }
+  }
+  if (redTeamStatus === undefined) return { blocks: false, reason: null }; // Read-only planner.
+  // INTENDED RELAXATION (NOCODE-REARM-PREACCEPT-REDTEAM-PENDING): pre-verdict pending admits only on a readable store with no file for this head
+  if (redTeamStatus === null) return { blocks: false, reason: null };
+  if (typeof redTeamStatus !== 'object' || redTeamStatus.unreadable === true) return held('red-team status unreadable');
+  return held('red-team pass in flight');
+}
+
 /** Pure, fail-closed admission on complete evidence supplied by either caller. */
-export function noCodeRearmPlan({ comments, labels, headRefOid } = {}) {
+export function noCodeRearmPlan({ comments, labels, headRefOid, redTeamStatus } = {}) {
   const result = (state, why, answerId = null) => ({ state, answerId, why });
+  if ((!Array.isArray(labels) || labels.includes('red-team:pending'))
+    && (!Array.isArray(labels) || !labels.every(l => typeof l === 'string')
+      || !Array.isArray(comments) || !comments.every(c => typeof c?.body === 'string')
+      || typeof headRefOid !== 'string' || headRefOid.length !== 40 || !/^[0-9a-f]{40}$/i.test(headRefOid))) {
+    return result('held', 'red-team evidence unreadable');
+  }
   if (!Array.isArray(comments)) return result('held', 'comments unreadable');
   let answerAt = -1, answer;
   for (let i = comments.length - 1; i >= 0; i--) {
@@ -333,7 +385,11 @@ export function noCodeRearmPlan({ comments, labels, headRefOid } = {}) {
     return result('none', 'ruling superseded by a later fix claim or changes verdict', answerId);
   }
   if (!ruledHead) return held('stand-down has no head; a fresh answer is needed');
-  if (labels.some(l => ['red-team:blocked', 'red-team:pending'].includes(l))) return held('red-team hold stands');
+  if (labels.includes('red-team:blocked')) return held('red-team hold stands');
+  if (labels.includes('red-team:pending')) {
+    const pending = redTeamPendingBlocksNoCodeRearm({ labels, comments, headRefOid, redTeamStatus });
+    if (pending.blocks) return held(pending.reason);
+  }
   if (!noCodeRearmWindowHonours(comments.slice(0, answerAt), answer, headRefOid)) return held('answer does not clear the rearm window');
   if (comments.indexOf(latestUnresolvedStandDown(comments)) > answerAt) return held('unanswered stand-down after answer');
   if (comments.some(c => parseNoCodeRearmReceipt(c)?.answerId === answerId)
@@ -342,5 +398,6 @@ export function noCodeRearmPlan({ comments, labels, headRefOid } = {}) {
   }
   // Bound admission of a live rearm without reviving a retired or spent ruling.
   if (comments.length > 2000) return held('thread exceeds 2000 comments; operator must inspect the complete thread before a fresh answer');
-  return result('ready', 'operator ruled no code owed', answerId);
+  return result('ready', labels.includes('red-team:pending') && redTeamStatus === undefined
+    ? 'ready; red-team status is re-read by the executor before any write' : 'operator ruled no code owed', answerId);
 }
