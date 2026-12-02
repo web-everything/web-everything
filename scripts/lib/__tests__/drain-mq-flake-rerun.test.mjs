@@ -512,6 +512,29 @@ describe('MQ-RERUN-2: validate copies on immutable evidence before exclusion', (
     expect(a.reason).toBe(failedReason);
   });
 
+  it('a copy sharing its Actions job id with a later success keeps contradictory evidence and refuses without IO', () => {
+    const original = Object.freeze(actionsCheck(21));
+    const copy = Object.freeze(actionsCheck(41));
+    const success = Object.freeze(actionsCheck(41, { ...later(41, 'success'), id: 2041 }));
+    const orders = [[original, copy, success], [success, copy, original], [copy, original, success]];
+    for (const threshold of [1, 2, 3]) for (const checks of orders) {
+      Object.freeze(checks);
+      const a = run(checks, threshold);
+      expect(a.ignored).toEqual([]);
+      expect(a.checks).toContain(original);
+      expect(a.checks).toContain(copy);
+      if (threshold > 1) expect(a.checks).toEqual(checks);
+      expect(a.confirmed).toBe(false);
+      expect(a.candidates).toEqual([]);
+      expect(a.candidateJobs).toEqual([]);
+      expect(a.reason).toBe(threshold === 1 ? failedReason : chainRefusal);
+      const exec = vi.fn(), spend = vi.fn();
+      requestMqReruns({ attempts: a, repo, exec, spend, eligible: true });
+      expect(exec).not.toHaveBeenCalled();
+      expect(spend).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([21, 41])('malformed job %s is never E or a copy: the other valid pair is deduplicated and the malformed failure stays counted', id => {
     const checks = [21, 41, 61].map(n => actionsCheck(n, n === id ? { app: { slug: 'bad', id: 15368 } } : {}));
     const a = run(checks);

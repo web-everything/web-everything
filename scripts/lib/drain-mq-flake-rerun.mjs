@@ -7,7 +7,7 @@
  * Budget exhaustion stops the batch without claiming that run.
  * Continuing after refusal matches main: it left the next run's claim unspent and POSTed it on the next sighting.
  * MQ-RERUN-2: exclude only fully validated, identical-timestamp failure copies, computed
- * from immutable input. Keep the lowest Actions job id; duplicate ids make a bucket ambiguous.
+ * from immutable input. Keep the lowest Actions job id; duplicate ids anywhere in the input make a bucket ambiguous.
  * Identical start AND end in one run and name cannot be two sequential executions.
  * Later executions (including aggregator failures) remain failure evidence at the existing cap.
  */
@@ -26,9 +26,12 @@ export function mqActionsJob(check, repo) {
 }
 
 function withoutCopiedFailures(checks, repo, commit) {
-  const buckets = new Map();
+  const buckets = new Map(), jobCounts = new Map();
   for (const check of checks) {
     const job = mqActionsJob(check, repo);
+    // Count all bindable records before copy validation: a later success or malformed
+    // record can contradict a failure's identity and must remain visible to mqChain.
+    if (job) jobCounts.set(job.id, (jobCounts.get(job.id) ?? 0) + 1);
     const start = stamp(check.started_at), end = stamp(check.completed_at);
     if (!job || check.head_sha !== commit || typeof check.name !== 'string' || !check.name.trim()
       || check.app?.slug !== 'github-actions' || check.app?.id !== 15368
@@ -40,7 +43,7 @@ function withoutCopiedFailures(checks, repo, commit) {
   }
   const copies = new Set(), ignored = [];
   for (const bucket of buckets.values()) {
-    if (bucket.length < 2 || new Set(bucket.map(member => member.id)).size !== bucket.length) continue;
+    if (bucket.length < 2 || bucket.some(member => jobCounts.get(member.id) > 1)) continue;
     bucket.sort((a, b) => a.id - b.id);
     for (const { check, id } of bucket.slice(1)) {
       copies.add(check);
