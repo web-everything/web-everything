@@ -70,49 +70,58 @@ export async function runFixHoldRelease(input, io) {
   let phase = 'lock';
   try {
     io.withLock(`${FIX_HOLD_RELEASE_OP}:${repo.toLowerCase()}#${pr}`, () => {
-      phase = 'read';
-      let live = livePr(io.readPr(repo, pr));
-      result.head = live.head;
-      const guard = current => {
-        if (current.state !== 'open') {
-          Object.assign(result, { refused: true, status: 'not-open', detail: `PR is not open. ${inspect}` });
-          return false;
-        }
-        if (current.head !== (expected ?? result.head)) {
-          Object.assign(result, { refused: true, status: 'head-moved', detail: `PR head moved. ${inspect}` });
-          return false;
-        }
-        return true;
-      };
-      if (!guard(live)) return;
-      const present = holds.filter(label => live.labels.includes(label));
-      if (!present.length) { Object.assign(result, { ok: true, status: 'not-held' }); return; }
-      for (const [index, label] of present.entries()) {
-        if (index > 0) {
-          phase = 'read';
-          live = livePr(io.readPr(repo, pr));
-          if (!guard(live)) return;
-        }
-        if (!live.labels.includes(label)) continue; // live disappearance is confirmed by the final full-set read
-        phase = 'delete';
-        const status = io.removeLabel(repo, pr, label);
-        if (status !== 200) throw new Error(`DELETE not confirmed (HTTP ${status ?? 'unknown'})`);
-        result.labelsRemoved.push(label);
-      }
-      phase = 'confirm';
-      const remaining = labelNames(io.readLabels(repo, pr));
-      live = livePr(io.readPr(repo, pr));
-      result.confirmHead = live.head;
-      if (!guard(live)) {
+      const restore = () => {
+        if (!result.labelsRemoved.length) return;
+        const failedPhase = phase;
         phase = 'restore';
         const status = io.addLabels(repo, pr, result.labelsRemoved);
         if (status !== 200) throw new Error(`restore POST not confirmed (HTTP ${status ?? 'unknown'})`);
         result.labelsRestored = [...result.labelsRemoved];
-        return;
+        phase = failedPhase;
+      };
+      try {
+        phase = 'read';
+        let live = livePr(io.readPr(repo, pr));
+        result.head = live.head;
+        const guard = current => {
+          if (current.state !== 'open') {
+            Object.assign(result, { refused: true, status: 'not-open', detail: `PR is not open. ${inspect}` });
+            return false;
+          }
+          if (current.head !== (expected ?? result.head)) {
+            Object.assign(result, { refused: true, status: 'head-moved', detail: `PR head moved. ${inspect}` });
+            return false;
+          }
+          return true;
+        };
+        if (!guard(live)) return;
+        const present = holds.filter(label => live.labels.includes(label));
+        if (!present.length) { Object.assign(result, { ok: true, status: 'not-held' }); return; }
+        for (const [index, label] of present.entries()) {
+          if (index > 0) {
+            phase = 'read';
+            live = livePr(io.readPr(repo, pr));
+            if (!guard(live)) { restore(); return; }
+          }
+          if (!live.labels.includes(label)) continue; // live disappearance is confirmed by the final full-set read
+          phase = 'delete';
+          const status = io.removeLabel(repo, pr, label);
+          if (status !== 200) throw new Error(`DELETE not confirmed (HTTP ${status ?? 'unknown'})`);
+          result.labelsRemoved.push(label);
+        }
+        phase = 'confirm';
+        const remaining = labelNames(io.readLabels(repo, pr));
+        live = livePr(io.readPr(repo, pr));
+        result.confirmHead = live.head;
+        if (!guard(live)) { restore(); return; }
+        if (holds.some(label => remaining.includes(label) || live.labels.includes(label))) {
+          Object.assign(result, { status: 'unconfirmed', detail: `A fix hold remains after read-back. ${inspect}` });
+        } else Object.assign(result, { ok: true, status: 'released' });
+      } catch (error) {
+        // Restore confirmed removals before the lock releases; an ambiguous POST is never retried.
+        if (phase !== 'restore') restore();
+        throw error;
       }
-      if (holds.some(label => remaining.includes(label))) {
-        Object.assign(result, { status: 'unconfirmed', detail: `A fix hold remains after read-back. ${inspect}` });
-      } else Object.assign(result, { ok: true, status: 'released' });
     });
     if (!result.status) throw new Error('lock did not complete the release action');
   } catch (error) {

@@ -56,6 +56,45 @@ const argv = ['--pr=42', `--repo=${repo}`, `--actor=${input.actor}`, `--reason=$
 
 describe('fix-hold-release', () => {
   it.each([
+    ['head moved before the second DELETE', [pull(['hold:fix-x'], { head: { sha: movedHead } })], 'head-moved'],
+    ['PR closed before the second DELETE', [pull(['hold:fix-x'], { state: 'closed' })], 'not-open'],
+    ['PR merged before the second DELETE', [pull(['hold:fix-x'], { state: 'merged' })], 'not-open'],
+    ['PR read failed before the second DELETE', [new Error('live read failed')], 'unconfirmed'],
+    ['confirmation label read failed', [pull([]), new Error('label read failed')], 'unconfirmed'],
+    ['confirmation PR read failed', [pull([]), [], new Error('final PR read failed')], 'unconfirmed'],
+  ])('restores already removed holds under the lock before refusing: %s', async (_name, replies, status) => {
+    const f = fixture([pull(['hold:fix', 'hold:fix-x']), deleted, ...replies, deleted],
+      { env: { WE_FIX_HOLD_LABEL: 'hold:fix-x' } });
+    const call = f.gh.getMockImplementation();
+    f.gh.mockImplementation((...args) => { expect(f.held()).toBe(true); return call(...args); });
+    const outcome = await cli(f, argv);
+    expect(outcome.code).toBe(1);
+    expect(outcome.run.verdict).toMatchObject({ ok: false, refused: true, status, head,
+      labelsRemoved: ['hold:fix'], labelsRestored: ['hold:fix'], detail: expect.stringMatching(/inspect/i) });
+    expect(writes(f)).toHaveLength(1);
+    expect(f.gh.mock.calls.filter(([args]) => args.includes('POST')).map(([args]) => args)).toEqual([
+      ['api', '--include', '--method', 'POST', `repos/${repo}/issues/42/labels`, '-f', 'labels[]=hold:fix'],
+    ]);
+    expect(f.gh).toHaveBeenCalledTimes(replies.length + 3);
+    expect(f.lock).toHaveBeenCalledTimes(1);
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.append.mock.calls[0][0].detail).toEqual(outcome.run.verdict);
+  });
+
+  it.each(['hold:fix', 'hold:fix-x'])('refuses a hold reapplied before the final PR read: %s', async label => {
+    const f = fixture([pull(), deleted, labels(otherLabels), pull([label, ...otherLabels])],
+      { env: { WE_FIX_HOLD_LABEL: 'hold:fix-x' } });
+    const outcome = await cli(f, argv);
+    expect(outcome.code).toBe(1);
+    expect(outcome.run.verdict).toMatchObject({ ok: false, status: 'unconfirmed', confirmHead: head,
+      labelsRemoved: ['hold:fix'], detail: expect.stringMatching(/hold.*inspect/i) });
+    expect(writes(f)).toHaveLength(1);
+    expect(f.gh).toHaveBeenCalledTimes(4);
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.append.mock.calls[0][0].detail).toEqual(outcome.run.verdict);
+  });
+
+  it.each([
     ['without an expected head', false, false],
     ['with an expected head', true, false],
     ['with both hold labels', false, true],
@@ -133,13 +172,16 @@ describe('fix-hold-release', () => {
 
   it.each([null, {}, '{bad json', new Error('confirm timed out'), pull([], { head: { sha: 'short' } })])
   ('refuses unreadable final PR evidence without reporting a release (%j)', async evidence => {
-    const f = fixture([pull(), deleted, [], evidence]);
+    const f = fixture([pull(), deleted, [], evidence, deleted]);
     const outcome = await cli(f, argv);
     expect(outcome.code).toBe(1);
     expect(outcome.run.verdict).toMatchObject({ ok: false, refused: true, status: 'unconfirmed',
       detail: expect.stringMatching(/inspect/i) });
-    expect(f.gh).toHaveBeenCalledTimes(4);
-    expect(f.gh.mock.calls.filter(([args]) => args.includes('POST'))).toHaveLength(0);
+    expect(outcome.run.verdict.labelsRestored).toEqual(['hold:fix']);
+    expect(f.gh).toHaveBeenCalledTimes(5);
+    expect(f.gh.mock.calls.filter(([args]) => args.includes('POST')).map(([args]) => args)).toEqual([
+      ['api', '--include', '--method', 'POST', `repos/${repo}/issues/42/labels`, '-f', 'labels[]=hold:fix'],
+    ]);
     expect(f.append).toHaveBeenCalledTimes(1);
   });
 
@@ -289,12 +331,15 @@ describe('fix-hold-release', () => {
   it.each([
     labels(['hold:fix']), null, {}, ['hold:fix'], '{bad json', new Error('read-back timed out'),
   ].map(value => [value]))('fix-hold-release reports unconfirmed when read-back retains a hold or is unreadable (%j)', async readback => {
-    const f = fixture([pull(), deleted, readback, pull([])]);
+    const readable = Array.isArray(readback) && readback.every(label => typeof label?.name === 'string');
+    const f = fixture([pull(), deleted, readback, readable ? pull([]) : deleted]);
     const outcome = await cli(f, argv);
     expect(outcome.code).toBe(1);
     expect(outcome.run.verdict).toMatchObject({ ok: false, status: 'unconfirmed', detail: expect.stringMatching(/inspect/i) });
     expect(writes(f)).toHaveLength(1);
-    expect(f.gh).toHaveBeenCalledTimes(Array.isArray(readback) && readback.every(label => typeof label?.name === 'string') ? 4 : 3);
+    expect(f.gh).toHaveBeenCalledTimes(4);
+    expect(f.gh.mock.calls.filter(([args]) => args.includes('POST'))).toHaveLength(readable ? 0 : 1);
+    if (!readable) expect(outcome.run.verdict.labelsRestored).toEqual(['hold:fix']);
     expect(f.append).toHaveBeenCalledTimes(1);
   });
 
@@ -356,12 +401,13 @@ describe('fix-hold-release', () => {
   });
 
   it.each([pull(['hold:fix-x'], { head: { sha: movedHead } }), pull(['hold:fix-x'], { state: 'closed' }), new Error('live read failed')])('re-checks live state before the second DELETE and stops on changed or unreadable evidence (%j)', async latest => {
-    const f = fixture([pull(['hold:fix', 'hold:fix-x']), deleted, latest], { env: { WE_FIX_HOLD_LABEL: 'hold:fix-x' } });
+    const f = fixture([pull(['hold:fix', 'hold:fix-x']), deleted, latest, deleted], { env: { WE_FIX_HOLD_LABEL: 'hold:fix-x' } });
     const result = await f.run();
     expect(result.ok).toBe(false);
     expect(result.labelsRemoved).toEqual(['hold:fix']);
+    expect(result.labelsRestored).toEqual(['hold:fix']);
     expect(writes(f)).toHaveLength(1);
-    expect(f.gh).toHaveBeenCalledTimes(3);
+    expect(f.gh).toHaveBeenCalledTimes(4);
   });
 
   it('refuses a busy or unreadable lock without falling through to live IO', async () => {
@@ -420,9 +466,10 @@ describe('fix-hold-release', () => {
 
   it.each(['initial', 'read-back'])('refuses the label evidence bound with an operator fallback (%s)', async phase => {
     const oversized = labels(Array.from({ length: 100 }, (_, i) => `label-${i}`));
-    const f = fixture(phase === 'initial' ? [pull(undefined, { labels: oversized })] : [pull(), deleted, oversized]);
+    const f = fixture(phase === 'initial' ? [pull(undefined, { labels: oversized })] : [pull(), deleted, oversized, deleted]);
     expect(await f.run()).toMatchObject({ ok: false, status: phase === 'initial' ? 'failed' : 'unconfirmed',
       detail: expect.stringMatching(/label.*inspect/i) });
     expect(writes(f)).toHaveLength(phase === 'initial' ? 0 : 1);
+    if (phase === 'read-back') expect((f.append.mock.calls[0][0].detail).labelsRestored).toEqual(['hold:fix']);
   });
 });
