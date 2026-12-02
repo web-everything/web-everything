@@ -84,7 +84,7 @@ import { readReviewCiGate, formatReviewCiSkip } from '../lib/review-ci-gate-io.m
  * IMPURE, but every effect goes through an injected `io` so the whole arc is unit-tested with fakes.
  */
 
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { writeEndedJobDiagnosis } from './review-job-end-diagnosis.mjs';
 import { heapCapArgs } from '../lib/node-heap-cap.mjs';
 import { execRead, READ_MAX_BUFFER } from '../lib/proc-read.mjs';
@@ -110,9 +110,9 @@ import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { assertNotALaneCheckout, REPO_ROOT, resolveGhShimSettingsEnv } from './dispatch-lane-io.mjs';
+import { assertNotALaneCheckout, defaultListAgents, REPO_ROOT, resolveGhShimSettingsEnv } from './dispatch-lane-io.mjs';
 import {
-  decideJobClaim, diagnosticPath, jobLogPath, pidAlive, readJobRecord, removeJobRecord, reviewJobsDir, writeJobRecord,
+  decideJobClaim, diagnosticPath, jobLogPath, listAgentsWithReviewJobs, pidAlive, readJobRecord, removeJobRecord, reviewJobsDir, writeJobRecord,
 } from './review-job-store.mjs';
 import { assertMainNotStale, dispatchReview, expectedHeadRefusal, isReviewCodePath, planReviewDispatch } from './review-dispatch.mjs';
 import { runReport } from './completion-cli.mjs';
@@ -320,6 +320,56 @@ export function execReadRaw(file, args, options = {}) {
   return execFileSyncThrottled(file, args, { ...options, maxBuffer: options.maxBuffer ?? READ_MAX_BUFFER });
 }
 
+/** Ignore one derived label only when this run is its sole current source. Never mutate evidence. */
+export function withoutOwnReviewingLabel(labels, own) {
+  if (own !== true || !Array.isArray(labels)) return labels;
+  const index = labels.findIndex(label => (typeof label === 'string' ? label : label?.name) === 'review-status:reviewing');
+  return index < 0 ? labels : [...labels.slice(0, index), ...labels.slice(index + 1)];
+}
+
+/** The tag pass's merged population, read uncached. Empty stdout is failed evidence, never an empty population. */
+export function createReviewOwnershipReader({ exec = execFileSync, env = process.env, listJobs, listWrapped } = {}) {
+  const nonEmptyExec = (file, args, options) => {
+    const stdout = exec(file, args, options);
+    if (stdout == null || !String(stdout).trim()) throw Error('reviewing-label ownership listing empty; inspect agents before retrying');
+    return stdout;
+  };
+  return () => listAgentsWithReviewJobs({ readOnly: true,
+    listAgents: () => defaultListAgents({ fresh: true, exec: nonEmptyExec, env }),
+    ...(listJobs ? { listJobs } : {}), ...(listWrapped ? { listWrapped } : {}),
+  });
+}
+
+function soleReviewingLabelOwner({ slug, pr, repo }, io) {
+  const refuse = reason => {
+    io.log?.(`reviewing-label ownership refused: ${reason}; keeping hold; inspect live review owners before retrying`);
+    return false;
+  };
+  try {
+    const record = io.readJobRecord(slug);
+    if (record?.slug !== slug || record.pid !== process.pid || Number(record.pr) !== pr || record.repo !== repo)
+      return refuse('record-mismatch');
+    if (io.pidAlive(record.pid) !== true) return refuse('pid-not-live');
+    const rows = io.readOwnershipRows();
+    // Test the marker before any filter/spread can discard its non-enumerable evidence.
+    if (!Array.isArray(rows) || Object.hasOwn(rows, 'incomplete')) return refuse('listing-incomplete');
+    if (rows.some(row => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return true;
+      // Without either identity, a possible label source would silently evade the competitor check.
+      const named = typeof row.name === 'string' && row.name.trim().length > 0;
+      const numbered = (typeof row.pr === 'number' || typeof row.pr === 'string')
+        && Number.isSafeInteger(Number(row.pr)) && Number(row.pr) > 0;
+      return !named && !numbered;
+    })) return refuse('listing-malformed');
+    const own = rows.filter(row => row.kind === 'review-job' && row.name === slug && row.pid === process.pid
+      && Number(row.pr) === pr && row.repo === repo);
+    if (own.length !== 1) return refuse('own-row-not-unique');
+    if (rows.some(row => row !== own[0] && row.state !== 'done' && row.state !== 'stopped'
+      && (row.name === slug || row.pr != null && Number(row.pr) === pr))) return refuse('competing-row');
+    return true;
+  } catch { return refuse('ownership-unreadable'); }
+}
+
 /** An `owner/name` GitHub slug. A `.` or `..` segment is no GitHub name and would walk a `gh api repos/<slug>` path. */
 const isGithubSlug = slug => /^[\w.-]+\/[\w.-]+$/.test(slug ?? '') && !slug.split('/').some(part => /^\.+$/.test(part));
 
@@ -426,12 +476,14 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
   now = Date.now,
+  isAlive = pidAlive, readOwnershipRows = createReviewOwnershipReader({ exec, env }),
   seatAvailable = provider => createRedTeamIo({ root, env }).cliAvailable(provider), spawnSpeculative = spawn,
   log = line => writeLineSync(2, `[${new Date().toISOString()}] ${line}`),
 } = {}) {
   // Keep rollback authority in this process; the runner's admission file is untrusted.
   const recoveryAdmissions = new Map();
   const repoIds = new Map();
+  const ownershipIo = { readJobRecord: slug => readJobRecord(slug, dir), pidAlive: isAlive, readOwnershipRows, log };
   const restoreAdmission = ({ repo, pr, head }) => {
     const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${Number(pr)}-${head}.json`);
     const admission = recoveryAdmissions.get(path);
@@ -463,6 +515,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     return { headSha: view.headRefOid, labels: view.labels, comments, reviews };
   };
   return {
+    ...ownershipIo,
     restoreRedTeamAdmission: restoreAdmission,
     redTeamResultVisible: redTeamResultVisible ?? (isUnderTest(env) || isUnderTest(process.env) ? () => false :
       ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head))),
@@ -545,7 +598,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
               // CAS. A hold arriving during fetch/admission cannot admit this pass.
               if (staleNotOwedWitness(witness, { head, acceptedAt, now: now() })) {
                 const live = readRedTeamAcceptEvidence(key);
-                const proof = live?.headSha === head && trustedAcceptProof({ ...live, head, loopPayload: witness.newest });
+                const own = soleReviewingLabelOwner({ slug: planReviewDispatch(key).sessionSlug, pr: key.pr, repo: key.repo }, ownershipIo);
+                const proof = live?.headSha === head && trustedAcceptProof({ ...live, head, loopPayload: witness.newest,
+                  labels: withoutOwnReviewingLabel(live.labels, own) });
                 if (!proof || proof.acceptedAt !== acceptedAt) throw Error('trusted-accept evidence changed; keeping hold');
               }
               assertTrustedAcceptAdmission(readWitness(key), witness, { acceptedAt, now: now() });
@@ -1605,12 +1660,21 @@ function runReviewArc({
         try {
           if (typeof io.readSourceRedTeamStatus === 'function' && typeof io.readRedTeamAcceptEvidence === 'function') {
             const fresh = io.readRedTeamAcceptEvidence({ repo: planned.repo, pr: planned.pr });
-            const proof = fresh?.headSha === head && trustedAcceptProof({ loopPayload, head,
+            let proof = fresh?.headSha === head && trustedAcceptProof({ loopPayload, head,
               comments: fresh.comments, reviews: fresh.reviews, labels: fresh.labels });
+            const key = { repo: planned.repo, pr: planned.pr, head };
+            const prior = io.readSourceRedTeamStatus(key);
+            let ownStaleProof = false;
+            if (!proof && prior != null && fresh?.headSha === head && soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io)) {
+              const candidate = trustedAcceptProof({ loopPayload, head, comments: fresh.comments, reviews: fresh.reviews,
+                labels: withoutOwnReviewingLabel(fresh.labels, true) });
+              if (candidate && staleNotOwedWitness(io.readSourceRedTeamWitness?.(key), { head, acceptedAt: candidate.acceptedAt, now: io.now() })) {
+                proof = candidate;
+                ownStaleProof = true;
+              }
+            }
             if (proof) {
-              const key = { repo: planned.repo, pr: planned.pr, head };
-              const prior = io.readSourceRedTeamStatus(key);
-              if (prior == null || staleNotOwedWitness(io.readSourceRedTeamWitness?.(key), { head, acceptedAt: proof.acceptedAt, now: io.now() })
+              if (ownStaleProof || prior == null || staleNotOwedWitness(io.readSourceRedTeamWitness?.(key), { head, acceptedAt: proof.acceptedAt, now: io.now() })
                 || trustedAcceptFailedSource(loopPayload, prior, head)) {
                 loopPayload = { ...loopPayload, trustedAcceptHead: head };
                 seatsBox.acceptedAt = proof.acceptedAt;
