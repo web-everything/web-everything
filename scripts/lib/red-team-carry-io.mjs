@@ -65,8 +65,9 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
         throw Error('carry result not observed before status projection; retry');
       }
       // FLOW-DMN-117: this cache proves visibility only; the writer re-reads under its status claim.
-      writeStatus({ ...key(state), loopPayload: state.loopPayload, status: 'finished',
+      const publication = writeStatus({ ...key(state), loopPayload: state.loopPayload, status: 'finished',
         result: { status: 'skipped', policy: 'card-only' } }, { env });
+      if (publication?.published === false) throw Error('carry status projection not published; retry after inspecting remote evidence');
     },
     labelApplied(state) {
       const current = readLive(key(state));

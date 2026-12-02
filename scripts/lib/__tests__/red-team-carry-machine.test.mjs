@@ -36,14 +36,14 @@ function fixture() {
 }
 
 describe('resumable red-team not-owed carry', () => {
-  it.each(boundaries)('resumes a crash %s exactly once', boundary => {
+  it.each(boundaries)('resumes a crash %s without repeating the label or comment', boundary => {
     const f = fixture();
     f.io.checkpoint = vi.fn(step => { if (step === boundary) throw Error('crash'); });
     expect(f.run).toThrow('crash');
     delete f.io.checkpoint;
     expect(f.run()).toMatchObject({ outcome: 'policy-clear' });
     expect(f.state()).toMatchObject({ step: 'done', loopPayload: { verdict: null } });
-    expect(f.io.recordIntent).toHaveBeenCalledTimes(1);
+    expect(f.io.recordIntent).toHaveBeenCalledTimes(['after-intent', 'before-done'].includes(boundary) ? 2 : 1);
     expect(f.io.applyLabel).toHaveBeenCalledTimes(1);
     expect(f.io.postResult).toHaveBeenCalledTimes(1);
   });
@@ -52,7 +52,8 @@ describe('resumable red-team not-owed carry', () => {
     f.io[method].mockImplementationOnce(() => { action(); throw Error('lost reply'); });
     expect(f.run).toThrow('lost reply');
     f.run();
-    expect(f.io[method]).toHaveBeenCalledTimes(1);
+    // Status/check projection is retryable even when the status persisted before the lost reply.
+    expect(f.io[method]).toHaveBeenCalledTimes(method === 'recordIntent' ? 2 : 1);
     expect(f.state().step).toBe('done');
   });
   it('a done key performs no IO or writes', () => {

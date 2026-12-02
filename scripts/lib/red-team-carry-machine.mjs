@@ -68,7 +68,9 @@ export function resumeRedTeamCarry(input, io) {
       guard();
       const satisfied = io[check](state);
       if (satisfied !== true && satisfied !== false) throw Error(`carry ${step} evidence unreadable; inspect before retrying`);
-      if (!satisfied) {
+      // An old-order status can predate the comment and still have a failed check.
+      // Re-project every unfinished carry, including retries after a lost writer reply.
+      if (!satisfied || step === 'intent') {
         io[act](state);
         if (io[check](state) !== true) throw Error(`carry ${step} not observed; retry after inspecting remote evidence`);
       }

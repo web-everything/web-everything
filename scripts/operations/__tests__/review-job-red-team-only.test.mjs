@@ -2148,7 +2148,7 @@ describe('moved card-only skip settlement', () => {
         expect(runReviewJob({ repo, pr, redTeamOnly: true }, io).redTeam.outcome).toBe('policy-clear');
         expect(readRedTeamCarry({ repo, pr, head, env }).step).toBe('done');
         expect(readRedTeamStatus({ repo, pr, head, env }).loopPayload.verdict).toBeNull();
-        expect(writeStatus).toHaveBeenCalledTimes(1);
+        expect(writeStatus).toHaveBeenCalledTimes(['after-intent', 'before-done', 'lost-intent-reply'].includes(boundary) ? 2 : 1);
         expect(applyLabel).toHaveBeenCalledTimes(1);
         expect(postResult).toHaveBeenCalledTimes(1);
         expect(labels).toEqual(['red-team:clear']);

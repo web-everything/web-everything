@@ -169,6 +169,71 @@ describe('card-only carry round publication', () => {
     expect(readRedTeamPublicationHold(f.key)).toBeNull();
   });
 
+  it.each(['after-label', 'after-comment', 'lost comment reply', 'failed projection'])(
+    'repairs a prior-order failed check on resume: %s', boundary => {
+      const f = carryFixture();
+      // Recreate the old ordering: status/check publication preceded the result comment.
+      f.options.checkpoint = step => { if (step === 'after-label') throw Error('old crash'); };
+      expect(f.run).toThrow('old crash');
+      f.writeStatus({ ...f.key, loopPayload: f.state().loopPayload, status: 'finished',
+        result: { status: 'skipped', policy: 'card-only' } }, { env: f.key.env });
+      expect(f.checks.at(-1)).toMatchObject({ conclusion: 'failure' });
+      expect(readRedTeamStatus(f.key)).toMatchObject({ status: 'finished', result: { status: 'skipped' } });
+      f.writeStatus.mockClear();
+      delete f.options.checkpoint;
+
+      if (boundary === 'after-comment') {
+        f.options.checkpoint = step => { if (step === 'after-comment') throw Error('new crash'); };
+        expect(f.run).toThrow('new crash');
+        delete f.options.checkpoint;
+      } else if (boundary === 'lost comment reply') {
+        const post = f.options.postResult;
+        f.options.postResult = value => { post(value); throw Error('lost reply'); };
+        expect(f.run).toThrow('lost reply');
+        f.options.postResult = post;
+      } else if (boundary === 'failed projection') {
+        f.writeStatus.mockImplementationOnce(() => { throw Error('projection unavailable'); });
+        expect(f.run).toThrow('projection unavailable');
+        expect(f.state().step).not.toBe('done');
+        expect(f.checks.at(-1)).toMatchObject({ conclusion: 'failure' });
+      }
+
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.writeStatus).toHaveBeenCalled();
+      expect(f.checks.map(check => check.conclusion)).toEqual(['failure', 'success']);
+      expect(f.order).toEqual(['label', 'check', 'comment', 'check']);
+      expect(f.live.comments).toHaveLength(1);
+      expect(readRedTeamPublicationHold(f.key)).toBeNull();
+      expect(f.state().step).toBe('done');
+      const writes = f.writeStatus.mock.calls.length;
+      expect(f.run()).toEqual({ outcome: 'already' });
+      expect(f.writeStatus).toHaveBeenCalledTimes(writes);
+    });
+
+  it.each(['check post', 'publication hold clear'])(
+    'keeps a failed %s retryable even after the status persists', boundary => {
+      const f = carryFixture(), gh = f.gh.getMockImplementation();
+      f.gh.mockImplementation((args, options) => {
+        if (boundary === 'check post' && args[1] === `repos/${f.key.repo}/check-runs`) throw Error('check unavailable');
+        if (boundary === 'publication hold clear' && args[1] === `repos/${f.key.repo}/statuses/${f.key.head}`
+          && JSON.parse(options.input).state === 'success') throw Error('status unavailable');
+        return gh(args, options);
+      });
+      expect(f.run).toThrow('carry status projection not published');
+      expect(readRedTeamStatus(f.key)).toMatchObject({ status: 'finished', result: { status: 'skipped' } });
+      expect(f.state().step).toBe('comment');
+      expect(readRedTeamPublicationHold(f.key)).not.toBeNull();
+
+      f.gh.mockImplementation(gh);
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.writeStatus).toHaveBeenCalledTimes(2);
+      expect(f.checks.at(-1)).toMatchObject({ conclusion: 'success' });
+      expect(f.live.comments).toHaveLength(1);
+      expect(f.order.filter(effect => effect === 'label')).toHaveLength(1);
+      expect(readRedTeamPublicationHold(f.key)).toBeNull();
+      expect(f.state().step).toBe('done');
+    });
+
   it('crash after the comment, before the projection', () => {
     const f = carryFixture();
     f.options.checkpoint = step => { if (step === 'after-comment') throw Error('crash'); };
