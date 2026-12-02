@@ -39,24 +39,148 @@ function fixture(replies = [], options = {}) {
     held = true;
     try { return action(); } finally { held = false; }
   });
-  const sinks = createFixHoldSinks({ env: {}, gh, append, lock, lockDir: root,
+  const sinks = createFixHoldSinks({ env: {}, gh, append, lock, lockDir: root, hostUser: () => 'fixture-host',
     now: () => new Date('2026-12-02T17:00:00Z'), ...options });
   return { gh, append, lock, sinks, held: () => held,
     run: (value = input) => sinks[FIX_HOLD_RELEASE_OP](value) };
 }
 const writes = f => f.gh.mock.calls.filter(([args]) => args.includes('DELETE'));
-async function cli(f, argv) {
+async function cli(f, argv, store = createMemoryRunStore()) {
   const declaration = fixHoldReleaseOperation(), registry = createRegistry();
   registry.register(declaration);
   const outcome = await runOperationCli({ declaration, registry, argv, sinks: f.sinks,
-    store: createMemoryRunStore(), newRunId: () => 'fix-hold-fixture' });
+    store, newRunId: () => 'fix-hold-fixture' });
   return { ...outcome, ...finishFixHoldRelease(outcome) };
 }
 const argv = ['--pr=42', `--repo=${repo}`, `--actor=${input.actor}`, `--reason=${input.reason}`];
 
 describe('fix-hold-release', () => {
+  it.each([
+    ['without an expected head', false, false],
+    ['with an expected head', true, false],
+    ['with both hold labels', false, true],
+  ])('restores removed labels in one POST when the head moves after DELETE (%s)', async (_name, expected, override) => {
+    const removed = override ? ['hold:fix', 'hold:fix-x'] : ['hold:fix'];
+    const f = fixture([pull([...removed, ...otherLabels]), deleted,
+      ...(override ? [pull(['hold:fix-x', ...otherLabels]), deleted] : []),
+      labels(otherLabels), pull(otherLabels, { head: { sha: movedHead } }), deleted],
+    { env: override ? { WE_FIX_HOLD_LABEL: 'hold:fix-x' } : {} });
+    const call = f.gh.getMockImplementation();
+    f.gh.mockImplementation((...args) => { expect(f.held()).toBe(true); return call(...args); });
+    const outcome = await cli(f, [...argv, ...(expected ? [`--expected-head=${head}`] : [])]);
+    expect(outcome.code).toBe(1);
+    expect(outcome.run.verdict).toMatchObject({ ok: false, refused: true, status: 'head-moved',
+      head, confirmHead: movedHead, labelsRemoved: removed, labelsRestored: removed });
+    expect(f.gh.mock.calls.map(([args]) => args)).toEqual([
+      ['api', `repos/${repo}/pulls/42`],
+      ['api', '--include', '--method', 'DELETE', `repos/${repo}/issues/42/labels/hold%3Afix`],
+      ...(override ? [
+        ['api', `repos/${repo}/pulls/42`],
+        ['api', '--include', '--method', 'DELETE', `repos/${repo}/issues/42/labels/hold%3Afix-x`],
+      ] : []),
+      ['api', `repos/${repo}/issues/42/labels?per_page=100`],
+      ['api', `repos/${repo}/pulls/42`],
+      ['api', '--include', '--method', 'POST', `repos/${repo}/issues/42/labels`,
+        ...removed.flatMap(label => ['-f', `labels[]=${label}`])],
+    ]);
+    expect(f.lock).toHaveBeenCalledTimes(1);
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.append).toHaveBeenCalledWith({ kind: 'fix-hold-release', repo, pr: 42, detail: outcome.run.verdict });
+  });
+
+  it.each([
+    new Error('restore timed out'), 'HTTP/2.0 422 Unprocessable Entity\r\n\r\n{}', '',
+    'HTTP/2.0 200 OK\r\n\r\nHTTP/2.0 200 OK\r\n\r\n[]',
+  ])('reports unconfirmed without retry when restoring a moved-head hold fails (%j)', async response => {
+    const f = fixture([pull(), deleted, labels(otherLabels),
+      pull(otherLabels, { head: { sha: movedHead } }), response]);
+    const outcome = await cli(f, argv);
+    expect(outcome.code).toBe(1);
+    expect(outcome.run.verdict).toMatchObject({ ok: false, refused: true, status: 'unconfirmed', confirmHead: movedHead });
+    expect(outcome.run.verdict.detail).toContain('hold:fix');
+    expect(outcome.run.verdict.detail).toContain('Inspect the PR before retrying');
+    expect(outcome.run.verdict.detail).toMatch(/restore/i);
+    expect(outcome.run.verdict.labelsRestored).toBeUndefined();
+    expect(f.gh).toHaveBeenCalledTimes(5);
+    expect(f.gh.mock.calls.filter(([args]) => args.includes('POST'))).toHaveLength(1);
+    expect(f.append).toHaveBeenCalledTimes(1);
+  });
+
+  it('names every removed hold when the single restore POST fails with an override', async () => {
+    const f = fixture([pull(['hold:fix', 'hold:fix-x']), deleted, pull(['hold:fix-x']), deleted,
+      [], pull([], { head: { sha: movedHead } }), new Error('restore timed out')],
+    { env: { WE_FIX_HOLD_LABEL: 'hold:fix-x' } });
+    const outcome = await cli(f, argv);
+    expect(outcome.code).toBe(1);
+    expect(outcome.run.verdict).toMatchObject({ ok: false, status: 'unconfirmed', confirmHead: movedHead });
+    for (const label of ['hold:fix', 'hold:fix-x']) expect(outcome.run.verdict.detail).toContain(label);
+    expect(outcome.run.verdict.detail).toContain('Inspect the PR before retrying');
+    expect(f.gh).toHaveBeenCalledTimes(7);
+    expect(f.gh.mock.calls.filter(([args]) => args.includes('POST'))).toHaveLength(1);
+  });
+
+  it.each(['closed', 'merged'])('restores removed labels when the PR is %s at confirmation', async state => {
+    const f = fixture([pull(), deleted, [], pull([], { state }), deleted]);
+    const outcome = await cli(f, argv);
+    expect(outcome.code).toBe(1);
+    expect(outcome.run.verdict).toMatchObject({ ok: false, refused: true, status: 'not-open',
+      confirmHead: head, labelsRestored: ['hold:fix'] });
+    expect(f.gh.mock.calls.at(-1)[0]).toEqual(['api', '--include', '--method', 'POST',
+      `repos/${repo}/issues/42/labels`, '-f', 'labels[]=hold:fix']);
+    expect(f.gh).toHaveBeenCalledTimes(5);
+    expect(f.append).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, {}, '{bad json', new Error('confirm timed out'), pull([], { head: { sha: 'short' } })])
+  ('refuses unreadable final PR evidence without reporting a release (%j)', async evidence => {
+    const f = fixture([pull(), deleted, [], evidence]);
+    const outcome = await cli(f, argv);
+    expect(outcome.code).toBe(1);
+    expect(outcome.run.verdict).toMatchObject({ ok: false, refused: true, status: 'unconfirmed',
+      detail: expect.stringMatching(/inspect/i) });
+    expect(f.gh).toHaveBeenCalledTimes(4);
+    expect(f.gh.mock.calls.filter(([args]) => args.includes('POST'))).toHaveLength(0);
+    expect(f.append).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the refusal and saved verdict when answering a completed released run', async () => {
+    const f = fixture([pull(), deleted, [], pull([])]), store = createMemoryRunStore();
+    const completed = await cli(f, argv, store);
+    expect(completed.run.verdict).toMatchObject({ ok: true, status: 'released' });
+    f.gh.mockClear();
+    const outcome = await cli(f, [`--resume=${completed.run.id}`, '--answer=accept'], store);
+    expect(outcome.code).toBe(2);
+    expect(outcome.lines.join('\n')).toContain('not awaiting a decision');
+    expect(JSON.parse(outcome.lines.at(-1))).toEqual(completed.run.verdict);
+    expect(f.gh).not.toHaveBeenCalled();
+    expect(f.append).toHaveBeenCalledTimes(1);
+  });
+
+  it('records the injected host user separately from the declared actor in the result and event', async () => {
+    const hostUser = vi.fn(() => 'fixture-host-user');
+    const f = fixture([pull(), deleted, [], pull([])], { hostUser });
+    const outcome = await cli(f, argv);
+    expect(outcome.code).toBe(0);
+    expect(outcome.run.verdict).toMatchObject({ hostUser: 'fixture-host-user', actor: input.actor, confirmHead: head });
+    expect(hostUser).toHaveBeenCalledTimes(1);
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.append.mock.calls[0][0].detail.hostUser).toBe('fixture-host-user');
+  });
+
+  it.each([
+    [{ USER: 'fixture-user', USERNAME: 'fixture-username' }, 'fixture-user'],
+    [{ USERNAME: 'fixture-username' }, 'fixture-username'], [{}, 'unknown'],
+  ])('host identity failure falls back without refusing the release (%j)', async (env, hostUser) => {
+    const f = fixture([pull(), deleted, [], pull([])],
+      { env, hostUser: () => { throw new Error('host identity unavailable'); } });
+    const outcome = await cli(f, argv);
+    expect(outcome.code).toBe(0);
+    expect(outcome.run.verdict).toMatchObject({ ok: true, status: 'released', hostUser });
+    expect(f.append.mock.calls[0][0].detail.hostUser).toBe(hostUser);
+  });
+
   it('fix-hold-release removes hold:fix and records the actor and reason', async () => {
-    const f = fixture([pull(), deleted, labels(otherLabels)]);
+    const f = fixture([pull(), deleted, labels(otherLabels), pull(otherLabels)]);
     const outcome = await cli(f, argv);
     expect(outcome.code).toBe(0);
     expect(outcome.run.verdict).toMatchObject({ ok: true, status: 'released', pr: 42, head,
@@ -67,6 +191,7 @@ describe('fix-hold-release', () => {
     expect(f.gh.mock.calls.map(([args]) => args)).toEqual([
       ['api', `repos/${repo}/pulls/42`], writes(f)[0][0],
       ['api', `repos/${repo}/issues/42/labels?per_page=100`],
+      ['api', `repos/${repo}/pulls/42`],
     ]);
     expect(f.append).toHaveBeenCalledTimes(1);
     expect(f.append).toHaveBeenCalledWith({ kind: 'fix-hold-release', repo, pr: 42, detail: outcome.run.verdict });
@@ -96,13 +221,13 @@ describe('fix-hold-release', () => {
   });
 
   it('trims the bounded actor and reason before recording them', async () => {
-    const f = fixture([pull(), deleted, []]);
+    const f = fixture([pull(), deleted, [], pull([])]);
     expect(await f.run({ ...input, actor: ' operator ', reason: ' release ' }))
       .toMatchObject({ actor: 'operator', reason: 'release', status: 'released' });
   });
 
   it('fix-hold-release never removes another label', async () => {
-    const f = fixture([pull(), deleted, labels(otherLabels)]);
+    const f = fixture([pull(), deleted, labels(otherLabels), pull(otherLabels)]);
     expect(await f.run()).toMatchObject({ status: 'released', labelsRemoved: ['hold:fix'] });
     expect(writes(f)).toHaveLength(1);
     expect(writes(f)[0][0].at(-1)).toContain('/labels/hold%3Afix');
@@ -110,7 +235,7 @@ describe('fix-hold-release', () => {
 
   it('fix-hold-release honours the WE_FIX_HOLD_LABEL override in addition to hold:fix', async () => {
     const f = fixture([pull(['hold:fix', 'hold:fix-x', ...otherLabels]), deleted,
-      pull(['hold:fix-x', ...otherLabels]), deleted, labels(otherLabels)],
+      pull(['hold:fix-x', ...otherLabels]), deleted, labels(otherLabels), pull(otherLabels)],
     { env: { WE_FIX_HOLD_LABEL: 'hold:fix-x' } });
     expect(await f.run()).toMatchObject({ ok: true, status: 'released', labelsRemoved: ['hold:fix', 'hold:fix-x'] });
     expect(writes(f).map(([args]) => args.at(-1))).toEqual([
@@ -127,7 +252,7 @@ describe('fix-hold-release', () => {
   });
 
   it('deduplicates an override equal to hold:fix', async () => {
-    const f = fixture([pull(), deleted, []], { env: { WE_FIX_HOLD_LABEL: 'hold:fix' } });
+    const f = fixture([pull(), deleted, [], pull([])], { env: { WE_FIX_HOLD_LABEL: 'hold:fix' } });
     expect(await f.run()).toMatchObject({ status: 'released', labelsRemoved: ['hold:fix'] });
     expect(writes(f)).toHaveLength(1);
   });
@@ -164,17 +289,17 @@ describe('fix-hold-release', () => {
   it.each([
     labels(['hold:fix']), null, {}, ['hold:fix'], '{bad json', new Error('read-back timed out'),
   ].map(value => [value]))('fix-hold-release reports unconfirmed when read-back retains a hold or is unreadable (%j)', async readback => {
-    const f = fixture([pull(), deleted, readback]);
+    const f = fixture([pull(), deleted, readback, pull([])]);
     const outcome = await cli(f, argv);
     expect(outcome.code).toBe(1);
     expect(outcome.run.verdict).toMatchObject({ ok: false, status: 'unconfirmed', detail: expect.stringMatching(/inspect/i) });
     expect(writes(f)).toHaveLength(1);
-    expect(f.gh).toHaveBeenCalledTimes(3);
+    expect(f.gh).toHaveBeenCalledTimes(Array.isArray(readback) && readback.every(label => typeof label?.name === 'string') ? 4 : 3);
     expect(f.append).toHaveBeenCalledTimes(1);
   });
 
   it('read-back checks the full hold set, including a newly applied override', async () => {
-    const f = fixture([pull(), deleted, labels(['hold:fix-x'])], { env: { WE_FIX_HOLD_LABEL: 'hold:fix-x' } });
+    const f = fixture([pull(), deleted, labels(['hold:fix-x']), pull(['hold:fix-x'])], { env: { WE_FIX_HOLD_LABEL: 'hold:fix-x' } });
     expect(await f.run()).toMatchObject({ ok: false, status: 'unconfirmed' });
     expect(writes(f)).toHaveLength(1);
   });
@@ -195,7 +320,7 @@ describe('fix-hold-release', () => {
   });
 
   it('a matching expected head releases through the CLI', async () => {
-    const f = fixture([pull(), deleted, []]);
+    const f = fixture([pull(), deleted, [], pull([])]);
     expect((await cli(f, [...argv, `--expected-head=${head}`])).run.verdict.status).toBe('released');
   });
 
@@ -216,7 +341,7 @@ describe('fix-hold-release', () => {
   });
 
   it.each([false, new Error('audit unavailable')])('an audit append failure adds logWarning and does not change the outcome (%j)', async failure => {
-    const f = fixture([pull(), deleted, []]);
+    const f = fixture([pull(), deleted, [], pull([])]);
     f.append.mockImplementationOnce(async () => { if (failure instanceof Error) throw failure; return failure; });
     expect(await f.run()).toMatchObject({ ok: true, status: 'released', logWarning: expect.stringMatching(/preserve|inspect/i) });
     expect(f.append).toHaveBeenCalledTimes(1);
@@ -224,7 +349,7 @@ describe('fix-hold-release', () => {
 
   it('holds the same lock for every live read and DELETE', async () => {
     const f = fixture();
-    const replies = [pull(), deleted, []];
+    const replies = [pull(), deleted, [], pull([])];
     f.gh.mockImplementation(() => { expect(f.held()).toBe(true); const reply = replies.shift(); return typeof reply === 'string' ? reply : JSON.stringify(reply); });
     expect(await f.run()).toMatchObject({ status: 'released' });
     expect(f.lock).toHaveBeenCalledTimes(1);
@@ -256,7 +381,7 @@ describe('fix-hold-release', () => {
   });
 
   it('uses and cleans the production lock in an injected temp directory', async () => {
-    const f = fixture([pull(), deleted, []], { lock: undefined });
+    const f = fixture([pull(), deleted, [], pull([])], { lock: undefined });
     expect(await f.run()).toMatchObject({ status: 'released' });
     expect(readdirSync(root)).toEqual([]);
   });
@@ -276,17 +401,17 @@ describe('fix-hold-release', () => {
       const observedHead = readHead();
       const eventFile = join(repoRoot, 'audit', 'daemon-events.jsonl');
       const lockDir = join(repoRoot, 'release-locks');
-      const replies = [pull(undefined, { head: { sha: observedHead } }), deleted, []];
+      const replies = [pull(undefined, { head: { sha: observedHead } }), deleted, [], pull([], { head: { sha: observedHead } })];
       const gh = vi.fn(() => {
         expect(readdirSync(lockDir)).toHaveLength(1);
         const reply = replies.shift();
         return typeof reply === 'string' ? reply : JSON.stringify(reply);
       });
-      const sinks = createFixHoldSinks({ env: { WE_DAEMON_EVENTS: eventFile }, gh, lockDir,
+      const sinks = createFixHoldSinks({ env: { WE_DAEMON_EVENTS: eventFile }, gh, lockDir, hostUser: () => 'fixture-host',
         now: () => new Date('2026-12-02T17:00:00Z') });
       const result = await sinks[FIX_HOLD_RELEASE_OP]({ ...input, 'expected-head': observedHead });
       expect(result).toMatchObject({ ok: true, status: 'released', head: observedHead });
-      expect(gh).toHaveBeenCalledTimes(3);
+      expect(gh).toHaveBeenCalledTimes(4);
       const rows = readFileSync(eventFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
       expect(rows).toEqual([{ at: '2026-12-02T17:00:00.000Z', kind: 'fix-hold-release', repo, pr: 42, detail: result }]);
       expect(readdirSync(lockDir)).toEqual([]);

@@ -1,4 +1,5 @@
-/** FIXHOLD-1: operator-only release, required actor/reason, and only the fix gate's hold set.
+/** FIXHOLD-1: sanctioned release with a required, recorded actor and reason (the actor is declared, as in stand-down-answer; authority is the host gh credential).
+ * Removes only the fix gate's hold set.
  * FIXHOLD-2: released requires a fresh, complete label read-back.
  * FIXHOLD-3: unknown evidence refuses; ambiguous writes are never retried.
  * Host IO lives in fix-hold-io.mjs. */
@@ -60,11 +61,12 @@ function livePr(pull) {
 const message = error => String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 500);
 
 /** The lock and its callback are synchronous: every fresh read and DELETE completes before it releases.
- * At most two DELETEs, one PR read per DELETE, and one final label read. Only the audit append is async. */
+ * At most two DELETEs, one PR read per DELETE, one final label read, one final PR read, at most one restore POST.
+ * Only the audit append is async. */
 export async function runFixHoldRelease(input, io) {
   const { pr, repo, actor, reason, expected } = validate(input);
   const holds = holdSet(io.env);
-  const result = { ok: false, pr, actor, reason, source: 'operator', head: null, labelsRemoved: [] };
+  const result = { ok: false, pr, actor, reason, hostUser: io.hostUser(), source: 'operator', head: null, labelsRemoved: [] };
   let phase = 'lock';
   try {
     io.withLock(`${FIX_HOLD_RELEASE_OP}:${repo.toLowerCase()}#${pr}`, () => {
@@ -99,6 +101,15 @@ export async function runFixHoldRelease(input, io) {
       }
       phase = 'confirm';
       const remaining = labelNames(io.readLabels(repo, pr));
+      live = livePr(io.readPr(repo, pr));
+      result.confirmHead = live.head;
+      if (!guard(live)) {
+        phase = 'restore';
+        const status = io.addLabels(repo, pr, result.labelsRemoved);
+        if (status !== 200) throw new Error(`restore POST not confirmed (HTTP ${status ?? 'unknown'})`);
+        result.labelsRestored = [...result.labelsRemoved];
+        return;
+      }
       if (holds.some(label => remaining.includes(label))) {
         Object.assign(result, { status: 'unconfirmed', detail: `A fix hold remains after read-back. ${inspect}` });
       } else Object.assign(result, { ok: true, status: 'released' });
@@ -106,8 +117,8 @@ export async function runFixHoldRelease(input, io) {
     if (!result.status) throw new Error('lock did not complete the release action');
   } catch (error) {
     Object.assign(result, { ok: false, refused: true,
-      status: phase === 'confirm' || phase === 'read' && result.labelsRemoved.length ? 'unconfirmed' : 'failed',
-      detail: `${phase}: ${message(error)}. ${inspect}` });
+      status: phase === 'confirm' || phase === 'restore' || phase === 'read' && result.labelsRemoved.length ? 'unconfirmed' : 'failed',
+      detail: `${phase}: ${message(error)}.${phase === 'restore' ? ` Re-apply hold labels: ${result.labelsRemoved.join(', ')}.` : ''} ${inspect}` });
   }
   try {
     const logged = await io.append({ kind: FIX_HOLD_RELEASE_OP, repo, pr,
@@ -121,8 +132,9 @@ export async function runFixHoldRelease(input, io) {
 
 export function fixHoldReleaseOperation() {
   return op(FIX_HOLD_RELEASE_OP, {
-    input: { pr: { type: 'number', required: true }, actor: { type: 'string', required: true },
-      reason: { type: 'string', required: true },
+    // Missing actor/reason must reach validate and exit 1 before IO; adapter-level missing flags exit 2.
+    input: { pr: { type: 'number', required: true }, actor: { type: 'string', required: false, default: '' },
+      reason: { type: 'string', required: false, default: '' },
       repo: { type: 'string', required: false, default: CONSTELLATION_REPOS[DEFAULT_REPO_KEY].slug },
       'expected-head': { type: 'array', repeatable: true, required: false } },
     verdictFrom: 'assess',
@@ -142,6 +154,7 @@ export function fixHoldReleaseOperation() {
 }
 
 export function finishFixHoldRelease({ run, code, lines }) {
+  if (code !== 0) return { code, lines: [...(lines ?? []), ...(run?.verdict ? [JSON.stringify(run.verdict)] : [])] };
   return run?.verdict ? { code: run.verdict.ok ? 0 : 1, lines: [JSON.stringify(run.verdict)] }
-    : { code: code === 0 ? 0 : 1, lines };
+    : { code, lines };
 }
