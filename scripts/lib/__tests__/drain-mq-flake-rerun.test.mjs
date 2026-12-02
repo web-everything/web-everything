@@ -215,7 +215,6 @@ const failedReason = 'rerun failed; operator must inspect failed jobs and enqueu
 const chainRefusal = 'rerun chain evidence invalid or ambiguous; operator must inspect failed jobs and enqueue manually';
 const post = run => ['api', '-X', 'POST', `repos/${repo}/actions/runs/${run}/rerun-failed-jobs`];
 const mapped = candidateJobs => ({ confirmed: false, candidates: candidateJobs.map(job => job.id), candidateJobs });
-const copied = id => ({ id, name: 'unit', why: 'copied-job' });
 
 describe('MQ-RERUN-1: per-job claims with one request per unclaimed run', () => {
   it('refused run R {a,b}: a later {a} sighting makes no POST or budget spend', () => {
@@ -419,28 +418,66 @@ describe('MQ-RERUN-1: per-job claims with one request per unclaimed run', () => 
   });
 });
 
-describe('MQ-RERUN-2: validate copies on immutable evidence before exclusion', () => {
+describe('MQ-RERUN-2: preserve ambiguous failure identities', () => {
   const run = (checks, maxFailures = 1) => inspectMqReruns({ checks, repo, commit, maxFailures,
     removedAt: Date.parse('2026-11-01T12:02:00Z') });
 
-  it.each(['ascending', 'descending', 'shuffled'])('three equal-timestamp failures: %s input retains the lowest job id and ignores every copy', order => {
+  it.each([1, 2, 3])('parallel failures with identical timestamps cannot confirm a partial rerun, threshold %s', threshold => {
+    const first = actionsCheck(21), parallel = actionsCheck(22), carried = actionsCheck(42);
+    const success = actionsCheck(41, later(41, 'success'));
+    const checks = [first, parallel, success, carried];
+    const a = run(checks, threshold);
+    expect(a.confirmed).toBe(false);
+    expect(a.ignored).toEqual([]);
+    expect(a.checks).toContain(parallel);
+    expect(a.checks).toContain(carried);
+    expect(a.candidates).toEqual([]);
+    expect(a.reason).toMatch(/operator must inspect/);
+    const exec = vi.fn();
+    requestMqReruns({ attempts: a, repo, exec, eligible: true });
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2, 3])('two same-name parallel jobs remain ambiguous without a carried record, threshold %s', threshold => {
+    const first = actionsCheck(21), parallel = actionsCheck(22, {
+      started_at: '2026-11-01T07:00:00-05:00', completed_at: '2026-11-01T07:01:00-05:00',
+    });
+    const success = actionsCheck(41, later(41, 'success'));
+    for (const checks of [[first, parallel, success], [success, parallel, first], [parallel, first, success]]) {
+      checks.forEach(Object.freeze);
+      Object.freeze(checks);
+      const a = run(checks, threshold);
+      expect(a.ignored).toEqual([]);
+      expect(a.checks).toContain(first);
+      expect(a.checks).toContain(parallel);
+      expect(a.confirmed).toBe(false);
+      expect(a.candidates).toEqual([]);
+      expect(a.reason).toMatch(/operator must inspect/);
+    }
+  });
+
+  it.each(['ascending', 'descending', 'shuffled'])('three equal-timestamp failures: %s input preserves every job identity and holds', order => {
     const x = actionsCheck(21), y = actionsCheck(41), z = actionsCheck(61);
     const checks = order === 'ascending' ? [x, y, z] : order === 'descending' ? [z, y, x] : [y, x, z];
     checks.forEach(Object.freeze);
     Object.freeze(checks);
     const a = run(checks);
-    expect(a.ignored).toEqual([copied(41), copied(61)]);
-    expect(a.candidates).toEqual([21]);
-    expect(a.candidateJobs).toEqual([{ id: 21, run: '201' }]);
-    expect(a.checks).toEqual([x]);
-    expect(a.reason).toBeNull();
+    expect(a.ignored).toEqual([]);
+    expect(a.candidates).toEqual([]);
+    expect(a.candidateJobs).toEqual([]);
+    expect(a.checks).toEqual(checks);
+    expect(a.reason).toBe(failedReason);
     expect(a.confirmed).toBe(false);
   });
 
-  it('equal timestamp instants with different timezone spellings are copies', () => {
-    expect(run([actionsCheck(21), actionsCheck(41, {
+  it('equal timestamp instants with different timezone spellings do not establish copies', () => {
+    const checks = [actionsCheck(21), actionsCheck(41, {
       started_at: '2026-11-01T07:00:00-05:00', completed_at: '2026-11-01T07:01:00-05:00',
-    })]).ignored).toEqual([copied(41)]);
+    })];
+    const a = run(checks);
+    expect(a.ignored).toEqual([]);
+    expect(a.checks).toEqual(checks);
+    expect(a.reason).toBe(failedReason);
   });
 
   const malformed = [
@@ -535,30 +572,36 @@ describe('MQ-RERUN-2: validate copies on immutable evidence before exclusion', (
     }
   });
 
-  it.each([21, 41])('malformed job %s is never E or a copy: the other valid pair is deduplicated and the malformed failure stays counted', id => {
+  it.each([21, 41])('malformed job %s and equal-timestamp valid jobs all stay counted', id => {
     const checks = [21, 41, 61].map(n => actionsCheck(n, n === id ? { app: { slug: 'bad', id: 15368 } } : {}));
     const a = run(checks);
-    expect(a.ignored).toEqual([copied(61)]);
-    expect(a.checks).toEqual(checks.slice(0, 2));
+    expect(a.ignored).toEqual([]);
+    expect(a.checks).toEqual(checks);
     expect(a.candidates).toEqual([]);
     expect(a.reason).toBe(failedReason);
   });
 
   it('a real second shard failure after a copy still holds', () => {
     const a = run([actionsCheck(21), actionsCheck(41), actionsCheck(61, later(61, 'failure'))]);
-    expect(a.ignored).toEqual([copied(41)]);
+    expect(a.ignored).toEqual([]);
     expect(a.candidates).toEqual([]);
     expect(a.reason).toBe(failedReason);
   });
 
-  it.each(['failure', 'success'])('maxFailures 3 builds the same real chain after removing a copy (tail %s)', conclusion => {
+  it.each(['failure', 'success'])('maxFailures 3 refuses a chain containing ambiguous equal-timestamp failures (tail %s)', conclusion => {
     const original = actionsCheck(21), copy = actionsCheck(31), tail = actionsCheck(41, later(41, conclusion));
     const clean = run([original, tail], 3), withCopy = run([original, copy, tail], 3);
-    expect(withCopy).toEqual({ ...clean, ignored: [copied(31)] });
-    expect(withCopy.failures).toBe(conclusion === 'failure' ? 2 : 1);
-    expect(withCopy.reason).toBeNull();
-    expect(withCopy.confirmed).toBe(conclusion === 'success');
-    expect(withCopy.candidates).toEqual(conclusion === 'failure' ? [41] : []);
+    expect(clean.failures).toBe(conclusion === 'failure' ? 2 : 1);
+    expect(clean.confirmed).toBe(conclusion === 'success');
+    expect(clean.candidates).toEqual(conclusion === 'failure' ? [41] : []);
+    expect(withCopy.checks).toEqual([original, copy, tail]);
+    expect(withCopy.ignored).toEqual([]);
+    expect(withCopy.reason).toBe(chainRefusal);
+    expect(withCopy.confirmed).toBe(false);
+    expect(withCopy.candidates).toEqual([]);
+    const exec = vi.fn();
+    requestMqReruns({ attempts: withCopy, repo, exec, eligible: true });
+    expect(exec).not.toHaveBeenCalled();
   });
 
   const realHistory = () => {
@@ -577,9 +620,10 @@ describe('MQ-RERUN-2: validate copies on immutable evidence before exclusion', (
   };
   const realRun = checks => inspectMqReruns({ checks, repo, commit, removedAt: Date.parse('2026-12-02T04:01:19Z') });
 
-  it('#7754 shape: the copied shard job is ignored and the aggregator group still reads rerun failed (S1 does not ignore A2)', () => {
+  it('#7754 shape: ambiguous shard identities stay visible and the aggregator failure still holds', () => {
     const a = realRun(realHistory());
-    expect(a.ignored).toEqual([{ id: 143208283440, name: 'soak-shard (5)', why: 'copied-job' }]);
+    expect(a.ignored).toEqual([]);
+    expect(a.checks.filter(c => c.name === 'soak-shard (5)')).toHaveLength(2);
     expect(a.candidates).toEqual([]);
     expect(a.candidateJobs).toEqual([]);
     expect(a.reason).toBe(failedReason);
@@ -588,15 +632,15 @@ describe('MQ-RERUN-2: validate copies on immutable evidence before exclusion', (
     expect(exec).not.toHaveBeenCalled();
   });
 
-  it('copy-only history: shard original, its copy and one aggregator failure A1 (no A2)', () => {
+  it('suspected copy-only history holds until job identity is established by the operator', () => {
     const history = realHistory().filter(c => !c.details_url.endsWith('/143208282505'));
     const a = realRun(history);
-    expect(a.ignored).toEqual([{ id: 143208283440, name: 'soak-shard (5)', why: 'copied-job' }]);
-    expect(a.checks).toEqual(history.filter(c => !c.details_url.endsWith('/143208283440')));
-    expect(a.candidates).toEqual([143197006579, 143205777868]);
-    expect(a.reason).toBeNull();
+    expect(a.ignored).toEqual([]);
+    expect(a.checks).toEqual(history);
+    expect(a.candidates).toEqual([]);
+    expect(a.reason).toBe(failedReason);
     const exec = vi.fn(() => '');
     requestMqReruns({ attempts: a, repo, exec, eligible: true });
-    expect(exec.mock.calls.map(call => call[1])).toEqual([post('46803873744')]);
+    expect(exec).not.toHaveBeenCalled();
   });
 });

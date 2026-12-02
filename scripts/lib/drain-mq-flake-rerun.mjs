@@ -6,10 +6,9 @@
  * The run endpoint also reruns cancelled jobs, needed for the aggregator; rerun results only feed classification.
  * Budget exhaustion stops the batch without claiming that run.
  * Continuing after refusal matches main: it left the next run's claim unspent and POSTed it on the next sighting.
- * MQ-RERUN-2: exclude only fully validated, identical-timestamp failure copies, computed
- * from immutable input. Keep the lowest Actions job id; duplicate ids anywhere in the input make a bucket ambiguous.
- * Identical start AND end in one run and name cannot be two sequential executions.
- * Later executions (including aggregator failures) remain failure evidence at the existing cap.
+ * MQ-RERUN-2: preserve every distinct failure identity. Equal names and timestamps can
+ * belong to parallel jobs, so they cannot prove that a failure was copied across reruns.
+ * Ambiguous histories require operator inspection at the existing failure cap.
  */
 const claims = new WeakMap();
 const stamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
@@ -23,35 +22,6 @@ export function mqActionsJob(check, repo) {
       || `${match[1]}/${match[2]}` !== repo || !Number.isSafeInteger(Number(match[4]))) return null;
     return { run: match[3], id: Number(match[4]) };
   } catch { return null; }
-}
-
-function withoutCopiedFailures(checks, repo, commit) {
-  const buckets = new Map(), jobCounts = new Map();
-  for (const check of checks) {
-    const job = mqActionsJob(check, repo);
-    // Count all bindable records before copy validation: a later success or malformed
-    // record can contradict a failure's identity and must remain visible to mqChain.
-    if (job) jobCounts.set(job.id, (jobCounts.get(job.id) ?? 0) + 1);
-    const start = stamp(check.started_at), end = stamp(check.completed_at);
-    if (!job || check.head_sha !== commit || typeof check.name !== 'string' || !check.name.trim()
-      || check.app?.slug !== 'github-actions' || check.app?.id !== 15368
-      || !completed(check) || check.conclusion !== 'failure'
-      || !Number.isFinite(start) || start > end) continue;
-    const key = JSON.stringify([job.run, check.name, start, end]);
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push({ check, id: job.id });
-  }
-  const copies = new Set(), ignored = [];
-  for (const bucket of buckets.values()) {
-    if (bucket.length < 2 || bucket.some(member => jobCounts.get(member.id) > 1)) continue;
-    bucket.sort((a, b) => a.id - b.id);
-    for (const { check, id } of bucket.slice(1)) {
-      copies.add(check);
-      ignored.push({ id, name: check.name, why: 'copied-job' });
-    }
-  }
-  ignored.sort((a, b) => a.id - b.id);
-  return { checks: checks.filter(check => !copies.has(check)), ignored };
 }
 
 /**
@@ -88,7 +58,7 @@ function mqChain(checks, repo, commit, original, removedAt) {
 
 /** Only complete, commit-bound history can establish a flake or authorize a rerun. */
 export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, maxFailures = 1 }) {
-  const { checks, ignored } = withoutCopiedFailures(rawChecks, repo, commit);
+  const checks = rawChecks, ignored = [];
   const failed = checks.filter(check => check.conclusion === 'failure');
   // Beyond the single-rerun default, refused evidence must hold: a reason keeps the main-red fallback from retrying.
   const refusal = maxFailures === 1 ? undefined : 'rerun chain evidence invalid or ambiguous; operator must inspect failed jobs and enqueue manually';

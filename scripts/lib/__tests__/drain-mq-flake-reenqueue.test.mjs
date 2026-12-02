@@ -186,6 +186,24 @@ describe('rerun-confirmed MQ flakes through mqSameHeadGuard', () => {
     expectPosts(f, []);
   });
 
+  it.each([1, 3])('holds identical-timestamp parallel failures after only one succeeds, threshold %s', maxFailures => {
+    vi.mocked(readSettings).mockReturnValue({ drain: { mqEjectAfterFailures: maxFailures } });
+    try {
+      const app = { slug: 'github-actions', id: 15368 };
+      const a = job(21, 'test-shard (5)', 'failure', { app });
+      const parallel = job(22, a.name, 'failure', { app });
+      const carried = job(42, a.name, 'failure', { app });
+      const f = fixture({ checks: [a, parallel, { ...rerun(a, 41), app }, carried] });
+      const decision = f.guard();
+      expect(decision.hold).toBe(true);
+      expect(decision.reason ?? decision.line).toMatch(/operator must inspect/);
+      expect(decision.line).not.toContain('rerun-confirmed flake');
+      expectPosts(f, []);
+    } finally {
+      vi.mocked(readSettings).mockReturnValue({ drain: {} });
+    }
+  });
+
   it('never re-enqueues a real failure whose job failed twice, including repeated later sightings', () => {
     const a = job(21), f = fixture({ checks: [a, rerun(a, 41, 'failure')] });
     expect(f.guard().hold).toBe(true);

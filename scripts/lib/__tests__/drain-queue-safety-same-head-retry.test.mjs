@@ -103,7 +103,8 @@ describe('S1 copy histories through mqSameHeadGuard', () => {
       ...(cancelledRegroup ? [c(32, 'cancelled-job', -120_000, -60_000, 'cancelled')]
         : [c(32, 'daemon-soak', -120_000, -60_000)]),
       ...(secondAggregator ? [c(42, 'daemon-soak', 60_000, 120_000)] : [])];
-    f.logs = { 31: 'AssertionError: fixture failure\n', 32: 'AssertionError: fixture failure\n' };
+    f.logs = { 31: 'AssertionError: fixture failure\n', 41: 'AssertionError: parallel fixture failure\n',
+      32: 'AssertionError: fixture failure\n' };
     f.list = { ok: false, error: 'fixture has no quarantine' };
     const base = f.exec;
     f.exec = vi.fn((command, args, options) => {
@@ -118,28 +119,28 @@ describe('S1 copy histories through mqSameHeadGuard', () => {
   });
   const posts = f => f.exec.mock.calls.filter(([, args]) => args.includes('POST')).map(([, args]) => args);
 
-  it('#7754 shape still holds for the genuine second aggregator failure after ignoring the shard copy', () => historyFixture(f => {
+  it('#7754 shape holds for ambiguous shard failures and the second aggregator failure', () => historyFixture(f => {
     const result = f.guard();
     expect(result.hold).toBe(true);
     expect(result.reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
     expect(posts(f)).toEqual([]);
   }, { secondAggregator: true }));
 
-  it('cancelled-regroup with copies still holds because cleaned candidates are fewer than raw failed records', () => historyFixture(f => {
+  it('cancelled-regroup with ambiguous equal-timestamp failures holds', () => historyFixture(f => {
     const result = f.guard();
     expect(result.hold).toBe(true);
-    expect(result.reason).toContain('job attempt evidence unreadable or incomplete; operator must inspect failed jobs and enqueue manually');
+    expect(result.reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
     expect(posts(f)).toEqual([]);
   }, { cancelledRegroup: true }));
 
-  it('copy-only history is a candidate and sends one rerun-failed-jobs POST for the run', () => historyFixture(f => {
+  it('suspected copy-only history holds without a rerun POST on repeated sightings', () => historyFixture(f => {
     const result = f.guard();
     expect(result.hold).toBe(true);
-    expect(result.reason).toContain('rerun requested; wait for successful rerun evidence before enqueueing');
-    expect(posts(f)).toEqual([['api', '-X', 'POST', `repos/${repo}/actions/runs/800/rerun-failed-jobs`]]);
+    expect(result.reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
+    expect(posts(f)).toEqual([]);
     expect(f.guard().hold).toBe(true);
-    expect(posts(f)).toHaveLength(1);
-    expect(f.exec.mock.calls.some(([, args]) => args.includes(`repos/${repo}/actions/jobs/41/logs`))).toBe(false);
+    expect(posts(f)).toHaveLength(0);
+    expect(f.exec.mock.calls.some(([, args]) => args.includes(`repos/${repo}/actions/jobs/41/logs`))).toBe(true);
   }));
 });
 
