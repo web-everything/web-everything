@@ -424,6 +424,7 @@ export function createJudgeSweepFactsReader({ gh = operatorGh, now = () => Date.
           if (!result.latestVerdict && current?.coverage?.headSha === headSha) {
             if (typeof current.verdict === 'string' && current.verdict && Number.isFinite(Date.parse(current.at))) {
               result.latestVerdict = { accepted: verdictClears(current.verdict), findings: null, lensVerdicts: null,
+                ledgerVerdict: current.verdict,
                 at: new Date(current.at).toISOString(), headSha, evidence: 'ledger' };
             } else evidenceErrors.push('verdict ledger row malformed');
           }
