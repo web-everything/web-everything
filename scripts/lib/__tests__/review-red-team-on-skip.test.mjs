@@ -1,3 +1,4 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { runGhSync } from '../gh-throttle.mjs';
 import * as trustedRecovery from '../review-red-team-on-skip.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
@@ -106,6 +107,148 @@ function fixture(over = {}) {
     now: 2_000_000, setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(), ...over };
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
+
+describe('stale pre-accept status (planner)', () => {
+  const statusAt = Date.parse('2026-11-28T01:56:00Z');
+  const acceptedAt = Date.parse('2026-12-01T00:24:27Z');
+  const now = Date.parse('2026-12-02T00:00:00Z');
+  const policy = usePolicyFixture(new Date(now));
+  function check(fn) {
+    const root = mkdtempSync(join(policy.root, 'stale-not-owed-planner-'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+    try {
+      const loopPayload = { ...payload(), verdict: { verdict: 'changes' } };
+      const status = { repo, pr, head, status: 'finished', result: 'not-owed' };
+      const w = { repo, pr, head, statusAt, rawWriter: { parsed: status, sha256: 'writer' },
+        newest: loopPayload, evidenceSha256: 'evidence', seats: [], markers: { retry: false, redispatch: null } };
+      const evidence = { loopPayload, status, recorded: false, seatRecorded: false, completedRecorded: false, inFlight: false, queued: false };
+      const raw = { number: pr, headRefOid: head, reviews: [], labels: ['review:accepted', 'red-team:pending', 'ready-to-merge'],
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: OPERATOR_LOGINS[0] }, createdAt: new Date(acceptedAt).toISOString() }] };
+      const options = fixture({ env: { HOME: root, WE_SHARED_RUNS_DIR: join(root, 'runs') }, now, rawPrs: [raw],
+        readEvidence: () => evidence, readStatus: () => status, readWitness: () => w, readSeal: () => null,
+        readReviewRuns: () => [], headNeverReviewed: () => false });
+      fn({ root, raw, w, evidence, status, options, row: () => planRedTeamOnSkip(options)[0] });
+    } finally { cwd.mockRestore(); rmSync(root, { recursive: true, force: true }); }
+  }
+  const dispatched = { prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' };
+  it('stale pre-accept not-owed status: stored changes, proven accept, older status dispatches fresh with no settle and no clear', () => check(f => {
+    expect(f.row()).toEqual(dispatched);
+    expect(f.status.result).toBe('not-owed');
+    expect(trustedRecovery.trustedAcceptProof({ ...f.raw, head, loopPayload: f.evidence.loopPayload })).toEqual({ acceptedAt });
+  }));
+  const invalid = [
+    ['failed witness', w => { w.ok = false; }], ['missing markers', w => { delete w.markers; }],
+    ['missing redispatch property', w => { delete w.markers.redispatch; }],
+    ['retry true', w => { w.markers.retry = true; }], ['retry non-boolean', w => { w.markers.retry = 0; }],
+    ['seats not array', w => { w.seats = null; }], ['missing parsed property', w => { delete w.rawWriter.parsed; }],
+    ['parsed null', w => { w.rawWriter.parsed = null; }], ['parsed array', w => { w.rawWriter.parsed = []; }],
+    ['statusAt string', w => { w.statusAt = String(statusAt); }], ['statusAt missing', w => { delete w.statusAt; }],
+    ['statusAt NaN', w => { w.statusAt = NaN; }], ['equal time', w => { w.statusAt = acceptedAt; }],
+    ['later time', w => { w.statusAt = acceptedAt + 1; }],
+    ...['ran', 'failed', 'skipped', 'resumed'].map(result => [result, w => { w.rawWriter.parsed.result = result; }]),
+    ['posted comment', w => { w.rawWriter.parsed.result = { status: 'not-owed', comment: { status: 'posted' } }; }],
+    ...['deferredByGuard', 'deferredByCap'].map(key => [key, w => { w.rawWriter.parsed.result = { status: 'not-owed', [key]: true }; }]),
+    ...['queued', 'running'].map(status => [status, w => { w.rawWriter.parsed.status = status; }]),
+    ['recorded seat', w => { w.seats.push({ status: 'unparseable' }); }],
+    ['completed seat', w => { w.seats.push({ status: 'ok' }); }],
+    ['redispatch marker', w => { w.markers.redispatch = {}; }],
+    ['retryCount 1', w => { w.rawWriter.parsed.retryCount = 1; }],
+    ['staleAbandoned', w => { w.rawWriter.parsed.staleAbandoned = {}; }],
+    ['other witness head', w => { w.head = 'b'.repeat(40); }],
+    ['other writer head', w => { w.rawWriter.parsed.head = 'b'.repeat(40); }],
+  ];
+  it.each(invalid)('exception rejects %s', (_, change) => check(f => {
+    change(f.w);
+    expect(trustedRecovery.staleNotOwedWitness(f.w, { head, acceptedAt, now })).toBe(false);
+    expect(f.row()).toEqual(planRedTeamOnSkip({ ...f.options, now: acceptedAt - 1 })[0]);
+  }));
+  it.each([
+    ['acceptedAt missing', { now }], ['acceptedAt NaN', { acceptedAt: NaN, now }],
+    ['now missing', { acceptedAt }], ['now NaN', { acceptedAt, now: NaN }],
+    ['clock behind accept', { acceptedAt, now: acceptedAt - 1 }],
+  ])('exception rejects %s', (_, times) => check(f => {
+    expect(trustedRecovery.staleNotOwedWitness(f.w, { head, ...times })).toBe(false);
+  }));
+  it('exception fails closed on throwing inputs', () => {
+    expect(trustedRecovery.staleNotOwedWitness(new Proxy({}, { get() { throw Error('unreadable'); } }), { head, acceptedAt, now })).toBe(false);
+    expect(trustedRecovery.staleNotOwedWitness({}, null)).toBe(false);
+    expect(trustedRecovery.staleNotOwedWitness({}, new Proxy({}, { get() { throw Error('unreadable times'); } }))).toBe(false);
+  });
+  it.each(['recorded', 'seatRecorded', 'completedRecorded', 'inFlight', 'queued'])('evidence %s retains the base row', flag => check(f => {
+    f.evidence[flag] = true;
+    expect(f.row()).toEqual(planRedTeamOnSkip({ ...f.options, readWitness: undefined })[0]);
+  }));
+  it.each(['unproven acceptance', 'accept verdict', 'carried review', 'basis other head', 'equal time', 'later time', 'no witness', 'different evidence status', 'different witness writer', 'wrong witness key'])('%s retains the base row', kind => check(f => {
+    if (kind === 'unproven acceptance') f.raw.comments[0].author.login = 'outsider';
+    if (kind === 'accept verdict') f.evidence.loopPayload.verdict.verdict = 'accept';
+    if (kind === 'carried review') f.evidence.loopPayload.carriedFrom = head;
+    if (kind === 'basis other head') f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40);
+    if (kind === 'equal time') f.w.statusAt = acceptedAt;
+    if (kind === 'later time') f.w.statusAt = acceptedAt + 1;
+    if (kind === 'no witness') delete f.options.readWitness;
+    if (kind === 'different evidence status') f.evidence.status = { ...f.status, result: 'failed' };
+    if (kind === 'different witness writer') f.w.rawWriter.parsed = { ...f.status, result: 'failed' };
+    if (kind === 'wrong witness key') f.w.pr++;
+    expect(f.row()).toEqual(planRedTeamOnSkip({ ...f.options, readWitness: undefined })[0]);
+  }));
+  it('refreshes a mismatching witness once and dispatches only when it matches', () => check(f => {
+    const read = vi.fn().mockReturnValueOnce({ ...f.w, rawWriter: { parsed: { ...f.status, result: 'failed' } } }).mockReturnValue(f.w);
+    f.options.readWitness = read;
+    expect(f.row()).toEqual(dispatched); expect(read).toHaveBeenCalledTimes(2);
+  }));
+  it('reuses the matching witness without another read', () => check(f => {
+    f.options.readWitness = vi.fn(() => f.w);
+    expect(f.row()).toEqual(dispatched); expect(f.options.readWitness).toHaveBeenCalledTimes(1);
+  }));
+  it('cooldown expiry and daemon restart each allow another dispatch while the file still qualifies; no daily cap', () => check(f => {
+    f.options.lastDispatch.set(`${repo}#${pr}@${head}`, now);
+    expect(f.row()).toMatchObject({ action: 'skip', why: 'retry cooldown active' });
+    f.options.now += 30 * 60_000;
+    expect(f.row()).toEqual(dispatched);
+    f.options.now = now; f.options.lastDispatch = new Map();
+    expect(f.row()).toEqual(dispatched);
+  }));
+  it('backward clock rewrite can qualify once more but a clock behind acceptance never qualifies', () => check(f => {
+    f.w.statusAt = now; expect(f.row().action).toBe('skip');
+    f.w.statusAt = acceptedAt - 1; expect(f.row()).toEqual(dispatched);
+    f.options.now = acceptedAt - 1; expect(f.row().action).toBe('skip');
+  }));
+  it('dispatch replacement terminates the exception and a post-accept not-owed blocks another dispatch', () => check(f => {
+    expect(f.row()).toEqual(dispatched);
+    f.status.status = 'queued'; f.evidence.queued = true; delete f.options.readWitness;
+    expect(f.row()).toMatchObject({ action: 'skip', why: 'red-team pass in flight' });
+    f.status.status = 'finished'; f.evidence.queued = false; f.options.readWitness = () => f.w; f.w.statusAt = now;
+    expect(f.row()).toMatchObject({ action: 'skip', reasonCode: 'red-team-state-present' });
+    f.evidence.loopPayload.verdict.verdict = 'accept';
+    expect(f.row()).toMatchObject({ action: 'clear' });
+  }));
+  it('own blocked dispatch-queue entry with attempts does not count as queued evidence', () => check(f => {
+    const queue = createRedTeamDispatchQueue({ file: join(f.root, 'queue.json'), now: () => now, reprobeDir: null,
+      readLivePr: () => f.raw, readStatus: () => f.status, readCarry: () => null, env: f.options.env });
+    queue.sync(repo, [{ pr, head }]); queue.admit(repo, 1);
+    queue.settle(repo, { rows: [{ prNumber: pr, action: 'skip', why: 'stored review does not owe a red team' }] });
+    expect(queue.entries()[0]).toMatchObject({ blocked: 'planner-skip', attempts: 1 });
+    const e = readDrainRedTeamEvidence({ repo, pr, head, env: f.options.env, runsDir: join(f.root, 'runs'), now,
+      list: () => [], readScorecards: () => [], isAlive: () => false, host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' });
+    expect(e.queued).not.toBe(true); expect(f.evidence.queued).toBe(false); expect(f.row()).toEqual(dispatched);
+  }));
+  describe('stale pre-accept recovery and admission', () => {
+    it('normalizes executionPrior only, preserving the rawWriter CAS token', () => check(f => {
+      const p = planRedTeamRecovery(f.w, { trustedAcceptHead: head, acceptedAt, now, env: {}, setting: f.options.setting });
+      expect(p).toMatchObject({ mode: 'fresh', executionPrior: null }); expect(p.rawWriter).toBe(f.w.rawWriter);
+      expect(planRedTeamRecovery(f.w, { trustedAcceptHead: head, now, env: {}, setting: f.options.setting }).mode).toBe('skip');
+      expect(() => trustedRecovery.assertTrustedAcceptAdmission(f.w, f.w, { acceptedAt, now })).not.toThrow();
+      expect(() => trustedRecovery.assertTrustedAcceptAdmission(f.w, f.w)).toThrow();
+    }));
+    it.each(['writer bytes', 'evidence hash', 'mtime only'])('admission refuses changed %s', kind => check(f => {
+      const fresh = structuredClone(f.w);
+      if (kind === 'writer bytes') fresh.rawWriter.sha256 = 'changed';
+      if (kind === 'evidence hash') fresh.evidenceSha256 = 'changed';
+      if (kind === 'mtime only') fresh.statusAt++;
+      expect(() => trustedRecovery.assertTrustedAcceptAdmission(fresh, f.w, { acceptedAt, now })).toThrow();
+    }));
+  });
+});
 
 describe('red-team owed after a trusted accept', () => {
   const trusted = (body, at) => ({ body, author: { login: OPERATOR_LOGINS[0] }, createdAt: `2026-11-30T00:00:0${at}Z` });

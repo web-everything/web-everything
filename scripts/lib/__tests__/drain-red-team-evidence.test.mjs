@@ -2,7 +2,8 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { assertTrustedAcceptAdmission, planRedTeamRecovery, staleNotOwedWitness } from '../review-red-team-on-skip.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newRunRecord, readRun, writeRun } from '../../operations/run-store.mjs';
@@ -90,6 +91,72 @@ describe('status persistence and check publication share one claim', () => {
       vi.spyOn(claimGate, 'readRedTeamProbes').mockReturnValue({ value: { skipCardOnly: false } });
     });
     afterEach(() => { claimHost.active = false; vi.restoreAllMocks(); vi.useRealTimers(); });
+    describe('rollback preserves the time witness', () => {
+      const acceptedAt = Date.parse('2026-11-30T00:00:00Z'), statusAt = acceptedAt - 86_400_000;
+      const policy = usePolicyFixture(new Date('2026-11-30T12:00:00Z'));
+      function stale() {
+        const root = mkdtempSync(join(policy.root, 'stale-rollback-')), runsDir = join(root, 'runs');
+        const f = { repo: 'web-everything/web-everything', pr: 5439, head: 'b'.repeat(40), runsDir,
+          readScorecards: () => [], env: { HOME: root, WE_SHARED_RUNS_DIR: runsDir } };
+        vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+        const loopPayload = { ...payload(f.head), verdict: { verdict: 'changes' } };
+        const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+        mkdirSync(redTeamStatusDir(f.env), { recursive: true });
+        writeFileSync(path, JSON.stringify({ repo: f.repo, pr: f.pr, head: f.head, loopPayload, status: 'finished', result: 'not-owed' }));
+        utimesSync(path, statusAt / 1000, statusAt / 1000);
+        const read = () => escalatedEvidence.readRecoveryWitness({ ...f, list: () => [], now: Date.now(), readScorecards: () => [] });
+        const w = read(); w.newest = loopPayload;
+        const times = { acceptedAt, now: Date.now() };
+        const admit = (checkAdmission = true) => {
+          const captured = read();
+          return recordRedTeamStatus({ ...f, loopPayload: { ...loopPayload, trustedAcceptHead: f.head }, status: 'queued', admissionId: 'ours' },
+            { env: f.env, expectedSha256: captured.rawWriter.sha256,
+              ...(checkAdmission ? { admissionGuard: () => assertTrustedAcceptAdmission(read(), captured, times) } : {}) });
+        };
+        return { f, path, read, w, times, admit };
+      }
+      it.each(['guard deferral', 'cap deferral', 'disabled execution', 'queued-readback failure'])('%s restores mtime and permits a successful redispatch', () => {
+        const { f, path, read, w, times, admit } = stale();
+        admit(false); expect(read().rawWriter.parsed.status).toBe('queued');
+        escalatedEvidence.restoreRecoveryWriter(f, w, 'ours');
+        expect(statSync(path).mtimeMs).toBe(w.statusAt);
+        expect(staleNotOwedWitness(read(), { head: f.head, ...times })).toBe(true);
+        const restored = read();
+        const planned = planRedTeamRecovery({ ...restored, newest: w.newest }, { trustedAcceptHead: f.head, ...times, env: {}, setting: {} });
+        expect(planned).toMatchObject({ mode: 'fresh', executionPrior: null }); expect(planned.rawWriter).toBe(restored.rawWriter);
+        admit(); expect(read().rawWriter.parsed.status).toBe('queued');
+      });
+      it('invalid admission writes nothing and preserves mtime', () => {
+        const { f, path, read, w, times } = stale();
+        const bytes = readFileSync(path, 'utf8');
+        const changed = read(); changed.evidenceSha256 = 'changed';
+        expect(() => assertTrustedAcceptAdmission(changed, w, times)).toThrow();
+        expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(w.head), status: 'queued' },
+          { env: f.env, admissionGuard: () => assertTrustedAcceptAdmission(changed, w, times) })).toThrow();
+        expect(readFileSync(path, 'utf8')).toBe(bytes); expect(statSync(path).mtimeMs).toBe(w.statusAt);
+      });
+      it('mtime-only rewrite between capture and locked admission refuses without writing queued', () => {
+        const { f, path, w, times } = stale();
+        utimesSync(path, (w.statusAt + 1000) / 1000, (w.statusAt + 1000) / 1000);
+        expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued' }, { env: f.env,
+          expectedSha256: w.rawWriter.sha256, admissionGuard: () => assertTrustedAcceptAdmission(escalatedEvidence.readRecoveryWitness({ ...f, list: () => [] }), w, times) }))
+          .toThrow('trusted-accept');
+        expect(readFileSync(path, 'utf8')).toBe(w.rawWriter.bytes.toString('utf8'));
+      });
+      it.each([{ admissionId: 'another', status: 'queued' }, { admissionId: 'ours', status: 'running' }])('another writer wins unchanged: %j', changed => {
+        const { f, path, w } = stale();
+        writeFileSync(path, JSON.stringify({ ...w.rawWriter.parsed, ...changed }));
+        const bytes = readFileSync(path, 'utf8'), at = statSync(path).mtimeMs;
+        escalatedEvidence.restoreRecoveryWriter(f, w, 'ours');
+        expect(readFileSync(path, 'utf8')).toBe(bytes); expect(statSync(path).mtimeMs).toBe(at);
+      });
+      it('non-finite capture time keeps the later mtime and blocks the exception', () => {
+        const { f, path, w, times, admit, read } = stale(); admit(false);
+        escalatedEvidence.restoreRecoveryWriter(f, { ...w, statusAt: NaN }, 'ours');
+        expect(statSync(path).mtimeMs).toBeGreaterThanOrEqual(acceptedAt);
+        expect(staleNotOwedWitness(read(), { head: f.head, ...times })).toBe(false);
+      });
+    });
   it('admissionGuard runs inside the status claim before any write', () => {
     const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
     const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
