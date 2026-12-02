@@ -2152,6 +2152,21 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
       allowed(command.replace(/put/i, 'GET'));
       allowed(command.replace(/put/i, '=PUT'));
     });
+  it.each(['-X "$M"', '-iX "$M"', '-X$M', '-iX=$M', '--method "$M"', '--method=$M', '-X "$(printf PUT)"', '-X `printf PUT`'])(
+    'blocks the sibling REST merge when the method value is an expansion: %s', method => {
+      const command = `gh api repos/a/b/pulls/1/merge ${method}`;
+      blockedMerge(command);
+      blockedMerge(`gh api ${method} repos/a/b/pulls/1/merge`);
+      allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
+    });
+  it.each(['"repos/a/b/pulls/$N/merge"', '"repos/a/b/pulls/${N}/merge"','"repos/$R/pulls/$N/merge"', '"repos/a/b/pulls/$(cat n)/merge"'])(
+    'blocks the sibling REST merge when the PR number is an expansion: %s', endpoint => {
+      blockedMerge(`gh api ${endpoint} -X PUT`);
+      blockedMerge(`gh api ${endpoint} -iX PUT`);
+      allowed(`WE_MERGE_BREAK_GLASS=1 gh api ${endpoint} -X PUT`);
+      expect(decide(`gh api ${endpoint}`) || '').not.toMatch(/REST equivalent/);
+      expect(decide(`gh api ${endpoint} -X GET`) || '').not.toMatch(/REST equivalent/);
+    });
   it('does NOT block a read-only `gh api …/pulls/<n>/merge` (no mutating method — checks merged status)', () => {
     allowed('gh api repos/acme/web-everything/pulls/1234/merge');
     allowed('gh api repos/acme/web-everything/pulls/1234/merge -X GET');

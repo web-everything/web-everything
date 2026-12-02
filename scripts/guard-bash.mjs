@@ -4959,13 +4959,18 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
     // PUT`/`--method PUT` (also the glued `-XPUT` form) — GitHub's merge endpoint requires PUT; a bare GET on
     // the same path only checks merged status and is left alone. `shellTokens` is quote-aware (same helper the
     // `gh pr edit --body` arm above uses), so a PUT value hiding in a quoted string is still seen.
-    if (atCommand(/^gh\s+api\b/) && /(?:^|[\s'"/])repos\/[^\s'"]+\/pulls\/\d+\/merge\b/.test(s)) {
+    // The PR number may be an expansion (`pulls/$N/merge`), and so may the method value: an
+    // unreadable method can be PUT, so it fails closed like the raw-creation arm's dynamic method.
+    const flatSubst = s.replace(/\$\([^()]*\)|`[^`]*`/g, '$S'); // `pulls/$(cat n)/merge` has spaces
+    if (atCommand(/^gh\s+api\b/) && /(?:^|[\s'"/])repos\/[^\s'"]+\/pulls\/[^\s'"/]+\/merge\b/.test(flatSubst)) {
       const toks = shellTokens(s);
-      const isPut = (t) => /^put$/i.test(t);
+      const isPut = (t) => /^put$/i.test(t) || /[$`]/.test(t);
       const hasPutMethod = toks.some((t, i) => {
-        if (/^-[is]*x$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
-        if (/^-[is]*x=?put$/i.test(t.text)) return true;
-        if (/^--method$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
+        const next = (toks[i + 1] || {}).text || '';
+        // pflag short clusters: -X PUT, -iX PUT, -XPUT, -iX=PUT (one '=' separator only).
+        const short = t.text.match(/^-[is]*x(?:=?(.+))?$/i);
+        if (short) return isPut(short[1] ?? next);
+        if (/^--method$/i.test(t.text)) return isPut(next);
         const eq = t.text.match(/^--method=(.+)$/i);
         return eq ? isPut(eq[1]) : false;
       });
