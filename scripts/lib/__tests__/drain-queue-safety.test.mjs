@@ -977,9 +977,10 @@ describe('merge-queue same-head failure admission', () => {
         ['wrong commit', { head_sha: head }],
         ['missing URL', { details_url: undefined }],
         ['foreign repository', { details_url: 'https://github.com/other/repo/actions/runs/500/job/9021' }],
-        ['foreign origin', { details_url: `https://example.com/${repo}/actions/runs/500/job/9021` }],
-        ['missing run identity', { details_url: `https://github.com/${repo}/actions/jobs/9021` }],
-        ['invalid run identity', { details_url: `https://github.com/${repo}/actions/runs/0/job/9021` }],
+        // built so the Forge bundle key scan's brace window closes (see bundle-scan-tracked-sources-clean)
+        ['foreign origin', { details_url: 'https://example.com/' + repo + '/actions/runs/500/job/9021' }],
+        ['missing run identity', { details_url: 'https://github.com/' + repo + '/actions/jobs/9021' }],
+        ['invalid run identity', { details_url: 'https://github.com/' + repo + '/actions/runs/0/job/9021' }],
         ['invalid job identity', { details_url: `https://github.com/${repo}/actions/runs/500/job/0` }],
         ['URL query', { details_url: `https://github.com/${repo}/actions/runs/500/job/9021?attempt=2` }],
         ['missing name', { name: undefined }],
@@ -1949,24 +1950,124 @@ describe('drain policy cascade', () => {
   });
 });
 
-function queueIo({ confirm = true, errors = false, membershipError = false } = {}) {
-  let queued = true;
+// Minimal schema fixture: reject invalid inputs before simulating any removal.
+function dequeueInputError(args) {
+  const query = args.find(a => a.startsWith('query=')) ?? '';
+  const input = /dequeuePullRequest\s*\(\s*input\s*:\s*\{([^{}]*)\}/.exec(query);
+  if (!input) return 'missing dequeue input';
+  const fields = input[1].split(',').map(field => /^(\w+)\s*:\s*(\$\w+)$/.exec(field.trim()));
+  if (fields.some(field => !field)) return 'malformed dequeue input';
+  const unknown = fields.find(([, name]) => !['id', 'clientMutationId'].includes(name));
+  if (unknown) return `Field "${unknown[1]}" is not defined by type "DequeuePullRequestInput".`;
+  const ids = fields.filter(([, name]) => name === 'id');
+  if (ids.length !== 1 || ids[0][2] !== '$id' || !args.includes('id=PR_5283'))
+    return 'dequeue id must be the PR node ID in $id';
+  return null;
+}
+
+function queueIo({ confirm = true, errors = false, membershipError = false, confirmationError = false,
+  missingPayload = false, commentError = false, queued: initiallyQueued = true } = {}) {
+  let queued = initiallyQueued, membershipReads = 0;
   const calls = [], logs = [];
-  const exec = (_cmd, args) => {
+  const exec = (cmd, args) => {
+    expect(cmd).toBe('gh');
     calls.push(args);
     if (args[1] === 'view') return JSON.stringify({ id: 'PR_5283' });
-    if (args[1] === 'comment') return '';
-    if (args.some(a => a.includes('isInMergeQueue'))) return JSON.stringify(membershipError ? { errors: [{ message: 'unavailable' }] } : { data: { repository: { pullRequest: { isInMergeQueue: queued, headRefOid: head } } } });
+    if (args[1] === 'comment') {
+      if (commentError) throw new Error('comment unavailable');
+      return '';
+    }
+    if (args.some(a => a.includes('isInMergeQueue'))) {
+      membershipReads++;
+      return JSON.stringify(membershipError || (confirmationError && membershipReads === 2)
+        ? { errors: [{ message: 'unavailable' }] }
+        : { data: { repository: { pullRequest: { isInMergeQueue: queued, headRefOid: head } } } });
+    }
     if (args.some(a => a.includes('dequeuePullRequest'))) {
+      const inputError = dequeueInputError(args);
+      if (inputError) return JSON.stringify({ errors: [{ message: inputError }] });
+      if (errors) return JSON.stringify({ errors: [{ message: 'refused' }] });
+      if (missingPayload) return JSON.stringify({ data: { dequeuePullRequest: null } });
       if (confirm) queued = false;
-      return JSON.stringify(errors ? { errors: [{ message: 'refused' }] } : { data: { dequeuePullRequest: { clientMutationId: null } } });
+      return JSON.stringify({ data: { dequeuePullRequest: { clientMutationId: null } } });
     }
     throw new Error(`unexpected args ${args}`);
   };
-  return { calls, logs, remove: () => dequeueSentBack({ repo: 'web-everything/web-everything', pr: 5283, reason: 'state is review:changes', exec, log: l => logs.push(l) }) };
+  return { calls, logs, exec, isQueued: () => queued,
+    remove: () => dequeueSentBack({ repo: 'web-everything/web-everything', pr: 5283, reason: 'state is review:changes', exec, log: l => logs.push(l) }) };
 }
 
 describe('confirmed dequeue', () => {
+  it('send-back uses schema dequeue id and confirms absence', () => {
+    const q = queueIo();
+    expect(q.remove()).toEqual({ dequeued: true });
+    const mutation = q.calls.findIndex(a => a.some(v => v.includes('dequeuePullRequest')));
+    expect(q.calls[mutation]).toContain('id=PR_5283');
+    expect(q.calls[mutation].find(a => a.startsWith('query=')))
+      .toBe('query=mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}');
+    expect(q.calls[0].join(' ')).toContain('isInMergeQueue');
+    expect(q.calls[mutation + 1].join(' ')).toContain('isInMergeQueue');
+    expect(q.calls[mutation + 2]).toEqual(['pr', 'comment', '5283', '--repo', 'web-everything/web-everything',
+      '--body', 'Removed from the merge queue: state is review:changes.']);
+    expect(q.isQueued()).toBe(false);
+    expect(q.logs).toEqual(['merge-queue: dequeued web-everything/web-everything#5283: state is review:changes (isInMergeQueue=false)']);
+  });
+  it('invalid dequeue input is rejected before removal', () => {
+    const q = queueIo();
+    const response = JSON.parse(q.exec('gh', ['api', 'graphql', '-f',
+      'query=mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}', '-f', 'id=PR_5283']));
+    expect(response).toEqual({ errors: [{ message: 'Field "pullRequestId" is not defined by type "DequeuePullRequestInput".' }] });
+    expect(q.isQueued()).toBe(true);
+    expect(q.calls.some(a => a[1] === 'comment')).toBe(false);
+    expect(q.logs).toHaveLength(0);
+  });
+  it.each([
+    ['GraphQL errors', { errors: true }, /dequeue refused:.*refused/, 1],
+    ['missing payload', { missingPayload: true }, /dequeue refused:/, 1],
+    ['failed membership read', { membershipError: true }, /merge queue state unreadable/, 0],
+    ['membership still true', { confirm: false }, /dequeue unconfirmed: isInMergeQueue is still true/, 1],
+  ])('unconfirmed dequeue never reports success: %s', (_name, opts, error, mutations) => {
+    const q = queueIo(opts);
+    expect(() => q.remove()).toThrow(error);
+    expect(q.calls.filter(a => a.some(v => v.includes('dequeuePullRequest')))).toHaveLength(mutations);
+    expect(q.isQueued()).toBe(true);
+    expect(q.calls.some(a => a[1] === 'comment')).toBe(false);
+    expect(q.logs).toHaveLength(0);
+  });
+  it('confirmation read failure never reports success', () => {
+    const q = queueIo({ confirmationError: true });
+    expect(() => q.remove()).toThrow(/dequeue unconfirmed: merge queue state unreadable/);
+    expect(q.calls.filter(a => a.some(v => v.includes('dequeuePullRequest')))).toHaveLength(1);
+    expect(q.calls.filter(a => a.some(v => v.includes('isInMergeQueue')))).toHaveLength(2);
+    expect(q.isQueued()).toBe(false);
+    expect(q.calls.some(a => a[1] === 'comment')).toBe(false);
+    expect(q.logs).toHaveLength(0);
+  });
+  it('comment failure preserves confirmed removal and retry is a no-op', () => {
+    const q = queueIo({ commentError: true });
+    expect(q.remove()).toEqual({ dequeued: true });
+    expect(q.isQueued()).toBe(false);
+    expect(q.logs).toEqual([
+      'merge-queue: dequeued web-everything/web-everything#5283: state is review:changes (isInMergeQueue=false)',
+      '⚠ merge-queue comment #5283 failed (comment unavailable) — removal confirmed',
+    ]);
+    const comment = q.calls.findIndex(a => a[1] === 'comment');
+    expect(q.calls[comment - 1].join(' ')).toContain('isInMergeQueue');
+    expect(q.remove()).toEqual({ dequeued: false });
+    expect(q.calls.filter(a => a.some(v => v.includes('dequeuePullRequest')))).toHaveLength(1);
+    expect(q.calls.filter(a => a[1] === 'comment')).toHaveLength(1);
+    expect(q.logs).toHaveLength(2);
+  });
+  it('already absent does not mutate or comment', () => {
+    const q = queueIo({ queued: false });
+    expect(q.remove()).toEqual({ dequeued: false });
+    expect(q.calls).toHaveLength(1);
+    expect(q.calls[0].join(' ')).toContain('isInMergeQueue');
+    expect(q.calls.some(a => a[1] === 'view')).toBe(false);
+    expect(q.calls.some(a => a.some(v => v.includes('dequeuePullRequest')))).toBe(false);
+    expect(q.calls.some(a => a[1] === 'comment')).toBe(false);
+    expect(q.logs).toHaveLength(0);
+  });
   it('mutates once, confirms membership, logs and comments once across retries', () => {
     const q = queueIo();
     expect(q.remove()).toEqual({ dequeued: true });

@@ -547,7 +547,7 @@ export function makePrBaseChain({
       const s = slugOf();
       const [owner, name] = s ? s.split('/') : [];
       const out = owner && name
-        ? call(['api', 'graphql', '-f', `query=${FORCE_PUSHES_QUERY}`, '-f', `o=${owner}`, '-f', `r=${name}`, '-F', `n=${n}`])
+        ? call(['api', 'graphql', '-f', `query=${FORCE_PUSHES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`])
         : undefined;
       const nodes = out && typeof out === 'object' && !out.errors ? out.data?.repository?.pullRequest?.timelineItems?.nodes : undefined;
       let events = null;
@@ -568,7 +568,7 @@ export function makePrBaseChain({
 }
 
 const OID = /^[0-9a-f]{40}$/;
-const FORCE_PUSHES_QUERY = 'query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){'
+const FORCE_PUSHES_QUERY = 'query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){'
   + 'timelineItems(itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT],last:50){nodes{... on HeadRefForcePushedEvent{beforeCommit{oid} afterCommit{oid}}}}}}}';
 
 /**

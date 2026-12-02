@@ -8,7 +8,7 @@ pre-scaffolded), de-bury two genuine classification forks.
 ## Work investigated (real tree, not the body's framing)
 
 The body says "~7 of 75 blocks register a tag … convert the rest." Reading the FUI tree
-(`/Users/nicolasgilbert/workspace/frontierui/blocks/`, 48 block dirs) shows the blocks fall into **four
+(`~/workspace/frontierui/blocks/`, 48 block dirs) shows the blocks fall into **four
 structural families**, not one flat "unconverted" set:
 
 1. **Already custom elements (converted).** Persistent light-DOM **B**: `fui:blocks/wizard/WizardElement.ts:25`,

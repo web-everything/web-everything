@@ -52,7 +52,7 @@ import { execFileSync } from 'node:child_process';
 import { resolveChildTimeoutMs } from '../../scripts/lib/bounded-child.mjs';
 import { decideParkToHuman } from '../../scripts/lib/review-escalation.mjs';
 import { hostname } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
@@ -64,7 +64,8 @@ import { runAwaitVerifyPassDefault, formatAwaitVerifyLines } from '../../scripts
 // xn025gx (fixer proposal A1 + A2 part 1, rulings P1/P2) — the fast push-on-green loop and the active-only fix slot.
 import { withCiHealCycleLock, spawnCiHealLoop, createCiHealLoopController } from '../../scripts/conveyor/ci-heal-loop.mjs';
 import { runTickAwaitVerify, defaultSlotCountedFixClaims, superviseAwaitVerifyLoop, formatReleaseLines } from '../../scripts/conveyor/await-verify-loop.mjs';
-import { runFixerStuckReclaimPass, formatFixerStuckReclaimLines } from '../../scripts/conveyor/fixer-stuck-reclaim.mjs'; // card xccgzu5
+import { runFixerStuckReclaimPass, formatFixerStuckReclaimLines, readJsonl } from '../../scripts/conveyor/fixer-stuck-reclaim.mjs'; // card xccgzu5
+import { watchdogEventDir } from '../../scripts/conveyor/session-watchdog.mjs';
 import { runReconcileCiHealDispatch, dispatchCiHeal } from '../../scripts/operations/ci-heal-pr-dispatch.mjs';
 import { runReconcilePromoteDraftDispatch } from '../../scripts/operations/promote-draft-pr-dispatch.mjs'; // draft-first PRs, operator-approved 2026-09-27 — see runPromoteDraftDispatchAllRepos below
 import { resolveLiveQueueBaseline } from '../../scripts/readiness/heavy-admission.mjs'; // card xkyw1x4
@@ -1128,6 +1129,7 @@ export function createPassCallRecorder() {
 export async function runTickAllRepos({
   repos = FIX_DISPATCH_DAEMON_REPOS, fixTick, ciHealTick, hungCiTick, mainRedRebaseTick, missingRunTick, promoteDraftTick, rulingStandDownTick, notesTick, notesDryRun,
   authGateOverride,
+  log = console.error,
   // s2: false while the ci-heal child loop is alive; the inline step otherwise runs under the same single-run lock.
   ciHealInline = true, ciHealLock = false, withCiHealLock = withCiHealCycleLock,
   fixSettings = resolveFixSettings(),
@@ -1275,8 +1277,15 @@ export async function runTickAllRepos({
   const supersede = timed('supersede', () => (supersedeTick ? runSupersedeAllRepos({ repos, tick: supersedeTick })
     : (realTick ? runSupersedeAllRepos({ repos }) : { repos: [] })));
   // Unknown supersede evidence cannot authorize fresh fix or CI-heal dispatch.
-  const supersedeFailure = supersede.repos.find(r => r.error || r.blocked);
-  if (supersedeFailure) throw new Error(`supersede dispatch blocked for ${supersedeFailure.repo}; retry next tick: ${supersedeFailure.error ?? 'unreadable evidence'}`);
+  const blocked = new Set(supersede.repos.filter(r => r.error || r.blocked).map(r => r.repo));
+  if (blocked.size && repos.every(repo => blocked.has(repo))) {
+    // onTick cannot log a failed pass. Preserve every repo's reason before the first-failure exception.
+    for (const line of formatSupersedeLines(supersede)) log(`reconcile-fix-dispatch-daemon: ${line}`);
+    const supersedeFailure = supersede.repos.find(r => r.error || r.blocked);
+    throw new Error(`supersede dispatch blocked for ${supersedeFailure.repo}; retry next tick: ${supersedeFailure.error ?? 'unreadable evidence'}`);
+  }
+  // All subsequent repo-scoped phases, including stuck-fixer events, share this filtered set.
+  repos = repos.filter(repo => !blocked.has(repo));
   const rulingStandDown = await timedAsync('ruling-stand-down', async () => {
     const setting = resolveReviewSettings().rulingResolvesStandDown;
     const settingSource = resolveReviewSettingSource('rulingResolvesStandDown');
@@ -1536,6 +1545,10 @@ export async function runTickAllRepos({
     if (stuckFixerTick) return stuckFixerTick();
     if (!realTick) return { rows: [] };
     return runFixerStuckReclaimPass({
+      // Filter before planning: even acknowledgements and verification-wait cleanup are writes.
+      // Watchdog events normally use internal keys; accept slugs only within the same healthy set.
+      readEvents: () => readJsonl(join(watchdogEventDir(), 'fixer-escalations.jsonl'))
+        .filter(event => repos.includes(CONSTELLATION_REPOS[event?.repo]?.slug ?? event?.repo)),
       stopSession: options => {
         if (overBudget()) throw new Error('stuck-fixers pass budget exhausted; retry next tick');
         return stopSession(options);
@@ -1962,6 +1975,16 @@ export function buildCliDaemonEffects({ owner, intervalMs = DEFAULT_INTERVAL_MS,
       for (const t of statusTags) {
         if (t?.error) log.error(`reconcile-fix-dispatch-daemon: ${t.repo}#${t.pr} review-status tag failed (non-fatal): ${t.error}`);
         else if (t?.changed) log.error(`reconcile-fix-dispatch-daemon: ${t.repo}#${t.pr} tagged ${t.label} at dispatch`);
+      }
+      for (const entry of repos) {
+        try {
+          log.error(`fix-decision repo=${entry.repo} decision=${JSON.stringify(entry.result?.decision) ?? 'missing'}`);
+        } catch (error) {
+          try {
+            const message = String(error?.message ?? error).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').slice(0, 200);
+            log.error(`fix-decision log failed — ${message}`);
+          } catch { /* The diagnostic sink must never fail the tick. */ }
+        }
       }
     },
     onTickError: (error) => {

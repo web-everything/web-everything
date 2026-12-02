@@ -43,9 +43,174 @@ import {
 import { runBounded } from '../bounded-child.mjs';
 import { readDeclaredSettings } from '../settings-files.mjs';
 import { ghSlotWaitClass, ghSlotWaitMs } from '../gh-throttle.mjs';
+import { withGhObservation, runGhSync, runGhCliPassthrough, acquireGhSlotSync, releaseGhSlotSync } from '../gh-throttle.mjs';
+import { createSmokeTrace } from '../rebuild-smoke-trace.mjs';
 // Fixture credential values are assembled at runtime (pieces joined) so no long literal sits next to a credential-named key.
 const AMBIENT_STALE = ['daemon', 'ambient', 'stale'].join('-');
 const AMBIENT_STALE_TOKEN = `${AMBIENT_STALE}-token`;
+
+describe('smoke timing through real gh observation seams', () => {
+  let dir;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'smoke-gh-observe-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
+  const identity = { job: 'fixture-job', attempt: 'fixture-attempt', smoke: 'fixture-smoke', check: 'reconcile-dry-run', pass: 'fixture-pass', repo: 'we' };
+  function observation() {
+    let time = 0; const records = [];
+    const trace = createSmokeTrace({ identity, producer: 'fixture-producer', now: () => time,
+      sink: line => { records.push(JSON.parse(line)); return true; } });
+    const env = { HOME: dir, PATH: dir, WE_FINISHED_CI_CACHE: '0', WE_GH_THROTTLE_COST_HEADERS: '0' };
+    const throttle = { env, repo: dir, lockRoot: join(dir, 'locks'), now: () => time, sleep: ms => { time += ms; },
+      personalRoute: false, shimRouted: false, pointsAlgorithm: 'window', budgetPerMin: 1000, cap: 4, maxAttempts: 2,
+      retryBaseMs: 1, retryCapMs: 1 };
+    return { trace, records, env, throttle, advance: ms => { time += ms; } };
+  }
+
+  it.each(['sync', 'passthrough'])('queue_and_backoff_are_accounted_separately: %s', mode => {
+    const { trace, records, env, throttle, advance } = observation();
+    const holder = { lockRoot: throttle.lockRoot, cap: 1, owner: `${process.pid}:fixture-holder`, pid: process.pid,
+      now: throttle.now, timeoutMs: 0 };
+    expect(acquireGhSlotSync(holder).ok).toBe(true);
+    let calls = 0;
+    const sleeps = [];
+    const timing = { ...throttle, cap: 1, pollMs: 7, retryBaseMs: 11, retryCapMs: 11,
+      sleep: ms => { sleeps.push(ms); advance(ms); if (sleeps.length === 1) releaseGhSlotSync(holder); } };
+    const attempt = () => { calls++; advance(5); return { status: calls === 1 ? 1 : 0,
+      stdout: Buffer.from('original'), stderr: Buffer.from(calls === 1 ? 'secondary rate limit' : '') }; };
+    withGhObservation(trace.gh, () => {
+      if (mode === 'passthrough') {
+        expect(runGhCliPassthrough(['pr', 'list'], { throttle: timing, spawn: attempt }).stdout.toString()).toBe('original');
+      } else {
+        expect(runGhSync(['pr', 'list'], { cwd: dir, env, throttle: { ...timing, exec: () => {
+          const result = attempt();
+          if (result.status) throw Object.assign(new Error('secondary rate limit'), result);
+          return result.stdout.toString();
+        } } })).toBe('original');
+      }
+    });
+    trace.finish('success');
+    expect(sleeps).toEqual([7, 11]);
+    expect(records.at(-1).gh).toMatchObject({ logical: 1, attempts: 2, queueMs: 7, backoffMs: 11,
+      elapsedMs: 28, attemptElapsedMs: 10, inFlight: 0, attemptInFlight: 0 });
+  });
+
+  it('throwing_trace_sink_preserves_passing_executed_checks_byte_for_byte', async () => {
+    const executed = ['gh-api-repo', 'gh-pr-list'];
+    const runChild = vi.fn(async () => '[]');
+    const opts = { root: dir, env: { WE_GH_APP_SHIM: '0' }, repos: ['o/r'], runChild,
+      reuseRows: SMOKE_CHECKS.filter(c => !executed.includes(c.name)).map(c => ({ name: c.name, ok: true })),
+      now: 1000, clock: () => 1000, load: () => 0, cores: () => 1, makeReadMemoDir: () => null };
+    const baseline = await runLiveSmoke({ ...opts, trace: null });
+    const records = [];
+    const trace = createSmokeTrace({ identity, now: () => 500,
+      sink: line => { records.push(JSON.parse(line)); throw new Error('broken sink'); } });
+    const traced = await runLiveSmoke({ ...opts, trace });
+    // Each run executes a git status probe as well as the two GitHub checks.
+    expect(runChild).toHaveBeenCalledTimes(6);
+    expect(records.filter(r => r.kind === 'check-end').map(r => r.check)).toEqual(executed);
+    expect(trace.stats().dropped).toBeGreaterThan(0);
+    expect(baseline.pass).toBe(true);
+    expect(traced.pass).toBe(true);
+    expect(JSON.stringify(traced.results)).toBe(JSON.stringify(baseline.results));
+  });
+
+  it.each([false, true])('nested_shim_counts_once: wrapper and nested passthrough preserve retry counts and output (inherited=%s)', inherited => {
+    const { trace, records, env, throttle, advance } = observation();
+    let count = 0;
+    const spawn = () => { count++; advance(5); return { status: count === 1 ? 1 : 0, stdout: Buffer.from('original'),
+      stderr: Buffer.from(count === 1 ? 'secondary rate limit' : 'original warning') }; };
+    const exec = () => {
+      if (inherited) vi.stubEnv('WE_GH_THROTTLE_OUTER_INV', 'fixture-outer');
+      const result = runGhCliPassthrough(['pr', 'list'], { throttle: { ...throttle,
+        env: inherited ? env : { ...env, WE_GH_THROTTLE_OUTER_INV: 'fixture-outer' } }, spawn });
+      return result.stdout;
+    };
+    const result = withGhObservation(trace.gh, () => runGhSync(['pr', 'list'], { cwd: dir, env,
+      throttle: { ...throttle, shimRouted: true, exec } }));
+    expect(result.toString()).toBe('original'); trace.finish('success');
+    expect(records.at(-1).gh).toMatchObject({ logical: 1, attempts: 2, wrapperLaunches: 1 });
+  });
+
+  it('concurrent_repos_partial_and_redacted: identities are isolated and operation labels cannot carry secrets', async () => {
+    const { trace, records, env, throttle, advance } = observation();
+    const secret = ['private', 'payload', 'credential'].join('-');
+    for (let n = 1; n <= 8; n++) withGhObservation(trace.gh, () => runGhSync(['api', 'graphql', '-f', `query=${secret}`], {
+      cwd: dir, env, throttle: { ...throttle, op: secret, exec: () => { advance(n); return secret; } } }));
+    trace.finish('success');
+    expect(records.at(-1).gh).toMatchObject({ logical: 8, attempts: 8, elapsedMs: 36, completeness: 'partial' });
+    expect(records.at(-1).gh.slowest.map(r => r.elapsedMs)).toEqual([8, 7, 6, 5, 4]);
+    expect(JSON.stringify(records)).not.toContain(secret);
+    const contexts = [], releases = [];
+    const check = SMOKE_CHECKS.find(r => r.name === 'reconcile-dry-run');
+    const pending = check.run({ root: dir, repos: ['a/one', 'b/two'], budgets: { reconcileMs: 10 }, env: {}, trace,
+      runChild: async (_cmd, _args, opts) => { contexts.push(JSON.parse(opts.env.WE_REBUILD_TRACE_CONTEXT));
+        await new Promise(resolve => releases.push(resolve)); return ''; } });
+    expect(contexts.map(c => c.repo)).toEqual(['a/one', 'b/two']);
+    expect(new Set(contexts.map(c => c.pass)).size).toBe(2);
+    releases.forEach(release => release()); expect((await pending).ok).toBe(true);
+  });
+
+  it('trace_sink_failure_preserves_verdict and retained_failure_is_not_counted_twice', async () => {
+    const { trace } = observation();
+    const retained = { name: 'gh-api-repo', ok: false, ms: 91, completedAt: 1000, detail: 'required read failed', mayBeTransient: false };
+    const reuseRows = SMOKE_CHECKS.filter(c => c.name !== retained.name).map(c => ({ name: c.name, ok: true }));
+    const runChild = vi.fn(async () => '');
+    const records = [];
+    const checked = createSmokeTrace({ identity, now: () => 500, sink: line => { records.push(JSON.parse(line)); throw new Error('broken sink'); } });
+    const smoke = await runLiveSmoke({ root: dir, env: { WE_GH_APP_SHIM: '0' }, repos: [], runChild, retainedRows: [retained], reuseRows,
+      now: 1000, clock: () => 1000, load: () => 0, cores: () => 1, makeReadMemoDir: () => null, trace: checked });
+    expect(smoke.pass).toBe(false);
+    expect(smoke.results.find(r => r.name === retained.name)).toEqual({ ...retained, reused: true });
+    expect(records.some(r => r.kind === 'check-start')).toBe(false);
+    expect(checked.stats().dropped).toBeGreaterThan(0);
+    expect(trace.identity).toMatchObject(identity);
+  });
+
+  it('cache_hits_have_no_executed_attempts; auxiliary_proof_is_separate at the production cache seams', () => {
+    const { trace, records, env, throttle, advance } = observation();
+    writeFileSync(join(dir, 'gh'), '#!/bin/sh\n', { mode: 0o700 });
+    env.GH_TOKEN = ['fixture', 'cache', 'credential'].join('-');
+    env.WE_FINISHED_CI_CACHE = '1'; env.WE_FINISHED_CI_CACHE_DIR = join(dir, 'cache');
+    const execFileSync = vi.fn((_bin, args) => { advance(3); return args[1].endsWith('/logs') ? 'original log' : '{"status":"completed"}'; });
+    const opts = { cwd: dir, env, encoding: 'utf8', throttle: { ...throttle, bin: join(dir, 'gh'), execFileSync } };
+    const logArgs = ['api', 'repos/o/r/actions/jobs/7/logs'];
+    for (let i = 0; i < 2; i++) expect(withGhObservation(trace.gh, () => runGhSync(logArgs, opts))).toBe('original log');
+    expect(execFileSync).toHaveBeenCalledTimes(2);
+    env.WE_FINISHED_CI_CACHE = '0'; env.WE_GH_READ_MEMO_DIR = dir;
+    const readArgs = ['api', 'repos/o/r/pulls/7'];
+    for (let i = 0; i < 2; i++) withGhObservation(trace.gh, () => runGhSync(readArgs, opts));
+    trace.finish('success');
+    expect(records.at(-1).gh).toMatchObject({ logical: 4, attempts: 2, proofLogical: 1, proofAttempts: 1, finishedCiHits: 1, memoHits: 1 });
+  });
+
+  it('observer errors preserve the command return and every original thrown value', () => {
+    const { env, throttle } = observation();
+    const observer = { invoke: (_args, _role, fn) => { fn(); throw new Error('observer failed after IO'); },
+      attempt: fn => { fn(); throw new Error('observer failed after IO'); } };
+    const spawn = vi.fn(() => ({ status: 0, stdout: Buffer.from('original'), stderr: Buffer.from('original warning') }));
+    expect(withGhObservation(observer, () => runGhCliPassthrough(['pr', 'list'], { throttle: { ...throttle, env }, spawn })))
+      .toMatchObject({ status: 0, stdout: Buffer.from('original'), stderr: Buffer.from('original warning') });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    let caught = false, thrown;
+    try { withGhObservation(observer, () => runGhCliPassthrough(['pr', 'list'], { throttle,
+      spawn: () => { throw null; } })); }
+    catch (e) { caught = true; thrown = e; }
+    expect(caught).toBe(true); expect(thrown).toBeNull();
+  });
+
+  it('check provenance survives reuse without changing serialized smoke output', async () => {
+    const { trace } = observation();
+    const reuseRows = SMOKE_CHECKS.filter(c => c.name !== 'gh-api-repo').map(c => ({ name: c.name, ok: true }));
+    const opts = { root: dir, env: { WE_GH_APP_SHIM: '0' }, repos: [], reuseRows, now: 1000, clock: () => 1000,
+      load: () => 0, cores: () => 1, makeReadMemoDir: () => null, runChild: async () => '{}' };
+    const baseline = await runLiveSmoke({ ...opts, trace: null });
+    const traced = await runLiveSmoke({ ...opts, trace });
+    expect(JSON.stringify(traced.results)).toBe(JSON.stringify(baseline.results));
+    const original = traced.results.find(row => row.name === 'gh-api-repo');
+    expect(original.traceSource).toMatchObject({ job: identity.job, attempt: identity.attempt });
+    const reused = await runLiveSmoke({ ...opts, trace, reuseRows: traced.results });
+    expect(reused.results.find(row => row.name === original.name).traceSource).toEqual(original.traceSource);
+  });
+});
 vi.mock('../settings-files.mjs', async (original) => {
   const actual = await original();
   return { ...actual, readDeclaredSettings: vi.fn(actual.readDeclaredSettings) };
@@ -1674,6 +1839,10 @@ describe('dispatch-dry-run — injected runChild', () => {
     expect(check.codeEntries).toEqual(DISPATCH_DRY_RUN_CODE_ENTRIES);
   });
 
+  it('dispatch-dry-run invalidates skip-unchanged for its dynamically loaded trace helper', () => {
+    expect(DISPATCH_DRY_RUN_CODE_ENTRIES).toContain('scripts/lib/rebuild-smoke-trace.mjs');
+  });
+
   it('skip-unchanged (#4044): skipped when none of its codeEntries changed — tree-stays-clean (no codeEntries) still runs and its own child is still invoked', async () => {
     const closureOf = ({ entries }) => ({
       files: new Set(entries[0] === DISPATCH_DRY_RUN_CODE_ENTRIES[0] ? [...DISPATCH_DRY_RUN_CODE_ENTRIES] : ['scripts/lane-pool.mjs']),
@@ -2648,7 +2817,7 @@ describe('smoke dry-run settings', () => {
     expect(resolveSmokeDryRun({})).toEqual({ ...standard, sources: sources('standard') });
   });
   it('resolves tool settings, env overrides, and zero/off with sources', () => {
-    expect(resolveSmokeDryRun({})).toEqual({ ...standard, sources: sources('tool') });
+    expect(resolveSmokeDryRun({})).toEqual({ ...standard, prSample: 6, sources: sources('tool') });
     expect(resolveSmokeDryRun({ WE_SMOKE_PR_SAMPLE: '5', WE_SMOKE_SNAPSHOT_STALE_OK_MS: '1000', WE_SMOKE_LANE_POOL_LIST_CACHE: 'off' }))
       .toEqual({ prSample: 5, snapshotStaleOkMs: 1000, lanePoolListCache: false, sources: sources('env') });
     expect(resolveSmokeDryRun({ WE_SMOKE_PR_SAMPLE: '0', WE_SMOKE_SNAPSHOT_STALE_OK_MS: '0', WE_SMOKE_LANE_POOL_LIST_CACHE: 'on' }))
@@ -2656,6 +2825,26 @@ describe('smoke dry-run settings', () => {
     readDeclaredSettings.mockReturnValueOnce({ settings: { rebuildSmokeDryRun: { prSample: 7 } } });
     expect(resolveSmokeDryRun({ WE_SMOKE_PR_SAMPLE: 'bad', WE_SMOKE_SNAPSHOT_STALE_OK_MS: '-1', WE_SMOKE_LANE_POOL_LIST_CACHE: 'invalid' }))
       .toEqual({ ...standard, prSample: 7, sources: { ...sources('standard'), prSample: 'tool' } });
+  });
+  it('uses the tool sample of 6 PRs in both dry-run children', async () => {
+    const samples = new Map();
+    const defaults = withNewCheckDefaults(async (_cmd, args) => {
+      if (args[0] === 'scripts/lane-pool.mjs' && args[1] === 'list') return '[]';
+      if (args[0] === 'scripts/lane-pool.mjs' && args[1] === 'acquire') return '{"lane":1}';
+      return '';
+    });
+    const result = await runLiveSmoke({ root: tmpdir(), env: {}, repos: ['fixture/repo'],
+      clock: () => 1000, load: () => 0, cores: () => 1, makeReadMemoDir: () => null,
+      runChild: async (cmd, args, opts) => {
+        if (args[0] === 'scripts/conveyor/reconcile-pass.mjs') {
+          samples.set('reconcile-dry-run', opts.env.WE_PR_SNAPSHOT_SAMPLE);
+        } else if (args[0] === '--input-type=module' && args[2] === DISPATCH_DRY_RUN_SCRIPT) {
+          samples.set('dispatch-dry-run', opts.env.WE_PR_SNAPSHOT_SAMPLE);
+        }
+        return defaults(cmd, args, opts);
+      } });
+    expect(result.pass).toBe(true);
+    expect(Object.fromEntries(samples)).toEqual({ 'reconcile-dry-run': '6', 'dispatch-dry-run': '6' });
   });
   it.each(['on', 'off'])('scopes snapshot knobs to the two dry-run children and lists lanes with cache %s', async mode => {
     const calls = [];

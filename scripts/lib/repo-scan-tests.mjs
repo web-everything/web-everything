@@ -45,6 +45,64 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/lib/__tests__/drain-queue-safety-same-head-retry.test.mjs',
+    scope: 'files',
+    why: 'pins card-only shard evidence to the CI producer using workflow text in a temporary fixture',
+    matches: (f) => f === '.github/workflows/ci.yml',
+    inputs: ['scripts/lib/__tests__/drain-queue-safety-same-head-retry.test.mjs'],
+  },
+  {
+    test: 'scripts/lib/__tests__/judge-spawn-probe-dir.test.mjs',
+    scope: 'files',
+    why: 'pins the juror dependency specifiers and repository identity policy using a temporary source fixture',
+    matches: (f) => f === 'scripts/lib/judge-spawn.mjs',
+    inputs: ['scripts/lib/__tests__/judge-spawn-probe-dir.test.mjs'],
+  },
+  {
+    test: 'skills-src/conveyor/__tests__/launchd-templates.test.mjs',
+    scope: 'full',
+    why: 'template counts and required daemon names are whole-template-set invariants; scan all templates when a template or rule input changes',
+    matches: (f) => /^skills-src\/conveyor\/(?:launchd\/)?com\.we\.[^/]+\.plist\.example$/.test(f),
+    inputs: ['skills-src/conveyor/__tests__/launchd-templates.test.mjs', 'scripts/lib/privacy-terms.mjs',
+      'scripts/settings/privacy-terms-allowlist.json', 'scripts/verify-settings.json', 'scripts/lib/node-heap-cap.mjs'],
+  },
+  {
+    test: 'scripts/__tests__/review-set-label.accept-keeps-sendback.test.mjs',
+    scope: 'files',
+    why: 'pins the production pre-write refusal shape; runtime fixtures distinguish it from a post-comment refusal',
+    matches: (f) => f === 'scripts/review-set-label.mjs',
+    inputs: ['scripts/__tests__/review-set-label.accept-keeps-sendback.test.mjs', 'scripts/lib/repo-scan-tests.mjs'],
+  },
+  {
+    test: 'scripts/__tests__/lane-pool-renew.test.mjs',
+    scope: 'full',
+    why: 'fixed-source mutex assertions inspect lane-pool marker mutations; real CLI renewal and recovery races exercise the shared implementation',
+    matches: (f) => f === 'scripts/lane-pool.mjs',
+    inputs: ['scripts/__tests__/lane-pool-renew.test.mjs', 'scripts/lib/lane-lease.mjs', 'scripts/lib/lane-lease-io.mjs'],
+  },
+  {
+    test: 'scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs',
+    scope: 'full',
+    why: 'the real break child needs an isolated tracked runtime snapshot; reader and launcher changes must exercise both process boundaries',
+    matches: (f) => ['scripts/conveyor/soak/run.mjs', 'scripts/conveyor/soak/red-green.mjs',
+      'scripts/operations/review-job.mjs', 'scripts/lib/hermetic-tests.mjs', 'scripts/lib/under-test.cjs'].includes(f),
+    inputs: ['scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs'],
+  },
+  {
+    test: 'scripts/lib/__tests__/authorized-push.test.mjs',
+    scope: 'files',
+    why: 'joined pending exemption assumes authorized-push has no production importer; importer detection is exercised with an injected fixture tree',
+    matches: (f) => f.startsWith('scripts/') && SOURCE_EXT.test(f) && !skipped(f) && !f.includes('/soak/'),
+    inputs: ['scripts/lib/__tests__/authorized-push.test.mjs'],
+  },
+  {
+    test: 'scripts/__tests__/pr-workflows-cancel-superseded.test.mjs',
+    scope: 'files',
+    why: 'retired runner labels are scoped to changed workflows; existing concurrency prefix invariants retain their whole-workflow check',
+    matches: (f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f),
+    inputs: ['scripts/__tests__/pr-workflows-cancel-superseded.test.mjs', 'scripts/lib/repo-scan-tests.mjs'],
+  },
+  {
     test: 'scripts/operations/__tests__/audit-nonconvergence.test.mjs',
     scope: 'files',
     why: 'keeps the explicitly invoked diagnostic free of production consumers and mutating adapters',
@@ -174,6 +232,10 @@ export const REPO_SCAN_TESTS = Object.freeze([
  * @type {Readonly<Record<string, string>>}
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
+  'scripts/readiness/__tests__/heavy-admission-sandbox-preflight.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only mkdtemp sandbox-preflight fixtures to assert tombstone cleanup and preservation; imports heavy-admission.mjs, so vitest related selects it when admission changes',
+  'scripts/readiness/__tests__/heavy-admission.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only temporary admission lock fixtures to assert reclaim stays inside the granted pool; imports heavy-admission.mjs and file-locks.mjs, so vitest related selects it when either implementation changes',
+  'scripts/__tests__/lane-pool-acquire-branch-missing.test.mjs': 'fixed-source integration test: extracts named Git wrappers, liveRemoteBranchProbe and laneVerdictFingerprint from lane-pool.mjs; directory reads and git operations use private temporary repositories, never a repo-wide rule scan; CI runs it and verify selects it when the test itself changes',
+  'scripts/conveyor/__tests__/stand-down.test.mjs': 'fixed-source contract test: reads the named fix-agent brief and stand-down module, never enumerates the repo; shell execution uses temporary fixture roots; CI runs it on every PR and verify runs it when the test itself changes',
   'scripts/operations/__tests__/direct-exec-tripwire.test.mjs': 'static tripwire: reads three named dispatch modules and walks scripts/ once for launch call sites; small and hermetic; CI runs it on every PR and verify runs it when the test file itself changes',
   'scripts/lib/__tests__/file-class-policy.test.mjs': 'one record-only check walks scripts/ to assert no other script imports the file-class engine; it loads the engine so vitest related selects it when the engine changes, and CI runs it on every PR',
   'scripts/lib/__tests__/settings-registry.test.mjs': 'false positive: git ls-files checks only the named generated settings-registry.md path is untracked; it does not enumerate the repo for a rule scan, and imports settings-registry.mjs so vitest related selects it when the generator changes',

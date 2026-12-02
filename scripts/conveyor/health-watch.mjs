@@ -868,9 +868,9 @@ export function probePrs({ exec = run, readCommits = fetchPrCommits, now = Date.
       const cachedReviewLabelled = Array.isArray(pr.labels) && pr.labels.some(l => typeof l?.name === 'string' && l.name.startsWith('review:'));
       if (cachedReviewLabelled) reviewObservation = { state: 'OPEN', labels: pr.labels.map(l => ({ name: l?.name })), commits: [], observedAt: now, cached: true };
       else try {
-        const live = JSON.parse(exec('gh', ['pr', 'view', String(pr.number), '--repo', slug, '--json', 'state,labels,headRefOid,headRefName,baseRefName']));
+        const live = JSON.parse(exec('gh', ['pr', 'view', String(pr.number), '--repo', slug, '--json', 'state,labels,headRefOid,headRefName,baseRefName,baseRefOid']));
         if (live && !Array.isArray(live)) reviewObservation = { ...live, observedAt: now,
-          commits: readCommits(slug, pr.number, { headRefName: live.headRefName, headRefOid: live.headRefOid, baseRefName: live.baseRefName,
+          commits: readCommits(slug, pr.number, { headRefName: live.headRefName, headRefOid: live.headRefOid, baseRefName: live.baseRefName, baseRefOid: live.baseRefOid,
             ...(exec !== run ? { exec: args => exec('gh', args) } : {}) }) };
       } catch { /* Unknown, not a clean observation. */ }
       out.push({
@@ -1422,7 +1422,13 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
     }));
   }
   if (!flags['dry-run'] && !flags['no-gh'] && !fixtureTick && !Object.keys(flags).some(key => key.endsWith('-fixture'))) {
-    await attempt('mainRedAlert', () => runMainRedAlert({ probe: probes.mainCiRuns, dir, now, config }));
+    await attempt('mainRedAlert', async () => {
+      const result = await runMainRedAlert({ probe: probes.mainCiRuns, dir, now, config });
+      if (result?.stateUnreadable) {
+        throw new Error('Main-red state unreadable; repair main-red-alert.json and retry');
+      }
+      return result;
+    });
   }
   // #4066 `open-prs-over-limit` — fs/env only; pairs with the gh-cadenced `prs` read below.
   probes.prLimit = attempt('prLimit', () => probePrLimit());

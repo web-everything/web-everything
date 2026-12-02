@@ -25,6 +25,7 @@
 | `{{REPO}}` | the `owner/repo` the PR lives in — e.g. `web-everything/web-everything` |
 | `{{SESSION_SLUG}}` | a per-dispatch lane-lease slug, e.g. `review-1234` |
 | `{{JUDGE_PROVIDER}}` | the run's `JudgeProvider`. Always `claude` in practice — `codex` is refused at the command line, see step 2 (`#xu2pp2m`) |
+| `{{JUDGE_MODEL}}` | the selected reviewer tier, `sonnet` or `opus`; trusted requires-review marks and unreadable threads require `opus` |
 | `{{WE_ROOT}}` | **#4174** — the absolute WE checkout you are dispatched FROM. You start in a scratch directory outside it (never inside it — see step 1), so this is the only way step 1's `lane-pool.mjs` is findable before you have a lane of your own. |
 
 ---
@@ -114,7 +115,7 @@ Then report that plainly (`blocked-on-infra`, no lane available) and exit.
 ### 2. Run the review loop, once
 
 ```bash
-node scripts/operations/review-loop-cli.mjs --pr={{PR}} --repo={{REPO}} --cwd="$LANE" --provider={{JUDGE_PROVIDER}}
+node scripts/operations/review-loop-cli.mjs --pr={{PR}} --repo={{REPO}} --cwd="$LANE" --provider={{JUDGE_PROVIDER}} --model={{JUDGE_MODEL}}
 ```
 
 **`--provider={{JUDGE_PROVIDER}}` is filled `claude`, always, and `codex` is not a thing you can be handed

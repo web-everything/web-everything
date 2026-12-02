@@ -6,6 +6,7 @@ parent: "2445"
 status: open
 priority: low
 blockedBy: ["5488"]
+scope: ["we:scripts/readiness/lane-partition.mjs", "we:skills-src/batch-backlog-items/parallel-execute.workflow.js", "plateau-app:src/build-runner/runner.ts"]
 dateOpened: "2026-07-12"
 tags: []
 ---

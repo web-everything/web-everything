@@ -17,6 +17,42 @@ import { carryHumanClearanceOnIdenticalDiff, createTamperParkCarryCallback, deci
 
 const DIFF = 'diff --git a/x.mjs b/x.mjs\n--- a/x.mjs\n+++ b/x.mjs\n@@ -1 +1 @@\n-old\n+new\n';
 const FP = normalizeDiffFingerprint(DIFF);
+import { A as chainA, C as chainC, chain } from './fixtures/accepted-never-started.mjs';
+import * as carryEquivalencePolicy from '../carry-equivalence.mjs';
+
+describe('accepted never started human live guard', () => {
+  it.each([['human-clearance-second-hop-live-reread-carries', 'valid'],
+    ['human-clearance-later-human-hold-still-defers', 'human-hold'],
+    ['human-clearance-invalid-chain-still-defers', 'invalid-chain']])('%s', (_name, kind) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'human-chain-'));
+    const policy = vi.spyOn(carryEquivalencePolicy, 'resolveCarryEquivalenceSetting').mockReturnValue({ value: 'strict', source: 'fixture' });
+    try {
+      const comments = chain(); comments[0] = clearHumanComment(chainA);
+      if (kind === 'human-hold') comments.push({ body: 'Do not merge', author: { login: 'human' } });
+      if (kind === 'invalid-chain') comments.splice(1, 1);
+      const exec = vi.fn(() => { throw Error('unexpected IO'); });
+      exec.mockImplementation((cmd, args) => {
+        if (cmd === 'gh') return '';
+        if (cmd === 'git' && args[0] === 'rev-parse' && args[1] === '--verify') return 'f'.repeat(40);
+        throw Error('unexpected IO');
+      });
+      const result = applyHumanClearanceCarry({ evidence: { humanClearance: { sha: chainA, diff: FP,
+        actor: 'chalbert', sourceId: 'IC_clearance' }, headSha: chainC, headDiffSha: chainC, headDiff: DIFF },
+        pr: 9, repo: 'fixture/repo', cwd, exec, setting: ON, mechanicalCarry: TRUST_DRAIN, equivalence: 'strict',
+        netPatchSetting: { value: false, source: 'fixture' }, numberingSetting: { value: false, source: 'fixture' },
+        proveNumbering: () => ({ ok: false, reason: 'fixture: not numbering' }), log: vi.fn(),
+        readLiveEvidence: () => ({ headSha: chainC, comments, reviews: [] }) });
+      if (kind === 'valid') {
+        expect(result).toMatchObject({ carried: { recorded: true, fromSha: chainA, toSha: chainC } });
+        expect(exec.mock.calls.filter(([cmd]) => cmd === 'gh')).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ action: 'defer', applyLabel: null });
+        expect(exec.mock.calls.filter(([cmd]) => cmd === 'gh')).toHaveLength(0);
+      }
+    } finally { policy.mockRestore(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+});
+
 const CLEARED = 'e125ac99929f8d0f210d253b0969d1f6017ffd4a';
 const HEAD = 'de961efb57a31b31c7fb9ae65833880260e6e205';
 const TRUST_DRAIN = { value: 'trust-drain-record', source: 'test' };
@@ -315,14 +351,14 @@ describe('replay WE PR #4722 (e125ac999 → de961efb5)', () => {
     ['straight from the clear-human on e125ac999', [clearHumanComment(PR4722.e125, PR4722.fp)], PR4722.e125],
     ['from the carried restamp on 1e48ae9a4 (the live state at 15:14 ET)', [clearHumanComment(PR4722.e125, PR4722.fp), restampComment], PR4722.r1],
   ]) {
-    it(`carries the clearance ${name}; the drain merges the permission-change PR and records it`, () => {
+    it(`records the carry ${name}; the drain parks the moved human-cleared head`, () => {
       const posted = [];
       const view = { headRefOid: PR4722.head, headRefName: 'lane/resource-usage-service', comments };
       const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
       const opts = { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec,
         netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } };
       const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true }, opts);
-      expect(gate.action).toBe('merge');
+      expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human, humanClearanceLapsed: true });
       expect(gate.carriedClearance).toMatchObject({ fromSha: from, toSha: PR4722.head, fingerprint: PR4722.fp, recorded: true });
       expect(posted).toHaveLength(1);
       expect(posted[0]).toContain(`<!-- ${HUMAN_CLEARANCE_CARRIED_MARKER}: from=${from} to=${PR4722.head} diff=${PR4722.fp} -->`);
@@ -336,7 +372,7 @@ describe('replay WE PR #4722 (e125ac999 → de961efb5)', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp)] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, {
-      pr: 4722, local: true, files: ['.github/workflows/merge-gate.yml'], filesComplete: true, listedHeadSha: PR4722.head, exec,
+      pr: 4722, repo: 'web-everything/web-everything', local: true, files: ['.github/workflows/merge-gate.yml'], filesComplete: true, listedHeadSha: PR4722.head, exec,
       netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }),
       carry: { setting: ON, log: quiet },
     });
@@ -349,9 +385,9 @@ describe('replay WE PR #4722 (e125ac999 → de961efb5)', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp), restampComment] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: { value: false, source: 'env' }, log: quiet } });
+      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: { value: false, source: 'env' }, log: quiet } });
     expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human });
-    expect(gate.reason).toContain('permission-change');
+    expect(gate.reason).toContain('human clearance lapsed');
   });
 });
 
@@ -361,7 +397,7 @@ describe('drain gate: what does NOT carry', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp)] };
     const exec = graphExec({ parents: over.parents || pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, local: true, exec, netDiff: () => ({ scored: true, text: over.diff || PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
+      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: over.diff || PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
     return { gate, posted };
   };
   it('a changed net diff re-parks review:human, no record', () => {
@@ -386,7 +422,7 @@ describe('drain gate: what does NOT carry', () => {
     // PR #4631 round 7: such a diff is not the live head's own, so it is a read miss — the pass parks without re-labelling
     // (UNVERIFIED, `applyLabel: null`), exactly as for any other diff that was not read at the head.
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: tip || 'origin/lane/x', revSha: tip || undefined }), carry: { setting: ON, log: quiet } });
+      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: tip || 'origin/lane/x', revSha: tip || undefined }), carry: { setting: ON, log: quiet } });
     expect(gate).toMatchObject({ action: 'park', applyLabel: null });
     expect(gate.carriedClearance).toBeUndefined();
     expect(posted).toHaveLength(0);
@@ -401,7 +437,7 @@ describe('drain gate: what does NOT carry', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [plainAccept(PR4722.r1, PR4722.fp), clearHumanComment(PR4722.e125, null)] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
+      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
     expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human });
     expect(gate.carriedClearance).toBeUndefined();
     expect(posted).toHaveLength(0);
@@ -412,8 +448,8 @@ describe('drain gate: what does NOT carry', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp), forged] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
-    expect(gate.action).toBe('merge');
+      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
+    expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human, humanClearanceLapsed: true });
     expect(gate.carriedClearance.actor).toBe('chalbert');
     expect(posted[0]).toContain('<!-- cleared-human: chalbert -->');
     expect(posted[0]).not.toContain('evil');
@@ -424,7 +460,7 @@ describe('drain gate: what does NOT carry', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp), forged] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, local: true, exec, netDiff: () => ({ scored: true, text: DIFF, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
+      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: DIFF, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
     expect(gate.action).toBe('park');
     const text = JSON.stringify([gate.reason, gate.clearance]);
     expect(text).not.toMatch(/@org|https?:\/\/|\[click\]|\]\(|\\n/);
@@ -487,7 +523,7 @@ describe('the diff the carry reads is pinned to ONE resolved tip sha (a branch t
   const NEW_TIP = 'd'.repeat(40);
   const FORK = 'e'.repeat(40);
   const view = () => ({ headRefOid: NEW_TIP, headRefName: 'lane/3432', comments: [plainAccept(CLEARED)] });
-  const read = (exec, extra = {}) => readDrainAcceptance({ pr: 3432, repo: 'web-everything/web-everything', cwd: '/ws', local: true, exec, ...extra });
+  const read = (exec, extra = {}) => readDrainAcceptance({ pr: 3432, repo: 'web-everything/web-everything', cwd: '/ws', local: true, exec, readComments: () => view().comments, ...extra });
   // A tracking ref that a concurrent fetch advances right after the diff is read: `origin/lane/3432` is OLD_TIP until
   // a `git diff` has run, NEW_TIP after. Diffs of a sha are stable; diffs of the moving ref name are not.
   function movingTipExec() {
@@ -748,7 +784,7 @@ it('#5414 recorded heads: carries chalbert and updates acceptance as well as cle
     carry: { mechanicalCarry: TRUST_DRAIN, setting: ON, numberingSetting: { value: true, source: 'platform' }, log: line => logs.push(line),
       proveNumbering: o => { proofs.push([o.fromSha, o.toSha]); return { ok: true, reason: 'verified x3o0ohn→#6178' }; } },
   });
-  expect(gate.action).toBe('merge');
+  expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human, humanClearanceLapsed: true });
   expect(proofs).toEqual([[old, head]]);
   expect(posted).toHaveLength(1);
   expect(posted[0]).toContain('<!-- cleared-human: chalbert -->');

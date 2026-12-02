@@ -157,9 +157,35 @@ describe('policy-clear publication revalidates fresh evidence', () => {
 describe('non-accept verdicts retain pending', () => {
   it.each(['needs-human', 'changes', 'reject'])('accepted + pending + stored %s never settles', verdict => {
     const o = runFixture({ readEvidence: () => evidence({ loopPayload: payload(verdict) }) });
-    expect(mod.runRedTeamOnSkip(o).rows[0]).not.toHaveProperty('settle');
-    expect(o.settlePending).not.toHaveBeenCalled(); expect(o.dispatch).not.toHaveBeenCalled();
+    const row = mod.runRedTeamOnSkip(o).rows[0];
+    expect(row).not.toHaveProperty('settle');
+    expect(o.settlePending).not.toHaveBeenCalled();
+    expect(o.settle).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
+    expect(o.rawPrs[0].labels).toContain('red-team:pending');
+    // A trusted accept now owes a pass on stored changes; dispatch never settles pending.
+    if (verdict === 'changes') {
+      expect(row).toMatchObject({ action: 'dispatch', mode: 'fresh' });
+      expect(o.dispatch).toHaveBeenCalledOnce();
+      expect(o.dispatch).toHaveBeenCalledWith({ repo, pr, expectedHead: head,
+        redTeamOnly: true, redTeamMode: 'fresh' });
+    } else {
+      expect(row.action).toBe('skip');
+      expect(o.dispatch).not.toHaveBeenCalled();
+    }
   });
+  it.each(['missing accept', 'untrusted accept', 'wrong accept head', 'formal hold'])(
+    'stored changes with %s neither dispatches nor settles pending', kind => {
+      const o = runFixture({ readEvidence: () => evidence({ loopPayload: payload('changes') }) });
+      if (kind === 'missing accept') o.rawPrs[0].comments = [];
+      if (kind === 'untrusted accept') o.rawPrs[0].comments[0].author.login = 'outsider';
+      if (kind === 'wrong accept head') o.rawPrs[0].comments = [accept(old)];
+      if (kind === 'formal hold') o.rawPrs[0].reviews = [{ state: 'CHANGES_REQUESTED', submittedAt: iso(acceptedAt + 1) }];
+      const row = mod.runRedTeamOnSkip(o).rows[0];
+      expect(row.action).toBe('skip'); expect(row).not.toHaveProperty('settle');
+      expect(o.dispatch).not.toHaveBeenCalled(); expect(o.settlePending).not.toHaveBeenCalled();
+      expect(o.settle).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
+      expect(o.rawPrs[0].labels).toContain('red-team:pending');
+    });
 });
 
 describe('not-owed settlement evidence and holds', () => {

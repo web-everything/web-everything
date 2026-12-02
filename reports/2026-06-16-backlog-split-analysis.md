@@ -162,7 +162,7 @@ condition is met.
 ## Work-investigation pass (the plateau-app surface is rich + citable)
 
 The control plane is a **persona-facing read/act layer over enforcement that already exists** in
-plateau-app (`/Users/nicolasgilbert/workspace/plateau-app`) — not greenfield:
+plateau-app (`~/workspace/plateau-app`) — not greenfield:
 
 | Substrate | State | Concrete refs |
 |---|---|---|

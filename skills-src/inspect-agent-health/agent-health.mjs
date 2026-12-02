@@ -33,7 +33,7 @@
 // under this machine's Claude Code project store:
 //   ~/.claude/projects/<project-slug>/<session-id>/subagents/agent-<agentId>.jsonl
 // where <project-slug> is the launching session's cwd with every "/" replaced by "-" (a leading "/"
-// becomes a leading "-"), e.g. "/Users/me/workspace/webeverything" -> "-Users-me-workspace-webeverything".
+// becomes a leading "-"), e.g. "/Users/example/workspace/webeverything" -> "-Users-example-workspace-webeverything".
 // The /private/tmp copy is ephemeral (cleared on reboot / task cleanup); the ~/.claude/projects one is
 // the durable source of truth, so this script's id-only lookup (no output_file in hand) searches THAT
 // tree directly rather than trying to reconstruct the /private/tmp path. Bare background-Bash task ids

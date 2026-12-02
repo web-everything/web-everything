@@ -104,7 +104,8 @@
  * Settings: heavyAdmission.remote.clientPath selects an external remote-exec.mjs outside all lane pools.
  * Remove the setting to revert to the bundled client; no environment mapping.
  *
- * REMOTE ROUTING CONTRACT — remote stays disabled by default (heavyAdmission.remote.enabled=false).
+ * REMOTE ROUTING CONTRACT — remote defaults to enabled when canonical platform preferences are valid.
+ * Missing or unreadable canonical preferences require local execution; invalid remote.enabled also disables remote.
  * Only { mode: 'remote', code: <integer 0..254> } exits with that code. Local admission may follow only
  * { mode: 'not-started', terminated: true } or { mode: 'cancelled', terminated: true }. After a timeout,
  * confirmed cancellation or fresh finished telemetry permits local admission. R989 also accepts a late
@@ -148,7 +149,7 @@ import '../lib/tools-root-guard.mjs';
 import { DEFAULT_REMOTE_HOSTS, validRemoteHosts, pickRemoteTarget } from './remote-target.mjs';
 import { pinDeveloperDir } from '../lib/lane-git-hardening.mjs';
 pinDeveloperDir();
-import { constants, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
+import { constants, rmSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { execSync, execFile, spawn } from 'node:child_process';
 import { hostname, homedir, userInfo, loadavg, cpus, constants as osConstants } from 'node:os';
@@ -163,7 +164,7 @@ import { DEFAULT_HOST_MAX_WAIT_MS, loadHostOverloadSettings } from '../lib/host-
 import { LEGACY_SETTINGS_PATH, readDeclaredSettings } from '../lib/settings-files.mjs';
 import { cutoverDecision, loadResourceGateSettings } from '../lib/resource-gate.mjs';
 import { LEASE_FILENAME, isLeaseStale } from '../lib/lane-lease.mjs';
-import { reserve, releaseLockDir, readLockEntry, heartbeatOwn, lockDirFor, ENTRYLESS_LOCK_DIR_GRACE_MS } from './file-locks.mjs';
+import { reserve, releaseLockDir, readLockEntry, heartbeatOwn, lockDirFor, prepareTombDir, ENTRYLESS_LOCK_DIR_GRACE_MS } from './file-locks.mjs';
 import { probePidLiveness } from './pid-liveness.mjs';
 import { defaultPoolRoot, guardedPoolRoot, workspaceFor } from '../lib/lane-pool-paths.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
@@ -252,7 +253,7 @@ export const ADMISSION_POLICY_STANDARD = Object.freeze({
   // main-fix-queue-priority — a red-main repair waiter (P0) is admitted to the next free slot ahead of all others.
   priority: Object.freeze({ mode: 'enforce', repairPatterns: DEFAULT_REPAIR_PATTERNS }),
   // transport (R593): 'rsync' (default, rollback value) | 'git-bundle' (ship a verified git bundle; needs a runner advertising gitBundle:1).
-  remote: Object.freeze({ hosts: DEFAULT_REMOTE_HOSTS, enabled: false, mode: 'above-threshold', loadPerCoreThreshold: 3, clientPath: null, transport: 'rsync', manifest: 'legacy',
+  remote: Object.freeze({ hosts: DEFAULT_REMOTE_HOSTS, enabled: true, mode: 'above-threshold', loadPerCoreThreshold: 3, clientPath: null, transport: 'rsync', manifest: 'legacy',
     // R559: bundle mode needs the Forge mirror's public main fetched within this many minutes (else it falls back to rsync).
     bundle: Object.freeze({ mainMaxAgeMin: 10 }),
     maxConcurrent: 8, slotUnitsByKind: Object.freeze({ FULL: 'auto', soak: 'auto', standards: 'auto' }),
@@ -390,6 +391,7 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
   const sources = {}; const invalid = []; const ignored = [];
   let invalidPlatformManifest = false;
   let invalidRemoteHostsSource;
+  let invalidRemoteEnabledSource;
   for (const [leaf, valid] of Object.entries(ADMISSION_VALID)) {
     let value = admissionLeaf(settings, leaf);
     sources[leaf] = 'standard';
@@ -422,6 +424,7 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
         invalid.push(`${layer}.${leaf}=${leaf === 'remote.clientPath' ? clientPathForLog(v) : oneLine(JSON.stringify(v))}`);
         if (layer === 'platform' && leaf === 'remote.manifest') invalidPlatformManifest = true;
         if (leaf === 'remote.hosts') { value = []; sources[leaf] = layer; invalidRemoteHostsSource = layer; }
+        if (leaf === 'remote.enabled') invalidRemoteEnabledSource = layer;
         if (leaf === 'remote.slotUnitsByKind') { value = {}; sources[leaf] = layer; }
         if (leaf === 'remote.elasticSlots.enabled') { value = false; sources[leaf] = layer; }
         if (leaf === 'remote.autoSlotUnits') { value = 1; sources[leaf] = layer; }
@@ -442,6 +445,11 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
     const target = keys.slice(0, -1).reduce((v, key) => v[key], settings);
     target[keys.at(-1)] = value;
   }
+  // Invalid enablement is a local-only veto, even if a later private layer enables remote.
+  if (invalidRemoteEnabledSource) {
+    settings.remote.enabled = false;
+    sources['remote.enabled'] = `${invalidRemoteEnabledSource} (invalid remote.enabled; local execution required)`;
+  }
   if (invalidPlatformManifest) {
     settings.remote.enabled = false;
     sources['remote.enabled'] = 'platform (invalid remote.manifest; local execution required)';
@@ -450,7 +458,8 @@ export function resolveAdmissionPolicy({ platform, tool, env = {}, checkoutRoot 
     settings.remote.enabled = false;
     sources['remote.enabled'] = `${invalidRemoteHostsSource} (invalid remote.hosts; local execution required)`;
   }
-  return { settings, sources, invalid, ignored, ...(invalidPlatformManifest ? { manifestFailClosed: true } : {}) };
+  return { settings, sources, invalid, ignored, ...(invalidPlatformManifest ? { manifestFailClosed: true } : {}),
+    ...(invalidRemoteEnabledSource ? { remoteEnabledFailClosed: true } : {}) };
 }
 
 const admissionPolicyCache = new Map();
@@ -1317,7 +1326,7 @@ export async function runWithRemoteDecision({
   };
   let root = '/srv/forge-exec';
   const hosts = policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS;
-  const customTargets = !isDefaultRemoteHosts(hosts);
+  const defaultTargets = isDefaultRemoteHosts(hosts);
   const externalClient = policy.settings.remote.clientPath != null || remoteClientOverride != null;
   const remoteRoot = join(dirname(lockRoot), 'remote');
   const localFallback = (reason, detail = null) => {
@@ -1346,29 +1355,28 @@ export async function runWithRemoteDecision({
   let targetMissing = false;
   const skipped = [];
   let decision;
-  if (customTargets) {
-    decision = route(true);
-    if (decision.remote) {
-      const denied = confinement();
-      if (denied) {
-        onDecision?.(decision);
-        log(`heavy-admission: remote (${decision.reason})\n`);
-        return localFallback('confined-local', `${denied} ${oneLine(basename(remoteRoot))}`);
-      }
-      const {peekRemoteBreaker,checkRemoteHealth} = await import('./forge-remote-health.mjs');
-      const target = await pickRemoteTarget({hosts,exec:targetExec,cwd,sshOptions,onSkip:entry=>skipped.push(entry),
-        breaker:alias=>peekRemoteBreaker({root:remoteRoot,host:alias,clock}),
-        admit:({alias})=>checkRemoteHealth({root:remoteRoot,settings:policy.settings.remote,clock,readTelemetry,host:alias})});
-      targetMissing = !target;
-      if (target) {
-        host = target.alias; root = target.root;
-        log(`heavy-admission: remote.hosts=${JSON.stringify(hosts)} (${policy.sources['remote.hosts'] ?? 'standard'}); selected=${host} skipped=${JSON.stringify(target.skipped)}\n`);
-        decision = route(readCapability({root:remoteRoot,host,clock,unknownOk:!externalClient}));
-      } else decision = {remote:false,reason:'no-healthy-remote'};
+  // Check eligibility before target IO; read capability only after breaker and probe selection.
+  decision = route(true);
+  if (decision.remote) {
+    const denied = confinement();
+    if (denied) {
+      onDecision?.(decision);
+      log(`heavy-admission: remote (${decision.reason})\n`);
+      return localFallback('confined-local', `${denied} ${oneLine(basename(remoteRoot))}`);
     }
-  } else {
-    host ??= hosts[0].alias; root = hosts[0].root;
-    decision = route(readCapability({root:remoteRoot,host,clock,unknownOk:!externalClient}));
+    const targetHealth = await import('./forge-remote-health.mjs');
+    const targetHosts = defaultTargets ? [{...hosts[0],alias:host ?? hosts[0].alias}] : hosts;
+    const target = await pickRemoteTarget({hosts:targetHosts,exec:targetExec,cwd,sshOptions,onSkip:entry=>skipped.push(entry),
+      breaker:alias=>targetHealth.peekRemoteBreaker({root:remoteRoot,host:alias,clock}),
+      ...(!defaultTargets ? {
+        admit:({alias})=>targetHealth.checkRemoteHealth({root:remoteRoot,settings:policy.settings.remote,clock,readTelemetry,host:alias}),
+      } : {})});
+    targetMissing = !target;
+    if (target) {
+      host = target.alias; root = target.root;
+      if (!defaultTargets) log(`heavy-admission: remote.hosts=${JSON.stringify(hosts)} (${policy.sources['remote.hosts'] ?? 'standard'}); selected=${host} skipped=${JSON.stringify(target.skipped)}\n`);
+      decision = route(readCapability({root:remoteRoot,host,clock,unknownOk:!externalClient}));
+    } else decision = {remote:false,reason:'no-healthy-remote'};
   }
   onDecision?.(decision);
   log(`heavy-admission: ${decision.remote ? 'remote' : 'local'} (${decision.reason})\n`);
@@ -1379,7 +1387,7 @@ export async function runWithRemoteDecision({
   }
   if (targetMissing) {
     recordRemoteFallback({lockRoot,reason:'no-healthy-remote',detail:JSON.stringify(skipped),cwd,argv,env,clock});
-    log('location=local reason=no-healthy-remote\n');
+    log(`location=local reason=no-healthy-remote skipped=${JSON.stringify(skipped)}\n`);
   }
   if (!decision.remote) return { handled: false };
   // Caller confinement is local evidence, not a Forge health failure. Exercise writes before
@@ -1622,6 +1630,7 @@ export async function runWithRemoteDecision({
         if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = run;
       } }));
     };
+    log(`heavy-admission: location=remote host=${host}\n`);
     let remote = dispatch();
     let result = await Promise.race([remote, timeout, signalPromise]);
     // forge-busy-wait: an explicit, confirmed non-start (never 'unconfirmed') waits and retries Forge within a total
@@ -2153,6 +2162,43 @@ export function admissionLockRoot(checkoutRoot = process.cwd(), env = process.en
   return join(derived, SUBDIR);
 }
 
+/** Point-in-time sandbox authority diagnosis. Only exclusively owned disposable entries are removed. */
+export function sandboxPreflight({ root, mkdir = mkdirSync, rename = renameSync, remove = rmSync, random = randomUUID } = {}) {
+  const result = { version: 1, root, success: false, operation: 'create-root', code: null, cleanupErrors: [] };
+  const errorCode = error => [error.code, error.errno].find(value => typeof value === 'string' && value.trim() && value !== 'unknown') ?? null;
+  let source = null;
+  let destination = null;
+  const reservePrivate = (parent, kind) => {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const path = join(parent, `.sandbox-preflight-${kind}-${random()}`);
+      try { mkdir(path); return path; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    throw Object.assign(new Error('Disposable namespace exhausted; retry preflight with fresh reservations'), { code: 'EEXIST' });
+  };
+  let failed = false;
+  try {
+    mkdir(root, { recursive: true });
+    result.operation = 'create-source';
+    source = reservePrivate(root, 'source');
+    result.operation = 'reserve-destination';
+    const tombDir = join(root, '.gone');
+    prepareTombDir(root, tombDir, { mkdir });
+    destination = reservePrivate(tombDir, 'destination');
+    result.operation = 'rename';
+    rename(source, join(destination, 'probe'));
+    source = null;
+  } catch (error) { failed = true; result.code = errorCode(error); }
+  for (const [path, operation] of [[source, 'remove-source'], [destination, 'remove-destination']]) {
+    if (!path) continue;
+    try { remove(path, { recursive: true, force: true }); }
+    catch (error) { result.cleanupErrors.push({ operation, code: errorCode(error) }); }
+  }
+  if (!failed && result.cleanupErrors.length) {
+    result.operation = 'remove'; result.code = result.cleanupErrors[0].code;
+  } else if (!failed) { result.operation = 'complete'; result.success = true; }
+  return result;
+}
+
 /** The synthetic per-slot "path" `file-locks.mjs` locks — slot identity is just its index. */
 export function slotPath(i) {
   return `slot-${i}`;
@@ -2184,7 +2230,7 @@ export function probeSlotHolderLiveness(pid, selfPid, readStat) {
  * omitted argument the way `verify-lane.mjs`'s call site originally did.
  * @returns {{ ok:boolean, slot:number|null, cap:number, heldBy:Array<{slot:number,owner:string}> }}
  */
-export function tryAcquireSlot({ lockRoot, cap, owner, nowMs, nowIso, pid = null, leaseMinutes = ADMISSION_LEASE_MINUTES, meta = null, slots = null }) {
+export function tryAcquireSlot({ lockRoot, cap, owner, nowMs, nowIso, pid = null, leaseMinutes = ADMISSION_LEASE_MINUTES, meta = null, slots = null, fsDeps = {} }) {
   const heldBy = [];
   const selfPid = Number.isInteger(pid) ? pid : process.pid;
   // Card xkyw1x4 — `slots` is the ORDERED list of slot indices this caller may take (`slotOrderFor`: a full
@@ -2197,7 +2243,7 @@ export function tryAcquireSlot({ lockRoot, cap, owner, nowMs, nowIso, pid = null
     // case); `probeSlotHolderLiveness` itself no-ops to 'unknown' when `current.pid === selfPid` (our own
     // slot), so it is always safe to call unconditionally here.
     const pidLiveness = current ? probeSlotHolderLiveness(current.pid, selfPid) : 'unknown';
-    const r = reserve(lockRoot, slotPath(i), owner, nowMs, nowIso, selfPid, pidLiveness, leaseMinutes, meta, /* requireOwnProcess */ true);
+    const r = reserve(lockRoot, slotPath(i), owner, nowMs, nowIso, selfPid, pidLiveness, leaseMinutes, meta, /* requireOwnProcess */ true, { ...fsDeps, tombDir: join(lockRoot, '.gone') });
     if (r.ok) return { ok: true, slot: i, cap, heldBy };
     heldBy.push({ slot: i, owner: r.heldBy });
   }
@@ -2582,7 +2628,7 @@ export async function acquireSlotBlocking({
   policy = loadAdmissionPolicy({ env }), canDefer = false, readResourceSnapshot = readSnapshot,
   hostAdmission = (o) => env[ADMISSION_HELD_ENV] === '1'
     ? { admitted: true, reason: 'host admission already held' } : hostLoadAdmission(o),
-  interactive = !!process.stdin.isTTY, waitMs = 0, waitSource = 'standard', random = Math.random, location = null, ...seams
+  interactive = !!process.stdin.isTTY, waitMs = 0, waitSource = 'standard', random = Math.random, location = null, fsDeps = {}, ...seams
 }) {
   if (isAdmissionOff(env)) return { ok: false, slot: null, timedOut: false, disabled: true, waitedMs: 0 };
   // heavy-run-wait — a wait budget applies only to a caller that would otherwise defer; anything else is unchanged.
@@ -2710,7 +2756,7 @@ export async function acquireSlotBlocking({
         // reading it at release mis-attributes a lane whose lease was reaped or re-leased meanwhile.
         const identity = resolveHoldIdentity({ env, repo: repo ?? repoOfOwner(owner), readLease: seams.readLease });
         const meta = { kind: jobKind, acquiredAt: nowIso, lane: lane ?? null, ...(command ? { command: String(command).slice(0, 200) } : {}), ...(holder ? { holder } : {}), ...(location ? { location } : {}), ...identity, ...(cls.class !== 'P3' ? { priority: cls.class } : {}) };
-        const r = tryAcquireSlot({ lockRoot, cap, owner, nowMs: attempt, nowIso, pid, leaseMinutes, meta, slots: slotOrder });
+        const r = tryAcquireSlot({ lockRoot, cap, owner, nowMs: attempt, nowIso, pid, leaseMinutes, meta, slots: slotOrder, fsDeps });
         if (r.ok) {
           const admittedAt = now();
           recordAdmissionWait({ lockRoot, kind: jobKind, waitMs: Math.max(0, admittedAt - startedAt), route: 'local',
@@ -3184,7 +3230,7 @@ export async function runUnderAdmission({
   kind = null, command, cwd = process.cwd(), exec = defaultExec, log = (m) => process.stderr.write(m),
   now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   bypass = null, env = process.env, policy = loadAdmissionPolicy({ env }), waitMs = 0, waitSource = 'standard', location = null,
-  runCeilingMs = 0, hostAdmission, requireAdmission = false,
+  runCeilingMs = 0, hostAdmission, requireAdmission = false, fsDeps = {},
 }) {
   if (wholeSuiteRefused({ command, policy, env, log })) return { exitCode: 125 };
   // The child always runs with the re-entrancy flag, so anything it runs that is itself wrapped passes through.
@@ -3212,7 +3258,7 @@ export async function runUnderAdmission({
   // `WE_HEAVY_ADMISSION=off` check apply to the `run` wrapper's wait too, not just this function's own messages.
   // Card xkyw1x4 — the kind is read off the wrapped command itself unless the caller names it.
   const runKind = kind ?? classifyAdmissionCommandKind(command, env);
-  const admission = await acquireSlotBlocking({ lockRoot, cap, owner, lane, num, repo, kind: runKind, command, ceilingMs, leaseMinutes, now, sleep, log, env, policy, canDefer: true, waitMs, waitSource, location, hostAdmission });
+  const admission = await acquireSlotBlocking({ lockRoot, cap, owner, lane, num, repo, kind: runKind, command, ceilingMs, leaseMinutes, now, sleep, log, env, policy, canDefer: true, waitMs, waitSource, location, hostAdmission, fsDeps });
   if (admission.deferred) return { exitCode: ADMISSION_DEFERRED_EXIT, admission };
   // A successful acquire is required even when policy permits an unslotted timeout run
   // or admission was disabled after the CLI's initial bypass check.
@@ -3285,7 +3331,13 @@ function parseFlags(argv) {
 }
 
 // @test-only-export-ok: exercise CLI routing through the real decision before slot acquisition.
-export async function main(argv, { remoteExec, readTelemetry, hostAdmission, home } = {}) {
+export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAdmission, home } = {}) {
+  if (argv.length === 1 && argv[0] === 'sandbox-preflight') {
+    const result = sandboxPreflight({ root: resolve(admissionLockRoot(process.cwd(), process.env)) });
+    writeAllSync(1, JSON.stringify(result) + '\n');
+    if (!result.success) process.exitCode = 1;
+    return;
+  }
   // `run`'s command tail lives after a literal `--` and must never be parsed as this CLI's OWN flags (a
   // `--coverage` meant for the wrapped command would otherwise be read as a flag of THIS script).
   const dashDashIdx = argv.indexOf('--');
@@ -3501,7 +3553,7 @@ export async function main(argv, { remoteExec, readTelemetry, hostAdmission, hom
       const remoteStartedAt = Date.now();
       const result = await runWithRemoteDecision({
         argv: remoteArgv, policy, cwd: repo ?? process.cwd(),
-        env: process.env, remoteExec, readTelemetry, lockRoot, remoteClientOverride,
+        env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride,
         onDecision: decision => { reportLocalExecution ||= decision.remote; remoteDecided = decision.remote; localDecisionReason = decision.reason; },
         timeoutMs: runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command, process.env) === 'files' ? resolveFastRunTimeoutMs(process.env) : ceilingMs,
       });
@@ -3544,7 +3596,11 @@ export async function main(argv, { remoteExec, readTelemetry, hostAdmission, hom
     if (useContainer) runOpts.exec = (cmd, o) => execContainerized(cmd, { ...o, nodeModulesVolume: useNodeModulesVolume });
     // A bypass (CI pass-through, held re-entry, admission off) takes no slot and records no duration, so it needs no reason.
     if (!remoteDecided && !bypass) recordLocalReason({ lockRoot, reason: localReasonFor({ useContainer, forceLocal, bypass, decisionReason: localDecisionReason }), detail: localDecisionReason, cwd: repo ?? process.cwd(), argv: argv.slice(dashDashIdx + 1), env: process.env, clock: Date.now });
-    const { exitCode } = await runUnderAdmission(runOpts);
+    const { exitCode, admission } = await runUnderAdmission(runOpts);
+    // Private supervisor pipe, never inherited by executed commands. Stderr and
+    // exit 75 alone cannot distinguish a child failure from a queue deferral.
+    if (flags['urgent-result-fd'] === '4' && admission?.deferred === true && exitCode === ADMISSION_DEFERRED_EXIT)
+      writeFileSync(4, 'admission-deferred\n');
     if (reportLocalExecution) appendVerifyRemoteReport(process.env, { location: 'local-fallback', exitCode });
     process.exit(exitCode);
   }

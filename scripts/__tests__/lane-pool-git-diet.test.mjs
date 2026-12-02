@@ -9,21 +9,24 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { runReclaimCase } from '../conveyor/soak/breaks/lane-reset-symbolic-ops-proof.mjs';
 import { laneGitHardeningEnv, laneGitConfigArgs, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
 
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
 // These regressions exercise production functions without invoking the CLI or writing .git.
-const repoSource = /function resolveRepo\([^]*?\n\}/.exec(readFileSync(resolve('scripts/lane-pool.mjs'), 'utf8'))[0];
+const repoSource = /function resolveRepo\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0];
 function resolvePool(command, extra = {}) {
   return new Function('flags', 'cmd', 'resolve', 'expandHome', 'CWD_TOP_LEVEL', 'CHECKOUT_ROOT',
-    'tryGit', 'LOCAL_GIT_TIMEOUT_MS', 'fail', 'basename', 'join', 'POOL_ROOT', 'resolveReal', 'sep', 'laneGitHardeningEnv', 'scrubGitRepoEnv',
+    'tryGit', 'LOCAL_GIT_TIMEOUT_MS', 'fail', 'basename', 'join', 'POOL_ROOT', 'resolveReal', 'sep', 'laneGitHardeningEnv', 'scrubGitRepoEnv', 'process',
     `${repoSource}; return resolveRepo();`)(
     { pool: 'existing', reference: '/reference', ...extra }, command, resolve, p => p,
     null, '/reference', () => null, 1000, message => { throw Error(message); },
-    p => p.split('/').at(-1), join, '/pool', resolve, sep, laneGitHardeningEnv, scrubGitRepoEnv,
+    p => p.split('/').at(-1), join, '/pool', resolve, sep, laneGitHardeningEnv, scrubGitRepoEnv, { env: {}, cwd: () => '/reference' },
   );
 }
-it.each(['acquire', 'provision', 'refresh', 'remove', 'trim', 'reclaim', 'list'])(
+it.each(['acquire', 'provision', 'refresh', 'remove', 'trim', 'reclaim', 'salvage-unpushed', 'list'])(
   'read-only regression: %s rejects a missing canonical origin before probing an existing pool', command => {
     const flags = command === 'list' ? { acquirable: true } : {};
     expect(() => resolvePool(command, flags)).toThrow(/canonical origin.*--origin=/);
@@ -37,7 +40,7 @@ it.each(['status', 'list', 'path', 'release', 'keep', 'map', 'unmap', 'gc'])(
 );
 it.each(['reclaim', 'trim', 'acquire'])(
   '%s refuses a lane-derived origin that advertises unique work', async laneOriginCommand => {
-    expect((await runReclaimCase(resolve('.'), { laneOriginCommand })).violations).toEqual([]);
+    expect((await runReclaimCase(ROOT, { laneOriginCommand })).violations).toEqual([]);
   }, 60000,
 );
 it('read-only regression: ordinary hardened callers retain their transport policy', () => {
@@ -67,7 +70,7 @@ it.each([
   ['custom::pool', 'custom', false],
 ])(
   'remote probe isolates lane config: %s (%s supported=%s)', (originUrl, protocol, supported) => {
-  const source = /function liveRemoteShasProbe\([^]*?\n\}/.exec(readFileSync(resolve('scripts/lane-pool.mjs'), 'utf8'))[0];
+  const source = /function liveRemoteShasProbe\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0];
   const calls = [], removed = [];
   const inherited = { GIT_DIR: '/lane/.git', GIT_COMMON_DIR: '/lane/.git', GIT_WORK_TREE: '/lane',
     GIT_CONFIG: '/lane/.git/config', GIT_CONFIG_PARAMETERS: "'protocol.allow=always'" };
@@ -107,7 +110,7 @@ it.each([
 
 it.each(['missing origin', 'failed Git read', 'failed isolation'])(
   'remote probe fails closed on %s', (failure) => {
-  const source = /function liveRemoteShasProbe\([^]*?\n\}/.exec(readFileSync(resolve('scripts/lane-pool.mjs'), 'utf8'))[0];
+  const source = /function liveRemoteShasProbe\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0];
   const calls = [], removed = [];
   const probe = new Function('tryGit', 'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'resolve', 'scrubGitRepoEnv',
     `${source}; return liveRemoteShasProbe;`)(
@@ -131,11 +134,11 @@ it('remote probe protocol pins override inherited permissive defaults', () => {
 });
 
 // Read-only proof tests can run even where the launcher forbids Git metadata writes.
-const proofSource = /function localRemoteShas\([^]*?\n\}/.exec(readFileSync(resolve('scripts/lane-pool.mjs'), 'utf8'))[0];
+const proofSource = /function localRemoteShas\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0];
 const defaultFetch = '+refs/heads/*:refs/remotes/origin/*';
 const excludedOps = '^refs/heads/ops/*';
-const reclaimSource = /function laneReclaimPreservationProof\([^]*?\n\}/.exec(readFileSync(resolve('scripts/lane-pool.mjs'), 'utf8'))[0];
-const fileProofSource = /function filePreservedInMain\([^]*?\n\}/.exec(readFileSync(resolve('scripts/lane-whois.mjs'), 'utf8'))[0];
+const reclaimSource = /function laneReclaimPreservationProof\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0];
+const fileProofSource = /function filePreservedInMain\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-whois.mjs'), 'utf8'))[0];
 function countReclaimProbes({ dirty = 3, commits = 20, tips = 30, liveBase = true, env = {}, unreadable = false } = {}) {
   const shows = [], contains = [];
   const fileProof = new Function('tryGit', `${fileProofSource}; return filePreservedInMain;`)(
@@ -201,7 +204,7 @@ it.each(['commit', 'dirty file', 'failed remote read', 'stale base patch'])(
   expect(result.preserved).toBe(false);
   expect(dirty ? result.unpreservedFiles : result.unpreservedCommitShas).toEqual([dirty ? 'file.txt' : 'unique']);
 });
-const ensureSource = /function ensureLaneDietConfig\([^]*?\n\}/.exec(readFileSync(resolve('scripts/lane-pool.mjs'), 'utf8'))[0];
+const ensureSource = /function ensureLaneDietConfig\([^]*?\n\}/.exec(readFileSync(resolve(ROOT, 'scripts/lane-pool.mjs'), 'utf8'))[0];
 it.each([
   ['unchanged', [], false, [defaultFetch, excludedOps]],
   ['repaired', [['config', '--local', '--add', 'remote.origin.fetch', excludedOps]], false, undefined],
@@ -264,7 +267,7 @@ it('provision + acquire keep ops/* out of a lane while explicit reader fetches s
     git(['commit', '--quiet', '-m', 'seed'], reference);
     git(['push', '--quiet', origin, 'HEAD:refs/heads/trunk', 'HEAD:refs/heads/ops/review-requests'], reference);
     const args = [`--origin=${origin}`, `--reference=${reference}`, '--name=diet', '--branch=trunk', '--no-install'];
-    const run = (extra) => spawnSync('node', [resolve('scripts/lane-pool.mjs'), ...extra, ...args], { encoding: 'utf8', env: { ...process.env, LANE_POOL_ROOT: pool } });
+    const run = (extra) => spawnSync('node', [resolve(ROOT, 'scripts/lane-pool.mjs'), ...extra, ...args], { encoding: 'utf8', env: { ...process.env, LANE_POOL_ROOT: pool } });
 
     const provision = run(['provision', '--count=1']);
     expect(provision.status, provision.stderr).toBe(0);
@@ -425,7 +428,7 @@ it.each([
   { dryRun: true, live: true, hostileRemote: 'rewrite' },
   { dryRun: true, live: true, missingOrigin: true },
 ])('refresh then reclaim validates live preservation (%j)', async (options) => {
-  const report = await runReclaimCase(resolve('.'), options);
+  const report = await runReclaimCase(ROOT, options);
   expect(report.violations).toEqual([]);
 }, 60000);
 
@@ -443,7 +446,7 @@ function withContainmentLane(check) {
   const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
   const origin = join(base, 'origin.git'), reference = join(base, 'reference'), pool = join(base, 'pool');
   const args = [`--origin=${origin}`, `--reference=${reference}`, '--name=containment', '--branch=trunk', '--no-install'];
-  const run = (extra, env = {}, nodeArgs = []) => spawnSync(process.execPath, [...nodeArgs, resolve('scripts/lane-pool.mjs'), ...extra, ...args], {
+  const run = (extra, env = {}, nodeArgs = []) => spawnSync(process.execPath, [...nodeArgs, resolve(ROOT, 'scripts/lane-pool.mjs'), ...extra, ...args], {
     encoding: 'utf8', env: { ...process.env, LANE_POOL_ROOT: pool, ...env }, timeout: 30000,
   });
   if (!existsSync(snapshot)) {

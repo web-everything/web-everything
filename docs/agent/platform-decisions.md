@@ -74,6 +74,88 @@ govern *how* the constellation is built, promoted out of the ratified decisions 
 
 ## The standing rules
 
+### Bounded, correlated rebuild telemetry {#bounded-correlated-rebuild-telemetry}
+
+Bounded, correlated rebuild telemetry is diagnostic only and cannot alter child outputs,
+deadlines, classification, or adoption. A trace is never authorization evidence. Missing,
+malformed, replayed, truncated or interrupted evidence is unknown; consult the original
+smoke result and collect another observation. Never infer zero calls from missing telemetry.
+
+The v1 protocol is newline-delimited JSON on a dedicated inherited diagnostic pipe (fd 3),
+relayed to the existing rebuild job log with the `rebuild-smoke-trace` prefix. Every record
+has `v`, `kind`, `job`, `attempt` (a fresh random token at the job boundary), `smoke`,
+`check`, `pass`, `repo`, `producer` (a fresh process/collector token), `seq` and `monoMs`.
+The tuple `(job, attempt, producer, seq)` identifies an observation, never an authorization
+order. Nullable dimensions mean not applicable or unknown, never another run's evidence.
+`step-start`, `step-end`, `step-interrupted`, `gh-checkpoint`, `child-checkpoint`,
+`check-start`, `check-end`, `check-reused`, `job-start`, `job-end` and `trace-end` carry
+only bounded, allowlisted diagnostic fields. Step instances have their own IDs for nesting.
+An interrupted duration is `lowerBoundMs`, never a final `elapsedMs`.
+
+Fixed v1 limits, published before implementation: **2,048 bytes per record; 4,194,304
+bytes and 8,192 records per producer/pass; 8,192 bytes maximum parser/log buffer;
+1,000 ms independent parent checkpoint cadence; 32 nested active steps; 128 producer
+identities per collector; 512 check intervals per job; five slowest finished calls; four
+reserved terminal records**. Producers use nonblocking pipe writes
+without a user-space write queue. Full/failed sinks drop immediately without waiting,
+retrying, changing the verdict or replacing stderr. A partial write makes the parser
+discard that line. Record/byte caps reserve terminal space; counters continue after
+overflow and terminal records report `dropped`, `truncated` and in-flight work. Oversized
+input is discarded through the next newline with an explicit incomplete marker. Unknown
+record kinds/identities are discarded, never interpreted as smoke results. Parent-side
+checkpoints retain the last observed aggregate while a synchronous planner cannot run
+its event loop; kill/close marks active work interrupted and missing terminal evidence.
+Transport callbacks must be synchronous and nonblocking; the supplied pipe/log sinks
+enforce that contract. Sink failure is diagnostic only.
+
+Bulk relays share at most half the total record and byte budget. Producer, check, smoke,
+phase and terminal boundaries remain eligible at every hop within the total limit.
+Relay loss emits `trace-incomplete` and increments `relayDropped`, separately from the
+producer's own `dropped` count: nested detail is incomplete while intact root boundaries
+can still establish a check union. A clean terminal requires `missingEnd === false` and
+explicit zero active-step, drop and truncation counters.
+
+Regression tests for diagnostic-only catches must invoke a throwing hook, and named
+checklist tests must create the condition they name. Stub outcome pass-through tests
+must identify the stub rather than claim to exercise a concurrent move or missing credentials.
+
+These bounds accommodate thousands of call checkpoints plus roughly a hundred step
+boundaries per pass, with bounded counters and a five-entry top list after saturation.
+Cap, oversized-line, throwing/non-draining sink and real killed-child tests justify the
+memory/output bounds. Whether this retains enough detail for **two real rebuilds remains
+an installation observation**, not a performance claim; drops require another observation.
+
+Logical gh invocations count requested reads separately from auxiliary completion/budget
+proof reads. Actual command attempts count at the execution boundary, including retries;
+finished-CI and memo cache hits count as logical calls with zero attempts. Wrapper launches
+and nested shim execution are distinct: suppress the wrapper's attempt when a nested
+instrumented shim records it. A shim subprocess without the diagnostic pipe, synchronous
+worker pools, direct child-process calls and helper-specific subprocesses remain explicitly
+**partial coverage**. Never call these counts network requests or all GitHub calls. Only
+fixed operation categories are retained, never argv, tokens, queries, payloads, responses,
+stderr or arbitrary labels. Queue/backoff time is separate where observable. Logical wall
+time, command elapsed time and nested planner timings overlap; never add them together.
+Counts, totals and the slowest five do not establish a latency distribution.
+
+Use the common host `hrtime` monotonic timebase (milliseconds, OS monotonic origin) and
+verify each producer's first sample falls between the parent's spawn and receipt samples.
+Never align wall timestamps or independent process-local elapsed values. If that verification
+or either check boundary is missing, union and gap are unknown. For aligned intervals,
+report job elapsed minus the **union** of executed check intervals as `unattributedMs`;
+reused, retained and skipped rows create no new interval. Keep their source identity and
+original interval, or mark unknown provenance. Observe setup, retry, fallback and cleanup
+separately where boundaries are available; leave the rest unattributed. A job without its
+end marker has a lower bound and unknown total/gap. Job start/end wall timestamps are for
+display only. Correlation uses `WE_REBUILD_TRACE_CONTEXT`, a diagnostic channel, never
+the stripped reserved `DAEMON_JOB_*` environment. No trace state is persisted for reuse.
+
+S1 installation must record its installed revision separately. S2 reads two distinct later
+job logs proven to run that revision, compares nested intervals, counts, totals, top five,
+waits, retries, gaps and completeness, and proposes a fix card only for a measured read.
+Absent installation/logs, the analysis and dominant cause remain unavailable. The shared
+3,000,000 ms smoke budget, 3,600,000 ms rebuild child cap, 600,000 ms dispatch cap,
+5,000 ms probe threshold and existing scaling limits remain unchanged by this slice.
+
 ### The primary checkout is read-only; every change lands via a lane→PR {#primary-read-only-lanes-only}
 
 The shared PRIMARY checkout of a constellation repo (web-everything / frontierui / plateau-app) is **read-only**:
@@ -3804,6 +3886,9 @@ sibling pins no `ref`, so WE-`main` drift can turn the check red for unrelated r
 GitHub-*required* via branch protection is a separate credentialed step (#2246); this rule governs only the
 name+conclusion contract the drain matches — **not** the CI job shape, which stays repo-private.
 
+Within WE's shard jobs, [CI shard failure diagnostics](#ci-shard-failure-diagnostics) defines listener
+cleanup, pipeline exit propagation and signature-based annotations.
+
 **Lineage:** #2315 (ratified 2026-07-28, operator; prepared 2026-07-09). A one-off CI-transport ratify,
 reframed at the fresh-context screen from FUI's *job shape* to the repo↔drain **boundary contract** (the job
 shape is FUI-private impl the drain can't see). Ratifies shipped, proven code (green on FUI PR #24). Composes
@@ -3830,7 +3915,9 @@ order and has no notion of an open PR still in review.
    `review:accepted`, and does not itself depend on X. Blockers, hard dependencies, and a PR whose file list
    is unknown (hit a listing cap) are exempt and never yield. Full mechanical shape (the exact fields, the
    drain plumbing, the idle-accounting treatment): `we:scripts/conveyor/land-overlap-yield.mjs` per the
-   #4308 build card.
+   #4308 build card. A PR the drain has refused this pass as `mq-same-head-failed` with the typed cause
+   `head-failed` (a complete merge-queue timeline with a failed removal bound to its exact current head)
+   is not a yield target for the rest of that pass; any other or missing cause leaves the yield unchanged.
 2. **This is a conflict-COST strategy, not a conflict-reduction one.** It decides **who pays** for reconciling
    an overlap that already exists (the smaller PR re-lands with less to re-review than the larger one would),
    and stops the repeated knock-back of one large PR — it does not shrink the underlying edit collision.
@@ -4308,6 +4395,26 @@ human-only). Implementation follow-on: the guard clause in `we:scripts/review-se
 ("Gate `clear-human` on a posted advisory review for the current head"), `blockedBy` nothing (ratified in
 the same lane it was filed from), numbered on land.
 
+The exact-head admission predicate that the CLI will call is specified in [clear-human admission is decided by one pure function](#clear-human-gates-fail-closed).
+
+---
+
+### clear-human admission is decided by one pure, exact-head, fail-closed function {#clear-human-gates-fail-closed}
+
+**Authority: R1035; CLEAR-HUMAN-GATES-FAIL-CLOSED (2026-11-29), slice CLEAR-HUMAN-GATES-DECIDER (2026-11-30).**
+
+`decideClearHumanGates` (scripts/lib/clear-human-gates.mjs) admits only when all five gates hold at one exact full 40-hex head: a trusted accepted review record, red team clear, every declared and live required check and every declared security check `SUCCESS` (every other check completed and `SUCCESS`, `NEUTRAL` or `SKIPPED`), zero open code-scanning alerts, and an exact-head canonical audit record. Any absent, unreadable, malformed or possibly truncated input refuses with a named reason.
+
+Acceptance is one of two alternatives, both needing the newest trusted advisory to parse and name this full head: that advisory's explicit `accept` with `advisory:accepted` (one `Advisory outcome: accept` line, or for a legacy note without one, the exact verdict `accept` or `✅ pass — no blocking findings`), or a trusted reviewed-sha at this head with `review:accepted`. The newest trusted advisory-shaped note is malformed, and grants nothing, unless it has exactly one `Net basis:` line whose base and head are both full 40-hex SHAs, and exactly one `**Verdict:**` line. Notes with an unresolved (`?`) endpoint or a degraded basis are unpinned evidence, never acceptance. A fresh exact-head advisory supersedes an older malformed note.
+
+Chronology uses parsed `createdAt` only, never comment order. A trusted comment is advisory-shaped when a line starts, in any letter case, with `**Verdict:**`, `Net basis:`, `**Advisory outcome:**` or the degraded-basis warning, so every note any reader in the decision can read is in the set. Every advisory-shaped note, and every trusted comment carrying a `<!-- reviewed-sha:` marker in any letter case, must have a string `createdAt` that parses to a finite time, or admission is refused. The newest advisory-shaped note decides; two notes at the same newest parsed time refuse, whatever they say. `**Verdict:**` lines and the degraded-basis line count in any letter case. The reviewed-sha record is the single marker of the newest marker comment; if a newest marker comment has no readable marker or more than one marker, or two newest marker comments name different heads, admission is refused. An older malformed marker is superseded by a newer valid one. Untrusted comments are never evidence. Reordering the comments never changes the decision.
+
+Check evidence is read one row at a time by one reader, and each row is exactly one kind. A check run (`__typename` `CheckRun`, or a row with `name` and no `__typename`) counts only with `status` `COMPLETED` and its own `conclusion`; it carries no `context` or `state`, and its `state` is never read. A commit status (`__typename` `StatusContext`, or a row with `context` and no `name`) is read only from its own non-empty `state` and carries no `name`, `status` or `conclusion`. A row that is neither kind, or mixes both, is malformed and refuses. A missing status, an empty or missing conclusion, or an empty state is incomplete evidence and refuses. Required and security checks must read `SUCCESS`; every other check must read `SUCCESS`, `NEUTRAL` or `SKIPPED`. Hold checks are skipped by name only after the row reads as one kind.
+
+The exact check names `merge-gate` and `review-gate` (any letter case) are hold checks that this ceremony itself clears. They are dropped from the live required set, and their rows in the check rollup are skipped, so a pending or failed hold row never refuses. Near-miss names (`merge-gate-v2`, `pre-review-gate`) stay required and are judged like any other check.
+
+The function does no per-call I/O. Its imported trust configuration (trusted marker authors, read from env and bot settings when marker-authorship.mjs loads) is fixed at import time. Its caller must supply fresh evidence bound to the same head: labels, the complete comment thread, the check rollup, the live required checks, the security checks, code-scanning alerts, the red-team flag and the audit record. Until the wiring slice lands, nothing on main calls it.
+
 ---
 
 ### A proven self-authored `review:pending` PR clears through `clear-operator` — `clear-human`'s twin one tier down, gated to a proven self-clear {#clear-operator-proven-self-clear-only}
@@ -4679,6 +4786,46 @@ item, [Wire the dispatch already-done ground-truth check into `we:scripts/operat
 ---
 
 ### A capacity-aware admission queue caps concurrent heavy commands across dispatched lanes — distinct from lane leasing {#heavy-command-admission-queue}
+
+**Sandbox rename diagnosis (2026-11-28, slice 1).** Before an initial sandboxed fix worker and
+before every resumed self-review repair, the launcher runs a separate preflight Codex worker
+with the same checkout, environment, sandbox mode and effective writable roots. Review mode skips
+this write probe. The fixed command is `node scripts/readiness/heavy-admission.mjs sandbox-preflight`;
+an agent message alone is never execution evidence. Each probe has independent log and final-message
+files and a deadline of the smaller of a positive worker timeout and 30 seconds (zero uses 30 seconds).
+Only one completed exact command invocation with exit zero, strict protocol-v1 JSON for the launcher's
+absolute admission root, and a successful uninterrupted worker establishes
+success. Unknown, malformed, duplicate, incomplete or inconsistent evidence fails closed with
+`heavy-queue-sandbox-unwritable`; operation and OS code are retained when available. Inspect the probe
+log and sandbox grants before retrying. During rollout, `build.sandboxPreflight` defaults to `warn`:
+failed evidence remains a failed probe, recorded in `sandboxPreflights` and logged, while the builder
+continues. Setting `enforce` refuses before the builder or verification gate starts. The setting resolves
+standard → platform → tool (`scripts/settings/build.json`) → environment
+(`WE_BUILD_SANDBOX_PREFLIGHT=warn|enforce`) and logs value and provenance. Missing target probe scripts fail preflight even with `--gate=none`; review skips probing.
+The exact command may be bare or single-quoted through `/bin/zsh -lc` or `/bin/bash -lc`.
+Output may contain one leading tools-root `running` banner for the heavy-admission entry;
+all remaining output must be the single protocol JSON result. Other diagnostics fail closed.
+Protocol v1 has exactly `version`, `root`, `success`, `operation`, `code` and `cleanupErrors`.
+Codes are OS strings or null; cleanup errors retain both owned removals in source then destination
+order. Cleanup alone reports operation `remove` and the first cleanup error code. Unknown fields
+are invalid. Each worker gets the smaller of a positive requested timeout and 30 seconds, or
+30 seconds for timeout zero; termination and pipe draining may add `closeGraceMs` once.
+Enforcement will be enabled in a follow-up after this slice merges.
+
+Admission reclaim tombstones and preflight destination containers live in the pool root's shared,
+retained `.gone/` child, never in the parent. Both create that directory recursively and require a real
+directory, not a symlink, whose resolved parent is the resolved pool root; failures refuse before moving
+any slot. Atomic reclaim and its owner re-check are unchanged. The probe reserves random source and
+destination-container directories with exclusive mkdir, retries collisions without modifying existing
+entries, and exercises the same in-root cross-directory rename as reclaim. Cleanup removes only
+exclusively owned tombstones or probe entries, retaining `.gone/` and other callers' entries. Primary
+and cleanup failures remain separate. No live slot is selected or mutated by preflight. Success is
+point-in-time evidence, never a guarantee of later access. No sandbox grant changes are needed.
+
+Owned-slot cleanup, verified-publication handoff and any change to commit/push ordering remain deferred
+pending separately scoped lifecycle and verifier contracts. This slice changes no sandbox grants,
+capacity, leases, timeouts of admission, queue protocol, supervisor or writer exclusion. Pre-admission
+EPERM remains an admission failure; no verification verdict or safe-publication guarantee follows.
 
 **Ratified 2026-09-02** — per the operator's explicit in-conversation instruction to ratify this card,
 delegated to the driving session's own call (epic #3383's own standing kanban-style doctrine); all three forks
@@ -5453,7 +5600,33 @@ shape for a boundary.
 tree at ratification and the ruling did not change. Full reasoning and the rejected options:
 [#3056](/backlog/3056-the-judge-spawn-argv-guard-is-a-one-token-denylist-a-flag-sh/).
 
+### Until a verified merge carry exists, a human-cleared PR merges only at the head a human cleared {#human-clearance-numbering-only}
+
+On every acceptance read the merge gate reads the PR's comment thread and proves it complete against
+GitHub's comment count. An unprovable thread defers, or fails closed in merge_group. Once any validated
+human clearance exists, a `review:accepted` PR merges only when its live head equals the head of the latest
+human-original clearance (an operator comment that is not a re-stamp or carry record). This is enforced
+before a workflow-only merge and before the merge_group workflow decision; earlier workflow and carry
+evaluation may run, but cannot override a lapse. Every other head is refused. A covered moved head parks
+`review:human`; an uncovered one keeps the stale park. No record, carry, fingerprint or plain accept restores
+approval. The operator's pass-wide review waiver is outside this rule (WAIVER-HONORS-LAPSE).
+
+The complete-thread read preserves `viewerDidAuthor` from the one-page view only for matching comment
+ids and only when the view's value is a boolean. The view supplies no rows, bodies, authors, dates or
+other fields. Unmatched complete rows have no viewer flag and rely on `AUTOMATION_LOGINS` /
+`OPERATOR_LOGINS` for trust. Trust rules stay unchanged; a viewer flag never establishes human-original
+clearance.
+
+A lapsed clearance is an overlay that can only make the merge-gate verdict stricter. The evaluator drops
+the clearance, including any carry substitution, and runs the ordinary workflow, manifest, net-diff and
+acceptance checks before adding the lapse reason. Existing reason prefixes and fail-closed statuses stay
+intact: workflow edits retain their `human-only:` hold on the PR leg, while ordinary lapsed review holds
+may still defer to merge_group. A lapsed clearance cannot excuse test tampering at the moved head.
+
 ### An approval carries across a push only when the drain replays the merge of main itself and gets the pushed tree; a conflict, a non-merge commit, or main touching the PR's files re-parks {#merge-only-push-approval-carry}
+
+The carry rules below stand for plain accepts. Human clearances are constrained by
+[the exact human-original head rule](#human-clearance-numbering-only), including numbering and merge refreshes.
 
 **Operator amendment, 2026-10-16 (open-PR time-loss fixes):** the existing sanctioned carry writers may
 also carry a recorded approval across a rebase or merge of main when each head's nonempty net diff against
@@ -5737,7 +5910,10 @@ clauses:
    per-clone reader/writer lock: each tick holds a shared hold, the one process that moves the clone holds an
    exclusive one, so the tree never moves under a running tick and never has two movers (narrowed 2026-09-25
    by [#daemon-jobs](#daemon-jobs): the shared hold covers a tick and a tree-changing job, not a read-only job,
-   which runs from a pinned code snapshot); (iii) **pinned state
+   which runs from a pinned code snapshot). Each pass daemon supplies
+   `reader:pass-daemon.mjs#<manifest-pass-name>` as the reader key to every self-sync read acquisition,
+   stable across process restarts. Daemons with their own entry file keep the default
+   `reader:<entry basename>`; (iii) **pinned state
    paths** — state found by script location (the `.conveyor/` queue, the tracked scorecard file, the overlay
    list) lives at a root given by env or flag, per
    [#state-lives-where-its-nature-dictates](#state-lives-where-its-nature-dictates); (iv) the restart floor.
@@ -5880,6 +6056,10 @@ stalled one is killed and relaunched, a dead one resumes from its last applied s
 of attempts, then fails visibly; every step is idempotent. Writers to `main` are serial under the
 numbering mutex with no unlocked fallback. The health daemon reads job records; it is never told about
 them.
+
+Rebuild job diagnostics follow [bounded, correlated rebuild telemetry](#bounded-correlated-rebuild-telemetry):
+trace records explain elapsed time and incomplete observations; the existing smoke and adoption
+evidence remains authoritative.
 
 This amends [#drain-daemon-self-hosting-boundary](#drain-daemon-self-hosting-boundary) clause 2: the drain
 daemon's shutdown still stops its pass, but no longer kills a drain follow-up job, which holds the
@@ -6152,6 +6332,9 @@ lifecycle state from those events plus GitHub facts. Labels become a mirror of t
 extends [state-lives-where-its-nature-dictates](#state-lives-where-its-nature-dictates) (the git transport is the
 ledger's home) and builds on [delivery-decider-under-fixed-settings](#delivery-decider-under-fixed-settings)
 (safety fields are tighten-only).
+
+The drain's AI-authorship input is only the paged commits read bound to the listing's exact head and base oids, complete only when every page, count and oid check passes, and anything less is degraded (not AI, not cached, named reason); a 100-capped commit read is never an authorship input.
+Fresh revalidation requests metadata without `--json commits`; `check:standards` rejects that capped field in the drain. Its named revalidation regression supplies a 100-AI view and a paged history with human commit 101, alongside an all-AI control that reaches enqueue.
 
 **The rule:**
 1. **F1: what the ledger holds.** Every judgment-bearing event: `verdict`, `referral`, `ruling`, `review-run`,
@@ -6759,3 +6942,48 @@ plus its tested guards. It composes with [#deterministic-core-thin-judgment](#de
 writers to `main` keep no unlocked fallback.
 
 **Lineage:** `#4219`.
+
+### CI shard failure diagnostics {#ci-shard-failure-diagnostics}
+
+- **Listener ownership:** a test helper constructing an object that registers process listeners removes exactly its own registrations and awaits every supplied closer, isolating closer failures, on success, throw and constructor failure.
+- **Shard failure propagation:** a shard step uses `pipefail`, captures the pipeline status (the rightmost failing command), runs the advisory summary with `|| true`, and exits with that captured status.
+- **Diagnostic classification:** only matching full-log signatures justify a cause annotation — `ERR_WORKER_OUT_OF_MEMORY` or "Worker terminated due to reaching memory limit" means **worker OOM**, "lost communication with the server" or "runner has received a shutdown signal" means **runner lost**, both use the OOM title and list runner loss as secondary, and neither match or unreadable evidence stays silent.
+- **Untrusted origins:** only a complete `This error originated in … test file.` diagnostic selects the first origin; before annotations or summaries, strip terminal/control/format characters, replace characters outside `[A-Za-z0-9._/@+-]` with `_`, cap at 256 characters and use `unknown` when empty or absent, while both retained-prefix and overlap options are capped at 1 MiB.
+
+### Delegated clear-human: required checks present (ADM-REVIEW-GATE-PIN slice 1)
+
+Delegated clear-human counts checks as passing only when every required check is present and green; a
+merge-gate or review-gate row never counts toward that, in any state. Adding or removing a review-gate
+row must leave the eligibility result and refusal reasons unchanged.
+
+The required names come from `DECLARED_REQUIRED_STATUS_CHECKS[repo]` in
+`scripts/lib/required-status-checks.mjs`; `evaluateEligibility` accepts an explicit `requiredChecks` list.
+A missing, non-array or empty list, a non-string or blank name, or a merge-gate/review-gate name
+(case-insensitive) refuses with `required check list invalid`. A missing required name refuses with
+`required check <name> missing`. Names use `name || context`; verdicts use `conclusion || state`.
+Green means SUCCESS, NEUTRAL or SKIPPED, case-insensitive. Any other verdict on any non-hold row
+refuses with `check <name> is <verdict>`, including a superseded failure beside a newer success of the
+same name. That conservative refusal may defer a clearance until the stale row leaves the rollup.
+Other eligibility conditions, modes and the sanctioned writer remain unchanged.
+
+### Fixer outcome rows carry a deterministic learning cause
+
+Every unproductive outcome row the fix launcher writes carries exactly one `learningCause` from
+`missing-context`, `wrong-scope`, `tooling-gap` or `unknown`, chosen by the first match in one ordered
+reason table. The label is never read by any hold, retry, discount or fixer-choice decision. Slice 1
+never reads transcripts and never emits `hard-problem`.
+
+The classifier receives the persisted row values: `outcome` after lease-loss normalization to `failed`,
+the same `reason` and the same `infra` flag. Before matching, a missing or non-string reason, or an
+outcome other than `no-change`, `no-change-unproven` or `failed`, yields `unknown` even if `infra` is true.
+
+1. `/^no-finding:|^no-ci-failure:/` → `missing-context`.
+2. `/^repeated finding: |^refusing to stage /` → `wrong-scope`.
+3. `/^lease-lost:|conflict not resolvable by editing files|^cannot bound conflict markers|^too many conflicted files/` → `tooling-gap`.
+4. Otherwise, `infra === true` → `tooling-gap`.
+5. Otherwise → `unknown`.
+
+`unknown` means unclassified; a high share signals the deferred transcript classifier. A `pushed` row
+has no `learningCause`; a headless run still writes no row. The existing row's `outcome`, `reason` and
+`infra` remain unchanged. Durability stays with the existing append: a write failure is reported to
+stderr and never delays claim release; there is no additional write, retry or recovery mechanism.

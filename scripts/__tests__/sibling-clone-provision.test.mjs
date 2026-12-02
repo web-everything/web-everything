@@ -168,7 +168,9 @@ describe('sibling clone provisioning', () => {
   });
 });
 
-describe('main sibling provisioning lifecycle', () => {
+// Each run reloads the full CLI graph; use the same bounded budget as the other
+// merge-ai-prs CLI harness suites so a cold import cannot outlive its test.
+describe('main sibling provisioning lifecycle', { timeout: 120_000 }, () => {
   async function startup({ dryRun = false, testMarker = null, mainCalls = 1, leaseRefused = false, failClone = false } = {}) {
     vi.doUnmock('../lib/git-run.mjs');
     vi.doMock('node:child_process', () => childProcessMock);

@@ -10,10 +10,13 @@ import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, statSync, symlinkSync } from 'node:fs';
+import * as nativeFs from 'node:fs';
 import fsPromises from 'node:fs/promises';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keepAliveScript } from '../lib/test-keepalive.mjs';
 import { admissionLockRoot } from '../readiness/heavy-admission.mjs';
 import { CODEX_TASK_RULES, CODEX_REVIEW_TASK_RULES } from '../lib/build-policy.mjs';
@@ -22,6 +25,7 @@ import {
   PID_START_TIMEOUT_MS, JOB_RECORD_INIT_DEADLINE_MS,
   CODEX_CLI,
   DEFAULT_TIMEOUT_MS,
+  GATE_ADMISSION_WAIT_MS,
   DEFAULT_INSTALL_TIMEOUT_MS,
   DEFAULT_CLONE_TIMEOUT_MS,
   GIT_STEP_TIMEOUT_MS,
@@ -52,6 +56,10 @@ import {
   codexDirectTask,
 } from '../codex-direct-task.mjs';
 
+const GATE_CAPABILITIES = "flags.local === true; flags['wait-ms']";
+
+const CODEX_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../codex-direct-task.mjs');
+
 // Historical orchestration fixtures isolate the new independently tested self-review.
 beforeEach(() => vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'false'));
 afterEach(() => vi.unstubAllEnvs());
@@ -65,6 +73,26 @@ function weCheckout(dir) {
 function flagValue(argv, flag) {
   const i = argv.indexOf(flag);
   return i === -1 ? undefined : argv[i + 1];
+}
+
+// A separate worker invocation supplies command evidence; builder fixtures keep their own streams.
+function preflightChild(argv, { shell, outputPrefix = '' } = {}) {
+  if (!argv[argv.indexOf('-o') + 1]?.includes('codex-sandbox-preflight-')) return null;
+  const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
+  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  child.stdin = { on() {}, end() { queueMicrotask(() => {
+    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupErrors: [] };
+    const command = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
+    const item = { id: 'probe-command', type: 'command_execution', command: shell ? `${shell} -lc '${command}'` : command };
+    const events = [{ type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' },
+      { type: 'item.started', item: { ...item, status: 'in_progress' } },
+      { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0, aggregated_output: outputPrefix + JSON.stringify(result) + '\n' } },
+      { type: 'turn.completed' }];
+    child.stderr.emit('data', Buffer.from('Reading prompt from stdin...\n'));
+    child.stdout.emit('data', Buffer.from(events.map(event => JSON.stringify(event)).join('\n') + '\n'));
+    child.emit('close', 0);
+  }); } }; child.kill = () => {};
+  return child;
 }
 
 describe('defaultExecFn — real child-process output buffering', () => {
@@ -123,7 +151,7 @@ describe('buildCodexDirectTaskArgv — pure argv for agentic/workspace-write mod
   });
 
   it('always carries exec, --json, workspace-write sandbox, and -C, never a positional prompt', () => {
-    const argv = buildCodexDirectTaskArgv({ cwd: '/tmp/scratch' });
+    const argv = buildCodexDirectTaskArgv({ cwd: '/tmp/scratch', env: { PATH: '/usr/bin:/bin' } });
     expect(argv[0]).toBe('exec');
     expect(argv).toContain('--json');
     expect(flagValue(argv, '-s')).toBe('workspace-write');
@@ -842,7 +870,7 @@ describe('runGate — none/standards/full, never commits', () => {
   it.each(['standards', 'related', 'full'])('awaits async %s gate success and failure', async mode => {
     const execFn = vi.fn(() => { throw new Error('synchronous gate must not run'); });
     const asyncExecFn = vi.fn(async () => 'gate output');
-    const options = { dir: '/d', mode, execFn, asyncExecFn, existsFn: () => true };
+    const options = { dir: '/d', mode, execFn, asyncExecFn, env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES };
     expect(await runGate(options)).toMatchObject({ pass: true, steps: [{ output: 'gate output' }] });
     asyncExecFn.mockRejectedValueOnce(Object.assign(new Error('failed'), { stdout: 'gate failed', stderr: '' }));
     expect(await runGate(options)).toMatchObject({ pass: false, steps: [{ output: 'gate failed' }] });
@@ -856,11 +884,11 @@ describe('runGate — none/standards/full, never commits', () => {
     { label: 'output limit', script: 'console.log("x".repeat(4096))', options: { maxBuffer: 1024 }, rejects: true },
     { label: 'spawn error', bin: 'missing-codex-gate-executable', rejects: true },
   ])('async gate cleans signal listeners after $label', async ({ script, options, rejects, bin }) => {
-    const counts = ['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal));
+    const counts = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => process.listenerCount(signal));
     const pending = detachedGateExecFn(bin ?? process.execPath, ['-e', script ?? ''], options);
     if (rejects) await expect(pending).rejects.toThrow();
     else expect(await pending).toContain('gate output');
-    expect(['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal))).toEqual(counts);
+    expect(['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => process.listenerCount(signal))).toEqual(counts);
   });
 
   // A descendant in its own process group survives the group kill and keeps the gate's pipes open, so
@@ -902,8 +930,8 @@ describe('runGate — none/standards/full, never commits', () => {
 
   it('standards gate goes through heavy-admission when the wrapper exists, direct when absent', () => {
     const execFn = vi.fn(() => 'ok');
-    const wrapped = runGate({ dir: '/d', mode: 'standards', execFn, env: {}, existsFn: () => true });
-    expect(wrapped.steps[0].cmd).toBe('node scripts/readiness/heavy-admission.mjs run -- npm run check:standards');
+    const wrapped = runGate({ dir: '/d', mode: 'standards', execFn, env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES });
+    expect(wrapped.steps[0].cmd).toBe('node scripts/readiness/heavy-admission.mjs run --local --wait-ms=600000 -- npm run check:standards');
     const direct = runGate({ dir: '/d', mode: 'standards', execFn, env: {}, existsFn: () => false });
     expect(direct.steps[0].cmd).toBe('npm run check:standards');
     const held = runGate({ dir: '/d', mode: 'standards', execFn, env: { WE_HEAVY_ADMISSION_HELD: '1' }, existsFn: () => true });
@@ -912,10 +940,10 @@ describe('runGate — none/standards/full, never commits', () => {
 
   it('wrapped gate keeps failing, and exit 124 is gate-unconfirmed, never a pass', () => {
     const fail = (status) => () => { throw Object.assign(new Error('x'), { status }); };
-    const r1 = runGate({ dir: '/d', mode: 'standards', execFn: fail(1), env: {}, existsFn: () => true });
+    const r1 = runGate({ dir: '/d', mode: 'standards', execFn: fail(1), env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES });
     expect(r1).toMatchObject({ pass: false });
     expect(r1.unavailable).toBeUndefined();
-    const r124 = runGate({ dir: '/d', mode: 'standards', execFn: fail(124), env: {}, existsFn: () => true });
+    const r124 = runGate({ dir: '/d', mode: 'standards', execFn: fail(124), env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES });
     expect(r124).toMatchObject({ pass: false, unavailable: 'gate-unconfirmed' });
   });
 
@@ -948,11 +976,299 @@ describe('runGate — none/standards/full, never commits', () => {
   });
 });
 
+describe('run-end standards evidence', () => {
+  let dir;
+  let logFile;
+  const epoch = 1_700_000_000_000;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'we-gate-evidence-'));
+    logFile = join(dir, 'metadata', 'gate.log');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const options = () => ({ dir, mode: 'standards', env: {}, existsFn: () => true,
+    readFileFn: () => GATE_CAPABILITIES, logFile, nowFn: () => epoch });
+  const text = () => readFileSync(logFile, 'utf8');
+
+  it('retains successful execFileSync Buffer output in the result and log', () => {
+    const result = runGate({ ...options(), execFn: () => execFileSync(process.execPath,
+      ['-e', "process.stdout.write('green')"], { timeout: 5000 }) });
+    expect(result).toMatchObject({ pass: true, steps: [{ pass: true, output: 'green' }] });
+    expect(text()).toContain('exit=0 signal=null ms=0 unavailable=none pass=true');
+    expect(text()).toContain('\ngreen\n--- stderr ---\n');
+  });
+  it.each(['utf8', 'buffer'])('retains successful promisified execFile %s streams in the result and log', async encoding => {
+    const result = await runGate({ ...options(), asyncExecFn: () => promisify(execFile)(process.execPath,
+      ['-e', "process.stdout.write('green'); process.stderr.write('detail')"], { encoding, timeout: 5000 }) });
+    expect(result).toMatchObject({ pass: true, steps: [{ pass: true, output: 'greendetail' }] });
+    expect(text()).toContain('exit=0 signal=null ms=0 unavailable=none pass=true');
+    expect(text()).toContain('\ngreen\n--- stderr ---\ndetail');
+  });
+  it.each([false, true])('keeps unknown or explicitly failed executor results closed on async=%s', async asyncPath => {
+    const streams = { stdout: 'out', stderr: 'err' };
+    const results = [undefined, {}, { stdout: 'partial' }, { ...streams, status: null }, { ...streams, code: null },
+      { ...streams, status: 1 }, { ...streams, code: 1 }, { ...streams, signal: 'SIGTERM' }, { ...streams, timedOut: true }];
+    for (const value of results) {
+      const result = await runGate({ ...options(), ...(asyncPath ? { asyncExecFn: async () => value } : { execFn: () => value }) });
+      expect(result.pass).toBe(false);
+      expect(text()).toContain('pass=false');
+    }
+  });
+  it.each([1, 75, 124])('keeps rejected promisified execFile exit %s failed with both streams', async status => {
+    const result = await runGate({ ...options(), asyncExecFn: () => promisify(execFile)(process.execPath,
+      ['-e', `process.stdout.write('out'); process.stderr.write('err'); process.exit(${status})`], { encoding: 'buffer', timeout: 5000 }) });
+    expect(result).toMatchObject({ pass: false, steps: [{ pass: false, output: 'outerr' }] });
+    expect(result.unavailable).toBe(status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : undefined);
+    expect(text()).toContain(`exit=${status} signal=null ms=0`);
+  });
+
+  it('gate admission wait leaves at least 15 min of the wrapper wall', () => {
+    expect(GATE_ADMISSION_WAIT_MS).toBe(600000);
+    expect(GATE_ADMISSION_WAIT_MS + 15 * 60000).toBeLessThanOrEqual(DEFAULT_TIMEOUT_MS);
+  });
+  it.each([undefined, '0', 'false'])('standards gate runs locally with held=%s and a bounded admission wait', held => {
+    const execFn = vi.fn(() => 'ok');
+    const env = { WE_HEAVY_ADMISSION_HELD: held };
+    runGate({ ...options(), env, execFn });
+    expect(execFn.mock.calls[0].slice(0, 2)).toEqual(['node',
+      ['scripts/readiness/heavy-admission.mjs', 'run', '--local', '--wait-ms=600000', '--', 'npm', 'run', 'check:standards']]);
+  });
+  it.each(['wrapped', 'held', 'direct'])('standards env strips forge dispatch on %s without mutating the caller', path => {
+    const env = { WE_FORGE_GATE_DISPATCH: '1', LANE_POOL_ROOT: dir,
+      ...(path === 'held' ? { WE_HEAVY_ADMISSION_HELD: '1' } : {}) };
+    const original = { ...env };
+    const execFn = vi.fn(() => 'ok');
+    runGate({ ...options(), env, existsFn: () => path !== 'direct', execFn });
+    expect(execFn.mock.calls[0][2].env).not.toHaveProperty('WE_FORGE_GATE_DISPATCH');
+    expect(execFn.mock.calls[0][2].env.LANE_POOL_ROOT).toBe(dir);
+    expect(env).toEqual(original);
+  });
+  it.each(['', 'flags.local === true', "flags['wait-ms']", 'ENOENT', 'EACCES', 'unreadable'])('incomplete or unreadable wrapper %s fails closed and never runs or writes', evidence => {
+    const execFn = vi.fn();
+    const readFileFn = () => {
+      if (['ENOENT', 'EACCES', 'unreadable'].includes(evidence)) throw Object.assign(new Error(evidence), evidence === 'unreadable' ? {} : { code: evidence });
+      return evidence;
+    };
+    const result = runGate({ ...options(), readFileFn, execFn });
+    expect(result).toMatchObject({ ran: false, unavailable: 'gate-unavailable', pass: false });
+    expect(result.steps[0].output).toContain(['ENOENT', 'EACCES', 'unreadable'].includes(evidence) ? evidence : 'predates run --local/--wait-ms');
+    expect(execFn).not.toHaveBeenCalled();
+    expect(() => text()).toThrow();
+  });
+  it.each(['held', 'absent', 'full', 'related'])('%s never reads wrapper capabilities', path => {
+    const readFileFn = vi.fn(() => { throw Error('must not read'); });
+    const result = runGate({ ...options(), mode: ['full', 'related'].includes(path) ? path : 'standards',
+      env: path === 'held' ? { WE_HEAVY_ADMISSION_HELD: '1' } : {}, existsFn: () => path !== 'absent', readFileFn, execFn: () => '' });
+    expect(result.pass).toBe(true);
+    expect(readFileFn).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('exit 75 is gate-deferred on async=%s, keeps the slot/host deferral evidence', asyncPath => {
+    const exec = () => { throw Object.assign(new Error('deferred'), { status: 75, stdout: '',
+      stderr: 'admission-deferred: no slot after waiting 600s (exit 75)\nheavy-command admission deferred: host overloaded\n' }); };
+    const check = result => {
+      expect(result).toMatchObject({ pass: false, unavailable: 'gate-deferred' });
+      expect(text()).toContain('exit=75 signal=null ms=0 unavailable=gate-deferred pass=false');
+      expect(text()).toContain('no slot after waiting 600s');
+    };
+    const result = runGate({ ...options(), ...(asyncPath ? { asyncExecFn: exec } : { execFn: exec }) });
+    return asyncPath ? result.then(check) : check(result);
+  });
+  it.each([0, 75, 124])('sync ETIMEDOUT wins over status %s', status => {
+    const result = runGate({ ...options(), execFn: () => { throw Object.assign(Error('timeout'), { code: 'ETIMEDOUT', status }); } });
+    expect(result).toMatchObject({ pass: false, unavailable: 'gate-timeout' });
+  });
+  it.each([0, 1, 75, 124])('keeps both streams and truthful header for exit %s', async status => {
+    const result = await runGate({ ...options(), asyncExecFn: (_bin, _args, opts) =>
+      detachedGateExecFn(process.execPath, ['-e', `process.stdout.write('out'); process.stderr.write('err'); process.exit(${status})`], opts) });
+    expect(result.pass).toBe(status === 0);
+    expect(result.steps[0].output).toBe('outerr');
+    expect(text()).toContain(`exit=${status} signal=null ms=0 unavailable=${status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : 'none'} pass=${status === 0}`);
+    expect(text()).toContain('out\n--- stderr ---\nerr');
+    expect(result.logFile).toBe(logFile);
+  });
+  it('empty stderr remains empty and diagnostic is separate; string mode preserves its legacy diagnostic', async () => {
+    await runGate({ ...options(), asyncExecFn: (_b, _a, opts) => detachedGateExecFn(process.execPath, ['-e', 'process.exit(7)'], opts) });
+    expect(text()).toContain('--- stderr ---\n\n--- diagnostic ---\ngate exited 7');
+    await expect(detachedGateExecFn(process.execPath, ['-e', 'process.exit(7)'], { cwd: dir, env: {} })).rejects.toMatchObject({ stderr: 'gate exited 7' });
+  });
+  it.each(['sleep', 'ignores SIGTERM', 'detached descendant'])('own deadline is gate-timeout for %s with bounded settlement', async variant => {
+    const pidFile = join(dir, 'descendant.pid');
+    const sleeper = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 5000,
+      prelude: variant === 'ignores SIGTERM' ? "process.on('SIGTERM',()=>{});" : '' });
+    const script = variant === 'detached descendant'
+      ? `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { detached: true, stdio: 'inherit' }); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref(); ${sleeper}`
+      : sleeper;
+    try {
+      const result = await runGate({ ...options(), nowFn: Date.now, timeoutMs: 300,
+        asyncExecFn: (_b, _a, opts) => detachedGateExecFn(process.execPath, ['-e', script], { ...opts, closeGraceMs: 200 }) });
+      expect(result).toMatchObject({ pass: false, unavailable: 'gate-timeout' });
+      const ms = Number(text().match(/ ms=(\d+)/)[1]);
+      expect(ms).toBeGreaterThanOrEqual(300); expect(ms).toBeLessThanOrEqual(1000);
+      expect(text()).toContain('signal=SIGKILL');
+    } finally {
+      try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* no live descendant */ }
+    }
+  });
+  it.each(['signal', 'maxBuffer', 'spawn error'])('%s is plain FAIL with no timeout name and an evidence header', async variant => {
+    const result = await runGate({ ...options(), asyncExecFn: (_b, _a, opts) => detachedGateExecFn(
+      variant === 'spawn error' ? join(dir, 'missing') : process.execPath,
+      ['-e', variant === 'signal' ? "process.kill(process.pid, 'SIGTERM')" : "console.log('x'.repeat(4096))"],
+      { ...opts, maxBuffer: 1024 }) });
+    expect(result.pass).toBe(false); expect(result.unavailable).toBeUndefined();
+    expect(text()).toContain('unavailable=none pass=false');
+    if (variant === 'signal') expect(text()).toContain('signal=SIGTERM');
+  });
+  it('round one truncates and later rounds append; none and unavailable cannot erase parent evidence', () => {
+    mkdirSync(dirname(logFile)); writeFileSync(logFile, 'old');
+    runGate({ ...options(), execFn: () => 'one' });
+    expect(text()).not.toContain('old');
+    runGate({ ...options(), round: 2, execFn: () => 'two' });
+    const before = text();
+    runGate({ ...options(), mode: 'none' });
+    runGate({ ...options(), readFileFn: () => '' });
+    expect(text()).toBe(before);
+    expect(text().match(/# gate round /g)).toHaveLength(2);
+    expect(text()).toContain(new Date(epoch).toISOString());
+  });
+  it.each([524288, 524289, 600000])('each stream keeps its last 524288 bytes from %s bytes', bytes => {
+    const stream = 'a'.repeat(bytes - 4) + 'tail';
+    runGate({ ...options(), execFn: () => ({ stdout: stream, stderr: stream, status: 0, signal: null }) });
+    const marker = `[truncated ${bytes - 524288} bytes]`;
+    expect(text().split('tail')).toHaveLength(3);
+    expect(text().includes('[truncated')).toBe(bytes > 524288);
+    if (bytes > 524288) expect(text().split(marker)).toHaveLength(3);
+    const [stdout, stderr] = text().split('\n--- stderr ---\n');
+    const expected = bytes > 524288 ? `${marker}\n${stream.slice(-524288)}` : stream;
+    expect(stdout.slice(stdout.indexOf('\n') + 1)).toBe(expected);
+    expect(stderr).toBe(expected + '\n');
+  });
+  it.each([false, true])('log write failure preserves pass=%s and reports logError', pass => {
+    writeFileSync(join(dir, 'file'), 'not a directory');
+    const result = runGate({ ...options(), logFile: join(dir, 'file', 'gate.log'), execFn: () => {
+      if (!pass) throw Object.assign(Error('red'), { status: 1 }); return 'green';
+    } });
+    expect(result.pass).toBe(pass); expect(result.logError).toMatch(/ENOTDIR|EEXIST/);
+    expect(result.logFile).toBeUndefined();
+  });
+});
+
+describe('foreground gate reports and cancellation', () => {
+  let dir;
+  let env;
+  let args;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'we-foreground-gate-'));
+    const wrapper = join(dir, 'scripts', 'readiness', 'heavy-admission.mjs');
+    mkdirSync(dirname(wrapper), { recursive: true });
+    writeFileSync(wrapper, GATE_CAPABILITIES);
+    const worker = join(dir, 'gate.cjs');
+    writeFileSync(worker, `
+      const fs = require('node:fs');
+      fs.writeFileSync(process.env.GATE_PID, String(process.pid));
+      const countFile = process.env.GATE_COUNT;
+      let round = 0; try { round = Number(fs.readFileSync(countFile, 'utf8')); } catch {}
+      fs.writeFileSync(countFile, String(round + 1));
+      if (process.env.GATE_SLEEP === '1') { ${keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 30000 })} }
+      else {
+        for (let i=1;i<=45;i++) console.log('line-' + i);
+        process.stderr.write('heavy-command admission deferred: host overloaded\\n');
+        process.exit(Number(process.env.GATE_CODES.split(',')[round] || '0'));
+      }
+    `);
+    // Execute the fixture wrapper itself: its real streams and exit status feed the gate report.
+    writeFileSync(wrapper, `// ${GATE_CAPABILITIES}\nimport { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\n` + readFileSync(worker, 'utf8'));
+    const preload = join(dir, 'preload.mjs');
+    writeFileSync(preload, `
+      import cp from 'node:child_process';
+      import { writeFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { EventEmitter } from 'node:events';
+      const spawn = cp.spawn;
+      cp.execFileSync = (_bin, argv) => argv.includes('--absolute-git-dir') ? process.env.GIT_METADATA : argv.includes('rev-parse') ? 'sha' : argv.includes('diff') ? 'net diff' : '';
+      ${preflightChild.toString()}
+      let reviews = 0;
+      cp.spawn = (bin, argv, options) => {
+        const probe = preflightChild(argv); if (probe) return probe;
+        if (bin === 'node' || bin === 'npm') return spawn(process.execPath, [${JSON.stringify(wrapper)}], options);
+        const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        child.stdin = { on() {}, end() { queueMicrotask(() => {
+          if (argv.includes('--ephemeral')) writeFileSync(argv[argv.indexOf('-o')+1], JSON.stringify({ findings: reviews++ === 0 ? ['repair defect'] : [] }));
+          child.stdout.emit('data', Buffer.from('{"type":"thread.started","thread_id":"fixture-thread"}\\n{"type":"turn.completed"}\\n'));
+          child.emit('close', 0);
+        }); } }; child.kill = () => {}; return child;
+      };
+      syncBuiltinESMExports();
+    `);
+    env = { HOME: dir, CODEX_HOME: join(dir, 'codex-home'), CODEX_JOBS_DIR: dir,
+      LANE_POOL_ROOT: join(dir, 'pool'), TMPDIR: dir, VITEST: 'true', NODE_OPTIONS: `--import=${preload}`,
+      WE_BUILD_SELF_REVIEW_ENABLED: 'false', WE_BUILD_SANDBOX_PREFLIGHT: 'warn', WE_CODEX_TRANSCRIPT_CHECK_MODE: 'off',
+      GATE_PID: join(dir, 'gate.pid'), GATE_COUNT: join(dir, 'gate.count'), GATE_CODES: '75', GIT_METADATA: join(dir, 'metadata') };
+    args = [CODEX_SCRIPT, '--task=fixture', `--dir=${dir}`, `--repo-root=${dir}`, '--gate=standards', '--no-stream'];
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  it.each([false, true])('foreground CLI keeps a deferral tail and gate log, JSON=%s', json => {
+    const child = spawnSync(process.execPath, [...args, ...(json ? ['--json'] : [])], { cwd: dir, env, encoding: 'utf8', timeout: 10000 });
+    expect(child.error).toBeUndefined(); expect(child.status, child.stderr).toBe(json ? 0 : 1);
+    const logFile = join(env.GIT_METADATA, 'codex-direct-task-gate.log');
+    const log = readFileSync(logFile, 'utf8');
+    expect(log).toContain('exit=75'); expect(log).toContain('heavy-command admission deferred: host overloaded');
+    if (json) expect(JSON.parse(child.stdout).gate).toMatchObject({ pass: false, unavailable: 'gate-deferred', logFile });
+    else {
+      expect(child.stdout).toContain('gate (standards): gate-deferred');
+      expect(child.stdout).toContain(`gate log: ${logFile}`);
+      expect(child.stdout).toContain('line-45'); expect(child.stdout).not.toContain('line-1\n');
+      expect(child.stdout.match(/heavy-command admission deferred/g)).toHaveLength(1);
+    }
+  });
+  it('unreadable wrapper returns a normal report with the short unavailable message and never runs', () => {
+    const wrapper = join(dir, 'scripts', 'readiness', 'heavy-admission.mjs');
+    rmSync(wrapper); mkdirSync(wrapper);
+    const child = spawnSync(process.execPath, args, { cwd: dir, env, encoding: 'utf8', timeout: 10000 });
+    expect(child.status, child.stderr).toBe(1);
+    expect(child.stdout).toContain('gate (standards): gate-unavailable');
+    expect(child.stdout).toContain('— gate unavailable: cannot read heavy-admission');
+    expect(child.stdout).toContain('EISDIR');
+    expect(() => readFileSync(env.GATE_PID)).toThrow();
+    expect(() => readFileSync(join(env.GIT_METADATA, 'codex-direct-task-gate.log'))).toThrow();
+  });
+  it('a red repair gate records a failed internal job even in JSON mode', () => {
+    env.WE_BUILD_SELF_REVIEW_ENABLED = 'true'; env.GATE_CODES = '0,75';
+    // Bootstrap ownership without a host process probe.
+    const boot = `import { writeFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url';
+      writeFileSync(${JSON.stringify(join(dir, 'repair-job.json'))}, JSON.stringify({ id:'repair-job', pid:process.pid, status:'running', exitCode:null, resultPath:'repair-result.json', startedAt:'2026-01-01T00:00:00Z' }));
+      process.argv = [process.execPath, ...${JSON.stringify([...args, '--job=repair-job', '--json'])}];
+      await import(pathToFileURL(process.argv[1]).href);`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', boot], { cwd: dir, env, encoding: 'utf8', timeout: 10000 });
+    expect(child.error).toBeUndefined(); expect(child.status, child.stderr).toBe(1);
+    expect(child.stdout, child.stderr).not.toBe('');
+    const report = JSON.parse(child.stdout);
+    expect(report.selfReview.repairGateRed).toBe(true);
+    expect(report.gate.unavailable).toBe('gate-deferred');
+    expect(JSON.parse(readFileSync(join(dir, 'repair-job.json'), 'utf8'))).toMatchObject({ status: 'failed', exitCode: 1 });
+    expect(readFileSync(report.gate.logFile, 'utf8').match(/# gate round /g)).toHaveLength(2);
+  });
+  it.each(['SIGTERM', 'SIGHUP'])('foreground CLI cancel %s kills the gate process group', async signal => {
+    env.GATE_SLEEP = '1';
+    const child = spawn(process.execPath, args, { cwd: dir, env, stdio: 'ignore' });
+    const closed = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+    let gatePid;
+    try {
+      await vi.waitFor(() => { gatePid = Number(readFileSync(env.GATE_PID, 'utf8')); expect(gatePid).toBeGreaterThan(0); }, { timeout: 5000 });
+      child.kill(signal);
+      expect(await closed).toMatchObject({ code: null, signal });
+      await vi.waitFor(() => expect(() => process.kill(gatePid, 0)).toThrow(), { timeout: 3000 });
+    } finally {
+      try { child.kill('SIGKILL'); } catch { /* gone */ }
+      try { process.kill(gatePid, 'SIGKILL'); } catch { /* gone */ }
+    }
+  }, 10000);
+});
+
 describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an injected spawnFn + execFn', () => {
   /** Same fakeSpawn shape `judge-spawn.test.mjs` uses — records argv/stdin, replays canned stdout. */
   function fakeSpawn(stdout, { code = 0, chunks } = {}) {
     const seen = { cli: null, argv: null, opts: null, stdin: '' };
     const fn = (cli, argv, opts) => {
+      const probe = preflightChild(argv); if (probe) return probe;
       seen.cli = cli; seen.argv = argv; seen.opts = opts;
       const child = new EventEmitter();
       child.stdout = new EventEmitter();
@@ -970,6 +1286,8 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
 
   it('awaits the async gate again after a self-review repair and omits the output schema on resume', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'we-direct-regate-'));
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), GATE_CAPABILITIES);
     const { fn } = fakeSpawn('{"type":"thread.started","thread_id":"builder"}\n');
     const spawnFn = vi.fn(fn);
     const outputSchemaFile = join(dir, 'seat.schema.json');
@@ -986,8 +1304,8 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
       expect(gateExecFn).toHaveBeenCalledTimes(2);
       expect(report.selfReview.rounds).toBe(1);
       expect(report.gate).toMatchObject({ pass: true, steps: [{ output: 'gate output' }] });
-      expect(spawnFn).toHaveBeenCalledTimes(2);
-      const [initial, resumed] = spawnFn.mock.calls.map(([, argv]) => argv);
+      expect(spawnFn).toHaveBeenCalledTimes(4);
+      const [initial, resumed] = spawnFn.mock.calls.map(([, argv]) => argv).filter(argv => !argv[argv.indexOf('-o') + 1].includes('codex-sandbox-preflight-'));
       expect(initial.slice(initial.indexOf('--output-schema'), initial.indexOf('--output-schema') + 2)).toEqual(['--output-schema', outputSchemaFile]);
       expect(resumed).toContain('resume');
       expect(resumed).toContain('builder');
@@ -995,6 +1313,39 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    ['gate-deferred', { status: 75 }], ['gate-timeout', { timedOut: true }],
+    [undefined, { status: 1 }], ['gate-unconfirmed', { status: 124 }],
+  ])('named outcome %s survives the self-review repair gate', async (unavailable, failure) => {
+    const dir = mkdtempSync(join(tmpdir(), 'we-repair-evidence-'));
+    const gitDir = join(dir, 'worktree-metadata');
+    writeFileSync(join(dir, '.git'), `gitdir: ${gitDir}\n`);
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), GATE_CAPABILITIES);
+    const execFn = (_bin, args) => args.includes('--absolute-git-dir') ? gitDir : args.includes('rev-parse') ? 'sha' : args.includes('diff') ? 'net diff' : '';
+    const gateExecFn = vi.fn().mockResolvedValueOnce({ stdout: 'initial', stderr: '', status: 0, signal: null })
+      .mockRejectedValueOnce(Object.assign(Error('red repair'), failure, { stderr: 'repair evidence' }));
+    const { fn } = fakeSpawn('{"type":"thread.started","thread_id":"builder"}\n');
+    const env = { HOME: dir, CODEX_HOME: join(dir, 'codex'), LANE_POOL_ROOT: join(dir, 'pool'),
+      WE_BUILD_SANDBOX_PREFLIGHT: 'warn', WE_CODEX_TRANSCRIPT_CHECK_MODE: 'off' };
+    try {
+      const report = await codexDirectTask({ dir, repoRoot: dir, task: 'fixture', gate: 'standards', selfReview: true,
+        env, execFn, spawnFn: fn, gateExecFn, selfReviewFn: async () => {
+          // Nested review cannot truncate either of the parent's gate rounds.
+          runGate({ mode: 'none', logFile: join(gitDir, 'codex-direct-task-gate.log') });
+          return ['repair'];
+        }, stream: false, log: false, readQuotaFn: () => ({ quota: null, rolloutFile: null }),
+        loadTranscriptCheck: async () => ({ checkRunTranscript: () => ({ pass: true }) }) });
+      expect(report.gate.pass).toBe(false); expect(report.gate.unavailable).toBe(unavailable);
+      expect(report.selfReview).toEqual({ rounds: 1, notes: [], repairGateRed: true });
+      const log = readFileSync(join(gitDir, 'codex-direct-task-gate.log'), 'utf8');
+      expect(log.match(/# gate round /g)).toHaveLength(2);
+      expect(log).toContain('initial'); expect(log).toContain('repair evidence');
+      expect(report.gate.logFile).toBe(join(gitDir, 'codex-direct-task-gate.log'));
+      expect(cliExitCode(report)).toBe(1); expect(cliExitCode(report, { json: true })).toBe(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it.each([
@@ -1588,10 +1939,17 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       import { syncBuiltinESMExports } from 'node:module';
       import { EventEmitter } from 'node:events';
       cp.execFileSync = (_bin, args) => args.includes('--absolute-git-dir') ? ${JSON.stringify(join(dir, 'metadata'))} : args.includes('rev-parse') ? 'sha' : '';
+      ${preflightChild.toString()}
       cp.spawn = (_bin, argv) => {
+        const probe = preflightChild(argv); if (probe) return probe;
         writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(argv));
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        if (_bin === 'npm' || _bin === 'node') {
+          child.kill = () => {};
+          setImmediate(() => child.emit('close', 0));
+          return child;
+        }
         child.stdin = { on() {}, end() { setTimeout(() => {
           child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'turn.completed' }) + '\\n'));
           child.emit('close', 0);
@@ -1602,7 +1960,7 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       syncBuiltinESMExports();`;
     try {
       const stdout = execFileSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-        'scripts/codex-direct-task.mjs', taskArg, `--dir=${dir}`, `--output-schema-file=${schemaFile}`,
+        CODEX_SCRIPT, taskArg, `--dir=${dir}`, `--output-schema-file=${schemaFile}`,
         '--json', '--no-stream', '--review'], { encoding: 'utf8' });
       const argv = JSON.parse(readFileSync(argvFile, 'utf8'));
       expect(argv.slice(argv.indexOf('--output-schema'), argv.indexOf('--output-schema') + 2)).toEqual(['--output-schema', resolve(schemaFile)]);
@@ -1628,9 +1986,16 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       import { syncBuiltinESMExports } from 'node:module';
       import { EventEmitter } from 'node:events';
       cp.execFileSync = (_bin, args) => args.includes('--absolute-git-dir') ? ${JSON.stringify(join(dir, 'metadata'))} : args.includes('rev-parse') ? 'sha' : '';
+      ${preflightChild.toString()}
       cp.spawn = (_bin, argv) => {
+        const probe = preflightChild(argv); if (probe) return probe;
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        if (_bin === 'npm' || _bin === 'node') {
+          child.kill = () => {};
+          setImmediate(() => child.emit('close', 0));
+          return child;
+        }
         child.stdin = { on() {}, end() { setTimeout(() => {
           child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'turn.completed' }) + '\\n'));
           child.emit('close', 0);
@@ -1641,7 +2006,7 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       syncBuiltinESMExports();`;
     try {
       const stdout = execFileSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-        'scripts/codex-direct-task.mjs', '--task=fixture', `--dir=${dir}`, '--json', '--no-stream', '--ephemeral', ...flags],
+        CODEX_SCRIPT, '--task=fixture', `--dir=${dir}`, '--json', '--no-stream', '--ephemeral', ...flags],
       { encoding: 'utf8', env: { ...process.env, WE_CODEX_MODEL_BY_TASK: '{}' } });
       const report = JSON.parse(stdout);
       expect(report.route).toMatchObject({ kind, model, effort, sources: { model: modelSource, effort: effortSource } });
@@ -1667,9 +2032,16 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
         if (bin === 'npm' && args.includes('check:standards') && !${gateGreen}) throw Object.assign(new Error('standards red'), { status: 1 });
         return args.includes('--absolute-git-dir') ? ${JSON.stringify(join(dir, 'metadata'))} : args.includes('rev-parse') ? 'sha' : '';
       };
-      cp.spawn = () => {
+      ${preflightChild.toString()}
+      cp.spawn = (_bin, argv) => {
+        const probe = preflightChild(argv); if (probe) return probe;
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        if (_bin === 'npm' || _bin === 'node') {
+          child.kill = () => {};
+          setImmediate(() => child.emit('close', ${gateGreen ? 0 : 1}));
+          return child;
+        }
         child.stdin = { on() {}, end() { setTimeout(() => {
           child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'turn.completed' }) + '\\n'));
           child.emit('close', ${runCode});
@@ -1680,7 +2052,7 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
       syncBuiltinESMExports();`;
     try {
       const run = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-        'scripts/codex-direct-task.mjs', '--task=fixture', `--dir=${dir}`, '--no-stream', '--ephemeral', '--gate=standards', ...flags],
+        CODEX_SCRIPT, '--task=fixture', `--dir=${dir}`, '--no-stream', '--ephemeral', '--gate=standards', ...flags],
       { encoding: 'utf8', env: { ...process.env, WE_CODEX_MODEL_BY_TASK: '{}', WE_BUILD_SELF_REVIEW_ENABLED: 'true' } });
       expect(run.status, run.stderr).toBe(status);
       if (status === 0) expect(run.stdout).toContain('gate (standards): PASS');
@@ -1693,7 +2065,7 @@ describe('direct CLI flags reach the actual spawn and JSON result', () => {
   it.each([{ flags: [] }, { flags: ['--json'] }])('an unreadable foreground task file exits 1 with flags $flags and ignores the child-delay hook', ({ flags }) => {
     const dir = mkdtempSync(join(tmpdir(), 'we-direct-cli-unreadable-'));
     try {
-      const run = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs',
+      const run = spawnSync(process.execPath, [CODEX_SCRIPT,
         `--task-file=${join(dir, 'missing-task.txt')}`, ...flags], {
         encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
         env: { ...process.env, CODEX_DIRECT_TASK_TEST_CHILD_DELAY_MS: '10000' },
@@ -1832,7 +2204,7 @@ describe('detached jobs', () => {
         };
         syncBuiltinESMExports();`;
       const wait = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-        'scripts/codex-direct-task.mjs', 'wait', `--job=${record.id}`, '--wait=1000'], {
+        CODEX_SCRIPT, 'wait', `--job=${record.id}`, '--wait=1000'], {
         env: { ...process.env, CODEX_JOBS_DIR: jobsDir }, encoding: 'utf8', timeout: 4000,
       });
       expect(wait.status, wait.stderr).toBe(2);
@@ -1890,7 +2262,7 @@ describe('detached jobs', () => {
       process.kill = () => { process.stderr.write('unexpected PID probe\\n'); throw new Error('unexpected PID probe'); };
       syncBuiltinESMExports();`;
     const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-      'scripts/codex-direct-task.mjs', 'wait', '--job=blocked', maxMs === null ? '--max-ms' : `--max-ms=${maxMs}`], {
+      CODEX_SCRIPT, 'wait', '--job=blocked', maxMs === null ? '--max-ms' : `--max-ms=${maxMs}`], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -1903,7 +2275,7 @@ describe('detached jobs', () => {
   it.each(['250', '540000', '1080000', undefined, 'until-done'])('wait CLI accepts max-ms=%s and reports a completed job', maxMs => {
     const record = { id: 'accepted', pid: process.pid, status: 'done', exitCode: 0, resultPath: 'result.json' };
     writeJobRecord(record, { jobsDir });
-    const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait', '--job=accepted',
+    const child = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait', '--job=accepted',
       ...(maxMs === 'until-done' ? ['--until-done'] : maxMs === undefined ? [] : [`--max-ms=${maxMs}`])], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
@@ -1918,7 +2290,7 @@ describe('detached jobs', () => {
     'wait CLI accepts %s %s (short-call alias for agent callers) and reports a completed job', (idFlag, waitFlag) => {
     const record = { id: 'aliased', pid: process.pid, status: 'done', exitCode: 0, resultPath: 'result.json' };
     writeJobRecord(record, { jobsDir });
-    const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait', idFlag, waitFlag], {
+    const child = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait', idFlag, waitFlag], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024, env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
     expect(child.status, child.stderr).toBe(0);
@@ -1926,7 +2298,7 @@ describe('detached jobs', () => {
   });
 
   it('wait CLI rejects a --wait below 250 as a usage error like --max-ms', () => {
-    const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait', '--job=x', '--wait=20'], {
+    const child = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait', '--job=x', '--wait=20'], {
       encoding: 'utf8', timeout: 4000, env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
     expect(child.status).toBe(2);
@@ -1947,7 +2319,7 @@ describe('detached jobs', () => {
         return timer(callback, 0, ...args);
       };`;
     const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-      'scripts/codex-direct-task.mjs', 'wait', '--job=blocked', `--wait=${waitMs}`], {
+      CODEX_SCRIPT, 'wait', '--job=blocked', `--wait=${waitMs}`], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -2005,7 +2377,7 @@ describe('detached jobs', () => {
         return new Promise(() => {});
       };`;
     const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-      'scripts/codex-direct-task.mjs', 'wait', '--job=blocked', `--max-ms=${maxMs}`], {
+      CODEX_SCRIPT, 'wait', '--job=blocked', `--max-ms=${maxMs}`], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -2027,7 +2399,7 @@ describe('detached jobs', () => {
         return readFile(...args);
       };`;
     const child = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
-      'scripts/codex-direct-task.mjs', 'wait', '--job=blocked', `--max-ms=${maxMs}`], {
+      CODEX_SCRIPT, 'wait', '--job=blocked', `--max-ms=${maxMs}`], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -2190,7 +2562,7 @@ describe('detached jobs', () => {
     child.unref = vi.fn();
     const spawnFn = vi.fn(() => { queueMicrotask(() => child.emit('spawn')); return child; });
     const job = await startDetachedJob({ args: ['--task=x', '--detach'], jobsDir, spawnFn, now: () => 0, random: () => 'nostart',
-      nodePath: 'node', scriptPath: 'scripts/codex-direct-task.mjs', env: {}, readStart: () => { throw new Error('no ps'); } });
+      nodePath: 'node', scriptPath: CODEX_SCRIPT, env: {}, readStart: () => { throw new Error('no ps'); } });
     expect(job.pidStart).toBeNull();
     expect(readJobRecord(job.id, { jobsDir })).toMatchObject({ pid: 321, pidStart: null, status: 'running' });
   });
@@ -2343,7 +2715,7 @@ describe('detached jobs', () => {
       resultPath: 'result.json', finishedAt: new Date(0).toISOString() };
     writeJobRecord(record, { jobsDir });
     for (let attempt = 0; attempt < 2; attempt++) {
-      const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait',
+      const child = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait',
         `--job=${record.id}`, '--max-ms=250'], {
         encoding: 'utf8', timeout: 5000, env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
       });
@@ -2393,7 +2765,7 @@ describe('detached jobs', () => {
         return result;
       };
     ` : '');
-    const child = spawnSync(process.execPath, ['--import', preload, 'scripts/codex-direct-task.mjs',
+    const child = spawnSync(process.execPath, ['--import', preload, CODEX_SCRIPT,
       `--job=${record.id}`], {
       encoding: 'utf8', timeout: 10000, env: { ...process.env, CODEX_JOBS_DIR: jobsDir },
     });
@@ -2576,12 +2948,12 @@ describe('detached jobs', () => {
   });
 
   it('documents usage errors, the default, the cap and the single deadline in --help and the header', () => {
-    const child = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--help'], {
+    const child = spawnSync(process.execPath, [CODEX_SCRIPT, '--help'], {
       encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
     });
     expect(child.error).toBeUndefined();
     expect(child.status, child.stderr).toBe(0);
-    for (const documentation of [child.stdout, readFileSync('scripts/codex-direct-task.mjs', 'utf8')]) {
+    for (const documentation of [child.stdout, readFileSync(CODEX_SCRIPT, 'utf8')]) {
       expect(documentation).toContain('Values below 250 or non-numeric values are usage errors (exit 2), before any job IO.');
       expect(documentation).toContain('Omitted defaults to 540000 ms; values above 540000 are clamped to 540000 ms.');
       expect(documentation).toContain('All IO shares that single requested deadline; no floor or additional grace.');
@@ -2811,7 +3183,7 @@ describe('detached jobs', () => {
     const args = ['--task=literal $(no-shell)', detachFlag, '--dir=checkout'];
     const readStart = vi.fn(() => 'Fri Oct 23 20:10:13 2026');
     const job = await startDetachedJob({ args, jobsDir, spawnFn, now: () => 0, random: () => 'random',
-      nodePath: 'node', scriptPath: 'scripts/codex-direct-task.mjs', env: {}, readStart });
+      nodePath: 'node', scriptPath: CODEX_SCRIPT, env: {}, readStart });
     expect(readStart).toHaveBeenCalledWith(321);
     expect(job).toEqual({ id: '0-random', pid: 321, pidStart: 'Fri Oct 23 20:10:13 2026', status: 'running', startedAt: new Date(0).toISOString(),
       resultPath: join(jobsDir, '0-random.result.json'), exitCode: null, recordPath: join(jobsDir, '0-random.json'),
@@ -2819,7 +3191,7 @@ describe('detached jobs', () => {
     const { recordPath, ...record } = job;
     expect(readJobRecord(job.id, { jobsDir })).toEqual(record);
     expect(child.unref).toHaveBeenCalledOnce();
-    expect(spawnFn).toHaveBeenCalledWith('node', ['scripts/codex-direct-task.mjs', args[0], args[2], '--json', '--no-stream', '--job=0-random'],
+    expect(spawnFn).toHaveBeenCalledWith('node', [CODEX_SCRIPT, args[0], args[2], '--json', '--no-stream', '--job=0-random'],
       { detached: true, stdio: ['ignore', expect.any(Number), expect.any(Number)], env: { CODEX_JOBS_DIR: jobsDir } });
     const spawnOptions = spawnFn.mock.calls[0][2];
     expect(spawnOptions.detached).toBe(true);
@@ -2839,6 +3211,10 @@ describe('detached jobs', () => {
     { flags: [], runCode: 0, install: 'install' },
     { flags: [], runCode: 0, taskFromFile: true },
   ])('detached CLI records brief metadata, writes one JSON report and logs events with $flags and exit $runCode and install $install and taskFromFile $taskFromFile', async ({ flags, runCode, install, taskFromFile }) => {
+    mkdirSync(join(jobsDir, 'metadata'));
+    weCheckout(jobsDir);
+    mkdirSync(join(jobsDir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(jobsDir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     const preload = join(jobsDir, 'result-preload.mjs');
     const logFile = join(jobsDir, 'events.jsonl');
     const installed = join(jobsDir, 'installed');
@@ -2855,12 +3231,15 @@ describe('detached jobs', () => {
       import { syncBuiltinESMExports } from 'node:module';
       import { EventEmitter } from 'node:events';
       import { join } from 'node:path';
-      import { writeFileSync } from 'node:fs';
+      import { writeFileSync, mkdirSync } from 'node:fs';
+      process.chdir(process.env.CODEX_JOBS_DIR);
       const spawn = cp.spawn;
       const execFileSync = cp.execFileSync;
       const installScript = 'console.log("added 1 package"); console.error("installer diagnostic");'
         + 'require("node:fs").writeFileSync(' + ${JSON.stringify(JSON.stringify(installed))} + ', "installed")';
       const seedClone = dest => {
+        mkdirSync(join(dest, 'scripts', 'readiness'), { recursive: true });
+        writeFileSync(join(dest, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
         writeFileSync(join(dest, 'package.json'), '{}');
         if (${JSON.stringify(install)} === 'ci') writeFileSync(join(dest, 'package-lock.json'), '{}');
       };
@@ -2871,7 +3250,9 @@ describe('detached jobs', () => {
         return args.includes('--absolute-git-dir')
           ? join(process.env.CODEX_JOBS_DIR, 'metadata') : args.includes('rev-parse') ? 'sha' : '';
       };
+      ${preflightChild.toString()}
       cp.spawn = (bin, args, options) => {
+        const probe = preflightChild(args); if (probe) return probe;
         if (bin === process.execPath) return spawn(bin, args, options);
         if (bin === 'git' && args[0] === 'clone') {
           seedClone(args.at(-1));
@@ -2889,11 +3270,14 @@ describe('detached jobs', () => {
       };
       syncBuiltinESMExports();
     `);
-    const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+    const launcher = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '../codex-direct-task.mjs'), '--detach',
       taskFromFile ? `--task-file=${taskFile}` : `--task=${task}`, ...(install ? [`--repo-root=${jobsDir}`] : [`--dir=${jobsDir}`]),
       '--gate=none', '--no-self-review', `--log=${logFile}`, ...flags], {
-      encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
-      env: { ...process.env, CODEX_JOBS_DIR: jobsDir, NODE_OPTIONS: `--import=${preload}` },
+      cwd: jobsDir, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
+      env: { ...process.env, HOME: jobsDir, CODEX_HOME: join(jobsDir, 'codex-home'),
+        WE_PLATFORM_PREFERENCES_FILE: join(jobsDir, 'platform-preferences.json'),
+        WE_COORDINATION_ROOT: join(jobsDir, 'coordination'),
+        CODEX_JOBS_DIR: jobsDir, LANE_POOL_ROOT: join(jobsDir, 'pool'), WE_BUILD_SANDBOX_PREFLIGHT: 'enforce', NODE_OPTIONS: `--import=${preload}` },
     });
     expect(launcher.error).toBeUndefined();
     expect(launcher.status, launcher.stderr).toBe(0);
@@ -2901,13 +3285,15 @@ describe('detached jobs', () => {
     try {
       // The launcher never reads a --task-file; the worker fills sha/head in once it starts.
       expect(job).toMatchObject(taskFromFile ? { taskFile: metadata.taskFile } : metadata);
-      const outcome = await waitForJob({ jobId: job.id, jobsDir, maxMs: 10000 });
-      expect(outcome, JSON.stringify(outcome)).toMatchObject({
+      const outcome = await waitForJob({ jobId: job.id, jobsDir, maxMs: 10000,
+      });
+      expect(outcome, JSON.stringify(outcome) + readFileSync(join(jobsDir, `${job.id}.stderr.log`), 'utf8')).toMatchObject({
         status: runCode === 0 ? 'done' : 'failed', exitCode: runCode, code: runCode,
       });
       expect(readFileSync(logFile, 'utf8')).toContain('{"type":"turn.completed"}');
       const result = JSON.parse(readFileSync(job.resultPath, 'utf8'));
       expect(result).toMatchObject({
+        sandboxPreflights: [{ success: true, logFile: expect.any(String) }],
         exitCode: runCode, events: { terminal: 'turn.completed' },
         ...metadata,
       });
@@ -2974,7 +3360,9 @@ describe('detached jobs', () => {
           return args.includes('--absolute-git-dir') ? join(process.env.CODEX_JOBS_DIR, 'metadata')
             : args.includes('rev-parse') ? 'sha' : '';
         };
-        cp.spawn = (bin, args, options) => {
+        ${preflightChild.toString()}
+      cp.spawn = (bin, args, options) => {
+        const probe = preflightChild(args); if (probe) return probe;
           if (bin === process.execPath) return spawn(bin, args, options);
           if (bin === 'git' && args[0] === 'clone') {
             seedClone(args.at(-1));
@@ -2992,7 +3380,7 @@ describe('detached jobs', () => {
         };
         syncBuiltinESMExports();
       `);
-      const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+      const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach',
         `--repo-root=${jobsDir}`, '--task=fixture', '--gate=none', '--no-self-review'], {
         encoding: 'utf8', timeout: 10000,
         env: { ...process.env, CODEX_JOBS_DIR: jobsDir, NODE_OPTIONS: `--import=${preload}` },
@@ -3055,7 +3443,9 @@ describe('detached jobs', () => {
           ? execFileSync(process.execPath, [${JSON.stringify(worker)}], options)
           : args.includes('--absolute-git-dir') ? join(process.env.CODEX_JOBS_DIR, 'metadata')
             : args.includes('rev-parse') ? 'sha' : '';
-        cp.spawn = (bin, args, options) => {
+        ${preflightChild.toString()}
+      cp.spawn = (bin, args, options) => {
+        const probe = preflightChild(args); if (probe) return probe;
           if (bin === process.execPath) return spawn(bin, args, options);
           if (isGate(bin)) return spawn(process.execPath, [${JSON.stringify(worker)}], options);
           const child = new EventEmitter();
@@ -3066,7 +3456,7 @@ describe('detached jobs', () => {
         };
         syncBuiltinESMExports();
       `);
-      const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+      const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach',
         `--dir=${jobsDir}`, '--task=fixture', `--gate=${mode}`, '--no-self-review'], {
         encoding: 'utf8', timeout: 10000,
         env: { ...process.env, CODEX_JOBS_DIR: jobsDir, NODE_OPTIONS: `--import=${preload}` },
@@ -3102,7 +3492,7 @@ describe('detached jobs', () => {
     let job;
     try {
       const started = performance.now();
-      const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+      const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach',
         `--task-file=${join(jobsDir, 'nonexistent-task.txt')}`], { ...options, timeout: 4000 });
       const elapsed = performance.now() - started;
       expect(launcher.error).toBeUndefined();
@@ -3115,7 +3505,7 @@ describe('detached jobs', () => {
       expect(running).toMatchObject({ status: 'running', exitCode: null });
       expect(running).toMatchObject({ taskFile: join(jobsDir, 'nonexistent-task.txt'), taskSha256: null, taskHead: null });
       expect(() => process.kill(running.pid, 0)).not.toThrow();
-      const waiter = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', 'wait',
+      const waiter = spawnSync(process.execPath, [CODEX_SCRIPT, 'wait',
         `--job=${job.id}`, '--max-ms=20000'], { ...options, timeout: 25000 });
       expect(waiter.error).toBeUndefined();
       expect(waiter.status, waiter.stderr).toBe(1);
@@ -3178,7 +3568,7 @@ describe('detached jobs', () => {
         if (signal === 'SIGTERM') setImmediate(() => writeFileSync(${JSON.stringify(ready)}, 'ready'));
       });
     `);
-    const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach', '--task=fixture'], {
+    const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach', '--task=fixture'], {
       encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
       env: { ...process.env, CODEX_JOBS_DIR: jobsDir, CODEX_DIRECT_TASK_TEST_CHILD_DELAY_MS: '10000',
         NODE_OPTIONS: `--import=${preload}` },
@@ -3245,7 +3635,7 @@ describe('detached jobs', () => {
     let job;
     let wrapperPid;
     try {
-      const launcher = spawnSync(process.execPath, ['scripts/codex-direct-task.mjs', '--detach',
+      const launcher = spawnSync(process.execPath, [CODEX_SCRIPT, '--detach',
         `--dir=${jobsDir}`, '--task=fixture', '--gate=none', '--no-self-review', '--no-stream'], options);
       expect(launcher.error).toBeUndefined();
       expect(launcher.status, launcher.stderr).toBe(0);
@@ -3329,7 +3719,9 @@ describe('detached jobs', () => {
         return args.includes('--absolute-git-dir')
           ? join(process.env.CODEX_JOBS_DIR, 'metadata') : args.includes('rev-parse') ? 'sha' : '';
       };
-      cp.spawn = (bin) => {
+      ${preflightChild.toString()}
+      cp.spawn = (bin, argv) => {
+        const probe = preflightChild(argv); if (probe) return probe;
         const child = new EventEmitter();
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
         if (bin === 'npm' || bin === 'node') {
@@ -3347,7 +3739,7 @@ describe('detached jobs', () => {
         return child;
       };
       syncBuiltinESMExports();
-      const script = resolve('scripts/codex-direct-task.mjs');
+      const script = ${JSON.stringify(CODEX_SCRIPT)};
       writeFileSync(join(process.env.CODEX_JOBS_DIR, 'cli-job.json'), JSON.stringify({
         id: 'cli-job', pid: process.pid, status: 'running', startedAt: new Date().toISOString(),
         resultPath: 'cli-result.json', exitCode: null,
@@ -3880,6 +4272,7 @@ describe('R731 slice 1 — a scratch clone is deleted only when it is clean', ()
     function stubSpawn({ mutate, throwInstead } = {}) {
       const seen = { cwd: null };
       const fn = (cli, argv, opts) => {
+      const probe = preflightChild(argv); if (probe) return probe;
         seen.cwd = opts.cwd;
         mutate?.(opts.cwd);
         if (throwInstead) throw throwInstead;
@@ -3957,5 +4350,216 @@ describe('R731 slice 1 — a scratch clone is deleted only when it is clean', ()
         expect(readFileSync(join(cwd, 'half.txt'), 'utf8')).toBe('x');
       } finally { if (cwd) rmSync(cwd, { recursive: true, force: true }); }
     });
+  });
+});
+
+
+describe('sandbox preflight evidence protocol', () => {
+  const root = '/fixture/pool/.admission/heavy';
+  const command = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
+  const result = () => ({ version: 1, root, success: true, operation: 'complete', code: null, cleanupErrors: [] });
+  const event = (value = result(), invocation = command) => ({ type: 'item.completed', item: { id: 'probe-command', type: 'command_execution', command: invocation, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(value) + '\n' } });
+  const transport = items => ({ code: 0, timedOut: false, stderr: 'Reading prompt from stdin...\n', stdout: [
+    { type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' },
+    { type: 'item.started', item: { id: 'probe-command', type: 'command_execution', command, status: 'in_progress' } },
+    ...items, { type: 'turn.completed' },
+  ].map(e => JSON.stringify(e)).join('\n') });
+  const editEvents = (run, edit) => ({ ...run, stdout: edit(run.stdout.split('\n').map(line => JSON.parse(line))).map(e => JSON.stringify(e)).join('\n') });
+  async function validate(run) {
+    const module = await import('../codex-direct-task.mjs');
+    expect(module.validateSandboxPreflight).toBeTypeOf('function');
+    return module.validateSandboxPreflight(run, root);
+  }
+  it('enforcement starts the builder after a Bash probe carrying real tools-root provenance', async () => {
+    const base = nativeFs.realpathSync(mkdtempSync(join(tmpdir(), 'we-preflight-tools-')));
+    const dir = join(base, 'local');
+    const tools = join(base, 'tools checkout');
+    const script = 'scripts/readiness/heavy-admission.mjs';
+    let prefix = '';
+    let workerTemp;
+    try {
+      for (const checkout of [dir, tools]) {
+        mkdirSync(join(checkout, 'scripts', 'readiness'), { recursive: true });
+        writeFileSync(join(checkout, script), '// fixture');
+        writeFileSync(join(checkout, 'package.json'), JSON.stringify({ name: 'web-everything' }));
+      }
+      const { maybeReexecFromToolsRoot } = await import('../lib/tools-root-guard.mjs');
+      const reexec = vi.fn(() => ({ status: 0 }));
+      const exit = vi.fn();
+      maybeReexecFromToolsRoot({ entryUrl: pathToFileURL(join(dir, script)), ownRoot: dir,
+        argv: [process.execPath, join(dir, script), 'sandbox-preflight'], cwd: dir,
+        env: { WE_TOOLS_ROOT: tools }, home: join(base, 'home'),
+        fs: { ...nativeFs, existsSync: path => path === join(tools, '.git') || nativeFs.existsSync(path) },
+        git: (checkout, args) => ({ status: 0, stdout: args.includes('HEAD') ? 'a'.repeat(40) : checkout }),
+        log: line => { prefix += line + '\n'; }, appendEvent: () => false, spawnSync: reexec, exit,
+      });
+      expect(prefix).toBe(`[tools-root] running ${script} from ${tools} @ aaaaaaa\n`);
+      expect(reexec).toHaveBeenCalledWith(process.execPath, [join(tools, script), 'sandbox-preflight'], expect.objectContaining({ cwd: dir }));
+      expect(exit).toHaveBeenCalledWith(0);
+      const ordering = [];
+      const spawnFn = (_cli, argv) => {
+        const probe = preflightChild(argv, { shell: '/bin/bash', outputPrefix: prefix });
+        if (probe) {
+          ordering.push('preflight');
+          workerTemp = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).slice('sandbox_workspace_write.writable_roots='.length)).at(-1);
+          return probe;
+        }
+        ordering.push('builder');
+        const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        child.stdin = { on() {}, end() { queueMicrotask(() => child.emit('close', 0)); } };
+        child.kill = () => {};
+        return child;
+      };
+      const report = await codexDirectTask({ task: 'fixture', dir, gate: 'none', selfReview: false,
+        ephemeral: true, stream: false, spawnFn, log: () => {},
+        env: { LANE_POOL_ROOT: join(base, 'pool'), WE_BUILD_SANDBOX_PREFLIGHT: 'enforce' },
+        execFn: (_cmd, args) => args.includes('--absolute-git-dir') ? join(base, 'metadata') : args.includes('HEAD') ? 'a'.repeat(40) : '',
+      });
+      expect(report.sandboxPreflights).toEqual([expect.objectContaining({ success: true })]);
+      expect(ordering).toEqual(['preflight', 'builder']);
+    } finally {
+      if (workerTemp) rmSync(workerTemp, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  it('fails closed on unknown transport events and malformed thread envelopes', async () => {
+    expect(await validate(transport([event()]))).toEqual(result());
+    const edits = [
+      events => { events.splice(2, 0, { type: 'transport.unknown' }); return events; },
+      ...[undefined, null, 42, '', '   '].map(thread_id => events => {
+        events[0] = { type: 'thread.started', thread_id }; return events;
+      }),
+      events => events.slice(1),
+      events => { events.splice(1, 0, { type: 'thread.started', thread_id: 'second-thread' }); return events; },
+      events => { [events[0], events[1]] = [events[1], events[0]]; return events; },
+    ];
+    for (const edit of edits) {
+      await expect(validate(editEvents(transport([event()]), edit))).rejects.toMatchObject({
+        operation: 'evidence', code: 'unclassified',
+        message: expect.stringMatching(/event envelope|thread envelope/),
+      });
+    }
+  });
+  it('fails closed unless one started turn encloses all worker items and completes', async () => {
+    expect(await validate(transport([event()]))).toEqual(result());
+    const edits = [
+      events => { events.splice(2, 0, { type: 'turn.started' }); return events; },
+      events => events.filter(e => e.type !== 'turn.started'),
+      events => { [events[1], events[2]] = [events[2], events[1]]; return events; },
+      events => { events.splice(-1, 0, { type: 'turn.completed' }, { type: 'turn.started' }); return events; },
+    ];
+    for (const edit of edits) {
+      await expect(validate(editEvents(transport([event()]), edit))).rejects.toMatchObject({
+        operation: 'evidence', code: 'unclassified',
+        message: expect.stringMatching(/turn lifecycle|turn completion/),
+      });
+    }
+  });
+  it('reject unfinished extra invocation', async () => {
+    const run = editEvents(transport([event()]), events => [
+      ...events.slice(0, -1), { type: 'item.started', item: { id: 'extra', type: 'command_execution', command } }, events.at(-1),
+    ]);
+    await expect(validate(run)).rejects.toThrow(/command invocation count/);
+  });
+  it.each(['file_change', 'mcp_tool_call', 'web_search', 'unknown'])('reject file change during preflight: %s', async type => {
+    await expect(validate(transport([{ type: 'item.completed', item: { id: 'side-effect', type } }, event()]))).rejects.toThrow(/item type/);
+  });
+  it('reject missing turn completed', async () => {
+    await expect(validate(editEvents(transport([event()]), events => events.slice(0, -1)))).rejects.toThrow(/turn completion/);
+  });
+  it('accept codex stdin banner on stderr', async () => {
+    for (const stderr of ['', 'Reading prompt from stdin...\n', 'Reading prompt from stdin...\nReading prompt from stdin...\n']) {
+      expect(await validate({ ...transport([event()]), stderr })).toEqual(result());
+    }
+  });
+  it('reject other stderr', async () => {
+    for (const stderr of ['private diagnostic', ' Reading prompt from stdin...\n', 'Reading prompt from stdin...\nprivate diagnostic']) {
+      await expect(validate({ ...transport([event()]), stderr })).rejects.toMatchObject({ operation: 'worker', message: expect.stringContaining('stderr check') });
+      await expect(validate({ ...transport([event()]), stderr })).rejects.not.toThrow(/private diagnostic/);
+    }
+  });
+  it('failed probe reports its operation and code', async () => {
+    const failed = event({ ...result(), success: false, operation: 'reserve-destination', code: 'EPERM' });
+    Object.assign(failed.item, { status: 'failed', exit_code: 1 });
+    await expect(validate(transport([failed]))).rejects.toMatchObject({ operation: 'reserve-destination', code: 'EPERM' });
+  });
+  it('real transcript shape accepts success', async () => {
+    expect(await validate(transport([{ type: 'item.completed', item: { id: 'thought', type: 'reasoning', text: 'Run probe' } }, event()]))).toEqual(result());
+  });
+  it.each([undefined, 42])('reject missing or non-string command id: %s', async id => {
+    const completed = event(); completed.item.id = id;
+    await expect(validate(transport([completed]))).rejects.toThrow(/command id/);
+  });
+  it.each(['duplicate start', 'late start', 'duplicate turn', 'event after turn'])('reject invalid event ordering: %s', async kind => {
+    const run = editEvents(transport([event()]), events => {
+      if (kind === 'duplicate start') events.splice(3, 0, events[2]);
+      if (kind === 'late start') [events[2], events[3]] = [events[3], events[2]];
+      if (kind === 'duplicate turn') events.push({ type: 'turn.completed' });
+      if (kind === 'event after turn') events.push({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } });
+      return events;
+    });
+    await expect(validate(run)).rejects.toThrow(/command lifecycle|turn completion/);
+  });
+  it.each([
+    ['completed', 1, true], ['failed', 0, true], ['failed', 1, true],
+    ['completed', 0, false], ['completed', 1, false], ['failed', 0, false],
+  ])('reject inconsistent command outcome: %s/%s/%s', async (status, exit_code, success) => {
+    const completed = event(success ? result() : { ...result(), success: false, operation: 'rename', code: 'EPERM' });
+    Object.assign(completed.item, { status, exit_code });
+    await expect(validate(transport([completed]))).rejects.toThrow(/command outcome/);
+  });
+  it('shell wrapping accepts exact invocation', async () => {
+    for (const invocation of [command, `/bin/zsh -lc '${command}'`, `/bin/bash -lc '${command}'`]) expect(await validate(transport([event(result(), invocation)]))).toEqual(result());
+  });
+  it.each(['\n', '\r\n'])('accepts tools-root provenance before the result JSON with %j line endings', async newline => {
+    const completed = event();
+    completed.item.aggregated_output = '[tools-root] running scripts/readiness/heavy-admission.mjs from /selected checkout @ abc1234' + newline + completed.item.aggregated_output;
+    expect(await validate(transport([completed]))).toEqual(result());
+  });
+  it.each([
+    'unrecognized diagnostic\n',
+    '[tools-root] running scripts/verify-lane.mjs from /tools @ abc1234\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ unknown\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from relative @ abc1234\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools\u2028other @ abc1234\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ abc1234\nextra\n',
+    '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ abc1234\n[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ abc1234\n',
+  ])('rejects unexpected provenance output: %s', async prefix => {
+    const completed = event();
+    completed.item.aggregated_output = prefix + completed.item.aggregated_output;
+    await expect(validate(transport([completed]))).rejects.toThrow(/result JSON/);
+  });
+  it('preserves probe failure diagnostics after tools-root provenance', async () => {
+    const completed = event({ ...result(), success: false, operation: 'rename', code: 'EPERM' });
+    Object.assign(completed.item, { status: 'failed', exit_code: 1 });
+    completed.item.aggregated_output = '[tools-root] running scripts/readiness/heavy-admission.mjs from /tools @ abc1234\n' + completed.item.aggregated_output;
+    await expect(validate(transport([completed]))).rejects.toMatchObject({ operation: 'rename', code: 'EPERM' });
+  });
+  it.each([
+    ['reject wrong root', () => event({ ...result(), root: '/wrong' })],
+    ['reject unsupported version', () => event({ ...result(), version: 2 })],
+    ['reject unknown protocol fields', () => event({ ...result(), surprise: true })],
+    ['reject wrong field types', () => event({ ...result(), success: 'true' })],
+    ['reject inconsistent success and error combinations', () => event({ ...result(), code: 'EPERM' })],
+    ['reject extra captured output', () => { const e = event(); e.item.aggregated_output += 'extra'; return e; }],
+  ])('%s', async (_name, make) => {
+    await expect(validate(transport([make()]))).rejects.toThrow(/heavy-queue-sandbox-unwritable/);
+  });
+  it('reject duplicate results', async () => { await expect(validate(transport([event(), event()]))).rejects.toThrow(/heavy-queue-sandbox-unwritable/); });
+  it('reject successful command followed by worker failure', async () => { await expect(validate({ ...transport([event()]), code: 1 })).rejects.toThrow(/heavy-queue-sandbox-unwritable/); });
+  it('reject malformed missing and interrupted results', async () => {
+    for (const run of [transport([]), { ...transport([event()]), timedOut: true }, { ...transport([event()]), stdout: '{' }, transport([{ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result()) } }]), transport([{ ...event(), item: { ...event().item, status: 'interrupted' } }])]) {
+      await expect(validate(run)).rejects.toThrow(/heavy-queue-sandbox-unwritable/);
+    }
+  });
+  it('shell wrapping rejects appended commands and environment overrides', async () => {
+    for (const invocation of [command + '; true', 'X=1 ' + command, command + ' extra', ...['/bin/zsh', '/bin/bash'].flatMap(shell => [
+      `${shell} -lc '${command}; true'`, `${shell} -lc '${command} $(id)'`,
+      `${shell} -lc 'X=1 ${command}'`, `${shell} -lc '${command}' extra`,
+      `${shell} -lc '${command}\ntrue'`, `${shell} -lc '${command} \`id\`'`,
+      `${shell} -lc '${command}' && true`, `${shell} -lc '${command}' --`,
+    ])]) {
+      await expect(validate(transport([event(result(), invocation)]))).rejects.toThrow(/heavy-queue-sandbox-unwritable/);
+    }
   });
 });

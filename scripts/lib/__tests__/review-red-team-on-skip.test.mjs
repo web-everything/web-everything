@@ -1,4 +1,7 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { runGhSync } from '../gh-throttle.mjs';
+import * as trustedRecovery from '../review-red-team-on-skip.mjs';
+import { redTeamOwedFor } from '../review-red-team-policy.mjs';
 import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
 import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
@@ -14,16 +17,76 @@ import { assertMainNotStale, PreStartDispatchRefusalError } from '../main-stalen
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { resetCascadeLogForTest } from '../policy-cascade.mjs';
 import { readDrainRedTeamEvidence, readRedTeamStatus, recordRedTeamStatus, redTeamStatusDir,
-  readCarriedCheckUnpublished, publishCarriedCheckDurably, markCarriedCheckUnpublished } from '../drain-red-team-evidence.mjs';
+  readRecoveryWitness, readCarriedCheckUnpublished, publishCarriedCheckDurably, markCarriedCheckUnpublished } from '../drain-red-team-evidence.mjs';
+import { createReviewJobIo } from '../../operations/review-job.mjs';
+import * as claimPids from '../pid-alive.mjs';
+import * as statusLabels from '../red-team-status-labels.mjs';
 import { publishRedTeamCheckFromLive, evaluateRedTeamCheckFact, clearLivePublicationHold,
   readRedTeamPublicationHoldFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
 import { newRunRecord, writeRun } from '../../operations/run-store.mjs';
 import { RESUME_MAX_ATTEMPTS, refusedReferralsAreRuled, reviewRunEvidence } from '../../conveyor/review-referral-hold.mjs';
 import { buildOperatorRulingComment, mandatoryReferralReviewer, normalizeFinding, referralFindingKey, renderReferralRecord } from '../jury-core.mjs';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+
+import { createRedTeamDispatchQueue, runWithRedTeamQueue } from '../red-team-dispatch-queue.mjs';
+import { A as chainA, C as chainC, D as chainD, accepted as chainAccept, trusted as chainTrusted,
+  note as machineNote, recovered as retryRecovered, chain } from './fixtures/accepted-never-started.mjs';
+
+describe('accepted never started queue-to-planner settlement', () => {
+  const outcomes = [
+    { name: 'shape A same head', shape: 'A', action: 'clear', reason: 'not owed (stored review)', head: chainC, labels: ['review:accepted'] },
+    { name: 'shape C same head', shape: 'C', action: 'clear', reason: 'not owed (stored review)', head: chainC, labels: ['review:accepted'] },
+    { name: 'shape A moved head with policy-clear restamp', shape: 'A', action: 'carry', reason: 'prior policy-clear across acceptance re-stamp', head: chainC, labels: ['review:accepted'] },
+    { name: 'shape C moved head with policy-clear restamp', shape: 'C', action: 'carry', reason: 'prior policy-clear across acceptance re-stamp', head: chainC, labels: ['review:accepted'] },
+    { name: 'shape B unprovable moved head', shape: 'B', action: 'review', reason: 'unprovable head move needs a full review', head: chainD, labels: ['review:accepted', 'red-team:pending'] },
+    { name: 'genuine human hold', shape: 'hold', action: 'skip', reason: 'later verdict or hold supersedes acceptance', head: chainC, labels: ['review:accepted', 'red-team:pending'] },
+  ];
+  it.each(outcomes)('$name has the declared action, reason, head and labels', expected => {
+    const cwd = mkdtempSync(join(tmpdir(), 'accepted-queue-'));
+    try {
+      const note = expected.shape === 'A' ? machineNote(undefined, expected.action === 'carry' ? undefined
+        : `referral hold auto-resolved — no referral finding exists on head ${chainC.slice(0, 9)}; no ruling is owed; the head's one finished review is resumed once`, 9) : retryRecovered();
+      const comments = expected.action === 'carry' ? [chainAccept(),
+        chainTrusted(`${redTeamMarker(9, chainA)}\nRed team not required on this head: card-only diff`), chainTrusted(note),
+        chainTrusted(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${chainC} -->\n<!-- numbering-restamp: from=${chainA} to=${chainC} -->`)]
+        : expected.shape === 'B' ? chain() : [chainAccept(chainC),
+          expected.shape === 'hold' ? { body: 'Do not merge', author: { login: 'human' } } : chainTrusted(note)];
+      const raw = { number: 9, headRefOid: expected.head, state: 'OPEN', isDraft: false, comments, reviews: [],
+        labels: expected.action === 'carry' ? ['review:accepted'] : ['review:accepted', 'red-team:pending'] };
+      const env = { WE_SHARED_RUNS_DIR: join(cwd, 'runs') }, now = () => 2_000_000;
+      const queue = createRedTeamDispatchQueue({ file: join(cwd, 'queue.json'), now, reprobeDir: null,
+        readLivePr: () => raw, readStatus: () => null, readCarry: () => null,
+        readCarriedCheck: () => false, readCheckFact: () => ({ ok: false, reason: 'no check' }), env });
+      queue.sync(repo, [{ pr: 9, head: expected.head }]); queue.admit(repo, 1);
+      queue.settle(repo, { rows: [{ prNumber: 9, action: 'skip', why: 'later verdict or hold supersedes acceptance' }] });
+      expect(queue.entries()[0].blocked).toBe('planner-skip');
+      const stored = { status: 'finished', result: 'not-owed' };
+      const o = runFixture({ env, cwd, rawPrs: [raw], readComments: () => comments, readReviews: () => [],
+        readEvidence: () => expected.action === 'carry' || expected.action === 'review'
+          ? { inFlight: false, recorded: false, seatRecorded: false }
+          : { loopPayload: { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: expected.head } } } },
+            inFlight: false, recorded: false, seatRecorded: false, status: stored },
+        readStatus: () => expected.action === 'carry' || expected.action === 'review' ? null : stored,
+        readCarry: () => null, readSeal: () => null, readCarriedCheck: () => false, readReviewRuns: () => [],
+        headNeverReviewed: () => false, proveMove: () => ({ ok: false }), now, log: vi.fn(),
+        readHeadFiles: () => ({ ok: false }), provider: { readPrState: () => raw },
+        publishCheck: vi.fn(() => ({ ok: true })), settle: vi.fn(() => ({ outcome: 'policy-clear' })),
+        syncLabels: vi.fn(() => { raw.labels = raw.labels.filter(label => label !== 'red-team:pending'); }),
+        escalate: vi.fn(), dispatch: vi.fn(() => ({ jobPid: 42 })) });
+      runGhSync.mockImplementation(() => '');
+      const out = runWithRedTeamQueue({ ...o, queue, repo, plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: 9, headSha: expected.head }] },
+        floor: { minConcurrent: 0, maxProbesPerTick: 1 }, readLivePr: () => raw,
+        readSkipCardOnly: () => false, readNetFiles: () => ({ ok: false }), run: runRedTeamOnSkip });
+      expect(out.rows[0]).toMatchObject({ action: expected.action, why: expected.reason, head: expected.head });
+      expect(raw.labels).toEqual(expected.labels);
+      if (expected.action === 'skip') expect(queue.entries()[0].blocked).toBe('planner-skip');
+      else { expect(queue.entries()).toEqual([]); expect(o.escalate).not.toHaveBeenCalled(); }
+    } finally { runGhSync.mockReset(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+});
 
 vi.mock('../gh-throttle.mjs', async importOriginal => ({
   ...await importOriginal(), runGhSync: vi.fn(),
@@ -31,6 +94,11 @@ vi.mock('../gh-throttle.mjs', async importOriginal => ({
 vi.mock('../../operations/needs-you-feed.mjs', async importOriginal => ({
   ...await importOriginal(), publishAttention: vi.fn(),
 }));
+const claimHost = vi.hoisted(() => ({ active: false }));
+vi.mock('node:os', async original => {
+  const os = await original();
+  return { ...os, hostname: () => claimHost.active ? 'fixture-host' : os.hostname() };
+});
 // Pin the live merger identity alongside legacy authors; hermetic settings omit
 // the host's configured App roles. Exercise the real marker-authorship gate.
 vi.mock('../github-app-identity.mjs', async importOriginal => {
@@ -47,6 +115,329 @@ function fixture(over = {}) {
     now: 2_000_000, setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(), ...over };
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
+
+describe('stale pre-accept status (planner)', () => {
+  const statusAt = Date.parse('2026-11-28T01:56:00Z');
+  const acceptedAt = Date.parse('2026-12-01T00:24:27Z');
+  const now = Date.parse('2026-12-02T00:00:00Z');
+  const policy = usePolicyFixture(new Date(now));
+  function check(fn) {
+    const root = mkdtempSync(join(policy.root, 'stale-not-owed-planner-'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+    try {
+      const loopPayload = { ...payload(), verdict: { verdict: 'changes' } };
+      const status = { repo, pr, head, status: 'finished', result: 'not-owed' };
+      const w = { repo, pr, head, statusAt, rawWriter: { parsed: status, sha256: 'writer' },
+        newest: loopPayload, evidenceSha256: 'evidence', seats: [], markers: { retry: false, redispatch: null } };
+      const evidence = { loopPayload, status, recorded: false, seatRecorded: false, completedRecorded: false, inFlight: false, queued: false };
+      const raw = { number: pr, headRefOid: head, reviews: [], labels: ['review:accepted', 'red-team:pending', 'ready-to-merge'],
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: OPERATOR_LOGINS[0] }, createdAt: new Date(acceptedAt).toISOString() }] };
+      const options = fixture({ env: { HOME: root, WE_SHARED_RUNS_DIR: join(root, 'runs') }, now, rawPrs: [raw],
+        readEvidence: () => evidence, readStatus: () => status, readWitness: () => w, readSeal: () => null,
+        readReviewRuns: () => [], headNeverReviewed: () => false });
+      fn({ root, raw, w, evidence, status, options, row: () => planRedTeamOnSkip(options)[0] });
+    } finally { cwd.mockRestore(); rmSync(root, { recursive: true, force: true }); }
+  }
+  const dispatched = { prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' };
+  it('stale pre-accept not-owed status: stored changes, proven accept, older status dispatches fresh with no settle and no clear', () => check(f => {
+    expect(f.row()).toEqual(dispatched);
+    expect(f.status.result).toBe('not-owed');
+    expect(trustedRecovery.trustedAcceptProof({ ...f.raw, head, loopPayload: f.evidence.loopPayload })).toEqual({ acceptedAt });
+  }));
+  const invalid = [
+    ['failed witness', w => { w.ok = false; }], ['missing markers', w => { delete w.markers; }],
+    ['missing redispatch property', w => { delete w.markers.redispatch; }],
+    ['retry true', w => { w.markers.retry = true; }], ['retry non-boolean', w => { w.markers.retry = 0; }],
+    ['seats not array', w => { w.seats = null; }], ['missing parsed property', w => { delete w.rawWriter.parsed; }],
+    ['parsed null', w => { w.rawWriter.parsed = null; }], ['parsed array', w => { w.rawWriter.parsed = []; }],
+    ['statusAt string', w => { w.statusAt = String(statusAt); }], ['statusAt missing', w => { delete w.statusAt; }],
+    ['statusAt NaN', w => { w.statusAt = NaN; }], ['equal time', w => { w.statusAt = acceptedAt; }],
+    ['later time', w => { w.statusAt = acceptedAt + 1; }],
+    ...['ran', 'failed', 'skipped', 'resumed'].map(result => [result, w => { w.rawWriter.parsed.result = result; }]),
+    ['posted comment', w => { w.rawWriter.parsed.result = { status: 'not-owed', comment: { status: 'posted' } }; }],
+    ...['deferredByGuard', 'deferredByCap'].map(key => [key, w => { w.rawWriter.parsed.result = { status: 'not-owed', [key]: true }; }]),
+    ...['queued', 'running'].map(status => [status, w => { w.rawWriter.parsed.status = status; }]),
+    ['recorded seat', w => { w.seats.push({ status: 'unparseable' }); }],
+    ['completed seat', w => { w.seats.push({ status: 'ok' }); }],
+    ['redispatch marker', w => { w.markers.redispatch = {}; }],
+    ['retryCount 1', w => { w.rawWriter.parsed.retryCount = 1; }],
+    ['staleAbandoned', w => { w.rawWriter.parsed.staleAbandoned = {}; }],
+    ['other witness head', w => { w.head = 'b'.repeat(40); }],
+    ['other writer head', w => { w.rawWriter.parsed.head = 'b'.repeat(40); }],
+  ];
+  it.each(invalid)('exception rejects %s', (_, change) => check(f => {
+    change(f.w);
+    expect(trustedRecovery.staleNotOwedWitness(f.w, { head, acceptedAt, now })).toBe(false);
+    expect(f.row()).toEqual(planRedTeamOnSkip({ ...f.options, now: acceptedAt - 1 })[0]);
+  }));
+  it.each([
+    ['acceptedAt missing', { now }], ['acceptedAt NaN', { acceptedAt: NaN, now }],
+    ['now missing', { acceptedAt }], ['now NaN', { acceptedAt, now: NaN }],
+    ['clock behind accept', { acceptedAt, now: acceptedAt - 1 }],
+  ])('exception rejects %s', (_, times) => check(f => {
+    expect(trustedRecovery.staleNotOwedWitness(f.w, { head, ...times })).toBe(false);
+  }));
+  it('exception fails closed on throwing inputs', () => {
+    expect(trustedRecovery.staleNotOwedWitness(new Proxy({}, { get() { throw Error('unreadable'); } }), { head, acceptedAt, now })).toBe(false);
+    expect(trustedRecovery.staleNotOwedWitness({}, null)).toBe(false);
+    expect(trustedRecovery.staleNotOwedWitness({}, new Proxy({}, { get() { throw Error('unreadable times'); } }))).toBe(false);
+  });
+  it.each(['recorded', 'seatRecorded', 'completedRecorded', 'inFlight', 'queued'])('evidence %s retains the base row', flag => check(f => {
+    f.evidence[flag] = true;
+    expect(f.row()).toEqual(planRedTeamOnSkip({ ...f.options, readWitness: undefined })[0]);
+  }));
+  it.each(['unproven acceptance', 'accept verdict', 'carried review', 'basis other head', 'equal time', 'later time', 'no witness', 'different evidence status', 'different witness writer', 'wrong witness key'])('%s retains the base row', kind => check(f => {
+    if (kind === 'unproven acceptance') f.raw.comments[0].author.login = 'outsider';
+    if (kind === 'accept verdict') f.evidence.loopPayload.verdict.verdict = 'accept';
+    if (kind === 'carried review') f.evidence.loopPayload.carriedFrom = head;
+    if (kind === 'basis other head') f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40);
+    if (kind === 'equal time') f.w.statusAt = acceptedAt;
+    if (kind === 'later time') f.w.statusAt = acceptedAt + 1;
+    if (kind === 'no witness') delete f.options.readWitness;
+    if (kind === 'different evidence status') f.evidence.status = { ...f.status, result: 'failed' };
+    if (kind === 'different witness writer') f.w.rawWriter.parsed = { ...f.status, result: 'failed' };
+    if (kind === 'wrong witness key') f.w.pr++;
+    expect(f.row()).toEqual(planRedTeamOnSkip({ ...f.options, readWitness: undefined })[0]);
+  }));
+  it('refreshes a mismatching witness once and dispatches only when it matches', () => check(f => {
+    const read = vi.fn().mockReturnValueOnce({ ...f.w, rawWriter: { parsed: { ...f.status, result: 'failed' } } }).mockReturnValue(f.w);
+    f.options.readWitness = read;
+    expect(f.row()).toEqual(dispatched); expect(read).toHaveBeenCalledTimes(2);
+  }));
+  it('reuses the matching witness without another read', () => check(f => {
+    f.options.readWitness = vi.fn(() => f.w);
+    expect(f.row()).toEqual(dispatched); expect(f.options.readWitness).toHaveBeenCalledTimes(1);
+  }));
+  describe('stale pre-accept exception is one-shot', () => {
+    it('a status carrying loopPayload.trustedAcceptHead is never stale pre-accept: a finished not-owed status with mtime before the accept but a trustedAcceptHead flag does not qualify, so no second dispatch', () => check(f => {
+      f.status.loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+      expect(trustedRecovery.staleNotOwedWitness(f.w, { head, acceptedAt, now })).toBe(false);
+      expect(f.row()).toMatchObject({ action: 'skip', reasonCode: 'red-team-state-present' });
+      expect(trustedRecovery.noRedTeamStateRefusal(f.w, { acceptedAt, now })).toBeTruthy();
+      expect(planRedTeamRecovery(f.w, { trustedAcceptHead: head, acceptedAt, now, env: {}, setting: f.options.setting }).mode).toBe('skip');
+      expect(() => trustedRecovery.assertTrustedAcceptAdmission(f.w, f.w, { acceptedAt, now })).toThrow();
+    }));
+    it.each([false, '', 'malformed', 'b'.repeat(40)])('a present trustedAcceptHead flag %j refuses the stale exception', flag => check(f => {
+      f.status.loopPayload = { trustedAcceptHead: flag };
+      expect(trustedRecovery.staleNotOwedWitness(f.w, { head, acceptedAt, now })).toBe(false);
+      expect(f.row().action).toBe('skip');
+    }));
+    it('a throwing trustedAcceptHead read refuses the stale exception', () => check(f => {
+      f.status.loopPayload = { get trustedAcceptHead() { throw Error('unreadable flag'); } };
+      expect(trustedRecovery.staleNotOwedWitness(f.w, { head, acceptedAt, now })).toBe(false);
+    }));
+    it('cooldown expiry does not dispatch again after a flagged finished not-owed status', () => check(f => {
+      expect(f.row()).toEqual(dispatched);
+      f.status.loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+      f.options.lastDispatch.set(`${repo}#${pr}@${head}`, now);
+      expect(f.row().action).toBe('skip');
+      f.options.now += 30 * 60_000;
+      expect(f.row()).toMatchObject({ action: 'skip', reasonCode: 'red-team-state-present' });
+    }));
+    it('a daemon restart with a fresh lastDispatch does not dispatch again after a flagged finished not-owed status', () => check(f => {
+      expect(f.row()).toEqual(dispatched);
+      f.status.loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+      f.options.lastDispatch = new Map();
+      expect(f.row()).toMatchObject({ action: 'skip', reasonCode: 'red-team-state-present' });
+    }));
+    it('a backward clock step after the first dispatch does not qualify a flagged finished not-owed status', () => check(f => {
+      expect(f.row()).toEqual(dispatched);
+      f.status.loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+      f.w.statusAt = now; expect(f.row().action).toBe('skip');
+      f.w.statusAt = acceptedAt - 1; expect(f.row().action).toBe('skip');
+      f.options.now = acceptedAt - 1; expect(f.row().action).toBe('skip');
+    }));
+    it.each(['ran', 'failed', 'not-owed'])('trusted-accept lifecycle persists trustedAcceptHead through queued and terminal %s writes', result => check(f => {
+      claimHost.active = true;
+      const start = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+      const namespace = vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+      const labels = vi.spyOn(statusLabels, 'syncRedTeamStatusLabels').mockReturnValue({});
+      try {
+        const env = { ...f.options.env, WE_PLATFORM_PREFERENCES_FILE: join(f.root, 'policy.json') };
+        writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+        const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+        mkdirSync(redTeamStatusDir(env), { recursive: true });
+        writeFileSync(path, JSON.stringify(f.status));
+        utimesSync(path, statusAt / 1000, statusAt / 1000);
+        // The review is read through the real witness scanner, from a temporary store.
+        writeRun({ ...newRunRecord({ id: 'review-pr-one-shot', op: 'review-pr', input: { repo, pr } }),
+          ...f.evidence.loopPayload }, env.WE_SHARED_RUNS_DIR);
+        const readStoredWitness = () => readRecoveryWitness({ repo, pr, head, env, now, readScorecards: () => [] });
+        const calls = [];
+        const comments = f.raw.comments.map((comment, index) => ({ ...comment, id: `IC_fixture_${index}` }));
+        const job = createReviewJobIo({ root: f.root, env, now: () => now, readWitness: readStoredWitness,
+          readSeatRecords: () => [], recoveryProbe: { host: 'fixture-host', namespace: 'fixture-namespace', isAlive: () => false },
+          readEvidence: () => ({ ...f.evidence, status: readStoredWitness().rawWriter.parsed }),
+          exec: (file, args) => {
+            expect(file).toBe('gh');
+            expect(existsSync(`${path}.retry-claim`)).toBe(true);
+            calls.push(args);
+            if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: head, labels: f.raw.labels });
+            if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
+            if (args[1]?.includes('/issues/')) return JSON.stringify(comments);
+            if (args[1]?.includes('/pulls/')) return '[]';
+            throw Error(`unexpected fixture IO: ${args.join(' ')}`);
+          } });
+        const loopPayload = { ...f.evidence.loopPayload, trustedAcceptHead: head };
+        for (const status of ['queued', 'finished']) {
+          job.redTeamStatus({ repo, pr, loopPayload, status,
+            ...(status === 'queued' ? { redTeamMode: 'fresh', acceptedAt } : { result }) });
+          // Simulate the job writing after a backward clock step. The durable flag
+          // must close the exception even when the filesystem timestamp qualifies.
+          utimesSync(path, statusAt / 1000, statusAt / 1000);
+          const witness = readStoredWitness();
+          expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ status, loopPayload: { trustedAcceptHead: head } });
+          expect(witness.rawWriter.parsed.loopPayload.trustedAcceptHead).toBe(head);
+          expect(trustedRecovery.staleNotOwedWitness(witness, { head, acceptedAt, now })).toBe(false);
+        }
+        expect(calls.length).toBeGreaterThan(0);
+      } finally { claimHost.active = false; start.mockRestore(); namespace.mockRestore(); labels.mockRestore(); }
+    }));
+  });
+  it('dispatch replacement terminates the exception and a post-accept not-owed blocks another dispatch', () => check(f => {
+    expect(f.row()).toEqual(dispatched);
+    f.status.status = 'queued'; f.evidence.queued = true; delete f.options.readWitness;
+    expect(f.row()).toMatchObject({ action: 'skip', why: 'red-team pass in flight' });
+    f.status.status = 'finished'; f.evidence.queued = false; f.options.readWitness = () => f.w; f.w.statusAt = now;
+    expect(f.row()).toMatchObject({ action: 'skip', reasonCode: 'red-team-state-present' });
+    f.evidence.loopPayload.verdict.verdict = 'accept';
+    expect(f.row()).toMatchObject({ action: 'clear' });
+  }));
+  it('own blocked dispatch-queue entry with attempts does not count as queued evidence', () => check(f => {
+    const queue = createRedTeamDispatchQueue({ file: join(f.root, 'queue.json'), now: () => now, reprobeDir: null,
+      readLivePr: () => f.raw, readStatus: () => f.status, readCarry: () => null, env: f.options.env });
+    queue.sync(repo, [{ pr, head }]); queue.admit(repo, 1);
+    queue.settle(repo, { rows: [{ prNumber: pr, action: 'skip', why: 'stored review does not owe a red team' }] });
+    expect(queue.entries()[0]).toMatchObject({ blocked: 'planner-skip', attempts: 1 });
+    const e = readDrainRedTeamEvidence({ repo, pr, head, env: f.options.env, runsDir: join(f.root, 'runs'), now,
+      list: () => [], readScorecards: () => [], isAlive: () => false, host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' });
+    expect(e.queued).not.toBe(true); expect(f.evidence.queued).toBe(false); expect(f.row()).toEqual(dispatched);
+  }));
+  describe('stale pre-accept recovery and admission', () => {
+    it('normalizes executionPrior only, preserving the rawWriter CAS token', () => check(f => {
+      const p = planRedTeamRecovery(f.w, { trustedAcceptHead: head, acceptedAt, now, env: {}, setting: f.options.setting });
+      expect(p).toMatchObject({ mode: 'fresh', executionPrior: null }); expect(p.rawWriter).toBe(f.w.rawWriter);
+      expect(planRedTeamRecovery(f.w, { trustedAcceptHead: head, now, env: {}, setting: f.options.setting }).mode).toBe('skip');
+      expect(() => trustedRecovery.assertTrustedAcceptAdmission(f.w, f.w, { acceptedAt, now })).not.toThrow();
+      expect(() => trustedRecovery.assertTrustedAcceptAdmission(f.w, f.w)).toThrow();
+    }));
+    it.each(['writer bytes', 'evidence hash', 'mtime only'])('admission refuses changed %s', kind => check(f => {
+      const fresh = structuredClone(f.w);
+      if (kind === 'writer bytes') fresh.rawWriter.sha256 = 'changed';
+      if (kind === 'evidence hash') fresh.evidenceSha256 = 'changed';
+      if (kind === 'mtime only') fresh.statusAt++;
+      expect(() => trustedRecovery.assertTrustedAcceptAdmission(fresh, f.w, { acceptedAt, now })).toThrow();
+    }));
+  });
+});
+
+describe('red-team owed after a trusted accept', () => {
+  const trusted = (body, at) => ({ body, author: { login: OPERATOR_LOGINS[0] }, createdAt: `2026-11-30T00:00:0${at}Z` });
+  const skipRow = { prNumber: pr, head, action: 'skip', why: 'stored review does not owe a red team',
+    escalate: true, escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look' };
+  function check(fn) {
+    const root = mkdtempSync(join(tmpdir(), 'trusted-accept-planner-'));
+    try {
+      const raw = { number: pr, headRefOid: head, reviews: [], labels: ['review:accepted', 'red-team:pending', 'ready-to-merge'],
+        comments: [trusted('🔁 review — changes requested', 1), trusted(`✅ review — accepted\nRecorded by orchestrator via claude-code-chat\n<!-- reviewed-sha: ${head} -->`, 2),
+          trusted(`<!-- approval-prevention-filed:${head} -->\nFiled the prevention guard(s) owed by ${repo}#${pr}'s independent review, mechanically, on approval (operator rule, 2026-09-27) — backlog/999-fixture.md (#999).`, 3)] };
+      const evidence = { loopPayload: { ...payload(), verdict: { verdict: 'changes' } }, inFlight: false, recorded: false, seatRecorded: false };
+      const options = fixture({ env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, rawPrs: [raw],
+        readEvidence: () => evidence, readStatus: () => null, readSeal: () => null, readCarry: () => null,
+        readReviewRuns: () => [], headNeverReviewed: () => false, readCarriedCheck: () => false,
+        proveMove: () => ({ ok: false }) });
+      fn({ raw, evidence, options, row: () => planRedTeamOnSkip(options)[0] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  it('trusted accept on a changes head dispatches a fresh red team', () => check(({ row }) => {
+    expect(row()).toEqual({ prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' });
+  }));
+  it('accepts gh label objects', () => check(({ raw, row }) => {
+    raw.labels = raw.labels.map(name => ({ name }));
+    expect(row()).toEqual({ prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' });
+  }));
+  it.each([
+    ['unreadable reviews', f => { delete f.raw.reviews; }],
+    ['later changes', f => f.raw.comments.push(trusted('🔁 review — changes requested', 4))],
+    ['later free text', f => f.raw.comments.push(trusted('Please inspect this again', 4))],
+    ['later formal changes', f => { f.raw.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'reviewer' }, submittedAt: '2026-11-30T00:00:04Z' }]; }],
+    ['earlier formal changes', f => { f.raw.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'reviewer' }, submittedAt: '2026-11-29T00:00:00Z' }]; }],
+    ['historical COMMENTED', f => { f.raw.reviews = [{ state: 'COMMENTED', author: { login: 'reviewer' }, submittedAt: '2026-11-29T00:00:00Z' }]; }],
+    ['review human hold', f => f.raw.labels.push('review:human')],
+    ['blocked hold', f => f.raw.labels.push('red-team:blocked')],
+    ['review status hold', f => f.raw.labels.push('review-status:sent-back')],
+    ['untrusted accept', f => { f.raw.comments[1].author.login = 'outsider'; }],
+    ['wrong accept head', f => { f.raw.comments[1].body = f.raw.comments[1].body.replace(head, 'b'.repeat(40)); }],
+    ['bare marker', f => { f.raw.comments[1].body = `<!-- reviewed-sha: ${head} -->`; }],
+    ['missing accepted label', f => { f.raw.labels = ['red-team:pending']; }],
+    ['malformed label', f => f.raw.labels.push({ name: '' })],
+    ['malformed comment', f => f.raw.comments.push({ body: null })],
+    ['unreadable status', f => { f.options.readStatus = () => { throw Error('status unreadable'); }; }],
+  ])('holds without settling or clearing: %s', (_, change) => check(f => {
+    change(f);
+    expect(f.row().action).toBe('skip');
+    expect(f.row()).not.toHaveProperty('settle');
+  }));
+  it.each(['needs-human', 'prevention-outstanding', 'carried', 'finished-not-owed', 'failed', 'ran', 'recorded', 'seatRecorded'])(
+    'pins the existing %s disposition', kind => check(f => {
+      if (['needs-human', 'prevention-outstanding'].includes(kind)) f.evidence.loopPayload.verdict.verdict = kind;
+      if (kind === 'carried') f.evidence.loopPayload.carriedFrom = 'b'.repeat(40);
+      if (kind === 'recorded' || kind === 'seatRecorded') f.evidence[kind] = true;
+      if (['finished-not-owed', 'failed', 'ran'].includes(kind)) {
+        const status = { status: 'finished', result: kind === 'finished-not-owed' ? 'not-owed' : kind === 'ran' ? { status: 'ran', comment: { status: 'error' } } : 'failed' };
+        f.evidence.status = status; f.options.readStatus = () => status;
+        if (kind === 'failed') Object.assign(f.evidence, { failedSeatCount: 1, completedRecorded: false });
+      }
+      const diagnostic = kind === 'needs-human'
+        ? { reasonCode: 'stored-verdict-not-changes', reasonEvidence: 'needs-human' }
+        : { reasonCode: kind === 'carried' ? 'stored-carried' : 'red-team-state-present' };
+      expect(f.row()).toEqual(kind === 'prevention-outstanding'
+        ? { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' } : { ...skipRow, ...diagnostic });
+    }));
+  it('retains the full review for an older stored head', () => check(f => {
+    f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40);
+    expect(f.row()).toEqual({ prNumber: pr, head, action: 'review', why: 'unprovable head move needs a full review' });
+  }));
+  it.each(['failed', 'ran'])('retains already-owed %s recovery', kind => check(f => {
+    f.evidence.loopPayload.verdict.verdict = 'accept';
+    const status = { status: 'finished', result: kind === 'ran' ? { status: 'ran', comment: { status: 'error' } } : 'failed' };
+    f.evidence.status = status; f.options.readStatus = () => status;
+    Object.assign(f.evidence, kind === 'failed' ? { failedSeatCount: 1, completedRecorded: false } : { completedRecorded: true, recorded: true, seatRecorded: true });
+    expect(f.row()).toEqual({ prNumber: pr, head, action: 'dispatch', mode: kind === 'ran' ? 'resume' : 'fresh',
+      why: kind === 'ran' ? 'recorded pass needs its result comment/effects' : 'head never had a red-team pass' });
+  }));
+  it('the shared predicate refuses throwing and incomplete evidence', () => check(f => {
+    const input = { loopPayload: f.evidence.loopPayload, head, ...f.raw };
+    expect(trustedRecovery.trustedAcceptOwesRedTeam(input)).toBe(true);
+    expect(trustedRecovery.trustedAcceptOwesRedTeam(null)).toBe(false);
+    expect(trustedRecovery.trustedAcceptOwesRedTeam(new Proxy({}, { get() { throw Error('unreadable input'); } }))).toBe(false);
+    expect(trustedRecovery.trustedAcceptOwesRedTeam({ ...input, comments: new Proxy([], { get() { throw Error('unreadable'); } }) })).toBe(false);
+    for (const loopPayload of [null, {}, { verdict: null }, { verdict: 'changes' }, { ...input.loopPayload, carriedFrom: head }]) {
+      expect(trustedRecovery.trustedAcceptOwesRedTeam({ ...input, loopPayload })).toBe(false);
+    }
+  }));
+  it.each([
+    [head, null, true], ['b'.repeat(40), null, false], ['a', null, false], ['A'.repeat(40), null, false],
+    [42, null, false], [null, null, false], [head, 'b'.repeat(40), false],
+  ])('policy flag %j carried %j owes=%s', (trustedAcceptHead, carriedFrom, expected) => {
+    expect(redTeamOwedFor({ ...payload(), verdict: { verdict: 'changes' }, trustedAcceptHead, carriedFrom })).toBe(expected);
+  });
+  it.each([['accept', true], ['needs-human', false], ['prevention-outstanding', false]])('leaves %s policy unchanged', (verdict, expected) => {
+    expect(redTeamOwedFor({ ...payload(), verdict: { verdict }, trustedAcceptHead: head })).toBe(expected);
+  });
+});
+
+describe('accepted never started later-hold escalation', () => {
+  it.each([true, false])('guardedSkip preserves skip and escalates only with review:accepted=%s', labelled => {
+    const row = decide({ rawPrs: [{ number: pr, headRefOid: head, labels: labelled ? ['review:accepted'] : [],
+      reviews: [], comments: [chainAccept(head), { body: 'Do not merge', author: { login: 'human' } }] }],
+      readEvidence: () => ({ ok: false, reason: 'review-unfinished' }), headNeverReviewed: () => true,
+      readStatus: () => null, readReviewRuns: () => [], readCarry: () => null, readSeal: () => null,
+      readCarriedCheck: () => false, readHeadFiles: () => ({ ok: false }) });
+    expect(row).toMatchObject({ action: 'skip', why: 'later verdict or hold supersedes acceptance' });
+    expect(row.escalate === true).toBe(labelled);
+  });
+});
 
 describe('unfinished CI-held record retry', () => {
   const saved = (attempts = 1, error = 'review held: CI still pending on reviewed head', counters = {}) => reviewRunEvidence({
@@ -3187,4 +3578,153 @@ it('a recovered result check settles the next pass without a recovery seat', () 
   expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: 'red-team result already on head' });
   expect(o.publishCheck).toHaveBeenCalledTimes(1);
   expect(o.dispatch).not.toHaveBeenCalled();
+});
+
+describe('RT-NOT-OWED-1 cause function and planner routing', () => {
+  const old = 'b'.repeat(40);
+  const comment = (body, second = 1) => ({ body, author: { login: OPERATOR_LOGINS[0] },
+    createdAt: `2026-12-01T00:00:0${second}Z` });
+  const input = () => ({ head, noRedTeamState: true,
+    loopPayload: { verdict: { verdict: 'changes' }, findings: { read: { netBasis: { rev: head } } } },
+    comments: [comment(`✅ review — accepted\nRecorded by orchestrator via claude-code-chat\n<!-- reviewed-sha: ${head} -->`),
+      comment('<!-- drain-review-coverage-reason -->\nThe recorded verdict names no revision range.', 2)],
+    reviews: [], labels: ['review:accepted', 'red-team:pending'] });
+  const cause = f => trustedRecovery.redTeamNotOwedCause(f);
+  const cases = [
+    ['null payload', f => { f.loopPayload = null; }, 'no-stored-review'],
+    ['undefined payload', f => { f.loopPayload = undefined; }, 'no-stored-review'],
+    ['missing verdict', f => { delete f.loopPayload.verdict; }, 'no-stored-review'],
+    ['null verdict', f => { f.loopPayload.verdict = null; }, 'no-stored-review'],
+    ['needs-human', f => { f.loopPayload.verdict.verdict = 'needs-human'; }, 'stored-verdict-not-changes', 'needs-human'],
+    ['carried', f => { f.loopPayload.carriedFrom = old; }, 'stored-carried'],
+    ['missing basis', f => { delete f.loopPayload.findings.read.netBasis.rev; }, 'stored-basis-missing'],
+    ['number basis', f => { f.loopPayload.findings.read.netBasis.rev = 12; }, 'stored-basis-missing'],
+    ['object basis', f => { f.loopPayload.findings.read.netBasis.rev = {}; }, 'stored-basis-missing'],
+    ['other head', f => { f.loopPayload.findings.read.netBasis.rev = old; }, 'stored-basis-other-head'],
+    ['missing label', f => { f.labels = ['red-team:pending']; }, 'accept-label-missing'],
+    ['wrong accept head', f => { f.comments[0].body = f.comments[0].body.replace(head, old); }, 'accept-not-proven', 'no-accept-record-on-head'],
+    ['later drain park', f => { f.comments.push(comment('<!-- drain-park-reason -->\n⏸ **Parked for review by the drain**\nNeeds human review', 3)); }, 'accept-not-proven', 'later-verdict-or-hold'],
+    ['formal changes', f => { f.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'reviewer' } }]; }, 'accept-not-proven', 'formal-review-hold'],
+    ['unreadable reviews', f => { f.reviews = null; }, 'accept-not-proven', 'reviews-unreadable'],
+    ['clear guard', f => { f.labels.push('review:changes'); }, 'clear-guard', 'conflicting label prevents policy-clear'],
+    ['state present', f => { f.noRedTeamState = false; }, 'red-team-state-present'],
+    ['all conditions hold', () => {}, 'unknown'],
+  ];
+  it.each(cases)('cause function: %s', (_name, change, code, evidence) => {
+    const f = input(); change(f);
+    const before = structuredClone(f);
+    expect(cause(f)).toEqual({ code, ...(evidence ? { evidence } : {}) });
+    expect(f).toEqual(before);
+  });
+  it.each([
+    ['verdict before carry, missing basis and missing accept', f => {
+      f.loopPayload.verdict.verdict = 'needs-human'; f.loopPayload.carriedFrom = old;
+      delete f.loopPayload.findings.read.netBasis.rev; f.comments = [];
+    }, 'stored-verdict-not-changes'],
+    ['carry before missing basis', f => { f.loopPayload.carriedFrom = old; delete f.loopPayload.findings.read.netBasis.rev; }, 'stored-carried'],
+    ['basis before missing label', f => { delete f.loopPayload.findings.read.netBasis.rev; f.labels = []; }, 'stored-basis-missing'],
+    ['formal hold before missing accept and later hold', f => {
+      f.reviews = [{ state: 'CHANGES_REQUESTED' }]; f.comments = [comment('🔁 review — changes requested')];
+    }, 'accept-not-proven', 'formal-review-hold'],
+    ['unreadable reviews before missing accept', f => { f.reviews = {}; f.comments = []; }, 'accept-not-proven', 'reviews-unreadable'],
+  ])('cause function precedence: %s', (_name, change, code, evidence) => {
+    const f = input(); change(f);
+    expect(cause(f)).toMatchObject({ code, ...(evidence ? { evidence } : {}) });
+  });
+  it.each([
+    ['bad head', f => { f.head = 'unknown'; }],
+    ['non-array comments', f => { f.comments = {}; }],
+    ['non-string body', f => { f.comments.push({ body: null }); }],
+    ['non-array labels', f => { f.labels = {}; }],
+    ...[null, 12, {}, { name: '' }].map(label => [`bad label ${JSON.stringify(label)}`, f => { f.labels.push(label); }]),
+    ...['changes', 12, true, [], () => {}].map((value, i) => [`malformed payload ${i}`, f => { f.loopPayload = value; }]),
+    ...['changes', 12, []].map((value, i) => [`malformed verdict ${i}`, f => { f.loopPayload.verdict = value; }]),
+    ['throwing getter', f => { Object.defineProperty(f.loopPayload, 'verdict', { get() { throw Error('unreadable'); } }); }],
+  ])('cause function fails closed: %s', (_name, change) => {
+    const f = input(); change(f);
+    expect(cause(f)).toBeNull();
+  });
+  it('cause function bounds and normalizes evidence before returning it', () => {
+    const f = input(); f.loopPayload.verdict.verdict = `\u0000  needs\n\t human\u202e ${'x'.repeat(200)}`;
+    expect(cause(f)).toEqual({ code: 'stored-verdict-not-changes', evidence: `needs human ${'x'.repeat(200)}`.slice(0, 120) });
+    f.loopPayload.verdict.verdict = '\n\u0000  ';
+    expect(cause(f)).toEqual({ code: 'stored-verdict-not-changes' });
+  });
+
+  const base = { prNumber: pr, head, action: 'skip', why: 'stored review does not owe a red team',
+    escalate: true, escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look' };
+  function planner(check) {
+    const root = mkdtempSync(join(tmpdir(), 'not-owed-cause-'));
+    try {
+      const f = input();
+      const raw = { number: pr, headRefOid: head, ...f };
+      const evidence = { loopPayload: f.loopPayload, inFlight: false, queued: false, recorded: false, seatRecorded: false };
+      const options = fixture({ env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, rawPrs: [raw],
+        readEvidence: () => evidence, readStatus: () => null, readSeal: () => null, readCarry: () => null,
+        readReviewRuns: () => [], headNeverReviewed: () => false, readCarriedCheck: () => false,
+        proveMove: () => ({ ok: false }) });
+      check({ f, raw, evidence, options, row: () => planRedTeamOnSkip(options)[0] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  it('stored changes review without netBasis.rev, proven accept on the live head, red-team:pending: planner row is a skip with escalate true and reasonCode stored-basis-missing', () => planner(({ raw, evidence, row }) => {
+    delete evidence.loopPayload.findings.read.netBasis.rev;
+    const before = structuredClone(raw);
+    expect(row()).toEqual({ ...base, reasonCode: 'stored-basis-missing' });
+    expect(raw).toEqual(before);
+  }));
+  it.each(cases)('planner routing and unchanged labels: %s', (name, change, code, evidenceText) => planner(f => {
+    change(f.f);
+    f.evidence.loopPayload = f.f.loopPayload;
+    Object.assign(f.raw, { comments: f.f.comments, reviews: f.f.reviews, labels: f.f.labels });
+    if (!f.f.noRedTeamState) f.options.readStatus = () => ({ status: 'finished', result: 'not-owed' });
+    const labels = structuredClone(f.raw.labels);
+    const row = f.row();
+    if (['null payload', 'undefined payload', 'other head'].includes(name)) {
+      expect(row).toEqual({ prNumber: pr, head, action: 'review', why: 'unprovable head move needs a full review' });
+    } else if (['all conditions hold'].includes(name)) {
+      expect(row).toEqual({ prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' });
+    } else {
+      expect(row).toEqual({ ...base, reasonCode: code, ...(evidenceText ? { reasonEvidence: evidenceText } : {}) });
+    }
+    expect(f.raw.labels).toEqual(labels);
+    expect(row).not.toHaveProperty('settle');
+  }));
+  it.each(['missing', 'other-head'])('planner routing: %s with an in-flight pass has no code', kind => planner(({ evidence, row }) => {
+    if (kind === 'missing') delete evidence.loopPayload;
+    else evidence.loopPayload.findings.read.netBasis.rev = old;
+    evidence.inFlight = true;
+    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: 'red-team pass in flight' });
+  }));
+  it('planner routing: a guarded full review retains its legacy row without a code', () => planner(({ raw, evidence, row }) => {
+    delete evidence.loopPayload; raw.labels.push('review:changes');
+    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: 'conflicting label prevents policy-clear', escalate: true });
+  }));
+  it.each(['fresh', 'finished'])('planner routing: stored accept still dispatches or clears (%s)', state => planner(({ raw, evidence, options, row }) => {
+    evidence.loopPayload.verdict.verdict = 'accept';
+    if (state === 'finished') {
+      const status = { status: 'finished', result: 'not-owed' };
+      evidence.status = status; options.readStatus = () => status;
+    }
+    const labels = [...raw.labels];
+    expect(row()).toEqual(state === 'fresh'
+      ? { prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'head never had a red-team pass' }
+      : { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' });
+    expect(raw.labels).toEqual(labels);
+  }));
+  it('planner routing: no pending label is byte-identical to the legacy skip', () => planner(({ raw, evidence, row }) => {
+    delete evidence.loopPayload.findings.read.netBasis.rev; raw.labels = ['review:accepted'];
+    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: base.why });
+  }));
+  it('planner routing: operator clearance on a stored needs-human review is byte-identical', () => planner(({ raw, evidence, row }) => {
+    evidence.loopPayload.verdict.verdict = 'needs-human';
+    raw.comments = [comment(`✅ review — \`review:human\` cleared via the sanctioned path\n\nCleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).\n\n<!-- cleared-human: operator -->\n<!-- reviewed-sha: ${head} -->`)];
+    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: base.why, settle: 'not-owed' });
+  }));
+  it.each(['malformed comments', 'throwing evidence'])('fail closed: %s retains the frozen base row', kind => planner(({ raw, evidence, row }) => {
+    delete evidence.loopPayload.findings.read.netBasis.rev;
+    if (kind === 'malformed comments') raw.comments.push({ body: null });
+    else Object.defineProperty(evidence.loopPayload, 'carriedFrom', { get() { throw Error('unreadable evidence'); } });
+    expect(row()).toEqual(kind === 'malformed comments' ? base
+      : { prNumber: pr, head, action: 'skip', why: 'red-team evidence unreadable; inspect stored evidence before retrying' });
+  }));
 });

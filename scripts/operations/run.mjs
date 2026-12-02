@@ -117,6 +117,8 @@ import { maintenanceOperation, MAINTENANCE_OP } from './maintenance.mjs';
 import { createMaintenanceSinks } from './maintenance-io.mjs';
 import { updateBranchOperation, UPDATE_BRANCH_OP, finishUpdateBranch } from './update-branch.mjs';
 import { createUpdateBranchSinks } from './update-branch-io.mjs';
+import { fixHoldReleaseOperation, FIX_HOLD_RELEASE_OP, finishFixHoldRelease } from './fix-hold.mjs';
+import { createFixHoldSinks } from './fix-hold-io.mjs';
 import { freeScopeOperation, FREE_SCOPE_OP } from './free-scope.mjs';
 import { prototypeLoadOperation, PROTOTYPE_LOAD_OP, PROTOTYPE_LOAD_EFFECT } from './prototype-load.mjs';
 import { createPrototypeLoader, defaultDeps as prototypeLoadDeps } from './prototype-load-io.mjs';
@@ -649,6 +651,11 @@ export const OPERATIONS = Object.freeze({
     sinks: createUpdateBranchSinks(),
     finish: finishUpdateBranch,
   }),
+  [FIX_HOLD_RELEASE_OP]: () => ({
+    declaration: fixHoldReleaseOperation(),
+    sinks: createFixHoldSinks(),
+    finish: finishFixHoldRelease,
+  }),
   // free-scope — rules 21/26 of the operator handoff: are these files free of every open PR and every running
   // agent's declared scope? Read-only (no sinks). Register/release live in free-scope-cli.mjs.
   'operator-session-bootstrap': () => ({ declaration: operatorSessionBootstrapOperation({ collect: bootstrapPlan }), sinks: {}, finish: finishBootstrap }),
@@ -668,7 +675,7 @@ export const OPERATIONS = Object.freeze({
     }),
     sinks: { 'urgent-verify.run': input => urgentVerify(input) },
     // A missing verdict is never success.
-    finish: ({ run, code, lines }) => run?.verdict ? { code: run.verdict.ok === true ? 0 : 1, lines: [JSON.stringify(run.verdict)] } : { code: code || 1, lines },
+    finish: ({ run, code, lines }) => run?.verdict ? { code: run.verdict.deferred === true ? 75 : run.verdict.ok === true ? 0 : 1, lines: [JSON.stringify(run.verdict)] } : { code: code || 1, lines },
   }),
   'urgent-sweep': () => ({
     declaration: op('urgent-sweep', {

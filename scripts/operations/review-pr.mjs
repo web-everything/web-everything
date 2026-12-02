@@ -1080,11 +1080,13 @@ export function assertDeclaredShapeHolds({ careLevel, netChangedFiles = [], pr, 
  * `assertSafeJudgeRequest` rejects it again on the merged request the spawn will actually use. The property
  * that survives untouched is the one this file is responsible for: a run's INPUT still cannot reach argv, and
  * these three stay LITERALS for exactly that reason.
+ * A request built at `SECURITY_LENS` carries `SECURITY_JUDGE_MODEL` ('opus') and `JUDGE_EFFORT` ('high') as literals; only a run-level `--model` replaces the model, and automatic reviews can pass only 'opus'.
  */
 /** What a reviewing juror may do. Read and search, plus Bash for gates, reproduction and mutation probes. */
 export const REVIEW_JUROR_TOOLS = Object.freeze(['Bash', 'Read', 'Grep', 'Glob']);
 
 export const JUDGE_MODEL = 'sonnet';
+export const SECURITY_JUDGE_MODEL = 'opus';
 export const JUDGE_EFFORT = 'high';
 /**
  * NO SPEND CEILING (operator ruling, 2026-08-18 — `#xvkjndx`). `null` omits `--max-budget-usd` entirely.
@@ -1562,9 +1564,8 @@ export function overridesJuror({ verdict, answer } = {}) {
 }
 
 /**
- * ONE JUROR CALL RECIPE, TWO LENSES (#3319). Both `judge` steps call THIS — a second copy of the request
- * literal is how the two seats would drift into different jurors, and the whole claim of the second seat is
- * that it differs from the first in EXACTLY ONE respect: its lens.
+ * ONE JUROR CALL RECIPE, TWO LENSES (#3319). Both `judge` steps call THIS. The lens selects the mandate and
+ * model: security uses Opus, correctness uses Sonnet. Material, effort and tools stay shared.
  *
  * PURE. Returns `judgeSpawn`'s option shape (#3028); it spawns nothing, exactly like the step that calls it.
  *
@@ -1596,7 +1597,7 @@ export function buildReviewJudgeRequest({ read, lens, aim = '', seatProvider = n
     input: renderJudgeInput(read),
     shape: REVIEW_JUDGE_SHAPE,
     lens,
-    model: JUDGE_MODEL,
+    model: lens === SECURITY_LENS ? SECURITY_JUDGE_MODEL : JUDGE_MODEL,
     effort: JUDGE_EFFORT,
     budget: JUDGE_BUDGET_USD,
     // TOOL-BEARING. A juror that can only read a diff finds none of the defects the hand-run reviews found
@@ -1612,6 +1613,8 @@ export function buildReviewJudgeRequest({ read, lens, aim = '', seatProvider = n
     // (`we:scripts/lib/judge-panel.mjs`) never forwards `allowedTools`, so wiring the panel would have made
     // the security seat — and the correctness one with it — `--tools ''`. That is #3158, and it is open.
     allowedTools: REVIEW_JUROR_TOOLS,
+    probePr: read.pr,
+    probeRepo: read.repo,
   };
 }
 
@@ -2710,7 +2713,7 @@ export function reviewPrOperation({
     // ── 2. judge ────────────────────────────────────────────────────────────────────────────────────────────
     // DECLARES the juror call in `judgeSpawn`'s option shape (#3028) and spawns NOTHING: the engine suspends
     // and the caller does the spawn between two `advance` calls. The recipe itself is
-    // `buildReviewJudgeRequest`, shared with the `judgeSecurity` seat below so the two differ in one field.
+    // `buildReviewJudgeRequest`, shared with `judgeSecurity`; the lens selects each seat's mandate and model.
     judge: judgeStep({
       reads: ['input.lens', 'input.aim', 'findings.read'],
       request: (view) => cardOnlyLight ? buildCardOnlyJudgeRequest(view.findings.read, view.input.aim)
@@ -2726,7 +2729,7 @@ export function reviewPrOperation({
     }),
 
     // ── 3. judgeSecurity ────────────────────────────────────────────────────────────────────────────────────
-    // THE SECOND SEAT (#3319). Same recipe, same material, `SECURITY_LENS` instead of `input.lens`.
+    // THE SECOND SEAT (#3319). Shared material and effort; `SECURITY_LENS` selects the security mandate and Opus.
     //
     // IT DOES NOT READ `findings.judge`, AND THAT IS THE POINT. The engine hands a step ONLY its declared
     // reads, so leaving `findings.judge` out of the list below does not merely discourage this juror from

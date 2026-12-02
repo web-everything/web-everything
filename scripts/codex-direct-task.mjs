@@ -119,7 +119,7 @@ import {
 } from 'node:fs';
 import jobAsyncFs from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -712,10 +712,13 @@ export const defaultExecFn = (bin, args, opts = {}) =>
 /** How long a gate may hold its pipes after it exited or failed before the wrapper settles without `close`. */
 export const GATE_CLOSE_GRACE_MS = 2000;
 
+/** Local standards admission budget, leaving at least fifteen minutes for the gate itself. */
+export const GATE_ADMISSION_WAIT_MS = 600000;
+
 /** Detached gates must yield to signal handlers, including while npm's descendants run. */
 export function detachedGateExecFn(bin, args, opts = {}) {
   return new Promise((resolveExec, reject) => {
-    const { timeout = DEFAULT_TIMEOUT_MS, maxBuffer = 50 * 1024 * 1024, closeGraceMs = GATE_CLOSE_GRACE_MS,
+    const { timeout = DEFAULT_TIMEOUT_MS, maxBuffer = 50 * 1024 * 1024, closeGraceMs = GATE_CLOSE_GRACE_MS, bothStreams = false,
       ...spawnOpts } = opts;
     const child = nodeSpawn(bin, args, { ...spawnOpts, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const output = { stdout: [], stderr: [] };
@@ -725,6 +728,7 @@ export function detachedGateExecFn(bin, args, opts = {}) {
     let graceTimer;
     let exitStatus = { code: null, signal: null };
     let settled = false;
+    let exited = false;
     const killGroup = () => {
       try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
@@ -734,6 +738,7 @@ export function detachedGateExecFn(bin, args, opts = {}) {
       clearTimeout(graceTimer);
       process.removeListener('SIGINT', onSigint);
       process.removeListener('SIGTERM', onSigterm);
+      process.removeListener('SIGHUP', onSighup);
     };
     const settle = (code, signal) => {
       if (settled) return;
@@ -743,8 +748,9 @@ export function detachedGateExecFn(bin, args, opts = {}) {
       const stderr = Buffer.concat(output.stderr).toString('utf8');
       if (failure || code !== 0 || signal) {
         const error = failure ?? Object.assign(new Error(`gate exited ${signal ?? code}`), { status: code });
-        reject(Object.assign(error, { stdout, stderr: stderr || error.message }));
-      } else resolveExec(stdout);
+        reject(Object.assign(error, { stdout, stderr: bothStreams ? stderr : stderr || error.message,
+          status: code, signal, ...(bothStreams ? { diagnostic: error.message } : {}) }));
+      } else resolveExec(bothStreams ? { stdout, stderr, status: 0, signal: null } : stdout);
     };
     // A descendant that left the process group (its own `detached`/setsid) survives the group kill and can
     // hold the inherited pipes forever, so `close` may never come: stop reading and settle on our own.
@@ -760,10 +766,24 @@ export function detachedGateExecFn(bin, args, opts = {}) {
     const cancel = signal => {
       killGroup();
       removeListeners();
-      process.kill(process.pid, signal);
+      // Reap the killed leader before re-raising, so foreground cancellation leaves no orphan zombie.
+      // An already-exited leader or an escaped descendant cannot stretch cancellation beyond the grace.
+      let raised = false;
+      const raise = () => {
+        if (raised) return;
+        raised = true;
+        removeListeners();
+        process.kill(process.pid, signal);
+      };
+      if (exited) raise();
+      else {
+        child.once('exit', raise);
+        timer = setTimeout(raise, closeGraceMs);
+      }
     };
     const onSigint = () => cancel('SIGINT');
     const onSigterm = () => cancel('SIGTERM');
+    const onSighup = () => cancel('SIGHUP');
     const fail = error => { failure ??= error; killGroup(); startGrace(); };
     for (const stream of ['stdout', 'stderr']) {
       child[stream].on('data', chunk => {
@@ -778,25 +798,24 @@ export function detachedGateExecFn(bin, args, opts = {}) {
     child.once('error', error => {
       failure ??= error;
       killGroup();
-      if (settled) return;
-      settled = true;
-      removeListeners();
-      reject(error);
+      settle(null, null);
     });
     child.once('close', (code, signal) => settle(code, signal));
     // A failed parent can exit before descendants close their inherited pipes.
     child.once('exit', (code, signal) => {
+      exited = true;
       exitStatus = { code, signal };
       if (code !== 0 || signal) killGroup();
       startGrace();
     });
     if (timeout > 0) {
-      timer = setTimeout(() => fail(new Error(`gate timed out after ${timeout}ms`)), timeout);
+      timer = setTimeout(() => fail(Object.assign(new Error(`gate timed out after ${timeout}ms`), { timedOut: true })), timeout);
       timer.unref();
     }
     // Run before the internal-job listener exits and writes the failed job record.
     process.prependListener('SIGINT', onSigint);
     process.prependListener('SIGTERM', onSigterm);
+    process.prependListener('SIGHUP', onSighup);
   });
 }
 
@@ -980,44 +999,81 @@ export function captureDiff({ dir, startSha, execFn = defaultExecFn }) {
  * @param {(path: string) => boolean} [opts.existsFn]
  * @returns {{ran: boolean, mode: string, steps: {cmd: string, pass: boolean, output: string}[], pass: boolean, unavailable?: string}}
  */
-export function runGate({ dir, mode, execFn = defaultExecFn, asyncExecFn, env = process.env, existsFn = existsSync }) {
+export function runGate({ dir, mode, execFn = defaultExecFn, asyncExecFn, env = process.env, existsFn = existsSync,
+  readFileFn = readFileSync, timeoutMs = DEFAULT_TIMEOUT_MS, logFile, round = 1, nowFn = Date.now }) {
   if (mode === 'none' || !mode) return { ran: false, mode: 'none', steps: [], pass: true };
   if (!['full', 'related', 'standards'].includes(mode)) throw new Error('invalid build gate');
+  const unavailable = (cmd, output) => ({ ran: false, mode, unavailable: 'gate-unavailable', pass: false,
+    steps: [{ cmd, pass: false, output }] });
   if (mode !== 'standards' && !existsFn(join(dir, 'scripts', 'verify-lane.mjs'))) {
-    return { ran: false, mode, unavailable: 'gate-unavailable', pass: false, steps: [{ cmd: 'node scripts/verify-lane.mjs', pass: false,
-      output: `gate unavailable: ${mode} needs scripts/verify-lane.mjs, which this checkout does not have; pass --gate=standards or --gate=none for it` }] };
+    return unavailable('node scripts/verify-lane.mjs',
+      `gate unavailable: ${mode} needs scripts/verify-lane.mjs, which this checkout does not have; pass --gate=standards or --gate=none for it`);
   }
-  const plan = mode === 'full'
-    ? [['node', ['scripts/verify-lane.mjs', 'run', '--gate=npm run test:unit && npm run check:standards']]]
-    : mode === 'related' ? [['node', ['scripts/verify-lane.mjs', 'run']]]
-      : [['npm', ['run', 'check:standards']]];
-  // Route the heavy standards gate through the target dir's own admission wrapper (so heavyAdmission.remote can
-  // offload it to Forge). Skipped when the wrapper is absent or we already hold admission (no double-wrapping);
-  // the wrapper passes the gate's exit code through unchanged.
+  let [bin, args] = mode === 'full'
+    ? ['node', ['scripts/verify-lane.mjs', 'run', '--gate=npm run test:unit && npm run check:standards']]
+    : mode === 'related' ? ['node', ['scripts/verify-lane.mjs', 'run']]
+      : ['npm', ['run', 'check:standards']];
   const admissionCli = join('scripts', 'readiness', 'heavy-admission.mjs');
-  if (mode === 'standards' && !env.WE_HEAVY_ADMISSION_HELD && existsFn(join(dir, admissionCli))) {
-    plan[0] = ['node', [admissionCli, 'run', '--', ...plan[0].flat()]];
+  if (mode === 'standards' && env.WE_HEAVY_ADMISSION_HELD !== '1' && existsFn(join(dir, admissionCli))) {
+    let source;
+    try { source = String(readFileFn(join(dir, admissionCli), 'utf8')); }
+    catch (error) {
+      return unavailable(`node ${admissionCli}`, `gate unavailable: cannot read heavy-admission at ${dir} (${error.code ?? error.message}); the gate did not run`);
+    }
+    if (!source.includes('flags.local === true') || !source.includes("flags['wait-ms']")) {
+      return unavailable(`node ${admissionCli}`, `gate unavailable: heavy-admission at ${dir} predates run --local/--wait-ms (needs 9b67ed431f or later)`);
+    }
+    [bin, args] = ['node', [admissionCli, 'run', '--local', `--wait-ms=${GATE_ADMISSION_WAIT_MS}`, '--', bin, ...args]];
   }
-  const gateEnv = mode === 'related' ? { ...env, WE_BUILD_FINAL_GATE: 'related' } : env;
-  const [bin, args] = plan[0];
-  const result = (pass, output) => ({ ran: true, mode, pass,
-    steps: [{ cmd: `${bin} ${args.join(' ')}`, pass, output }] });
-  const failed = e => {
-    const r = result(false, `${e.stdout ?? ''}${e.stderr ?? e.message ?? ''}`);
-    // Exit 124 from the admission wrapper = remote termination unconfirmed: never a pass, named distinctly.
-    if (e.status === 124 || e.code === 124) r.unavailable = 'gate-unconfirmed';
-    return r;
+  // Even a held slot must not let the inner standards wrapper dispatch remotely.
+  const gateEnv = mode === 'standards' ? { ...env }
+    : mode === 'related' ? { ...env, WE_BUILD_FINAL_GATE: 'related' } : env;
+  if (mode === 'standards') delete gateEnv.WE_FORGE_GATE_DISPATCH;
+  const cmd = `${bin} ${args.join(' ')}`;
+  const started = nowFn();
+  const finish = (value, error) => {
+    const streams = typeof value === 'string' || Buffer.isBuffer(value)
+      ? { stdout: value, stderr: '', status: 0, signal: null } : value ?? {};
+    const stdout = String(streams.stdout ?? '');
+    const stderr = String(streams.stderr ?? (error && !streams.diagnostic ? error.message : '') ?? '');
+    // execFileSync returns text/Buffer; promisified execFile fulfills with only the two streams.
+    // Infer success only for that complete fulfilled shape, preserving explicit unknown/failure status.
+    const outputOnly = !error && streams.status === undefined && streams.code === undefined
+      && [streams.stdout, streams.stderr].every(stream => typeof stream === 'string' || Buffer.isBuffer(stream));
+    const status = streams.status ?? (typeof streams.code === 'number' ? streams.code : outputOnly ? 0 : null);
+    const signal = streams.signal ?? null;
+    const timedOut = error && (asyncExecFn ? error.timedOut === true : error.code === 'ETIMEDOUT');
+    const name = timedOut ? 'gate-timeout' : status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : null;
+    const pass = !error && status === 0 && !signal && streams.timedOut !== true;
+    const ms = nowFn() - started;
+    const result = { ran: true, mode, pass, steps: [{ cmd, pass, output: stdout + stderr }], ...(name ? { unavailable: name } : {}) };
+    if (logFile) {
+      // Bound streams independently in bytes; keep the header and any diagnostic intact.
+      const tail = stream => {
+        const bytes = Buffer.from(stream);
+        const limit = 524288;
+        return bytes.length > limit
+          ? Buffer.concat([Buffer.from(`[truncated ${bytes.length - limit} bytes]\n`), bytes.subarray(-limit)]) : bytes;
+      };
+      const record = Buffer.concat([
+        Buffer.from(`# gate round ${round} ${new Date(nowFn()).toISOString()} cmd=${cmd} exit=${status} signal=${signal} ms=${ms} unavailable=${name ?? 'none'} pass=${pass}\n`),
+        tail(stdout), Buffer.from('\n--- stderr ---\n'), tail(stderr),
+        Buffer.from(streams.diagnostic ? `\n--- diagnostic ---\n${streams.diagnostic}\n` : '\n'),
+      ]);
+      try {
+        mkdirSync(dirname(logFile), { recursive: true });
+        if (round === 1) writeFileSync(logFile, record); else appendFileSync(logFile, record);
+        result.logFile = logFile;
+      } catch (writeError) { result.logError = writeError.message; }
+    }
+    return result;
   };
   if (asyncExecFn) {
-    return Promise.resolve().then(() => asyncExecFn(bin, args, { cwd: dir, env: gateEnv }))
-      .then(output => result(true, output), failed);
+    return Promise.resolve().then(() => asyncExecFn(bin, args, { cwd: dir, env: gateEnv, timeout: timeoutMs, bothStreams: true }))
+      .then(output => finish(output), error => finish(error, error));
   }
-  try {
-    // Same wall the async gate gets: a descendant holding the pipes must not block the sync gate forever.
-    return result(true, execFn(bin, args, { cwd: dir, env: gateEnv, timeout: DEFAULT_TIMEOUT_MS }));
-  } catch (e) {
-    return failed(e);
-  }
+  try { return finish(execFn(bin, args, { cwd: dir, env: gateEnv, timeout: timeoutMs })); }
+  catch (error) { return finish(error, error); }
 }
 
 // ── impure: the real codex exec spawn, streaming JSONL to a log file + (optionally) stdout ─────────
@@ -1061,16 +1117,17 @@ export async function runCodexDirectExec({
   review = false,
   policy, resumeThreadId,
   closeGraceMs = GATE_CLOSE_GRACE_MS,
+  preflight = false,
 } = {}) {
   // Inside `.git/` — NEVER inside the working tree. A real live run against this very script found the bug
   // this avoids: a last-message/log file written into `dir` shows up as an untracked `??` file and pollutes
   // `captureDiff`'s output with the SCRIPT's own bookkeeping instead of only the task's real changes. Mirrors
   // `we:scripts/lane-pool.mjs`'s own `DEPS_MARKER`/`LEASE_MARKER` convention — inside `.git/` is "never
   // tracked or git-cleaned... never seen by `git status --porcelain`" for exactly this reason.
-  const outputLastMessageFile = join(gitDir, review ? `codex-self-review-${randomUUID()}-last-message.txt` : 'codex-direct-task-last-message.txt');
+  const outputLastMessageFile = join(gitDir, preflight ? `codex-sandbox-preflight-${randomUUID()}-last-message.txt` : review ? `codex-self-review-${randomUUID()}-last-message.txt` : 'codex-direct-task-last-message.txt');
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens, model, effort, env, log });
   const argv = buildCodexDirectTaskArgv({ env, route, cwd: dir, outputLastMessageFile, outputSchemaFile, model, effort, ephemeral, review, writableRoots, tempRoot, resumeThreadId });
-  const prompt = buildCodexPrompt(task, { review, policy });
+  const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy });
   writeFileSync(logFile, '', { flag: resumeThreadId ? 'a' : 'w' });
   // A resumed turn that emits no final file must not reuse an earlier completion report.
   rmSync(outputLastMessageFile, { force: true });
@@ -1081,7 +1138,7 @@ export async function runCodexDirectExec({
       child = spawnFn(cli, argv, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
         env: review ? env : { ...env, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) } });
     } catch (e) {
-      reject(new Error(`codex-direct-task: could not start \`${cli}\`: ${e.message}`));
+      reject(Object.assign(new Error(`codex-direct-task: could not start \`${cli}\`: ${e.message}`, { cause: e }), { code: e.code, errno: e.errno }));
       return;
     }
     let out = '';
@@ -1154,7 +1211,7 @@ export async function runCodexDirectExec({
       if (timer) clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
       removeSignalListeners();
-      reject(new Error(`codex-direct-task: \`${cli}\` failed to run: ${e.message}`));
+      reject(Object.assign(new Error(`codex-direct-task: \`${cli}\` failed to run: ${e.message}`, { cause: e }), { code: e.code, errno: e.errno }));
     });
     child.on('close', (code) => {
       recordStdout(stdoutDecoder.decode());
@@ -1165,6 +1222,77 @@ export async function runCodexDirectExec({
     child.stdin?.on('error', () => { /* the child may exit before we finish writing; `close` reports it */ });
     child.stdin?.end(prompt);
   });
+}
+
+export const SANDBOX_PREFLIGHT_COMMAND = 'node scripts/readiness/heavy-admission.mjs sandbox-preflight';
+
+/** Strict command transport: an agent's prose cannot establish sandbox authority. */
+export function validateSandboxPreflight(run, root) {
+  const fail = (operation = 'evidence', code = 'unclassified', message = 'Preflight evidence check failed') => {
+    if (!code || code === 'unknown') code = 'unclassified';
+    throw Object.assign(new Error(`heavy-queue-sandbox-unwritable: operation=${operation} code=${code}; ${message}; inspect the preflight log and sandbox grants before retrying`), { operation, code });
+  };
+  const evidence = check => fail('evidence', 'unclassified', `Preflight ${check} check failed`);
+  if (run.timedOut) fail('worker', 'ETIMEDOUT', 'Preflight timeout check failed');
+  let events;
+  try { events = run.stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); }
+  catch { fail('evidence', 'unclassified', `Preflight JSONL check failed: ${JSON.stringify(typeof run.stdout === 'string' ? run.stdout.slice(0, 1000) : null)}`); }
+  const allowedEvents = ['thread.started', 'turn.started', 'turn.completed', 'item.started', 'item.updated', 'item.completed'];
+  if (events.some(e => !e || typeof e !== 'object' || Array.isArray(e) || !allowedEvents.includes(e.type) ||
+      (!e.type.startsWith('item.') && Object.hasOwn(e, 'item')))) evidence('event envelope');
+  const threads = events.filter(e => e.type === 'thread.started');
+  if (threads.length !== 1 || events[0] !== threads[0] ||
+      typeof threads[0].thread_id !== 'string' || !threads[0].thread_id.trim()) evidence('thread envelope');
+  if (events.filter(e => e.type === 'turn.completed').length !== 1 || events.at(-1)?.type !== 'turn.completed') evidence('turn completion');
+  if (events.filter(e => e.type === 'turn.started').length !== 1 || events[1]?.type !== 'turn.started' ||
+      events.slice(2, -1).some(e => !e.type.startsWith('item.'))) evidence('turn lifecycle');
+  const allowedCommands = [SANDBOX_PREFLIGHT_COMMAND,
+    ...['/bin/zsh', '/bin/bash'].map(shell => `${shell} -lc '${SANDBOX_PREFLIGHT_COMMAND}'`)];
+  const commands = new Map();
+  for (const event of events) {
+    if (event.type.startsWith('item.') || event.item != null) {
+      if (!['command_execution', 'agent_message', 'reasoning'].includes(event.item?.type)) evidence('item type');
+      if (event.item.type !== 'command_execution') continue;
+      const item = event.item;
+      if (typeof item.id !== 'string') evidence('command id');
+      if (!allowedCommands.includes(item.command)) evidence('allowed command');
+      const group = commands.get(item.id) ?? [];
+      group.push(event);
+      commands.set(item.id, group);
+    }
+  }
+  if (commands.size !== 1) evidence('command invocation count');
+  const invocation = [...commands.values()][0];
+  const starts = invocation.filter(e => e.type === 'item.started');
+  const completions = invocation.filter(e => e.type === 'item.completed');
+  if (starts.length > 1 || (starts.length === 1 && invocation[0] !== starts[0]) || completions.length !== 1 ||
+      invocation.length !== starts.length + completions.length) evidence('command lifecycle');
+  const item = completions[0].item;
+  let value;
+  // command_execution merges stderr with stdout. The tools-root guard emits one
+  // provenance line before re-exec; permit only that entry's exact banner shape.
+  const provenance = /^\[tools-root\] running scripts\/readiness\/heavy-admission\.mjs from \/[^\x00-\x1f\x7f-\x9f\u2028\u2029]+ @ [a-f0-9]{7}\r?\n/;
+  try { value = JSON.parse(item.aggregated_output.replace(provenance, '')); } catch { evidence('result JSON'); }
+  const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === keys.sort().join(',');
+  const nullableCode = code => code === null || typeof code === 'string';
+  if (!exact(value, ['version', 'root', 'success', 'operation', 'code', 'cleanupErrors']) ||
+      value.version !== 1 || typeof value.root !== 'string' || !isAbsolute(value.root) || value.root !== root ||
+      typeof value.success !== 'boolean' || !nullableCode(value.code) ||
+      !['complete', 'create-root', 'create-source', 'reserve-destination', 'rename', 'remove'].includes(value.operation) ||
+      !Array.isArray(value.cleanupErrors) || value.cleanupErrors.length > 2 ||
+      value.cleanupErrors.some((entry, index) => !exact(entry, ['operation', 'code']) ||
+        !['remove-source', 'remove-destination'].includes(entry.operation) || !nullableCode(entry.code) ||
+        (index > 0 && (value.cleanupErrors[index - 1].operation !== 'remove-source' || entry.operation !== 'remove-destination')))) evidence('protocol fields');
+  if (value.success ? value.operation !== 'complete' || value.code !== null || value.cleanupErrors.length !== 0 :
+      value.operation === 'complete' || (value.operation === 'remove' &&
+        (value.cleanupErrors.length === 0 || value.code !== value.cleanupErrors[0].code))) evidence('protocol consistency');
+  if (run.stderr && run.stderr.split(/\r?\n/).some(line => line !== '' && line !== 'Reading prompt from stdin...')) {
+    fail('worker', 'unclassified', 'Preflight stderr check failed');
+  }
+  if (run.code !== 0) fail('worker', 'unclassified', 'Preflight worker exit check failed');
+  if (value.success ? item.status !== 'completed' || item.exit_code !== 0 : item.status !== 'failed' || item.exit_code !== 1) evidence('command outcome');
+  if (!value.success) fail(value.operation, value.code, 'Preflight probe result check failed');
+  return value;
 }
 
 // ── the orchestrator ──────────────────────────────────────────────────────────────────────────────
@@ -1251,6 +1379,7 @@ async function runCodexDirectTask({
   tier, taskKind, size, epic, decision, care, mandatoryLens, log,
   ephemeral = false,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  closeGraceMs = GATE_CLOSE_GRACE_MS,
   gate,
   logFile,
   stream = true,
@@ -1341,8 +1470,38 @@ async function runCodexDirectTask({
   // The remote admission root sits beside the heavy lock root, exactly as heavy-admission derives it
   // (`join(dirname(lockRoot), 'remote')`). Without it the sandbox cannot read remote health or take a
   // remote slot, so every Codex-run gate silently fell back to local admission on this host.
-  const heavyLockRoot = review ? undefined : resolve(admissionLockRoot(resolve(targetDir), env));
+  const heavyLockRoot = review ? undefined : resolve(targetDir, admissionLockRoot(resolve(targetDir), env));
+  // Relative pool overrides belong to the worker checkout. Freeze the expanded absolute pool for
+  // probes, builders, resumed repairs and gates so none reinterprets it against a different cwd.
+  if (!review && env.LANE_POOL_ROOT) env = { ...env, LANE_POOL_ROOT: dirname(dirname(heavyLockRoot)) };
   const writableRoots = review ? [] : [gitDir, heavyLockRoot, join(dirname(heavyLockRoot), 'remote'), tempRoot];
+  const sandboxPreflights = [];
+  const preflight = async () => {
+    if (review) return;
+    const probeLog = join(gitDir, `codex-sandbox-preflight-${randomUUID()}.jsonl`);
+    try {
+      if (!existsFn(join(targetDir, 'scripts/readiness/heavy-admission.mjs'))) {
+        throw Object.assign(new Error('heavy-queue-sandbox-unwritable: operation=availability code=ENOENT; target lacks sandbox-preflight script; inspect target checkout before retrying'), { operation: 'availability', code: 'ENOENT' });
+      }
+      let probe;
+      try { probe = await runCodexDirectExec({ dir: targetDir, route, model, effort, ephemeral: true,
+        timeoutMs: timeoutMs > 0 ? Math.min(timeoutMs, 30_000) : 30_000,
+        logFile: probeLog,
+        stream, spawnFn, gitDir, writableRoots, tempRoot, env, preflight: true, closeGraceMs }); }
+      catch (error) {
+        const code = [error.code, error.errno].filter(value => value != null).map(String)
+          .find(value => value.trim() && value !== 'unknown') ?? 'unclassified';
+        throw Object.assign(new Error(`heavy-queue-sandbox-unwritable: operation=worker code=${code}; ${error.message}`), { operation: 'worker', code });
+      }
+      validateSandboxPreflight(probe, heavyLockRoot);
+      sandboxPreflights.push({ success: true, logFile: probeLog });
+    } catch (error) {
+      sandboxPreflights.push({ success: false, operation: error.operation, code: error.code, message: error.message, logFile: probeLog });
+      emit(`sandbox preflight (${policy.sandboxPreflight}): ${error.message}`);
+      if (policy.sandboxPreflight === 'enforce') throw error;
+    }
+  };
+  await preflight();
   const run = await withCodexUsage({ model, effort, taskKind: usageTaskKind ?? taskKind ?? (review ? 'review' : 'worker'), caller, repo, pr, card, cwd: targetDir }, () => runCodexDirectExec({
     dir: targetDir, task, outputSchemaFile, route, model, effort, ephemeral, timeoutMs, logFile: resolvedLogFile, stream, spawnFn, review,
     gitDir, writableRoots, tempRoot, env, policy: briefPolicy, resumeThreadId,
@@ -1352,24 +1511,33 @@ async function runCodexDirectTask({
   let lastMessage = null;
   try { lastMessage = readFileSync(run.outputLastMessageFile, 'utf8'); } catch { lastMessage = null; }
 
-  const executeGate = () => runGate({ dir: targetDir, mode: gate, execFn, asyncExecFn: gateExecFn, env, existsFn });
+  let gateRound = 0;
+  const executeGate = () => runGate({ dir: targetDir, mode: gate, execFn, asyncExecFn: gateExecFn, env, existsFn,
+    logFile: join(gitDir, 'codex-direct-task-gate.log'), round: ++gateRound });
   let gateResult = review ? runGate({ mode: 'none' }) : await executeGate();
-  const selfReview = !review && run.code === 0 && !run.timedOut && gateResult.pass ? await runBuildSelfReview({
-    policy, dir: targetDir, env, ...(selfReviewFn ? { review: selfReviewFn } : {}),
-    readDiff: () => boundedSelfReviewDiff(() => captureDiff({ dir: targetDir, startSha, execFn }).diff),
-    fix: async prompt => {
-      if (!summary.threadId) throw new Error('self-review requires the original builder session');
-      const fixed = await withCodexUsage({ model, effort, taskKind: 'fix', caller, repo, pr, card, cwd: targetDir },
-        () => runCodexDirectExec({ dir: targetDir, task: prompt, route, model, effort,
-          timeoutMs, logFile: resolvedLogFile, stream, spawnFn, gitDir, writableRoots, tempRoot, env,
-          policy: briefPolicy, resumeThreadId: summary.threadId }), { env });
-      if (fixed.code !== 0 || fixed.timedOut) throw new Error('self-review builder failed');
-      events.push(...parseJsonlEvents(fixed.stdout));
-      summary = summarizeEvents(events);
-      try { lastMessage = readFileSync(fixed.outputLastMessageFile, 'utf8'); } catch { lastMessage = null; }
-    },
-    gate: async () => { gateResult = await executeGate(); return gateResult.pass; },
-  }) : { skipped: true, rounds: 0, notes: [] };
+  let selfReview;
+  try {
+    selfReview = !review && run.code === 0 && !run.timedOut && gateResult.pass ? await runBuildSelfReview({
+      policy, dir: targetDir, env, ...(selfReviewFn ? { review: selfReviewFn } : {}),
+      readDiff: () => boundedSelfReviewDiff(() => captureDiff({ dir: targetDir, startSha, execFn }).diff),
+      fix: async prompt => {
+        if (!summary.threadId) throw new Error('self-review requires the original builder session');
+        await preflight();
+        const fixed = await withCodexUsage({ model, effort, taskKind: 'fix', caller, repo, pr, card, cwd: targetDir },
+          () => runCodexDirectExec({ dir: targetDir, task: prompt, route, model, effort,
+            timeoutMs, logFile: resolvedLogFile, stream, spawnFn, gitDir, writableRoots, tempRoot, env,
+            policy: briefPolicy, resumeThreadId: summary.threadId }), { env });
+        if (fixed.code !== 0 || fixed.timedOut) throw new Error('self-review builder failed');
+        events.push(...parseJsonlEvents(fixed.stdout));
+        summary = summarizeEvents(events);
+        try { lastMessage = readFileSync(fixed.outputLastMessageFile, 'utf8'); } catch { lastMessage = null; }
+      },
+      gate: async () => { gateResult = await executeGate(); return gateResult.pass; },
+    }) : { skipped: true, rounds: 0, notes: [] };
+  } catch (error) {
+    if (error.message !== 'self-review repair gate is red' || gateResult.pass) throw error;
+    selfReview = { rounds: gateRound - 1, notes: [], repairGateRed: true };
+  }
   const diff = captureDiff({ dir: targetDir, startSha, execFn });
 
   // #x8wbivt Fork 4: surface the quota signal for any run that actually persisted a rollout (an `--ephemeral`
@@ -1431,6 +1599,7 @@ async function runCodexDirectTask({
     gate: gateResult,
     selfReview,
     buildPolicy: policy,
+    sandboxPreflights,
     transcriptCheck,
     // #x8wbivt Fork 4 — the ratified budget signal, mirroring `judge-spawn.mjs`/`judge-panel.mjs`'s
     // `costUsd`/timing reporting shape on the Claude side (no USD figure exists here; this is the real
@@ -1738,7 +1907,7 @@ function transcriptCheckFailed(check) {
 
 /** Process exit status for a completed run; see the file header's "Exit status". */
 export function cliExitCode(report, { json = false } = {}) {
-  if (transcriptCheckFailed(report.transcriptCheck)) return 1;
+  if (transcriptCheckFailed(report.transcriptCheck) || report.selfReview?.repairGateRed) return 1;
   if (json) return 0;
   return report.exitCode !== 0 || report.timedOut || !report.gate.pass ? 1 : 0;
 }
@@ -1746,7 +1915,7 @@ export function cliExitCode(report, { json = false } = {}) {
 /** Internal job records preserve a nonzero task code independently of the foreground contract. */
 function jobExitCode(report) {
   if (report.exitCode !== 0) return report.exitCode || 1;
-  if (transcriptCheckFailed(report.transcriptCheck)) return 1;
+  if (transcriptCheckFailed(report.transcriptCheck) || report.selfReview?.repairGateRed) return 1;
   return report.timedOut || !report.gate.pass ? 1 : 0;
 }
 
@@ -1876,7 +2045,7 @@ async function main() {
       cloneExecFn: flags.job ? detachedGateExecFn : undefined,
       cloneTimeoutMs: DEFAULT_CLONE_TIMEOUT_MS,
       installTimeoutMs: DEFAULT_INSTALL_TIMEOUT_MS,
-      gateExecFn: flags.job ? detachedGateExecFn : undefined,
+      gateExecFn: detachedGateExecFn,
       wireOriginToRemote: Boolean(flags['wire-origin-to-remote']),
       clearRolloutAfterRun: Boolean(flags['clear-rollout-after-run']),
       review: Boolean(flags.review),
@@ -1921,9 +2090,17 @@ async function main() {
       for (const c of report.diff.commits) console.log(`    ${c}`);
     }
     console.log(report.diff.hasChanges ? `\n${report.diff.diffStat}` : '\n  (no changes)');
+    if (report.selfReview.repairGateRed) console.log('  self-review repair gate is red');
     if (report.gate.ran || report.gate.unavailable) {
       console.log(`\n  gate (${report.gate.mode}): ${report.gate.unavailable ?? (report.gate.pass ? 'PASS' : 'FAIL')}`);
-      for (const s of report.gate.steps) console.log(`    ${s.pass ? '✓' : '✗'} ${s.cmd}${report.gate.unavailable ? ` — ${s.output}` : ''}`);
+      for (const s of report.gate.steps) {
+        console.log(`    ${s.pass ? '✓' : '✗'} ${s.cmd}${report.gate.unavailable === 'gate-unavailable' ? ` — ${s.output}` : ''}`);
+        if (!s.pass && report.gate.unavailable !== 'gate-unavailable') {
+          console.log(s.output.trimEnd().split('\n').slice(-40).map(line => `    ${line}`).join('\n'));
+        }
+      }
+      if (report.gate.logFile) console.log(`    gate log: ${report.gate.logFile}`);
+      if (report.gate.logError) console.log(`    gate log not written: ${report.gate.logError}`);
     }
     if (report.selfReview.notes.length) console.log(renderSelfReviewNotes(report.selfReview));
     console.log(removed

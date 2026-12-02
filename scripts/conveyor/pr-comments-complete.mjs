@@ -13,6 +13,8 @@
 import { readFixLoopRows, fixLoopConfig, fixLoopRedMainLapse } from './fix-loop-ledger.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { annotateLapsedStandDowns, standDownComments, standDownHead, standDownHeadChangeAt, resolveStandDownHoldsAcrossHeads, STAND_DOWN_MARKER } from './stand-down.mjs';
+import { readHeadCommitDate } from './head-commit-date.mjs';
+import { asText } from '../lib/strict-read.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { defaultListPrComments } from './pr-comments-list.mjs'; // the leaf — parked-pr-conflict-watch would close an import cycle via rearm-review
 import { GH_ARGV, assertCompletePrComments } from '../lib/review-label-provider.mjs';
@@ -89,17 +91,22 @@ export function readCompletePrCommentEditHistory(number, { repo, exec = execRead
   }
 }
 
-/** Read commits per PR only for a legacy unbound hold. A matching current-head commit date proves a later head. */
-export function enrichStandDownHeadChange(pr, { repo = null, exec = execRead } = {}) {
+/** Read the exact head date only for a legacy unbound hold. A matching current-head commit date proves a later head. */
+export function enrichStandDownHeadChange(pr, { repo = null, exec = execRead, now = Date.now } = {}) {
   if (!/^[0-9a-f]{7,40}$/i.test(pr?.headRefOid ?? '') || standDownHeadChangeAt(pr)
     || !standDownComments(pr?.comments).some(c => !standDownHead(c.body) && Number.isFinite(Date.parse(c.createdAt)))
     || resolveStandDownHoldsAcrossHeads().value) return pr;
-  try {
-    const args = ['pr', 'view', String(pr.number), '--json', 'commits'];
-    if (repo) args.push('--repo', repo);
-    const { commits } = JSON.parse(exec('gh', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }));
-    return Array.isArray(commits) ? { ...pr, commits } : pr;
-  } catch { return pr; } // Missing evidence leaves the operator's question visible.
+  if (repo === null) {
+    try {
+      const resolved = asText(exec('gh', GH_ARGV.currentRepo(), {
+        encoding: 'utf8', timeout: 120_000, maxBuffer: 1024,
+      }), { max: 256, empty: false });
+      if (!resolved.ok) return pr;
+      repo = resolved.value.trim();
+    } catch { return pr; }
+  }
+  const result = readHeadCommitDate({ repo, number: pr.number, headRefOid: pr.headRefOid, exec, now });
+  return result?.ok ? { ...pr, headChangedAt: result.value } : pr;
 }
 
 /**

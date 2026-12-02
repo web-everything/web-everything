@@ -48,8 +48,8 @@
  *     introduced this file. The exemption is safe because `clear-human` already carries a STRONGER human
  *     signal than a session id: it is refused unless the PR actually carries `review:human`, and it demands
  *     an explicit `--actor` plus a quoted `--reason`, both posted verbatim. The durable comment records the
- *     exemption in as many words, so the audit trail reads "a human ceremony cleared it", never "an
- *     established-independent agent cleared it". `--to=accepted` — the AGENT verdict path — stays refused.
+ *     exemption as a self-clear by the PR's own session, not a human ceremony and not an
+ *     established-independent agent. `--to=accepted` — the AGENT verdict path — stays refused.
  *
  * PURE except `currentActorId`, which reads one env var (and takes an injectable `env` so it is testable).
  * Deliberately a LEAF module: it imports nothing from the seams, so `review-set-label.mjs` can use it

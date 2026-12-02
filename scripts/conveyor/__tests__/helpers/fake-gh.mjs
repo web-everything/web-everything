@@ -737,14 +737,14 @@ export function listChangedFilesRest(originPath, base, head, { maxPatched = Infi
 }
 
 /** `commits: [{oid, messageHeadline, messageBody, authors: [{name, email}]}]`. */
-export function listCommits(originPath, base, head) {
+export function listCommits(originPath, base, head, { commitsLimit = Infinity } = {}) {
   const mb = mergeBaseOf(originPath, base, head);
   let out;
-  try { out = runGit(['log', '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1e', `${mb}..${head}`], originPath); } catch { return []; }
+  try { out = runGit(['log', '--reverse', '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1f%cI%x1e', `${mb}..${head}`], originPath); } catch { return []; }
   return out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
-    const [oid, name, email, subject, bodyRaw] = rec.split('\x1f');
-    return { oid, messageHeadline: subject || '', messageBody: (bodyRaw || '').trim(), authors: [{ name, email }] };
-  });
+    const [oid, name, email, subject, bodyRaw, committedDate] = rec.split('\x1f');
+    return { oid, committedDate, messageHeadline: subject || '', messageBody: (bodyRaw || '').trim(), authors: [{ name, email }] };
+  }).slice(0, commitsLimit);
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -797,7 +797,7 @@ export function buildPrGraphqlView(repoState, pr, { originPath, callerActor, fie
       else mergeStateStatus = 'CLEAN';
     }
     if (needFiles) files = listChangedFilesNative(originPath, baseOid, headOid);
-    if (needCommits) commits = listCommits(originPath, baseOid, headOid);
+    if (needCommits) commits = listCommits(originPath, baseOid, headOid, { commitsLimit: repoState.commitsLimit });
   }
 
   return {
@@ -813,7 +813,7 @@ export function buildPrGraphqlView(repoState, pr, { originPath, callerActor, fie
     closedAt: pr.closedAt,
     mergedAt: pr.mergedAt,
     headRefName: pr.headRefName,
-    headRefOid: headOid,
+    headRefOid: Object.hasOwn(repoState, 'liveHeadRefOid') ? repoState.liveHeadRefOid : headOid,
     rowsComplete: true,
     rowsHead: headOid,
     baseRefName: pr.baseRefName,
@@ -884,6 +884,9 @@ export function createFakeGithub({ root, repos, actor = 'we-daemon-bot' }) {
       defaultBranch: r.defaultBranch || 'main',
       deleteBranchOnMerge: !!r.deleteBranchOnMerge,
       originPath: r.originPath,
+      ...(r.commitsLimit === undefined ? {} : { commitsLimit: r.commitsLimit }),
+      ...(r.liveHeadRefOid === undefined ? {} : { liveHeadRefOid: r.liveHeadRefOid }),
+      headCommitDates: r.headCommitDates ?? {},
       labels: seedLabels(),
       prs: {},
       nextPrNumber: 1,

@@ -3,6 +3,7 @@ import { cpus, loadavg } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { admissionLockRoot, admissionBypassReason, poolRootOf, loadAdmissionPolicy, decideRemote, resolveRemoteClient } from '../readiness/heavy-admission.mjs';
+import { DEFAULT_REMOTE_HOSTS, validRemoteHosts } from '../readiness/remote-target.mjs';
 import { defaultPoolRoot } from './lane-pool-paths.mjs';
 import { allowedCommand, allowedEnv } from '../readiness/forge-exec-run.mjs';
 import { verificationInfrastructureFailure } from './lane-verify.mjs';
@@ -238,9 +239,18 @@ export async function decidePhaseRemote({ cwd, env = process.env, policy, argv =
     const client = resolveRemoteClient({ clientPath: policy.settings.remote.clientPath,
       laneRoots: [defaultPoolRoot(cwd, env), defaultPoolRoot()] });
     if (client.reason) return { remote: false, reason: 'remote-client-unusable' };
+    const hosts = policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS;
+    if (!validRemoteHosts(hosts)) return { remote: false, reason: 'invalid-remote-hosts' };
     checkHealth ??= (await import('../readiness/forge-remote-health.mjs')).checkRemoteHealth;
-    const health = await checkHealth({ root: join(dirname(lockRoot), 'remote'), settings: policy.settings.remote });
-    return health.ok === true ? decision : { remote: false, reason: health.reason ?? 'remote-health-unreadable' };
+    let reason;
+    for (const { alias } of hosts) {
+      let health;
+      try { health = await checkHealth({ root: join(dirname(lockRoot), 'remote'), settings: policy.settings.remote, host: alias }); }
+      catch { health = { ok: false, reason: 'remote-health-unreadable' }; }
+      if (health?.ok === true) return decision;
+      reason ??= typeof health?.reason === 'string' && health.reason.length > 0 ? health.reason : 'remote-health-unreadable';
+    }
+    return { remote: false, reason };
   } catch { return { remote: false, reason: 'remote-preflight-unreadable' }; }
 }
 

@@ -169,7 +169,12 @@ export function staleRemedy(st, base) {
 export const STALE_MAIN_REFUSAL_MARKER = 'STALE code from this checkout';
 
 /** Only throw before invoking a dispatch spawn; consumers may refund reserved start capacity. */
-export class PreStartDispatchRefusalError extends Error {}
+export class PreStartDispatchRefusalError extends Error {
+  constructor(message, cloneReason) {
+    super(message);
+    if (cloneReason) this.cloneReason = cloneReason;
+  }
+}
 
 /** Does this tick-failure message look like {@link assertMainNotStale}'s own refusal? See
  *  {@link STALE_MAIN_REFUSAL_MARKER}. Accepts anything falsy/non-string as "no" (a null/undefined `why`/
@@ -307,15 +312,17 @@ export function assertMainNotStale(root, checkStaleness, {
     try { lg = lastGood(root, dirty); } catch { lg = null; }
     if (lg && lg.onLastGood) {
       const heldWhy = lg.held ? ` held since ${lg.heldSince} (${lg.held.reason ?? '?'}${lg.held.failed ? `: ${lg.held.failed}` : ''})` : '';
+      const heartbeatWhy = lg.holdingBy === 'heartbeat'
+        ? ` — rebuild in flight (heartbeat ${Math.round(lg.heartbeatAgeMs / 1000)}s ago, build ${Math.round(lg.buildAgeMs / 60_000)} min old)` : '';
       write(`${label}: the managed clone is ${st.behind} commit(s) behind origin/${base} but runs its LAST-KNOWN-GOOD `
-        + `build ${String(lg.lastGood).slice(0, 12)}${heldWhy} — dispatching from it, not refusing (x5wbsbc).\n`);
+        + `build ${String(lg.lastGood).slice(0, 12)}${heldWhy}${heartbeatWhy} — dispatching from it, not refusing (x5wbsbc).\n`);
       if (lg.overAge) {
         write(`${label}: ALERT — the clone has been held on its last-good build for ${Math.round(lg.ageMs / 3_600_000)}h, `
           + `past the max age — still dispatching; fix what the rebuild's alerts name (x5wbsbc).\n`);
       }
       st = {
         fresh: true, behind: st.behind, onLastGood: true, lastGood: lg.lastGood, heldSince: lg.heldSince,
-        heldReason: lg.held?.reason ?? null, overAge: lg.overAge,
+        heldReason: lg.held?.reason ?? null, overAge: lg.overAge, holdingBy: lg.holdingBy,
       };
     }
   }
@@ -358,6 +365,7 @@ export function assertMainNotStale(root, checkStaleness, {
         + (reexeced
           ? 'It already re-executed itself once and the checkout moved again underneath it; re-run it.'
           : 'This caller cannot re-execute itself (it did not call armSelfReexecOnFastForward); re-run it — the checkout is now current.'),
+        'clone_reexec_required',
       );
     }
   }
@@ -372,6 +380,7 @@ export function assertMainNotStale(root, checkStaleness, {
           + `persists, the rebuild is holding it — see the clone's \`clone-held-stale\` alert in `
           + `~/.claude/daemon-self-sync-state/<cloneKey>.alerts.jsonl for the reason and next retry.`
         : staleRemedy(st, base)),
+      'clone_stale',
     );
   }
   return st;

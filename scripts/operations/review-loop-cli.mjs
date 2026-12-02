@@ -572,8 +572,9 @@ function defaultReadResumePr(input) {
  * REVIEW-CLI-ERROR-CLASS: output never carries a raw error message (a probe leaked a Bearer token that way).
  * Every catch maps the error to ONE class from this fixed list; anything unmatched is `unknown` (loud, never
  * allow: callers park / refuse on any class). The full text goes only to a 0600 local debug log.
+ * Contract: docs/agent/testing/review-loop-error-classes.md#review-loop-cli-error-classes.
  */
-export const ERROR_CLASSES = Object.freeze(['auth', 'network', 'rate-limit', 'not-found', 'parse', 'unknown']);
+export const ERROR_CLASSES = Object.freeze(['auth', 'network', 'rate-limit', 'not-found', 'parse', 'publish-held', 'publish-void', 'unknown']);
 const ERROR_CLASS_PATTERNS = [
   ['rate-limit', /rate.?limit|\b429\b|too many requests/i],
   ['auth', /\b401\b|\b403\b|unauthori[sz]ed|forbidden|bearer|authorization|credential|bad token/i],
@@ -583,7 +584,15 @@ const ERROR_CLASS_PATTERNS = [
 ];
 export function classifyErrorClass(error) {
   let text = '';
-  try { text = typeof error === 'string' ? '' : `${error?.name ?? ''} ${error?.code ?? ''} ${error?.message ?? ''}`; } catch { text = ''; } // error-class-allowed
+  try {
+    const notApplied = error?.notApplied;
+    const message = error?.message; // error-class-allowed
+    if (notApplied === true && typeof message === 'string') {
+      if (message.startsWith('review held:')) return 'publish-held';
+      if (message.startsWith('review void:')) return 'publish-void';
+    }
+    text = typeof error === 'string' ? '' : `${error?.name ?? ''} ${error?.code ?? ''} ${message ?? ''}`;
+  } catch { text = ''; }
   for (const [cls, re] of ERROR_CLASS_PATTERNS) if (re.test(text)) return cls;
   return 'unknown';
 }

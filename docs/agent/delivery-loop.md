@@ -22,6 +22,8 @@ It never closes #N: closing stays an operator decision. The line counts only on 
 automation or the operator; the same line on a PR from any other account is ignored. Prose such as "#N is superseded by this PR" is not
 read (live: #4532 merged with that prose and `fix-4522` still launched, card 5586).
 
+When a supersede result has `error || blocked`, exclude that repository from subsequent ruling stand-down, orphan-guard, fix, ci-heal, hung-ci, main-red-rebase, missing-run, promote-draft and notes phases for that tick while continuing healthy repositories, and fail the pass if all watched repositories are blocked. Global stuck-fixer maintenance must filter events to the healthy watched repositories before planning or writing (including acknowledgements, session stops, claim releases and verification-wait cleanup); unknown repositories are held too. Blocked repositories retain their events for retry on the next tick, with the supersede diagnostic explaining the hold.
+
 ## You drive it to merged. The human is not a step in this loop.
 
 **An approved item means build it, review it, and land it.** Every step above is yours, including the
@@ -301,6 +303,25 @@ Diff `verdict` between calls: it contains no observation timestamps (the shared 
 carries its normal run identity). This operation explains holds; it never clears, labels, or merges.
 Choosing between rival PRs remains the reading agent's judgment.
 
+Each fix-daemon tick logs one `fix-decision repo=… decision=…` line per visited repo,
+taken only from the dispatcher's typed `decision` field (or `missing` when absent).
+The frozen decision has exactly `{ v: 1, complete, reason, launched }`; `launched` is a
+frozen, ascending, unique array of positive PR numbers. It means a confirmed, unrefused
+fix launch or resume in that tick. It never means handled. A repo or PR that isn't
+listed is unknown; other dispatch phases are outside this fix-only outcome.
+
+`complete:false` carries a reason: `deferred fix read`, `yielded fix for adoption`,
+and/or `deferred fix prs: <ascending PR numbers, comma-separated without spaces>`.
+Yield and PR-deferral reasons join with `; `. Incomplete outcomes retain confirmed
+launches. A complete outcome has `reason:null`, including an unsupported fix stage.
+A launch row must have a positive integer `pr` and either a distinct, nonblank
+`agentId` or `resumed:true` with a nonblank `sessionId`; handles are trimmed and
+`refused:` handles cannot confirm a launch. Own properties `held`, `refused`, `failed`,
+`error`, `ok`, `claim`, `status`, `outcome`, `launched`, or `kind` disqualify a row at
+any value, as does a matching PR in dispatch or reconcile refusals (`pr ?? prNumber`).
+Logging writes no snapshot. A logging failure emits one sanitized line with a
+message capped at 200 characters and never throws.
+
 ## When to stand down instead of iterating
 
 Three rounds on one defect **class** without convergence is the signal — not three rounds total, which is
@@ -310,6 +331,57 @@ another implementation pass will not find it.
 Standing down means: restore the previous correct-but-blunt behaviour, record both failed attempts and what
 the next attempt needs settled *before* code, and close the PR. Shipping a subtly-wrong version of something
 that feeds a decision is worse than shipping nothing. `#3071` is the worked example.
+
+## No-code-owed stand-down evidence
+
+A fixer stand-down declares no code owed only through one byte-exact, round-trippable versioned trailer,
+with its heading and `<!-- conveyor-no-code-owed:{json} -->` carrying
+`{version:1, repo, pr, head, runId, claimId, reason}` (head is 40 hexadecimal characters); this is evidence only.
+Emission requires no open send-backs or evidence failure, an operator-honoured no-code answer for this
+head, a passing live snapshot, and lane head = PR head = claimed head with a clean worktree and the same
+claim holder; an unchanged head alone never authorizes it.
+
+One-use admission reads comments, labels and reviews once without a lock, so two concurrent writers can
+both validate and post a marker; this accepted residual grants no second fixer authorization.
+The resume belongs to the answer `rearmWindow` honoured and is spent by any trusted answer-bound receipt
+anywhere in the thread or any trusted REARM/NO_CHANGE marker after that answer; a later duplicate answer
+never reopens it.
+Authorization also reads the latest operator answer through the planner's shared reader: any later
+trusted disposition that closes the PR or stops owing no code at this head revokes the resume,
+even when it names an older stand-down; unreadable or ambiguous later dispositions hold for operator
+inspection. Unrelated comments and dispositions from untrusted posters do not change the ruling.
+
+The CLI reads every review page through the shared `readPrReviews` provider; a failed read holds for
+operator inspection. Review history blocks the resume while any reviewer's latest decisive review (APPROVED,
+CHANGES_REQUESTED or DISMISSED) is CHANGES_REQUESTED, with ties broken by array position and each
+login-less review treated as its own reviewer; unreadable histories, more than 1000 reviews, unknown
+states, or any non-PENDING review without a parseable `submitted_at ?? submittedAt` in the inclusive
+range `2000-01-01T00:00:00Z` through `9999-12-31T23:59:58Z` hold for operator inspection, while PENDING
+needs no timestamp and neither holds alone nor lifts an objection.
+The reason's C0/C1 control characters (including DEL) are replaced with spaces, then it is
+whitespace-collapsed to one line and truncated to 300 characters by `singleLine`, with an
+empty result withholding the trailer and the builder's 1000-character limit serving only as a backstop.
+
+Legacy `NO_CHANGE_COMMENT_MARKER` notes remain diagnostic and never authorize the structured path;
+the CLI without run/claim binding applies the same one-use guard.
+Both executor and fixer recognize a trusted `NO_CODE_REARM_RECEIPT(answerId, head)` by matching
+`answerId` anywhere in the thread and intentionally ignore its head, while a trusted pinned-writer
+`REARM_COMMENT_MARKER` counts only after the honoured answer; their admission windows differ because
+a later fix-begin claim retires the executor ruling but materializes the fixer's first resume.
+
+The post-merge tripwire is a manual runbook, with no monitor built in this round: the merging Steward
+records the executor, merge SHA/time and verified captured-stdout job-log path in FIXER-NOCODE-TRAILER,
+reads back every no-code exit for 24 hours (immediately, at 1/6/24 hours after merge and after further exits),
+and correlates the bound trailer with its honoured answer, labels and trusted markers.
+The first exit must show one trailer, exactly one trusted REARM marker after the answer, no second
+marker for that answerId, and `review:pending` without `review:changes` (or retained `review:human`
+without pending); the operator invokes the existing guarded rearm CLI and records its command and exit
+because no production trailer consumer exists yet (FIXER-NOCODE-TRAILER-CONSUME).
+Two markers for one answerId, an unbound trailer, or rearm without a prior honoured answer trigger a
+revert PR within one hour and an operator-recorded hold on all no-code rearms until that revert merges,
+even though the two-marker race is accepted in the fixture; missing stdout is unobservable evidence,
+and no qualifying exit within 24 hours leaves acceptance OPEN until an observed exit or operator ruling
+(the automation follow-up is FIXER-NOCODE-REVERT-WATCH).
 
 ## Parallelism and lane hygiene
 
@@ -431,12 +503,49 @@ drain-mechanical commit; it never turns a carry writer on or off. Commit subject
 JIT numbering needs the existing exact rewrite proof, a drain rebase needs the
 same contribution, and an empty recovery commit preserves that contribution.
 A refused carry falls back to review, preserving existing human/referral holds.
-Each carry has exactly one control, read by its own resolver and logged with its
-source: `WE_ACCEPT_CARRY_FORWARD` / `scripts/settings/accept-carry-forward.json`
+Each carry has exactly one control, except the cleared-head carry below, which
+extends rebase carry and needs both of its controls. Each control is read by its
+own resolver and logged with its source: `WE_ACCEPT_CARRY_FORWARD` / `scripts/settings/accept-carry-forward.json`
 (`resolveAcceptCarryForward()`) for accept and numbering carry, including the
 review-hold sweep; `WE_REVIEW_CARRY_ACROSS_REBASE` / `scripts/settings/review.json`'s
 `carryAcrossRebase` (`resolveCarryAcrossRebase()`) for rebase carry.
 `skipDrainMechanical` governs neither.
+
+Rebase carry also covers a live head whose latest acceptance is an active human
+clearance on that head (a drain receipt carrier or an operator re-clear). Both
+`carryAcrossRebase` and `carryAcrossClearedHead` must be `on`. The latter uses
+`WE_REVIEW_CARRY_ACROSS_CLEARED_HEAD` / `resolveCarryAcrossClearedHead()`, with
+an absent or invalid setting defaulting to `off`. Creation requires all of these:
+
+- Source S is the reviewed head immediately before the live head H's first
+  trusted acceptance. No trusted acceptance at or after that point stamps another
+  head. H's clearance has an active original source, and its latest acceptance
+  has no later verdict or body-derived hold.
+- S's latest full-thread result is trusted, direct, completed, zero-finding and
+  not policy-clear, with no finding-shaped lines. It precedes H's first acceptance
+  and equals the prefix's advisory body; even an identical later duplicate refuses.
+  S's gate outcomes are empty or only `no-send-back`, and H has no result yet.
+- S and H have equal readable strict contribution patch-ids. A pinned dispatch
+  head must equal H. Source status is absent or `finished` with no publication
+  owed; unreadable, unfinished or unpublished status refuses.
+- Before writing, under the job's PR claim, the job re-reads the head, comments,
+  complete formal reviews and source status. H, S and the source comment's id,
+  position and body must still match, source status must be the same allowed
+  value, and no formal review may hold. A probe with the proposed carry comment
+  must preserve H's acceptance and clearance and produce a publishable carried
+  result from S. Missing or unreadable evidence refuses the carry.
+
+The job writes the carried-check outbox marker before posting the ordinary
+verdict-carry envelope: the carry marker, `Review verdict carried across an
+identical contribution.`, then S's advisory with only its marker re-keyed to H.
+It copies no gate markers and posts no restamp or `reviewed-sha`. Outbox failure
+prevents posting. An uncertain post is checked by one comment re-read; an exact
+posted body returns carried with publication still owed. Otherwise the job falls
+back to today's review path. Confirmed posts publish H's red-team check; failed
+publication leaves the outbox owed for the existing generic republisher. This
+result rests on contribution identity, independent of later clearance revocation;
+the drain continues to enforce acceptance. Every refused guard or read logs a
+named reason and runs today's path. Ordinary rebase carry retains priority.
 
 `fix.joinCiAndReview` defaults true. When CI failures and head-local review
 findings are both ready, one existing fix worker gets both inputs. When the

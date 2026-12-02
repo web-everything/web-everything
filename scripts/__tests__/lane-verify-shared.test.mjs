@@ -110,6 +110,7 @@ it.each(['system', 'global'])('producer fixture isolates %s filters while produc
 });
 
 const policyVariations = {
+  WE_BUILD_SANDBOX_PREFLIGHT: ['warn', 'enforce'],
   WE_BUILD_FINAL_GATE: ['full', 'related'], WE_BUILD_FINAL_GATE_STANDARDS: ['always', 'selected'], WE_DIFF_TEST_SELECTION: ['0', '1'],
   WE_VERIFY_SHARD_MIN_TESTS: ['0', '12'], WE_VERIFY_SHARD_SIZE: ['12', '6'], WE_VERIFY_SHARD_PARALLEL: ['3', '2'],
   WE_VERIFY_RELATED: ['all', 'import-only'], WE_VERIFY_TEST_TIMEOUT_FACTOR: ['1', '3'], WE_VERIFY_STANDARDS: ['always', 'auto'],

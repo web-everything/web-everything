@@ -1,3 +1,11 @@
+import { usePolicyFixture } from '../soak/policy-fixture.mjs';
+import { decideSetLabel } from '../../review-set-label.mjs';
+import * as holdApi from '../review-referral-hold.mjs';
+import * as coreApi from '../reconcile-core.mjs';
+import * as reviewApi from '../../operations/review-pr.mjs';
+import * as juryApi from '../../lib/jury-core.mjs';
+import { HEAD as ESC_HEAD, NOW as ESC_NOW, OLD_HEAD, REPO as ESC_REPO, SETTINGS, CAPTURED_OPTIONS,
+  rawRun, advisory as renderedNote, comment as threadComment, pendingReferral, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -75,6 +83,54 @@ describe('retryable record effects', () => {
       error: 'review held: CI still pending on reviewed head', unknownAttempts: 1 };
     return r;
   };
+  describe('C5 same-head refusal resume compatibility (LABEL-SWAP-STRANDS-OTHER-KILLER)', () => {
+    usePolicyFixture(at);
+    const refusal = () => {
+      const r = saved();
+      r.effects[1] = { type: 'review.label-swap', status: 'failed', attempts: 1, unknownAttempts: 1,
+        error: 'review-set-label.mjs refused before any write: '
+          + decideSetLabel({ to: 'accepted', currentLabels: ['review:changes'], sentBackSameHead: true }).reason };
+      return r;
+    };
+    it.each([undefined, false])('does not resume a non-CI-held failed refusal, ciHeldRecord=%s', ciHeldRecord => {
+      const r = refusal();
+      if (ciHeldRecord !== undefined) r.ciHeldRecord = ciHeldRecord;
+      const row = reviewRunEvidence(r);
+      expect(row).not.toBeNull();
+      expect(row.ciHeldRecordRetry).toBeUndefined();
+      expect(findResumableParkedRun(pr(), [row], { repo, ciHeldRecordRetryMax: 3 })).toBeNull();
+    });
+    it.each([
+      [1, 0, true], [3, RESUME_MAX_ATTEMPTS - 1, true],
+      [4, 0, false], [1, RESUME_MAX_ATTEMPTS, false],
+    ])('bounds CI-held refusal retries: attempts=%s, resumes=%s', (attempts, resumeAttempts, resumable) => {
+      const r = refusal();
+      r.ciHeldRecord = true;
+      r.recordEffectResumeAttempts = resumeAttempts;
+      r.effects[1].attempts = attempts;
+      r.effects[1].unknownAttempts = attempts;
+      const row = reviewRunEvidence(r);
+      expect(row.ciHeldRecordRetry).toEqual({ attempts, resumeAttempts });
+      expect(findResumableParkedRun(pr(), [row], { repo, ciHeldRecordRetryMax: 3 }))
+        .toEqual(resumable ? { id: r.id, head } : null);
+    });
+  });
+  describe('LABEL-SWAP-DEADLINE-GUARD isolated evidence', () => {
+    usePolicyFixture(at);
+    it('T6 resumes a deadline-deferred record under the CI-held retry budget (LABEL-SWAP-DEADLINE-GUARD)', () => {
+      const r = ciSaved();
+      r.effects[1].error = 'effect deferred: job deadline near: before publish checks';
+      const row = reviewRunEvidence(r);
+      expect(row.ciHeld).toBe(true);
+      expect(row.ciHeldRecordRetry).toEqual({ attempts: 1, resumeAttempts: 0 });
+      expect(findResumableParkedRun(pr(), [row], { repo, ciHeldRecordRetryMax: 3 })).toEqual({ id: r.id, head });
+      r.effects[1].unknownAttempts = 4;
+      expect(findResumableParkedRun(pr(), [reviewRunEvidence(r)], { repo, ciHeldRecordRetryMax: 3 })).toBeNull();
+      r.effects[1].unknownAttempts = 1;
+      r.recordEffectResumeAttempts = RESUME_MAX_ATTEMPTS;
+      expect(findResumableParkedRun(pr(), [reviewRunEvidence(r)], { repo, ciHeldRecordRetryMax: 3 })).toBeNull();
+    });
+  });
   it.each([false, true])('projects CI-held retry separately, incomplete=%s', incomplete => {
     const r = ciSaved();
     if (incomplete) r.stepTimings = r.stepTimings.filter(t => t.step !== 'advise');
@@ -1526,5 +1582,80 @@ describe('a ruling on an unchanged head resumes the parked run (replay of #4361)
       expect(reviewRunEvidence(late)).toMatchObject({ parked: true, pending: [key] });
       expect(find(pr({ comments: thread([ruling]) }), [reviewRunEvidence(late)])).toEqual({ id: 'review-pr-parked', head });
     });
+  });
+});
+
+describe('positive human-race publication refusal (#7385)', () => {
+  usePolicyFixture(ESC_NOW);
+
+  const api = { hold: holdApi, core: coreApi, review: reviewApi, jury: juryApi };
+  const run = options => rawRun(api, options);
+  const note = (outcome = 'accept', head = ESC_HEAD, at) => renderedNote(api, outcome, head, at);
+  const replay = options => scenario(api, options);
+
+  it('reviewRunEvidence marks a record whose verdict publication was refused by the human-ceremony gate on a panel that read no review:human', () => {
+    const raw = run();
+    expect(raw.effects.map(e => [e.step, e.type, e.status])).toEqual([
+      ['advise', 'review.scoped-rereview-shadow', 'applied'], ['stageVerdict', 'review.write-up', 'applied'],
+      ['record', 'review.label-swap', 'failed'], ['record', 'verdict-ledger.append', 'declared'], ['record', 'review.notice', 'declared'],
+    ]);
+    expect(holdApi.reviewRunEvidence(raw)).toMatchObject({ humanRaceRecordRefused: true, head: ESC_HEAD });
+    expect(raw.effects[2].payload).toMatchObject({ redTeamOwed: true, to: 'accepted', reviewedHead: ESC_HEAD });
+  });
+
+  it('decideSameHeadHold carries publicationRefused for the single counted human-race attempt', () => {
+    const { pr } = replay();
+    expect(pr.referralHold).toMatchObject({ count: 1, attemptsSinceWake: 1,
+      publicationRefused: { runId: run().id, head: ESC_HEAD, reason: 'human-race-record-refused' } });
+  });
+
+  it.each([[], ['review.write-up'], ['review.scoped-rereview-shadow'], ['review.write-up', 'review.scoped-rereview-shadow']].map(types => [types]))(
+    'permits only the two local applied effects, including neither (%j)', types => {
+      const raw = run();
+      raw.effects = [...types.map(type => ({ type, step: 'advise', status: 'applied' })), ...raw.effects.filter(e => e.status !== 'applied')];
+      raw.effects.find(e => e.type === 'review.label-swap').payload.reviewedHead = ESC_HEAD.toUpperCase();
+      expect(holdApi.reviewRunEvidence(raw).humanRaceRecordRefused).toBe(true);
+    });
+
+  it.each([
+    ['blank id', { id: '' }], ['malformed id', { id: '../escape' }],
+    ['nonfinite startedAt', { startedAt: NaN }], ['infinite startedAt', { startedAt: Infinity }],
+    ['nonfinite completedAt', { completedAt: Infinity, incomplete: true }],
+  ])('the anchor must belong to the latest post-wake attempt: %s', (_name, change) => {
+    const { pr, projected } = replay();
+    const row = { ...projected[0], humanRaceRecordRefused: true, ...change };
+    const counted = { ...projected[0], id: 'review-pr-counted', humanRaceRecordRefused: false,
+      startedAt: projected[0].startedAt - 60_000, completedAt: projected[0].completedAt - 60_000 };
+    // Keep a valid counted attempt even when the candidate's start/completion cannot be counted.
+    const held = holdApi.decideSameHeadHold(pr, [counted, row], { repo: ESC_REPO, now: ESC_NOW,
+      env: { WE_REVIEW_SAME_HEAD_MAX_REVIEWS: '1' } });
+    expect(held).not.toBeNull();
+    expect(held.publicationRefused).toBeUndefined();
+    // Pure hold rows pin step 6 independently of whether the counter can establish a hold.
+    const decision = holdApi.decideReferralHoldAutoResolve(pr, { ...pr.referralHold,
+      publicationRefused: held.publicationRefused }, { repo: ESC_REPO, env: {}, settings: SETTINGS, cardReadable: () => false });
+    expect(decision).toMatchObject({ outcome: 'stay', why: "no referral record names the live head, and no clean advisory accept names the full live head; no run record proves the head's review was refused by the human-ceremony gate, so it resumes on a new push or an explicit re-arm" });
+  });
+
+  it('a pre-wake panel finishing after a counted post-wake panel cannot supply the anchor', () => {
+    const { pr, projected } = replay();
+    const old = projected[0];
+    const wake = old.startedAt + 60_000;
+    const counted = { ...old, id: 'review-pr-post-wake', humanRaceRecordRefused: false,
+      startedAt: wake, completedAt: old.completedAt - 1 };
+    const held = holdApi.decideSameHeadHold({ ...pr, comments: [threadComment(REARM_COMMENT_MARKER, new Date(wake).toISOString())] },
+      [old, counted], { repo: ESC_REPO, now: ESC_NOW, env: { WE_REVIEW_SAME_HEAD_MAX_REVIEWS: '1' } });
+    expect(held).not.toBeNull();
+    expect(held).toMatchObject({ count: 1, attemptsSinceWake: 1, reviewStartedAt: old.startedAt });
+    expect(held.publicationRefused).toBeUndefined();
+  });
+
+  it('the anchor must belong to the latest post-wake attempt: startedAt === wake is carried', () => {
+    const raw = run();
+    const { pr, projected } = replay({ comments: [threadComment(REARM_COMMENT_MARKER, raw.stepTimings[0].startedAt)] });
+    expect(projected[0].startedAt).toBe(Date.parse(pr.comments[0].createdAt));
+    expect(pr.referralHold).toMatchObject({ publicationRefused: { runId: raw.id, head: ESC_HEAD } });
+    expect(pr.referralHoldAutoResolve).toEqual({ outcome: 'stay', head: ESC_HEAD,
+      why: `no referral record names the live head, and no clean advisory accept names the full live head; run ${raw.id} read head ${ESC_HEAD.slice(0, 9)} without review:human and its verdict publication was refused by the human-ceremony gate; an operator re-arm runs the one owed advisory` });
   });
 });

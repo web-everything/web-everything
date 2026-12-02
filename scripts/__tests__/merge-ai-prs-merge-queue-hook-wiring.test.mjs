@@ -12,6 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openPrPageFixture } from './fixtures/open-pr-page-fixture.mjs';
 import { completeCheckReadFixture } from './fixtures/complete-check-read-fixture.mjs';
+import { completeCommentReadFixture } from './fixtures/complete-comment-read-fixture.mjs';
 import { fixtureOid, pinnedPrDiffFixture } from './fixtures/pinned-pr-diff-fixture.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'merge-ai-prs.mjs');
@@ -26,7 +27,13 @@ const a = process.argv.slice(2);
 const F = process.env.MQ_FIXTURE;
 const prs = JSON.parse(fs.readFileSync(F, 'utf8'));
 const landed = n => fs.existsSync(F + '.merged-' + n);
-const out = x => { fs.writeSync(1, JSON.stringify(x)); process.exit(0); };
+const out = x => { fs.writeSync(1, typeof x === 'string' ? x : JSON.stringify(x)); process.exit(0); };
+const completeCommentReadFixture = ${completeCommentReadFixture};
+const comments = completeCommentReadFixture(prs, a);
+if (comments !== undefined) {
+  if (a[1] === 'graphql' && !(a.includes('owner=web-everything') && a.includes('name=web-everything'))) process.exit(1);
+  out(comments);
+}
 const completeCheckReadFixture = ${completeCheckReadFixture};
 const checkPages = completeCheckReadFixture(prs, a);
 if (checkPages !== undefined) out(checkPages);
@@ -34,10 +41,12 @@ if (a[0] === 'repo' && a[1] === 'view') { process.stdout.write('main'); process.
 if (a[0] === 'pr' && a[1] === 'list') out(prs.filter(p => !landed(p.number)));
 if (a[0] === 'api' && a[1] === 'graphql') {
   const query = a.find(v => v.startsWith('query=')) || '';
-  if (query.includes('comments{totalCount}')) {
-    const p = prs.find(p => 'n=' + p.number === a.find(v => v.startsWith('n=')));
-    if (!p || !(a.includes('owner=web-everything') && a.includes('name=web-everything'))) process.exit(1);
-    out({ data: { repository: { pullRequest: { comments: { totalCount: p.comments.length } } } } });
+  if (query.includes('pullRequest(number:') && query.includes('commits(first:100')) {
+    const p = prs.find(p => a.includes('number=' + p.number));
+    if (!p || !a.includes('--paginate') || !a.includes('--slurp')) process.exit(1);
+    out([{data:{repository:{pullRequest:{headRefOid:p.headRefOid,baseRefOid:p.baseRefOid,
+      commits:{totalCount:p.commits.length,pageInfo:{hasNextPage:false,endCursor:null},
+        nodes:p.commits.map(commit => ({commit:{...commit,authors:{nodes:commit.authors}}}))}}}}}]);
   }
   const page = openPrPageFixture(prs.filter(p => !landed(p.number)), query);
   if (process.env.MQ_QUEUE_EVIDENCE === 'incomplete-listing') {
@@ -59,16 +68,14 @@ if (a[0] === 'pr' && a[1] === 'view') {
   const n = fs.existsSync(seen) ? Number(fs.readFileSync(seen, 'utf8')) : 0;
   if (fresh) fs.writeFileSync(seen, String(n + 1));
   const unknown = process.env.MQ_UNKNOWN_FIRST && fresh && n === 0;
-  const revalidation = (a[a.indexOf('--json') + 1] || '').endsWith('reviewDecision,labels,commits');
+  // Revalidation reads metadata; complete authorship is fetched separately through GraphQL.
+  const fields = (a[a.indexOf('--json') + 1] || '').split(',');
+  const revalidation = fields.includes('state') && fields.includes('mergeStateStatus');
   out({ ...p, ...(revalidation && process.env.MQ_FRESH_BEHIND ? { mergeStateStatus: 'BEHIND' } : {}), ...(unknown ? { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' } : {}), state: landed(p.number) ? 'MERGED' : 'OPEN', mergedAt: landed(p.number) ? new Date().toISOString() : null });
 }
 if (a[0] === 'pr' && a[1] === 'merge') { fs.appendFileSync(F + '.attempts', a[2] + '\\n'); fs.writeFileSync(F + '.merged-' + a[2], ''); process.exit(0); }
 if (a[0] === 'run' && a[1] === 'rerun') { fs.appendFileSync(F + '.reruns', a[2] + '\\n'); process.exit(0); }
 if (a[0] === 'api') {
-  if (process.env.MQ_APPROVED_HEAD && a.some(v => /issues\\/\\d+\\/comments$/.test(v))) {
-    process.stdout.write(prs[0].comments[0].body.split(String.fromCharCode(10)).join(String.fromCharCode(92) + 'n') + '\t' + new Date().toISOString() + '\tchalbert\tIC_fixture');
-    process.exit(0);
-  }
   const path = a.find(v => v.startsWith('repos/')) || a[1];
   fs.appendFileSync(F + '.api', path + '\\n');
   if (process.env.MQ_APPROVED_HEAD) {
@@ -118,7 +125,7 @@ function runCli({ capabilityOff = false, hookOn, seedRefreshed = null, ages = [[
     for (const [name, code] of [['gh', fakeGh], ['git', mainFixPr ? fakeGitCouple : fakeGit.replace('fixture/drain-mq.git', capabilityOff ? 'longshoreai/longshore.git' : 'web-everything/web-everything.git')]]) writeFileSync(join(bin, name), code, { mode: 0o755 });
     const fixture = join(dir, 'prs.json');
     const head = number => approvedHeadPlan ? 'a'.repeat(40) : fixtureOid(`sha-${number}`);
-    const comments = approvedHeadPlan ? [{ author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${head()} -->\n<!-- cleared-human: operator -->` }] : [];
+    const comments = approvedHeadPlan ? [{ author: { login: 'chalbert' }, createdAt: iso(60), body: `<!-- reviewed-sha: ${head()} -->\n<!-- cleared-human: operator -->` }] : [];
     const cwd = join(dir, 'local');
     mkdirSync(cwd);
     // Every clone read is synthetic and owned by this fixture, including origin validation.
@@ -126,7 +133,7 @@ function runCli({ capabilityOff = false, hookOn, seedRefreshed = null, ages = [[
     // #3001: pass 5 min old (fresh). #3002: pass 120 min old (stale). Main moved only on a backlog card (non-code).
     writeFileSync(fixture, JSON.stringify(ages.map(([number, age]) => ({
       number, title: `leaf ${number}`, body: 'A real summary.', headRefName: `lane/leaf-${number}`,
-      baseRefName: 'main', headRefOid: head(number), mergeable: 'MERGEABLE', mergeStateStatus,
+      baseRefName: 'main', baseRefOid: 'b'.repeat(40), headRefOid: head(number), mergeable: 'MERGEABLE', mergeStateStatus,
       statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' },
         ...(approvedHeadPlan && extraEnv.MQ_QUEUE_EVIDENCE !== 'missing-secondary'
           ? [{ name: 'smoke', conclusion: 'SUCCESS', status: 'COMPLETED' }] : [])],
@@ -166,6 +173,7 @@ function runCli({ capabilityOff = false, hookOn, seedRefreshed = null, ages = [[
     });
     expect(r.error, r.stderr).toBeUndefined();
     expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain('review acceptance verification unreadable');
     const result = approvedHeadPlan ? null : JSON.parse(r.stdout.trim().split('\n').at(-1));
     const read = (s) => (existsSync(fixture + s) ? readFileSync(fixture + s, 'utf8').trim().split('\n').filter(Boolean) : []);
     const refreshed = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : null;
@@ -315,13 +323,31 @@ const ri = a.indexOf('--repo');
 const slugOf = () => (ri >= 0 ? a[ri + 1] : process.env.GH_REPO || db.local);
 const prsOf = (slug) => db.repos[slug] || [];
 const mark = (slug, n) => F + '.merged-' + slug.replace(/\\//g, '_') + '-' + n;
-const out = x => { fs.writeSync(1, JSON.stringify(x)); process.exit(0); };
+const out = x => { fs.writeSync(1, typeof x === 'string' ? x : JSON.stringify(x)); process.exit(0); };
+const completeCommentReadFixture = ${completeCommentReadFixture};
+// REST names the repo in its path; the independent GraphQL count uses owner/name variables.
+const commentRepo = a[1] === 'graphql'
+  ? [a.find(v => v.startsWith('owner='))?.slice(6), a.find(v => v.startsWith('name='))?.slice(5)].join('/')
+  : (a.find(v => v.startsWith('repos/')) || '').split('/').slice(1, 3).join('/');
+const comments = completeCommentReadFixture(prsOf(commentRepo), a);
+if (comments !== undefined) out(comments);
 const completeCheckReadFixture = ${completeCheckReadFixture};
 const checkPages = completeCheckReadFixture(prsOf((a.find(v => v.startsWith('repos/')) || '').split('/').slice(1, 3).join('/')), a);
 if (checkPages !== undefined) out(checkPages);
 if (a[0] === 'repo' && a[1] === 'view') { process.stdout.write('main'); process.exit(0); }
 if (a[0] === 'pr' && a[1] === 'list') { const s = slugOf(); out(prsOf(s).filter(p => !fs.existsSync(mark(s, p.number)))); }
 if (a[0] === 'api' && a[1] === 'graphql') {
+  const query = a.find(v => v.startsWith('query=')) || '';
+  if (query.includes('pullRequest(number:') && query.includes('commits(first:100')) {
+    const owner = a.find(v => v.startsWith('owner='))?.slice(6);
+    const name = a.find(v => v.startsWith('name='))?.slice(5);
+    const p = prsOf(owner + '/' + name).find(p => a.includes('number=' + p.number));
+    if (!p || !a.includes('--paginate') || !a.includes('--slurp')) process.exit(1);
+    fs.appendFileSync(F + '.commit-reads', JSON.stringify(a) + '\\n');
+    out([{data:{repository:{pullRequest:{headRefOid:p.headRefOid,baseRefOid:p.baseRefOid,
+      commits:{totalCount:p.commits.length,pageInfo:{hasNextPage:false,endCursor:null},
+        nodes:p.commits.map(commit => ({commit:{...commit,authors:{nodes:commit.authors}}}))}}}}}]);
+  }
   const s = slugOf();
   out(openPrPageFixture(prsOf(s).filter(p => !fs.existsSync(mark(s, p.number))), a.find(v => v.startsWith('query=')) || ''));
 }
@@ -384,7 +410,7 @@ function runCouple({ implPassAges, carrierPassAges, secondImplPassAges = null, e
     const accepted = (number) => ({ labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }],
       comments: [{ body: `Reviewed.\n<!-- reviewed-sha: ${sha(number)} -->`, viewerDidAuthor: true, author: { login: 'web-everything' }, createdAt: iso(60) }] });
     const pr = (number, headRefName, ages, extra = {}) => ({
-      number, title: `couple ${number}`, body: 'A real summary.', headRefName, baseRefName: 'main', headRefOid: sha(number),
+      number, title: `couple ${number}`, body: 'A real summary.', headRefName, baseRefName: 'main', baseRefOid: 'b'.repeat(40), headRefOid: sha(number),
       mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' }],
       labels: [{ name: 'ready-to-merge' }], comments: [], passAtSeq: ages.map(iso),
       commits: [{ oid: sha(number), authors: [{ name: 'Claude', email: 'noreply@anthropic.com' }] }],
@@ -410,7 +436,9 @@ function runCouple({ implPassAges, carrierPassAges, secondImplPassAges = null, e
     expect(r.error, r.stderr).toBeUndefined();
     expect(r.status, r.stderr).toBe(0);
     const read = (s) => (existsSync(fixture + s) ? readFileSync(fixture + s, 'utf8').trim().split('\n').filter(Boolean) : []);
-    return { stdout: r.stdout, stderr: r.stderr, attempts: read('.attempts'), api: read('.api') };
+    expect(r.stderr).not.toContain('commits-degraded');
+    expect(r.stderr).not.toContain('review acceptance verification unreadable');
+    return { stdout: r.stdout, stderr: r.stderr, attempts: read('.attempts'), api: read('.api'), commitReads: read('.commit-reads').map(JSON.parse) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -424,7 +452,13 @@ describe('review of #4619 — the WE-carrier pre-check keeps a couple together',
   }, COUPLE_TEST_TIMEOUT_MS);
 
   it('both halves fresh: the impl half lands, then its carrier (control — the gate does not block a healthy couple)', () => {
-    const { attempts, stderr } = runCouple({ implPassAges: [5], carrierPassAges: [5] });
+    const { attempts, commitReads } = runCouple({ implPassAges: [5], carrierPassAges: [5] });
+    for (const [repo, number] of [[LOCAL, 4001], [FUI, 501]]) {
+      const [owner, name] = repo.split('/');
+      expect(commitReads).toEqual(expect.arrayContaining([expect.arrayContaining([
+        'owner=' + owner, 'name=' + name, 'number=' + number, '--paginate', '--slurp',
+      ])]));
+    }
     expect(attempts).toEqual([`${FUI}#501`, `${LOCAL}#4001`]);
   }, COUPLE_TEST_TIMEOUT_MS);
 

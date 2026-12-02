@@ -616,3 +616,39 @@ it('live gate refuses prevention work for an unsupported repo even if the tick s
     expect(start).not.toHaveBeenCalled();
   } finally { vi.restoreAllMocks(); }
 });
+
+it('RT-NOT-OWED-1 daemon note names each cause once across six passes while escalation runs each pass', () => {
+  const root = mkdtempSync(join(tmpdir(), 'not-owed-daemon-'));
+  const repo = 'fixture/not-owed-note', pr = 12, head = 'd'.repeat(40);
+  const raw = { number: pr, headRefOid: head, state: 'OPEN', isDraft: false,
+    labels: ['review:accepted', 'red-team:pending'], reviews: [],
+    comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'web-everything' }, createdAt: '2026-12-01T00:00:00Z' }] };
+  const stored = { verdict: { verdict: 'changes' }, findings: { read: { netBasis: {} } } };
+  const evidence = { loopPayload: stored, recorded: false, seatRecorded: false, inFlight: false, queued: false };
+  const log = vi.fn(), escalate = vi.fn(), dispatch = vi.fn(), settle = vi.fn(), settlePending = vi.fn(), syncLabels = vi.fn();
+  const options = { repo, rawPrs: [raw], plan: { refusals: [{ prNumber: pr, headSha: head, kind: 'already-reviewed-head' }] },
+    cwd: root, env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, now: () => 2_000_000,
+    setting: { enabled: true, retryCooldownMin: 30 }, capacity: { lanes: 1, budget: { left: 1 } }, lastDispatch: new Map(),
+    readEvidence: () => evidence, readStatus: () => null, readWitness: null,
+    readCarry: () => null, readSeal: () => null, readCarriedCheck: () => false,
+    readReviewRuns: () => [], headNeverReviewed: () => false, readComments: () => raw.comments, readReviews: () => [],
+    readHeadFiles: () => ({ ok: false, reason: 'fixture has no files' }), proveMove: () => ({ ok: false }),
+    provider: { readPrState: () => raw, setLabels: vi.fn(), ensureLabel: vi.fn() },
+    exec: () => { throw Error('unexpected external call'); },
+    log, escalate, dispatch, settle, settlePending, syncLabels };
+  const before = structuredClone(raw);
+  try {
+    for (let pass = 0; pass < 6; pass++) {
+      expect(runRedTeamOnSkip(options).rows[0]).toMatchObject({ reasonCode: 'stored-basis-missing', escalate: true });
+    }
+    expect(log.mock.calls.filter(([line]) => line.includes('cause=stored-basis-missing'))).toHaveLength(1);
+    expect(escalate).toHaveBeenCalledTimes(6);
+    expect(escalate).toHaveBeenLastCalledWith({ repo, pr, head, why: 'stored review does not owe a red team', cause: 'stored-basis-missing' });
+    stored.verdict.verdict = 'needs-human';
+    expect(runRedTeamOnSkip(options).rows[0]).toMatchObject({ reasonCode: 'stored-verdict-not-changes' });
+    expect(log.mock.calls.filter(([line]) => line.includes('cause=stored-verdict-not-changes'))).toHaveLength(1);
+    expect(escalate).toHaveBeenCalledTimes(7);
+    expect(raw).toEqual(before);
+    for (const write of [dispatch, settle, settlePending, syncLabels, options.provider.setLabels]) expect(write).not.toHaveBeenCalled();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

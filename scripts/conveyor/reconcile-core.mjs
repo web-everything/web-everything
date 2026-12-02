@@ -1,5 +1,6 @@
 import { parseMqFailureRoute } from '../lib/mq-failure-route.mjs';
 import { admitMqFailureRoute } from './mq-failure-intake.mjs';
+import { admitCiHeal } from './ci-heal-admission.mjs';
 import { ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { reviewStartGate, earlyStartShadow, fastChecksFor, REVIEW_TIMING_DEFAULTS, joinedFixDecision, fixReadiness, FIX_TIMING_DEFAULTS } from '../lib/review-timing.mjs';
 import { runEligibilityShadow, eligibilityShadowDeps, reportShadowError } from './dispatch-eligibility-shadow.mjs';
@@ -304,6 +305,7 @@ export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-tim
  *   `scope-bloat` / `ruling-dispute` — see the comments on the list below.
  */
 export const REFUSAL_KINDS = Object.freeze([
+  'review-hold', 'main-red', 'no-failing-check', 'x-merge-gate-unreadable',
   'no-code-rearm-held', 'no-code-rearm-spent',
   'fix-join-wait',
   'review-ci', 'review-referrals-pending', 'advisory-unreadable',
@@ -876,8 +878,13 @@ export function isAwaitingPermission(agent) {
  * @returns {number}
  */
 export function countUnresolvedStandDowns(comments, options = {}) {
-  if (!Array.isArray(comments)) return 0;
-  let n = 0;
+  return unresolvedStandDownIndices(comments, options).length;
+}
+
+/** The existing hold reader's thread indices, with the same exclusions and evidence. */
+export function unresolvedStandDownIndices(comments, options = {}) {
+  if (!Array.isArray(comments)) return [];
+  const indices = [];
   for (let i = 0; i < comments.length; i += 1) {
     const c = comments[i];
     if (!standDownComments([c], options).length) continue;
@@ -888,9 +895,9 @@ export function countUnresolvedStandDowns(comments, options = {}) {
     if (isStandDownSuperseded(comments, i)) continue;
     if (isAdvisoryMechanismStandDownSuperseded(comments, i)) continue;
     if (isOperatorAnswerStandDownSuperseded(comments, i)) continue;
-    n += 1;
+    indices.push(i);
   }
-  return n;
+  return indices;
 }
 
 /** How long after a review/fix session reports `blocked-on-infra` before it counts as finished, so the PR is
@@ -2250,6 +2257,12 @@ export function missingReviewLabel(pr) {
 }
 
 
+function advisoryHandoffShape(labels) {
+  return Array.isArray(labels) && labels.includes('review:human') && labels.includes('advisory:changes')
+    && !['review:changes', 'review:accepted', 'advisory:accepted', 'merge-status:conflicting']
+      .some(label => labels.includes(label));
+}
+
 export function planReconcile({
   repo = 'we', prs = [], agents = [], durableCounts = {}, now = 0, roundCap = NEGOTIATION_ROUND_CAP, ciHealCap: ciHealCapArg = null,
   // `ciHeal.*` budget cascade ({@link resolveCiHealBudget}); the IO shell may pass the resolved layers. An explicit
@@ -3217,6 +3230,12 @@ export function planReconcile({
       notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
       continue;
     }
+    if (pr.timeoutRetryBudget?.credentialBlocked === true && (timeoutRepairOwed || pr.owedCiRerunRetry?.eligible === true)) {
+      const why = `PR #${prNumber}: timeout retry needs your decision — GitHub refused the CI re-run for ${pr.timeoutRetryBudget.credentialCallers.join(', ')} (Resource not accessible by integration, HTTP 403: the App lacks actions: write) and no other caller re-ran it; no further rerun or heal is safe`;
+      refuse('ci-heal-escalated', { ...withPhase, why });
+      notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
+      continue;
+    }
     if (blockedCancelledRepairOwed) {
       const budget = pr.timeoutRetryBudget;
       if (rerunInFlight(pr, { budget, requiredChecks, now })) {
@@ -3261,8 +3280,14 @@ export function planReconcile({
           text: `PR #${prNumber}: ci-heal attempts exhausted (${healAttempts}/${ciHealCap}) — auto-heal cannot clear the CodeQL alert the drain is holding this PR for; a person must take it over. Last failure: CodeQL (drain gate)`,
         });
       } else {
+        const admission = admitCiHeal({ reason: 'codeql', codeqlFailure: pr.codeqlFailure });
+        if (!admission.admitted) {
+          refuse(admission.reason, { ...withPhase, why: admission.why });
+          return;
+        }
+        console.error(`ci-heal admission admitted classes=[${admission.classes.join(',')}] basis=${admission.basis}`);
         dispatch.push({
-          ...base, ...withPhase, ...hold, kind: 'ci-heal', reason: 'codeql', attempts: healAttempts, codeql: pr.codeqlFailure, ciHealBudget: healBudget.log,
+          ...base, ...withPhase, ...hold, admission, kind: 'ci-heal', reason: 'codeql', attempts: healAttempts, codeql: pr.codeqlFailure, ciHealBudget: healBudget.log,
           why: `the drain refuses to land this PR because its CodeQL check failed (${(pr.codeqlFailure.alerts ?? []).length} alert(s)), nothing live is working it, and ${healAttempts} of ${ciHealCap} CI-heal attempts are spent`
             + (hold.owedMainRule ? `; test's hand-picked-NNN errors are drain-assigned (${hold.owedMainRule.nums.map(n => `#${n}`).join(', ')}) and must be left alone` : ''),
         });
@@ -3658,8 +3683,27 @@ export function planReconcile({
             + ` repair this required-check failure any further; a person must take it over. Last failure: ${lastFailureReason}${reported}`,
         });
       } else {
+        const mainState = mainRedWindows.some(window => window.end == null) ? 'red'
+          : pr.mainGreenNow?.red === false ? 'green' : 'unknown';
+        const admission = admitCiHeal({ reason: 'required', failingRequired: failing.required,
+          rollup: pr.statusCheckRollup, mainState });
+        if (!admission.admitted) {
+          if (pr?.codeqlFailure && (admission.reason === 'main-red' || admission.reason === 'x-merge-gate-unreadable')) {
+            if (admission.reason === 'x-merge-gate-unreadable') notes.push({
+              kind: admission.reason, prNumber, text: `PR #${prNumber}: ${admission.why}`,
+            });
+            planCodeqlHeal(owedMainRuleFact);
+            continue;
+          }
+          refuse(admission.reason, { ...withPhase, why: admission.why });
+          if (admission.reason === 'x-merge-gate-unreadable') notes.push({
+            kind: admission.reason, prNumber, text: `PR #${prNumber}: ${admission.why}`,
+          });
+          continue;
+        }
+        console.error(`ci-heal admission admitted classes=[${admission.classes.join(',')}] basis=${admission.basis}`);
         dispatch.push({
-          ...base, ...withPhase, ...refund, ...healFacts, ...owedMainRuleFact, kind: 'ci-heal', attempts: ciHealAttempts,
+          ...base, ...withPhase, ...refund, ...healFacts, ...owedMainRuleFact, admission, kind: 'ci-heal', attempts: ciHealAttempts,
           ...(timeoutRetryFallback ? { timeoutRetryFallback: pr.timeoutRetry.reason } : {}),
           ...(partialFailureInventory ? { partialFailureInventory: true } : {}),
           ...(fixTiming.joinCiAndReview && readiness.reviewFindings ? { reviewFixAttempts: roundAttempts() } : {}),
@@ -4250,6 +4294,7 @@ export function planReconcile({
       // One fix worker, using the existing fix claim shared with CI-heal; never emit a second healer.
       if (timedDispatch.some(d => d.prNumber === entry.prNumber && d.joinedInputs)) continue;
       timedDispatch.push({ ...entry, kind: 'fix', findings: facts.findings.length,
+        ...(advisoryHandoffShape(entry.labels) ? { advisoryHandoff: true } : {}),
         attempts: entry.reviewFixAttempts ?? entry.attempts,
         joinedInputs: { head: pr.headRefOid, ciFailures: facts.ciFailures, reviewFindings: facts.findings.map(c => c.body) } });
     } else timedDispatch.push(entry);

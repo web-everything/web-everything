@@ -75,7 +75,7 @@ import { FENCED_DATA_RULE, fenceUntrusted } from '../lib/mandate-fence.mjs';
  */
 import { appendBuildRequirements, resolveBuildPolicy } from '../lib/build-policy.mjs';
 import { repeatedFindingPlan, resolveFixSafety } from './repeated-finding-reset.mjs';
-import { cascadePolicy } from '../lib/policy-cascade.mjs';
+import { cascadePolicy, readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { readDeclaredSettings } from '../lib/settings-files.mjs';
 import { advisorForLaunch, advisorLedgerRow, advisorLogLine, recordAdvisorRun } from '../lib/advisor-trial.mjs';
 import { conflictHelperAllowRules, rearmReviewAllowRules } from '../lib/conflict-helper-allow.mjs';
@@ -91,7 +91,10 @@ import { resolvePrWorkUnit, isSafeFallbackScopeEntry } from './pr-work-unit.mjs'
 import { resolveFixScopePolicy, resolveOperatorPriorityPrs, createRegionReader, createLiveRegionOverlap, createHolderStateReader, landingHolderDecision, stripProseScope } from './fix-scope-policy.mjs';
 import { DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES } from './fix-claim-store.mjs';
 import { execFileSyncThrottled, runGhSync } from '../lib/gh-throttle.mjs';
+import { redTeamEnabled } from '../lib/review-red-team-policy.mjs';
+import { readDrainQueueSafety } from '../lib/drain-queue-safety.mjs';
 import { PUSH_HOLD_LABELS } from '../lib/review-hold-model.mjs';
+import { FIX_HOLD_LABEL, fixDispatchKillFile, hasFixHoldLabel } from './fix-loop-ledger.mjs';
 import { isSmokeSentinelPr } from '../lib/smoke-real-worker.mjs';
 
 /** Old daemon smoke runners set this marker even when empty. Reads only; never authorizes a launch. */
@@ -100,23 +103,128 @@ export function isSmokeDryRunPr(pr, env = process.env) {
 }
 
 const PENDING_EXCLUDED_MODES = ['takeover', 'stale-base-rebase', 'stacked-rebase', 'scope-bloat-rebase',
-  'operator-send-back', 'ruling-not-addressed', 'block-ruled-referral', 'mq-failure-recovery'];
+  'mq-failure-recovery'];
+
+/** E6 may waive pending only while the landing checks still require a result on the new head. */
+function referralPendingEnforcementEnabled(env) {
+  try {
+    for (const key of ['WE_REVIEW_RED_TEAM', 'WE_REVIEW_EXTRA_SEATS', 'WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE']) {
+      // Unset uses the existing enabled default; an unrecognized override is unknown evidence.
+      if (env[key] !== undefined && !/^(1|true|on)$/i.test(String(env[key]).trim())) return false;
+    }
+    if (!redTeamEnabled(env)) return false;
+    const declared = readDeclaredSettings();
+    const platform = readPlatformPreferences({ env });
+    if (declared.errors?.length || declared.tainted?.length || platform.errors?.length
+      || declared.duplicates?.some(d => d.path === 'drain' || d.path.startsWith('drain.'))) return false;
+    for (const layer of [declared.settings, platform.prefs]) {
+      if ('drain' in layer && (layer.drain === null || typeof layer.drain !== 'object'
+        || Array.isArray(layer.drain))) return false;
+    }
+    const drain = readDrainQueueSafety({ env, tool: declared.settings.drain ?? {},
+      platform: platform.prefs.drain ?? {}, log: line => console.error(line) });
+    if (drain.invalid?.length) return false;
+    return drain.value.waitForRedTeamBeforeEnqueue === true;
+  } catch { return false; }
+}
+
+/** E5a: the joined advisory handoff exempts human/pending at launch only, with valid head-bound evidence,
+ * planned/live handoff labels and a MERGEABLE main PR. Adds one route; all existing arms remain unchanged. */
+function joinedAdvisoryHandoffRoute(repair, labels, view) {
+  if (repair?.advisoryHandoff !== true || !Array.isArray(repair.labels) || !Array.isArray(labels)) return false;
+  const ji = repair.joinedInputs;
+  return ji !== null && typeof ji === 'object' && !Array.isArray(ji)
+    && typeof ji.head === 'string' && /^[0-9a-f]{40}$/.test(ji.head)
+    && Array.isArray(ji.ciFailures) && Array.isArray(ji.reviewFindings) && ji.reviewFindings.length > 0
+    && ji.head === repair.headRefOid && ji.head === view.headRefOid
+    && !repair.mode && !repair.takeover && !repair.staleBase && !repair.scopeBloat && !repair.restack
+    && !repair.rulingNotAddressed && !repair.operatorSendBack && !repair.mqFailureRecovery && repair.isConflict !== true
+    && ['blockRuledReferrals', 'openOperatorSendBacks'].every(key => !(key in repair)
+      || (Array.isArray(repair[key]) && repair[key].length === 0))
+    && ['review:human', 'advisory:changes'].every(label => repair.labels.includes(label) && labels.includes(label))
+    && !['review:changes', 'review:accepted', 'advisory:accepted', 'red-team:blocked', 'merge-status:conflicting']
+      .some(label => labels.includes(label))
+    && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+}
 
 /**
  * SHIP-WM-278 + FLOW-DMN-080 — red-team:pending blocks merge, not an eligible fix push. The eligible set is closed:
- * the advisory-fix route (E1), a default-base conflict bounce (E2), and a plain review:changes send-back (E3),
+ * the advisory-fix route (E1), a default-base conflict bounce (E2), a plain review:changes send-back (E3), and an
+ * operator send-back with a nonempty verdict id/body, live review:changes, MERGEABLE on main and no conflict (E4),
+ * or a joined CI-plus-review repair with valid object evidence bound to the planned/live head, planned/live
+ * review:changes, no accepted verdict, mode, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E5),
+ * including the joined advisory handoff predicate above (E5a),
+ * or a block-ruled-referral repair with identified referral evidence and enabled head-bound enforcement, live review:human/review:changes, no accepted
+ * review/advisory verdict, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E6),
+ * or a ruling-not-addressed ladder repair with identified findings/rung and enabled head-bound enforcement,
+ * live review:human, no acceptance or pending review, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E7).
+ * E1-E7 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
+ * relies on head-bound red-team enforcement being enabled.
+ * These are launch-only exemptions: they grant nothing at merge or any push-side check. Each route is
  * derived from the planned route plus live labels/mergeable/base/head read at this call. Excluded routes win over
  * any label; any missing or unknown read keeps the hold. (The pre-existing `repair.staleBase` shortcut in
  * readLivePushHold is separate and unchanged.)
  */
-function pendingExemptRoute(repair, labels, view) {
+export function pendingExemptRoute(repair, labels, view, env = process.env) {
   if (!repair || labels.includes('red-team:blocked')) return false;
   if (PENDING_EXCLUDED_MODES.includes(repair.mode) || repair.takeover || repair.staleBase || repair.scopeBloat
-    || repair.operatorSendBack || repair.rulingNotAddressed || repair.joinedInputs
-    || repair.restack || repair.blockRuledReferrals?.length) return false;
+    || (repair.operatorSendBack && repair.mode !== 'operator-send-back')
+    || (repair.rulingNotAddressed && repair.mode !== 'ruling-not-addressed')
+    || repair.restack || (repair.blockRuledReferrals?.length && repair.mode !== 'block-ruled-referral')) return false;
   // Bind to the planned head: a repair planned for an older head cannot waive pending on a replacement head.
   // A missing or unreadable head on either side keeps the hold.
   if (!/^[0-9a-f]{40}$/.test(repair.headRefOid ?? '') || repair.headRefOid !== view.headRefOid) return false;
+  // E5 is presence-based: malformed joined evidence must never fall through to E1-E4 or E6.
+  if ('joinedInputs' in repair) {
+    if (repair.advisoryHandoff === true) return joinedAdvisoryHandoffRoute(repair, labels, view);
+    const ji = repair.joinedInputs;
+    return ji !== null && typeof ji === 'object' && !Array.isArray(ji)
+      && typeof ji.head === 'string' && /^[0-9a-f]{40}$/.test(ji.head)
+      && Array.isArray(ji.ciFailures) && Array.isArray(ji.reviewFindings) && ji.reviewFindings.length > 0
+      && ji.head === repair.headRefOid && ji.head === view.headRefOid
+      && !repair.mode && repair.isConflict !== true && !repair.mqFailureRecovery
+      && !(repair.openOperatorSendBacks?.length > 0)
+      && repair.labels?.includes('review:changes') === true && labels.includes('review:changes')
+      && !labels.includes('review:accepted') && !labels.includes('merge-status:conflicting')
+      && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+  }
+  if (repair.mode === 'operator-send-back') return typeof repair.operatorSendBack?.verdictId === 'string'
+    && repair.operatorSendBack.verdictId.length > 0 && typeof repair.operatorSendBack.body === 'string'
+    && repair.operatorSendBack.body.trim().length > 0 && !repair.mqFailureRecovery && repair.isConflict !== true
+    && labels.includes('review:changes') && !labels.includes('merge-status:conflicting')
+    && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+  if (repair.mode === 'block-ruled-referral') return Array.isArray(repair.blockRuledReferrals)
+    && repair.blockRuledReferrals.length > 0
+    && Array.from(repair.blockRuledReferrals).every(referral => referral !== null
+      && typeof referral === 'object' && !Array.isArray(referral)
+      && typeof referral.key === 'string' && referral.key.trim().length > 0)
+    && !repair.mqFailureRecovery && repair.isConflict !== true
+    && (!('openOperatorSendBacks' in repair)
+      || (Array.isArray(repair.openOperatorSendBacks) && repair.openOperatorSendBacks.length === 0))
+    && referralPendingEnforcementEnabled(env)
+    && (labels.includes('review:human') || labels.includes('review:changes'))
+    && !labels.includes('review:accepted') && !labels.includes('advisory:accepted')
+    && !labels.includes('merge-status:conflicting')
+    && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+  if (repair.mode === 'ruling-not-addressed') {
+    const rna = repair.rulingNotAddressed;
+    return rna !== null && typeof rna === 'object' && !Array.isArray(rna)
+      && Array.isArray(rna.matches) && rna.matches.length > 0
+      && Array.from(rna.matches).every(match => match !== null && typeof match === 'object' && !Array.isArray(match)
+        && match.finding !== null && typeof match.finding === 'object' && !Array.isArray(match.finding)
+        && typeof match.finding.key === 'string' && match.finding.key.trim().length > 0)
+      && rna.rung !== null && typeof rna.rung === 'object' && !Array.isArray(rna.rung)
+      && typeof rna.rung.id === 'string' && rna.rung.id.trim().length > 0
+      && !repair.mqFailureRecovery && repair.isConflict !== true
+      && (!('openOperatorSendBacks' in repair)
+        || (Array.isArray(repair.openOperatorSendBacks) && repair.openOperatorSendBacks.length === 0))
+      && referralPendingEnforcementEnabled(env)
+      && labels.includes('review:human')
+      && !labels.includes('review:accepted') && !labels.includes('advisory:accepted')
+      && !labels.includes('review:pending') && !labels.includes('review:awaiting-advisory')
+      && !labels.includes('merge-status:conflicting')
+      && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
+  }
   if (repair.mode === 'advisory-fix') return labels.includes('advisory:changes') && labels.includes('review:human');
   if (repair.mode || typeof view.baseRefName !== 'string' || view.baseRefName !== 'main'
     || !labels.includes('review:changes')) return false;
@@ -134,14 +242,38 @@ function pendingExemptRoute(repair, labels, view) {
  * field is a refusal, never a spawn. A hold seen here is read-only: it grants nothing, it only stops a launch.
  * Hermetic under a test runner unless a test injects its own reader.
  */
-export function readLivePushHold({ repo, pr, repair }, { run = runGhSync, hermetic = isUnderTestEnv() } = {}) {
+export function readLivePushHold({ repo, pr, repair }, {
+  run = runGhSync, hermetic = isUnderTestEnv(), env = process.env,
+  killFile = fixDispatchKillFile(env), stat = lstatSync,
+} = {}) {
   if (hermetic || isSmokeDryRunPr(pr)) return null;
+  // BLD-8102: existence stops every fixer route; only ENOENT proves an absent sentinel.
+  // existsSync hides permission/IO errors, which must retain the operator hold.
+  const unreadableKill = { code: 'kill-unreadable',
+    reason: 'Cannot read fix-dispatch.kill status; restore sentinel access before retrying' };
+  const readKillHold = () => {
+    if (typeof killFile !== 'string' || !killFile.trim()) return unreadableKill;
+    try {
+      const status = stat(killFile);
+      if (!status || typeof status !== 'object') return unreadableKill;
+      return { code: 'fix-dispatch-killed', reason: 'fix-dispatch.kill is present; operator must clear it before retrying' };
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return unreadableKill;
+      return null;
+    }
+  };
+  const killed = readKillHold();
+  if (killed) return killed;
   const view = JSON.parse(run(['pr', 'view', String(pr), '--repo', ghRepoSlug(repo), '--json', 'labels,state,mergeable,baseRefName,headRefOid'],
     { encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024, throttle: { noMemo: true } }));
   if (!view || !Array.isArray(view.labels) || view.labels.some(l => typeof l?.name !== 'string')
-    || !['OPEN', 'CLOSED', 'MERGED'].includes(view.state)) return { code: 'unreadable', reason: 'Incomplete PR evidence' };
+    || !['OPEN', 'CLOSED', 'MERGED'].includes(view.state)) return { code: 'unreadable', reason: 'Incomplete PR labels/state evidence; restore evidence before retrying' };
   if (view.state !== 'OPEN') return { code: 'pr-not-open', reason: 'PR is not open' };
   const labels = view.labels.map(l => l.name);
+  // Operator fix holds never inherit the review/landing exceptions below.
+  if (labels.includes(FIX_HOLD_LABEL) || hasFixHoldLabel(labels, env)) {
+    return { code: 'hold-label', reason: labels.includes(FIX_HOLD_LABEL) ? FIX_HOLD_LABEL : env.WE_FIX_HOLD_LABEL };
+  }
   // These labels hold landing/review, but the planner can owe a repair while they remain present.
   // Exempt carried holds or the pending red-team check that stale-base repair unblocks. A newly added
   // unrelated hold still stops it. MQ refresh supplies no repair context and receives no exceptions.
@@ -151,20 +283,22 @@ export function readLivePushHold({ repo, pr, repair }, { run = runGhSync, hermet
     && (labels.includes('review:changes')
       || (repair.mode === 'advisory-fix' && labels.includes('advisory:changes'))
       || repair.operatorSendBack || repair.rulingNotAddressed || repair.blockRuledReferrals?.length
-      || repair.takeover || repair.scopeBloat || repair.staleBase || repair.isConflict);
-  const pendingExempt = pendingExemptRoute(repair, labels, view);
+      || repair.takeover || repair.scopeBloat || repair.staleBase || repair.isConflict)
+    || joinedAdvisoryHandoffRoute(repair, labels, view);
+  const pendingExempt = pendingExemptRoute(repair, labels, view, env);
   const label = labels.find(name => PUSH_HOLD_LABELS.includes(name)
     && !(name === 'review:human' && humanRepair)
     && !(name === 'red-team:pending' && (repair?.staleBase || pendingExempt))
     && !(name === 'review:held-mechanical' && repair?.labels?.includes(name) && labels.includes('review:changes'))
     && !(name === 'red-team:blocked' && repair?.labels?.includes(name)
       && (labels.includes('review:changes') || humanRepair)));
-  return label ? { code: 'hold-label', reason: label } : null;
+  // The GitHub read can take 30s; a kill created during it must still stop this launch.
+  return label ? { code: 'hold-label', reason: label } : readKillHold();
 }
 import { execFileSync } from 'node:child_process';
 import { describeDispatchFailure, describeSpawnFailure } from '../lib/describe-spawn-failure.mjs';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, realpathSync, writeFileSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -201,7 +335,8 @@ import { readPrHeads, applyNetScopeToReconcile, markRebaseExemptUsed, rebaseOver
 import micromatch from 'micromatch';
 import { criticalWorkVerdict } from '../lib/critical-work.mjs';
 import { resolveFixCriticalGlobs, resolveFixExecutionMode } from '../lib/fix-executor-chain.mjs';
-import { BORROW_REASON, readRoutedOutcomes, consecutiveUnproductiveOnHead, mergeOntoFor, chooseFixExecutor, claudeOnlyReason, formatFixExecutorLog, stampFixExecutor } from '../lib/fix-slot-borrow.mjs';
+import { BORROW_REASON, readRoutedOutcomes, consecutiveUnproductiveOnHead, mergeOntoFor, chooseFixExecutor, claudeOnlyReason, formatFixExecutorLog, stampAndMarkFixExecutor } from '../lib/fix-slot-borrow.mjs';
+import { postRequiresReviewMark } from '../lib/fix-review-floor.mjs';
 import { fixDetachedProvider } from '../operations/dispatch-providers/fix.mjs';
 import { removePromptFile } from '../operations/fix-run.mjs';
 import { listBuildDispatchClaims } from './build-dispatch-claim.mjs';
@@ -455,7 +590,8 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
       }
       const isConflictItemless = entry.isConflict === true || (Array.isArray(entry.labels) && entry.labels.includes(CONFLICT_LABEL));
       planned.push({
-        ...(entry.joinedInputs ? { joinedInputs: entry.joinedInputs } : {}),
+        ...('joinedInputs' in entry ? { joinedInputs: entry.joinedInputs } : {}),
+        ...(entry.advisoryHandoff === true ? { advisoryHandoff: true } : {}),
         ...(entry.ciLogEvidenceReason ? { ciLogEvidenceReason: entry.ciLogEvidenceReason } : {}),
         ...(entry.mqFailureRecovery ? { mqFailureRecovery: entry.mqFailureRecovery } : {}),
         ...(entry.waitingSince ? { waitingSince: entry.waitingSince } : {}),
@@ -467,7 +603,7 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
         isConflict: isConflictItemless, body: entry.body ?? null, headRefOid: entry.headRefOid ?? null,
         ...(entry.operatorAnswer ? { operatorAnswer: entry.operatorAnswer } : {}),
         ...(entry.rulingNotAddressed ? { rulingNotAddressed: entry.rulingNotAddressed } : {}),
-        ...(entry.openOperatorSendBacks?.length ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
+        ...('openOperatorSendBacks' in entry ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
         ...(entry.blockRuledReferrals?.length ? { blockRuledReferrals: entry.blockRuledReferrals } : {}),
         ...(entry.scopeBloat ? { scopeBloat: entry.scopeBloat } : {}),
         ...(entry.staleBase ? { staleBase: entry.staleBase } : {}),
@@ -580,7 +716,8 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
     }
     const isConflict = entry.isConflict === true || (Array.isArray(entry.labels) && entry.labels.includes(CONFLICT_LABEL));
     planned.push({
-      ...(entry.joinedInputs ? { joinedInputs: entry.joinedInputs } : {}),
+      ...('joinedInputs' in entry ? { joinedInputs: entry.joinedInputs } : {}),
+      ...(entry.advisoryHandoff === true ? { advisoryHandoff: true } : {}),
       ...(entry.ciLogEvidenceReason ? { ciLogEvidenceReason: entry.ciLogEvidenceReason } : {}),
         ...(entry.mqFailureRecovery ? { mqFailureRecovery: entry.mqFailureRecovery } : {}),
       ...(entry.waitingSince ? { waitingSince: entry.waitingSince } : {}),
@@ -595,7 +732,7 @@ export function planFixesFromReconcile(dispatchEntries, findItemFn, loadItems, r
       // fix procedure — the saved alt branch of a concurrent-author pause this PR re-armed from, if any.
       ...(entry.operatorAnswer ? { operatorAnswer: entry.operatorAnswer } : {}),
       ...(entry.rulingNotAddressed ? { rulingNotAddressed: entry.rulingNotAddressed } : {}),
-      ...(entry.openOperatorSendBacks?.length ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
+      ...('openOperatorSendBacks' in entry ? { openOperatorSendBacks: entry.openOperatorSendBacks } : {}),
       ...(entry.blockRuledReferrals?.length ? { blockRuledReferrals: entry.blockRuledReferrals } : {}),
       ...(entry.scopeBloat ? { scopeBloat: entry.scopeBloat } : {}),
       ...(entry.staleBase ? { staleBase: entry.staleBase } : {}),
@@ -1012,6 +1149,8 @@ export function tryResumeFix(planned, {
   acquireClaim = acquireFixDispatchClaim,
   releaseClaim = releaseFixDispatchClaim,
   claimRoot,
+  readPushHold = readLivePushHold,
+  readPushHoldOptions,
   // #4174 — the resume TRIGGER is a short synchronous `claude --bg --resume <id>` invocation of its own (a
   // fresh OS process), so it gets the same "never `root` itself" cwd as `dispatchFix`'s fresh spawn, keyed on
   // the candidate id being resumed rather than a freshly minted one (nothing else needs to address it).
@@ -1089,6 +1228,7 @@ export function tryResumeFix(planned, {
     },
     prompt: renderNoPromptCommandRules(withPlannedContext(buildResumePrompt({ pr: planned.pr, itemNum: planned.itemNum, cwd: candidateCwd }), planned), 'fix'),
     repo, spawnAgent, listAgentsAll, stop, wait, claimOwner, acquireClaim, releaseClaim, claimRoot, sessionCwdFor, ensureSessionCwd,
+    readPushHold, readPushHoldOptions,
   });
 }
 
@@ -1105,6 +1245,8 @@ export function resumeBgSession(planned, {
   releaseClaim = releaseFixDispatchClaim, claimRoot, sessionCwdFor = (id) => dispatchSessionCwd(id, { root: REPO_ROOT }),
   ensureSessionCwd = ensureDispatchSessionCwd,
   prepareResume = () => {},
+  readPushHold = readLivePushHold,
+  readPushHoldOptions,
 } = {}) {
   // #x0jphk5 — TAKE THE CLAIM before ever issuing `--resume`. Ownership is confirmed above (both HEAD-sha and
   // name), so what remains is a genuine race: two dispatchers reading the same stale listing could BOTH reach
@@ -1143,6 +1285,18 @@ export function resumeBgSession(planned, {
   // param comment. The resumed AGENT keeps running in whatever cwd its own session already occupies (its
   // lane, by the time a resume is attempted) — this only affects where THIS one-shot trigger process starts.
   const resumeCwd = ensureSessionCwd(sessionCwdFor(candidate));
+  // The same claim owns preparation and the final uncached authority read. A held resume
+  // is terminal for this tick, never permission to try a cold launch instead.
+  let hold;
+  try { hold = readPushHold({ repo, pr: planned.pr, branch: planned.laneRef, repair: planned }, readPushHoldOptions); }
+  catch { hold = { code: 'unreadable', reason: 'Cannot read live labels/push authority; restore evidence before retrying' }; }
+  if (hold) {
+    const released = releaseOurClaim();
+    const cleanup = released?.released === true ? '' : '; claim-release-unconfirmed: inspect the reservation before retrying';
+    return { resumed: false, refused: true, outcome: 'push-hold', hold,
+      reason: `push-hold: PR #${planned.pr} not launched: ${hold.code} (${hold.reason})${cleanup}`,
+      resumeAttempt: { attempted: false, candidate, refused: 'push-hold' } };
+  }
   let stdout = '';
   try { stdout = String(spawnAgent(resumeArgv, { cwd: resumeCwd }) ?? ''); } catch { stdout = ''; }
   const printedId = parseBackgroundedId(stdout);
@@ -1217,6 +1371,8 @@ export function tryResumeRoundFix(planned, {
   postNotice = postRulingNotice,
   resume = resumeBgSession,
   resumeOptions = {},
+  readPushHold = readLivePushHold,
+  readPushHoldOptions,
   scratchRoot = dispatchScratchRoot({ root }),
   realpath = realpathSync,
   isolateSession = (cwd) => {
@@ -1280,6 +1436,7 @@ export function tryResumeRoundFix(planned, {
     candidate: decision.sessionId, prompt, repo,
     listAgentsAll,
     sessionCwdFor: () => priorCwd,
+    readPushHold, readPushHoldOptions,
   });
   if (attempt.resumed) {
     console.error(`reconcile-fix-dispatch: PR #${planned.pr} round ${decision.round} resumed ${decision.sessionId} in lane-${decision.lane.lane} (no cold start)`);
@@ -1567,7 +1724,7 @@ export function dispatchFix(planned, {
   borrowed = null,
   fixExecutorRoute = null,
   executorDecision = null,
-  stampExecutor = stampFixExecutor,
+  stampExecutor = stampAndMarkFixExecutor,
   spawnBorrowed = (request) => fixDetachedProvider(request),
   // Stamp the runner pid onto the claim so a dead borrowed fix stops counting against the cap (see `stampBorrowedRunnerPid`).
   stampRunner = stampBorrowedRunnerPid,
@@ -1655,7 +1812,8 @@ export function dispatchFix(planned, {
   if (safety.value.resetOnRepeatedFinding) {
     try { repeat = repeatedFindingPlan(readHistoryInputs({ repo, pr: planned.pr })?.comments); } catch { /* launcher re-reads */ }
   }
-  const routed = repeat.action !== 'patch' ? { executor: 'codex', mode: 'direct', source: 'repeated-finding', reason: 'mechanical scope reset or operator stand-down' } : borrowed ? { ...borrowed, source: 'borrow' } : executorDecision ?? fixExecutorRoute?.({
+  const repeatCritical = () => { if (executorDecision?.requiresReview === true || borrowed?.requiresReview === true) return true; try { return criticalFixEntry(planned); } catch { return true; } };
+  const routed = repeat.action !== 'patch' ? { executor: 'codex', mode: 'direct', source: 'repeated-finding', requiresReview: repeatCritical(), reason: 'mechanical scope reset or operator stand-down' } : borrowed ? { ...borrowed, source: 'borrow', requiresReview: repeatCritical() } : executorDecision ?? fixExecutorRoute?.({
     ...planned, round: roundOf(planned), strongerModel: !!roundEscalationFor(planned, { fixSettings, loadLadder }),
   }) ?? chooseFixExecutor({ setting: { value: 'provider-routing', source: 'default' } });
   const decision = {rung:routed.executor,provider:routed.policyRoute?.provider ?? routed.executor,...resolveFixExecutionMode(),...routed};
@@ -1732,25 +1890,28 @@ export function dispatchFix(planned, {
       console.error(`reconcile-fix-dispatch: PR #${planned.pr} ruling-not-addressed rung ${planned.rulingNotAddressed.rung.at} (${planned.rulingNotAddressed.rung.id}) model=${decision.executor === 'claude' ? ladderTable?.model ?? 'default-fix-route' : decision.policyRoute?.model ?? 'codex default'}`);
     }
     console.error(`reconcile-fix-dispatch: PR #${planned.pr} ${formatFixExecutorLog(decision)}`);
-    // PUSH-GATE-S4 — re-read the live hold AFTER the slow brief, notice and takeover work, right before any launch.
+    // PUSH-GATE-S4 — re-read after brief/notice work, then again at each actual launch
+    // after provider-specific preparation. Both reads stay inside the owned claim.
     // Unwind through the common cleanup, then return a per-row refusal so land-advance can keep dispatching.
-    {
+    const assertLaunchAllowed = () => {
       let hold;
       try { hold = readPushHold({ repo, pr: planned.pr, branch: planned.laneRef, repair: planned }, readPushHoldOptions); }
-      catch { hold = { code: 'unreadable', reason: 'Cannot read push authority' }; }
+      catch { hold = { code: 'unreadable', reason: 'Cannot read live labels/push authority; restore evidence before retrying' }; }
       if (hold) {
         pushHoldRefused = { refused: true, outcome: 'push-hold', hold,
           reason: `push-hold: PR #${planned.pr} not launched: ${hold.code} (${hold.reason})`,
           pr: planned.pr, itemNum: planned.itemNum, lane: planned.lane };
         throw new Error(pushHoldRefused.reason);
       }
-    }
+    };
+    assertLaunchAllowed();
     stampExecutor({ repo, pr: planned.pr, owner: claimOwner, lockRoot: claimRoot, decision });
     if (decision.executor !== 'claude' && decision.mode !== 'wrapped') {
       // Routed and borrowed non-Claude repairs share the same claim/brief/launcher path.
       const promptFile = writeBorrowedPrompt(sessionSlug, withPlannedContext(prompt, planned));
       let handle;
       try {
+        assertLaunchAllowed();
         launchAttempted = true;
         handle = spawnBorrowed({
           pr: planned.pr, num: planned.itemNum, sessionSlug, cwd: root,
@@ -1816,6 +1977,7 @@ export function dispatchFix(planned, {
       // 117 S3b — same argv, run as `claude -p` to completion by the detached wrapper. The handle is the wrapper's pid
       // (`pid:<n>`), stamped on the claim so the claim's liveness is that process (`isClaimRunnerDead`); the wrapper's
       // v2 record stands in for the `claude agents` row (`listWrappedWorkerAgents`). Claim kept, as for `--bg`.
+      assertLaunchAllowed();
       launchAttempted = true;
       const launched = launchWrapped({
         role: 'fix', session: sessionSlug, bgArgv: argv, cwd: sessionCwd, env: workerSpawnEnv(), pr: planned.pr, item: planned.itemNum,
@@ -1835,6 +1997,7 @@ export function dispatchFix(planned, {
     // #3331 — READ THE REAL ID BACK OFF STDOUT, exactly as the resume branch above already does. `claude --bg`
     // discards `--session-id` and assigns its own, so the minted uuid addresses nothing; `agentId` is what
     // `claude agents`/`logs`/`stop` take. `sessionId` stays on the result for callers that already read it.
+    assertLaunchAllowed();
     launchAttempted = true;
     const stdout = String(spawnAgent(argv, { cwd: sessionCwd }) ?? '');
     // #x0jphk5 — the claim is DELIBERATELY NOT released here on success: see this function's own docblock for
@@ -1852,23 +2015,27 @@ export function dispatchFix(planned, {
     // call ran, or a launch that failed in a way that cannot have started a session. A launch timeout (the CLI
     // killed mid-spawn) is indeterminate: the session may be live, so the marker stands and the bound holds. Best
     // effort: if the void cannot be posted the marker stands (the conservative side of the bound).
-    const wrapperRefused = e?.notApplied === true && e.code === 'WORKER_LAUNCH_REFUSED';
+    if (!e || typeof e !== 'object') e = new Error(String(e));
+    const wrapperRefused = e.notApplied === true && e.code === 'WORKER_LAUNCH_REFUSED';
+    e.launchNotStarted = !launchAttempted || wrapperRefused || launchProvedNotStarted(e);
     if (takeoverMarked && (!launchAttempted || wrapperRefused || launchProvedNotStarted(e))) {
       try { postTakeoverVoidMark({ repo, pr: planned.pr, head: planned.headRefOid }); } catch { /* the bound stays spent */ }
     }
     // #x0jphk5 — nothing was actually spawned: release so a legitimate retry for this same PR is never blocked
     // by our own failed attempt.
-    releaseClaim({ repo, pr: planned.pr, kind: 'fix', owner: claimOwner, lockRoot: claimRoot });
-    if (pushHoldRefused) return pushHoldRefused;
+    const released = releaseClaim({ repo, pr: planned.pr, kind: 'fix', owner: claimOwner, lockRoot: claimRoot });
+    if (pushHoldRefused && released?.released !== true) pushHoldRefused.reason += '; claim-release-unconfirmed: inspect the reservation before retrying';
+    if (pushHoldRefused) return { ...pushHoldRefused, notStarted: !launchAttempted };
     // #3850 — the CLI's own stderr proves no agent started AND names a fault the dispatcher can heal (trust
     // the scratch root). Re-grant now and surface it as a transient environment fault, never a dispatch failure.
     // Grants the REAL session dir (`grantDispatchTrust` collapses it to the scratch root under the default policy,
     // and trusts exactly that dir under `WE_DISPATCH_TRUST_ROOT=off`). With no cwd (the refusal came before one was
     // made) nothing was healed, so it is NOT relabelled transient — the raw error surfaces as before.
-    if (spawnCwd && isTrustRefusal(e)) {
+    // Trust stderr does not prove a prelaunch refusal if the CLI was interrupted.
+    if (spawnCwd && isTrustRefusal(e) && !e.signal && !e.killed && e.code !== 'ETIMEDOUT') {
       try { healTrust(spawnCwd); } catch { /* grantDispatchTrust never throws; belt-and-suspenders */ }
-      throw new Error(`${DISPATCH_ENV_FAULT_PREFIX} workspace not trusted (claude --bg refused the scratch cwd) — `
-        + 'the dispatch scratch cwd was re-granted; no agent started, retrying next pass');
+      throw Object.assign(new Error(`${DISPATCH_ENV_FAULT_PREFIX} workspace not trusted (claude --bg refused the scratch cwd) — `
+        + 'the dispatch scratch cwd was re-granted; no agent started, retrying next pass'), { launchNotStarted: true });
     }
     throw e;
   }
@@ -1951,7 +2118,7 @@ export function classifyEnvFaultRefusals(refusals) {
  * @param {Function} [o.notifyQueueCapOperator] - #4229: injectable, defaults to the real
  *   `we:scripts/conveyor/branch-sync.mjs#notifyDesktopChecked`.
  * @param {number} [o.now] - pass timestamp in milliseconds, defaults to Date.now().
- * @returns {{dispatched:Array<object>, refusals:Array<object>, reconcileRefusals:number,
+ * @returns {{dispatched:Array<object>, refusals:Array<object>, launchUncertain:number[], reconcileRefusals:number,
  *   reconcileRefusalDetails:Array<object>}} `reconcileRefusals` stays the bare count this function has always
  *   returned (asserted by `we:scripts/conveyor/__tests__/reconcile-fix-dispatch.test.mjs`). `reconcileRefusalDetails`
  *   is ADDITIVE (#x0mn6x0, epic #4075/#3383) — see `we:scripts/operations/ci-heal-pr-dispatch.mjs
@@ -1961,6 +2128,9 @@ export function classifyEnvFaultRefusals(refusals) {
  *   holds THIS function's own per-entry refusals (`no-scope`/`no-lane`/`dispatch-failed`/`unsupported-repo`)
  *   for PRs the plan DID offer. Handing up `reconciled.refusals` itself is what lets the daemon's own onTick
  *   print the reconcile layer's real reason instead of discarding it to a count.
+ *   `launchUncertain` lists PRs whose resume or dispatch may have started an unconfirmed session.
+ *   Only positive dispatcher proof of no launch frees a caller's durable attempt reservation;
+ *   missing or malformed proof must hold for human inspection, independently of refusal kinds.
  */
 export function runReconcileFixDispatch({
   shadowDeps,
@@ -1971,7 +2141,7 @@ export function runReconcileFixDispatch({
   dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true',
   // PUSH-GATE-S4 — live hold read right before any launch; injectable so tests read nothing.
   readPushHold = readLivePushHold,
-  readPushHoldOptions,
+  readPushHoldOptions, regionReader, holderStateReader,
   root = REPO_ROOT,
   repo = null,
   // This pass targets WE when repo is omitted, including idle restacks. Pin the shared
@@ -1981,6 +2151,7 @@ export function runReconcileFixDispatch({
   loadItems = () => defaultLoadItems(root),
   pickFreeLanes = null,
   tryResume = tryResumeFix,
+  postMark = isUnderTestEnv() ? () => {} : postRequiresReviewMark,
   // Card xrbu1bp — the round resume. Off under a test runner unless injected (it reads the live agent listing).
   tryResumeRound = isUnderTestEnv() ? null : tryResumeRoundFix,
   dispatch = dispatchFix,
@@ -2059,6 +2230,10 @@ export function runReconcileFixDispatch({
   // One line per step (name, optional pr, ms, startedAt): shows which sub-step makes a slow fix phase. Never fails a step.
   stepNow = Date.now, stepLog = (line) => console.error(line),
 } = {}) {
+  const launchUncertain = new Set();
+  const cleanDecline = attempt => attempt !== null && typeof attempt === 'object' && !Array.isArray(attempt)
+    && attempt.resumed === false && (attempt.resumeAttempt == null || (typeof attempt.resumeAttempt === 'object'
+      && !Array.isArray(attempt.resumeAttempt) && attempt.resumeAttempt.attempted === false && attempt.resumeAttempt.refused !== 'error'));
   let yieldedForAdoption = false;
   // Capacity episode timestamps remain numeric; the deadline clock stays live between PRs.
   if (typeof now === 'function') now = now();
@@ -2092,7 +2267,7 @@ export function runReconcileFixDispatch({
   if (reconciledRaw?.deferred === true) {
     const readDeferred = String(reconciledRaw.message ?? reconciledRaw.reason ?? 'deferred').split('\n')[0];
     console.error(`reconcile-fix-dispatch: open-PR read deferred — owed unknown, skipping this tick: ${readDeferred}`);
-    return { handled: 0, deferred: [], nextCursor: null, dispatched: [], refusals: [], readDeferred, reconcileRefusals: 0, reconcileRefusalDetails: [] };
+    return { handled: 0, deferred: [], nextCursor: null, dispatched: [], refusals: [], launchUncertain: [], readDeferred, reconcileRefusals: 0, reconcileRefusalDetails: [], decision: fixDispatchDecision({ readDeferred: true }) };
   }
   let reconciled = reconciledRaw;
   // Only a bounced no-findings refusal can spend this bounded recovery read. The normal
@@ -2184,7 +2359,7 @@ export function runReconcileFixDispatch({
     const refusals = [...guardRefusals, ...fixRefusals, ...ciHealRefusals];
     const reviews = readUnsupported({ path: unsupportedPath }).filter((row) => row.repo === repoKey && row.action === 'review');
     recordUnsupported({ repo: repoKey, rows: [...reviews, ...fixRefusals, ...ciHealRefusals], path: unsupportedPath });
-    return { handled: fixRefusals.length, deferred: [], nextCursor: null, dispatched: [], refusals, reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals };
+    return { handled: fixRefusals.length, deferred: [], nextCursor: null, dispatched: [], refusals, launchUncertain: [], reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals, decision: fixDispatchDecision() };
   }
   // `fix` IS supported here — still durably record any ci-heal refusals (a separate capability, possibly still
   // off), preserving prior `review` rows exactly as above.
@@ -2193,11 +2368,15 @@ export function runReconcileFixDispatch({
     recordUnsupported({ repo: repoKey, rows: [...reviews, ...ciHealRefusals], path: unsupportedPath });
   }
   // PUSH-GATE-S4 — live hold read; a hold or any unreadable evidence is a refusal, never a launch or a push.
-  const pushHoldRefusal = (entry, { mechanicalRefresh = false } = {}) => {
+  const readAdmissionHold = (entry, { mechanicalRefresh = false } = {}) => {
     let hold;
     try { hold = readPushHold({ repo: repoKey, pr: Number(entry.pr ?? entry.prNumber), branch: entry.laneRef ?? entry.headRefName,
       ...(!mechanicalRefresh ? { repair: entry } : {}) }, readPushHoldOptions); }
-    catch { hold = { code: 'unreadable', reason: 'Cannot read push authority; restore evidence before retrying' }; }
+    catch { hold = { code: 'unreadable', reason: 'Cannot read live labels/push authority; restore evidence before retrying' }; }
+    return hold;
+  };
+  const pushHoldRefusal = (entry, options) => {
+    const hold = readAdmissionHold(entry, options);
     return hold ? { pr: Number(entry.pr ?? entry.prNumber), kind: 'push-hold',
       why: `PR #${entry.pr ?? entry.prNumber} not launched: ${hold.code} (${hold.reason})` } : null;
   };
@@ -2345,8 +2524,8 @@ export function runReconcileFixDispatch({
   const scopePolicy = resolveFixScopePolicy();
   const priorityPrs = resolveOperatorPriorityPrs().prs;
   // As with net-scope, unit dispatch runs must not contact origin. The reader has its own hermetic git tests.
-  const regionReader = isUnderTestEnv() ? null : createRegionReader({ root });
-  const holderStateReader = isUnderTestEnv() ? null : createHolderStateReader({ repo: ghRepoSlug(repoKey) });
+  if (regionReader === undefined) regionReader = isUnderTestEnv() ? null : createRegionReader({ root });
+  if (holderStateReader === undefined) holderStateReader = isUnderTestEnv() ? null : createHolderStateReader({ repo: ghRepoSlug(repoKey) });
   const holderEntries = new Map();
   for (const [pr, e] of [
     ...(reconciled.openPrFiles ?? []).map(e => [Number(e.pr), e]),
@@ -2367,11 +2546,24 @@ export function runReconcileFixDispatch({
   const landingState = landingBlockedState ?? (isUnderTestEnv() ? null
     : createLandingHolderBlockedState({ repo: ghRepoSlug(repoKey) }));
   const landingBlockedSince = landingState?.read() ?? new Map();
+  const pushHeld = new Map();
+  if (!dryRun) fixStep('push-hold-preread', () => {
+    const eligible = stackOrder.planned.filter(e => !('restack' in e) && e.labels?.some(l => PUSH_HOLD_LABELS.includes(l) || l === FIX_HOLD_LABEL));
+    const stepStart = stepNow(); let reads = 0;
+    for (const entry of eligible.slice(0, 8)) {
+      if (stepNow() - stepStart >= 60000) {
+        stepLog(`reconcile-fix-dispatch: push-hold-preread budget spent after ${reads} reads; ${eligible.length - reads} rows kept`); break;
+      }
+      const hold = readAdmissionHold(entry); reads++;
+      if (hold?.code === 'hold-label' || hold?.code === 'pr-not-open') pushHeld.set(entry.pr, { pr: entry.pr, kind: 'push-hold',
+        why: `PR #${entry.pr} not launched: ${hold.code} (${hold.reason})` });
+    }
+  });
   const scopeFilter = fixStep('scope-filter', () => filterFixesByInFlightScope(
     stackOrder.planned, listBuildClaims(), claims, {
       urgentPrs, stackAbove: stackOrder.stackAbove, policy: scopePolicy, regionOverlap, priorityPrs, holderEntries,
       holderState: holderStateReader ? pr => holderStateReader.stateFor(pr) : null, landingHolders,
-      now, landingBlockedSince,
+      now, landingBlockedSince, pushHeldPrs: new Set(pushHeld.keys()),
     },
   ));
   if (!dryRun) {
@@ -2386,11 +2578,13 @@ export function runReconcileFixDispatch({
     console.error(`reconcile-fix-dispatch: fix-scope PR #${d.pr} ${d.decision === 'admitted' ? 'admitted past' : 'blocked by'} #${d.holder} — ${d.rule}: ${d.why} [${d.setting}]`);
   }
   let planned = scopeFilter.planned;
+  const heldPeerBypass = applyHeldPeerBypass(planned, scopeFilter.heldPeersBypassed, pushHeld);
+  planned = heldPeerBypass.planned;
   if (cursor != null) {
     const start = planned.findIndex(entry => entry.pr === cursor);
     if (start > 0) planned = [...planned.slice(start), ...planned.slice(0, start)];
   }
-  const refusals = [...guardRefusals, ...ciHealRefusals, ...planRefusals, ...stackOrder.refusals, ...scopeFilter.refusals];
+  const refusals = [...guardRefusals, ...ciHealRefusals, ...planRefusals, ...stackOrder.refusals, ...scopeFilter.refusals, ...heldPeerBypass.refusals];
   // Card xjddimd — log the class each owed PR WOULD get (shadow). Best-effort; reads nothing the pass uses.
   const priorityShadowResult = priorityShadow
     ? priorityShadow({ planned: plannedAll, ranks: scopeFilter.ranks, refusals: scopeFilter.refusals, dispatchEntries, repoKey }) : null;
@@ -2508,37 +2702,70 @@ export function runReconcileFixDispatch({
       if (resumeHold) { refusals.push(resumeHold); continue; }
     }
     let resumeAttempt = null;
+    const markBeforeResume = () => {
+      if (executorDecision?.requiresReview !== true) return true;
+      try { postMark({ repo: repoKey, pr: entry.pr, kind: 'fix', rung: executorDecision.rung }); return true; }
+      catch (e) { refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: `requires-review mark not posted: ${describeDispatchFailure(e)}` }); return false; }
+    };
     // A resume continues an existing Claude session and claim; a borrowed fix always starts fresh so its claim records the slot.
     if (entry.isConflict && !borrowed && (!executorDecision || executorDecision.executor === 'claude' || executorDecision.mode === 'wrapped') && !entry.restack) {
+      if (!markBeforeResume()) continue;
       let attempt;
       try {
-        attempt = fixStep('resume', () => tryResume(entry, { root, repo: repoKey }), entry.pr);
+        attempt = fixStep('resume', () => tryResume(entry, { root, repo: repoKey, readPushHold, readPushHoldOptions }), entry.pr);
+        // Preserve the old fail-closed access to attempt.resumed: absent evidence
+        // must refuse this entry before a cold launch can consume another lane.
+        if (attempt == null) throw new Error('conflict resume returned no result; human inspection required');
       } catch (e) {
+        launchUncertain.add(Number(entry.pr));
         refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: describeDispatchFailure(e) });
         continue;
       }
-      if (attempt.resumed) {
+      if (attempt.resumed !== true && attempt.resumed !== false) {
+        launchUncertain.add(Number(entry.pr));
+        refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: 'malformed conflict resume result; human inspection required' });
+        continue;
+      }
+      if (attempt?.refused) {
+        if (!cleanDecline(attempt)) launchUncertain.add(Number(entry.pr));
+        refusals.push({ pr: entry.pr, kind: attempt.outcome, why: attempt.reason });
+        continue;
+      }
+      if (attempt.resumed === true) {
         console.error(`reconcile-fix-dispatch: PR #${entry.pr} ${formatFixExecutorLog(executorDecision ?? { executor: 'claude', reason: 'resuming existing session', source: 'default' })}`);
         dispatched.push(attempt.result);
         continue; // no lane ever popped for this entry
       }
-      resumeAttempt = attempt.resumeAttempt;
+      if (!cleanDecline(attempt)) launchUncertain.add(Number(entry.pr));
+      resumeAttempt = attempt?.resumeAttempt;
     }
     // Card xrbu1bp — round N>1 of an ordinary fix: resume the previous round's own session first (lane-free, like the
     // conflict resume above). A declined or failed resume falls through to the cold start with the history brief; a
     // throw here never aborts the pass, it only means a cold start.
     if ((!executorDecision || executorDecision.executor === 'claude' || executorDecision.mode === 'wrapped') && tryResumeRound && !entry.isConflict && !borrowed && !entry.restack && !entry.takeover && roundOf(entry) >= 2) {
+      if (!markBeforeResume()) continue;
       let attempt = null;
       try {
-        attempt = fixStep('resume-round', () => tryResumeRound(entry, { root, repo: repoKey }), entry.pr);
+        attempt = fixStep('resume-round', () => tryResumeRound(entry, { root, repo: repoKey, readPushHold, readPushHoldOptions }), entry.pr);
       } catch (e) {
         attempt = { resumed: false, resumeAttempt: { attempted: false, roundResume: true, refused: 'error', why: describeDispatchFailure(e) } };
       }
-      if (attempt?.resumed) {
+      if (attempt != null && attempt.resumed !== true && attempt.resumed !== false) {
+        launchUncertain.add(Number(entry.pr));
+        refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: 'malformed round resume result; human inspection required' });
+        continue;
+      }
+      if (attempt?.refused) {
+        if (!cleanDecline(attempt)) launchUncertain.add(Number(entry.pr));
+        refusals.push({ pr: entry.pr, kind: attempt.outcome, why: attempt.reason });
+        continue;
+      }
+      if (attempt?.resumed === true) {
         console.error(`reconcile-fix-dispatch: PR #${entry.pr} ${formatFixExecutorLog(executorDecision ?? { executor: 'claude', reason: 'resuming existing session', source: 'default' })}`);
         dispatched.push(attempt.result);
         continue; // no lane ever popped for this entry
       }
+      if (!cleanDecline(attempt)) launchUncertain.add(Number(entry.pr));
       if (attempt?.resumeAttempt) {
         resumeAttempt = attempt.resumeAttempt;
         console.error(`reconcile-fix-dispatch: PR #${entry.pr} round ${roundOf(entry)} cold start (no resume: ${attempt.resumeAttempt.refused ?? (attempt.resumeAttempt.forked ? 'forked' : 'unconfirmed')}${attempt.resumeAttempt.why ? ` — ${attempt.resumeAttempt.why}` : ''})`);
@@ -2567,6 +2794,7 @@ export function runReconcileFixDispatch({
         continue;
       }
       if (result?.refused) {
+        if (result.notStarted !== true) launchUncertain.add(Number(entry.pr));
         lanes.unshift(lane);
         refusals.push({ pr: entry.pr, kind: result.outcome, why: result.reason });
         continue;
@@ -2582,12 +2810,35 @@ export function runReconcileFixDispatch({
       }
       if (entry.overlapExempt && !entry.restack) markRebaseExemptUsed(entry, exemptRebaseHeads); // card xd1tvd0 — one per head
     } catch (e) {
+      if (e?.launchNotStarted !== true) launchUncertain.add(Number(entry.pr));
       refusals.push({ pr: entry.pr, kind: 'dispatch-failed', why: describeDispatchFailure(e) });
     }
   }
 
   if (restackMemoryChanged && writeStacks) writeStacks(root, nextRemembered(stacks));
-  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, refusals: classifyEnvFaultRefusals(refusals), scopeRanks: scopeFilter.ranks, ...(priorityShadowResult ? { priorityShadow: priorityShadowResult } : {}), ...(terminalHoldsReleased.length ? { terminalHoldsReleased } : {}), reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals };
+  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, launchUncertain: [...launchUncertain], refusals: classifyEnvFaultRefusals(refusals), scopeRanks: scopeFilter.ranks, ...(priorityShadowResult ? { priorityShadow: priorityShadowResult } : {}), ...(terminalHoldsReleased.length ? { terminalHoldsReleased } : {}), reconcileRefusals: reconciled.refusals.length, reconcileRefusalDetails: reconciled.refusals,
+    decision: fixDispatchDecision({ dispatched, refusals, reconcileRefusalDetails: reconciled.refusals, yieldedForAdoption, deferred }) };
+}
+
+// Fix-only evidence for this return. A requested session or a refusal-shaped row
+// never confirms a launch, even when it also carries an agent handle.
+function fixDispatchDecision({ dispatched = [], refusals = [], reconcileRefusalDetails = [],
+  readDeferred = false, yieldedForAdoption = false, deferred = [] } = {}) {
+  const forbidden = ['held', 'refused', 'failed', 'error', 'ok', 'claim', 'status', 'outcome', 'launched', 'kind'];
+  const refused = new Set([...refusals, ...reconcileRefusalDetails].map(row => row.pr ?? row.prNumber));
+  const handle = value => typeof value === 'string' ? value.trim() : '';
+  const launched = Object.freeze([...new Set(dispatched.filter(row => {
+    if (!row || typeof row !== 'object' || !Number.isInteger(row.pr) || row.pr <= 0
+      || forbidden.some(key => Object.hasOwn(row, key)) || refused.has(row.pr)) return false;
+    const agentId = handle(row.agentId), sessionId = handle(row.sessionId);
+    return (agentId !== '' && !agentId.startsWith('refused:') && agentId !== sessionId)
+      || (row.resumed === true && sessionId !== '' && !sessionId.startsWith('refused:'));
+  }).map(row => row.pr))].sort((a, b) => a - b));
+  const reasons = [];
+  if (readDeferred) reasons.push('deferred fix read');
+  if (yieldedForAdoption) reasons.push('yielded fix for adoption');
+  if (deferred.length) reasons.push(`deferred fix prs: ${[...new Set(deferred)].sort((a, b) => a - b).join(',')}`);
+  return Object.freeze({ v: 1, complete: reasons.length === 0, reason: reasons.length ? reasons.join('; ') : null, launched });
 }
 
 /** Card xkyw1x4 — a `queueAdmission` option may be a queue BUDGET already (`createQueueBudget`'s object — the
@@ -2951,6 +3202,16 @@ export function dropTerminalFixClaims(claims, reconcileRefusals = [], { repoKey 
   return { claims: kept, released };
 }
 
+export function applyHeldPeerBypass(planned, bypassed, pushHeld) {
+  const peers = new Set(bypassed);
+  const refusals = [...peers].map(pr => {
+    const refusal = pushHeld.get(pr);
+    if (!refusal) throw new Error(`push-held peer #${pr} missing refusal; refusing dispatch pass`);
+    return refusal;
+  });
+  return { planned: peers.size ? planned.filter(e => !peers.has(e.pr)) : planned, refusals };
+}
+
 /**
  * #4295 — refuse a planned fix whose changed-file scope overlaps work already in flight, so build+fix and fix+fix on
  * the same files serialize instead of racing. Pure. In-flight = a live BUILD claim (`meta.{num,scope}`; the same
@@ -2960,6 +3221,10 @@ export function dropTerminalFixClaims(claims, reconcileRefusals = [], { repoKey 
  * work: a finite older population cannot be starved by new arrivals of any fan-out.
  * Ties retain waiting episode, review:human, then PR number. A claim with no scope never blocks
  * (unknown, not proven overlapping). The refusal is transient (`scope-overlap`): re-planned next pass.
+ * A definitely push-held same-pass peer (pushHeldPrs) may be passed only under region granularity,
+ * landing-holder wait on and active-session holds, with every shared region readable, trial merge clean,
+ * and readable holder state not near landing. heldPeersBypassed reports peers the caller must refuse
+ * this pass. Unknown keeps the hold; existing conflict and aging admissions are unchanged.
  * @param {Array<{pr:number, itemNum:string|null, scope:string[]}>} planned
  * @param {Array<{meta?:{num?:string, scope?:string[]}}>} buildClaims
  * @param {Array<{meta?:{pr?:number, scope?:string[]}}>} fixClaims
@@ -3002,7 +3267,7 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
   rebaseExempt = defaultRebaseExempt,
   stackAbove = new Map(),
   policy = null, regionOverlap = null, priorityPrs = new Set(), holderEntries = new Map(),
-  holderState = null, landingHolders = [], landingBlockedSince = new Map(),
+  holderState = null, landingHolders = [], landingBlockedSince = new Map(), pushHeldPrs = new Set(),
 } = {}) {
   const accepted = [];
   const refusals = [];
@@ -3010,6 +3275,7 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
   const released = [];
   const scopeDecisions = [];
   const landingHolds = [];
+  const heldPeersBypassed = new Set();
   const settings = policy?.value;
   const wait = settings?.waitForLandingHolder;
   const priority = e => settings?.priorityBypass && (priorityPrs.has(Number(e.pr)) || e.mainFix === true
@@ -3080,6 +3346,7 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
     }
     const protectedIds = new Set();
     const protectedHolds = new Map();
+    const heldPeerCandidates = new Set();
     let blockers = urgentPrs.has(entry.pr) ? [] : inFlight.filter((c) => {
       if (!overlapsInFlight(scopeFor(entry), [overlapClaim(c)])) return false;
       if (!settings) return true; // Public API compatibility: historical policy when omitted.
@@ -3087,8 +3354,8 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
         decide(entry, c, 'holdMode', false, 'fixer heartbeat exceeds claim TTL'); return false;
       }
       let observation = { overlap: true, why: 'shared file held' };
+      const results = [];
       if (settings.overlapGranularity === 'region') {
-        const results = [];
         for (const file of scopeFor(entry) ?? []) {
           for (const held of stripProseScope(c.scope) ?? []) {
             if (!overlapsInFlight([file], [{ scope: [held] }])) continue;
@@ -3122,12 +3389,28 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
           observation = { overlap: true, why: d.why, failedClosed: d.failedClosed, rule: 'waitForLandingHolder' };
         }
       }
+      let kept = '';
+      if (pushHeldPrs.has(c.pr) && acceptedIds.has(c.id) && !c.claim && !c.build && !c.landing) {
+        kept = settings.overlapGranularity !== 'region' || wait?.enabled !== true || settings.holdMode !== 'active-session' ? 'policy'
+          : landingHolders.some(h => h.pr === c.pr) ? 'holder landing'
+          : !results.length || results.some(r => r.failedClosed === true) ? 'region unreadable'
+          : results.some(r => r.conflict === true) || observation.rule ? 'conflict' : '';
+        if (!kept) {
+          let d;
+          try { d = landingHolderDecision({ state: typeof holderState === 'function' ? holderState(c.pr) : null, setting: wait }); } catch { /* unreadable keeps hold */ }
+          kept = !d || d.failedClosed ? 'holder state unreadable' : d.hold !== false ? 'holder landing' : '';
+        }
+        if (!kept) {
+          decide(entry, c, 'overlapGranularity', false, `peer #${c.pr} held from launch this pass (push hold); regions readable, trial merge clean, holder not near landing — admitted`);
+          heldPeerCandidates.add(c.pr); return false;
+        }
+      }
       if (priority(entry) && !acceptedIds.has(c.id) && (!priority(c) || stalled(c))) {
         decide(entry, c, 'priorityBypass', false, stalled(c) ? 'priority candidate passes stalled holder' : 'priority candidate passes non-priority holder');
         return false;
       }
       decide(entry, c, settings.priorityBypass && priority(entry) ? 'priorityBypass' : (observation.rule ?? 'overlapGranularity'), true,
-        acceptedIds.has(c.id) ? 'overlapping fix already accepted this pass' : observation.why, observation.failedClosed);
+        (acceptedIds.has(c.id) ? 'overlapping fix already accepted this pass' : observation.why) + (kept ? `; push-held peer kept: ${kept}` : ''), observation.failedClosed);
       return true;
     });
     // Record only actual protected blockers; explicit priority/urgent bypass semantics stay unchanged.
@@ -3163,6 +3446,7 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
       });
       continue;
     }
+    for (const pr of heldPeerCandidates) heldPeersBypassed.add(pr);
     acceptedIds.add(`fix PR #${entry.pr}`);
     if (bypassed.length) {
       const admit = { waitedMinutes, maxWaitMinutes, bypassed: [...new Set(bypassed)] };
@@ -3191,5 +3475,5 @@ export function filterFixesByInFlightScope(planned, buildClaims = [], fixClaims 
     group.waitedMinutes = Math.floor(elapsed / 60000);
     return maxWaitMinutes != null && elapsed >= maxWaitMinutes * 60000;
   });
-  return { planned: accepted, refusals, ranks: orderedRanks, landingHolds, landingEscalations, ...(policy ? { scopeDecisions } : {}), ...(agedAdmits.length ? { agedAdmits } : {}) };
+  return { planned: accepted, refusals, ranks: orderedRanks, landingHolds, landingEscalations, heldPeersBypassed: [...heldPeersBypassed], ...(policy ? { scopeDecisions } : {}), ...(agedAdmits.length ? { agedAdmits } : {}) };
 }

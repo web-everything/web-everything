@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn personal_email_is_flagged() {
-        let reasons = scrub_publish("contact nic.g.gilbert@gmail.com for details");
+        let reasons = scrub_publish("contact jordan.smith@example.com for details");
         assert!(reasons.iter().any(|r| r.contains("personal mailbox")));
     }
 

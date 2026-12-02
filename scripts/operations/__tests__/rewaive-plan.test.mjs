@@ -1,4 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import * as auditIO from '../codex-audit-io.mjs';
+import * as policyIO from '../../lib/policy-cascade.mjs';
+import * as waiverStore from '../ruled-weakened-store.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -206,5 +210,117 @@ describe('rewaive-plan: pins', () => {
     const cfg = JSON.parse(readFileSync(p, 'utf8'));
     expect(cfg.audit?.delta?.maxFiles).toBe(0);
     expect(JSON.stringify(cfg)).not.toContain('waivedCarry');
+  });
+});
+
+
+describe('rewaive-plan: damaged waiver evidence', () => {
+  const B = 'a'.repeat(40), H = 'c'.repeat(40);
+  const damage = (line, endLine, kind) => ({ source: 'waiver-requests', line, endLine, kind, blocking: true });
+  let root, log, store, prefs, opts;
+  beforeEach(() => {
+    root = fs.mkdtempSync(join(process.env.TMPDIR, 'rewaive-damage-'));
+    log = join(root, 'workspace/.operations/handoff/waiver-requests.jsonl');
+    store = waiverStore.storePath({ HOME: root });
+    prefs = join(root, 'prefs.json');
+    for (const p of [log, store]) fs.mkdirSync(dirname(p), { recursive: true });
+    fs.writeFileSync(prefs, '{}');
+    fs.writeFileSync(store, JSON.stringify(waiver(B, { actor: 'operator', quote: 'approved', at: '2026-11-24T11:00:00Z' })) + '\n');
+    vi.spyOn(auditIO, 'readAuditSettings').mockReturnValue({});
+    const exec = vi.fn((cmd, args) => {
+      expect(cmd).toBe('git');
+      if (args.includes('--absolute-git-dir')) return join(root, '.git');
+      if (args[0] === 'ls-remote') return `${H}\trefs/heads/${REF}`;
+      if (args[0] === 'fetch' || args[0] === 'diff') return '';
+      if (args[0] === 'rev-parse') return H;
+      if (args[0] === 'rev-list') return args.includes('--merges') ? '' : `${H}\n${B}`;
+      throw Error(`unexpected git args ${args}`);
+    });
+    opts = { repo: root, ref: REF, env: { HOME: root, WE_PLATFORM_PREFERENCES_FILE: prefs }, exec,
+      loadRecords: () => [rec(B), rec(H)], baseOk: () => true };
+  });
+  afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+  const cli = (opts, flags = []) => runCli({ ...opts, argv: [`--ref=${REF}`, ...flags], stdout: () => {} });
+  it('damaged other-ref request line refuses with a blocking diagnostic (audit probe b358e629)', () => {
+    expect(runPlan(opts).state).toBe('request');
+    fs.writeFileSync(log, '{"ref":"lane/other","sha":null,"withdrawn":false}');
+    expect(runPlan(opts)).toMatchObject({ state: 'refuse', malformed: [damage(1, 1, 'invalid-record')] });
+    expect(cli(opts).code).toBe(1);
+    expect(cli(opts).plan.malformed).toEqual([damage(1, 1, 'invalid-record')]);
+    fs.rmSync(log);
+    expect(runPlan(opts).state).toBe('request');
+  });
+  it('same-ref and unattributable damage refuse', () => {
+    const valid = JSON.stringify({ ref: REF, sha: H, ruling: 'APPROVED' });
+    const split = n => JSON.stringify({ ref: REF, sha: H, ruling: 'APPROVED', reason: Array(n).fill('x').join('\n') }).replaceAll('\\n', '\n');
+    const cases = [
+      [JSON.stringify({ ref: REF, sha: null }), [damage(1, 1, 'invalid-record')]],
+      ['broken', [damage(1, 1, 'syntax')]],
+      [split(2), [damage(1, 2, 'split-record')]],
+      [split(4), [damage(1, 4, 'split-record')]],
+      [split(5), [1, 2, 3, 4, 5].map(n => damage(n, n, 'syntax'))],
+    ];
+    for (const [body, expected] of cases) {
+      fs.writeFileSync(log, `${body}\n${valid}\n`);
+      expect(runPlan(opts)).toMatchObject({ state: 'refuse', malformed: expected });
+      expect(cli(opts).code).toBe(1);
+    }
+  });
+  it('source failures refuse without diagnostics', () => {
+    const revocations = waiverStore.withdrawnRevocations, readStore = waiverStore.readStore;
+    const preferences = policyIO.readPlatformPreferences;
+    for (const target of [log, store, prefs]) {
+      const readFileSync = (path, ...args) => {
+        if (path === target) throw Object.assign(Error('denied'), { code: 'EACCES' });
+        return fs.readFileSync(path, ...args);
+      };
+      // Inject through the existing reader ports: native named fs imports retain their binding.
+      const spies = [
+        vi.spyOn(waiverStore, 'withdrawnRevocations').mockImplementation(o => revocations({ ...o, fs: { readFileSync } })),
+        vi.spyOn(waiverStore, 'readStore').mockImplementation(o => readStore({ ...o, fs: { readFileSync } })),
+        vi.spyOn(policyIO, 'readPlatformPreferences').mockImplementation(o => preferences({ ...o, readFile: readFileSync })),
+      ];
+      const out = cli(opts);
+      expect(out.code, target).toBe(1);
+      expect(out.plan.state).toBe('refuse');
+      expect(out.plan).not.toHaveProperty('malformed');
+      spies.forEach(spy => spy.mockRestore());
+    }
+    fs.writeFileSync(log, ' '.repeat(16 * 1024 * 1024 + 1));
+    expect(cli(opts)).toMatchObject({ code: 1, plan: { state: 'refuse' } });
+    expect(runPlan(opts)).not.toHaveProperty('malformed');
+  });
+  it('damaged evidence never files', () => {
+    fs.writeFileSync(log, '{"ref":"lane/other","sha":null,"withdrawn":false}');
+    const spawn = vi.fn();
+    expect(cli({ ...opts, spawn }, ['--file-request']).code).toBe(1);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+  it('all-valid plan parity and either loader can be overridden independently', () => {
+    const clean = runPlan(opts);
+    fs.writeFileSync(log, JSON.stringify({ ref: REF, sha: H, ruling: 'APPROVED' }));
+    expect(runPlan(opts)).toEqual(clean);
+    expect(clean).not.toHaveProperty('malformed');
+    fs.writeFileSync(join(root, 'audits.jsonl'), [rec(B), rec(H)].map(r => JSON.stringify(r)).join('\n'));
+    auditIO.readAuditSettings.mockReturnValue({ auditRecordPath: 'audits.jsonl' });
+    expect(runPlan({ ...opts, loadRecords: undefined, loadWaivers: () => [waiver(B)] })).toEqual(clean);
+  });
+  it('text mode lists every span and exits 1', () => {
+    fs.writeFileSync(log, '{}\nbroken');
+    const stdout = vi.fn();
+    const out = runCli({ ...opts, argv: [`--ref=${REF}`], stdout });
+    expect(out.code).toBe(1);
+    expect(stdout).toHaveBeenLastCalledWith(expect.stringContaining('damaged waiver-log lines 1-1 (invalid-record): blocking\ndamaged waiver-log lines 2-2 (syntax): blocking'));
+    expect(out.plan.detail).toMatch(/2 damaged spans.*restore or archive the waiver request log lines listed, then retry/);
+  });
+  it('planner never passes scopeRef or warnOther', () => {
+    const spy = vi.spyOn(waiverStore, 'withdrawnRevocations');
+    fs.writeFileSync(log, '{}');
+    runPlan(opts);
+    expect(spy).toHaveBeenCalledTimes(1);
+    const args = spy.mock.calls[0][0];
+    expect(args).not.toHaveProperty('scopeRef');
+    expect(args).not.toHaveProperty('warnOther');
+    expect(args.onDamage).toBeTypeOf('function');
   });
 });

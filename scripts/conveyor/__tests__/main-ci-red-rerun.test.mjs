@@ -161,6 +161,24 @@ describe('rerun IO and ledger', () => {
       publishPriority: vi.fn(), gates: async () => ({ killed: false }), listAgents: async () => [] };
     try { await runTest(opts); } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+  it('rerunMainRun posts REST rerun-failed-jobs as the worker role, never gh run rerun', () => {
+    const exec = vi.fn(() => '');
+    const priorRole = process.env.WE_GITHUB_APP_ROLE;
+    const priorCanary = process.env.CANARY_KEEP;
+    try {
+      process.env.WE_GITHUB_APP_ROLE = 'observer';
+      process.env.CANARY_KEEP = '1';
+      io.rerunMainRun(2, { exec, repoSlug: 'o/r' });
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(exec).toHaveBeenCalledWith('gh', ['api', '-X', 'POST', 'repos/o/r/actions/runs/2/rerun-failed-jobs'],
+        expect.objectContaining({ env: expect.objectContaining({ WE_GITHUB_APP_ROLE: 'worker', CANARY_KEEP: '1' }) }));
+      expect(process.env.WE_GITHUB_APP_ROLE).toBe('observer');
+      expect(exec.mock.calls.some(([, argv]) => argv[0] === 'run' && argv[1] === 'rerun')).toBe(false);
+    } finally {
+      if (priorRole === undefined) delete process.env.WE_GITHUB_APP_ROLE; else process.env.WE_GITHUB_APP_ROLE = priorRole;
+      if (priorCanary === undefined) delete process.env.CANARY_KEEP; else process.env.CANARY_KEEP = priorCanary;
+    }
+  });
   it('reserves once, issues once, keeps hold, and suppresses dispatch during rerun', async () => fixture(async (opts) => {
     const first = await io.probeAndOwnMainCi(opts);
     expect(first.rerun).toMatchObject({ runId: 2, status: 'issued' });
@@ -210,6 +228,23 @@ describe('rerun IO and ledger', () => {
     expect(JSON.parse(readFileSync(io.ledgerPathIn(opts.dir)))._reruns['2'].error).toBe('offline');
     await io.probeAndOwnMainCi(opts);
     expect(opts.rerun).toHaveBeenCalledTimes(1);
+  }));
+  it('a failed reservation still gets the one inconclusive retry after an external rerun', async () => fixture(async (opts) => {
+    const input = { ...opts, repoSlug: 'o/r', weRoot: opts.dir };
+    opts.rerun.mockRejectedValueOnce(new Error('request refused'));
+    expect((await io.probeAndOwnMainCi(input)).rerun).toMatchObject({ runId: 2, status: 'failed' });
+    const ledger = () => JSON.parse(readFileSync(io.ledgerPathIn(opts.dir)))._reruns['2'];
+    expect(ledger()).toMatchObject({ status: 'failed', rounds: 1 });
+    const external = { ...red, attempt: 2, conclusion: 'skipped' };
+    const next = { ...input, readRuns: () => ({ runs: [{ ...green }, { ...external }] }) };
+    const again = await io.probeAndOwnMainCi(next);
+    expect(again.rerun).toMatchObject({ runId: 2, kind: 'flake', reason: 'inconclusive-rerun', retry: true, status: 'issued' });
+    expect(opts.rerun).toHaveBeenCalledTimes(2);
+    expect(opts.rerun).toHaveBeenNthCalledWith(2, 2);
+    expect(ledger()).toMatchObject({ status: 'issued', rounds: 2 });
+    expect((await io.probeAndOwnMainCi(next)).rerun).toBeUndefined();
+    expect(opts.rerun).toHaveBeenCalledTimes(2);
+    expect(ledger()).toMatchObject({ status: 'issued', rounds: 2 });
   }));
   it('reruns the cancelled tip without marking it as a red rerun', async () => fixture(async (opts) => {
     const first = await io.probeAndOwnMainCi({ ...opts, readRuns: () => ({ runs: [green, red, tip], failing: { flake } }) });
@@ -290,8 +325,6 @@ describe('rerun IO and ledger', () => {
     exec.mockReturnValue('["backlog/a.md"]');
     expect(io.readChangedFiles(green.headSha, red.headSha, { exec, repoSlug: 'o/r' })).toEqual(['backlog/a.md']);
     expect(() => io.readChangedFiles('bad', red.headSha, { exec })).toThrow();
-    io.rerunMainRun(2, { exec, repoSlug: 'o/r' });
-    expect(exec.mock.lastCall[1]).toEqual(['run', 'rerun', '2', '--failed', '--repo', 'o/r']);
   });
   it('refuses deferred reads and requests', () => {
     const exec = () => JSON.stringify({ outcome: 'deferred-low-budget' });
@@ -373,4 +406,89 @@ describe('declared red-main repair owners', () => {
       expect(owners([pr(5270, { body })]), body).toEqual([]);
     }
   });
+});
+
+
+// Each replay uses private files and explicit readers/sinks; no host or GitHub evidence is consulted.
+async function failureRecordRerunReplay(runTest) {
+  const dir = mkdtempSync(join(process.env.TMPDIR, 'failure-record-rerun-'));
+  const now = Date.parse('2026-12-01T20:00:00Z');
+  const runs = [
+    { databaseId: 1, headSha: '1234567890abcdef', createdAt: '2026-12-01T18:00:00Z', status: 'completed', conclusion: 'success' },
+    { databaseId: 2, headSha: 'abcdef0123456789abcdef0123456789abcdef0123', createdAt: '2026-12-01T19:00:00Z', status: 'completed', conclusion: 'failure', attempt: 1 },
+  ];
+  const path = io.ledgerPathIn(dir);
+  const readLedger = () => JSON.parse(readFileSync(path, 'utf8'));
+  const unexpected = () => { throw new Error('unexpected default effect'); };
+  const opts = { dir, now, weRoot: dir, repoSlug: 'fixture/repo', dryRun: false,
+    config: { mainCiRedFlakeRerun: true, mainCiRedRerunCancelledTip: false },
+    readRuns: () => ({ runs: structuredClone(runs) }), readPrs: () => [],
+    listAgents: async () => [], gates: async () => ({ killed: true }), dispatch: vi.fn(unexpected),
+    publishPriority: vi.fn(), publishState: vi.fn(), rerun: vi.fn(unexpected), readPrCi: vi.fn(unexpected) };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(now);
+  try {
+    writeFileSync(path, JSON.stringify({}));
+    await runTest({ opts, runs, path, readLedger });
+    expect(opts.dispatch).not.toHaveBeenCalled();
+    expect(opts.readPrCi).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe('failure record rerun fields', () => {
+  const cases = [
+    { name: 'distinct annotations', tests: ['same.test.mjs > first', 'same.test.mjs > first', 'same.test.mjs > second'],
+      fields: { findings: ['unlocated#1', 'unlocated#2'], findingsTotal: 2 } },
+    { name: 'rerun-metadata-survives-settlement-and-retry: truncation', tests: Array.from({ length: 201 }, (_, i) => `title ${i}`),
+      fields: { findings: Array.from({ length: 200 }, (_, i) => `unlocated#${i + 1}`), findingsTotal: 201, findingsTruncated: true } },
+    { name: 'rerun-metadata-survives-settlement-and-retry: unavailable tests', fields: { findings: 'none', evidenceUnknown: true } },
+  ];
+  for (const fails of [false, true]) {
+    it.each(cases)(`rerun fields ${fails ? 'failed' : 'issued'} and retry: $name`, async ({ tests, fields }) => failureRecordRerunReplay(async ({ opts, runs, readLedger }) => {
+      const prFields = { pr: 'none', card: `main-red-${runs[1].headSha.slice(0, 9)}` };
+      let reservation;
+      opts.rerun.mockImplementation(async (runId) => {
+        reservation = structuredClone(readLedger()._reruns['2']);
+        if (fails) throw new Error('offline\nmore');
+      });
+      const failing = { jobs: ['integration'], ...(tests ? { tests } : {}), flake: { runId: 2, eligible: true, reason: 'flaky-signature' } };
+      const input = { ...opts, readRuns: () => ({ runs: structuredClone(runs), failing }) };
+      const first = await io.probeAndOwnMainCi(input);
+      expect(first.rerun).toMatchObject({ runId: 2, status: fails ? 'failed' : 'issued' });
+      expect(opts.rerun).toHaveBeenNthCalledWith(1, 2);
+      expect(reservation).toEqual({ at: opts.now, kind: 'flake', sha: runs[1].headSha, reason: 'flaky-signature',
+        status: 'requested', rounds: 1, ...prFields, ...fields });
+      expect(readLedger()._reruns['2']).toEqual({ ...reservation, status: fails ? 'failed' : 'issued', ...(fails ? { error: 'offline' } : {}) });
+      if (!fails && tests?.length === 3) console.info(`FRF replay rerun: ${JSON.stringify(readLedger()._reruns['2'])}`);
+      const retryInput = { ...input, readRuns: () => ({ runs: [structuredClone(runs[0]), { ...runs[1], attempt: 2, conclusion: 'skipped' }], failing }) };
+      const retry = await io.probeAndOwnMainCi(retryInput);
+      expect(retry.rerun).toMatchObject({ retry: true, status: fails ? 'failed' : 'issued' });
+      expect(opts.rerun).toHaveBeenCalledTimes(2);
+      expect(opts.rerun).toHaveBeenNthCalledWith(2, 2);
+      expect(reservation).toEqual({ at: opts.now, kind: 'flake', sha: runs[1].headSha, reason: 'inconclusive-rerun',
+        status: 'requested', rounds: 2, ...prFields, ...fields });
+      expect(readLedger()._reruns['2']).toEqual({ ...reservation, status: fails ? 'failed' : 'issued', rounds: 2, ...(fails ? { error: 'offline' } : {}) });
+      expect((await io.probeAndOwnMainCi(retryInput)).rerun).toBeUndefined();
+      expect(opts.rerun).toHaveBeenCalledTimes(2);
+    }));
+  }
+
+  it('old _reruns rows load unchanged and expire only in the seven-day sweep', async () => failureRecordRerunReplay(async ({ opts, runs, path, readLedger }) => {
+    const recent = { at: opts.now - 60_000, kind: 'flake', status: 'issued', rounds: core.FLAKE_RERUN_ROUNDS };
+    const old = { at: opts.now - 8 * 24 * 60 * 60_000, kind: 'cancelled-tip', status: 'issued' };
+    const original = { _reruns: { 2: recent, 88: old } };
+    writeFileSync(path, JSON.stringify(original));
+    const before = readFileSync(path, 'utf8');
+    const result = await io.probeAndOwnMainCi({ ...opts, dryRun: true,
+      readRuns: () => ({ runs: [structuredClone(runs[0]), { ...runs[1], attempt: 2, status: 'in_progress' }] }) });
+    expect(result.runs[1].rerunPending).toBe(true);
+    expect(result.decision.reason).toBe('flake-rerun-pending');
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    await io.probeAndOwnMainCi({ ...opts, readRuns: () => ({ runs: [structuredClone(runs[0])] }) });
+    expect(readLedger()).toEqual({ _reruns: { 2: recent }, _greenSeenAt: opts.now });
+    expect(opts.rerun).not.toHaveBeenCalled();
+  }));
 });

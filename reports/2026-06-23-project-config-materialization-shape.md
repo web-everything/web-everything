@@ -2,7 +2,7 @@
 
 **Date:** 2026-06-23 · **Decision:** [#1662](/backlog/1662-unified-project-config-surface-vs-per-dimension-flavors-wher/) ·
 **Parent:** [#099 evergreen app](/backlog/099-evergreen-app-vision/) ·
-**Statute:** [config-extends-platform-default](/Users/nicolasgilbert/workspace/webeverything/docs/agent/platform-decisions.md#config-extends-platform-default)
+**Statute:** [config-extends-platform-default](../docs/agent/platform-decisions.md#config-extends-platform-default)
 
 ## The question
 

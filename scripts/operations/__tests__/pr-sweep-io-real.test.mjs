@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseDrainSkips, parseLiveJobs, tailOf } from '../pr-sweep-io.mjs';
+import { createPrSweepReader, parseDrainSkips, parseLiveJobs, tailOf } from '../pr-sweep-io.mjs';
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';
 import { withRealRepo } from './helpers/real-repo.mjs';
 
@@ -19,6 +19,56 @@ async function withTempDir(fn) {
   const root = mkdtempSync(join(tmpdir(), 'pr-sweep-'));
   try { return await fn({ root }); } finally { rmSync(root, { recursive: true, force: true }); }
 }
+
+describe('strict reader hostile inputs (injected IO only)', () => {
+  const repo = 'fixture/repo', sha = 'a'.repeat(40), at = '2026-11-01T00:00:00.000Z';
+  const row = { number: 1, state: 'OPEN', headRefOid: sha };
+  const read = ({ head = JSON.stringify({ sha, committer: { date: at } }), live = JSON.stringify({ headRefOid: sha }),
+    list = JSON.stringify([row]), comments = '[[]]', events = '[[]]', error } = {}) => {
+    const run = vi.fn((_f, args) => {
+      if (args[1] === 'list') return list;
+      if (args[1]?.includes('/git/commits/')) { if (error) throw error; return head; }
+      if (args.includes('headRefOid')) return live;
+      if (args.at(-1).includes('/comments?')) return comments;
+      if (args.at(-1).includes('/events?')) return events;
+      throw Error('unexpected fixture call');
+    });
+    const result = createPrSweepReader({ run, now: () => Date.parse(at), ps: () => '', readText: () => '',
+      settings: () => ({}), lapseContext: () => null })({ repo, stalledAfter: 45 });
+    return { result, run };
+  };
+  it.each([
+    ['io-head-malformed-json', { head: '{' }, 'head commit malformed-json'],
+    ['io-head-truncated-json', { head: '{"sha":"a' }, 'head commit malformed-json'],
+    ['io-head-empty', { head: '' }, 'head commit malformed-json: empty'],
+    ['io-head-sha-mismatch', { head: JSON.stringify({ sha: 'b'.repeat(40) }) }, 'head commit sha mismatch'],
+    ['io-head-date-number', { head: JSON.stringify({ sha, committer: { date: 1 } }) }, 'not text (number)'],
+    ['io-head-date-object', { head: JSON.stringify({ sha, committer: { date: {} } }) }, 'not text (object)'],
+    ['io-head-future', { head: JSON.stringify({ sha, committer: { date: '2026-11-02' } }) }, 'in the future'],
+    ['io-live-head-malformed', { live: '{' }, 'live head malformed-json'],
+    ['io-live-head-moved', { live: JSON.stringify({ headRefOid: 'b'.repeat(40) }) }, 'head moved during read'],
+    ['io-head-exec-throws-toString-42', { error: { toString() { throw 42; } } }, 'gh: <not text (object)>'],
+  ])('%s', (_name, opts, reason) => {
+    const { result } = read(opts); expect(result.prs).toHaveLength(1); expect(result.prs[0].headCommittedAt).toBeNull();
+    expect(result.unreadable).toEqual([expect.stringContaining(`${repo}#1: head commit date unreadable (`)]);
+    expect(result.unreadable[0]).toContain(reason);
+  });
+  it.each([
+    ['io-list-malformed', { list: '{' }], ['io-list-object', { list: '{}' }], ['io-list-string', { list: '"abc"' }],
+    ['io-list-null-entry', { list: '[null]' }], ['io-page-not-array', { comments: '[{}]' }],
+    ['io-page-null-comment', { comments: '[[null]]' }],
+    ['io-comment-missing-body', { comments: '[[{"user":{"login":"x"},"created_at":"2026-11-01"}]]' }],
+    ['io-comment-missing-author', { comments: '[[{"body":"x","created_at":"2026-11-01"}]]' }],
+    ['io-comment-missing-timestamp', { comments: '[[{"body":"x","user":null}]]' }],
+    ['io-malformed-label-event', { events: '[[{"event":"labeled","created_at":"2026-11-01"}]]' }],
+  ])('%s', (_name, opts) => { const { result } = read(opts); expect(result.unreadable.length).toBeGreaterThan(0); expect(result.prs).toEqual([]); });
+  it('io-valid-null-deleted-author and irrelevant/unlabeled event filtering', () => {
+    const { result } = read({ comments: '[[{"body":"x","user":null,"created_at":"2026-11-01"}]]',
+      events: '[[{"event":"closed","created_at":"2026-11-01"},{"event":"unlabeled","label":{"name":"x"},"created_at":"2026-11-01"}]]' });
+    expect(result.unreadable).toEqual([]); expect(result.prs[0].comments[0]).toMatchObject({ author: { login: '' }, user: null });
+    expect(result.prs[0].labelEvents).toEqual([]);
+  });
+});
 
 const snapshot = (root) => Object.fromEntries(readdirSync(root).sort().map((name) => {
   const path = join(root, name);
@@ -67,9 +117,10 @@ fs.readSync = (fd, buf, offset, length, position) => {
 };
 cp.execFileSync = (file, args) => {
   if (file === 'gh') {
+    if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({ sha: 'a'.repeat(40), committer: { date: '2026-10-21T00:00:00Z' } });
     if (args[0] === 'api') return '[[]]';
     if (args.includes('commits')) return '{"commits":[]}';
-    const pr = { number: 9, state: 'OPEN', title: 'fixture', labels: [], updatedAt: '2026-10-21T00:00:00Z' };
+    const pr = { number: 9, state: 'OPEN', title: 'fixture', headRefOid: 'a'.repeat(40), labels: [], updatedAt: '2026-10-21T00:00:00Z' };
     return JSON.stringify(args[1] === 'list' ? [pr] : pr);
   }
   if (file === 'ps') return '';
@@ -179,6 +230,8 @@ describe('stand-down lapse enrichment in the reader', async () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
   const gh = (thread) => (_b, args) => {
     if (args[1] === 'list') return JSON.stringify([{ number: 7, state: 'OPEN', headRefOid: head, updatedAt: '2026-10-21T10:00:00Z', labels: [{ name: 'review:changes' }] }]);
+    if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({ sha: head, committer: { date: '2026-10-21T12:00:00Z' } });
+    if (args.includes('headRefOid')) return JSON.stringify({ headRefOid: head });
     if (args.includes('commits')) return JSON.stringify({ commits: [{ oid: head, committedDate: '2026-10-21T12:00:00Z' }] });
     if (String(args.at(-1)).includes('/comments')) return JSON.stringify([thread]);
     return JSON.stringify([[]]);

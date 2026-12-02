@@ -187,7 +187,8 @@ export function planLabelInputRows({ repo, pr, items = [], liveLabels = [], self
         : !it.id && sameTime(e.at, it.createdAt) && JSON.stringify(e.clearanceBaseline) === JSON.stringify(clearanceBaseline)));
     if (dup) continue;
     rows.push(buildLedgerEvent({ type: EVENT_TYPES.LABEL_INPUT, repo, pr, at: it.createdAt, source: 'pr-label-mirror',
-      label: it.label, sender: foldSender(it.actor), change: it.change, clearanceBaseline, timelineId: it.id }));
+      label: it.label, sender: foldSender(it.actor), change: it.change, clearanceBaseline, timelineId: it.id,
+      ...(it.label === 'review:human' && it.change === 'added' ? { originReasonCodes: ['unknown-origin'] } : {}) }));
   }
   return rows;
 }
@@ -265,7 +266,9 @@ export async function runMirrorApply({
       try { res = await appendRow(row); } catch (e) { res = { ok: false, errors: [firstLine(e)] }; }
       if (!res?.ok) { fail(`append-refused: ${(res?.errors ?? []).join('; ') || 'unknown'}`); ok = false; break; }
       out.writes += 1;
-      out.rowsAppended.push({ pr: p.number, label: row.label, change: row.change, sender: row.sender, at: row.at });
+      out.rowsAppended.push({ pr: p.number, label: row.label, change: row.change, sender: row.sender, at: row.at,
+        ...(row.label === 'review:human' && row.change === 'added' ? { repo: row.repo, timelineEventId: row.timelineId ?? null,
+          ledgerEventId: ledgerEventId(row), originReasonCodes: row.originReasonCodes } : {}) });
     }
     if (!ok) continue;
     // The add was planned from the snapshot taken at the start of the pass: a `clear-human` that landed since must win.

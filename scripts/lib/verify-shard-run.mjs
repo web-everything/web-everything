@@ -98,7 +98,10 @@ export function executeShard({ command, args, env, cwd, timeoutMs, prefix, log, 
       if (settled) return;
       settled = true;
       const timedOut = result.timedOut || watchdog?.fired();
-      if (timedOut) await watchdog?.settled();
+      if (timedOut) {
+        await watchdog?.settled();
+        if (watchdog?.treeKillUnverified?.()) log(`${prefix}tree kill UNVERIFIED (pid ${child.pid}): the process list could not be read in full; descendants may still be running\n`);
+      }
       await watchdog?.stop();
       resolveResult({ ...(timedOut ? { exitCode: 124, timedOut: true } : result),
         ...(report ? { reportText: overflow ? null : streamedInventory(Buffer.concat(chunks).toString('utf8')) } : {}) });

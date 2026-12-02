@@ -2,7 +2,9 @@
 bornAs: xb90l5k
 kind: story
 size: 2
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-01"
 scope: ["we:.github/workflows/hetzner-jobs.yml"]
 dateOpened: "2026-11-02"
 tags: []
@@ -35,3 +37,5 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+Closed 2026-12-01: obsolete; the remote CI host it targets no longer exists (operator, 10:21 ET).

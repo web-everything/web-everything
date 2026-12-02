@@ -7,7 +7,8 @@
  * every run first retires registrations proved merged, in main, or superseded (prototype-retire.mjs).
  * Real deps bind only in defaultDeps.
  */
-import { readStore, storePath, withdrawnRevocations } from './ruled-weakened-store.mjs';
+import { loadRuledWeakened } from './ruled-weakened-reader.mjs';
+export { loadRuledWeakened } from './ruled-weakened-reader.mjs';
 import { requestForceAdopt } from '../lib/daemon-force-adopt.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -23,7 +24,7 @@ import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readOverlayState, cloneKey } from '../lib/daemon-overlays.mjs';
 import { clearPendingAdoption, recordPendingAdoption, OVERLAY_ADOPTION_MAX_PENDING, OVERLAY_ADOPTION_TTL_MS } from '../lib/overlay-adoption.mjs';
 import { isGraphSourceFile, isVitestTestFile } from '../lib/related-test-selection.mjs';
-import { safeRef, safeRegistrationRef, validSha, jsonLines, testCheckEvidence, testWorkflowBound, TEST_CHECK_APP_ID, readyEvidence, waiverForHead, readyRecordSpeaksFor, mergeRuledWeakened, canonicalAuditEvidence, changedPaths, comparePaths, nextMergeRef, refusal, resolveDaemonKey } from './prototype-load.mjs';
+import { safeRef, safeRegistrationRef, validSha, jsonLines, testCheckEvidence, testWorkflowBound, TEST_CHECK_APP_ID, readyEvidence, waiverForHead, readyRecordSpeaksFor, canonicalAuditEvidence, changedPaths, comparePaths, nextMergeRef, refusal, resolveDaemonKey } from './prototype-load.mjs';
 import { DISPATCH_PATH_DEFAULTS, matchDispatchPaths, runRealDispatchSmoke } from '../lib/daemon-load-overlay.mjs';
 import { netDiffFingerprint, carriesAcross } from '../lib/net-diff-fingerprint.mjs';
 import { mergeRefBase, planRetirements, planFetchFailed, resolveOriginRepository } from './prototype-retire.mjs';
@@ -221,20 +222,6 @@ export function defaultDeps() {
   return { exec: execFileSync, fs: nodeFs, now: () => Date.now(), sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
     env: { ...process.env, HOME: homedir() }, settings: undefined, cloneKey, combinedTest: defaultCombinedTest,
     retirePlanner: defaultRetirePlanner };
-}
-/** Preserve tool/platform precedence and matching; ops contributes only validated entries. */
-export function loadRuledWeakened({ platform, tool, fs, env, warn = console.warn }) {
-  const isRevoked = withdrawnRevocations({ fs, env, warn });
-  const merged = mergeRuledWeakened(platform, tool, warn).filter(e => !isRevoked(e));
-  const store = readStore({ path: storePath(env), fs, warn });
-  if (store.error) warn(`WARNING: ruled-weakened store unreadable: ${store.error}; no ops waivers loaded. Restore store readability and retry.`);
-  const key = e => JSON.stringify([e.ref, e.sha.toLowerCase(), e.ruling]);
-  const seen = new Set(merged.map(key));
-  for (const entry of store.entries) {
-    if (isRevoked(entry)) continue;
-    if (!seen.has(key(entry))) { seen.add(key(entry)); merged.push({ ...entry, layer: 'ops' }); }
-  }
-  return merged;
 }
 export function createPrototypeLoader({ exec, fs, now, sleep, env, settings, combinedTest, cloneKey: keyForClone = cloneKey,
   readState = readOverlayState,
@@ -938,7 +925,11 @@ export function createPrototypeLoader({ exec, fs, now, sleep, env, settings, com
       const state = cloneState();
       // The caller may wait for adoption only briefly: a subagent's Bash call is moved to the background after
       // about 180 s. By default return right after registration; the rebuild path emits overlay-adopted later.
-      const waitMs = Math.min(WAIT_ADOPTION_CAP_MS, Math.max(0, Number(input.waitAdoptionMs) || 0), config.adoption.timeoutMs);
+      const requestedMs = Math.max(0, Number(input.waitAdoptionMs) || 0);
+      const waitMs = Math.min(WAIT_ADOPTION_CAP_MS, requestedMs, config.adoption.timeoutMs);
+      out.wait = { requestedMs, appliedMs: waitMs,
+        cappedBy: waitMs === requestedMs ? 'none' : WAIT_ADOPTION_CAP_MS <= config.adoption.timeoutMs ? 'tool-cap' : 'settings-timeout',
+        usedBeforeWaitMs: Math.max(0, now() - registeredAt) };
       const deadline = registeredAt + waitMs;
       pendingAdoption = { ref: out.effectiveRef, sha: out.effectiveSha, at: new Date(registeredAt).toISOString(), loadedBy: env.USER || null, nonce: randomUUID() };
       out.adoptionEventTracked = recordPendingAdoption(out.clone, pendingAdoption, { env: childEnv, fs });
@@ -982,9 +973,11 @@ export function createPrototypeLoader({ exec, fs, now, sleep, env, settings, com
             }
           } catch { /* Unreadable evidence retains the timeout and every registration. */ }
           out.adoption.reason = reason;
+          const waitDetail = `Polled up to ${out.wait.appliedMs / 1000} s${out.wait.cappedBy === 'none' ? ''
+            : ` of the ${out.wait.requestedMs / 1000} s asked (${out.wait.cappedBy === 'tool-cap' ? 'tool cap' : 'settings timeout'})`}; registration used ${out.wait.usedBeforeWaitMs / 1000} s.`;
           // Registered and waiting for the next rebuild is not a failure: it succeeded, adoption is pending.
           Object.assign(out, { ok: true, result: 'registered-pending', adopted: false,
-            message: `Registered ${out.effectiveRef}@${out.effectiveSha.slice(0, 7)} on ${input.daemon}; not adopted yet. ${detail} The rebuild emits an overlay-adopted daemon event when it lands (overlay-adoption-overdue if it takes over 15 minutes). Event tracking lasts up to ${OVERLAY_ADOPTION_TTL_MS / 86400000} days and retains the newest ${OVERLAY_ADOPTION_MAX_PENDING} registrations per clone; if tracking expires or is displaced, check the daemon rebuild state. Do not wait or poll for it.${out.adoptionEventTracked ? '' : ' Warning: the pending-adoption record could not be written, so no overlay-adopted event will follow; check the daemon rebuild state instead.'}`,
+            message: `Registered ${out.effectiveRef}@${out.effectiveSha.slice(0, 7)} on ${input.daemon}; not adopted yet. ${waitDetail} ${detail} The rebuild emits an overlay-adopted daemon event when it lands (overlay-adoption-overdue if it takes over 15 minutes). Event tracking lasts up to ${OVERLAY_ADOPTION_TTL_MS / 86400000} days and retains the newest ${OVERLAY_ADOPTION_MAX_PENDING} registrations per clone; if tracking expires or is displaced, check the daemon rebuild state. Do not wait or poll for it.${out.adoptionEventTracked ? '' : ' Warning: the pending-adoption record could not be written, so no overlay-adopted event will follow; check the daemon rebuild state instead.'}`,
             fallback: `${detail}${keptNote()}` });
           return out;
         }

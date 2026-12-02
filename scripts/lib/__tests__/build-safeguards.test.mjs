@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBuildPolicy, renderBuildRequirements, appendBuildRequirements } from '../build-policy.mjs';
-import { runBuildSelfReview, selfReviewPrompt, renderSelfReviewNotes, reviewBuildDiff, boundedSelfReviewDiff, selfReviewDiffArgs } from '../build-self-review.mjs';
+import { runBuildSelfReview, selfReviewPrompt, renderSelfReviewNotes, reviewBuildDiff, boundedSelfReviewDiff, selfReviewDiffArgs, SELF_REVIEW_EFFORT } from '../build-self-review.mjs';
+import * as reviewCore from '../review-core.mjs';
 import { laneGitHardeningEnv } from '../lane-git-hardening.mjs';
 import { FENCED_DATA_RULE } from '../mandate-fence.mjs';
 import { buildCodexPrompt, buildCodexDirectTaskArgv, runCodexDirectExec, runGate, codexDirectTask, captureDiff, cliExitCode } from '../../codex-direct-task.mjs';
@@ -17,7 +18,44 @@ import { renderWorkerBrief } from '../../worker-brief.mjs';
 
 const resolve = options => resolveBuildPolicy({ env: {}, tool: {}, platform: {}, ...options });
 
+// A separate worker invocation supplies command evidence; builder fixtures keep their own streams.
+function preflightChild(argv) {
+  if (!argv[argv.indexOf('-o') + 1]?.includes('codex-sandbox-preflight-')) return null;
+  const roots = JSON.parse(argv.find(a => a.startsWith('sandbox_workspace_write.writable_roots=')).split('=').slice(1).join('='));
+  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  child.stdin = { on() {}, end() { queueMicrotask(() => {
+    const result = { version: 1, root: roots[1], success: true, operation: 'complete', code: null, cleanupErrors: [] };
+    const item = { id: 'probe-command', type: 'command_execution', command: 'node scripts/readiness/heavy-admission.mjs sandbox-preflight' };
+    const events = [{ type: 'thread.started', thread_id: 'probe-thread' }, { type: 'turn.started' },
+      { type: 'item.started', item: { ...item, status: 'in_progress' } },
+      { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0, aggregated_output: JSON.stringify(result) + '\n' } },
+      { type: 'turn.completed' }];
+    child.stderr.emit('data', Buffer.from('Reading prompt from stdin...\n'));
+    child.stdout.emit('data', Buffer.from(events.map(event => JSON.stringify(event)).join('\n') + '\n'));
+    child.emit('close', 0);
+  }); } }; child.kill = () => {};
+  return child;
+}
+
 describe('build safeguards policy and briefs', () => {
+  it.each([
+    [{}, 'warn', 'standard'],
+    [{ platform: { sandboxPreflight: 'enforce' } }, 'enforce', 'platform'],
+    [{ platform: { sandboxPreflight: 'enforce' }, tool: { sandboxPreflight: 'warn' } }, 'warn', 'tool'],
+    [{ tool: { sandboxPreflight: 'warn' }, env: { WE_BUILD_SANDBOX_PREFLIGHT: 'enforce' } }, 'enforce', 'env'],
+    [{ env: { WE_BUILD_SANDBOX_PREFLIGHT: 'invalid' } }, 'warn', 'standard'],
+    [{ env: { WE_BUILD_SANDBOX_PREFLIGHT: ' enforce ' } }, 'enforce', 'env'],
+    ...['', ' ', 'invalid'].flatMap(value => [
+      [{ platform: { sandboxPreflight: value } }, 'warn', 'standard'],
+      [{ platform: { sandboxPreflight: 'enforce' }, tool: { sandboxPreflight: value } }, 'enforce', 'platform'],
+      [{ tool: { sandboxPreflight: 'enforce' }, env: { WE_BUILD_SANDBOX_PREFLIGHT: value } }, 'enforce', 'tool'],
+    ]),
+  ])('sandbox preflight policy cascade and provenance: %j', (options, value, source) => {
+    const log = vi.fn(); const policy = resolve({ ...options, log });
+    expect(policy.sandboxPreflight).toBe(value);
+    expect(policy.sources.sandboxPreflight).toBe(source);
+    expect(log.mock.calls[0][0]).toContain(`sandboxPreflight="${value}" (${source})`);
+  });
   it('defaults ON with provenance and embeds the living checklist in both composers', () => {
     const log = vi.fn();
     const policy = resolve({ log });
@@ -138,6 +176,38 @@ describe('capped self-review', () => {
 });
 
 describe('production self-review adapter', () => {
+  it('self-review effort policy is literal medium', () => {
+    expect(SELF_REVIEW_EFFORT).toBe('medium');
+  });
+
+  it('self-review adapter requests policy effort and preserves reviewer options', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'self-review-effort-'));
+    const env = { SELF_REVIEW_FIXTURE: dir };
+    const diff = 'fixture net change';
+    const mandate = vi.spyOn(reviewCore, 'buildMandate').mockImplementation(({ mandate }) => `fixture ${mandate} mandate`);
+    const task = vi.spyOn(codexTasks, 'codexDirectTask').mockResolvedValue({
+      exitCode: 0, timedOut: false, lastMessage: '{"findings":[]}',
+    });
+    try {
+      await expect(reviewBuildDiff({ dir, diff, env })).resolves.toEqual([]);
+      expect(task).toHaveBeenCalledOnce();
+      expect(task).toHaveBeenCalledWith({
+        dir, task: expect.stringContaining(diff), review: true, gate: 'none',
+        taskKind: 'review', effort: SELF_REVIEW_EFFORT, ephemeral: true, stream: false, env,
+      });
+      const options = task.mock.calls[0][0];
+      expect(options.env).toBe(env);
+      expect(options.task).toContain('fixture correctness mandate');
+      expect(options.task).toContain('fixture security mandate');
+      expect(options).not.toHaveProperty('model');
+      expect(options).not.toHaveProperty('timeoutMs');
+    } finally {
+      task.mockRestore();
+      mandate.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['rejects nonzero reviewer exit with clear findings', { exitCode: 1, timedOut: false }],
     ['rejects timed-out reviewer with clear findings', { exitCode: 0, timedOut: true }],
@@ -373,6 +443,8 @@ describe('Codex completion wiring', () => {
     const dir = mkdtempSync(join(tmpdir(), 'build-self-review-'));
     mkdirSync(join(dir, 'scripts'));
     writeFileSync(join(dir, 'scripts', 'verify-lane.mjs'), '');
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     const spawns = [];
     const execFn = vi.fn((bin, args) => {
       if (args.includes('--absolute-git-dir')) return join(dir, '.git');
@@ -381,6 +453,7 @@ describe('Codex completion wiring', () => {
       return '';
     });
     const spawnFn = (cli, argv) => {
+      const probe = preflightChild(argv); if (probe) return probe;
       spawns.push(argv);
       const turn = spawns.length;
       const child = new EventEmitter();
@@ -417,13 +490,13 @@ describe('Codex completion wiring', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  // A failed repair turn or a red repair gate stops the Codex build; it never returns a report as if repaired.
+  // A failed repair turn throws; a red repair gate returns a failed report with its evidence intact.
   it.each([
     ['the builder emitted no thread id', { threadId: false }, 'self-review requires the original builder session'],
     ['the resumed turn exits non-zero', { repairCode: 1 }, 'self-review builder failed'],
     ['the resumed turn times out', { repairHangs: true }, 'self-review builder failed'],
     ['the repair gate is red', { repairGateRed: true }, 'self-review repair gate is red'],
-  ])('a real codexDirectTask rejects when %s', async (_name, { threadId = true, repairCode = 0, repairHangs = false, repairGateRed = false }, message) => {
+  ])('a real codexDirectTask fails when %s', async (_name, { threadId = true, repairCode = 0, repairHangs = false, repairGateRed = false }, message) => {
     const { EventEmitter } = await import('node:events');
     const { mkdtempSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
@@ -431,6 +504,8 @@ describe('Codex completion wiring', () => {
     const dir = mkdtempSync(join(tmpdir(), 'build-self-review-fail-'));
     mkdirSync(join(dir, 'scripts'));
     writeFileSync(join(dir, 'scripts', 'verify-lane.mjs'), '');
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     let gates = 0;
     const execFn = vi.fn((bin, args) => {
       if (args.includes('--absolute-git-dir')) return join(dir, '.git');
@@ -441,6 +516,7 @@ describe('Codex completion wiring', () => {
     });
     const spawns = [];
     const spawnFn = (cli, argv) => {
+      const probe = preflightChild(argv); if (probe) return probe;
       spawns.push(argv);
       const repair = spawns.length > 1;
       const child = new EventEmitter();
@@ -459,10 +535,16 @@ describe('Codex completion wiring', () => {
     };
     const review = vi.fn(async () => ['file:1 defect']);
     try {
-      await expect(codexDirectTask({ dir, task: 'change', timeoutMs: repairHangs ? 50 : 0,
+      const pending = codexDirectTask({ dir, task: 'change', timeoutMs: repairHangs ? 50 : 0,
         env: { ...process.env, WE_BUILD_SELF_REVIEW_ENABLED: 'true', WE_BUILD_FINAL_GATE: 'full' },
-        execFn, spawnFn, selfReviewFn: review, readQuotaFn: () => ({ quota: null, rolloutFile: null }), stream: false, log: () => {} }))
-        .rejects.toThrow(message);
+        execFn, spawnFn, selfReviewFn: review, readQuotaFn: () => ({ quota: null, rolloutFile: null }), stream: false, log: () => {} });
+      if (repairGateRed) {
+        const report = await pending;
+        expect(report.gate.pass).toBe(false);
+        expect(report.selfReview).toEqual({ rounds: 1, notes: [], repairGateRed: true });
+        expect(cliExitCode(report)).toBe(1);
+        expect(cliExitCode(report, { json: true })).toBe(1);
+      } else await expect(pending).rejects.toThrow(message);
       expect(review).toHaveBeenCalledTimes(1);
       expect(spawns).toHaveLength(threadId ? 2 : 1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -470,6 +552,7 @@ describe('Codex completion wiring', () => {
 
   // A fake `codex exec`: every turn writes its final message and one thread id, then exits 0.
   const fakeCodex = spawns => (cli, argv) => {
+    const probe = preflightChild(argv); if (probe) return probe;
     spawns.push(argv);
     const child = new EventEmitter();
     child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
@@ -497,6 +580,8 @@ describe('Codex completion wiring', () => {
     const dir = mkdtempSync(join(tmpdir(), 'build-gate-default-'));
     mkdirSync(join(dir, 'scripts'));
     writeFileSync(join(dir, 'scripts', 'verify-lane.mjs'), '');
+    mkdirSync(join(dir, 'scripts', 'readiness'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'readiness', 'heavy-admission.mjs'), '');
     const env = isolated(extra);
     for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
     const execFn = fakeGit(dir);
@@ -589,5 +674,13 @@ describe('Codex completion wiring', () => {
       expect(readFileSync(logFile, 'utf8')).toBe('{"original":true}\n{"repair":true}\n');
       expect(existsSync(output)).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+
+describe('repair gate exit contract', () => {
+  it.each([false, true])('repairGateRed remains nonzero in JSON=%s even if other fields are green', json => {
+    const report = { exitCode: 0, timedOut: false, gate: { pass: true }, selfReview: { repairGateRed: true } };
+    expect(cliExitCode(report, { json })).toBe(1);
   });
 });

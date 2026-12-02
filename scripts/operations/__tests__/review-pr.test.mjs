@@ -54,7 +54,9 @@ import {
   overridesJuror,
   reviewPrOperation as buildReviewPrOperation,
   shapeReadFinding,
+  buildCardOnlyJudgeRequest,
   buildCodexCorrectnessJudgeRequest,
+  seatSecurityForTouchSet,
   REVIEW_JUROR_TOOLS,
   JUDGE_STEPS,
   SECURITY_LENS,
@@ -117,6 +119,7 @@ import { buildJudgeArgv, deriveSessionId, sessionSeed } from '../../lib/judge-sp
 import { INDEPENDENCE, buildAuthorActorMarker, buildStampLostMarker } from '../../lib/review-independence.mjs';
 import { ADVISORY_LENSES, CITATION_SCOPES, MANDATORY_LENSES, VERDICTS, deriveVerdict } from '../../lib/jury-core.mjs';
 import { ADVISORY_LABELS, parseAdvisories } from '../../lib/advisory-labels.mjs';
+import * as escalationPolicy from '../../lib/review-escalation.mjs';
 
 /** The NET file list, and a DIFFERENT `gh` file list, so "which one reached the juror" is decidable. */
 const NET_PATHS = ['scripts/operations/review-pr.mjs', 'skills-src/review/SKILL.md'];
@@ -1831,15 +1834,20 @@ describe('#3319 the security lens runs on every PR', () => {
     expect(ledger.payload.reason).toContain(`${SECURITY_LENS}=accept`);
   });
 
-  it('ONE request recipe, two lenses — the seats differ in their lens and in nothing else', () => {
-    // A second literal is how the seats drift into different jurors. Built directly, off the same read.
+  it('buildReviewJudgeRequest sets probePr and probeRepo from read', () => {
+    const read = { pr: 7702, repo: 'web-everything/web-everything', title: 'fixture', body: '', netChangedFiles: ['fixture.mjs'], diffText: 'fixture diff' };
+    expect(buildReviewJudgeRequest({ read, lens: DEFAULT_LENS })).toMatchObject({ probePr: read.pr, probeRepo: read.repo });
+  });
+
+  it('ONE request recipe, two lenses — only lens, mandate and model differ', () => {
+    // Both seats use the same material and effort; security selects its own literal model.
     const { registry } = registryFor({});
     const { run } = atConfirm({ registry, input: BASE_INPUT, id: 'run-sec-recipe' });
     const read = run.findings.read;
     const a = buildReviewJudgeRequest({ read, lens: DEFAULT_LENS });
     const b = buildReviewJudgeRequest({ read, lens: SECURITY_LENS });
     const differing = Object.keys(a).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
-    expect(differing.sort()).toEqual(['lens', 'mandate']);
+    expect(differing.sort()).toEqual(['lens', 'mandate', 'model']);
   });
 
   it('REFUSES AT REGISTRATION if the ratified pair stops seating a second lens (#3314)', () => {
@@ -4896,6 +4904,58 @@ describe('#4815 the confirmation turn on a tool-less seat\'s CONFIRMED claim', (
 
 // Historical fixtures pin their optional-seat roster; default diversity has dedicated regression coverage.
 function reviewPrOperation(options) { return buildReviewPrOperation({ minNonClaudeSeats: 0, ...options }); }
+
+describe('HELPER-EFFORT-PER-ROUTE — security model by lens', () => {
+  const read = () => ({ repo: 'o/n', pr: 7, title: 'fixture', body: '', netChangedFiles: ['scripts/a.mjs'], diffText: 'diff' });
+
+  it('pins literal Opus for security, Sonnet for correctness, and high effort', async () => {
+    const { SECURITY_JUDGE_MODEL, JUDGE_MODEL, JUDGE_EFFORT } = await import('../review-pr.mjs');
+    expect(SECURITY_JUDGE_MODEL).toBe('opus');
+    expect(JUDGE_MODEL).toBe('sonnet');
+    expect(JUDGE_EFFORT).toBe('high');
+  });
+
+  it.each([[SECURITY_LENS, 'opus'], [DEFAULT_LENS, 'sonnet']])('%s requests %s at high effort', (lens, model) => {
+    expect(buildReviewJudgeRequest({ read: read(), lens })).toMatchObject({ model, effort: 'high' });
+  });
+
+  it('omits the Claude model key from card-only and Codex correctness requests', () => {
+    expect(buildCardOnlyJudgeRequest(read())).not.toHaveProperty('model');
+    expect(buildCodexCorrectnessJudgeRequest(read())).not.toHaveProperty('model');
+  });
+
+  it('omits the security step for a prose touch-set and keeps it for code', () => {
+    // Keep the real scorer and subject classifier; inject policy inputs instead of reading host settings.
+    const scoreEscalation = escalationPolicy.scoreEscalation;
+    const scorer = vi.spyOn(escalationPolicy, 'scoreEscalation').mockImplementation(options => scoreEscalation({
+      ...options, humanSurfaces: 'narrow', careExemptPaths: [],
+    }));
+    try {
+      expect(seatSecurityForTouchSet({ changedFiles: ['backlog/x-a-card.md'] }).securitySeat).toBe(false);
+      expect(seatSecurityForTouchSet({ changedFiles: ['scripts/a.mjs'] }).securitySeat).toBe(true);
+      const declaration = buildReviewPrOperation({ readPr: stubReader(), securitySeat: false });
+      expect(declaration.steps.map(s => s.name)).not.toContain('judgeSecurity');
+    } finally {
+      scorer.mockRestore();
+    }
+  });
+
+  it.each([false, true])('seated security stays Opus/high with cardOnlyLight=%s', cardOnlyLight => {
+    const declaration = buildReviewPrOperation({ readPr: stubReader(), securitySeat: true, cardOnlyLight });
+    const view = { input: { lens: DEFAULT_LENS }, findings: { read: read() } };
+    const request = name => declaration.steps.find(s => s.name === name).step.request(view);
+    expect(request('judgeSecurity')).toMatchObject({ model: 'opus', effort: 'high' });
+    if (!cardOnlyLight) expect(request('judge')).toMatchObject({ model: 'sonnet', effort: 'high' });
+  });
+
+  it('also selects Opus when the manual first seat uses the security lens', () => {
+    const declaration = buildReviewPrOperation({ readPr: stubReader(), securitySeat: true });
+    const request = declaration.steps.find(s => s.name === 'judge').step.request({
+      input: { lens: SECURITY_LENS }, findings: { read: read() },
+    });
+    expect(request).toMatchObject({ model: 'opus', effort: 'high' });
+  });
+});
 
 describe('operator review diversity minimum', () => {
   it('seats a Codex advisory session by default, including prose-only reviews', () => {

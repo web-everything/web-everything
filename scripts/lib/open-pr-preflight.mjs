@@ -3,6 +3,8 @@ const verify = 'run verify-lane';
 const audit = 'run node scripts/operations/run.mjs codex-audit --base=origin/main --head=<fullsha>; if WEAKENED needs a waiver request for sha X';
 export const HINTS = Object.freeze({
   'canonical-audit-missing': audit, 'canonical-audit-weakened': audit,
+  'empty-net-diff': 'the branch has no change against main (for example, a fix pass reverted the whole change); re-prep or rebuild, do not re-audit',
+  'ambiguous-merge-base': 'the branch has several merge bases with main; rebase or rebuild it on origin/main, do not re-audit',
   unverified: verify, untracked: verify, 'verify-unfinished': verify,
   'verify-red': verify, 'verify-corrupt': verify, 'red-ci-gated': verify,
   'soak-declaration': 'needs a soak break under scripts/conveyor/soak/breaks/ (module + .soak.test.mjs) or a body waiver',

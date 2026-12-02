@@ -16,6 +16,8 @@ const localJobName = name => clean(name).split(' / ').at(-1).trim().replace(/\s+
 const upstreamFailureOutcomes = new Set(['Some required jobs were not successful.', 'failure: upstream shard failed',
   // Real gate wording from the CI aggregate jobs (coverage-merge, test) when a unit shard failed.
   '##[error]Unit shards did not succeed; refusing incomplete coverage.', '##[error]Unit shards did not succeed.',
+  '##[error]Unit shards did not succeed; refusing incomplete coverage. See the shard annotations for diagnostics.',
+  '##[error]Unit shards did not succeed. See the shard annotations for diagnostics.',
   '##[error]Coverage merge did not succeed.',
   // The required `test` job also gates on the integration, standards and host-paths jobs (ci.yml "Gate on shard
   // results"). Each of those has its own failed job and log, so the sibling's assertions still have to carry the proof.
@@ -25,6 +27,8 @@ const upstreamGateTranscript = new Set([
   'if [ "failure" != "success" ]; then',
   'echo "Some required jobs were not successful."',
   'echo "::error::Unit shards did not succeed; refusing incomplete coverage."', 'echo "::error::Unit shards did not succeed."',
+  'echo "::error::Unit shards did not succeed; refusing incomplete coverage. See the shard annotations for diagnostics."',
+  'echo "::error::Unit shards did not succeed. See the shard annotations for diagnostics."',
   'echo "::error::Integration did not succeed."', 'echo "::error::Standards did not succeed."', 'echo "::error::Host paths did not succeed."',
   'echo "::error::Coverage merge did not succeed."', 'shell: /usr/bin/bash -e {0}', 'exit 0',
   'exit 1', 'fi', '##[endgroup]', '##[error]Process completed with exit code 1.',

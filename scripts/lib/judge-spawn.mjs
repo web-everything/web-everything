@@ -79,8 +79,8 @@ import { CLAUDE_HELPER_MODEL_DEFAULT, resolveClaudeHelperRoute } from './claude-
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { resolve as resolvePath, dirname, join } from 'node:path';
-import { realpathSync, statSync, existsSync, readFileSync } from 'node:fs';
+import { resolve as resolvePath, dirname, join, basename } from 'node:path';
+import { realpathSync, statSync, existsSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { markWorkerEnv } from '../operations/session-role.mjs';
 // #landing-freeze-2779 — a juror's spawn (below) built its env straight off the caller's `env` (default
 // `process.env`) with no sanitize step, the same gap named in full in
@@ -89,6 +89,46 @@ import { markWorkerEnv } from '../operations/session-role.mjs';
 // like any other worker, so it gets the same treatment as every other spawn site.
 import { sanitizeSpawnEnv } from './gh-app-shim.mjs';
 import { quotaHoldRow } from './provider-quota-hold.mjs';
+import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
+
+/** Probe copies are retained for the tmp-hygiene sweeper; the juror owns no deletion lifecycle. */
+export const PROBE_DIR_RULE = "Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.";
+
+/** Allocate once, after validation. Failure leaves today's spawn behavior intact and names the reason. */
+function allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, lens, sessionId, log }) {
+  if (!allowedTools?.includes('Bash')) {
+    log('judge-spawn: probe-dir none (tool-free)');
+    return null;
+  }
+  if (probeRepo !== CONSTELLATION_REPOS.we.slug) {
+    log('judge-spawn: probe-dir none (not-we-repo)');
+    return null;
+  }
+  if (!Number.isInteger(probePr) || probePr < 100 || probePr > 999999) {
+    log('judge-spawn: probe-dir none (pr-out-of-range)');
+    return null;
+  }
+  let dir;
+  try {
+    dir = mkdtempSync(join(probeRoot, `rev${probePr}.`));
+  } catch (error) {
+    log(`judge-spawn: probe-dir unavailable (${error.code ?? 'UNKNOWN'})`);
+    return null;
+  }
+  const name = basename(dir);
+  try {
+    writeFileSync(join(dir, '.we-probe.json'), JSON.stringify({
+      runId: runId ?? null, lens: lens ?? null, pr: probePr, repo: probeRepo,
+      sessionId, createdAt: new Date().toISOString(),
+    }) + '\n', { flag: 'wx' });
+  } catch (error) {
+    const identity = value => String(value ?? '-').replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+    log(`judge-spawn: probe-dir ${name} created; attribution unwritten (${error.code ?? 'UNKNOWN'}) run=${identity(runId)} lens=${identity(lens)} session=${sessionId}`);
+    return dir;
+  }
+  log(`judge-spawn: probe-dir ${name} created`);
+  return dir;
+}
 
 /**
  * Are these two paths the SAME DIRECTORY? By inode + device, never by comparing the strings.
@@ -96,7 +136,7 @@ import { quotaHoldRow } from './provider-quota-hold.mjs';
  * Every previous version of the driver's-lane check compared spellings, and a reviewer found another spelling
  * each time: `..` walked through a substring test, a symlink walked through `resolve`, a case-variant walked
  * through the JS `realpathSync`, and a macOS FIRMLINK walks through `realpathSync.native` — since 10.15,
- * `/Users/x` and `/System/Volumes/Data/Users/x` are one directory with two on-disk names, and `.native`
+ * `/Users/user` and `/System/Volumes/Data/Users/user` are one directory with two on-disk names, and `.native`
  * faithfully returns whichever you asked for. Four axes, four rounds, one root cause: a path is a NAME, and
  * the question is about IDENTITY.
  *
@@ -370,7 +410,7 @@ export function assertNoForbiddenArgv(argv = []) {
  *
  * `realpathSync.NATIVE`, not `realpathSync`, and that distinction is the whole of the last bullet: the JS
  * implementation resolves symlinks but echoes back the caller's SPELLING, so `/users/…/lane-13` and
- * `/Users/…/lane-13` compare unequal while naming one directory. The native one returns the on-disk name.
+ * `/Users/user/lane-13` compare unequal while naming one directory. The native one returns the on-disk name.
  *
  * @param {string|null} cwd - the lane handed to the juror.
  * @param {string[]|null} allowedTools - null/undefined means a tool-free juror, which is unaffected.
@@ -845,6 +885,9 @@ export function loadedContextTokens(usage = {}) {
  * @param {string} [opts.runId] - run identity the session id derives from.
  * @param {string} [opts.lens] - lens name, mixed into the session id so a panel's jurors differ.
  * @param {string} [opts.sessionId] - an explicit session id, overriding the derivation.
+ * @param {number} [opts.probePr] - PR identity for an eligible Bash juror's retained probe directory.
+ * @param {string} [opts.probeRepo] - exact repository identity, compared with the registry.
+ * @param {string} [opts.probeRoot] - parent directory for probe allocation; injectable for fixtures.
  * @param {string|null} [opts.cwd] - the juror's lane. REQUIRED when `allowedTools` is set, and deliberately
  *   defaulted to `null` rather than `process.cwd()` — see {@link assertLaneCwd}.
  * @param {object} [opts.env] - environment for the spawn; defaults to the caller's.
@@ -867,6 +910,9 @@ export async function judgeSpawn({
   runId,
   lens,
   sessionId,
+  probePr,
+  probeRepo,
+  probeRoot = '/private/tmp',
   // NO DEFAULT. A tool-bearing juror that inherits its driver's directory is PR #1178's blocking defect;
   // `assertLaneCwd` refuses a null cwd outright. A tool-free juror ignores this entirely, so `process.cwd()`
   // is substituted below only once tools are known to be absent.
@@ -904,6 +950,11 @@ export async function judgeSpawn({
   if (retries !== undefined && !isValidRetryCount(retries)) {
     throw new RangeError(`judge-spawn: \`retries\` must be an integer from 0 to ${UNPARSEABLE_RETRY_SETTING.max}, got ${typeof retries === 'number' ? retries : typeof retries}`);
   }
+  // Validate attempt 1 before any probe allocation or diagnostics. Keep the per-attempt guard too.
+  const firstArgv = buildJudgeArgv({ mandate, shape, model, effort, budget, sessionId: sid, allowedTools });
+  assertNoForbiddenArgv(firstArgv);
+  const probeDir = allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, lens, sessionId: sid, log });
+  const spawnMandate = probeDir ? mandate + '\n\n' + PROBE_DIR_RULE : mandate;
   const setting = retries === undefined ? resolveUnparseableRetries({ env }) : { value: retries, source: 'caller' };
   retries = setting.value;
   const total = 1 + retries;
@@ -911,7 +962,7 @@ export async function judgeSpawn({
   let wallMs = 0;
   for (let attempt = 1; attempt <= total; attempt += 1) {
     const thisSid = attempt === 1 ? sid : retrySessionId(sid, attempt);
-    const argv = buildJudgeArgv({ mandate, shape, model, effort, budget, sessionId: thisSid, allowedTools });
+    const argv = buildJudgeArgv({ mandate: spawnMandate, shape, model, effort, budget, sessionId: thisSid, allowedTools });
 
     // Belt-and-braces: the trap can never reach a real process, even if `buildJudgeArgv` is later edited.
     assertNoForbiddenArgv(argv);
@@ -924,7 +975,9 @@ export async function judgeSpawn({
     const { stdout, stderr, code, signal, timedOut } = await new Promise((resolve, reject) => {
       let child;
       try {
-        child = spawnFn(cli, argv, { cwd: spawnCwd, env: markWorkerEnv(sanitizeSpawnEnv(env)), stdio: ['pipe', 'pipe', 'pipe'] });
+        const childEnv = markWorkerEnv(sanitizeSpawnEnv(env));
+        if (probeDir) Object.assign(childEnv, { TMPDIR: probeDir, TMP: probeDir, TEMP: probeDir });
+        child = spawnFn(cli, argv, { cwd: spawnCwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
       } catch (e) {
         reject(new Error(`judge-spawn: could not start \`${cli}\`: ${e.message}`));
         return;

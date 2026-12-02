@@ -11,7 +11,7 @@ tags: []
 
 # Detect and recover a LIVE dispatched review/build session idle at prompt with an empty/template-confused transcript
 
-Live incident 2026-09-08 in checkout /Users/nicolasgilbert/workspace/wev-scratch-dispatcher-4 (runner pid
+Live incident 2026-09-08 in checkout ~/workspace/wev-scratch-dispatcher-4 (runner pid
 42128, branch lane/mechanical-dispatcher): 11 `review-*` dispatched sessions sat in `claude agents --json
 --all` state `blocked` for 3300-17500+ seconds, each idle at a top-level prompt ("I'm ready. What would you
 like me to do?" / explicit "the brief above is a template with unfilled placeholders" complaints), never

@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import { admissionLockRoot, appendVerifyRemoteReport, heartbeatOwnedSlot } from '../readiness/heavy-admission.mjs';
+import { DEFAULT_REMOTE_HOSTS } from '../readiness/remote-target.mjs';
+import { checkRemoteHealth, remoteHealthFile } from '../readiness/forge-remote-health.mjs';
+import { easternTimestamp } from '../readiness/forge-exec-run.mjs';
 import { keepAliveScript } from '../lib/test-keepalive.mjs';
 import { localPhaseReason, phaseAdmissionPlan, shouldConfirmRemoteRed, readRemoteReport, remoteInfrastructureFailure, phaseRunLocation, overallRunLocation, decidePhaseRemote } from '../lib/verify-remote-routing.mjs';
 import { runInNewContext } from 'node:vm';
@@ -560,6 +563,145 @@ describe('verify remote routing', () => {
     const checkHealth = vi.fn(async () => ({ ok: true }));
     expect((await decidePhaseRemote({ policy, cwd: '.', env, checkHealth })).remote).toBe(true);
   });
+
+  describe('preflight remote hosts', () => {
+    const decision = { remote: true, reason: 'remote.enabled=true (standard); mode=always' };
+    const hosts = ['a', 'b'].map(alias => ({ alias, root: '/srv/forge-exec' }));
+    const now = Date.parse('2026-11-29T17:00:00-05:00');
+    async function fixture(run, { remote = {}, env: extraEnv = {} } = {}) {
+      const root = mkdtempSync(join(tmpdir(), 'verify-preflight-'));
+      const cwd = join(root, 'checkout'), pool = join(root, 'pool'), home = join(root, 'home');
+      for (const path of [cwd, pool, home]) mkdirSync(path);
+      // decideRemote's git-needs classifier defaults its cwd independently of the preflight.
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+      const clockSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const policy = { settings: { remote: { enabled: true, mode: 'always', clientPath: null, ...remote } }, sources: {} };
+      const env = { LANE_POOL_ROOT: pool, HOME: home, ...extraEnv };
+      try { await run({ cwd, env, policy, root: join(pool, '.admission', 'remote'), loadPerCore: () => 10 }); }
+      finally {
+        clockSpy.mockRestore();
+        cwdSpy.mockRestore();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+    const calledHosts = checkHealth => checkHealth.mock.calls.map(([args]) => args.host);
+
+    it('preflight health keys the resolved default host, never the retired forge alias', async () => {
+      await fixture(async args => {
+        const checkHealth = vi.fn(async () => ({ ok: true }));
+        expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual(decision);
+        expect(checkHealth.mock.calls).toEqual([[{
+          root: args.root, settings: args.policy.settings.remote, host: DEFAULT_REMOTE_HOSTS[0].alias,
+        }]]);
+        expect(calledHosts(checkHealth)).not.toContain(undefined);
+        expect(calledHosts(checkHealth)).not.toContain('forge');
+      });
+    });
+
+    it('preflight health keys the resolved default host, never the retired forge alias (real health state)', async () => {
+      await fixture(async args => {
+        const readTelemetry = vi.fn(async () => ({ sampledAtET: easternTimestamp(now), cores: 8,
+          loadPerCore: 0.12, memFreePct: 96, activeRuns: 0, recent: [] }));
+        const ping = vi.fn(async () => true), clock = () => now;
+        const checkHealth = vi.fn(args => checkRemoteHealth({ ...args, readTelemetry, ping, clock }));
+        expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual(decision);
+        expect(calledHosts(checkHealth)).toEqual([DEFAULT_REMOTE_HOSTS[0].alias]);
+        expect(existsSync(remoteHealthFile(args.root, 'mesa-01'))).toBe(true);
+        expect(existsSync(join(args.root, 'health-g2.json'))).toBe(false);
+        expect(readTelemetry.mock.calls).toEqual([[{ host: 'mesa-01' }]]);
+        expect(ping).not.toHaveBeenCalled();
+      }, { remote: { backoffMs: 120000, maxLoadPerCore: 0.8, minFreeRamPct: 15 } });
+    });
+
+    it.each([false, true])('configured remote.hosts are checked in list order; the first healthy one wins (first healthy=%s)', async firstHealthy => {
+      await fixture(async args => {
+        const checkHealth = vi.fn(async ({ host }) => host === 'a' && !firstHealthy
+          ? { ok: false, reason: 'backoff-x' } : { ok: true });
+        expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual(decision);
+        expect(calledHosts(checkHealth)).toEqual(firstHealthy ? ['a'] : ['a', 'b']);
+      }, { remote: { hosts } });
+    });
+
+    it.each([
+      ['empty', []], ['invalid alias', [{ alias: 'bad host', root: '/srv/forge-exec' }]],
+      ['invalid root', [{ alias: 'mesa-01', root: '/tmp' }]], ['non-array', 'mesa-01'],
+      ['oversized', Array.from({ length: 33 }, (_, i) => ({ alias: `host-${i}`, root: '/srv/forge-exec' }))],
+    ])('an invalid remote.hosts stays local with zero health reads: %s', async (_name, hosts) => {
+      await fixture(async args => {
+        const checkHealth = vi.fn(async () => ({ ok: true }));
+        expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual({ remote: false, reason: 'invalid-remote-hosts' });
+        expect(checkHealth).not.toHaveBeenCalled();
+      }, { remote: { hosts } });
+    });
+
+    it.each([['absent', {}], ['undefined', { hosts: undefined }], ['null', { hosts: null }]])(
+      'an absent or null remote.hosts uses the standard default: %s', async (_name, remote) => {
+        await fixture(async args => {
+          const checkHealth = vi.fn(async () => ({ ok: true }));
+          expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual(decision);
+          expect(calledHosts(checkHealth)).toEqual(['mesa-01']);
+        }, { remote });
+      });
+
+    it.each([
+      ['throw', () => { throw Error('unreadable'); }, 'remote-health-unreadable'],
+      ['null', () => null, 'remote-health-unreadable'],
+      ['undefined', () => undefined, 'remote-health-unreadable'],
+      ['no reason', () => ({ ok: false }), 'remote-health-unreadable'],
+      ['non-boolean ok', () => ({ ok: 'yes' }), 'remote-health-unreadable'],
+      ['false', () => false, 'remote-health-unreadable'],
+      ['string', () => 'ok', 'remote-health-unreadable'],
+      ['number', () => 1, 'remote-health-unreadable'],
+      ['empty reason', () => ({ ok: false, reason: '' }), 'remote-health-unreadable'],
+      ['non-string reason', () => ({ ok: false, reason: 42 }), 'remote-health-unreadable'],
+      ['named refusal', () => ({ ok: false, reason: 'backoff-x' }), 'backoff-x'],
+    ])("a refusal on every host stays local with the first host's reason: %s", async (name, first, reason) => {
+      await fixture(async args => {
+        const checkHealth = vi.fn(async ({ host }) => {
+          if (host === 'a') return first();
+          if (name === 'non-boolean ok') throw Error('unreadable second host');
+          return { ok: false, reason: 'backoff-y' };
+        });
+        expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual({ remote: false, reason });
+        expect(calledHosts(checkHealth)).toEqual(['a', 'b']);
+      }, { remote: { hosts } });
+    });
+
+    it.each([['throw', () => { throw Error('unreadable'); }], ['null', () => null]])(
+      'a throwing or null first host does not stop the loop: %s', async (_name, first) => {
+        await fixture(async args => {
+          const checkHealth = vi.fn(async ({ host }) => host === 'a' ? first() : { ok: true });
+          expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual(decision);
+          expect(calledHosts(checkHealth)).toEqual(['a', 'b']);
+        }, { remote: { hosts } });
+      });
+
+    it('a local routing decision makes zero health reads', async () => {
+      await fixture(async args => {
+        const checkHealth = vi.fn(async () => ({ ok: true }));
+        expect(await decidePhaseRemote({ ...args, loadPerCore: () => 0, checkHealth })).toEqual({
+          remote: false, reason: 'remote.enabled=true (standard); loadPerCore=0 <= 0.6',
+        });
+        expect(checkHealth).not.toHaveBeenCalled();
+      }, { remote: { mode: 'above-threshold', loadPerCoreThreshold: 0.6, hosts: [] } });
+    });
+
+    it('admission bypass makes zero health reads', async () => {
+      await fixture(async args => {
+        const checkHealth = vi.fn(async () => ({ ok: true }));
+        expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual({ remote: false, reason: 'admission-bypass' });
+        expect(checkHealth).not.toHaveBeenCalled();
+      }, { env: { CI: '1' }, remote: { hosts: [] } });
+    });
+
+    it.each([['valid', hosts], ['invalid', []]])('an unusable remote client makes zero health reads (%s hosts)', async (_name, hosts) => {
+      await fixture(async args => {
+        const checkHealth = vi.fn(async () => ({ ok: true }));
+        expect(await decidePhaseRemote({ ...args, checkHealth })).toEqual({ remote: false, reason: 'remote-client-unusable' });
+        expect(checkHealth).not.toHaveBeenCalled();
+      }, { remote: { clientPath: 'relative/remote-exec.mjs', hosts } });
+    });
+  });
 });
 
 // Native child-process fixture: only admission IO and the nested npm wrapper are faked.
@@ -724,7 +866,8 @@ process.exit(again?0:1);`);
           WE_VERIFY_RUN_ALL_PHASES: '1', WE_FORGE_GATE_DISPATCH: '1',
           ...(watchdogKill ? { WE_VERIFY_PHASE_TIMEOUT_MS: '2000' } : {}), ROUTING_LOCAL_BEHAVIOR: localBehavior,
           ROUTING_PHASES: laterPhases ? '1' : '0',
-          ...(laterPhases ? { WE_VERIFY_PHASE_ADMISSION: phaseAdmission ? '1' : '0', WE_VERIFY_ALWAYS_RUN_TESTS: '' } : {}),
+          // phasePlan above supplies the complete fixture plan without named guards.
+          ...(laterPhases ? { WE_VERIFY_PHASE_ADMISSION: phaseAdmission ? '1' : '0' } : {}),
           WE_BUILD_FINAL_GATE: 'related', WE_BUILD_FINAL_GATE_STANDARDS: 'selected', WE_VERIFY_SLOT_HEARTBEAT_MS: '1000' },
       });
       expect(result.error, result.stderr).toBeUndefined();

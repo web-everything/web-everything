@@ -58,7 +58,7 @@ import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
  */
 import { enrichPrsWithStandingRulingGrants } from './standing-ruling-io.mjs';
 import { enrichPrsWithOwedMainRule, resolveRefreshSettings } from '../lib/renamed-pr-refresh.mjs';
-import { excusePrMergeGateHolds, readMergeGateVerdict as defaultReadMergeGateVerdict } from '../lib/merge-gate-hold-class.mjs';
+import { excusePrMergeGateHolds, annotateMergeGateAdmission as defaultAnnotateMergeGateAdmission, readMergeGateVerdict as defaultReadMergeGateVerdict } from '../lib/merge-gate-hold-class.mjs';
 import { readSharedFreeze } from '../lib/red-main-freeze-shared.mjs';
 import { readMainRedPriority } from '../lib/main-red-priority.mjs'; // card xu1nixv
 import { fetchPrCommits } from '../lib/pr-limit.mjs';
@@ -83,9 +83,11 @@ import { repoKeyForSlug, CONSTELLATION_REPOS } from '../lib/constellation-repos.
 import { getRequiredStatusChecks, withoutImpliedRequiredChecks } from '../lib/required-status-checks.mjs';
 import { execFileSync } from 'node:child_process';
 import { resolve, join, dirname } from 'node:path';
-import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
+import { execFileSyncThrottled, withGhObservation } from '../lib/gh-throttle.mjs';
+import { traceFromEnv } from '../lib/rebuild-smoke-trace.mjs';
 import { codeqlFailureEvidence } from '../lib/codeql-gate.mjs';
 import { makeFixEvidenceReader, checkFixFacts } from '../lib/fix-facts.mjs';
+import { ciJobLogApiArgs } from '../lib/gh-ci-log.mjs';
 import { readSharedOpenPrs, sampleContextDeclared } from '../lib/pr-snapshot.mjs';
 import { prSnapshotEnabled, prSnapshotDir } from '../lib/pr-snapshot-store.mjs';
 import { listOpenPrsPagedHydrated, resolvePrListPaging, assertInventoryComplete, parseListOutput, resolveCheckAppsByCommit } from '../lib/pr-list-paged.mjs';
@@ -302,7 +304,7 @@ import { classifyPr as classifyPrLifecycle } from './pr-watch.mjs';
 // straight off each row (`pr.isDraft`) to gate review dispatch off drafts and to plan the `promote-draft`
 // effect once a draft's required checks are green. Costs nothing extra beyond this one query, same as `files`
 // above.
-export const PR_LIST_JSON_FIELDS = 'number,title,headRefName,headRefOid,baseRefName,labels,statusCheckRollup,mergeStateStatus,comments,body,files,isDraft,createdAt';
+export const PR_LIST_JSON_FIELDS = 'number,title,headRefName,headRefOid,baseRefName,baseRefOid,labels,statusCheckRollup,mergeStateStatus,comments,body,files,isDraft,createdAt';
 
 /** How many open PRs one pass reads. The board's own `OPEN_LIMIT` is 30; a reconciler that silently stopped at
  *  the default page would leave the overflow unowned, which is this item's defect wearing a smaller hat. */
@@ -315,7 +317,7 @@ export function enrichPrsWithReviewEvidence(prs, { repo, readCommits = fetchPrCo
     const labels = pr.labels.map(l => typeof l === 'string' ? l : l?.name);
     if (!labels.includes('review:human') && labels.some(label => label?.startsWith('review:'))) return pr;
     return { ...pr, state: pr.state ?? 'OPEN',
-      commits: readCommits(repo, pr.number, { headRefName: pr.headRefName, headRefOid: pr.headRefOid, baseRefName: pr.baseRefName }) };
+      commits: readCommits(repo, pr.number, { headRefName: pr.headRefName, headRefOid: pr.headRefOid, baseRefName: pr.baseRefName, baseRefOid: pr.baseRefOid }) };
   });
 }
 
@@ -1769,6 +1771,7 @@ export function runReconcilePass({
   readOnly = false,
   readPrs = defaultReadPrs, readAgents = defaultReadAgents, enrich = enrichAgents,
   excuseMergeGateHolds = excusePrMergeGateHolds, readMergeGateVerdict = defaultReadMergeGateVerdict,
+  annotateMergeGateAdmission = defaultAnnotateMergeGateAdmission,
   readFreeze = readSharedFreeze, mergeGateSetting,
   enrichMainRed = enrichPrsWithMainRedFacts, enrichAlreadyLanded = enrichPrsWithAlreadyLandedFacts,
   // #4265 — the stacked-base conflict-fix cap's own `currentSha` (see {@link enrichPrsWithBaseRefFacts}'s own
@@ -1834,14 +1837,19 @@ export function runReconcilePass({
   // Card xu1nixv — the published red-main priority (injectable; a test passes its own record or `() => null`).
   readPriority = () => readMainRedPriority({ now, env }),
   // One line per planner step (name, repo, ms, startedAt): tells which sub-read dominates a slow plan. Never fails a step.
-  stepNow = Date.now, stepLog = (line) => console.error(line),
+  stepNow = Date.now, stepLog = (line) => console.error(line), trace = traceFromEnv(env),
 } = {}) {
   const repoKey = repo == null ? 'we' : repoKeyForSlug(repo);
   if (repoKey === null) throw new Error(`reconcile-pass: --repo ${repo} is not a constellation repo`);
   const step = (name, fn) => {
     const startedAt = stepNow();
+    let token;
+    try { token = trace?.startStep(name); } catch { /* Diagnostic only. */ }
     // Preserve the original failure output for the smoke classifier when a read throws.
-    const result = fn();
+    let result;
+    try { result = withGhObservation(trace?.gh, fn); }
+    catch (e) { try { trace?.finishStep(token, 'failure'); } catch { /* Diagnostic only. */ } throw e; }
+    try { trace?.finishStep(token, 'success'); } catch { /* Diagnostic only. */ }
     try { stepLog(`reconcile-pass: planner-step name=${name} repo=${repoKey} ms=${stepNow() - startedAt} startedAt=${new Date(startedAt).toISOString()}`); } catch { /* best-effort */ }
     return result;
   };
@@ -1914,6 +1922,11 @@ export function runReconcilePass({
       readMergeGateVerdict, readFreeze, mergeGateSetting, env,
     });
   } catch { /* An unreadable verdict must retain the original red checks. */ }
+  try {
+    holdPrs = annotateMergeGateAdmission(holdPrs, {
+      repo: resolvedRepo ?? CONSTELLATION_REPOS[repoKey].slug, readMergeGateVerdict,
+    });
+  } catch { /* Unannotated rows fail closed at CI-heal admission. */ }
   const { prs: redPrs, mainRedWindows, mainLatestCheckRuns } = enrichMainRed(holdPrs, { repo: resolvedRepo ?? CONSTELLATION_REPOS[repoKey].slug, defaultBranch, requiredChecks });
   // live incident, PR #2752 (#4034/#2748) — attach `alreadyLandedInMain` to any PR carrying
   // `merge-status:conflicting` whose own content is already, file-by-file, present on `main`. Costs nothing
@@ -2030,10 +2043,12 @@ if (IS_CLI) {
       ...(typeof flags['agents-file'] === 'string' ? { readAgents: () => readPrsFromFile(flags['agents-file']) } : {}),
     });
   } catch (e) {
+    traceFromEnv()?.finish('failure');
     process.stderr.write(`✗ reconcile pass could not read state: ${String((e && e.message) || e).split('\n')[0]}\n`);
     process.exit(1);
   }
   for (const line of stepLines) console.error(line);
+  traceFromEnv()?.finish('success');
   if (flags.json) process.stdout.write(JSON.stringify(result) + '\n');
   else process.stdout.write(formatReport(result) + '\n');
 }
@@ -2226,7 +2241,7 @@ function readTimeoutEvidenceOnce(pr, { repo, exec = execFileSyncThrottled, ts, r
   const plainApi = (path, raw = false) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error('evidence-read-deadline');
-    const value = exec('gh', ['api', path], { encoding: 'utf8', timeout: remaining, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const value = exec('gh', raw ? ciJobLogApiArgs(path) : ['api', path], { encoding: 'utf8', timeout: remaining, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     return raw ? String(value) : JSON.parse(value);
   };
   const api = reader?.api ?? plainApi;
@@ -2282,9 +2297,14 @@ function readTimeoutEvidenceOnce(pr, { repo, exec = execFileSyncThrottled, ts, r
       // was refused forever. Classify first; never read a log that cannot exist.
       const cancelledShard = /^(?:test|soak)-shard(?:\s|$)/.test(job.name ?? '') && String(job.conclusion).toLowerCase() === 'cancelled';
       const infra = cancelledShard || isInfraCancelledJob(job);
+      const log = infra ? '' : readLog(job);
+      // The shared transport makes escape-coded whole-job logs newly readable. Without failed-step
+      // attribution, a passing step's timeout fixture could authorize a rerun of an unrelated failure.
+      // Keep these logs available to CI-heal, but refuse timeout eligibility until attribution exists.
+      if (/[\x1b\x9b]/.test(log)) throw new Error('unattributed-job-log');
       return { repo, head, run: run.id, job: job.id, name: job.name, attempt: job.run_attempt, workflow: run.path,
         aggregateGate: isAggregateGateFailure(job), status: job.status, conclusion: job.conclusion, logJob: job.id, logAttempt: job.run_attempt,
-        url: job.html_url, infra, cancelledShard, log: infra ? '' : readLog(job) };
+        url: job.html_url, infra, cancelledShard, log };
     });
     const infraClass = classifyInfraCancelled(jobs);
     if (infraClass.kind === 'infra-only') {

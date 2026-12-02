@@ -173,7 +173,7 @@ describe('mechanical round enrichment port (#5948)', () => {
 prFileContract({
   name: 'reconcile-pass', load: () => import('../reconcile-pass.mjs'),
   reader: 'defaultReadPrs', run: 'runReconcilePass',
-  fields: 'number,title,headRefName,headRefOid,baseRefName,labels,statusCheckRollup,mergeStateStatus,comments,body,files,isDraft,createdAt', reconcile: true,
+  fields: 'number,title,headRefName,headRefOid,baseRefName,baseRefOid,labels,statusCheckRollup,mergeStateStatus,comments,body,files,isDraft,createdAt', reconcile: true,
 });
 
 
@@ -1492,18 +1492,38 @@ it('xxh4zw8 malformed paged JSON read is refused and failed identical-head reads
   expect(plan.refusals.filter(r => r.kind === 'check-read-failed')).toHaveLength(2);
 });
 
-it('xe8y12n real PR read shell enriches the reported missing-family shape from commit evidence', async () => {
-  const { defaultReadPrs } = await import('../reconcile-pass.mjs');
-  const { planReconcile } = await import('../reconcile-core.mjs');
-  const calls = [], steps = [];
-  const prs = defaultReadPrs({ step: (name, fn) => { steps.push(name); return fn(); }, repo: 'o/r', exec: (_bin, args) => {
-    calls.push(args);
-    return JSON.stringify(args[1] === 'list' ? [{ number: 3239, labels: [], comments: [], statusCheckRollup: [] }]
-      : { data: { repository: { pullRequest: { commits: { nodes: [{ commit: { messageHeadline: 'repair', authors: { nodes: [{ name: 'Claude' }] } } }] } } } } });
-  } });
-  expect(steps).toContain('planner-cache-diff');
-  expect(calls.some(args => args.some(arg => arg.includes('commits(first:')))).toBe(true);
-  expect(planReconcile({ prs }).notes).toContainEqual(expect.objectContaining({ kind: 'review-label-missing' }));
+describe.each(['complete', 'incomplete', 'base-moved', 'missing-base'])('xe8y12n real PR read shell: %s commit evidence', mode => {
+  it('enriches the reported missing-family shape only from complete pinned evidence', async () => {
+    const { defaultReadPrs } = await import('../reconcile-pass.mjs');
+    const { planReconcile } = await import('../reconcile-core.mjs');
+    const calls = [], steps = [];
+    const headRefOid = 'a'.repeat(40), baseRefOid = 'b'.repeat(40);
+    const prs = defaultReadPrs({ step: (name, fn) => { steps.push(name); return fn(); }, repo: 'o/r', exec: (_bin, args) => {
+      calls.push(args);
+      if (args[1] === 'list') {
+        expect(args[args.indexOf('--json') + 1].split(',')).toContain('baseRefOid');
+        return JSON.stringify([{ number: 3239, headRefOid, baseRefName: 'lane/base',
+          ...(mode === 'missing-base' ? {} : { baseRefOid }), labels: [], comments: [], statusCheckRollup: [] }]);
+      }
+      expect(args).toEqual(expect.arrayContaining(['--paginate', '--slurp']));
+      return JSON.stringify([{ data: { repository: { pullRequest: {
+        headRefOid, baseRefOid: mode === 'base-moved' ? 'd'.repeat(40) : baseRefOid,
+        commits: { totalCount: mode === 'incomplete' ? 2 : 1,
+          pageInfo: { hasNextPage: mode === 'incomplete', endCursor: 'page-1' },
+          nodes: [{ commit: { oid: 'c'.repeat(40), messageHeadline: 'repair',
+            authors: { nodes: [{ name: 'Claude', email: 'noreply@anthropic.com' }] } } }] },
+      } } } }]);
+    } });
+    expect(steps).toContain('planner-cache-diff');
+    expect(calls.some(args => args.some(arg => arg.includes('commits(first:')))).toBe(mode !== 'missing-base');
+    if (mode === 'complete') {
+      expect(prs[0].commits).toHaveLength(1);
+      expect(planReconcile({ prs }).notes).toContainEqual(expect.objectContaining({ kind: 'review-label-missing' }));
+    } else {
+      expect(prs[0].commits).toBeNull();
+      expect(planReconcile({ prs }).notes).not.toContainEqual(expect.objectContaining({ kind: 'review-label-missing' }));
+    }
+  });
 });
 
 // ── Live deadlock shape, PR #3771 (2026-10-03): a CONFLICTING head never gets pull_request CI ────────────────────
@@ -2183,6 +2203,30 @@ it('logs one timing line per planner step (name, repo, ms, startedAt) so a slow 
   expect(text).toMatch(/planner-step name=enrich-main-red repo=we ms=250 startedAt=/);
   expect(text).toMatch(/planner-step name=read-agents repo=we ms=7 startedAt=/);
   for (const name of ['read-prs', 'required-checks', 'hydrate-checks', 'enrich-already-landed', 'enrich-base-ref', 'enrich-system-fix', 'enrich-fix-claims', 'enrich-referral-holds', 'enrich-ledger-holds', 'plan']) expect(text).toContain(`planner-step name=${name} `);
+});
+
+it.each(['startStep', 'finishStep'])('throwing_trace_%s_preserves_plan_and_original_error', async hook => {
+  const { runReconcilePass } = await import('../reconcile-pass.mjs');
+  const options = { ...xxOptions(), env: {}, now: 1000, stepNow: () => 1000, stepLog: () => {}, readPrs: () => [] };
+  const broken = vi.fn(() => { throw new Error('diagnostic failed'); });
+  const trace = { startStep: name => name, finishStep: () => {}, gh: null, [hook]: broken };
+  const baseline = runReconcilePass({ ...options, trace: null });
+  expect(runReconcilePass({ ...options, trace })).toEqual(baseline);
+  expect(broken).toHaveBeenCalled();
+  const error = new Error('original read failure');
+  expect(() => runReconcilePass({ ...options, trace, readRequiredChecks: () => { throw error; } })).toThrow(error);
+});
+
+it('completed_steps_survive_failure through the diagnostic hook, with the original exception', async () => {
+  const { runReconcilePass } = await import('../reconcile-pass.mjs');
+  const records = [];
+  const trace = { startStep: name => { records.push(['start', name]); return name; },
+    finishStep: (name, outcome) => records.push(['end', name, outcome]), gh: null };
+  const error = new Error('HTTP 502: Bad Gateway');
+  expect(() => runReconcilePass({ ...xxOptions(), env: {}, now: 1000, stepNow: () => 1000, stepLog: () => {},
+    readPrs: () => [], readRequiredChecks: () => { throw error; }, trace })).toThrow(error);
+  expect(records).toEqual([['start', 'read-prs'], ['end', 'read-prs', 'success'],
+    ['start', 'required-checks'], ['end', 'required-checks', 'failure']]);
 });
 
 

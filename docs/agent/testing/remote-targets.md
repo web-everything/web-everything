@@ -3,7 +3,7 @@
 `heavyAdmission.remote.hosts` is an ordered list of `{alias, root}` records in
 platform preferences. It follows the existing admission settings cascade and
 shared-pool restrictions on tool overrides; policy logs include its value and source.
-The default is `[{"alias":"forge","root":"/srv/forge-exec"}]` and adds no discovery probe.
+The default is `[{"alias":"mesa-01","root":"/srv/forge-exec"}]` and adds no discovery probe.
 For Mesa first, configure `[{"alias":"mesa-01","root":"/srv/forge-exec"},
 {"alias":"forge","root":"/srv/forge-exec"}]`. Both runners currently require exactly `/srv/forge-exec`.
 
@@ -35,6 +35,18 @@ current configuration. A recovered preferred target can therefore reclaim finish
 fallback-host jobs without relying on that fallback being selected again. Live owners,
 unreachable hosts, and unreadable or unbound markers retain their slots until cleanup
 is confirmed; another host's idle telemetry never proves their jobs stopped.
+
+### Verify-lane remote preflight
+
+verify-lane's remote preflight (`decidePhaseRemote`) resolves `heavyAdmission.remote.hosts` the same way: an absent
+or null list means the standard default, and any other invalid list stays local with `invalid-remote-hosts` and no
+health read. Inputs that already stay local (admission bypass, a local routing decision, an unusable remote client)
+make no health read. The preflight then runs the locked health check for each listed alias in order and says remote
+at the first host whose result is exactly `ok: true`. It adds no breaker peek or runner probe; the nested
+heavy-admission run still selects the target and owns fallback. A host that throws or refuses is skipped. If no host
+passes, the phase stays local with the first host's refusal reason, or `remote-health-unreadable` when that host threw
+or gave no non-empty string reason. The preflight never reads health for a host outside the resolved list. The explicit host override
+and the marker cleanup described above are separate paths and are not governed by this rule.
 
 Dry discovery uses the same settings without dispatching a job:
 

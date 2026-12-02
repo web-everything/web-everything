@@ -30,6 +30,7 @@ import {
   FINDING_STATUS_VALUES, FINDING_SOURCE_RED_TEAM,
 } from '../verdict-ledger.mjs';
 import { foldFindingStatuses, foldFindingDispositions, findingIdentity, bindingRoundDecision, reviewScope } from '../review-round-rules.mjs';
+import { derivePrState } from '../pr-state.mjs';
 import { netInterdiff } from '../net-interdiff.mjs';
 import { registerLedgerStore } from '../verdict-ledger-store.mjs';
 import { createHash } from 'node:crypto';
@@ -2023,5 +2024,107 @@ describe('R883 finding dispositions', () => {
     expect([...out.keys()].sort()).toEqual(['fi-one', 'fi-two']);
     expect(out.get('fi-one').status).toBe('open');
     expect(out.get('fi-two').status).toBe('not-real');
+  });
+});
+
+// S0: origin is write-strict metadata, never read admission or identity.
+const originBad = [null, 'unknown-origin', {}, 1, true, [], ['unknown-origin', 'unknown-origin'], [1], ['made-up'], ['z-unknown', 'a-unknown'], undefined];
+const originArgs = { type: 'label-input', repo: REPO, pr: 1, at: AT, source: 'test', writer: 'fixture', label: 'review:human', sender: 'operator', change: 'added' };
+const originForbidden = [
+  { change: 'removed' }, { label: 'review:changes' }, { label: 'review:pending' },
+  { type: 'hold', reasonCode: 'load-flake', holdSource: 'drain' },
+];
+describe('S0 strict origin writes', () => {
+  it.each([...originBad.map(originReasonCodes => ({ originReasonCodes })), ...originForbidden.map(o => ({ ...o, originReasonCodes: ['unknown-origin'] }))])('refuses %j before selection or append', over => {
+    expect(() => buildLedgerEvent({ ...originArgs, ...over })).toThrow(TypeError);
+    const raw = { ...buildLedgerEvent({ ...originArgs, ...Object.fromEntries(Object.entries(over).filter(([k]) => k !== 'originReasonCodes')) }), originReasonCodes: over.originReasonCodes };
+    expect(serializeLedgerEvent(raw).ok).toBe(false);
+    expect(checkLedgerAppendRows([raw], REPO).ok).toBe(false);
+  });
+  it.each([...originBad, ['unknown-origin']].map(v => [v]))('forbids any verdict origin %j', originReasonCodes => {
+    expect(() => rec({ writer: 'fixture', originReasonCodes })).toThrow(TypeError);
+    const raw = { ...rec({ writer: 'fixture' }), originReasonCodes };
+    expect(serializeVerdictRecord(raw).ok).toBe(false);
+    expect(serializeLedgerEvent(raw).ok).toBe(false);
+    expect(checkLedgerAppendRows([raw], REPO).ok).toBe(false);
+    expect(() => buildLedgerEvent({ ...originArgs, type: 'verdict', originReasonCodes })).toThrow(TypeError);
+  });
+  it('cannot disguise verdict origin with ignored extra arguments or a non-enumerable key', () => {
+    expect(() => rec({ writer: 'fixture', type: 'label-input', label: 'review:human', change: 'added', originReasonCodes: ['unknown-origin'] })).toThrow(TypeError);
+    const raw = Object.defineProperty(rec({ writer: 'fixture' }), 'originReasonCodes', { value: ['unknown-origin'] });
+    expect(serializeVerdictRecord(raw).ok).toBe(false);
+    expect(serializeLedgerEvent(raw).ok).toBe(false);
+    expect(buildLedgerEvent({ ...originArgs, ignoredExtra: true })).not.toHaveProperty('ignoredExtra');
+    expect(rec({ writer: 'fixture', ignoredExtra: true })).not.toHaveProperty('ignoredExtra');
+  });
+  it('keeps absence absent and retains valid origin through build and serialization', () => {
+    expect(buildLedgerEvent(originArgs)).not.toHaveProperty('originReasonCodes');
+    expect(rec({ writer: 'fixture' })).not.toHaveProperty('originReasonCodes');
+    const row = buildLedgerEvent({ ...originArgs, originReasonCodes: ['unknown-origin'] });
+    expect(row.originReasonCodes).toEqual(['unknown-origin']);
+    expect(JSON.parse(serializeLedgerEvent(row).line).originReasonCodes).toEqual(['unknown-origin']);
+  });
+});
+
+describe('S0 read-acceptance boundary', () => {
+  it('keeps accepted lines, order, payloads and IDs while dropping malformed or forbidden origin', () => {
+    const added = buildLedgerEvent(originArgs);
+    const rows = [
+      { ...added, originReasonCodes: ['unknown-origin'] },
+      ...originBad.map(originReasonCodes => ({ ...added, originReasonCodes })),
+      ...originForbidden.map(over => ({ ...buildLedgerEvent({ ...originArgs, ...over }), originReasonCodes: ['unknown-origin'] })),
+      { ...rec({ writer: 'fixture' }), originReasonCodes: ['unknown-origin'] },
+    ];
+    const strip = ({ originReasonCodes, ...r }) => r;
+    const text = rs => ['','{not json', JSON.stringify({ ...added, kind: 'wrong' }), JSON.stringify({ ...rec({ writer: 'fixture' }), verdict: 'bogus' }), ...rs.map(r => JSON.stringify(r))].join('\n');
+    for (const parse of [parseLedgerEvents, parseVerdictLog]) {
+      const actual = parse(text(rows)), baseline = parse(text(rows.map(strip)));
+      expect(actual).toHaveLength(parse === parseLedgerEvents ? rows.length : 1);
+      expect(actual.map(strip)).toEqual(baseline);
+      expect(actual.map(ledgerEventId)).toEqual(baseline.map(ledgerEventId));
+      if (parse === parseLedgerEvents) expect(actual[0].originReasonCodes).toEqual(['unknown-origin']);
+      for (const r of actual.slice(parse === parseLedgerEvents ? 1 : 0)) expect(r).not.toHaveProperty('originReasonCodes');
+    }
+  });
+});
+
+// Literal bytes and IDs captured at pre-S0, never rebuilt by the implementation under test.
+const originLegacyJsonl = "{\"v\":2,\"kind\":\"we.review-verdict\",\"type\":\"label-input\",\"at\":\"2026-08-10T12:00:00.000Z\",\"repo\":\"web-everything/web-everything\",\"pr\":1,\"label\":\"review:human\",\"sender\":\"operator\",\"change\":\"added\",\"actor\":{\"declared\":\"\",\"session\":\"\",\"channel\":\"\",\"independence\":null,\"proves\":\"sanctioned-path\"},\"source\":\"test\",\"writer\":\"fixture\"}\n{\"v\":2,\"kind\":\"we.review-verdict\",\"type\":\"label-input\",\"at\":\"2026-08-10T12:00:00.000Z\",\"repo\":\"web-everything/web-everything\",\"pr\":1,\"label\":\"review:human\",\"sender\":\"operator\",\"change\":\"added\",\"actor\":{\"declared\":\"\",\"session\":\"\",\"channel\":\"\",\"independence\":null,\"proves\":\"sanctioned-path\"},\"source\":\"test\",\"writer\":\"fixture\",\"id\":\"legacy:label:0001\"}\n{\"v\":1,\"kind\":\"we.review-verdict\",\"at\":\"2026-08-10T12:00:00.000Z\",\"repo\":\"web-everything/web-everything\",\"pr\":1,\"verdict\":\"human\",\"clears\":false,\"reason\":\"\",\"coverage\":{\"headSha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"reviewedDiff\":null,\"reviewedContribution\":null},\"actor\":{\"declared\":\"\",\"session\":\"\",\"channel\":\"\",\"independence\":null,\"proves\":\"sanctioned-path\"},\"source\":\"test\",\"writer\":\"fixture\"}\n{\"v\":2,\"kind\":\"we.review-verdict\",\"type\":\"approval\",\"at\":\"2026-08-10T12:01:00.000Z\",\"repo\":\"web-everything/web-everything\",\"pr\":1,\"approval\":\"clear-human\",\"delegation\":{\"by\":\"op\",\"scope\":\"pr\",\"expires\":\"2026-08-11T12:00:00.000Z\"},\"headSha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"basis\":[\"sha256:37945182580157ef90ce34b1bbe8665e7f757e111caef49aaba3b859c57ff06a\"],\"actor\":{\"declared\":\"\",\"session\":\"\",\"channel\":\"\",\"independence\":null,\"proves\":\"sanctioned-path\"},\"source\":\"test\",\"writer\":\"fixture\"}";
+const originLegacyIds = ["sha256:37945182580157ef90ce34b1bbe8665e7f757e111caef49aaba3b859c57ff06a","legacy:label:0001","sha256:6cd45a940524159071923af4e5191919d2613030fb122c5b4a3581acbd84a301","sha256:4e50ceb102d53c15a18f2dee72ec46601726826590d885483c2be8381576a045"];
+
+describe('S0 frozen legacy identity and binding', () => {
+  it('preserves literal IDs, explicit IDs, and home append deduplication', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'origin-home-'));
+    vi.stubEnv('WE_VERDICT_LEDGER_DIR', join(dir, 'ledger'));
+    vi.useFakeTimers(); vi.setSystemTime(new Date(AT));
+    try {
+      const rows = parseLedgerEvents(originLegacyJsonl);
+      expect(rows.map(ledgerEventId)).toEqual(originLegacyIds);
+      const stamped = { ...rows[0], originReasonCodes: ['unknown-origin'] };
+      expect(ledgerEventId(stamped)).toBe(originLegacyIds[0]);
+      expect(ledgerEventId({ ...rows[1], originReasonCodes: ['unknown-origin'] })).toBe(originLegacyIds[1]);
+      expect(await homeLedgerStore.append([rows[0], stamped], { repo: REPO })).toMatchObject({ ok: true, appended: 1, duplicates: 1 });
+      expect(parseLedgerEvents(readFileSync(verdictLedgerPath(REPO), 'utf8'))).toHaveLength(1);
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); }
+  });
+  it.each([
+    ['valid', {}, false],
+    ['wrong basis', { basis: ['unrelated:hold'] }, true],
+    ['wrong head', { headSha: 'c'.repeat(40) }, true],
+    ['expired delegation', { delegation: { by: 'op', scope: 'pr', expires: AT } }, true],
+  ])('keeps %s approval binding before and after reload, with or without origin', (_name, over, held) => {
+    const [label, , hold, approval] = parseLedgerEvents(originLegacyJsonl);
+    const facts = { repo: REPO, pr: 1, now: '2026-08-10T13:00:00.000Z', state: 'OPEN', isDraft: false,
+      head: { sha: 'b'.repeat(40), committedAt: AT }, requiredChecks: [{ name: 'test', state: 'green' }], sessions: [], handoffs: [], refusals: [] };
+    const select = rows => { const s = derivePrState(rows, facts); return { holds: s.holds, clears: s.clears }; };
+    // The verdict hold remains: this approval specifically binds the label-input hold.
+    const baseline = [hold, label, { ...approval, ...over }];
+    for (const origin of [{}, { originReasonCodes: ['unknown-origin'] }, { originReasonCodes: ['made-up'] }]) {
+      const rows = [hold, { ...label, ...origin }, { ...approval, ...over }];
+      for (const replay of [rows, parseLedgerEvents(rows.map(r => JSON.stringify(r)).join('\n'))]) {
+        expect(select(replay)).toEqual(select(baseline));
+        expect(select(replay).holds.some(h => h.code === 'label-input:review:human')).toBe(held);
+      }
+    }
   });
 });

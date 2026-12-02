@@ -145,7 +145,7 @@ describe('scrub — closes the audited bypasses (must reject)', () => {
     reject('the value was abcdEFGH1234abcdEFGH somewhere');
   });
   it('6. email and IPs (PII for the downstream telemetry seam)', () => {
-    reject('ping nic.g.gilbert@gmail.com about it');
+    reject('ping jordan.smith@example.com about it');
     reject('the host at 10.0.0.5 was unreachable');
     reject('bind fe80:0:0:0:0:0:0:1 failed');
   });

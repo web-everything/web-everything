@@ -20,6 +20,7 @@
 	  WE_LOAD_FLAKE_REVERIFY_MODE is pinned to ci: skip local re-verify and let PR CI judge the pushed fix.
 	CHECK: tail the log below — every run prints one JSON line naming the held PRs and the load it saw.
 	STOP:  launchctl bootout gui/$(id -u)/com.we.conveyor-pass-daemon.load-flake-reverify
+	Replace /Users/example with your home directory in every path before copying (it is a placeholder, like the App values).
 	-->
 	<key>EnvironmentVariables</key>
 	<dict>
@@ -27,7 +28,7 @@
 		<string>120000</string>
 		<key>PASS_DAEMON_SELF_SYNC</key><string>1</string>
 		<key>PATH</key>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>WE_GITHUB_APP_ID</key>
 		<string>&lt;app-id&gt;</string>
 		<key>WE_GITHUB_APP_INSTALLATION_ID</key>
@@ -47,19 +48,19 @@
 	<string>com.we.conveyor-pass-daemon.load-flake-reverify</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin/node</string>
-		<string>/Users/nicolasgilbert/workspace/wev-pass-readers/skills-src/conveyor/pass-daemon.mjs</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin/node</string>
+		<string>/Users/example/workspace/wev-pass-readers/skills-src/conveyor/pass-daemon.mjs</string>
 		<string>--pass=load-flake-reverify</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-pass-readers/.conveyor/pass-daemon.load-flake-reverify.log</string>
+	<string>/Users/example/workspace/wev-pass-readers/.conveyor/pass-daemon.load-flake-reverify.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-pass-readers/.conveyor/pass-daemon.load-flake-reverify.log</string>
+	<string>/Users/example/workspace/wev-pass-readers/.conveyor/pass-daemon.load-flake-reverify.log</string>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 	<key>WorkingDirectory</key>
-	<string>/Users/nicolasgilbert/workspace/wev-pass-readers</string>
+	<string>/Users/example/workspace/wev-pass-readers</string>
 </dict>
 </plist>

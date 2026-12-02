@@ -8,21 +8,29 @@ import { NO_PROMPT_COMMAND_RULES } from '../../lib/no-prompt-command-rules.mjs';
  * `we:scripts/operations/__tests__/review-dispatch.test.mjs`'s own style for the sibling operation this file's
  * `dispatchFix` composition was mirrored from.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { FIX_SETTINGS_DEFAULTS } from '../fix-takeover.mjs';
 import { FIX_OVERLAP_PROSE_GLOBS, stripProseScope } from '../fix-scope-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { probeHeldLandAdvanceBatch } from '../soak/breaks/fix-push-hold-repair-starvation.mjs';
+import pushHoldBreak, { probeHeldLandAdvanceBatch } from '../soak/breaks/fix-push-hold-repair-starvation.mjs';
 import * as ghThrottle from '../../lib/gh-throttle.mjs';
 import {
-  createFixPassPrReader, fetchPrFilesPaginated, replayFixLaunch, withStaleBase, withPlannedContext, dispatchFix, readLivePushHold, isSmokeDryRunPr, fetchCardScopeAtRef, fetchPrDiffPaths, isDiffTooLargeError, PermanentScopeReadError, fetchPrDiffScope, fixBriefPath, freeLaneNumbers, isSafeFallbackScopeEntry, planFixesFromReconcile, runReconcileFixDispatch,
+  createFixPassPrReader, fetchPrFilesPaginated, replayFixLaunch, withStaleBase, withPlannedContext, dispatchFix, readLivePushHold, pendingExemptRoute, isSmokeDryRunPr, fetchCardScopeAtRef, fetchPrDiffPaths, isDiffTooLargeError, PermanentScopeReadError, fetchPrDiffScope, fixBriefPath, freeLaneNumbers, isSafeFallbackScopeEntry, planFixesFromReconcile, runReconcileFixDispatch,
   findResumeCandidate, buildResumePrompt, tryResumeFix, tryResumeRoundFix, filterFixesByInFlightScope, dropTerminalFixClaims, routeFixExecutor,
 } from '../reconcile-fix-dispatch.mjs';
 import { CONFLICT_LABEL } from '../parked-pr-conflict-watch.mjs';
 import { resolvePrWorkUnit } from '../pr-work-unit.mjs';
-import { DISPATCHED_AGENT_SYSTEM_PROMPT_FILE, dispatchSessionCwd } from '../../operations/dispatch-lane-io.mjs';
+import { DISPATCHED_AGENT_SYSTEM_PROMPT_FILE, defaultSpawnAgent, dispatchSessionCwd } from '../../operations/dispatch-lane-io.mjs';
 import { buildAuthorActorMarker } from '../../lib/review-independence.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, lstatSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as settingsFiles from '../../lib/settings-files.mjs';
+import * as policyCascade from '../../lib/policy-cascade.mjs';
+import * as conflictWakes from '../../lib/overlay-conflict-wake.mjs';
+import * as routingPolicy from '../../lib/dispatch-routing-policy-io.mjs';
+import { repoProfile } from '../../lib/repo-profile.mjs';
 
 // Existing resume fixtures have no completion record; never consult the host store.
 vi.mock('../../operations/completion-store.mjs', async (importOriginal) => ({
@@ -42,6 +50,601 @@ const item3438 = { num: '3438', slug: 'wire-reconcile-pass', specPath: 'backlog/
 // #4295 — a second, scope-DISJOINT item so multi-PR dispatch tests aren't (correctly) serialized by the overlap filter.
 const item3439 = { num: '3439', slug: 'other-thing', specPath: 'backlog/3439-other-thing.md', scope: ['we:scripts/other.mjs'] };
 const findItemStub = (key, _loadItems) => (key === '3438' ? item3438 : key === '3439' ? item3439 : null);
+
+describe('launchUncertain reports only provably-unlaunched refusals', () => {
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'launch-proof-'));
+    const preferences = join(root, 'preferences.json');
+    writeFileSync(preferences, '{}');
+    vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+    vi.stubEnv('WE_COORDINATION_ROOT', join(root, 'coordination'));
+    vi.stubEnv('LANE_POOL_ROOT', join(root, 'lanes'));
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+    vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [], tainted: [], sources: {} });
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const row = fields => ({ kind: 'fix', prNumber: 7, headRefName: 'lane/3438-fixture', ...fields });
+  const run = (extra = {}, fields = {}) => runReconcileFixDispatch({
+    root, repo: 'we', dryRun: false, checkStaleness: FRESH,
+    resolveProfile: () => ({ capabilities: { fix: true, ciHeal: true } }),
+    reconcile: () => ({ dispatch: [row(fields)], refusals: [], notes: [] }),
+    findItemFn: findItemStub, loadItems: () => [], fetchItemlessDiffPaths: () => [],
+    listBuildClaims: () => [], listFixClaims: () => [], readPrView: () => { throw new Error('unexpected PR read'); },
+    pickFreeLanes: () => [], dispatch: () => ({ pr: 7 }),
+    readPushHold: () => null, tryResume: () => ({ resumed: false }), tryResumeRound: null,
+    dispatchThrottle: { tryAdmit: () => ({ admit: true }) }, queueAdmission: null,
+    prStack: null, prStackSettings: {}, priorityShadow: null, landingBlockedState: null,
+    fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 },
+    readMainRedPriorityRecord: () => null, now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
+    ...extra,
+  });
+  const attempted = () => ({ resumed: false, resumeAttempt: { attempted: true } });
+  const throws = () => { throw new Error('resume interrupted'); };
+  const round = { attempts: 1 };
+  const conflict = { labels: [CONFLICT_LABEL] };
+  const direct = (planned, extra = {}) => dispatchFix(planned, {
+    root, repo: 'we', readBrief: () => REAL_TEMPLATE_STUB,
+    executorDecision: { executor: 'claude', policyRoute: { model: 'sonnet', effort: 'high' } },
+    mintSessionId: () => '11111111-1111-4111-8111-111111111111', claimOwner: 'fixture-owner',
+    acquireClaim: () => ({ ok: true }), releaseClaim: () => {}, stampExecutor: () => {},
+    readFixClaim: () => null, postNotice: () => {}, wrapFix: false,
+    sessionCwdFor: () => join(root, 'session'), ensureSessionCwd: cwd => cwd,
+    grantConflictHelper: () => ({ ok: true }), isolateSession: () => ({}), healTrust: () => {},
+    resolveSettingsEnv: () => ({}), advisorFor: () => null, recordAdvisor: () => {},
+    fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 },
+    readHistoryInputs: () => null, loadLadder: () => ({}), readPushHold: () => null,
+    home: root, checkoutExists: () => true, readPackageJson: () => ({}),
+    spawnAgent: () => { throw new Error('unexpected spawn'); }, ...extra,
+  });
+
+  it('no-lane with no resume attempt leaves the PR out of launchUncertain', () => {
+    expect(run()).toMatchObject({ launchUncertain: [], dispatched: [], refusals: [{ pr: 7, kind: 'no-lane' }] });
+  });
+  it('no-lane after an attempted round resume lists the PR', () => {
+    expect(run({ tryResumeRound: attempted }, round).launchUncertain).toEqual([7]);
+  });
+  it('no-lane after an attempted conflict resume lists the PR', () => {
+    expect(run({ tryResume: attempted }, conflict).launchUncertain).toEqual([7]);
+  });
+  it('a throwing round resume lists the PR', () => {
+    expect(run({ tryResumeRound: throws }, round).launchUncertain).toEqual([7]);
+  });
+  it('a throwing conflict resume lists the PR', () => {
+    expect(run({ tryResume: throws }, conflict).launchUncertain).toEqual([7]);
+  });
+  it.each([{}, { resumeAttempt: undefined }, { resumeAttempt: null }, { resumeAttempt: { attempted: false } }])(
+    'declined resume with resumeAttempt null, or with none, leaves the PR out (%j)', fields => {
+      for (const shape of [round, conflict]) {
+        expect(run({ tryResume: () => ({ resumed: false, ...fields }), tryResumeRound: () => ({ resumed: false, ...fields }) }, shape)
+          .launchUncertain).toEqual([]);
+      }
+    });
+  it.each([null, 'invalid', 1, [], { resumed: 'false' }, { resumed: false, resumeAttempt: {} },
+    { resumed: false, resumeAttempt: 'invalid' }, { resumed: false, resumeAttempt: { attempted: false, refused: 'error' } }])(
+    'malformed resume result (non-object, attempted missing) lists the PR (%j)', result => {
+      for (const shape of [round, conflict]) {
+        expect(run({ tryResume: () => result, tryResumeRound: () => result }, shape).launchUncertain).toEqual([7]);
+      }
+    });
+  it('null or undefined conflict-resume evidence refuses a fresh launch even with a free lane', () => {
+    for (const attempt of [null, undefined]) {
+      const dispatch = vi.fn(() => ({ pr: 7 }));
+      const result = run({ pickFreeLanes: () => [9], tryResume: () => attempt, dispatch }, conflict);
+      expect(result).toMatchObject({ launchUncertain: [7], dispatched: [],
+        refusals: [{ pr: 7, kind: 'dispatch-failed', why: expect.stringContaining('resume') }] });
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+  });
+  it('a malformed truthy resume never cold-launches', () => {
+    for (const resumed of ['false', 1, {}, []]) {
+      for (const shape of [round, conflict]) {
+        const dispatch = vi.fn(() => ({ pr: 7 }));
+        const resume = () => ({ resumed, resumeAttempt: { attempted: true } });
+        const result = run({ pickFreeLanes: () => [9], tryResume: resume, tryResumeRound: resume, dispatch }, shape);
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ launchUncertain: [7], dispatched: [],
+          refusals: [{ pr: 7, kind: 'dispatch-failed', why: expect.stringContaining('resume') }] });
+      }
+    }
+  });
+  it('held after an uncertain resume lists the PR; held with no resume leaves it out', () => {
+    const extra = { pickFreeLanes: () => [9], dispatch: () => ({ held: true }) };
+    expect(run(extra).launchUncertain).toEqual([]);
+    expect(run({ ...extra, tryResumeRound: attempted }, round).launchUncertain).toEqual([7]);
+  });
+  it('in-loop push-hold after an uncertain resume lists the PR; with no resume leaves it out', () => {
+    const probe = resume => {
+      let reads = 0;
+      return run({ pickFreeLanes: () => [9], ...(resume ? { tryResumeRound: attempted } : {}),
+        readPushHold: () => ++reads === (resume ? 3 : 2) ? { code: 'hold-label', reason: 'held' } : null,
+        dispatch: () => { throw new Error('must stop at hold'); } }, resume ? round : {});
+    };
+    expect(probe(false)).toMatchObject({ launchUncertain: [], refusals: [{ kind: 'push-hold' }] });
+    expect(probe(true)).toMatchObject({ launchUncertain: [7], refusals: [{ kind: 'push-hold' }] });
+  });
+  it.each([true, false, undefined])('dispatch refused with notStarted %s requires positive proof', notStarted => {
+    expect(run({ pickFreeLanes: () => [9], dispatch: () => ({ refused: true, outcome: 'new-kind', notStarted }) })
+      .launchUncertain).toEqual(notStarted === true ? [] : [7]);
+  });
+  it.each(['ENOENT', 'ETIMEDOUT'])('dispatch throw with launchProvedNotStarted or ETIMEDOUT (%s)', code => {
+    expect(run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
+      spawnAgent: () => { throw Object.assign(new Error(code), { code }); },
+    }) }).launchUncertain).toEqual(code === 'ENOENT' ? [] : [7]);
+  });
+  it('trust-refusal replacement error stays out (retryable)', () => {
+    expect(run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
+      spawnAgent: () => { throw Object.assign(new Error('refused'), { stderr: 'Workspace not trusted' }); },
+    }) }).launchUncertain).toEqual([]);
+  });
+  it('trust-refusal stderr cannot erase timeout or kill uncertainty', () => {
+    for (const termination of [{ code: 'ETIMEDOUT' }, { signal: 'SIGTERM' }, { killed: true }]) {
+      const healTrust = vi.fn();
+      const result = run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
+        healTrust,
+        spawnAgent: () => { throw Object.assign(new Error('launch interrupted'), {
+          status: 1, stderr: 'Workspace not trusted', ...termination,
+        }); },
+      }) });
+      expect(result).toMatchObject({ launchUncertain: [7], dispatched: [], refusals: [{ kind: 'dispatch-failed' }] });
+      expect(healTrust).not.toHaveBeenCalled();
+    }
+  });
+  it.each([
+    { code: 'ETIMEDOUT', signal: 'SIGTERM' },
+    { code: 'ETIMEDOUT' }, { signal: 'SIGTERM' }, { killed: true },
+  ])('the real spawner preserves interrupted trust launch evidence (%j)', termination => {
+    const first = Object.assign(new Error('launch interrupted'), {
+      status: 1, stderr: 'Workspace not trusted', ...termination,
+    });
+    const exec = vi.fn()
+      .mockImplementationOnce(() => { throw first; })
+      .mockImplementation(() => { throw Object.assign(new Error('trust retry refused'), {
+        status: 1, stderr: 'Workspace not trusted',
+      }); });
+    const grantTrust = vi.fn();
+    const result = run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
+      spawnAgent: (argv, opts) => defaultSpawnAgent(argv, opts, { exec, grantTrust }),
+    }) });
+    expect(result).toMatchObject({ launchUncertain: [7], dispatched: [], refusals: [{ kind: 'dispatch-failed' }] });
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(grantTrust).not.toHaveBeenCalled();
+    expect(first.launchNotStarted).toBe(false);
+  });
+  it.each(['success', 'refusal', 'timeout'])('a clean trust refusal still permits one retry ending in %s', outcome => {
+    const exec = vi.fn()
+      .mockImplementationOnce(() => { throw Object.assign(new Error('trust refused'), {
+        status: 1, stderr: 'Workspace not trusted',
+      }); })
+      .mockImplementation(() => {
+        if (outcome === 'success') return 'Backgrounded agent: fixture';
+        throw Object.assign(new Error('retry failed'), {
+          status: 1, stderr: 'Workspace not trusted', ...(outcome === 'timeout' ? { code: 'ETIMEDOUT' } : {}),
+        });
+      });
+    const grantTrust = vi.fn();
+    const result = run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
+      spawnAgent: (argv, opts) => defaultSpawnAgent(argv, opts, { exec, grantTrust }),
+    }) });
+    expect(result.launchUncertain).toEqual(outcome === 'timeout' ? [7] : []);
+    expect(result.dispatched).toHaveLength(outcome === 'success' ? 1 : 0);
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(grantTrust).toHaveBeenCalledTimes(1);
+  });
+  it('dispatchFix push-hold before launch leaves the PR out', () => {
+    const result = run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, {
+      readPushHold: () => ({ code: 'hold-label', reason: 'review:human' }),
+    }) });
+    expect(result).toMatchObject({ launchUncertain: [], refusals: [{ kind: 'push-hold' }] });
+  });
+  it('postNotice throw before launch stays retryable', () => {
+    expect(run({ pickFreeLanes: () => [9], dispatch: planned => direct(planned, { postNotice: throws }) })
+      .launchUncertain).toEqual([]);
+  });
+  it('read-deferred and unsupported-repo returns carry an empty array', () => {
+    expect(run({ reconcile: () => ({ deferred: true, reason: 'unreadable' }) }).launchUncertain).toEqual([]);
+    expect(run({ resolveProfile: () => ({ capabilities: { fix: false } }), readUnsupported: () => [], recordUnsupported: () => {} })
+      .launchUncertain).toEqual([]);
+  });
+});
+
+describe('UNHANDLED-PR-DISPATCH-S1 — typed fix decision', () => {
+  let root;
+  let externalCalls;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'fix-decision-'));
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+    vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {} });
+    vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((_policy, tool, options) => ({
+      ...policyCascade.resolveCascade({ ...options, tool, platform: {}, operatorOverride: {}, log: () => {} }),
+      layered: {},
+    }));
+    vi.spyOn(conflictWakes, 'readOverlayConflictWakes').mockReturnValue(new Map());
+    externalCalls = [
+      vi.spyOn(ghThrottle, 'execFileSyncThrottled').mockImplementation(() => { throw Error('unexpected external call'); }),
+      vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('unexpected gh call'); }),
+    ];
+  });
+  afterEach(() => {
+    try { for (const call of externalCalls) expect(call).not.toHaveBeenCalled(); }
+    finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  const expected = (launched = [], complete = true, reason = null) => ({ v: 1, complete, reason, launched });
+  const confirmed = pr => ({ pr, sessionId: `session-${pr}`, agentId: `agent-${pr}` });
+  const run = (rows = [confirmed(1)], options = {}) => {
+    let index = 0;
+    return runReconcileFixDispatch({
+      root, repo: 'web-everything/web-everything', dryRun: false,
+      reconcile: () => ({ dispatch: rows.map((_, i) => ({ kind: 'fix', prNumber: i + 1,
+        headRefName: `fixture-${i}`, files: [`scripts/fixture-${i}.mjs`] })), refusals: [] }),
+      checkStaleness: FRESH, findItemFn: () => null, loadItems: () => [],
+      pickFreeLanes: () => [2, 3, 4, 5],
+      resolveProfile: () => ({ capabilities: { fix: true, ciHeal: true }, lanePoolRepo: root }),
+      dispatch: () => rows[index++], tryResume: () => ({ resumed: false }), tryResumeRound: null,
+      readPushHold: () => null, readPrView: () => { throw Error('unexpected PR read'); },
+      fetchItemlessDiffPaths: () => { throw Error('unexpected diff read'); },
+      resolveFallbackScope: () => [], resolveCardScopeAtRef: () => [],
+      netScope: null, prStack: null, prStackSettings: {}, writeStacks: null,
+      priorityShadow: null, listBuildClaims: () => [], listFixClaims: () => [],
+      fixSettings: { conflictFixesPerPass: 0, conflictFixExemptPerPass: 0 }, loadLadder: () => ({}),
+      readMainRedPriorityRecord: () => null, landingBlockedState: null, notesDryRun: true,
+      readPrComments: () => [], postQueueCapComment: () => ({ ok: true }), notifyQueueCapOperator: () => ({ ok: true }),
+      now: 0, clock: () => 0, stepNow: () => 0, stepLog: () => {},
+      ...options,
+    });
+  };
+  const cases = [
+    ['confirm:fix', { ...confirmed(1), lane: 2, unknownTokens: [] }, {}, [1]],
+    ['confirm:wrapped', { ...confirmed(1), wrapped: true, executor: 'codex' }, {}, [1]],
+    ['confirm:detached-pid', { pr: 1, sessionId: null, agentId: ' pid:123 ' }, {}, [1]],
+    ['confirm:resume', { pr: 1, resumed: true, sessionId: ' session-1 ', agentId: null }, {}, [1]],
+    ['confirm:round-resume', { pr: 1, resumed: true, roundResume: true, sessionId: 'session-1' }, {}, [1]],
+    ['confirm:borrowed', { ...confirmed(1), borrowed: { executor: 'codex' }, reason: 'borrowed-builder-slot' }, {}, [1]],
+    ...['held', 'refused', 'failed', 'error', 'ok', 'claim', 'status', 'outcome', 'launched', 'kind'].flatMap(key =>
+      [null, false, true, undefined].map(value => [`reject:${key}:${String(value)}`, { ...confirmed(1), [key]: value }, {}, []])),
+    ['reject:requested+failed-outcome', { ...confirmed(1), requested: true, outcome: 'failed' }, {}, []],
+    ['reject:agent-equals-session', { pr: 1, agentId: ' same ', sessionId: 'same' }, {}, []],
+    ['reject:padded-refused-handle', { ...confirmed(1), agentId: ' refused:launch ' }, {}, []],
+    ['reject:blank-resume-session', { pr: 1, resumed: true, sessionId: '  ' }, {}, []],
+    ['reject:refused-resume-session', { pr: 1, resumed: true, sessionId: ' refused:resume ' }, {}, []],
+    ...[0, -1, 1.5, '1'].map(pr => [`reject:pr:${typeof pr === 'string' ? "'1'" : pr}`, confirmed(pr), {}, []]),
+    ['reject:in-refusals', confirmed(1), { netScope: plan => ({ ...plan,
+      dispatch: [...plan.dispatch, { kind: 'fix', prNumber: 1, headRefName: 'empty', files: [] }] }) }, []],
+    ['reject:in-reconcileRefusalDetails', confirmed(1), { reconcile: () => ({
+      dispatch: [{ kind: 'fix', prNumber: 1, headRefName: 'fixture', files: ['scripts/fixture.mjs'] }],
+      refusals: [{ prNumber: 1, kind: 'live-process' }],
+    }) }, []],
+    ['confirm:inherited-flags', Object.assign(Object.create({ failed: true }), confirmed(1)), {}, [1]],
+    ['reject:missing-handles', { pr: 1 }, {}, []],
+    ['reject:unconfirmed-session', { pr: 1, sessionId: 'session-1', resumed: false }, {}, []],
+  ];
+  it.each(cases)('launched-predicate %s', (_name, row, options, launched) => {
+    expect(run([row], options).decision).toEqual(expected(launched));
+  });
+
+  it('deferred-fix-decision', () => {
+    expect(run([], { reconcile: () => ({ deferred: true, message: 'read throttled' }) }).decision)
+      .toEqual(expected([], false, 'deferred fix read'));
+  });
+  it('unsupported-repo-complete', () => {
+    expect(run([], { resolveProfile: () => ({ capabilities: { fix: false, ciHeal: false } }),
+      unsupportedPath: join(root, 'unsupported.json') }).decision).toEqual(expected());
+  });
+  it('adoption-yield-incomplete', () => {
+    // Yield at the second row; the second row's PR is also explicitly deferred.
+    expect(run([{}, {}], { shouldYield: () => true }).decision)
+      .toEqual(expected([], false, 'yielded fix for adoption; deferred fix prs: 2'));
+  });
+  const timed = (yielding = false) => {
+    let time = 0;
+    return run([confirmed(1), {}, {}], {
+      reconcile: () => ({ dispatch: [1, 7, 3].map(prNumber => ({ kind: 'fix', prNumber,
+        headRefName: `fixture-${prNumber}`, files: [`scripts/fixture-${prNumber}.mjs`] })), refusals: [] }),
+      deadlineAt: 1, clock: () => time, shouldYield: () => yielding,
+      dispatch: () => { time = 2; return confirmed(1); },
+    });
+  };
+  it('deadline-deferral-incomplete', () => {
+    expect(timed().decision).toEqual(expected([1], false, 'deferred fix prs: 3,7'));
+  });
+  it('both-incomplete', () => {
+    expect(run([{}, {}], { shouldYield: () => true, reconcile: () => ({
+      dispatch: [1, 3].map(prNumber => ({ kind: 'fix', prNumber, headRefName: `fixture-${prNumber}`,
+        files: [`scripts/fixture-${prNumber}.mjs`] })), refusals: [],
+    }) }).decision).toEqual(expected([], false, 'yielded fix for adoption; deferred fix prs: 3'));
+  });
+  it('launched-sorted-unique', () => {
+    expect(run([confirmed(9), confirmed(2), confirmed(9)]).decision).toEqual(expected([2, 9]));
+  });
+  it('incomplete-keeps-launches', () => {
+    expect(timed(true).decision).toEqual(expected([1], false, 'yielded fix for adoption; deferred fix prs: 3,7'));
+  });
+  it('decision-frozen', () => {
+    const decision = run().decision;
+    expect(Object.isFrozen(decision)).toBe(true);
+    expect(Object.isFrozen(decision.launched)).toBe(true);
+    expect(() => { decision.complete = false; }).toThrow(TypeError);
+    expect(() => { decision.launched.push(2); }).toThrow(TypeError);
+  });
+});
+
+describe('BLD-8102 — operator holds at every fixer launch', () => {
+  // All mutable evidence belongs to this temporary fixture. Policy readers are injected too:
+  // these regressions must not depend on checkout settings, operator preferences or live claims.
+  const fixture = (test) => {
+    const root = mkdtempSync(join(tmpdir(), 'bld-8102-'));
+    const cwd = join(root, 'session');
+    mkdirSync(cwd);
+    const killFile = join(root, 'fix-dispatch.kill');
+    const head = 'a'.repeat(40);
+    const session = '33333333-3333-4333-8333-333333333333';
+    const planned = { pr: 1764, itemNum: '3438', lane: 4, laneRef: 'lane/3438-fixture',
+      headRefOid: head, baseRefName: 'main', labels: ['review:changes'], scope: ['we:src/fixture.mjs'] };
+    const state = { labels: ['review:changes'], claimed: false };
+    const spies = [
+      vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({}),
+      vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {} }),
+      vi.spyOn(policyCascade, 'platformPreference').mockReturnValue({}),
+      vi.spyOn(policyCascade, 'readPlatformPreferences').mockReturnValue({ prefs: {} }),
+      vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((_policy, tool, options) => ({
+        ...policyCascade.resolveCascade({ ...options, tool, platform: {}, operatorOverride: {}, log: () => {} }),
+        layered: {},
+      })),
+      vi.spyOn(conflictWakes, 'readOverlayConflictWakes').mockReturnValue(new Map()),
+      vi.spyOn(routingPolicy, 'resolvePolicyModel').mockImplementation((_provider, model) => model),
+      vi.spyOn(ghThrottle, 'execFileSyncThrottled').mockImplementation(() => { throw Error('unexpected external call'); }),
+      vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('unexpected gh call'); }),
+    ];
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T12:00:00Z'));
+    const runGh = vi.fn(() => JSON.stringify({ state: 'OPEN', headRefOid: head,
+      baseRefName: 'main', mergeable: 'MERGEABLE', labels: state.labels.map(name => ({ name })) }));
+    const readPushHoldOptions = { hermetic: false, env: {}, run: runGh, killFile, stat: lstatSync };
+    const acquireClaim = vi.fn(() => {
+      expect(state.claimed).toBe(false);
+      state.claimed = true;
+      return { ok: true };
+    });
+    const releaseClaim = vi.fn(() => {
+      expect(state.claimed).toBe(true);
+      state.claimed = false;
+      return { released: true };
+    });
+    const spawnAgent = vi.fn(() => {
+      expect(state.claimed).toBe(true);
+      return `Backgrounded agent: ${session}`;
+    });
+    const fixSettings = { roundHistory: 'off', strongerModelFromRound: 0,
+      conflictFixesPerPass: 2, conflictFixExemptPerPass: 0, resumeAcrossRounds: 'on' };
+    const options = { root, home: root, checkoutExists: () => true, readPackageJson: () => ({}),
+      claimOwner: 'fixture-owner', claimRoot: join(root, 'claims'), acquireClaim, releaseClaim,
+      readFixClaim: () => null, readCompletion: () => null, readBrief: () => REAL_TEMPLATE_STUB, readHistoryInputs: () => null,
+      readTakeoverDiff: () => null, postNotice: () => {}, grantConflictHelper: () => ({ ok: true }),
+      mintSessionId: () => session, sessionCwdFor: () => cwd, ensureSessionCwd: () => cwd,
+      isolateSession: () => ({ worktreeSettings: {} }), resolveSettingsEnv: () => null,
+      advisorFor: () => ({ enabled: false }), recordAdvisor: () => {}, stampExecutor: () => {},
+      executorDecision: { executor: 'claude', mode: 'direct', source: 'fixture', reason: 'fixture' },
+      spawnAgent, wrapFix: false, fixSettings, loadLadder: () => [], readPushHoldOptions };
+    const run = (extra = {}) => runReconcileFixDispatch({
+      root, repo: 'we', dryRun: false, checkStaleness: FRESH,
+      reconcile: () => ({ dispatch: [{ ...planned, kind: 'fix', prNumber: planned.pr,
+        headRefName: planned.laneRef }], refusals: [] }),
+      findItemFn: () => ({ num: '3438', scope: planned.scope }), loadItems: () => [],
+      pickFreeLanes: () => [planned.lane], fetchItemlessDiffPaths: () => ['src/fixture.mjs'],
+      resolveProfile: key => ({ ...repoProfile(key, { home: root }), checkoutPath: root, lanePoolRepo: root }),
+      priorityShadow: null, listBuildClaims: () => [], listFixClaims: () => [],
+      prStack: null, prStackSettings: {}, netScope: null, tryResumeRound: null,
+      tryResume: () => ({ resumed: false }), readMainRedPriorityRecord: () => null,
+      landingBlockedState: { read: () => new Map(), write: () => {} },
+      now: Date.now(), clock: Date.now, stepNow: Date.now, stepLog: () => {}, fixSettings,
+      readPushHoldOptions, dispatch: (p, o) => dispatchFix(p, { ...options, ...o }), ...extra,
+    });
+    const hold = () => readLivePushHold({ repo: 'we', pr: planned.pr, repair: planned }, readPushHoldOptions);
+    try { test({ root, cwd, killFile, head, session, planned, state, options, run, hold,
+      runGh, readPushHoldOptions, spawnAgent, acquireClaim, releaseClaim }); }
+    finally {
+      vi.useRealTimers();
+      for (const spy of spies.reverse()) spy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it('preserves the soak fixPresent invariant in the exported production functions', () => fixture(f => {
+    // Materialize imported code in the fixture: the probe never reads the real checkout or ambient cwd.
+    const repoRoot = f.root;
+    const source = join(repoRoot, 'scripts/conveyor/reconcile-fix-dispatch.mjs');
+    mkdirSync(dirname(source), { recursive: true });
+    writeFileSync(source, [readLivePushHold, runReconcileFixDispatch, dispatchFix].map(String).join('\n'));
+    expect(pushHoldBreak.fixPresent(repoRoot)).toBe(true);
+  }));
+
+  it.each(['hold-label', 'unreadable'].flatMap(hold => [
+    ['confirmed', { released: true }], ['unreleased', { released: false }],
+    ['missing', undefined], ['null', null], ['malformed', { released: 'true' }],
+  ].map(([release, evidence]) => [hold, release, evidence])))(
+    'push-hold refusal never launches or falls through (%s, claim release %s)', (hold, _release, evidence) => fixture(f => {
+      if (hold === 'hold-label') f.state.labels.push('hold:fix');
+      else f.runGh.mockImplementation(() => { throw Object.assign(Error('fixture gh timeout'), { code: 'ETIMEDOUT' }); });
+      const releaseClaim = vi.fn(args => evidence?.released === true ? f.releaseClaim(args) : evidence);
+      const healTrust = vi.fn(), spawnBorrowed = vi.fn(), launchWrapped = vi.fn();
+      const result = dispatchFix(f.planned, { ...f.options, repo: 'we', releaseClaim,
+        healTrust, spawnBorrowed, launchWrapped });
+      const holdReason = hold === 'hold-label' ? 'hold:fix'
+        : 'Cannot read live labels/push authority; restore evidence before retrying';
+      const suffix = evidence?.released === true ? ''
+        : '; claim-release-unconfirmed: inspect the reservation before retrying';
+      expect(result).toEqual({ refused: true, outcome: 'push-hold', hold: { code: hold, reason: holdReason },
+        reason: `push-hold: PR #${f.planned.pr} not launched: ${hold} (${holdReason})${suffix}`,
+        pr: f.planned.pr, itemNum: f.planned.itemNum, lane: f.planned.lane, notStarted: true });
+      expect(f.acquireClaim).toHaveBeenCalledTimes(1);
+      expect(releaseClaim).toHaveBeenCalledTimes(1);
+      expect(releaseClaim).toHaveBeenCalledWith({ repo: 'we', pr: f.planned.pr,
+        kind: 'fix', owner: f.options.claimOwner, lockRoot: f.options.claimRoot });
+      expect(f.state.claimed).toBe(evidence?.released !== true);
+      for (const launch of [f.spawnAgent, spawnBorrowed, launchWrapped, healTrust]) expect(launch).not.toHaveBeenCalled();
+    }));
+
+  it('review changes dispatch refuses hold label and kill sentinel independently', () => fixture(f => {
+    f.state.labels.push('hold:fix');
+    const labelHeld = f.run();
+    expect(labelHeld.dispatched).toEqual([]);
+    expect(labelHeld.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('hold:fix') }));
+    expect(f.spawnAgent).not.toHaveBeenCalled();
+    f.state.labels = ['review:changes'];
+    writeFileSync(f.killFile, 'operator stop');
+    const killed = f.run();
+    expect(killed.dispatched).toEqual([]);
+    expect(killed.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('fix-dispatch-killed') }));
+    expect(f.spawnAgent).not.toHaveBeenCalled();
+    rmSync(f.killFile);
+    expect(f.run().dispatched).toHaveLength(1);
+    expect(f.spawnAgent).toHaveBeenCalledTimes(1);
+  }));
+
+  it.each(['label', 'kill'])('hold added while capacity occupied blocks launch (%s)', kind => fixture(f => {
+    const tryAdmit = vi.fn(() => {
+      if (kind === 'label') f.state.labels.push('hold:fix');
+      else writeFileSync(f.killFile, 'stop during capacity wait');
+      return { admit: true };
+    });
+    const result = f.run({ dispatchThrottle: { tryAdmit } });
+    expect(tryAdmit).toHaveBeenCalledTimes(1);
+    expect(result.dispatched).toEqual([]);
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold',
+      why: expect.stringContaining(kind === 'label' ? 'hold:fix' : 'fix-dispatch-killed') }));
+    expect(f.spawnAgent).not.toHaveBeenCalled();
+    expect(f.state.claimed).toBe(false);
+  }));
+
+  it.each(['EACCES', 'EIO', 'ETIMEDOUT', 'ENOTDIR'])('kill read error fails closed (%s)', code => fixture(f => {
+    f.readPushHoldOptions.stat = () => { throw Object.assign(Error('unreadable sentinel'), { code }); };
+    const result = dispatchFix(f.planned, f.options);
+    expect(result).toMatchObject({ refused: true, outcome: 'push-hold', hold: { code: 'kill-unreadable' } });
+    expect(result.reason).toContain('restore');
+    expect(f.spawnAgent).not.toHaveBeenCalled();
+    expect(f.releaseClaim).toHaveBeenCalledTimes(1);
+    expect(f.state.claimed).toBe(false);
+  }));
+
+  it('a kill created during the live label read blocks launch', () => fixture(f => {
+    f.runGh.mockImplementation(() => {
+      writeFileSync(f.killFile, 'stop while gh is occupied');
+      return JSON.stringify({ state: 'OPEN', labels: [] });
+    });
+    expect(dispatchFix(f.planned, f.options)).toMatchObject({ refused: true, hold: { code: 'fix-dispatch-killed' } });
+    expect(f.spawnAgent).not.toHaveBeenCalled();
+    expect(f.releaseClaim).toHaveBeenCalledTimes(1);
+  }));
+
+  it('label read failure refuses dispatch and releases reservation', () => fixture(f => {
+    f.runGh.mockImplementation(() => {
+      expect(f.state.claimed).toBe(true);
+      throw Error('label read timed out');
+    });
+    const result = dispatchFix(f.planned, f.options);
+    expect(result).toMatchObject({ refused: true, outcome: 'push-hold', hold: { code: 'unreadable' } });
+    expect(result.reason).toContain('labels');
+    expect(result.reason).toContain('restore');
+    expect(f.acquireClaim).toHaveBeenCalledTimes(1);
+    expect(f.releaseClaim).toHaveBeenCalledTimes(1);
+    expect(f.spawnAgent).not.toHaveBeenCalled();
+    expect(f.state.claimed).toBe(false);
+  }));
+
+  it.each(['not json', '{}', '{"state":"OPEN","labels":null}', '{"state":"OPEN","labels":[{}]}'])(
+    'malformed labels refuse without a fallback (%s)', evidence => fixture(f => {
+      f.runGh.mockReturnValue(evidence);
+      expect(dispatchFix(f.planned, f.options)).toMatchObject({ refused: true, hold: { code: 'unreadable', reason: expect.stringContaining('labels') } });
+      expect(f.spawnAgent).not.toHaveBeenCalled();
+      expect(f.state.claimed).toBe(false);
+    }));
+
+  it('hold release preserves other gates', () => fixture(f => {
+    f.state.labels = ['review:changes', 'hold:fix', 'review:held-mechanical'];
+    expect(f.run().dispatched).toEqual([]);
+    f.state.labels = ['review:changes', 'review:held-mechanical'];
+    expect(f.run().dispatched).toEqual([]);
+    f.state.labels = ['review:changes'];
+    const result = f.run({ dispatchThrottle: { tryAdmit: () => ({ admit: false, kind: 'host-load', why: 'fixture capacity occupied' }) } });
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'host-load' }));
+    expect(f.spawnAgent).not.toHaveBeenCalled();
+    expect(f.run().dispatched).toHaveLength(1);
+  }));
+
+  it.each(['ordinary', 'review-changes', 'conflict-resume', 'round-resume'].flatMap(route =>
+    ['label', 'kill'].map(kind => [route, kind])))(
+    'held attempt releases reservation (%s, %s)', (route, kind) => fixture(f => {
+      const addHold = () => {
+        expect(f.state.claimed).toBe(true);
+        if (kind === 'label') f.state.labels.push('hold:fix');
+        else writeFileSync(f.killFile, 'late stop');
+        return f.cwd;
+      };
+      let result;
+      if (route.endsWith('resume')) {
+        const resumeOptions = { ...f.options, ensureSessionCwd: addHold,
+          listAgentsAll: () => [{ sessionId: f.session, name: 'fix-1764', state: 'done', cwd: f.cwd }],
+          resolveHead: () => f.head, stop: vi.fn(), wait: vi.fn() };
+        result = route === 'conflict-resume'
+          ? tryResumeFix({ ...f.planned, isConflict: true, body: buildAuthorActorMarker(f.session) }, resumeOptions)
+          : tryResumeRoundFix({ ...f.planned, attempts: 1 }, { ...resumeOptions,
+            scratchRoot: f.root, realpath: p => p, isolateSession: () => ({ hooks: { ok: true } }),
+            readInputs: () => ({ prior: { sessionId: f.session, name: 'fix-1764', state: 'done', cwd: f.cwd },
+              job: { template: 'bg', respawnFlags: ['--model', 'sonnet'] }, transcript: true,
+              lane: { lane: 4, path: join(f.root, 'lane-4'), held: 'free', head: f.head, sessionHead: f.head }, base: { rebased: false } }),
+            resumeOptions,
+          });
+      } else {
+        if (route === 'ordinary') f.state.labels = [];
+        result = dispatchFix(f.planned, { ...f.options, grantConflictHelper: () => { addHold(); return { ok: true }; } });
+      }
+      expect(result).toMatchObject({ refused: true, outcome: 'push-hold' });
+      expect(f.acquireClaim).toHaveBeenCalledTimes(1);
+      expect(f.releaseClaim).toHaveBeenCalledTimes(1);
+      expect(f.spawnAgent).not.toHaveBeenCalled();
+      expect(f.state.claimed).toBe(false);
+    }));
+
+  it.each([
+    [true, undefined, []], [false, undefined, []],
+    [true, { attempted: false, refused: 'push-hold' }, []],
+    [false, { attempted: false, refused: 'push-hold' }, []],
+    [true, { attempted: true }, [1764]], [false, { attempted: true }, [1764]],
+  ])('a refused resume never cold-launches and preserves launch accounting (conflict=%s, attempt=%j)',
+    (isConflict, resumeAttempt, uncertain) => fixture(f => {
+    const dispatch = vi.fn();
+    const refuse = (_p, o) => {
+      // A real resume can observe a hold after the pass's last read and return it.
+      expect(o.readPushHold).toBe(readLivePushHold);
+      expect(o.readPushHoldOptions).toBe(f.readPushHoldOptions);
+      return { resumed: false, refused: true, outcome: 'push-hold', reason: 'hold:fix during resume', resumeAttempt };
+    };
+    const result = f.run({
+      reconcile: () => ({ dispatch: [{ kind: 'fix', prNumber: f.planned.pr, headRefName: f.planned.laneRef,
+        headRefOid: f.head, labels: ['review:changes'], attempts: 1,
+        ...(isConflict ? { labels: ['review:changes', CONFLICT_LABEL] } : {}) }], refusals: [] }),
+      tryResume: refuse, tryResumeRound: refuse, dispatch,
+    });
+    expect(result.dispatched).toEqual([]);
+    expect(result.launchUncertain).toEqual(uncertain);
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: 'hold:fix during resume' }));
+    expect(dispatch).not.toHaveBeenCalled();
+  }));
+});
 
 describe('planFixesFromReconcile', () => {
   it('narrows to `kind:\'fix\'` entries and plans one per dispatchable PR', () => {
@@ -1548,11 +2151,19 @@ describe('runReconcileFixDispatch — read reconcile-pass, plan, assign a lane, 
         unsupportedPath,
         reconcile: () => ({ dispatch: [], refusals: [] }),
         checkStaleness: FRESH,
-      fetchItemlessDiffPaths: () => [],
+        fetchItemlessDiffPaths: () => [],
+        loadItems: () => [], pickFreeLanes: () => [],
+        listBuildClaims: () => [], listFixClaims: () => [],
+        prStack: null, prStackSettings: {}, priorityShadow: null,
+        fixSettings: { ...FIX_SETTINGS_DEFAULTS },
+        readMainRedPriorityRecord: () => null,
+        now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
       });
       expect(result).toEqual({
         handled: 0, deferred: [], nextCursor: null,
+        launchUncertain: [],
         dispatched: [], refusals: [], scopeRanks: [], reconcileRefusals: 0, reconcileRefusalDetails: [],
+        decision: { v: 1, complete: true, reason: null, launched: [] },
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -2810,6 +3421,285 @@ describe('bounced no-findings fresh evidence', () => {
   });
 });
 
+describe('REDTEAM-PENDING-NEVER-STARTED E7', () => {
+  const H = 'a'.repeat(40);
+  const HELD = { code: 'hold-label', reason: 'red-team:pending' };
+  const env = { WE_REVIEW_RED_TEAM: '1', WE_REVIEW_EXTRA_SEATS: '1', WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE: '1' };
+  const repair = { mode: 'ruling-not-addressed', headRefOid: H, reviewHuman: true,
+    labels: ['review:human', 'red-team:pending'],
+    rulingNotAddressed: { matches: [{ finding: { key: 'fixture:block-finding' } }], rung: { id: 'stronger-model', at: 2 } } };
+  const labels = ['review:human', 'review-round:5', 'status:sent-back-review', 'red-team:pending'];
+  const live = { state: 'OPEN', headRefOid: H, mergeable: 'MERGEABLE', baseRefName: 'main',
+    labels: labels.map(name => ({ name })) };
+  let root, externalCalls;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'e7-holds-'));
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    vi.stubEnv('WE_COORDINATION_ROOT', join(root, 'coordination'));
+    vi.stubEnv('LANE_POOL_ROOT', join(root, 'lanes'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+    vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [], tainted: [], sources: {} });
+    vi.spyOn(policyCascade, 'platformPreference').mockReturnValue({});
+    vi.spyOn(policyCascade, 'readPlatformPreferences').mockReturnValue({ prefs: {} });
+    vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((_policy, tool, options) => ({
+      ...policyCascade.resolveCascade({ ...options, tool, platform: {}, operatorOverride: {}, log: () => {} }), layered: {},
+    }));
+    vi.spyOn(conflictWakes, 'readOverlayConflictWakes').mockReturnValue(new Map());
+    externalCalls = [
+      vi.spyOn(ghThrottle, 'execFileSyncThrottled').mockImplementation(() => { throw Error('unexpected external call'); }),
+      vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('unexpected gh call'); }),
+    ];
+  });
+  afterEach(() => {
+    try { for (const call of externalCalls) expect(call).not.toHaveBeenCalled(); }
+    finally {
+      vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  const withLabels = names => ({ ...live, labels: names.map(name => ({ name })) });
+  const readOptions = (view = live, overrides = {}) => ({ hermetic: false, env: { ...env, ...overrides },
+    killFile: join(root, 'fix-dispatch.kill'),
+    stat: () => { throw Object.assign(Error('fixture sentinel absent'), { code: 'ENOENT' }); },
+    run: () => JSON.stringify(view) });
+  const read = (planned = repair, view = live, overrides = {}) => readLivePushHold(
+    { repo: 'we', pr: 7490, repair: planned }, readOptions(view, overrides));
+  const row = (extra = {}) => ({ kind: 'fix', prNumber: 7490, headRefName: 'lane/3438-fixture',
+    files: ['scripts/fixture.mjs'], ...repair, ...extra });
+  const run = (extra = {}, planned = row()) => runReconcileFixDispatch({
+    root, repo: 'we', dryRun: false, reconcile: () => ({ dispatch: [planned], refusals: [] }),
+    checkStaleness: FRESH, findItemFn: findItemStub, loadItems: () => [], pickFreeLanes: () => [4],
+    resolveProfile: () => ({ capabilities: { fix: true, ciHeal: true }, lanePoolRepo: root }),
+    fetchItemlessDiffPaths: () => ['scripts/fixture.mjs'], resolveFallbackScope: () => [], resolveCardScopeAtRef: () => [],
+    listBuildClaims: () => [], listFixClaims: () => [], netScope: null, prStack: null, prStackSettings: {}, writeStacks: null,
+    priorityShadow: null, landingBlockedState: null, notesDryRun: true, readMainRedPriorityRecord: () => null,
+    fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 }, loadLadder: () => [],
+    readPrComments: () => [], postQueueCapComment: () => ({ ok: true }), notifyQueueCapOperator: () => ({ ok: true }),
+    dispatchThrottle: { tryAdmit: () => ({ admit: true }) }, queueAdmission: null,
+    now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
+    tryResume: () => ({ resumed: false }), tryResumeRound: null,
+    readPushHold: context => readLivePushHold(context, readOptions()), ...extra,
+  });
+  const assertHeld = (planned = repair, view = live, expected = HELD, overrides = {}) => {
+    expect(pendingExemptRoute(planned, view.labels.map(l => l.name), view, { ...env, ...overrides })).toBe(false);
+    expect(read(planned, view, overrides)).toEqual(expected);
+    const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+    const result = run({ dispatch, tryResume, tryResumeRound,
+      // Preserve deliberately mixed, already-planned contexts at the admission seam, as in E6.
+      readPushHold: context => readLivePushHold({ ...context, repair: { ...context.repair, ...planned } },
+        readOptions(view, overrides)) }, row(planned));
+    expect(result.dispatched).toEqual([]);
+    expect(result.refusals).toEqual([expect.objectContaining({ pr: 7490, kind: 'push-hold',
+      why: expect.stringContaining(`${expected.code} (${expected.reason})`) })]);
+    for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+  };
+
+  it('E7 ruling-not-addressed ladder repair on review:human launches through pending (#7490 shape)', () => {
+    expect(pendingExemptRoute(repair, labels, live, env)).toBe(true);
+    expect(read()).toBeNull();
+  });
+  it('E7 permits advisory:changes and size:over-cap (#7493 and #7515 shape)', () => {
+    const names = [...labels, 'advisory:changes', 'size:over-cap'];
+    expect(pendingExemptRoute(repair, names, withLabels(names), env)).toBe(true);
+    expect(read(repair, withLabels(names))).toBeNull();
+  });
+  it('E7 permits an explicitly empty openOperatorSendBacks array', () =>
+    expect(read({ ...repair, openOperatorSendBacks: [] })).toBeNull());
+
+  it.each([
+    ['null', null, 'review:human'], ['array', []], ['string', 'x'], ['empty object', {}],
+    ['operator send-back without rung', { source: 'operator-send-back', items: [{}] }],
+  ])('E7 refuses rulingNotAddressed %s', (_name, rulingNotAddressed, reason = 'red-team:pending') =>
+    assertHeld({ ...repair, rulingNotAddressed }, live, { code: 'hold-label', reason }));
+  it.each([
+    ['missing', undefined], ['empty', []], ['not array', {}], ['sparse', new Array(1)],
+    ['null entry', [null]], ['array entry', [[]]], ['empty entry', [{}]],
+    ['null finding', [{ finding: null }]], ['array finding', [{ finding: [] }]],
+    ['empty key', [{ finding: { key: '' } }]], ['blank key', [{ finding: { key: '  ' } }]],
+    ['numeric key', [{ finding: { key: 7 } }]],
+    ['invalid second match', [repair.rulingNotAddressed.matches[0], {}]],
+  ])('E7 refuses matches %s', (_name, matches) =>
+    assertHeld({ ...repair, rulingNotAddressed: { ...repair.rulingNotAddressed, matches } }));
+  it.each([
+    ['missing', undefined], ['null', null], ['array', []], ['empty object', {}],
+    ['empty id', { id: '' }], ['blank id', { id: '  ' }], ['numeric id', { id: 2 }],
+  ])('E7 refuses rung %s', (_name, rung) =>
+    assertHeld({ ...repair, rulingNotAddressed: { ...repair.rulingNotAddressed, rung } }));
+  it.each([[ [{}] ], [undefined], ['x']])('E7 refuses openOperatorSendBacks %j', openOperatorSendBacks =>
+    assertHeld({ ...repair, openOperatorSendBacks }));
+  it.each(['mqFailureRecovery', 'takeover', 'scopeBloat', 'restack', 'operatorSendBack'])(
+    'E7 combined with %s is held', flag => assertHeld({ ...repair, [flag]: {} }));
+  it('E7 combined with blockRuledReferrals is held', () =>
+    assertHeld({ ...repair, blockRuledReferrals: [{ key: 'k' }] }));
+  it('E7 combined with isConflict:true stays held without a conflict label', () =>
+    assertHeld({ ...repair, isConflict: true }));
+  it('E7 combined with isConflict is held even when the conflict label precedes pending', () =>
+    assertHeld({ ...repair, isConflict: true }, withLabels(['review:human', 'merge-status:conflicting', 'red-team:pending'])));
+  it.each([[{}], [null], [undefined]])('E7 joinedInputs present (%j) is judged only as E5', joinedInputs =>
+    assertHeld({ ...repair, joinedInputs }));
+  it.each(['takeover', 'block-ruled-referral', 'operator-send-back'])(
+    'E7 evidence on mode %s stays held', mode => assertHeld({ ...repair, mode }));
+  it.each([
+    ['WE_REVIEW_RED_TEAM', '0'], ['WE_REVIEW_EXTRA_SEATS', '0'], ['WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE', 'maybe'],
+  ])('E7 disabled or unknown enforcement %s=%s retains pending', (key, value) =>
+    assertHeld(repair, live, HELD, { [key]: value }));
+  it.each([
+    ['invalid drain layer', { settings: { drain: null } }],
+    ['invalid drain value', { settings: { drain: { waitForRedTeamBeforeEnqueue: 'maybe' } } }],
+    ['unreadable settings', { settings: {}, errors: ['fixture unreadable'] }],
+  ])('E7 %s retains pending', (_name, declared) => {
+    settingsFiles.readDeclaredSettings.mockReturnValue(declared);
+    assertHeld();
+  });
+  it('E7 without live review:human stays held even with review:changes', () =>
+    assertHeld(repair, withLabels(['review:changes', 'red-team:pending'])));
+  it.each(['review:accepted', 'advisory:accepted', 'review:pending', 'review:awaiting-advisory', 'merge-status:conflicting'])(
+    'E7 live %s retains pending', label => assertHeld(repair, withLabels([...labels, label])));
+  it.each([
+    [false, false, 'red-team:blocked'], [false, true, 'red-team:pending'],
+    [true, false, 'red-team:pending'], [true, true, 'red-team:pending'],
+  ])('E7 red-team:blocked retains label-order semantics (carried=%s, pendingFirst=%s)', (carried, pendingFirst, reason) => {
+    const names = ['review:human', ...(pendingFirst ? ['red-team:pending', 'red-team:blocked'] : ['red-team:blocked', 'red-team:pending'])];
+    assertHeld({ ...repair, labels: carried ? names : repair.labels }, withLabels(names), { code: 'hold-label', reason });
+  });
+  it.each(['CONFLICTING', 'UNKNOWN', undefined])('E7 mergeable %s stays held', mergeable =>
+    assertHeld(repair, { ...live, mergeable }));
+  it.each(['other', undefined])('E7 base %s stays held', baseRefName => assertHeld(repair, { ...live, baseRefName }));
+  it.each([undefined, null, 'bad', 'A'.repeat(40), 'b'.repeat(40)])('E7 planned head %s stays held', headRefOid =>
+    assertHeld({ ...repair, headRefOid }));
+  it.each([undefined, 'b'.repeat(40)])('E7 missing or moved live head %s stays held', headRefOid =>
+    assertHeld(repair, { ...live, headRefOid }));
+  it('E7 permits pending while the independent uncarried mechanical hold still refuses launch', () => {
+    const names = [...labels, 'review:held-mechanical'];
+    expect(pendingExemptRoute(repair, names, withLabels(names), env)).toBe(true);
+    expect(read(repair, withLabels(names))).toEqual({ code: 'hold-label', reason: 'review:held-mechanical' });
+  });
+  it('E7 staleBase keeps the separate pre-existing pending exception', () => {
+    const planned = { ...repair, staleBase: {} };
+    expect(pendingExemptRoute(planned, labels, live, env)).toBe(false);
+    expect(read(planned)).toBeNull();
+  });
+
+  const fresh = (planned, options, extra) => dispatchFix(planned, {
+    ...options, root, repo: 'we', home: root, checkoutExists: () => true, readPackageJson: () => ({}),
+    readBrief: () => REAL_TEMPLATE_STUB, readFixClaim: () => null,
+    executorDecision: { executor: 'claude', policyRoute: { model: 'sonnet', effort: 'high' } }, wrapFix: false,
+    mintSessionId: () => '11111111-1111-4111-8111-111111111111',
+    claimOwner: 'fixture-owner', claimRoot: join(root, 'claims'), stampExecutor: () => {},
+    sessionCwdFor: () => join(root, 'session'), ensureSessionCwd: p => p,
+    grantConflictHelper: () => ({ ok: true }), isolateSession: () => ({}), healTrust: () => {},
+    resolveSettingsEnv: () => ({}), advisorFor: () => null, recordAdvisor: () => {}, postNotice: () => {},
+    fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 }, loadLadder: () => [], readHistoryInputs: () => null,
+    ...extra,
+  });
+  it('E7 fresh dispatch launches through pending', () => {
+    let claimed = false;
+    const acquireClaim = vi.fn(() => { claimed = true; return { ok: true }; });
+    const releaseClaim = vi.fn();
+    const spawnAgent = vi.fn(() => { expect(claimed).toBe(true); return 'Backgrounded agent: fixture-agent'; });
+    const readPushHold = vi.fn(context => {
+      expect(context.repair).toMatchObject(repair);
+      // Pre-read, admission and post-capacity checks precede the claim.
+      expect(claimed).toBe(readPushHold.mock.calls.length > 3);
+      return readLivePushHold(context, readOptions());
+    });
+    const dispatch = vi.fn((planned, options) => fresh(planned, options, { acquireClaim, releaseClaim, spawnAgent }));
+    const result = run({ dispatch, readPushHold });
+    expect(result.refusals).toEqual([]);
+    expect(result.dispatched).toHaveLength(1);
+    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, null, null]);
+    expect(acquireClaim).toHaveBeenCalledTimes(1);
+    expect(spawnAgent).toHaveBeenCalledTimes(1);
+    expect(releaseClaim).not.toHaveBeenCalled();
+  });
+  it('E7 resume path carries mode, rulingNotAddressed and headRefOid into the resume hold read', () => {
+    const dispatch = vi.fn();
+    const tryResumeRound = vi.fn(() => ({ resumed: true, result: { sessionId: 'fixture-session' } }));
+    const readPushHold = vi.fn(context => readLivePushHold(context, readOptions()));
+    const result = run({ dispatch, tryResumeRound, readPushHold }, row({ attempts: 1 }));
+    expect(result.refusals).toEqual([]);
+    expect(tryResumeRound).toHaveBeenCalledTimes(1);
+    expect(readPushHold).toHaveBeenCalledTimes(3);
+    for (const [context] of readPushHold.mock.calls) expect(context.repair).toMatchObject(repair);
+    expect(tryResumeRound.mock.calls[0][0]).toMatchObject(repair);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('E7 review:accepted appearing between admission and launch refuses at the re-read (resume=%s)', resume => {
+    const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+    const readPushHold = vi.fn(context => readLivePushHold(context,
+      // Keep pre-read and admission eligible; add the hold at the launch read.
+      readOptions(readPushHold.mock.calls.length <= 2 ? live : withLabels([...labels, 'review:accepted']))));
+    const result = run({ dispatch, tryResume, tryResumeRound: resume ? tryResumeRound : null, readPushHold },
+      row({ attempts: resume ? 1 : 0 }));
+    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
+    expect(result.dispatched).toEqual([]);
+    expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('hold-label (red-team:pending)') })]);
+    for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+  });
+  it('E7 resume refused when the inner re-read adds review:accepted: releases the claim with no spawn or cold start', () => {
+    const cwd = join(root, 'previous-fixer');
+    mkdirSync(cwd);
+    const sessionId = '33333333-3333-4333-8333-333333333333';
+    let claimed = false;
+    const acquireClaim = vi.fn(() => { expect(claimed).toBe(false); claimed = true; return { ok: true }; });
+    const releaseClaim = vi.fn(() => { expect(claimed).toBe(true); claimed = false; return { released: true }; });
+    const spawnAgent = vi.fn(), dispatch = vi.fn(), listAgentsAll = vi.fn(() => []);
+    const readPushHold = vi.fn(context => {
+      // Pre-read, admission and outer resume check precede the claimed inner read.
+      const inner = readPushHold.mock.calls.length === 4;
+      expect(claimed).toBe(inner);
+      expect(context.repair).toMatchObject(repair);
+      return readLivePushHold(context, readOptions(inner ? withLabels([...labels, 'review:accepted']) : live));
+    });
+    const resume = vi.fn((planned, options) => tryResumeRoundFix(planned, {
+      ...options, scratchRoot: root, realpath: p => p, wrapFix: false,
+      fixSettings: { resumeAcrossRounds: 'on', strongerModelFromRound: 3 },
+      loadLadder: () => [], readCompletion: () => null, readHistoryInputs: () => null,
+      isolateSession: () => ({ hooks: { ok: true }, write: { ok: true } }), postNotice: () => {}, listAgentsAll,
+      readInputs: () => ({ prior: { sessionId, name: 'fix-7490', state: 'done', cwd },
+        job: { template: 'bg', respawnFlags: ['--model', 'sonnet'] }, transcript: true,
+        lane: { lane: 4, path: join(root, 'lane-4'), held: 'free', head: H, sessionHead: H }, base: { rebased: false } }),
+      resumeOptions: { claimOwner: 'fixture-owner', claimRoot: join(root, 'claims'), acquireClaim, releaseClaim,
+        spawnAgent, ensureSessionCwd: p => p, stop: vi.fn(), wait: vi.fn() },
+    }));
+    const result = run({ dispatch, readPushHold, tryResumeRound: resume }, row({ attempts: 1 }));
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, HELD]);
+    expect(resume.mock.results[0].value).toMatchObject({ resumed: false, refused: true, outcome: 'push-hold', hold: HELD });
+    expect(acquireClaim).toHaveBeenCalledTimes(1);
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
+    expect(releaseClaim).toHaveBeenCalledWith({ repo: 'we', pr: 7490, kind: 'fix', owner: 'fixture-owner', lockRoot: join(root, 'claims') });
+    expect(claimed).toBe(false);
+    expect(result.dispatched).toEqual([]);
+    expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold' })]);
+    for (const launch of [spawnAgent, dispatch, listAgentsAll]) expect(launch).not.toHaveBeenCalled();
+  });
+  it('E7 fresh refused at the inner re-read runs the cold-dispatch cleanup', () => {
+    let claimed = false;
+    const acquireClaim = vi.fn(() => { claimed = true; return { ok: true }; });
+    const releaseClaim = vi.fn(() => { expect(claimed).toBe(true); claimed = false; return { released: true }; });
+    const spawnAgent = vi.fn();
+    const readPushHold = vi.fn(context => {
+      expect(claimed).toBe(readPushHold.mock.calls.length > 3);
+      return readLivePushHold(context, readOptions(readPushHold.mock.calls.length < 5 ? live : withLabels([...labels, 'review:accepted'])));
+    });
+    const dispatch = vi.fn((planned, options) => fresh(planned, options, { acquireClaim, releaseClaim, spawnAgent }));
+    const result = run({ dispatch, readPushHold });
+    expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, null, HELD]);
+    expect(dispatch.mock.results[0].value).toMatchObject({ refused: true, outcome: 'push-hold', hold: HELD, notStarted: true });
+    expect(acquireClaim).toHaveBeenCalledTimes(1);
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
+    expect(releaseClaim).toHaveBeenCalledWith({ repo: 'we', pr: 7490, kind: 'fix', owner: 'fixture-owner', lockRoot: join(root, 'claims') });
+    expect(claimed).toBe(false);
+    expect(spawnAgent).not.toHaveBeenCalled();
+    expect(result.dispatched).toEqual([]);
+    expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold' })]);
+  });
+});
+
 describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer spawn', () => {
   const entry = { kind: 'fix', prNumber: 1764, headRefName: 'lane/3438-wire-reconcile-pass', headRefOid: 'a'.repeat(40) };
   const run = (extra, entries = [entry]) => runReconcileFixDispatch({
@@ -3012,6 +3902,286 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
     const E2L = ['review:changes', 'red-team:pending'];
     const CONF = { mergeable: 'CONFLICTING', baseRefName: 'main' };
 
+    describe('FIX-HOLD-REFERRAL-DEADLOCK E6', () => {
+      const repair = { mode: 'block-ruled-referral', blockRuledReferrals: [{ key: 'fixture:block-finding' }],
+        labels: ['review:human', 'advisory:changes'], headRefOid: H };
+      const labels = ['review:human', 'advisory:changes', 'status:sent-back-review', 'red-team:pending'];
+      const live = { state: 'OPEN', headRefOid: H, labels: labels.map(name => ({ name })),
+        mergeable: 'MERGEABLE', baseRefName: 'main' };
+      let root, externalCalls;
+      beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'e6-holds-'));
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+        vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [], tainted: [], sources: {} });
+        vi.spyOn(policyCascade, 'platformPreference').mockReturnValue({});
+        vi.spyOn(policyCascade, 'readPlatformPreferences').mockReturnValue({ prefs: {} });
+        vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((_policy, tool, options) => ({
+          ...policyCascade.resolveCascade({ ...options, tool, platform: {}, operatorOverride: {}, log: () => {} }),
+          layered: {},
+        }));
+        vi.spyOn(conflictWakes, 'readOverlayConflictWakes').mockReturnValue(new Map());
+        externalCalls = [
+          vi.spyOn(ghThrottle, 'execFileSyncThrottled').mockImplementation(() => { throw Error('unexpected external call'); }),
+          vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('unexpected gh call'); }),
+        ];
+      });
+      afterEach(() => {
+        try { for (const call of externalCalls) expect(call).not.toHaveBeenCalled(); }
+        finally {
+          vi.restoreAllMocks(); vi.useRealTimers();
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+      const withLabels = names => ({ ...live, labels: names.map(name => ({ name })) });
+      const readOptions = (view = live) => ({ hermetic: false, env: {},
+        killFile: join(root, 'fix-dispatch.kill'), stat: lstatSync, run: () => JSON.stringify(view) });
+      const read = (row = repair, view = live) => readLivePushHold({ repo: 'we', pr: 7493, repair: row }, readOptions(view));
+      const row = (extra = {}) => ({ kind: 'fix', prNumber: 7493, headRefName: 'lane/3438-fixture',
+        files: ['scripts/fixture.mjs'], ...repair, ...extra });
+      const run = (extra = {}, planned = row()) => runReconcileFixDispatch({
+        root, repo: 'we', dryRun: false, reconcile: () => ({ dispatch: [planned], refusals: [] }),
+        checkStaleness: FRESH, findItemFn: findItemStub, loadItems: () => [], pickFreeLanes: () => [4],
+        resolveProfile: () => ({ capabilities: { fix: true, ciHeal: true }, lanePoolRepo: root }),
+        fetchItemlessDiffPaths: () => ['scripts/fixture.mjs'], resolveFallbackScope: () => [], resolveCardScopeAtRef: () => [],
+        listBuildClaims: () => [], listFixClaims: () => [], netScope: null, prStack: null, prStackSettings: {}, writeStacks: null,
+        priorityShadow: null, landingBlockedState: null, notesDryRun: true, readMainRedPriorityRecord: () => null,
+        fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 }, loadLadder: () => [],
+        readPrComments: () => [], postQueueCapComment: () => ({ ok: true }), notifyQueueCapOperator: () => ({ ok: true }),
+        now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
+        tryResume: () => ({ resumed: false }), tryResumeRound: null,
+        readPushHold: context => readLivePushHold(context, readOptions()), ...extra,
+      });
+
+      it('E6 block-ruled-referral on review:human launches through pending, at pre-read, admission and launch (#7493 shape)', () => {
+        expect(read()).toEqual(null);
+        const dispatch = vi.fn(p => ({ sessionId: 'fixture-session', pr: p.pr }));
+        const readPushHold = vi.fn(context => readLivePushHold(context, readOptions()));
+        const result = run({ dispatch, readPushHold });
+        expect(result.refusals).toEqual([]);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(readPushHold).toHaveBeenCalledTimes(3);
+        expect(readPushHold.mock.calls.every(([context]) => context.repair.mode === repair.mode)).toBe(true);
+      });
+
+      const assertHeld = (planned = repair, view = live, expected = HELD, env = {}) => {
+        expect(readLivePushHold({ repo: 'we', pr: 7493, repair: planned },
+          { ...readOptions(view), env })).toEqual(expected);
+        const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+        const result = run({ dispatch, tryResume, tryResumeRound,
+          // This matrix exercises already-planned, deliberately mixed repair contexts. Restack is
+          // attached after planning; raw MQ hints are authenticated/removed before planning. Supply
+          // those fixture-owned fields at the admission seam, without changing the planner contract.
+          readPushHold: context => readLivePushHold({ ...context, repair: { ...context.repair, ...planned } },
+            { ...readOptions(view), env }) }, row(planned));
+        expect(result.dispatched).toEqual([]);
+        expect(result.refusals).toEqual([expect.objectContaining({ pr: 7493, kind: 'push-hold',
+          why: expect.stringContaining(`${expected.code} (${expected.reason})`) })]);
+        for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+      };
+      const changesLive = withLabels(['review:changes', 'red-team:pending']);
+
+      it('E6 fails closed when head-bound red-team enforcement is disabled or unknown', () => {
+        for (const key of ['WE_REVIEW_RED_TEAM', 'WE_REVIEW_EXTRA_SEATS', 'WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE']) {
+          for (const value of ['0', 'off', 'false', 'unknown']) {
+            assertHeld(repair, changesLive, HELD, { [key]: value });
+          }
+        }
+        for (const drain of [{ waitForRedTeamBeforeEnqueue: false },
+          { waitForRedTeamBeforeEnqueue: 'unknown' }, null, [], false]) {
+          settingsFiles.readDeclaredSettings.mockReturnValue({ settings: { drain }, errors: [], duplicates: [] });
+          assertHeld(repair, changesLive);
+        }
+        settingsFiles.readDeclaredSettings.mockReturnValue({ settings: {}, errors: ['unreadable'] });
+        assertHeld(repair, changesLive);
+        settingsFiles.readDeclaredSettings.mockReturnValue({ settings: {}, errors: [], duplicates: [] });
+        for (const resume of [false, true]) {
+          const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+          const readPushHold = vi.fn(context => readLivePushHold(context, {
+            // Planning and admission stay eligible; enforcement changes at the launch read.
+            ...readOptions(changesLive), env: readPushHold.mock.calls.length <= 2 ? {} : { WE_REVIEW_RED_TEAM: '0' },
+          }));
+          const result = run({ dispatch, tryResume, tryResumeRound: resume ? tryResumeRound : null, readPushHold },
+            row({ attempts: resume ? 1 : 0 }));
+          expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
+          expect(result.dispatched).toEqual([]);
+          expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold' })]);
+          for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+        }
+      });
+
+      it('E6 refuses every referral array that contains an unidentified finding', () => {
+        for (const blockRuledReferrals of [[null], [{}], [{ key: '' }], [{ key: ' ' }],
+          [{ key: 1 }], [repair.blockRuledReferrals[0], null], new Array(1)]) {
+          assertHeld({ ...repair, blockRuledReferrals }, changesLive);
+        }
+      });
+
+      it('E6 refuses malformed open operator send-back evidence instead of treating it as absent', () => {
+        for (const openOperatorSendBacks of [{}, { length: 0 }, null, undefined, false, '', 0]) {
+          assertHeld({ ...repair, openOperatorSendBacks }, changesLive);
+        }
+        expect(read({ ...repair, openOperatorSendBacks: [] }, changesLive)).toEqual(null);
+        // Exercise the real planner too: malformed evidence must survive into the hold read.
+        const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+        const result = run({ dispatch, tryResume, tryResumeRound }, row({ openOperatorSendBacks: {} }));
+        expect(result.dispatched).toEqual([]);
+        expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold' })]);
+        for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+      });
+
+      it('E6 block-ruled-referral on review:changes launches through pending', () => {
+        const planned = { ...repair, labels: ['review:changes'] };
+        expect(read(planned, changesLive)).toEqual(null);
+        const dispatch = vi.fn(() => ({ sessionId: 'fixture-session' }));
+        const result = run({ dispatch, readPushHold: context => readLivePushHold(context, readOptions(changesLive)) }, row(planned));
+        expect(result.refusals).toEqual([]);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      });
+      it('E6 resume path carries mode, blockRuledReferrals and headRefOid into the resume hold read', () => {
+        const dispatch = vi.fn();
+        const tryResumeRound = vi.fn(() => ({ resumed: true, result: { sessionId: 'fixture-session' } }));
+        const readPushHold = vi.fn(context => readLivePushHold(context, readOptions()));
+        const result = run({ dispatch, tryResumeRound, readPushHold }, row({ attempts: 1 }));
+        expect(result.refusals).toEqual([]);
+        expect(tryResumeRound).toHaveBeenCalledTimes(1);
+        expect(readPushHold).toHaveBeenCalledTimes(3);
+        for (const [context] of readPushHold.mock.calls) expect(context.repair).toMatchObject(repair);
+        expect(tryResumeRound.mock.calls[0][0]).toMatchObject(repair);
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+      it.each([false, true])(
+        'E6 review:accepted appearing between admission and launch refuses at the re-read (resume=%s)', resume => {
+          const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+          const readPushHold = vi.fn(context => readLivePushHold(context,
+            readOptions(readPushHold.mock.calls.length <= 2 ? live : withLabels([...labels, 'review:accepted']))));
+          const result = run({ dispatch, tryResume, tryResumeRound: resume ? tryResumeRound : null, readPushHold },
+            row({ attempts: resume ? 1 : 0 }));
+          expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, HELD]);
+          expect(result.dispatched).toEqual([]);
+          expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold',
+            why: expect.stringContaining('hold-label (red-team:pending)') })]);
+          for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+        });
+      it('E6 resume refused when the inner re-read adds review:accepted: releases the claim with no spawn or cold start', () => {
+        const cwd = join(root, 'previous-fixer');
+        mkdirSync(cwd);
+        const sessionId = '33333333-3333-4333-8333-333333333333';
+        let claimed = false;
+        const acquireClaim = vi.fn(() => { expect(claimed).toBe(false); claimed = true; return { ok: true }; });
+        const releaseClaim = vi.fn(() => { expect(claimed).toBe(true); claimed = false; return { released: true }; });
+        const spawnAgent = vi.fn(), dispatch = vi.fn(), listAgentsAll = vi.fn(() => []);
+        const readPushHold = vi.fn(context => {
+          // Pre-read, admission and outer resume read precede the claim-protected inner read.
+          const inner = readPushHold.mock.calls.length === 4;
+          expect(claimed).toBe(inner);
+          return readLivePushHold(context, readOptions(inner ? withLabels([...labels, 'review:accepted']) : live));
+        });
+        const resume = vi.fn((planned, options) => tryResumeRoundFix(planned, {
+          ...options, scratchRoot: root, realpath: p => p, wrapFix: false,
+          fixSettings: { resumeAcrossRounds: 'on', strongerModelFromRound: 3 },
+          loadLadder: () => [], readCompletion: () => null, readHistoryInputs: () => null,
+          isolateSession: () => ({ hooks: { ok: true }, write: { ok: true } }), postNotice: () => {}, listAgentsAll,
+          readInputs: () => ({ prior: { sessionId, name: 'fix-7493', state: 'done', cwd },
+            job: { template: 'bg', respawnFlags: ['--model', 'sonnet'] }, transcript: true,
+            lane: { lane: 4, path: join(root, 'lane-4'), held: 'free', head: H, sessionHead: H },
+            base: { rebased: false } }),
+          resumeOptions: { claimOwner: 'fixture-owner', claimRoot: join(root, 'claims'), acquireClaim, releaseClaim,
+            spawnAgent, ensureSessionCwd: p => p, stop: vi.fn(), wait: vi.fn() },
+        }));
+        const result = run({ dispatch, readPushHold, tryResumeRound: resume }, row({ attempts: 1 }));
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(readPushHold.mock.results.map(r => r.value)).toEqual([null, null, null, HELD]);
+        expect(resume.mock.results[0].value).toMatchObject({ resumed: false, refused: true, outcome: 'push-hold', hold: HELD });
+        expect(acquireClaim).toHaveBeenCalledTimes(1);
+        expect(releaseClaim).toHaveBeenCalledTimes(1);
+        expect(releaseClaim).toHaveBeenCalledWith({ repo: 'we', pr: 7493, kind: 'fix', owner: 'fixture-owner', lockRoot: join(root, 'claims') });
+        expect(claimed).toBe(false);
+        expect(result.dispatched).toEqual([]);
+        expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold',
+          why: expect.stringContaining('hold-label (red-team:pending)') })]);
+        for (const launch of [spawnAgent, dispatch, listAgentsAll]) expect(launch).not.toHaveBeenCalled();
+      });
+      it.each(['review:accepted', 'advisory:accepted', 'merge-status:conflicting'])(
+        'E6 with live %s is held', label => assertHeld(repair, withLabels([...labels, label])));
+      it.each([false, true])('E6 with live red-team:blocked is held (carried=%s)', carried => {
+        const names = ['red-team:blocked', ...labels];
+        assertHeld({ ...repair, labels: carried ? names : repair.labels }, withLabels(names),
+          carried ? HELD : { code: 'hold-label', reason: 'red-team:blocked' });
+      });
+      it.each(['CONFLICTING', 'UNKNOWN', undefined])('E6 with mergeable %s is held', mergeable =>
+        assertHeld(repair, { ...live, mergeable }));
+      it.each(['other', undefined])('E6 with base %s is held', baseRefName =>
+        assertHeld(repair, { ...live, baseRefName }));
+      it.each([undefined, 'b'.repeat(40)])('E6 with missing or moved live head %s is held', headRefOid =>
+        assertHeld(repair, { ...live, headRefOid }));
+      it.each([null, 'A'.repeat(40)])('E6 with null or uppercase planned head %s is held', headRefOid =>
+        assertHeld({ ...repair, headRefOid }));
+      it('E6 with neither review:human nor review:changes live is held', () =>
+        assertHeld(repair, withLabels(['red-team:pending'])));
+      it.each([[], {}, { length: 1 }, null, undefined, false, 'referral'])(
+        'E6 with empty or non-array blockRuledReferrals %j is held', blockRuledReferrals =>
+          assertHeld({ ...repair, blockRuledReferrals }, changesLive));
+      it('E6 with empty referrals and review:human without review:changes retains the human hold', () =>
+        assertHeld({ ...repair, blockRuledReferrals: [] }, live, { code: 'hold-label', reason: 'review:human' }));
+      it.each([{}, [], null, false, '', undefined])('E6 with joinedInputs present (%j) is held without fallthrough', joinedInputs =>
+        assertHeld({ ...repair, joinedInputs }, changesLive));
+      it.each(['takeover', 'scopeBloat', 'restack', 'rulingNotAddressed', 'operatorSendBack', 'mqFailureRecovery'])(
+        'E6 combined with %s is held', flag => assertHeld({ ...repair, [flag]: {} }, changesLive));
+      it('E6 combined with isConflict:true is held', () => assertHeld({ ...repair, isConflict: true }, changesLive));
+      it('E6 combined with openOperatorSendBacks:[{}] is held', () =>
+        assertHeld({ ...repair, openOperatorSendBacks: [{}] }, changesLive));
+      it('E6 with staleBase keeps the independent stale-base exception', () => {
+        const planned = { ...repair, staleBase: {} };
+        expect(pendingExemptRoute(planned, labels, live)).toBe(false);
+        expect(read(planned)).toEqual(null);
+      });
+      it('directed takeover row with blockRuledReferrals stays held', () =>
+        assertHeld({ ...repair, mode: 'takeover', takeover: {} }, changesLive));
+      it.each(['advisory-fix', undefined])('blockRuledReferrals on mode %s stays held', mode =>
+        assertHeld({ ...repair, mode, labels: ['review:changes', 'review:human'] },
+          withLabels(['review:changes', ...labels])));
+      it.each([false, true])('E6 preserves the outer held-mechanical exception (carried=%s)', carried => {
+        const names = ['review:human', 'review:changes', 'review:held-mechanical', 'red-team:pending'];
+        const planned = { ...repair, labels: carried ? names : repair.labels };
+        if (carried) expect(read(planned, withLabels(names))).toEqual(null);
+        else assertHeld(planned, withLabels(names), { code: 'hold-label', reason: 'review:held-mechanical' });
+      });
+      it('E6 carried mechanical hold without live review:changes stays held', () =>
+        assertHeld({ ...repair, labels: [...repair.labels, 'review:held-mechanical'] },
+          withLabels(['review:human', 'review:held-mechanical', 'red-team:pending']),
+          { code: 'hold-label', reason: 'review:held-mechanical' }));
+      it.each(['label', 'kill'])('E6 retains operator hold authority and permits retry after it is cleared (%s)', kind => {
+        const killFile = join(root, 'fix-dispatch.kill');
+        const heldLive = kind === 'label' ? withLabels([...labels, 'hold:fix']) : live;
+        if (kind === 'kill') writeFileSync(killFile, 'operator stop');
+        assertHeld(repair, heldLive, kind === 'label' ? { code: 'hold-label', reason: 'hold:fix' }
+          : { code: 'fix-dispatch-killed', reason: 'fix-dispatch.kill is present; operator must clear it before retrying' });
+        if (kind === 'kill') rmSync(killFile);
+        const dispatch = vi.fn(() => ({ sessionId: 'fixture-session' }));
+        const retry = run({ dispatch });
+        expect(retry.refusals).toEqual([]);
+        expect(retry.dispatched).toHaveLength(1);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      });
+      it.each([{ labels: null }, { labels: [{}] }, { state: 'UNKNOWN' }])(
+        'E6 incomplete live evidence %j fails closed', patch => assertHeld(repair, { ...live, ...patch },
+          { code: 'unreadable', reason: 'Incomplete PR labels/state evidence; restore evidence before retrying' }));
+      it.each(['timeout', 'malformed JSON'])(
+        'E6 %s fails closed at admission without resume or dispatch', kind => {
+          const dispatch = vi.fn(), tryResume = vi.fn(), tryResumeRound = vi.fn();
+          const result = run({ dispatch, tryResume, tryResumeRound, readPushHold: context => readLivePushHold(context, {
+            ...readOptions(), run: () => { if (kind === 'timeout') throw Error('fixture timeout'); return '{'; },
+          }) });
+          expect(result.dispatched).toEqual([]);
+          expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold',
+            why: expect.stringContaining('unreadable (Cannot read live labels/push authority; restore evidence before retrying)') })]);
+          for (const launch of [dispatch, tryResume, tryResumeRound]) expect(launch).not.toHaveBeenCalled();
+        });
+    });
+
     it('E1 advisory-fix launches through pending, at admission and at the launch re-read', () => {
       const labels = ['review:human', 'advisory:changes', 'red-team:pending'];
       expect(read(E1, labels)).toBeNull();
@@ -3109,6 +4279,138 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
     it('pending stays a hold for E1 when the pending label is the only exemption absent (no repair)', () => {
       expect(read(undefined, ['red-team:pending'])).toEqual(HELD);
     });
+
+    describe('E4 operator send-back eligible route', () => {
+      const E4L = ['review:changes', 'review:human', 'red-team:pending'];
+      const E4 = { mode: 'operator-send-back', operatorSendBack: { verdictId: 'SB1', login: 'chalbert', body: 'fix A4' },
+        labels: E4L, reviewHuman: true, headRefOid: H, isConflict: false };
+      let root;
+      beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'e4-holds-'));
+        const preferences = join(root, 'preferences.json');
+        writeFileSync(preferences, '{}');
+        vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+        vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+        vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [], tainted: [], sources: {} });
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-11-26T22:17:00Z'));
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+        rmSync(root, { recursive: true, force: true });
+      });
+      const e4Run = extra => run({ root, dryRun: false, listBuildClaims: () => [], listFixClaims: () => [],
+        prStack: null, prStackSettings: {}, priorityShadow: null, landingBlockedState: null,
+        fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 },
+        readMainRedPriorityRecord: () => null, now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
+        tryResume: () => ({ resumed: false }), tryResumeRound: null,
+        fetchItemlessDiffPaths: () => ['scripts/fixture.mjs'], ...extra }, [{ ...entry, ...E4, attempts: 2 }]);
+
+      it('E4 passes with the exact live head, review:changes, MERGEABLE and main', () => {
+        expect(read(E4, E4L, OKV)).toBeNull();
+      });
+      it.each(['', '   ', 42])('E4 invalid body %j holds pending without falling through', body => {
+        expect(read({ ...E4, operatorSendBack: { ...E4.operatorSendBack, body } }, E4L, OKV)).toEqual(HELD);
+      });
+      it.each(['', 7, undefined])('E4 invalid verdictId %j holds pending', verdictId => {
+        expect(read({ ...E4, operatorSendBack: { ...E4.operatorSendBack, verdictId } }, E4L, OKV)).toEqual(HELD);
+      });
+      it.each([undefined, 'abc', 'A'.repeat(40)])('E4 invalid planned head %j holds pending', headRefOid => {
+        expect(read({ ...E4, headRefOid }, E4L, OKV)).toEqual(HELD);
+      });
+      it.each([undefined, 'b'.repeat(40)])('E4 missing or moved live head %j holds pending', headRefOid => {
+        expect(read(E4, E4L, { ...OKV, headRefOid })).toEqual(HELD);
+      });
+      it('E4 conflict repair holds pending', () => {
+        expect(read({ ...E4, isConflict: true }, E4L, OKV)).toEqual(HELD);
+      });
+      it('E4 without live review:changes holds pending', () => {
+        expect(read(E4, ['review:human', 'red-team:pending'], OKV)).toEqual(HELD);
+      });
+      it.each([
+        ['conflict label', [...E4L, 'merge-status:conflicting'], OKV],
+        ['UNKNOWN mergeability', E4L, { ...OKV, mergeable: 'UNKNOWN' }],
+        ['CONFLICTING mergeability', E4L, { ...OKV, mergeable: 'CONFLICTING' }],
+        ['retargeted base', E4L, { ...OKV, baseRefName: 'lane/x' }],
+        ['missing mergeability', E4L, { baseRefName: 'main' }],
+        ['missing base', E4L, { mergeable: 'MERGEABLE' }],
+        ['missing mergeability and base', E4L, {}],
+      ])('E4 %s holds pending', (_name, labels, live) => {
+        expect(read(E4, labels, live)).toEqual(HELD);
+      });
+      it.each([false, true])('E4 live red-team:blocked prevents pending exemption (carried=%s)', carried => {
+        const labels = [...E4L, 'red-team:blocked'];
+        expect(read({ ...E4, labels: carried ? labels : E4L }, labels, OKV)).toEqual(HELD);
+      });
+      it.each([false, true])('E4 preserves the outer held-mechanical exception (carried=%s)', carried => {
+        const labels = ['review:changes', 'review:human', 'review:held-mechanical', 'red-team:pending'];
+        expect(read({ ...E4, labels: carried ? labels : E4L }, labels, OKV))
+          .toEqual(carried ? null : { code: 'hold-label', reason: 'review:held-mechanical' });
+      });
+      it.each(['takeover', 'joinedInputs', 'restack', 'rulingNotAddressed', 'blockRuledReferrals', 'mqFailureRecovery', 'scopeBloat'])(
+        'E4 excluded %s flag holds pending', flag => {
+          expect(read({ ...E4, [flag]: flag === 'blockRuledReferrals' ? [{}] : {} }, E4L, OKV)).toEqual(HELD);
+        });
+      it('mixed advisory-fix plus operatorSendBack cannot pass through E1', () => {
+        expect(read({ ...E1, operatorSendBack: E4.operatorSendBack },
+          ['review:human', 'advisory:changes', 'red-team:pending'], OKV)).toEqual(HELD);
+      });
+      it('mixed plain send-back plus operatorSendBack cannot pass through E3', () => {
+        expect(read({ ...E3, operatorSendBack: E4.operatorSendBack }, E3L, OKV)).toEqual(HELD);
+      });
+      it('E4 mode without operatorSendBack cannot fall through to E3', () => {
+        expect(read({ ...E4, operatorSendBack: undefined }, E4L, OKV)).toEqual(HELD);
+      });
+      it('E4 retains the independent staleBase pending shortcut', () => {
+        expect(read({ ...E4, staleBase: {} }, E4L, OKV)).toBeNull();
+      });
+      it('E4 incomplete live labels refuse unreadable', () => {
+        expect(readLivePushHold({ repo: 'we', pr: 1764, repair: E4 }, { hermetic: false,
+          run: () => JSON.stringify({ state: 'OPEN', headRefOid: H, ...OKV }) }))
+          .toEqual({ code: 'unreadable', reason: 'Incomplete PR labels/state evidence; restore evidence before retrying' });
+      });
+      it.each(['throws', 'bad JSON'])('E4 %s live read refuses unreadable before dispatch', fault => {
+        const dispatch = vi.fn();
+        const result = e4Run({ dispatch, readPushHoldOptions: { hermetic: false,
+          run: () => { if (fault === 'throws') throw Error('fixture timeout'); return 'not json'; } } });
+        expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('unreadable') }));
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+      it.each([false, true])('E4 re-checks the head between admission and launch (moved=%s)', moved => {
+        const dispatch = vi.fn(p => ({ sessionId: 'fixture', pr: p.pr }));
+        let reads = 0;
+        const result = e4Run({ dispatch, readPushHold: context => readLivePushHold(context, { hermetic: false,
+          run: () => view(E4L, { ...OKV, headRefOid: ++reads <= 2 || !moved ? H : 'b'.repeat(40) }) }) });
+        expect(reads).toBe(3);
+        if (moved) {
+          expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
+          expect(dispatch).not.toHaveBeenCalled();
+        } else {
+          expect(result.refusals).toEqual([]);
+          expect(dispatch).toHaveBeenCalledTimes(1);
+        }
+      });
+      it.each([false, true])('E4 round resume re-checks live blocked evidence (blocked=%s)', blocked => {
+        const dispatch = vi.fn();
+        const tryResumeRound = vi.fn(() => ({ resumed: true, result: { sessionId: 'fixture-resume' } }));
+        let reads = 0;
+        const result = e4Run({ dispatch, tryResumeRound, fixExecutorRoute: () => ({ executor: 'claude' }),
+          readPushHold: context => readLivePushHold(context, { hermetic: false,
+            run: () => view(++reads > 2 && blocked ? [...E4L, 'red-team:blocked'] : E4L, OKV) }) });
+        expect(reads).toBe(3);
+        expect(dispatch).not.toHaveBeenCalled();
+        if (blocked) {
+          expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold' }));
+          expect(tryResumeRound).not.toHaveBeenCalled();
+        } else {
+          expect(result.refusals).toEqual([]);
+          expect(tryResumeRound).toHaveBeenCalledTimes(1);
+          expect(result.dispatched).toEqual([{ sessionId: 'fixture-resume' }]);
+        }
+      });
+    });
   });
 
   it.each([
@@ -3168,7 +4470,7 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
     expect(result.refusals).toEqual([]);
     expect(result.dispatched).toHaveLength(1);
     expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(liveRead).toHaveBeenCalledTimes(2);
+    expect(liveRead).toHaveBeenCalledTimes(3);
     // Repair admission is read-only: human review remains owed before landing.
     expect(pr.labels.map(label => label.name)).toEqual(labels);
   });
@@ -3339,5 +4641,132 @@ describe('candidate-side old smoke read isolation', () => {
         .toEqual({ code: 'hold-label', reason: 'review:human' });
       expect(run).toHaveBeenCalledTimes(1);
     } finally { vi.unstubAllEnvs(); }
+  });
+});
+
+// FIX-HOLD-PENDING-JOINED: all fresh evidence and dispatch IO are fixture-owned.
+import { joinedPendingCases } from '../soak/breaks/fix-push-hold-pending-eligible-route.mjs';
+import { evaluateRedTeamCheckFact } from '../../lib/red-team-check-run.mjs';
+import { REVIEW_PR_CHANNEL } from '../../lib/review-escalation.mjs';
+describe('FIX-HOLD-PENDING-JOINED E5', () => {
+  const H = 'a'.repeat(40);
+  const joinedInputs = { head: H, ciFailures: ['x'], reviewFindings: ['y'] };
+  const labels = ['review:changes', 'red-team:pending', 'status:ci-red'];
+  const entry = { kind: 'fix', prNumber: 7614, headRefName: 'lane/3438-wire-reconcile-pass',
+    headRefOid: H, labels, joinedInputs, files: ['scripts/fixture.mjs'] };
+  const live = { state: 'OPEN', headRefOid: H, labels: labels.map(name => ({ name })),
+    mergeable: 'MERGEABLE', baseRefName: 'main' };
+  const read = (repair, view = live) => readLivePushHold({ repo: 'we', pr: 7614, repair },
+    { hermetic: false, env: {}, killFile: join(root, 'fix-dispatch.kill'), run: () => JSON.stringify(view) });
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'e5-holds-'));
+    const preferences = join(root, 'preferences.json');
+    writeFileSync(preferences, '{}');
+    vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({});
+    vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [], tainted: [], sources: {} });
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-27T22:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const plan = row => planFixesFromReconcile([row], findItemStub, () => [], () => [], 'we', () => ['scripts/fixture.mjs']);
+  const run = (extra = {}, row = entry) => runReconcileFixDispatch({
+    root, repo: 'we', dryRun: false, reconcile: () => ({ dispatch: [row], refusals: [], notes: [], prs: 1, agents: 0 }),
+    findItemFn: findItemStub, loadItems: () => [], pickFreeLanes: () => [4], checkStaleness: FRESH,
+    listBuildClaims: () => [], listFixClaims: () => [], prStack: null, prStackSettings: {}, priorityShadow: null,
+    landingBlockedState: null, fixSettings: { ...FIX_SETTINGS_DEFAULTS, strongerModelFromRound: 0 },
+    readMainRedPriorityRecord: () => null, now: 1000, clock: () => 1000, stepNow: () => 1000, stepLog: () => {},
+    tryResume: () => ({ resumed: false }), tryResumeRound: null,
+    fetchItemlessDiffPaths: () => ['scripts/fixture.mjs'], ...extra,
+  });
+  it.each(joinedPendingCases())('%s', (_name, repair, view, reason) => {
+    expect(read(repair, { state: 'OPEN', ...view, labels: view.labels.map(name => ({ name })) }))
+      .toEqual(reason === null ? null : { code: 'hold-label', reason });
+  });
+  it.each([true, false].flatMap(itemBacked => [null, 0, '', false, undefined].map(value => ({ itemBacked, value }))))(
+    'plan row keeps explicit $value joinedInputs (itemBacked=$itemBacked)', ({ itemBacked, value }) => {
+      const { planned } = plan({ ...entry, headRefName: itemBacked ? entry.headRefName : 'topic', joinedInputs: value });
+      expect(planned).toHaveLength(1);
+      expect(planned[0]).toHaveProperty('joinedInputs', value);
+      expect(read(planned[0])).toEqual({ code: 'hold-label', reason: 'red-team:pending' });
+    });
+  it.each([true, false])('absent joinedInputs stays absent (itemBacked=%s)', itemBacked => {
+    const row = { ...entry, headRefName: itemBacked ? entry.headRefName : 'topic' }; delete row.joinedInputs;
+    expect(plan(row).planned[0]).not.toHaveProperty('joinedInputs');
+  });
+  it('dispatch of a row with joinedInputs:null reports red-team:pending and never spawns', () => {
+    const dispatch = vi.fn();
+    const result = run({ dispatch, readPushHold: context => read(context.repair) }, { ...entry, joinedInputs: null });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('red-team:pending') }));
+  });
+  it('round-2 joined row keeps joinedInputs and headRefOid into the resume hold read', () => {
+    const readPushHold = vi.fn(context => read(context.repair));
+    const tryResumeRound = vi.fn(() => ({ resumed: true, result: { sessionId: 'fixture-session' } }));
+    const dispatch = vi.fn();
+    const result = run({ dispatch, readPushHold, tryResumeRound }, { ...entry, attempts: 1 });
+    expect(result.refusals).toEqual([]);
+    expect(tryResumeRound).toHaveBeenCalledTimes(1);
+    expect(readPushHold).toHaveBeenCalledTimes(3);
+    for (const [context] of readPushHold.mock.calls) expect(context.repair).toMatchObject({ joinedInputs, headRefOid: H });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it.each(['reader throws', 'malformed JSON'])('%s fails closed at the dispatch boundary', kind => {
+    const dispatch = vi.fn();
+    const result = run({ dispatch, readPushHold: context => readLivePushHold(context, { hermetic: false,
+      env: {}, killFile: join(root, 'fix-dispatch.kill'),
+      run: () => { if (kind === 'reader throws') throw Error('fixture read failed'); return '{'; } }) });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('Cannot read live labels/push authority; restore evidence before retrying') }));
+  });
+  it.each(['label', 'kill'])('E5 retains operator hold authority and permits retry after it is cleared (%s)', kind => {
+    const killFile = join(root, 'fix-dispatch.kill');
+    const heldLive = kind === 'label' ? { ...live, labels: [...live.labels, { name: 'hold:fix' }] } : live;
+    if (kind === 'kill') writeFileSync(killFile, 'operator stop');
+    const dispatch = vi.fn(() => ({ sessionId: 'fixture-session' }));
+    const held = run({ dispatch, readPushHold: context => read(context.repair, heldLive) });
+    expect(held.refusals).toContainEqual(expect.objectContaining({ kind: 'push-hold',
+      why: expect.stringContaining(kind === 'label' ? 'hold:fix' : 'fix-dispatch-killed') }));
+    expect(held.dispatched).toEqual([]);
+    expect(dispatch).not.toHaveBeenCalled();
+    if (kind === 'kill') rmSync(killFile);
+    const retry = run({ dispatch, readPushHold: context => read(context.repair) });
+    expect(retry.refusals).toEqual([]);
+    expect(retry.dispatched).toHaveLength(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+  it.each([{ labels: null }, { labels: [{}] }, { state: 'UNKNOWN' }])('parsed incomplete evidence fails closed: %j', patch => {
+    expect(read(entry, { ...live, ...patch })).toMatchObject({ code: 'unreadable' });
+  });
+  it('live blocked defeats E5 itself, including a carried blocked label', () => {
+    expect(pendingExemptRoute({ ...entry, labels: [...labels, 'red-team:blocked'] }, [...labels, 'red-team:blocked'], live)).toBe(false);
+    expect(pendingExemptRoute({ ...entry, staleBase: {} }, labels, live)).toBe(false);
+  });
+  it('E5 launch clearance grants nothing at the landing gate', () => {
+    expect(read(entry)).toBeNull();
+    const check = { id: 1, name: 'red-team', head_sha: H, app: { id: 123 }, external_id: 'web-everything/web-everything#7614' };
+    for (const [checkRuns, reason] of [[[], /no red-team check run/],
+      [[{ ...check, status: 'in_progress' }], /in progress/],
+      [[{ ...check, status: 'completed', conclusion: 'failure' }], /failed/]]) {
+      expect(evaluateRedTeamCheckFact({ repo: 'web-everything/web-everything', pr: 7614, headSha: H, appId: check.app.id, checkRuns }))
+        .toMatchObject({ ok: false, reason: expect.stringMatching(reason) });
+    }
+  });
+  it('7614-shaped reconcile snapshot plans one joined row and launches through a fresh hold read', () => {
+    const pr = { number: 7614, state: 'OPEN', isDraft: false, headRefName: entry.headRefName, headRefOid: H,
+      baseRefName: 'main', labels: live.labels, mergeStateStatus: 'CLEAN', rowsComplete: true, rowsHead: H,
+      statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }],
+      files: [{ path: 'scripts/fixture.mjs' }],
+      comments: [{ author: { login: 'web-everything' }, createdAt: '2026-11-27T21:59:00Z', body:
+        `🔁 review — changes requested\n\nRecorded by juror via ${REVIEW_PR_CHANNEL}.\n\nRepair the unit failure.\n\n---\n\nNet basis: \`0000..${H}\` — 1 net changed file(s) vs current main\n\n_Recorded through ${REVIEW_PR_CHANNEL}._` }] };
+    const snapshot = planFreshBounce({ prs: [pr], agents: [], now: Date.parse('2026-11-27T22:00:00Z'), requiredChecks: ['gate'] });
+    expect(snapshot.dispatch).toHaveLength(1);
+    const { planned } = plan(snapshot.dispatch[0]);
+    expect(planned[0]).toMatchObject({ joinedInputs: { head: H, reviewFindings: expect.any(Array) }, headRefOid: H, labels });
+    expect(read(planned[0])).toBeNull();
   });
 });

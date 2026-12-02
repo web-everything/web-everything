@@ -688,7 +688,77 @@ can destroy retained pipes. An exit-only fixture leaves the completion promise p
 `WE_RED_TEAM_STATUS_LABELS` as the environment override; effective value and source are logged.
 The existing label provider provisions the known metadata and writes the mutually exclusive
 `red-team:pending`, `red-team:clear`, and `red-team:blocked` labels. They describe scheduling
-and the recorded disposition on the live head, never grant clearance. The conveyor's existing
+and the recorded disposition on the live head, never grant clearance.
+`red-team:pending` blocks merge and never blocks a fix LAUNCH for the closed route set
+E1-E7, or for the separate pre-existing stale-base exception (`repair.staleBase`, unchanged);
+every other route stays held. E5 is a joined CI-plus-review repair with a valid `joinedInputs`
+object (non-null, non-array, lowercase 40-hex `head`, array `ciFailures`, nonempty array
+`reviewFindings`), no repair mode, conflict, MQ recovery or open operator send-back, and no
+excluded route (takeover, scopeBloat, restack, rulingNotAddressed, blockRuledReferrals,
+operatorSendBack). Its joined, planned and live heads must match; planned and live labels
+must carry `review:changes`; live labels must carry none of `review:accepted`,
+`red-team:blocked` or `merge-status:conflicting`; the live PR must be MERGEABLE on `main`.
+Presence of malformed `joinedInputs`, including explicit falsy values, refuses E5 without
+falling through to E3 or E6. Independent human and mechanical holds still apply. The exemption
+is evaluated at launch only and grants nothing at the merge gate or any push-side check.
+
+E5a is a joined CI-plus-review repair planned with `advisoryHandoff: true`: it exempts
+`review:human` and `red-team:pending` at launch only with E5's valid joined evidence bound
+to the planned and live head, no mode or excluded route (takeover, staleBase, scopeBloat,
+restack, rulingNotAddressed, operatorSendBack, MQ recovery, block-ruled referrals, open
+operator send-backs or conflict), planned and live labels both carrying `review:human`
+and `advisory:changes`, and live labels carrying none of `review:changes`, `review:accepted`,
+`advisory:accepted`, `red-team:blocked` or `merge-status:conflicting`. The live PR must be
+MERGEABLE on `main`. E5a adds this one exemption and changes no other route: a flagged row
+that fails E5a gets the existing hold result, including independent stale-base and human
+repair arms. It grants nothing at merge or at any push-side check. The shared E5a matrix
+pins both label orders; fresh and resume fixtures recheck authority inside the claim.
+
+E6 is a block-ruled-referral repair: planned mode `block-ruled-referral` with a nonempty
+array `blockRuledReferrals`, with a nonblank string `key` identifying every finding (including
+no null, empty or sparse entries). Shared exclusions run first, as for E1-E5: live `red-team:blocked`,
+any other excluded mode, `takeover`, `staleBase`, `scopeBloat`, `restack`, `rulingNotAddressed`,
+`operatorSendBack` outside E4, or block-ruled referrals carried on any mode other than
+`block-ruled-referral`. Planned and live heads must be equal lowercase 40-hex. Presence of
+`joinedInputs`, even malformed or falsy, judges the row as E5 only, with no fallthrough to E6.
+E6 must carry no MQ recovery, no conflict and no open operator send-back. An explicitly
+present `openOperatorSendBacks` must be an empty array; malformed evidence stays held and
+is preserved by both planning paths. Live labels must
+include `review:human` or `review:changes` and none of `review:accepted`, `advisory:accepted`
+or `merge-status:conflicting`. The live PR must be MERGEABLE on `main`.
+E6 is evaluated at launch only and grants nothing at the merge gate or any push-side check;
+the human, mechanical, kill-file and fix-hold rules retain their existing authority.
+Concurrent red-team execution on the old head remains an accepted compute cost. Missing
+acceptance does not prove that no red team is running. Landing safety relies on head-bound
+red-team enforcement being enabled: `WE_REVIEW_RED_TEAM`, `WE_REVIEW_EXTRA_SEATS` and
+`WE_DRAIN_WAIT_FOR_RED_TEAM_BEFORE_ENQUEUE` must remain on. E6 checks those switches and the
+effective drain policy on every admission/launch/resume read; disabled, invalid or unreadable
+evidence retains pending. Restore enforcement/evidence before retrying. The three named E6
+regressions in `reconcile-fix-dispatch.test.mjs` cover enforcement, unidentified referrals and
+malformed operator send-backs. With that enforcement, an old-head
+result cannot admit a new head without its own result; the legacy kill-switch bypass is unchanged.
+E6 plus pending allows launch; acceptance, an excluded flag or unknown evidence refuses it.
+E7 is a planned `ruling-not-addressed` escalation-ladder repair. `rulingNotAddressed` must be
+a non-null, non-array object with a nonempty `matches` array: every entry must be a non-null,
+non-array object whose `finding` is a non-null, non-array object with a nonblank string `key`;
+sparse entries refuse the route. Its `rung` must be a non-null, non-array object with a nonblank
+string `id`; the operator send-back variant without a rung stays held. Planned and live heads
+must be the same lowercase 40-hex SHA. Presence of `joinedInputs` judges the row only as E5,
+which refuses a repair mode. E7 requires no MQ recovery, no conflict and no open operator
+send-back; explicitly present `openOperatorSendBacks` must be an empty array. Head-bound
+red-team enforcement must be enabled, using the same enforcement check as E6. Live labels
+must include `review:human` and none of `review:accepted`, `advisory:accepted`, `review:pending`,
+`review:awaiting-advisory`, `merge-status:conflicting` or `red-team:blocked`. The live PR must
+be MERGEABLE on `main`. E7 reads no stored red-team evidence, removes no label, and grants
+nothing at the merge gate or any push-side check. E7 is launch-eligibility for `red-team:pending`
+only. Shared exclusions (`takeover`, `staleBase`, `scopeBloat`, `restack`, `operatorSendBack`,
+`blockRuledReferrals` on this mode, or `rulingNotAddressed` on any other mode) refuse E7.
+Independent launch holds (`fix-hold`, the kill sentinel, `review:held-mechanical`, an unwaived
+`review:human`) still apply. The pre-existing `repair.staleBase` bypass of pending is separate
+and unchanged.
+For `staleBase`, `pendingExemptRoute` returns false, while the separate, unchanged
+`readLivePushHold` stale-base exception still returns null through pending.
+The conveyor's existing
 label sweep removes stale head labels and repairs missed status writes. Re-arm removes merge
 readiness and stale status labels atomically; missing-only re-arm preserves readiness only
 when a trusted acceptance marker still names the unchanged live head.
@@ -1042,7 +1112,12 @@ list, or a wrapped record was unreadable) as unknown, not gone: cover it with a 
 Each GitHub attempt costs one point by default; `throttle.points` may supply an integer
 from 1 to 60. Invalid or oversized costs refuse execution; split larger work into bounded
 attempts. The host bucket refills at `pointsBudgetPerMin / 60` points per second (300/minute
-by default), holds at most 60 points, and shares the existing `points-budget` mutex.
+by default). Hosts may raise the refill with the operator leaf
+`gh.throttle.pointsBudgetPerMin` (1-600, read on every call). The primary host runs 400
+since 2026-11-29, because batch smoke callers waited 16-20 s per call at 300 (host spend
+306/min). Batch classification and its safety rules are unchanged. Revert by removing
+the leaf; it takes effect on the next call. The bucket holds at most 60 points and shares
+the existing `points-budget` mutex.
 Priority (writes, critical callers, reserved reads) retains a floor of 0; standard retains
 10; batch retains 30, reduced to 10 after a ticket at 20 seconds. For ticketed batch costs
 above 50, the reserve reduces further to `60 - cost`, so every valid batch cost can fit
@@ -3107,6 +3182,12 @@ never directly to acceptance. An unavailable review or red repair gate stops pub
 conveyor converge path; Codex skips the extra review. `finalGate=none` keeps Codex ungated and
 leaves conveyor's existing verification selection in place; `related` requests diff selection.
 Codex `--ephemeral` requires self-review disabled, since an ephemeral builder cannot be resumed.
+Every `reviewBuildDiff` reviewer invocation explicitly requests `SELF_REVIEW_EFFORT = 'medium'`.
+It preserves routed model selection and the default 30-minute parent timeout, with no explicit model
+or timeout override. Reviewer tasks remain read-only and ephemeral. `build-safeguards.test.mjs`
+pins this with **self-review effort policy is literal medium** and **self-review adapter requests
+policy effort and preserves reviewer options**. Live proof captures the spawned model, medium effort,
+`--ephemeral`, successful process completion and returned verdict; ephemeral reviews have no persisted rollout.
 The self-review adapter accepts at most 512 KiB of UTF-8 diff text. An oversized diff skips the
 cheap review and repairs, then opens with an explicit incomplete-review note requiring human
 review of the full diff. It is never reported as clear. Unknown input and failed reviewers still
@@ -3273,6 +3354,17 @@ must wake it again after that run (`enqueue-on-event.test.mjs`, "pre-staged gree
 
 ## Review scratch disk retention
 
+An eligible review juror (its tools include `Bash`, its `probeRepo` exactly matches
+`CONSTELLATION_REPOS.we.slug`, and `probePr` is an integer from 100 to 999999) gets one
+`/private/tmp/rev<PR>.<random>` probe directory per `judgeSpawn` call, reused across retries.
+After input and lane validation, successful allocation redirects `TMPDIR`, `TMP` and `TEMP`
+and appends `PROBE_DIR_RULE` to the mandate; `.we-probe.json` records run, lens, PR, repo,
+session and creation time (absent run/lens are explicit nulls). Allocation failure or
+ineligibility preserves the existing environment and mandate; attribution-write failure
+retains the directory and redirect with a run-identifying diagnostic. The review process
+never deletes or registers this probe directory for exit/signal cleanup: removal belongs
+only to the tmp-hygiene sweeper, after its separate holder-detection and activation gate.
+
 Review seats use independent shallow pinned checkouts: a released lane's objects cannot be
 borrowed safely across reset/GC. Own the scratch immediately after allocation, clean failed
 setup as well as the run's `finally`, and register catchable signal/exit cleanup. SIGKILL and
@@ -3323,6 +3415,9 @@ check applies to build lane branches and delivery leases on local `main`, and wa
 cannot prove a red run. Git-read errors are reported as unknown rather than evidence of compliance.
 
 ## GitHub App daemon fallback probes
+
+A `gh api graphql` call that carries an `o` or `r` field is refused before any token is chosen; callers name the repository with `owner` plus `name` (or `repo`), and `n` stays free for a PR number.
+Cover equals-joined short options (`-f=o=x`, `-F=r=x`) and boolean clusters in both parser and generated-shim tests, with a different ambient `GH_REPO`; strip only the option separator, preserving literal leading equals signs in field values.
 
 Daemon auth uses a 30-minute refresh lookahead (interactive callers keep 10 minutes).
 Keep the legacy App cache fresh while it remains the last role fallback; its best-effort
@@ -3649,7 +3744,7 @@ zero pushes until delivery and a subsequent re-mark, then a push of the follow-u
 legacy migration; `OPERATION_RUNS_DIR` wins. Tests use temporary source, Drive and stamp roots.
 Run the archive-retention and archive-retention-tick fixtures through heavy admission. Real `tar`
 creation/listing proves the happy path; injected post-bundle changes prove truncation, size/count
-mismatch and concurrent-source protection. The Drive root must already exist. Never create a local
+mismatch and concurrent-source protection. The archive destination has no built-in default: it must come from WE_ARCHIVE_DRIVE_ROOT or archive.driveRoot in the operator-owned platform preferences file, be an absolute, control-free path to an existing real directory, and a missing, invalid or tracked-layer destination retains every source with zero archive, state or source writes. Never create a local
 fallback archive or remove originals when Drive verification fails. An oversized scan retains all
 sources and asks the operator to split the source or inspect and raise the scan bound. Stale lock
 recovery requires operator inspection, never automatic lock stealing. Archives have no expiry.
@@ -4695,6 +4790,9 @@ sibling-repo PRs work. WEAKENED requires a `ruledWeakened` waiver matching ref, 
 exactly, from the same layers `prototype-load` reads: those settings, platform preferences, or the
 operator ops store (`ruled-weakened-add`). Another head cannot supply the audit.
 
+The card filer accepts only `ok === true`, `code === 0`, first verdict line `NOT WEAKENED`, and no
+subsequent bare `WEAKENED`; stderr does not affect admission.
+
 ## Bounded red-team probe fairness
 
 `scripts/lib/__tests__/red-team-dispatch-queue.test.mjs` pins a default of six probes per
@@ -4905,7 +5003,7 @@ keeps both daemons owed, calls no getters, and returns `pending`.
 These pure-core probes do not establish live daemon integration or merge compatibility.
 ## GitHub Actions job-log readers
 
-Use `ciJobLogApiArgs` or `readCiJobLog` from `scripts/lib/gh-ci-log.mjs` for fixer-evidence and CI-heal job-log reads, with the caller’s existing throttled exec wrapper and output limits. Every successful helper read returns the whole raw job log, including passing steps, with `filtered: false`; logs without escapes remain byte-identical. The shared transport permits ANSI bytes; display callers retain their own control-character cleanup. The transport never filters the log or requests step metadata. Builder-draft recovery separately uses job-step metadata to attribute `firstError`, including untimestamped continuations; it never promotes a passing-step error from the whole log into a repair target. Without a nonempty failure annotation or a diagnostic attributable to a failed step, recovery reports `unattributed` and does not reserve capacity, dispatch repair, write retry state or escalate. Published summaries and no-detail placeholders never substitute for attribution; unreadable log or metadata requests abort recovery. Its whole-log fixer context still comes from the shared CI-heal context pack. Finding-producing readers remain on their `origin/main` transport, deferred to the follow-up **finding-producing log readers on gh 2.104**. The timeout classifier's `reconcile-pass.mjs` plain raw reader and `fix-facts.mjs` plain/raw and `readLog` paths also retain plain `gh api <path>` without `--allow-escape-sequences`, deferred to **timeout classifier on unfiltered logs: treat as unknown and retry, never eligible**. Only the timeout classifier consumes `makeFixEvidenceReader.readLog`; it has no failed-step attribution, so permitting escape-coded whole-job logs could promote a passing-step timeout into rerun eligibility. The structural regression in `scripts/lib/__tests__/gh-ci-log.test.mjs` checks both `scripts/` and `skills-src/` and explicitly allowlists these deferred readers; new bypasses are forbidden. In the mixed `reconcile-pass.mjs`, the main-fixed signature reader and timeout classifier are separately pinned.
+Use `ciJobLogApiArgs` or `readCiJobLog` from `scripts/lib/gh-ci-log.mjs` for fixer-evidence and CI-heal job-log reads, with the caller’s existing throttled exec wrapper and output limits. Every successful helper read returns the whole raw job log, including passing steps, with `filtered: false`; logs without escapes remain byte-identical. The shared transport permits ANSI bytes; display callers retain their own control-character cleanup. The transport never filters the log or requests step metadata. Builder-draft recovery separately uses job-step metadata to attribute `firstError`, including untimestamped continuations; it never promotes a passing-step error from the whole log into a repair target. Without a nonempty failure annotation or a diagnostic attributable to a failed step, recovery reports `unattributed` and does not reserve capacity, dispatch repair, write retry state or escalate. Published summaries and no-detail placeholders never substitute for attribution; unreadable log or metadata requests abort recovery. Its whole-log fixer context still comes from the shared CI-heal context pack. Finding-producing readers remain on their `origin/main` transport, deferred to the follow-up **finding-producing log readers on gh 2.104**. The timeout classifier’s `reconcile-pass.mjs` plain raw reader and `fix-facts.mjs` plain/raw and `readLog` paths use `ciJobLogApiArgs` for raw logs only; JSON reads retain their existing arguments. Newly readable escape-coded whole-job logs cannot establish timeout eligibility without failed-step attribution: the collector returns `{ eligible: false, reason: 'timeout-evidence:unattributed-job-log' }`, leaving CI-heal available. The complete passing-step timeout/deployment-failure regression in `ci-log-unreadable.test.mjs` pins this refusal across all four reader modes. Non-timeout log-read errors still return `{ eligible: false, reason: 'log-unreadable' }`. The structural regression in `scripts/lib/__tests__/gh-ci-log.test.mjs` checks both `scripts/` and `skills-src/`, pins this raw/JSON split, and explicitly allowlists the remaining deferred finding readers; new bypasses are forbidden. In the mixed `reconcile-pass.mjs`, the main-fixed signature reader and timeout classifier are separately pinned.
 
 Only explicit `filtered: true` provenance may supply a failing-test list. For whole-job logs (`filtered: false`) or missing provenance, both fixer renderers report `unknown (unfiltered log)` and fence an ANSI-stripped tail as context; passing-step `FAIL` fixtures and errors must never become repair targets. `ci-log-evidence.mjs` caps tails by UTF-8 bytes and lines, retaining the end of even an oversized final line and directing the fixer to inspect the full log when truncated. Strip ANSI before timestamp ownership matching too: a coloured passing-step timestamp must end failed-step ownership. Context-pack, fix-run, operator prompt and builder-draft recovery tests pin these guarantees.
 
@@ -6417,6 +6515,21 @@ reservation or post while a non-excluded PR receives an answer.
 Verify gates execute explicit sorted test files, including complete graph selections. Graph failures,
 empty lists and oversized argv use changed tests plus direct importers clipped to `relatedMaxTests`,
 then the named `alwaysRunTests` suites. An empty union skips the test half; never emit unfiltered Vitest.
+`WE_VERIFY_ALWAYS_RUN_TESTS` unset, empty (`''`), or whitespace-only inherits the configured
+guards and their provenance. It cannot disable guards. To deliberately disable the named
+guard suites, set `"alwaysRunTests": []` in the verifier's tool settings file
+(`scripts/verify-settings.json` in the checkout running verify-lane, not the target cwd).
+Fixtures should pass a fixture-local settings file to `loadVerifySettingsFile` rather than
+relying on an empty env override. This disables only named guards; selected tests still run.
+A nonblank env override must be a valid comma-separated list of test paths. Empty entries,
+including a trailing comma (`a.test.mjs,`), reject the entire override and retain configured guards.
+
+For a PR changing a `WE_VERIFY_*` default or env normalization, the test-plan checklist must
+include a repository-wide reference search (for example `rg 'WE_VERIFY_ALWAYS_RUN_TESTS'`)
+across tests, scripts and docs. Include every test that sets the affected variable in the
+verified set, even when it does not import the resolver directly; record the search and
+selected test files in the PR evidence.
+
 Explicit related gates share the selector; `--gate-uncapped` is an audited exemption.
 A related gate stamped by an older dispatcher (`--run --passWithNoTests --testTimeout=N --hookTimeout=N`)
 converts to a capped gate keeping its stamped timeouts; any other unknown option is still refused.

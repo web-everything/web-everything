@@ -8,7 +8,7 @@
    "rubric": {
     "uri": "https://github.com/plateauapp/plateau-settings/blob/main/review/rubrics/security",
     "digest": {
-     "sha256": "0ec75b608b61f26b8ee39477dc04d1fe9fb8347f1cac1735528a8cca4b3316f3"
+     "sha256": "479ca0593800663317fe850957077c7c7137bfd7b4853b17b659a35e77fd1334"
     }
    },
    "required": "all",

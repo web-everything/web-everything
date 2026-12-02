@@ -1,6 +1,7 @@
 ---
 kind: epic
 status: open
+scope: ["we:scripts/merge-ai-prs.mjs", "we:scripts/lane-drain.mjs", "we:scripts/backlog/id.mjs", "we:scripts/readiness/lane-manifest.mjs", "we:scripts/lane-manifest-write.mjs", "we:scripts/lib/rebase-drop-manifest.mjs", "we:scripts/lane-pool.mjs", "we:scripts/pr-land.mjs", "we:scripts/lane-resume.mjs", "we:docs/agent/backlog-workflow.md"]
 dateOpened: "2026-07-10"
 tags: [batch, drain, lanes, coordination, merge-queue]
 relatedReport: reports/2026-07-10-backlog-split-analysis-2387.md

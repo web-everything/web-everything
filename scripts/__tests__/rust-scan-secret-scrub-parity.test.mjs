@@ -77,7 +77,7 @@ describe.skipIf(!hasCargo)('we-scan secret-scrub — cross-language parity with 
       // Mismatched quote — must NOT flag (the manual \1 replication, the whole point of this fixture).
       'backlog/004-labeled-mismatched-quote.md': "password: \"hunter2Trombone'\n",
       'backlog/005-blob.md': 'Payload: Qx7mK2pL9vN4wR8tY3sJ6hG1fD5bC0eA9zX2qW7mN4v\n',
-      'backlog/006-personal-email.md': 'Contact nic.g.gilbert@gmail.com for follow-up.\n',
+      'backlog/006-personal-email.md': 'Contact jordan.smith@example.com for follow-up.\n',
       'backlog/007-service-email-passes.md': 'origin is git@github.com:web-everything/web-everything.git\n',
       'backlog/008-public-ip.md': 'server at 8.8.8.8 handles DNS.\n',
       'backlog/009-private-ip-passes.md': 'bridge at 127.0.0.1:8080 and 192.168.1.1.\n',
@@ -92,6 +92,8 @@ describe.skipIf(!hasCargo)('we-scan secret-scrub — cross-language parity with 
       const js = normalize(scanPublishSecrets(readDocs(dir, ['backlog', 'agent-memory-src'])));
       const rust = normalize(runRust(dir));
       expect(js.length).toBeGreaterThan(0); // guard against a vacuous fixture
+      expect(js.some((f) => f.startsWith('backlog/006'))).toBe(true);
+      expect(rust.some((f) => f.startsWith('backlog/006'))).toBe(true);
       expect(rust).toEqual(js);
       // Pin the specific negative: the mismatched-quote file must carry no finding at all, in EITHER output.
       expect(js.some((f) => f.startsWith('backlog/004'))).toBe(false);

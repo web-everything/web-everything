@@ -35,9 +35,13 @@ function runStep(run, nodeStub) {
     chmodSync(join(bin, 'npm'), 0o755);
     const r = spawnSync('bash', ['-e', '-c', run], {
       cwd: dir,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, RUNNER_TEMP: dir },
       encoding: 'utf8',
+      timeout: 5000,
+      maxBuffer: 64 * 1024,
     });
+    // A timeout, buffer overflow or signal leaves status=null; that must fail the test, never satisfy `.not.toBe(0)`.
+    if (r.error || r.signal || typeof r.status !== 'number') throw new Error(`step subprocess did not exit normally: ${r.error?.message ?? r.signal ?? 'status=' + r.status}`);
     return { status: r.status, out: `${r.stdout}${r.stderr}`, npmInvoked: existsSync(marker), npmArgs: existsSync(marker) ? readFileSync(marker, 'utf8') : '' };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -74,5 +78,12 @@ describe.each(STEPS)('ci.yml test-shard %s', (_label, prefix) => {
 describe('ci.yml test-shard steps — no fail-open list construction', () => {
   it.each(STEPS)('%s does not build the file list from a process substitution', (_label, prefix) => {
     expect(stepRun(prefix)).not.toMatch(/<\s*<\(/);
+  });
+  it.each(STEPS)('%s captures the pipeline and runs only an advisory summary on failure', (_label, prefix) => {
+    const run = stepRun(prefix);
+    expect(run.trimStart()).toMatch(/^set -o pipefail\n/);
+    expect(run).toMatch(/test_args=\(npm run test:(?:coverage:shard|unit) -- [^\n]+\)\n\s*rc=0/);
+    expect(run).toMatch(/rc=0\n\s*"\$\{test_args\[@\]\}" 2>&1 \| tee "\$RUNNER_TEMP\/shard-2\.log" \|\| rc=\$\?/);
+    expect(run).toMatch(/if \[ "\$rc" -ne 0 \]; then\n\s*node scripts\/ci\/shard-failure-summary\.mjs --shard=2 "\$RUNNER_TEMP\/shard-2\.log" \|\| true\n\s*exit "\$rc"\n\s*fi/);
   });
 });

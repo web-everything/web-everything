@@ -31,7 +31,7 @@ it('fails closed on escape-coded logs while dispatching the owed bounded ci-heal
     why: expect.stringContaining('log-unreadable') }));
   expect(report.plan.refusals.some(row => row.kind === 'timeout-evidence-unknown')).toBe(false);
   expect(report.reads.filter(({ args }) => args.at(-1).endsWith('/logs'))).toEqual([
-    { command: 'gh', args: ['api', 'repos/o/r/actions/jobs/1/logs'] },
+    { command: 'gh', args: ['api', '--allow-escape-sequences', 'repos/o/r/actions/jobs/1/logs'] },
   ]);
   expect(report.pauses).toEqual([]);
 });

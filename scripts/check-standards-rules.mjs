@@ -34,6 +34,35 @@ import { validateDeliveryTarget } from './lib/poc-branches.mjs';
 
 const requireCjs = createRequire(import.meta.url);
 
+/** The drain uses paged commit evidence; a capped --json commits field has no valid use here. */
+export function scanCappedCommitViews(docs) {
+  const ts = requireCjs('typescript');
+  const findings = [];
+  for (const { file, content } of docs) {
+    if (file !== 'scripts/merge-ai-prs.mjs') continue;
+    const tree = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const visit = node => {
+      if (ts.isArrayLiteralExpression(node)) {
+        const args = node.elements;
+        const literal = value => value && ts.isStringLiteralLike(value) ? value.text : null;
+        const capped = args.some((arg, i) => {
+          const text = literal(arg);
+          const fields = text === '--json' ? literal(args[i + 1]) : text?.startsWith('--json=') ? text.slice(7) : null;
+          return fields?.split(',').some(field => field.trim() === 'commits');
+        });
+        if (capped) {
+          const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+          findings.push({ message: `${file}:${line} requests capped --json commits; use the paged commit reader for authorship`,
+            descriptor: { id: 'capped-commit-view', file, line } });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(tree);
+  }
+  return findings;
+}
+
 /** `file#parser` entries that predate the rule below: each already restricts authors some other way (a delegated
  * trusted-comment helper, a login allowlist, `isOperatorAuthored`, a gate on the right of `&&`/`||`) or is a documented
  * residual. Keyed by parser name so a NEW parser in one of these files is still scanned. New parsers must use the helper. */

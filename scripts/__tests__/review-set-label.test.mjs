@@ -44,12 +44,15 @@ import {
   normalizeDiffFingerprint, normalizeContributionFingerprint, parseOperatorClearance,
   buildClearedHumanMarker, parseLatestHumanClearedSha, shouldReparkForTestTampering,
   buildReviewedShaMarker, buildReviewedDiffMarker, buildReviewedContributionMarker,
+  parseClearedHumanProse, parseReviewedShaMarker,
 } from '../lib/review-escalation.mjs';
 import { parseClearerActorId, parseAuthorActorId, readAuthorActorStamps } from '../lib/review-independence.mjs';
 import { REVIEW_LABELS, READY_TO_MERGE_LABEL } from '../lib/review-escalation.mjs';
 import { ADVISORY_LABELS, parseAdvisories } from '../lib/advisory-labels.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
-import { REARM_COMMENT_MARKER, countRearmComments } from '../conveyor/rearm-review.mjs';
+import { buildStandDownComment } from '../conveyor/stand-down.mjs';
+import { buildOperatorAnswer } from '../conveyor/stand-down-answer-core.mjs';
+import { noCodeOwedAuthorization, REARM_COMMENT_MARKER, countRearmComments } from '../conveyor/rearm-review.mjs';
 import { planOrphanFixRound, ORPHAN_GUARD_MARKER } from '../conveyor/orphan-fix-round.mjs';
 import { FIX_END_MARKER } from '../conveyor/fix-procedure.mjs';
 
@@ -1866,6 +1869,99 @@ describe('#xmnl36p — clear-human stamps a clearance the re-score reader can fi
   });
 });
 
+describe('CLEAR-HUMAN-ACTOR-TEXT — unchanged comment bytes and marker readers', () => {
+  const input = {
+    actor: 'operator', channel: 'console', headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    clearerId: 'session-author', reason: 'Reason for the clearance.', body: 'Review write-up.',
+  };
+  // Fixed baseline literals: these must not acquire the self-clear note or otherwise change.
+  const clearHuman = `✅ review — \`review:human\` cleared via the sanctioned path
+
+Cleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).
+
+> Reason for the clearance.
+
+What this record proves: the clearance went through the sanctioned tool, so the label swap, the \`reviewed-sha\` stamp and this comment exist and agree. What it does NOT prove: that a human performed it. The actor name and the reason above are free text and nothing verifies who supplied them — #2895 deferred the unforgeable actor signal (no local construct survives an agent with shell access on the same machine), and #2946 is the durable fix.
+
+Review write-up.
+
+<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+<!-- cleared-human: operator -->
+<!-- cleared-by-actor: session-author -->`;
+  const unknownClearHuman = `✅ review — \`review:human\` cleared via the sanctioned path
+
+Cleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).
+
+> Reason for the clearance.
+
+What this record proves: the clearance went through the sanctioned tool, so the label swap, the \`reviewed-sha\` stamp and this comment exist and agree. What it does NOT prove: that a human performed it. The actor name and the reason above are free text and nothing verifies who supplied them — #2895 deferred the unforgeable actor signal (no local construct survives an agent with shell access on the same machine), and #2946 is the durable fix.
+
+⚠️ Independence NOT established for this clearance (#2844): no clearer id. This record does not show that a party other than the author cleared it.
+
+Review write-up.
+
+<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+<!-- cleared-human: operator -->
+<!-- cleared-by-actor: session-author -->`;
+
+  it.each([
+    ['clear-human without self-clear', { to: 'clear-human' }, clearHuman],
+    ['clear-human with unknown independence', { to: 'clear-human', independence: {
+      independent: false, status: 'unknown-clearer', reason: 'no clearer id',
+    } }, unknownClearHuman],
+    ['accepted', { to: 'accepted' }, `✅ review — accepted
+
+Recorded by operator via console.
+
+Review write-up.
+
+<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+<!-- cleared-by-actor: session-author -->`],
+    ['restamp', { to: 'restamp' }, `📌 review — acceptance re-stamped after a rebase (no new review)
+
+Recorded by operator via console.
+
+Reason for the clearance.
+
+Review write-up.
+
+<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+<!-- cleared-by-actor: session-author -->`],
+    ['bounce', { to: 'changes' }, `🔁 review — changes requested
+
+Recorded by operator via console.
+
+Review write-up.`],
+  ])('%s stays byte-identical to the baseline', (_name, options, expected) => {
+    expect(buildVerdictComment({ ...input, ...options })).toBe(expected);
+  });
+
+  it('preserves prose clearance, operator clearance, clearer actor and reviewed-sha across the note rewrite', () => {
+    const historicalNote = '🧑 Cleared by the HUMAN CEREMONY, not by an established-independent agent (#2844). The clearing '
+      + "actor is this PR's own author (session-author) — a subagent inherits its parent's session id, so the "
+      + 'operator clearing a PR their own session opened reads as a self-clear at the session level. '
+      + '`--to=clear-human` is EXEMPT from the self-clear refusal that binds `--to=accepted`, because it '
+      + 'carries a stronger signal than a session id: it is refused unless the PR carries `review:human`, and '
+      + 'it requires the explicit actor and the quoted reason above. Read this as "a human ceremony cleared '
+      + 'it", NOT as "an independent reviewer cleared it".';
+    const historical = clearHuman.replace('\n\nReview write-up.', `\n\n${historicalNote}\n\nReview write-up.`);
+    const current = buildVerdictComment({ ...input, to: 'clear-human',
+      independence: { independent: false, status: 'self-clear' } });
+    const before = parseClearedHumanProse(historical);
+    expect(before).toMatchObject({ actor: 'operator', reviewedSha: input.headSha });
+    expect(parseClearedHumanProse(current)).toEqual(before);
+    for (const body of [historical, current]) {
+      const comments = [{ body, author: { login: 'web-everything' } }];
+      expect(parseOperatorClearance(comments)).toEqual({ actor: 'operator' });
+      expect(parseClearerActorId(comments)).toBe(input.clearerId);
+      expect(parseReviewedShaMarker(body)).toBe(input.headSha);
+      expect(parseReviewedSha(comments)).toBe(input.headSha);
+      expect(body.match(/<!-- cleared-by-actor: .*? -->/g)).toEqual(['<!-- cleared-by-actor: session-author -->']);
+      expect(body.match(/<!-- reviewed-sha: .*? -->/g)).toEqual(['<!-- reviewed-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->']);
+    }
+  });
+});
+
 // ── #2844 · the CLI REFUSES a self-cleared verdict ──────────────────────────────────────────────────────────────
 // The autonomous seam (`we:scripts/lib/auto-land-seam.mjs`) has its own adversarial proof; this is the OTHER
 // clearance path — the CLI an operator's `/review` or a conveyor agent invokes. It is driven END-TO-END against a
@@ -2050,11 +2146,17 @@ process.exit(0);
     expect(ghCalls()).toContain('pr comment');
   });
 
-  it('…and the durable comment records it as a HUMAN CEREMONY, not as an established-independent clearance', () => {
+  it('self-clear note says self-clear, not a human ceremony', () => {
     clearHuman(AUTHOR);
     const comment = readFileSync(join(dir, 'comment.md'), 'utf8');
-    expect(comment).toMatch(/Cleared by the HUMAN CEREMONY/);
-    expect(comment).toMatch(/NOT as "an independent reviewer cleared it"/);
+    expect(comment).toContain('🧑 SELF-CLEAR, not an independent clearance (#2844). The clearing '
+      + `actor is this PR's own author (${AUTHOR}) — a subagent inherits its parent's session id, so any clear `
+      + 'run from the session that opened the PR reads as a self-clear. `--to=clear-human` is EXEMPT from '
+      + 'the self-clear refusal that binds `--to=accepted`: it is refused unless the PR carries `review:human`, '
+      + 'and it requires the explicit actor and the quoted reason above. This record does not show whether a '
+      + 'human or an agent acting for one ran it. Read this as "the PR\'s own session cleared it through the '
+      + 'sanctioned path", NOT as "a human ceremony cleared it" and NOT as "an independent reviewer cleared it".');
+    expect(comment).not.toContain('HUMAN CEREMONY');
     // It names the actor whose session cleared it, and quotes the operator instruction verbatim (#2895).
     expect(comment).toContain(`<!-- cleared-by-actor: ${AUTHOR} -->`);
     expect(comment).toContain('clear it, I have reviewed it');
@@ -3670,6 +3772,83 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
     const marker = { body: REARM_COMMENT_MARKER + buildRearmVerdictBinding(verdict),
       createdAt: verdict.createdAt, author: verdict.author };
     const options = { comments: [verdict], buildComment: () => REARM_COMMENT_MARKER };
+
+    it('R10 writer interleaving: two pinned rearm consumers that both validated before either swap', () => {
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(ledgerDir);
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-26T14:00:00Z'));
+      try {
+        for (const humanHeld of [false, true]) {
+          const head = 'a'.repeat(40);
+          let labels = ['review:changes', ...(humanHeld ? ['review:human'] : [])];
+          const trusted = (id, body) => ({ id, body, author: { login: 'web-everything' } });
+          const claim = id => trusted(id, `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${head}\``);
+          const comments = [verdict, claim('initial'), trusted('stop', buildStandDownComment({
+            reason: 'needs-judgment', detail: 'Is code owed?', head,
+          })), { id: 'answer', author: { login: 'chalbert' }, body: buildOperatorAnswer({
+            standDownId: 'stop', actor: 'chalbert', channel: 'fixture', reason: 'No code owed',
+            disposition: 'rearm-review', noCodeOwed: true, head,
+          }) }, claim('resume')];
+          const timeline = [], posted = [], exits = {};
+          let startedA = false;
+          const state = () => ({ labels: labels.map(name => ({ name })), comments: [...comments],
+            headRefOid: head, headRefName: 'lane/x', state: 'OPEN', isDraft: false, body: '' });
+          function consume(consumer) {
+            const provider = {
+              name: 'interleaving-fixture', currentRepo: () => 'o/n',
+              readPrState: () => { timeline.push(`${consumer}:read`); return state(); },
+              readComments: () => [...comments], readLabels: () => labels.map(name => ({ name })),
+              setLabels: (_repo, _pr, spec) => {
+                // B reached the actual mutation port, so its pre-swap validation has completed.
+                // Complete A before B applies its already-validated swap: no shared lock or CAS.
+                if (consumer === 'B' && !startedA) {
+                  startedA = true;
+                  timeline.push('B:validated');
+                  consume('A');
+                }
+                timeline.push(`${consumer}:swap`);
+                labels = [...new Set([...labels.filter(name => !spec.remove.includes(name)),
+                  ...(spec.add ? spec.add.split(',') : [])])];
+              },
+              postComment: (_repo, _pr, body) => {
+                timeline.push(`${consumer}:marker`);
+                posted.push(body);
+                comments.push(trusted(`marker-${consumer}`, body));
+              },
+            };
+            const realExit = process.exit;
+            process.exit = code => { const error = new Error('fixture exit'); error.exitCode = code; throw error; };
+            exits[consumer] = 0;
+            try {
+              runReviewLabelCliRaw({ defaultActor: 'test', usage: 'test', fixedTo: 'rearm',
+                buildComment: () => REARM_COMMENT_MARKER,
+                successResult: o => ({ ok: true, ...o }), refusalResult: ({ decision }) => ({ reason: decision.reason }),
+                emit: () => {}, provider, argv, rearmRetrySleep: () => { throw Error('unexpected retry'); },
+                appendLedgerVerdict: () => ({ ok: true }),
+              });
+            } catch (error) {
+              if (typeof error.exitCode !== 'number') throw error;
+              exits[consumer] = error.exitCode;
+            } finally { process.exit = realExit; }
+          }
+          consume('B');
+          expect(exits).toEqual({ B: 0, A: 0 });
+          expect(timeline.filter(event => /validated|swap|marker/.test(event))).toEqual([
+            'B:validated', 'A:swap', 'A:marker', 'B:swap', 'B:marker',
+          ]);
+          expect(posted).toEqual([marker.body, marker.body]); // Exactly TWO markers: accepted residual.
+          expect(labels).toEqual(humanHeld ? ['review:human'] : ['review:pending']);
+          expect(labels).not.toContain('review:changes');
+          expect(labels).not.toContain('review:accepted');
+          const third = liveLabels => noCodeOwedAuthorization({ comments, liveHead: head, labels: liveLabels, reviews: [] });
+          expect(third(labels)).toMatchObject({ allowed: false,
+            reason: expect.stringContaining('live review labels do not permit a no-code resume') });
+          // Restoring changes is a separate fixture: it reaches consumption instead of the labels guard.
+          expect(third([...labels, 'review:changes'])).toMatchObject({ allowed: false,
+            reason: expect.stringContaining('operator no-code resume already consumed') });
+        }
+      } finally { cwd.mockRestore(); vi.useRealTimers(); }
+    });
 
     it('rolls back the exact pre-swap labels after three HTTP 503 comment failures', () => {
       const labels = [REVIEW_LABELS.changes, READY_TO_MERGE_LABEL, REVIEW_LABELS.redteamAccepted, 'unrelated'];

@@ -17,6 +17,82 @@ refuses unless a different unresolved escalation exists. A failed or ambiguous w
 automatically: inspect the thread before retrying. Concurrent invocations are not serialized by GitHub;
 the orchestrator must run this ceremony once per explicit instruction.
 
+## Head-commit evidence
+
+Whenever a legacy (unnamed-head) stand-down needs head-change or re-arm evidence, read the head
+commit's committer date directly for the exact live 40-hex SHA, never from a commit list truncated
+at 100. A lapse still requires a trusted author, a non-superseded hold, lapse-on-new-head enabled,
+holds-across-heads disabled, and a date strictly later than the stand-down; no recognized reason
+is required. A superseding ordinary `rearm-review` answer requires an already-answered legacy
+hold at `status:answered-waiting-fixer` and a readable head date at or before its timestamp
+(equality allowed). Answering an unresolved hold needs no date, except the one lazy read a
+leftover or release check needs. `--no-code-owed` continues to
+refuse headless targets. Named-head holds keep SHA identity and need no date lookup.
+
+The shared `head-commit-date.mjs` reader requires injected execution and clock functions, a
+positive integer PR number, and a validated explicit owner/name. Enrichment callers that omit the
+repository resolve the checkout repository before calling the reader. The reader lowercases the
+SHA, reads `git/commits/{sha}`, verifies the response SHA, then re-reads the PR's live head through
+the same executor. Both calls have a 60-second timeout and a 1,048,576-byte output cap. Success is
+`{ ok: true, value }` with a canonical ISO date; failures return `{ ok: false, reason }`, or `null`
+for an invalid repository. Consumers must check `ok` before using the date.
+Unreadable, malformed, mismatched or moved-head evidence means no lapse and no re-arm. A missing
+head date keeps the sweep PR with `headCommittedAt: null`; the stall sweep records the missing
+evidence and makes the whole pass incomplete, with no actions. Operators must inspect unreadable
+evidence and rerun after it is restored.
+
+Committer dates are author-controlled. Dates beyond the injected clock plus five minutes are
+refused, including invalid clocks or tolerances. Back-dated commits can still satisfy legacy
+re-arm eligibility, as already possible for shorter PRs; strong ordinary-answer head binding
+remains the LEGACY-ANSWER-HEAD-BINDING follow-up. Immediately before posting a legacy superseding
+answer (and before returning a preview), re-read the live head again and refuse a changed or
+unreadable head. The unbound comment still has a residual gap between that final read and post.
+
+### Release preview (no release yet)
+
+`--release-for=<answerId> --preview` inspects an existing head-bound no-code rearm-review
+answer. It must be the latest valid answer naming an earlier terminal stand-down, and its
+head must equal the live head. Alternatively, `--disposition=rearm-review --no-code-owed
+--releases=<id>@<sha256>[,<id>@<sha256>…] --preview` inspects a pending answer. The two
+release flags are preview-only: without `--preview` they refuse before any read with
+`release writes are not enabled in this build (STANDDOWN-RERECORD-RELEASE.S2)`. No release
+record or answer field is written, and no hold reader honours a release in this build.
+
+Candidates come from the strict unresolved-record indices, oldest first, before the
+named terminal record. Each must be an allowlisted author's unbound stand-down with a
+durable id and timestamp. The verified live head's commit date must be at or before that
+timestamp, and the latest fix claim before it must prefix the live head. The answer must
+be a no-code rearm-review answer bound to that head and naming the trusted head-bound
+terminal record. Between the candidate and target there must be no trusted fix-begin,
+review verdict, rearm or no-change marker, no-code receipt, head-bound terminal record,
+or accepted operator answer. Unknown or unreadable evidence makes a candidate ineligible.
+
+Each row includes the lowercase SHA-256 of
+`JSON.stringify(span.map(c => [String(c.id), c.body]))`, with both endpoints included.
+Ids must be normalized GraphQL node ids; the complete REST reader performs this
+normalization. Missing ids or non-string bodies refuse the digest. Body edits and
+deletions change it; author and timestamp metadata are not hashed. Eligibility still
+checks that metadata separately.
+
+Release previews always replace the view's comment list with a complete paginated read,
+proved against GraphQL totalCount and unique ids (at most ten 100-row pages; a full final
+page refuses). A failure names the complete-thread error; inspect the full thread before
+retrying. One lazy, SHA-verified head-date read supplies candidate evidence; failure leaves
+all candidates ineligible. Labels must be complete; red-team blocked or pending refuses.
+
+The JSON includes `commentsComplete`, `eligibleReleases` (id, eligibility, first refusal
+reason, digest), `releasesFlag`, and `leftover`, with no answer body. Eligible id/digest
+pairs form E. A supplied `--releases` must equal E as a set; empty E refuses. Flags accept
+1–20 unique ids with lowercase 64-hex digests. After subtracting E from the real reader's
+unresolved indices, any leftover refuses and names its ids: the PR would stay held.
+
+Ordinary answers and previews likewise run the real unresolved reader with the pending
+answer before returning or posting. A leftover refuses without writing. Short threads
+retain the ordinary view read; a view with 100 or more comments requires the same complete
+read before target selection. A date is read lazily only if an unbound leftover needs it,
+sharing the existing legacy head-date lookup (at most one per invocation). Existing
+reader exclusions and ordinary preview JSON remain unchanged.
+
 Optional `--disposition=rearm-review` clears earlier fix claims and the reviewed-head baseline when a trusted
 answer names the latest terminal stand-down in the fix window. A trusted `--no-code-owed` answer records the
 live head H; the first trusted fix-begin after it consumes eligibility and, only if its sha prefixes H, is the
@@ -30,6 +106,10 @@ A new trusted stand-down after a later fix-begin reopens the answer window for t
 even on the same head. Plain rearm-review answers clear the current round once; later claims still count.
 Unrelated or nonexistent targets and other answers do not grant this exception.
 `--disposition=close-superseded` retains its existing close behavior.
+A rearm-review answer resolves only the stand-down it names, with or without `noCodeOwed` and an answer head.
+It never resolves an earlier stand-down it does not name, even one that is headless or proven to be on the same
+head; there is no implicit cover. The other exclusions above (trust, concurrent-author pause, watcher and advisory
+supersedes, plain-answer newest-wins, the conditional head lapse) are unchanged.
 
 The bare `--no-code-owed` flag requires `--disposition=rearm-review` and records an explicit boolean
 ruling in the answer and its visible body. It closes the open fix round as no-change and re-arms review,
@@ -54,6 +134,28 @@ we:scripts/conveyor/reconcile-core.mjs treats that answer as the third supersede
 ruling through we:scripts/conveyor/reconcile-fix-dispatch.mjs into fresh and resumed fix prompts before
 the work instructions. The original answer is retained byte-for-byte in the structured record and brief;
 HTML comment delimiters are escaped in the visible quote so quoted marker text stays inert.
+
+## Stall sweep envelope
+
+The sweep requires explicit `prs`, `now`, `unreadable`, `liveJobs` and `drainSkips` evidence.
+Missing completeness or liveness evidence never proves an empty list. A missing required field
+refuses the entire pass with `snapshot unreadable (<field>: missing)`; malformed fields and PR rows
+also mark the pass incomplete, with no restart, dispatch or GitHub write. Restore the named evidence
+and rerun the sweep before taking action.
+
+Only absent `repos` defaults to `[]`. Other optional fields retain their existing defaults;
+present undefined, null or invalid values refuse the pass. `standDownLapse` accepts only scalar
+`on` or `off`. `holdOptions` is copied as a plain object permitting only an own `cardReadable`
+function, preserved by identity. Accessors and unknown option keys refuse without invoking getters.
+
+## Fix-agent stand-down head
+
+A fix agent's terminal stand-down (needs-judgment, conflict or gate-red) run from the fix brief passes
+`--head` with the PR head from `git ls-remote` when that lookup succeeds, meaning it exits 0 within a fixed
+20-second bound on the lookup alone and its first field is exactly 40 lower-case hex; otherwise, including
+on timeout, the stand-down is posted unheaded and the rest of the exit (completion report and fix-end)
+runs exactly as before. Stand-downs suggested by daemon-built resume or appended prompts are out of scope
+of this rule.
 
 ## PR description handoff: live case #3181
 

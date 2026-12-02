@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { run } from '../human-clearance-carry-cli.mjs';
 import { applyHumanClearanceCarry } from '../../lib/human-clearance-carry.mjs';
 import { liveCarryFingerprints } from '../../lib/carry-equivalence.mjs';
+import { completeCommentReadFixture } from '../../__tests__/fixtures/complete-comment-read-fixture.mjs';
 
 vi.mock('../../lib/human-clearance-carry.mjs', async importOriginal => {
   const actual = await importOriginal();
@@ -154,15 +155,24 @@ describe('human clearance carry CLI', () => {
   it('uses the exported drain acceptance reader and emits one no-clearance JSON line', () => {
     const exec = vi.fn((file, args) => {
       expect(file).toBe('gh');
-      expect(args).toEqual(['pr', 'view', '1', '--repo', job.repo, '--json', 'headRefOid,headRefName,comments']);
-      return JSON.stringify({ headRefOid: toSha, comments: [] });
+      if (args[0] === 'pr') {
+        expect(args).toEqual(['pr', 'view', '1', '--repo', job.repo, '--json', 'headRefOid,headRefName,comments']);
+        // Embedded comments cannot supply acceptance: the independently proved thread is empty.
+        return JSON.stringify({ headRefOid: toSha, comments: [trusted(`<!-- reviewed-sha: ${fromSha} -->\n<!-- cleared-human: chalbert -->`)] });
+      }
+      const response = completeCommentReadFixture([{ number: 1, comments: [] }], args);
+      if (response === undefined) throw Error(`unexpected comment read: ${args.join(' ')}`);
+      return typeof response === 'string' ? response : JSON.stringify(response);
     });
     const write = vi.fn();
     expect(run({ ...job, cwd: '.', exec, write })).toBe(0);
     expect(write).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(write.mock.calls[0][0])).toEqual({ carried: null, reason: expect.any(String) });
+    expect(JSON.parse(write.mock.calls[0][0])).toEqual({ carried: null, reason: 'no human clearance' });
     expect(write.mock.calls[0][0]).toMatch(/\n$/);
-    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledTimes(3);
+    expect(exec.mock.calls[1][1]).toEqual(expect.arrayContaining(['api', '--paginate', '--jq', `repos/${job.repo}/issues/1/comments`]));
+    expect(exec.mock.calls[2][1]).toEqual(expect.arrayContaining(['api', 'graphql', 'owner=web-everything', 'name=web-everything', 'n=1']));
+    expect(exec.mock.calls[2][1].find(arg => arg.startsWith('query='))).toContain('comments{totalCount}');
     expect(applyHumanClearanceCarry).not.toHaveBeenCalled();
   });
 
@@ -350,17 +360,26 @@ describe('human clearance carry CLI', () => {
     expect(f.exec).not.toHaveBeenCalled();
   });
 
-  it.each(['malformed JSON', 'missing head', 'missing comments', 'oversized output'])('fails closed on unreadable initial evidence: %s', mode => {
-    const exec = vi.fn(() => {
+  it.each(['malformed JSON', 'missing head', 'missing comment count', 'comment count mismatch', 'missing comment author', 'oversized output'])('fails closed on unreadable initial evidence: %s', mode => {
+    const commentFailure = mode.startsWith('missing comment') || mode === 'comment count mismatch';
+    const exec = vi.fn((file, args) => {
+      expect(file).toBe('gh');
       if (mode === 'oversized output') throw Object.assign(Error('read failed (output-too-large)'), { code: 'ENOBUFS' });
       if (mode === 'malformed JSON') return '{';
-      return JSON.stringify(mode === 'missing head' ? { comments: [] } : { headRefOid: toSha });
+      if (args[0] === 'pr') return JSON.stringify(mode === 'missing head' ? {} : { headRefOid: toSha });
+      if (args[1] === 'graphql') return JSON.stringify(mode === 'missing comment count' ? {} : {
+        data: { repository: { pullRequest: { comments: { totalCount: 1 } } } },
+      });
+      expect(args).toEqual(expect.arrayContaining(['api', '--paginate', '--jq', `repos/${job.repo}/issues/1/comments`]));
+      return mode === 'missing comment author' ? 'clearance\t2026-10-01T00:00:00Z\t\tIC_clearance\t' : '';
     });
     const write = vi.fn();
     expect(run({ ...job, cwd: '.', exec, write })).toBe(1);
     expect(write).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(write.mock.calls[0][0])).toEqual({ carried: null, reason: expect.any(String) });
+    expect(JSON.parse(write.mock.calls[0][0])).toEqual({ carried: null, reason: commentFailure
+      ? expect.stringContaining(mode === 'missing comment author' ? 'non-empty author login' : 'valid GraphQL totalCount')
+      : expect.any(String) });
     expect(applyHumanClearanceCarry).not.toHaveBeenCalled();
-    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledTimes(commentFailure ? 3 : 1);
   });
 });

@@ -124,6 +124,25 @@ an agent to clear its own diff or turn an advisory verdict into a human instruct
 
 ### Present the verdict and record the decision
 
+**Record never races the job kill.** A review job's record step never begins a pinned `accepted` label swap,
+and never keeps waiting for CI inside it, within the job's deadline reserve (one third of the actual loop
+timeout, capped at 15 minutes; 15 minutes before the default 45-minute kill). It records the swap `failed`
+with nothing written, and the next dispatch resumes the parked run under the CI-held retry budget.
+`WE_REVIEW_LOOP_DEADLINE_AT` carries the job deadline and `WE_REVIEW_LOOP_TIMEOUT_MS` its actual timeout;
+callers without a valid timeout retain the fixed 15-minute reserve. `EFFECT_DEADLINE_DEFERRED`
+marks the hold. Both `ciHeldRecordRetryMax` (standard 3) and `RESUME_MAX_ATTEMPTS` bound retries before the
+existing human path takes over. A single slow GitHub read can still outlast the reserve (R825).
+
+`node scripts/operations/label-swap-reconcile.mjs` reports, for each label swap recorded UNKNOWN,
+what a read of the PR shows: `landed` (this attempt's verdict comment and the target labels are both
+present), `not-landed` (complete reads show no comment from this attempt), or `unknown` with a reason.
+It only reads: it never writes a run record, a label or a comment, and its verdict is evidence, not a settlement.
+Read-only transport includes REST GET and GraphQL query POST; mutations are refused and the ETag cache is disabled.
+Before opening a PR that changes this reporter, capture live `landed` or `not-landed` output and hand-check
+the reported outcomes against the full PR thread; fixture output alone does not satisfy that acceptance proof.
+
+An accept that the label home refuses before any CLI write, because a same-head red-team send-back stands or its evidence is unreadable, is recorded `failed`, never UNKNOWN; the sink trusts only the CLI's structured refusal (boolean `refused: true`, the exact reason, `to` accepted), never the text, because the same text can follow a posted comment.
+
 The operation reads the PR, judges the diff, reduces to a verdict, and then **suspends** for the decision.
 On `review:human` it also attempts the automatic advisory note described below; a VM write halt needs the
 recovery above before continuing. Present its `verdict` (the findings and the reduced verdict), its `findings.read` (the escalation
@@ -261,6 +280,8 @@ call anything new. It is unmistakably NOT the real ceremony's comment: no `**Dec
 label ever touched, an explicit "advisory only — the human ceremony is still required" statement top and bottom.
 A `review:pending` PR is completely unaffected — the step declares no effect at all for it.
 
+For a same-head pause with **no active referral finding**, only a new push, an explicit re-arm, or a clean advisory accept on the full live head from the held review moves it on (the last hands it to the human `/review` without another panel). When the head's latest head-pinned `review-pr` record proves the pre-escalation race (the panel read the PR without `review:human`, and its `record` label swap was refused before any write by `gate-self: review:human is human-ceremony-only`), the pause names that run and says that an operator re-arm runs the one owed advisory. It does not resume by itself. Automatic recovery is deferred (REVIEW-HUMAN-RACE-AUTO-ADVISORY).
+
 **The `advisory:accepted` / `advisory:changes` label — the operator's at-a-glance signal.** Right after the note,
 `advise` applies one of two machine-maintained labels, so a human-gated PR whose advisory came back clean no longer
 looks identical to one nobody reviewed:
@@ -352,8 +373,8 @@ instruction about a different PR: hand the operator the command line and stop. N
 ran it — #2895 ruled the unforgeable actor signal DEFERRED, so what stands in the way of a clearance nobody
 asked for is that misuse takes a written lie. On a VM use the guarded transport below, or the disclosed
 connector fallback in the VM write-path section when that transport is unavailable; neither relaxes the
-ceremony's authorization, and there is no `--force`. Its durable comment says the clearance was a HUMAN CEREMONY, not an established-independent
-review — never describe it as the latter.
+ceremony's authorization, and there is no `--force`. Its durable comment records a self-clear by the PR's own session, not a human ceremony and not an established-independent
+agent.
 
 **A self-cleared verdict (#2844).** `--answer=accept` also refuses when the clearing actor is provably the PR's
 author. The id is `CLAUDE_CODE_SESSION_ID` and a subagent inherits its parent's, so a PR your session opened is

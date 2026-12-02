@@ -100,20 +100,25 @@ export function installChildReaper({ pollMs = 2000, log = () => {} } = {}) {
  *
  * @param {string} cmd
  * @param {string[]} args
- * @param {{ timeoutMs?: number, env?: NodeJS.ProcessEnv, cwd?: string, maxBytes?: number }} [opts] `maxBytes`
+ * @param {{ timeoutMs?: number, env?: NodeJS.ProcessEnv, cwd?: string, maxBytes?: number, observer?: Function }} [opts] `maxBytes`
  *   (#x5n4zn3) — an optional stdout cap, matching the `maxBuffer` several `execFileSync` call sites this
  *   function's rollout replaces already relied on: a verbose-but-not-hung child (a huge `gh`/backlog JSON
  *   payload) must not grow `out` unbounded in memory just because it never hits the timeout. Killed and
  *   rejected the same way a timeout is; omitted (the default) keeps today's unbounded behavior for every
  *   existing caller.
+ *   `observer` opts into a separate diagnostic fd 3, data/close events and one-second checkpoints.
+ *   The callback must be synchronous and nonblocking; callback errors never replace child output/errors.
  * @returns {Promise<string>}
  */
-export function runBounded(cmd, args, { timeoutMs = DEFAULT_CHILD_TIMEOUT_MS, env, cwd, maxBytes } = {}) {
+export function runBounded(cmd, args, { timeoutMs = DEFAULT_CHILD_TIMEOUT_MS, env, cwd, maxBytes, observer } = {}) {
   return new Promise((resolvePromise, reject) => {
+    // Opt-in diagnostic fd only. Never mix trace with either classifier input stream.
+    const observe = event => { try { observer?.(event); } catch { /* Diagnostic only; preserve the child contract. */ } };
     let child;
     try {
-      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env, cwd });
+      child = spawn(cmd, args, { stdio: observer ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'], detached: true, env, cwd });
     } catch (e) {
+      observe({ type: 'error' });
       reject(e);
       return;
     }
@@ -125,6 +130,10 @@ export function runBounded(cmd, args, { timeoutMs = DEFAULT_CHILD_TIMEOUT_MS, en
     let err = '';
     let timedOut = false;
     let overBudget = false;
+    child.stdio[3]?.on('data', chunk => observe({ type: 'data', chunk }));
+    child.stdio[3]?.on('error', () => observe({ type: 'transport-error' }));
+    const checkpoint = observer ? setInterval(() => observe({ type: 'checkpoint' }), 1000) : null;
+    checkpoint?.unref();
     child.stdout.on('data', (d) => {
       if (overBudget) return;
       outBytes += d.length;
@@ -137,10 +146,11 @@ export function runBounded(cmd, args, { timeoutMs = DEFAULT_CHILD_TIMEOUT_MS, en
       killGroup(child, 'SIGKILL');
     }, timeoutMs);
     timer.unref();
-    const done = () => { clearTimeout(timer); live.delete(child); };
-    child.on('error', (e) => { done(); reject(e); });
+    const done = () => { clearTimeout(timer); if (checkpoint) clearInterval(checkpoint); live.delete(child); };
+    child.on('error', (e) => { done(); observe({ type: 'error' }); reject(e); });
     child.on('close', (code, signal) => {
       done();
+      observe({ type: 'close', code, signal, timedOut, overBudget });
       const failure = message => Object.assign(new Error(message), { stdout: Buffer.concat(chunks).toString('utf8'), stderr: err, status: code, signal });
       if (overBudget) reject(failure(`output exceeded ${maxBytes} bytes (process group killed)`));
       else if (timedOut) reject(failure(`timed out after ${timeoutMs}ms (process group killed)`));
@@ -187,17 +197,21 @@ export function descendantPids(rootPid, psText) {
  * descendant whose intermediate parent already exited is no longer reachable through the tree, but it keeps the
  * group it was forked into. The caller passes its OWN pgid; an ancestor is never ppid 1 inside that group
  * unless it is the group's launchd-started leader, which is excluded along with the caller.
+ * `onUnreadable(stage, error)` reports failed/blank tree listings and failed marker listings; notification
+ * failures never interrupt the existing best-effort kill order. Pipe-holder sweeps have their own limits.
  * @returns {number[]} the pids signalled
  */
 export function killProcessTree(rootPid, signal = 'SIGKILL', { orphansOfGroup = null, selfPid = process.pid, marker = null, outputFds = [],
   listProcesses = () => execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: 10_000 }),
   listMarked = (m) => listMarkedPids(m, { selfPid }), listPeerHolders = (fds) => listPeerHolderPids(fds, { selfPid }),
-  kill = process.kill.bind(process), afterTree = () => {} } = {}) {
+  kill = process.kill.bind(process), afterTree = () => {}, onUnreadable = () => {} } = {}) {
   if (!Number.isInteger(rootPid) || rootPid <= 0) return [];
+  const unreadable = (stage, error) => { try { onUnreadable(stage, error); } catch { /* notification only */ } };
   let tree = [];
   let orphans = [];
   try {
     const text = listProcesses();
+    if (!String(text ?? '').trim()) unreadable('tree', new Error('ps tree listing is blank'));
     tree = descendantPids(rootPid, text);
     if (Number.isInteger(orphansOfGroup) && orphansOfGroup > 1) {
       for (const line of String(text).split('\n')) {
@@ -205,7 +219,7 @@ export function killProcessTree(rootPid, signal = 'SIGKILL', { orphansOfGroup = 
         if (ppid === 1 && pgid === orphansOfGroup && pid !== orphansOfGroup && pid !== selfPid && !tree.includes(pid)) orphans.push(pid);
       }
     }
-  } catch { /* ps unavailable: still kill the root */ }
+  } catch (error) { unreadable('tree', error); /* ps unavailable: still kill the root */ }
   const signalled = [];
   const send = (pid) => {
     if (signalled.includes(pid) || (pid !== rootPid && (!Number.isInteger(pid) || pid <= 1 || pid === selfPid))) return;
@@ -216,7 +230,7 @@ export function killProcessTree(rootPid, signal = 'SIGKILL', { orphansOfGroup = 
   // PR #5768 — a descendant that left BOTH the tree and the group (detached into its own session, reparented to init)
   // is still provably ours by what it inherited: the per-run env `marker`, or the caller's output pipes (`outputFds`).
   // Swept AFTER the tree is down: these listings are slow (`lsof`, `ps -E`), and the tree must not wait for them.
-  if (typeof marker === 'string' && marker.includes('=')) { try { listMarked(marker).forEach(send); } catch { /* best-effort */ } }
+  if (typeof marker === 'string' && marker.includes('=')) { try { listMarked(marker).forEach(send); } catch (error) { unreadable('marked', error); } }
   if (outputFds.length) { try { listPeerHolders(outputFds).forEach(send); } catch { /* best-effort */ } }
   return signalled;
 }

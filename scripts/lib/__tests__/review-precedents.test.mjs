@@ -1,12 +1,14 @@
 /** @file review-precedents.test.mjs — pure operator precedent contracts. */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as p from '../review-precedents.mjs';
 import * as escalation from '../review-escalation.mjs';
 import { INDEPENDENCE } from '../review-independence.mjs';
 import { buildVerdictComment } from '../../review-set-label.mjs';
 
-const seeds = JSON.parse(readFileSync('scripts/review-precedents.seeds.json', 'utf8')).precedents;
+const seeds = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../review-precedents.seeds.json'), 'utf8')).precedents;
 const REPO = 'web-everything/web-everything';
 const at = '2026-10-13T21:25:00Z';
 const row = (extra = {}) => ({ ...structuredClone(seeds[0]), ...extra });
@@ -202,6 +204,31 @@ describe('recorded operator capture', () => {
       expect(p.fallbackPattern(capture, { pr: 5184 })).toBe("'scripts/lib/foo.mjs' cache is pure and safe to reuse here");
       expect(p.scopeHintsFromBody(capture.body).paths).toEqual(['scripts/lib/foo.mjs']);
     }
+  });
+  it.each([
+    ['new self-clear', '🧑 SELF-CLEAR, not an independent clearance (#2844). The clearing '
+      + "actor is this PR's own author (session-1) — a subagent inherits its parent's session id, so any clear "
+      + 'run from the session that opened the PR reads as a self-clear. `--to=clear-human` is EXEMPT from '
+      + 'the self-clear refusal that binds `--to=accepted`: it is refused unless the PR carries `review:human`, '
+      + 'and it requires the explicit actor and the quoted reason above. This record does not show whether a '
+      + 'human or an agent acting for one ran it. Read this as "the PR\'s own session cleared it through the '
+      + 'sanctioned path", NOT as "a human ceremony cleared it" and NOT as "an independent reviewer cleared it".'],
+    ['historical HUMAN CEREMONY', '🧑 Cleared by the HUMAN CEREMONY, not by an established-independent agent (#2844). The clearing '
+      + "actor is this PR's own author (session-1) — a subagent inherits its parent's session id, so the "
+      + 'operator clearing a PR their own session opened reads as a self-clear at the session level. '
+      + '`--to=clear-human` is EXEMPT from the self-clear refusal that binds `--to=accepted`, because it '
+      + 'carries a stronger signal than a session id: it is refused unless the PR carries `review:human`, and '
+      + 'it requires the explicit actor and the quoted reason above. Read this as "a human ceremony cleared '
+      + 'it", NOT as "an independent reviewer cleared it".'],
+  ])('strips the %s note from operator words and the write-up', (_name, note) => {
+    const reason = 'These ten words explain why this finding needs no changes.';
+    const writeUp = 'The cache stays within this process and cannot outlive its inputs.';
+    const clear = buildVerdictComment({ to: 'clear-human', actor: 'chalbert', headSha: SHA,
+      reason, body: writeUp, clearerId: 'session-1' });
+    const historicalOrNew = clear.replace(`\n\n${writeUp}`, `\n\n${note}\n\n${writeUp}`);
+    const [capture] = p.captureFromComment(comment(historicalOrNew, 'review-bot'), clearOptions);
+    expect(capture.operatorWords).toBe(reason);
+    expect(capture.body).toBe(writeUp);
   });
   it.each([
     '<!-- single-line metadata -->',

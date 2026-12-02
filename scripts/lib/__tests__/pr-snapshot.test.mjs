@@ -345,6 +345,25 @@ describe('readSharedOpenPrs — one fetch serves the fleet', () => {
 });
 
 describe('per-head-SHA cache (the drain\'s commits read)', () => {
+  it('round-trips the drain commits-v2 sha256 key on disk without serving a legacy commits entry', async () => {
+    const { prCommitsCacheKey } = await import('../../merge-ai-prs.mjs');
+    const pr = { number: 7, headRefOid: 'a'.repeat(40), baseRefOid: 'b'.repeat(40), headRefName: 'lane/fixture', baseRefName: 'main' };
+    const key = prCommitsCacheKey(REPO, pr);
+    expect(key).toMatchObject({ repo: REPO, num: 7, kind: 'commits-v2', sha: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(prCommitsCacheKey(null, pr, REPO)).toEqual(key);
+    const legacy = [{ oid: 'old-truncated-evidence' }];
+    expect(writeShaCache({ ...key, kind: 'commits', value: legacy, dir })).toBe(true);
+    expect(writeShaCache({ ...key, sha: pr.headRefOid, kind: 'commits', value: legacy, dir })).toBe(true);
+    expect(readShaCache({ ...key, dir })).toBeUndefined();
+    const value = { complete: true, headOid: pr.headRefOid, baseOid: pr.baseRefOid, commits: [{ oid: pr.headRefOid }] };
+    expect(writeShaCache({ ...key, value, dir })).toBe(true);
+    expect(readShaCache({ ...key, dir })).toEqual(value);
+    expect(readShaCache({ ...key, kind: 'commits', dir })).toEqual(legacy);
+    for (const field of ['headRefOid', 'baseRefOid', 'headRefName', 'baseRefName']) {
+      const changed = { ...pr, [field]: field.endsWith('Oid') ? 'c'.repeat(40) : 'another-ref' };
+      expect(readShaCache({ ...prCommitsCacheKey(REPO, changed), dir })).toBeUndefined();
+    }
+  });
   it('round-trips a value keyed by (repo, PR, sha, kind) and ignores an unknown sha', () => {
     expect(writeShaCache({ repo: REPO, num: 7, sha: 'deadbeef1', kind: 'commits', value: [{ oid: 'x' }], dir })).toBe(true);
     expect(readShaCache({ repo: REPO, num: 7, sha: 'deadbeef1', kind: 'commits', dir })).toEqual([{ oid: 'x' }]);
@@ -441,4 +460,21 @@ it('snapshot v2 projects check evidence metadata without losing completeness', (
   expect(SNAPSHOT_FIELDS).toEqual(expect.arrayContaining(['rowsHead', 'rowsComplete']));
   const pr = { number: 1, rowsHead: 'a'.repeat(40), rowsComplete: true };
   expect(projectPrs([pr], SNAPSHOT_FIELDS)).toEqual([pr]);
+});
+
+
+it('a snapshot written without baseRefOid is not served and refreshes', () => {
+  const { exec, calls } = fakeExec(PRS.map(p => ({ ...p, baseRefOid: 'b'.repeat(40) })));
+  const fields = 'number,baseRefOid';
+  // Legacy persisted schema lists no base identity, even though the TTL remains fresh.
+  writeFileSync(snapshotPath(dir, REPO), JSON.stringify({ v: PR_SNAPSHOT_VERSION, repo: REPO,
+    fields: SNAPSHOT_FIELDS.filter(f => f !== 'baseRefOid'), fetchedAtMs: clock, count: PRS.length, prs: PRS }));
+  const first = readSharedOpenPrs(opts({ fields, exec }));
+  expect(first).toEqual(PRS.map(p => ({ number: p.number, baseRefOid: 'b'.repeat(40) })));
+  expect(pageCalls(calls)).toHaveLength(1);
+  expect(pageCalls(calls)[0][3]).toContain('baseRefOid');
+  expect(readSharedOpenPrs(opts({ fields, exec }))).toEqual(first);
+  expect(pageCalls(calls)).toHaveLength(1);
+  const legacy = { fields: ['number'], fetchedAtMs: clock, prs: PRS };
+  expect(isServable(legacy, { fields: ['number', 'baseRefOid'], nowMs: clock, ttlMs: 75_000 })).toBe(false);
 });

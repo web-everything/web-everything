@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createJobStore } from '../../../scripts/lib/daemon-jobs-runtime.mjs';
 import { keepAliveScript } from '../../../scripts/lib/test-keepalive.mjs';
 import { EventEmitter } from 'node:events';
@@ -17,9 +17,111 @@ import {
   runPassDaemonLoop, passDaemonLeaseKey, realSleep, DEFAULT_HEARTBEAT_INTERVAL_MS,
   PASS_DAEMON_SELF_SYNC_ENV, passDaemonSelfSyncEnabled, MAIN_ONLY_PASSES, spawnPassOnce,
   waitForManifestEntry, passEnvFor, passSleepFor, PASS_EVENT_RULES,
+  passDaemonReaderKey, makePassRunner,
 } from '../pass-daemon.mjs';
+import passDaemonSource from '../pass-daemon.mjs?raw';
 import { DAEMON_MANIFEST } from '../daemon-manifest.mjs';
 import { withSelfSync, DAEMON_SELF_SYNC_BRANCH_ENV } from '../../../scripts/lib/daemon-self-sync.mjs';
+
+describe('per-pass self-sync reader identity', () => {
+  const passes = [
+    'advisory-label-sweep-we', 'advisory-label-sweep-frontierui', 'advisory-label-sweep-plateau-app',
+    'ci-red-recovery-watch-we', 'load-flake-reverify', 'pr-merge-watch',
+    'lane-pool-health-watch-we', 'lane-pool-health-watch-frontierui', 'lane-pool-health-watch-plateau-app',
+    'lease-reaper', 'parked-pr-conflict-watch-we', 'parked-pr-conflict-watch-frontierui',
+    'parked-pr-conflict-watch-plateau-app',
+  ];
+  const repoRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('passDaemonReaderKey gives each pass a distinct, restart-stable key', () => {
+    const keys = passes.map(name => passDaemonReaderKey(name));
+    expect(new Set(keys).size).toBe(13);
+    for (const name of passes) {
+      expect(DAEMON_MANIFEST).toHaveProperty(name);
+      expect(passDaemonReaderKey(name)).toBe(`reader:pass-daemon.mjs#${name}`);
+      expect(passDaemonReaderKey(name)).toBe(passDaemonReaderKey(name));
+      expect(passDaemonReaderKey(name)).not.toBe('reader:pass-daemon.mjs');
+    }
+  });
+
+  it('makePassRunner hands withSelfSync the per-pass readerKey and keeps every other option', async () => {
+    const entry = { script: 'scripts/fixture.mjs', intervalMs: 1000 };
+    const onRestart = vi.fn();
+    const selfSyncEnv = { DAEMON_SELF_SYNC_BRANCH: 'fixture-overlay' };
+    const env = { GH_CALLER: passes[0] };
+    const passEnv = vi.fn(() => env);
+    const spawn = vi.fn(async () => ({ code: 0 }));
+    const wrap = vi.fn((effects) => effects);
+    const run = makePassRunner({ entry, passName: passes[0], passEnv, mainOnly: true,
+      selfSyncEnv, onRestart, enabled: true, withSelfSync: wrap, spawn });
+    expect(wrap).toHaveBeenCalledTimes(1);
+    const [effects, options] = wrap.mock.calls[0];
+    expect(run).toBe(effects.tickOnce);
+    expect(options).toEqual({ root: repoRoot, onRestart, mainOnly: true, env: selfSyncEnv,
+      readerKey: passDaemonReaderKey(passes[0]), tickContext: {} });
+    expect(options.onRestart).toBe(onRestart);
+    expect(options.env).toBe(selfSyncEnv);
+    options.tickContext.tickRoot = '/fixture/pinned-version';
+    await expect(run()).resolves.toEqual({ code: 0 });
+    expect(spawn).toHaveBeenLastCalledWith(entry, { passName: passes[0], env, root: options.tickContext.tickRoot });
+    expect(spawn.mock.calls[0][1].env).toBe(env);
+    makePassRunner({ entry, passName: passes[1], passEnv, mainOnly: false,
+      selfSyncEnv, onRestart, enabled: true, withSelfSync: wrap, spawn });
+    expect(wrap.mock.calls[1][1]).toMatchObject({ readerKey: passDaemonReaderKey(passes[1]), mainOnly: false });
+  });
+
+  it('enabled runner reads live env per tick and uses the same tickContext with the repo fallback', async () => {
+    const entry = { script: 'scripts/fixture.mjs' };
+    const spawn = vi.fn(async () => ({ code: 0 }));
+    const wrap = vi.fn(effects => effects);
+    // Only this synthetic value is read from process.env; host configuration cannot influence the fixture.
+    const passEnv = () => passEnvFor(passes[0], { PASS_RUNNER_FIXTURE: process.env.PASS_RUNNER_FIXTURE });
+    const run = makePassRunner({ entry, passName: passes[0], passEnv, mainOnly: false,
+      selfSyncEnv: {}, onRestart: vi.fn(), enabled: true, withSelfSync: wrap, spawn });
+    const { tickContext } = wrap.mock.calls[0][1];
+    vi.stubEnv('PASS_RUNNER_FIXTURE', 'before-refresh');
+    tickContext.tickRoot = '/fixture/version';
+    await run();
+    vi.stubEnv('PASS_RUNNER_FIXTURE', 'after-refresh');
+    delete tickContext.tickRoot;
+    await run();
+    expect(spawn.mock.calls.map(([, options]) => options)).toEqual([
+      { passName: passes[0], env: { PASS_RUNNER_FIXTURE: 'before-refresh', GH_CALLER: passes[0] }, root: '/fixture/version' },
+      { passName: passes[0], env: { PASS_RUNNER_FIXTURE: 'after-refresh', GH_CALLER: passes[0] }, root: repoRoot },
+    ]);
+  });
+
+  it('disabled runner never wraps and spawns with only passName and a fresh env', async () => {
+    const entry = { script: 'scripts/fixture.mjs' };
+    const wrap = vi.fn();
+    const spawn = vi.fn(async () => ({ code: 0 }));
+    const passEnv = vi.fn().mockReturnValueOnce({ fixture: 'one' }).mockReturnValueOnce({ fixture: 'two' });
+    const run = makePassRunner({ entry, passName: passes[0], passEnv, mainOnly: false,
+      selfSyncEnv: {}, onRestart: vi.fn(), enabled: false, withSelfSync: wrap, spawn });
+    await run();
+    await run();
+    expect(wrap).not.toHaveBeenCalled();
+    expect(spawn.mock.calls).toEqual([
+      [entry, { passName: passes[0], env: { fixture: 'one' } }],
+      [entry, { passName: passes[0], env: { fixture: 'two' } }],
+    ]);
+  });
+
+  it('main() builds its runner only through makePassRunner and logs its reader key', () => {
+    // Static import supplies source data; no cwd or checkout traversal at test execution time.
+    const source = passDaemonSource.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+    const main = source.slice(source.indexOf('async function main('));
+    const helper = source.match(/export function makePassRunner\(\{[\s\S]*?\}\) \{[\s\S]*?\n\}/)?.[0];
+    expect(helper).toBeDefined();
+    expect(source.match(/\bwithSelfSync\s*\(/g) ?? []).toHaveLength(0);
+    expect(source.match(/\bwrap\s*\(/g) ?? []).toHaveLength(1);
+    expect(helper).toMatch(/withSelfSync: wrap = withSelfSync/);
+    expect(helper).toMatch(/readerKey: passDaemonReaderKey\(passName\)/);
+    expect(main).toMatch(/makePassRunner\(\{[^}]*\bpassName\b[^}]*onRestart: restartOntoNewCode/);
+    expect(main).toContain('pass-daemon: reader key ${passDaemonReaderKey(passName)}');
+  });
+});
 
 describe('waitForManifestEntry — missing clone entry (#5129)', () => {
   it('keeps the actual CLI alive when its manifest entry is absent', () => {
@@ -433,9 +535,9 @@ describe('passEnvFor — the pass child env is read at spawn time (2026-10-09 pe
   it('sees the gh shim PATH that refreshAuth put on the env AFTER the daemon started', () => {
     const env = { PATH: '/usr/bin' };
     const atStart = passEnvFor('lease-reaper', env); // BEFORE: the old code spawned every pass with this snapshot
-    env.PATH = '/home/.claude/github-app-token/gh-shim.d/abc:/usr/bin'; // what per-owner refreshAuth does
+    env.PATH = '/home/example/.claude/github-app-token/gh-shim.d/abc:/usr/bin'; // what per-owner refreshAuth does
     expect(atStart.PATH).toBe('/usr/bin');
-    expect(passEnvFor('lease-reaper', env)).toEqual({ PATH: '/home/.claude/github-app-token/gh-shim.d/abc:/usr/bin', GH_CALLER: 'lease-reaper' });
+    expect(passEnvFor('lease-reaper', env)).toEqual({ PATH: '/home/example/.claude/github-app-token/gh-shim.d/abc:/usr/bin', GH_CALLER: 'lease-reaper' });
   });
 
   it('main() builds the env per spawn, never once before the loop', async () => {

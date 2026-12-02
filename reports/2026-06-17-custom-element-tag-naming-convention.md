@@ -31,7 +31,7 @@ This is the load-bearing finding. Of the 75 blocks, many `type:Component` entrie
 custom element — they register as **behaviors / attributes / functions**: `tabs` → `TabsComponent` +
 `TabListAttribute`/`TabTriggerAttribute` (attributes), `stepper` → `registerStepper`, `tree-select` →
 `registerTreeSelect`, `master-detail` → `MasterDetailBehavior`. Surveying FUI
-(`/Users/nicolasgilbert/workspace/frontierui`), **7 custom *elements* are actually registered via
+(`~/workspace/frontierui`), **7 custom *elements* are actually registered via
 `customElements.define`** (the prep grep missed `page-nav`/`data-table`, which register via a parameterized
 `register*(tag = 'default')` function — corrected here):
 

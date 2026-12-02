@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openPrPageFixture } from '../../__tests__/fixtures/open-pr-page-fixture.mjs';
 import { drainScoredGit } from '../../__tests__/fixtures/drain-scored-git.mjs';
+import { completeCommentReadFixture } from '../../__tests__/fixtures/complete-comment-read-fixture.mjs';
 import { cardGroupHold } from '../card-group.mjs';
 
 const script = fileURLToPath(new URL('../../merge-ai-prs.mjs', import.meta.url));
@@ -17,6 +18,8 @@ const pr = JSON.parse(fs.readFileSync(process.env.GROUP_PR, 'utf8'));
 fs.appendFileSync(process.env.GROUP_LOG, JSON.stringify(['gh', ...a]) + '\\n');
 const out = x => { fs.writeSync(1, typeof x === 'string' ? x : JSON.stringify(x)); process.exit(0); };
 const page = ${openPrPageFixture};
+const comments = (${completeCommentReadFixture})([pr], a);
+if (comments !== undefined) out(comments);
 if (a[0] === 'repo') out('main');
 if (a[0] === 'pr' && a[1] === 'list') out(a.includes('--base') ? [] : [pr]);
 if (a[0] === 'pr' && a[1] === 'view') {

@@ -22,10 +22,10 @@
  */
 import { spawn as spawnChild, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import {
-  existsSync, mkdirSync, readFileSync, rmSync,
+  existsSync, mkdirSync, readFileSync, realpathSync, rmSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +48,7 @@ import { processStartMs } from './lease.mjs';
 import { readGit } from '../proc-read.mjs';
 import { cascadePolicy } from '../policy-cascade.mjs';
 import { writeJsonAtomic } from '../atomic-json-file.mjs';
+import { createSmokeTrace, traceEnv, collectChildTrace, logTraceSink, monotonicMs, summarizeJobIntervals, TRACE_LIMITS, TRACE_REASONS } from '../rebuild-smoke-trace.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const SETTINGS_PATH = resolve(SELF, '..', '..', 'daemon-rebuild-settings.json');
@@ -135,9 +136,14 @@ export function cloneNodeModulesInstaller(sourceRoot, { exec = execFileSync, fal
     let same = false;
     try { same = readFileSync(join(sourceRoot, 'package-lock.json'), 'utf8') === readFileSync(join(into, 'package-lock.json'), 'utf8'); } catch { same = false; }
     if (same && existsSync(src)) {
-      try { exec('cp', ['-cR', src, join(into, 'node_modules')], { stdio: 'ignore', timeout: 5 * 60_000 }); return; } catch { /* no clonefile */ }
-      rmSync(join(into, 'node_modules'), { recursive: true, force: true });
-      exec('cp', ['-R', src, join(into, 'node_modules')], { stdio: 'ignore', timeout: 10 * 60_000 });
+      // Copy the resolved directory so destination cleanup cannot follow a source-root symlink.
+      const copySource = realpathSync(src);
+      try { exec('cp', ['-cR', copySource, join(into, 'node_modules')], { stdio: 'ignore', timeout: 5 * 60_000 }); } catch { // no clonefile
+        rmSync(join(into, 'node_modules'), { recursive: true, force: true });
+        exec('cp', ['-R', copySource, join(into, 'node_modules')], { stdio: 'ignore', timeout: 10 * 60_000 });
+      }
+      // New clone-copy stores omit only the copied .vite cache; source and completed stores stay untouched.
+      rmSync(join(into, 'node_modules', '.vite'), { recursive: true, force: true });
       return;
     }
     fallback(into);
@@ -374,17 +380,35 @@ export function parseRebuildChildOutput(stdout) {
 /** Run the rebuild CLI as an async child; resolves with its parsed result. Kills it on `timeoutMs`. */
 export function runRebuildChild({
   input, cwd = process.cwd(), env = process.env, timeoutMs = REBUILD_CHILD_TIMEOUT_MS, spawnFn = spawnChild, onChild = () => {},
+  trace, onTraceRecord = () => {},
 }) {
   return new Promise((resolveRun, reject) => {
     const cli = join(cwd, 'scripts', 'lib', 'daemon-rebuild.mjs');
-    const child = spawnFn(process.execPath, rebuildChildArgs(input, cli), { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] });
+    const traceSpawnMs = trace?.now();
+    const child = spawnFn(process.execPath, rebuildChildArgs(input, cli), { cwd, env,
+      stdio: trace ? ['ignore', 'pipe', 'inherit', 'pipe'] : ['ignore', 'pipe', 'inherit'] });
     onChild(child);
+    const collector = trace ? collectChildTrace({ trace, identity: trace.identity, startedMs: traceSpawnMs, onRecord: onTraceRecord }) : null;
+    const observe = event => {
+      try { collector?.observe(event); } catch {
+        // Failed diagnostics make accounting unknown without interrupting the child result or deadline.
+        try { onTraceRecord(null, false, false); } catch { /* Diagnostic callbacks cannot change the child contract. */ }
+        try { trace?.emit('trace-incomplete', { reason: TRACE_REASONS.collectorObserverFailed }); } catch { /* A broken sink remains diagnostic only. */ }
+      }
+    };
+    child.stdio?.[3]?.on('data', chunk => observe({ type: 'data', chunk }));
+    child.stdio?.[3]?.on('error', () => observe({ type: 'transport-error' }));
+    const checkpoint = collector ? setInterval(() => observe({ type: 'checkpoint' }), TRACE_LIMITS.checkpointMs) : null;
+    checkpoint?.unref();
     let out = '';
     child.stdout?.on('data', (d) => { out += d; });
-    const timer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* gone */ } }, timeoutMs);
-    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGTERM'); } catch { /* gone */ } }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); if (checkpoint) clearInterval(checkpoint); observe({ type: 'error' }); reject(e); });
     child.on('close', (code, signal) => {
       clearTimeout(timer);
+      if (checkpoint) clearInterval(checkpoint);
+      observe({ type: 'close', code, signal, timedOut });
       const parsed = parseRebuildChildOutput(out);
       if (parsed) resolveRun(parsed);
       else reject(new Error(`rebuild child exited ${code ?? signal} with no JSON result`));
@@ -396,7 +420,8 @@ export function runRebuildChild({
 export function rebuildChildEnv(env = process.env, { ppid = process.ppid, host = hostname(), daemonReader = null } = {}) {
   const childEnv = { ...env, [REBUILD_AS_JOB_ENV]: '0' };
   for (const k of Object.keys(childEnv)) if (k.startsWith('DAEMON_JOB_')) delete childEnv[k];
-  for (const k of ['OPERATION_RUNS_DIR', 'WE_DAEMON_CLONE_LOCK_IGNORE_OWNERS', 'WE_DAEMON_REBUILD_READER']) delete childEnv[k];
+  for (const k of ['OPERATION_RUNS_DIR', 'WE_DAEMON_CLONE_LOCK_IGNORE_OWNERS', 'WE_DAEMON_REBUILD_READER', 'WE_DAEMON_REBUILD_JOB_CHILD']) delete childEnv[k];
+  childEnv.WE_DAEMON_REBUILD_JOB_CHILD = '1';
   if (ppid > 1) childEnv.WE_DAEMON_CLONE_LOCK_IGNORE_OWNERS = `${host}:${ppid}`;
   if (daemonReader) childEnv.WE_DAEMON_REBUILD_READER = JSON.stringify(daemonReader);
   return childEnv;
@@ -469,6 +494,7 @@ export function buildRebuildJobResult(input, r, timeout, nowMs = Date.now()) {
 export async function jobMain({
   runChild = runRebuildChild, reportTimeout = reportReaderWaitTimeout, env = process.env,
   ppid = process.ppid, host = hostname(),
+  traceSink = logTraceSink(process.stderr), traceNow = monotonicMs, traceWall = () => new Date().toISOString(),
 } = {}) {
   let child = null;
   for (const sig of ['SIGTERM', 'SIGINT']) {
@@ -479,12 +505,47 @@ export async function jobMain({
     steps: [{
       name: 'rebuild',
       run: async ({ jobId, input }) => {
+        const trace = createSmokeTrace({ identity: { job: jobId, attempt: randomUUID(),
+          candidate: /^[a-f0-9]{40,64}$/.test(input.target ?? '') ? input.target : null }, now: traceNow, wall: traceWall, sink: traceSink });
+        const started = traceNow(), intervals = [];
+        let aligned = true, seen = false, setup = true, complete = false;
+        const pending = new Map();
+        const onTraceRecord = (record, rootIntact, childComplete) => {
+          aligned &&= rootIntact;
+          if (typeof childComplete === 'boolean') complete = childComplete;
+          if (record?.kind === 'phase-start' && record.phase === 'build-and-smoke' && setup) {
+            setup = false;
+            trace.emit('phase-end', { phase: 'setup', startMs: started, endMs: record.monoMs });
+          }
+          if (!record || !['check-start', 'check-end'].includes(record.kind)) return;
+          seen = true;
+          const key = `${record.producer}:${record.smoke}:${record.check}`;
+          if (record.kind === 'check-start') {
+            if (pending.size + intervals.length >= TRACE_LIMITS.intervals || pending.has(key)) { aligned = false; return; }
+            pending.set(key, record.monoMs);
+          } else {
+            const start = pending.get(key);
+            if (start === undefined || intervals.length >= TRACE_LIMITS.intervals) { aligned = false; return; }
+            pending.delete(key); intervals.push({ startMs: start, endMs: record.monoMs });
+          }
+        };
+        trace.emit('job-start', { wall: traceWall() });
+        trace.emit('phase-start', { phase: 'setup', startMs: started });
         process.stderr.write(`[rebuild-job ${jobId}] ${new Date().toISOString()} building ${input.target ?? 'main + overlays'} for ${input.root}\n`);
-        const childEnv = rebuildChildEnv(env, { ppid, host, daemonReader: input.daemonReader });
-        const r = await runChild({ input, env: childEnv, onChild: (c) => { child = c; } });
+        // Replace any inherited diagnostic identity after reserved runtime variables are stripped.
+        const childEnv = traceEnv(rebuildChildEnv(env, { ppid, host, daemonReader: input.daemonReader }), trace.identity);
+        let r;
+        try { r = await runChild({ input, env: childEnv, trace, onTraceRecord, onChild: (c) => { child = c; } }); }
+        catch (error) {
+          trace.emit('job-end', { wall: traceWall(), outcome: 'failure', incomplete: !complete, ...summarizeJobIntervals({ startMs: started, endMs: traceNow(),
+            intervals, aligned: aligned && seen && pending.size === 0 }) }, true);
+          throw error;
+        }
         const timeout = reportTimeout({ root: input.root, env, r });
         const result = buildRebuildJobResult(input, r, timeout);
         writeJsonAtomic(join(dir, `${jobId}${RESULT_SUFFIX}`), result);
+        trace.emit('job-end', { wall: traceWall(), outcome: 'success', incomplete: !complete, ...summarizeJobIntervals({ startMs: started, endMs: traceNow(),
+          intervals, aligned: aligned && seen && pending.size === 0 }), unobservedPhases: ['retry', 'fallback', 'cleanup'] }, true);
         process.stderr.write(`[rebuild-job ${jobId}] ${new Date().toISOString()} done: ${result.reason}${result.mutation ? ` (${result.mutation})` : ''}${result.readyRecorded ? ' (ready candidate recorded)' : ''}\n`);
         return { reason: result.reason, readyRecorded: result.readyRecorded };
       },

@@ -202,6 +202,7 @@ describe('runner freshness policy', () => {
         "extend-rounds",
         "file-held-cards",
         "file-item",
+        "fix-hold-release",
         "free-scope",
         "gap-sweep-status",
         "gate-health",
@@ -339,7 +340,7 @@ describe('runner freshness policy', () => {
   describe('codex-audit --json', () => {
     const SHA = 'a'.repeat(40), HEAD = 'b'.repeat(40);
     const scopeDiagnostic = 'audit scope: hunkContextLines=3 (tool)\n';
-    const deps = (answer, out = []) => ({ resolveSha: ref => (ref === HEAD ? HEAD : SHA), runCodex: () => answer,
+    const deps = (answer, out = []) => ({ resolveSha: ref => (ref === HEAD ? HEAD : SHA), isDiffEmpty: vi.fn(() => false), runCodex: () => answer,
       appendRecord: async () => {}, now: () => '2026-11-02T00:00:00Z', stdout: t => out.push(t), stderr: () => {} });
     const run = async (answer, json) => {
       const written = [];

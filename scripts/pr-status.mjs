@@ -401,8 +401,8 @@ export function selectOwningLane({ branchHead, lanes = [], headOf, isAncestor } 
 
 /**
  * The `~/.claude/projects/` directory name for a working directory. Claude Code encodes the absolute cwd by
- * replacing every non-alphanumeric character with `-`, so `/Users/x/workspace/.lanes/web-everything/lane-1`
- * becomes `-Users-x-workspace--lanes-web-everything-lane-1` (the leading `/` and the `.` of `.lanes` each
+ * replacing every non-alphanumeric character with `-`, so `/Users/user/workspace/.lanes/web-everything/lane-1`
+ * becomes `-Users-user-workspace--lanes-web-everything-lane-1` (the leading `/` and the `.` of `.lanes` each
  * contribute one `-`, which is where the doubled dash comes from). PURE.
  *
  * @param {string} cwd - an absolute working directory.

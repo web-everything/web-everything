@@ -28,7 +28,7 @@ describe('ci.yml shallow checkouts with blobless main history', () => {
     expect(checkouts[0].with['fetch-depth']).toBe(50);
   });
 
-  it('every depth-50 checkout immediately fetches blobless main in the checkout directory', () => {
+  it('every depth-50 checkout fetches blobless main immediately except the guarded scope job', () => {
     for (const [name, job] of Object.entries(jobs)) {
       for (const [index, step] of (job.steps ?? []).entries()) {
         if (!step.uses?.startsWith('actions/checkout@') || step.with?.['fetch-depth'] !== 50) continue;
@@ -36,6 +36,11 @@ describe('ci.yml shallow checkouts with blobless main history', () => {
         if (name === 'changes') {
           expect(job.steps.some((s) => s.name === 'Fetch main history (blobless)')).toBe(false);
           expect(next.run).toContain(`if ${fetchMain}; then`);
+        } else if (name === 'daemon-soak-scope') {
+          expect(job.steps.some((s) => s.name === 'Fetch main history (blobless)')).toBe(false);
+          expect(next.id).toBe('scope');
+          expect(next.shell).toBe('bash');
+          expect(next.run).toContain('policy-changed; selecting all shards');
         } else {
           expect(next.name, name).toBe('Fetch main history (blobless)');
           expect(next.run.trim(), name).toBe(fetchMain);

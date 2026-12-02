@@ -1,7 +1,9 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { assertTrustedAcceptAdmission, planRedTeamRecovery, staleNotOwedWitness } from '../review-red-team-on-skip.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newRunRecord, readRun, writeRun } from '../../operations/run-store.mjs';
@@ -11,11 +13,45 @@ import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
 import { pidStartTime } from '../pid-alive.mjs';
+import * as claimPids from '../pid-alive.mjs';
+import * as claimGate from '../red-team-gate.mjs';
+import { createHash } from 'node:crypto';
 import { reviewRunIndexPath } from '../review-run-index.mjs';
 import { readRedTeamCarry, resumeRedTeamCarry } from '../red-team-carry-machine.mjs';
 import { evaluateRedTeamCheckFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
 import { publishStoredRedTeamResult, needsPublish } from '../red-team-withheld-publish.mjs';
 import { RED_TEAM_UNSEALED_HOLD_PREFIX, RED_TEAM_NO_RESULT_HOLD_PREFIX, statusOwesPublication } from '../drain-red-team-evidence.mjs';
+import * as escalatedReview from '../../operations/review-pr.mjs';
+import * as escalatedJury from '../jury-core.mjs';
+import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
+import { NOW as ESC_NOW, redTeamFixture } from '../../conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs';
+
+const claimHost = vi.hoisted(() => ({ active: false }));
+vi.mock('node:os', async original => {
+  const os = await original();
+  return { ...os, hostname: () => claimHost.active ? 'fixture-host' : os.hostname() };
+});
+
+describe('#7385 red-team evidence after the owed advisory', () => {
+  const policyFixture = usePolicyFixture(ESC_NOW);
+
+  it.each(['accept', 'changes'])('a completed newer advisory supersedes the halted record (%s)', outcome => {
+    const root = mkdtempSync(join(policyFixture.root, 'escalated-red-team-'));
+    roots.push(root);
+    const { evidence, fresh, status } = redTeamFixture({ review: escalatedReview, jury: escalatedJury, evidence: escalatedEvidence }, root, { outcome });
+    expect(evidence.ok).not.toBe(false);
+    expect(redTeamOwedFor(fresh)).toBe(outcome === 'accept');
+    if (redTeamOwedFor(fresh)) expect(evidence).toMatchObject({ scheduled: true, loopPayload: { id: fresh.id } });
+    else expect(evidence).toMatchObject({ recorded: true, status: { status: 'finished', result: 'ran', sealedBreaks: status.sealedBreaks } });
+  });
+  it.each(['confirm-parked', 'verdict-less'])('%s newer advisory stays review-unfinished; label recovery is deferred to REDTEAM-SWEEP-CHECK-SETTLE', shape => {
+    const root = mkdtempSync(join(policyFixture.root, 'escalated-red-team-held-'));
+    roots.push(root);
+    const { evidence } = redTeamFixture({ review: escalatedReview, jury: escalatedJury, evidence: escalatedEvidence }, root, { shape });
+    expect(evidence)
+      .toMatchObject({ ok: false, reason: 'review-unfinished' });
+  });
+});
 
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -47,6 +83,115 @@ const sealAtFinish = (f, { findings = [], comments = [cleanResultComment(f)], ca
 const payload = head => ({ verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } });
 
 describe('status persistence and check publication share one claim', () => {
+  describe('trusted-accept claim guard', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      claimHost.active = true;
+      vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+      vi.spyOn(claimGate, 'readRedTeamProbes').mockReturnValue({ value: { skipCardOnly: false } });
+    });
+    afterEach(() => { claimHost.active = false; vi.restoreAllMocks(); vi.useRealTimers(); });
+    describe('rollback preserves the time witness', () => {
+      const acceptedAt = Date.parse('2026-11-30T00:00:00Z'), statusAt = acceptedAt - 86_400_000;
+      const policy = usePolicyFixture(new Date('2026-11-30T12:00:00Z'));
+      function stale() {
+        const root = mkdtempSync(join(policy.root, 'stale-rollback-')), runsDir = join(root, 'runs');
+        const f = { repo: 'web-everything/web-everything', pr: 5439, head: 'b'.repeat(40), runsDir,
+          readScorecards: () => [], env: { HOME: root, WE_SHARED_RUNS_DIR: runsDir } };
+        vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+        const loopPayload = { ...payload(f.head), verdict: { verdict: 'changes' } };
+        const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+        mkdirSync(redTeamStatusDir(f.env), { recursive: true });
+        writeFileSync(path, JSON.stringify({ repo: f.repo, pr: f.pr, head: f.head, loopPayload, status: 'finished', result: 'not-owed' }));
+        utimesSync(path, statusAt / 1000, statusAt / 1000);
+        const read = () => escalatedEvidence.readRecoveryWitness({ ...f, list: () => [], now: Date.now(), readScorecards: () => [] });
+        const w = read(); w.newest = loopPayload;
+        const times = { acceptedAt, now: Date.now() };
+        const admit = (checkAdmission = true) => {
+          const captured = read();
+          return recordRedTeamStatus({ ...f, loopPayload: { ...loopPayload, trustedAcceptHead: f.head }, status: 'queued', admissionId: 'ours' },
+            { env: f.env, expectedSha256: captured.rawWriter.sha256,
+              ...(checkAdmission ? { admissionGuard: () => assertTrustedAcceptAdmission(read(), captured, times) } : {}) });
+        };
+        return { f, path, read, w, times, admit };
+      }
+      it.each(['guard deferral', 'cap deferral', 'disabled execution', 'queued-readback failure'])('%s restores mtime and permits a successful redispatch', () => {
+        const { f, path, read, w, times, admit } = stale();
+        admit(false); expect(read().rawWriter.parsed.status).toBe('queued');
+        escalatedEvidence.restoreRecoveryWriter(f, w, 'ours');
+        expect(statSync(path).mtimeMs).toBe(w.statusAt);
+        expect(staleNotOwedWitness(read(), { head: f.head, ...times })).toBe(true);
+        const restored = read();
+        const planned = planRedTeamRecovery({ ...restored, newest: w.newest }, { trustedAcceptHead: f.head, ...times, env: {}, setting: {} });
+        expect(planned).toMatchObject({ mode: 'fresh', executionPrior: null }); expect(planned.rawWriter).toBe(restored.rawWriter);
+        admit(); expect(read().rawWriter.parsed.status).toBe('queued');
+      });
+      it('invalid admission writes nothing and preserves mtime', () => {
+        const { f, path, read, w, times } = stale();
+        const bytes = readFileSync(path, 'utf8');
+        const changed = read(); changed.evidenceSha256 = 'changed';
+        expect(() => assertTrustedAcceptAdmission(changed, w, times)).toThrow();
+        expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(w.head), status: 'queued' },
+          { env: f.env, admissionGuard: () => assertTrustedAcceptAdmission(changed, w, times) })).toThrow();
+        expect(readFileSync(path, 'utf8')).toBe(bytes); expect(statSync(path).mtimeMs).toBe(w.statusAt);
+      });
+      it('mtime-only rewrite between capture and locked admission refuses without writing queued', () => {
+        const { f, path, w, times } = stale();
+        utimesSync(path, (w.statusAt + 1000) / 1000, (w.statusAt + 1000) / 1000);
+        expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued' }, { env: f.env,
+          expectedSha256: w.rawWriter.sha256, admissionGuard: () => assertTrustedAcceptAdmission(escalatedEvidence.readRecoveryWitness({ ...f, list: () => [] }), w, times) }))
+          .toThrow('trusted-accept');
+        expect(readFileSync(path, 'utf8')).toBe(w.rawWriter.bytes.toString('utf8'));
+      });
+      it.each([{ admissionId: 'another', status: 'queued' }, { admissionId: 'ours', status: 'running' }])('another writer wins unchanged: %j', changed => {
+        const { f, path, w } = stale();
+        writeFileSync(path, JSON.stringify({ ...w.rawWriter.parsed, ...changed }));
+        const bytes = readFileSync(path, 'utf8'), at = statSync(path).mtimeMs;
+        escalatedEvidence.restoreRecoveryWriter(f, w, 'ours');
+        expect(readFileSync(path, 'utf8')).toBe(bytes); expect(statSync(path).mtimeMs).toBe(at);
+      });
+      it('non-finite capture time keeps the later mtime and blocks the exception', () => {
+        const { f, path, w, times, admit, read } = stale(); admit(false);
+        escalatedEvidence.restoreRecoveryWriter(f, { ...w, statusAt: NaN }, 'ours');
+        expect(statSync(path).mtimeMs).toBeGreaterThanOrEqual(acceptedAt);
+        expect(staleNotOwedWitness(read(), { head: f.head, ...times })).toBe(false);
+      });
+    });
+  it('admissionGuard runs inside the status claim before any write', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+    const guard = vi.fn(() => {
+      expect(existsSync(`${path}.retry-claim`)).toBe(true);
+      expect(existsSync(path)).toBe(false);
+    });
+    try {
+      recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued' }, { env: f.env, admissionGuard: guard });
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(existsSync(`${path}.retry-claim`)).toBe(false);
+    } finally { pid.mockRestore(); }
+  });
+  it('a throwing admissionGuard leaves no writer, hold or retry marker and releases the claim', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+    const guardError = Error('fixture admission refused'), publish = vi.fn();
+    try {
+      expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued', retryCount: 1 },
+        { env: f.env, postCheckRun: publish, admissionGuard: () => { throw guardError; } })).toThrow(guardError);
+      for (const suffix of ['', '.unpublished', '.retry-1', '.retry-claim']) expect(existsSync(`${path}${suffix}`)).toBe(false);
+      expect(publish).not.toHaveBeenCalled();
+    } finally { pid.mockRestore(); }
+  });
+  it('writer hash validation precedes admissionGuard', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start'), guard = vi.fn();
+    try {
+      const input = { ...f, loopPayload: payload(f.head), status: 'queued' };
+      recordRedTeamStatus(input, { env: f.env });
+      expect(() => recordRedTeamStatus(input, { env: f.env, expectedSha256: createHash('sha256').update('prior bytes').digest('hex'), admissionGuard: guard }))
+        .toThrow('raw recovery writer changed');
+      expect(guard).not.toHaveBeenCalled();
+    } finally { pid.mockRestore(); }
+  });
+  });
   it.each(['pending', 'running', 'finished'])('under-test %s writes without an injected publisher never call gh or create a publication hold', status => {
     const f = fixture();
     const gh = vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('real gh forbidden'); });
@@ -1480,7 +1625,6 @@ it.each([
   expect(planRedTeamStatusLabels({ ...f, labels, comments: [], evidence: { ok: false, reason: 'scan-capped' } })).toEqual(expected);
 });
 
-import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 describe('capped evidence never hides a recorded confirmed break', () => {
   const breakComment = f => ({ author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
     findings: [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }],

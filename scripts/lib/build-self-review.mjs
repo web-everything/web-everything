@@ -3,6 +3,7 @@ import { fenceUntrusted, FENCED_DATA_RULE } from './mandate-fence.mjs';
 import { laneGitConfigArgs, hardenLaneGitArgs, laneFilterDrivers, LANE_CONFIG_LIST_ARGS } from './lane-git-hardening.mjs';
 
 export const SELF_REVIEW_MAX_DIFF_BYTES = 512 * 1024;
+export const SELF_REVIEW_EFFORT = 'medium';
 const TOO_LARGE = 'Self-review incomplete: net diff exceeds the 512 KiB limit. No review verdict was obtained for this diff; human review of the full diff is required.';
 class SelfReviewDiffTooLargeError extends Error {}
 
@@ -91,7 +92,7 @@ export async function reviewBuildDiff({ dir, diff, env = process.env }) {
   if (!diff.trim()) return [];
   const { codexDirectTask } = await import('../codex-direct-task.mjs');
   const report = await codexDirectTask({ dir, task: await selfReviewPrompt(diff), review: true, gate: 'none',
-    taskKind: 'review', effort: 'low', ephemeral: true, stream: false, env });
+    taskKind: 'review', effort: SELF_REVIEW_EFFORT, ephemeral: true, stream: false, env });
   if (report.exitCode !== 0 || report.timedOut) throw new Error('self-review process failed');
   const parsed = parseSelfReviewVerdict(report.lastMessage);
   if (!Array.isArray(parsed.findings) || parsed.findings.some(f => typeof f !== 'string' || !f.trim()) || parsed.findings.length > 100) throw new Error('invalid self-review findings');

@@ -135,7 +135,7 @@ export const SECRET_PATTERNS = [
 ];
 export const PATH_PATTERNS = [
   // Leading boundary is any NON-path char (not just whitespace), so an absolute path glued to `=`, a quote,
-  // or a paren — `path=/Users/nic/…`, `"/Users/…"`, `(/Users/…)` — is caught, not only the space-separated form.
+  // or a paren — `path=/Users/user/…`, `"/Users/example"`, `(/Users/sample)` — is caught, not only the space-separated form.
   [/(?:^|[^A-Za-z0-9._/-])(?:\/[A-Za-z0-9._-]+){2,}/, 'absolute POSIX path (/a/b/…)'],
   [/(?:^|[^A-Za-z0-9._/-])~\/[A-Za-z0-9._/-]+/, 'home-relative absolute path (~/…)'],
   [/\b[A-Za-z]:\\[A-Za-z0-9._\\-]+/, 'absolute Windows path (C:\\…)'],

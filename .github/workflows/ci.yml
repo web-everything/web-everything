@@ -82,12 +82,17 @@ jobs:
   # success. `daemon-soak` already finishes in seconds when no daemon code is touched (a card-only PR never is).
   changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Room for checkout, the four-minute detector and the one-minute optional reuse step.
+    timeout-minutes: 7
     outputs:
-      light: ${{ steps.detect.outputs.light }}
+      # CI-MAIN-REUSE-MQ: a main push whose exact sha the merge queue already ran in full is treated as light
+      # (heavy jobs skip, required checks still report). `reuse` is only ever 'true' from mq-result-reuse.mjs.
+      light: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.reuse == 'true' && 'true' || steps.detect.outputs.light }}
+      reuse: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.reuse || 'false' }}
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -117,6 +122,16 @@ jobs:
             fi
           fi
           node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD >> "$GITHUB_OUTPUT"
+      - name: Reuse the merge-queue result for this exact sha (main push only)
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        timeout-minutes: 1
+        continue-on-error: true
+        # Timeout/error leaves reuse false; only a successful step can authorize skipping.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: node scripts/ci/mq-result-reuse.mjs
       - name: Enforce bot-owned test timings
         if: github.event_name == 'pull_request'
         # Changed files come from the GitHub API (no extra history fetch).
@@ -303,9 +318,11 @@ jobs:
       # Card 12: `--group=covered` is the tests that can reach a coverage-counted file (scripts/ci/coverage-reach.mjs);
       # only those run under --coverage, so the covered files' numbers are unchanged.
       - name: Unit suite shard ${{ matrix.shard }}/9 (coverage, no per-shard bar)
+        id: covered
         if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}
         working-directory: web-everything
         run: |
+          set -o pipefail
           # Capture first, then split: reading the list through a process substitution drops the producer's exit status, so a failing
           # assignment would leave `files` empty and run the WHOLE suite. (scripts/ci/__tests__/ci-shard-steps.test.mjs)
           list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=${{ matrix.shard }}/9) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
@@ -313,19 +330,47 @@ jobs:
           files=()
           while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
           echo "unit shard ${{ matrix.shard }}/9: ${#files[@]} files"
-          npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs) # red-main quarantine (xx7ckd6): skip args from ops/quarantine, empty unless redMainMode=quarantine
+          test_args=(npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs))
+          rc=0
+          "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            node scripts/ci/shard-failure-summary.mjs --shard=${{ matrix.shard }} "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || true
+            exit "$rc"
+          fi
+          case " ${test_args[*]} " in
+            *" --exclude"*|*" --quarantined"*) ;;
+            *) echo "full=true" >> "${GITHUB_OUTPUT:-/dev/null}" ;;
+          esac
 
       - name: Unit suite no-coverage group (scripts tests that cannot reach a covered file)
+        id: nocov
         if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard == 10) }}
         working-directory: web-everything
         run: |
+          set -o pipefail
           # Same capture-then-split shape as the coverage shard step above (see its comment).
           list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=nocov --shard=1/1) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
           [ -n "$list" ] || { echo "::error::shard-assign returned an empty file list"; exit 1; }
           files=()
           while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
           echo "unit no-coverage group: ${#files[@]} files"
-          npm run test:unit -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs) # red-main quarantine (xx7ckd6): skip args from ops/quarantine, empty unless redMainMode=quarantine
+          test_args=(npm run test:unit -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs))
+          rc=0
+          "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            node scripts/ci/shard-failure-summary.mjs --shard=${{ matrix.shard }} "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || true
+            exit "$rc"
+          fi
+          case " ${test_args[*]} " in
+            *" --exclude"*|*" --quarantined"*) ;;
+            *) echo "full=true" >> "${GITHUB_OUTPUT:-/dev/null}" ;;
+          esac
+
+      # Only this run's actual, successful test invocation can attest full coverage. Historical ops/quarantine
+      # entries may expire or be removed before main considers reuse, so checking the current list is insufficient.
+      - name: Full test run (no quarantine exclusions)
+        if: ${{ needs.changes.outputs.light != 'true' && (steps.covered.outputs.full == 'true' || steps.nocov.outputs.full == 'true') }}
+        run: echo "All assigned tests ran without quarantine exclusions"
 
       # Upload this shard's partial coverage for the `coverage-merge` job to merge. `if-no-files-found: error`
       # turns a missing report into a red shard (not a silent under-count) — the merge's --expect guard
@@ -403,7 +448,7 @@ jobs:
       - name: Require successful shards
         run: |
           if [ "${{ needs.test-shard.result }}" != "success" ]; then
-            echo "::error::Unit shards did not succeed; refusing incomplete coverage."
+            echo "::error::Unit shards did not succeed; refusing incomplete coverage. See the shard annotations for diagnostics."
             exit 1
           fi
       - uses: actions/checkout@v4
@@ -469,11 +514,11 @@ jobs:
             exit 1
           fi
           if [ "${{ needs.changes.outputs.light }}" = "true" ]; then
-            echo "Card-only PR: unit shards and coverage merge intentionally omitted."
+            echo "Card-only PR or merge-queue reuse (CI-MAIN-REUSE-MQ): unit shards and coverage merge intentionally omitted."
             exit 0
           fi
           if [ "${{ needs.test-shard.result }}" != "success" ]; then
-            echo "::error::Unit shards did not succeed."
+            echo "::error::Unit shards did not succeed. See the shard annotations for diagnostics."
             exit 1
           fi
           if [ "${{ needs.coverage-merge.result }}" != "success" ]; then
@@ -605,11 +650,22 @@ jobs:
 
       # Vite can transform private sibling imports; its cache must also stay on the runner.
       - name: Real-git integration suite (lane-pool, operations transport)
+        id: suite
         if: ${{ steps.gate.outputs.run == 'true' }}
         working-directory: web-everything
         env:
           WE_INTEGRATION_GROUP: ${{ matrix.group }}
-        run: npm run test:integration:vitest -- --reporter=default --reporter=json --outputFile.json=coverage/timing-integration-${{ matrix.group }}.json $(node scripts/ci/quarantine-skip.mjs --job="integration")
+        run: |
+          test_args=(npm run test:integration:vitest -- --reporter=default --reporter=json --outputFile.json=coverage/timing-integration-${{ matrix.group }}.json $(node scripts/ci/quarantine-skip.mjs --job="integration"))
+          "${test_args[@]}"
+          case " ${test_args[*]} " in
+            *" --exclude"*|*" --quarantined"*) ;;
+            *) echo "full=true" >> "${GITHUB_OUTPUT:-/dev/null}" ;;
+          esac
+
+      - name: Full test run (no quarantine exclusions)
+        if: ${{ steps.suite.outputs.full == 'true' }}
+        run: echo "All assigned tests ran without quarantine exclusions"
 
       # Per-file timing evidence only; missing reports never gate CI. One artifact per matrix group
       # (upload-artifact@v4 refuses a duplicate name across matrix legs).
@@ -660,7 +716,7 @@ jobs:
   # 50-tick baseline PLUS all 18 break scenarios serially: 10-12min when daemon code changed — the slowest job in
   # CI (`test` runs 4-6min) — and growing by one scenario every time a new live daemon break gets a regression
   # test. Now three jobs:
-  #   job `daemon-soak-scope` — legacy paths OR derived soak import/literal-path closure, run ONCE (not per-shard) so the ~10s no-daemon-code skip
+  #   job `daemon-soak-scope` — legacy paths OR fail-closed inert markdown selector, run ONCE (not per-shard) so the ~10s no-daemon-code skip
   #                 stays exactly as cheap as it was in the single-job version.
   #   job `soak-shard`  — an 8-way matrix (`scripts/conveyor/soak/shard-files.mjs`): shard 1 is ALWAYS the 50-tick
   #                 baseline alone (it dwarfs any one break scenario, so a blind file-count split would strand it
@@ -684,15 +740,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 50
-      - name: Fetch main history (blobless)
-        timeout-minutes: 4
-        run: sh scripts/ci/fetch-main-history.sh
-
-      - name: Check soak scope safeguards (Node builtins only)
-        run: node scripts/conveyor/soak/soak-scope.mjs --self-test
 
       - name: Does this PR touch daemon code?
         id: scope
+        shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -703,37 +754,120 @@ jobs:
           if [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.event_name }}" != "merge_group" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8]' >> "$GITHUB_OUTPUT"; exit 0
           fi
-          # Any error below (unknown shas, failed diff) must run everything: fail toward the full soak.
-          trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "shards=[1,2,3,4,5,6,7,8]" >> "$GITHUB_OUTPUT"; exit 0; fi' EXIT
+          # Run this guard before any checkout-controlled script (including history
+          # helpers). Missing merge-base history in the shallow checkout selects all
+          # shards through the fallback below rather than executing head code first.
+          # Unknown or incomplete contribution evidence always selects all shards.
+          scope_tmp=''
+          trap 'rc=$?; if [ -n "$scope_tmp" ]; then rm -rf -- "$scope_tmp" || rc=1; fi; if [ "$rc" -ne 0 ]; then echo "soak-scope: contribution-or-scope-failed; selecting all shards" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; echo "shards=[1,2,3,4,5,6,7,8]" >> "$GITHUB_OUTPUT"; exit 0; fi' EXIT
           if [ "${{ github.event_name }}" = "merge_group" ]; then
             BASE_SHA="$MQ_BASE_SHA"; HEAD_SHA="$MQ_HEAD_SHA"
           fi
-          # Only the PR's contribution: base may have advanced, and HEAD is checkout's synthetic merge.
-          # --no-renames preserves the source path when daemon code is moved outside the scope.
-          # core.quotePath=false keeps non-ASCII paths unquoted, so they compare equal to the scope keys.
-          changed="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" --)"
-          hits="$(printf '%s\n' "$changed" | grep -E '^(skills-src/conveyor/|scripts/conveyor/|scripts/lib/daemon-|scripts/lib/gh-app-shim|scripts/lib/main-staleness|scripts/lane-pool|scripts/review-set-label\.mjs$|scripts/operations/[^/]*dispatch[^/]*$|vitest\.soak\.config\.ts$)' || true)"
-          derived="$(printf '%s\n' "$changed" | node scripts/conveyor/soak/soak-scope.mjs)" || derived="run=true"
-          if [ -n "$hits" ] || [ "$derived" != "run=false" ]; then
-            echo "Daemon code touched — running the soak:"; printf '  %s\n' $hits
+          if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "soak-scope: invalid-active-shas; selecting all shards" >&2; exit 1
+          fi
+          scope_tmp="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:?}}/soak-scope.XXXXXX")"
+          # Never buffer merge-base output before its status and size are checked.
+          timeout 10 git merge-base --all "$BASE_SHA" "$HEAD_SHA" > "$scope_tmp/merge-base"
+          mb_bytes="$(wc -c < "$scope_tmp/merge-base")"
+          if [ "$mb_bytes" -gt 1024 ] || [ "$mb_bytes" -ne 41 ]; then
+            echo "soak-scope: merge-base-size-or-count; selecting all shards" >&2; exit 1
+          fi
+          IFS= read -r MB < "$scope_tmp/merge-base"
+          if ! [[ "$MB" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "soak-scope: merge-base-malformed; selecting all shards" >&2; exit 1
+          fi
+          # One raw contribution diff, from the validated single merge base. Preserve deleted paths.
+          timeout 20 git -c core.quotePath=false diff --raw -z --no-renames --no-abbrev "$MB" "$HEAD_SHA" -- > "$scope_tmp/diff"
+          diff_bytes="$(wc -c < "$scope_tmp/diff")"
+          if [ "$diff_bytes" -gt 262144 ]; then
+            echo "soak-scope: diff-size; selecting all shards" >&2; exit 1
+          fi
+          # Keep path evidence independent of PR-head code, including the selector itself.
+          # Read NUL-framed raw records with bash only; never split paths on whitespace.
+          export LC_ALL=C
+          raw_header='^:([0-9]{6}) ([0-9]{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AMD])$'
+          zero_sha=0000000000000000000000000000000000000000
+          record_count=0; parsed_bytes=0; header=''
+          : > "$scope_tmp/paths"
+          while IFS= read -r -d '' header; do
+            record_count=$((record_count + 1))
+            if [ "$record_count" -gt 1000 ] || ! [[ "$header" =~ $raw_header ]]; then
+              echo "soak-scope: raw-record-grammar-or-limit; selecting all shards" >&2; exit 1
+            fi
+            old_sha="${BASH_REMATCH[3]}"; new_sha="${BASH_REMATCH[4]}"; status="${BASH_REMATCH[5]}"
+            if { [ "$old_sha" = "$zero_sha" ] && [ "$status" != A ]; } ||
+               { [ "$old_sha" != "$zero_sha" ] && [ "$status" = A ]; } ||
+               { [ "$new_sha" = "$zero_sha" ] && [ "$status" != D ]; } ||
+               { [ "$new_sha" != "$zero_sha" ] && [ "$status" = D ]; }; then
+              echo "soak-scope: raw-status-sha; selecting all shards" >&2; exit 1
+            fi
+            if ! IFS= read -r -d '' path || ! [[ "$path" =~ ^[[:print:]]+$ ]] ||
+               [[ "$path" == *\"* || "$path" == *\'* || "$path" == *\\* ]]; then
+              echo "soak-scope: raw-path-or-framing; selecting all shards" >&2; exit 1
+            fi
+            parsed_bytes=$((parsed_bytes + ${#header} + ${#path} + 2))
+            printf '%s\n' "$path" >> "$scope_tmp/paths"
+          done < "$scope_tmp/diff"
+          if [ "$record_count" -eq 0 ] || [ -n "$header" ] || [ "$parsed_bytes" -ne "$diff_bytes" ]; then
+            echo "soak-scope: raw-framing; selecting all shards" >&2; exit 1
+          fi
+          # Changes to the policy or its workflow cannot narrow their own run. Decide
+          # in the workflow before executing any checkout code, including self-tests.
+          if grep -E '^(scripts/conveyor/soak/|scripts/lib/daemon-soak-scope\.mjs$|\.github/)' "$scope_tmp/paths" > "$scope_tmp/policy-hits"; then
+            echo "soak-scope: policy-changed; selecting all shards"
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8]' >> "$GITHUB_OUTPUT"; exit 0
+          else
+            scope_rc=$?
+            if [ "$scope_rc" -ne 1 ]; then
+              echo "soak-scope: policy-grep-failed; selecting all shards" >&2; exit "$scope_rc"
+            fi
+          fi
+          # Legacy grep consumes only the workflow's independently validated paths.
+          hits="$(grep -E '^(skills-src/conveyor/|scripts/conveyor/|scripts/lib/daemon-|scripts/lib/gh-app-shim|scripts/lib/main-staleness|scripts/lane-pool|scripts/review-set-label\.mjs$|scripts/operations/[^/]*dispatch[^/]*$|scripts/operations/review-job\.mjs$|vitest\.soak\.config\.ts$)' "$scope_tmp/paths")" || {
+            scope_rc=$?
+            if [ "$scope_rc" -ne 1 ]; then
+              echo "soak-scope: legacy-grep-failed; selecting all shards" >&2; exit "$scope_rc"
+            fi
+          }
+          # Narrowing still requires the dependency-free safeguards to pass first.
+          node scripts/conveyor/soak/soak-scope.mjs --self-test
+          node scripts/conveyor/soak/soak-scope.mjs < "$scope_tmp/diff" > "$scope_tmp/selector"
+          selected_bytes="$(wc -c < "$scope_tmp/selector")"
+          if [ "$selected_bytes" -gt 10 ]; then
+            echo "soak-scope: selector-output-ambiguous; selecting all shards" >&2; exit 1
+          fi
+          IFS= read -r selected < "$scope_tmp/selector"
+          case "$selected/$((selected_bytes))" in
+            run=true/9|run=false/10) ;;
+            *) echo "soak-scope: selector-output-ambiguous; selecting all shards" >&2; exit 1 ;;
+          esac
+          if [ -n "$hits" ] || [ "$selected" != "run=false" ]; then
+            echo "Soak scope requires all shards:"; printf '  %s\n' "$hits"
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo 'shards=[1,2,3,4,5,6,7,8]' >> "$GITHUB_OUTPUT"
           else
-            echo "No daemon code touched — soak not needed (merge queue still runs shard 1)."
+            echo "Audited inert markdown only — merge queue still runs shard 1."
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo 'shards=[1]' >> "$GITHUB_OUTPUT"
           fi
+
+      # Keep the required self-test even when scope has already selected all shards.
+      - name: Check soak scope safeguards (Node builtins only)
+        shell: bash
+        run: node scripts/conveyor/soak/soak-scope.mjs --self-test
 
   # One shard of the soak: shard 1 is the 50-tick baseline alone, shards 2-8 balance the break scenarios by
   # measured time (`scripts/conveyor/soak/shard-files.mjs`). Keep seven runners for breaks without competing
   # with the baseline's daemon worlds. `fail-fast: false` mirrors `test-shard`: one shard's break
   # failing must not hide a sibling shard's own result.
   soak-shard:
-    needs: daemon-soak-scope
+    needs: [daemon-soak-scope, changes]
     # R1068: shards run in the merge queue / on main / on dispatch, never on a pull_request push (~28k CI min/day).
     # CI-SOAK-SCOPE-MQ: the matrix comes from the scope job. Shard 1 (the baseline) always runs; shards 2-8 run
     # only when daemon code was touched (or the scope is unknown). Total stays 8, so it is not strategy.job-total.
-    if: needs.daemon-soak-scope.result == 'success' && (needs.daemon-soak-scope.outputs.run == 'true' || needs.daemon-soak-scope.outputs.run == 'false') && github.event_name != 'pull_request'
+    # CI-MAIN-REUSE-MQ: skipped when main reuses the merge queue's full run of this exact sha.
+    if: needs.daemon-soak-scope.result == 'success' && (needs.daemon-soak-scope.outputs.run == 'true' || needs.daemon-soak-scope.outputs.run == 'false') && github.event_name != 'pull_request' && needs.changes.outputs.reuse != 'true'
     runs-on: ubuntu-latest
     # Measured 2026-10-14: time-balanced shards finish in ~8-14 min on main (shard 3: 13m24s and 13m48s on two
     # green main runs), so the old 15-min cap sat ~1 min above a healthy run. PR #5187's shard 3 was CANCELLED at
@@ -770,7 +904,18 @@ jobs:
         run: npm ci
 
       - name: Soak shard ${{ matrix.shard }}/8
-        run: npm run test:soak:shard -- --shard=${{ matrix.shard }}/8 $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (${{ matrix.shard }})")
+        id: suite
+        run: |
+          test_args=(npm run test:soak:shard -- --shard=${{ matrix.shard }}/8 $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (${{ matrix.shard }})"))
+          "${test_args[@]}"
+          case " ${test_args[*]} " in
+            *" --exclude"*|*" --quarantined"*) ;;
+            *) echo "full=true" >> "${GITHUB_OUTPUT:-/dev/null}" ;;
+          esac
+
+      - name: Full test run (no quarantine exclusions)
+        if: ${{ steps.suite.outputs.full == 'true' }}
+        run: echo "All assigned tests ran without quarantine exclusions"
 
       - name: Measure shard resources
         if: always()
@@ -823,7 +968,7 @@ jobs:
   # (its `needs` dep failing, or the matrix simply not running) is not `success`, so a broken shard can never
   # silently read as satisfied, same guard the `test` aggregator above uses for `test-shard`.
   daemon-soak:
-    needs: [daemon-soak-scope, soak-shard]
+    needs: [daemon-soak-scope, soak-shard, changes]
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -859,6 +1004,13 @@ jobs:
             true/\[1,2,3,4,5,6,7,8\]|false/\[1\]) ;;
             *) echo "daemon-soak-scope run/shards outputs disagree (run/shards: '${{ needs.daemon-soak-scope.outputs.run }}/${{ needs.daemon-soak-scope.outputs.shards }}')."; exit 1 ;;
           esac
+          # CI-MAIN-REUSE-MQ: after the scope checks above, only an explicit reuse=true from a successful
+          # `changes` job lets the (skipped) soak shards count as passed.
+          if [ "${{ needs.changes.result }}" = "success" ] && [ "${{ needs.changes.outputs.reuse }}" = "true" ]; then
+            echo "soak reused from the merge-queue run of this exact sha"
+            echo "### daemon-soak: reused merge-queue result (CI-MAIN-REUSE-MQ)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ "${{ needs.soak-shard.result }}" != "success" ]; then
             echo "One or more soak shards did not succeed (soak-shard result: ${{ needs.soak-shard.result }})."
             exit 1

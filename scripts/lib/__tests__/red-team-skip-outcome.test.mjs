@@ -1,13 +1,14 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifyRedTeamSkip, settleRedTeamSkip } from '../red-team-skip-outcome.mjs';
 import { parseRedTeamComment, redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
 import { readRecoveryWitness as witness, redTeamStatusDir } from '../drain-red-team-evidence.mjs';
 import { planRedTeamStatusLabels } from '../red-team-status-labels.mjs';
+import { publishAttention, replay } from '../../operations/needs-you-feed.mjs';
 import { writeJsonAtomic } from '../atomic-json-file.mjs';
 
 vi.mock('../drain-red-team-evidence.mjs', async importOriginal => {
@@ -83,6 +84,26 @@ describe('classifyRedTeamSkip — structured policy only, fail closed', () => {
 });
 
 describe('settleRedTeamSkip', () => {
+  it('crash-after-publish-before-skip-receipt retries with exactly one feed event', async () => {
+    const f = fixture(), path = join(roots.at(-1), 'events.jsonl');
+    const actual = await vi.importActual('../atomic-json-file.mjs');
+    f.io.publishNeedsYou.mockImplementation(item => publishAttention(item, { path, now: '2026-11-27T12:00:00Z' }));
+    writeJsonAtomic.mockImplementation((file, data) => {
+      if (file.includes('skip-published')) throw Error('simulated receipt crash');
+      return actual.writeJsonAtomic(file, data);
+    });
+    try {
+      await f.settle({ status: 'error', reason: 'genuine hold' });
+      expect(f.markers()).toEqual([]);
+      expect(replay({ path })).toHaveLength(1);
+      writeJsonAtomic.mockImplementation(actual.writeJsonAtomic);
+      await f.settle({ status: 'error', reason: 'genuine hold' });
+      await f.settle({ status: 'error', reason: 'genuine hold' });
+      expect(replay({ path })).toHaveLength(1);
+      expect(f.markers()).toHaveLength(1);
+    } finally { writeJsonAtomic.mockImplementation(actual.writeJsonAtomic); }
+  });
+
   it('policy skip posts exactly one marker comment parseable by redTeamForHead, with the visible reason; a second call posts nothing', async () => {
     const f = fixture();
     expect(await f.settle()).toMatchObject({ outcome: 'policy-clear' });
@@ -402,4 +423,86 @@ describe('stored-review not-owed rule (R730)', () => {
       expect(f.settle({ status: 'not-owed' }, { readHead: head.toUpperCase() })).toMatchObject({ outcome: 'policy-clear', rule });
     });
   });
+});
+
+describe('RT-NOT-OWED-1 escalation publication', () => {
+  const reason = 'stored review does not owe a red team';
+  const legacyKey = '28870a718e67a4c2d79cdb86f90c48dfa75ea0eef4afae69daea26f8ee859ecf';
+  function check(fn) {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-01T00:00:00Z'));
+    const f = fixture();
+    f.io.readStoredReview = vi.fn(() => ({ newest: null }));
+    const pendingDir = join(redTeamStatusDir(f.io.env), 'skip-pending');
+    const redTeam = { status: 'skipped', reason, cause: 'stored-basis-missing' };
+    try { fn({ ...f, redTeam, pendingDir }); }
+    finally { clock.mockRestore(); }
+  }
+  it('publishes once across three passes and restart, then once per changed cause or head', () => check(f => {
+    for (let pass = 0; pass < 3; pass++) expect(f.settle(f.redTeam)).toEqual({ outcome: 'non-policy', reason });
+    const restarted = { ...f.io, publishNeedsYou: vi.fn() };
+    f.settle(f.redTeam, { io: restarted });
+    expect(restarted.publishNeedsYou).not.toHaveBeenCalled();
+    f.settle({ ...f.redTeam, cause: 'accept-not-proven' });
+    f.settle(f.redTeam, { head: 'b'.repeat(40) });
+    expect(f.io.publishNeedsYou).toHaveBeenCalledTimes(3);
+    const items = f.io.publishNeedsYou.mock.calls.map(([item]) => item);
+    expect(new Set(items.map(item => item.kind)).size).toBe(3);
+    expect(items.map(item => item.cause)).toEqual(['stored-basis-missing', 'accept-not-proven', 'stored-basis-missing']);
+    expect(items[0].title).toBe('cause=stored-basis-missing');
+    for (const file of f.markers()) expect(JSON.parse(readFileSync(join(f.markerDir, file), 'utf8')).cause).toBeTruthy();
+    expect(f.io.postComment).not.toHaveBeenCalled();
+    expect(f.comments).toEqual([]);
+  }));
+  it.each([undefined, 'not-a-cause', null])('cause %s keeps the frozen legacy key and item unchanged', cause => check(f => {
+    const outcome = f.settle({ ...f.redTeam, cause });
+    expect(outcome).toEqual({ outcome: 'non-policy', reason });
+    expect(f.markers()).toEqual([`${legacyKey}.json`]);
+    expect(f.io.publishNeedsYou.mock.calls).toEqual([[{ repo, pr, head, reason: `red team skipped (${reason}); not cleared`,
+      title: '', kind: `red-team-skip-${legacyKey.slice(0, 26)}` }]]);
+  }));
+  it.each(['legacy', 'cause-bearing'])('%s pending record survives a failed publish and flushes once after restart', kind => check(f => {
+    const redTeam = { ...f.redTeam };
+    if (kind === 'legacy') delete redTeam.cause;
+    f.io.publishNeedsYou.mockImplementationOnce(() => { throw Error('feed unavailable'); });
+    expect(f.settle(redTeam).outcome).toBe('non-policy');
+    expect(f.markers()).toEqual([]);
+    const names = readdirSync(f.pendingDir);
+    expect(names).toHaveLength(1);
+    const item = JSON.parse(readFileSync(join(f.pendingDir, names[0]), 'utf8'));
+    if (kind === 'legacy') {
+      expect(item).not.toHaveProperty('cause'); expect(names[0]).toBe(`${legacyKey}.json`);
+    } else {
+      expect(item.cause).toBe('stored-basis-missing');
+      expect(names[0]).not.toBe(`${legacyKey}.json`);
+    }
+    const published = vi.fn();
+    // A different settlement triggers flushPending, independent of the old in-memory call.
+    f.settle(redTeam, { io: { ...f.io, publishNeedsYou: published } });
+    f.settle(redTeam, { io: { ...f.io, publishNeedsYou: published } });
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(published).toHaveBeenCalledWith(item);
+    expect(readdirSync(f.pendingDir)).toEqual([]);
+    expect(f.markers()).toEqual(names);
+  }));
+  it.each(['invalid cause', 'altered valid cause', 'mismatched filename'])('quarantines %s without publishing the poisoned pending record', kind => check(f => {
+    f.io.publishNeedsYou.mockImplementationOnce(() => { throw Error('feed unavailable'); });
+    f.settle(f.redTeam);
+    const name = readdirSync(f.pendingDir)[0], path = join(f.pendingDir, name);
+    const item = JSON.parse(readFileSync(path, 'utf8'));
+    if (kind === 'mismatched filename') {
+      const nextName = `${'c'.repeat(64)}.json`;
+      item.kind = `red-team-skip-${nextName.slice(0, 26)}`;
+      writeFileSync(path, JSON.stringify(item)); renameSync(path, join(f.pendingDir, nextName));
+    } else {
+      item.cause = kind === 'invalid cause' ? 'not-a-cause' : 'stored-carried';
+      writeFileSync(path, JSON.stringify(item));
+    }
+    const publishNeedsYou = vi.fn();
+    // A policy settlement does no notification of its own; only the pending flush could publish.
+    f.settle(policy, { io: { ...f.io, publishNeedsYou } });
+    expect(publishNeedsYou).not.toHaveBeenCalled();
+    expect(f.markers()).toEqual([]);
+    expect(readdirSync(f.pendingDir)).toEqual([expect.stringMatching(/\.json\.bad$/)]);
+    expect(f.io.log).toHaveBeenCalledWith(expect.stringContaining('quarantined'));
+  }));
 });

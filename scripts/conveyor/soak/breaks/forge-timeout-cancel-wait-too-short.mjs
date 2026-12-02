@@ -34,6 +34,8 @@ export async function runTimeoutCancelWaitCase(root, waitMs) {
       env:waitMs === undefined ? {} : {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:String(waitMs)}, timeoutMs:20,
       policy:resolveAdmissionPolicy({platform:{remote:{enabled:true,mode:'always',maxConcurrent:1}}}),
       hostOverloaded:() => false, loadPerCore:() => 0, log:() => {},
+      // Default targets now require readiness discovery; keep this timeout scenario hermetic.
+      targetExec:async () => ({code:0}),
       readTelemetry:async () => ({sampledAtET:easternTimestamp(Date.now()),cores:8,loadPerCore:0.1,
         memFreePct:90,activeRuns:0,recent:[]}),
       remoteExec:({onRun,signal}) => new Promise(resolve => {

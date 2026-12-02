@@ -12,6 +12,7 @@ import {
 } from '../../lib/review-seat-provider.mjs';
 import { DEFAULT_ROUTING_POLICY, validateRoutingPolicy } from '../../lib/dispatch-routing-policy.mjs';
 import { runSeatWithProvider } from '../review-seat-runner.mjs';
+import { buildReviewJudgeRequest, SECURITY_LENS } from '../review-pr.mjs';
 import {
   compareShadowAnswers, summarizeShadowAgreement, summarizeCarbonPromotion, renderShadowReport, appendShadowRow, readShadowRows,
 } from '../../lib/review-shadow-agreement.mjs';
@@ -82,6 +83,35 @@ describe('settings — review.seatProvider.<lens> comes from the routing policy 
 });
 
 describe('provider selection — the seat runner', () => {
+  it.each(['shadow', 'agy'])('security %s keeps Opus on Claude and the directive model on agy', async mode => {
+    const cwd = mkdtempSync(join(tmpdir(), 'security-seat-'));
+    const claudeJudge = vi.fn(async () => judgeOutcome({ summary: 'Claude security', findings: [] }, { sessionId: 'claude-security' }));
+    const agyJuror = vi.fn(async () => mode === 'shadow'
+      ? { status: 'ok', sessionId: 'agy-security', value: { summary: 'agy security', findings: [] } }
+      : { status: 'voided', reasons: ['fixture escape'] });
+    const appendRow = vi.fn(() => true);
+    const request = buildReviewJudgeRequest({
+      read: { repo: 'o/r', pr: 7, title: 't', body: '', netChangedFiles: ['scripts/x.mjs'], diffText: 'diff' },
+      lens: SECURITY_LENS,
+      seatProvider: { mode, model: 'claude-opus-5-5-high', onEscape: 'claude' },
+    });
+    try {
+      const out = await runSeatWithProvider(request, io({
+        cwd, claudeJudge, agyJuror, appendRow, now: () => Date.parse('2026-11-29T16:00:00Z'), log: () => {},
+      }));
+      expect(claudeJudge).toHaveBeenCalledTimes(1);
+      expect(claudeJudge.mock.calls[0][0]).toMatchObject({ model: 'opus', effort: 'high' });
+      expect(claudeJudge.mock.calls[0][0]).not.toHaveProperty('seatProvider');
+      expect(agyJuror).toHaveBeenCalledTimes(1);
+      expect(agyJuror.mock.calls[0][0]).toMatchObject({ laneCwd: cwd, model: 'claude-opus-5-5-high' });
+      expect(unwrapJudgeOutcome(out).value.seatProvider).toMatchObject(mode === 'shadow'
+        ? { provider: 'claude', shadow: 'agy' }
+        : { provider: 'claude', fellBackFrom: { status: 'voided', model: 'claude-opus-5-5-high', reasons: ['fixture escape'] } });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('shadow: the Claude answer is the seat answer; the agy answer and the agreement ride beside it and are appended', async () => {
     const rows = [];
     const calls = [];

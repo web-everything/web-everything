@@ -8,13 +8,16 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { DISPATCH_DRY_RUN_SCRIPT } from '../../../lib/daemon-live-smoke.mjs';
 
-export async function probeDryRun(script = DISPATCH_DRY_RUN_SCRIPT, only = 'reconcile-fix-pass') {
+export async function probeDryRun(script = DISPATCH_DRY_RUN_SCRIPT, only = 'reconcile-fix-pass', moduleOverrides = {}) {
   const resumeAttempts = [];
   const fixCalls = [];
   const directCalls = [];
   let stdout = '';
   const emptyPass = () => ({ dispatched: [], refusals: [] });
   const modules = {
+    // Diagnostics stay inert while the real embedded dispatch script runs unchanged.
+    'scripts/lib/rebuild-smoke-trace.mjs': { traceFromEnv: () => null },
+    'scripts/lib/gh-throttle.mjs': { withGhObservation: (_observer, fn) => fn() },
     'scripts/operations/review-dispatch.mjs': {
       dispatchReview: ({ spawnAgent }) => { directCalls.push('review'); spawnAgent(['fixture prompt']); },
       REVIEW_BRIEF_PLACEHOLDERS: [], canonicalReviewPlaceholder: s => s,
@@ -44,6 +47,7 @@ export async function probeDryRun(script = DISPATCH_DRY_RUN_SCRIPT, only = 'reco
     },
     'skills-src/conveyor/review-daemon.mjs': { runReviewTick: () => ({ dispatched: [], failed: [] }) },
     'scripts/lib/constellation-repos.mjs': { CONSTELLATION_REPOS: { we: { slug: 'fixture/repo' } } },
+    ...moduleOverrides,
   };
   // Replace only the loader declaration; run every other byte of the exported child script unchanged.
   const body = script.replace(/^const load = [^\n]+;\n/, '');
@@ -51,6 +55,7 @@ export async function probeDryRun(script = DISPATCH_DRY_RUN_SCRIPT, only = 'reco
   await runInNewContext(`(async () => {\n${body}\n})()`, {
     load: async path => {
       if (!Object.hasOwn(modules, path)) throw new Error(`unexpected dry-run module: ${path}`);
+      if (modules[path] instanceof Error) throw modules[path];
       return modules[path];
     },
     process: { env: { WE_SMOKE_DRYRUN_ONLY: only }, stdout: { write: s => { stdout += s; } } },

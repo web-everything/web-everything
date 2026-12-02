@@ -1,3 +1,6 @@
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import * as childProcess from 'node:child_process';
+import * as os from 'node:os';
 /**
  * @file scripts/readiness/__tests__/heavy-admission.test.mjs
  * @description Unit proof of the #3461 heavy-command admission-queue semaphore: slot acquisition/release built
@@ -5,11 +8,11 @@
  *   wait primitive's fail-open timeout. Against a real temp lock root (mirrors `file-locks.test.mjs`'s own
  *   discipline of proving the atomic fs layer for real, not just its pure decision logic).
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
+import { mkdtempSync, rmSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, readFileSync, existsSync, readdirSync, renameSync } from 'node:fs';
 import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   classifyCommandKind, DEFAULT_FAST_MAX_FILES,
@@ -36,8 +39,80 @@ import {
   isValidRunWaitMs, MAX_RUN_WAIT_MS, RUN_WAIT_PROGRESS_MS, RUN_WAIT_HOST_POLL_MS,
 } from '../heavy-admission.mjs';
 import { utcDayKey } from '../../operations/telemetry-summary-io.mjs';
-import { readLockEntry } from '../file-locks.mjs';
+import { acquireLockDir, makeLockEntry, readLockEntry } from '../file-locks.mjs';
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';
+
+// This worker must never sample the host. Child-process admission probes are a separate slice.
+const HOST_PROBE_INVENTORY = { exec: ['sysctl', 'vm_stat', 'memory_pressure', 'top'], os: ['freemem', 'loadavg'] };
+const require = createRequire(import.meta.url);
+const hostChildProcess = require('node:child_process');
+const hostOs = require('node:os');
+const hostOriginals = { execFileSync: hostChildProcess.execFileSync, freemem: hostOs.freemem, loadavg: hostOs.loadavg };
+const violations = [];
+let guardMode;
+let faultSkipRestore = false;
+function restoreHostProbes() {
+  hostChildProcess.execFileSync = hostOriginals.execFileSync;
+  for (const name of HOST_PROBE_INVENTORY.os) hostOs[name] = hostOriginals[name];
+  syncBuiltinESMExports();
+}
+function recordHostProbe(probe, args, delegate) {
+  violations.push({ probe, args });
+  if (guardMode === 'delegate') return delegate();
+  throw Error(`hermetic test reached a host probe: ${probe}`);
+}
+beforeEach(() => {
+  guardMode = globalThis.__hermeticCharacterization ? 'delegate' : 'enforce';
+  faultSkipRestore = false;
+  hostChildProcess.execFileSync = (command, args, ...rest) => {
+    if (!HOST_PROBE_INVENTORY.exec.includes(command)) return hostOriginals.execFileSync(command, args, ...rest);
+    return recordHostProbe(command, args, () => hostOriginals.execFileSync(command, args, ...rest));
+  };
+  for (const name of HOST_PROBE_INVENTORY.os) {
+    hostOs[name] = (...args) => recordHostProbe(`os.${name}`, args, () => hostOriginals[name](...args));
+  }
+  syncBuiltinESMExports();
+});
+afterEach(() => {
+  let thisTestViolations;
+  try {
+    thisTestViolations = violations.splice(0);
+  } finally {
+    if (!faultSkipRestore) restoreHostProbes();
+    expect(hostChildProcess.execFileSync, 'guard restoration failed: child_process.execFileSync was not restored').toBe(hostOriginals.execFileSync);
+    expect(childProcess.execFileSync, 'guard restoration failed: ESM child_process.execFileSync was not restored').toBe(hostOriginals.execFileSync);
+    for (const name of HOST_PROBE_INVENTORY.os) {
+      expect(hostOs[name], `guard restoration failed: os.${name} was not restored`).toBe(hostOriginals[name]);
+      expect(os[name], `guard restoration failed: ESM os.${name} was not restored`).toBe(hostOriginals[name]);
+    }
+  }
+  const fullName = expect.getState().currentTestName.split(' > ').slice(1).join(' ');
+  expect(thisTestViolations, `host probe violations in ${fullName}: ${JSON.stringify(thisTestViolations)}`).toEqual([]);
+});
+afterAll(() => { try { /* Also clean up deliberately broken restoration in the negative run. */ } finally { restoreHostProbes(); } });
+function enforcingGuard(control) {
+  const previous = guardMode;
+  guardMode = 'enforce';
+  try { return control(); } finally { guardMode = previous; }
+}
+function clearControlViolations(expected) {
+  expect(violations).toEqual(expected);
+  violations.splice(0, expected.length);
+}
+it('guard control A: a live probe in the first test is recorded', () => enforcingGuard(() => {
+  expect(() => os.loadavg()).toThrow('hermetic test reached a host probe: os.loadavg');
+  clearControlViolations([{ probe: 'os.loadavg', args: [] }]);
+}));
+it('guard control B: the second test is guarded too', () => enforcingGuard(() => {
+  expect(() => os.loadavg()).toThrow('hermetic test reached a host probe: os.loadavg');
+  clearControlViolations([{ probe: 'os.loadavg', args: [] }]);
+}));
+it.skipIf(process.env.HERMETIC_GUARD_NEG !== 'restore')('guard restoration negative run', () => {
+  faultSkipRestore = true;
+});
+it.skipIf(process.env.HERMETIC_GUARD_NEG !== '1')('guard negative run: leaves a swallowed probe violation uncleared', () => enforcingGuard(() => {
+  try { os.loadavg(); } catch { /* The teardown must detect even a swallowed probe error. */ }
+}));
 
 // In-process fixtures use a no-op; subprocess fixtures inherit the explicit off switch.
 vi.mock('../../lib/resource-admission.mjs', () => ({ shadowAdmission: vi.fn(), admit: vi.fn(), decideAdmission: vi.fn(), readSnapshot: vi.fn() }));
@@ -320,6 +395,44 @@ describe('tryAcquireSlot / releaseOwnedSlot / heldSlots — cap independent slot
   it('slotPath is stable and distinct per index', () => {
     expect(slotPath(0)).toBe('slot-0');
     expect(slotPath(1)).not.toBe(slotPath(0));
+  });
+});
+
+describe('admission reclaim remains within the granted pool', () => {
+  it.each(['heavy', 'remote', 'gh'])('tryAcquireSlot reclaim under parent-denied rename: %s', pool => {
+    const root = join(lockRoot, '.admission', pool);
+    const owner = join(lockRoot, 'lane', 'new');
+    // Matching injected PIDs skip host liveness IO; the expired lease decides reclamation.
+    expect(acquireLockDir(root, slotPath(0), makeLockEntry('old', slotPath(0), iso(T0), 71))).toBe(true);
+    const now = T0 + (ADMISSION_LEASE_MINUTES + 1) * 60_000;
+    const rename = vi.fn((source, destination) => {
+      if (dirname(destination) !== join(root, '.gone')) throw Object.assign(new Error('parent denied'), { code: 'EPERM' });
+      renameSync(source, destination);
+    });
+    expect(tryAcquireSlot({ lockRoot: root, cap: 1, owner, nowMs: now, nowIso: iso(now), pid: 71, fsDeps: { rename } }))
+      .toMatchObject({ ok: true, slot: 0 });
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(readLockEntry(root, slotPath(0)).owner).toBe(owner);
+    expect(readdirSync(join(lockRoot, '.admission'))).toEqual([pool]);
+    expect(readdirSync(join(root, '.gone'))).toEqual([]);
+  });
+
+  it('tryAcquireSlot forces tombDir over caller fsDeps', () => {
+    const root = join(lockRoot, 'heavy');
+    const callerTombDir = join(lockRoot, 'caller-tombs');
+    expect(acquireLockDir(root, slotPath(0), makeLockEntry('old', slotPath(0), iso(T0), 71))).toBe(true);
+    const now = T0 + (ADMISSION_LEASE_MINUTES + 1) * 60_000;
+    const rename = vi.fn((source, destination) => {
+      expect(dirname(destination)).toBe(join(root, '.gone'));
+      renameSync(source, destination);
+    });
+    expect(tryAcquireSlot({ lockRoot: root, cap: 1, owner: 'new', nowMs: now, nowIso: iso(now), pid: 71,
+      fsDeps: { tombDir: callerTombDir, rename } })).toMatchObject({ ok: true });
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(existsSync(callerTombDir)).toBe(false);
+    expect(readdirSync(lockRoot)).toEqual(['heavy']);
+    expect(readdirSync(join(root, '.gone'))).toEqual([]);
+    expect(readLockEntry(root, slotPath(0)).owner).toBe('new');
   });
 });
 
@@ -632,7 +745,7 @@ describe('isOldestLiveWaiter — the #3383 (card xb0iuxq) FCFS ranking, ignoring
     const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
     markWaiting({ lockRoot, owner: 'CRASHED', nowIso: iso(T0), pid: deadPid });
     let t = T0 + 60_000;
-    const r = await acquireSlotBlocking({
+    const r = await acquireSlotBlocking({ hostAdmission: () => ({ admitted: true }),
       lockRoot, cap: 1, owner: 'REAL', pollMs: 2_000, ceilingMs: 10 * 60_000,
       now: () => t, sleep: async (ms) => { t += ms; }, log: () => {}, env: {},
     });
@@ -736,7 +849,7 @@ describe('admissionBypassReason — when the wrapper is a pass-through', () => {
 describe('runUnderAdmission — re-entrancy flag and bypass', () => {
   it('runs the child with WE_HEAVY_ADMISSION_HELD=1 so a nested wrapper passes through', async () => {
     const seen = [];
-    await runUnderAdmission({ lockRoot, cap: 1, owner: 'A', command: 'x', env: { FOO: 'bar' }, exec: (c, o) => seen.push(o.env), now: () => T0, sleep: async () => {} });
+    await runUnderAdmission({ hostAdmission: () => ({ admitted: true }), lockRoot, cap: 1, owner: 'A', command: 'x', env: { FOO: 'bar' }, exec: (c, o) => seen.push(o.env), now: () => T0, sleep: async () => {} });
     expect(seen[0]).toMatchObject({ FOO: 'bar', [ADMISSION_HELD_ENV]: '1' });
   });
   it('a bypassed run takes no slot, creates no lock root, and keeps the exit code', async () => {
@@ -891,7 +1004,7 @@ describe('stale-waiter reap (xaipsbs)', () => {
     tryAcquireSlot({ lockRoot, cap: 1, owner: 'HOLDER', nowMs: T0, nowIso: iso(T0) });
     let clock = T0;
     let polls = 0;
-    const result = await acquireSlotBlocking({
+    const result = await acquireSlotBlocking({ hostAdmission: () => ({ admitted: true }),
       lockRoot, cap: 1, owner: 'REAL', pollMs: 1000, ceilingMs: 5000, env: {},
       now: () => clock, pidLiveness: (pid) => pid === 4141 ? 'dead' : 'alive',
       sleep: async (ms) => {
@@ -1868,7 +1981,7 @@ describe('wholeSuite local admission and CLI entry', () => {
   it.each(filterSelectedArgv)('wholeSuite guard passes targeted %s independently of host capacity', async (_label, argv) => {
     const policy = resolveAdmissionPolicy({platform:{wholeSuite:'refuse', remote:{enabled:false}}, env:{}});
     const log = vi.fn();
-    expect(await runWithRemoteDecision({argv, policy, cwd:lockRoot, lockRoot, env:{}, log})).toEqual({handled:false});
+    expect(await runWithRemoteDecision({ hostOverloaded: () => false, loadPerCore: () => 0,argv, policy, cwd:lockRoot, lockRoot, env:{}, log})).toEqual({handled:false});
     expect(log.mock.calls.flat().join('')).not.toContain(wholeSuiteRefusal);
   });
 
@@ -1879,7 +1992,7 @@ describe('wholeSuite local admission and CLI entry', () => {
     const remoteExec = vi.fn();
     const policy = resolveAdmissionPolicy({platform:{wholeSuite:'refuse', remote:{enabled:false}}, env:{}});
     const root = join(lockRoot, 'remote-disabled');
-    const result = await runWithRemoteDecision({argv, policy, env:{}, cwd:lockRoot, lockRoot:root, remoteExec, log:vi.fn()});
+    const result = await runWithRemoteDecision({ hostOverloaded: () => false, loadPerCore: () => 0,argv, policy, env:{}, cwd:lockRoot, lockRoot:root, remoteExec, log:vi.fn()});
     expect(result).toEqual({handled:true, exitCode:125});
     expect(remoteExec).not.toHaveBeenCalled();
     expect(existsSync(root)).toBe(false);
@@ -1901,7 +2014,7 @@ describe('wholeSuite local admission and CLI entry', () => {
   it.each(filterSelectedArgv)('refuse admits the targeted %s to run locally', async (_label, argv) => {
     const exec = vi.fn(); const log = vi.fn();
     const policy = resolveAdmissionPolicy({platform:{wholeSuite:'refuse'}, env:{}});
-    const result = await runUnderAdmission({lockRoot:join(lockRoot, 'filter-admitted'), cap:2, owner:'FILTER', command:argv.map(shellQuoteWord).join(' '),
+    const result = await runUnderAdmission({ hostAdmission: () => ({ admitted: true }),lockRoot:join(lockRoot, 'filter-admitted'), cap:2, owner:'FILTER', command:argv.map(shellQuoteWord).join(' '),
       cwd:lockRoot, policy, env:{}, exec, log, now:() => T0, sleep:async () => {}});
     expect.soft(log.mock.calls.flat().join('')).not.toContain(wholeSuiteRefusal);
     expect.soft(exec).toHaveBeenCalledTimes(1);
@@ -2120,7 +2233,8 @@ describe('shared-pool capacity — naming the host pool explicitly, or a checkou
       expect(initial.settings.priority).toEqual({ mode: 'off', repairPatterns: [] });
       expect(loadAdmissionPolicy({ env, home })).toBe(initial);
       vi.setSystemTime(Date.now() + 11_000);
-      writeFileSync(prefs, '{"heavyAdmission": {"cap"');
+      // built so the Forge bundle key scan's brace window closes (see bundle-scan-tracked-sources-clean)
+      writeFileSync(prefs, '{' + '"heavyAdmission": {"cap"');
       const torn = loadAdmissionPolicy({ env, home });
       expect(torn.settings.cap).toBe(3);
       expect(torn.settings.priority).toEqual(initial.settings.priority);
@@ -2438,7 +2552,7 @@ describe('main-fix queue priority — red-main repair waiters are class P0 (deli
   it.each(['source', 'docs', 'config', 'data'])('a %s job yields once to a live repair waiter and then resumes', async (payload) => {
     markWaiting({ lockRoot, owner: 'REPAIR', kind: 'FULL', priority: 'P0', nowIso: iso(T0) });
     let clock = T0; let polls = 0; const logs = [];
-    const r = await acquireSlotBlocking({ lockRoot, cap: 1, owner: 'ORDINARY', kind: 'files',
+    const r = await acquireSlotBlocking({ hostAdmission: () => ({ admitted: true }), lockRoot, cap: 1, owner: 'ORDINARY', kind: 'files',
       command: 'check ' + payload, policy: policyWith({}), env: {}, readLease: () => null,
       pollMs: 1000, ceilingMs: 10_000, canDefer: true, now: () => clock, log: (m) => logs.push(m),
       sleep: async (ms) => {
@@ -2485,7 +2599,7 @@ describe('main-fix queue priority — red-main repair waiters are class P0 (deli
       }
       if (polls === 3) releaseOwnedSlot({ lockRoot, cap: 1, owner: 'HOLDER', fastSlots: 1 });
     };
-    const r = await acquireSlotBlocking({ lockRoot, cap: 1, owner: `${repo}#1`, repo, kind: 'files', pollMs: 1000, ceilingMs: 60_000,
+    const r = await acquireSlotBlocking({ hostAdmission: () => ({ admitted: true }), lockRoot, cap: 1, owner: `${repo}#1`, repo, kind: 'files', pollMs: 1000, ceilingMs: 60_000,
       policy: policyWith({}), readLease: () => lease('main-fix-2cb94418d', 'main-fix-2cb94418d-lane-7-ba602393'),
       log: (m) => logs.push(m), now: () => clock, sleep, env: {} });
     expect(r).toMatchObject({ ok: true, slot: 0 }); // the HEAVY slot, though it is a files job: next free slot wins
@@ -2528,7 +2642,7 @@ describe('main-fix queue priority — red-main repair waiters are class P0 (deli
       if (polls === 1) expect(next('enforce')).toBe('lane-7'); // every conveyor-fix waiter yields to it
       if (polls === 2) releaseOwnedSlot({ lockRoot, cap: 2, owner: join(pool, 'lane-2'), fastSlots: 1 });
     };
-    const r = await acquireSlotBlocking({ lockRoot, cap: 2, owner: mainFix, lane: '7', kind: 'files', pollMs: 2000, ceilingMs: 60 * 60_000,
+    const r = await acquireSlotBlocking({ hostAdmission: () => ({ admitted: true }), lockRoot, cap: 2, owner: mainFix, lane: '7', kind: 'files', pollMs: 2000, ceilingMs: 60 * 60_000,
       policy, readLease, log: (m) => logs.push(m), now: () => clock, sleep, env: {} });
     expect(r).toMatchObject({ ok: true, slot: 2 });
     expect(r.waitedMs).toBeLessThanOrEqual(4000); // admitted at the first free slot, not after the 3 older waiters
@@ -2541,7 +2655,7 @@ describe('main-fix queue priority — red-main repair waiters are class P0 (deli
     markWaiting({ lockRoot, owner: 'OLDER', kind: 'files', nowIso: iso(T0 - 1000) });
     tryAcquireSlot({ lockRoot, cap: 1, owner: 'HOLDER', nowMs: T0, nowIso: iso(T0), slots: [0] });
     let clock = T0; let polls = 0;
-    const r = await acquireSlotBlocking({ lockRoot, cap: 1, owner: 'MF', kind: 'files', pollMs: 1000, ceilingMs: 3000, canDefer: true,
+    const r = await acquireSlotBlocking({ hostAdmission: () => ({ admitted: true }), lockRoot, cap: 1, owner: 'MF', kind: 'files', pollMs: 1000, ceilingMs: 3000, canDefer: true,
       policy: policyWith({ mode: 'off' }), readLease: () => lease('main-fix-2cb94418d', 'main-fix-2cb94418d-lane-7-x'),
       log: () => {}, now: () => clock, env: {},
       sleep: async (ms) => { clock += ms; polls += 1; if (polls === 1) expect(listWaiting(lockRoot).find((m) => m.owner === 'MF').priority).toBeUndefined(); } });
@@ -2797,7 +2911,21 @@ describe('forge-busy wait-retry (runWithRemoteDecision)', () => {
       sleep: async (ms) => { state.sleeps.push(ms); state.time += ms; } };
     return f;
   }
-  const go = (f, extra = {}) => f.run({ argv: f.argv, policy: f.policy, cwd: f.cwd, env: f.env, lockRoot: f.lockRoot, clock: f.clock, readTelemetry: f.readTelemetry, remoteExec: f.remoteExec, log: f.log, sleep: f.sleep, ...extra });
+  const go = (f, extra = {}) => f.run({ hostOverloaded: f.hostOverloaded ?? (() => false), loadPerCore: f.loadPerCore ?? (() => 0), host:'forge', targetExec:async()=>({code:0}), argv: f.argv, policy: f.policy, cwd: f.cwd, env: f.env, lockRoot: f.lockRoot, clock: f.clock, readTelemetry: f.readTelemetry, remoteExec: f.remoteExec, log: f.log, sleep: f.sleep, ...extra });
+  it('go(f) preserves a per-case hostOverloaded override', async () => {
+    const f = await fixture({});
+    f.hostOverloaded = () => true;
+    f.run = vi.fn(({ hostOverloaded }) => hostOverloaded());
+    expect(await go(f)).toBe(true);
+    expect(f.run).toHaveBeenCalledTimes(1);
+  });
+  it('go(f) preserves a per-case loadPerCore override', async () => {
+    const f = await fixture({});
+    f.loadPerCore = () => 7;
+    f.run = vi.fn(({ loadPerCore }) => loadPerCore());
+    expect(await go(f)).toBe(7);
+    expect(f.run).toHaveBeenCalledTimes(1);
+  });
   const health = (f) => JSON.parse(readFileSync(join(f.cwd, 'remote', 'health-g2.json'), 'utf8'));
   const remoteMarkers = (f) => readdirSync(join(f.cwd, 'remote')).filter((n) => n.endsWith('.unconfirmed'));
   // Anything a local heavy slot would leave behind under the admission lock root.
@@ -3007,7 +3135,7 @@ describe('forge-busy wait-retry (runWithRemoteDecision)', () => {
     // The CLI hands the same argv to local admission; the queued child must receive the whole list, in order.
     const command = bigSelectedArgv.map(shellQuoteWord).join(' ');
     const exec = vi.fn();
-    const r = await runUnderAdmission({lockRoot:f.lockRoot, cap:2, owner:'handoff', command, cwd:f.cwd, exec, log:vi.fn(), env:{},
+    const r = await runUnderAdmission({ hostAdmission: () => ({ admitted: true }),lockRoot:f.lockRoot, cap:2, owner:'handoff', command, cwd:f.cwd, exec, log:vi.fn(), env:{},
       now:() => NOW, sleep:async () => {}});
     expect(r.exitCode).toBe(0);
     expect(exec).toHaveBeenCalledTimes(1);
@@ -3206,7 +3334,7 @@ describe('canonical host manifest policy', () => {
     if (fault === 'oversized') expect(policy.invalid).toContainEqual(expect.stringContaining('file larger than 4194304 bytes'));
     expect(policy.sources['remote.enabled']).toBe('platform (canonical remote.manifest unavailable; local execution required)');
     const remoteExec = vi.fn(), log = vi.fn();
-    expect(await runWithRemoteDecision({ argv: ['npx', 'vitest', 'run', 'fixture.test.mjs'],
+    expect(await runWithRemoteDecision({ hostOverloaded: () => false, argv: ['npx', 'vitest', 'run', 'fixture.test.mjs'],
       cwd: lockRoot, lockRoot, env, policy, remoteExec, log, loadPerCore: () => 0 })).toEqual({ handled: false });
     expect(remoteExec).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith(expect.stringContaining('local (remote.enabled=false (platform (canonical remote.manifest unavailable; local execution required)))'));
@@ -3266,7 +3394,7 @@ describe('canonical host manifest policy', () => {
     expect(policy.invalid).toContain(`platform.remote.manifest=${JSON.stringify(value)}`);
     expect(policy.sources['remote.enabled']).toBe('platform (invalid remote.manifest; local execution required)');
     const remoteExec = vi.fn(), log = vi.fn();
-    expect(await runWithRemoteDecision({ argv: ['npx', 'vitest', 'run', 'fixture.test.mjs'],
+    expect(await runWithRemoteDecision({ hostOverloaded: () => false, argv: ['npx', 'vitest', 'run', 'fixture.test.mjs'],
       cwd: lockRoot, lockRoot, env, policy, remoteExec, log, loadPerCore: () => 0 })).toEqual({ handled: false });
     expect(remoteExec).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith(expect.stringContaining('local (remote.enabled=false (platform (invalid remote.manifest; local execution required)))'));

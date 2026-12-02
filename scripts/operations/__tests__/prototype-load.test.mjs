@@ -3,13 +3,13 @@
  * WHY (incident 2026-10-22): pin main preservation, ready evidence, adopt-before-remove, stale
  * replacement, and adoption refusal with injected doubles, plus real Git adoption probes.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import nodeFs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import nodeUrl, { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { withBareOrigin } from './helpers/real-repo.mjs';
 import { findingsHash } from '../ruled-weakened-store.mjs';
@@ -20,7 +20,7 @@ import { resolveDaemonKey, changedPaths, comparePaths, nextMergeRef, prototypeLo
 import { urgentSignature } from '../urgent-verify-marker.mjs';
 const urgentKey = Buffer.alloc(32, 7);
 import * as prototypeLoad from '../prototype-load.mjs';
-import { QUESTION_HASH, main as auditMain } from '../codex-audit.mjs';
+import { QUESTION_HASH, findAudit, hasConflictingVerdict, main as auditMain } from '../codex-audit.mjs';
 import { resolveOperation } from '../run.mjs';
 import { createRegistry } from '../registry.mjs';
 import { startRun, advance } from '../engine.mjs';
@@ -41,6 +41,7 @@ const settings = {
   loaderCli: 'scripts/daemon-overlay.mjs', adoption: { timeoutMs: 30, pollMs: 10 },
 };
 function fixture(options = {}) {
+  const home = options.root ?? '/home/test';
   const candidateSha = options.sha || SHA;
   const calls = [], records = [], readyWrites = [], sleeps = [], reads = [], cloneRoots = [];
   let clock = 0;
@@ -55,7 +56,7 @@ function fixture(options = {}) {
     .map((ref, i) => [ref, 'd'.repeat(39) + i.toString(16)]));
   const establishedFetches = new Map();
   const admitted = [];
-  const env = { HOME: '/home/test', USER: 'tester', PATH: '/bin', GH_TOKEN: 'secret', NODE_OPTIONS: 'unsafe', WE_ALLOW_NO_PR: '1', ...options.env };
+  const env = { HOME: home, USER: 'tester', PATH: '/bin', GH_TOKEN: 'secret', NODE_OPTIONS: 'unsafe', WE_ALLOW_NO_PR: '1', ...options.env };
   const ready = { ref: BASE.branch, sha: candidateSha, tests: 'green', audit: 'NOT WEAKENED' };
   const fs = {
     readFileSync(p) {
@@ -67,11 +68,11 @@ function fixture(options = {}) {
         return options.urgentLedger;
       }
       if (p.endsWith('/.github/workflows/ci.yml')) return options.urgentWorkflow ?? 'jobs:\n  test-shard:\n    strategy:\n      matrix:\n        shard: [1]\n    steps:\n      - run: vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}';
-      if (p === '/home/test/platform-preferences.json') return JSON.stringify({ prototypeLoad: options.platformSettings });
-      if (options.readError && p === '/home/test/ready') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      if (p === join(home, 'platform-preferences.json')) return JSON.stringify({ prototypeLoad: options.platformSettings });
+      if (options.readError && p === join(home, 'ready')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
       if (p.endsWith('/test-clone-key.json')) return options.registryRaw ?? (options.list ? JSON.stringify({ overlays: [...registrations.values()] }) : '');
-      if (p === '/home/test/ready') return options.ready ?? `bad line\n${JSON.stringify(ready)}\n`;
-      if (p === '/home/test/canonical-audits.jsonl') {
+      if (p === join(home, 'ready')) return options.ready ?? `bad line\n${JSON.stringify(ready)}\n`;
+      if (p === join(home, 'canonical-audits.jsonl')) {
         if (options.auditReadError) throw Object.assign(new Error('audit file unreadable'), { code: options.auditReadError });
         return options.audits ?? auditLines([auditRecord({ head: candidateSha, base: 'e'.repeat(40) })]);
       }
@@ -89,7 +90,8 @@ function fixture(options = {}) {
     mkdirSync() {}, appendFileSync(p, line) {
       options.onAppend?.(p, JSON.parse(line), calls);
       if (options.urgentWriteFails && p.endsWith('/urgent-loads.jsonl')) throw new Error('urgent ledger unwritable');
-      (p === '/home/test/ready' ? readyWrites : records).push({ path: p, ...JSON.parse(line) }); },
+      if (p === join(home, 'ready')) clock += options.registrationElapsedMs ?? 0;
+      (p === join(home, 'ready') ? readyWrites : records).push({ path: p, ...JSON.parse(line) }); },
   };
   const fail = (status, stdout = '', stderr = 'failed') => { throw Object.assign(new Error(stderr), { status, stdout, stderr }); };
   const exec = (cmd, args, config) => {
@@ -100,7 +102,7 @@ function fixture(options = {}) {
     if (options.gitEnv) expect(config.env).toMatchObject(options.gitEnv);
     if (options.execFailure === args[0]) throw Object.assign(new Error('maxBuffer exceeded; inspect full output separately'), { code: 'ENOBUFS' });
     if (cmd === 'git' && args[0] === 'remote' && !options.defaultTestCheck) return options.origin ?? 'https://example.com/org/repo.git\n';
-    if (cmd === 'plutil') return JSON.stringify({ WorkingDirectory: '/home/test/workspace/review' });
+    if (cmd === 'plutil') return JSON.stringify({ WorkingDirectory: join(home, 'workspace/review') });
     if (cmd === 'node') {
       const action = args[1], ref = args.find((a) => a.startsWith('--ref='))?.slice(6);
       if (action === 'list') return options.listRaw ?? JSON.stringify({ list: [...registrations.values()] });
@@ -271,7 +273,7 @@ function fixture(options = {}) {
   }
   // Retirement has its own real-git suite (prototype-retire.test.mjs); here it is injected like combinedTest.
   const retirePlanner = vi.fn((input) => options.retirePlan ? options.retirePlan(input) : []);
-  const load = createPrototypeLoader({ exec, fs, env, retirePlanner, readUrgentKey: () => { if (options.missingUrgentKey) throw new Error('missing'); return urgentKey; },
+  const load = (options.createLoader ?? createPrototypeLoader)({ exec, fs, env, retirePlanner, readUrgentKey: () => { if (options.missingUrgentKey) throw new Error('missing'); return urgentKey; },
     readState: options.readState ?? (() => ({ corrupt: false, overlays: [...registrations.values(), ...admitted] })),
     // defaultTestCheck leaves the seam unset so the production check-run reader (gh api + workflow binding) runs.
     testCheck: options.defaultTestCheck ? undefined : options.testCheck ?? (async ({ sha }) => ({ sha, name: 'test', status: 'completed', conclusion: 'success', appId: 15368 })),
@@ -585,14 +587,17 @@ describe('canonicalAuditEvidence', () => {
     const records = [auditRecord(), auditRecord({ verdict: 'WEAKENED' })];
     expect(prototypeLoad.canonicalAuditEvidence(records, SHA)).toEqual({ ok: false, reason: 'weakened' });
   });
-  it('ignores newer foreign hashes, other heads and invalid dates when selecting a canonical record', () => {
+  it('ignores newer foreign hashes, other heads and invalid-date passes when selecting a canonical record', () => {
     const record = auditRecord();
     const newer = { at: '2026-10-22T12:00:00Z', verdict: 'WEAKENED' };
+    const opts = { priorQuestionHashes: [], now: Date.parse('2026-12-01T12:00:00Z') };
     expect(prototypeLoad.canonicalAuditEvidence([record,
       auditRecord({ ...newer, questionHash: 'foreign-question' }),
       auditRecord({ ...newer, head: MERGE }),
-      auditRecord({ ...newer, at: 'not-a-date' }),
-    ], SHA)).toEqual({ ok: true, record });
+      auditRecord({ at: 'not-a-date' }),
+    ], SHA, () => true, null, opts)).toEqual({ ok: true, record });
+    expect(prototypeLoad.canonicalAuditEvidence([record, auditRecord({ ...newer, at: 'not-a-date' })], SHA, () => true, null, opts))
+      .toEqual({ ok: false, reason: 'weakened' });
   });
 });
 
@@ -604,7 +609,147 @@ describe('canonicalAuditEvidence hardening', () => {
   });
   it('rejects a NOT WEAKENED record whose findings contradict the verdict', () => {
     const bad = auditRecord({ findings: ['WEAKENED'] });
-    expect(prototypeLoad.canonicalAuditEvidence([bad], SHA)).toEqual({ ok: false, reason: 'no-record' });
+    expect(prototypeLoad.canonicalAuditEvidence([bad], SHA, () => true, null,
+      { priorQuestionHashes: [], now: Date.parse('2026-12-01T12:00:00Z') })).toEqual({ ok: false, reason: 'weakened' });
+  });
+});
+
+describe('canonical audit unusable-negative veto', () => {
+  const PRIOR = 'd'.repeat(64);
+  const opts = { priorQuestionHashes: [{ hash: PRIOR, acceptUntil: '2026-12-15T00:00:00Z' }],
+    now: Date.parse('2026-12-01T12:00:00Z') };
+  const row = (over = {}) => auditRecord({ at: '2026-11-30T10:00:00Z', ...over });
+  const evaluate = (records, options = {}) => prototypeLoad.canonicalAuditEvidence(records, SHA, () => true, null, { ...opts, ...options });
+  const refused = { ok: false, reason: 'weakened' };
+  const negatives = [
+    ['bad time', { verdict: 'WEAKENED', at: 'bad' }],
+    ['contradictory findings', { findings: ['WEAKENED'] }],
+  ];
+  const malformed = ['WEAKENED', null, {}, 7, [null], [{}]];
+
+  it.each(negatives)('canonical evaluator refuses unusable later negative records: %s', (_, negative) => {
+    expect(evaluate([row(), row(negative)])).toEqual(refused);
+    expect(evaluate([row(), row({ ...negative, base: MERGE })])).toEqual(refused);
+  });
+
+  it.each(malformed.map((findings) => [findings]))('canonical evaluator refuses malformed findings shapes: %j', (findings) => {
+    expect(evaluate([row({ findings })])).toEqual(refused);
+  });
+
+  it.each(negatives)('canonical evaluator preserves legitimate later re-audit supersession: %s', (_, negative) => {
+    const pass = row({ at: '2026-11-30T12:00:00Z' });
+    expect(evaluate([row(), row(negative), pass])).toEqual({ ok: true, record: pass });
+    expect(evaluate([row(negative), pass])).toEqual({ ok: true, record: pass });
+    expect(evaluate([row({ verdict: 'WEAKENED' }), pass])).toEqual({ ok: true, record: pass });
+  });
+
+  it('canonical evaluator preserves exact question head and base binding', () => {
+    const pass = row();
+    for (const over of [{ head: MERGE }, { base: SHA }, { questionHash: 'e'.repeat(64) }]) {
+      expect(evaluate([pass, row({ verdict: 'WEAKENED', at: 'bad', ...over })])).toEqual({ ok: true, record: pass });
+    }
+    expect(evaluate([row({ verdict: 'WEAKENED', questionHash: PRIOR, at: 'bad' })], {
+      priorQuestionHashes: [{ hash: PRIOR, acceptUntil: '2026-11-30T00:00:00Z' }],
+    })).toEqual({ ok: false, reason: 'no-record' });
+    expect(evaluate([pass, row({ verdict: 'WEAKENED', questionHash: PRIOR, at: 'bad' })], {
+      priorQuestionHashes: [{ hash: PRIOR, acceptUntil: '2026-11-30T00:00:00Z' }],
+    })).toEqual({ ok: true, record: pass });
+    expect(evaluate([pass, row({ verdict: 'WEAKENED', at: 'bad', base: MERGE })])).toEqual(refused);
+    const upper = row({ head: SHA.toUpperCase(), base: TREE.toUpperCase() });
+    expect(evaluate([upper])).toEqual({ ok: true, record: upper });
+    expect(evaluate([upper, row({ head: SHA.toUpperCase(), base: TREE.toUpperCase(), verdict: 'WEAKENED', at: 'bad' })])).toEqual(refused);
+  });
+
+  it('audit round 1 repro: an unusable current record hiding a prior WEAKENED keeps the veto', () => {
+    expect(evaluate([row({ at: 'bad' }), row({ verdict: 'WEAKENED', questionHash: PRIOR }), row({ base: MERGE })])).toEqual(refused);
+  });
+
+  it('audit round 2 repro: a later prior pass on the same base does not clear a veto the full ledger rejects', () => {
+    const records = [row({ at: 'bad' }), row({ verdict: 'WEAKENED', questionHash: PRIOR }),
+      row({ questionHash: PRIOR, at: '2026-11-30T11:00:00Z' })];
+    expect(evaluate([...records, row({ base: MERGE })])).toEqual(refused);
+    expect(evaluate([...records, row({ at: '2026-11-30T12:00:00Z' }), row({ base: MERGE })]).ok).toBe(true);
+  });
+
+  it('a current-question unusable negative followed by a prior-question usable pass still vetoes', () => {
+    expect(evaluate([row({ verdict: 'WEAKENED', at: 'bad' }), row({ questionHash: PRIOR }), row({ base: MERGE })])).toEqual(refused);
+  });
+
+  it('a prior-question WEAKENED after a usable current pass vetoes', () => {
+    expect(evaluate([row(), row({ verdict: 'WEAKENED', questionHash: PRIOR, at: '2026-11-30T11:00:00Z' })])).toEqual(refused);
+  });
+
+  it('malformed findings cannot be ruled, while a well-formed matching waiver still admits', () => {
+    for (const [findings, ok] of [[[null], false], [['x.mjs:1 weak'], true]]) {
+      const record = row({ verdict: 'WEAKENED', findings });
+      expect(evaluate([record], { ruledWeakened: { ruledWeakened: { findings }, record: { sha: SHA } } }))
+        .toEqual(ok ? { ok: true, record } : refused);
+    }
+  });
+
+  it('veto clearance follows the full-ledger findAudit decision, never a suffix (generated ledgers)', () => {
+    const kinds = [{}, { at: 'bad' }, { verdict: 'WEAKENED' }, { verdict: 'WEAKENED', at: 'bad' },
+      { findings: ['WEAKENED'] }, { questionHash: PRIOR }, { verdict: 'WEAKENED', questionHash: PRIOR }, { findings: 'WEAKENED' }];
+    const wellFormed = (r) => Array.isArray(r.findings) && r.findings.every((f) => typeof f === 'string');
+    const query = { head: SHA, base: TREE, questionHash: QUESTION_HASH, ...opts };
+    const mismatches = [];
+    let checked = 0, passes = 0, suffixDiffers = 0;
+    for (let length = 1; length <= 3; length++) {
+      for (let code = 0; code < kinds.length ** length; code++) {
+        const ledger = Array.from({ length }, (_, i) => row({
+          at: new Date(Date.parse('2026-11-30T10:00:00Z') + i * 60_000).toISOString(),
+          ...kinds[Math.floor(code / kinds.length ** i) % kinds.length],
+        }));
+        ledger.push(row({ base: MERGE }));
+        const d = findAudit(ledger, query);
+        let lastNeg = -1;
+        for (let i = 0; i < length; i++) {
+          const r = ledger[i];
+          if (r !== d && (!wellFormed(r) || r.verdict === 'WEAKENED' || hasConflictingVerdict(r.verdict, r.findings))) {
+            lastNeg = i;
+            if (findAudit(ledger.slice(i + 1), query) !== d) suffixDiffers++;
+          }
+        }
+        const expected = d ? wellFormed(d) && d.verdict === 'NOT WEAKENED' && ledger.indexOf(d) > lastNeg : lastNeg < 0;
+        const actual = evaluate(ledger).ok;
+        if (actual !== expected) mismatches.push({ length, code, expected, actual });
+        checked++;
+        if (actual) passes++;
+      }
+    }
+    expect(mismatches).toEqual([]);
+    expect(checked).toBe(584);
+    expect(passes).toBe(113);
+    expect(suffixDiffers).toBeGreaterThan(0);
+  });
+
+  async function loaderRefusal(records) {
+    const root = mkdtempSync(join(tmpdir(), 'canonical-audit-veto-'));
+    const canonical = prototypeLoad.canonicalAuditEvidence;
+    const injected = vi.spyOn(prototypeLoad, 'canonicalAuditEvidence').mockImplementation((list, head, covers, fp, options) =>
+      canonical(list, head, covers, fp, { ...options, ...opts }));
+    try {
+      const f = fixture({ root, audits: auditLines(records), auditBaseInMain: TREE,
+        env: { WE_PLATFORM_PREFERENCES_FILE: join(root, 'platform-preferences.json') },
+        settings: { workspaceRoot: root, daemons: { control: { repo: 'code', clone: 'clone', label: 'fixture.control' } } } });
+      expect(await f.run({ branch: 'lane/veto-fixture' })).toMatchObject({ ok: false, stopReason: 'no-canonical-audit',
+        canonicalAudit: { ok: false, reason: 'weakened' } });
+      expect(injected).toHaveBeenCalledTimes(1);
+      expect(mutations(f, 'add')).toEqual([]);
+      expect(f.admitted).toEqual([]);
+      expect(f.calls.every((c) => c.config.cwd.startsWith(root))).toBe(true);
+    } finally {
+      injected.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it.each(malformed.map((findings) => [findings]))('prototype loader refuses malformed findings from the audit ledger: %j', async (findings) => {
+    await loaderRefusal([row({ findings })]);
+  });
+
+  it.each(negatives)('prototype loader refuses unusable later negatives from the audit ledger: %s', async (_, negative) => {
+    await loaderRefusal([row(), row(negative)]);
   });
 });
 
@@ -1981,6 +2126,110 @@ describe('prototype-load', () => {
     expect(await f.run(input)).toMatchObject({ ok: false, stopReason: 'bad-input', detail, fallback: expect.stringContaining(fallback) });
     expect(f.calls).toEqual([]);
   });
+  describe('adoption wait reporting', () => {
+    let root, createLoader;
+    beforeAll(async () => {
+      root = mkdtempSync(join(tmpdir(), 'prototype-wait-report-'));
+      // Inject the module's repository root as well as the IO ports. No host checkout
+      // or launchd state supplies evidence, including when this suite runs from another cwd.
+      vi.resetModules();
+      const original = nodeUrl.fileURLToPath;
+      const modulePath = vi.spyOn(nodeUrl, 'fileURLToPath').mockImplementation((url, ...args) =>
+        String(url).includes('/scripts/operations/prototype-load-io.mjs')
+          ? join(root, 'scripts/operations/prototype-load-io.mjs') : original(url, ...args));
+      syncBuiltinESMExports();
+      try { ({ createPrototypeLoader: createLoader } = await import('../prototype-load-io.mjs?wait-report')); }
+      finally { modulePath.mockRestore(); syncBuiltinESMExports(); }
+    });
+    afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }); });
+    const waitFixture = (options = {}) => fixture({ ...options, root, createLoader,
+      onAppend(p, record) {
+        expect(p.startsWith(`${root}/`)).toBe(true);
+        nodeFs.mkdirSync(dirname(p), { recursive: true });
+        nodeFs.appendFileSync(p, `${JSON.stringify(record)}\n`, 'utf8');
+      },
+    });
+
+    it('registered-pending reports the applied wait and its cap', async () => {
+      const f = waitFixture({ timeout: true, registrationElapsedMs: 5000,
+        settings: { adoption: { timeoutMs: 600000, pollMs: 50000 } } });
+      const r = await f.run({ waitAdoptionMs: 1200000 });
+      expect(r).toMatchObject({ ok: true, result: 'registered-pending', stopReason: null,
+        adoption: { code: 1, at: new Date(160000).toISOString(), reason: 'rebuild-state-unreadable' } });
+      expect(f.sleeps).toEqual([50000, 50000, 50000, 5000]);
+      expect([...new Set(f.calls.map(({ config }) => config.cwd))]).toEqual([root]);
+      expect(r.wait).toEqual({ requestedMs: 1200000, appliedMs: 160000,
+        cappedBy: 'tool-cap', usedBeforeWaitMs: 5000 });
+      expect(r.message).toContain('not adopted yet. Polled up to 160 s of the 1200 s asked (tool cap); registration used 5 s.');
+      expect(f.records.at(-1).wait).toEqual(r.wait);
+      const persisted = nodeFs.readFileSync(join(root, 'records'), 'utf8').trim().split('\n').map(JSON.parse);
+      expect(persisted.at(-1).wait).toEqual(r.wait);
+    });
+
+    it.each([
+      { name: 'settings timeout', requestedMs: 100000, timeoutMs: 60000, appliedMs: 60000, cappedBy: 'settings-timeout', sleeps: [50000, 10000] },
+      { name: 'uncapped request', requestedMs: 100000, timeoutMs: 600000, appliedMs: 100000, cappedBy: 'none', sleeps: [50000, 50000] },
+      { name: 'zero request', requestedMs: 0, timeoutMs: 600000, appliedMs: 0, cappedBy: 'none', sleeps: [] },
+      { name: 'default request', requestedMs: undefined, timeoutMs: 600000, appliedMs: 0, cappedBy: 'none', sleeps: [] },
+      { name: 'exact equality with both limits', requestedMs: 160000, timeoutMs: 160000, appliedMs: 160000, cappedBy: 'none', sleeps: [50000, 50000, 50000, 10000] },
+      { name: 'tool cap wins a tie', requestedMs: 200000, timeoutMs: 160000, appliedMs: 160000, cappedBy: 'tool-cap', sleeps: [50000, 50000, 50000, 10000] },
+      { name: 'zero settings timeout', requestedMs: 100000, timeoutMs: 0, appliedMs: 0, cappedBy: 'settings-timeout', sleeps: [] },
+      { name: 'backward clock', requestedMs: 100000, timeoutMs: 600000, appliedMs: 100000, cappedBy: 'none', elapsed: -5000, sleeps: [50000, 50000, 5000] },
+      { name: 'registration exhausts polling budget', requestedMs: 100000, timeoutMs: 600000, appliedMs: 100000, cappedBy: 'none', elapsed: 100001, sleeps: [] },
+    ])('wait cap cases: $name', async ({ requestedMs, timeoutMs, appliedMs, cappedBy, elapsed = 0, sleeps }) => {
+      const f = waitFixture({ timeout: true, registrationElapsedMs: elapsed,
+        settings: { adoption: { timeoutMs, pollMs: 50000 } } });
+      const r = await f.run({ waitAdoptionMs: requestedMs });
+      expect(r).toMatchObject({ ok: true, result: 'registered-pending', stopReason: null,
+        adoption: { code: 1, reason: 'rebuild-state-unreadable' } });
+      expect(f.sleeps).toEqual(sleeps);
+      expect(f.calls.filter(({ args }) => args[0] === '-C')).toHaveLength(sleeps.length + 1);
+      expect(r.wait).toEqual({ requestedMs: requestedMs ?? 0, appliedMs, cappedBy, usedBeforeWaitMs: Math.max(0, elapsed) });
+      const clause = cappedBy === 'none' ? `Polled up to ${appliedMs / 1000} s;`
+        : `Polled up to ${appliedMs / 1000} s of the ${requestedMs / 1000} s asked (${cappedBy === 'tool-cap' ? 'tool cap' : 'settings timeout'});`;
+      expect(r.message).toContain(`${clause} registration used ${Math.max(0, elapsed) / 1000} s.`);
+    });
+
+    const alert = { at: new Date(0).toISOString(), ref: BASE.branch, kind: 'overlay-dropped-smoke-failed' };
+    it.each([
+      ['adopted', {}, { ok: true, result: undefined, stopReason: null, adoption: { code: 0, at: new Date(0).toISOString() } }],
+      ['refused', { alerts: JSON.stringify(alert) }, { ok: false, result: undefined, stopReason: 'adoption-refused', adoption: { refusal: alert } }],
+      ['probe-error', { adoptionError: 2 }, { ok: false, result: undefined, stopReason: 'check-unverifiable', adoption: { code: 2, stdout: '', stderr: 'failed', error: 'failed' } }],
+    ])('wait is reported on adopted, refused and probe-error results: %s', async (_, options, before) => {
+      const f = waitFixture(options);
+      const { wait, ...r } = await f.run();
+      // Exact pre-change decision fields: reporting must not alter outcome or precedence.
+      expect({ ok: r.ok, result: r.result, stopReason: r.stopReason, adoption: r.adoption }).toEqual(before);
+      expect(f.sleeps).toEqual([]);
+      expect(wait).toEqual({ requestedMs: 30, appliedMs: 30, cappedBy: 'none', usedBeforeWaitMs: 0 });
+      expect(f.records.at(-1).wait).toEqual(wait);
+    });
+
+    it.each([
+      ['swap cleanup refusal', { list: ['lane/old'], contained: ['lane/old'] }, 'swap-remove-failed'],
+      ['thrown wait error', { timeout: true, onSleep: () => { throw new Error('interrupted'); } }, 'check-unverifiable'],
+    ])('keeps the wait report after %s', async (_, options, stopReason) => {
+      const f = waitFixture(options);
+      const r = await f.run();
+      expect(r).toMatchObject({ ok: false, stopReason });
+      expect(r.wait).toEqual({ requestedMs: 30, appliedMs: 30, cappedBy: 'none', usedBeforeWaitMs: 0 });
+      expect(f.records.at(-1).wait).toEqual(r.wait);
+    });
+
+    it.each([
+      ['dry run', {}, { dryRun: true }, true, null],
+      ['input refusal', {}, { sha: 'bad' }, false, 'bad-input'],
+      ['unreadable readiness', { auditReadError: 'EACCES' }, {}, false, 'no-canonical-audit'],
+    ])('omits wait before the adoption wait: %s', async (_, options, input, ok, stopReason) => {
+      const f = waitFixture(options);
+      const r = await f.run(input);
+      expect(r).toMatchObject({ ok, stopReason });
+      expect(r).not.toHaveProperty('wait');
+      expect(f.records.at(-1)).not.toHaveProperty('wait');
+      expect(f.sleeps).toEqual([]);
+    });
+  });
+
   it('--wait-adoption-ms opts into a bounded wait and is capped under 170 s', async () => {
     const f = fixture({ timeout: true, settings: { adoption: { timeoutMs: 600000, pollMs: 50000 } } });
     const r = await f.run({ waitAdoptionMs: 900000 });
@@ -2495,16 +2744,19 @@ describe('canonicalAuditEvidence fingerprint carry (R503)', () => {
         expect(carry(pass, live({ base: Y, ...bad }))).toEqual({ ok: false, reason: 'weakened' });
         expect(carry(pass, live({ base: Y, questionHash: QUESTION_HASH, ...bad }))).toEqual({ ok: false, reason: 'weakened' });
         expect(carry(live({ base: Y, ...bad }), pass)).toEqual({ ok: false, reason: 'weakened' });
-        // a base with a usable decision is judged by findAudit alone: an unusable WEAKENED on the same base does not block
-        expect(carry(pass, live({ base: TREE, ...bad }))).toMatchObject({ ok: true });
+        // Only a later full-ledger decision clears an unusable negative on the same base.
+        expect(carry(pass, live({ base: TREE, ...bad }))).toEqual({ ok: false, reason: 'weakened' });
+        expect(carry(live({ base: TREE, ...bad }), pass)).toEqual({ ok: true, record: pass });
       });
       it('variant: an unparsable time on an unexpired prior-hash WEAKENED still blocks (fail closed), unless the hash expired', () => {
         expect(carry(carried(), live({ at: 'not-a-date', findings: ['NOT WEAKENED'] }))).toEqual({ ok: false, reason: 'weakened' });
         expect(carry(live({ at: 'not-a-date', findings: ['NOT WEAKENED'] }), carried())).toEqual({ ok: false, reason: 'weakened' });
         expect(carry(carried(), live({ at: 'not-a-date', questionHash: 'd'.repeat(64) }))).toEqual({ ok: true, record: carried() });
       });
-      it('a prior-question NOT WEAKENED on the live head never blocks the carried pass', () => {
-        expect(carry(carried(), live({ verdict: 'NOT WEAKENED', findings: ['WEAKENED'] }))).toEqual({ ok: true, record: carried() });
+      it('a prior-question NOT WEAKENED on the live head with contradictory findings blocks the carried pass', () => {
+        expect(carry(carried(), live({ verdict: 'NOT WEAKENED', findings: ['WEAKENED'] }))).toEqual({ ok: false, reason: 'weakened' });
+        expect(carry(carried(), live({ verdict: 'NOT WEAKENED', findings: ['WEAKENED'], at: '2026-08-01T00:00:00Z' })))
+          .toEqual({ ok: true, record: carried() });
       });
     });
   });

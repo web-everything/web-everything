@@ -67,7 +67,7 @@ const PATH_PARAM_KEY = /path|dir|file|root|folder|cwd|uri|target|location|source
 /**
  * Symlinks in `dir` (its own `.git` excluded) whose real target is outside `dir`, as repo-relative paths (at most
  * `limit`). A recursive read tool (`grep_search`, `find_by_name`, `codebase_search` at the lane root) names no path
- * the transcript check could judge, yet follows a committed `docs/x -> /Users/someone/.ssh` into it; such a link is
+ * the transcript check could judge, yet follows a committed `docs/x -> /Users/user/.ssh` into it; such a link is
  * refused before the juror runs. Directory links are never followed while walking. A dangling link reads nothing.
  */
 export function escapingSymlinks(dir, limit = 5) {

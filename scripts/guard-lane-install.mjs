@@ -1,49 +1,18 @@
 #!/usr/bin/env node
-/**
- * guard-lane-install.mjs — register the lane-isolation guard ONCE, at user level, so it runs whatever the
- * current directory is (#3074).
- *
- * WHY THIS EXISTS. The hook was registered only in web-everything's `.claude/settings.json`, as the RELATIVE
- * command `node scripts/guard-lane.mjs`. A hook resolves against the caller's directory, so:
- *   - from a WE lane it ran the LANE's copy — fixed in #3074's sibling, but only for that case;
- *   - from frontierui, plateau-app, or either of their lanes it ran NOTHING. Neither repo has a
- *     `.claude/settings.json` at all, so two of the three primaries were unguarded from anywhere.
- *
- * WHY NOT COPY THE GUARD INTO ALL THREE REPOS. That is three files to keep in step, and the failure mode is
- * silent divergence: a fix landing in one leaves the others quietly weaker, with nothing to notice. One
- * registration with an ABSOLUTE path has one source of truth.
- *
- * WHAT IT COSTS, stated rather than discovered. The path is absolute, so MOVING the web-everything checkout
- * breaks it — and `guard-lane.mjs` fails OPEN by design (a guard fault must never wedge the agent), so a broken
- * path means NO GUARD, silently. `status` exists to make that checkable, and re-running `install` repairs it.
- * Repair depends on the installer RECOGNISING the entry it wrote, which is why identity is a marker of its own
- * (`HOOK_MARKER`) and not the guard's filename — see #3198 below for what a filename could not survive.
- * Gating "is it installed" in `check:standards` is the obvious next step and is deliberately not done here: it
- * would fail on any machine without the hook, including CI, and that trade needs its own decision.
- *
- * Usage:
- *   node scripts/guard-lane-install.mjs print      # show the hook entry, touch nothing
- *   node scripts/guard-lane-install.mjs status     # is it registered, and does its path resolve?
- *   node scripts/guard-lane-install.mjs install    # add/repair the entry in ~/.claude/settings.json
- *   node scripts/guard-lane-install.mjs uninstall  # remove it
+/** Register the user-level lane guard through the origin-pinned, fail-closed snapshot launcher.
+ * `print --origin=<url>` renders the entry; `install --origin=<url>` preflights before any write.
+ * `status` verifies the exact installed command; `uninstall` also removes historical entries.
  */
 import { readFileSync, writeFileSync, existsSync, copyFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeLineSync } from './lib/write-all-sync.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/**
- * The guard to register — always the PRIMARY checkout's copy, never this script's own.
- *
- * The first cut used `resolve(HERE, 'guard-lane.mjs')` and reproduced, in the installer, the exact bug the
- * guard itself had: run from a lane it registered the LANE's path. A lane is reset and recycled, so that
- * installs a hook which silently stops resolving — and `guard-lane.mjs` fails open, so a broken path means no
- * guard at all, quietly. Deriving the workspace root the same way the guard now does keeps one answer to
- * "where does the real copy live".
- */
+/** Historical primary location, retained for legacy diagnostics. */
 export function primaryGuardPath(from = HERE) {
   const i = from.indexOf(`${sep}.lanes${sep}`);
   const workspace = i >= 0 ? from.slice(0, i) : resolve(from, '..', '..');
@@ -85,20 +54,36 @@ export const HOOK_MARKER = '#we:guard-lane';
  */
 const LEGACY_COMMAND = /^node\s+\S*guard-lane\.mjs$/;
 
-/** Is this entry ours? Marker first, legacy shape second. PURE over the entry. */
+export const ORIGIN_RE = /^[A-Za-z0-9@:._\/+~-]+$/;
+const WRAPPER_PREFIX = `sh -c 'launcher="$HOME/workspace/.guard-main/scripts/hooks/run-pinned-guard.mjs"; [ -f "$launcher" ] || { echo "Pinned guard: dedicated clone launcher missing; run scripts/hooks/sync-guard-clone.mjs" >&2; exit 2; }; `;
+const INVOCATION = 'node "$launcher" scripts/guard-lane.mjs;';
+const SUFFIX = ` code=$?; [ "$code" -eq 0 ] || exit 2'`;
+const launcherPath = home => join(home, 'workspace/.guard-main/scripts/hooks/run-pinned-guard.mjs');
+const validOrigin = origin => typeof origin === 'string' && ORIGIN_RE.test(origin) && !/[\r\n]/.test(origin);
+function parsedOrigin(command) {
+  const origin = /WE_GUARD_ORIGIN="([^"]*)"/.exec(command)?.[1];
+  return validOrigin(origin) ? origin : null;
+}
+function isPinned(command) { return typeof command === 'string' && command.startsWith(WRAPPER_PREFIX); }
+
+/** Marker identity survives renames; unmarked wrappers must invoke exactly this guard. */
 export function isGuardHook(hook) {
   const cmd = typeof hook?.command === 'string' ? hook.command.trim() : '';
-  return cmd.includes(HOOK_MARKER) || LEGACY_COMMAND.test(cmd);
+  if (cmd.includes(HOOK_MARKER) || LEGACY_COMMAND.test(cmd)) return true;
+  if (!isPinned(cmd)) return false;
+  const invocation = cmd.slice(WRAPPER_PREFIX.length).replace(/^WE_GUARD_ORIGIN="[^"]*" /, '');
+  return invocation.startsWith(INVOCATION);
 }
 
-/** The guard path an entry names, with the marker and the `node` stripped. PURE. */
-export function guardHookPath(command) {
+export function guardHookPath(command, home = homedir()) {
+  if (isPinned(command)) return launcherPath(home);
   return String(command ?? '').replace(HOOK_MARKER, '').replace(/^\s*node\s+/, '').trim();
 }
 
-/** The hook entry, as it appears in settings. Pure — takes the guard path so a test can pass a fake one. */
-export function hookEntry(guardPath = GUARD_PATH) {
-  return { type: 'command', command: `node ${guardPath} ${HOOK_MARKER}` };
+/** Origin characters cannot escape either shell's quoting. */
+export function hookEntry(origin) {
+  if (!validOrigin(origin)) throw new Error('a valid --origin=<url> is required');
+  return { type: 'command', command: `${WRAPPER_PREFIX}WE_GUARD_ORIGIN="${origin}" ${INVOCATION}${SUFFIX} ${HOOK_MARKER}` };
 }
 
 /**
@@ -108,7 +93,7 @@ export function hookEntry(guardPath = GUARD_PATH) {
  * re-running after the checkout moves — or after the guard is renamed — repairs the path instead of
  * registering a second, stale guard that fails open on every write.
  */
-export function withGuardHook(settings, guardPath = GUARD_PATH) {
+export function withGuardHook(settings, entry) {
   const next = JSON.parse(JSON.stringify(settings ?? {}));
   next.hooks = next.hooks ?? {};
   next.hooks.PreToolUse = Array.isArray(next.hooks.PreToolUse) ? next.hooks.PreToolUse : [];
@@ -120,7 +105,7 @@ export function withGuardHook(settings, guardPath = GUARD_PATH) {
   let block = next.hooks.PreToolUse.find((b) => b.matcher === MATCHER);
   if (!block) { block = { matcher: MATCHER, hooks: [] }; next.hooks.PreToolUse.push(block); }
   if (!Array.isArray(block.hooks)) block.hooks = [];
-  block.hooks.push(hookEntry(guardPath));
+  block.hooks.push(entry);
   return next;
 }
 
@@ -134,41 +119,68 @@ export function withoutGuardHook(settings) {
 }
 
 /** Which guard commands a settings object registers, and whether each resolves. Pure over an `exists` probe. */
-export function guardStatus(settings, exists = existsSync) {
+export function guardStatus(settings, exists = existsSync, home = homedir()) {
   const found = [];
   for (const block of settings?.hooks?.PreToolUse ?? []) {
     for (const h of block?.hooks ?? []) {
       if (!isGuardHook(h)) continue;
-      const path = guardHookPath(h.command);
-      found.push({ matcher: block.matcher, path, resolves: exists(path), absolute: path.startsWith('/') });
+      const path = guardHookPath(h.command, home);
+      const origin = parsedOrigin(h.command);
+      found.push({ matcher: block.matcher, path, resolves: exists(path), absolute: isAbsolute(path),
+        pinned: isPinned(h.command), originPinned: origin !== null, origin });
     }
   }
   return found;
 }
 
-const readSettings = () => (existsSync(SETTINGS_PATH) ? JSON.parse(readFileSync(SETTINGS_PATH, 'utf8')) : {});
-
-function main(argv) {
+/** Injectable process boundary: tests never consult user settings or a live clone. */
+export function main(argv, {
+  home = homedir(), settingsPath = join(home, '.claude/settings.json'), run = spawnSync,
+  cwd = process.cwd(), tmpRoot = tmpdir(), env = process.env,
+  stdout = line => writeLineSync(1, line), stderr = line => writeLineSync(2, line),
+} = {}) {
   const cmd = argv[0] || 'status';
-  if (cmd === 'print') { writeLineSync(1, JSON.stringify(hookEntry(), null, 2)); return 0; }
-  if (cmd === 'status') {
-    const found = guardStatus(readSettings());
-    if (!found.length) { writeLineSync(1, `guard-lane: NOT registered in ${SETTINGS_PATH} — run \`install\``); return 1; }
-    for (const f of found) {
-      writeLineSync(1, `guard-lane: ${f.matcher} → ${f.path} ${f.resolves ? '(resolves)' : '(MISSING — the guard fails open, so this means NO guard)'}${f.absolute ? '' : ' (RELATIVE — only guards the directory it is run from)'}`);
+  const readSettings = () => existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
+  try {
+    let entry;
+    if (cmd === 'print' || cmd === 'install') entry = hookEntry(argv.find(a => a.startsWith('--origin='))?.slice(9));
+    if (cmd === 'print') { stdout(JSON.stringify(entry, null, 2)); return 0; }
+    if (cmd === 'status') {
+      const settings = readSettings();
+      const found = guardStatus(settings, existsSync, home);
+      for (const f of found) stdout(`guard-lane: ${f.matcher} → ${f.path} ${f.pinned ? 'pinned' : 'UNPINNED — runs from a working checkout'} (${f.resolves ? 'resolves' : 'MISSING launcher'})`);
+      const entries = (settings.hooks?.PreToolUse ?? []).flatMap(b => b.hooks ?? []).filter(isGuardHook);
+      const f = found[0];
+      if (found.length === 1 && f.matcher === MATCHER && f.pinned && f.originPinned && f.resolves
+          && entries[0].type === 'command' && entries[0].command === hookEntry(f.origin).command) return 0;
+      stdout('guard-lane: unhealthy registration — requires exactly one resolving, origin-pinned command under Edit|Write; run install --origin=<url>');
+      return 1;
     }
-    return found.every((f) => f.resolves && f.absolute) ? 0 : 1;
+    if (cmd === 'install' || cmd === 'uninstall') {
+      const before = readSettings();
+      if (cmd === 'install') {
+        const options = { cwd, env: { ...env, HOME: home }, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 };
+        const origin = parsedOrigin(entry.command);
+        const remote = run('git', ['-C', join(home, 'workspace/.guard-main'), 'config', '--get-all', 'remote.origin.url'], {
+          cwd: options.cwd, env: options.env, encoding: options.encoding,
+          timeout: options.timeout, maxBuffer: options.maxBuffer,
+        });
+        if (remote.error || remote.status !== 0 || remote.stdout?.trim() !== origin) throw new Error('guard clone origin differs or is unreadable; repair the synced clone before installing');
+        const probe = run('sh', ['-c', entry.command], { ...options, input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(tmpRoot, 'guard-lane-preflight-probe') } }) });
+        if (probe.error || probe.status !== 0) throw new Error('pinned guard preflight failed; repair the synced clone before installing');
+      }
+      const after = cmd === 'install' ? withGuardHook(before, entry) : withoutGuardHook(before);
+      if (existsSync(settingsPath)) copyFileSync(settingsPath, `${settingsPath}.bak`);
+      writeFileSync(settingsPath, `${JSON.stringify(after, null, 2)}\n`, 'utf8');
+      stdout(`guard-lane: ${cmd}ed in ${settingsPath} (previous saved to ${settingsPath}.bak)`);
+      return 0;
+    }
+    stderr('usage: guard-lane-install.mjs print|status|install|uninstall [--origin=<url>]');
+    return 2;
+  } catch (error) {
+    stderr(`guard-lane: ${error.message}`);
+    return cmd === 'status' ? 1 : 2;
   }
-  if (cmd === 'install' || cmd === 'uninstall') {
-    const before = readSettings();
-    if (existsSync(SETTINGS_PATH)) copyFileSync(SETTINGS_PATH, `${SETTINGS_PATH}.bak`);
-    const after = cmd === 'install' ? withGuardHook(before) : withoutGuardHook(before);
-    writeFileSync(SETTINGS_PATH, `${JSON.stringify(after, null, 2)}\n`, 'utf8');
-    writeLineSync(1, `guard-lane: ${cmd}ed in ${SETTINGS_PATH} (previous saved to ${SETTINGS_PATH}.bak)`);
-    return 0;
-  }
-  writeLineSync(2, 'usage: guard-lane-install.mjs print|status|install|uninstall');
-  return 2;
 }
 
 // `process.exitCode =`, not `process.exit()` — #3061's exit-wraps-call shape discards the callee's flush.

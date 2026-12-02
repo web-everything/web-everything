@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-/** Explicit operator ceremony only. Contract: we:scripts/conveyor/stand-down-answer.md. */
+/** Explicit operator ceremony only. Contract: we:scripts/conveyor/stand-down-answer.md#head-commit-evidence. */
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { rearmWindow } from './rearm-review.mjs';
+import { readHeadCommitDate } from './head-commit-date.mjs';
 import { standDownHead } from './stand-down.mjs';
-import { buildOperatorAnswer, latestUnresolvedStandDown, parseOperatorAnswer, isTerminalStandDown, noCodeRearmPlan, noCodeRearmWindowHonours } from './stand-down-answer-core.mjs';
+import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+import { LIST_COMMENTS_PAGE_SIZE, readCompletePrComments } from './pr-comments-complete.mjs';
+import { unresolvedStandDownIndices } from './reconcile-core.mjs';
+import { buildOperatorAnswer, latestUnresolvedStandDown, parseOperatorAnswer, isTerminalStandDown, noCodeRearmPlan, noCodeRearmWindowHonours, isNoCodeRearmAnswer, legacyReleaseCandidates } from './stand-down-answer-core.mjs';
 
 const namedStandDownHead = c => standDownHead(c.body)?.toLowerCase();
 function requireNoCodeHead(snapshot, target) {
@@ -34,8 +38,8 @@ function failedNoCodeStandDownToRearm(snapshot, noCodeOwed) {
  * deadlocked the PR). Requires `status:answered-waiting-fixer` AND an unchanged head (no commit newer than the
  * stand-down). Fails closed on a missing label, id, or unreadable date. Returns {target, supersedes} or null.
  */
-function answeredStandDownToRearm(snapshot, noCodeOwed) {
-  const { comments, labels, commits } = snapshot;
+function answeredStandDownToRearm(snapshot, noCodeOwed, { readDate }) {
+  const { comments, labels } = snapshot;
   if (!Array.isArray(labels) || !labels.some((l) => l?.name === 'status:answered-waiting-fixer')) return null;
   for (let i = comments.length - 1; i >= 0; i -= 1) {
     const c = comments[i];
@@ -51,23 +55,23 @@ function answeredStandDownToRearm(snapshot, noCodeOwed) {
     // Replay guard: only a cap-ignored answer may be replaced by an explicit no-code ruling.
     if (parseOperatorAnswer(prior).disposition === 'rearm-review' && !(noCodeOwed && win.capBlocked)) return null;
     // Same head: SHA identity when the stand-down names its head; else the head's commit must not post-date it
-    // (and the last listed commit must be the live head).
+    // using exact commit evidence followed by a live-head re-read.
     if (noCodeOwed) requireNoCodeHead(snapshot, c);
     const named = namedStandDownHead(c); // shared machine-trailer / legacy-head reader
     const live = String(snapshot.headRefOid ?? '').toLowerCase();
     if (!/^[0-9a-f]{40}$/.test(live)) return null;
     if (named) return live.startsWith(named) ? { target: c, supersedes: String(prior.id) } : null;
-    if (String(commits?.at(-1)?.oid ?? '').toLowerCase() !== live) return null;
     const standAt = Date.parse(c.createdAt);
-    const headAt = Date.parse(Array.isArray(commits) ? commits.at(-1)?.committedDate : undefined);
+    const date = readDate();
+    const headAt = date?.ok ? Date.parse(date.value) : NaN;
     if (!Number.isFinite(standAt) || !Number.isFinite(headAt) || headAt > standAt) return null;
-    return prior.id ? { target: c, supersedes: String(prior.id) } : null;
+    return prior.id ? { target: c, supersedes: String(prior.id), legacyHead: live } : null;
   }
   return null;
 }
 
-export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', args, {
-  encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+export function runStandDownAnswer(argv, { now = Date.now, gh = (args, opts = {}) => execFileSync('gh', args, {
+  encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], ...opts,
 }) } = {}) {
   const [pr, ...args] = argv;
   if (!/^[1-9]\d*$/.test(pr ?? '')) throw new Error('PR must be a positive integer');
@@ -78,7 +82,7 @@ export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', arg
       flags[booleanFlag] = true;
       continue;
     }
-    const m = arg.match(/^--(repo|reason|actor|channel|disposition)=([\s\S]*)$/);
+    const m = arg.match(/^--(repo|reason|actor|channel|disposition|release-for|releases)=([\s\S]*)$/);
     if (!m || Object.hasOwn(flags, m[1])) throw new Error(`unknown or duplicate argument: ${arg}`);
     flags[m[1]] = m[2];
   }
@@ -86,15 +90,41 @@ export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', arg
     if (!flags[key]?.trim()) throw new Error(`--${key} is required and must be non-empty`);
   }
   if (!/^[\w.-]+\/[\w.-]+$/.test(flags.repo)) throw new Error('--repo must be owner/name');
+  const releaseMode = Object.hasOwn(flags, 'release-for') || Object.hasOwn(flags, 'releases');
+  if (Object.hasOwn(flags, 'release-for') && (!/^[\w=-]+$/.test(flags['release-for']) || /[\r\n]/.test(flags['release-for']))) {
+    throw new Error('release refused: --release-for must be a comment id');
+  }
+  let releases;
+  if (Object.hasOwn(flags, 'releases')) {
+    releases = flags.releases.split(',');
+    if (releases.length < 1 || releases.length > 20 || releases.some(r => !/^([\w=-]+)@([0-9a-f]{64})$/.test(r) || /[\r\n]/.test(r))
+      || new Set(releases.map(r => r.split('@')[0])).size !== releases.length) {
+      throw new Error('release refused: --releases must list 1-20 unique <id>@<sha256> entries');
+    }
+  }
   // Validate the ceremony before any IO. --reason is deliberately never trimmed or paraphrased.
-  buildOperatorAnswer({ standDownId: 'validation', ...flags });
+  buildOperatorAnswer({ standDownId: 'validation', ...flags, ...(releaseMode ? { noCodeOwed: undefined } : {}) });
+  if (releaseMode && !flags.preview) throw new Error('release refused: release writes are not enabled in this build (STANDDOWN-RERECORD-RELEASE.S2)');
+  if (flags['release-for'] && (Object.hasOwn(flags, 'disposition') || flags.noCodeOwed)) {
+    throw new Error('release refused: --release-for forbids --disposition and --no-code-owed');
+  }
+  if (releases && !flags['release-for'] && (flags.disposition !== 'rearm-review' || !flags.noCodeOwed)) {
+    throw new Error('release refused: --releases requires --disposition=rearm-review --no-code-owed');
+  }
   let snapshot;
   try {
-    snapshot = JSON.parse(gh(['pr', 'view', pr, `--repo=${flags.repo}`, '--json', 'comments,labels,commits,headRefOid']));
+    snapshot = JSON.parse(gh(['pr', 'view', pr, `--repo=${flags.repo}`, '--json', 'comments,labels,headRefOid']));
   } catch (error) {
     throw new Error(`Could not read comments for ${flags.repo} PR #${pr}: ${String(error.message || error).split(/[\r\n]/)[0]}`);
   }
-  if (flags.noCodeOwed) {
+  if (releaseMode || (Array.isArray(snapshot?.comments) && snapshot.comments.length >= LIST_COMMENTS_PAGE_SIZE)) {
+    try {
+      snapshot.comments = readCompletePrComments(pr, { repo: flags.repo, gh: args => JSON.parse(gh(args)), maxPages: 10 });
+    } catch (error) {
+      throw new Error(`${releaseMode ? 'release' : 'answer'} refused: the complete comment thread could not be read (${String(error.message || error).split(/[\r\n]/)[0]})`);
+    }
+  }
+  if (flags.noCodeOwed || releaseMode) {
     if (!Array.isArray(snapshot.labels) || snapshot.labels.some(l => typeof l?.name !== 'string')) {
       throw new Error('rearm-review --no-code-owed refused: PR labels were not returned completely');
     }
@@ -105,10 +135,62 @@ export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', arg
       throw new Error('rearm-review --no-code-owed refused: red-team:pending, a security verdict is not final');
     }
   }
+  let dateRead = false, dateEvidence;
+  const readDate = () => {
+    if (!dateRead) {
+      dateRead = true;
+      dateEvidence = readHeadCommitDate({ repo: flags.repo, number: Number(pr), headRefOid: snapshot.headRefOid,
+        exec: (_file, args, opts) => gh(args, opts), now });
+    }
+    return dateEvidence;
+  };
+  const headDate = () => { const date = readDate(); return date?.ok ? date.value : null; };
+  const refuseLeftovers = (comments, headChangedAt, excluded = new Set()) => {
+    const leftover = unresolvedStandDownIndices(comments, { headRefOid: snapshot.headRefOid, headChangedAt })
+      .filter(i => !excluded.has(i));
+    if (leftover.length) throw new Error(`answer refused: it would leave stand-down(s) ${leftover.map(i => String(comments[i].id)).join(', ')} unresolved, so the PR would stay held`);
+  };
+  const releasePreview = (target, answer, pending) => {
+    const headChangedAt = headDate();
+    const rows = legacyReleaseCandidates(snapshot.comments, {
+      candidateIndices: unresolvedStandDownIndices(snapshot.comments), targetIndex: snapshot.comments.indexOf(target),
+      answer, headRefOid: snapshot.headRefOid, headChangedAt,
+    });
+    const eligible = rows.filter(r => r.eligible), exact = eligible.map(r => `${r.id}@${r.digest}`);
+    if (releases && (releases.length !== exact.length || releases.some(r => !exact.includes(r)))) {
+      throw new Error(`release refused: eligible releases are ${exact.join(',') || 'none'}; --releases must equal them`);
+    }
+    if (!exact.length) throw new Error('release refused: no earlier stand-down is eligible for release');
+    refuseLeftovers([...snapshot.comments, ...(pending ? [pending] : [])], headChangedAt, new Set(eligible.map(r => r.index)));
+    return JSON.stringify({ ok: true, preview: true, pr: Number(pr),
+      ...(flags['release-for'] ? { releaseFor: flags['release-for'] } : { target: String(target.id) }),
+      head: snapshot.headRefOid.toLowerCase(), commentsComplete: true,
+      eligibleReleases: rows.map(({ id, eligible, why, digest }) => ({ id, eligible, why, digest })),
+      releasesFlag: `--releases=${exact.join(',')}`, leftover: [] });
+  };
+  if (flags['release-for']) {
+    const at = snapshot.comments.findIndex(c => String(c.id) === flags['release-for']);
+    if (at < 0) throw new Error('release refused: answer was not found');
+    const answer = parseOperatorAnswer(snapshot.comments[at]);
+    if (!isNoCodeRearmAnswer(answer) || typeof answer.head !== 'string' || !/^[a-f0-9]{40}$/i.test(answer.head)) {
+      throw new Error('release refused: --release-for must name a head-bound no-code rearm-review answer');
+    }
+    if (typeof snapshot.headRefOid !== 'string' || answer.head.toLowerCase() !== snapshot.headRefOid.toLowerCase()) {
+      throw new Error('release refused: answer head does not match the live head');
+    }
+    const namesEarlier = (answer, index) => snapshot.comments.slice(0, index)
+      .find(c => String(c.id) === answer.standDownId && isTerminalStandDown(c));
+    if (snapshot.comments.slice(at + 1).some((c, i) => {
+      const later = parseOperatorAnswer(c); return later && namesEarlier(later, at + i + 1);
+    })) throw new Error('release refused: --release-for must name the latest operator answer');
+    const target = namesEarlier(answer, at);
+    if (!target) throw new Error('release refused: answer must name an earlier terminal stand-down');
+    return releasePreview(target, answer);
+  }
   let target = latestUnresolvedStandDown(snapshot.comments);
-  let supersedes;
-  if (!target && flags.disposition === 'rearm-review') ({ target, supersedes } = failedNoCodeStandDownToRearm(snapshot, flags.noCodeOwed)
-    ?? answeredStandDownToRearm(snapshot, flags.noCodeOwed) ?? {});
+  let supersedes, legacyHead;
+  if (!target && flags.disposition === 'rearm-review') ({ target, supersedes, legacyHead } = failedNoCodeStandDownToRearm(snapshot, flags.noCodeOwed)
+    ?? answeredStandDownToRearm(snapshot, flags.noCodeOwed, { readDate }) ?? {});
   if (!target) throw new Error('no unresolved stand-down on this PR');
   if (flags.disposition === 'rearm-review' && !supersedes) {
     // Every rearm-review answer is checked by the guard's own window (rearm-review.mjs#rearmWindow): refuse what it would ignore.
@@ -121,6 +203,23 @@ export function runStandDownAnswer(argv, { gh = (args) => execFileSync('gh', arg
   const head = flags.noCodeOwed ? requireNoCodeHead(snapshot, target) : null;
   const body = buildOperatorAnswer({ standDownId: String(target.id), ...flags, ...(supersedes ? { supersedes } : {}), ...(head ? { head } : {}) });
   if (body.length > 65536) throw new Error('operator answer exceeds GitHub comment limit');
+  const pending = { id: '__pending__', body, author: { login: OPERATOR_LOGINS[0] } };
+  if (releaseMode) return releasePreview(target, parseOperatorAnswer(pending), pending);
+  const withPending = [...snapshot.comments, pending];
+  const needsDate = unresolvedStandDownIndices(withPending, { headRefOid: snapshot.headRefOid })
+    .some(i => !standDownHead(withPending[i].body));
+  refuseLeftovers(withPending, needsDate ? headDate() : dateEvidence?.ok ? dateEvidence.value : null);
+  if (legacyHead) {
+    let live;
+    try {
+      live = JSON.parse(gh(['pr', 'view', pr, '--json', 'headRefOid', '--repo', flags.repo], {
+        encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+      }))?.headRefOid;
+    } catch { throw new Error('legacy rearm-review refused: live head unreadable before post; inspect the PR before retrying'); }
+    if (typeof live !== 'string' || !/^[0-9a-f]{40}$/i.test(live) || live.toLowerCase() !== legacyHead) {
+      throw new Error('legacy rearm-review refused: head changed or unreadable before post; inspect the PR before retrying');
+    }
+  }
   if (flags.preview) return JSON.stringify({ ok: true, preview: true, pr: Number(pr), target: String(target.id), supersedes: supersedes ?? null, head, body });
   // ONE durable write; no label swap, deletion, or automatic retry after an ambiguous write failure.
   return gh(['pr', 'comment', pr, `--repo=${flags.repo}`, '--body', body]);

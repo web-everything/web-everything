@@ -14,6 +14,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // `importOriginal` keeps `requireAllProperties`/`stripNulls` REAL — `resolveJudgeProvider`'s 'codex' branch
 // imports both from this same module (see `cli-adapter.mjs`'s own import comment on why: NOT from
@@ -72,8 +75,39 @@ vi.mock('../../lib/judge-spawn.mjs', async (importOriginal) => {
 });
 
 const { createDefaultJudge, resolveJudgeProvider, JUDGE_PROVIDER_NAMES, unwrapJudgeOutcome } = await import('../cli-adapter.mjs');
-const { judgeSpawn } = await import('../../lib/judge-spawn.mjs');
-const { buildReviewJudgeRequest, buildReviewAdvisoryJudgeRequest, DEFAULT_LENS } = await import('../review-pr.mjs');
+const { judgeSpawn, buildJudgeArgv } = await import('../../lib/judge-spawn.mjs');
+const { buildReviewJudgeRequest, buildReviewAdvisoryJudgeRequest, DEFAULT_LENS, SECURITY_LENS } = await import('../review-pr.mjs');
+
+describe('HELPER-EFFORT-PER-ROUTE — Claude security spawn', () => {
+  let cwd;
+  beforeEach(() => {
+    cwd = mkdtempSync(join(tmpdir(), 'security-model-'));
+    claudeJudgeSpawnCalls.length = 0;
+  });
+  afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+  const request = () => buildReviewJudgeRequest({
+    read: { repo: 'o/r', pr: 1, title: 't', body: '', netChangedFiles: ['a.mjs'], diffText: 'diff' },
+    lens: SECURITY_LENS,
+  });
+
+  it.each([[{}, 'opus'], [{ model: 'opus' }, 'opus'], [{ model: 'sonnet' }, 'sonnet']])(
+    'respects the security literal and explicit operator steer %j', async (options, model) => {
+      const judge = createDefaultJudge(options);
+      await judge(request(), { cwd });
+      expect(claudeJudgeSpawnCalls).toHaveLength(1);
+      const recorded = claudeJudgeSpawnCalls[0];
+      expect(recorded).toMatchObject({ model, effort: 'high', cwd });
+      const argv = buildJudgeArgv({ ...recorded, sessionId: '11111111-1111-4111-8111-111111111111' });
+      expect(argv.slice(argv.indexOf('--model'), argv.indexOf('--model') + 2)).toEqual(['--model', model]);
+      expect(argv.slice(argv.indexOf('--effort'), argv.indexOf('--effort') + 2)).toEqual(['--effort', 'high']);
+    },
+  );
+
+  it('refuses a flag-shaped factory model before any spawn', async () => {
+    await expect(createDefaultJudge({ model: '--bare' })(request(), { cwd })).rejects.toThrow(/model/);
+    expect(claudeJudgeSpawnCalls).toHaveLength(0);
+  });
+});
 
 describe('JUDGE_PROVIDER_NAMES', () => {
   it('is exactly claude, codex, antigravity — additive, claude first/default', () => {
@@ -447,6 +481,25 @@ describe('createDefaultJudge - a codex-routed request never carries the lane cwd
 
 describe('createDefaultJudge - the REAL review-pr requests route correctly through ONE factory (PR #2117 review: dispatch/`--provider=codex` composed path)', () => {
   const read = { repo: 'o/r', pr: 1, title: 't', body: '', netChangedFiles: ['a.mjs'], diffText: 'diff' };
+
+  it('a WE review request reaches the claude provider with probePr and probeRepo', async () => {
+    const calls = [];
+    const judge = createDefaultJudge({ now: () => 1796155200000, provider: async request => { calls.push(request); return { value: {}, costUsd: 0 }; } });
+    const read = { repo: 'web-everything/web-everything', pr: 7702, title: 'fixture', body: '', netChangedFiles: ['fixture.mjs'], diffText: 'fixture diff' };
+    await judge(buildReviewJudgeRequest({ read, lens: DEFAULT_LENS }));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ probePr: 7702, probeRepo: read.repo });
+  });
+
+  it('the codex advisory request carries neither', async () => {
+    codexJudgeSpawnCalls.length = 0;
+    const judge = createDefaultJudge({ checkProviderHold: () => null, now: () => 1796155200000 });
+    const read = { repo: 'web-everything/web-everything', pr: 7702, title: 'fixture', body: '', netChangedFiles: ['fixture.mjs'], diffText: 'fixture diff' };
+    await judge(buildReviewAdvisoryJudgeRequest({ read }));
+    expect(codexJudgeSpawnCalls).toHaveLength(1);
+    expect(codexJudgeSpawnCalls[0]).not.toHaveProperty('probePr');
+    expect(codexJudgeSpawnCalls[0]).not.toHaveProperty('probeRepo');
+  });
 
   it('a mandatory (tool-bearing) seat goes to the claude provider WITH its lane cwd and tools; the advisory seat goes to codex with NO tools, NO cwd, NO Claude model', async () => {
     const claudeCalls = [];

@@ -17,7 +17,7 @@ function replay(pr, { setting, clearance, author = 'chalbert', ...extra } = {}) 
   const repo = 'web-everything/web-everything';
   const [v] = buildDrainVerdicts({ defaultBranchOf: () => 'main', prsByRepo: new Map([[repo, [pr]]]), repos: [repo], readOf: () => ({}) });
   return decideDrainReviewGate({ labels: v.prLabels, escalate: true }, {
-    pr: pr.number, repo, local: true, cwd: '/fixture', defaultBranch: 'trunk', files: v.listedFiles, filesComplete: v.listedFilesComplete,
+    pr: pr.number, repo, readComments: () => comments, local: true, cwd: '/fixture', defaultBranch: 'trunk', files: v.listedFiles, filesComplete: v.listedFilesComplete,
     workflowEditSetting: setting, listedHeadSha: v.listedHeadSha,
     exec: (cmd, args) => cmd === 'gh' ? JSON.stringify({ headRefOid: pr.headRefOid, comments })
       : args[0] === 'diff' ? pr.files.join('\0') + '\0' : '', ...extra,

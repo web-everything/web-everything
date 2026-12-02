@@ -151,7 +151,7 @@ expansion in print execution. These scoping details cite bundled docs and binary
 pin an agent model. The report supplies these locations from session usage, without a fresh
 precedence/discovery audit. [CC] §§1, 3, 4.
 
-**Codex.** `/Users/nicolasgilbert/.codex/config.toml` was found and parsed; `CODEX_HOME` was unset.
+**Codex.** `~/.codex/config.toml` was found and parsed; `CODEX_HOME` was unset.
 Help identifies `~/.codex/config.toml` / `$CODEX_HOME/config.toml`. This version's
 `-p, --profile <CONFIG_PROFILE_V2>` layers `$CODEX_HOME/<name>.config.toml` over that base;
 the example `research.config.toml` was not present. Generated config-layer schema supports `.codex/`

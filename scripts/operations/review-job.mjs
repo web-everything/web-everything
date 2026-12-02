@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { proveCardOnlyHeadMove } from '../lib/card-only-head-move.mjs';
 import { settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished } from '../lib/drain-red-team-evidence.mjs';
+import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
 import { pidNamespace } from '../lib/pid-alive.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
@@ -84,17 +84,19 @@ import { readReviewCiGate, formatReviewCiSkip } from '../lib/review-ci-gate-io.m
  * IMPURE, but every effect goes through an injected `io` so the whole arc is unit-tested with fakes.
  */
 
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { writeEndedJobDiagnosis } from './review-job-end-diagnosis.mjs';
 import { heapCapArgs } from '../lib/node-heap-cap.mjs';
 import { execRead, READ_MAX_BUFFER } from '../lib/proc-read.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { laneGitHardeningEnv, laneHistoryProofEnv, scrubGitRepoEnv, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
-import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase } from '../lib/rebase-verdict-carry.mjs';
+import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck } from '../lib/rebase-verdict-carry.mjs';
+import { laterReviewHold } from '../lib/accept-carry-forward.mjs';
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
+import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
-import { planRedTeamRecovery, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate } from '../lib/review-red-team-on-skip.mjs';
+import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult } from '../lib/red-team-run-result.mjs';
 import { classifyRedTeamSkip, isRealHead, safeErrorText, settleRedTeamSkip } from '../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
@@ -108,9 +110,9 @@ import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { assertNotALaneCheckout, REPO_ROOT, resolveGhShimSettingsEnv } from './dispatch-lane-io.mjs';
+import { assertNotALaneCheckout, defaultListAgents, REPO_ROOT, resolveGhShimSettingsEnv } from './dispatch-lane-io.mjs';
 import {
-  decideJobClaim, diagnosticPath, jobLogPath, pidAlive, readJobRecord, removeJobRecord, reviewJobsDir, writeJobRecord,
+  decideJobClaim, diagnosticPath, jobLogPath, listAgentsWithReviewJobs, pidAlive, readJobRecord, removeJobRecord, reviewJobsDir, writeJobRecord,
 } from './review-job-store.mjs';
 import { assertMainNotStale, dispatchReview, expectedHeadRefusal, isReviewCodePath, planReviewDispatch } from './review-dispatch.mjs';
 import { runReport } from './completion-cli.mjs';
@@ -140,6 +142,7 @@ import { decideStackDispatch, fingerprintOf, mainNetDiffText, readBottomLanded, 
 import { UNATTENDED_REVIEW_ACTOR } from './review-loop-cli.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { isUnderTest } from '../lib/under-test.mjs';
+import { reviewCareFloor } from '../lib/fix-review-floor.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 
@@ -317,6 +320,56 @@ export function execReadRaw(file, args, options = {}) {
   return execFileSyncThrottled(file, args, { ...options, maxBuffer: options.maxBuffer ?? READ_MAX_BUFFER });
 }
 
+/** Ignore one derived label only when this run is its sole current source. Never mutate evidence. */
+export function withoutOwnReviewingLabel(labels, own) {
+  if (own !== true || !Array.isArray(labels)) return labels;
+  const index = labels.findIndex(label => (typeof label === 'string' ? label : label?.name) === 'review-status:reviewing');
+  return index < 0 ? labels : [...labels.slice(0, index), ...labels.slice(index + 1)];
+}
+
+/** The tag pass's merged population, read uncached. Empty stdout is failed evidence, never an empty population. */
+export function createReviewOwnershipReader({ exec = execFileSync, env = process.env, listJobs, listWrapped } = {}) {
+  const nonEmptyExec = (file, args, options) => {
+    const stdout = exec(file, args, options);
+    if (stdout == null || !String(stdout).trim()) throw Error('reviewing-label ownership listing empty; inspect agents before retrying');
+    return stdout;
+  };
+  return () => listAgentsWithReviewJobs({ readOnly: true,
+    listAgents: () => defaultListAgents({ fresh: true, exec: nonEmptyExec, env }),
+    ...(listJobs ? { listJobs } : {}), ...(listWrapped ? { listWrapped } : {}),
+  });
+}
+
+function soleReviewingLabelOwner({ slug, pr, repo }, io) {
+  const refuse = reason => {
+    io.log?.(`reviewing-label ownership refused: ${reason}; keeping hold; inspect live review owners before retrying`);
+    return false;
+  };
+  try {
+    const record = io.readJobRecord(slug);
+    if (record?.slug !== slug || record.pid !== process.pid || Number(record.pr) !== pr || record.repo !== repo)
+      return refuse('record-mismatch');
+    if (io.pidAlive(record.pid) !== true) return refuse('pid-not-live');
+    const rows = io.readOwnershipRows();
+    // Test the marker before any filter/spread can discard its non-enumerable evidence.
+    if (!Array.isArray(rows) || Object.hasOwn(rows, 'incomplete')) return refuse('listing-incomplete');
+    if (rows.some(row => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return true;
+      // Without either identity, a possible label source would silently evade the competitor check.
+      const named = typeof row.name === 'string' && row.name.trim().length > 0;
+      const numbered = (typeof row.pr === 'number' || typeof row.pr === 'string')
+        && Number.isSafeInteger(Number(row.pr)) && Number(row.pr) > 0;
+      return !named && !numbered;
+    })) return refuse('listing-malformed');
+    const own = rows.filter(row => row.kind === 'review-job' && row.name === slug && row.pid === process.pid
+      && Number(row.pr) === pr && row.repo === repo);
+    if (own.length !== 1) return refuse('own-row-not-unique');
+    if (rows.some(row => row !== own[0] && row.state !== 'done' && row.state !== 'stopped'
+      && (row.name === slug || row.pr != null && Number(row.pr) === pr))) return refuse('competing-row');
+    return true;
+  } catch { return refuse('ownership-unreadable'); }
+}
+
 /** An `owner/name` GitHub slug. A `.` or `..` segment is no GitHub name and would walk a `gh api repos/<slug>` path. */
 const isGithubSlug = slug => /^[\w.-]+\/[\w.-]+$/.test(slug ?? '') && !slug.split('/').some(part => /^\.+$/.test(part));
 
@@ -418,15 +471,19 @@ function fetchPinnedPrHead({ lanePath, repo, pr, head, headChangedError, env, ex
 
 /** The real effects, each one command. `root` is the checkout the arc runs from (the daemon's clone). */
 export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = reviewJobsDir(env, root), readFile = readFileSync, exec = execReadRaw, spawnNode = spawnSync, readConfig = spawnSync, spawnPack = spawnSync, readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readEvidence = readDrainRedTeamEvidence,
+  readComments: injectedReadComments, redTeamResultVisible,
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
+  now = Date.now,
+  isAlive = pidAlive, readOwnershipRows = createReviewOwnershipReader({ exec, env }),
   seatAvailable = provider => createRedTeamIo({ root, env }).cliAvailable(provider), spawnSpeculative = spawn,
   log = line => writeLineSync(2, `[${new Date().toISOString()}] ${line}`),
 } = {}) {
   // Keep rollback authority in this process; the runner's admission file is untrusted.
   const recoveryAdmissions = new Map();
   const repoIds = new Map();
+  const ownershipIo = { readJobRecord: slug => readJobRecord(slug, dir), pidAlive: isAlive, readOwnershipRows, log };
   const restoreAdmission = ({ repo, pr, head }) => {
     const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${Number(pr)}-${head}.json`);
     const admission = recoveryAdmissions.get(path);
@@ -439,17 +496,31 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     env: { ...env, ...(actorId ? { [ACTOR_ENV]: actorId } : {}), ...(extraEnv ?? {}) },
     ...(timeoutMs ? { timeout: timeoutMs, killSignal: 'SIGKILL' } : {}),
   });
-  const readComments = ({ repo, pr }) => readCompletePrComments(Number(pr), {
+  const readComments = injectedReadComments ?? (({ repo, pr }) => readCompletePrComments(Number(pr), {
     repo, exec: (file, args, options) => exec(file, args, { ...options, cwd: root, env }),
-  });
+  }));
   const provider = createGhProvider({ exec: (args, options) => exec('gh', args,
     { ...options, cwd: root, env, timeout: 60_000 }) });
   const postComment = ({ repo, pr, body }) => exec('gh', [
     'pr', 'comment', String(pr), `--repo=${repo}`, '--body-file', '-',
   ], { input: body, cwd: root, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
+  const readRedTeamAcceptEvidence = ({ pr, repo }) => {
+    const freshGh = (args, options = {}) => exec('gh', args, { ...options, cwd: root, env,
+      encoding: 'utf8', throttle: { noMemo: true } });
+    const view = JSON.parse(freshGh(['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'],
+      { timeout: 60_000, maxBuffer: 1024 * 1024 }));
+    const comments = readCompletePrComments(pr, { repo, gh: args => JSON.parse(freshGh(args,
+      { timeout: 60_000, maxBuffer: 1024 * 1024 })) });
+    const reviews = readCompletePrReviews({ repo, pr, env, exec: freshGh });
+    return { headSha: view.headRefOid, labels: view.labels, comments, reviews };
+  };
   return {
+    ...ownershipIo,
     restoreRedTeamAdmission: restoreAdmission,
-    redTeamResultVisible: ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head)),
+    redTeamResultVisible: redTeamResultVisible ?? (isUnderTest(env) || isUnderTest(process.env) ? () => false :
+      ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head))),
+    // Factory IO must honor the same hermetic default as dispatchReviewJob, even with env: {}.
+    readPrThread: isUnderTest(env) || isUnderTest() ? () => [] : readComments,
     settleRedTeamSkip: input => settleRedTeamSkip({ ...input, io: {
       env,
       log: line => process.stderr.write(`${line}\n`),
@@ -470,8 +541,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     } }),
     clearRedTeamQueued: restoreAdmission,
     planRedTeamMode: ({ pr, repo, head }) => planRedTeamRecovery(readWitness({ pr, repo, head, env }),
-      { now: Date.now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env }).mode,
-    redTeamStatus: input => {
+      { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env }).mode,
+    redTeamStatus: ({ acceptedAt, ...input }) => {
       const head = input.loopPayload?.findings?.read?.netBasis?.rev;
       const key = { repo: input.repo, pr: input.pr, head, env };
       const path = join(redTeamStatusDir(env), `${encodeURIComponent(input.repo)}-${Number(input.pr)}-${head}.json`);
@@ -482,7 +553,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         if (queued) {
           if (input.redTeamMode) {
             witness = readWitness(key);
-            recovery = planRedTeamRecovery(witness, { now: Date.now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env });
+            if (input.loopPayload?.trustedAcceptHead != null && !redTeamOwedFor(input.loopPayload)) throw Error('newest review does not owe a pass');
+            recovery = planRedTeamRecovery(witness, { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env,
+              trustedAcceptHead: input.loopPayload?.trustedAcceptHead, acceptedAt });
             if (recovery.abandon) log(`red-team run dead (infra): pid=${witness.rawWriter.parsed.pid} head=${head} reason=${recovery.deathReason}; requeued once`);
             if (recovery.mode === 'skip' || recovery.abandon || recovery.mode !== input.redTeamMode
               || JSON.stringify(recovery.payload?.findings?.read) !== JSON.stringify(input.loopPayload?.findings?.read)) throw Error(recovery.why ?? 'recovery evidence changed; retry next tick');
@@ -518,7 +591,20 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
           input = { ...input, result: priorResult, admissionId, ...(retry ? { retryCount: 1 } : {}) };
         }
         attempted = true;
-        writeStatus(input, { env, ...(witness ? { expectedSha256: witness.rawWriter.sha256 } : {}) });
+        writeStatus(input, { env, ...(witness ? { expectedSha256: witness.rawWriter.sha256 } : {}),
+          ...(queued && input.redTeamMode === 'fresh' && isRealHead(input.loopPayload?.trustedAcceptHead)
+            ? { admissionGuard: () => {
+              // Re-prove live acceptance inside the same claim as the stale-writer
+              // CAS. A hold arriving during fetch/admission cannot admit this pass.
+              if (staleNotOwedWitness(witness, { head, acceptedAt, now: now() })) {
+                const live = readRedTeamAcceptEvidence(key);
+                const own = soleReviewingLabelOwner({ slug: planReviewDispatch(key).sessionSlug, pr: key.pr, repo: key.repo }, ownershipIo);
+                const proof = live?.headSha === head && trustedAcceptProof({ ...live, head, loopPayload: witness.newest,
+                  labels: withoutOwnReviewingLabel(live.labels, own) });
+                if (!proof || proof.acceptedAt !== acceptedAt) throw Error('trusted-accept evidence changed; keeping hold');
+              }
+              assertTrustedAcceptAdmission(readWitness(key), witness, { acceptedAt, now: now() });
+            } } : {}) });
         if (queued) {
           stored = witness ? readWitness(key).rawWriter.parsed : readStatus(key);
           if (stored?.status !== 'queued' || stored.pid !== process.pid
@@ -580,6 +666,11 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       : { ok: false }),
     // The carry's own resolver is its only source (logged with that source); no timing setting governs it.
     carryAcrossRebaseSetting: () => resolveCarryAcrossRebase({ env, readFile }),
+    carryAcrossClearedHeadSetting: () => resolveCarryAcrossClearedHead({ env, readFile }),
+    readSourceRedTeamStatus: ({ repo, pr, head }) => readStatus({ repo, pr, head, env }),
+    readSourceRedTeamWitness: ({ repo, pr, head }) => readWitness({ repo, pr, head, env }),
+    readRedTeamAcceptEvidence,
+    readCarryReviews: ({ repo, pr }) => readCompletePrReviews({ repo, pr, env, exec: (args, options) => exec('gh', args, { ...options, cwd: root, env }) }),
     carryHumanClearance: ({ pr, repo }) => {
       const cwd = planReviewDispatch({ pr: 1, repo }).laneRepo;
       // Parse/exec failures propagate to the arc's normal-review fallback.
@@ -606,7 +697,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     markCarriedCheckOwed: ({ pr, repo, headSha }) => markCarriedCheckUnpublished({ repo, pr, head: headSha, env }),
     // The shared writer resolves the App id from the setting and lets the writer env (the WE App) win (#6606).
     publishCarriedCheck: createCarriedCheckPublisher({ env, run: (args, options) => exec('gh', args, { cwd: root, ...options }) }),
-    now: () => Date.now(),
+    now,
     newActorId: () => randomUUID(),
     readPrevCompletion: (slug) => { try { return tryReadCompletion(slug); } catch { return null; } },
     // 117 S3b — the job writes its record as the v2 envelope (launcher `node-job`): its own pid/timeout on `started`,
@@ -642,7 +733,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         'scripts/operations/review-loop-cli.mjs', `--pr=${pr}`, `--repo=${repo}`, `--cwd=${lanePath}`,
         '--provider=claude', '--json',
         ...(reviewModel ? [`--model=${reviewModel}`] : []),
-      ], { actorId, timeoutMs, ...(readSink ? { extraEnv: { [READ_SINK_ENV]: readSink } } : {}) });
+      ], { actorId, timeoutMs, extraEnv: { ...(readSink ? { [READ_SINK_ENV]: readSink } : {}),
+        WE_REVIEW_LOOP_DEADLINE_AT: String(now() + timeoutMs), WE_REVIEW_LOOP_TIMEOUT_MS: String(timeoutMs) } });
       return {
         status: r.status, signal: r.signal ?? null, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''),
         timedOut: r.error?.code === 'ETIMEDOUT' || (r.signal === 'SIGKILL' && r.status === null),
@@ -916,7 +1008,8 @@ export function settleSpeculativeRedTeam({ spec, accepted, out, input }, io) {
       const reason = `review ${out.outcome} with verdict ${out.verdict ?? 'none'} — not accept`;
       const spend = io.recordDiscardedRedTeam({ pr: out.pr, repo: out.repo, pass, reserved, reason });
       log(`discarded (${reason}); pass ${pass?.status ?? (reserved ? 'in flight, killed' : 'not started')}; spend ${spend?.status ?? '-'}`);
-      return { decision: 'discard', passStatus: pass?.status ?? (reserved ? 'killed-in-flight' : 'not-started'), spend, timings: timings(pass), seatTimings: speculativeSeatTimings(pass, reserved), result: null };
+      const head = isRealHead(pass?.rev) ? pass.rev : isRealHead(reserved?.rev) ? reserved.rev : null;
+      return { decision: 'discard', head, passStatus: pass?.status ?? (reserved ? 'killed-in-flight' : 'not-started'), spend, timings: timings(pass), seatTimings: speculativeSeatTimings(pass, reserved), result: null };
     }
     // The loop is over: if it never wrote the read sink (a failed sink write, a loop that stopped before its read
     // step), the speculative pass can never get a read. Call it off now and run the sequential pass, rather than
@@ -1252,7 +1345,15 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
         ...(refundRetry ? { refundRetry: true } : {}) });
     }
   }
-  else if (spec && seatsBox.input && !seatsBox.admissionFailed) io.redTeamStatus?.({ ...seatsBox.input, status: 'finished', result: 'not-owed' });
+  else if (spec && seatsBox.input && !seatsBox.admissionFailed) {
+    const loopPayload = seatsBox.input.loopPayload;
+    if (isRealHead(loopPayload?.findings?.read?.netBasis?.rev)) io.redTeamStatus?.({ ...seatsBox.input, status: 'finished', result: 'not-owed' });
+    else if (isRealHead(out.redTeamSpeculative?.head)) {
+      const pinned = { ...loopPayload, findings: { ...loopPayload?.findings, read: { ...loopPayload?.findings?.read,
+        netBasis: { ...loopPayload?.findings?.read?.netBasis, rev: out.redTeamSpeculative.head } } } };
+      io.redTeamStatus?.({ ...seatsBox.input, loopPayload: pinned, status: 'finished', result: 'not-owed' });
+    } else io.log('red-team (speculative) discard status not written: no real head; the stall sweep settles it');
+  }
   // x1b8hlo — THE RED-TEAM GATE: a confirmed `broken` break on the live head goes back to the fixer (review:changes
   // through review-set-label, bounded by the round cap); a confirmed `degraded` one becomes a follow-up card. Same
   // containment as above: a crash is a status in `redTeamGate`, and it never accepts or clears anything.
@@ -1306,6 +1407,63 @@ function finalHeadSeatsGate(input, io) {
 
 /** An operator-pinned dispatch must refuse unknown or superseded live evidence. */
 export const NO_EXPECTED_HEAD_OUTCOME = 'refused-no-expected-head';
+
+/** Called under the job's PR claim, before any lane or model. A refused proof resumes today's review. */
+function carryClearedHead({ evidence, expectedHead, pr, repo }, io) {
+  try {
+    const setting = io.carryAcrossClearedHeadSetting?.() ?? { value: 'off', source: 'default' };
+    io.log(`review-job: carryAcrossClearedHead=${setting.value} (${setting.source})`);
+    if (setting.value !== 'on') throw Error('carryAcrossClearedHead is off');
+    const candidate = findClearedHeadCarriableVerdict({ ...evidence, pr });
+    if (!candidate.carry) throw Error(candidate.reason);
+    const { prior } = candidate, headSha = evidence.headSha, fromSha = prior.sha;
+    if (expectedHead && expectedHead !== headSha) throw Error('expected head differs from live head');
+    const priorPatchId = io.contributionPatchId({ sha: fromSha, repo });
+    const patchId = io.contributionPatchId({ sha: headSha, repo });
+    const decision = decideRebaseVerdictCarry({ setting: 'on', prior, priorPatchId, headPatchId: patchId });
+    if (!decision.carry) throw Error(decision.reason);
+    const allowed = status => status === null || (status?.status === 'finished' && !statusOwesPublication(status));
+    const sourceStatus = io.readSourceRedTeamStatus({ repo, pr, head: fromSha });
+    if (!allowed(sourceStatus)) throw Error('source red-team status unfinished or unpublished');
+    const statusSnapshot = JSON.stringify(sourceStatus);
+    const body = [buildVerdictCarriedMarker({ fromSha, toSha: headSha, patchId }),
+      'Review verdict carried across an identical contribution.',
+      prior.advisoryBody.replace(redTeamMarker(pr, fromSha), redTeamMarker(pr, headSha))].join('\n');
+    if (!clearedHeadCarryPrecheck({ ...evidence, reviews: [], pr, fromSha, body })) throw Error('carry envelope precheck refused');
+    const fresh = io.readCarryEvidence({ pr, repo });
+    const current = findClearedHeadCarriableVerdict({ ...fresh, pr });
+    if (fresh?.headSha !== headSha || !current.carry || current.prior.sha !== fromSha
+      || current.prior.source.comment.id !== prior.source.comment.id || current.prior.source.commentIndex !== prior.source.commentIndex
+      || current.prior.source.comment.body !== prior.source.comment.body) throw Error('carry evidence changed at write boundary');
+    const reviews = io.readCarryReviews({ repo, pr });
+    if (!Array.isArray(reviews) || laterReviewHold(reviews)) throw Error('formal reviews unreadable or holding');
+    const status = io.readSourceRedTeamStatus({ repo, pr, head: fromSha });
+    if (!allowed(status) || JSON.stringify(status) !== statusSnapshot) throw Error('source red-team status changed at write boundary');
+    if (!clearedHeadCarryPrecheck({ ...fresh, reviews, pr, fromSha, body })) throw Error('boundary carry envelope precheck refused');
+    io.markCarriedCheckOwed({ pr, repo, headSha });
+    let confirmedPost = true;
+    try { io.postCarryComment({ pr, repo, body }); }
+    catch (error) {
+      const posted = io.readCarryEvidence({ pr, repo });
+      if (!Array.isArray(posted?.comments) || !posted.comments.some(c => c?.body === body && isTrustedMarkerAuthor(c))) throw error;
+      confirmedPost = false;
+      io.log('review-job: carry post outcome uncertain; exact body found, carried check remains owed');
+    }
+    let checkPublished = false;
+    if (confirmedPost) {
+      try {
+        const published = io.publishCarriedCheck({ pr, repo, headSha });
+        checkPublished = published?.ok === true;
+        if (!checkPublished) throw Error(published?.reason ?? 'unknown publication outcome');
+      } catch (error) { io.log(`review-job: carried check not published (${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)})`); }
+    }
+    io.log(`review-job: red-team result carried ${fromSha.slice(0, 12)}->${headSha.slice(0, 12)} under the live head's human clearance (patch-id ${patchId.slice(0, 12)}); no restamp, no review`);
+    return { outcome: 'carried', fromSha, headSha, patchId, checkPublished, via: 'cleared-head' };
+  } catch (error) {
+    io.log(`review-job: cleared-head carry not applied (${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)}) — normal review`);
+    return null;
+  }
+}
 
 function runReviewArc({
   pr, repo, expectedHead, reviewModel = null, redTeamOnly = false, redTeamMode = 'fresh', preferLane = null, laneWaitMs = REVIEW_JOB_LANE_WAIT_MS, loopTimeoutMs = resolveLoopTimeoutMs(), pid = process.pid, onSessionSlug,
@@ -1406,6 +1564,9 @@ function runReviewArc({
               classified = { outcome: 'carried', fromSha: prior.sha, headSha: evidence.headSha, patchId: headPatchId, checkPublished };
               return result(classified);
             }
+          } else {
+            classified = carryClearedHead({ evidence, expectedHead, pr: planned.pr, repo: planned.repo }, io);
+            if (classified) return result(classified);
           }
         }
       } catch (e) { io.log(`review-job ${slug}: verdict carry unavailable (${tail(e?.message ?? e, 300)}) — normal review`); }
@@ -1447,6 +1608,7 @@ function runReviewArc({
       if (input && redTeamOwedFor(input.loopPayload) && (seatsBox.speculative || typeof io.runRedTeam === 'function')) {
         try {
           const queued = io.redTeamStatus({ ...input, status: 'queued',
+            ...(seatsBox.acceptedAt !== undefined ? { acceptedAt: seatsBox.acceptedAt } : {}),
             ...(seatsBox.speculative ? { speculativePid: seatsBox.speculative.pid } : {}) });
           seatsBox.priorRedTeamResult = queued?.priorResult;
           if (input.redTeamMode && queued?.redTeamAdmission) input = { ...input, redTeamAdmission: queued.redTeamAdmission };
@@ -1494,6 +1656,35 @@ function runReviewArc({
         loopPayload = { ...loopPayload, carriedFrom: loopPayload.carriedFrom ?? head, verdict: null };
       }
       const pinned = stored?.head === head && loopPayload?.findings?.read?.netBasis?.rev === head;
+      if (pinned && !cardOnlyRecovery && loopPayload.carriedFrom == null && !redTeamOwedFor(loopPayload)) {
+        try {
+          if (typeof io.readSourceRedTeamStatus === 'function' && typeof io.readRedTeamAcceptEvidence === 'function') {
+            const fresh = io.readRedTeamAcceptEvidence({ repo: planned.repo, pr: planned.pr });
+            let proof = fresh?.headSha === head && trustedAcceptProof({ loopPayload, head,
+              comments: fresh.comments, reviews: fresh.reviews, labels: fresh.labels });
+            const key = { repo: planned.repo, pr: planned.pr, head };
+            const prior = io.readSourceRedTeamStatus(key);
+            let ownStaleProof = false;
+            if (!proof && prior != null && fresh?.headSha === head && soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io)) {
+              const candidate = trustedAcceptProof({ loopPayload, head, comments: fresh.comments, reviews: fresh.reviews,
+                labels: withoutOwnReviewingLabel(fresh.labels, true) });
+              if (candidate && staleNotOwedWitness(io.readSourceRedTeamWitness?.(key), { head, acceptedAt: candidate.acceptedAt, now: io.now() })) {
+                proof = candidate;
+                ownStaleProof = true;
+              }
+            }
+            if (proof) {
+              if (ownStaleProof || prior == null || staleNotOwedWitness(io.readSourceRedTeamWitness?.(key), { head, acceptedAt: proof.acceptedAt, now: io.now() })
+                || trustedAcceptFailedSource(loopPayload, prior, head)) {
+                loopPayload = { ...loopPayload, trustedAcceptHead: head };
+                seatsBox.acceptedAt = proof.acceptedAt;
+              }
+            }
+          }
+        } catch (error) {
+          io.log(`review-job ${slug}: trusted-accept evidence unreadable; keeping hold (${safeErrorText(error)})`);
+        }
+      }
       if (!pinned || (!cardOnlyRecovery && (loopPayload?.carriedFrom != null || !redTeamOwedFor(loopPayload)))) {
         classified = { outcome: 'red-team-not-owed', reason: pinned ? 'stored review does not owe a red team' : 'stored review does not match live head' };
         return result({ ...classified, lanePath });
@@ -1646,11 +1837,12 @@ export function dispatchReviewJob({
   ...unsupported
 } = {}) {
   if (Object.keys(unsupported).length) throw Error(`unsupported review job option: ${Object.keys(unsupported).join(', ')}`);
-  const tier = workerTierFor({ kind: 'review', scopePaths,
-    risk: careLevel === 'high' || careLevelFromReasons(escalationReason) === 'high' ? 'high' : undefined }).tier;
   const refusal = expectedHeadRefusal(expectedHead, { pr, repo }, io, { required: true });
   if (refusal) return { pr, repo, ...refusal };
   const planned = planReviewDispatch({ pr, repo, checkoutExists, home });
+  const floored = reviewCareFloor(io.readPrThread ?? (isUnderTest() ? () => [] : null), { repo: planned.repo, pr: planned.pr });
+  const tier = workerTierFor({ kind: 'review', scopePaths,
+    risk: floored || careLevel === 'high' || careLevelFromReasons(escalationReason) === 'high' ? 'high' : undefined }).tier;
   assertNotALaneCheckout(root);
   // The job path is the DEFAULT review dispatch (the daemon calls it), so it must narrow a managed clone's
   // refusal to the review code path exactly like `dispatchReview` does (#4387). Without this the narrowing
@@ -1695,6 +1887,7 @@ export function dispatchReviewJob({
   if (Number.isInteger(jobPid)) {
     writeJobRecord({ slug, pr: planned.pr, repo: planned.repo, pid: jobPid, startedAt: new Date(now).toISOString(), cwd: root }, dir);
   }
+  if (floored && Number.isInteger(jobPid)) writeLineSync(2, `review-floor: ${planned.repo}#${planned.pr} requires-review → tier ${tier} (job pid ${jobPid})`);
   return { ...base, jobPid: Number.isInteger(jobPid) ? jobPid : null };
 }
 

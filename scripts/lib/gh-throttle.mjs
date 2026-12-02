@@ -1626,8 +1626,8 @@ function writeGhWriteBudgetState(lockRoot, state) {
  * decision is a spend decision regardless of which ledger it is checked against), over its OWN state file and
  * lock key so exhausting the write budget never blocks a read and vice versa. A caller QUEUES here (spins,
  * bounded, injectable `sleep`/`now` for tests) rather than firing — the #gh-write-burst fix's whole point:
- * a write past budget waits for the window instead of hammering GitHub. FAILS OPEN on timeout, identically to
- * the points-budget gate. Cost is always 1 per call (write calls are not weighted by REST points —
+ * a write past budget waits for the window instead of hammering GitHub. A timed-out write is throttled
+ * by default (card 308), unless the caller explicitly opts into ungated execution. Cost is always 1 per call (write calls are not weighted by REST points —
  * unlike the points budget, this ledger counts MUTATIONS, not spend).
  */
 export function acquireGhWriteBudgetSync({
@@ -2160,7 +2160,28 @@ function logFinishedCiHit(args, cls, throttle, env) {
  * @returns {Buffer|string} whatever the underlying `exec`/`execFileSync` call returns on success
  * card 300 (live 2026-10-14: dispatch-dry-run 676s, reconcile-dry-run 215s on wev-health-watch).
  */
+// Optional hooks, with no new dependency in this module's fixture-pinned import graph.
+const ghObservation = new AsyncLocalStorage();
+export function withGhObservation(observer, fn) { return observer ? ghObservation.run(observer, fn) : fn(); }
+function observeGh(method, values, fn = () => {}) {
+  const observer = ghObservation.getStore();
+  if (!observer?.[method]) return fn();
+  // The hook must never replace a command result/error, even if it throws before/after invoking it.
+  let called = false, failed = false, value, failure;
+  const run = () => {
+    if (called) { if (failed) throw failure; return value; }
+    called = true;
+    try { value = fn(); return value; } catch (e) { failed = true; failure = e; throw e; }
+  };
+  try { observer[method](...values, run); } catch { /* Observation is never an IO failure. */ }
+  if (!called) run();
+  if (failed) throw failure;
+  return value;
+}
 export function runGhSync(args, opts = {}) {
+  return observeGh('invoke', [args, 'requested'], () => runGhSyncObserved(args, opts));
+}
+function runGhSyncObserved(args, opts = {}) {
   const { throttle = {}, ...execOpts } = opts;
   if (isGhLocalOnly(args)) return runGhSyncUnmemoized(args, opts);
   const childEnv = execOpts.env || process.env;
@@ -2171,6 +2192,7 @@ export function runGhSync(args, opts = {}) {
   if (cls) {
     const hit = lookupFinishedCi(cls, cache);
     if (hit !== null) {
+      observeGh('cache', ['finished-ci']);
       logFinishedCiHit(args, cls, throttle, cache.env);
       return execOpts.encoding && execOpts.encoding !== 'buffer' ? hit.toString(execOpts.encoding) : hit;
     }
@@ -2179,7 +2201,7 @@ export function runGhSync(args, opts = {}) {
   const proofArgs = finishedCiProofArgs(cls, cache);
   if (proofArgs) {
     try {
-      const proof = runGhSyncUnmemoized(proofArgs, { ...opts, encoding: 'utf8' });
+      const proof = observeGh('invoke', [proofArgs, 'proof'], () => runGhSyncUnmemoized(proofArgs, { ...opts, encoding: 'utf8' }));
       completedBeforeRead = !isGhDeferred(proof) && JSON.parse(String(proof))?.status === 'completed';
     } catch { /* Failed proof never fails the requested read. */ }
     recordFinishedCiProof(cls, completedBeforeRead, { ...cache, nowMs: (throttle.now || Date.now)() });
@@ -2220,6 +2242,7 @@ function runGhSyncReadMemo(args, opts = {}) {
         && (entry.encoding !== 'base64' || Buffer.from(entry.stdout, 'base64').toString('base64') === entry.stdout)) {
       const bytes = Buffer.from(entry.stdout, entry.encoding);
       const result = encoding ? bytes.toString(encoding) : bytes;
+      observeGh('cache', ['memo']);
       const lockRoot = throttle.lockRoot || ghThrottleLockRoot(throttle.repo || process.cwd(), env);
       recordGhCallLogEntry(throttle.logPath || ghThrottleLogPath(lockRoot), {
         outcome: 'memo_hit', op: throttle.op || ghOpLabel(args), caller: deriveGhCaller(throttle, env), points: 0,
@@ -2246,7 +2269,7 @@ function runGhSyncReadMemo(args, opts = {}) {
 function runGhSyncUnmemoized(args, opts = {}) {
   const { throttle = {}, ...execOpts } = opts;
   // Local-only calls (see isGhLocalOnly) bypass every gate: no GitHub budget, slot or block applies to them.
-  if (isGhLocalOnly(args)) return throttle.exec ? throttle.exec(args, execOpts) : execFileSync(throttle.bin || 'gh', args, execOpts);
+  if (isGhLocalOnly(args)) return observeGh('attempt', [], () => throttle.exec ? throttle.exec(args, execOpts) : execFileSync(throttle.bin || 'gh', args, execOpts));
   const env = throttle.env || process.env;
   const repo = throttle.repo || process.cwd();
   const lockRoot = throttle.lockRoot || ghThrottleLockRoot(repo, env);
@@ -2362,13 +2385,17 @@ function runGhSyncUnmemoized(args, opts = {}) {
     // call waiting out either budget must not hold a scarce concurrency slot idle while it waits (same
     // reasoning as releasing the slot before a backoff sleep, below).
     const waitStartedMs = Date.now();
-    const acq = gated ? failOpenGate('acquire', () => {
-      if (isWrite) acquireGhWriteBudgetSync({ lockRoot, budgetPerMin: writeBudgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: acquireTimeoutMs, windowMs: pointsWindowMs });
+    const acq = observeGh('waitFor', ['queue'], () => gated ? failOpenGate('acquire', () => {
+      const writeGate = isWrite && acquireGhWriteBudgetSync({ lockRoot, budgetPerMin: writeBudgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: acquireTimeoutMs, windowMs: pointsWindowMs });
+      if (writeGate?.timedOut) {
+        if (slotWait.onSlotTimeout !== 'ungated') return { ok: false, timedOut: true, waitedMs: writeGate.waitedMs };
+        noteSlotTimeout(logPath, writeGate, { op: opLabel, attempt, caller, w: isWrite, resource, id: identity, inv }, throttle.warn);
+      }
       const pointsGate = acquireGhPointsSync({ lockRoot, points, budgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: reserved ? Math.min(acquireTimeoutMs, reservedCapMs) : acquireTimeoutMs, windowMs: pointsWindowMs, pointClass: pointsClass, reserved, env, pointsAlgorithm: throttle.pointsAlgorithm, toolFile: throttle.pointsToolFile, jitter: throttle.jitter });
       // A reserved read FAILS CLOSED if the points budget did not clear inside its own call bound (the freeze then holds).
       if (pointsGate?.closed || (pointsClosed && pointsGate?.ok === false)) return { ok: false, timedOut: true, waitedMs: pointsGate.waitedMs };
       return isGhWatch(args) ? { ok: false } : acquireGhSlotSync({ lockRoot, cap: slotCap, owner, pid, pollMs, timeoutMs: reserved ? Math.max(0, Math.min(slotTimeoutMs, reservedCapMs - (now() - reservedStartMs))) : slotTimeoutMs, now, sleep, meta: ghHolderMeta({ caller, args, pid, nowMs: now(), timeoutMs: ghExecOptions(execOpts, args, ghHolderPolicy(env)).timeout ?? 0 }), policy: ghHolderPolicy(env), logPath, warn: throttle.warn });
-    }, { ...gateOpts, fallback: pointsClosed ? RESERVED_CLOSED : { ok: false } }) : (pointsClosed ? RESERVED_CLOSED : { ok: false });
+    }, { ...gateOpts, fallback: pointsClosed ? RESERVED_CLOSED : { ok: false } }) : (pointsClosed ? RESERVED_CLOSED : { ok: false }));
     const throttledMessage = slotTimeoutMessage(logPath, acq, { op: opLabel, attempt, caller, w: isWrite, resource, id: identity, inv }, pointsClosed ? { ...slotWait, onSlotTimeout: 'throttled' } : slotWait, waitClass, throttle.warn, slotWaitPick);
     if (throttledMessage) {
       recordGhWaitLogEntry(throttle.waitLogPath || join(lockRoot, GH_WAITLOG_FILENAME), { at: new Date(waitStartedMs).toISOString(), caller: ghWaitLogCaller(caller), op: ghOpLabel(args), waitMs: Date.now() - waitStartedMs, durMs: 0, ok: false });
@@ -2392,7 +2419,7 @@ function runGhSyncUnmemoized(args, opts = {}) {
       const boundedOpts = reserved ? { ...routedOpts, timeout: reservedLeftMs() } : routedOpts;
       const callExecOpts = calibrateHeaders ? withDebugEnv(boundedOpts) : boundedOpts;
       lastCapture = null;
-      result = exec(args, callExecOpts);
+      result = observeGh(shimRouted ? 'wrapper' : 'attempt', [], () => exec(args, callExecOpts));
     } catch (e) {
       failure = e;
     } finally {
@@ -2423,7 +2450,7 @@ function runGhSyncUnmemoized(args, opts = {}) {
     if (transient) {
       jsonRetry.used += 1;
       recordGhCallLogEntry(logPath, { op: opLabel, attempt, points: 0, outcome: 'retry', reason: transient, caller, w: isWrite, resource, id: identity, inv });
-      sleep(jsonRetry.backoffMs);
+      observeGh('waitFor', ['backoff'], () => sleep(jsonRetry.backoffMs));
       continue;
     }
     if (!isRateLimitShaped(text)) throw failure;
@@ -2443,7 +2470,8 @@ function runGhSyncUnmemoized(args, opts = {}) {
     // would only re-ask a bucket GitHub (or that block) refuses until its reset.
     if (exhausted && shimRouted) throw failure;
     if (exhausted) {
-      const probe = throttle.probeBudget || ((probeArgs) => exec(probeArgs, { ...effectiveExecOpts(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+      const probe = probeArgs => observeGh('invoke', [probeArgs, 'proof'], () => observeGh('attempt', [], () =>
+        throttle.probeBudget ? throttle.probeBudget(probeArgs) : exec(probeArgs, { ...effectiveExecOpts(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })));
       // Strict-budget background readers cannot spend an extra diagnostic request; use headers/fallback.
       // A reserved read never spends the extra diagnostic request: it would run past the read's own call bound. Headers/fallback decide the block instead.
       const until = resolveBudgetBlockUntil({ headers, resource: exhausted, probe: reserved || env.WE_GH_THROTTLE_NO_BUDGET_PROBE === '1' ? () => '' : probe });
@@ -2473,7 +2501,7 @@ function runGhSyncUnmemoized(args, opts = {}) {
 
     // Sleep OUTSIDE the held slot — a multi-second backoff must not idle a scarce concurrency slot other
     // pending `gh` calls could use in the meantime.
-    sleep(backoff.ms);
+    observeGh('waitFor', ['backoff'], () => sleep(backoff.ms));
   }
 }
 
@@ -2535,7 +2563,11 @@ export function execFileSyncThrottled(file, args, opts = {}) {
  * `'gh'` (a PATH search) is unchanged for every existing direct/CLI caller.
  * @returns {{status:number, stdout:Buffer, stderr:Buffer}}
  */
-export function runGhCliPassthrough(argv, { throttle = {}, spawn = spawnSync, bin = 'gh' } = {}) {
+export function runGhCliPassthrough(argv, options = {}) {
+  const nested = options.throttle?.env?.[GH_OUTER_INV_ENV] || process.env[GH_OUTER_INV_ENV];
+  return observeGh(nested ? 'nested' : 'invoke', nested ? [] : [argv, 'requested'], () => runGhCliPassthroughObserved(argv, options));
+}
+function runGhCliPassthroughObserved(argv, { throttle = {}, spawn = spawnSync, bin = 'gh' } = {}) {
   // With routing inactive the passthrough inherits process.env, even when throttle.env configures gates.
   const cache = finishedCiContext(throttle, process.env, bin);
   const candidate = cache.settings.enabled && cache.settings.maxBytes > 0 && cache.authScope && !isGhLocalOnly(argv) ? classifyFinishedCiRead(argv) : null;
@@ -2544,6 +2576,7 @@ export function runGhCliPassthrough(argv, { throttle = {}, spawn = spawnSync, bi
   if (cls) {
     const hit = lookupFinishedCi(cls, cache);
     if (hit !== null) {
+      observeGh('cache', ['finished-ci']);
       logFinishedCiHit(argv, cls, throttle, cache.env);
       return { status: 0, stdout: hit, stderr: Buffer.alloc(0) };
     }
@@ -2552,7 +2585,7 @@ export function runGhCliPassthrough(argv, { throttle = {}, spawn = spawnSync, bi
   const proofArgs = finishedCiProofArgs(cls, cache);
   if (proofArgs) {
     try {
-      const proof = runGhCliPassthroughUncached(proofArgs, { throttle, spawn, bin });
+      const proof = observeGh('invoke', [proofArgs, 'proof'], () => runGhCliPassthroughUncached(proofArgs, { throttle, spawn, bin }));
       completedBeforeRead = proof.status === 0 && !proof.deferred && !isGhDeferred(proof.stdout)
         && JSON.parse(String(proof.stdout))?.status === 'completed';
     } catch { /* Preserve the requested read even if proof fails. */ }
@@ -2670,13 +2703,17 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
     // holders that could never release, and EVERY gh call on the host paid the full 2-minute acquire timeout.
     // The fix daemon's tick ran 25+ min with its log silent, the drain's live smoke took 25 min and was rejected.
     // A nested call rides the outer's slot (and its already-charged points/write budget) — one call, one slot.
-    const acq = gated && !outer ? failOpenGate('acquire', () => {
-      if (isWrite) acquireGhWriteBudgetSync({ lockRoot, budgetPerMin: writeBudgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: acquireTimeoutMs, windowMs: pointsWindowMs });
+    const acq = observeGh('waitFor', ['queue'], () => gated && !outer ? failOpenGate('acquire', () => {
+      const writeGate = isWrite && acquireGhWriteBudgetSync({ lockRoot, budgetPerMin: writeBudgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: acquireTimeoutMs, windowMs: pointsWindowMs });
+      if (writeGate?.timedOut) {
+        if (slotWait.onSlotTimeout !== 'ungated') return { ok: false, timedOut: true, waitedMs: writeGate.waitedMs };
+        noteSlotTimeout(logPath, writeGate, { op: opLabel, attempt, caller, w: isWrite, resource, id: identity, inv }, throttle.warn);
+      }
       const pointsGate = acquireGhPointsSync({ lockRoot, points, budgetPerMin, owner, pid, now, sleep, pollMs, timeoutMs: reserved ? Math.min(acquireTimeoutMs, reservedCapMs) : acquireTimeoutMs, windowMs: pointsWindowMs, pointClass: pointsClass, reserved, env, pointsAlgorithm: throttle.pointsAlgorithm, toolFile: throttle.pointsToolFile, jitter: throttle.jitter });
       // A reserved read FAILS CLOSED if the points budget did not clear inside its own call bound (the freeze then holds).
       if (pointsGate?.closed || (pointsClosed && pointsGate?.ok === false)) return { ok: false, timedOut: true, waitedMs: pointsGate.waitedMs };
       return isGhWatch(argv) ? { ok: false } : acquireGhSlotSync({ lockRoot, cap: slotCap, owner, pid, pollMs, timeoutMs: reserved ? Math.max(0, Math.min(slotTimeoutMs, reservedCapMs - (now() - reservedStartMs))) : slotTimeoutMs, now, sleep, meta: ghHolderMeta({ caller, args: argv, pid, nowMs: now(), timeoutMs: ghExecOptions(spawnOpts, argv, ghHolderPolicy(env)).timeout ?? 0 }), policy: ghHolderPolicy(env), logPath, warn: throttle.warn });
-    }, { ...gateOpts, fallback: pointsClosed ? RESERVED_CLOSED : { ok: false } }) : (outer ? { ok: false } : pointsClosed ? RESERVED_CLOSED : { ok: false });
+    }, { ...gateOpts, fallback: pointsClosed ? RESERVED_CLOSED : { ok: false } }) : (outer ? { ok: false } : pointsClosed ? RESERVED_CLOSED : { ok: false }));
     const throttledMessage = slotTimeoutMessage(logPath, acq, { op: opLabel, attempt, caller, w: isWrite, resource, id: identity, inv, ...(outer ? { outer } : {}) }, pointsClosed ? { ...slotWait, onSlotTimeout: 'throttled' } : slotWait, waitClass, throttle.warn, slotWaitPick);
     if (throttledMessage) return { status: 1, throttled: true, stdout: Buffer.alloc(0), stderr: Buffer.from(throttledMessage) };
     let r;
@@ -2685,7 +2722,7 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
       if (deferred) return { status: 0, deferred: true, stdout: Buffer.from(JSON.stringify(deferred)), stderr: Buffer.from(deferred.message) };
       if (reserved && now() - reservedStartMs >= reservedCapMs) return { status: 1, throttled: true, stdout: Buffer.alloc(0), stderr: Buffer.from(reservedThrottledMessage()) };
       // A nested call runs under the outer exec's timeout and kill signal, never its own default over the outer's.
-      r = spawn(bin, argv, ghExecOptions(outerLimits === null ? (reserved ? { ...spawnOpts, timeout: reservedLeftMs() } : spawnOpts) : { ...spawnOpts, ...outerLimits }, argv, ghHolderPolicy(env)));
+      r = observeGh('attempt', [], () => spawn(bin, argv, ghExecOptions(outerLimits === null ? (reserved ? { ...spawnOpts, timeout: reservedLeftMs() } : spawnOpts) : { ...spawnOpts, ...outerLimits }, argv, ghHolderPolicy(env))));
     } finally {
       if (acq.ok) failOpenGate('release', () => releaseGhSlotSync({ lockRoot, cap: slotCap, owner }), gateOpts);
     }
@@ -2732,7 +2769,7 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
     if (transient) {
       jsonRetry.used += 1;
       recordGhCallLogEntry(logPath, { op: opLabel, attempt, points: 0, outcome: 'retry', reason: transient, caller, w: isWrite, resource, id: identity, inv });
-      sleep(jsonRetry.backoffMs);
+      observeGh('waitFor', ['backoff'], () => sleep(jsonRetry.backoffMs));
       continue;
     }
     if (!failed || !isRateLimitShaped(stderrText)) {
@@ -2787,7 +2824,7 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
     const backoff = calibratedBackoffMs({ headers, attempt, tuning: retryTuning, nowMs: now(), headerCapMs });
     recordGhThrottleMetric('gh.throttle.rate_limited', 1, { op: opLabel, attempt, source: backoff.source, outcome: 'retry' });
     recordGhThrottleMetric('gh.throttle.backoff_ms', backoff.ms, { op: opLabel, attempt, source: backoff.source, unit: 'ms' });
-    sleep(backoff.ms);
+    observeGh('waitFor', ['backoff'], () => sleep(backoff.ms));
   }
 }
 

@@ -1,169 +1,69 @@
 // @vitest-environment node
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { performance } from 'node:perf_hooks';
-import { fileURLToPath } from 'node:url';
-import yaml from 'js-yaml';
-import { afterEach, describe, expect, it } from 'vitest';
-import { computeSoakClosure, soakScopeRun } from '../soak-scope.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdirSync, symlinkSync, truncateSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { join } from 'node:path';
+import * as scope from '../soak-scope.mjs';
+import { fixture, raw, write, cli, isolatedEnv, selectorSource } from './scope-fixtures.mjs';
 
-const THIS_FILE = fileURLToPath(import.meta.url);
-const ROOT = resolve(dirname(THIS_FILE), '../../../..');
-const CLI = join(ROOT, 'scripts/conveyor/soak/soak-scope.mjs');
-const CI_YML = join(ROOT, '.github/workflows/ci.yml');
-// Built by join, never one quoted literal: this file sits inside the soak seed, so a quoted
-// repo path here would put RED_TEAM in the closure by the literal scan alone (#6573 review).
-const RED_TEAM = ['scripts', 'lib', 'review-red-team-on-skip.mjs'].join('/');
-// Same rule: each runtime file is joined from parts so this file never names it whole.
+afterEach(() => vi.restoreAllMocks());
+function select(root, input, extra = {}) {
+  return scope.soakScopeRun({ root, input: Buffer.from(input), prefixes: ['docs/'], diagnostic: () => {}, ...extra });
+}
+
+// Preserve the former closure's observable full-scope guarantees with raw diff
+// input. The conservative selector does not analyze or execute repository source.
 const RUNTIME_FILES = [
-  ['schemas', 'worker-result.v1.json'].join('/'),
-  ['package', 'json'].join('.'),
-  ['package-lock', 'json'].join('.'),
-  ['', 'gitignore'].join('.'),
-  ['docs', 'agent', 'reviewer-expectations.md'].join('/'),
-  ['src', '_data', 'backlog.js'].join('/'),
+  'schemas/worker-result.v1.json', 'package.json', 'package-lock.json', '.gitignore',
+  'docs/agent/reviewer-expectations.md', 'src/_data/backlog.js',
 ];
-const temporaryRoots = [];
-
-function fixtureRoot() {
-  const root = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'soak-scope-'));
-  temporaryRoots.push(root);
-  return root;
-}
-
-function writeFixture(root, path, source) {
-  const target = join(root, path);
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, source);
-}
-
-// The minimal soak tree: its config plus the runtime copy list (red-green.mjs#RUNTIME_PATHS).
-function soakFixture(root, runtimePaths = ['runtime/neutral.json']) {
-  writeFixture(root, 'vitest.soak.config.ts', 'export default {};\n');
-  writeFixture(root, 'scripts/conveyor/soak/red-green.mjs',
-    `export const RUNTIME_PATHS = Object.freeze(${JSON.stringify(runtimePaths)});\n`);
-}
-
-function runCli(input, root = ROOT) {
-  return spawnSync(process.execPath, [CLI], {
-    cwd: ROOT,
-    env: { ...process.env, SOAK_SCOPE_ROOT: root },
-    input,
-    encoding: 'utf8',
-    timeout: 25_000,
-    maxBuffer: 1024 * 1024,
+function assertFullScopeCli(root, input, source = selectorSource, timeout = 10000) {
+  write(root, 'scripts/conveyor/soak/soak-scope.mjs', source);
+  // A nonempty admission set makes these assertions sensitive to unsafe narrowing.
+  write(root, 'scripts/conveyor/soak/inert-docs.json', '{"prefixes":["docs/"]}');
+  const result = childProcess.spawnSync(process.execPath, ['scripts/conveyor/soak/soak-scope.mjs'], {
+    cwd: root, env: isolatedEnv(root), input, encoding: 'utf8', timeout, maxBuffer: 1024 * 1024,
   });
+  expect(result.error).toBeUndefined(); expect(result.signal).toBeNull();
+  expect(result.status, result.stderr).toBe(0); expect(result.stdout).toBe('run=true\n');
 }
 
-function expectCliOutput(result, output) {
-  expect(result.error).toBeUndefined();
-  expect(result.signal).toBeNull();
-  expect(result.status).toBe(0);
-  expect(result.stdout.trim()).toBe(output);
-}
-
-afterEach(() => {
-  for (const root of temporaryRoots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-describe('soak scope', () => {
-  it('does not name the red-team helper as one literal, so the real-repo cases test import following', () => {
-    const source = readFileSync(THIS_FILE, 'utf8');
-    for (const path of [RED_TEAM, ...RUNTIME_FILES]) {
-      expect(source.includes(`'${path}'`) || source.includes(`"${path}"`) || source.includes(`\`${path}\``), path).toBe(false);
+describe('restored runtime and dependency scope contracts (raw diff CLI)', () => {
+  it.each(RUNTIME_FILES.flatMap(path => ['A', 'M', 'D'].map(status => [path, status])))(
+    'CLI selects the full soak for runtime file %s (%s)', (path, status) => {
+      const root = fixture(); if (status !== 'D') write(root, path);
+      assertFullScopeCli(root, raw(path, { status }));
+    });
+  it('includes the red-team helper and soak configuration dependencies', () => {
+    const root = fixture();
+    for (const path of ['scripts/lib/review-red-team-on-skip.mjs',
+      'scripts/conveyor/soak/breaks/red-team-skip-never-settles.soak.test.mjs',
+      'vitest.soak.config.ts', 'vitest.shared.ts', 'vitest.setup.ts', 'vitest.globalSetup.mjs',
+      'scripts/lib/test-tmp-root.mjs']) {
+      write(root, path); assertFullScopeCli(root, raw(path));
     }
   });
-
-  it('includes the real red-team helper reached by the red-team-skip soak case', () => {
-    const closure = computeSoakClosure({ root: ROOT });
-    expect(closure).toBeInstanceOf(Set);
-    expect(closure.has(RED_TEAM)).toBe(true);
-    expect(closure.has('scripts/conveyor/soak/breaks/red-team-skip-never-settles.soak.test.mjs')).toBe(true);
-    expect(closure.has('vitest.soak.config.ts')).toBe(true);
-    // The soak config's own dependencies (dotted `./vitest.shared`, setupFiles/globalSetup literals).
-    for (const path of ['vitest.shared.ts', 'vitest.setup.ts', 'vitest.globalSetup.mjs',
-      ['scripts', 'lib', 'test-tmp-root.mjs'].join('/')]) {
-      expect(closure.has(path), path).toBe(true);
+  it('keeps every member of an a → b → c import chain in scope', () => {
+    const root = fixture();
+    write(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import '../../../fixture/b.mjs';");
+    write(root, 'fixture/b.mjs', "import './c.mjs';");
+    write(root, 'fixture/c.mjs', 'export const c = true;');
+    write(root, 'docs/unrelated.md');
+    for (const path of ['scripts/conveyor/soak/a.soak.test.mjs', 'fixture/b.mjs', 'fixture/c.mjs']) {
+      assertFullScopeCli(root, raw(path));
     }
-    // Files the soak world copies by name outside scripts/ (sim/world.mjs#buildWeTemplate) — the
-    // schema is read at import time by scripts/operations/worker-result.mjs (#6573 red team).
-    for (const path of RUNTIME_FILES) expect(closure.has(path), path).toBe(true);
-  }, 25_000);
-
-  it.each(RUNTIME_FILES.map((path) => [path]))('CLI selects the soak for the runtime file %s', (path) => {
-    expectCliOutput(runCli(`${path}\n`), 'run=true');
-  }, 30_000);
-
-  it.each([
-    ['backlog/123-x.md', false],
-    [RED_TEAM, true],
-  ])('soakScopeRun selects %s: %s', (path, expected) => {
-    expect(soakScopeRun({ root: ROOT, changed: [path] })).toBe(expected);
-  }, 25_000);
-
-  it.each([
-    ['backlog/1-x.md\n', 'run=false'],
-    [`${RED_TEAM}\n`, 'run=true'],
-  ])('CLI scopes stdin %j to %s', (input, expected) => {
-    expectCliOutput(runCli(input), expected);
-  }, 30_000);
-
-  it('CLI fails closed with run=true and exit 0 for a nonexistent root', () => {
-    const root = fixtureRoot();
-    // A missing child of our fresh fixture cannot depend on host permissions or files.
-    expectCliOutput(runCli('backlog/1-x.md\n', join(root, 'nonexistent')), 'run=true');
-  }, 30_000);
-
-  it('computes the real repository closure in less than 20 seconds', () => {
-    const start = performance.now();
-    const closure = computeSoakClosure({ root: ROOT });
-    const elapsed = performance.now() - start;
-    expect(closure).toBeInstanceOf(Set);
-    expect(closure.has(RED_TEAM)).toBe(true);
-    expect(elapsed).toBeLessThan(20_000);
-  }, 25_000);
-
-  it('follows a fixture a → b → c import chain without including unrelated d', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'vitest.soak.config.ts',
-      "export default { test: { include: ['scripts/conveyor/soak/**/*.soak.test.mjs'] } };\n");
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import '../../../fixture/b.mjs';\n");
-    // Dependencies live outside soak/: otherwise the directory seed alone would pass.
-    writeFixture(root, 'fixture/b.mjs', "import './c.mjs';\n");
-    writeFixture(root, 'fixture/c.mjs', 'export const c = true;\n');
-    writeFixture(root, 'fixture/d.mjs', 'export const d = true;\n');
-    writeFixture(root, 'scripts/conveyor/soak/support.txt', 'also a scope seed\n');
-
-    const closure = computeSoakClosure({ root });
-    expect(closure).toBeInstanceOf(Set);
-    expect(closure.has('scripts/conveyor/soak/a.soak.test.mjs')).toBe(true);
-    expect(closure.has('scripts/conveyor/soak/support.txt')).toBe(true);
-    expect(closure.has('vitest.soak.config.ts')).toBe(true);
-    expect(closure.has('fixture/b.mjs')).toBe(true);
-    expect(closure.has('fixture/c.mjs')).toBe(true);
-    expect(closure.has('fixture/d.mjs')).toBe(false);
+    // Only audited inert docs may narrow under the current contract.
+    expect(select(root, raw('docs/unrelated.md'))).toBe(false);
   });
-  it('follows literal repo-path spawn/read targets and their imports', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs',
-      "spawnSync('node', ['scripts/tools-lit/runner.mjs']);\n");
-    writeFixture(root, 'scripts/tools-lit/runner.mjs', "import './helper.mjs';\n");
-    writeFixture(root, 'scripts/tools-lit/helper.mjs', 'export const h = 1;\n');
-    writeFixture(root, 'scripts/tools-lit/other.mjs', 'export const o = 1;\n');
-
-    const closure = computeSoakClosure({ root });
-    expect(closure.has('scripts/tools-lit/runner.mjs')).toBe(true);
-    expect(closure.has('scripts/tools-lit/helper.mjs')).toBe(true);
-    expect(closure.has('scripts/tools-lit/other.mjs')).toBe(false);
+  it('keeps literal spawn/read targets and their transitive imports in scope', () => {
+    const root = fixture();
+    write(root, 'scripts/conveyor/soak/a.soak.test.mjs', "spawnSync('node', ['scripts/tools-lit/runner.mjs']);");
+    write(root, 'scripts/tools-lit/runner.mjs', "import './helper.mjs';");
+    write(root, 'scripts/tools-lit/helper.mjs', 'export const h = 1;');
+    for (const path of ['scripts/tools-lit/runner.mjs', 'scripts/tools-lit/helper.mjs']) {
+      assertFullScopeCli(root, raw(path));
+    }
   });
-
-  // Every valid static/dynamic import spelling must reach a dependency outside the legacy scope.
   it.each([
     ['side-effect import without whitespace (single quote)', "import'../../../fixture/dep.mjs';"],
     ['side-effect import without whitespace (double quote)', 'import"../../../fixture/dep.mjs";'],
@@ -171,26 +71,24 @@ describe('soak scope', () => {
     ['named import without whitespace', "import{x}from'../../../fixture/dep.mjs';"],
     ['default import across lines', "import x\nfrom\n'../../../fixture/dep.mjs';"],
     ['re-export star without whitespace', "export*from'../../../fixture/dep.mjs';"],
-    ['re-export named', "export { x } from \"../../../fixture/dep.mjs\";"],
+    ['re-export named', 'export { x } from "../../../fixture/dep.mjs";'],
     ['dynamic import', "await import('../../../fixture/dep.mjs');"],
     ['dynamic import with a template literal', 'await import(`../../../fixture/dep.mjs`);'],
     ['require', "require('../../../fixture/dep.mjs');"],
     ['require with a template literal', 'require(`../../../fixture/dep.mjs`);'],
     ['extensionless import', "import '../../../fixture/dep';"],
-    ['dot-slash repo-root literal', "new URL('./scripts/x/dep.mjs', ROOT_URL);"],
+    ['dot-slash repo-root literal', "new URL('./scripts/x/dep.mjs', ROOT_URL);", 'scripts/x/dep.mjs'],
     ['import after a quoted keyword', "const K = 'import'; import '../../../fixture/dep.mjs';"],
     ['import after a quoted from', "const K = 'from'; import '../../../fixture/dep.mjs';"],
     ['template import after a quoted require(', 'const K = `require(`; import(`../../../fixture/dep.mjs`);'],
     ['file-relative non-import literal', "new URL('../../../fixture/dep.mjs', import.meta.url);"],
     ['config-style relative literal', "export default { setupFiles: ['../../../fixture/dep.mjs'] };"],
-    ['dotted extensionless basename', "import '../../../fixture/dep.v2';"],
+    ['dotted extensionless basename', "import '../../../fixture/dep.v2';", 'fixture/dep.v2.mjs'],
     ['import URL with a query string', "import '../../../fixture/dep.mjs?fresh=1';"],
     ['dynamic import URL with a hash', "await import('../../../fixture/dep.mjs#v');"],
     ['import URL with a query and a hash', "export * from '../../../fixture/dep.mjs?a=1#b';"],
     ['repo-root literal under any top-level folder', "readFileSync(join(ROOT, 'fixture/dep.mjs'));"],
     ['repo-root literal with a query string', "copy('fixture/dep.mjs?raw');"],
-    // String escapes are decoded by the language before the specifier is resolved (#6573 review).
-    // Plain strings with doubled backslashes: the fixture file must hold the escape itself.
     ['a Unicode-escaped import specifier', "import '../../../fixture/\\u0064ep.mjs';"],
     ['a braced Unicode-escaped import specifier', "import '../../../fixture/\\u{64}ep.mjs';"],
     ['a hex-escaped import specifier', 'import "../../../fixture/\\x64ep.mjs";'],
@@ -203,7 +101,6 @@ describe('soak scope', () => {
     ['an escaped quote inside an import specifier', "import '../../../fixture/dep\\'s.mjs';", "fixture/dep's.mjs"],
     ['the other quote inside an import specifier', `import "../../../fixture/dep's.mjs";`, "fixture/dep's.mjs"],
     ['the other quote inside a repo-root literal', `copy("fixture/dep's.mjs");`, "fixture/dep's.mjs"],
-    // Then the URL parser: it drops tab/LF/CR, trims spaces and controls, and reads `\` as `/`.
     ['an escaped tab inside an import specifier', "import '../../../fixture/de\\tp.mjs';"],
     ['an escaped newline inside an import specifier', "import '../../../fixture/de\\np.mjs';"],
     ['a raw tab inside an import specifier', "import '../../../fixture/de\tp.mjs';"],
@@ -212,407 +109,250 @@ describe('soak scope', () => {
     ['a raw newline inside a template dynamic import', 'await import(`../../../fixture/\ndep.mjs`);'],
     ['an escaped tab in a new URL literal', "new URL('../../../fixture/de\\tp.mjs', import.meta.url);"],
     ['a same-scheme file: reference in new URL', "new URL('file:../../../fixture/dep.mjs', import.meta.url);"],
-    // An escaped backslash before a quote does not escape the quote (self-review round 2).
     ['a literal after an escaped backslash inside another string',
       "const code = `cd C:\\\\'./scripts/x/dep\\'s.mjs'`;", "scripts/x/dep's.mjs"],
-  ])('follows %s', (_name, source, expectedTarget) => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', `${source}\n`);
-    writeFixture(root, 'fixture/dep.mjs', 'export const x = 1;\n');
-    writeFixture(root, 'scripts/x/dep.mjs', 'export const x = 1;\n');
-    writeFixture(root, 'fixture/dep.v2.mjs', 'export const x = 2;\n');
-    writeFixture(root, "fixture/dep's.mjs", 'export const x = 3;\n');
-    writeFixture(root, "scripts/x/dep's.mjs", 'export const x = 4;\n');
-
-    const closure = computeSoakClosure({ root });
-    const target = expectedTarget ?? (source.includes('./scripts/x/') ? 'scripts/x/dep.mjs'
-      : source.includes('dep.v2') ? 'fixture/dep.v2.mjs' : 'fixture/dep.mjs');
-    expect(closure.has(target)).toBe(true);
-    expect(soakScopeRun({ root, changed: [target] })).toBe(true);
+    ['file-relative new URL without a ./ prefix', "readFileSync(new URL('dep.mjs', import.meta.url));"],
+    ['percent-encoded import URL', "import '../../../fixture/dep%20x.mjs?v=1';", 'fixture/dep x.mjs'],
+  ])('CLI retains the dependency for loader spelling: %s', (_name, source, target = 'fixture/dep.mjs') => {
+    const root = fixture(); write(root, 'scripts/conveyor/soak/a.soak.test.mjs', source);
+    write(root, target, 'export const x = 1;'); assertFullScopeCli(root, raw(target));
   });
-
-  // `require('..')` loads the parent folder's index file; a chain keeps it outside the seed.
-  it.each([['..', 'fixture/index.js'], ['.', 'fixture/sub/index.js']])(
-    "follows require('%s') to %s", (specifier, target) => {
-      const root = fixtureRoot();
-      soakFixture(root);
-      writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import '../../../fixture/sub/a.mjs';\n");
-      writeFixture(root, 'fixture/sub/a.mjs', `require('${specifier}');\n`);
-      writeFixture(root, target, 'module.exports = 1;\n');
-
-      expect(computeSoakClosure({ root }).has(target)).toBe(true);
-      expect(soakScopeRun({ root, changed: [target] })).toBe(true);
+  it.each(['import(target)', 'require(target)', 'import(`./${target}.mjs`)', 'createRequire(target)', "import '#missing'",
+    'createRequire(import.meta.url)(target)', 'const load = createRequire(import.meta.url); load(target)',
+    'const text = `value ${import(target)}`', "const before = /'/; import(target); const after = /'/;",
+    'eval(source)', 'Function(source)', 'Reflect.apply(require, null, [target])', "globalThis['require'](target)",
+    'new Proxy(require, {})(target)', 'const require = createRequire(import.meta.url); const load = require; load(target)',
+    "const load = createRequire(import.meta.url); load('#missing')",
+    "const load = createRequire(import.meta.url); load('\\x23missing')", "import '\\x23missing'",
+    'Function.call(null, source)', 'globalThis[loaders[key]](target)',
+    "import { createRequire as alias } from 'node:module'; const load = alias(import.meta.url); load(target)",
+    "import * as module from 'module'; module.createRequire(import.meta.url)(target)"])(
+    'computed loaders keep every possible repository target in scope: %s', source => {
+      const root = fixture(); write(root, 'scripts/worker.mjs', `#!/usr/bin/env node\n${source};`);
+      write(root, 'outside/possible.mjs', 'export const possible = true;');
+      assertFullScopeCli(root, raw('outside/possible.mjs'));
     });
-
-  // A chain: a bare name in the seed directory would resolve inside the seed and pass trivially.
-  it('follows an escaped file-relative new URL literal without a ./ prefix', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import '../../../fixture/b.mjs';\n");
-    writeFixture(root, 'fixture/b.mjs', "export const u = new URL('\\u0064ep.json', import.meta.url);\n");
-    writeFixture(root, 'fixture/dep.json', '{}\n');
-
-    expect(computeSoakClosure({ root }).has('fixture/dep.json')).toBe(true);
-    expectCliOutput(runCli('fixture/dep.json\n', root), 'run=true');
-  }, 30_000);
-
-  it('decodes escapes in one pass and keeps an out-of-range code point raw', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    // `\\u0064` is a backslash then `u0064`, never `d`; `\u{110000}` is not a code point.
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs',
-      "import '../../../fixture/\\\\u0064ep.mjs'; import '../../../fixture/\\u{110000}.mjs';\n");
-    writeFixture(root, 'fixture/dep.mjs', 'export const x = 1;\n');
-
-    const closure = computeSoakClosure({ root });
-    expect(closure.has('fixture/dep.mjs')).toBe(false);
-    expect(closure.has('fixture/\\u0064ep.mjs')).toBe(true);
-    expect(closure.has('fixture/\\u{110000}.mjs')).toBe(true);
-  });
-
-  // Escape-aware starts skip escaped quotes, so one long escaped line stays linear. The
-  // previous shape took about 23 s on this 20 KB line, against a 5-minute CI job (#6573 review).
-  it.each([
-    ['escaped single quotes', `const s = '${"\\'".repeat(10_000)}';`],
-    ['embedded JSON', `const s = "${'{\\"k\\":1},'.repeat(6_000)}";`],
-    ['escaped backticks', `const s = \`${'\\`'.repeat(10_000)}\`;`],
-  ])('scans a long line of %s in linear time', (_name, line) => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', `${line}\nimport '../../../fixture/dep.mjs';\n`);
-    writeFixture(root, 'fixture/dep.mjs', 'export const x = 1;\n');
-
-    const start = performance.now();
-    const closure = computeSoakClosure({ root });
-    expect(performance.now() - start).toBeLessThan(5_000);
-    expect(closure.has('fixture/dep.mjs')).toBe(true);
-  }, 30_000);
-
-  // A template body spanning many lines is a path candidate longer than any file name; the
-  // fs call refuses it with ENAMETOOLONG, which must not turn every PR into run=true.
-  it('ignores a candidate longer than any file name instead of failing the whole scan', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs',
-      `const t = \`scripts/${'x'.repeat(5_000)}\`;\nimport '../../../fixture/dep.mjs';\n`);
-    writeFixture(root, 'fixture/dep.mjs', 'export const x = 1;\n');
-
-    expect(computeSoakClosure({ root }).has('fixture/dep.mjs')).toBe(true);
-    expect(soakScopeRun({ root, changed: ['backlog/1-x.md'] })).toBe(false);
-  });
-
-  // git C-quotes a changed path holding `"`, `\` or a control character even with
-  // core.quotePath=false, so the quoted line can never equal a scope key (#6573 review).
-  it.each([
-    ['"fixture/dep\\"s.mjs"'],
-    ['"fixture/dep\\\\s.mjs"'],
-    ['"fixture/de\\tp.mjs"'],
-  ])('CLI selects the soak for the git-quoted changed path %s', (path) => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    expect(soakScopeRun({ root, changed: [path] })).toBe(true);
-    expectCliOutput(runCli(`${path}\n`, root), 'run=true');
-  }, 30_000);
-
-  it('git really quotes such a path under core.quotePath=false', () => {
-    const root = fixtureRoot();
-    const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t',
-      '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
-    expect(git('init', '-q').status).toBe(0);
-    writeFixture(root, 'fixture/dep"s.mjs', 'export const x = 1;\n');
-    expect(git('add', '-A').status).toBe(0);
-    expect(git('commit', '-qm', 'x').status).toBe(0);
-    const listed = git('-c', 'core.quotePath=false', 'show', '--name-only', '--format=', 'HEAD').stdout.trim();
-    expect(listed).toBe('"fixture/dep\\"s.mjs"');
-  }, 30_000);
-
-  // `\0` and `%00` decode to NUL, which makes the fs calls throw: that must not turn every
-  // PR into run=true, and it must not hide a later real import (#6573 review).
-  it('ignores a decoded NUL instead of failing the whole scan', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs',
-      "read('scripts/x.mjs\\0'); read('scripts/y.mjs%00'); import '../../../fixture/dep.mjs';\n");
-    writeFixture(root, 'fixture/dep.mjs', 'export const x = 1;\n');
-
-    expect(computeSoakClosure({ root }).has('fixture/dep.mjs')).toBe(true);
-    expect(soakScopeRun({ root, changed: ['backlog/1-x.md'] })).toBe(false);
-  });
-
-  it('follows existing files named by literal under any top-level folder, and top-level files', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', [
-      "copy(['schemas/s.v1.json', 'app.json', '.ignorefile', 'docs/agent/list.md', 'docs']);",
-      // A fixture name that does not exist outside the code folders is not a dependency.
-      "writeCard('backlog/1-fake.md');",
-      '',
-    ].join('\n'));
-    writeFixture(root, 'schemas/s.v1.json', '{}\n');
-    writeFixture(root, 'schemas/other.json', '{}\n');
-    writeFixture(root, 'app.json', '{}\n');
-    writeFixture(root, '.ignorefile', 'node_modules\n');
-    writeFixture(root, 'docs/agent/list.md', '- x\n');
-    writeFixture(root, 'docs/index.mjs', 'export {};\n');
-    writeFixture(root, 'backlog/2-real.md', '---\n---\n');
-
-    const closure = computeSoakClosure({ root });
-    for (const path of ['schemas/s.v1.json', 'app.json', '.ignorefile', 'docs/agent/list.md']) {
-      expect(closure.has(path), path).toBe(true);
+  it('selects hostile and transitive dependencies without executing source', () => {
+    const root = fixture(); const marker = join(root, 'executed');
+    write(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import '../../../fixture/hostile.mjs';");
+    write(root, 'fixture/hostile.mjs', `import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(marker)}, 'ran');
+      throw new Error('dependency source was executed');
+      import './transitive.mjs';`);
+    write(root, 'fixture/transitive.mjs', 'export const t = 1;');
+    for (const path of ['fixture/hostile.mjs', 'fixture/transitive.mjs']) {
+      assertFullScopeCli(root, raw(path)); expect(select(root, raw(path))).toBe(true);
     }
-    expect(closure.has('schemas/other.json')).toBe(false);
-    expect(closure.has('backlog/1-fake.md')).toBe(false);
-    // A bare folder word is not a file: `'docs'` must not pull in docs/index.mjs.
-    expect(closure.has('docs/index.mjs')).toBe(false);
-    expect(soakScopeRun({ root, changed: ['backlog/2-real.md'] })).toBe(false);
+    expect(existsSync(marker)).toBe(false);
   });
-
-  it('keeps every file of the soak world runtime copy list in scope, even when a PR deletes it', () => {
-    const root = fixtureRoot();
-    soakFixture(root, ['scripts', 'schemas/rt.v1.json', 'app.json', 'data']);
-    writeFixture(root, 'scripts/x.mjs', 'export {};\n');
-    writeFixture(root, 'app.json', '{}\n');
-    writeFixture(root, 'data/a.json', '{}\n');
-
-    const closure = computeSoakClosure({ root });
-    expect(closure.has('app.json')).toBe(true);
-    expect(closure.has('schemas/rt.v1.json')).toBe(true); // deleted by the PR
-    expect(closure.has('scripts')).toBe(false); // folders are left to the import graph
-    expect(closure.has('data/a.json')).toBe(false);
-    expect(soakScopeRun({ root, changed: ['schemas/rt.v1.json'] })).toBe(true);
-  });
-
-  it('fails open (run=true) when the runtime copy list cannot be read', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/red-green.mjs', 'export const RUNTIME_PATHS = computed();\n');
-    expect(soakScopeRun({ root, changed: ['backlog/1-x.md'] })).toBe(true);
-    expectCliOutput(runCli('backlog/1-x.md\n', root), 'run=true');
-  }, 30_000);
-
-  // Any list shape that could hide an entry must fail open rather than parse partially.
-  it.each([
-    ['a spread entry', "export const RUNTIME_PATHS = Object.freeze([...BASE, 'a.json']);"],
-    ['a template entry', "export const RUNTIME_PATHS = Object.freeze([`schemas/${v}.json`, 'a.json']);"],
-    ['an empty list', 'export const RUNTIME_PATHS = Object.freeze([]);'],
-    ['a second definition', "export const RUNTIME_PATHS = Object.freeze(['a.json']);\nRUNTIME_PATHS = ['b.json'];"],
-    ['a bracket inside an entry', "export const RUNTIME_PATHS = Object.freeze(['a]b.json', 'c.json']);"],
-    ['an entry that is not a string', "export const RUNTIME_PATHS = Object.freeze(['a.json', B]);"],
-  ])('fails open (run=true) on a runtime copy list with %s', (_name, source) => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/red-green.mjs', `${source}\n`);
-    expect(soakScopeRun({ root, changed: ['backlog/1-x.md'] })).toBe(true);
-  });
-
-  it('reads the exported runtime copy list, not an earlier prefixed identifier', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/red-green.mjs',
-      "const OLD_RUNTIME_PATHS = Object.freeze([]);\nexport const RUNTIME_PATHS = Object.freeze(['schemas/a.json']);\n");
-    expect(computeSoakClosure({ root }).has('schemas/a.json')).toBe(true);
-    expect(soakScopeRun({ root, changed: ['backlog/1-x.md'] })).toBe(false);
-  });
-
-  it('accepts the plain runtime copy list shape', () => {
-    const root = fixtureRoot();
-    soakFixture(root, ['a.json', 'schemas/b.json']);
-    expect(soakScopeRun({ root, changed: ['schemas/b.json'] })).toBe(true);
-    expect(soakScopeRun({ root, changed: ['backlog/1-x.md'] })).toBe(false);
-  });
-
-  it('follows a file-relative new URL literal without a ./ prefix', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import '../../../fixture/loader.mjs';\n");
-    // Outside the soak seed, so only the new URL literal can bring data.json in.
-    writeFixture(root, 'fixture/loader.mjs',
-      "readFileSync(new URL('data.json', import.meta.url)); new URL('https://example.test/x');\n");
-    writeFixture(root, 'fixture/data.json', '{}\n');
-    const closure = computeSoakClosure({ root });
-    expect(closure.has('fixture/data.json')).toBe(true);
-    expect([...closure].some((path) => path.includes('example.test'))).toBe(false);
-  });
-
-  it('follows a percent-encoded import URL to the decoded file', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import '../../../fixture/dep%20x.mjs?v=1';\n");
-    writeFixture(root, 'fixture/dep x.mjs', 'export const x = 1;\n');
-    expect(computeSoakClosure({ root }).has('fixture/dep x.mjs')).toBe(true);
-  });
-
-  it('does not scan the soak tooling unit tests, which the soak never runs, unless a soak file imports them', () => {
-    const root = fixtureRoot();
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import './__tests__/helper.mjs';\n");
-    writeFixture(root, 'scripts/conveyor/soak/__tests__/unit.test.mjs', "import '../../../../fixture/unit-only.mjs';\n");
-    writeFixture(root, 'scripts/conveyor/soak/__tests__/helper.mjs', "import '../../../../fixture/helper-dep.mjs';\n");
-    writeFixture(root, 'fixture/unit-only.mjs', 'export const u = 1;\n');
-    writeFixture(root, 'fixture/helper-dep.mjs', 'export const h = 1;\n');
-
-    const closure = computeSoakClosure({ root });
-    expect(closure.has('scripts/conveyor/soak/__tests__/unit.test.mjs')).toBe(true);
-    expect(closure.has('fixture/unit-only.mjs')).toBe(false);
-    expect(closure.has('fixture/helper-dep.mjs')).toBe(true);
-  });
-
-  it('never resolves a literal naming the root itself to a sibling outside the repository', () => {
-    const parent = fixtureRoot();
-    const root = join(parent, 'repo');
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs',
-      "new URL('../../../', import.meta.url); read('docs/../../repo.mjs'); read('./scripts/../../repo.mjs');\n");
-    writeFixture(root, 'docs/x.md', '- x\n');
-    // `<root>.mjs` beside the repository must stay out of the closure.
-    writeFixture(parent, 'repo.mjs', "import './repo/outside-dep.mjs';\n");
-
-    const closure = computeSoakClosure({ root });
-    expect([...closure].some((path) => path.startsWith('..'))).toBe(false);
-    expect(closure.has('repo.mjs')).toBe(false);
-  });
-
-  it('discovers dependencies without executing their source', () => {
-    const root = fixtureRoot();
-    const marker = join(root, 'executed');
-    soakFixture(root);
-    writeFixture(root, 'scripts/conveyor/soak/a.soak.test.mjs', "import '../../../fixture/hostile.mjs';\n");
-    writeFixture(root, 'fixture/hostile.mjs', [
-      "import { writeFileSync } from 'node:fs';",
-      `writeFileSync(${JSON.stringify(marker)}, 'ran');`,
-      "throw new Error('dependency source was executed');",
-      "import './transitive.mjs';",
-      '',
-    ].join('\n'));
-    writeFixture(root, 'fixture/transitive.mjs', 'export const t = 1;\n');
-
-    const closure = computeSoakClosure({ root });
-    expect(closure.has('fixture/hostile.mjs')).toBe(true);
-    expect(closure.has('fixture/transitive.mjs')).toBe(true);
-    expectCliOutput(runCli('fixture/transitive.mjs\n', root), 'run=true');
-    expect(() => readFileSync(marker)).toThrow();
-  }, 30_000);
+  it('CLI processes the maximum valid diff within the former 20-second bound', () => {
+    const root = fixture(); write(root, 'fixture/dep.mjs');
+    // The child timeout enforces the bound without consulting an ambient clock.
+    assertFullScopeCli(root, raw('fixture/dep.mjs').repeat(1000), selectorSource, 20000);
+  }, 25000);
+  it.each([RUNTIME_FILES[0], 'fixture/transitive.mjs'])(
+    'mutation control: unsafe narrowing fails the restored full-scope CLI assertion for %s', path => {
+      const root = fixture(); write(root, path);
+      assertFullScopeCli(root, raw(path));
+      const weakened = selectorSource.replace('    return true;', '    return false;');
+      expect(weakened).not.toBe(selectorSource);
+      expect(() => assertFullScopeCli(root, raw(path), weakened)).toThrow(/run=true/);
+      console.info(`mutation restored scope ${path}: full-scope CLI assertion FAILS as required`);
+    });
 });
 
-// Run the real ci.yml "Does this PR touch daemon code?" step with git stubbed, so the shell glue
-// (legacy grep OR derived scope, fail-open to run=true) is defended, not just the script.
-describe('ci.yml daemon-soak scope step wiring', () => {
-  const scopeStep = yaml.load(readFileSync(CI_YML, 'utf8')).jobs['daemon-soak-scope'].steps
-    .find((step) => step.id === 'scope');
-
-  let lastShards = '';
-  // Returns the `run=` line; the `shards=` line lands in lastShards.
-  function runStep({ files, node = '', event = 'pull_request', git = null }) {
-    const dir = fixtureRoot();
-    const output = join(dir, 'output');
-    const values = {
-      'github.event_name': event,
-      'github.event.merge_group.base_sha': 'c'.repeat(40),
-      'github.event.merge_group.head_sha': 'd'.repeat(40),
-      'github.event.pull_request.base.sha': 'a'.repeat(40),
-      'github.event.pull_request.head.sha': 'b'.repeat(40),
-    };
-    const substitute = (value) => String(value).replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_, key) => {
-      if (!(key in values)) throw new Error(`unmodelled workflow expression: ${key}`);
-      return values[key];
-    });
-    const script = `${git ?? `git() { printf '%s\\n' "$SCOPE_FILES"; }`}\n${node}\n${substitute(scopeStep.run)}`;
-    // GitHub runs `run:` steps as `bash --noprofile --norc -eo pipefail {0}`.
-    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
-      cwd: ROOT,
-      encoding: 'utf8',
-      timeout: 25_000,
-      env: {
-        ...process.env,
-        ...Object.fromEntries(Object.entries(scopeStep.env ?? {}).map(([key, value]) => [key, substitute(value)])),
-        GITHUB_OUTPUT: output,
-        SCOPE_FILES: files,
-      },
-    });
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    const lines = readFileSync(output, 'utf8').trim().split('\n');
-    // Exactly one assignment of each: GitHub consumes the last one, so duplicates are a failure.
-    expect(lines.filter((l) => l.startsWith('run=')).length).toBe(1);
-    expect(lines.filter((l) => l.startsWith('shards=')).length).toBe(1);
-    lastShards = lines.find((l) => l.startsWith('shards='));
-    return lines.find((l) => l.startsWith('run='));
-  }
-
-  // CI-SOAK-SCOPE-MQ: merge-queue runs use the same scope decision but always keep shard 1.
-  const ALL = 'shards=[1,2,3,4,5,6,7,8]';
-  it('merge_group: a docs-only change runs shard 1 only', () => {
-    expect(runStep({ event: 'merge_group', files: 'backlog/1-x.md' })).toBe('run=false');
-    expect(lastShards).toBe('shards=[1]');
-  }, 30_000);
-
-  it('merge_group: a daemon-code change runs all 8 shards', () => {
-    expect(runStep({ event: 'merge_group', files: 'scripts/conveyor/x.mjs' })).toBe('run=true');
-    expect(lastShards).toBe(ALL);
-  }, 30_000);
-
-  it('merge_group: a failing diff (unknown scope) runs all 8 shards', () => {
-    expect(runStep({ event: 'merge_group', files: '', git: 'git() { return 128; }' })).toBe('run=true');
-    expect(lastShards).toBe(ALL);
-  }, 30_000);
-
-  it.each(['push', 'workflow_dispatch'])('%s always runs all 8 shards, whatever changed', (event) => {
-    expect(runStep({ event, files: 'backlog/1-x.md' })).toBe('run=true');
-    expect(lastShards).toBe(ALL);
-  }, 30_000);
-
-  it('lists changed paths unquoted so non-ASCII names match the scope keys', () => {
-    expect(scopeStep.run).toMatch(/git -c core\.quotePath=false diff --name-only/);
+describe('strict raw diff inert allowlist (every negative uses a nonempty set)', () => {
+  it('lowercase docs markdown narrows only when every record is admitted', () => {
+    const root = fixture(); write(root, 'docs/a.md'); write(root, 'docs/nested/b.md');
+    expect(select(root, raw('docs/a.md') + raw('docs/nested/b.md'))).toBe(false);
   });
-
-  it('runs the soak for a derived-only path outside the legacy grep', () => {
-    expect(runStep({ files: RED_TEAM })).toBe('run=true');
-  }, 30_000);
-
-  // The OR only widens: each side alone must select the soak. A legacy-grep path outside the
-  // import closure still runs it when the derived scope says run=false (#6573 review).
+  it.each(['A', 'D'])('%s regular markdown is admitted', status => {
+    const root = fixture(); if (status === 'A') write(root, 'docs/a.md');
+    expect(select(root, raw('docs/a.md', { status }))).toBe(false);
+  });
   it.each([
-    ['scripts/lane-pool.mjs'],
-    ['scripts/operations/dispatch-lane.mjs'],
-    ['scripts/review-set-label.mjs'],
-  ])('runs the soak for the legacy-only path %s when the derived scope says run=false', (files) => {
-    expect(runStep({ files, node: 'node() { cat >/dev/null; echo run=false; }' })).toBe('run=true');
-  }, 30_000);
-
-  // Real node: a quoted line from git reaches the script, which must select the soak.
-  it('runs the soak when git lists a C-quoted changed path', () => {
-    expect(runStep({ files: '"fixture/dep\\"s.mjs"' })).toBe('run=true');
-  }, 30_000);
-
-  it('skips the soak when the derived scope says run=false and the legacy grep has no hit', () => {
-    expect(runStep({ files: 'backlog/1-x.md', node: 'node() { cat >/dev/null; echo run=false; }' })).toBe('run=false');
-  }, 30_000);
-
-  it('runs the scope safeguards self-test in the same job, before the scope step', () => {
-    const steps = yaml.load(readFileSync(CI_YML, 'utf8')).jobs['daemon-soak-scope'].steps;
-    const selfTest = steps.findIndex((step) => step.run?.trim() === 'node scripts/conveyor/soak/soak-scope.mjs --self-test');
-    expect(selfTest).toBeGreaterThanOrEqual(0);
-    expect(selfTest).toBeLessThan(steps.findIndex((step) => step.id === 'scope'));
-    expect(steps[selfTest].if).toBeUndefined();
-    expect(steps[selfTest]['continue-on-error']).toBeUndefined();
-    const result = spawnSync(process.execPath, [CLI, '--self-test'], {
-      cwd: ROOT, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+    '', raw('docs/a.md') + raw('scripts/a.mjs'), raw('docs/agent/reviewer-expectations.md'),
+    raw('docs/../scripts/a.mjs'), raw('./docs/a.md'), raw('docs//a.md'),
+    raw('docs/a.md') + '\0' + raw('docs/b.md'), raw('docs/a.md').slice(0, -1), raw('docs/a.md') + '\0',
+    ...['a\r.md', 'a\n.md', 'a".md', "a'.md", 'a\\.md', 'é.md', 'A.md', 'a.MD',
+      'a.md.mjs', '.md', '.git/x.md', 'a.png', 'a.mdx', 'a.svg'].map(p => raw(`docs/${p}`)),
+    ...['scripts/readme.md', '.github/x.md', 'AGENTS.md', 'package.json'].map(p => raw(p)),
+    raw(`docs/${'a'.repeat(293)}.md`),
+    raw('docs/a.md', { oldmode: '120000' }), raw('docs/a.md', { newmode: '120000' }),
+    raw('docs/a.md', { oldmode: '100755', newmode: '100755' }), raw('docs/a.md', { oldmode: '100755' }),
+    raw('docs/a.md', { status: 'T', oldmode: '120000' }), raw('docs/a.md', { status: 'T', newmode: '120000' }),
+    raw('docs/a.md', { status: 'D', oldmode: '100755' }), raw('docs/a.md', { status: 'D', oldmode: '120000' }),
+    raw('docs/a.md', { oldmode: '160000' }), raw('docs/a.md', { newmode: '100600' }),
+    ...['R100', 'C100', 'U', 'X', 'M100', ''].map(status => raw('docs/a.md', { status })),
+    raw('docs/a.md', { status: 'A', oldsha: 'a'.repeat(40) }), raw('docs/a.md', { status: 'D', newsha: 'b'.repeat(40) }),
+    raw('docs/a.md', { oldsha: 'z'.repeat(40) }), raw('docs/a.md', { newsha: 'B'.repeat(40) }),
+    raw('docs/a.md', { oldsha: 'a'.repeat(39) }), raw('docs/a.md').replace(':100644', '100644'),
+    raw('docs/a.md').replace('100644 100644', '100644  100644'),
+  ])('refuses malformed, non-inert or unsafe raw input #%#', input => {
+    const root = fixture(); write(root, 'docs/a.md'); expect(select(root, input)).toBe(true);
+  });
+  it('denies docs/agent independently of an admitted parent prefix', () => {
+    const root = fixture(); write(root, 'docs/agent/reviewer-expectations.md');
+    expect(select(root, raw('docs/agent/reviewer-expectations.md'))).toBe(true);
+  });
+  it.each(['leaf-link', 'dangling-link', 'ancestor-link', 'directory', 'deleted-directory', 'missing', 'deleted-existing'])('lstat refuses %s', kind => {
+    const root = fixture(); mkdirSync(join(root, 'docs'));
+    if (kind === 'leaf-link') { write(root, 'target'); symlinkSync('../target', join(root, 'docs/a.md')); }
+    if (kind === 'dangling-link') symlinkSync('absent', join(root, 'docs/a.md'));
+    if (kind === 'ancestor-link') { write(root, 'target/a.md'); symlinkSync('../target', join(root, 'docs/link')); }
+    if (kind.includes('directory')) mkdirSync(join(root, 'docs/a.md'));
+    if (kind === 'deleted-existing') write(root, 'docs/a.md');
+    expect(select(root, raw(kind === 'ancestor-link' ? 'docs/link/a.md' : 'docs/a.md', { status: kind.startsWith('deleted') ? 'D' : 'M' }))).toBe(true);
+  });
+  it('checks existing ancestors for deletions, including dangling links', () => {
+    const root = fixture(); mkdirSync(join(root, 'docs')); symlinkSync('absent', join(root, 'docs/link'));
+    expect(select(root, raw('docs/link/a.md', { status: 'D' }))).toBe(true);
+  });
+  it('lstat EACCES is a refusal with a named fallback', () => {
+    const diagnostic = vi.fn(); const root = fixture();
+    expect(select(root, raw('docs/a.md'), { lstat: () => { throw Object.assign(Error('fixture'), { code: 'EACCES' }); }, diagnostic })).toBe(true);
+    expect(diagnostic).toHaveBeenCalledWith(expect.stringMatching(/filesystem.*all shards/));
+  });
+  it('accepts 1000 records and refuses 1001 and 2001', () => {
+    const root = fixture(); write(root, 'docs/a.md');
+    expect(select(root, raw('docs/a.md').repeat(1000))).toBe(false);
+    expect(select(root, raw('docs/a.md').repeat(1001))).toBe(true);
+    expect(select(root, raw('docs/a.md').repeat(2001))).toBe(true);
+  });
+  it('exactly 262144 bytes narrows; byte 262145 refuses', () => {
+    const root = fixture(); let remaining = 262144 - raw('docs/a.md').length * 1000;
+    const records = Array.from({ length: 1000 }, () => {
+      const extra = Math.min(remaining, 240); remaining -= extra;
+      const path = `docs/${'a'.repeat(1 + extra)}.md`; write(root, path); return raw(path);
+    }).join('');
+    expect(Buffer.byteLength(records)).toBe(262144);
+    expect(select(root, records)).toBe(false); expect(select(root, records + '\0')).toBe(true);
+  });
+  it('bounded reader stops at byte 262145 and never consumes the rest', () => {
+    let consumed = 0;
+    const read = (_fd, buffer, offset, length) => {
+      const count = Math.min(length, 300000 - consumed); buffer.fill(120, offset, offset + count); consumed += count; return count;
+    };
+    expect(() => scope.readCappedInput({ fd: 91, read })).toThrow(/input-size/); expect(consumed).toBe(262145);
+  });
+  it('bounded reader accepts exactly the cap and propagates stdin errors', () => {
+    let consumed = 0;
+    const read = (_fd, buffer, offset, length) => {
+      const count = Math.min(length, 262144 - consumed); buffer.fill(120, offset, offset + count); consumed += count; return count;
+    };
+    expect(scope.readCappedInput({ fd: 91, read })).toHaveLength(262144);
+    expect(() => scope.readCappedInput({ fd: 91, read: () => { throw Error('stdin-read-error'); } })).toThrow('stdin-read-error');
+  });
+  it('strict UTF-8 refuses invalid input', () => {
+    const root = fixture(); write(root, 'docs/a.md');
+    expect(select(root, Buffer.concat([Buffer.from(raw('docs/a.md')), Buffer.from([0xc3, 0x28])]))).toBe(true);
+  });
+  it.each(['#!/usr/bin/env node\nexport const x = true;', 'export const x = true;',
+    "const r = /https?:\\/\\//; import(target);", 'import(resolve(root, target));',
+    "import { createRequire as alias } from 'node:module'; const load = alias(import.meta.url); load(target);"])(
+    'source and loader regressions always select all shards: %s', source => {
+      const root = fixture(); write(root, 'scripts/x', source); expect(select(root, raw('scripts/x'))).toBe(true);
+    });
+  it('a deleted regular docs path against a large base never spawns git or tar', () => {
+    const root = fixture(); mkdirSync(join(root, '.git')); write(root, 'large-base'); truncateSync(join(root, 'large-base'), 129 * 1024 * 1024);
+    const calls = ['execFileSync', 'spawnSync', 'execSync', 'spawn'].map(name => vi.spyOn(childProcess, name).mockImplementation(() => { throw Error('no subprocess permitted'); }));
+    expect(select(root, raw('docs/a.md', { status: 'D' }))).toBe(false);
+    for (const call of calls) expect(call).not.toHaveBeenCalled();
+  });
+  it.each([undefined, null, {}, { prefixes: 'docs/' }, { prefixes: ['docs'] }, { prefixes: ['docs/../'] },
+    { prefixes: ['docs/agent/'] }, { prefixes: ['docs/agent/nested/'] }, { prefixes: ['docs/A/'] }, { prefixes: ['docs//'] },
+    { prefixes: ['docs/.git/'] }, { prefixes: ['docs/'], extra: true }])('malformed config refuses: %j', config => {
+    const root = fixture(); write(root, 'docs/a.md');
+    expect(select(root, raw('docs/a.md'), { prefixes: undefined, readConfig: () => JSON.stringify(config) })).toBe(true);
+  });
+  it('config rejects a final newline even alongside a valid prefix', () => {
+    const root = fixture(); write(root, 'docs/a.md');
+    expect(select(root, raw('docs/a.md'), { prefixes: ['docs/', 'docs/\n'] })).toBe(true);
+  });
+  it.each(['\n', '\r', '\r\n', '\u2028', '\u2029'])('config reader rejects a trailing line terminator %j alongside a valid prefix', terminator => {
+    const root = fixture(); write(root, 'docs/a.md');
+    expect(select(root, raw('docs/a.md'), {
+      prefixes: undefined,
+      readConfig: () => JSON.stringify({ prefixes: ['docs/', `docs/${terminator}`] }),
+    })).toBe(true);
+  });
+  it('raw path extraction itself rejects invalid UTF-8', () => {
+    const input = Buffer.from(raw('docs/a.md')); input[input.length - 3] = 0xff;
+    expect(() => scope.parseRawDiff(input)).toThrow();
+  });
+  it.each(['read', 'parse'])('shipped config %s failure refuses with a named reason', kind => {
+    const root = fixture(); write(root, 'docs/a.md'); const diagnostic = vi.fn();
+    const readConfig = () => { if (kind === 'read') throw Error('unreadable'); return '{'; };
+    expect(select(root, raw('docs/a.md'), { prefixes: undefined, readConfig, diagnostic })).toBe(true);
+    expect(diagnostic).toHaveBeenCalledWith(expect.stringMatching(/config.*all shards/));
+  });
+});
+describe('real CLI boundaries in isolated cwd', () => {
+  it('the shipped empty set always selects all shards', () => {
+    const root = fixture(); write(root, 'docs/a.md'); const result = cli(root, raw('docs/a.md'));
+    expect(result.status, result.stderr).toBe(0); expect(result.stdout).toBe('run=true\n');
+  });
+  it.each([false, true])('stdin read error fails closed (pathsOnly=%s)', pathsOnly => {
+    const root = fixture();
+    write(root, 'scripts/conveyor/soak/soak-scope.mjs', selectorSource);
+    write(root, 'scripts/conveyor/soak/inert-docs.json', '{"prefixes": ["docs/"]}');
+    write(root, 'stdin-error.mjs', `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+      const read = fs.readSync;
+      // Preserve module-loader and config reads; only stdin is the failing resource.
+      fs.readSync = (fd, ...args) => {
+        if (fd === 0) throw Object.assign(Error('stdin-fixture'), { code: 'EIO' });
+        return read(fd, ...args);
+      }; syncBuiltinESMExports();`);
+    const result = childProcess.spawnSync(process.execPath, ['--import', join(root, 'stdin-error.mjs'), 'scripts/conveyor/soak/soak-scope.mjs', ...(pathsOnly ? ['--paths'] : [])], {
+      cwd: root, env: isolatedEnv(root), input: raw('docs/a.md'), encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
     });
     expect(result.error).toBeUndefined();
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-  }, 70_000);
+    expect(result.status, result.stderr).toBe(pathsOnly ? 1 : 0);
+    expect(result.stdout).toBe(pathsOnly ? '' : 'run=true\n');
+    expect(result.stderr).toBe('soak-scope: input-unavailable-stdin-fixture; selecting all shards\n');
+  });
+});
 
-  it('skips the soak when neither the legacy grep nor the derived scope selects it', () => {
-    expect(runStep({ files: 'backlog/1-x.md' })).toBe('run=false');
-  }, 30_000);
-
-  it.each([
-    ['the scope script crashes', 'node() { cat >/dev/null; return 1; }'],
-    ['the scope script prints nothing', 'node() { cat >/dev/null; return 0; }'],
-    ['the scope script prints garbage', "node() { cat >/dev/null; echo 'run=maybe'; }"],
-    ['node is missing', 'node() { cat >/dev/null; return 127; }'],
-  ])('fails open to run=true when %s', (_name, node) => {
-    expect(runStep({ files: 'backlog/1-x.md', node })).toBe('run=true');
-  }, 30_000);
+describe('mutation controls: removing one safeguard makes the contract assertion red', () => {
+  function probe(root, source, assertion) {
+    write(root, 'scripts/conveyor/soak/soak-scope.mjs', source);
+    write(root, 'probe.mjs', `import assert from 'node:assert/strict';
+      import { soakScopeRun, readCappedInput } from './scripts/conveyor/soak/soak-scope.mjs';
+      const root = ${JSON.stringify(root)};
+      ${assertion}`);
+    const result = childProcess.spawnSync(process.execPath, ['probe.mjs'], {
+      cwd: root, env: isolatedEnv(root), encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
+    });
+    expect(result.error).toBeUndefined(); return result;
+  }
+  it.each(['size cap', 'framing', 'lstat ancestors', 'docs/agent exclusion'])('%s control', safeguard => {
+    const root = fixture(); let input = raw('docs/a.md'); let weakened;
+    write(root, 'docs/a.md');
+    let assertion;
+    if (safeguard === 'size cap') {
+      weakened = selectorSource.replace('const MAX_BYTES = 262144;', 'const MAX_BYTES = 1048576;');
+      assertion = `let consumed = 0;
+        assert.throws(() => readCappedInput({ read: (_fd, buffer, offset, length) => {
+          const count = Math.min(length, 300000 - consumed); buffer.fill(120, offset, offset + count); consumed += count; return count;
+        } }), /input-size/); assert.equal(consumed, 262145);`;
+    } else {
+      if (safeguard === 'framing') {
+        input += '\0';
+        weakened = selectorSource.replace("const fields = text.split('\\0');", "const fields = text.split('\\0').filter(Boolean);")
+          .replace("  if (fields.pop() !== '' || fields.length === 0 || fields.length % 2 !== 0) throw Error('raw-framing');", '');
+      } else if (safeguard === 'lstat ancestors') {
+        write(root, 'target/a.md'); symlinkSync('../target', join(root, 'docs/link')); input = raw('docs/link/a.md');
+        weakened = selectorSource.replace("if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error('filesystem-ancestor');", '');
+      } else {
+        write(root, 'docs/agent/reviewer-expectations.md'); input = raw('docs/agent/reviewer-expectations.md');
+        weakened = selectorSource.replace("if (path.startsWith('docs/agent/')) throw Error('docs-agent-excluded');", '');
+      }
+      assertion = `assert.equal(soakScopeRun({ root, input: Buffer.from(${JSON.stringify(input)}), prefixes: ['docs/'], diagnostic: () => {} }), true);`;
+    }
+    expect(weakened).not.toBe(selectorSource);
+    const baseline = probe(root, selectorSource, assertion); expect(baseline.status, baseline.stderr).toBe(0);
+    const mutant = probe(root, weakened, assertion); expect(mutant.status, mutant.stderr).toBe(1);
+    expect(mutant.stderr).toMatch(/AssertionError/);
+    console.info(`mutation ${safeguard}: contract subprocess exit=1 (required red)`);
+  });
 });

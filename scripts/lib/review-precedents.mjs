@@ -322,7 +322,7 @@ export function extractCitations(findings) {
 // The notes after a `buildVerdictComment({ to: 'clear-human' })` attribution, in the order it renders them: the
 // rest of the attribution line, a blank line, `--reason` as `> ` lines, the fixed "What this record proves"
 // paragraph, an optional independence note, the `--body-file` text, then the marker block.
-const CLEAR_HUMAN_BOILERPLATE = [/^What this record proves: /, /^(🧑 Cleared by the HUMAN CEREMONY|⚠️ Independence NOT established)/];
+const CLEAR_HUMAN_BOILERPLATE = [/^What this record proves: /, /^(🧑 SELF-CLEAR, not an independent clearance|🧑 Cleared by the HUMAN CEREMONY|⚠️ Independence NOT established)/];
 function stripTrailingMarkerComments(text) {
   const trimmed = text.trimEnd();
   let end = trimmed.length, cutoff = end;

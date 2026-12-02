@@ -32,6 +32,17 @@ it('keeps every scanned source repo-explicit or specifically allowlisted', () =>
   expect(violations).toEqual([]);
 });
 
+it.runIf(!scope || scope.has('scripts/conveyor/head-commit-date.mjs'))('head-date-requires-no-repo-exemption', () => {
+  const file = 'scripts/conveyor/head-commit-date.mjs';
+  const entries = JSON.parse(readScanned('scripts/lib/we-only-checks.json'));
+  expect(entries.filter(entry => entry.file === file)).toEqual([]);
+  expect(scanMultiRepo(sources.get(file))).toEqual([]);
+  for (const other of ['scripts/conveyor/stand-down.mjs', 'scripts/conveyor/pr-comments-complete.mjs',
+    'scripts/operations/pr-sweep-io.mjs', 'scripts/conveyor/stand-down-answer.mjs', 'scripts/conveyor/pr-stall-sweep.mjs']) {
+    expect(entries.some(entry => entry.file === other), other).toBe(false);
+  }
+});
+
 it('is included in test:unit without adding a standards gate', () => {
   // xaipsbs — test:unit runs through the heavy-admission wrapper; the command it wraps is still plain `vitest run`.
   expect(JSON.parse(read('package.json')).scripts['test:unit']).toBe('node scripts/readiness/heavy-admission.mjs run -- vitest run');
@@ -177,4 +188,15 @@ it('the pending-overdue soak resolves its registered repository and preserves th
   expect(scanMultiRepo(read(file))).toEqual([]);
   const { default: scenario } = await import('../conveyor/soak/breaks/red-team-pending-overdue.mjs');
   expect(scenario.judge(await scenario.run())).toEqual([]);
+}, 30_000);
+
+it('the session-review-floor soak resolves its registered repository and preserves both reviewer tiers', async () => {
+  const file = 'scripts/conveyor/soak/breaks/session-review-floor-lost-at-loop.mjs';
+  expect(scanMultiRepo(read(file))).toEqual([]);
+  const { default: scenario } = await import('../conveyor/soak/breaks/session-review-floor-lost-at-loop.mjs');
+  const report = await scenario.run();
+  expect(scenario.judge(report)).toEqual([]);
+  expect(report.observations).toHaveLength(12);
+  expect(report.observations.filter(row => row.endsWith(': opus'))).toHaveLength(8);
+  expect(report.observations.filter(row => row.endsWith(': sonnet'))).toHaveLength(4);
 }, 30_000);

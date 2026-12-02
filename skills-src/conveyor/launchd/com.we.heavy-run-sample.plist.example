@@ -11,6 +11,7 @@
 	set WE_HEAVY_SAMPLE_INTERVAL_S to the desired interval in seconds (>= 10), then run:
 	launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.we.heavy-run-sample.plist
 	To disable: launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.we.heavy-run-sample.plist
+	Replace /Users/example with your home directory in every path before copying (it is a placeholder, like the App values).
 	-->
 	<key>Disabled</key>
 	<true/>
@@ -19,9 +20,9 @@
 		<key>WE_DAEMON_RESTART_MIN_INTERVAL_MS</key>
 		<string>120000</string>
 		<key>PATH</key>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>CONVEYOR_STATE_ROOT</key>
-		<string>/Users/nicolasgilbert/workspace/webeverything</string>
+		<string>/Users/example/workspace/webeverything</string>
 		<key>WE_HEAVY_SAMPLE_INTERVAL_S</key>
 		<string>60</string>
 	</dict>
@@ -31,19 +32,19 @@
 	<string>com.we.heavy-run-sample</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/nicolasgilbert/.nvm/versions/node/v22.1.0/bin/node</string>
-		<string>/Users/nicolasgilbert/workspace/wev-health-watch/scripts/conveyor/heavy-run-ungated.mjs</string>
+		<string>/Users/example/.nvm/versions/node/v22.1.0/bin/node</string>
+		<string>/Users/example/workspace/wev-health-watch/scripts/conveyor/heavy-run-ungated.mjs</string>
 		<string>loop</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-health-watch/.conveyor/heavy-run-sample.log</string>
+	<string>/Users/example/workspace/wev-health-watch/.conveyor/heavy-run-sample.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/nicolasgilbert/workspace/wev-health-watch/.conveyor/heavy-run-sample.log</string>
+	<string>/Users/example/workspace/wev-health-watch/.conveyor/heavy-run-sample.log</string>
 	<key>ThrottleInterval</key>
 	<integer>60</integer>
 	<key>WorkingDirectory</key>
-	<string>/Users/nicolasgilbert/workspace/wev-health-watch</string>
+	<string>/Users/example/workspace/wev-health-watch</string>
 </dict>
 </plist>
