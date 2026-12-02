@@ -8,7 +8,7 @@ import { standDownHead } from './stand-down.mjs';
 import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
 import { LIST_COMMENTS_PAGE_SIZE, readCompletePrComments } from './pr-comments-complete.mjs';
 import { unresolvedStandDownIndices } from './reconcile-core.mjs';
-import { buildOperatorAnswer, latestUnresolvedStandDown, parseOperatorAnswer, isTerminalStandDown, noCodeRearmPlan, noCodeRearmWindowHonours, isNoCodeRearmAnswer, legacyReleaseCandidates } from './stand-down-answer-core.mjs';
+import { buildOperatorAnswer, latestUnresolvedStandDown, parseOperatorAnswer, isTerminalStandDown, noCodeRearmPlan, noCodeRearmWindowHonours, isNoCodeRearmAnswer, legacyReleaseCandidates, readNoCodeRedTeamStatus, redTeamPendingBlocksNoCodeRearm } from './stand-down-answer-core.mjs';
 
 const namedStandDownHead = c => standDownHead(c.body)?.toLowerCase();
 function requireNoCodeHead(snapshot, target) {
@@ -72,7 +72,7 @@ function answeredStandDownToRearm(snapshot, noCodeOwed, { readDate }) {
 
 export function runStandDownAnswer(argv, { now = Date.now, gh = (args, opts = {}) => execFileSync('gh', args, {
   encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], ...opts,
-}) } = {}) {
+}), readRedTeamStatus = readNoCodeRedTeamStatus } = {}) {
   const [pr, ...args] = argv;
   if (!/^[1-9]\d*$/.test(pr ?? '')) throw new Error('PR must be a positive integer');
   const flags = {};
@@ -132,7 +132,15 @@ export function runStandDownAnswer(argv, { now = Date.now, gh = (args, opts = {}
       throw new Error('rearm-review --no-code-owed refused: red-team:blocked stands, a fix is owed');
     }
     if (snapshot.labels.some(l => l.name === 'red-team:pending')) {
-      throw new Error('rearm-review --no-code-owed refused: red-team:pending, a security verdict is not final');
+      const refusal = 'rearm-review --no-code-owed refused: red-team:pending, a security verdict is not final';
+      if (releaseMode) throw new Error(refusal);
+      let redTeamStatus;
+      try { redTeamStatus = readRedTeamStatus({ repo: flags.repo, pr: Number(pr), head: snapshot.headRefOid }); }
+      catch { redTeamStatus = { unreadable: true }; }
+      const decision = redTeamPendingBlocksNoCodeRearm({ labels: snapshot.labels.map(l => l.name),
+        comments: snapshot.comments, headRefOid: snapshot.headRefOid,
+        redTeamStatus: redTeamStatus === undefined ? { unreadable: true } : redTeamStatus });
+      if (decision.blocks) throw new Error(`${refusal} (${decision.reason})`);
     }
   }
   let dateRead = false, dateEvidence;

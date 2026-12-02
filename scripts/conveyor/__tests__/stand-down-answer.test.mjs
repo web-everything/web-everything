@@ -662,6 +662,54 @@ describe('rearm-review on an UNRESOLVED stand-down goes through the same guard w
 });
 
 
+describe('no-code pending evidence ceremony', () => {
+  const now = () => Date.parse('2026-12-02T17:00:00Z');
+  usePolicyFixture(now());
+  const head = '566c9206bd687a4b263031baf0c78b85727539c3';
+  const labels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
+    'status:answered-waiting-fixer', 'red-team:pending'];
+  const comments = [trusted(`🔁 review — changes requested\n<!-- reviewed-sha: ${head} -->`, 'verdict'),
+    trusted(`🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture\` at \`${head}\``, 'begin'),
+    trusted(buildStandDownComment({ reason: 'needs-judgment', detail: 'No code owed?', head }), 'stop')];
+  const args = [...argv, '--disposition=rearm-review', '--no-code-owed', '--preview'];
+  const fixture = (names = labels, readRedTeamStatus = vi.fn(() => null)) => {
+    const gh = vi.fn(a => {
+      if (a[0] === 'pr' && a[1] === 'view') return JSON.stringify({ labels: names.map(name => ({ name })), comments, headRefOid: head });
+      throw Error('unexpected gh call');
+    });
+    return { gh, readRedTeamStatus, run: () => runStandDownAnswer(args, { gh, readRedTeamStatus, now }) };
+  };
+  it('no-code preview admits a pre-verdict red-team:pending', () => {
+    const f = fixture();
+    expect(JSON.parse(f.run())).toMatchObject({ ok: true, preview: true, head });
+    expect(f.gh).toHaveBeenCalledTimes(1);
+    expect(f.readRedTeamStatus).toHaveBeenCalledTimes(1);
+    expect(f.readRedTeamStatus).toHaveBeenCalledWith({ repo: 'web-everything/web-everything', pr: 3181, head });
+  });
+  it.each(['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'])('pending blocks when accepted: %s', accepted => {
+    const f = fixture([...labels, accepted]);
+    expect(f.run).toThrow('rearm-review --no-code-owed refused: red-team:pending, a security verdict is not final (red-team hold stands)');
+    expect(f.gh).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [{ status: 'queued' }, 'red-team pass in flight'], [{ status: 'running' }, 'red-team pass in flight'],
+    [{ status: 'finished', result: 'ran' }, 'red-team pass in flight'], [{ unreadable: true }, 'red-team status unreadable'],
+    [new Error('status unavailable'), 'red-team status unreadable'],
+    [undefined, 'red-team status unreadable'],
+  ])('pending blocks on stored status without writes: %j', (status, reason) => {
+    const f = fixture(labels, vi.fn(() => { if (status instanceof Error) throw status; return status; }));
+    expect(f.run).toThrow(`rearm-review --no-code-owed refused: red-team:pending, a security verdict is not final (${reason})`);
+    expect(f.gh).toHaveBeenCalledTimes(1);
+    expect(f.readRedTeamStatus).toHaveBeenCalledTimes(1);
+  });
+  it.each([false, true].flatMap(pending => [false, true].map(accepted => ({ pending, accepted }))))('blocked always refuses without status IO: %j', ({ pending, accepted }) => {
+    const f = fixture(['review:changes', 'red-team:blocked', ...(pending ? ['red-team:pending'] : []), ...(accepted ? ['review:accepted'] : [])]);
+    expect(f.run).toThrow('rearm-review --no-code-owed refused: red-team:blocked stands, a fix is owed');
+    expect(f.gh).toHaveBeenCalledTimes(1);
+    expect(f.readRedTeamStatus).not.toHaveBeenCalled();
+  });
+});
+
 describe('explicit no-code-owed ceremony', () => {
   const HEAD = 'b'.repeat(40);
   const begin = trusted(`🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${HEAD.slice(0, 9)}\`\n<!-- fix-claim who=fix-1 -->`, 'IC_begin');
@@ -693,11 +741,6 @@ describe('explicit no-code-owed ceremony', () => {
   it('refuses no-code-owed while red-team:blocked stands without writing', () => {
     const gh = mock([{ name: 'red-team:blocked' }]);
     expect(() => runStandDownAnswer(args, { gh })).toThrow('rearm-review --no-code-owed refused: red-team:blocked stands, a fix is owed');
-    expect(gh).toHaveBeenCalledTimes(1);
-  });
-  it('refuses no-code-owed while red-team:pending without writing', () => {
-    const gh = mock([{ name: 'red-team:pending' }]);
-    expect(() => runStandDownAnswer(args, { gh })).toThrow('rearm-review --no-code-owed refused: red-team:pending, a security verdict is not final');
     expect(gh).toHaveBeenCalledTimes(1);
   });
   it.each([false, true])('refuses a moved named head (already answered: %s)', answered => {
@@ -1076,7 +1119,7 @@ process.stdout.write(fs.readFileSync(__dirname + '/snapshot.json', 'utf8'));
     ['duplicate --preview', a => [...a, '--preview', '--preview'], snapshot, /duplicate/],
     ['unreadable snapshot', a => a, () => new Error('unreadable snapshot'), /Could not read/],
     ['incomplete labels', a => a, () => ({ ...snapshot(), labels: [{}] }), /labels/],
-    ...['blocked', 'pending'].map(status => [`red-team:${status}`, a => a, () => ({ ...snapshot(), labels: [{ name: `red-team:${status}` }] }), new RegExp(`red-team:${status}`)]),
+    ...['blocked', 'pending'].map(status => [`red-team:${status}`, a => a, () => ({ ...snapshot(), labels: [{ name: `red-team:${status}` }, { name: 'review:accepted' }] }), new RegExp(`red-team:${status}`)]),
     ['no unresolved stand-down', a => a, () => ({ ...snapshot(), comments: [] }), /no unresolved/],
     ['guard-would-ignore', a => a, () => ({ ...snapshot(), comments: [stop] }), /guard would ignore/],
     ['no durable id', a => a.filter(x => !['--no-code-owed', '--disposition=rearm-review'].includes(x)), () => ({ ...snapshot(), comments: [{ ...stop, id: undefined }] }), /durable comment id/],
@@ -1087,7 +1130,7 @@ process.stdout.write(fs.readFileSync(__dirname + '/snapshot.json', 'utf8'));
     const errors = [];
     for (const preview of [false, true]) {
       const gh = fake(view());
-      try { runStandDownAnswer([...changeArgs(args), ...(preview ? ['--preview'] : [])], { gh }); }
+      try { runStandDownAnswer([...changeArgs(args), ...(preview ? ['--preview'] : [])], { gh, readRedTeamStatus: () => null }); }
       catch (error) { errors.push(error.message); }
       expect(gh.mock.calls.every(([a]) => a[1] === 'view')).toBe(true);
     }

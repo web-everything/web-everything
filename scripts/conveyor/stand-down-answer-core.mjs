@@ -4,6 +4,7 @@ import { AUTOMATION_LOGINS, OPERATOR_LOGINS, isTrustedMarkerAuthor } from '../li
 import { standDownComments, standDownHead, isStandDownSuperseded, isLoadFlakeStandDown } from './stand-down.mjs';
 import { rearmWindow, REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER } from './rearm-review.mjs';
 import { isAdvisoryMechanismStandDownSuperseded } from './advisory-fix-mark.mjs';
+import { readStoredRedTeamStatus } from '../lib/red-team-sealed-status.mjs';
 
 export const OPERATOR_ANSWER_MARKER = '<!-- conveyor-stand-down-answer:v1 -->';
 
@@ -300,10 +301,42 @@ export function noCodeRearmWindowHonours(comments, answer, headRefOid) {
   return rearmWindow(comments.slice(0, beforeAt)).wouldHonour(candidate);
 }
 
+/** Identity must be valid before the stored reader can interpret absence as no scheduled pass. */
+export function readNoCodeRedTeamStatus({ repo, pr, head, read = readStoredRedTeamStatus } = {}) {
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$(?![\s\S])/.test(repo)
+    || !Number.isInteger(pr) || pr <= 0
+    || typeof head !== 'string' || head.length !== 40 || !/^[0-9a-f]{40}$/.test(head)) return { unreadable: true };
+  try { return read({ repo, pr, head }); }
+  catch { return { unreadable: true }; }
+}
+
+/** Called only for a pending label: absent acceptance, result and stored pass means pre-verdict. */
+export function redTeamPendingBlocksNoCodeRearm({ labels, comments, headRefOid, redTeamStatus } = {}) {
+  if (!Array.isArray(labels) || !Array.from(labels).every(l => typeof l === 'string')
+    || !Array.isArray(comments) || !Array.from(comments).every(c => typeof c?.body === 'string')
+    || typeof headRefOid !== 'string' || headRefOid.length !== 40 || !/^[0-9a-f]{40}$/i.test(headRefOid)) {
+    return { blocks: true, reason: 'red-team evidence unreadable' };
+  }
+  if (labels.some(l => ['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'].includes(l))) {
+    return { blocks: true, reason: 'red-team hold stands' };
+  }
+  for (const comment of comments) {
+    if (!isTrustedMarkerAuthor({ ...comment, viewerDidAuthor: false })) continue;
+    for (const match of comment.body.matchAll(/<!-- we:red-team-advisory pr=\d+ rev=([0-9a-f]{7,64}) -->/gi)) {
+      if (headRefOid.toLowerCase().startsWith(match[1].toLowerCase())) return { blocks: true, reason: 'red-team hold stands' };
+    }
+  }
+  if (redTeamStatus?.unreadable === true) return { blocks: true, reason: 'red-team status unreadable' };
+  if (redTeamStatus !== undefined && redTeamStatus !== null) return { blocks: true, reason: 'red-team pass in flight' };
+  return { blocks: false, reason: 'red-team pending is pre-verdict' };
+}
+
 /** Pure, fail-closed admission on complete evidence supplied by either caller. */
-export function noCodeRearmPlan({ comments, labels, headRefOid } = {}) {
+export function noCodeRearmPlan({ comments, labels, headRefOid, redTeamStatus } = {}) {
   const result = (state, why, answerId = null) => ({ state, answerId, why });
-  if (!Array.isArray(comments)) return result('held', 'comments unreadable');
+  const pending = Array.isArray(labels) && labels.includes('red-team:pending');
+  if (!Array.isArray(comments)) return result('held', pending ? 'red-team evidence unreadable' : 'comments unreadable');
+  if (pending && !Array.from(comments).every(c => typeof c?.body === 'string')) return result('held', 'red-team evidence unreadable');
   let answerAt = -1, answer;
   for (let i = comments.length - 1; i >= 0; i--) {
     const candidate = parseOperatorAnswer(comments[i]);
@@ -316,9 +349,9 @@ export function noCodeRearmPlan({ comments, labels, headRefOid } = {}) {
   const answerId = String(comments[answerAt].id ?? '');
   const held = why => result('held', why, answerId);
   if (!/^[\w=-]+$/.test(answerId) || /[\r\n]/.test(answerId)) return held('answer id unreadable');
-  if (typeof headRefOid !== 'string' || headRefOid.length !== 40 || !/^[a-f0-9]{40}$/i.test(headRefOid)) return held('head unreadable');
+  if (typeof headRefOid !== 'string' || headRefOid.length !== 40 || !/^[a-f0-9]{40}$/i.test(headRefOid)) return held(pending ? 'red-team evidence unreadable' : 'head unreadable');
   const ruledHead = standDownHead(comments[namedStandDownIndex(comments, answerAt, answer)].body);
-  if (!Array.isArray(labels) || !labels.every(l => typeof l === 'string')) return held('labels unreadable');
+  if (!Array.isArray(labels) || !Array.from(labels).every(l => typeof l === 'string')) return held(pending ? 'red-team evidence unreadable' : 'labels unreadable');
   if (!labels.includes('review:changes')) return result('none', 'review:changes is gone', answerId);
   // A ruling only owns its original window. Later work/verdicts and pushes retire it for
   // ordinary planning, while the executor still refuses every result except `ready`.
@@ -333,7 +366,11 @@ export function noCodeRearmPlan({ comments, labels, headRefOid } = {}) {
     return result('none', 'ruling superseded by a later fix claim or changes verdict', answerId);
   }
   if (!ruledHead) return held('stand-down has no head; a fresh answer is needed');
-  if (labels.some(l => ['red-team:blocked', 'red-team:pending'].includes(l))) return held('red-team hold stands');
+  if (labels.includes('red-team:blocked')) return held('red-team hold stands');
+  if (pending) {
+    const decision = redTeamPendingBlocksNoCodeRearm({ labels, comments, headRefOid, redTeamStatus });
+    if (decision.blocks) return held(decision.reason);
+  }
   if (!noCodeRearmWindowHonours(comments.slice(0, answerAt), answer, headRefOid)) return held('answer does not clear the rearm window');
   if (comments.indexOf(latestUnresolvedStandDown(comments)) > answerAt) return held('unanswered stand-down after answer');
   if (comments.some(c => parseNoCodeRearmReceipt(c)?.answerId === answerId)

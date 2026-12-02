@@ -83,7 +83,7 @@ import { reduceCheckState } from './pr-status.mjs';
 import { getRequiredStatusChecks } from '../lib/required-status-checks.mjs';
 import { applyReviewStatus } from '../conveyor/review-status-tag.mjs';
 import { readLiveDrainClaim } from '../conveyor/fix-procedure.mjs';
-import { CLOSE_SUPERSEDED_MARKER, noCodeRearmPlan, NO_CODE_REARM_RECEIPT, parseNoCodeRearmReceipt } from '../conveyor/stand-down-answer-core.mjs';
+import { CLOSE_SUPERSEDED_MARKER, noCodeRearmPlan, NO_CODE_REARM_RECEIPT, parseNoCodeRearmReceipt, readNoCodeRedTeamStatus } from '../conveyor/stand-down-answer-core.mjs';
 import { isGithubStacked, stackReviewWhileBaseOpen } from '../lib/stack-review-while-open.mjs';
 
 const THIS_CODE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -307,6 +307,7 @@ export function runReconcilePromoteDraftDispatch({
   rearm = defaultNoCodeRearm,
   acquireRearmLock = acquireNoCodeRearmLock,
   readClaim = readLiveDrainClaim,
+  readRedTeamStatus = readNoCodeRedTeamStatus,
   // #3902 — strips `ready-to-merge` when the STUCK restore variant applies its review hold.
   removeLabel = defaultRemoveLabel,
   // #2811/#2821 follow-up — clear the now-stale `review-status:awaiting-ci` / `review-status:awaiting-base` label the INSTANT a draft promotes,
@@ -525,13 +526,23 @@ export function runReconcilePromoteDraftDispatch({
       let comments, labels;
       try {
         comments = readThread(prNumber, { repo: repoSlug, maxPages: 10 });
-        labels = validatePrLabels(readPrLabels({ repoSlug, prNumber, expectHead: entry.expectHead })).map(l => typeof l === 'string' ? l : l.name);
-        if (!Array.isArray(comments)) throw Error('comments unreadable');
+        const rawLabels = readPrLabels({ repoSlug, prNumber, expectHead: entry.expectHead });
+        labels = Array.isArray(rawLabels) ? Array.from(rawLabels, l => typeof l === 'string' ? l : l?.name) : rawLabels;
+        // Pending evidence gets the planner's shared refusal reason even when partially malformed.
+        // Preserve the existing unreadable refusal for pending-free inputs.
+        if (!Array.isArray(labels) || !labels.includes('red-team:pending') || labels.every(l => typeof l === 'string')) validatePrLabels(labels);
+        if (!Array.isArray(comments) && !labels.includes('red-team:pending')) throw Error('comments unreadable');
       } catch (e) {
         refusals.push({ pr: prNumber, kind: 'rearm-no-code-unreadable', why: `${String(e?.message ?? e).split('\n')[0]}; operator must inspect the complete thread and labels before a fresh answer` });
         continue;
       }
-      const plan = noCodeRearmPlan({ comments, labels, headRefOid: entry.expectHead });
+      let redTeamStatus;
+      if (labels.includes('red-team:pending') && !labels.includes('red-team:blocked')) {
+        try { redTeamStatus = readRedTeamStatus({ repo: repoSlug, pr: prNumber, head: entry.expectHead }); }
+        catch { redTeamStatus = { unreadable: true }; }
+        if (redTeamStatus === undefined) redTeamStatus = { unreadable: true };
+      }
+      const plan = noCodeRearmPlan({ comments, labels, headRefOid: entry.expectHead, redTeamStatus });
       if (plan.state !== 'ready' || plan.answerId !== entry.answerId) {
         refusals.push({ pr: prNumber, kind: 'rearm-no-code-stale', why: plan.why });
         continue;

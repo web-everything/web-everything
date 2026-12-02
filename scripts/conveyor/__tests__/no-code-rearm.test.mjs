@@ -1,9 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readStoredRedTeamStatus } from '../../lib/red-team-sealed-status.mjs';
 import * as core from '../stand-down-answer-core.mjs';
 import { buildStandDownComment } from '../stand-down.mjs';
 import { planNoteComment } from '../reconcile-note-comment.mjs';
 import { planReconcile } from '../reconcile-core.mjs';
-import { REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER } from '../rearm-review.mjs';
+import { REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER, noCodeOwedAuthorization } from '../rearm-review.mjs';
 import { runStandDownAnswer } from '../stand-down-answer.mjs';
 
 const HEAD = 'a'.repeat(40);
@@ -36,7 +40,6 @@ describe('no-code rearm predicate', () => {
     ['non-string label', { labels: ['review:changes', {}] }],
     ['comments unreadable', { comments: null }],
     ['red-team blocked', { labels: ['review:changes', 'red-team:blocked'] }],
-    ['red-team pending', { labels: ['review:changes', 'red-team:pending'] }],
     ['ineligible window', { comments: [stop, answer] }],
     ['poster is not operator', { comments: [...comments.slice(0, -1), { ...answer, author: { login: 'outsider' } }] }],
   ])('holds when %s', (_, over) => expect(predicate(over).state).toBe('held'));
@@ -106,6 +109,100 @@ describe('no-code rearm predicate', () => {
   it('newline answer id is refused and never planned', () => {
     expect(() => core.buildOperatorAnswer({ standDownId: 'stop\n', actor: 'chalbert', channel: 'chat', reason: 'x' })).toThrow(/invalid/);
     expect(plan([...comments.slice(0, -1), { ...answer, id: 'answer\n' }]).dispatch).toEqual([]);
+  });
+});
+
+describe('pre-verdict red-team pending admission', () => {
+  const labels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
+    'status:answered-waiting-fixer', 'red-team:pending'];
+  const pending = over => predicate({ labels, ...over });
+  it('planner admits pre-verdict pending', () => {
+    expect(pending()).toMatchObject({ state: 'ready' });
+    expect(pending({ redTeamStatus: null })).toMatchObject({ state: 'ready' });
+  });
+  it.each(['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'])('pending blocks when accepted: %s', accepted => {
+    expect(pending({ labels: [...labels, accepted] })).toMatchObject({ state: 'held', why: 'red-team hold stands' });
+  });
+  it.each([
+    [{ status: 'queued' }, 'red-team pass in flight'],
+    [{ status: 'running' }, 'red-team pass in flight'],
+    [{ status: 'finished', result: 'ran' }, 'red-team pass in flight'],
+    [{ unreadable: true }, 'red-team status unreadable'],
+  ])('pending blocks on stored status: %j', (redTeamStatus, why) => {
+    expect(pending({ redTeamStatus })).toMatchObject({ state: 'held', why });
+  });
+  it.each([
+    ['full revision', HEAD, 'web-everything', '', 42, true],
+    ['seven characters', HEAD.slice(0, 7), 'web-everything', '', 42, true],
+    ['uppercase', HEAD.toUpperCase(), 'web-everything', '', 42, true],
+    ['quoted mid-body', HEAD, 'web-everything', 'Quoted result:\n> ', 42, true],
+    ['foreign PR', HEAD, 'web-everything', '', 999, true],
+    ['six characters', HEAD.slice(0, 6), 'web-everything', '', 42, false],
+    ['non-hex', 'ggggggg', 'web-everything', '', 42, false],
+    ['another head', 'b'.repeat(40), 'web-everything', '', 42, false],
+    ['viewer only', HEAD, undefined, '', 42, false],
+    ['untrusted author', HEAD, 'outsider', '', 42, false],
+  ])('marker rule: %s', (_, rev, login, prefix, pr, blocks) => {
+    const marker = { id: 'result', body: `${prefix}<!-- we:red-team-advisory pr=${pr} rev=${rev} -->`,
+      ...(login ? { author: { login } } : { viewerDidAuthor: true }) };
+    expect(pending({ comments: [...comments, marker] })).toMatchObject(blocks
+      ? { state: 'held', why: 'red-team hold stands' } : { state: 'ready' });
+  });
+  it.each([false, true].flatMap(pending => [false, true].map(accepted => ({ pending, accepted }))))('blocked always holds: %j', ({ pending, accepted }) => {
+    expect(predicate({ labels: ['review:changes', 'red-team:blocked', ...(pending ? ['red-team:pending'] : []),
+      ...(accepted ? ['review:accepted'] : [])] })).toMatchObject({ state: 'held', why: 'red-team hold stands' });
+  });
+  const malformed = [
+    ['labels not an array', { labels: null }],
+    ['non-string label', { labels: [...labels, {}] }],
+    ['comments not an array', { comments: null }],
+    ['non-string body', { comments: [...comments, { body: 1 }] }],
+    ['head not 40 hex', { headRefOid: 'bad' }],
+    ['head with trailing newline', { headRefOid: HEAD + '\n' }],
+  ];
+  it.each(malformed)('predicate fails closed: %s', (_, over) => {
+    expect(core.redTeamPendingBlocksNoCodeRearm({ labels, comments, headRefOid: HEAD, ...over }))
+      .toEqual({ blocks: true, reason: 'red-team evidence unreadable' });
+  });
+  it.each(malformed.slice(1))('planner fails closed with pending: %s', (_, over) => {
+    expect(pending(over)).toMatchObject({ state: 'held', why: 'red-team evidence unreadable' });
+  });
+  it('fixer resume still refuses pending', () => {
+    expect(noCodeOwedAuthorization({ comments, liveHead: HEAD, labels: ['review:changes', 'red-team:pending'], reviews: [] }))
+      .toEqual({ allowed: false, reason: 'no-code evidence withheld; operator inspection required: live review labels do not permit a no-code resume' });
+  });
+});
+
+describe('no-code red-team status reader identity', () => {
+  const identity = { repo: 'owner/repo', pr: 42, head: HEAD };
+  let root;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'no-code-status-')); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  it.each([
+    ['bad repo', { repo: 'owner/repo/extra' }], ['bad PR', { pr: 0 }], ['string PR', { pr: '42' }],
+    ['non-40-hex head', { head: 'bad' }], ['uppercase head', { head: HEAD.toUpperCase() }],
+    ['newline repo', { repo: 'owner/repo\n' }], ['newline head', { head: HEAD + '\n' }],
+  ])('refuses %s before reading', (_, over) => {
+    const read = vi.fn();
+    expect(core.readNoCodeRedTeamStatus({ ...identity, ...over, read })).toEqual({ unreadable: true });
+    expect(read).not.toHaveBeenCalled();
+  });
+  it('reader throw is unreadable, never absent', () => {
+    expect(core.readNoCodeRedTeamStatus({ ...identity, read: () => { throw Error('unreadable'); } })).toEqual({ unreadable: true });
+  });
+  it.each([null, { status: 'queued' }, { unreadable: true }])('preserves reader result: %j', status => {
+    const read = vi.fn(() => status);
+    expect(core.readNoCodeRedTeamStatus({ ...identity, read })).toBe(status);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(identity);
+  });
+  it('ENOENT from the injected file reader is absent', () => {
+    const read = vi.fn(() => { throw Object.assign(Error('absent'), { code: 'ENOENT' }); });
+    expect(core.readNoCodeRedTeamStatus({ ...identity,
+      read: args => readStoredRedTeamStatus({ ...args, env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, read }),
+    })).toBe(null);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0][0].startsWith(root + '/')).toBe(true);
   });
 });
 

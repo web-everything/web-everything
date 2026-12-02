@@ -714,12 +714,79 @@ Fix defect`);
   function setup(over = {}) {
     const posted = [];
     const postComment = vi.fn(({ comment }) => posted.push(c('receipt', comment))), rearm = vi.fn(() => ({ status: 0, stdout: json(['review:pending']) }));
-    const options = { root: '/repo', checkStaleness: FRESH, provider: { ready: vi.fn() }, reconcile: () => ({ dispatch: [entry], refusals: [] }), readPrLabels: () => ['review:changes'], readThread: () => [...thread(), ...posted], readClaim: () => null, postComment, rearm,
+    const options = { root: '/repo', checkStaleness: FRESH, provider: { ready: vi.fn() }, reconcile: () => ({ dispatch: [entry], refusals: [] }), readPrLabels: () => ['review:changes'], readThread: () => [...thread(), ...posted], readClaim: () => null, readRedTeamStatus: vi.fn(() => null), postComment, rearm,
       acquireRearmLock: args => acquireNoCodeRearmLock({ ...args, root: lockRoot }, {
         stamp: () => ({ runnerStart: 'test-process-birth' }), identity: () => ({ alive: true }),
       }), ...over };
     return { options, postComment, rearm, run: () => runReconcilePromoteDraftDispatch(options) };
   }
+  const pendingLabels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
+    'status:answered-waiting-fixer', 'red-team:pending'];
+  function pendingSetup(over = {}) {
+    let locked = false;
+    const events = [];
+    const readClaim = vi.fn(() => { expect(locked).toBe(true); events.push('claim'); return null; });
+    const readRedTeamStatus = vi.fn(() => { expect(locked).toBe(true); events.push('status'); return null; });
+    const s = setup({ root: lockRoot, repo: 'web-everything/web-everything', now: () => 1_796_230_800_000,
+      shouldYield: () => false, readPrLabels: () => { expect(locked).toBe(true); return pendingLabels; }, readClaim, readRedTeamStatus,
+      acquireRearmLock: () => { locked = true; return () => { locked = false; }; }, ...over });
+    return { ...s, events, readClaim, readRedTeamStatus, isLocked: () => locked };
+  }
+  it('pending-only rearm-no-code posts receipt and spawns rearm', () => {
+    const s = pendingSetup();
+    expect(s.run().dispatched).toEqual([{ pr: 42, kind: 'rearm-no-code' }]);
+    expect(s.postComment).toHaveBeenCalledTimes(1);
+    expect(s.postComment).toHaveBeenCalledWith({ repoSlug: 'web-everything/web-everything', prNumber: 42,
+      comment: NO_CODE_REARM_RECEIPT('answer', head) });
+    expect(s.rearm).toHaveBeenCalledTimes(1);
+    expect(s.rearm).toHaveBeenCalledWith({ repoSlug: 'web-everything/web-everything', prNumber: 42, expectHead: head, answerId: 'answer' });
+    expect(s.readRedTeamStatus).toHaveBeenCalledTimes(1);
+    expect(s.readRedTeamStatus).toHaveBeenCalledWith({ repo: 'web-everything/web-everything', pr: 42, head });
+    expect(s.events).toEqual(['status', 'claim']);
+    expect(s.isLocked()).toBe(false);
+  });
+  function expectPendingRefusal(s, why) {
+    const result = s.run();
+    expect(result.refusals).toContainEqual({ pr: 42, kind: 'rearm-no-code-stale', why });
+    expect(result.dispatched).toEqual([]);
+    expect(s.readClaim).not.toHaveBeenCalled();
+    expect(s.postComment).not.toHaveBeenCalled();
+    expect(s.rearm).not.toHaveBeenCalled();
+    expect(s.options.provider.ready).not.toHaveBeenCalled();
+  }
+  it.each(['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'])('pending blocks when accepted: %s', accepted => {
+    expectPendingRefusal(pendingSetup({ readPrLabels: () => [...pendingLabels, accepted] }), 'red-team hold stands');
+  });
+  it.each([
+    [{ status: 'queued' }, 'red-team pass in flight'], [{ status: 'running' }, 'red-team pass in flight'],
+    [{ status: 'finished', result: 'ran' }, 'red-team pass in flight'], [{ unreadable: true }, 'red-team status unreadable'],
+    [new Error('status unavailable'), 'red-team status unreadable'],
+    [undefined, 'red-team status unreadable'],
+  ])('pending blocks on stored status before any write: %j', (status, why) => {
+    const readRedTeamStatus = vi.fn(() => { if (status instanceof Error) throw status; return status; });
+    expectPendingRefusal(pendingSetup({ readRedTeamStatus }), why);
+    expect(readRedTeamStatus).toHaveBeenCalledTimes(1);
+  });
+  it('status queued while acquiring exclusion is re-read before receipt', () => {
+    let status = null;
+    const s = pendingSetup({ readRedTeamStatus: () => status });
+    const acquire = s.options.acquireRearmLock;
+    s.options.acquireRearmLock = args => { status = { status: 'queued' }; return acquire(args); };
+    expectPendingRefusal(s, 'red-team pass in flight');
+  });
+  it.each([false, true].flatMap(pending => [false, true].map(accepted => ({ pending, accepted }))))('blocked always refuses without status IO: %j', ({ pending, accepted }) => {
+    const s = pendingSetup({ readPrLabels: () => ['review:changes', 'red-team:blocked', ...(pending ? ['red-team:pending'] : []), ...(accepted ? ['review:accepted'] : [])] });
+    expectPendingRefusal(s, 'red-team hold stands');
+    expect(s.readRedTeamStatus).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['non-string label', { readPrLabels: () => [...pendingLabels, {}] }],
+    ['comments not an array', { readThread: () => null }],
+    ['non-string body', { readThread: () => [...thread(), { body: 1 }] }],
+    ['head not 40 hex', { reconcile: () => ({ dispatch: [{ ...entry, expectHead: 'bad' }] }) }],
+  ])('pending evidence fails closed: %s', (_, over) => {
+    expectPendingRefusal(pendingSetup(over), 'red-team evidence unreadable');
+  });
   it('overlapping executors consume one answer only once', () => {
     const posted = [];
     let overlap, contender;
@@ -998,7 +1065,7 @@ Fix defect`);
     } finally { gh.mockRestore(); }
   });
   it.each(['changed answer', 'red-team hold', 'fix-begin raced', 'invalid answer id'])('fresh %s refuses before receipt', mode => {
-    const s = setup({ readThread: () => mode === 'changed answer' ? thread().slice(0, -1) : mode === 'fix-begin raced' ? [...thread(), begin] : mode === 'invalid answer id' ? [...thread().slice(0, -1), { ...answer, id: 'answer\nattack' }] : thread(), readPrLabels: () => mode === 'red-team hold' ? ['review:changes', 'red-team:pending'] : ['review:changes'] });
+    const s = setup({ readThread: () => mode === 'changed answer' ? thread().slice(0, -1) : mode === 'fix-begin raced' ? [...thread(), begin] : mode === 'invalid answer id' ? [...thread().slice(0, -1), { ...answer, id: 'answer\nattack' }] : thread(), readPrLabels: () => mode === 'red-team hold' ? ['review:changes', 'red-team:pending', 'review:accepted'] : ['review:changes'] });
     expect(s.run().refusals).toContainEqual(expect.objectContaining({ kind: 'rearm-no-code-stale' }));
     expect(s.postComment).not.toHaveBeenCalled();
     expect(s.rearm).not.toHaveBeenCalled();

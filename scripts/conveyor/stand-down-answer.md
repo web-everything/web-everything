@@ -115,7 +115,14 @@ The bare `--no-code-owed` flag requires `--disposition=rearm-review` and records
 ruling in the answer and its visible body. It closes the open fix round as no-change and re-arms review,
 even when two earlier plain rearm waivers exhausted the verdict window's cap. It must name the latest
 stand-down, consumes no waiver, and cannot be replayed to clear later fix claims. The CLI refuses it
-while `red-team:blocked` stands (a security fix is owed), or when labels cannot be read completely.
+while `red-team:blocked` stands (a security fix is owed), when labels cannot be read completely,
+and while `red-team:pending` stands with a verdict owed or in flight on the named head. That means
+the PR is accepted, a red-team result comment names the head, or a stored red-team status exists for
+the head or cannot be read. A pending label with none of these is pre-verdict and does not refuse.
+The planner holds on the same evidence from labels and thread. The mechanical rearm re-checks the
+stored status before it posts its receipt. The release mode keeps its refusal on any
+`red-team:pending`. The fixer resume path (`noCodeOwedAuthorization`) still refuses on any
+`red-team:pending`.
 Only one cap override is available per changes-verdict window. After it is spent, both a fresh answer
 and a retry superseding an ignored answer refuse before posting; a new changes verdict resets it.
 The CLI uses the reader's `rearmWindow().wouldHonour(answer)` for both paths. A failed mechanical
@@ -184,6 +191,7 @@ Copy the command and live-proof checklist above into the eventual PR description
 job. The #3181 live ceremony and observation remain intentionally pending until after merge.
 
 An explicit `--disposition=rearm-review --no-code-owed` ruling is executed mechanically: the conveyor takes a cross-checkout PR lock, reads the complete thread and fresh labels inside that exclusion, posts one durable receipt, and invokes the existing head-pinned rearm writer without launching a fixer. Only observed writer labels confirm success. A receipt spends the ruling even if the child crashes or cannot confirm. A later trusted changes verdict, fix-begin, or changed head retires that ruling and resumes ordinary planning; the old answer is never passed to a fixer.
+When pending stands without blocked, promote-draft re-reads the named head's stored red-team status inside the same lock, before the claim read, receipt or child; an existing or unreadable status refuses without writes.
 
 The no-code ceremony requires a readable head on the named stand-down, including replacement answers.
 For a legacy headless stand-down, record a new stand-down with the current head before answering it;
