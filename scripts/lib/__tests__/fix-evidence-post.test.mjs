@@ -11,7 +11,67 @@ const openSendBacks = openOperatorSendBacks({ comments, headRefOid: head });
 const evidenceText = '- send-back 1001 item 1: src/cursor.mjs:12\n- send-back 1001 item 2: scripts/x/__tests__/y.test.mjs:24\n- send-back 1002 item 1: src/focus.mjs:3';
 const build = (extra = {}) => buildFixEvidenceComment({ openSendBacks, evidenceText, head, verifyCitation: () => true, ...extra });
 
+const longReaderSendBack = () => {
+  const tail = '\n2. Keep selection\n3. Keep focus';
+  const text = 'at head aaaaaaa\n1. Keep cursor\n'.padEnd(5121 - tail.length, 'x') + tail;
+  const comment = { id: '1001', author: { login: 'chalbert' },
+    body: `🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\n${text}` };
+  return { comment, item: openOperatorSendBacks({ comments: [comment], headRefOid: head })[0] };
+};
+const longReaderEvidence = [1, 2, 3].map(n => `- send-back 1001 item ${n}: src/cursor.mjs:${n}`).join('\n');
+
 describe('fix evidence publication', () => {
+  it('a 5196-character send-back builds evidence through the real reader', () => {
+    const { comment, item } = longReaderSendBack();
+    expect(comment.body.length).toBe(5196);
+    expect(item.body.length).toBe(4000);
+    expect(item.fullBody.length).toBe(5121); // The reader removes the 75-unit ceremony prefix.
+    expect(item.fullBody.indexOf('2. Keep selection')).toBeGreaterThan(4000);
+    const verifyCitation = vi.fn(() => true);
+    const result = build({ openSendBacks: [item], evidenceText: longReaderEvidence, verifyCitation });
+    expect(result.ok).toBe(true);
+    expect(result.body.split('\n').filter(line => line.startsWith('<!--')))
+      .toEqual(['<!-- addresses-operator-send-back: 1001 -->']);
+    expect(result.body).toContain(`Citations\n${longReaderEvidence}`);
+    expect(verifyCitation.mock.calls).toEqual([1, 2, 3].map(line => [{ path: 'src/cursor.mjs', line }]));
+  });
+  it('required-citation keys are the full list', () => {
+    const { item } = longReaderSendBack();
+    const expected = ['1001#1', '1001#2', '1001#3'];
+    const itemKeys = sendBackItems(item).map(({ n }) => `${item.id}#${n}`);
+    expect(itemKeys).toEqual(expected);
+    const required = renderRequiredCitations([item]);
+    expect(required).toContain('item 3: <file:line>   (for: 3. Keep focus)');
+    const requiredKeys = [...parseEvidenceCitations(required).keys()];
+    expect(requiredKeys).toEqual(expected);
+    const result = build({ openSendBacks: [item], evidenceText: '' });
+    expect(result).toEqual({ ok: false, missing: expected });
+    expect(result.missing).toEqual(itemKeys);
+    expect(result.missing).toEqual(requiredKeys);
+  });
+  it('an item only past unit 4000 is required', () => {
+    const { item } = longReaderSendBack();
+    expect(item.fullBody.indexOf('3. Keep focus')).toBeGreaterThan(4000);
+    expect(build({ openSendBacks: [item], evidenceText: longReaderEvidence.split('\n').slice(0, 2).join('\n') }))
+      .toEqual({ ok: false, missing: ['1001#3'] });
+  });
+  it('ceiling and legacy', () => {
+    const fullBody = '1. Keep cursor\n2. Keep selection\n'.padEnd(65535, 'x');
+    const item = { id: '1001', body: fullBody.slice(0, 4000), fullBody };
+    expect(build({ openSendBacks: [item] }).ok).toBe(true);
+    expect(build({ openSendBacks: [{ ...item, fullBody: fullBody + 'x' }] }))
+      .toEqual({ ok: false, missing: ['1001#truncated'] });
+    expect(build({ openSendBacks: [{ id: '1001', body: 'x'.repeat(4000), fullBody: null }] }))
+      .toEqual({ ok: false, missing: ['1001#truncated'] });
+    expect(build({ openSendBacks: [{ id: '1001', body: 'x'.repeat(3999) }] }).ok).toBe(true);
+  });
+  it('HTML after unit 4000 is still refused', () => {
+    const fullBody = '1. Keep cursor\n'.padEnd(4100, 'x') + '\n<li>Keep selection</li>';
+    const verifyCitation = vi.fn(() => true);
+    expect(build({ openSendBacks: [{ id: '1001', body: fullBody.slice(0, 4000), fullBody }], verifyCitation }))
+      .toEqual({ ok: false, missing: ['1001#unparsed'] });
+    expect(verifyCitation).not.toHaveBeenCalled();
+  });
   it.each([
     ['Intro\n1. First\n    9. Nested\n  3) Second', 3],
     ['- First\n  - Nested\n* Second\n+ Third', 4],
