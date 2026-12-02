@@ -2450,6 +2450,7 @@ describe('main-fix queue priority — red-main repair waiters are class P0 (deli
       const cls = classifyWaiterPriority({ purpose: ${JSON.stringify(value)} }, priority);
       const r = await acquireSlotBlocking({ lockRoot: ${JSON.stringify(lockRoot)}, cap: 1, owner: 'MF', kind: 'files', pollMs: 10, ceilingMs: 1000, canDefer: true,
         policy: { settings: { ...ADMISSION_POLICY_STANDARD, priority }, sources: {}, invalid: [], ignored: [] },
+        ${process.env.HERMETIC_S2_DENY === '1' ? "hostAdmission: () => ({ admitted: false, reason: 'denied by test' })," : "hostAdmission: () => ({ admitted: true }),"}
         readLease: () => ({ purpose: ${JSON.stringify(value)}, holder: null, session: null }), log: (m) => logs.push(m), env: {} });
       console.log(JSON.stringify({ cls: cls.class, ok: r.ok, promoted: logs.some((m) => m.includes('class P0')), ms: Date.now() - t0 }));`;
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', script],
