@@ -1,10 +1,85 @@
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import * as childProcess from 'node:child_process';
+import * as os from 'node:os';
 // The run ceiling (--run-ceiling-ms) starts at slot grant, not at wrapper launch: queue wait never counts against it.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runUnderAdmission, admittedArgv, heldSlots } from '../heavy-admission.mjs';
+
+// This worker must never sample the host. Child-process admission probes are a separate slice.
+const HOST_PROBE_INVENTORY = { exec: ['sysctl', 'vm_stat', 'memory_pressure', 'top'], os: ['freemem', 'loadavg'] };
+const require = createRequire(import.meta.url);
+const hostChildProcess = require('node:child_process');
+const hostOs = require('node:os');
+const hostOriginals = { execFileSync: hostChildProcess.execFileSync, freemem: hostOs.freemem, loadavg: hostOs.loadavg };
+const violations = [];
+let guardMode;
+let faultSkipRestore = false;
+function restoreHostProbes() {
+  hostChildProcess.execFileSync = hostOriginals.execFileSync;
+  for (const name of HOST_PROBE_INVENTORY.os) hostOs[name] = hostOriginals[name];
+  syncBuiltinESMExports();
+}
+function recordHostProbe(probe, args, delegate) {
+  violations.push({ probe, args });
+  if (guardMode === 'delegate') return delegate();
+  throw Error(`hermetic test reached a host probe: ${probe}`);
+}
+beforeEach(() => {
+  guardMode = globalThis.__hermeticCharacterization ? 'delegate' : 'enforce';
+  faultSkipRestore = false;
+  hostChildProcess.execFileSync = (command, args, ...rest) => {
+    if (!HOST_PROBE_INVENTORY.exec.includes(command)) return hostOriginals.execFileSync(command, args, ...rest);
+    return recordHostProbe(command, args, () => hostOriginals.execFileSync(command, args, ...rest));
+  };
+  for (const name of HOST_PROBE_INVENTORY.os) {
+    hostOs[name] = (...args) => recordHostProbe(`os.${name}`, args, () => hostOriginals[name](...args));
+  }
+  syncBuiltinESMExports();
+});
+afterEach(() => {
+  let thisTestViolations;
+  try {
+    thisTestViolations = violations.splice(0);
+  } finally {
+    if (!faultSkipRestore) restoreHostProbes();
+    expect(hostChildProcess.execFileSync, 'guard restoration failed: child_process.execFileSync was not restored').toBe(hostOriginals.execFileSync);
+    expect(childProcess.execFileSync, 'guard restoration failed: ESM child_process.execFileSync was not restored').toBe(hostOriginals.execFileSync);
+    for (const name of HOST_PROBE_INVENTORY.os) {
+      expect(hostOs[name], `guard restoration failed: os.${name} was not restored`).toBe(hostOriginals[name]);
+      expect(os[name], `guard restoration failed: ESM os.${name} was not restored`).toBe(hostOriginals[name]);
+    }
+  }
+  const fullName = expect.getState().currentTestName.split(' > ').slice(1).join(' ');
+  expect(thisTestViolations, `host probe violations in ${fullName}: ${JSON.stringify(thisTestViolations)}`).toEqual([]);
+});
+afterAll(() => { try { /* Also clean up deliberately broken restoration in the negative run. */ } finally { restoreHostProbes(); } });
+function enforcingGuard(control) {
+  const previous = guardMode;
+  guardMode = 'enforce';
+  try { return control(); } finally { guardMode = previous; }
+}
+function clearControlViolations(expected) {
+  expect(violations).toEqual(expected);
+  violations.splice(0, expected.length);
+}
+it('guard control A: a live probe in the first test is recorded', () => enforcingGuard(() => {
+  expect(() => os.loadavg()).toThrow('hermetic test reached a host probe: os.loadavg');
+  clearControlViolations([{ probe: 'os.loadavg', args: [] }]);
+}));
+it('guard control B: the second test is guarded too', () => enforcingGuard(() => {
+  expect(() => os.loadavg()).toThrow('hermetic test reached a host probe: os.loadavg');
+  clearControlViolations([{ probe: 'os.loadavg', args: [] }]);
+}));
+it.skipIf(process.env.HERMETIC_GUARD_NEG !== 'restore')('guard restoration negative run', () => {
+  faultSkipRestore = true;
+});
+it.skipIf(process.env.HERMETIC_GUARD_NEG !== '1')('guard negative run: leaves a swallowed probe violation uncleared', () => enforcingGuard(() => {
+  try { os.loadavg(); } catch { /* The teardown must detect even a swallowed probe error. */ }
+}));
 
 const T0 = Date.parse('2026-09-03T12:00:00.000Z');
 let lockRoot;
@@ -52,7 +127,7 @@ describe('runUnderAdmission — run ceiling counted from slot grant', () => {
   });
   it('a files-kind run (inherited fast timeout) still kills descendants, and a SIGKILLed wrapper leaves no orphan', async () => {
     const pidFile = join(lockRoot, 'pid2');
-    const r = await runUnderAdmission({ lockRoot, cap: 1, owner: 'F', command: `sleep 30 & echo $! > ${pidFile}; wait`, kind: 'files', env: { WE_HEAVY_ADMISSION_FAST_RUN_TIMEOUT_MS: '1000' }, runCeilingMs: 60_000, log: () => {}, now: () => T0, sleep: async () => {} });
+    const r = await runUnderAdmission({ lockRoot, cap: 1, owner: 'F', hostAdmission: () => ({ admitted: true }), command: `sleep 30 & echo $! > ${pidFile}; wait`, kind: 'files', env: { WE_HEAVY_ADMISSION_FAST_RUN_TIMEOUT_MS: '1000' }, runCeilingMs: 60_000, log: () => {}, now: () => T0, sleep: async () => {} });
     expect(r.exitCode).toBe(124);
     await expectGone(Number(readFileSync(pidFile, 'utf8')));
     // Wrapper killed with SIGKILL: no handler runs, the watchdog must reap the group.
