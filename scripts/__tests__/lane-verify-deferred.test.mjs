@@ -24,6 +24,15 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 const infraFinished = (sha = SHA) => ({ sha, status: 'infrastructure-failure', infrastructure: infra, exitCode: 75 });
 const infraGate = { ok: false, status: 'infrastructure-failure', reason: 'verify-unsettled', detail: infra.detail };
+it.each(['vitest', 'gate'])('PHASE-BUDGET-1 budget-exceeded defers to CI like a timeout (%s)', phase => {
+  const infrastructure = { reason: 'budget-exceeded', phase, ceilingMs: 2000, budgetMs: 2000,
+    needMs: 60000, testCount: 1, workers: null, workersApplied: null, detail: 'sized vitest budget exhausted' };
+  const rec = buildDeferredRecord({ sha: SHA, infrastructure, recordedAt: '2026-12-01T00:00:00Z' });
+  expect(rec).toMatchObject({ status: 'deferred-to-ci', reason: 'budget-exceeded' });
+  expect(disclosureFor(infrastructure)).toBe('lane verify deferred to CI: budget-exceeded - the verify process tree was killed after the 2000ms sized vitest budget (1 tests); no test verdict (details in the lane verify marker and log)');
+  expect(buildDeferredRecord({ sha: 'bad', infrastructure, recordedAt: '2026-12-01T00:00:00Z' })).toBeNull();
+  expect(disclosureFor({ ...infrastructure, budgetMs: 'x', testCount: 100001 })).not.toMatch(/2000ms|100001/);
+});
 
 describe('recording', () => {
   it('an infra-failed verify writes deferred-to-ci bound to the head sha with reason and evidence', () => {

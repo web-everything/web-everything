@@ -349,7 +349,13 @@ export function verifyStartBody({ sha, suites, startedAt, treeHash, runId, selec
  *  explicitly and wins. `prev` supplies only `startedAt`/`suites` (audit fields); `base.sha` is a fallback for
  *  legacy callers that pass their own start body as `prev`. */
 /** Classify process termination without inventing an OOM/host-load diagnosis from a signal alone. */
-export function verificationInfrastructureFailure({ exitCode, signal, timedOutPhase, ceilingMs, failureDetails, killer = 'dispatcher' } = {}) {
+export function verificationInfrastructureFailure({ exitCode, signal, timedOutPhase, ceilingMs, failureDetails, killer = 'dispatcher', budget } = {}) {
+  if (timedOutPhase && ['sized', 'sized-capped'].includes(budget?.source)) return {
+    reason: 'budget-exceeded', signal: signal || 'SIGKILL', phase: timedOutPhase, ceilingMs,
+    budgetMs: budget.ms, needMs: budget.needMs, testCount: budget.testCount,
+    workers: budget.workers ?? null, workersApplied: budget.workersApplied ?? null,
+    detail: `verification infrastructure failure: ${killer} killed the process tree with SIGKILL after the ${budget.ms}ms sized vitest budget (${budget.testCount} tests); no test verdict. Inspect the verify-daemon log before explicitly retrying.`,
+  };
   if (exitCode === SHARD_UNSETTLED_EXIT && !failureDetails?.tests?.length && !signal && !timedOutPhase) return {
     reason: 'verify-unsettled',
     detail: 'verification unsettled: a test shard stayed INVENTORY-INCOMPLETE after one split retry (capacity/wait); no test verdict, not red, not green. Retry or wait.',

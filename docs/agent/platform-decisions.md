@@ -6162,6 +6162,25 @@ initially conflate the two (see the amendment folded into #4294 below), and stat
 targets a CALLER choosing the full suite as a matter of course (a hardcoded `--gate=` override, a brief that
 always names the full command), never the engine's own documented, safety-motivated automatic fallback.
 
+**Amendment 2026-12-01 (PHASE-BUDGET-1):** The main vitest invocation of the engine's automatic full
+fallback uses `need = tracked test count × 3 s`. Every other gate shape and phase keeps
+`floor = min(phaseTimeoutMs, cap)`. Up to the 120-minute cap the budget is `max(floor, need)`;
+above it the budget is exactly the cap and vitest uses more workers within the admitted slot's CPU share.
+An exceeded sized budget is an infrastructure `budget-exceeded`, never a red verdict or a smaller requeue.
+An unreadable/invalid count (including a bounded git timeout) keeps the floor with `count-unreadable`/
+`count-invalid`; disabled sizing keeps it with `sizing-off`. An explicit `WE_VERIFY_PHASE_TIMEOUT_MS`
+wins over sizing for every phase and is still capped. Built-in-only settings `phaseBudgetPerTestMs`
+(3,000 ms, valid 0–60,000) and `phaseBudgetCapMs` (7,200,000 ms, valid 1,000–21,600,000) resolve through
+the verify settings cascade, including `WE_VERIFY_PHASE_BUDGET_PER_TEST_MS` and
+`WE_VERIFY_PHASE_BUDGET_CAP_MS`. The cap matches heavy-admission's default ceiling; the slot's 60-minute
+lease is refreshed every five minutes. verify-lane announces one nonce-authenticated budget before gate
+start. Eligible sources (`sized`, `sized-capped`, `env`, `env-capped`) set the dispatch whole-gate ceiling
+to `max(base, budget.ms + budget.floorMs)` from that same value. `VERIFY_DISPATCH_TIMEOUT_MS` sets the
+base and never undercuts it. Detached gate-job records/results preserve the effective ceiling and its
+extension; a new attempt derives its own budget. Later scan, standards, retry and queue timeouts retain
+their own floor/queue ceiling and `verify-timeout`. `budget-exceeded` retains diagnostics and may defer
+to CI under the same exact-sha/open-only rules as `verify-timeout`; CI's sharded run remains authoritative.
+
 **The full local run stays available as an explicit, deliberate override** — `we:scripts/verify-lane.mjs
 --gate="npm run test:unit && npm run check:standards"` — for a caller with a specific reason to distrust the
 diff-driven selection for one run, or a checkout CI cannot reach. `we:scripts/push-if-green.mjs`'s own default

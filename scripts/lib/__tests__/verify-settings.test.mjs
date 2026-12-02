@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { BUILT_IN_VERIFY_SETTINGS, defaultVerifySettingsPath, validateVerifySettings,
   loadVerifySettingsFile, resolveVerifySettings } from '../verify-settings.mjs';
 import { resetCascadeLogForTest } from '../policy-cascade.mjs';
+import * as budgets from '../verify-settings.mjs';
 import { verifyRelatedMode, verifyTestTimeoutFactor, verifyStandardsPolicy, verifyPhaseAdmissionEnabled,
   verifyFastTargets, resolveDefaultGate, phaseAdmissionKind, buildVerifyPhases, formatVerifyPhases,
   alwaysRunPlan, verifySetting, verifySettingSource } from '../verify-lane-gate.mjs';
@@ -13,8 +14,78 @@ import { verifyRelatedMode, verifyTestTimeoutFactor, verifyStandardsPolicy, veri
 const allSources = source => Object.fromEntries(Object.keys(BUILT_IN_VERIFY_SETTINGS).map(key => [key, source]));
 const custom = { sharedGreenReuse: false, shardMinTests: 24, shardSize: 12, shardParallel: 3, relatedMode: 'import-only', testTimeoutFactor: 4, standards: 'ci-only', phaseAdmission: false, fastTargets: 2,
   matchRequestVariants: false, supersede: 'never', restartInFlight: 'kill', runAllPhases: false, isolatedRetry: 'off', retryFailed: 0, relatedMaxTests: 12, relatedDepth: 3, alwaysRunTests: ['a/b.test.mjs'], skipLocalForCardOnly: false,
-  revertRed: 'enforce', revertRedSince: '2026-01-01', revertRedMaxFiles: 10, selection: 'pr', phaseTimeoutMs: 600_000, slotHeartbeatMs: 120_000 };
+  revertRed: 'enforce', revertRedSince: '2026-01-01', revertRedMaxFiles: 10, selection: 'pr', phaseTimeoutMs: 600_000, slotHeartbeatMs: 120_000, phaseBudgetPerTestMs: 2000, phaseBudgetCapMs: 3600000 };
 const roots = [];
+const budgetFor = (countResult = { ok: true, count: 2750 }, env = {}, fullFallback = true, fileConfig = { phaseTimeoutMs: 1800000 }) => {
+  const { values: settings, sources } = resolveVerifySettings({ fileConfig, env });
+  return budgets.resolvePhaseBudget({ settings, sources, countResult, fullFallback, cpus: 30, admissionCap: 2, env });
+};
+
+describe('PHASE-BUDGET-1', () => {
+  it.each([[1, 1800000, 'flat-floor', null], [600, 1800000, 'flat-floor', null],
+    [601, 1803000, 'sized', null], [2400, 7200000, 'sized', null],
+    [2401, 7200000, 'sized-capped', 8], [2750, 7200000, 'sized-capped', 8], [9000, 7200000, 'sized-capped', 15]])(
+    'full-fallback count sizing: %s tests', (count, ms, source, workers) => {
+      expect(budgetFor({ ok: true, count })).toEqual({ ms, source, reason: null, testCount: count,
+        needMs: count * 3000, floorMs: 1800000, capMs: 7200000, workers });
+    });
+  it.each([[30, 2, 2, {}, 8], [4, 2, 2, {}, null], [1, 2, 2, {}, null],
+    [30, 2, 4, { CI: 'true' }, 8], [30, 2, 1, {}, null], [1024, 1, 100, {}, 256]])(
+    'worker plan boundaries: cpus=%s cap=%s need=%s', (cpus, admissionCap, ratio, env, expected) => {
+      expect(budgets.planWorkers({ cpus, admissionCap, needMs: ratio * 7200000, capMs: 7200000, env })).toBe(expected);
+    });
+  it.each(['count-unreadable', 'count-invalid'])('only an unreadable or invalid count falls back: %s', reason => {
+    expect(budgetFor({ ok: false, reason })).toMatchObject({ ms: 1800000, source: 'flat', reason, testCount: null, needMs: null, workers: null });
+  });
+  it('sizing off and every non-full gate use the floor', () => {
+    expect(budgetFor(undefined, { WE_VERIFY_PHASE_BUDGET_PER_TEST_MS: '0' })).toMatchObject({ source: 'flat', reason: 'sizing-off' });
+    expect(budgetFor(undefined, {}, false)).toMatchObject({ source: 'flat', reason: 'not-full-fallback', testCount: null });
+  });
+  it('the cap bounds every layer and explicit env wins over sizing', () => {
+    expect(budgetFor(undefined, {}, false, { phaseTimeoutMs: 21600000 })).toMatchObject({ ms: 7200000, floorMs: 7200000 });
+    expect(budgets.phaseBudgetFloor(resolveVerifySettings({ fileConfig: { phaseTimeoutMs: 21600000 }, env: {} }))).toEqual({ ms: 7200000, source: 'file-capped' });
+    expect(budgetFor(undefined, { WE_VERIFY_PHASE_TIMEOUT_MS: '10800000' })).toMatchObject({ ms: 7200000, source: 'env-capped', workers: null });
+    expect(budgetFor(undefined, { WE_VERIFY_PHASE_BUDGET_CAP_MS: '1000000' })).toMatchObject({ floorMs: 1000000 });
+    expect(budgetFor(undefined, { WE_VERIFY_PHASE_TIMEOUT_MS: '5400000' })).toMatchObject({ ms: 5400000, source: 'env', workers: null });
+  });
+  it('new settings validate and resolve', () => {
+    expect(resolveVerifySettings({ fileConfig: null, env: {} }).values).toMatchObject({ phaseBudgetPerTestMs: 3000, phaseBudgetCapMs: 7200000 });
+    expect(resolveVerifySettings({ fileConfig: null, env: { WE_VERIFY_PHASE_BUDGET_PER_TEST_MS: '2000', WE_VERIFY_PHASE_BUDGET_CAP_MS: '3600000' } }))
+      .toMatchObject({ values: { phaseBudgetPerTestMs: 2000, phaseBudgetCapMs: 3600000 }, sources: { phaseBudgetPerTestMs: 'env', phaseBudgetCapMs: 'env' } });
+    for (const [key, value] of [['phaseBudgetPerTestMs', 60001], ['phaseBudgetCapMs', 999], ['phaseBudgetCapMs', 21600001], ['phaseBudgetCapMs', 1.5]]) {
+      expect(validateVerifySettings({ [key]: value })[key]).toBe(BUILT_IN_VERIFY_SETTINGS[key]);
+    }
+  });
+  it('every budget round-trips and the two ceilings cannot diverge', () => {
+    const suffix = ' [nonce=fixture]';
+    for (const count of [null, false, 1, 600, 601, 2400, 2401, 2750, 9000]) {
+      for (const base of [null, '1000', '5400000', '21600000']) for (const cap of [null, '3600000']) {
+        const b = budgetFor(count == null ? { ok: false, reason: 'count-unreadable' } : count === false ? { ok: false, reason: 'count-invalid' } : { ok: true, count },
+          { ...(base ? { WE_VERIFY_PHASE_TIMEOUT_MS: base } : {}), ...(cap ? { WE_VERIFY_PHASE_BUDGET_CAP_MS: cap } : {}) });
+        expect(budgets.parseBudgetLine(budgets.formatBudgetLine(b, suffix), suffix)).toEqual(b);
+        for (const dispatchBase of [1500, 1800000, 7200000]) expect(budgets.effectiveGateCeiling(dispatchBase, b)).toBe(
+          ['sized', 'sized-capped', 'env', 'env-capped'].includes(b.source) ? Math.max(dispatchBase, b.ms + b.floorMs) : dispatchBase);
+      }
+    }
+    const b = { ...budgetFor(), workers: 256 };
+    expect(budgets.parseBudgetLine(budgets.formatBudgetLine(b, suffix), suffix)).toEqual(b);
+  });
+  it('parseBudgetLine field validation refuses malformed or ambiguous evidence', () => {
+    const suffix = ' [nonce=fixture]';
+    const line = budgets.formatBudgetLine(budgetFor({ ok: true, count: 601 }), suffix);
+    const invalid = [line.trimEnd(), line.replace(suffix, ''), line.replace('fixture', 'other'),
+      line.replace('floorMs=1800000; capMs=7200000', 'capMs=7200000; floorMs=1800000'),
+      ...['abc', '0', '999', '21600001', '-5', '1e9', '9007199254740993'].map(n => line.replace('1803000ms', `${n}ms`)),
+      line.replace('floorMs=1800000', 'floorMs=500'), line.replace('tests=601', 'tests=0'),
+      ...['0', '4', '257'].map(w => line.replace('workers=-', `workers=${w}`)),
+      line.replace('needMs=1803000', 'needMs=6000000001'), line.replace('source=sized', 'source=unknown'),
+      line.replace('reason=-', 'reason=unknown'), line.replace('needMs=1803000', 'needMs=1803001'),
+      line.replace('source=sized', 'source=sized-capped'), line.replace('source=sized', 'source=flat')];
+    for (const bad of invalid) expect(budgets.parseBudgetLine(bad, suffix), bad).toBeNull();
+    const flat = budgetFor(undefined, {}, false);
+    expect(budgets.parseBudgetLine(budgets.formatBudgetLine(flat, suffix), suffix)).toEqual(flat);
+  });
+});
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function file(contents) {
   const root = mkdtempSync(join(tmpdir(), 'verify-settings-'));
@@ -32,7 +103,7 @@ describe('verify settings', () => {
     for (const f of shippedAlwaysRun) expect(existsSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../..', f)), f).toBe(true);
     expect(defaultVerifySettingsPath()).toBe(resolve(dirname(fileURLToPath(import.meta.url)), '../../verify-settings.json'));
     expect(resolveVerifySettings({ fileConfig: loadVerifySettingsFile(defaultVerifySettingsPath()), env: {} }))
-      .toEqual({ values: { ...BUILT_IN_VERIFY_SETTINGS, relatedMode: 'import-only', standards: 'auto', relatedMaxTests: 40, relatedDepth: 2, alwaysRunTests: shippedAlwaysRun, skipLocalForCardOnly: true, revertRed: 'warn', revertRedSince: '2026-10-08', revertRedMaxFiles: 40, selection: 'since-last-green' }, sources: { ...allSources('file'), shardMinTests: 'default', shardSize: 'default', shardParallel: 'default', sharedGreenReuse: 'default' } });
+      .toEqual({ values: { ...BUILT_IN_VERIFY_SETTINGS, relatedMode: 'import-only', standards: 'auto', relatedMaxTests: 40, relatedDepth: 2, alwaysRunTests: shippedAlwaysRun, skipLocalForCardOnly: true, revertRed: 'warn', revertRedSince: '2026-10-08', revertRedMaxFiles: 40, selection: 'since-last-green' }, sources: { ...allSources('file'), shardMinTests: 'default', shardSize: 'default', shardParallel: 'default', sharedGreenReuse: 'default', phaseBudgetPerTestMs: 'default', phaseBudgetCapMs: 'default' } });
     expect(verifyRelatedMode({})).toBe('import-only');
   });
 
@@ -58,10 +129,10 @@ describe('verify settings', () => {
       WE_VERIFY_PHASE_ADMISSION: '1', WE_VERIFY_FAST_TARGETS: '0', WE_VERIFY_MATCH_REQUEST_VARIANTS: '1',
       WE_VERIFY_SUPERSEDE: 'any', WE_VERIFY_RESTART_IN_FLIGHT: 'adopt', WE_VERIFY_RUN_ALL_PHASES: '1',
       WE_VERIFY_ISOLATED_RETRY: 'timeouts', WE_VERIFY_RETRY_FAILED: '2', WE_VERIFY_RELATED_MAX_TESTS: '5', WE_VERIFY_RELATED_DEPTH: '1', WE_VERIFY_ALWAYS_RUN_TESTS: 'x/y.test.mjs, z.test.mjs', WE_VERIFY_SKIP_LOCAL_FOR_CARD_ONLY: '1',
-      WE_VERIFY_REVERT_RED: 'warn', WE_VERIFY_REVERT_RED_SINCE: '2026-10-08', WE_VERIFY_REVERT_RED_MAX_FILES: '7', WE_VERIFY_SELECTION: 'since-last-green', WE_VERIFY_PHASE_TIMEOUT_MS: '90000', WE_VERIFY_SLOT_HEARTBEAT_MS: '60000' };
+      WE_VERIFY_REVERT_RED: 'warn', WE_VERIFY_REVERT_RED_SINCE: '2026-10-08', WE_VERIFY_REVERT_RED_MAX_FILES: '7', WE_VERIFY_SELECTION: 'since-last-green', WE_VERIFY_PHASE_TIMEOUT_MS: '90000', WE_VERIFY_SLOT_HEARTBEAT_MS: '60000', WE_VERIFY_PHASE_BUDGET_PER_TEST_MS: '2000', WE_VERIFY_PHASE_BUDGET_CAP_MS: '3600000' };
     const values = { sharedGreenReuse: true, shardMinTests: 24, shardSize: 12, shardParallel: 3, relatedMode: 'all', testTimeoutFactor: 2.5, standards: 'auto', phaseAdmission: true, fastTargets: 0,
       matchRequestVariants: true, supersede: 'any', restartInFlight: 'adopt', runAllPhases: true, isolatedRetry: 'timeouts', retryFailed: 2, relatedMaxTests: 5, relatedDepth: 1, alwaysRunTests: ['x/y.test.mjs', 'z.test.mjs'], skipLocalForCardOnly: true,
-      revertRed: 'warn', revertRedSince: '2026-10-08', revertRedMaxFiles: 7, selection: 'since-last-green', phaseTimeoutMs: 90_000, slotHeartbeatMs: 60_000 };
+      revertRed: 'warn', revertRedSince: '2026-10-08', revertRedMaxFiles: 7, selection: 'since-last-green', phaseTimeoutMs: 90_000, slotHeartbeatMs: 60_000, phaseBudgetPerTestMs: 2000, phaseBudgetCapMs: 3600000 };
     expect(resolveVerifySettings({ fileConfig: custom, env })).toEqual({ values, sources: allSources('env') });
     expect(resolveVerifySettings({ fileConfig: custom, env: { WE_VERIFY_RELATED: 'all' } }))
       .toEqual({ values: { ...custom, relatedMode: 'all' }, sources: { ...allSources('file'), relatedMode: 'env' } });

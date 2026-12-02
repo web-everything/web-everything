@@ -9,6 +9,22 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { classifyRedCause } from '../lib/red-cause.mjs';
+import { markTreeKillUnverified } from '../lib/tree-watchdog.mjs';
+
+it('PHASE-BUDGET-1 budget-exceeded is a durable infrastructure reason', () => {
+  const budget = { ms: 7200000, source: 'sized-capped', reason: null, testCount: 2750, needMs: 8250000,
+    floorMs: 1800000, capMs: 7200000, workers: 8, workersApplied: 8 };
+  const input = { timedOutPhase: 'vitest', ceilingMs: 7200000, budget };
+  const infrastructure = verificationInfrastructureFailure(input);
+  expect(infrastructure).toMatchObject({ reason: 'budget-exceeded', phase: 'vitest', ceilingMs: 7200000,
+    budgetMs: 7200000, needMs: 8250000, testCount: 2750, workers: 8, workersApplied: 8 });
+  expect(verifyFinishBody({}, { sha: 'a'.repeat(40), exitCode: 2, finishedAt: '2026-12-01T00:00:00Z', infrastructure }))
+    .toMatchObject({ status: 'infrastructure-failure', infrastructure });
+  expect(markTreeKillUnverified(infrastructure)).toMatchObject({ ...infrastructure, treeKill: 'unverified', detail: expect.stringContaining('sized vitest budget') });
+  const original = verificationInfrastructureFailure({ ...input, budget: undefined });
+  expect(original.reason).toBe('verify-timeout');
+  expect(verificationInfrastructureFailure({ ...input, budget: { ...budget, source: 'flat' } })).toEqual(original);
+});
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';

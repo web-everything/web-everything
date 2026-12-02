@@ -137,7 +137,7 @@ import { loadVerifyRecoverySettings } from '../lib/verify-recovery-settings.mjs'
 import { randomUUID, randomBytes } from 'node:crypto';
 import { readVerifyMarker, VERIFY_FILENAME, verifyFinishBody, verificationInfrastructureFailure, VERIFY_MARKER_NONCE_ENV, markerNonceSuffix } from '../lib/lane-verify.mjs';
 import { localChangedSet, relatedSelection, shellQuote } from '../lib/verify-lane-gate.mjs';
-import { loadVerifySettingsFile, resolveVerifySettings } from '../lib/verify-settings.mjs';
+import { loadVerifySettingsFile, resolveVerifySettings, parseBudgetLine, effectiveGateCeiling } from '../lib/verify-settings.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
 import { resolveCeilingMs as resolveAdmissionCeilingMs } from '../readiness/heavy-admission.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
@@ -148,7 +148,7 @@ import { branchMatchesQueueIds, isQueueScopeEnabled, readScopedQueueIds } from '
  *  post-{@link GATE_STARTED_MARKER} phase — see {@link spawnGateBounded}. Overridable so tests don't need to
  *  wait 30 real minutes to prove the mechanism. */
 const DEFAULT_VERIFY_DISPATCH_TIMEOUT_MS = 30 * 60 * 1000;
-/** Same bounded load/core factor as rebuild smoke; an explicit timeout stays absolute. */
+/** Same bounded load/core factor as rebuild smoke; an explicit timeout sets the base ceiling. */
 export function resolveGateCeiling({ env = process.env, policy = loadVerifyRecoverySettings({ env }),
   load = () => loadavg()[0], cores = () => cpus().length } = {}) {
   const override = Number(env.VERIFY_DISPATCH_TIMEOUT_MS);
@@ -375,8 +375,9 @@ function ownsMarker(current, expected) {
 
 /** A killed child cannot write its result. Settle only the still-owned request before considering a capped retry. */
 export function recordKilledVerification(dir, expected, error, ceilingMs) {
-  const infrastructure = verificationInfrastructureFailure({ exitCode: error?.status, signal: error?.signal,
-    timedOutPhase: error?.timedOutPhase, ceilingMs });
+  let infrastructure = verificationInfrastructureFailure({ exitCode: error?.status, signal: error?.signal,
+    timedOutPhase: error?.timedOutPhase, ceilingMs,
+    ...(error?.timedOutPhase === 'gate' && error?.gateCeilingExtension ? { budget: error.phaseBudget } : {}) });
   if (!infrastructure) return;
   const gitDir = tryGit(['rev-parse', '--absolute-git-dir'], dir) || join(dir, '.git');
   const current = readVerifyMarker(gitDir);
@@ -387,6 +388,14 @@ export function recordKilledVerification(dir, expected, error, ceilingMs) {
   const ours = !!expected.runId && current.runId === expected.runId;
   if (!ours && (current.sha !== expected.sha || current.suites !== expected.suites
       || current.treeHash !== expected.treeHash || !ownsMarker(current, expected))) return;
+  if (infrastructure.reason === 'budget-exceeded') {
+    const b = current.phaseBudget;
+    const applied = b?.workersApplied;
+    const sameBudget = b?.ms === error.phaseBudget?.ms && b?.source === error.phaseBudget?.source
+      && b?.needMs === error.phaseBudget?.needMs && b?.testCount === error.phaseBudget?.testCount;
+    infrastructure = { ...infrastructure, workersApplied: sameBudget && applied === infrastructure.workers
+      && Number.isSafeInteger(applied) && applied >= 5 && applied <= 256 ? applied : null };
+  }
   const finished = verifyFinishBody(current, { sha: ours ? current.sha : expected.sha, exitCode: error?.status,
     infrastructure, finishedAt: new Date().toISOString(), treeHash: null });
   const path = join(gitDir, VERIFY_FILENAME);
@@ -438,7 +447,7 @@ function gateTail(command = '') {
 }
 
 /** Requeue only the settled, owned head once. The marker is durable dedupe; jobs also key on afterJob. */
-export function requeueGateCeiling({ dir, headSha, afterJob, runId, requestStartedAt, timedOutPhase, ceilingMs,
+export function requeueGateCeiling({ dir, headSha, afterJob, runId, requestStartedAt, timedOutPhase, ceilingMs, gateCeilingExtension,
   enqueue, readState = readLaneState, writeMarker = value => {
     const gitDir = tryGit(['rev-parse', '--absolute-git-dir'], dir) || join(dir, '.git');
     const path = join(gitDir, VERIFY_FILENAME), tmp = `${path}.${process.pid}.tmp`;
@@ -459,6 +468,9 @@ export function requeueGateCeiling({ dir, headSha, afterJob, runId, requestStart
       || !['running', 'infrastructure-failure'].includes(marker.status)
       || (marker.selection?.status ?? marker.phases?.selection?.status) === 'capped-fallback'
       || (marker.runId ? marker.runId !== runId : requestStartedAt && marker.startedAt !== requestStartedAt)) return false;
+    if (['sized', 'sized-capped'].includes(marker.phaseBudget?.source)
+      || marker.infrastructure?.reason === 'budget-exceeded'
+      || ['sized', 'sized-capped'].includes(gateCeilingExtension?.source)) return false;
     const tail = gateTail(marker.suites);
     const { selection, command } = fallbackGate();
     const requeue = { afterJob, afterSha: headSha, reason: 'gate-ceiling', ceilingMs,
@@ -506,7 +518,7 @@ function parseFlags(argv) {
  *   shaped like `execFileSync`'s own timeout/non-zero errors, plus `timedOutPhase` so the caller can log which
  *   ceiling actually fired.
  */
-export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateStarted, onSpawn, logPath, onNotice, tailIntervalMs = 250 } = {}) {
+export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateStarted, onSpawn, logPath, onNotice, onExtension, tailIntervalMs = 250, cwd, env = process.env } = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
     // #65 — with `logPath`, stderr is a FILE the child owns (stdout is discarded, as before) and is tailed here,
     // so the gate never depends on this process staying alive to read a pipe: a restarted daemon can adopt it.
@@ -517,11 +529,16 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
     // #5189 — fresh per run: only a later marker line ending with this run's suffix may move a timer.
     const nonce = randomBytes(16).toString('hex');
     const nonceSuffix = markerNonceSuffix(nonce);
-    const child = spawn('node', args, { stdio: logFd != null ? ['ignore', 'ignore', logFd] : ['ignore', 'pipe', 'pipe'], detached: true,
-      env: { ...process.env, [VERIFY_MARKER_NONCE_ENV]: nonce } });
+    const child = spawn('node', args, { stdio: logFd != null ? ['ignore', 'ignore', logFd] : ['ignore', 'pipe', 'pipe'], detached: true, cwd,
+      env: { ...env, [VERIFY_MARKER_NONCE_ENV]: nonce } });
     if (logFd != null) { try { closeSync(logFd); } catch {} }
     // Observer hooks cannot interfere with process supervision.
     try { onSpawn?.(child.pid); } catch {}
+    const baseGateCeilingMs = gateCeilingMs;
+    let gateCeilingExtension = null;
+    let phaseBudget = null;
+    let supervisionError = null;
+    const evidence = () => ({ gateCeilingMs, gateCeilingExtension, phaseBudget });
     let stderrTail = '';
     let markerSeen = false;
     let timedOutPhase = null;
@@ -571,6 +588,45 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
       }
     };
 
+    // One bounded, independent scanner shared by pipe and file-tail delivery. The first budget-looking
+    // complete line owns the slot even if it is malformed, unauthenticated or ineligible.
+    let budgetCarry = '';
+    let budgetSlotUsed = false;
+    let budgetOverflow = false;
+    let overflowBudgetLine = false;
+    const scanBudget = text => {
+      if (budgetSlotUsed) return;
+      const lines = (budgetCarry + text).split('\n');
+      budgetCarry = lines.pop();
+      for (const line of lines) {
+        const budgetLine = overflowBudgetLine || line.startsWith('verify-lane: vitest phase budget ');
+        const overflow = budgetOverflow;
+        budgetOverflow = false; overflowBudgetLine = false;
+        if (!budgetLine) continue;
+        budgetSlotUsed = true;
+        phaseBudget = overflow ? null : parseBudgetLine(line + '\n', nonceSuffix);
+        const toMs = phaseBudget ? effectiveGateCeiling(baseGateCeilingMs, phaseBudget) : baseGateCeilingMs;
+        if (toMs > baseGateCeilingMs) {
+          gateCeilingMs = toMs;
+          gateBudgetMs = toMs;
+          gateCeilingExtension = { baseMs: baseGateCeilingMs, budgetMs: phaseBudget.ms,
+            floorMs: phaseBudget.floorMs, toMs, source: phaseBudget.source };
+          try { onExtension?.(evidence()); } catch (cause) {
+            supervisionError = Object.assign(new Error('phase-budget-extension-record-failed: refusing an unrecorded extended gate'), { cause });
+            try { process.kill(-child.pid, 'SIGKILL'); } catch (killError) {
+              if (killError?.code !== 'ESRCH') supervisionError.cause = killError;
+            }
+          }
+        }
+        break;
+      }
+      if (budgetCarry.length > 4096) {
+        overflowBudgetLine ||= budgetCarry.startsWith('verify-lane: vitest phase budget ');
+        budgetOverflow = true;
+        budgetCarry = budgetCarry.slice(-4096);
+      }
+    };
+
     // #66 — child notices (`⚠ verify-lane: …` at a line start) are surfaced to the caller's log, whole lines only.
     let noticeCarry = '';
     const scanNotices = (text) => {
@@ -590,7 +646,9 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
       // Bounded tail — this only ever needs to catch ONE short literal line near the start of the stream;
       // keeping the last ~4KB is generous headroom without letting a chatty gate grow this buffer forever.
       const output = stderrTail + chunk.toString('utf8');
-      const hasMarker = output.includes(GATE_STARTED_MARKER);
+      const markerIndex = output.indexOf(GATE_STARTED_MARKER);
+      const hasMarker = markerIndex >= 0;
+      scanBudget(chunk.toString('utf8').slice(0, hasMarker ? Math.max(0, markerIndex - stderrTail.length) : undefined));
       stderrTail = output.slice(-4096);
       if (hasMarker) {
         markerSeen = true;
@@ -640,26 +698,28 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
     child.on('error', (err) => {
       clearTimeout(timer);
       stopTail();
-      rejectPromise(err);
+      rejectPromise(Object.assign(err, evidence()));
     });
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       stopTail();
-      if (timedOutPhase) {
+      if (supervisionError) {
+        rejectPromise(Object.assign(supervisionError, evidence(), { status: code, signal, pid: child.pid }));
+      } else if (timedOutPhase) {
         const e = new Error(`verify-lane exceeded the ${timedOutPhase}-phase ceiling`);
         e.status = null;
         e.signal = signal || 'SIGKILL';
         e.pid = child.pid;
         e.timedOutPhase = timedOutPhase;
-        rejectPromise(e);
+        rejectPromise(Object.assign(e, evidence()));
       } else if (code !== 0) {
         const e = new Error(`verify-lane exited with code ${code}`);
         e.status = code;
         e.signal = signal;
         e.pid = child.pid;
-        rejectPromise(e);
+        rejectPromise(Object.assign(e, evidence()));
       } else {
-        resolvePromise({ pid: child.pid });
+        resolvePromise({ pid: child.pid, ...evidence() });
       }
     });
   });
@@ -722,7 +782,7 @@ export function killAdoptedGroup({ pid, runId }, { kill = process.kill.bind(proc
  * @returns {Promise<{pid:number}>}
  */
 export function runLaneGate({ pool, lane, dir, headSha, marker, runId, spawnGate = spawnGateBounded, log: say = log,
-  onSpawn, onGateStarted, logPath = dispatchLogPath(dir), gateCeiling = resolveGateCeiling() }) {
+  onSpawn, onGateStarted, onExtension, logPath = dispatchLogPath(dir), gateCeiling = resolveGateCeiling() }) {
   say(`  gate ceiling: ${gateCeiling.ms}ms, ${gateCeiling.mode} (${gateCeiling.source}), load factor ×${gateCeiling.factor}`);
   let owned = { ...marker, startedAt: null, requestStartedAt: marker.startedAt ?? null, runId };
   const args = [VERIFY_LANE_CLI, `--repo=${dir}`, '--json', `--run-id=${runId}`];
@@ -739,6 +799,11 @@ export function runLaneGate({ pool, lane, dir, headSha, marker, runId, spawnGate
     onNotice: (line) => say(`  ${line.trim().replace(/^⚠ verify-lane:/, `⚠ ${pool}/lane-${lane}:`)}`),
     queueCeilingMs: QUEUE_PHASE_CEILING_MS,
     gateCeilingMs: gateCeiling.ms,
+    onExtension: evidence => {
+      const b = evidence.phaseBudget;
+      say(`  gate ceiling extended to ${evidence.gateCeilingMs}ms (vitest phase budget ${b.ms}ms + floor ${b.floorMs}ms)`);
+      onExtension?.(evidence);
+    },
     // #4360 — the live proof this card's Proof plan needs: a real per-lane timestamp for when the gate
     // actually started (as opposed to when it was merely offered to the semaphore), so two lanes' overlap
     // can be shown from real evidence rather than assumed from the code shape.
@@ -749,8 +814,9 @@ export function runLaneGate({ pool, lane, dir, headSha, marker, runId, spawnGate
       try { onGateStarted?.(); } catch {}
     },
   }); } catch (error) { gate = Promise.reject(error); }
-  return Promise.resolve(gate).catch((error) => {
-    const ceilingMs = error?.timedOutPhase === 'queue' ? QUEUE_PHASE_CEILING_MS : gateCeiling.ms;
+  return Promise.resolve(gate).then(ran => ({ ...ran, gateCeilingMs: ran?.gateCeilingMs ?? gateCeiling.ms,
+    gateCeilingExtension: ran?.gateCeilingExtension ?? null, phaseBudget: ran?.phaseBudget ?? null })).catch((error) => {
+    const ceilingMs = error?.timedOutPhase === 'queue' ? QUEUE_PHASE_CEILING_MS : error?.gateCeilingMs ?? gateCeiling.ms;
     try { recordKilledVerification(dir, owned, error, ceilingMs); }
     catch (writeError) { say(`  ⚠ ${pool}/lane-${lane}: could not record infrastructure failure: ${writeError.message}`); }
     throw error;
@@ -971,10 +1037,10 @@ export async function runVerifyDispatch({ dryRun = false, spawnGate = spawnGateB
     const timedOut = !!(e && e.timedOutPhase);
     if (timedOut) {
       const phase = e.timedOutPhase || 'gate';
-      const ceilingMs = phase === 'queue' ? QUEUE_PHASE_CEILING_MS : gateCeiling.ms;
+      const ceilingMs = phase === 'queue' ? QUEUE_PHASE_CEILING_MS : e.gateCeilingMs ?? gateCeiling.ms;
       log(`  ⚠ ${pool}/lane-${lane}: verify-lane exceeded the ${ceilingMs}ms ${phase}-phase ceiling — killed (tree included). Recorded infrastructure failure for the still-owned request; inspect the cause before an explicit retry.`);
       if (requeueGateCeiling({ dir, headSha, afterJob: runId, runId, requestStartedAt: marker.startedAt,
-        timedOutPhase: phase, ceilingMs, enqueue: () => {} })) {
+        timedOutPhase: phase, ceilingMs, gateCeilingExtension: e.gateCeilingExtension, enqueue: () => {} })) {
         log(`  ↻ ${pool}/lane-${lane}: gate ceiling — queued capped-fallback after ${runId}`);
         return;
       }

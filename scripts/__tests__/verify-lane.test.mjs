@@ -35,7 +35,8 @@ import { resolveOperation } from '../operations/run.mjs';
 import { runOperationCli } from '../operations/cli-adapter.mjs';
 import { createMemoryRunStore } from '../operations/run-store.mjs';
 
-const namedSuitesCommand = `npx vitest run ${JSON.parse(readFileSync(resolve(process.cwd(), 'scripts/verify-settings.json'), 'utf8')).alwaysRunTests.slice().sort().map(shellQuote).join(' ')} --passWithNoTests`;
+const TEST_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const namedSuitesCommand = `npx vitest run ${JSON.parse(readFileSync(resolve(TEST_REPO_ROOT, 'scripts/verify-settings.json'), 'utf8')).alwaysRunTests.slice().sort().map(shellQuote).join(' ')} --passWithNoTests`;
 
 // Selection fixtures explicitly opt into the related-selection policy.
 beforeEach(() => {
@@ -44,7 +45,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-const VERIFY_LANE = resolve(process.cwd(), 'scripts/verify-lane.mjs');
+const VERIFY_LANE = resolve(TEST_REPO_ROOT, 'scripts/verify-lane.mjs');
 const OTHER_SHA = 'b'.repeat(40); // "Y" — the sha the overlapping run's marker belongs to (never this HEAD)
 
 function seedVerifyServer(root, options = {}) {
@@ -83,10 +84,10 @@ const marker = () => join(dir, '.git', '.lane-verify');
 function withoutFixtureGuardsEnv() {
   const settings = join(dir, '.git', 'verify-settings.json');
   writeFileSync(settings, JSON.stringify({
-    ...JSON.parse(readFileSync(resolve(process.cwd(), 'scripts/verify-settings.json'), 'utf8')),
+    ...JSON.parse(readFileSync(resolve(TEST_REPO_ROOT, 'scripts/verify-settings.json'), 'utf8')),
     alwaysRunTests: [],
   }));
-  const url = pathToFileURL(resolve(process.cwd(), 'scripts/lib/verify-settings.mjs')).href;
+  const url = pathToFileURL(resolve(TEST_REPO_ROOT, 'scripts/lib/verify-settings.mjs')).href;
   const original = JSON.stringify(url + '?fixture-original');
   const source = `export * from ${original}; import { loadVerifySettingsFile as load } from ${original};
 export function loadVerifySettingsFile(path = ${JSON.stringify(settings)}, options) { return load(path, options); }`;
@@ -417,8 +418,8 @@ describe('verify-lane — slot heartbeat while the gate runs (verify-admission, 
     // Before: no refresh, so heartbeatAt stayed at acquire time and the lease expired under a long gate.
     const samples = join(dir, 'samples.json');
     const gateScript = join(dir, 'sample.mjs');
-    const admissionModule = resolve(process.cwd(), 'scripts/readiness/heavy-admission.mjs');
-    const locksModule = resolve(process.cwd(), 'scripts/readiness/file-locks.mjs');
+    const admissionModule = resolve(TEST_REPO_ROOT, 'scripts/readiness/heavy-admission.mjs');
+    const locksModule = resolve(TEST_REPO_ROOT, 'scripts/readiness/file-locks.mjs');
     writeFileSync(gateScript, `import { writeFileSync } from 'node:fs';
 import { admissionLockRoot, slotPath } from ${JSON.stringify(admissionModule)};
 import { readLockEntry } from ${JSON.stringify(locksModule)};
@@ -1678,7 +1679,7 @@ describe('local timeout-only retry under admission', () => {
     if (scan) { mkdirSync(join(dir, 'scripts/lib/__tests__'), { recursive: true }); writeFileSync(join(dir, scanTest), '// scanner\n'); }
     for (const file of files) writeFileSync(join(dir, file), live ? `
 import './source.mjs';
-import { it } from ${JSON.stringify(resolve(process.cwd(), 'node_modules/vitest/dist/index.js'))};
+import { it } from ${JSON.stringify(resolve(TEST_REPO_ROOT, 'node_modules/vitest/dist/index.js'))};
 import { existsSync, writeFileSync } from 'node:fs';
 it('first attempt times out', async () => {
   const attempt = ${JSON.stringify(file + '.attempt')};
@@ -1694,18 +1695,18 @@ it('first attempt times out', async () => {
     mkdirSync(join(dir, 'tmp'));
     if (live || liveGuard !== null) writeFileSync(join(dir, 'vitest.config.mjs'), 'export default { test: { environment: "node", include: ["*.test.mjs"] } };\n');
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { 'test:unit': 'node scripts/readiness/heavy-admission.mjs run -- vitest run', 'check:standards': 'true' } }));
-    const admissionModule = resolve(process.cwd(), 'scripts/readiness/heavy-admission.mjs');
+    const admissionModule = resolve(TEST_REPO_ROOT, 'scripts/readiness/heavy-admission.mjs');
     // Stub commands exit immediately too; drain their pipe writes before exiting.
     const fake = `#!/usr/bin/env node
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { admissionLockRoot, heldSlots } from ${JSON.stringify(admissionModule)};
-import { writeAllSync } from ${JSON.stringify(resolve(process.cwd(), 'scripts/lib/write-all-sync.mjs'))};
+import { writeAllSync } from ${JSON.stringify(resolve(TEST_REPO_ROOT, 'scripts/lib/write-all-sync.mjs'))};
 const args = process.argv.slice(2);
 const held = heldSlots({ lockRoot: admissionLockRoot(process.cwd()), cap: 1, fastSlots: 1 });
 appendFileSync('calls.jsonl', JSON.stringify({ args, held, inherited: process.env.WE_HEAVY_ADMISSION_HELD, nonce: process.env.WE_VERIFY_MARKER_NONCE ?? null, scanFiles: process.env.VERIFY_SCAN_FILES ?? null, scanRoot: process.env.VERIFY_SCAN_ROOT ?? null }) + '\\n');
 if (args[0] === 'vitest' && (${live} || (${liveGuard !== null} && args.includes('guard.test.mjs')))) {
   const { spawnSync } = await import('node:child_process');
-  const result = spawnSync(process.execPath, [${JSON.stringify(resolve(process.cwd(), 'node_modules/vitest/vitest.mjs'))}, ...args.slice(1), ...(!args.includes('--maxWorkers=1') ? ['--maxWorkers=1', '--minWorkers=1'] : [])], { stdio: 'inherit', timeout: 20000, killSignal: 'SIGKILL' });
+  const result = spawnSync(process.execPath, [${JSON.stringify(resolve(TEST_REPO_ROOT, 'node_modules/vitest/vitest.mjs'))}, ...args.slice(1), ...(!args.includes('--maxWorkers=1') ? ['--maxWorkers=1', '--minWorkers=1'] : [])], { stdio: 'inherit', timeout: 20000, killSignal: 'SIGKILL' });
   if (result.error) throw result.error;
   if (result.signal) throw new Error('live Vitest terminated: ' + result.signal);
   if (!Number.isInteger(result.status)) throw new Error('live Vitest returned no exit status');
@@ -1847,8 +1848,8 @@ process.exit(${standardsExit});
   });
 
   function idleFallbackEnv({ timeout = false, standardsExit = 0, scripts = { 'test:unit': 'true' } } = {}) {
-    const saturationUrl = pathToFileURL(resolve(process.cwd(), 'scripts/lib/verify-ci-only.mjs')).href;
-    const admissionUrl = pathToFileURL(resolve(process.cwd(), 'scripts/readiness/heavy-admission.mjs')).href;
+    const saturationUrl = pathToFileURL(resolve(TEST_REPO_ROOT, 'scripts/lib/verify-ci-only.mjs')).href;
+    const admissionUrl = pathToFileURL(resolve(TEST_REPO_ROOT, 'scripts/readiness/heavy-admission.mjs')).href;
     const loader = join(dir, 'fallback-loader.mjs');
     writeFileSync(loader, `
 export async function load(url, context, nextLoad) {
@@ -1872,6 +1873,85 @@ export async function load(url, context, nextLoad) {
     return { NODE_OPTIONS: `--import=${preload}`, WE_VERIFY_ALWAYS_RUN_TESTS: 'guard.test.mjs,excluded.test.mjs',
       WE_VERIFY_RUN_ALL_PHASES: '1' };
   }
+
+  function phaseBudgetFixture({ hang = 'vitest', nonce = true } = {}) {
+    const f = fixture();
+    const idle = idleFallbackEnv();
+    // All process discovery is synthetic. The watchdog worker only kills this fixture's child.
+    for (const name of ['ps', 'pgrep', 'launchctl', 'gh', 'lsof']) {
+      writeFileSync(join(dir, 'bin', name), `#!${process.execPath}\nprocess.exit(1);\n`, { mode: 0o755 });
+    }
+    const worker = 'data:text/javascript,' + encodeURIComponent(`import { readFileSync, existsSync } from 'node:fs'; export function runTreeWatchdog({pid,deadline,flag}, port) {
+      const t = setTimeout(() => { Atomics.store(flag,0,2); for (const p of [...(existsSync('budget-child.pid') ? [Number(readFileSync('budget-child.pid','utf8'))] : []), pid]) { try { process.kill(p,'SIGKILL'); } catch(e) { if(e.code !== 'ESRCH') throw e; } } port.postMessage('fired'); port.postMessage('swept'); process.exit(0); }, Math.max(0,deadline-Date.now()));
+      port.on('message', () => { clearTimeout(t); process.exit(0); });
+    }`);
+    const settingsUrl = pathToFileURL(resolve(TEST_REPO_ROOT, 'scripts/lib/verify-settings.mjs')).href;
+    const watchdogUrl = pathToFileURL(resolve(TEST_REPO_ROOT, 'scripts/lib/tree-watchdog.mjs')).href;
+    const extraLoader = join(dir, '.git', 'phase-budget-loader.mjs');
+    writeFileSync(extraLoader, `export async function load(url, context, next) {
+      const r = await next(url, context);
+      if (url.startsWith(${JSON.stringify(settingsUrl)})) return { ...r, source: String(r.source).replace('export function loadVerifySettingsFile(', 'function originalLoad(') + '\\nexport const loadVerifySettingsFile = () => ({ phaseTimeoutMs: ${hang ? 2000 : 1800000}, relatedMode: "import-only", alwaysRunTests: ${JSON.stringify(hang === 'guard' ? ['guard.test.mjs'] : [])}, retryFailed: 0 });' };
+      if (url.endsWith('/readiness/forge-vitest-select.mjs')) return { ...r, source: 'console.log(JSON.stringify(["untouched-a.test.mjs"]));' };
+      if (url.endsWith('/verify-lane.mjs')) return { ...r, source: String(r.source).replaceAll('availableParallelism()', '30') };
+      if (url === ${JSON.stringify(watchdogUrl)}) return { ...r, source: String(r.source).replace('export function startTreeWatchdog(', 'function originalWatchdog(') + '\\nexport const startTreeWatchdog = o => originalWatchdog({ ...o, heartbeat: null, moduleUrl: ' + ${JSON.stringify(JSON.stringify(worker))} + ' });' };
+      return r;
+    }`);
+    const preload = 'data:text/javascript,' + encodeURIComponent(`import { register } from 'node:module'; register(${JSON.stringify(pathToFileURL(extraLoader).href)});`);
+    // Exactly one tracked test; the removed second file also forces a broad diff.
+    execFileSync('git', ['rm', '-q', '--', 'untouched-b.test.mjs'], { cwd: dir });
+    if (hang === 'guard') writeFileSync(join(dir, 'guard.test.mjs'), '// declared guard fixture\n');
+    const stub = `#!${process.execPath}\nimport { writeFileSync } from 'node:fs'; writeFileSync('budget-child.pid', String(process.pid)); console.log('stub-progress-line');\n${hang === 'vitest' ? keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 10000 }) : hang === 'guard' ? `if (process.argv.includes('guard.test.mjs')) { ${keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 10000 })} } else process.exit(0);` : 'process.exit(0);'}\n`;
+    writeFileSync(join(dir, 'bin/npx'), stub, { mode: 0o755 });
+    if (hang === 'standards') writeFileSync(join(dir, 'scripts/check-standards.mjs'), "import { writeFileSync } from 'node:fs'; writeFileSync('budget-child.pid', String(process.pid));\n" + keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 10000 }));
+    const env = { ...idle, NODE_OPTIONS: `${idle.NODE_OPTIONS} --import=${preload}`,
+      WE_VERIFY_ALWAYS_RUN_TESTS: '', WE_VERIFY_GREEN_LEDGER_DIR: join(dir, 'ledger'),
+      CONVEYOR_RUNNER_LOCK_ROOT: join(dir, 'runner-locks'), HOME: dir,
+      WE_VERIFY_PHASE_BUDGET_CAP_MS: '2000', WE_VERIFY_PHASE_BUDGET_PER_TEST_MS: '60000',
+      ...(nonce ? { WE_VERIFY_MARKER_NONCE: 'ab'.repeat(16) } : {}) };
+    return { env, f: { invoke(args = [], extraEnv = {}) {
+      const result = spawnSync(process.execPath, [VERIFY_LANE, ...args, '--json'], { cwd: dir,
+        env: { ...gateScrubbedEnv(), PATH: `${join(dir, 'bin')}:${process.env.PATH}`, TMPDIR: join(dir, 'tmp'),
+          WE_COORDINATION_ROOT: join(dir, 'coordination'), LANE_POOL_ROOT: join(dir, 'pool'),
+          WE_PLATFORM_PREFERENCES: join(dir, 'admission-preferences.json'), WE_HEAVY_ADMISSION_CAP: '1', ...extraEnv },
+        encoding: 'utf8', timeout: 12000, killSignal: 'SIGKILL' });
+      expect(result.error, result.stderr).toBeUndefined();
+      const json = JSON.parse(result.stdout.trim().split('\n').at(-1));
+      return { code: result.status, json, stderr: result.stderr, stdout: result.stdout };
+    } } };
+  }
+
+  it('PHASE-BUDGET-1 a sized watchdog timeout persists on the final marker', () => {
+    const { f, env } = phaseBudgetFixture();
+    const r = f.invoke([], env);
+    expect(r.json.infrastructure, r.stderr).toMatchObject({ reason: 'budget-exceeded', phase: 'vitest', ceilingMs: 2000, budgetMs: 2000, needMs: 60000, testCount: 1 });
+    expect(JSON.stringify(r.json.infrastructure.outputTail)).toContain('stub-progress-line');
+    expect(r.json.infrastructure).not.toHaveProperty('treeKill');
+    expect(r.stderr).toContain('killed its process tree');
+    const saved = JSON.parse(readFileSync(marker(), 'utf8'));
+    expect(saved.phaseBudget).toMatchObject({ source: 'sized-capped', workersApplied: saved.infrastructure.workersApplied });
+  }, 15000);
+
+  it.each(['standards', 'guard'])('PHASE-BUDGET-1 later %s timeout after a sized main stays verify-timeout', hang => {
+    const { f, env } = phaseBudgetFixture({ hang });
+    const r = f.invoke([], env);
+    expect(r.json.infrastructure, r.stderr).toMatchObject({ reason: 'verify-timeout', phase: hang === 'guard' ? 'scan' : 'standards', ceilingMs: 2000 });
+    expect(r.json.infrastructure).not.toHaveProperty('budgetMs');
+  }, 15000);
+
+  it.each([true, false])('PHASE-BUDGET-1 prints one authenticated budget line before gate start (nonce=%s)', nonce => {
+    const { f, env } = phaseBudgetFixture({ hang: null, nonce });
+    delete env.WE_VERIFY_PHASE_BUDGET_CAP_MS;
+    delete env.WE_VERIFY_PHASE_BUDGET_PER_TEST_MS;
+    // Selected default, with a bounded count-independent budget.
+    execFileSync('git', ['restore', '--staged', '--worktree', 'untouched-b.test.mjs'], { cwd: dir });
+    execFileSync('git', ['add', 'package.json', 'scripts/check-standards.mjs'], { cwd: dir });
+    execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture baseline'], { cwd: dir });
+    execFileSync('git', ['branch', '-f', 'origin/main'], { cwd: dir });
+    const r = f.invoke([], env);
+    const lines = r.stderr.split('\n').filter(line => line.startsWith('verify-lane: vitest phase budget '));
+    expect(lines).toEqual(['verify-lane: vitest phase budget 1800000ms (source=flat; reason=not-full-fallback; tests=-; needMs=-; floorMs=1800000; capMs=7200000; workers=-)' + (nonce ? ` [nonce=${'ab'.repeat(16)}]` : '')]);
+    expect(r.stderr.indexOf(lines[0])).toBeLessThan(r.stderr.indexOf('⏱ gate execution starting'));
+  }, 15000);
 
   it('negative: idle fallback refuses a green guard report missing a declared file', () => {
     const f = fixture({ guard: true, guardExcluded: true });
@@ -2338,7 +2418,7 @@ export async function load(url, context, nextLoad) {
       ['one passing assertion', "it('guard', () => { expect(true).toBe(true); });", true, true],
       ['one failing assertion', "it('guard', () => { expect(true).toBe(false); });", true, false],
     ])('actual Vitest JSON for %s flows through the guard consumer and terminal marker', (_, source, executed, green) => {
-      const liveGuard = source ? `import { it, expect } from ${JSON.stringify(resolve(process.cwd(), 'node_modules/vitest/dist/index.js'))};\n${source}\n` : '';
+      const liveGuard = source ? `import { it, expect } from ${JSON.stringify(resolve(TEST_REPO_ROOT, 'node_modules/vitest/dist/index.js'))};\n${source}\n` : '';
       const f = fixture({ guard: true, liveGuard });
       const result = f.invoke();
       expect(result.code, result.stdout + result.stderr).toBe(green ? 0 : 2);
