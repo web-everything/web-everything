@@ -847,7 +847,7 @@ let slotHeartbeat = null;
 // verify-admission — the hard per-phase ceiling (verify setting `phaseTimeoutMs`, logged with its source).
 const PHASE_TIMEOUT_MS = PHASE_FLOOR.ms;
 const PHASE_TIMEOUT_SOURCE = PHASE_FLOOR.source;
-process.stderr.write(`verify-lane: phase timeout ${PHASE_SETTINGS.values.phaseTimeoutMs}ms (phaseTimeoutMs, ${PHASE_SETTINGS.sources.phaseTimeoutMs})\n`);
+process.stderr.write(`verify-lane: phase timeout ${PHASE_TIMEOUT_MS}ms (phaseTimeoutMs, ${PHASE_TIMEOUT_SOURCE})\n`);
 let phaseTimeout = null;
 let treeKillUnverified = false;
 // Last 200 scrubbed output lines of the first phase that timed out or was killed (persisted on the infrastructure record).
@@ -855,6 +855,11 @@ let killedOutputTail = null;
 // Named per verify-lane process, so a nested verify-lane (a test of this file) adds its own marker instead of replacing ours.
 const GATE_PHASE_MARKER_ENV = `WE_VERIFY_GATE_PHASE_${process.pid}`;
 const HEAVY_ADMISSION_MODULE = new URL('./readiness/heavy-admission.mjs', import.meta.url).href;
+
+function phaseBudgetSuperseded(where) {
+  return { sha: headSha, status: 'superseded', reason: 'superseded',
+    detail: `verify-lane: phase budget marker ownership lost ${where}; refusing execution; no marker written for this run.` };
+}
 
 // 3. Run the gate in the FOREGROUND, waiting until it exits (forwarded stdio — the agent sees the output live).
 // #3383 (Skeptic review, 2026-09-14) — an UNCONDITIONAL marker, unlike the two admission log lines above
@@ -871,13 +876,15 @@ if (MODE !== 'run') {
   const live = readMarker();
   if (!live || live.corrupt || live.status !== 'running' || live.sha !== headSha
       || live.suites !== GATE || (DISPATCHED_RUN && live.runId !== flags['run-id'])) {
-    throw new Error('verify-lane: phase budget marker ownership lost before gate start; refusing execution');
+    if (admission.ok) releaseOwnedSlot({ lockRoot: ADMISSION_LOCK_ROOT, cap: ADMISSION_CAP, owner: REPO });
+    emit(phaseBudgetSuperseded('before gate start'), 3);
   }
   writeMarker({ ...live, phaseBudget: { ...PHASE_BUDGET, workersApplied: null } });
 }
 process.stderr.write(`⏱ gate execution starting (suites: ${GATE})\n`);
 let exitCode = 0;
 let signal = null;
+let supersededOutcome = null;
 let failureDetails;
 let retriedFailures = [];
 let isolatedRetry = null;
@@ -1127,7 +1134,9 @@ async function timedRunGate(phase, command, args, { outcomeKey, mainVitest = fal
       const live = readMarker();
       if (!live || live.corrupt || live.status !== 'running' || live.sha !== headSha
           || live.suites !== GATE || (DISPATCHED_RUN && live.runId !== flags['run-id'])) {
-        throw new Error('verify-lane: phase budget marker ownership lost at main call; refusing execution');
+        const outcome = phaseBudgetSuperseded('at main call');
+        // Unwind admission/heartbeat cleanup, then emit without reaching the terminal marker writer.
+        throw Object.assign(new Error(outcome.detail), { verifyOutcome: outcome });
       }
       writeMarker({ ...live, phaseBudget: { ...PHASE_BUDGET, workersApplied: timeout.workers } });
     }
@@ -1164,7 +1173,7 @@ async function timedRunGate(phase, command, args, { outcomeKey, mainVitest = fal
     if (kind) recordOutcome(outcomeKey ?? kind, { ...buildPhaseOutcome({ ...result, kind, decision: resolvedGate?.decision }), ...(remoteFailure ? { reason: 'remote-termination-unconfirmed', infrastructure: remoteFailure } : {}) });
     return result;
   } catch (error) {
-    if (kind) recordOutcome(outcomeKey ?? kind, buildPhaseOutcome({ kind, signal: error?.signal,
+    if (kind && error?.verifyOutcome?.status !== 'superseded') recordOutcome(outcomeKey ?? kind, buildPhaseOutcome({ kind, signal: error?.signal,
       exitCode: Number.isFinite(error?.status) ? error.status : 2, decision: resolvedGate?.decision }));
     throw error;
   } finally {
@@ -1405,14 +1414,18 @@ try {
       runBase: (files) => withBaseRerunSlot(() => runVitestOnBase({ git, repo: REPO, baseSha, files, tmp: tmpdir(), spawnFn: spawn, collectorFactory: createFailureCollector, fs: nodeFs })) });
   }
 } catch (e) {
-  signal = e?.signal || null;
-  exitCode = Number.isFinite(e && e.status) ? e.status : 2;
+  if (e?.verifyOutcome?.status === 'superseded') supersededOutcome = e.verifyOutcome;
+  else {
+    signal = e?.signal || null;
+    exitCode = Number.isFinite(e && e.status) ? e.status : 2;
+  }
 } finally {
   if (alwaysRunReportDir) rmSync(alwaysRunReportDir, { recursive: true, force: true });
   gateMs = performance.now() - gateStarted;
   clearInterval(slotHeartbeat);
   if ((!phaseAdmission && admission.ok) || firstPhaseAdmission?.ok) releaseOwnedSlot({ lockRoot: ADMISSION_LOCK_ROOT, cap: ADMISSION_CAP, owner: REPO });
 }
+if (supersededOutcome) emit(supersededOutcome, 3);
 
 // #5466 — the revert-red check, inside the fixer's own verify: on a GREEN gate for a fix push (the fix role's own await
 // record names exactly this head), revert the fix's source changes, run only the tests it added or changed, and record

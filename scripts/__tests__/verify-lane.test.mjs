@@ -39,7 +39,7 @@ import { createMemoryRunStore } from '../operations/run-store.mjs';
 const VERIFY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 describe('PHASE-BUDGET-1 real CLI', () => {
-  function budgetFixture(hang = null) {
+  function budgetFixture(hang = null, restamp = null) {
     for (const sub of ['bin', 'home', 'tmp', 'scripts']) mkdirSync(join(dir, sub), { recursive: true });
     const settings = join(dir, '.git', 'budget-settings.json');
     writeFileSync(settings, JSON.stringify({ phaseTimeoutMs: 1800000, alwaysRunTests: hang === 'scan' ? ['guard.test.mjs'] : [],
@@ -76,7 +76,11 @@ describe('PHASE-BUDGET-1 real CLI', () => {
       if (url === ${JSON.stringify(admissionUrl)}) {
         let source = String(result.source);
         for (const name of ['acquireSlotBlocking', 'heartbeatOwnedSlot', 'releaseOwnedSlot']) source = source.replace(new RegExp('export (async )?function ' + name + '\\\\('), '$1function original' + name + '(');
-        return { ...result, source: source + '\\nexport const acquireSlotBlocking = async () => ({ ok: true, slot: 0, waitedMs: 0 }); export const heartbeatOwnedSlot = () => true; export const releaseOwnedSlot = () => true;' };
+        return { ...result, source: source + ${JSON.stringify(`
+          export const acquireSlotBlocking = async () => ({ ok: true, slot: 0, waitedMs: 0 });
+          export const heartbeatOwnedSlot = () => true;
+          export const releaseOwnedSlot = () => { appendFileSync(${JSON.stringify(join(dir, 'slot-releases'))}, 'released\\n'); return true; };
+        `)} };
       }
       return result;
     }`);
@@ -124,6 +128,20 @@ describe('PHASE-BUDGET-1 real CLI', () => {
         return read(path, ...args);
       };
       syncBuiltinESMExports(); register(${JSON.stringify(pathToFileURL(loader).href)});
+      const writeStderr = process.stderr.write.bind(process.stderr);
+      const restampAt = ${JSON.stringify(restamp === 'before gate start' ? 'verify-lane: phase timeout ' : restamp === 'at main call' ? '⏱ gate execution starting (suites:' : null)};
+      process.stderr.write = (chunk, ...args) => {
+        if (restampAt && String(chunk).startsWith(restampAt)) {
+          const marker = ${JSON.stringify(join(dir, '.git', '.lane-verify'))};
+          const replacement = JSON.parse(fs.readFileSync(marker, 'utf8'));
+          delete replacement.runId;
+          replacement.startedAt = 'replacement-request';
+          const text = JSON.stringify(replacement);
+          fs.writeFileSync(marker, text);
+          fs.writeFileSync(${JSON.stringify(join(dir, 'replacement.json'))}, text);
+        }
+        return writeStderr(chunk, ...args);
+      };
       const RealDate = Date, clock = () => Math.floor(performance.timeOrigin + performance.now());
       globalThis.Date = class extends RealDate {
         constructor(...args) { super(...(args.length ? args : [clock()])); }
@@ -132,7 +150,7 @@ describe('PHASE-BUDGET-1 real CLI', () => {
     `);
     return (extra = {}, selected = false) => {
       if (selected) { git(['checkout', '--', 'package.json']); writeFileSync(join(dir, 'one.test.mjs'), '// changed'); }
-      const r = spawnSync(process.execPath, [VERIFY_LANE, '--json'], { cwd: dir, timeout: 20000, maxBuffer: 1024 * 1024,
+      const r = spawnSync(process.execPath, [VERIFY_LANE, '--json', ...(restamp ? ['--run-id=original-run'] : [])], { cwd: dir, timeout: 20000, maxBuffer: 1024 * 1024,
         env: { ...gitEnv, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, TMPDIR: join(dir, 'tmp'),
           CONVEYOR_RUNNER_LOCK_ROOT: lockRoot, LANE_POOL_ROOT: join(dir, 'pool'), WE_COORDINATION_ROOT: join(dir, 'coord'),
           WE_PLATFORM_PREFERENCES: preferences, WE_PLATFORM_PREFERENCES_FILE: preferences,
@@ -151,6 +169,25 @@ describe('PHASE-BUDGET-1 real CLI', () => {
     expect(r.stderr.split('\n').filter(l => l.startsWith('verify-lane: vitest phase budget '))).toEqual([line]);
     expect(r.stderr.indexOf(line)).toBeLessThan(r.stderr.indexOf('⏱ gate execution starting'));
   });
+  it.each(['before gate start', 'at main call'])('ownership lost %s emits superseded and preserves the replacement request', stage => {
+    const run = budgetFixture(null, stage);
+    const r = run();
+    expect(r.status, r.stderr).toBe(3);
+    expect(r.json).toMatchObject({ status: 'superseded', reason: 'superseded' });
+    expect(r.json.detail).toContain(stage);
+    expect(readFileSync(marker(), 'utf8')).toBe(readFileSync(join(dir, 'replacement.json'), 'utf8'));
+    expect(JSON.parse(readFileSync(marker(), 'utf8')).status).toBe('running');
+    expect(existsSync(join(dir, 'vitest.env'))).toBe(false);
+    expect(readFileSync(join(dir, 'slot-releases'), 'utf8')).toBe('released\n');
+  });
+  it('logs the capped phase timeout and source enforced by non-main calls', () => {
+    const run = budgetFixture('standards');
+    const r = run({ WE_VERIFY_PHASE_BUDGET_CAP_MS: '2000' });
+    const record = JSON.parse(readFileSync(marker(), 'utf8'));
+    expect(record.infrastructure).toMatchObject({ phase: 'standards', ceilingMs: 2000 });
+    expect(r.stderr).toContain('phase timeout 2000ms (phaseTimeoutMs, file-capped)');
+    expect(r.stderr).toContain('phase exceeded phaseTimeoutMs=2000 (file-capped)');
+  }, 25000);
   it.each(['vitest', 'scan', 'standards'])('timeout persists the enforced call budget on the final marker (%s)', phase => {
     const run = budgetFixture(phase);
     const r = run({ WE_VERIFY_PHASE_BUDGET_CAP_MS: '2000', WE_VERIFY_PHASE_BUDGET_PER_TEST_MS: '60000' });
