@@ -52,6 +52,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/__tests__/privacy-fulltree-workflow.test.mjs', '.github/workflows/privacy-fulltree.yml'],
   },
   {
+    test: 'scripts/lib/__tests__/judge-spawn-probe-dir.test.mjs',
+    scope: 'files',
+    why: 'pins the juror dependency specifiers and repository identity policy using a temporary source fixture',
+    matches: (f) => f === 'scripts/lib/judge-spawn.mjs',
+    inputs: ['scripts/lib/__tests__/judge-spawn-probe-dir.test.mjs'],
+  },
+  {
     test: 'skills-src/conveyor/__tests__/launchd-templates.test.mjs',
     scope: 'full',
     why: 'template counts and required daemon names are whole-template-set invariants; scan all templates when a template or rule input changes',

@@ -1834,6 +1834,11 @@ describe('#3319 the security lens runs on every PR', () => {
     expect(ledger.payload.reason).toContain(`${SECURITY_LENS}=accept`);
   });
 
+  it('buildReviewJudgeRequest sets probePr and probeRepo from read', () => {
+    const read = { pr: 7702, repo: 'web-everything/web-everything', title: 'fixture', body: '', netChangedFiles: ['fixture.mjs'], diffText: 'fixture diff' };
+    expect(buildReviewJudgeRequest({ read, lens: DEFAULT_LENS })).toMatchObject({ probePr: read.pr, probeRepo: read.repo });
+  });
+
   it('ONE request recipe, two lenses — only lens, mandate and model differ', () => {
     // Both seats use the same material and effort; security selects its own literal model.
     const { registry } = registryFor({});
