@@ -307,6 +307,7 @@ export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-tim
  */
 export const REFUSAL_KINDS = Object.freeze([
   'exit-ruling-hold', // Operator ruling holds automatic fix/review rounds until a later ruling or accept.
+  'exit-ruling-state', // Carries active holds to other planners when no dispatch candidate was refused.
   'review-hold', 'main-red', 'no-failing-check', 'x-merge-gate-unreadable',
   'no-code-rearm-held', 'no-code-rearm-spent',
   'fix-join-wait',
@@ -4340,6 +4341,16 @@ export function planReconcile({
         attempts: entry.reviewFixAttempts ?? entry.attempts,
         joinedInputs: { head: pr.headRefOid, ciFailures: facts.ciFailures, reviewFindings: facts.findings.map(c => c.body) } });
     } else timedDispatch.push(entry);
+  }
+  // land-advance consumes refusals, not dispatch candidates. An allowed CI/conflict repair must still carry
+  // the ruling's other holds to that planner, without pretending the repair itself was refused or posting a note.
+  for (const [prNumber, exitHold] of exitRulingHolds) {
+    if (!exitHold || exitHoldNoted.has(prNumber)) continue;
+    const { key, head, setAt, fixRounds, reviewRounds, commentAt } = exitHold;
+    refusals.push({ kind: 'exit-ruling-state', prNumber,
+      exitRuling: { key, head, setAt, fixRounds, reviewRounds, commentAt },
+      exitRulingHolds: [...(exitHold.fix ? ['fix'] : []), ...(exitHold.review ? ['review'] : [])],
+      why: exitRulingHoldNoteText(prNumber, exitHold) });
   }
   for (const d of timedDispatch) {
     if (d.kind !== 'review' || !d.churnCap || notes.some(n => n.kind === 'review-churn' && n.prNumber === d.prNumber)) continue;

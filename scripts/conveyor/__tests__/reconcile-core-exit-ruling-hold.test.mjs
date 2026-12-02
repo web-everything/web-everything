@@ -17,6 +17,7 @@ import { buildAdvisoryFixComment } from '../advisory-fix-mark.mjs';
 import { CONVERTED_ADVISORY_NOTE_MARKER } from '../../lib/review-escalation.mjs';
 import { buildMqFailureRoute } from '../../lib/mq-failure-route.mjs';
 import { reconcileHolds } from '../../operations/land-advance-items-io.mjs';
+import { planLandAdvance } from '../../operations/land-advance.mjs';
 import { isInformationalNote } from '../../lib/pr-comment-policy.mjs';
 
 const NOW = Date.parse('2026-12-02T21:30:00Z');
@@ -176,6 +177,39 @@ describe('exit rulings at the shared planner choke point', () => {
     const exhausted = plan(withMarker(row), { ...extra, ciHealCap: 0 });
     expect(exhausted.dispatch).toEqual([]);
     has(exhausted.refusals, { kind: 'cap-exhausted', cap: 0 });
+  });
+  it('R15 an allowed CI heal preserves land-advance holds; unreadable scope fails closed and existing refusals still bind', () => {
+    const row = pr({ labels: labels('review:pending'), comments: [], statusCheckRollup: [check('failure')] });
+    const landing = reconcileRefusals => planLandAdvance({ now: NOW, freeLanes: 1,
+      prs: [{ ...row, repo: 'we', createdAt: at, updatedAt: at }], reconcileRefusals });
+    const result = plan(withMarker(row, marker({ fixRounds: 1 })));
+    expect(result.dispatch).toMatchObject([{ kind: 'ci-heal' }]);
+    expect(result.dispatch[0].joinedInputs).toBeUndefined();
+    expect(held(result)).toEqual([]); // The allowed repair was never refused.
+    // Exercise the JSON boundary consumed by land-advance's reader, not a hand-built hold alone.
+    const refusals = JSON.parse(JSON.stringify(result)).refusals;
+    const holds = reconcileHolds(refusals);
+    expect(holds['we#7586']).toMatchObject({ holds: ['review'] });
+    expect(landing(holds).rows[0]).toMatchObject({ owedAction: 'dispatch-review', dispatchable: false,
+      refusal: { why: expect.stringContaining('review.loop.exit.PR7586') } });
+    expect(landing(holds).proposed).toEqual([]);
+
+    const both = plan(withMarker(row));
+    expect(both.dispatch).toMatchObject([{ kind: 'ci-heal' }]);
+    expect(reconcileHolds(both.refusals)['we#7586'].holds).toEqual(['fix', 'review']);
+    const fixOnly = plan(withMarker(row, marker({ reviewRounds: 1 })));
+    const fixHolds = reconcileHolds(fixOnly.refusals);
+    expect(fixHolds['we#7586'].holds).toEqual(['fix']);
+    expect(landing(fixHolds).rows[0]).toMatchObject({ owedAction: 'dispatch-review', dispatchable: true });
+    const lifted = plan({ ...row, comments: [marker(), marker({ fixRounds: 1, reviewRounds: 1 })] });
+    expect(reconcileHolds(lifted.refusals)).toEqual({});
+
+    const live = { prNumber: 7586, kind: 'live-process', why: 'a bound session has a LIVE pid' };
+    expect(reconcileHolds([live, ...fixOnly.refusals])['we#7586'].holds).toEqual(expect.arrayContaining(['fix', 'review']));
+    expect(reconcileHolds([...fixOnly.refusals, live])['we#7586'].holds).toEqual(expect.arrayContaining(['fix', 'review']));
+    const unreadable = reconcileHolds(refusals.map(r => ({ ...r, exitRulingHolds: [] })))['we#7586'];
+    expect(unreadable.holds).toEqual(['review', 'fix']);
+    expect(unreadable.why).toContain('re-post it with record-decision.mjs --marker-only');
   });
   it('holds incomplete threads before planning or interpreting a lift', () => {
     const row = pr({ commentsComplete: false, comments: [marker(), ...Array.from({ length: 99 }, () => c('comment'))] });
