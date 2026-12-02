@@ -164,8 +164,11 @@ describe('red-team owed after a trusted accept', () => {
         f.evidence.status = status; f.options.readStatus = () => status;
         if (kind === 'failed') Object.assign(f.evidence, { failedSeatCount: 1, completedRecorded: false });
       }
+      const diagnostic = kind === 'needs-human'
+        ? { reasonCode: 'stored-verdict-not-changes', reasonEvidence: 'needs-human' }
+        : { reasonCode: kind === 'carried' ? 'stored-carried' : 'red-team-state-present' };
       expect(f.row()).toEqual(kind === 'prevention-outstanding'
-        ? { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' } : skipRow);
+        ? { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' } : { ...skipRow, ...diagnostic });
     }));
   it('retains the full review for an older stored head', () => check(f => {
     f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40);
