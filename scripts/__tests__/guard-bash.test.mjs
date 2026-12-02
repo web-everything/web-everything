@@ -2102,8 +2102,24 @@ describe('guard-bash — --skipPrePrReview is operator-only', () => {
 });
 
 describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () => {
-  const blockedMerge = (c) => expect(decide(c), c).toMatch(/assertMayMerge/);
-  const allowed = (c) => expect(decide(c), c).toBeNull();
+  const blockedMerge = (c, ctx) => expect(decide(c, ctx), c).toMatch(/assertMayMerge/);
+  const allowed = (c, ctx) => expect(decide(c, ctx), c).toBeNull();
+
+  it.each([
+    'gh api$E', 'gh api"$E"', 'gh api${E}', 'gh api*',
+    'env gh api$E', '/usr/bin/gh api$E', "bash -c 'gh api$E",
+  ])('the creation escape never authorizes an expanded REST merge command: %s', head => {
+    const cwd = mkdtempSync(join(tmpdir(), 'guard-rest-merge-'));
+    try {
+      for (const method of ['-X PUT', '-XPUT', '--method PUT', '--method=PUT']) {
+        const command = `RAW_PR_CREATE_OK=1 ${head} repos/a/b/pulls/1/merge ${method}${head.startsWith('bash') ? "'" : ''}`;
+        blockedMerge(command, { cwd });
+        allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`, { cwd });
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     'merge$EMPTY', 'merge"$N"', 'merge${IFS}1', 'merge{,}', 'merge*',

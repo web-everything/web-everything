@@ -4995,6 +4995,20 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
     // value may be the merge, so it fails closed like the raw-creation arm.
     if (merge)
       return 'a `gh api …/pulls/<n>/merge -X PUT` (or a GraphQL merge mutation, or a PUT/unreadable method on an endpoint holding a shell expansion, which may be that path) is the REST equivalent of a raw `gh pr merge` — the same bypass of `scripts/lib/pr-merge-gate.mjs`\'s `assertMayMerge` (#2290\'s sole-writer invariant) and the review-escalation check behind it. Apply the `ready-to-merge` label and let the drain land it (`node scripts/pr-land.mjs`, or the `/drain` skill). Emergency-only escape (logged loudly): prefix `WE_MERGE_BREAK_GLASS=1`.';
+    // Keep the legacy REST denial additive too: an expanded api word is opaque to the argv reader.
+    if (atCommand(/^gh\s+api\b/) && /(?:^|[\s'"/])repos\/[^\s'"]+\/pulls\/\d+\/merge\b/.test(s)) {
+      const toks = shellTokens(s);
+      const isPut = (t) => /^put$/i.test(t);
+      const hasPutMethod = toks.some((t, i) => {
+        if (/^-x$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
+        if (/^-xput$/i.test(t.text)) return true;
+        if (/^--method$/i.test(t.text)) return isPut((toks[i + 1] || {}).text || '');
+        const eq = t.text.match(/^--method=(.+)$/i);
+        return eq ? isPut(eq[1]) : false;
+      });
+      if (hasPutMethod)
+        return 'a `gh api …/pulls/<n>/merge -X PUT` is the REST equivalent of a raw `gh pr merge` — the same bypass of `scripts/lib/pr-merge-gate.mjs`\'s `assertMayMerge` (#2290\'s sole-writer invariant) and the review-escalation check behind it. Apply the `ready-to-merge` label and let the drain land it (`node scripts/pr-land.mjs`, or the `/drain` skill). Emergency-only escape (logged loudly): prefix `WE_MERGE_BREAK_GLASS=1`.';
+    }
   }
 
   // #3627 — the delivery agent's OWN Bash session (spawned by `scripts/operations/deliver-item-wrapper.mjs`'s
