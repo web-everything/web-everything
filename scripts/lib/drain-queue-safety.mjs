@@ -366,8 +366,15 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     log(`${prefix}skipped (${safe(reason)})`);
   };
   const unavailable = () => skip('state unavailable; inspect shared refresh ledger and lock before retrying');
-  if (!store) { unavailable(); return; }
-  try { if (store.has(key)) { skip('already requested'); return; } } catch { unavailable(); return; }
+  // The refresh ledger gates only the branch refresh. A claim spent at H (even by a failed update-branch,
+  // or before the recovery route existed) must not block the separate first-failure route, so a route
+  // candidate consults the ledger only after the route branch below has declined.
+  const spent = () => {
+    if (!store) { unavailable(); return true; }
+    try { if (store.has(key)) { skip('already requested'); return true; } } catch { unavailable(); return true; }
+    return false;
+  };
+  if (!routeFirstFailure && spent()) return;
   exec = createMqLiveReader(exec);
   const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } };
@@ -398,6 +405,7 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
       skip('first real failure offered to the recovery route');
       return true;
     }
+    if (routeFirstFailure && spent()) return;
     // Unreadable enqueue or approval evidence is never permission to refresh.
     let allowed = false;
     try { allowed = allow?.() === true; } catch { /* Fail closed before labels or claim. */ }
