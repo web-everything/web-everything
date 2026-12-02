@@ -193,6 +193,8 @@ job. The #3181 live ceremony and observation remain intentionally pending until 
 
 An explicit `--disposition=rearm-review --no-code-owed` ruling is executed mechanically: the conveyor takes a cross-checkout PR lock, reads the complete thread and fresh labels inside that exclusion, posts one durable receipt, and invokes the existing head-pinned rearm writer without launching a fixer. Only observed writer labels confirm success. A receipt spends the ruling even if the child crashes or cannot confirm. A later trusted changes verdict, fix-begin, or changed head retires that ruling and resumes ordinary planning; the old answer is never passed to a fixer.
 
+The promote-draft executor attempts at least one `rearm-no-code` row per pass even when its phase budget is spent.
+
 For pending admission, promote-draft reads stored status before the receipt and re-checks head-pinned
 labels, receipt-thread markers and status after confirming the receipt, inside the same no-code lock.
 A refusal after the receipt spends the answer; inspect the failed handoff and issue a replacement answer.

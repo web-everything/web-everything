@@ -504,14 +504,23 @@ export function runReconcilePromoteDraftDispatch({
       refusals.push({ pr: entry.prNumber, kind: 'label-failed', why: String((e && e.message) || e).split('\n')[0] });
     }
   }
-  // Finish each entry atomically; defer the remaining entries when the tick must yield.
-  const rearmEntries = (reconciled.dispatch ?? []).filter(e => e.kind === 'rearm-no-code');
+  // Finish each entry atomically. Always finish the first rearm entry of the pass even past the deadline
+  // (planning alone outlasts the budget, as for promote entries above); defer the rest on the deadline,
+  // and every entry on an adoption yield.
+  let rearmEntries = (reconciled.dispatch ?? []).filter(e => e.kind === 'rearm-no-code');
+  if (deadlineAt != null || cursor != null) {
+    rearmEntries.sort((a, b) => a.prNumber - b.prNumber);
+    const start = rearmEntries.findIndex(entry => entry.prNumber >= cursor);
+    if (start > 0) rearmEntries = [...rearmEntries.slice(start), ...rearmEntries.slice(0, start)];
+  }
+  let rearmHandled = 0;
   for (const [index, entry] of rearmEntries.entries()) {
     yieldedForAdoption ||= safeAdoptYield(shouldYield);
-    if (yieldedForAdoption || (deadlineAt != null && now() > deadlineAt)) {
+    if (yieldedForAdoption || (deadlineAt != null && now() > deadlineAt && rearmHandled > 0)) {
       deferred.push(...rearmEntries.slice(index).map(row => row.prNumber));
       break;
     }
+    rearmHandled += 1;
     handled += 1;
     const prNumber = entry.prNumber;
     let release;
