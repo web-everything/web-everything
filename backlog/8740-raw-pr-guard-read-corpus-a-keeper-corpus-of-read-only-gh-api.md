@@ -1,4 +1,5 @@
 ---
+bornAs: xsx7878
 kind: story
 size: 2
 status: open
@@ -7,9 +8,9 @@ dateOpened: "2026-12-02"
 tags: []
 ---
 
-# RAW-PR-GUARD-DYNAMIC-PREFIX: a regression table for query and fragment delimiters in dynamic endpoint prefixes
+# RAW-PR-GUARD-READ-CORPUS: a keeper corpus of read-only `gh api` commands the raw-PR guard must allow
 
-**RAW-PR-GUARD-DYNAMIC-PREFIX: a regression table for query and fragment delimiters in dynamic endpoint prefixes.** 2026-11-30 ET, PR #7586 round 6 (confirmed, pre-existing on main): `EP='repos/a/b/pulls?ignored='; gh api "$EP/comments" -f title=t` is allowed (we:guard-bash.mjs:4659-4662, trailing-resource rule). Deny write-capable endpoints whose resolved resource can't be proven, covering `?`, `#` and `%3F`. Security. Judge ruling we:state/judge-7586-ruling-2026-11-30.md. — (Held-card #514 from the operator handoff list.)
+**RAW-PR-GUARD-READ-CORPUS: a keeper corpus of read-only `gh api` commands the raw-PR guard must allow.** 2026-11-30 ET, PR #7586 round-6 over-deny: unquoted `$VAR` and `--jq .[0]` reads are denied as "raw PR creation" (we:guard-bash.mjs:4630-4631, expansionSplit). Add a corpus of quoted and unquoted read-only commands that must return null, and a denial message that says "quote the argument". Judge ruling we:state/judge-7586-ruling-2026-11-30.md. — (Held-card #513 from the operator handoff list.)
 
 ## Acceptance
 
