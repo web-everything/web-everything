@@ -14,7 +14,7 @@ vi.mock('../ci-heal-verdict-recheck.mjs', async original => ({ ...await original
 import { planReconcile, REFUSAL_KINDS } from '../reconcile-core.mjs';
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { buildAdvisoryFixComment } from '../advisory-fix-mark.mjs';
-import { CONVERTED_ADVISORY_NOTE_MARKER } from '../../lib/review-escalation.mjs';
+import { CONVERTED_ADVISORY_NOTE_MARKER, REVIEW_PR_CHANNEL } from '../../lib/review-escalation.mjs';
 import { buildMqFailureRoute } from '../../lib/mq-failure-route.mjs';
 import { reconcileHolds } from '../../operations/land-advance-items-io.mjs';
 import { planLandAdvance } from '../../operations/land-advance.mjs';
@@ -84,6 +84,30 @@ const fixtureBuilders = {
 
 describe('exit rulings at the shared planner choke point', () => {
   usePolicyFixture(NOW);
+
+  it('R13 conflicting accept stamp and producer basis heads keep the exit ruling held', () => {
+    const accept = (stampHead, basisHead, stampLast = false) => {
+      const stamp = `<!-- reviewed-sha: ${stampHead} -->`;
+      return c([
+        '✅ review — accepted', '', `Recorded by fixture-bot via ${REVIEW_PR_CHANNEL}.`, '',
+        ...(!stampLast ? [stamp, ''] : []), '---', '',
+        `Net basis: \`${BASE}..${basisHead}\` — 1 net changed file(s) vs current main`, '',
+        `_Recorded through ${REVIEW_PR_CHANNEL}._`, ...(stampLast ? ['', stamp] : []),
+      ].join('\n'));
+    };
+    const assertHeld = comment => {
+      has(plan(pr({ comments: [advisory(), comment] })).dispatch, { kind: 'fix', mode: 'advisory-fix' });
+      const result = plan(pr({ comments: [advisory(), marker(), comment] }));
+      expect(result.dispatch).toEqual([]);
+      has(held(result), { refusedKind: 'fix', refusedMode: 'advisory-fix', exitRulingHolds: ['fix', 'review'] });
+    };
+    assertHeld(accept(BASE, HEAD));
+    assertHeld(accept(HEAD, BASE, true));
+
+    const lifted = plan(pr({ comments: [advisory(), marker(), accept(HEAD, HEAD)] }));
+    expect(held(lifted)).toEqual([]);
+    has(lifted.dispatch, { kind: 'fix', mode: 'advisory-fix' });
+  });
 
   it('R1 advisory-fix is refused exit-ruling-hold under a fixRounds 0 marker (tier-1)', () => {
     const { row } = fixtureBuilders.advisoryFix();

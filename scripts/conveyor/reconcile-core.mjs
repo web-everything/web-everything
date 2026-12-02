@@ -1591,8 +1591,11 @@ function isReviewAcceptComment(c, liveHead) {
   const lead = String(c?.body ?? '').trimStart();
   if (lead.startsWith(CONVERTED_ADVISORY_NOTE_MARKER)) return false;
   if (lead.startsWith(ADVISORY_NOTE_MARKER)) return advisoryOutcomeAtSlot(c) === ADVISORY_OUTCOMES.ACCEPT;
-  // The shared head reader returns only the last head; multiple accept stamps are ambiguous lift evidence.
-  if (String(c?.body ?? '').split('\n').filter(body => verdictKind({ ...c, body }) === 'accept').length !== 1) return false;
+  // The shared head reader returns only the last head; the sole accept stamp and any producer basis must agree.
+  const acceptStamps = String(c?.body ?? '').split('\n').filter(body => verdictKind({ ...c, body }) === 'accept');
+  if (acceptStamps.length !== 1 || !verdictJudged({ ...c, body: acceptStamps[0] }, liveHead)) return false;
+  const basis = basisLineOf(c);
+  if (basis && !liveHead.startsWith(basis.sha)) return false;
   return verdictKind(c) === 'accept' && reviewedHeadsOf(c).length === 1;
 }
 
