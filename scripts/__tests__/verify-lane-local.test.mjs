@@ -21,7 +21,7 @@ import { FAST_RUN_TIMEOUT_ENV } from '../readiness/heavy-queue-projection.mjs';
 const source = readFileSync(new URL('../verify-lane.mjs', import.meta.url), 'utf8');
 
 describe('PHASE-BUDGET-1 per-call watchdog', () => {
-  async function execute({ phase = 'vitestMs', mainVitest = true, duration = 10000, remote = false, workers = null, floorSource = 'file', outcomeKey, inheritedTimeout } = {}) {
+  async function execute({ phase = 'vitestMs', mainVitest = true, duration = 10000, remote = false, workers = null, floorSource = 'file', outcomeKey, inheritedTimeout, inheritedWorkers } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'budget-watchdog-'));
     // The real watchdog thread supervises a single direct child. This worker's process fixture
     // kills that known child only; no host process listing, heartbeat or checkout is consulted.
@@ -35,6 +35,7 @@ describe('PHASE-BUDGET-1 per-call watchdog', () => {
     const spawn = vi.fn(spawnChild);
     const stderr = [];
     const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root,
+      ...(inheritedWorkers === undefined ? {} : { WE_VITEST_MAX_WORKERS: inheritedWorkers }),
       ...(inheritedTimeout === undefined ? {} : { [FAST_RUN_TIMEOUT_ENV]: inheritedTimeout }) };
     const context = {
       MODE: 'run', FORCE_LOCAL: false, REPO: root, process: { env, pid: 123, stderr: { write: s => stderr.push(s) } },
@@ -94,6 +95,17 @@ describe('PHASE-BUDGET-1 per-call watchdog', () => {
     expect(r.result.timeout.workers).toBe(expected);
     if (expected) expect(r.env.WE_VITEST_MAX_WORKERS).toBe('8');
     else expect(r.env).not.toHaveProperty('WE_VITEST_MAX_WORKERS');
+  });
+  it.each([
+    ['1', '1', null],
+    ['12', '12', null],
+    [undefined, '8', 8],
+    ['  ', '8', 8],
+  ])('local held-slot main call preserves explicit workers or applies the plan: %j', async (inheritedWorkers, expectedEnv, expectedWorkers) => {
+    const r = await execute({ workers: 8, duration: 10, inheritedWorkers });
+    expect(r.result.exitCode).toBe(0);
+    expect(r.env.WE_VITEST_MAX_WORKERS).toBe(expectedEnv);
+    expect(r.result.timeout.workers).toBe(expectedWorkers);
   });
   it.each([
     ['vitestMs', true, undefined, '3000'],

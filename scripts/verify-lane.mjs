@@ -1121,7 +1121,8 @@ async function timedRunGate(phase, command, args, { outcomeKey, mainVitest = fal
     }
     const floorTimeout = { ms: PHASE_TIMEOUT_MS, source: PHASE_TIMEOUT_SOURCE, workers: null };
     const timeout = mainVitest && PHASE_BUDGET ? { ms: PHASE_BUDGET.ms, source: PHASE_BUDGET.source,
-      workers: plan.takeLocalSlot && currentAdmission.ok ? PHASE_BUDGET.workers : null } : floorTimeout;
+      workers: plan.takeLocalSlot && currentAdmission.ok && !process.env.WE_VITEST_MAX_WORKERS?.trim()
+        ? PHASE_BUDGET.workers : null } : floorTimeout;
     if (mainVitest && PHASE_BUDGET && MODE !== 'run') {
       const live = readMarker();
       if (!live || live.corrupt || live.status !== 'running' || live.sha !== headSha
