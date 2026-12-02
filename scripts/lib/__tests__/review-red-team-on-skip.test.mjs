@@ -154,8 +154,17 @@ describe('red-team owed after a trusted accept', () => {
     expect(f.row().action).toBe('skip');
     expect(f.row()).not.toHaveProperty('settle');
   }));
-  it.each(['needs-human', 'prevention-outstanding', 'carried', 'finished-not-owed', 'failed', 'ran', 'recorded', 'seatRecorded'])(
-    'pins the existing %s disposition', kind => check(f => {
+  it.each([
+    ['needs-human', { reasonCode: 'stored-verdict-not-changes', reasonEvidence: 'needs-human' }],
+    ['prevention-outstanding', null],
+    ['carried', { reasonCode: 'stored-carried' }],
+    ['finished-not-owed', { reasonCode: 'red-team-state-present' }],
+    ['failed', { reasonCode: 'red-team-state-present' }],
+    ['ran', { reasonCode: 'red-team-state-present' }],
+    ['recorded', { reasonCode: 'red-team-state-present' }],
+    ['seatRecorded', { reasonCode: 'red-team-state-present' }],
+  ])(
+    'pins the existing %s disposition', (kind, diagnostic) => check(f => {
       if (['needs-human', 'prevention-outstanding'].includes(kind)) f.evidence.loopPayload.verdict.verdict = kind;
       if (kind === 'carried') f.evidence.loopPayload.carriedFrom = 'b'.repeat(40);
       if (kind === 'recorded' || kind === 'seatRecorded') f.evidence[kind] = true;
@@ -165,7 +174,7 @@ describe('red-team owed after a trusted accept', () => {
         if (kind === 'failed') Object.assign(f.evidence, { failedSeatCount: 1, completedRecorded: false });
       }
       expect(f.row()).toEqual(kind === 'prevention-outstanding'
-        ? { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' } : skipRow);
+        ? { prNumber: pr, head, action: 'clear', why: 'not owed (stored review)' } : { ...skipRow, ...diagnostic });
     }));
   it('retains the full review for an older stored head', () => check(f => {
     f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40);
