@@ -13,6 +13,13 @@ import { keepAliveScript } from '../test-keepalive.mjs';
 const scripts = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const watchdogUrl = pathToFileURL(join(scripts, 'lib/tree-watchdog.mjs')).href;
 const roots = [];
+it('PHASE-BUDGET-1 an unverified tree kill tags budget-exceeded too', () => {
+  const i = { reason: 'budget-exceeded', phase: 'vitest', ceilingMs: 2000, budgetMs: 2000,
+    needMs: 60000, testCount: 1, workers: null, workersApplied: null, detail: 'x' };
+  expect(watchdogModule.markTreeKillUnverified(i)).toEqual({ ...i, treeKill: 'unverified',
+    detail: 'verification infrastructure failure: tree kill UNVERIFIED after the 2000ms sized vitest budget (1 tests); the process list could not be read in full, so descendants may still be running; no test verdict. Check for leftover processes before retrying.' });
+  expect(watchdogModule.markTreeKillUnverified({ ...i, reason: 'verify-signal' })).toEqual({ ...i, reason: 'verify-signal' });
+});
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function fixture(mode = 'unreadable') {

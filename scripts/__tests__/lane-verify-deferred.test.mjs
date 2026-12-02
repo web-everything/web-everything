@@ -17,6 +17,19 @@ import {
 
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
+it.each(['vitest', 'gate'])('PHASE-BUDGET-1 budget-exceeded defers to CI like a timeout (%s)', phase => {
+  const infrastructure = { reason: 'budget-exceeded', phase, ceilingMs: phase === 'vitest' ? 2000 : 4000,
+    budgetMs: phase === 'vitest' ? 2000 : 3000, testCount: 1, detail: 'sized budget exhausted' };
+  const deferred = buildDeferredRecord({ sha: SHA, infrastructure, recordedAt: '2026-12-01T00:00:00Z' });
+  expect(deferred).toMatchObject({ status: 'deferred-to-ci', reason: 'budget-exceeded' });
+  expect(disclosureFor(infrastructure)).toBe(`lane verify deferred to CI: budget-exceeded - the verify process tree was killed after the ${infrastructure.budgetMs}ms sized vitest budget (1 tests); no test verdict (details in the lane verify marker and log)`);
+  const args = { gate: { ok: false, status: 'infrastructure-failure' }, deferred, headSha: SHA, mode: 'open-only' };
+  expect(deferredToCiDecision(args).ok).toBe(true);
+  for (const extra of [{ headSha: OTHER }, { gate: { ok: false, status: 'red' } }, { mode: 'land' }])
+    expect(deferredToCiDecision({ ...args, ...extra }).ok).toBe(false);
+  expect(buildDeferredRecord({ sha: 'bad', infrastructure, recordedAt: 'fixture' })).toBeNull();
+  expect(disclosureFor({ ...infrastructure, budgetMs: 'x', testCount: 100001 })).toBe('lane verify deferred to CI: budget-exceeded - the verify process tree was killed after the sized vitest budget; no test verdict (details in the lane verify marker and log)');
+});
 const infra = { reason: 'verify-unsettled', detail: 'verification unsettled: shard INVENTORY-INCOMPLETE' };
 let dir;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'deferred-')); });

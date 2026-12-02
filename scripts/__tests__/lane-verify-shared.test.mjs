@@ -23,15 +23,17 @@ const producerEnv = () => Object.fromEntries(Object.entries(process.env).filter(
 const producerGit = (command, argv, options) => execFileSync(command, argv, { ...options,
   env: { ...options.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
 
-const source = readFileSync(join(process.cwd(), 'scripts/verify-lane.mjs'), 'utf8');
-const sharedPath = join(process.cwd(), 'scripts/lib/verify-shared-marker.mjs');
+const TEST_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const source = readFileSync(join(TEST_ROOT, 'scripts/verify-lane.mjs'), 'utf8');
+const sharedPath = join(TEST_ROOT, 'scripts/lib/verify-shared-marker.mjs');
 // On the red run, each guarantee fails explicitly at its missing API, rather than failing test collection.
 const store = existsSync(sharedPath) ? await import(sharedPath) : {};
-let root, coordRoot, laneA, sha, mergeBase;
+let root, coordRoot, laneA, sha, mergeBase, variationVerifier;
 const repo = 'example/project';
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024,
   env: laneGitHardeningEnv(process.env), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 beforeEach(() => {
+  variationVerifier = undefined;
   root = mkdtempSync(join(tmpdir(), 'verify-shared-v2-'));
   coordRoot = join(root, 'coord');
   laneA = join(root, 'lane-A');
@@ -49,7 +51,7 @@ beforeEach(() => {
   mkdirSync(join(sibling, 'plugs')); mkdirSync(join(sibling, 'webtheme'));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
-const key = (env, options) => gate.verifyPolicyKey(env ?? {}, { root: laneA, ...options });
+const key = (env, options) => gate.verifyPolicyKey(env ?? {}, { root: laneA, ...(variationVerifier ? { verifier: variationVerifier } : {}), ...options });
 const args = (extra = {}) => ({ coordRoot, repo, sha, mergeBase, policyKey: key(), ...extra });
 const record = (extra = {}) => ({ v: 1, writer: 'verify-lane', repo, sha, mergeBase, revertRed: null, policyKey: key(), status: 'green', exitCode: 0,
   executedGate: 'npm run test:unit', selectionMode: 'pr', deltaBase: null, finishedAt: new Date().toISOString(), lane: 'lane-A', ...extra });
@@ -110,6 +112,7 @@ it.each(['system', 'global'])('producer fixture isolates %s filters while produc
 });
 
 const policyVariations = {
+  WE_VERIFY_PHASE_BUDGET_PER_TEST_MS: ['3000', '2000'], WE_VERIFY_PHASE_BUDGET_CAP_MS: ['7200000', '3600000'],
   WE_BUILD_SANDBOX_PREFLIGHT: ['warn', 'enforce'],
   WE_BUILD_FINAL_GATE: ['full', 'related'], WE_BUILD_FINAL_GATE_STANDARDS: ['always', 'selected'], WE_DIFF_TEST_SELECTION: ['0', '1'],
   WE_VERIFY_SHARD_MIN_TESTS: ['0', '12'], WE_VERIFY_SHARD_SIZE: ['12', '6'], WE_VERIFY_SHARD_PARALLEL: ['3', '2'],
@@ -123,6 +126,8 @@ const policyVariations = {
   WE_VERIFY_SELECTION: ['pr', 'since-last-green'], WE_VERIFY_PHASE_TIMEOUT_MS: ['1000', '2000'], WE_VERIFY_SLOT_HEARTBEAT_MS: ['1000', '2000'],
 };
 it.each(Object.entries(policyVariations))('policy variation %s cannot reuse another policy green', (name, [a, b]) => {
+  // These policy-only cases inject the verifier identity along with the temp lane and aliases.
+  variationVerifier = { sha, scriptsClean: true };
   const first = key({ [name]: a }), second = key({ [name]: b });
   expect(first).not.toBe(second);
   publish({ policyKey: first, record: record({ policyKey: first }) });
@@ -130,7 +135,7 @@ it.each(Object.entries(policyVariations))('policy variation %s cannot reuse anot
 });
 it('policy key ratchet covers every new WE_* read automatically and exceptions have reasons', () => {
   for (const file of ['verify-lane.mjs', 'lib/verify-lane-gate.mjs', 'lib/verify-settings.mjs', 'lib/build-policy.mjs']) {
-    const names = new Set(readFileSync(join(process.cwd(), 'scripts', file), 'utf8').match(/\bWE_[A-Z0-9_]+\b/g) ?? []);
+    const names = new Set(readFileSync(join(TEST_ROOT, 'scripts', file), 'utf8').match(/\bWE_[A-Z0-9_]+\b/g) ?? []);
     names.add('WE_NEW_UNREVIEWED_KNOB');
     for (const name of names) {
       if (Object.hasOwn(gate.NON_POLICY_ENV, name)) expect(gate.NON_POLICY_ENV[name].length).toBeGreaterThan(10);
@@ -286,7 +291,7 @@ it.each(['finalGate', 'finalGateStandards'])('policy provenance refuses reuse fo
 });
 // Exercise the actual policy functions in fresh process-like contexts, with only filesystem IO injected.
 // This also checks that verifier paths derive from the module URL, independently of the target checkout.
-const policySource = readFileSync(join(process.cwd(), 'scripts/lib/verify-lane-gate.mjs'), 'utf8');
+const policySource = readFileSync(join(TEST_ROOT, 'scripts/lib/verify-lane-gate.mjs'), 'utf8');
 const policyStart = policySource.indexOf('const TOOLING_ROOT');
 const policyEnd = policySource.indexOf('/**\n * PR 7008', policyStart);
 function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = resolveBuildPolicy, initialize = true } = {}) {
@@ -294,7 +299,8 @@ function policyProcess({ runGit = (args, cwd) => git(cwd, args), buildPolicy = r
   expect(policyEnd).toBeGreaterThan(policyStart);
   const functions = policySource.slice(policyStart, policyEnd).replace(/\bexport /g, '').replaceAll('import.meta.url', 'moduleUrl');
   return runInNewContext(`${functions}\n${initialize ? 'initializeVerifierIdentity();' : ''}\n({verifyPolicyInputs, verifyPolicyKey, initializeVerifierIdentity});`, {
-    moduleUrl: pathToFileURL(join(process.cwd(), 'scripts/lib/verify-lane-gate.mjs')).href,
+    // Resolve startup identity and sibling aliases exclusively inside the temporary fixture.
+    moduleUrl: pathToFileURL(join(laneA, 'scripts/lib/verify-lane-gate.mjs')).href,
     fileURLToPath, dirname, join, relative, sep, createHash, laneGitHardeningEnv, hardenLaneGitArgs, resolveBuildPolicy: buildPolicy,
     SIBLING_PATHS: { plugs: '../frontierui/plugs', webtheme: '../frontierui/webtheme' },
     execFileSync: (_command, args, options) => runGit(args, options.cwd),
@@ -331,7 +337,7 @@ it('entry points freeze verifier identity before repository work and after pr-la
   expect(producerCapture).toBeGreaterThan(-1);
   expect(producerCapture).toBeGreaterThan(source.indexOf('  process.exit(0);'));
   expect(producerCapture).toBeLessThan(source.indexOf('for (const a of process.argv.slice(2))'));
-  const landSource = readFileSync(join(process.cwd(), 'scripts/pr-land.mjs'), 'utf8');
+  const landSource = readFileSync(join(TEST_ROOT, 'scripts/pr-land.mjs'), 'utf8');
   const capture = landSource.indexOf('  initializeVerifierIdentity();');
   expect(capture).toBeGreaterThan(landSource.indexOf("reason: 'bad-delegation'"));
   expect(capture).toBeLessThan(landSource.indexOf("const refSha = tryGit(['rev-parse', SRC])"));
@@ -483,7 +489,7 @@ function countedRunner(run, { maxBytes = 1024 * 1024, listing, listingError = fa
   const sharedTestCounts = [];
   const runner = runInNewContext(`${source.slice(start, end).replaceAll('import.meta.url', 'moduleUrl')}\n({runCountedTestGate, complete: () => sharedFullPhaseComplete});`, {
     sharedTestCounts, sharedFullPhaseComplete: false, REPO: laneA, checkoutHasRetryableTestUnit: () => true,
-    moduleUrl: pathToFileURL(join(process.cwd(), 'scripts/verify-lane.mjs')).href, fileURLToPath, URL, realpathSync, fullPhaseInventory: store.fullPhaseInventory,
+    moduleUrl: pathToFileURL(join(TEST_ROOT, 'scripts/verify-lane.mjs')).href, fileURLToPath, URL, realpathSync, fullPhaseInventory: store.fullPhaseInventory,
     execFileSync: (_command, argv, options) => {
       expect(JSON.parse(argv[1])).toEqual({ options: {}, filters: [] });
       expect(options.timeout).toBe(60_000); expect(options.maxBuffer).toBe(maxBytes);
