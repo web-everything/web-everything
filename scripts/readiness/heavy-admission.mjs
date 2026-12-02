@@ -1091,12 +1091,17 @@ export function createRemoteExec({
   notice = remoteClientNotice, runOverride = null,
   // Best-effort persistence deadline; injectable so a loaded host (CI coverage shard) cannot race the audit write in tests.
   provenanceBudgetMs = 100,
+  clientIdentity = path => ({path:realpathSync(path),hash:createHash('sha256').update(readFileSync(path)).digest('hex')}),
 } = {}) {
   return async (options) => {
     const scope = runOverride != null ? 'run' : 'host';
     const client = scope === 'run'
       ? resolveRunClientOverride({ overridePath: runOverride, hostClientPath: policy.settings.remote.clientPath, laneRoots, fs })
       : resolveRemoteClient({ clientPath: policy.settings.remote.clientPath, laneRoots, fs });
+    let identity;
+    try {identity = clientIdentity(client.clientPath ?? fileURLToPath(new URL('./remote-exec.mjs', import.meta.url)));}
+    catch {identity = {path:client.clientPath ?? fileURLToPath(new URL('./remote-exec.mjs', import.meta.url)),hash:'unreadable'};}
+    log(`heavy-admission: client ${oneLine(identity.path)} sha256=${oneLine(identity.hash)}${client.clientPath === null ? '' : ' (external override)'}\n`);
     if (client.clientPath === null) return adaptLegacyRemoteResult(await (await importClient('./remote-exec.mjs')).runRemote(options));
     const ignored = (reason) => {
       reason = oneLine(reason);
@@ -1296,6 +1301,15 @@ function resolveTimeoutCancelWaitMs(env) {
   const n = Number((env ?? {}).WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS);
   return Number.isInteger(n) && n >= 0 ? Math.min(n, 300000) : 180000;
 }
+
+// Empty strings are deliberately defaults here; the older grace parser retains its contract.
+function timeoutCancelWindow(env, key, fallback, maximum) {
+  const raw = env?.[key];
+  const value = typeof raw === 'string' && raw.trim() === '' ? NaN : Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? Math.min(value, maximum) : fallback;
+}
+export const resolveTimeoutCancelAckWaitMs = env => timeoutCancelWindow(env, 'WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS', 60000, 300000);
+export const resolveTimeoutCancelDeliveryWaitMs = env => timeoutCancelWindow(env, 'WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS', 15000, 60000);
 
 export async function runWithRemoteDecision({
   argv, policy, cwd, env, host, clock = Date.now,
@@ -1542,9 +1556,13 @@ export async function runWithRemoteDecision({
   let outstanding = false;
   let terminated = false;
   let executionRun = null;
+  let retryCancel;
+  let dispatchedAt = null;
+  let notifyDispatch;
+  const cancelDispatched = new Promise(resolve => { notifyDispatch = resolve; });
   const executor = remoteExec ?? createRemoteExec({ policy, cwd, env, lockRoot, log, runOverride: remoteClientOverride });
   remoteExec = options => executor({...options,slotUnits:units,onRun:(run, metadata) => {
-    try { options.onRun(run, metadata); } catch { /* advisory */ }
+    try { options.onRun(run, metadata); } catch (error) {log(`heavy-admission: onRun callback failed (${oneLine(error.message)})\n`);}
     for (const file of extraMarkers) recordMarkerRun(file,{owner,run,nonce:metadata?.nonce,slot:metadata?.slot});
   }});
   let exitWatcher;
@@ -1626,8 +1644,20 @@ export async function runWithRemoteDecision({
       executionRun = null;
       return Promise.resolve(remoteExec({ argv, cwd, env, host, root, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
       onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock}),
+      onRetryCancel: retry => { retryCancel = retry; },
+      onCancelDispatched: () => {
+        if (dispatchedAt !== null) return;
+        dispatchedAt = clock();
+        log('heavy-admission: cancel dispatched\n');
+        notifyDispatch();
+      },
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
-        if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = run;
+        executionRun = run;
+        if (metadata) log(`heavy-admission: remote run ${oneLine(run)} slot ${oneLine(metadata?.slot ?? 'unknown')} nonce ${oneLine(metadata?.nonce ?? '').slice(0,8)}\n`);
+        try {
+          if (!recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot}))
+            log('heavy-admission: could not persist run id (marker write returned false; cancelling from memory only)\n');
+        } catch (error) { log(`heavy-admission: could not persist run id (${oneLine(error.message)}; cancelling from memory only)\n`); }
       } }));
     };
     log(`heavy-admission: location=remote host=${host}\n`);
@@ -1687,7 +1717,7 @@ export async function runWithRemoteDecision({
       const stopped = new Promise(resolve => { stop = resolve; });
       const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), waitMs); });
       const confirmed = remote.catch(() => null).then(answer => {
-        if (answer?.mode === 'cancelled' && answer.terminated === true) return answer;
+        if (['cancelled', 'not-started'].includes(answer?.mode) && answer.terminated === true) return answer;
         // R989: remote-exec already verifies the head-bound receipt; bind a late result to THIS dispatch too.
         if (answer?.mode === 'remote' && Number.isInteger(answer.code) && answer.code >= 0 && answer.code <= 254
           && executionRun !== null && typeof answer.run === 'string' && answer.run === executionRun) return answer;
@@ -1705,6 +1735,44 @@ export async function runWithRemoteDecision({
       finally { clearTimeout(timer); stop(null); polling.abort(); }
       // A client kill during the timeout cancel wait still cancels and exits with the signal code.
       if (signalled) return await cancelOnClientSignal(signalled);
+      if (!termination) {
+        const deliveryMs = resolveTimeoutCancelDeliveryWaitMs(env);
+        const ackMs = resolveTimeoutCancelAckWaitMs(env);
+        log(`heavy-admission: timeout cancel delivery=${deliveryMs}ms (${env?.WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS'}), ack=${ackMs}ms (${env?.WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS'})\n`);
+        if (!executionRun) log('heavy-admission: remote timeout with no known run id; cancel intent recorded\n');
+        cancelController.abort();
+        const retained = retryCancel ? Promise.resolve().then(() => retryCancel()).catch(() => null) : new Promise(() => {});
+        const usable = answer => {
+          if (['cancelled','not-started'].includes(answer?.mode) && answer.terminated === true) return answer;
+          if (answer?.mode === 'remote' && Number.isInteger(answer.code) && answer.code >= 0 && answer.code <= 254
+            && executionRun !== null && answer.run === executionRun) return answer;
+          return new Promise(() => {});
+        };
+        const evidence = Promise.race([remote.catch(() => null).then(usable), retained.then(usable)]);
+        const waitStage = async (ms, delivery) => {
+          const polling = new AbortController();
+          let stop;
+          const stopped = new Promise(resolve => { stop = resolve; });
+          const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), ms); });
+          const probe = (async () => {
+            while (ms > 0 && !polling.signal.aborted) {
+              if (await confirmFinished(stopped, polling.signal)) return {mode:'cancelled',terminated:true,telemetry:true};
+              if (!polling.signal.aborted) await abortableSleep(2000, polling.signal);
+            }
+            return new Promise(() => {});
+          })();
+          try { return await Promise.race([evidence, probe, deadline, signalPromise,
+            ...(delivery ? [cancelDispatched.then(() => ({dispatched:true}))] : [])]); }
+          finally {clearTimeout(timer); stop(null); polling.abort();}
+        };
+        termination = await waitStage(deliveryMs, true);
+        if (signalled) return await cancelOnClientSignal(signalled);
+        if (termination?.dispatched) {
+          termination = await waitStage(Math.max(0, dispatchedAt + ackMs - clock()), false);
+        } else if (!termination) log(`heavy-admission: cancel dispatch not confirmed within ${deliveryMs} ms\n`);
+        if (signalled) return await cancelOnClientSignal(signalled);
+        if (termination) log(`heavy-admission: cancel confirmed (${termination.telemetry ? 'telemetry' : 'receipt'})\n`);
+      }
       if (!termination) {
         await record({mode:'unconfirmed'});
         return killedExit() ?? refuseLocal('remote-timeout');

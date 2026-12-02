@@ -210,11 +210,18 @@ export function validateRunId(id) {
 
 // Captures have a hard byte limit; streamed command output is inherited verbatim.
 // @test-only-export-ok: the capture boundary suite exercises this process adapter directly.
-export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, sshOptions, env, signal, timeout }) {
+export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, onInputWritten, sshOptions, env, signal, timeout, spawnChild = spawn }) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, file === 'ssh' ? [...(sshOptions??connectionOptions()), ...args] : args, {
+    const child = spawnChild(file, file === 'ssh' ? [...(sshOptions??connectionOptions()), ...args] : args, {
       cwd, env, timeout, killSignal: 'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe'],
     });
+    let spawned = false, written = false, inputError, notified = false;
+    const notifyWritten = () => {
+      if (!spawned || !written || inputError || notified) return;
+      notified = true;
+      onInputWritten?.();
+    };
+    child.once('spawn', () => { spawned = true; notifyWritten(); });
     const stdout = [];
     let bytes = 0;
     let exceeded = false;
@@ -235,12 +242,16 @@ export function defaultExec({ file, args, cwd, input, inherit = false, onOutput,
     const stop = () => { child.kill('SIGTERM'); };
     if (signal) { if (signal.aborted) stop(); else { signal.addEventListener('abort', stop, { once: true }); child.once('close', () => signal.removeEventListener('abort', stop)); } }
     child.on('error', reject);
-    child.on('close', (code, exitSignal) => exceeded ? reject(new Error('Captured output limit exceeded'))
+    child.on('close', (code, exitSignal) => inputError ? reject(inputError) : exceeded ? reject(new Error('Captured output limit exceeded'))
       : timeout && exitSignal ? reject(new Error(`Execution terminated: ${exitSignal}`))
       : resolve({ code: code ?? 1, stdout: Buffer.concat(stdout) }));
     if (input !== undefined) {
-      child.stdin.on('error', () => {}); // A failed SSH may close stdin before reading.
-      child.stdin.end(input);
+      child.stdin.on('error', error => { inputError = error; });
+      child.stdin.end(input, error => {
+        if (error) { inputError = error; return; }
+        written = true;
+        notifyWritten();
+      });
     }
   });
 }
@@ -1422,7 +1433,7 @@ export function detectTestNeedsGit({argv,cwd,route=routeNeedsGit,unproven=select
   try{return route({argv,cwd}).local===true||unproven({argv,cwd})===true;}catch{return true;}
 }
 
-async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = process.env, runId = newRunId(), host = 'forge', root = '/srv/forge-exec', exec = defaultExec, listFiles, fs = filesystem, clock, timings, begin, disableDelta=false, sshOptions, cancelSignal, onRun, slotUnits = 1, transport, manifestMode = 'legacy', shadow = false, onCapabilities, onWarning, bundleMainMaxAgeMs = 600000, log = text=>process.stderr.write(text) } = {}) {
+async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = process.env, runId = newRunId(), host = 'forge', root = '/srv/forge-exec', exec = defaultExec, listFiles, fs = filesystem, clock, timings, begin, disableDelta=false, sshOptions, cancelSignal, onRun, onRetryCancel, onCancelDispatched, cancelState = {owner:false}, slotUnits = 1, transport, manifestMode = 'legacy', shadow = false, onCapabilities, onWarning, bundleMainMaxAgeMs = 600000, log = text=>process.stderr.write(text) } = {}) {
   let warningCount=0;
   // The credential-warn log is what a later re-tightening reads: never drop a warning silently. With no callback,
   // or when the callback throws, append it to remote-fallbacks.jsonl; a failed write is logged, never fatal.
@@ -1468,16 +1479,26 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   try {exec=await bindGit({cwd,env,exec});}catch(error){return fallback(error.code??'unbound-worktree');}
   sshOptions ??= connectionOptions();
   const start=work=>Promise.resolve().then(work);
+  const cancel = { signal: cancelSignal ?? new AbortController().signal };
+  const beforePrepare = () => fallback('cancelled-before-prepare');
+  const noteCancel = () => {
+    if (cancelState.deadline !== undefined) return;
+    const raw = env?.WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS;
+    const n = typeof raw === 'string' && raw.trim() === '' ? NaN : Number(raw);
+    cancelState.deadline = clock() + (Number.isSafeInteger(n) && n >= 0 ? Math.min(n,60000) : 15000);
+  };
+  cancel.signal.addEventListener('abort', noteCancel, {once:true});
+  if (cancel.signal.aborted) {noteCancel(); return beforePrepare();}
   const initial=await Promise.allSettled([
     start(()=>exec({file:'ssh',args:['--',host,'true'],cwd,sshOptions})),
     start(()=>needsGit?exec({file:'git',args:['rev-parse','HEAD'],cwd}):undefined),
     start(()=>disableDelta?undefined:exec({file:'ssh',args:['--',host,'sudo -n -u ops /usr/local/libexec/forge-exec-run.mjs bases'],input:'{}',cwd,sshOptions})),
   ]);
+  if (cancel.signal.aborted) return beforePrepare();
   // All speculative children are drained and all rejections observed before fallback.
   if(initial[0].status==='rejected'||initial[0].value.code!==0||initial[1].status==='rejected')return fallback('forge-unreachable');
   const unwrap=result=>{if(result.status==='rejected')throw result.reason;return result.value;};
-  // x40a9dk: only the client-kill `cancelSignal` cancels the run; the timeout `signal` never does.
-  const cancel = { signal: cancelSignal ?? new AbortController().signal };
+  // Timeout and client termination both use the explicit cancel signal.
   const nonce = randomBytes(16).toString('hex');
   const tails = {stdout:'',stderr:''};
   const standardsFilesArg = argv.find(arg => arg.startsWith('--files='));
@@ -1524,20 +1545,57 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
     args:['--',host, `sudo -n -u ops /usr/local/libexec/forge-exec-run.mjs ${command}`],
     input:JSON.stringify(request), cwd, inherit, sshOptions,
     ...(command === 'run' ? {signal: cancel.signal} : {}),
+    ...(command === 'finish' && request.cancel ? {onInputWritten: () => {
+      try {onCancelDispatched?.();} catch (error) {log(`cancel dispatch callback failed: ${manifestFailure(error)}\n`);}
+    }} : {}),
     ...(command === 'run' && argv[2] === 'check:standards' ? {onOutput:observeStandards} : {}),
     ...(command === 'run' && guardOutputFile ? {onOutput:collectGuard} : {})});
   let run;
   let guardRemoteRoot;
   let staging;
   let finished = false;
+  let receiptCapabilities, expected, expectedManifest, delta, transferBytes=0, transferCount=0, bundlePlan;
+  const ambiguous = () => ({mode:'unconfirmed',reason:'ambiguous-result'});
+  const verifiedCancellation = receipt => {
+    try {
+      if (!receipt || receipt.code !== 0) return false;
+      const text = protocolText(receipt.stdout,4096), reply = JSON.parse(text);
+      return !!(reply && ((reply.cancelAck === true && reply.v === 1 && reply.nonce === nonce && reply.run === run)
+        || verifyReceipt(text,expected,reply.code,receiptCapabilities)));
+    } catch {return false;}
+  };
+  const claimCancel = () => {
+    if (cancelState.owner) return false;
+    cancelState.owner = true; // Reserve ownership before spawning, independently of notification.
+    return true;
+  };
+  const cancellingFinish = async () => {
+    if (!run || clock() > cancelState.deadline || !claimCancel()) return null;
+    try {return await ssh('finish',{nonce,run,cancel:true});} catch {return null;}
+  };
+  const retryCancel = async () => {
+    const receipt = await cancellingFinish();
+    return verifiedCancellation(receipt) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : ambiguous();
+  };
+  const unconfirmed = () => {
+    try {onRetryCancel?.(retryCancel);} catch (error) {log(`retry cancel callback failed: ${manifestFailure(error)}\n`);}
+    return ambiguous();
+  };
   const finish = async () => {
     if (!run || finished) return null;
     finished = true;
     const done=begin('finish-receipt');
-    try{return await ssh('finish', {nonce,run,...(cancel.signal.aborted?{cancel:true}:{})});}finally{done();}
+    try {
+      if (cancel.signal.aborted) return await cancellingFinish();
+      let receipt;
+      try {receipt = await ssh('finish', {nonce,run});} catch { /* One cancel upgrade may still resolve a lost reply. */ }
+      if (cancel.signal.aborted && !verifiedCancellation(receipt)) return await cancellingFinish();
+      return receipt;
+    } finally {done();}
   };
+  const cancelOutcome = async () => verifiedCancellation(await finish())
+    ? {mode:'cancelled',terminated:true,reason:'client-signal'} : unconfirmed();
   try {
-    let receiptCapabilities, expected, expectedManifest, delta, transferBytes=0, transferCount=0, bundlePlan;
     try {
       const manifestDone=begin('manifest-build');
       const substages=substageTimer(clock),beginSub=stage=>substages.begin(stage);
@@ -1574,6 +1632,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       } catch(error) {manifestReason=manifestFailure(error);delta=undefined;}
 
       manifest ??= await buildManifest({cwd,exec,listFiles,fs,head:logicalHead,env,beginSub,onWarning:reportWarning,manifestMode,shadow});
+      if (cancel.signal.aborted) return beforePrepare();
       log(`manifest: ${delta ? `git-delta (${delta.changedCount} changed of ${delta.baseCount})` : `full-scan (${manifestReason})`}\n`);
       manifestDone({...(!delta?{manifestReason}:{}),substages:[...substages.values].map(([stage,ms])=>({stage,ms:Math.round(ms)}))});
       // Scanners may skip nonexistent paths. Require the entire requested scope
@@ -1609,11 +1668,13 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         if (manifest.siblings && !sameSiblingEvidence(await checkSibling(resolve(cwd,'../frontierui'),exec,fs),manifest.siblings.frontierui))
           throw new Error('Sibling HEAD changed');
       } catch(error) {
+        if (cancel.signal.aborted) return beforePrepare();
         if(error.code==='coverage-report-not-portable')throw error;
         if(delta)throw error;
         return {mode:'not-started', terminated:true, reason:'snapshot-staging-failed'};
       }
       // Anchor comment-like and option-like names for both rsync implementations.
+      if (cancel.signal.aborted) return beforePrepare();
       const inventory = Buffer.concat(selected.flatMap(path => [Buffer.from('./'),path,Buffer.from([0])]));
       if(needsGit){
         const current=await exec({file:'git',args:['rev-parse','HEAD'],cwd});
@@ -1628,6 +1689,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       // Reject incomplete or linked input before transmitting any file bytes.
       const inputDigest = delta ? await digestDeltaInput(delta,workStage,cwd,exec) : await digestInput(workStage, selected);
       stageDone();
+      if (cancel.signal.aborted) return beforePrepare();
       const prepareDone=begin('forge-prepare');
       const prepared = await ssh('prepare',{nonce,label:runId,capabilities:{taskPressure:1,throttle:1},...(slotUnits > 1 ? {slotUnits} : {}),...(bundleTransport?{gitBundle:true}:{}),...(delta ? {baseSha:delta.baseSha,baseManifestDigest:delta.baseManifestDigest}:{}),...(manifest.siblings ? {siblings:true} : {})});
       prepareDone();
@@ -1641,7 +1703,10 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       run = preparation.run;
       if(typeof run !== 'string' || !/^r-[a-f0-9]{32}$/.test(run)) {run=undefined; throw new Error('Invalid server run');}
       // Tell the admission wrapper which Forge run this client now owns, so a stale slot marker can be judged per run.
-      try {onRun?.(run, {nonce, slot:typeof preparation.slot === 'string' ? preparation.slot : undefined});} catch { /* advisory only */ }
+      try {onRun?.(run, {nonce, slot:typeof preparation.slot === 'string' ? preparation.slot : undefined});} catch (error) {log(`onRun callback failed: ${manifestFailure(error)}\n`);}
+      if (cancel.signal.aborted) return await cancelOutcome();
+      expected = {v:1,nonce,run,inputDigest,argvDigest:digestArgv(argv),lock,manifestDigest:wireDigest,...(manifest.siblings ? {siblingShas:siblingShas(wire)} : {})};
+      expectedManifest = wire;
       const slot=preparation.slot??'forge-exec';
       if(slot!=='forge-exec'&&(!/^forge-exec-[1-9]\d*$/.test(slot)||!Array.isArray(preparation.capabilities?.workers)||!preparation.capabilities.workers.includes(slot)))throw new Error('Invalid server slot');
       const runRoot=slot==='forge-exec'?root:root+'/'+slot.replace('forge-exec-','slot-');
@@ -1669,6 +1734,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         planDone({shipMode:bundlePlan?.mode??'refused'});
       }
       if(bundleRefusal){useBundle=false;bundlePlan=undefined;}
+      if (cancel.signal.aborted) return await cancelOutcome();
       if(testNeedsGit&&!useBundle)return {mode:'not-started',terminated:true,reason:bundleRefusal??'forge-runner-too-old',...(bundleDetail?{detail:bundleDetail}:{})};
       // forge-exec-run.mjs is separately installed by forge-setup.sh. Redeploy
       // that fixed wrapper before siblings can run; old runners stay local.
@@ -1689,16 +1755,19 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       // leaf only when its checksum matches, and Forge still verifies the
       // assembled tree against the sha256 manifest before anything runs.
       const presynced=delta?await matchPresync({exec,fs,host,delta,entries:manifest.entries.filter(entry=>selectedKeys.has(entry.path.toString('hex')))}):undefined;
+      if (cancel.signal.aborted) return await cancelOutcome();
       const copied = await exec({file:'rsync',args:['-a','--chmod=Da+rx','--no-recursive','--no-dirs','--no-links','--safe-links','--exclude=.exit-code',
         ...(presynced?.count?['--checksum',`--copy-dest=${root}/presync/${presynced.key}/`]:[]),
         '--from0','--files-from=-',`--rsync-path=sudo -u ${slot} rsync`,'-e',`ssh ${sshOptions.map(quote).join(' ')}`,
-        './',`${host}:${runRoot}/${run}/work/`],cwd:workStage,input:inventory});
+        './',`${host}:${runRoot}/${run}/work/`],cwd:workStage,input:inventory,signal:cancel.signal});
+      if (cancel.signal.aborted) return await cancelOutcome();
       if(copied.code !== 0) throw new Error('Copy failed');
       if(bundlePlan){
         const bundleDone=begin('git-bundle');
         if(bundlePlan.mode!=='none'){
           const sent=await exec({file:'rsync',args:['-a','--chmod=Fa+r','--no-links','--safe-links',`--rsync-path=sudo -u ${slot} rsync`,'-e',`ssh ${sshOptions.map(quote).join(' ')}`,
-            bundlePlan.file,`${host}:${runRoot}/${run}/bundle/git.bundle`],cwd:bundleDirectory});
+            bundlePlan.file,`${host}:${runRoot}/${run}/bundle/git.bundle`],cwd:bundleDirectory,signal:cancel.signal});
+          if (cancel.signal.aborted) return await cancelOutcome();
           if(sent.code!==0)throw Object.assign(new Error('Bundle copy failed'),{code:'git-bundle-failed',detail:'bundle-copy-failed'});
         }
         // The tip must still be the one that was bundled.
@@ -1706,21 +1775,24 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         if(after.code!==0||protocolText(after.stdout,128).trim()!==logicalHead)throw new Error('Git HEAD changed during snapshot; use local fallback');
         bundleDone({shipMode:bundlePlan.mode,bytesSent:bundlePlan.bytes??0});
       }
+      if (cancel.signal.aborted) return await cancelOutcome();
       if (manifest.siblings) {
         const inventory = Buffer.concat(manifest.siblings.frontierui.entries.flatMap(entry => [Buffer.from('./'),entry.path,Buffer.from([0])]));
         const siblingsCopied = await exec({file:'rsync',args:['-a','--chmod=Da+rx','--no-recursive','--no-dirs','--no-links','--safe-links','--exclude=.exit-code',
           '--from0','--files-from=-',`--rsync-path=sudo -u ${slot} rsync`,'-e',`ssh ${sshOptions.map(quote).join(' ')}`,
-          './',`${host}:${runRoot}/${run}/frontierui/`],cwd:join(staging,'frontierui'),input:inventory});
+          './',`${host}:${runRoot}/${run}/frontierui/`],cwd:join(staging,'frontierui'),input:inventory,signal:cancel.signal});
+        if (cancel.signal.aborted) return await cancelOutcome();
         if (siblingsCopied.code !== 0) throw new Error('Sibling copy failed');
       }
       rsyncDone({shipMode:delta?'delta':'full',fileCount:transferCount,bytesSent:transferBytes,deltaFileCount:delta?selected.length:0,deltaBytes:delta?delta.deltaBytes:0,...(delta?{presyncClaimed:{count:presynced?.count??0,bytes:presynced?.bytes??0}}:{})});
-      expected = {v:1,nonce,run,inputDigest,argvDigest:digestArgv(argv),lock,manifestDigest:wireDigest,...(manifest.siblings ? {siblingShas:siblingShas(wire)} : {})};
-      expectedManifest = wire;
+
     } catch (error) {
+      if (cancel.signal.aborted) return run ? await cancelOutcome() : beforePrepare();
       if(delta) {
-        await finish();
+        const receipt = await finish();
+        if (cancel.signal.aborted) return verifiedCancellation(receipt) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : unconfirmed();
         if(staging){await fs.rm(staging,{recursive:true,force:true});staging=undefined;}
-        return executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
+        return executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,onRun,onRetryCancel,onCancelDispatched,cancelState,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
       }
       if (error.code === 'sibling-inventory-failed') return {mode:'not-started',terminated:true,reason:error.code,detail:safeFallbackDetail(error.code,error.siblingPath)};
       if (error.code === 'unsupported-sibling-dependency') return fallback(error.code);
@@ -1737,7 +1809,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       } catch { /* Only a protected finish response can resolve lost run output. */ }
       finally {runDone();}
       const receipt = await finish();
-      if(!receipt || receipt.code!==0) return {mode:'unconfirmed',reason:'ambiguous-result'};
+      if(!receipt || receipt.code!==0) return unconfirmed();
       const text = protocolText(receipt.stdout,4096);
       const reply = JSON.parse(text);
       // Only the fixed wrapper's protected prepared state can certify no execution.
@@ -1750,11 +1822,11 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         if(reply.reason === 'forge-busy')return {mode:'not-started',terminated:true,reason:'forge-busy'};
         if(needsGit&&reply.reason==='git-head-unavailable')return {mode:'not-started',terminated:true,reason:'git-head-unavailable'};
         if(needsGit&&reply.reason==='diff-coverage-base-unavailable')return {mode:'not-started',terminated:true,reason:reply.reason};
-        if(delta && reply.delta===true) {
+        if(delta && reply.delta===true && !cancel.signal.aborted) {
           // finish consumed protected prepared state and proved started=false.
           // A fresh full prepare is safe once; disableDelta bounds the retry.
           if(staging){await fs.rm(staging,{recursive:true,force:true});staging=undefined;}
-          const retried=await executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
+          const retried=await executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,onRun,onRetryCancel,onCancelDispatched,cancelState,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
           for(const timing of timings)if(timing.stage==='rsync')timing.shipMode='delta-then-full';
           return retried;
         }
@@ -1763,9 +1835,9 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       // x40a9dk: a cancelled client is terminated only when the protected finish succeeded (it reaps the worker
       // UID and removes the run), answering either a matching receipt or the null of a run killed before one.
       if(cancel.signal.aborted && !(result && verifyReceipt(text,expected,result.code,receiptCapabilities))) {
-        return (reply && reply.cancelAck === true && reply.v === 1 && reply.nonce === nonce && reply.run === run) || (reply && verifyReceipt(text,expected,reply.code,receiptCapabilities)) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : {mode:'unconfirmed',reason:'ambiguous-result'};
+        return (reply && reply.cancelAck === true && reply.v === 1 && reply.nonce === nonce && reply.run === run) || (reply && verifyReceipt(text,expected,reply.code,receiptCapabilities)) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : unconfirmed();
       }
-      if(!result || !verifyReceipt(text,expected,result.code,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};
+      if(!result || !verifyReceipt(text,expected,result.code,receiptCapabilities)) return unconfirmed();
       if (argv[2] === 'check:standards') {
         for (const stream of ['stdout', 'stderr']) {
           inspectStandardsLine(tails[stream]);
@@ -1788,7 +1860,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         timings.splice(index,0,{stage:'forge-install',startedAtET:easternTimestamp(runAt),ms:reply.timings.installMs},{stage:'forge-run',startedAtET:easternTimestamp(runAt+reply.timings.installMs),ms:reply.timings.runMs});
       }
       return {mode:'remote',code:result.code,run,...(reply.resources ? {resources:reply.resources,slotUnits} : {}),...(reply.timings ? {runMs:reply.timings.runMs} : {})};
-    } catch {return {mode:'unconfirmed',reason:'ambiguous-result'};}
+    } catch {return unconfirmed();}
   } finally {
     try {await finish();} catch { /* Pruning is the cleanup backstop; never retry execution. */ }
     finally {await removeBundleDirectory(bundleDirectory).catch(()=>{});if (staging) await fs.rm(staging, {recursive:true, force:true});}

@@ -117,6 +117,124 @@ function fixture({ probeCode = 0, copyCode = 0, prepareCode = 0, runCode = 0, re
   writeFileSync(join(cwd, 'a.test.mjs'), 'fixture');
   return {exec, local, listFiles, argv:[...argv], cwd, lockRoot:join(cwd,'heavy'), env:{...allowedEnv,...forbiddenEnv}, runId};
 }
+describe('timeout cancel phases', () => {
+  it.each(['spawn failure','EPIPE','successful write'])('dispatch notification requires a spawned child and completed stdin: %s', async scenario=>{
+    const {EventEmitter}=await import('node:events');
+    const {Writable}=await import('node:stream');
+    const child=new EventEmitter();
+    child.stdout=null; child.stderr=null; child.kill=vi.fn();
+    child.stdin=new Writable({write(_chunk,_encoding,callback){
+      callback(scenario==='EPIPE'?Object.assign(new Error('broken pipe'),{code:'EPIPE'}):null);
+    }});
+    const written=vi.fn();
+    const pending=remoteManifestAPI.defaultExec({file:'fixture-ssh',args:[],cwd,input:'cancel',onInputWritten:written,
+      spawnChild:()=>{queueMicrotask(()=>{
+        if (scenario==='spawn failure') child.emit('error',new Error('spawn failed'));
+        else child.emit('spawn');
+        setImmediate(()=>child.emit('close',scenario==='successful write'?0:1));
+      });return child;}});
+    if (scenario==='successful write') {
+      expect(await pending).toEqual({code:0,stdout:Buffer.alloc(0)});
+      expect(written).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(pending).rejects.toThrow(scenario==='EPIPE'?'broken pipe':'spawn failed');
+      expect(written).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['missing','throwing'])('a %s dispatch callback never reopens cancel ownership', async kind=>{
+    const controller=new AbortController(),f=fixture({receipt:'null'}),original=f.exec;
+    let retry;
+    f.cancelSignal=controller.signal; f.clock=()=>1000;
+    f.onRetryCancel=fn=>{retry=fn;};
+    if (kind==='throwing') f.onCancelDispatched=()=>{throw new Error('fixture callback');};
+    f.exec=vi.fn(async call=>{
+      if (isRun(call)) controller.abort();
+      if (isCleanup(call)) call.onInputWritten?.();
+      return original(call);
+    });
+    expect(await runRemote(f)).toEqual({mode:'unconfirmed',reason:'ambiguous-result'});
+    expect(await retry()).toEqual({mode:'unconfirmed',reason:'ambiguous-result'});
+    expect(callsOf(f.exec).filter(c=>isCleanup(c)&&JSON.parse(c.input).cancel)).toHaveLength(1);
+  });
+
+  it.each(['verified','failed then verified','state mismatch','past delivery deadline'])('finish already in flight: %s', async outcome=>{
+    const f=fixture(), original=f.exec,controller=new AbortController();
+    let now=1000;
+    f.cancelSignal=controller.signal; f.clock=()=>now;
+    f.exec=vi.fn(async call=>{
+      const result=await original(call);
+      if (isCleanup(call) && !JSON.parse(call.input).cancel) {
+        controller.abort();
+        if (outcome==='verified') return result;
+        if (outcome==='past delivery deadline') now+=15001;
+        return {code:1,stdout:''};
+      }
+      if (isCleanup(call) && outcome==='state mismatch') return {code:1,stdout:'State mismatch'};
+      return result;
+    });
+    const result=await runRemote(f);
+    expect(result).toMatchObject(outcome==='verified'?{mode:'remote',code:0}:outcome==='failed then verified'?{mode:'cancelled',terminated:true}:{mode:'unconfirmed'});
+    expect(callsOf(f.exec).filter(c=>isCleanup(c)&&JSON.parse(c.input).cancel)).toHaveLength(['verified','past delivery deadline'].includes(outcome)?0:1);
+  });
+
+  it.each(['probe','manifest','prepare','transfer'])('cancel during %s dispatches nothing further', async phase => {
+    const f=fixture(), original=f.exec, controller=new AbortController();
+    f.cancelSignal=controller.signal;
+    f.clock=()=>1000;
+    f.onCancelDispatched=vi.fn();
+    if (phase==='manifest') f.listFiles=async()=>{controller.abort();return ['package-lock.json','a.test.mjs'];};
+    f.exec=vi.fn(async call=>{
+      const reply=await original(call);
+      if ((phase==='probe' && call.args?.at(-1)==='true') || (phase==='prepare' && isPrepare(call))) controller.abort();
+      if (phase==='transfer' && call.file==='rsync') {
+        expect(call.signal).toBe(controller.signal);
+        controller.abort();
+        throw new Error('cancelled transfer');
+      }
+      if (isCleanup(call)) {
+        expect(JSON.parse(call.input).cancel).toBe(true);
+        call.onInputWritten?.();
+        return {code:0,stdout:JSON.stringify({...JSON.parse(call.input),v:1,cancelAck:true})};
+      }
+      return reply;
+    });
+    const result=await runRemote(f);
+    if (['probe','manifest'].includes(phase)) {
+      expect(result).toEqual({mode:'not-started',terminated:true,reason:'cancelled-before-prepare'});
+      expect(callsOf(f.exec).filter(isPrepare)).toHaveLength(0);
+    } else {
+      expect(result).toMatchObject({mode:'cancelled',terminated:true});
+      expect(f.onCancelDispatched).toHaveBeenCalledTimes(1);
+      if (phase==='prepare') expect(callsOf(f.exec).filter(c=>c.file==='rsync')).toHaveLength(0);
+    }
+    expect(callsOf(f.exec).filter(isRun)).toHaveLength(0);
+  });
+
+  it.each(['valid','bad nonce','bad digest','ambiguous'])('retained cancellation verifies %s and owns cancelling finish once', async kind=>{
+    const f=fixture(), original=f.exec, controller=new AbortController();
+    let retry, value;
+    f.cancelSignal=controller.signal;
+    f.clock=()=>1000;
+    f.onRetryCancel=fn=>{retry=fn;};
+    f.exec=vi.fn(async call=>{
+      const reply=await original(call);
+      if (isCleanup(call)) {
+        if (!JSON.parse(call.input).cancel) {value=JSON.parse(reply.stdout);return {code:1,stdout:''};}
+        return {code:0,stdout:kind==='ambiguous'?'null':JSON.stringify({...value,
+          ...(kind==='bad nonce'?{nonce:'x'}:{}),...(kind==='bad digest'?{inputDigest:'0'.repeat(64)}:{})})};
+      }
+      return reply;
+    });
+    expect(await runRemote(f)).toEqual({mode:'unconfirmed',reason:'ambiguous-result'});
+    expect(retry).toBeTypeOf('function');
+    controller.abort();
+    expect(await retry()).toMatchObject(kind==='valid'?{mode:'cancelled',terminated:true}:{mode:'unconfirmed'});
+    await retry();
+    expect(callsOf(f.exec).filter(c=>isCleanup(c)&&JSON.parse(c.input).cancel)).toHaveLength(1);
+  });
+});
+
 describe('remote target validation', () => {
   it.each(['/srv/mesa-exec','/','/srv/../srv/forge-exec'])('rejects unsupported root %s before transport IO', async root => {
     const f=fixture();
@@ -2117,7 +2235,7 @@ describe('explicit remote CLI decision', () => {
       const pending = runRemoteCli({argv,cwd,lockRoot:join(cwd,'heavy'), timeoutMs:10, remoteExec:() => new Promise(() => {}), local, log:vi.fn()});
       await vi.dynamicImportSettled();
       // An unconfirmed remote still exits 124 after the default 180s cancellation wait.
-      await vi.advanceTimersByTimeAsync(180010);
+      await vi.advanceTimersByTimeAsync(195011);
       expect(await pending).toBe(124);
       expect(local).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }

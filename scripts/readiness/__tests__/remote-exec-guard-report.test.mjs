@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { it, expect } from 'vitest';
 import { splitGuardReport, parseGuardReport, withGuardReport, finalizeGuardReport, createGuardCollector, GUARD_REPORT_MAX_BYTES } from '../remote-exec.mjs';
 
@@ -55,11 +56,16 @@ it('re-attaches the guard report destination for a delta-to-full retry', () => {
 it('every recursive executeRemote retry re-attaches the guard report destination', async () => {
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const source = readFileSync(join(process.cwd(), 'scripts/readiness/remote-exec.mjs'), 'utf8');
+  const source = readFileSync(new URL('../remote-exec.mjs', import.meta.url), 'utf8');
   // The delta-to-full retry sites (transfer failure and protected delta rejection) are the recursive calls with disableDelta:true.
   const inner = source.split('\n').filter(line => /disableDelta:true/.test(line) && /executeRemote\(\{argv/.test(line));
   expect(inner).toHaveLength(2);
-  for (const line of inner) expect(line).toContain('argv:withGuardReport(argv,guardOutputFile)');
+  for (const line of inner) {
+    expect(line).toContain('argv:withGuardReport(argv,guardOutputFile)');
+    expect(line).toContain('onRetryCancel,onCancelDispatched,cancelState');
+  }
+  expect(source).toContain('if (cancel.signal.aborted) return run ? await cancelOutcome() : beforePrepare()');
+  expect(source).toContain('reply.delta===true && !cancel.signal.aborted');
 });
 
 // The post-run guard block of executeRemote, extracted so its guarantees are testable with a fake fs.
@@ -86,7 +92,7 @@ it('collectGuard keeps only stdout chunks and stops collecting past the 16MB cap
 it('executeRemote wires the collector into the run exec only when a guard report destination exists', async () => {
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const source = readFileSync(join(process.cwd(), 'scripts/readiness/remote-exec.mjs'), 'utf8');
+  const source = readFileSync(new URL('../remote-exec.mjs', import.meta.url), 'utf8');
   expect(source).toContain("command === 'run' && guardOutputFile ? {onOutput:collectGuard} : {}");
   expect(source).toContain('const {collect:collectGuard');
   // The call site must hand finalizeGuardReport the collector's live chunks/bytes, the run's real exit code and the Forge run root.

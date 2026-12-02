@@ -31,7 +31,7 @@ export async function runTimeoutCancelWaitCase(root, waitMs) {
   try {
     const pending = runWithRemoteDecision({
       argv:['npx','vitest','run','fixture.test.mjs'], cwd:scratch, lockRoot:join(scratch,'heavy'),
-      env:waitMs === undefined ? {} : {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:String(waitMs)}, timeoutMs:20,
+      env:{WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'0',WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'0',...(waitMs === undefined ? {} : {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:String(waitMs)})}, timeoutMs:20,
       policy:resolveAdmissionPolicy({platform:{remote:{enabled:true,mode:'always',maxConcurrent:1}}}),
       hostOverloaded:() => false, loadPerCore:() => 0, log:() => {},
       // Default targets now require readiness discovery; keep this timeout scenario hermetic.
@@ -54,8 +54,11 @@ export async function runTimeoutCancelWaitCase(root, waitMs) {
     await turn();
     const marker = join(scratch,'remote','slot-0.unconfirmed');
     const heldDuringCancel = existsSync(marker) && existsSync(marker+'.run');
-    mock.timers.tick(60000);
-    await turn();
+    if (waitMs !== undefined && waitMs < 60000) {
+      mock.timers.tick(waitMs); await turn();
+      mock.timers.tick(1); await turn();
+      mock.timers.tick(60000-waitMs); await turn();
+    } else {mock.timers.tick(60000); await turn();}
     const result = await pending;
     const violations = [];
     if (!aborted || !heldDuringCancel) violations.push('timeout did not retain the in-flight slot');
@@ -66,6 +69,59 @@ export async function runTimeoutCancelWaitCase(root, waitMs) {
     mock.timers.reset();
     rmSync(scratch,{recursive:true,force:true});
   }
+}
+
+export function probeTimeoutCancelSent(root = REPO_ROOT) {
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runTimeoutCancelSentCase } from ${JSON.stringify(import.meta.url)};
+    console.log(JSON.stringify(await runTimeoutCancelSentCase(${JSON.stringify(root)})));
+  `], {encoding:'utf8',timeout:10000,maxBuffer:65536});
+  if (child.error || child.status !== 0) return {violations:['cancel probe failed'],detail:child.error?.message ?? child.stderr};
+  try {return JSON.parse(child.stdout);} catch {return {violations:['cancel probe returned unreadable evidence']};}
+}
+
+export async function runTimeoutCancelSentCase(root) {
+  const {easternTimestamp} = await import(pathToFileURL(join(root,'scripts/readiness/forge-exec-run.mjs')));
+  const {mock} = await import('node:test');
+  const {runWithRemoteDecision,resolveAdmissionPolicy} = await import(pathToFileURL(join(root,'scripts/readiness/heavy-admission.mjs')));
+  const scratch = mkdtempSync(join(process.env.TMPDIR,'soak-forge-cancel-sent-'));
+  const turn = () => new Promise(setImmediate);
+  const run = 'r-'+'e'.repeat(32);
+  const logs=[];
+  let ready, receipt, cancelSent=false, heldAtDispatch=false;
+  const started = new Promise(resolve => {ready=resolve;});
+  mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-12-01T20:00:00Z')});
+  const marker = join(scratch,'remote','slot-0.unconfirmed');
+  try {
+    const pending = runWithRemoteDecision({cwd:scratch,lockRoot:join(scratch,'heavy'),
+      argv:['npx','vitest','run','fixture.test.mjs'],clock:()=>Date.now(),timeoutMs:20,
+      env:{WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'30',WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'100',WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'60000'},
+      policy:resolveAdmissionPolicy({platform:{remote:{enabled:true,mode:'always',maxConcurrent:1}}}),
+      hostOverloaded:()=>false,loadPerCore:()=>0,targetExec:async()=>({code:0}),readCapability:()=>true,log:line=>logs.push(line),
+      readTelemetry:async()=>({sampledAtET:easternTimestamp(Date.now()),cores:8,loadPerCore:0.1,memFreePct:90,activeRuns:0,recent:[]}),
+      remoteExec:({onRun,cancelSignal,onCancelDispatched})=>new Promise(resolve=>{
+        receipt=resolve;
+        onRun(run,{nonce:'a'.repeat(32),slot:'forge-exec-1'});
+        cancelSignal.addEventListener('abort',()=>{
+          cancelSent=true;
+          heldAtDispatch=existsSync(marker)&&existsSync(marker+'.run');
+          onCancelDispatched();
+        },{once:true});
+        ready();
+      }),
+    });
+    await Promise.race([started,pending.then(result=>{throw new Error('cancel probe never dispatched: '+JSON.stringify({result,logs}));})]); await turn();
+    mock.timers.tick(20); await turn();
+    mock.timers.tick(31); await turn();
+    const heldBeforeReceipt=existsSync(marker)&&existsSync(marker+'.run');
+    receipt({mode:'cancelled',terminated:true});
+    const result=await pending;
+    const markerClearedOnlyAfterReceipt=heldAtDispatch&&heldBeforeReceipt&&!existsSync(marker)&&!existsSync(marker+'.run');
+    const violations=[];
+    if (!cancelSent) violations.push('timeout never sent cancel');
+    if (!markerClearedOnlyAfterReceipt || result.handled!==false) violations.push('marker lifecycle lacks verified termination');
+    return {cancelSent,markerClearedOnlyAfterReceipt,violations};
+  } finally {mock.timers.reset();rmSync(scratch,{recursive:true,force:true});}
 }
 
 export default {

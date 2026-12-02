@@ -2510,16 +2510,30 @@ telemetry sample taken after the failure; a bounded probe that stalls or returns
 keeps exit 124 and the marker. Telemetry confirms termination, never a verified remote success.
 Regressions live in `forge-slot-markers-per-run.test.mjs` and `heavy-admission-remote.test.mjs`.
 
-After a run timeout, allow 180 seconds for cancellation (`WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS`,
-validated as a nonnegative integer and capped at 300 seconds), probing fresh per-run telemetry
-about every two seconds while also waiting for the executor. R989 accepts a late receipt-verified
-`mode: 'remote'` answer with an integer code 0–254 only inside this cancel wait and only when
-its string `run` strictly matches the non-null execution run recorded by `onRun` for this dispatch;
-return its exit code (including failures), record it, and release the slot and both marker files.
-Missing/mismatched run IDs, invalid codes, executor rejection and other ambiguous answers must
-not stop telemetry probes. A client signal still wins. Only confirmed cancellation
-or fresh `finished` telemetry permits local fallback; deadline expiry
-keeps exit 124 and both marker files. Busy unit-run rejections preserve `forge-busy`;
+After a run timeout, first allow 180 seconds for a late result
+(`WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS`, nonnegative integer, capped at 300 seconds;
+its historical empty-string value means zero). Probe fresh per-run telemetry every
+two seconds during this grace wait. If termination remains unconfirmed, record cancel
+intent even when prepare has not yet returned a run ID, then allow a delivery window
+(`WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS`, default 15000 ms, maximum 60000 ms).
+A dispatch notification requires a spawned cancelling finish child and a successfully
+written, closed stdin; it does not prove remote termination. After dispatch, wait until
+`T_dispatch + WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS` (default 60000 ms, maximum 300000 ms).
+The new windows accept zero; empty, whitespace, negative, fractional and invalid values
+use their defaults. Delivery still runs when acknowledgement waiting is zero.
+
+Verified termination wins during delivery even without dispatch. A verified late remote
+result before or after cancel returns its real command code (0–254), only when its run
+matches this dispatch's non-null in-memory run ID. A confirmed non-start, a run/nonce-bound
+cancel receipt, or fresh `finished` telemetry permits local fallback. Missing or malformed
+evidence never does. No dispatch or termination by delivery expiry, or no termination by
+the acknowledgement deadline, keeps exit 124 and both markers. Evidence beyond the applicable
+deadline is ignored. Failed marker persistence keeps the run identity in memory for cancellation.
+A client signal wins throughout all windows. A settled unconfirmed executor can offer one
+retained cancel during timeout grace; ownership is claimed before spawning and cannot reopen
+on callback failure or an ambiguous receipt. Ordinary unconfirmed failure before timeout
+retains its existing exit-124 behavior.
+Busy unit-run rejections preserve `forge-busy`;
 only a matching finish from protected `prepared` state certifies `started: false`.
 A protected `running` state and plain non-sibling snapshot rejection remain unconfirmed.
 ### Forge warm bases and delta snapshots

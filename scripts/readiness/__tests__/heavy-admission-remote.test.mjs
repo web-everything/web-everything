@@ -5,7 +5,7 @@ import { execSync, spawnSync } from 'node:child_process';
 import { readdirSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, existsSync, rmSync, readFileSync, utimesSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { main, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
+import { main, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS, resolveTimeoutCancelAckWaitMs, resolveTimeoutCancelDeliveryWaitMs } from '../heavy-admission.mjs';
 import { remoteHealthFile } from '../forge-remote-health.mjs';
 import { DEFAULT_REMOTE_HOSTS } from '../remote-target.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
@@ -143,6 +143,206 @@ function dispatchFixture() {
     remoteExec:vi.fn(async()=>({mode:'remote',code:0})),log:vi.fn()};
 }
 const locationLines = log => log.mock.calls.flat().filter(line=>line.includes('location=remote'));
+
+describe('timeout cancellation delivery', () => {
+  it.each([
+    ['sample exactly at probe start',0,0,0,'complete',false],
+    ['sample before current probe',-1,0,0,'complete',false],
+    ['sample one ms after probe',1,0,0,'complete',true],
+    ['age minus 60000',1,-60000,0,'complete',true],
+    ['age minus 60001',1,-60001,0,'complete',false],
+    ['age 30000',1,30000,0,'complete',true],
+    ['age 30001',1,30001,0,'complete',false],
+    ['ordinary zero while active',1,0,0,'active',true],
+    ['ordinary failure while active',1,0,1,'active',true],
+    ['ordinary 137 while active',1,0,137,'active',true],
+    ['ordinary zero with incomplete evidence',1,0,0,'incomplete',true],
+    ['97 while explicitly active',1,0,97,'active',false],
+    ['254 while explicitly active',1,0,254,'active',false],
+    ['97 with incomplete evidence',1,0,97,'incomplete',false],
+    ['254 with incomplete evidence',1,0,254,'incomplete',false],
+    ['97 absent while another run is active',1,0,97,'other active',true],
+    ['254 absent while another run is active',1,0,254,'other active',true],
+    ['duplicate recent entries',1,0,0,'duplicate',false],
+    ['malformed recent entry',1,0,0,'malformed',false],
+    ['inconsistent active listing',1,0,0,'inconsistent',false],
+    ['another run',1,0,0,'wrong run',false],
+  ])('telemetry confirmation: %s',async (_name,offset,age,code,evidence,confirmed)=>{
+    const f=dispatchFixture(),run='r-'+'a'.repeat(32),other='r-'+'b'.repeat(32);
+    let now=Date.parse('2026-11-26T20:00:00-05:00'),dispatched=false;
+    const startedAtET=new Date(now-1000).toISOString();
+    f.clock=()=>now;
+    f.readTelemetry=async()=>{
+      if (!dispatched) return {sampledAtET:easternTimestamp(now),cores:8,loadPerCore:0.1,memFreePct:90,activeRuns:0,recent:[]};
+      const sampledAt=now+offset;
+      now=sampledAt+age;
+      const entry={runId:evidence==='wrong run'?other:run,startedAtET,code};
+      return {sampledAtET:new Date(sampledAt).toISOString(),
+        activeRuns:['active','incomplete','other active','inconsistent'].includes(evidence)?1:0,
+        ...(['active','other active','inconsistent'].includes(evidence)?{activeRunIds:evidence==='active'?[run]:evidence==='other active'?[other]:[]}:{}),
+        recent:evidence==='duplicate'?[entry,entry]:evidence==='malformed'?[{...entry,code:'0'}]:[entry]};
+    };
+    f.remoteExec.mockImplementation(async({onRun})=>{dispatched=true;onRun(run);return {mode:'unconfirmed'};});
+    expect(await runWithRemoteDecision(f)).toEqual(confirmed?{handled:false}:{handled:true,exitCode:124});
+    expect(existsSync(join(f.cwd,'remote','slot-0.unconfirmed'))).toBe(!confirmed);
+  });
+
+  it('a real child writes cancel finish before wrapper exit 124 with ack wait zero', () => {
+    const f=dispatchFixture(), events=join(f.cwd,'events.jsonl'), shim=join(f.cwd,'ssh-shim.mjs');
+    writeFileSync(shim, `import {appendFileSync} from 'node:fs';
+      let text=''; for await (const chunk of process.stdin) text+=chunk;
+      JSON.parse(text);
+      process.exit(1);`);
+    const script=join(f.cwd,'wrapper.mjs');
+    writeFileSync(script, `import {appendFileSync} from 'node:fs';
+      import {runWithRemoteDecision,resolveAdmissionPolicy} from ${JSON.stringify(new URL('../heavy-admission.mjs',import.meta.url).href)};
+      import {defaultExec} from ${JSON.stringify(new URL('../remote-exec.mjs',import.meta.url).href)};
+      import {easternTimestamp} from ${JSON.stringify(new URL('../forge-exec-run.mjs',import.meta.url).href)};
+      const root=${JSON.stringify(f.cwd)},events=${JSON.stringify(events)};
+      const env={NODE_ENV:'test',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'0',WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'1000',WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'0'};
+      const now=Date.parse('2026-12-01T20:00:00Z');
+      const result=await runWithRemoteDecision({cwd:root,lockRoot:root+'/heavy',env,clock:()=>now,timeoutMs:5,
+        argv:['npx','vitest','run','fixture.test.mjs'],policy:resolveAdmissionPolicy({platform:{remote:{enabled:true,mode:'always',maxConcurrent:1}}}),
+        hostOverloaded:()=>false,loadPerCore:()=>0,targetExec:async()=>({code:0}),readCapability:()=>true,log:()=>{},
+        readTelemetry:async()=>({sampledAtET:easternTimestamp(now),cores:8,loadPerCore:0.1,memFreePct:90,activeRuns:0,recent:[]}),
+        remoteExec:({onRun,cancelSignal,onCancelDispatched})=>new Promise(resolve=>{
+          onRun('r-'+'e'.repeat(32));
+          cancelSignal.addEventListener('abort',()=>{
+            defaultExec({file:process.execPath,args:[${JSON.stringify(shim)}],cwd:root,input:JSON.stringify({cancel:true}),
+              onInputWritten:()=>{appendFileSync(events,JSON.stringify({dispatch:true,cancel:true})+'\\n');onCancelDispatched();}}).then(()=>resolve({mode:'unconfirmed'}));
+          },{once:true});
+        })});
+      appendFileSync(events,JSON.stringify({exit:result.exitCode})+'\\n');
+      process.exit(result.exitCode);`);
+    const result=spawnSync(process.execPath,[script],{cwd:f.cwd,encoding:'utf8',timeout:5000,maxBuffer:65536});
+    expect(result.status,result.stderr).toBe(124);
+    expect(readFileSync(events,'utf8').trim().split('\n').map(JSON.parse)).toEqual([{dispatch:true,cancel:true},{exit:124}]);
+    expect(existsSync(join(f.cwd,'remote','slot-0.unconfirmed'))).toBe(true);
+  });
+
+  it.each([5,35])('retained cancellation is used only after timeout during grace: settlement at %i ms', async settleAt=>{
+    vi.useFakeTimers();
+    try {
+      const f=dispatchFixture(); f.clock=()=>Date.now(); f.readTelemetry=healthyRead;
+      f.env={NODE_ENV:'test',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'20',WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'100',WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'100'};
+      let ready;
+      const started=new Promise(resolve=>{ready=resolve;});
+      const retry=vi.fn();
+      f.remoteExec.mockImplementation(({onRun,onRetryCancel,onCancelDispatched,cancelSignal})=>new Promise(resolve=>{
+        onRun('r-'+'d'.repeat(32));
+        setTimeout(()=>{
+          retry.mockImplementation(async()=>{
+            expect(cancelSignal.aborted).toBe(true);
+            onCancelDispatched();
+            return {mode:'cancelled',terminated:true};
+          });
+          onRetryCancel(retry);
+          resolve({mode:'unconfirmed',reason:'ambiguous-result'});
+        },settleAt);
+        ready();
+      }));
+      const pending=runWithRemoteDecision({...f,timeoutMs:30});
+      await started;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await pending).toEqual(settleAt===5?{handled:true,exitCode:124}:{handled:false});
+      expect(retry).toHaveBeenCalledTimes(settleAt===5?0:1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {vi.useRealTimers();}
+  });
+
+  it.each(['delivery','ack'])('a second signal during the %s window stops waiting and keeps the marker',async stage=>{
+    vi.useFakeTimers();
+    try {
+      const f=dispatchFixture(); f.clock=()=>Date.now(); f.readTelemetry=healthyRead;
+      f.env={NODE_ENV:'test',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'20',WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'100',WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'100',WE_HEAVY_SIGNAL_CANCEL_WAIT_MS:'1000'};
+      let ready;
+      const started=new Promise(resolve=>{ready=resolve;});
+      f.remoteExec.mockImplementation(({cancelSignal,onCancelDispatched})=>new Promise(()=>{
+        cancelSignal.addEventListener('abort',()=>{if(stage==='ack')onCancelDispatched();},{once:true});ready();
+      }));
+      const pending=runWithRemoteDecision({...f,timeoutMs:10});
+      await started; await vi.advanceTimersByTimeAsync(40);
+      process.emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(1);
+      process.emit('SIGINT');
+      expect(await pending).toEqual({handled:true,exitCode:143,signal:'SIGTERM'});
+      expect(existsSync(join(f.cwd,'remote','slot-0.unconfirmed'))).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {vi.useRealTimers();}
+  });
+
+  it.each([undefined, '', ' ', '-1', '1.5', 'NaN', 'bad', '0', '999999'])('bounds acknowledgement and delivery setting %s', raw => {
+    const env={WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:raw,WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:raw};
+    expect(resolveTimeoutCancelAckWaitMs(env)).toBe(raw==='0'?0:raw==='999999'?300000:60000);
+    expect(resolveTimeoutCancelDeliveryWaitMs(env)).toBe(raw==='0'?0:raw==='999999'?60000:15000);
+  });
+
+  it.each([
+    ['receipt without dispatch at 14900',null,14900,'cancelled',false],
+    ['pending finish at delivery deadline',null,null,'cancelled',true],
+    ['receipt after delivery deadline',null,15001,'cancelled',true],
+    ['dispatch at 5000, receipt at 20000',5000,20000,'cancelled',false],
+    ['receipt immediately after ack deadline',5000,65001,'cancelled',true],
+    ['late command result after cancel',5000,20000,'remote',false],
+    ['confirmed non-start',null,100,'not-started',false],
+    ['runner cleanup taking 40 seconds',0,40000,'cancelled',false],
+  ])('%s', async (_name, dispatchDelay, receiptDelay, mode, kept)=>{
+    vi.useFakeTimers();
+    try {
+      const f=dispatchFixture(), run='r-'+'c'.repeat(32);
+      f.clock=()=>Date.now(); f.readTelemetry=healthyRead;
+      f.env={NODE_ENV:'test',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'20',WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'15000',WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'60000'};
+      let ready;
+      const started=new Promise(resolve=>{ready=resolve;});
+      f.remoteExec.mockImplementation(({onRun,cancelSignal,onCancelDispatched})=>new Promise(resolve=>{
+        onRun(run);
+        cancelSignal.addEventListener('abort',()=>{
+          if (dispatchDelay!==null) setTimeout(onCancelDispatched,dispatchDelay);
+          if (receiptDelay!==null) setTimeout(()=>resolve(mode==='remote'?{mode,run,code:123}:{mode,terminated:true}),receiptDelay);
+        },{once:true});
+        ready();
+      }));
+      const pending=runWithRemoteDecision({...f,timeoutMs:10});
+      await Promise.race([started,pending.then(result=>{throw new Error(JSON.stringify({result,logs:f.log.mock.calls}));})]);
+      await vi.advanceTimersByTimeAsync(70050);
+      expect(await pending).toEqual(kept?{handled:true,exitCode:124}:mode==='remote'?{handled:true,exitCode:123,remoteResult:{mode,run,code:123}}:{handled:false});
+      expect(existsSync(join(f.cwd,'remote','slot-0.unconfirmed'))).toBe(kept);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {vi.useRealTimers();}
+  });
+
+  it.each([true, false])('a remote timeout sends cancel after grace; acknowledged=%s', async acknowledged => {
+    vi.useFakeTimers();
+    try {
+      const f = dispatchFixture();
+      f.clock = () => Date.now();
+      f.readTelemetry = healthyRead;
+      f.env = {NODE_ENV:'test', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'20',
+        WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'30', WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'40'};
+      const cancelled = vi.fn();
+      let ready;
+      const started = new Promise(resolve => {ready=resolve;});
+      f.remoteExec.mockImplementation(({onRun, cancelSignal, onCancelDispatched}) => new Promise(resolve => {
+        onRun('r-' + 'a'.repeat(32), {nonce:'b'.repeat(32),slot:'forge-exec-1'});
+        ready();
+        cancelSignal.addEventListener('abort', () => {
+          cancelled();
+          onCancelDispatched?.();
+          if (acknowledged) resolve({mode:'cancelled',terminated:true});
+        }, {once:true});
+      }));
+      const pending = runWithRemoteDecision({...f,timeoutMs:10});
+      await Promise.race([started,pending.then(result=>{throw new Error(JSON.stringify({result,logs:f.log.mock.calls}));})]);
+      await vi.advanceTimersByTimeAsync(29);
+      expect(cancelled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(101);
+      expect(cancelled).toHaveBeenCalledTimes(1);
+      expect(await pending).toEqual(acknowledged ? {handled:false} : {handled:true,exitCode:124});
+      expect(existsSync(join(f.cwd,'remote','slot-0.unconfirmed'))).toBe(!acknowledged);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {vi.useRealTimers();}
+  });
+});
 
 describe('remote dispatch location', () => {
   it('location=remote host=mesa-01 is logged exactly once, before remoteExec', async () => {
@@ -715,7 +915,9 @@ describe('adaptLegacyRemoteResult', () => {
     const f = fixture({});
     expect(await runWithRemoteDecision({ ...f, argv: ['node', 'ineligible.mjs'], remoteExec: undefined }))
       .toEqual({ handled: false });
-    expectFallback(f.log, 'command-not-allowed');
+    expectLines(f.log,4,'remote');
+    expect(f.log.mock.calls[2][0]).toMatch(/heavy-admission: client .* sha256=[a-f0-9]{64}/);
+    expect(f.log.mock.calls[3][0]).toContain('command-not-allowed');
   });
 });
 
@@ -1039,8 +1241,8 @@ describe('runWithRemoteDecision', () => {
         expect(locationLines(log)).toHaveLength(1);
         expect(result).toEqual({ handled: true, exitCode: 124 });
         expect(local).not.toHaveBeenCalled();
-        expect(log.mock.calls[2][0]).toContain('ambiguous-result');
-        expect(log.mock.calls[2][0]).toContain('refusing local rerun');
+        expect(log.mock.calls[3][0]).toContain('ambiguous-result');
+        expect(log.mock.calls[3][0]).toContain('refusing local rerun');
       } finally { rmSync(cwd, { recursive: true, force: true }); }
     });
   });
@@ -1098,7 +1300,7 @@ describe('runWithRemoteDecision', () => {
       expect(content.owner).toMatch(/^remote-\d+-[0-9a-f]+$/);
       expect(JSON.parse(readFileSync(marker + '.run', 'utf8'))).toEqual({owner: content.owner, run});
       expect(heldSlots({lockRoot: remoteRoot, cap: 8})).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(Math.max(28_000, delay - 4000));
+      await vi.advanceTimersByTimeAsync(Math.max(28_000, delay - 4000) + 15000);
       const kept = completion === 'inflight';
       expect(await pending).toEqual(kept ? {handled: true, exitCode: 124}
         : completion.startsWith('remote') ? {handled: true, exitCode: 0, remoteResult: {mode: 'remote', code: 0, run}}
@@ -1121,7 +1323,7 @@ describe('runWithRemoteDecision', () => {
       const f = fixture();
       f.remoteExec.mockImplementation(() => new Promise(() => {}));
       const pending = runWithRemoteDecision({...f, timeoutMs: 20,
-        env: setting === undefined ? {} : {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: setting}});
+        env: {WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'0', WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'0', ...(setting === undefined ? {} : {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: setting})}});
       await vi.advanceTimersByTimeAsync(20);
       expect(f.log.mock.calls.some(([line]) => line === `heavy-admission: remote timeout; waiting up to ${waitMs}ms for confirmed cancellation (${setting === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS'})\n`)).toBe(true);
       if (waitMs) {
@@ -1129,6 +1331,7 @@ describe('runWithRemoteDecision', () => {
         expect(f.log.mock.calls.some(([line]) => line.includes('exit 124'))).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
       } else await vi.advanceTimersByTimeAsync(1); // fake timers schedule a nested zero delay on the next tick
+      await vi.advanceTimersByTimeAsync(2);
       expect(await pending).toEqual({handled: true, exitCode: 124});
       expect(existsSync(join(f.lockRoot, '..', 'remote', 'slot-0.unconfirmed'))).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
@@ -1243,7 +1446,7 @@ describe('runWithRemoteDecision', () => {
       await vi.advanceTimersByTimeAsync(4000);
       expect(settled).toBe(false);
       if (recorded) expect(f.readTelemetry.mock.calls.length).toBeGreaterThan(probes);
-      await vi.advanceTimersByTimeAsync(175_900);
+      await vi.advanceTimersByTimeAsync(190_901);
       expect(await pending).toEqual({handled: true, exitCode: 124});
       const remoteRoot = join(f.lockRoot, '..', 'remote'), marker = join(remoteRoot, 'slot-0.unconfirmed');
       expect(existsSync(marker)).toBe(true);
@@ -1274,14 +1477,19 @@ describe('runWithRemoteDecision', () => {
           if (!result.handled) local();
           return result;
         });
-        await vi.advanceTimersByTimeAsync(180_020);
-        expect(await pending).toEqual({ handled: true, exitCode: 124 });
+        await vi.advanceTimersByTimeAsync(195_021);
+        expect(await pending).toEqual(outcome==='not-started acknowledgement'?{handled:false}:{ handled: true, exitCode: 124 });
         expect(signal.aborted).toBe(true);
-        expect(local).not.toHaveBeenCalled();
-        expectLines(f.log, 4, 'remote');
-        expect(f.log.mock.calls[3][0]).toContain('remote-timeout');
-        expect(f.log.mock.calls[3][0]).toContain('termination unconfirmed; refusing local rerun');
-        expect(f.log.mock.calls[3][0]).toContain('Confirm remote termination before retrying');
+        expect(local).toHaveBeenCalledTimes(outcome==='not-started acknowledgement'?1:0);
+        if (outcome==='not-started acknowledgement') {
+          expectLines(f.log,4,'remote');
+          expect(f.log.mock.calls[3][0]).toContain('falling back to local admission');
+        } else {
+          expectLines(f.log,7,'remote');
+          expect(f.log.mock.calls[6][0]).toContain('remote-timeout');
+          expect(f.log.mock.calls[6][0]).toContain('termination unconfirmed; refusing local rerun');
+          expect(f.log.mock.calls[6][0]).toContain('Confirm remote termination before retrying');
+        }
         expect(vi.getTimerCount()).toBe(0);
       } finally { vi.useRealTimers(); }
     },
@@ -1348,7 +1556,7 @@ describe('runWithRemoteDecision', () => {
             expect(existsSync(marker + '.run')).toBe(false);
             expect(heldSlots({lockRoot: remoteRoot, cap: 8})).toHaveLength(0);
           });
-          const pending = runWithRemoteDecision({...f, env: {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '1000'}, timeoutMs: 20}).then(result => {
+          const pending = runWithRemoteDecision({...f, env: {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '1000',WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'0',WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'0'}, timeoutMs: 20}).then(result => {
             if (!result.handled) local();
             return result;
           });
@@ -1400,7 +1608,7 @@ describe('runWithRemoteDecision', () => {
         if (outcome === 'synchronous throw') f.remoteExec.mockImplementation(() => { throw new Error('unavailable'); });
         if (outcome === 'timeout') f.remoteExec.mockImplementation(() => new Promise(() => {}));
         const pending = runWithRemoteDecision({ ...f, timeoutMs: 20 });
-        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(180_020);
+        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(195_021);
         const expected = outcome === 'success' ? { handled: true, exitCode: 0, remoteResult: expect.objectContaining({ mode: 'remote', code: 0 }) } : { handled: true, exitCode: 124 };
         expect(await pending).toEqual(expected);
         expect(vi.getTimerCount()).toBe(0);
