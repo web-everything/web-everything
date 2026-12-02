@@ -1,11 +1,13 @@
 // @vitest-environment node
+/** @repo-scanning-test scope=files — the CI producer pin scans an injected temporary workflow tree. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
 import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
 import * as mqReruns from '../drain-mq-flake-rerun.mjs';
+import { scopedScanFiles } from '../repo-scan-tests.mjs';
 
 // A merge-queue failed_checks removal whose ONLY failing tests are in the active red-main quarantine
 // earns exactly one retry per head. Everything else (and anything unreadable) stays declined.
@@ -604,6 +606,278 @@ describe('merge-queue same-head retry for evidence-backed flakes', () => {
       f.logs[36] = logOf(['scripts/lib/__tests__/other.test.mjs', 'x']);
     }
   }));
+
+  describe('card-only deciding main flake proof', () => {
+    let root;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'mq-card-only-'));
+      const preferences = join(root, 'preferences.json');
+      writeFileSync(preferences, '{}');
+      vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      vi.spyOn(Date, 'now').mockReturnValue(REMOVED_AT + 3_600_000);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks(); vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const artifact = (runId, shard, sha) => ({ id: runId * 100 + Number(shard), name: `timing-unit-${shard}`,
+      expired: false, workflow_run: { id: runId, head_sha: sha } });
+    const noTestJob = (shard = 5) => ({ id: 9000 + shard, run_id: 900, head_sha: mainSha,
+      name: `test-shard (${shard})`, status: 'completed', conclusion: 'success', steps: [
+        { name: 'Card-only unit scope receipt', conclusion: 'success' },
+        { name: 'Unit suite shard 5/9 (coverage, no per-shard bar)', conclusion: 'skipped' },
+        { name: 'Unit suite no-coverage group (scripts tests)', conclusion: 'skipped' },
+        { name: 'Full test run (no quarantine exclusions)', conclusion: 'skipped' },
+        { name: 'Upload shard timings', conclusion: 'skipped' },
+      ] });
+    const cardOnlySetup = (test, tweak = () => {}) => setup(test, f => {
+      f.mainRuns.push({ ...run(899, 'success', REMOVED_AT - 10_800_000), head_sha: prior });
+      f.jobs = { total_count: 1, jobs: [noTestJob()] };
+      f.artifacts = { 7: [artifact(7, 5, head)], 900: [], 899: [artifact(899, 5, prior)] };
+      f.reports = { 705: f.headJson, 89905: structuredClone(f.mainJson), 90005: f.mainJson };
+      f.lists = {};
+      const delegate = f.exec;
+      f.exec = vi.fn((command, args, opts) => {
+        const endpoint = args.find(arg => typeof arg === 'string' && arg.startsWith(`repos/${repo}/`)) ?? '';
+        if (command === 'gh' && args.some(arg => ['POST', 'PATCH', 'PUT', 'DELETE'].includes(arg)))
+          throw new Error('fixture refuses writes');
+        if (endpoint.endsWith('/actions/runs/900/jobs?filter=latest&per_page=100')) {
+          if (f.jobs instanceof Error) throw f.jobs;
+          return typeof f.jobs === 'string' ? f.jobs : JSON.stringify(f.jobs);
+        }
+        const list = /\/actions\/runs\/(\d+)\/artifacts\?name=timing-unit-(\d+)&per_page=100$/.exec(endpoint);
+        if (list) {
+          const key = `${list[1]}:${list[2]}`;
+          if (f.lists[key] instanceof Error) throw f.lists[key];
+          if (key in f.lists) return typeof f.lists[key] === 'string' ? f.lists[key] : JSON.stringify(f.lists[key]);
+          const rows = (f.artifacts[list[1]] ?? []).filter(a => a?.name === `timing-unit-${list[2]}`);
+          return JSON.stringify({ total_count: rows.length, artifacts: rows });
+        }
+        const zip = /\/actions\/artifacts\/(\d+)\/zip$/.exec(endpoint);
+        if (zip) {
+          if (!(zip[1] in f.reports)) throw new Error('fixture report missing');
+          const report = f.reports[zip[1]];
+          if (report instanceof Error) throw report;
+          return typeof report === 'string' ? report : JSON.stringify(report);
+        }
+        // Exercise real pagination to calibrate the shared budget without adding a production budget seam.
+        if (f.extraCheckPage && endpoint.includes(`/commits/${mergeCommit}/check-runs`)) {
+          const rows = [...f.checks, ...Array.from({ length: 101 - f.checks.length }, (_, n) =>
+            ({ id: 1000 + n, name: 'unrelated', status: 'completed', conclusion: 'success' }))];
+          const page = Number(new URLSearchParams(endpoint.split('?')[1]).get('page'));
+          return JSON.stringify({ total_count: rows.length, check_runs: rows.slice((page - 1) * 100, page * 100) });
+        }
+        return delegate(command, args, opts);
+      });
+      f.guard = () => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log,
+        now: REMOVED_AT + 3_600_000, readFreeze: () => ({ error: 'fixture' }), quarantine: { readList: null } });
+      tweak(f);
+    });
+    const calls = (f, suffix) => f.exec.mock.calls.filter(([command, args]) => command === 'gh'
+      && args.includes(`repos/${repo}/${suffix}`));
+    const baseReads = f => f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/runs\/899\/artifacts/.test(arg)));
+    const expectMiss = (f, cause) => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain(`flake evidence: per-test pass proof missing, unreadable, expired or not from this shard (fails closed) (${cause})`);
+      expect(f.exec.mock.calls.some(([, args]) => args.includes('POST'))).toBe(false);
+    };
+
+    it('retries once when deciding ran no tests and the exact base run has the report', () => cardOnlySetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(false);
+      expect(result.line).toContain('failed_checks flake retry 1/1');
+      expect(result.mainRunId).toBe(900);
+      expect(calls(f, 'actions/runs/900/jobs?filter=latest&per_page=100')).toHaveLength(1);
+      expect(baseReads(f)).toHaveLength(1);
+      expect(calls(f, 'actions/artifacts/89905/zip')).toHaveLength(1);
+    }));
+
+    it('never falls through when the deciding report shows the test failed', () => cardOnlySetup(f => {
+      expectMiss(f, 'test not passed in the deciding main report');
+      expect(baseReads(f)).toHaveLength(0);
+      expect(calls(f, 'actions/runs/900/jobs?filter=latest&per_page=100')).toHaveLength(0);
+    }, f => {
+      f.artifacts[900] = [artifact(900, 5, mainSha)];
+      f.mainJson.testResults[0].assertionResults[0].status = 'failed';
+    }));
+
+    const listCases = [
+      ['count mismatch', () => ({ total_count: 1, artifacts: [] }), 'report artifact list malformed or incomplete'],
+      ['oversized count', () => ({ total_count: 101, artifacts: Array(101).fill({}) }), 'report artifact list malformed or incomplete'],
+      ['negative count', () => ({ total_count: -1, artifacts: [] }), 'report artifact list malformed or incomplete'],
+      ['unsafe count', () => ({ total_count: 0.5, artifacts: [] }), 'report artifact list malformed or incomplete'],
+      ['missing rows', () => ({ total_count: 0 }), 'report artifact list malformed or incomplete'],
+      ['unparsable list', () => '{', 'report artifact list malformed or incomplete'],
+      ['valid plus expired', a => ({ total_count: 2, artifacts: [a, { ...a, expired: true }] }), 'report artifact ambiguous'],
+      ['valid plus wrong run', a => ({ total_count: 2, artifacts: [a, { ...a, workflow_run: { id: 1, head_sha: prior } }] }), 'report artifact ambiguous'],
+      ['expired', a => ({ total_count: 1, artifacts: [{ ...a, expired: true }] }), 'report artifact expired'],
+      ['expiry unknown', a => ({ total_count: 1, artifacts: [{ ...a, expired: undefined }] }), 'report artifact expired'],
+      ['invalid id', a => ({ total_count: 1, artifacts: [{ ...a, id: 0 }] }), 'report artifact malformed'],
+      ['wrong run', a => ({ total_count: 1, artifacts: [{ ...a, workflow_run: { ...a.workflow_run, id: 1 } }] }), 'report artifact not from this run or commit'],
+      ['wrong sha', a => ({ total_count: 1, artifacts: [{ ...a, workflow_run: { ...a.workflow_run, head_sha: mergeCommit } }] }), 'report artifact not from this run or commit'],
+    ];
+    for (const [side, runId, sha] of [['PR head', 7, head], ['deciding', 900, mainSha], ['exact base', 899, prior]]) {
+      it.each(listCases)(`${side} strict artifact list: %s`, (_label, make, cause) => cardOnlySetup(f => {
+        expectMiss(f, cause);
+        if (runId !== 899) expect(baseReads(f)).toHaveLength(0);
+      }, f => { f.lists[`${runId}:5`] = make(artifact(runId, 5, sha)); }));
+    }
+    it.each([7, 899])('missing artifact on required run %s refuses', runId => cardOnlySetup(f => {
+      expectMiss(f, 'report artifact missing');
+    }, f => { f.artifacts[runId] = []; }));
+
+    const jobCases = [
+      ['truncated', f => { f.jobs = { total_count: 120, jobs: Array.from({ length: 100 }, (_, i) => ({ ...noTestJob(), id: i + 1 })) }; }, 'deciding jobs list malformed or incomplete'],
+      ['duplicate ids', f => { f.jobs.jobs.push({ ...noTestJob(), name: 'other' }); f.jobs.total_count++; }, 'deciding jobs list malformed or incomplete'],
+      ['unparsable jobs', f => { f.jobs = '{'; }, 'deciding jobs list malformed or incomplete'],
+      ['empty jobs', f => { f.jobs = { total_count: 0, jobs: [] }; }, 'deciding jobs list malformed or incomplete'],
+      ['unsafe job id', f => { f.jobs.jobs[0].id = 1.5; }, 'deciding jobs list malformed or incomplete'],
+      ...['run_id', 'head_sha'].map(key => [`wrong ${key}`, f => { f.jobs.jobs.push({ ...noTestJob(), id: 9900, name: 'other', [key]: key === 'run_id' ? 1 : prior }); f.jobs.total_count++; }]),
+      ['two shard jobs', f => { f.jobs.jobs.push({ ...noTestJob(), id: 9900 }); f.jobs.total_count++; }],
+      ['unfinished shard', f => { f.jobs.jobs[0].status = 'in_progress'; }],
+      ['failed shard', f => { f.jobs.jobs[0].conclusion = 'failure'; }],
+      ['missing steps', f => { delete f.jobs.jobs[0].steps; }],
+      ['no receipt', f => { f.jobs.jobs[0].steps.shift(); }],
+      ['skipped receipt', f => { f.jobs.jobs[0].steps[0].conclusion = 'skipped'; }],
+      ['two receipts', f => { f.jobs.jobs[0].steps.push({ ...f.jobs.jobs[0].steps[0] }); }],
+      ...['success', 'failure', 'missing', 'duplicate'].map(state => [`upload ${state}`, f => {
+        const steps = f.jobs.jobs[0].steps;
+        if (state === 'missing') steps.pop();
+        else if (state === 'duplicate') steps.push({ ...steps.at(-1) });
+        else steps.at(-1).conclusion = state;
+      }]),
+      ['unit suite ran', f => { f.jobs.jobs[0].steps[1].conclusion = 'success'; }],
+      ['full run ran', f => { f.jobs.jobs[0].steps[3].conclusion = 'success'; }],
+      ['no unit suite', f => { f.jobs.jobs[0].steps = f.jobs.jobs[0].steps.filter(s => !s.name.startsWith('Unit suite ')); }],
+    ];
+    it.each(jobCases)('strict no-test jobs evidence: %s', (_label, tweak, cause = 'deciding run job evidence is not a card-only shard') => cardOnlySetup(f => {
+      expectMiss(f, cause);
+      expect(baseReads(f)).toHaveLength(0);
+    }, tweak));
+
+    it.each([
+      ['missing base', f => { f.events[0].beforeCommit.parents.nodes[0] = {}; }, 'exact base commit missing'],
+      ['nonhex base', f => { f.events[0].beforeCommit.parents.nodes[0].oid = 'not-hex'; }, 'exact base commit missing'],
+      ['no base run', f => { f.mainRuns.pop(); }, 'no exact-base main run in the latest 100'],
+      ['newest completed base red', f => { f.mainRuns.push({ ...run(898, 'failure', REMOVED_AT - 60_000), head_sha: prior }); }, 'exact-base main run not green'],
+      ['base lacks test', f => { f.reports[89905] = { testResults: [] }; }, 'test not passed in the exact-base report'],
+      ['base test failed', f => { f.reports[89905].testResults[0].assertionResults[0].status = 'failed'; }, 'test not passed in the exact-base report'],
+      ['head test failed', f => { f.headJson.testResults[0].assertionResults[0].status = 'failed'; }, 'test not passed in the PR head report'],
+      ['head identity mismatch', f => { f.headJobRunId = 8; }, 'PR head run or job identity mismatch'],
+    ])('exact-base and head rules: %s', (_label, tweak, cause) => cardOnlySetup(f => expectMiss(f, cause), tweak));
+
+    it('skips an unfinished newer base run and accepts the completed base older than two hours and the ejection', () => cardOnlySetup(f => {
+      expect(f.guard().hold).toBe(false);
+      expect(baseReads(f)).toHaveLength(1);
+    }, f => { f.mainRuns.push({ ...run(898, null, REMOVED_AT + 60_000), status: 'in_progress', head_sha: prior }); }));
+
+    it('requires a base report even when the base run is also the deciding run with cached absence', () => cardOnlySetup(f => {
+      expectMiss(f, 'report artifact missing');
+      expect(calls(f, 'actions/runs/900/artifacts?name=timing-unit-5&per_page=100')).toHaveLength(1);
+    }, f => { f.events[0].beforeCommit.parents.nodes[0].oid = mainSha; }));
+
+    it.each([
+      ['unreadable deciding list', f => { f.lists['900:5'] = new Error('fixture list timed out'); }, 'fixture list timed out'],
+      ['unparsable report', f => { f.artifacts[900] = [artifact(900, 5, mainSha)]; f.reports[90005] = '{'; }, 'unparsable report'],
+      ['missing report results', f => { f.artifacts[900] = [artifact(900, 5, mainSha)]; f.reports[90005] = {}; }, 'unparsable report'],
+      ['unreadable head identity', f => { const delegate = f.exec; f.exec = vi.fn((cmd, args, opts) => {
+        if (args.includes(`repos/${repo}/actions/runs/7`)) throw new Error('fixture identity timed out');
+        return delegate(cmd, args, opts);
+      }); }, 'fixture identity timed out'],
+      ['unreadable jobs', f => { f.jobs = new Error('fixture jobs timed out'); }, 'fixture jobs timed out'],
+    ])('the miss names itself: %s', (_label, tweak, cause) => cardOnlySetup(f => expectMiss(f, cause), tweak));
+
+    it('sanitizes and bounds the first miss cause', () => cardOnlySetup(f => {
+      const reason = f.guard().reason;
+      const cause = reason.split('(fails closed) (')[1].split(')')[0];
+      expect(cause).toBe(`read  ${'x'.repeat(300)}`.slice(0, 200));
+      expect(cause).not.toMatch(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/);
+    }, f => { f.lists['900:5'] = new Error(`read\n\x1b${'x'.repeat(300)}`); }));
+
+    it.each(['second removal', 'prior re-enqueue', 'not CLEAN', 'stale deciding', 'deciding before removal'])('gates unchanged with fallback available: %s', kind => cardOnlySetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      if (kind !== 'prior re-enqueue') {
+        expect(result.reason).not.toContain('flake evidence:');
+        expect(f.exec.mock.calls.some(([, args]) => args.some(arg => /\/artifacts|\/runs\/900\/jobs/.test(arg)))).toBe(false);
+      }
+    }, f => {
+      if (kind === 'second removal') f.events.push(removed());
+      if (kind === 'prior re-enqueue') f.events.push(added);
+      if (kind === 'not CLEAN') f.live.mergeStateStatus = 'BEHIND';
+      if (kind === 'stale deciding') f.mainRuns[0].updated_at = new Date(REMOVED_AT - 10_800_000).toISOString();
+      if (kind === 'deciding before removal') f.mainRuns[0] = run(900, 'success', REMOVED_AT - 600_000);
+    }));
+
+    it.each([11, 10])('exact bounded reads with %s units after the head-check listing', units => cardOnlySetup(f => {
+      const result = f.guard();
+      expect(calls(f, 'actions/runs/900/jobs?filter=latest&per_page=100')).toHaveLength(1);
+      if (units === 11) {
+        expect(result.hold).toBe(false);
+        expect(baseReads(f)).toHaveLength(1);
+        // Head identity 2, head report 2, absent deciding list 1, jobs 1, base report 2.
+        const start = f.exec.mock.calls.findIndex(([, args]) => args.includes(`repos/${repo}/actions/runs/7`));
+        const end = f.exec.mock.calls.findIndex(([, args]) => args.includes(`repos/${repo}/actions/artifacts/89905/zip`));
+        expect(f.exec.mock.calls.slice(start, end + 1).filter(([cmd]) => cmd === 'gh')).toHaveLength(8);
+        // The seven aggregate checks each still require their own metadata and log after the shard proof.
+        expect(f.exec.mock.calls.slice(end + 1).filter(([cmd]) => cmd === 'gh')).toHaveLength(14);
+        expect(f.exec.mock.calls.filter(([cmd]) => cmd === 'funzip')).toHaveLength(2);
+      } else {
+        expect(result.hold).toBe(true);
+        expect(result.reason).toContain('(retry evidence budget exhausted)');
+        expect(baseReads(f)).toHaveLength(0);
+      }
+    }, f => {
+      // 30 - checks(1) - unit log(1) - seven aggregate metadata+logs(14) - main pages(2)
+      // - head checks(1) = 11. A second check page consumes one more for the closed case.
+      f.checks = [f.checks[0], ...Array.from({ length: 7 }, (_, n) => ({ ...f.checks[1], id: 50 + n,
+        details_url: `https://github.com/${repo}/actions/runs/800/job/${50 + n}` }))];
+      for (const c of f.checks.slice(1)) f.logs[c.id] = AGG;
+      f.extraCheckPage = units === 10;
+    }));
+
+    it('caches absent deciding reports and all reports across two tests in each of two shards', () => cardOnlySetup(f => {
+      // Entry after head checks: 30 - checks(1) - unit logs(2) - main pages(2) - head checks(1) = 24 (>19 needed).
+      expect(f.guard().hold).toBe(false);
+      expect(calls(f, 'actions/runs/900/jobs?filter=latest&per_page=100')).toHaveLength(1);
+      for (const shard of [5, 2]) for (const runId of [7, 900, 899]) {
+        expect(calls(f, `actions/runs/${runId}/artifacts?name=timing-unit-${shard}&per_page=100`)).toHaveLength(1);
+        if (runId !== 900) expect(calls(f, `actions/artifacts/${runId * 100 + shard}/zip`)).toHaveLength(1);
+      }
+    }, f => {
+      f.checks = [f.checks[0], { ...f.checks[0], id: 36, name: 'test-shard (2)',
+        details_url: `https://github.com/${repo}/actions/runs/800/job/36` }];
+      f.headChecks.push(green(44, 'test-shard (2)'));
+      f.jobs.jobs.push(noTestJob(2)); f.jobs.total_count++;
+      for (const id of [31, 36]) f.logs[id] = logOf([FILE, NAME], [FILE, 'suite > other']);
+      for (const json of [f.headJson, f.reports[89905]]) json.testResults[0].assertionResults.push({ ancestorTitles: ['suite'], title: 'other', status: 'passed' });
+      f.artifacts[7].push(artifact(7, 2, head)); f.artifacts[899].push(artifact(899, 2, prior));
+      f.reports[702] = f.headJson; f.reports[89902] = f.reports[89905];
+    }));
+
+    it('pins ci.yml card-only receipt, skipped tests and timing artifact producer', async () => {
+      // Load producer text through Vite; every runtime filesystem read uses the injected temp root.
+      const { default: workflowSource } = await vi.importActual('../../../.github/workflows/ci.yml?raw');
+      const { default: yaml } = await import('js-yaml');
+      mkdirSync(join(root, '.github/workflows'), { recursive: true });
+      writeFileSync(join(root, '.github/workflows/ci.yml'), workflowSource);
+      const files = scopedScanFiles(readdirSync(join(root, '.github/workflows')).map(name => `.github/workflows/${name}`));
+      for (const file of files) {
+        const steps = yaml.safeLoad(readFileSync(join(root, file), 'utf8')).jobs['test-shard'].steps;
+        const receipt = steps.filter(s => s.name === 'Card-only unit scope receipt');
+        expect(receipt).toHaveLength(1);
+        expect(receipt[0].if).toContain("needs.changes.outputs.light == 'true'");
+        for (const prefix of ['Unit suite shard ', 'Unit suite no-coverage group', 'Full test run (no quarantine exclusions)', 'Upload shard timings']) {
+          const matches = steps.filter(s => s.name?.startsWith(prefix));
+          expect(matches).toHaveLength(1);
+          expect(matches[0].if).toContain("needs.changes.outputs.light != 'true'");
+        }
+        expect(steps.find(s => s.name === 'Upload shard timings').with.name).toBe('timing-unit-${{ matrix.shard }}');
+      }
+    });
+  });
 
   describe('readable overlong stdout beside independent retry proofs', () => {
     let root;

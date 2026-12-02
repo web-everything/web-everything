@@ -235,9 +235,7 @@ own conditions. It still vetoes the main-red fallback and conclusions-only
 infrastructure retry. An unreadable log always holds.
 
 The rerun route keeps its run and commit binding, attempt validation, request caps
-and claim set. The evidence-backed flake route still requires complete named-test
-failure evidence and passing reports bound to the PR head and a later main run,
-with one flake retry per head. Suite-level failures do not qualify. Both routes
+and claim set. The evidence-backed flake route still requires complete named-test failure evidence, plus passing reports bound to the PR head and to main. The main report is the deciding main run's: the newest completed main run, which must be green, fresh and created after the ejection. Only when that run's job record shows it ran no tests for the shard (the card-only scope receipt succeeded and every test and upload step was skipped), and it has no report artifact of that name, the main report comes instead from the newest completed main run at the exact base commit the failed merge group tested. That run must be green and may predate the ejection. A deciding run that has a report never falls through. A report that is missing, expired, ambiguous, from another run or commit, unreadable or not showing the test passed fails the proof, with its cause in the decline. There is one flake retry per head. Suite-level failures do not qualify. Both routes
 keep their log completeness checks, green-main requirement and live CLEAN check.
 
 The 512-character operator-inspection decline applies only when the long-line
