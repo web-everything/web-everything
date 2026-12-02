@@ -2204,11 +2204,16 @@ describe('moved card-only skip settlement', () => {
       if (failFirstComment) {
         expect(out.redTeam).toMatchObject({ status: 'skipped', policy: 'card-only', outcome: 'non-policy' });
         expect(comments).toHaveLength(0);
-        const persisted = readRedTeamStatus({ repo, pr, head, env });
-        expect(redTeamSkipNeedsSettlement(persisted)).toBe(true);
-        expect(persisted.loopPayload).toMatchObject({ carriedFrom: fromSha, verdict: null,
-          findings: { read: { netBasis: { rev: head } } } });
+        // A failed comment must not publish the compatibility status or its round check.
+        // Recovery is durable in the carry journal until the result is visible.
+        expect(readRedTeamStatus({ repo, pr, head, env })).toBeNull();
+        const carry = readRedTeamCarry({ repo, pr, head, env });
+        expect(carry).toMatchObject({ step: 'label', loopPayload: { carriedFrom: fromSha, verdict: null,
+          findings: { read: { netBasis: { rev: head } } } } });
         const evidence = production.readRedTeamOnlyPayload({ repo, pr, head });
+        expect(evidence.carry).toEqual(carry);
+        expect(evidence.loopPayload).toEqual(carry.loopPayload);
+        expect(redTeamSkipNeedsSettlement(evidence.status)).toBe(true);
         expect(evidence.loopPayload.carriedFrom).toBe(fromSha);
         expect(redTeamOwedFor(evidence.loopPayload)).toBe(false);
         expect(plan()).toMatchObject({ action: 'dispatch', mode: 'fresh' });
@@ -2218,6 +2223,8 @@ describe('moved card-only skip settlement', () => {
       expect(out.redTeam).toMatchObject({ status: 'skipped', policy: 'card-only', outcome: 'policy-clear' });
       expect(comments).toHaveLength(1);
       expect(comments[0].body).toContain(redTeamMarker(pr, head));
+      expect(postComment).toHaveBeenCalledTimes(failFirstComment ? 2 : 1);
+      expect(readRedTeamCarry({ repo, pr, head, env }).step).toBe('done');
       expect(applyLabel).toHaveBeenCalledTimes(1);
       expect(plan()).toMatchObject({ action: 'skip', why: 'red-team result already on head' });
       expect(io.proveCardOnlyHeadMove).toHaveBeenCalledWith({ fromSha, toSha: head, lanePath: '/lanes/lane-7' });
