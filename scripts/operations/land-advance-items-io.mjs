@@ -39,10 +39,23 @@ export function priorityQueue(trackerText, { inFlight = [] } = {}) {
 /**
  * reconcile-pass refusals → the dispatch kinds each one holds (#3720: "a refusal is reported, never overridden").
  * PURE. `no-findings` holds only a fix: it is reconcile's reason a PR is owed a review rather than a fixer.
+ * Exit rulings carry their selective holds even when an allowed repair dispatches. Holds accumulate per PR.
  */
 export function reconcileHolds(refusals = []) {
-  return Object.fromEntries(refusals.filter((r) => REFUSAL_KINDS.includes(r.kind))
-    .map((r) => [`we#${r.prNumber}`, { kind: r.kind, why: r.why, holds: r.kind === 'no-findings' ? ['fix'] : ['review', 'fix'] }]));
+  const result = {};
+  for (const r of refusals.filter(r => REFUSAL_KINDS.includes(r.kind))) {
+    const exitRuling = r.kind === 'exit-ruling-hold' || r.kind === 'exit-ruling-state';
+    const scopeReadable = Array.isArray(r.exitRulingHolds) && r.exitRulingHolds.length > 0
+      && r.exitRulingHolds.every(kind => kind === 'fix' || kind === 'review');
+    const holds = exitRuling && scopeReadable ? r.exitRulingHolds : r.kind === 'no-findings' ? ['fix'] : ['review', 'fix'];
+    const why = exitRuling && !scopeReadable
+      ? `${r.why}; exit-ruling hold scope is unreadable, so review and fix remain held; re-post it with record-decision.mjs --marker-only`
+      : r.why;
+    const key = `we#${r.prNumber}`, previous = result[key];
+    result[key] = { kind: r.kind, why: previous && previous.why !== why ? `${previous.why}; ${why}` : why,
+      holds: [...new Set([...(previous?.holds ?? []), ...holds])] };
+  }
+  return result;
 }
 const runDefault = (program, args, { env } = {}) => String(execFileSync(program, args, { cwd: ROOT, env, encoding: 'utf8', timeout: 300000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
 export function createItemReader({ run = runDefault, root, trackerRef = TRACKER_REF, io = fs } = {}) {
