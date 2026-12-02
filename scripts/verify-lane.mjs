@@ -118,7 +118,7 @@ import { shellQuote, isShardWrapperCommand } from './lib/verify-lane-gate.mjs';
 import { randomBytes } from 'node:crypto';
 import { summarizeSelection, selectionNotice, verdictNotice } from './lib/verify-selection-log.mjs';
 import { resolvePhaseBudget, phaseBudgetFloor, formatBudgetLine } from './lib/verify-settings.mjs';
-import { makeBoundedCountGit } from './lib/verify-lane-gate.mjs';
+import { makeBoundedCountGit, onceSaturation } from './lib/verify-lane-gate.mjs';
 
 const verificationInfrastructureFailure = result => baseInfrastructureFailure(result) ?? remoteInfrastructureFailure(result);
 
@@ -440,6 +440,7 @@ const isSelectedTestCommand = c => SELECTED_TEST_COMMAND.test(c) || String(c).st
 // `run` is the fix / ci-heal reproduce-and-confirm gate (`gateFor`): a card-only PR is CI-red exactly when CI's full
 // check:standards fails on a card, so `run` must execute the real gate. Only the marker-producing modes skip.
 const ALLOW_CARD_ONLY_SKIP = MODE !== 'run';
+const SATURATION = onceSaturation();
 resolveBuildPolicy({ log: line => process.stderr.write(line + '\n') });
 // R913: local defaults use related selection; the standard `full` value is not an opt-in.
 // Only tool/env full with a real test:unit script runs the whole unit tier. That policy gate still
@@ -452,7 +453,7 @@ function resolveBuildDefaultGate(env) {
     const always = policy.finalGateStandards === 'always';
     const gateEnv = always ? { ...env, WE_VERIFY_STANDARDS: 'always', WE_VERIFY_SKIP_LOCAL_FOR_CARD_ONLY: '0' } : env;
     const gate = resolveDefaultGate({ runGit: git, env: gateEnv, scripts: readCheckoutScripts(), fileExists: (p) => existsSync(join(REPO, p)), readRepoFile, allowCardOnlySkip: ALLOW_CARD_ONLY_SKIP, hasGreen,
-      countGit, cpus: cpus().length, admissionCap: resolveCap(env) });
+      saturation: SATURATION, countGit, cpus: cpus().length, admissionCap: resolveCap(env) });
     const source = always ? `build.finalGateStandards (${policy.sources.finalGateStandards})` : gate.decision.settingsSource.standards;
     gate.decision.standards.source = source;
     const reason = `build.finalGateStandards=${policy.finalGateStandards} (${policy.sources.finalGateStandards}); standards=${gate.decision.standards.policy} (${source})`;
@@ -522,7 +523,7 @@ if (typeof flags.gate === 'string') {
     // Only a KNOWN diff whose selection is blocked counts; an unresolvable diff (no `origin/main`) is unchanged.
     let defaultBlocked = false;
     try {
-      const { decision } = resolveDefaultGate({ runGit: git, env: process.env, scripts: readCheckoutScripts(), fileExists: (p) => existsSync(join(REPO, p)), readRepoFile, allowCardOnlySkip: ALLOW_CARD_ONLY_SKIP, hasGreen });
+      const { decision } = resolveDefaultGate({ runGit: git, env: process.env, scripts: readCheckoutScripts(), fileExists: (p) => existsSync(join(REPO, p)), readRepoFile, allowCardOnlySkip: ALLOW_CARD_ONLY_SKIP, hasGreen, saturation: SATURATION });
       // A runnable broad fallback still requires affected-test evidence for an explicit override.
       defaultBlocked = ['blocked', 'full'].includes(decision.mode) && Array.isArray(decision.changedFiles) && decision.changedFiles.length > 0;
     } catch { /* cannot tell ⇒ unchanged behaviour */ }

@@ -89,6 +89,22 @@ import { handoffHome } from './handoff-path.mjs';
 
 const defaultFileConfig = loadVerifySettingsFile();
 
+/** Share one lazy host reading (including a failed read) across a process's gate resolutions. */
+export function onceSaturation(reader = hostSaturation) {
+  let called = false;
+  let value;
+  let failed = false;
+  let error;
+  return () => {
+    if (!called) {
+      called = true;
+      try { value = reader(); } catch (caught) { failed = true; error = caught; }
+    }
+    if (failed) throw error;
+    return value;
+  };
+}
+
 const TOOLING_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 // One bounded, hardened read port for startup identity and external alias evidence.
 function policyGit(args, cwd) {

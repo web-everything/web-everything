@@ -10,7 +10,7 @@
  *   bottom pins that `verify-lane.mjs` actually calls this function for its default gate, so the decision core
  *   being correct can never silently drift from what ships.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { execSync, spawnSync } from 'node:child_process';
 import { LANE_RELEASE_LITTER_ALLOWLIST } from '../lane-litter.mjs';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
@@ -25,6 +25,48 @@ import { selectionRequiredResult, selectionRefusalFromOutput } from '../verify-l
 import { ciOnlyDecision, hostSaturation } from '../verify-ci-only.mjs';
 import * as budgetGate from '../verify-lane-gate.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
+
+describe('onceSaturation', () => {
+  it('lazily reads once and returns the same object across five calls', () => {
+    const reading = { saturated: false, known: true };
+    const reader = vi.fn(() => reading);
+    const once = budgetGate.onceSaturation(reader);
+    expect(reader).not.toHaveBeenCalled();
+    for (let call = 0; call < 5; call++) expect(once()).toBe(reading);
+    expect(reader).toHaveBeenCalledTimes(1);
+  });
+
+  it('rethrows the same cached error on every call without retrying the reader', () => {
+    const failure = new Error('fixture saturation unreadable');
+    const reader = vi.fn(() => { throw failure; });
+    const once = budgetGate.onceSaturation(reader);
+    expect(reader).not.toHaveBeenCalled();
+    for (let call = 0; call < 5; call++) {
+      let thrown;
+      try { once(); } catch (error) { thrown = error; }
+      expect(thrown).toBe(failure);
+    }
+    expect(reader).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one full-mode host reading across every requested-default variant and re-resolution', () => {
+    const reader = vi.fn(() => ({ saturated: false, known: true }));
+    const once = budgetGate.onceSaturation(reader);
+    const env = { WE_VERIFY_SELECTION: 'pr' };
+    const resolveUnder = vi.fn(env => resolveGate({
+      env, fileConfig: null, runGit: fakeGit(['package.json']), saturation: once,
+      scripts: new Set(['test:unit', 'check:standards']), fileExists: () => true,
+      readRepoFile: () => '// fixture standards validator',
+      countGit: () => 'fixture.test.mjs\0', cpus: 30, admissionCap: 2,
+    }));
+    const resolved = resolveUnder(env);
+    expect(resolved.decision.mode).toBe('full');
+    expect(matchRequestedDefaultGate({ gate: 'sleep 15', env, resolved, resolveUnder })).toBeNull();
+    expect(resolveUnder.mock.calls.length).toBeGreaterThan(1);
+    expect(resolveUnder(env).decision.mode).toBe('full');
+    expect(reader).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('PHASE-BUDGET-1 tracked inventory', () => {
   it.each([
