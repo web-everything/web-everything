@@ -960,13 +960,36 @@ describe('a PR that touches a workflow file is never enqueued (human-only hold)'
   // The refusal only binds if nothing else can send the mutation: any script that does is a bypass.
   it('no script other than merge-queue-enqueue.mjs sends the enqueue mutation', () => {
     const root = new URL('../../../scripts/', import.meta.url);
+    const token = /enqueuePullRequest|ENQUEUE_MUTATION|buildEnqueueArgs/;
+    // The Bash guard names the mutation only to DENY a raw `gh api graphql` enqueue (PR #7586). It is a
+    // detector, not a sender: exempt it only while it has exactly ONE token line, that line is a single
+    // regex-literal assignment (no unescaped `/` in the body, so no second statement can hide on it), and
+    // the regex variable is only ever matched with (.test / .exec), never read (e.g. `.source`) to build a query.
+    const detectors = new Set([new URL('guard-bash.mjs', root).pathname]);
+    const regexLine = /^\s*const (\w+) = \/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*;\s*$/;
+    const onlyDenyPattern = text => {
+      const lines = text.split('\n').filter(l => token.test(l));
+      const m = lines.length === 1 && regexLine.exec(lines[0]);
+      if (!m) return false;
+      const uses = text.split(lines[0]).join('').match(new RegExp(`(?<![-'"\`\\w$.])${m[1]}\\b[^\\n]{0,6}`, 'g')) ?? [];
+      return uses.every(u => /^\w+\.(?:test|exec)\(/.test(u));
+    };
+    // Pin the exemption first, so a regression in the predicate fails even when the walk is clean.
+    expect(onlyDenyPattern("const field = /\\b(?:enqueuePullRequest)\\(/;\nif (field.test(q)) deny();")).toBe(true);
+    expect(onlyDenyPattern("const q = `mutation { enqueuePullRequest(input: $i) { clientMutationId } }`;")).toBe(false);
+    expect(onlyDenyPattern("run(buildEnqueueArgs(pr));")).toBe(false);
+    expect(onlyDenyPattern("const a = /x/; run(['gh','api','graphql','-f','query=mutation{enqueuePullRequest(input:{})}']); const b = /y/;")).toBe(false);
+    expect(onlyDenyPattern("const m = /enqueuePullRequest/;\nexec('gh api graphql -f query=mutation{' + m.source + '}');")).toBe(false);
+    expect(onlyDenyPattern("const a = /enqueuePullRequest/;\nconst b = /enqueuePullRequest/;")).toBe(false);
     const offenders = [];
     const walk = (dir) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         if (e.name === 'node_modules' || e.name === '__tests__' || e.name === '.git') continue;
         const p = new URL(e.name + (e.isDirectory() ? '/' : ''), dir);
-        if (e.isDirectory()) walk(p);
-        else if (/\.(?:mjs|js|cjs|ts)$/.test(e.name) && e.name !== 'merge-queue-enqueue.mjs' && /enqueuePullRequest|ENQUEUE_MUTATION|buildEnqueueArgs/.test(readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''))) offenders.push(p.pathname);
+        if (e.isDirectory()) { walk(p); continue; }
+        if (!/\.(?:mjs|js|cjs|ts)$/.test(e.name) || e.name === 'merge-queue-enqueue.mjs') continue;
+        const text = readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+        if (token.test(text) && !(detectors.has(p.pathname) && onlyDenyPattern(text))) offenders.push(p.pathname);
       }
     };
     walk(root);
