@@ -615,6 +615,7 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
     [MAINTENANCE_OP]: 'maintenance.mjs',
     // Writes: its one `act` step is an effect (GitHub update-branch); the host IO lives in `update-branch-io.mjs`.
     'update-branch': 'update-branch.mjs',
+    'fix-hold-release': 'fix-hold.mjs',
     // Writes operator routing preferences; listed here for module-map coverage only.
     'routing-override': 'routing-override.mjs',
     // Local runtime-policy writer; listed for module-map coverage only.
