@@ -91,6 +91,16 @@ describe('failure-record ask fields', () => {
     for (const call of Object.values(fs)) expect(call).not.toHaveBeenCalled();
   });
 
+  it('strict: a control character in a findings path refuses before filesystem access', () => {
+    const { env } = fixture();
+    const fs = { read: vi.fn(() => ''), mkdir: vi.fn(), append: vi.fn() };
+    const result = raiseOrchestratorAsk({
+      key: 'k', ask: 'a', pr: 7000, findings: ['\x1b[2Ja.mjs:1'], env, now, fs,
+    });
+    expect(result).toMatchObject({ ok: false, asked: false, error: expect.stringContaining('invalid-findings') });
+    for (const call of Object.values(fs)) expect(call).not.toHaveBeenCalled();
+  });
+
   it.each([
     { pr: 55, findings: 'none' },
     { pr: null, card: 'card-1', findings: 'none' },
