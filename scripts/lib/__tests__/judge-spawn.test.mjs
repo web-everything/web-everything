@@ -19,8 +19,8 @@
  *      unreachable from the public API by construction, and no test here pretends otherwise.
  */
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import {
@@ -65,6 +65,20 @@ function flagValue(argv, flag) {
   return i === -1 ? undefined : argv[i + 1];
 }
 
+// A real disposable lane makes the forbidden-argv refusal eligible for probe allocation.
+function probeRefusalFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'judge-refusal-'));
+  const cwd = join(root, '.lanes', 'fixture', 'lane-7');
+  const driver = join(root, 'driver');
+  mkdirSync(cwd, { recursive: true }); mkdirSync(driver);
+  const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(driver);
+  const lines = [];
+  return { root, lines, options: { probePr: 7702, probeRepo: 'web-everything/web-everything',
+    probeRoot: root, runId: 'fixture-run', lens: 'fixture-refusal', allowedTools: ['Bash'], cwd, env: {}, cli: join(root, 'fake-cli'), retries: 0,
+    log: line => lines.push(line) },
+    dispose() { cwdSpy.mockRestore(); rmSync(root, { recursive: true, force: true }); } };
+}
+
 describe('the recorded `--bare` trap is a gate, not a comment', () => {
   it('`FORBIDDEN_ARGV` names `--bare` — the flag that forces key-based auth and cannot see a subscription', () => {
     expect(FORBIDDEN_ARGV).toContain('--bare');
@@ -106,9 +120,14 @@ describe('the recorded `--bare` trap is a gate, not a comment', () => {
     // and this test goes red because the spawn starts.
     let started = false;
     const spawnFn = () => { started = true; };
-    await expect(judgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, model: '--bare', sessionId: SID, spawnFn }))
-      .rejects.toThrow(/refusing to spawn with --bare/);
-    expect(started).toBe(false);
+    const fixture = probeRefusalFixture();
+    try {
+      await expect(judgeSpawn({ ...fixture.options, mandate: 'm', input: 'i', shape: SHAPE, model: '--bare', sessionId: SID, spawnFn }))
+        .rejects.toThrow(/refusing to spawn with --bare/);
+      expect(started).toBe(false);
+      expect(readdirSync(fixture.root)).toEqual(['.lanes', 'driver']);
+      expect(fixture.lines).toEqual([]);
+    } finally { fixture.dispose(); }
   });
 });
 
@@ -939,24 +958,37 @@ describe('assertLaneCwd', () => {
   });
 
   it('judgeSpawn refuses before spawning — the check is on the path to the process, not beside it', async () => {
-    let spawned = false;
-    await expect(judgeSpawn({
-      mandate: 'm', input: 'i', shape: { type: 'object' }, runId: 'r', lens: 'correctness',
-      allowedTools: ['Bash'], cwd: '/ws/webeverything',
-      spawnFn: () => { spawned = true; throw new Error('should not reach'); },
-    })).rejects.toThrow(/refusing to spawn a TOOL-BEARING juror/);
-    expect(spawned).toBe(false);
+    const fixture = probeRefusalFixture();
+    try {
+      let spawned = false;
+      await expect(judgeSpawn({
+        ...fixture.options, model: 'haiku',
+        mandate: 'm', input: 'i', shape: { type: 'object' }, runId: 'r', lens: 'correctness',
+        allowedTools: ['Bash'], cwd: '/ws/webeverything',
+        spawnFn: () => { spawned = true; throw new Error('should not reach'); },
+      })).rejects.toThrow(/refusing to spawn a TOOL-BEARING juror/);
+      expect(spawned).toBe(false);
+      expect(readdirSync(fixture.root)).toEqual(['.lanes', 'driver']);
+      expect(fixture.lines).toEqual([]);
+    } finally { fixture.dispose(); }
   });
 
   // THE DEFAULT ITSELF, pinned at the spawn boundary: an omitted cwd must not become `process.cwd()`.
   it('judgeSpawn refuses a tool-bearing spawn with NO cwd, rather than inheriting its own', async () => {
-    let spawned = false;
-    await expect(judgeSpawn({
-      mandate: 'm', input: 'i', shape: { type: 'object' }, runId: 'r', lens: 'correctness',
-      allowedTools: ['Bash'],
-      spawnFn: () => { spawned = true; throw new Error('should not reach'); },
-    })).rejects.toThrow(/no `cwd` was supplied/);
-    expect(spawned).toBe(false);
+    const fixture = probeRefusalFixture();
+    const { cwd: _fixtureCwd, ...withoutCwd } = fixture.options;
+    try {
+      let spawned = false;
+      await expect(judgeSpawn({
+        ...withoutCwd, model: 'haiku',
+        mandate: 'm', input: 'i', shape: { type: 'object' }, runId: 'r', lens: 'correctness',
+        allowedTools: ['Bash'],
+        spawnFn: () => { spawned = true; throw new Error('should not reach'); },
+      })).rejects.toThrow(/no `cwd` was supplied/);
+      expect(spawned).toBe(false);
+      expect(readdirSync(fixture.root)).toEqual(['.lanes', 'driver']);
+      expect(fixture.lines).toEqual([]);
+    } finally { fixture.dispose(); }
   });
 
   // A tool-free juror still spawns with no cwd — the directory is immaterial when nothing can write.
