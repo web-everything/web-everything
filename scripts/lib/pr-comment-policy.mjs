@@ -61,7 +61,7 @@ export function loadPrCommentSettings({ path = DEFAULT_SETTINGS_PATH, env = glob
  */
 export const DEFAULT_INFORMATIONAL_NOTE_KINDS = Object.freeze(['timeout-retry-fallback-heal']);
 // These kinds explicitly declare no ask, regardless of the configurable informational list.
-export const NO_ASK_NOTE_KINDS = Object.freeze(['timeout-retry-fallback-heal', 'referral-hold-auto-resolved']);
+export const NO_ASK_NOTE_KINDS = Object.freeze(['timeout-retry-fallback-heal', 'referral-hold-auto-resolved', 'exit-ruling-hold']);
 
 /** @returns {string[]} */
 export function loadInformationalNoteKinds({ path = DEFAULT_SETTINGS_PATH } = {}) {

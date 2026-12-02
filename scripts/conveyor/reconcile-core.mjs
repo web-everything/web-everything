@@ -107,6 +107,7 @@ import { runEligibilityShadow, eligibilityShadowDeps, reportShadowError } from '
  * branch below is reachable in a test with no network and no credential.
  */
 import { roundExtensionGrants } from './round-extension-mark.mjs';
+import { exitRulingHold, exitRulingRefuses, exitRulingHoldNoteText, exitRulingIgnoredNoteText } from './exit-ruling-mark.mjs';
 import { isAiGeneratedPr, isMechanicalMergeCommit, isDrainBookkeepingCommit } from '../lib/ai-pr-authorship.mjs';
 import { reviewCiGate } from '../lib/review-ci-gate.mjs';
 import { REFERRAL_HOLD_MARKER } from './review-referral-hold.mjs';
@@ -192,7 +193,7 @@ import {
 // second derivation): `parseReviewedSha` recovers the head an ACCEPT-shaped verdict (`accepted`/`clear-human`/
 // `restamp`) covered. See {@link planReconcile}'s ONE-REVIEW-PER-HEAD refusal for why this pass needs it too.
 import {
-  parseReviewedSha, parseLatestHumanClearedSha, headEverHumanCleared, planConvertSupersededVerdict, targetedCheckQuestion, findAcceptVerdictComment, REVIEW_LABELS,
+  parseReviewedSha, parseLatestHumanClearedSha, headEverHumanCleared, planConvertSupersededVerdict, targetedCheckQuestion, findAcceptVerdictComment, REVIEW_LABELS, CONVERTED_ADVISORY_NOTE_MARKER,
 } from '../lib/review-escalation.mjs';
 import { loadExternalCheckApps, isExternalAppCheck } from './external-check-apps.mjs';
 // live incident, web-everything/web-everything PR #2752 (#4034/#2748) — a PR whose own content is ALREADY on `main`,
@@ -305,6 +306,7 @@ export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-tim
  *   `scope-bloat` / `ruling-dispute` — see the comments on the list below.
  */
 export const REFUSAL_KINDS = Object.freeze([
+  'exit-ruling-hold', // Operator ruling holds automatic fix/review rounds until a later ruling or accept.
   'review-hold', 'main-red', 'no-failing-check', 'x-merge-gate-unreadable',
   'no-code-rearm-held', 'no-code-rearm-spent',
   'fix-join-wait',
@@ -1584,17 +1586,28 @@ function advisoryOutcomeAtSlot(c) {
 
 /** Head-local inputs for the joined-fix policy; prior and superseded verdicts cannot reopen findings. */
 const isReviewerBinding = b => /^review-/.test(b.agent?.name ?? b.agent?.sessionSlug ?? '');
-function timingFacts(pr, { agents = [], repo, requiredChecks = null, reviewDispatched = false } = {}) {
+function isReviewAcceptComment(c) {
+  if (!isReviewVerdictComment(c)) return false;
+  const lead = String(c?.body ?? '').trimStart();
+  if (lead.startsWith(CONVERTED_ADVISORY_NOTE_MARKER)) return false;
+  if (lead.startsWith(ADVISORY_NOTE_MARKER)) return advisoryOutcomeAtSlot(c) === ADVISORY_OUTCOMES.ACCEPT;
+  // The shared head reader returns only the last head. Multiple accept stamps are ambiguous evidence for a lift.
+  // Classify each line with the same structured reader; any uncertainty conservatively leaves the hold in place.
+  if (String(c?.body ?? '').split('\n').filter(body => verdictKind({ ...c, body }) === 'accept').length !== 1) return false;
+  return verdictKind(c) === 'accept' && reviewedHeadsOf(c).length === 1;
+}
+
+function timingFacts(pr, { agents = [], repo, requiredChecks = null, reviewDispatched = false, exitRulingFixHold = false } = {}) {
   const comments = Array.isArray(pr?.comments) ? pr.comments : [];
   const latest = comments.filter(c => isTrustedMarkerAuthor(c) && verdictJudged(c, pr.headRefOid)).at(-1);
   // Structure only: a bounce verdict, or an advisory note whose PRODUCER outcome line says `changes`. Text quoted inside
   // another verdict or written by a juror is never read. (Not the `advisory:changes` label: the label sweeps re-derive it
   // from the first outcome-shaped line, which a juror can forge.)
   const kind = latest ? verdictKind(latest) : null;
-  const findings = kind === 'changes' || (kind === 'advisory' && advisoryOutcomeAtSlot(latest) === ADVISORY_OUTCOMES.CHANGES)
+  const findings = !exitRulingFixHold && (kind === 'changes' || (kind === 'advisory' && advisoryOutcomeAtSlot(latest) === ADVISORY_OUTCOMES.CHANGES))
     ? [latest] : [];
   const reviewers = bindAgents(pr, agents, repo).filter(isReviewerBinding);
-  const reviewCanFinish = reviewDispatched || Boolean(assessLiveness(reviewers));
+  const reviewCanFinish = !exitRulingFixHold && (reviewDispatched || Boolean(assessLiveness(reviewers)));
   return fixReadiness({ headSha: pr.headRefOid, checks: pr.statusCheckRollup, findings,
     reviewPending: reviewCanFinish, requiredChecks });
 }
@@ -2333,6 +2346,8 @@ export function planReconcile({
   const dispatch = [];
   const refusals = [];
   const notes = [];
+  const exitRulingHolds = new Map();
+  const ignoredExitRulings = new Map();
   // A same-head pause whose live-head findings are all ruled resumes the ordinary review once (#5806).
   // `review:human` keeps its existing advisory-only path: a current advisory leaves the next step to the human;
   // without one (#5773), resume once to publish it. Every path requires exactly one finished review and one attempt.
@@ -2509,6 +2524,9 @@ export function planReconcile({
       refuse('thread-truncated', { why: `the comment list has ${pr.comments.length} comments and was not marked complete by its reader — it may be cut, so the markers after it cannot be counted; nothing is decided on this view` });
       continue;
     }
+    const { hold: exitHold, ignored: ignoredExitMarks } = exitRulingHold(pr.comments, { repo, pr: prNumber, isReviewAccept: isReviewAcceptComment });
+    exitRulingHolds.set(prNumber, exitHold);
+    ignoredExitRulings.set(prNumber, ignoredExitMarks);
     // xilx617 (epic #4075/#3383) — EVERY `cap-exhausted` refusal EXCEPT the `ci-red` one above (which already
     // pushes its own `ci-heal-exhausted` note) also pushes a `round-cap-exhausted` note, mirroring that note's
     // own "refuse AND surface" treatment. `capKind` names the population; see {@link roundCapExhaustedNoteText}
@@ -2795,7 +2813,7 @@ export function planReconcile({
 
     // ── REFUSAL 4 — liveness, from a live process. The binding is derived and its evidence travels with the
     // refusal, because the derivation itself has been observed to be wrong (#3283).
-    const readiness = timingFacts(pr, { agents, repo, requiredChecks });
+    const readiness = timingFacts(pr, { agents, repo, requiredChecks, exitRulingFixHold: exitHold?.fix === true });
     const join = joinedFixDecision({ ...readiness, now, policy: fixTiming });
     // After the cap a CI fixer may proceed while a review winds down. Its publish guard voids a red-head verdict.
     // Only a REQUIRED failure counts (a CI heal repairs nothing else), and the stripped reviewer still blocks a review.
@@ -3645,7 +3663,7 @@ export function planReconcile({
       // Live PR #4631 — only REQUIRED failures are healed or named as the failure; a non-required red (`merge-gate`,
       // red by design until #4715) is reported beside it, never healed. The budget is the heals since the PR's last
       // non-mechanical head ({@link ciHealBudgetResetAt}), not every heal it ever had.
-      if ((bouncedRealRed || (fixTiming.joinCiAndReview && readiness.ciFailed && readiness.reviewFindings)) && roundAttempts() >= effectiveRoundCap) {
+      if (!exitHold?.fix && (bouncedRealRed || (fixTiming.joinCiAndReview && readiness.ciFailed && readiness.reviewFindings)) && roundAttempts() >= effectiveRoundCap) {
         refuseCapExhausted({ ...withPhase, attempts: roundAttempts(), cap: effectiveRoundCap, capKind: 'fix',
           why: 'joined CI/review repair cannot bypass the review-fix round cap' });
         continue;
@@ -4273,7 +4291,30 @@ export function planReconcile({
     if (since) entry.waitingSince = since;
   }
   const timedDispatch = [];
+  const exitHoldNoted = new Set();
+  const ignoredExitMarksNoted = new Set();
   for (const entry of dispatch) {
+    const exitHold = exitRulingHolds.get(entry.prNumber);
+    if (!ignoredExitMarksNoted.has(entry.prNumber)) {
+      ignoredExitMarksNoted.add(entry.prNumber);
+      for (const ignored of ignoredExitRulings.get(entry.prNumber) ?? []) {
+        notes.push({ kind: 'exit-ruling-mark-ignored', prNumber: entry.prNumber,
+          text: exitRulingIgnoredNoteText(entry.prNumber, ignored) });
+      }
+    }
+    if (exitRulingRefuses(entry, exitHold)) {
+      const { key, head, setAt, fixRounds, reviewRounds, commentAt } = exitHold;
+      refusals.push({ ...entry, kind: 'exit-ruling-hold', refusedKind: entry.kind, refusedMode: entry.mode ?? null,
+        exitRuling: { key, head, setAt, fixRounds, reviewRounds, commentAt },
+        exitRulingHolds: [...(exitHold.fix ? ['fix'] : []), ...(exitHold.review ? ['review'] : [])],
+        why: `refused ${entry.kind}${entry.mode ? ` ${entry.mode}` : ''} — exit ruling ${key} (head ${head.slice(0, 9)})`
+          + ' holds this automatic round; a later ruling or a new review accept lifts the hold' });
+      if (!exitHoldNoted.has(entry.prNumber)) {
+        exitHoldNoted.add(entry.prNumber);
+        notes.push({ kind: 'exit-ruling-hold', prNumber: entry.prNumber, text: exitRulingHoldNoteText(entry.prNumber, exitHold) });
+      }
+      continue;
+    }
     const liveReviewer = entry.kind === 'review' ? liveReviewers.get(entry.prNumber) : null;
     if (liveReviewer) {
       refusals.push({ ...entry, kind: liveReviewer.kind, pid: liveReviewer.pid, sessionId: liveReviewer.sessionId,
@@ -4283,6 +4324,7 @@ export function planReconcile({
     if (!['fix', 'ci-heal'].includes(entry.kind)) { timedDispatch.push(entry); continue; }
     const pr = prs.find(p => Number(p.number) === entry.prNumber);
     const facts = timingFacts(pr, { agents, repo, requiredChecks,
+      exitRulingFixHold: exitHold?.fix === true,
       reviewDispatched: dispatch.some(d => d.prNumber === entry.prNumber && d.kind === 'review') });
     const decision = joinedFixDecision({ ...facts, now, policy: fixTiming });
     if (decision.action === 'wait') {
@@ -4290,7 +4332,7 @@ export function planReconcile({
         why: 'waiting for the other CI/review input within fix.joinWaitMaxMin' });
       continue;
     }
-    if (decision.joined) {
+    if (decision.joined && !exitHold?.fix) {
       // One fix worker, using the existing fix claim shared with CI-heal; never emit a second healer.
       if (timedDispatch.some(d => d.prNumber === entry.prNumber && d.joinedInputs)) continue;
       timedDispatch.push({ ...entry, kind: 'fix', findings: facts.findings.length,

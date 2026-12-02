@@ -42,7 +42,7 @@ export function priorityQueue(trackerText, { inFlight = [] } = {}) {
  */
 export function reconcileHolds(refusals = []) {
   return Object.fromEntries(refusals.filter((r) => REFUSAL_KINDS.includes(r.kind))
-    .map((r) => [`we#${r.prNumber}`, { kind: r.kind, why: r.why, holds: r.kind === 'no-findings' ? ['fix'] : ['review', 'fix'] }]));
+    .map((r) => [`we#${r.prNumber}`, { kind: r.kind, why: r.why, holds: r.kind === 'exit-ruling-hold' ? r.exitRulingHolds : r.kind === 'no-findings' ? ['fix'] : ['review', 'fix'] }]));
 }
 const runDefault = (program, args, { env } = {}) => String(execFileSync(program, args, { cwd: ROOT, env, encoding: 'utf8', timeout: 300000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
 export function createItemReader({ run = runDefault, root, trackerRef = TRACKER_REF, io = fs } = {}) {
