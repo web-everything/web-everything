@@ -560,6 +560,76 @@ const ledgerRow = (extra = {}) => ({ type: 'verdict', repo, pr: 1, verdict: 'cha
 const ledgerFacts = (rows, labels = [{ name: 'review:pending' }]) => read({
   gh: () => JSON.stringify([pr({ labels })]), readLedgerRows: () => [...rounds(1, 3), ...rows] });
 
+function ledgerValueFacts(rows, comments = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'judge-ledger-value-'));
+  const file = join(dir, 'evidence.json');
+  try {
+    writeFileSync(file, JSON.stringify({ rows: [...rounds(1, 3), ...rows], comments }));
+    const fixture = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const unexpected = () => { throw new Error('unexpected external IO in ledger value fixture'); };
+    return read({
+      gh: args => {
+        if (args[0] !== 'pr' || !['list', 'view'].includes(args[1])) return unexpected();
+        return JSON.stringify([pr({ labels: [{ name: 'review:pending' }] })]);
+      },
+      readLedgerRows: () => fixture().rows, readComments: () => fixture().comments,
+      exec: unexpected, readFresh: unexpected, cardReadable: unexpected,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+it('a head whose only verdict is a pending ledger park row yields ledgerVerdict pending', () => {
+  const facts = ledgerValueFacts([ledgerRow({ verdict: 'pending' })]);
+  expect(facts.latestVerdict).toEqual({ accepted: false, findings: null, lensVerdicts: null,
+    at: new Date(at).toISOString(), headSha: head, evidence: 'ledger', ledgerVerdict: 'pending' });
+  expect(facts.evidenceErrors).toEqual([]);
+  expect(buildJudgeSweepBundle({ prs: [facts] }).prs[0]).toMatchObject({
+    latestVerdict: facts.latestVerdict, needsJudgment: false, reason: 'waiting on review' });
+});
+
+it.each([
+  ['changes', false], ['human', false], ['observed', false],
+  ['accepted', true], ['clear-human', true], ['restamped', true],
+])('ledgerVerdict carries the raw value %s without changing the verdict shape or judgment', (verdict, accepted) => {
+  const facts = ledgerValueFacts([ledgerRow({ verdict })]);
+  expect(facts.latestVerdict).toEqual({ accepted, findings: null, lensVerdicts: null,
+    at: new Date(at).toISOString(), headSha: head, evidence: 'ledger', ledgerVerdict: verdict });
+  expect(facts.evidenceErrors).toEqual([]);
+  expect(buildJudgeSweepBundle({ prs: [facts] }).prs[0]).toMatchObject({
+    latestVerdict: facts.latestVerdict, needsJudgment: false, reason: 'waiting on review' });
+});
+
+const ledgerValueAdvisory = () => comment(`**Verdict:** accept\nNet basis: \`${'b'.repeat(40)}..${head}\`\n### Findings (0)`);
+const advisoryValue = accepted => ({ accepted, findings: [], lensVerdicts: {},
+  at: new Date(at).toISOString(), headSha: head });
+
+it('an advisory-backed latestVerdict has no ledgerVerdict key', () => {
+  const facts = ledgerValueFacts([], [ledgerValueAdvisory()]);
+  expect(facts.latestVerdict).toEqual(advisoryValue(true));
+  expect(facts.latestVerdict).not.toHaveProperty('ledgerVerdict');
+  expect(facts.evidenceErrors).toEqual([]);
+});
+
+it.each(['pending', 'changes', 'human', 'observed'])(
+  'a newer non-clearing %s ledger row keeps the advisory shape without adding ledgerVerdict', verdict => {
+    const facts = ledgerValueFacts([ledgerRow({ verdict, at: '2026-10-22T13:01:00Z' })], [ledgerValueAdvisory()]);
+    expect(facts.latestVerdict).toEqual(advisoryValue(false));
+    expect(facts.latestVerdict).not.toHaveProperty('ledgerVerdict');
+    expect(facts.evidenceErrors).toEqual([]);
+  });
+
+it.each([
+  ['empty verdict', { verdict: '' }], ['bad time', { at: 'not-a-time' }],
+])('a malformed ledger row (%s) exposes no latestVerdict and still requires judgment', (_name, extra) => {
+  const facts = ledgerValueFacts([ledgerRow(extra)]);
+  expect(facts.latestVerdict).toBeNull();
+  expect(facts.evidenceErrors).toEqual(['verdict ledger row malformed']);
+  expect(buildJudgeSweepBundle({ prs: [facts] }).prs[0]).toMatchObject({
+    needsJudgment: true, reason: 'evidence-unavailable: inspect PR evidence and rerun' });
+});
+
 it('takes the verdict from a ledger row at the PR head when no advisory comment exists', () => {
   const facts = ledgerFacts([ledgerRow()]);
   expect(facts.latestVerdict).toMatchObject({ accepted: false, findings: null, evidence: 'ledger' });
