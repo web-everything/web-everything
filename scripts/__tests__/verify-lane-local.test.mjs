@@ -16,11 +16,12 @@ import { SCAN_FILES_ENV, SCAN_ROOT_ENV } from '../lib/repo-scan-tests.mjs';
 import { runLaneGate } from '../conveyor/verify-dispatch.mjs';
 import localPolicy from '../conveyor/soak/breaks/verify-request-local-policy.mjs';
 import { SHARD_LOCAL_ENV } from '../lib/verify-shard-run.mjs';
+import { FAST_RUN_TIMEOUT_ENV } from '../readiness/heavy-queue-projection.mjs';
 
 const source = readFileSync(new URL('../verify-lane.mjs', import.meta.url), 'utf8');
 
 describe('PHASE-BUDGET-1 per-call watchdog', () => {
-  async function execute({ phase = 'vitestMs', mainVitest = true, duration = 10000, remote = false, workers = null, floorSource = 'file', outcomeKey } = {}) {
+  async function execute({ phase = 'vitestMs', mainVitest = true, duration = 10000, remote = false, workers = null, floorSource = 'file', outcomeKey, inheritedTimeout } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'budget-watchdog-'));
     // The real watchdog thread supervises a single direct child. This worker's process fixture
     // kills that known child only; no host process listing, heartbeat or checkout is consulted.
@@ -33,13 +34,15 @@ describe('PHASE-BUDGET-1 per-call watchdog', () => {
     }`);
     const spawn = vi.fn(spawnChild);
     const stderr = [];
+    const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root,
+      ...(inheritedTimeout === undefined ? {} : { [FAST_RUN_TIMEOUT_ENV]: inheritedTimeout }) };
     const context = {
-      MODE: 'run', FORCE_LOCAL: false, REPO: root, process: { env: { PATH: process.env.PATH, HOME: root, TMPDIR: root }, pid: 123, stderr: { write: s => stderr.push(s) } },
+      MODE: 'run', FORCE_LOCAL: false, REPO: root, process: { env, pid: 123, stderr: { write: s => stderr.push(s) } },
       spawn, mkdtempSync, rmSync, join, tmpdir: () => root, Buffer, randomBytes: () => Buffer.from('fixture'),
       createFailureCollector: () => ({ push() {}, finish: () => null }), createOutputTail: () => ({ push() {}, finish: () => [] }),
       writeAllSync: () => {}, MAX_TIMEOUT_LOG_BYTES: 1000, GATE_PHASE_MARKER_ENV: 'WE_VERIFY_GATE_PHASE_123',
       startTreeWatchdog: o => startTreeWatchdog({ ...o, heartbeat: null, moduleUrl: pathToFileURL(worker).href }),
-      ADMISSION_HELD_ENV: 'WE_HEAVY_ADMISSION_HELD', SHARD_LOCAL_ENV, SCAN_FILES_ENV, SCAN_ROOT_ENV,
+      ADMISSION_HELD_ENV: 'WE_HEAVY_ADMISSION_HELD', FAST_RUN_TIMEOUT_ENV, SHARD_LOCAL_ENV, SCAN_FILES_ENV, SCAN_ROOT_ENV,
       PHASE_TIMEOUT_MS: 1000, PHASE_TIMEOUT_SOURCE: floorSource,
       PHASE_BUDGET: { ms: 3000, source: 'sized', reason: null, testCount: 1, needMs: 3000, floorMs: 1000, capMs: 7200000, workers },
       firstPhaseAdmission: { ok: !remote, remote }, admission: { ok: !remote, remote }, currentAdmission: { ok: !remote, remote },
@@ -91,6 +94,28 @@ describe('PHASE-BUDGET-1 per-call watchdog', () => {
     expect(r.result.timeout.workers).toBe(expected);
     if (expected) expect(r.env.WE_VITEST_MAX_WORKERS).toBe('8');
     else expect(r.env).not.toHaveProperty('WE_VITEST_MAX_WORKERS');
+  });
+  it.each([
+    ['vitestMs', true, undefined, '3000'],
+    ['standardsMs', false, undefined, '1000'],
+    ['vitestMs', true, '480000', '3000'],
+    ['standardsMs', false, '480000', '1000'],
+    ['scanMs', false, '480000', '1000'],
+    ['vitestMs', false, '480000', '1000'],
+  ])('forge dispatch forwards its own ceiling: %s main=%s inherited=%s', async (phase, mainVitest, inheritedTimeout, expected) => {
+    const r = await execute({ phase, mainVitest, remote: true, duration: 10, inheritedTimeout });
+    expect(r.result.exitCode).toBe(0);
+    expect(r.env.WE_FORGE_GATE_DISPATCH).toBe('1');
+    expect(r.env).not.toHaveProperty('WE_HEAVY_ADMISSION_HELD');
+    expect(r.env[FAST_RUN_TIMEOUT_ENV]).toBe(expected);
+    expect(r.result.timeout.ms).toBe(Number(expected));
+  });
+  it.each([undefined, '480000'])('local held-slot call leaves the inherited nested ceiling untouched: %s', async inheritedTimeout => {
+    const r = await execute({ duration: 10, inheritedTimeout });
+    expect(r.result.exitCode).toBe(0);
+    expect(r.env.WE_HEAVY_ADMISSION_HELD).toBe('1');
+    if (inheritedTimeout === undefined) expect(r.env).not.toHaveProperty(FAST_RUN_TIMEOUT_ENV);
+    else expect(r.env[FAST_RUN_TIMEOUT_ENV]).toBe(inheritedTimeout);
   });
 });
 const admissionStart = source.indexOf('async function acquireAdmission(');
@@ -388,7 +413,7 @@ describe('verify-lane --local', () => {
       const context = {
         process: { env: { WE_FORGE_GATE_DISPATCH: '1', [SHARD_LOCAL_ENV]: '1',
           [SCAN_FILES_ENV]: '["polluted.mjs"]', [SCAN_ROOT_ENV]: '/tmp/polluted-scan-root' }, stderr: { write: vi.fn() }, pid: 123 },
-        SHARD_LOCAL_ENV, SCAN_FILES_ENV, SCAN_ROOT_ENV,
+        SHARD_LOCAL_ENV, FAST_RUN_TIMEOUT_ENV, SCAN_FILES_ENV, SCAN_ROOT_ENV,
         phaseAdmission: true, fullFallbackGate: false, localPhaseReason, localPhaseBypassDetail, phaseAdmissionPlan, phaseRunLocation,
         isShardWrapperCommand,
         shouldConfirmRemoteRed, remoteInfrastructureFailure,

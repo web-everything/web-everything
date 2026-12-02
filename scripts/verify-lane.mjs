@@ -109,6 +109,7 @@ import { selectionRequiredResult } from './lib/verify-lane-gate.mjs';
 import { repoSlugFromRemote } from './lib/lane-verify.mjs';
 import { basename } from 'node:path';
 import { admissionLockRoot, resolveCap, resolveTimeoutMs, acquireSlotBlocking, releaseOwnedSlot, heartbeatOwnedSlot, ADMISSION_HELD_ENV, classifyCommandKind } from './readiness/heavy-admission.mjs';
+import { FAST_RUN_TIMEOUT_ENV } from './readiness/heavy-queue-projection.mjs';
 import { SHARD_RUN_SCRIPT, checkoutHasRetryableTestUnit, scanRetryCommand, localPhaseReason, localPhaseShape, localPhaseBypassDetail, phaseAdmissionPlan, shouldConfirmRemoteRed, decidePhaseRemote, readRemoteReport, phaseRunLocation, mergeRunLocation, overallRunLocation, remoteInfrastructureFailure, REMOTE_TERMINATION_UNCONFIRMED } from './lib/verify-remote-routing.mjs';
 import { SHARD_LOCAL_ENV } from './lib/verify-shard-run.mjs';
 import { SCAN_FILES_ENV, SCAN_ROOT_ENV } from './lib/repo-scan-tests.mjs';
@@ -892,6 +893,7 @@ async function runGate(command, args, { forgeDispatch = false, timeout = { ms: P
   if (!forgeDispatch && currentAdmission.ok && timeout.workers !== null) childEnv.WE_VITEST_MAX_WORKERS = String(timeout.workers);
   if (forgeDispatch) {
     childEnv.WE_FORGE_GATE_DISPATCH = '1';
+    childEnv[FAST_RUN_TIMEOUT_ENV] = String(timeout.ms);
     delete childEnv[ADMISSION_HELD_ENV];
   } else {
     delete childEnv.WE_FORGE_GATE_DISPATCH;
