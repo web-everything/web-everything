@@ -4528,6 +4528,27 @@ function prePrReviewBypass(head) {
   return found.includes('literal') ? 'literal' : found.includes('dynamic') ? 'dynamic' : null;
 }
 
+/** Keep executable GraphQL field calls separate from operation names, directives and argument data. */
+function graphqlSelection(query) {
+  const code = query.replace(/"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, ' ');
+  const tokens = code.match(/[_A-Za-z]\w*|[^\s,\uFEFF]/g) ?? [];
+  const calls = [];
+  let selectionDepth = 0;
+  let argumentDepth = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === '(') argumentDepth++;
+    else if (token === ')') argumentDepth--;
+    else if (!argumentDepth) {
+      if (token === '{') selectionDepth++;
+      else if (token === '}') selectionDepth--;
+      else if (selectionDepth > 0 && tokens[i + 1] === '(' && tokens[i - 1] !== '@'
+        && /^[_A-Za-z]\w*$/.test(token)) calls.push(`${token}(`);
+    }
+  }
+  return { code, calls: calls.join(' ') };
+}
+
 /** Read raw PR operation argv without evaluating shell expansions or consulting gh configuration.
  * Keep quote provenance: '$GH' is literal text, while "$GH" is an unreadable command.
  * kind 'merge' reuses the same `gh api` argv reading (dequoted, percent-decoded endpoint) to find a
@@ -4655,11 +4676,9 @@ function rawPrOperation(head, kind = 'create') {
     const pathKnown = endpoint !== null && !dynamicEndpoint;
     if (pathKnown && /^\/?(?:api\/)?graphql$/.test(path)) {
       // Opaque GraphQL bodies stay with the raw-creation arm and its RAW_PR_CREATE_OK fallback.
-      // Strip strings and comments as the creation check does; a comment between the field and its
-      // arguments is ignored by GraphQL. Commas and BOMs (\s) are ignored tokens too.
+      // Selection calls exclude operation names and directives as well as strings/comments.
       const field = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)[\s,]*\(/;
-      return queries.some(query => field.test(
-        query.replace(/"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, ' '))) ? 'literal' : null;
+      return queries.some(query => field.test(graphqlSelection(query).calls)) ? 'literal' : null;
     }
     // A visible unreadable method value may be PUT. Splitting words alone stay with the raw-creation
     // arm (denied there, with its own operator fallback), so ordinary escapes keep one prefix.
@@ -4672,11 +4691,10 @@ function rawPrOperation(head, kind = 'create') {
     // GraphQL strings, block strings and comments are data, including creation-related text.
     // Only a mutation with the actual creation field is a known inline creation.
     const creates = queries.some(query => {
-      const code = query.replace(/"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, ' ')
-        .replace(/[,\uFEFF]/g, ' ');
+      const { code, calls } = graphqlSelection(query);
       // Fragments can precede the operation that spreads them. Commas and BOMs are ignored
       // GraphQL tokens, so neither can hide the field's argument list.
-      return /\bmutation\b/.test(code) && /\bcreatePullRequest\s*\(/.test(code);
+      return /\bmutation\b/.test(code) && /\bcreatePullRequest\s*\(/.test(calls);
     });
     return creates ? (uncertain ? 'dynamic' : 'literal') : null;
   }

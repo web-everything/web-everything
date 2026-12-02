@@ -2105,6 +2105,42 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
   const blockedMerge = (c) => expect(decide(c), c).toMatch(/assertMayMerge/);
   const allowed = (c) => expect(decide(c), c).toBeNull();
 
+  it.each([['-X', '-X'], ['--method', '--method'], ['-iX', '-iX'],
+    ['--method=', '--method='], ['-X', '--method='], ['--method', '-X']].flatMap(flags =>
+    [['repos/a/b/pulls/1/merge', 'PUT', /assertMayMerge/],
+      ['repos/a/b/pulls', 'POST', /authored-by-actor/]].map(([endpoint, method, diagnostic]) =>
+      [flags, endpoint, method, diagnostic])))('uses the last repeated method for %s on %s', (flags, endpoint, method, diagnostic) => {
+    const option = (flag, value) => `${flag}${flag.endsWith('=') ? '' : ' '}${value}`;
+    const command = `gh api ${endpoint} -f head=h`;
+    expect(decide(`${command} ${option(flags[0], 'GET')} ${option(flags[1], method)}`)).toMatch(diagnostic);
+    allowed(`${command} ${option(flags[0], method)} ${option(flags[1], 'GET')}`);
+  });
+
+  it.each(['createPullRequest', 'mergePullRequest', 'enablePullRequestAutoMerge', 'enqueuePullRequest'])(
+    'allows GraphQL operation names matching guarded mutation fields: %s', name => {
+      for (const operation of ['query', 'mutation', 'subscription']) {
+        for (const separator of [' ', ',\uFEFF', ' # operation name\n']) {
+          const body = operation === 'mutation'
+            ? '($input: AddCommentInput!) { addComment(input: $input) { clientMutationId } }'
+            : '($login: String!) { user(login: $login) { login } }';
+          const query = `${operation}${separator}${name}${body}`;
+          allowed(`gh api graphql -f query='${query}'`);
+        }
+      }
+      // A matching directive name is also distinct from a selection field.
+      allowed(`gh api graphql -f query='query Read($login: String!) @${name}(value: true) { user(login: $login) { login } }'`);
+      allowed(`gh api graphql -f query='query { viewer @${name}(value: true) { login } }'`);
+      allowed(`gh api graphql -f query='mutation Safe($input: AddCommentInput = {body: "{}()"}) { addComment(input: $input) { clientMutationId } }'`);
+      for (const query of [
+        `mutation ${name}($input: Input!) { alias: ${name}(input: $input) { clientMutationId } }`,
+        `fragment Change on Mutation { alias: ${name} # field arguments\n(input: {}) { clientMutationId } } mutation Apply { ...Change }`,
+        `query Read { viewer { login } } mutation Apply { ${name}(input: {value: "{}()"}) { clientMutationId } }`,
+      ]) {
+        expect(decide(`gh api graphql -f query='${query}'`)).toMatch(
+          name === 'createPullRequest' ? /authored-by-actor/ : /assertMayMerge/);
+      }
+    });
+
   const interiorWords = ['-R a/b', '--repo a/b', '--hostname github.com',
     '-Ra/b', '--repo="a/b"', '--hostname=github.com', '2>/dev/null',
     '2>>"$LOG"', '&>/dev/null'];
