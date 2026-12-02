@@ -12,7 +12,7 @@ import { redTeamMarker } from '../red-team-gate.mjs';
 
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-const boundaries = ['after-intent', 'after-label', 'after-comment', 'before-done'];
+const boundaries = ['after-label', 'after-comment', 'after-intent', 'before-done'];
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'red-team-carry-'));
   roots.push(root);
@@ -47,7 +47,7 @@ describe('resumable red-team not-owed carry', () => {
     expect(f.io.applyLabel).toHaveBeenCalledTimes(1);
     expect(f.io.postResult).toHaveBeenCalledTimes(1);
   });
-  it.each(['recordIntent', 'applyLabel', 'postResult'])('observes %s after a crash before its journal write', method => {
+  it.each(['applyLabel', 'postResult', 'recordIntent'])('observes %s after a crash before its journal write', method => {
     const f = fixture(), action = f.io[method].getMockImplementation();
     f.io[method].mockImplementationOnce(() => { action(); throw Error('lost reply'); });
     expect(f.run).toThrow('lost reply');
@@ -126,7 +126,7 @@ describe('resumable red-team not-owed carry', () => {
     expect(JSON.parse(readFileSync(effects, 'utf8'))).toEqual({ intent: 1, label: 1, comment: 1 });
     expect(f.state().step).toBe('done');
   });
-  it.each(['intent', 'label', 'comment'])('does not mark an unobserved %s effect complete', step => {
+  it.each(['label', 'comment', 'intent'])('does not mark an unobserved %s effect complete', step => {
     const f = fixture();
     f.io[{ intent: 'recordIntent', label: 'applyLabel', comment: 'postResult' }[step]].mockImplementation(() => {});
     expect(f.run).toThrow(/not observed/);
@@ -135,7 +135,7 @@ describe('resumable red-team not-owed carry', () => {
   it.each(['invalid JSON', 'wrong identity', 'accept verdict', 'unknown step'])(
     'unreadable journal (%s) refuses with an operator diagnostic and no effects', kind => {
       const f = fixture();
-      f.io.checkpoint = () => { throw Error('crash'); };
+      f.io.labelApplied = vi.fn().mockImplementationOnce(() => { throw Error('crash'); });
       expect(f.run).toThrow('crash');
       const state = f.state(), dir = join(roots.at(-1), 'red-team-status', 'carry');
       if (kind === 'wrong identity') state.pr++;
@@ -273,7 +273,7 @@ describe('carry production IO guards and marker postconditions', () => {
     });
   it('each execution re-proves the move, including a pinned carried read', () => {
     const f = liveFixture();
-    f.options.checkpoint = step => { if (step === 'after-label') throw Error('crash'); };
+    f.options.checkpoint = step => { if (step === 'after-intent') throw Error('crash'); };
     expect(f.run).toThrow('crash');
     f.live.evidence = { ...f.live.evidence, loopPayload: f.state().loopPayload,
       status: { ...f.live.status, head: f.input.head, skipCardOnly: true } };

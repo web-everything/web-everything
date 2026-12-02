@@ -21,7 +21,7 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
   readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readLive, readComments,
   proveMove = proveCardOnlyHeadMove, skipPolicy = () => readRedTeamProbes({ env }).value.skipCardOnly,
   applyLabel, postResult, checkpoint, lanePath } = {}) {
-  let live, comments, proved = false, witness;
+  let live, comments, resultComments, proved = false, witness;
   const key = state => ({ repo: state.repo, pr: state.pr, head: state.head, env });
   return {
     env, checkpoint, witness: () => witness,
@@ -61,8 +61,11 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
         && JSON.stringify(status.loopPayload) === JSON.stringify(state.loopPayload);
     },
     recordIntent(state) {
+      if (!Array.isArray(resultComments) || !redTeamForHead(resultComments, state.pr, state.head)) {
+        throw Error('carry result not observed before status projection; retry');
+      }
       writeStatus({ ...key(state), loopPayload: state.loopPayload, status: 'finished',
-        result: { status: 'skipped', policy: 'card-only' } }, { env });
+        result: { status: 'skipped', policy: 'card-only' } }, { env, comments: resultComments });
     },
     labelApplied(state) {
       const current = readLive(key(state));
@@ -74,9 +77,9 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
     },
     applyLabel: state => applyLabel(key(state)),
     resultVisible(state) {
-      const thread = readComments(key(state));
-      if (!Array.isArray(thread)) throw Error('carry comments unreadable');
-      return Boolean(redTeamForHead(thread, state.pr, state.head));
+      resultComments = readComments(key(state));
+      if (!Array.isArray(resultComments)) throw Error('carry comments unreadable');
+      return Boolean(redTeamForHead(resultComments, state.pr, state.head));
     },
     postResult: state => postResult({ ...key(state), body: `${redTeamMarker(state.pr, state.head)}\n\nRed team not required on this head: card-only diff (policy redTeam.skipCardOnly)` }),
   };

@@ -3,7 +3,7 @@ import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { assertTrustedAcceptAdmission, planRedTeamRecovery, staleNotOwedWitness } from '../review-red-team-on-skip.mjs';
+import { assertTrustedAcceptAdmission, planRedTeamOnSkip, planRedTeamRecovery, staleNotOwedWitness } from '../review-red-team-on-skip.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newRunRecord, readRun, writeRun } from '../../operations/run-store.mjs';
@@ -18,6 +18,7 @@ import * as claimGate from '../red-team-gate.mjs';
 import { createHash } from 'node:crypto';
 import { reviewRunIndexPath } from '../review-run-index.mjs';
 import { readRedTeamCarry, resumeRedTeamCarry } from '../red-team-carry-machine.mjs';
+import { createRedTeamCarryIo } from '../red-team-carry-io.mjs';
 import { evaluateRedTeamCheckFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
 import { publishStoredRedTeamResult, needsPublish } from '../red-team-withheld-publish.mjs';
 import { RED_TEAM_UNSEALED_HOLD_PREFIX, RED_TEAM_NO_RESULT_HOLD_PREFIX, statusOwesPublication } from '../drain-red-team-evidence.mjs';
@@ -81,6 +82,158 @@ const sealAtFinish = (f, { findings = [], comments = [cleanResultComment(f)], ca
     readSeatRow: () => seatRow(key.head, findings), publishNeedsYou: () => {} });
 };
 const payload = head => ({ verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } });
+
+describe('card-only carry round publication', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T12:00:00Z'));
+  beforeEach(() => {
+    claimHost.active = true;
+    vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+    vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+  });
+  afterEach(() => { claimHost.active = false; vi.restoreAllMocks(); });
+
+  function carryFixture() {
+    const root = mkdtempSync(join(policy.root, 'carry-')), runsDir = join(root, 'runs');
+    mkdirSync(runsDir);
+    const env = { HOME: root, WE_SHARED_RUNS_DIR: runsDir, OPERATION_RUNS_DIR: runsDir,
+      WE_RED_TEAM_CHECK_LOCK_DIR: join(root, 'check-locks') };
+    const key = { repo: 'owner/repo', pr: 42, head: 'a'.repeat(40), env };
+    const from = 'b'.repeat(40);
+    const read = { netBasis: { rev: key.head }, diffText: '+card', netChangedFiles: ['backlog/123-card.md'] };
+    const input = { ...key, loopPayload: { verdict: null, carriedFrom: from, findings: { read } } };
+    const sourcePayload = { ...payload(from), findings: { read: { ...read, netBasis: { rev: from } } } };
+    const sourceEvidence = { loopPayload: sourcePayload, recorded: false, seatRecorded: false, inFlight: false,
+      status: { head: from, status: 'finished', result: 'skipped', skipCardOnly: true, loopPayload: sourcePayload } };
+    const live = { headRefOid: key.head, labels: ['red-team:pending'], comments: [] };
+    const order = [], checks = [], publications = [];
+    const state = () => readRedTeamCarry(key);
+    const gh = vi.fn((args, opts = {}) => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify(live);
+      if (args[0] === 'pr' && args[1] === 'edit') {
+        order.push('label'); live.labels = ['red-team:clear']; return '';
+      }
+      if (args[0] === 'api' && args[1] === 'installation/repositories?per_page=1') return '1';
+      if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify({
+        data: { repository: { pullRequest: { comments: { totalCount: live.comments.length } } } },
+      });
+      if (args[0] === 'api' && args.includes('--paginate')) {
+        const escape = value => value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t/g, '\\t');
+        return live.comments.map(c => [c.body, c.createdAt, c.author.login, c.id].map(escape).join('\t')).join('\n');
+      }
+      if (args[0] === 'api' && args[1] === `repos/${key.repo}/issues/${key.pr}/comments`) {
+        if (!args.includes('POST')) return JSON.stringify(live.comments);
+        expect(state().step).toBe('label');
+        order.push('comment');
+        live.comments.push({ ...JSON.parse(opts.input), id: `IC_${live.comments.length + 1}`,
+          createdAt: new Date().toISOString(), author: { login: 'web-everything' } });
+        return '{}';
+      }
+      if (args[0] === 'api' && args[1] === `repos/${key.repo}/check-runs`) {
+        order.push('check'); checks.push(JSON.parse(opts.input)); return '{}';
+      }
+      if (args[0] === 'api' && args[1] === `repos/${key.repo}/statuses/${key.head}`) {
+        publications.push(JSON.parse(opts.input)); return '{}';
+      }
+      throw Error(`unexpected fixture gh: ${JSON.stringify(args)}`);
+    });
+    const drain = () => readDrainRedTeamEvidence({ ...key, runsDir, readScorecards: () => [],
+      lookup: () => ({ run: sourcePayload }), now: Date.now(), host: 'fixture-host', namespace: 'fixture-namespace',
+      isAlive: () => { throw Error('unexpected pid probe'); }, readPidStart: () => 'fixture-start' });
+    const writeStatus = vi.fn((value, options) => recordRedTeamStatus(value, { ...options, gh,
+      host: 'fixture-host', namespace: 'fixture-namespace', readPidStart: () => 'fixture-start', log: () => {} }));
+    const options = { env, lanePath: root, readLive: () => JSON.parse(gh(['pr', 'view', String(key.pr)])),
+      readComments: () => JSON.parse(gh(['api', `repos/${key.repo}/issues/${key.pr}/comments`])),
+      readEvidence: () => state() ? drain() : sourceEvidence, writeStatus,
+      skipPolicy: () => true, proveMove: () => ({ ok: true }),
+      applyLabel: () => gh(['pr', 'edit', String(key.pr), '--add-label', 'red-team:clear', '--remove-label', 'red-team:pending']),
+      postResult: ({ body }) => gh(['api', `repos/${key.repo}/issues/${key.pr}/comments`, '--method', 'POST', '--input', '-'],
+        { input: JSON.stringify({ body }) }) };
+    const run = () => resumeRedTeamCarry(input, createRedTeamCarryIo(options));
+    return { key, input, live, order, checks, publications, state, gh, drain, writeStatus, options, run };
+  }
+
+  it('carry posts its result before the round check (integration)', () => {
+    const f = carryFixture();
+    expect(f.run()).toEqual({ outcome: 'policy-clear' });
+    expect(f.checks).toEqual([expect.objectContaining({ conclusion: 'success',
+      output: { title: 'Red team clear', summary: expect.not.stringContaining('unknown(missing)') } })]);
+    expect(f.order).toEqual(['label', 'comment', 'check']);
+    expect(f.writeStatus).toHaveBeenCalledTimes(1);
+    expect(f.writeStatus.mock.calls[0][1].comments).toEqual(f.live.comments);
+    expect(f.publications.at(-1)).toMatchObject({ context: 'red-team/publication #42', state: 'success' });
+    expect(f.state().step).toBe('done');
+    expect(readRedTeamPublicationHold(f.key)).toBeNull();
+  });
+
+  it('crash after the comment, before the projection', () => {
+    const f = carryFixture();
+    f.options.checkpoint = step => { if (step === 'after-comment') throw Error('crash'); };
+    expect(f.run).toThrow('crash');
+    expect(f.state().step).toBe('comment');
+    expect(readRedTeamStatus(f.key)).toBeNull();
+    expect(f.writeStatus).not.toHaveBeenCalled();
+    expect(f.checks).toEqual([]);
+    expect(f.drain()).toMatchObject({ carry: { step: 'comment' }, loopPayload: { verdict: null },
+      status: { status: 'finished', result: { status: 'skipped', policy: 'card-only' } } });
+    const plan = planRedTeamOnSkip({ repo: f.key.repo, env: f.key.env, now: Date.now(), lastDispatch: new Map(),
+      setting: { enabled: true, retryCooldownMin: 1 }, refusals: [{ kind: 'already-reviewed-head', prNumber: f.key.pr }],
+      rawPrs: [{ number: f.key.pr, ...f.live, reviews: [] }], readCarry: f.state, readEvidence: f.drain,
+      readStatus: () => readRedTeamStatus(f.key), readSeal: () => null, proveMove: () => ({ ok: true }),
+      readReviewRuns: () => [], headNeverReviewed: () => false });
+    expect(plan).toMatchObject([{ action: 'dispatch', mode: 'fresh' }]);
+    delete f.options.checkpoint;
+    expect(f.run()).toEqual({ outcome: 'policy-clear' });
+    expect(f.order).toEqual(['label', 'comment', 'check']);
+    expect(f.writeStatus).toHaveBeenCalledTimes(1);
+    expect(f.checks).toMatchObject([{ conclusion: 'success', output: { title: 'Red team clear' } }]);
+    expect(f.state().step).toBe('done');
+  });
+
+  it('a crash in recordIntent keeps the comment journal and its unfinished projection', () => {
+    const f = carryFixture();
+    f.writeStatus.mockImplementationOnce(() => { throw Error('crash'); });
+    expect(f.run).toThrow('crash');
+    expect(f.state().step).toBe('comment');
+    expect(f.order).toEqual(['label', 'comment']);
+    expect(readRedTeamStatus(f.key)).toBeNull();
+    expect(f.checks).toEqual([]);
+    expect(f.drain()).toMatchObject({ carry: { step: 'comment' }, loopPayload: { verdict: null },
+      status: { status: 'finished', result: { status: 'skipped', policy: 'card-only' } } });
+  });
+
+  it.each(['never observed', 'missing', 'untrusted', 'wrong head'])(
+    'projection refuses without an observed result: %s', kind => {
+      const f = carryFixture(), io = createRedTeamCarryIo(f.options);
+      if (kind === 'untrusted' || kind === 'wrong head') f.live.comments.push({
+        ...policyClearComment({ ...f.key, ...(kind === 'wrong head' ? { head: 'c'.repeat(40) } : {}) }),
+        ...(kind === 'untrusted' ? { author: { login: 'attacker' } } : {}),
+      });
+      const observe = io.resultVisible;
+      io.resultVisible = state => { if (kind !== 'never observed') observe(state); return true; };
+      expect(() => resumeRedTeamCarry(f.input, io)).toThrow('carry result not observed before status projection; retry');
+      expect(f.writeStatus).not.toHaveBeenCalled();
+      expect(readRedTeamStatus(f.key)).toBeNull();
+      expect(f.checks).toEqual([]);
+    });
+
+  it.each(['send-back', 'later verdict'])('a later verdict still wins: %s', kind => {
+    const f = carryFixture();
+    f.options.checkpoint = step => {
+      if (step !== 'after-comment') return;
+      f.live.comments.push({ author: { login: 'web-everything' }, body: kind === 'later verdict'
+        ? `🔁 review — changes requested\n<!-- reviewed-sha: ${f.key.head} -->`
+        : renderRedTeamComment({ pr: f.key.pr, rev: f.key.head, provider: 'fixture', model: 'fixture',
+          recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ category: 'correctness', impact: 'broken',
+            summary: 'confirmed break', confirmedByRecheck: true }] }) });
+    };
+    expect(f.run).toThrow(/carry refused/);
+    expect(f.state().step).toBe('comment');
+    expect(f.writeStatus).not.toHaveBeenCalled();
+    expect(readRedTeamStatus(f.key)).toBeNull();
+    expect(f.checks).toEqual([]);
+    expect(f.order).toEqual(['label', 'comment']);
+  });
+});
 
 describe('status persistence and check publication share one claim', () => {
   describe('trusted-accept claim guard', () => {
@@ -718,7 +871,7 @@ describe('drain reads actual head-bound review scheduler inputs', () => {
       } } };
       // Power loss immediately after the journal rename, before the compatibility status.
       expect(() => resumeRedTeamCarry({ ...f, loopPayload }, { env: f.env, eligible: () => true,
-        intentRecorded: () => false, recordIntent: () => { throw Error('crash'); },
+        labelApplied: () => false, applyLabel: () => { throw Error('crash'); },
       })).toThrow('crash');
       if (kind === 'real panel status') {
         recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'finished', result: 'ran' }, f);
@@ -1422,7 +1575,7 @@ describe('bounded review evidence scans', () => {
     const loopPayload = { verdict: null, carriedFrom: from, findings: { read: {
       netBasis: { rev: f.head }, diffText: '+card', netChangedFiles: ['backlog/123-card.md'] } } };
     expect(() => resumeRedTeamCarry({ ...f, loopPayload }, { env: f.env, eligible: () => true,
-      intentRecorded: () => false, recordIntent: () => { throw Error('crash'); } })).toThrow('crash');
+      labelApplied: () => false, applyLabel: () => { throw Error('crash'); } })).toThrow('crash');
   };
   it('recovery resolves a carry journal past the cap from the existing scan, like the drain', () => {
     const f = fixture(), from = 'c'.repeat(40);

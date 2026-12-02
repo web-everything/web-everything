@@ -61,9 +61,9 @@ export function resumeRedTeamCarry(input, io) {
     // Record intent before ANY external effect, including the compatibility status projection.
     if (!readRedTeamCarry({ ...key, env })) record('intent');
     for (const [step, check, act] of [
-      ['intent', 'intentRecorded', 'recordIntent'],
       ['label', 'labelApplied', 'applyLabel'],
       ['comment', 'resultVisible', 'postResult'],
+      ['intent', 'intentRecorded', 'recordIntent'],
     ]) {
       guard();
       const satisfied = io[check](state);
