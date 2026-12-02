@@ -1,8 +1,13 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../../lib/red-team-carry-io.mjs';
 import { readRedTeamCarry } from '../../lib/red-team-carry-machine.mjs';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import * as claimPids from '../../lib/pid-alive.mjs';
+import { staleNotOwedWitness, trustedAcceptProof } from '../../lib/review-red-team-on-skip.mjs';
+import * as jobModule from '../review-job.mjs';
+import { cachedClaudeAgents } from '../../lib/claude-agents-cache.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -20,6 +25,12 @@ import { OPERATOR_LOGINS } from '../../lib/marker-authorship.mjs';
 import { execFileSyncThrottled } from '../../lib/gh-throttle.mjs';
 
 vi.mock('../../lib/red-team-status-labels.mjs', () => ({ syncRedTeamStatusLabels: vi.fn() }));
+const jobClaimHost = vi.hoisted(() => ({ active: false }));
+vi.mock('node:os', async original => {
+  const os = await original();
+  return { ...os, hostname: () => jobClaimHost.active ? 'fixture-host' : os.hostname(),
+    homedir: () => jobClaimHost.home ?? os.homedir() };
+});
 vi.mock('../../lib/atomic-json-file.mjs', async importOriginal => {
   const actual = await importOriginal();
   return { ...actual, writeJsonAtomic: vi.fn(actual.writeJsonAtomic) };
@@ -207,6 +218,279 @@ describe('trusted accept red-team-only admission', () => {
       fn({ root, live, loopPayload, io, run: () => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' }, io) });
     } finally { cwd.mockRestore(); rmSync(root, { recursive: true, force: true }); }
   }
+  describe('stale pre-accept gate', () => {
+    const acceptedAt = Date.parse('2026-12-01T00:24:27Z'), statusAt = Date.parse('2026-11-28T01:56:00Z');
+    const policy = usePolicyFixture(new Date('2026-12-02T00:00:00Z'));
+    function stale(fn) {
+      const root = mkdtempSync(join(policy.root, 'stale-job-'));
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+      try {
+        writeFileSync(join(root, 'policy.json'), '{}');
+        const f = { root, live: evidence(), loopPayload: { ...payload(), verdict: { verdict: 'changes' } } };
+        f.io = fakeIo({ root, acquireLane: () => ({ lanePath: join(root, 'lane-7') }) });
+        f.live.comments = [comment(`✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, 1)];
+        f.live.comments[0].createdAt = new Date(acceptedAt).toISOString();
+        jobClaimHost.active = true;
+        const start = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+        const namespace = vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+        const env = { HOME: f.root, WE_PLATFORM_PREFERENCES_FILE: join(f.root, 'policy.json'), WE_SHARED_RUNS_DIR: join(f.root, 'runs') };
+        const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+        mkdirSync(redTeamStatusDir(env), { recursive: true });
+        writeFileSync(path, JSON.stringify({ repo, pr, head, loopPayload: f.loopPayload, status: 'finished', result: 'not-owed' }));
+        utimesSync(path, statusAt / 1000, statusAt / 1000);
+        writeRun({ ...newRunRecord({ id: 'review-pr-stale-fixture', op: 'review-pr', input: { repo, pr } }), ...f.loopPayload }, env.WE_SHARED_RUNS_DIR);
+        const read = () => readRecoveryWitness({ repo, pr, head, env, now: Date.now(), readScorecards: () => [] });
+        const calls = [], writes = [], controls = { readbackFailure: false, rows: [], alive: true };
+        f.io.now = () => Date.now();
+        const exec = (file, args) => {
+          expect(file).toBe('gh'); calls.push({ args, locked: existsSync(`${path}.retry-claim`) });
+          if (args[0] === 'pr') return JSON.stringify({ headRefOid: f.live.headSha, labels: f.live.labels });
+          if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: f.live.comments.length } } } } });
+          return JSON.stringify(args[1].includes('/issues/') ? f.live.comments : []);
+        };
+        const prod = productionJobIo({ root: f.root, env, dir: join(root, 'jobs'), exec, readFile: () => '{}', now: () => Date.now(),
+          isAlive: () => controls.alive,
+          readOwnershipRows: () => controls.readRows ? controls.readRows() : controls.rows,
+          readSeatRecords: () => [], recoveryProbe: { host: 'fixture-host', namespace: 'fixture-namespace', isAlive: () => false },
+          readEvidence: () => ({ recorded: false, seatRecorded: false, completedRecorded: false, inFlight: false, queued: false }),
+          writeStatus: (input, options) => {
+            writes.push(input);
+            const result = recordRedTeamStatus(input, options);
+            if (input.status === 'queued' && controls.readbackFailure) {
+              controls.readbackFailure = false;
+              const queued = JSON.parse(readFileSync(path, 'utf8'));
+              writeFileSync(path, JSON.stringify({ ...queued, pid: -1 }));
+            }
+            return result;
+          } });
+        for (const method of ['readJobRecord', 'pidAlive', 'readOwnershipRows', 'readSourceRedTeamStatus', 'readSourceRedTeamWitness', 'readRedTeamAcceptEvidence', 'readRedTeamOnlyPayload', 'planRedTeamMode', 'redTeamStatus', 'clearRedTeamQueued']) {
+          if (prod[method]) f.io[method] = prod[method];
+        }
+        f.io.runRedTeam = vi.fn(input => {
+          expect(read().rawWriter.parsed).toMatchObject({ status: 'queued', loopPayload: { trustedAcceptHead: head } });
+          expect(input.redTeamMode).toBe('fresh');
+          return { status: 'disabled' };
+        });
+        try { fn({ ...f, env, path, read, writes, calls, controls, prod, captured: read(),
+          runMode: mode => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: mode }, f.io) }); }
+        finally { start.mockRestore(); namespace.mockRestore(); jobClaimHost.active = false; }
+      } finally { cwd.mockRestore(); rmSync(root, { recursive: true, force: true }); }
+    }
+    it.each(['fresh', 'auto'])('production witness admits %s (bare --red-team-only maps auto to fresh) through the locked CAS', mode => stale(f => {
+      const write = vi.spyOn(f.io, 'redTeamStatus');
+      expect(f.runMode(mode).outcome).toBe('red-team-only');
+      expect(f.io.runRedTeam).toHaveBeenCalledTimes(1);
+      expect(f.calls.some(call => call.locked)).toBe(true);
+      const queued = f.writes.find(input => input.status === 'queued');
+      expect(queued.loopPayload.trustedAcceptHead).toBe(head);
+      expect(queued).not.toHaveProperty('acceptedAt'); expect(queued.loopPayload).not.toHaveProperty('acceptedAt');
+      expect(Object.keys(f.io.runRedTeam.mock.calls[0][0].redTeamAdmission.queued).sort()).toEqual(
+        ['repo', 'pr', 'head', 'loopPayload', 'status', 'result', 'pid', 'host', 'pidNamespace', 'pidStart', 'admissionId', 'skipCardOnly'].sort());
+      expect(write).toHaveBeenCalled(); write.mockRestore();
+    }));
+    it('the old status-only reader cannot enable the exception', () => stale(f => {
+      delete f.io.readSourceRedTeamWitness;
+      expect(f.runMode('fresh').outcome).toBe('red-team-not-owed');
+      expect(f.io.runRedTeam).not.toHaveBeenCalled(); expect(f.writes).toEqual([]);
+    }));
+    it.each(['guard deferral', 'cap deferral', 'disabled execution', 'queued-readback failure'])('rollback preserves the time witness after %s and redispatch succeeds', kind => stale(f => {
+      if (kind === 'queued-readback failure') {
+        f.controls.readbackFailure = true;
+      } else f.io.runRedTeam.mockImplementationOnce(() => kind === 'disabled execution' ? { status: 'disabled' }
+        : { status: 'skipped', [kind === 'guard deferral' ? 'deferredByGuard' : 'deferredByCap']: true });
+      const out = f.runMode('fresh');
+      if (kind === 'queued-readback failure') expect(out).toMatchObject({ outcome: 'blocked-on-infra', label: expect.stringContaining('readback mismatch') });
+      expect(f.read().rawWriter.parsed.result).toBe('not-owed');
+      expect(statSync(f.path).mtimeMs).toBe(f.captured.statusAt);
+      expect(staleNotOwedWitness(f.read(), { head, acceptedAt, now: Date.now() })).toBe(true);
+      f.io.runRedTeam.mockClear();
+      expect(f.runMode('fresh').outcome).toBe('red-team-only'); expect(f.io.runRedTeam).toHaveBeenCalledTimes(1);
+    }));
+    it('invalid admission from an mtime-only change writes nothing and leaves the touched writer', () => stale(f => {
+      const original = f.io.redTeamStatus;
+      f.io.redTeamStatus = input => {
+        utimesSync(f.path, acceptedAt / 1000, acceptedAt / 1000);
+        return original(input);
+      };
+      expect(f.runMode('fresh').outcome).toBe('blocked-on-infra');
+      expect(f.io.runRedTeam).not.toHaveBeenCalled(); expect(f.writes).toEqual([]);
+      expect(f.read().rawWriter.parsed.result).toBe('not-owed'); expect(statSync(f.path).mtimeMs).toBe(acceptedAt);
+    }));
+    it('a later live hold at locked admission refuses before replacing the stale writer', () => stale(f => {
+      const original = f.io.redTeamStatus;
+      f.io.redTeamStatus = input => { f.live.labels.push({ name: 'review:human' }); return original(input); };
+      expect(f.runMode('fresh').outcome).toBe('blocked-on-infra');
+      expect(f.io.runRedTeam).not.toHaveBeenCalled();
+      expect(f.read().rawWriter.parsed.result).toBe('not-owed'); expect(statSync(f.path).mtimeMs).toBe(statusAt);
+    }));
+    describe('sole current source of reviewing label', () => {
+      const slug = `review-${pr}`;
+      const ownRow = () => ({ kind: 'review-job', name: slug, pid: process.pid, pr, repo, state: 'working' });
+      const incomplete = rows => Object.defineProperty(rows, 'incomplete', { value: [] });
+      function owned(fn) {
+        stale(f => {
+          jobClaimHost.home = f.root;
+          const dir = join(f.root, 'jobs');
+          const record = { slug, pid: process.pid, pr, repo, cwd: f.root };
+          writeJobRecord(record, dir);
+          f.controls.rows = [ownRow()];
+          f.live.labels.push({ name: 'review-status:reviewing' });
+          const before = { bytes: readFileSync(f.path, 'utf8'), mtime: statSync(f.path).mtimeMs };
+          const assertPreserved = () => {
+            expect(f.read().rawWriter.parsed.result).toBe('not-owed');
+            expect(readFileSync(f.path, 'utf8')).toBe(before.bytes);
+            expect(statSync(f.path).mtimeMs).toBe(before.mtime);
+          };
+          try { fn({ ...f, dir, record, assertPreserved }); }
+          finally { delete jobClaimHost.home; }
+        });
+      }
+      const refused = f => {
+        expect(f.runMode('fresh').outcome).toBe('red-team-not-owed');
+        expect(f.io.runRedTeam).not.toHaveBeenCalled();
+        f.assertPreserved();
+      };
+      function race(f, change) {
+        const status = f.io.redTeamStatus, reached = vi.fn();
+        f.io.redTeamStatus = input => {
+          // This flag is only set after a successful pre-queue proof.
+          expect(input.loopPayload.trustedAcceptHead).toBe(head);
+          expect(input.acceptedAt).toBe(acceptedAt);
+          expect(input.status).toBe('queued');
+          reached(); change();
+          return status(input);
+        };
+        expect(f.runMode('fresh')).toMatchObject({ outcome: 'blocked-on-infra',
+          label: expect.stringContaining('trusted-accept evidence changed; keeping hold') });
+        expect(reached).toHaveBeenCalledTimes(1);
+        expect(f.io.runRedTeam).not.toHaveBeenCalled();
+        f.assertPreserved();
+      }
+      it('sole owner: own review-status:reviewing is excluded, proof returned, queued, admission passes', () => owned(f => {
+        const rows = vi.fn(() => f.controls.rows);
+        f.controls.readRows = rows;
+        const labels = [...f.live.labels];
+        expect(f.runMode('fresh').outcome).toBe('red-team-only');
+        expect(f.io.runRedTeam).toHaveBeenCalledTimes(1);
+        expect(f.writes.find(w => w.status === 'queued').loopPayload.trustedAcceptHead).toBe(head);
+        expect(rows).toHaveBeenCalledTimes(2);
+        expect(f.calls.some(c => c.locked)).toBe(true);
+        expect(f.live.labels).toEqual(labels);
+      }));
+      it.each(['review-status:review-stalled', 'review-status:needs-human'].flatMap(label =>
+        [true, false].map(own => [label, own])))('another review-status label still refuses: %s own=%s', (label, own) => owned(f => {
+        if (!own) f.live.labels.pop();
+        f.live.labels.push({ name: label }); refused(f);
+      }));
+      const ownershipRefusals = [
+        ['competing review-job', f => f.controls.rows.push({ ...ownRow(), name: 'other-review', pid: process.pid + 1 })],
+        ...['working', 'blocked', 'idle', 'unknown', undefined].map(state =>
+          [`review session ${state}`, f => f.controls.rows.push({ name: slug, state })]),
+        ['wrapped same PR without repo', f => f.controls.rows.push({ name: 'wrapped', pr, state: 'working' })],
+        ['same PR in another repo', f => f.controls.rows.push({ name: 'sibling', pr, repo: 'other/repo' })],
+        ['own row missing', f => { f.controls.rows = []; }],
+        ['duplicate own row', f => f.controls.rows.push(ownRow())],
+        ['record pid differs', f => writeJobRecord({ ...f.record, pid: process.pid + 1 }, f.dir)],
+        ['record missing', f => rmSync(join(f.dir, `${slug}.json`))],
+        ['record malformed', f => writeFileSync(join(f.dir, `${slug}.json`), 'not json')],
+        ['record slug differs', f => writeFileSync(join(f.dir, `${slug}.json`), JSON.stringify({ ...f.record, slug: 'other' }))],
+        ['record PR differs', f => writeJobRecord({ ...f.record, pr: pr + 1 }, f.dir)],
+        ['record repo differs', f => writeJobRecord({ ...f.record, repo: 'other/repo' }, f.dir)],
+        ['dead pid', f => { f.controls.alive = false; }],
+        ['unknown liveness', f => { f.controls.alive = undefined; }],
+        ['incomplete marker', f => { f.controls.rows = incomplete([ownRow()]); }],
+        ['non-array listing', f => { f.controls.rows = {}; }],
+        ['unreadable listing', f => { f.controls.readRows = () => { throw Error('unreadable'); }; }],
+      ];
+      it.each(ownershipRefusals)('ownership refusals: %s', (_, change) => owned(f => { change(f); refused(f); }));
+      it.each(['done', 'stopped'])('terminal competitors do not block: %s', state => owned(f => {
+        f.controls.rows.push({ name: slug, state }, { name: 'wrapped', pr, state },
+          { name: `review-fui-${pr}`, state: 'working' }, { name: `fix-${pr}` }, { name: `ci-heal-${pr}` });
+        expect(f.runMode('fresh').outcome).toBe('red-team-only');
+        expect(f.io.runRedTeam).toHaveBeenCalledTimes(1);
+      }));
+      it('duplicate reviewing entry: one removed, one remains, proof null', () => owned(f => {
+        f.live.labels.push('review-status:reviewing'); refused(f);
+      }));
+      it.each(['review:human', 'review:changes', 'red-team:blocked', 'later verdict', 'unreadable labels'])(
+        'real holds still refuse with own label excluded: %s', kind => owned(f => {
+          if (kind === 'later verdict') f.live.comments.push({ ...comment('🔁 review — changes requested', 4), createdAt: '2026-12-01T01:00:00Z' });
+          else if (kind === 'unreadable labels') f.live.labels = null;
+          else f.live.labels.push({ name: kind });
+          refused(f);
+        }));
+      it('head moved at pre-queue read', () => owned(f => { f.live.headSha = 'b'.repeat(40); refused(f); }));
+      it.each([
+        ...ownershipRefusals,
+        ['empty listing', f => { f.controls.rows = []; }],
+        ['foreign review-status label', f => f.live.labels.push({ name: 'review-status:needs-human' })],
+        ['foreign human label', f => f.live.labels.push({ name: 'review:human' })],
+        ['head moved', f => { f.live.headSha = 'b'.repeat(40); }],
+        ['acceptedAt changed', f => { f.live.comments[0].createdAt = '2026-12-01T01:00:00Z'; }],
+      ])('admission race refuses: %s', (_, change) => owned(f => race(f, () => change(f))));
+      it.each(['absent-status', 'failed-source'])('%s cases keep refusing with the own label present', kind => owned(f => {
+        if (kind === 'absent-status') rmSync(f.path);
+        else writeFileSync(f.path, JSON.stringify({ ...f.captured.rawWriter.parsed, result: 'failed',
+          loopPayload: { ...f.loopPayload, trustedAcceptHead: head } }));
+        expect(f.runMode('fresh').outcome).toBe('red-team-not-owed');
+        expect(f.io.runRedTeam).not.toHaveBeenCalled();
+        expect(f.writes).toEqual([]);
+      }));
+      it('guard unchanged for other callers', () => owned(f => {
+        expect(trustedAcceptProof({ ...f.live, head, loopPayload: f.loopPayload })).toBeNull();
+      }));
+      it('withoutOwnReviewingLabel removes exactly one only for literal true and preserves other labels', () => owned(f => {
+        const labels = ['review-status:reviewing', { name: 'review-status:reviewing' }, 'review:human'];
+        expect(jobModule.withoutOwnReviewingLabel(labels, true)).toEqual(labels.slice(1));
+        for (const own of [false, undefined, 1, 'true']) expect(jobModule.withoutOwnReviewingLabel(labels, own)).toEqual(labels);
+        expect(labels).toHaveLength(3);
+        expect(jobModule.withoutOwnReviewingLabel(null, true)).toBeNull();
+      }));
+      function reader(f, exec) {
+        return jobModule.createReviewOwnershipReader({ env: { HOME: f.root, PATH: '', WE_CLAUDE_AGENTS_CACHE_TTL_MS: '60000' }, exec,
+          listJobs: opts => { expect(opts).toEqual({ readOnly: true }); return [ownRow()]; }, listWrapped: () => [] });
+      }
+      it('malformed object rows without ownership identity refuse at both proof sites and preserve the stale writer', () => owned(f => {
+        const exec = vi.fn(() => JSON.stringify([{ state: 'working' }]));
+        const readRows = reader(f, exec);
+        f.controls.readRows = readRows;
+        refused(f);
+        expect(f.writes).toEqual([]);
+        expect(f.io.log).toHaveBeenCalledWith(expect.stringContaining(
+          'reviewing-label ownership refused: listing-malformed; keeping hold; inspect live review owners before retrying'));
+        expect(exec).toHaveBeenCalledTimes(1);
+        f.controls.readRows = () => [ownRow()];
+        race(f, () => { f.controls.readRows = readRows; });
+        expect(exec).toHaveBeenCalledTimes(2);
+      }));
+      it('production ownership reader fails closed: bypasses seeded cache and reads a fresh competitor every time', () => owned(f => {
+        const env = { HOME: f.root, PATH: '', WE_CLAUDE_AGENTS_CACHE_TTL_MS: '60000' };
+        const cache = { env, dir: join(f.root, 'agents-cache'), now: () => Date.now() };
+        cachedClaudeAgents({ ...cache, fetch: () => '[]' });
+        expect(cachedClaudeAgents({ ...cache, fetch: () => { throw Error('expected seeded cache hit'); } })).toBe('[]');
+        const exec = vi.fn((file, args, opts) => {
+          expect(file).toBe('claude'); expect(args).toEqual(['agents', '--json']);
+          expect(opts).toMatchObject({ env, encoding: 'utf8', killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
+          expect(opts.timeout).toBeGreaterThan(0);
+          return JSON.stringify([{ name: slug, state: 'idle' }]);
+        });
+        f.controls.readRows = reader(f, exec);
+        refused(f); refused(f);
+        expect(exec).toHaveBeenCalledTimes(2);
+      }));
+      it.each(['', '  \n', 'not json', 'throw', 'null', '{}'])(
+        'production ownership reader fails closed at both sites: %j', output => owned(f => {
+          const exec = vi.fn(() => { if (output === 'throw') throw Error('timed out'); return output; });
+          const readRows = reader(f, exec);
+          f.controls.readRows = readRows;
+          refused(f);
+          expect(exec).toHaveBeenCalledTimes(1);
+          f.controls.readRows = () => [ownRow()];
+          race(f, () => { f.controls.readRows = readRows; });
+          expect(exec).toHaveBeenCalledTimes(2);
+        }));
+    });
+  });
   it('freshly proves a trusted accept of changes and passes its flag to queued status and runner', () => check(f => {
     expect(f.run().outcome).toBe('red-team-only');
     expect(f.io.runRedTeam).toHaveBeenCalledTimes(1);

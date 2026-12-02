@@ -5267,8 +5267,12 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const mainFixFrom = (sig) => new Set(sig?.red ? (sig.fixPrs || []).map(Number).filter(Number.isInteger) : []);
   const mergeStrategy = createDrainMergeStrategy({ resolved: resolvedMergePolicy, dryRun: DRY_RUN, quiet: AS_JSON, isLocalRepo, localSlug, isMainFix,
     withLock: (fn) => withLandWriteLock(fn, { runUnlockedOnContention: false }), primary: resolvePrimaryPath(process.cwd(), { flag: flags.primary, env: env.WE_PRIMARY }) }); // xtpxusq — logs strategy + source once per pass
+  // Load after the drain graph evaluates: a static edge races pr-stack's deferred
+  // claim-reader import and leaves concurrent Vite imports unresolved.
+  const { createMqFailureRouteQueue } = await import('./lib/drain-mq-failure-recovery-io.mjs');
+  const mqFailureRoutes = createMqFailureRouteQueue({ log: line => process.stderr.write(`${line}\n`) });
   const prestageCache = createPrestageCache();
-  function enqueueWithSameHeadGuard(c, sha, options, approvedHeadHold, shadow) {
+  function enqueueWithSameHeadGuard(c, sha, options, approvedHeadHold, shadow, routeQueue) {
     // Admission must precede same-head recovery, which can update the branch.
     const refusal = assertCapability(c.repo ?? localSlug, 'review');
     if (refusal) return { enqueued: false, ...refusal, reason: refusal.why };
@@ -5317,10 +5321,13 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           return license?.licensed === true && ['exact', 'numbering', 'mechanical'].includes(license.tier);
         } catch { return false; }
       } });
-    const guard = mqSameHeadGuard({ refresh, dryRun: DRY_RUN, repo: c.repo ?? localSlug, pr: c.num, head: sha,
+    const guard = mqSameHeadGuard({ refresh, routeFirstFailure: !!routeQueue, dryRun: DRY_RUN, repo: c.repo ?? localSlug, pr: c.num, head: sha,
       log: line => process.stderr.write(`${line}\n`) });
     // The visible reason (decline/accept text with the deciding main run id) replaces the bare hold line.
     const shown = { line: guard.reason ?? guard.line };
+    routeQueue?.add({ repo: c.repo ?? localSlug, pr: c.num, head: sha, guard, dryRun: DRY_RUN,
+      authorize: refresh ? () => refresh.allow() === true : undefined,
+      log: line => process.stderr.write(`${line}\n`) });
     if (guard.hold) return { enqueued: false, kind: 'mq-same-head-failed', reason: shown.line,
       cause: guard.cause === 'head-failed' ? 'head-failed' : 'unknown' };
     const result = mergeStrategy.enqueue(c, sha, { ...options,
@@ -5830,6 +5837,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // emit/exit), so the watch loop can call it repeatedly. A gh-list failure still hard-fails (bad env).
   const drainHeavyCacheByRepo = new Map(); // Reuse heavy fields across --watch passes.
   const sweepOnce = async () => {
+    mqFailureRoutes.beginPass();
   const __t = createStepTimer();
   const __passStart = Date.now();
   // Shared by the full cascade and the green-event shortcut, including --json callers.
@@ -7994,7 +8002,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             // xym8nt4 — re-check group ownership under the mutex: a group may have claimed this PR since the pre-pass hold.
             const groupHeld = cardGrouping.holdFor(c);
             if (groupHeld) return { skipped: 'card-group-hold', reason: groupHeld.reason };
-            if (mergeStrategy.enqueues(c.repo)) return enqueueWithSameHeadGuard(c, traceHeadSha, { comments: preread.read ? preread.comments : null }, approvedHeadHold); // xtpxusq — never the merge API; throws on failure
+            if (mergeStrategy.enqueues(c.repo)) return enqueueWithSameHeadGuard(c, traceHeadSha, { comments: preread.read ? preread.comments : null }, approvedHeadHold, undefined, mqFailureRoutes); // xtpxusq — never the merge API; throws on failure
             // x2e120n — the actual `gh pr merge` round-trip, timed on its own (a sub-component of the wider
             // "mergeCascade" step below, which also covers the pre-merge stamps/retarget for every candidate).
             __t.time('mergeCall', () => mergePr({ pr: c.num, repo: c.repo, method: 'merge', matchHeadCommit: traceHeadSha, caller: 'drain' }));
@@ -8431,6 +8439,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   summarizeAsyncShadow(enqueueOutcomes, toMerge);
   const ledgerShadow = await runLedgerShadow({ verdicts, localSlug, dryRun: DRY_RUN });
   process.stderr.write(`${formatShadowLine(ledgerShadow)}\n`);
+  await mqFailureRoutes.complete();
   const skipReasons = buildSkipReasons({ verdicts, merged, failedMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes });
   process.stderr.write(`merge-ai-prs · pass timings: ${formatTimingsSummary(timingSteps, { total: passTotalMs, order: PASS_STEP_ORDER })} (considered ${verdicts.length}, merged ${merged.length}, ${formatSkipSummary(skipReasons)}; ${formatConcurrencySources(resolvedMergePolicy.policy)})\n`);
   // Card 122 slice 1 — logging only: the machine-readable twin of the summary above (coroner / perf-snapshot read it).

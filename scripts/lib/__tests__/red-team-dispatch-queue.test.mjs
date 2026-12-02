@@ -70,6 +70,122 @@ const numbers = entries => entries.map(entry => entry.pr);
 const capacity = count => ({ lanes: count, remainingStarts: count, budget: { left: count } });
 const prefix = 'review-daemon: red-team queue ';
 
+describe('RT-NOT-OWED-Q queue counts every skip', () => {
+  const why = 'stored review does not owe a red team';
+  const key = `${repo}#1`;
+  const codes = ['no-stored-review', 'stored-verdict-not-changes', 'stored-carried', 'stored-basis-missing',
+    'stored-basis-other-head', 'accept-label-missing', 'accept-not-proven', 'clear-guard', 'red-team-state-present', 'unknown'];
+  function check(fn, { maxAttempts = 3, neighbour = false, legacy = false } = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'not-owed-queue-'));
+    const file = join(root, 'queue.json'), logs = [];
+    const now = () => 2_000_000;
+    const open = () => createRedTeamDispatchQueue({ file, now, maxAttempts, reprobeDir: null,
+      env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, log: line => logs.push(line.slice(prefix.length)),
+      readLivePr: ({ pr }) => ({ state: 'OPEN', isDraft: false, comments: [], labels: [], headRefOid: head(pr) }),
+      readStatus: () => null, readCarry: () => null, readCarriedCheck: () => false,
+      readCheckFact: () => ({ ok: false, reason: 'fixture has no check' }) });
+    try {
+      let queue = open();
+      queue.sync(repo, candidates(neighbour ? [1, 2, 3] : [1]));
+      if (legacy) {
+        const entries = JSON.parse(readFileSync(file, 'utf8'));
+        Object.assign(entries[0], { blocked: 'planner-skip', blockedReason: why, attempts: 1 });
+        writeFileSync(file, JSON.stringify(entries)); queue = open();
+      }
+      logs.length = 0;
+      const f = { logs, restart: () => { queue = open(); }, entries: () => queue.entries(),
+        persisted: () => JSON.parse(readFileSync(file, 'utf8')),
+        pass: (row = {}, failure) => {
+          // Probe only #1 even when runnable neighbours remain queued.
+          expect(queue.admit(repo, 1, { probeKeys: new Set([key]) }).map(e => e.pr)).toEqual([1]);
+          queue.settle(repo, { rows: [{ prNumber: 1, action: 'skip', why, reasonCode: 'stored-basis-missing', ...row }],
+            ...(failure ? { notStarted: [{ prNumber: 1, ...failure }] } : {}) });
+          return JSON.parse(readFileSync(file, 'utf8')).find(e => e.pr === 1);
+        } };
+      fn(f);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  const outcomes = f => f.logs.filter(line => /^(blocked|hold .*attempt|requeue) /.test(line));
+  it('diagnosed skip with no same-repo neighbour counts every attempt and requeues at maxAttempts', () => check(f => {
+    for (let pass = 1; pass <= 6; pass++) {
+      const entry = f.pass();
+      expect(entry.attempts).toBe(pass % 3);
+      expect(entry.blockedReason).toBe(`${why} [cause=stored-basis-missing]`);
+      if (pass === 1) f.restart();
+    }
+    expect(outcomes(f)).toEqual([
+      `blocked ${key}: ${why} [cause=stored-basis-missing]`,
+      `hold ${key}: attempt 1/3`, `hold ${key}: attempt 2/3`, `requeue ${key}: ${why} [cause=stored-basis-missing]`,
+      `hold ${key}: attempt 1/3`, `hold ${key}: attempt 2/3`, `requeue ${key}: ${why} [cause=stored-basis-missing]`,
+    ]);
+  }));
+  it.each([2, 4])('diagnosed skip with a same-repo neighbour counts and rotates behind it (maxAttempts %s)', maxAttempts => check(f => {
+    for (let pass = 1; pass <= maxAttempts * 2; pass++) {
+      expect(f.pass().attempts).toBe(pass % maxAttempts);
+      expect(numbers(f.persisted())).toEqual(pass < maxAttempts ? [1, 2, 3] : [2, 3, 1]);
+      expect(f.logs.filter(line => line.startsWith(`requeue ${key}:`))).toHaveLength(Math.floor(pass / maxAttempts));
+      if (pass === 1) f.restart();
+    }
+    expect(f.logs.filter(line => line.startsWith('blocked '))).toEqual([`blocked ${key}: ${why} [cause=stored-basis-missing]`]);
+    expect(f.logs.filter(line => line.startsWith('requeue '))).toEqual(Array(2).fill(`requeue ${key}: ${why} [cause=stored-basis-missing]`));
+  }, { maxAttempts, neighbour: true }));
+  it('maxAttempts reached on every skip when maxAttempts is 1', () => check(f => {
+    for (let pass = 1; pass <= 3; pass++) expect(f.pass().attempts).toBe(0);
+    expect(f.logs.filter(line => line.startsWith('requeue '))).toEqual(Array(3).fill(`requeue ${key}: ${why} [cause=stored-basis-missing]`));
+    expect(f.logs.filter(line => line.startsWith('blocked '))).toHaveLength(1);
+  }, { maxAttempts: 1 }));
+  it('changed evidence or code rewrites the block once and still counts', () => check(f => {
+    const rows = [
+      { reasonEvidence: 'first' }, { reasonEvidence: 'second' },
+      { reasonCode: 'accept-not-proven', reasonEvidence: 'second' },
+    ];
+    rows.forEach((row, index) => {
+      const start = f.logs.length;
+      expect(f.pass(row).attempts).toBe((index + 1) % 3);
+      const notes = f.logs.slice(start);
+      expect(notes.filter(line => line.startsWith('blocked '))).toEqual([
+        `blocked ${key}: ${why} [cause=${row.reasonCode ?? 'stored-basis-missing'}; ${row.reasonEvidence}]`,
+      ]);
+      expect(notes.filter(line => /^(hold .*attempt|requeue) /.test(line))).toHaveLength(1);
+    });
+  }));
+  it('unknown cause annotates and counts', () => check(f => {
+    for (let pass = 1; pass <= 6; pass++) {
+      expect(f.pass({ reasonCode: 'unknown' })).toMatchObject({ attempts: pass % 3, blockedReason: `${why} [cause=unknown]` });
+    }
+    expect(f.logs.filter(line => line.startsWith('blocked '))).toHaveLength(1);
+    expect(f.logs.filter(line => line.startsWith('requeue '))).toEqual(Array(2).fill(`requeue ${key}: ${why} [cause=unknown]`));
+  }));
+  it.each([undefined, null, 'unrecognized'])('old records without a cause keep legacy behaviour (%s)', reasonCode => check(f => {
+    for (let pass = 1; pass <= 6; pass++) expect(f.pass({ reasonCode })).toMatchObject({ attempts: pass % 3, blockedReason: why });
+    expect(outcomes(f)).toEqual([`blocked ${key}: ${why}`,
+      `hold ${key}: attempt 1/3`, `hold ${key}: attempt 2/3`, `requeue ${key}: ${why}`,
+      `hold ${key}: attempt 1/3`, `hold ${key}: attempt 2/3`, `requeue ${key}: ${why}`]);
+  }));
+  it('persisted pre-change queue entry gains the cause without losing its count', () => check(f => {
+    expect(f.pass()).toMatchObject({ attempts: 2, blockedReason: `${why} [cause=stored-basis-missing]` });
+    expect(f.pass().attempts).toBe(0);
+    expect(outcomes(f)).toEqual([`blocked ${key}: ${why} [cause=stored-basis-missing]`,
+      `hold ${key}: attempt 2/3`, `requeue ${key}: ${why} [cause=stored-basis-missing]`]);
+  }, { legacy: true }));
+  it.each([false, true].flatMap(neighbour => [
+    ...codes.map(reasonCode => ({ name: reasonCode, row: { reasonCode } })),
+    { name: 'no code', row: { reasonCode: undefined } },
+    { name: 'unrecognized', row: { reasonCode: 'unrecognized' } },
+    { name: 'unreasoned skip', row: { why: '' } },
+    { name: 'non-skip non-runnable', row: { action: 'dispatch' }, failure: { reason: 'review-unfinished', detail: 'unfinished review' } },
+    { name: 'capacity', failure: { reason: 'no review capacity left' }, expected: 0 },
+  ].map(test => ({ ...test, neighbour }))))('every non-capacity settle outcome increments attempts exactly once: $name, neighbour=$neighbour', test => check(f => {
+    expect(f.pass(test.row, test.failure).attempts).toBe(test.expected ?? 1);
+  }, test));
+  it('bounds evidence at 120 characters and the whole block at 500', () => check(f => {
+    const reasonEvidence = `\u0000  needs\n\t human\u202e ${'x'.repeat(200)}`;
+    expect(f.pass({ reasonEvidence }).blockedReason).toBe(`${why} [cause=stored-basis-missing; ${`needs human ${'x'.repeat(200)}`.slice(0, 120)}]`);
+    expect(f.pass({ why: 'y'.repeat(600), reasonEvidence }).blockedReason).toBe(`${'y'.repeat(465)} [truncated; inspect planner logs]`);
+    expect(f.pass({ reasonEvidence: '\n\u0000 ' }).blockedReason).toBe(`${why} [cause=stored-basis-missing]`);
+  }));
+});
+
 describe('accepted never started hold-cause labels', () => {
   it.each([
     ['non-queued refusal is not labelled capacity', false, null, false, 'not-queued'],

@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/lib/__tests__/drain-queue-safety-same-head-retry.test.mjs',
+    scope: 'files',
+    why: 'pins card-only shard evidence to the CI producer using workflow text in a temporary fixture',
+    matches: (f) => f === '.github/workflows/ci.yml',
+    inputs: ['scripts/lib/__tests__/drain-queue-safety-same-head-retry.test.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/judge-spawn-probe-dir.test.mjs',
     scope: 'files',
     why: 'pins the juror dependency specifiers and repository identity policy using a temporary source fixture',

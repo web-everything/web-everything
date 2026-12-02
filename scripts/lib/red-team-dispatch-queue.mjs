@@ -6,7 +6,7 @@ import { boundedReason, defaultQueueFile, assertBlockReason, readReprobeRequests
 export { defaultQueueFile, requestRedTeamReprobe, assertBlockReason, BLOCK_REASON_CODES } from './red-team-queue-state.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { isRealHead } from './red-team-skip-outcome.mjs';
+import { isRealHead, isRedTeamNotOwedCauseCode, boundedNotOwedEvidence } from './red-team-skip-outcome.mjs';
 import { readBacklogOnlyNetFiles } from './red-team-backlog-only.mjs';
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
 import { isUnderTest } from './under-test.mjs';
@@ -382,10 +382,17 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
         else if (row?.action === 'clear' || row?.action === 'carry') remove(entry, row.action);
         else if (failure) {
           if (failure.reason === 'no review capacity left') continue;
+          entry.attempts++;
+          const rotate = entry.attempts >= limit;
+          const cause = failure.skipped === true && row?.action === 'skip' && isRedTeamNotOwedCauseCode(row.reasonCode)
+            ? row.reasonCode : null;
           if (nonRunnable(failure)) {
             const code = failure.skipped ? 'planner-skip' : failure.reason;
-            const evidence = failure.skipped ? failure.reason : (failure.why ?? failure.detail ?? row?.why
+            const baseEvidence = failure.skipped ? failure.reason : (failure.why ?? failure.detail ?? row?.why
               ?? (code === 'review-unfinished' ? 'review of this head has not finished' : undefined));
+            const reasonEvidence = cause ? boundedNotOwedEvidence(row.reasonEvidence) : undefined;
+            const evidence = cause && boundedReason(baseEvidence)
+              ? `${baseEvidence} [cause=${cause}${reasonEvidence ? `; ${reasonEvidence}` : ''}]` : baseEvidence;
             if (!boundedReason(evidence)) {
               // A skip with no reason is never recorded: the head stays runnable (fail open toward running the red team).
               note(log, `redteam-skip-unreasoned ${entry.key}: ${code} without evidence; not skipped`);
@@ -400,12 +407,11 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
             }
           }
           const detail = nonRunnable(failure) ? '' : `: ${boundedReason(failure.reason) ?? 'reason missing'}`;
-          entry.attempts++;
-          if (entry.attempts >= limit) {
+          if (rotate) {
             entries.splice(entries.indexOf(entry), 1);
             entry.attempts = 0;
             entries.push(entry);
-            changed(`requeue ${entry.key}: ${failure.reason}`);
+            changed(`requeue ${entry.key}: ${failure.reason}${cause ? ` [cause=${cause}]` : ''}`);
           } else changed(`hold ${entry.key}: attempt ${entry.attempts}/${limit}${detail}`);
         } else if (!row) remove(entry, 'absent from rows (not owed)');
       }

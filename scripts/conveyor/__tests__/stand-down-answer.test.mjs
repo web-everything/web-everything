@@ -697,7 +697,7 @@ describe('explicit no-code-owed ceremony', () => {
   });
   it('refuses no-code-owed while red-team:pending without writing', () => {
     const gh = mock([{ name: 'red-team:pending' }]);
-    expect(() => runStandDownAnswer(args, { gh })).toThrow('rearm-review --no-code-owed refused: red-team:pending, a security verdict is not final');
+    expect(() => runStandDownAnswer(args, { gh, readRedTeamStatus: () => ({ status: 'queued' }) })).toThrow('rearm-review --no-code-owed refused: red-team:pending, a security verdict is not final (red-team pass in flight)');
     expect(gh).toHaveBeenCalledTimes(1);
   });
   it.each([false, true])('refuses a moved named head (already answered: %s)', answered => {
@@ -1175,4 +1175,69 @@ describe('direct legacy re-arm head evidence', () => {
     const f = fixture({ dateValue: new Date(fixedNow + 86_400_000).toISOString() }); expect(f.call).toThrow(); expect(writes(f.gh)).toBe(0);
     expect(Date.now).toHaveBeenCalled();
   });
+});
+
+
+describe('pending no-code CLI admission', () => {
+  usePolicyFixture('2026-12-02T17:00:00Z');
+  const head = '566c9206bd687a4b263031baf0c78b85727539c3';
+  const labels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
+    'status:answered-waiting-fixer', 'red-team:pending'];
+  const c = (id, body) => ({ id, body, author: { login: 'chalbert' } });
+  const thread = [c('v', `🔁 review — changes requested\n<!-- reviewed-sha: ${head} -->`),
+    c('b', `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture\` at \`${head}\``),
+    c('s', buildStandDownComment({ reason: 'needs-judgment', detail: 'No code owed?', head }))];
+  const args = ['7672', '--repo=web-everything/web-everything', '--reason=No code owed',
+    '--actor=chalbert', '--channel=chat', '--disposition=rearm-review', '--no-code-owed'];
+  const fixture = (extra = [], status = () => null, comments = thread) => {
+    const gh = vi.fn(a => {
+      if (a[1] !== 'view') throw Error('unexpected write');
+      return JSON.stringify({ comments, labels: [...labels, ...extra].map(name => ({ name })), headRefOid: head });
+    });
+    const readRedTeamStatus = vi.fn(status);
+    return { gh, readRedTeamStatus, now: () => Date.parse('2026-12-02T17:00:00Z') };
+  };
+  it('no-code preview admits a pre-verdict red-team:pending', () => {
+    const f = fixture();
+    expect(JSON.parse(runStandDownAnswer([...args, '--preview'], f))).toMatchObject({ ok: true, preview: true });
+    expect(f.gh).toHaveBeenCalledTimes(1); expect(f.readRedTeamStatus).toHaveBeenCalledTimes(1);
+    expect(f.readRedTeamStatus).toHaveBeenCalledWith({ repo: 'web-everything/web-everything', pr: 7672, head });
+  });
+  it('pending receipted failure still previews an explicit replacement answer', () => {
+    const answer = c('answer', buildOperatorAnswer({ standDownId: 's', actor: 'chalbert', channel: 'chat',
+      reason: 'No code owed', disposition: 'rearm-review', noCodeOwed: true, head }));
+    const f = fixture([], () => null, [...thread, answer, c('receipt', releaseCore.NO_CODE_REARM_RECEIPT('answer', head))]);
+    expect(JSON.parse(runStandDownAnswer([...args, '--preview'], f)))
+      .toMatchObject({ ok: true, preview: true, supersedes: 'answer', target: 's', head });
+    expect(f.gh).toHaveBeenCalledTimes(1); expect(f.readRedTeamStatus).toHaveBeenCalledTimes(1);
+  });
+  it.each(['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'])(
+    'pending blocks when accepted: %s', label => {
+      const f = fixture([label]);
+      expect(() => runStandDownAnswer(args, f)).toThrow('red-team:pending, a security verdict is not final (red-team hold stands)');
+      expect(f.gh).toHaveBeenCalledTimes(1);
+    });
+  it.each([
+    [{ status: 'queued' }, 'red-team pass in flight'], [{ status: 'running' }, 'red-team pass in flight'],
+    [{ status: 'finished', result: 'ran' }, 'red-team pass in flight'], [{ unreadable: true }, 'red-team status unreadable'],
+    [undefined, 'red-team status unreadable'],
+  ])('pending blocks on stored status %j without writing', (status, reason) => {
+    const f = fixture([], () => status);
+    expect(() => runStandDownAnswer(args, f)).toThrow(`red-team:pending, a security verdict is not final (${reason})`);
+    expect(f.gh).toHaveBeenCalledTimes(1);
+  });
+  it('throwing status port refuses without writing', () => {
+    const f = fixture([], () => { throw Error('store failed'); });
+    expect(() => runStandDownAnswer(args, f)).toThrow('(red-team status unreadable)');
+    expect(f.gh).toHaveBeenCalledTimes(1);
+  });
+  it.each([false, true].flatMap(pending => [false, true].map(accepted => ({ pending, accepted }))))(
+    'red-team:blocked always refuses without reading status: %j', ({ pending, accepted }) => {
+      const f = fixture();
+      f.gh.mockReturnValue(JSON.stringify({ comments: thread, headRefOid: head,
+        labels: ['review:changes', 'red-team:blocked', ...(pending ? ['red-team:pending'] : []),
+          ...(accepted ? ['review:accepted'] : [])].map(name => ({ name })) }));
+      expect(() => runStandDownAnswer(args, f)).toThrow('red-team:blocked stands, a fix is owed');
+      expect(f.gh).toHaveBeenCalledTimes(1); expect(f.readRedTeamStatus).not.toHaveBeenCalled();
+    });
 });

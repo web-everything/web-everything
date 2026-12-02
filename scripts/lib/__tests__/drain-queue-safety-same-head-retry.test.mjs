@@ -1,6 +1,7 @@
 // @vitest-environment node
+/** @repo-scanning-test scope=files — the CI producer pin scans an injected temporary workflow tree. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
@@ -8,6 +9,7 @@ import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
 import * as mqReruns from '../drain-mq-flake-rerun.mjs';
 import * as policyCascade from '../policy-cascade.mjs';
 import * as settingsFiles from '../settings-files.mjs';
+import { scopedScanFiles } from '../repo-scan-tests.mjs';
 
 // A merge-queue failed_checks removal whose ONLY failing tests are in the active red-main quarantine
 // earns exactly one retry per head. Everything else (and anything unreadable) stays declined.
@@ -678,6 +680,311 @@ describe('merge-queue same-head retry for evidence-backed flakes', () => {
       f.logs[36] = logOf(['scripts/lib/__tests__/other.test.mjs', 'x']);
     }
   }));
+
+  describe('card-only deciding main flake proof', () => {
+    let root;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'mq-card-only-'));
+      const preferences = join(root, 'preferences.json');
+      writeFileSync(preferences, '{}');
+      vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', preferences);
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      vi.spyOn(Date, 'now').mockReturnValue(REMOVED_AT + 3_600_000);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks(); vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const artifact = (runId, shard, sha) => ({ id: runId * 100 + Number(shard), name: `timing-unit-${shard}`,
+      expired: false, workflow_run: { id: runId, head_sha: sha } });
+    const noTestJob = (shard = 5) => ({ id: 9000 + shard, run_id: 900, head_sha: mainSha,
+      name: `test-shard (${shard})`, status: 'completed', conclusion: 'success', steps: [
+        { name: 'Card-only unit scope receipt', conclusion: 'success' },
+        { name: `Unit suite shard ${shard}/9 (coverage, no per-shard bar)`, conclusion: 'skipped' },
+        { name: 'Unit suite no-coverage group (scripts tests)', conclusion: 'skipped' },
+        { name: 'Full test run (no quarantine exclusions)', conclusion: 'skipped' },
+        { name: 'Upload shard timings', conclusion: 'skipped' },
+      ] });
+    const cardOnlySetup = (test, tweak = () => {}) => setup(test, f => {
+      f.mainRuns.push({ ...run(899, 'success', REMOVED_AT - 10_800_000), head_sha: prior });
+      f.mqRuns = [{ ...run(901, 'success', REMOVED_AT + 60_000), event: 'merge_group', head_branch: 'gh-readonly-queue/main/pr-1' }];
+      f.jobs = { total_count: 1, jobs: [noTestJob()] };
+      f.artifacts = { 7: [artifact(7, 5, head)], 900: [], 901: [artifact(901, 5, mainSha)], 899: [artifact(899, 5, prior)] };
+      f.reports = { 705: f.headJson, 90105: structuredClone(f.mainJson), 89905: structuredClone(f.mainJson), 90005: f.mainJson };
+      f.lists = {};
+      const delegate = f.exec;
+      f.exec = vi.fn((command, args, opts) => {
+        const endpoint = args.find(arg => typeof arg === 'string' && arg.startsWith(`repos/${repo}/`)) ?? '';
+        if (command === 'gh' && args.some(arg => ['POST', 'PATCH', 'PUT', 'DELETE'].includes(arg)))
+          throw new Error('fixture refuses writes');
+        if (endpoint.endsWith('/actions/runs/900/jobs?filter=latest&per_page=100')) {
+          if (f.jobs instanceof Error) throw f.jobs;
+          return typeof f.jobs === 'string' ? f.jobs : JSON.stringify(f.jobs);
+        }
+        if (endpoint === `repos/${repo}/actions/runs?event=merge_group&head_sha=${mainSha}&per_page=100`) {
+          if (f.mqRuns instanceof Error) throw f.mqRuns;
+          return typeof f.mqRuns === 'string' ? f.mqRuns : JSON.stringify(f.mqList ?? { total_count: f.mqRuns.length, workflow_runs: f.mqRuns });
+        }
+        const list = /\/actions\/runs\/(\d+)\/artifacts\?name=timing-unit-(\d+)&per_page=100$/.exec(endpoint);
+        if (list) {
+          const key = `${list[1]}:${list[2]}`;
+          if (f.lists[key] instanceof Error) throw f.lists[key];
+          if (key in f.lists) return typeof f.lists[key] === 'string' ? f.lists[key] : JSON.stringify(f.lists[key]);
+          const rows = (f.artifacts[list[1]] ?? []).filter(a => a?.name === `timing-unit-${list[2]}`);
+          return JSON.stringify({ total_count: rows.length, artifacts: rows });
+        }
+        const zip = /\/actions\/artifacts\/(\d+)\/zip$/.exec(endpoint);
+        if (zip) {
+          if (!(zip[1] in f.reports)) throw new Error('fixture report missing');
+          const report = f.reports[zip[1]];
+          if (report instanceof Error) throw report;
+          return typeof report === 'string' ? report : JSON.stringify(report);
+        }
+        // Exercise real pagination to calibrate the shared budget without adding a production budget seam.
+        if (f.extraCheckPages && endpoint.includes(`/commits/${mergeCommit}/check-runs`)) {
+          const rows = [...f.checks, ...Array.from({ length: (f.extraCheckPages - 1) * 100 + 1 - f.checks.length }, (_, n) =>
+            ({ id: 1000 + n, name: 'unrelated', status: 'completed', conclusion: 'success' }))];
+          const page = Number(new URLSearchParams(endpoint.split('?')[1]).get('page'));
+          return JSON.stringify({ total_count: rows.length, check_runs: rows.slice((page - 1) * 100, page * 100) });
+        }
+        return delegate(command, args, opts);
+      });
+      f.guard = () => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log,
+        now: REMOVED_AT + 3_600_000, readFreeze: () => ({ error: 'fixture' }), quarantine: { readList: null } });
+      tweak(f);
+    });
+    const calls = (f, suffix) => f.exec.mock.calls.filter(([command, args]) => command === 'gh'
+      && args.includes(`repos/${repo}/${suffix}`));
+    const mqReads = f => calls(f, 'actions/runs?event=merge_group&head_sha=' + mainSha + '&per_page=100');
+    const baseReads = f => f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/runs\/899\/artifacts/.test(arg)));
+    const expectMiss = (f, cause) => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain(`flake evidence: per-test pass proof missing, unreadable, expired or not from this shard (fails closed) (${cause})`);
+      expect(f.exec.mock.calls.some(([, args]) => args.includes('POST'))).toBe(false);
+    };
+
+    it('retries once when deciding ran no tests and the exact-sha merge-queue run has the report', () => cardOnlySetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(false);
+      expect(result.line).toContain('failed_checks flake retry 1/1');
+      expect(result.mainRunId).toBe(900);
+      expect(calls(f, 'actions/runs/900/jobs?filter=latest&per_page=100')).toHaveLength(1);
+      expect(mqReads(f)).toHaveLength(1);
+      expect(calls(f, 'actions/runs/901/artifacts?name=timing-unit-5&per_page=100')).toHaveLength(1);
+      expect(calls(f, 'actions/artifacts/90105/zip')).toHaveLength(1);
+      expect(baseReads(f)).toHaveLength(0);
+    }));
+
+    it('never falls through when the deciding report shows the test failed', () => cardOnlySetup(f => {
+      expectMiss(f, 'test not passed in the deciding main report');
+      expect(baseReads(f)).toHaveLength(0);
+      expect(mqReads(f)).toHaveLength(0);
+      expect(calls(f, 'actions/runs/900/jobs?filter=latest&per_page=100')).toHaveLength(0);
+    }, f => {
+      f.artifacts[900] = [artifact(900, 5, mainSha)];
+      f.mainJson.testResults[0].assertionResults[0].status = 'failed';
+    }));
+
+    const listCases = [
+      ['count mismatch', () => ({ total_count: 1, artifacts: [] }), 'report artifact list malformed or incomplete'],
+      ['oversized count', () => ({ total_count: 101, artifacts: Array(101).fill({}) }), 'report artifact list malformed or incomplete'],
+      ['negative count', () => ({ total_count: -1, artifacts: [] }), 'report artifact list malformed or incomplete'],
+      ['unsafe count', () => ({ total_count: 0.5, artifacts: [] }), 'report artifact list malformed or incomplete'],
+      ['missing rows', () => ({ total_count: 0 }), 'report artifact list malformed or incomplete'],
+      ['unparsable list', () => '{', 'report artifact list malformed or incomplete'],
+      ['unexpected name', () => ({ total_count: 1, artifacts: [{ name: 'other' }] }), 'report artifact list malformed or incomplete'],
+      ['empty entry', () => ({ total_count: 1, artifacts: [{}] }), 'report artifact list malformed or incomplete'],
+      ['null entry', () => ({ total_count: 1, artifacts: [null] }), 'report artifact list malformed or incomplete'],
+      ['valid plus unexpected name', a => ({ total_count: 2, artifacts: [a, { name: 'other' }] }), 'report artifact list malformed or incomplete'],
+      ['valid plus expired', a => ({ total_count: 2, artifacts: [a, { ...a, expired: true }] }), 'report artifact ambiguous'],
+      ['valid plus wrong run', a => ({ total_count: 2, artifacts: [a, { ...a, workflow_run: { id: 1, head_sha: prior } }] }), 'report artifact ambiguous'],
+      ['expired', a => ({ total_count: 1, artifacts: [{ ...a, expired: true }] }), 'report artifact expired'],
+      ['expiry unknown', a => ({ total_count: 1, artifacts: [{ ...a, expired: undefined }] }), 'report artifact expired'],
+      ['invalid id', a => ({ total_count: 1, artifacts: [{ ...a, id: 0 }] }), 'report artifact malformed'],
+      ['wrong run', a => ({ total_count: 1, artifacts: [{ ...a, workflow_run: { ...a.workflow_run, id: 1 } }] }), 'report artifact not from this run or commit'],
+      ['wrong sha', a => ({ total_count: 1, artifacts: [{ ...a, workflow_run: { ...a.workflow_run, head_sha: mergeCommit } }] }), 'report artifact not from this run or commit'],
+    ];
+    for (const [side, runId, sha] of [['PR head', 7, head], ['deciding', 900, mainSha], ['merge-queue', 901, mainSha]]) {
+      it.each(listCases)(`${side} strict artifact list: %s`, (_label, make, cause) => cardOnlySetup(f => {
+        expectMiss(f, cause);
+        expect(baseReads(f)).toHaveLength(0);
+        if (runId !== 901) expect(mqReads(f)).toHaveLength(0);
+      }, f => { f.lists[`${runId}:5`] = make(artifact(runId, 5, sha)); }));
+    }
+    it.each([7, 901])('missing artifact on required run %s refuses', runId => cardOnlySetup(f => {
+      expectMiss(f, 'report artifact missing');
+    }, f => { f.artifacts[runId] = []; }));
+
+    const jobCases = [
+      ['truncated', f => { f.jobs = { total_count: 120, jobs: Array.from({ length: 100 }, (_, i) => ({ ...noTestJob(), id: i + 1 })) }; }, 'deciding jobs list malformed or incomplete'],
+      ['duplicate ids', f => { f.jobs.jobs.push({ ...noTestJob(), name: 'other' }); f.jobs.total_count++; }, 'deciding jobs list malformed or incomplete'],
+      ['unparsable jobs', f => { f.jobs = '{'; }, 'deciding jobs list malformed or incomplete'],
+      ['empty jobs', f => { f.jobs = { total_count: 0, jobs: [] }; }, 'deciding jobs list malformed or incomplete'],
+      ['unsafe job id', f => { f.jobs.jobs[0].id = 1.5; }, 'deciding jobs list malformed or incomplete'],
+      ...['run_id', 'head_sha'].map(key => [`wrong ${key}`, f => { f.jobs.jobs.push({ ...noTestJob(), id: 9900, name: 'other', [key]: key === 'run_id' ? 1 : prior }); f.jobs.total_count++; }]),
+      ['two shard jobs', f => { f.jobs.jobs.push({ ...noTestJob(), id: 9900 }); f.jobs.total_count++; }],
+      ['unfinished shard', f => { f.jobs.jobs[0].status = 'in_progress'; }],
+      ['failed shard', f => { f.jobs.jobs[0].conclusion = 'failure'; }],
+      ['missing steps', f => { delete f.jobs.jobs[0].steps; }],
+      ['no receipt', f => { f.jobs.jobs[0].steps.shift(); }],
+      ['skipped receipt', f => { f.jobs.jobs[0].steps[0].conclusion = 'skipped'; }],
+      ['two receipts', f => { f.jobs.jobs[0].steps.push({ ...f.jobs.jobs[0].steps[0] }); }],
+      ...['success', 'failure', 'missing', 'duplicate'].map(state => [`upload ${state}`, f => {
+        const steps = f.jobs.jobs[0].steps;
+        if (state === 'missing') steps.pop();
+        else if (state === 'duplicate') steps.push({ ...steps.at(-1) });
+        else steps.at(-1).conclusion = state;
+      }]),
+      ['unit suite ran', f => { f.jobs.jobs[0].steps[1].conclusion = 'success'; }],
+      ['full run ran', f => { f.jobs.jobs[0].steps[3].conclusion = 'success'; }],
+      ...['Full test run (no quarantine exclusions)', 'Unit suite no-coverage group', 'Unit suite shard '].map(prefix =>
+        [`missing ${prefix}`, f => { f.jobs.jobs[0].steps = f.jobs.jobs[0].steps.filter(s => !s.name.startsWith(prefix)); }]),
+      ...['Unit suite shard ', 'Unit suite no-coverage group', 'Full test run (no quarantine exclusions)'].map(prefix =>
+        [`duplicate ${prefix}`, f => { const steps = f.jobs.jobs[0].steps; steps.push({ ...steps.find(s => s.name.startsWith(prefix)) }); }]),
+      ['extra unit suite ran', f => { f.jobs.jobs[0].steps.push({ name: 'Unit suite extra', conclusion: 'success' }); }],
+      ['no unit suite', f => { f.jobs.jobs[0].steps = f.jobs.jobs[0].steps.filter(s => !s.name.startsWith('Unit suite ')); }],
+    ];
+    it.each(jobCases)('strict no-test jobs evidence: %s', (_label, tweak, cause = 'deciding run job evidence is not a card-only shard') => cardOnlySetup(f => {
+      expectMiss(f, cause);
+      expect(baseReads(f)).toHaveLength(0);
+    }, tweak));
+
+    it.each([
+      ['green exact-base predates removal but no merge-queue run', f => { f.mqRuns = []; }, 'no merge-queue CI run for the deciding commit'],
+      ['predates removal', f => { f.mqRuns[0].created_at = new Date(REMOVED_AT - 1).toISOString(); }, 'merge-queue CI run predates the ejection'],
+      ['unknown creation time', f => { f.mqRuns[0].created_at = 'unknown'; }, 'merge-queue CI run predates the ejection'],
+      ['failed', f => { f.mqRuns[0].conclusion = 'failure'; }, 'merge-queue CI run for the deciding commit not green'],
+      ['unfinished', f => { f.mqRuns[0].status = 'in_progress'; }, 'merge-queue CI run for the deciding commit not green'],
+      ['wrong branch', f => { f.mqRuns[0].head_branch = 'main'; }, 'merge-queue CI run for the deciding commit not green'],
+      ['two CI runs', f => { f.mqRuns.push({ ...f.mqRuns[0], id: 902 }); }, 'merge-queue CI run for the deciding commit ambiguous'],
+      ['count mismatch', f => { f.mqList = { total_count: 2, workflow_runs: f.mqRuns }; }, 'merge-queue run list malformed or incomplete'],
+      ['oversized list', f => { f.mqList = { total_count: 101, workflow_runs: [] }; }, 'merge-queue run list malformed or incomplete'],
+      ['unparsable list', f => { f.mqRuns = '{'; }, 'merge-queue run list malformed or incomplete'],
+      ['duplicate ids', f => { f.mqRuns.push({ ...f.mqRuns[0] }); }, 'merge-queue run list malformed or incomplete'],
+      ['unsafe id', f => { f.mqRuns[0].id = 1.5; }, 'merge-queue run list malformed or incomplete'],
+      ['nonpositive id', f => { f.mqRuns[0].id = 0; }, 'merge-queue run list malformed or incomplete'],
+      ...['head_sha', 'event'].map(key => [`wrong ${key}`, f => { f.mqRuns[0][key] = key === 'head_sha' ? prior : 'push'; }, 'merge-queue run list malformed or incomplete']),
+      ['merge-queue lacks test', f => { f.reports[90105] = { testResults: [] }; }, 'test not passed in the merge-queue report'],
+      ['merge-queue test failed', f => { f.reports[90105].testResults[0].assertionResults[0].status = 'failed'; }, 'test not passed in the merge-queue report'],
+      ['head test failed', f => { f.headJson.testResults[0].assertionResults[0].status = 'failed'; }, 'test not passed in the PR head report'],
+      ['head identity mismatch', f => { f.headJobRunId = 8; }, 'PR head run or job identity mismatch'],
+      ['unreadable merge-queue list', f => { f.mqRuns = new Error('fixture merge-queue list timed out'); }, 'fixture merge-queue list timed out'],
+    ])('exact-sha merge-queue and head rules: %s', (_label, tweak, cause) => cardOnlySetup(f => {
+      expectMiss(f, cause);
+      expect(baseReads(f)).toHaveLength(0);
+    }, tweak));
+
+    it('ignores non-CI merge-queue workflows for the same commit', () => cardOnlySetup(f => {
+      expect(f.guard().hold).toBe(false);
+      expect(baseReads(f)).toHaveLength(0);
+    }, f => { f.mqRuns.push(...['merge-gate', 'soak'].map((name, i) => ({ ...f.mqRuns[0], id: 910 + i, path: `.github/workflows/${name}.yml` }))); }));
+
+    it.each([
+      ['unreadable deciding list', f => { f.lists['900:5'] = new Error('fixture list timed out'); }, 'fixture list timed out'],
+      ['unparsable report', f => { f.artifacts[900] = [artifact(900, 5, mainSha)]; f.reports[90005] = '{'; }, 'unparsable report'],
+      ['missing report results', f => { f.artifacts[900] = [artifact(900, 5, mainSha)]; f.reports[90005] = {}; }, 'unparsable report'],
+      ['unreadable head identity', f => { const delegate = f.exec; f.exec = vi.fn((cmd, args, opts) => {
+        if (args.includes(`repos/${repo}/actions/runs/7`)) throw new Error('fixture identity timed out');
+        return delegate(cmd, args, opts);
+      }); }, 'fixture identity timed out'],
+      ['unreadable jobs', f => { f.jobs = new Error('fixture jobs timed out'); }, 'fixture jobs timed out'],
+    ])('the miss names itself: %s', (_label, tweak, cause) => cardOnlySetup(f => expectMiss(f, cause), tweak));
+
+    it('sanitizes and bounds the first miss cause', () => cardOnlySetup(f => {
+      const reason = f.guard().reason;
+      const cause = reason.split('(fails closed) (')[1].split(')')[0];
+      expect(cause).toBe(`read  ${'x'.repeat(300)}`.slice(0, 200));
+      expect(cause).not.toMatch(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/);
+    }, f => { f.lists['900:5'] = new Error(`read\n\x1b${'x'.repeat(300)}`); }));
+
+    it.each(['second removal', 'prior re-enqueue', 'not CLEAN', 'stale deciding', 'deciding before removal'])('gates unchanged with fallback available: %s', kind => cardOnlySetup(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      if (kind !== 'prior re-enqueue') {
+        expect(result.reason).not.toContain('flake evidence:');
+        expect(f.exec.mock.calls.some(([, args]) => args.some(arg => /\/artifacts|\/runs\/900\/jobs/.test(arg)))).toBe(false);
+      }
+    }, f => {
+      if (kind === 'second removal') f.events.push(removed());
+      if (kind === 'prior re-enqueue') f.events.push(added);
+      if (kind === 'not CLEAN') f.live.mergeStateStatus = 'BEHIND';
+      if (kind === 'stale deciding') f.mainRuns[0].updated_at = new Date(REMOVED_AT - 10_800_000).toISOString();
+      if (kind === 'deciding before removal') f.mainRuns[0] = run(900, 'success', REMOVED_AT - 600_000);
+    }));
+
+    it.each([12, 11])('exact bounded reads with entry budget %s after the head-check listing', units => cardOnlySetup(f => {
+      const result = f.guard();
+      expect(calls(f, 'actions/runs/900/jobs?filter=latest&per_page=100')).toHaveLength(1);
+      expect(mqReads(f)).toHaveLength(1);
+      expect(baseReads(f)).toHaveLength(0);
+      if (units === 12) {
+        expect(result.hold).toBe(false);
+        expect(calls(f, 'actions/runs/901/artifacts?name=timing-unit-5&per_page=100')).toHaveLength(1);
+        // Head identity 2, head report 2, absent deciding report 2, jobs 1, MQ list 1, MQ report 2.
+        const start = f.exec.mock.calls.findIndex(([, args]) => args.includes(`repos/${repo}/actions/runs/7`));
+        const end = f.exec.mock.calls.findIndex(([, args]) => args.includes(`repos/${repo}/actions/artifacts/90105/zip`));
+        expect(f.exec.mock.calls.slice(start, end + 1).filter(([cmd]) => cmd === 'gh')).toHaveLength(9);
+        expect(f.exec.mock.calls.filter(([cmd]) => cmd === 'funzip')).toHaveLength(2);
+      } else {
+        expect(result.hold).toBe(true);
+        expect(result.reason).toContain('(retry evidence budget exhausted)');
+        expect(calls(f, 'actions/runs/901/artifacts?name=timing-unit-5&per_page=100')).toHaveLength(0);
+      }
+    }, f => {
+      // Entry budget: 30 - check pages(2 or 3) - unit log(1) - six aggregate metadata+logs(12)
+      // - main pages(2) - head checks(1) = 12 or 11. Real pagination spends the extra unit.
+      f.checks = [f.checks[0], ...Array.from({ length: 6 }, (_, n) => ({ ...f.checks[1], id: 50 + n,
+        details_url: `https://github.com/${repo}/actions/runs/800/job/${50 + n}` }))];
+      for (const c of f.checks.slice(1)) f.logs[c.id] = AGG;
+      f.extraCheckPages = units === 12 ? 2 : 3;
+    }));
+
+    it('caches absent deciding reports and all reports across two tests in each of two shards', () => cardOnlySetup(f => {
+      // Entry budget 20: 30 - checks(1) - unit logs(2) - aggregate metadata+logs(4) - main pages(2) - head checks(1).
+      // The two shards cost 10 + 8 units, with jobs and the MQ run list shared; the report guard reserves two units.
+      expect(f.guard().hold).toBe(false);
+      expect(calls(f, 'actions/runs/900/jobs?filter=latest&per_page=100')).toHaveLength(1);
+      expect(mqReads(f)).toHaveLength(1);
+      expect(baseReads(f)).toHaveLength(0);
+      for (const shard of [5, 2]) for (const runId of [7, 900, 901]) {
+        expect(calls(f, `actions/runs/${runId}/artifacts?name=timing-unit-${shard}&per_page=100`)).toHaveLength(1);
+        if (runId !== 900) expect(calls(f, `actions/artifacts/${runId * 100 + shard}/zip`)).toHaveLength(1);
+      }
+      for (const id of [41, 44]) expect(calls(f, `actions/jobs/${id}`)).toHaveLength(1);
+      expect(calls(f, 'actions/runs/7')).toHaveLength(2); // Once per head job, as before.
+    }, f => {
+      f.checks = [f.checks[0], { ...f.checks[0], id: 36, name: 'test-shard (2)',
+        details_url: `https://github.com/${repo}/actions/runs/800/job/36` }, ...f.checks.slice(1, 3)];
+      f.headChecks.push(green(44, 'test-shard (2)'));
+      f.jobs.jobs.push(noTestJob(2)); f.jobs.total_count++;
+      for (const id of [31, 36]) f.logs[id] = logOf([FILE, NAME], [FILE, 'suite > other']);
+      for (const json of [f.headJson, f.reports[90105]]) json.testResults[0].assertionResults.push({ ancestorTitles: ['suite'], title: 'other', status: 'passed' });
+      f.artifacts[7].push(artifact(7, 2, head)); f.artifacts[901].push(artifact(901, 2, mainSha));
+      f.reports[702] = f.headJson; f.reports[90102] = f.reports[90105];
+    }));
+
+    it('pins ci.yml card-only receipt, skipped tests and timing artifact producer', async () => {
+      // Load producer text through Vite; every runtime filesystem read uses the injected temp root.
+      const { default: workflowSource } = await vi.importActual('../../../.github/workflows/ci.yml?raw');
+      const { default: yaml } = await import('js-yaml');
+      mkdirSync(join(root, '.github/workflows'), { recursive: true });
+      writeFileSync(join(root, '.github/workflows/ci.yml'), workflowSource);
+      const files = scopedScanFiles(readdirSync(join(root, '.github/workflows')).map(name => `.github/workflows/${name}`));
+      for (const file of files) {
+        const steps = yaml.safeLoad(readFileSync(join(root, file), 'utf8')).jobs['test-shard'].steps;
+        const receipt = steps.filter(s => s.name === 'Card-only unit scope receipt');
+        expect(receipt).toHaveLength(1);
+        expect(receipt[0].if).toContain("needs.changes.outputs.light == 'true'");
+        for (const prefix of ['Unit suite shard ', 'Unit suite no-coverage group', 'Full test run (no quarantine exclusions)', 'Upload shard timings']) {
+          const matches = steps.filter(s => s.name?.startsWith(prefix));
+          expect(matches).toHaveLength(1);
+          expect(matches[0].if).toContain("needs.changes.outputs.light != 'true'");
+        }
+        expect(steps.find(s => s.name === 'Upload shard timings').with.name).toBe('timing-unit-${{ matrix.shard }}');
+      }
+    });
+  });
 
   describe('readable overlong stdout beside independent retry proofs', () => {
     let root;
@@ -1364,4 +1671,115 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
     expect(f.guard().hold).toBe(false);
     expect(f.log.mock.calls[0][0]).toMatch(/^mq-same-head-retry: #6903 head \w+ — failed_checks infra retry 2\/2/);
   }));
+});
+
+
+describe('first real failure route offer', () => {
+  it.each([
+    ['failing', [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' }]],
+    ['pending', [{ name: 'test', status: 'IN_PROGRESS' }]],
+    ['pending alongside success', [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'lint', status: 'QUEUED' }]],
+    ['missing', undefined], ['null', null], ['empty', []], ['non-array', {}],
+    ['malformed row', [null]], ['unknown conclusion', [{ status: 'COMPLETED', conclusion: 'UNKNOWN' }]],
+    ['unreadable', new Error('checks offline')], ['invalid JSON', '{'],
+  ])('CLEAN recovery refuses %s rollup evidence before offering a route or mutating', (scenario, rollup) => causePreferences(() => fixture(f => {
+    f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+    const allow = vi.fn(() => true), claim = vi.fn(() => true);
+    const store = { has: vi.fn(() => false), claim };
+    const base = f.exec;
+    const exec = vi.fn((file, args, opts) => {
+      if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) {
+        if (rollup instanceof Error) throw rollup;
+        if (scenario === 'invalid JSON') return rollup;
+        return JSON.stringify({ headRefOid: head, mergeStateStatus: 'CLEAN', statusCheckRollup: rollup });
+      }
+      if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+      if (args.includes('PUT')) return '{}';
+      return base(file, args, opts);
+    });
+    const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+      quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: true });
+    expect(result).toMatchObject({ hold: true, line: expect.stringMatching(/ — failed_checks$/) });
+    expect(result.routeOffered).toBe(false);
+    expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+    expect(exec.mock.calls.some(([, args]) => args.includes('PUT') || args.includes('POST')
+      || (args[0] === 'pr' && args[1] === 'comment'))).toBe(false);
+  })));
+
+  it.each(['CLEAN', 'UNSTABLE', 'two removals', 're-entry', 'spent retries', 'unknown cause', 'default caller'])(
+    'routeFirstFailure skips refresh only for route-shape holds read CLEAN: %s', scenario => causePreferences(() => fixture(f => {
+      f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+      if (scenario === 'two removals') f.events.push({ ...removed(), createdAt: '2026-11-07T22:22:51Z' });
+      if (scenario === 're-entry') f.events.push(added);
+      if (scenario === 'spent retries') f.events.push(added, { ...removed(), createdAt: '2026-11-07T23:01:00Z' });
+      const allow = vi.fn(() => true), claim = vi.fn(() => true);
+      const store = { has: vi.fn(() => false), claim };
+      const put = vi.fn(); const base = f.exec;
+      const exec = vi.fn((file, args, opts) => {
+        if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return JSON.stringify({ headRefOid: head,
+          mergeStateStatus: scenario === 'UNSTABLE' ? 'UNSTABLE' : 'CLEAN',
+          statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+        if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+        if (args.includes('--required')) return JSON.stringify([{ name: 'test', bucket: 'pass' }]);
+        if (args.includes('PUT')) { put(); return '{}'; }
+        if (scenario === 'unknown cause' && args.some(a => a.includes('timelineItems'))) throw Error('timeline unreadable');
+        return base(file, args, opts);
+      });
+      const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+        quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: scenario !== 'default caller' });
+      expect(result.hold).toBe(true); expect(result.routeOffered).toBe(scenario === 'CLEAN');
+      expect(Object.keys(result)).toEqual(['hold', 'line']);
+      if (scenario === 'CLEAN') {
+        expect(put).not.toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+        expect(f.log).toHaveBeenCalledWith(expect.stringContaining('skipped (first real failure offered to the recovery route)'));
+      } else if (scenario !== 'unknown cause') {
+        expect(put).toHaveBeenCalledTimes(1); expect(allow).toHaveBeenCalledTimes(1); expect(claim).toHaveBeenCalledTimes(1);
+      } else { expect(put).not.toHaveBeenCalled(); }
+    })));
+
+  // A refresh claim spent at H (e.g. by a pre-upgrade update-branch that failed) gates only the refresh,
+  // never the separate recovery route: the route still needs the same live CLEAN + green read.
+  it.each([
+    ['spent claim', 'CLEAN', { has: () => true }, true],
+    ['unreadable ledger', 'CLEAN', { has: () => { throw Error('ledger locked'); } }, true],
+    ['no store', 'CLEAN', null, true],
+    ['spent claim, UNSTABLE', 'UNSTABLE', { has: () => true }, false],
+    ['spent claim, not CLEAN', 'BLOCKED', { has: () => true }, false],
+  ])('a %s never blocks the first-failure recovery route (%s)', (scenario, mergeState, ledger, offered) => causePreferences(() => fixture(f => {
+    f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+    const allow = vi.fn(() => true), claim = vi.fn(() => true);
+    const store = ledger && { has: vi.fn(ledger.has), claim };
+    const put = vi.fn(); const base = f.exec;
+    const exec = vi.fn((file, args, opts) => {
+      if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return JSON.stringify({ headRefOid: head,
+        mergeStateStatus: mergeState, statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+      if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+      if (args.includes('--required')) return JSON.stringify([{ name: 'test', bucket: 'pass' }]);
+      if (args.includes('PUT')) { put(); return '{}'; }
+      return base(file, args, opts);
+    });
+    const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+      quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: true });
+    expect(result.hold).toBe(true); expect(result.routeOffered).toBe(offered);
+    // The spent/unreadable claim is never re-spent and no refresh is ever authorized or requested.
+    expect(put).not.toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+    // The route is offered only after the live CLEAN + green read; a refresh path never reads labels on a spent claim.
+    expect(exec.mock.calls.some(([, args]) => args.includes('mergeStateStatus,headRefOid,statusCheckRollup'))).toBe(true);
+    expect(exec.mock.calls.some(([, args]) => args.includes('labels,headRefOid'))).toBe(false);
+  })));
+
+  it('a spent claim still short-circuits a non-route hold before any live refresh read', () => causePreferences(() => fixture(f => {
+    f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+    f.events.push({ ...removed(), createdAt: '2026-11-07T22:22:51Z' });
+    const allow = vi.fn(() => true), claim = vi.fn(() => true);
+    const store = { has: vi.fn(() => true), claim };
+    const base = f.exec;
+    const exec = vi.fn((file, args, opts) => base(file, args, opts));
+    const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+      quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: true });
+    expect(result.hold).toBe(true); expect(result.routeOffered).toBe(false);
+    expect(exec.mock.calls.some(([, args]) => args.includes('mergeStateStatus,headRefOid,statusCheckRollup'))).toBe(false);
+    expect(store.has).toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+  })));
 });
