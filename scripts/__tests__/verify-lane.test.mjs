@@ -2120,7 +2120,12 @@ export async function load(url, context, nextLoad) {
     const later = lines.filter(line => line.startsWith(`⏳ ${GATE_QUEUED_MARKER}`) || line.startsWith(`⏱ ${GATE_STARTED_MARKER} (phase:`));
     expect(later).toHaveLength(4);
     for (const line of later) expect(line.endsWith(` [nonce=${nonce}]`)).toBe(true);
-    expect(lines.filter(line => line.includes(nonce)).length).toBe(later.length);
+    const budgets = lines.filter(line => line.startsWith('verify-lane: vitest phase budget '));
+    expect(budgets).toHaveLength(1);
+    expect(budgets[0].endsWith(` [nonce=${nonce}]`)).toBe(true);
+    expect(lines.filter(line => line.includes(nonce))).toEqual(
+      lines.filter(line => later.includes(line) || budgets.includes(line)),
+    );
     for (const call of f.calls()) expect(call.nonce).toBeNull();
   });
 

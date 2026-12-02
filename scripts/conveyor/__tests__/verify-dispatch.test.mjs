@@ -11,7 +11,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync, spawn as spawnProcess, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { resolve, join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';
 import { tmpdir } from 'node:os';
 import { resolveGateCeiling, runLaneGate, laneNeedsVerifyDispatch, inFlightSuperseded, sameVerifyRequest, resolveSupersedePolicy, resolveMaxInFlight, laneIndicesIn, spawnGateBounded, runVerifyDispatch, recordKilledVerification, GATE_STARTED_MARKER, GATE_QUEUED_MARKER, processGroupMayExist, killOrphanGroup, dispatchedRunState, killAdoptedGroup } from '../verify-dispatch.mjs';
@@ -130,15 +131,16 @@ describe('laneNeedsVerifyDispatch — the pure dispatch decision', () => {
   });
 });
 
-const SCRIPT = resolve(process.cwd(), 'scripts/conveyor/verify-dispatch.mjs');
-const VERIFY_LANE = resolve(process.cwd(), 'scripts/verify-lane.mjs');
+const TEST_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const SCRIPT = resolve(TEST_REPO_ROOT, 'scripts/conveyor/verify-dispatch.mjs');
+const VERIFY_LANE = resolve(TEST_REPO_ROOT, 'scripts/verify-lane.mjs');
 
 function git(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
 
 function runDispatch(args, extraEnv = {}) {
-  const r = spawnSync('node', [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, ...extraEnv } });
+  const r = spawnSync('node', [SCRIPT, ...args], { cwd: base, encoding: 'utf8', env: { ...process.env, ...extraEnv } });
   return { code: r.status ?? 1, out: String(r.stdout || ''), err: String(r.stderr || '') };
 }
 
@@ -259,8 +261,16 @@ describe('verify-dispatch CLI — the hard wall-clock ceiling (epic #3383, live 
     const req = runVerifyLane(['request', `--repo=${laneDir}`, `--gate=sleep ${GATE_SLEEP_MS / 1000} && touch ${proofFile}`, '--json'], laneDir);
     expect(req.code).toBe(0);
 
+    // Admission contention has its own tests below. This ceiling proof must not spend its
+    // return budget waiting for real host capacity or inherit a phase-budget extension.
+    const preferences = join(base, 'ceiling-preferences.json');
+    writeFileSync(preferences, JSON.stringify({ heavyAdmission: { remote: { enabled: false } } }));
     const started = Date.now();
-    const r = runDispatch(['--json'], { LANE_POOL_ROOT: poolRoot, VERIFY_DISPATCH_TIMEOUT_MS: '300' });
+    const r = runDispatch(['--json'], {
+      LANE_POOL_ROOT: poolRoot, VERIFY_DISPATCH_TIMEOUT_MS: '300',
+      WE_PLATFORM_PREFERENCES: preferences, WE_HEAVY_ADMISSION: 'off',
+      WE_VERIFY_GATE_CEILING: 'fixed', WE_VERIFY_PHASE_TIMEOUT_MS: undefined,
+    });
     const elapsedMs = Date.now() - started;
 
     // The dispatch call itself returns promptly (near the 300ms ceiling), never waiting out the whole
@@ -535,7 +545,7 @@ describe('verify-dispatch CLI — real admission-queue contention does not trip 
   const HOLD_MS = 2000;
 
   it('a lane queued behind real admission contention, then a fast gate, is NOT killed by the gate-only ceiling', async () => {
-    const cli = resolve(process.cwd(), 'scripts/readiness/heavy-admission.mjs');
+    const cli = resolve(TEST_REPO_ROOT, 'scripts/readiness/heavy-admission.mjs');
     const admissionEnv = { ...process.env, LANE_POOL_ROOT: poolRoot, WE_HEAVY_ADMISSION_CAP: '1' };
     // xaipsbs — the `run` wrapper is a pass-through under CI, the off switch, or an outer wrapper's held flag
     // (this suite itself runs inside `npm run test:unit`, which sets it). The holder must really hold a slot.
@@ -779,7 +789,7 @@ describe('runVerifyDispatch — onGateStarted wiring (#4373)', () => {
   }, 30_000);
 
   it('#4373 gate-started timestamp reflects gate start, not offer time', async () => {
-    const cli = resolve(process.cwd(), 'scripts/readiness/heavy-admission.mjs');
+    const cli = resolve(TEST_REPO_ROOT, 'scripts/readiness/heavy-admission.mjs');
     const env = { ...process.env, LANE_POOL_ROOT: poolRoot, WE_HEAVY_ADMISSION_CAP: '1' };
     delete env.CI; delete env.WE_HEAVY_ADMISSION; delete env.WE_HEAVY_ADMISSION_HELD;
     const holder = spawnProcess('node', [cli, 'run', '--owner=test-holder', `--repo=${poolRoot}`, '--', 'sleep', '2'], { env, stdio: 'ignore' });
@@ -1205,7 +1215,7 @@ process.stderr.write('⏱ ${GATE_STARTED_MARKER}\\n');
 const r = spawnSync('sh', ['-c', 'sleep 0.8; i=0; while [ $i -lt 200 ]; do echo progress >&2; i=$((i+1)); done; touch ' + ${JSON.stringify(JSON.stringify(done))}], { stdio: 'inherit' });
 process.exit(r.status ?? 1);`);
     const parent = join(base, 'parent.mjs');
-    writeFileSync(parent, `import { spawnGateBounded } from ${JSON.stringify(resolve(process.cwd(), 'scripts/conveyor/verify-dispatch.mjs'))};
+    writeFileSync(parent, `import { spawnGateBounded } from ${JSON.stringify(resolve(TEST_REPO_ROOT, 'scripts/conveyor/verify-dispatch.mjs'))};
 spawnGateBounded([${JSON.stringify(gate)}], { queueCeilingMs: 60000, gateCeilingMs: 60000, logPath: ${JSON.stringify(join(base, 'parent-gate.log'))},
   tailIntervalMs: 20, onGateStarted: () => process.exit(0) });`);
     execFileSync('node', [parent], { stdio: 'ignore', timeout: 10000 });
