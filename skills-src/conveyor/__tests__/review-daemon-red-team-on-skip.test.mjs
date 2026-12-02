@@ -616,3 +616,296 @@ it('live gate refuses prevention work for an unsupported repo even if the tick s
     expect(start).not.toHaveBeenCalled();
   } finally { vi.restoreAllMocks(); }
 });
+
+
+// S2 exercises the actual outbox on disk; every external reader/writer is injected.
+async function s2Execution(run) {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { renderRedTeamComment } = await import('../../../scripts/operations/review-extra-seats.mjs');
+  const root = mkdtempSync(join(tmpdir(), 's2-execution-'));
+  const repo = 'fixture/repo', pr = 17, P = 'a'.repeat(40), H = 'b'.repeat(40), M = 'c'.repeat(40), ID = 'd'.repeat(40);
+  const env = { WE_SHARED_RUNS_DIR: join(root, 'runs') }, source = { author: { login: 'web-everything' },
+    body: renderRedTeamComment({ pr, rev: P, findings: [], provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'accept' }) };
+  const raw = { number: pr, state: 'OPEN', isDraft: false, headRefOid: H, labels: ['review:accepted'], reviews: [], comments: [
+    { author: { login: 'web-everything' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${P} -->` }, source] };
+  const state = { now: Date.parse('2026-12-01T01:00:00Z'), marker: 'absent', posted: [], visible: true, claim: null };
+  const status = { head: P, status: 'finished', result: { status: 'ran', findings: [], comment: 'posted' } };
+  const o = { repo, rawPrs: [raw], plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: H, nominatedBy: 'clean-merge' }] },
+    cwd: root, env, recoveryOptions: { probe: { host: 'fixture', namespace: 'fixture', isAlive: () => false, readPidStart: () => null } },
+    setting: { enabled: true, cleanMergeCarry: true, retryCooldownMin: 30 }, now: () => state.now, lastDispatch: new Map(),
+    readEvidence: ({ head }) => head === P ? { ok: true, inFlight: false, queued: false, scheduled: false, completedRecorded: true, status }
+      : { ok: true, inFlight: false, queued: false, scheduled: false, recorded: false, seatRecorded: false, completedRecorded: false, cleanRecorded: false, status: null },
+    readStatus: ({ head }) => head === P ? status : null, readWitness: () => ({ ok: true, rawWriter: { parsed: null } }),
+    readCarry: () => null, readSeal: () => null, readReviewRuns: () => [], headNeverReviewed: () => false, proveMove: () => ({ ok: false }),
+    cleanMergeSource: vi.fn(() => ({ ok: true, fromSha: P, mainParent: M })), cleanMergePatchId: vi.fn(() => ID), readFixClaim: vi.fn(() => state.claim),
+    readCarryPost: key => redTeamRecovery.readCleanMergeCarryPost({ ...key, env }),
+    readCarryRefusal: key => redTeamRecovery.readCleanMergeCarryRefusal({ ...key, env }),
+    readCarriedCheck: () => state.marker !== 'absent', readCarriedCheckState: () => state.marker,
+    markCarriedCheck: vi.fn(() => { state.marker = 'owed'; }),
+    postCarryComment: vi.fn(({ body }) => { state.posted.push(body); if (state.visible) raw.comments.push({ author: { login: 'web-everything' }, body }); return 'https://example.invalid/comment/1'; }),
+    publishCarriedCheck: vi.fn(() => { state.marker = 'absent'; return { ok: true }; }),
+    provider: { readPrState: () => raw }, readComments: () => raw.comments, readCompleteReviews: () => [], readReviews: () => [],
+    readHeadFiles: () => ({ ok: false }), dispatch: vi.fn(), escalate: vi.fn(), syncLabels: vi.fn(), log: vi.fn() };
+  const tick = () => runRedTeamOnSkip(o);
+  const paths = () => redTeamRecovery.cleanMergeCarryPaths({ repo, pr, head: H, env });
+  try { await run({ o, raw, state, source, tick, paths, root, env, repo, pr, P, H, M, ID, mkdirSync, writeFileSync }); }
+  finally { rmSync(root, { recursive: true, force: true }); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+}
+it('S2-exec first carry records before posting and publishes through a fresh retry validator', () => s2Execution(f => {
+  expect(f.tick().rows[0]).toMatchObject({ action: 'carry-merge', validated: 'first' });
+  expect(f.state.posted).toHaveLength(1); expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(readFileSync(f.paths().post, 'utf8'))).toMatchObject({ state: 'posted', bodyDigest: expect.any(String) });
+  expect(f.state.marker).toBe('absent'); expect(f.o.dispatch).not.toHaveBeenCalled(); expect(f.o.escalate).not.toHaveBeenCalled();
+  f.o.lastDispatch = new Map(); expect(f.tick().rows[0]).toMatchObject({ action: 'skip' });
+  expect(f.o.postCarryComment).toHaveBeenCalledTimes(1); expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(1);
+}));
+it('S2-exec failed re-plan still stamps dispatch and writes no marker or record', () => s2Execution(f => {
+  f.o.readFixClaim.mockImplementationOnce(() => null).mockImplementation(() => ({ who: 'fixture' }));
+  expect(f.tick().rows[0].action).toBe('skip');
+  expect(f.o.lastDispatch.has(`${f.repo}#${f.pr}@${f.H}`)).toBe(true);
+  expect(f.o.markCarriedCheck).not.toHaveBeenCalled(); expect(f.o.postCarryComment).not.toHaveBeenCalled(); expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+  expect(existsSync(f.paths().post)).toBe(false);
+}));
+it.each(['head', 'digest', 'from'])('S2-exec re-plan %s mismatch refuses without writes', kind => s2Execution(f => {
+  if (kind === 'head') f.o.provider.readPrState = () => ({ ...f.raw, headRefOid: f.P });
+  if (kind === 'digest') f.o.readComments = () => f.raw.comments.map(c => ({ ...c, body: c.body === f.source.body ? c.body.replace('fixture', 'other-model') : c.body }));
+  if (kind === 'from') f.o.cleanMergeSource.mockImplementationOnce(() => ({ ok: true, fromSha: f.P, mainParent: f.M })).mockReturnValue({ ok: true, fromSha: f.M, mainParent: f.P });
+  expect(f.tick().rows[0].action).toBe('skip'); expect(f.o.markCarriedCheck).not.toHaveBeenCalled(); expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+}));
+it('S2-pub crash after mark before record recovers with one comment', () => s2Execution(f => {
+  f.o.markCarriedCheck.mockImplementationOnce(() => { f.state.marker = 'owed'; throw Error('crash'); }).mockImplementation(() => { f.state.marker = 'owed'; });
+  f.tick(); expect(f.state.posted).toHaveLength(0); expect(existsSync(f.paths().post)).toBe(false);
+  f.state.now += 31 * 60000; f.o.lastDispatch = new Map(); f.tick(); expect(f.state.posted).toHaveLength(1); expect(f.state.marker).toBe('absent');
+}));
+it('S2-pub remotely posted timeout never reposts and retry publishes', () => s2Execution(f => {
+  const post = f.o.postCarryComment.getMockImplementation();
+  f.o.postCarryComment.mockImplementation(input => { post(input); throw Error('timeout'); });
+  f.tick(); expect(JSON.parse(readFileSync(f.paths().post, 'utf8')).state).toBe('posting');
+  f.o.lastDispatch = new Map(); f.state.now += 31 * 60000; f.tick();
+  expect(f.state.posted).toHaveLength(1); expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(1); expect(f.o.escalate).not.toHaveBeenCalled();
+}));
+it.each(['invisible', 'body', 'digest', 'unreadable record', 'marker', 'proof', 'claim', 'source findings', 'throwing refusal'])(
+  'S2-stuck %s across restarts escalates with one stable reason', kind => s2Execution(f => {
+    f.state.visible = false; f.tick();
+    if (kind !== 'invisible') f.raw.comments.push({ author: { login: 'web-everything' }, body: f.state.posted[0] });
+    if (kind === 'body') f.raw.comments.at(-1).body += 'x';
+    if (kind === 'digest') { const p = JSON.parse(readFileSync(f.paths().post, 'utf8')); p.bodyDigest = 'f'.repeat(64); f.writeFileSync(f.paths().post, JSON.stringify(p)); }
+    if (kind === 'unreadable record') f.writeFileSync(f.paths().post, '{');
+    if (kind === 'marker') f.state.marker = 'unreadable';
+    if (kind === 'proof') f.o.cleanMergeSource.mockReturnValue({ ok: false });
+    if (kind === 'claim') f.state.claim = { who: 'fixture' };
+    if (kind === 'throwing refusal') { f.raw.comments.at(-1).body += 'x'; f.o.readCarryRefusal = () => { throw Error('EACCES'); }; }
+    if (kind === 'source findings') f.source.body = f.source.body.replace('no break found', 'break found');
+    const reasons = new Set();
+    f.o.escalate.mockImplementation(({ why }) => reasons.add(why));
+    delete f.o.plan.refusals[0].nominatedBy; // ordinary reconciliation after a restart
+    for (const minutes of [0, 61, 90, 240, 241, 242]) {
+      f.state.now = Date.parse('2026-12-01T01:00:00Z') + minutes * 60000; f.o.lastDispatch = new Map();
+      expect(f.tick().rows[0].action).toBe('skip');
+    }
+    expect(f.state.posted).toHaveLength(1); expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+    expect([...reasons]).toEqual([redTeamRecovery.CLEAN_MERGE_STUCK]); expect(f.state.marker).not.toBe('absent');
+  }));
+it.each(['throws', 'false', 'unavailable'])('S2-pubfail owned %s keeps marker and throttles attempts', kind => s2Execution(f => {
+  if (kind === 'throws') f.o.publishCarriedCheck.mockImplementation(() => { throw Error('publisher failed'); });
+  if (kind === 'false') f.o.publishCarriedCheck.mockReturnValue({ ok: false });
+  if (kind === 'unavailable') f.o.publishCarriedCheck = null;
+  expect(f.tick().rows[0]).toMatchObject({ escalate: true, why: redTeamRecovery.CARRIED_CHECK_ESCALATION });
+  expect(f.state.marker).toBe('owed'); f.tick(); expect(f.state.posted).toHaveLength(1);
+  if (f.o.publishCarriedCheck) expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(1);
+  f.state.now += 31 * 60000;
+  expect(f.tick().rows[0]).toMatchObject({ escalate: true, why: redTeamRecovery.CARRIED_CHECK_ESCALATION });
+  if (f.o.publishCarriedCheck) expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(2);
+  expect(f.state.posted).toHaveLength(1); expect(f.state.marker).toBe('owed');
+  expect(f.o.escalate.mock.calls.every(([row]) => row.why === redTeamRecovery.CARRIED_CHECK_ESCALATION)).toBe(true);
+}));
+it('S2-crash confirmed publication ignores leftover refusal stamp across three ticks and restart', () => s2Execution(f => {
+  f.tick(); const before = readFileSync(f.paths().post, 'utf8');
+  f.writeFileSync(f.paths().refused, JSON.stringify({ firstAt: '2026-11-01T00:00:00Z' }));
+  for (const minutes of [61, 90, 240]) {
+    f.o.lastDispatch = new Map(); f.state.now += minutes * 60000;
+    const row = f.tick().rows[0]; expect(row.action).toBe('skip'); expect(row.carryStuck).toBeUndefined();
+  }
+  expect(f.state.posted).toHaveLength(1); expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(1); expect(f.o.escalate).not.toHaveBeenCalled();
+  expect(readFileSync(f.paths().post, 'utf8')).toBe(before);
+}));
+
+it.each(['direct', 'queue'])('S2-route %s ordinary refusal remains owned across restarts', route => s2Execution(async f => {
+  const { createRedTeamDispatchQueue, runWithRedTeamQueue } = await import('../../../scripts/lib/red-team-dispatch-queue.mjs');
+  const { createRedTeamFeed } = await import('../../../scripts/lib/red-team-feed.mjs');
+  f.state.visible = false; f.tick();
+  f.raw.comments.push({ author: { login: 'web-everything' }, body: f.state.posted[0] });
+  f.source.body = f.source.body.replace('no break found', 'break found');
+  delete f.o.plan.refusals[0].nominatedBy;
+  const feed = createRedTeamFeed({ now: f.o.now, ...f.o }), reasons = new Set();
+  f.o.escalate.mockImplementation(({ why }) => reasons.add(why));
+  const queueFile = join(f.root, 'queue.json');
+  for (const age of [0, 61, 90, 240, 241, 242]) {
+    f.state.now = Date.parse('2026-12-01T01:00:00Z') + age * 60000; f.o.lastDispatch = new Map();
+    const fed = feed({ ...f.o, plan: f.o.plan }); expect(fed).toBe(f.o.plan); // reconcile already owns the row
+    let out;
+    if (route === 'queue') {
+      const queue = createRedTeamDispatchQueue({ file: queueFile, env: f.env, now: f.o.now, reprobeDir: null,
+        readLivePr: () => f.raw, readStatus: () => null, readCarry: () => null, readCarriedCheck: f.o.readCarriedCheck,
+        readCheckFact: () => ({ ok: true }) });
+      out = runWithRedTeamQueue({ ...f.o, queue, run: runRedTeamOnSkip, floor: { minConcurrent: 0, maxProbesPerTick: 1 },
+        capacity: { lanes: 0 }, readLivePr: () => f.raw, readSkipCardOnly: () => false, readNetFiles: () => ({ ok: false }) });
+      expect(queue.entries()).toHaveLength(1);
+    } else out = f.tick();
+    expect(out.rows[0]).toMatchObject({ action: 'skip', carryStuck: true });
+  }
+  expect([...reasons]).toEqual([redTeamRecovery.CLEAN_MERGE_STUCK]);
+  expect(f.state.posted).toHaveLength(1); expect(f.o.publishCarriedCheck).not.toHaveBeenCalled();
+}));
+it('S2 H7 shared Git budget: validation <=18, first tick <=62, retry <=44, m(iv) zero', () => s2Execution(async f => {
+  const clean = await import('../../../scripts/lib/clean-main-merge.mjs');
+  const { planRedTeamFeed } = await import('../../../scripts/lib/red-team-feed.mjs');
+  const exec = vi.fn((_file, args) => args[0] === 'rev-list' ? `${f.H} ${f.P} ${f.M}` :
+    args[0] === 'merge-base' && args[1] !== '--is-ancestor' ? f.M : args[0] === 'patch-id' ? `${f.ID} ${f.H}` : '');
+  f.o.cleanMergeSource = key => clean.cleanMergeSource({ ...key, exec, cwd: f.root, env: {}, mainRef: 'origin/main' });
+  f.o.cleanMergePatchId = key => clean.cleanMergePatchId({ ...key, exec, cwd: f.root, env: {}, mainRef: 'origin/main' });
+  const validation = redTeamRecovery.validateCleanMergeCarry({ ...f.o, mode: 'first', rawPr: f.raw, pr: f.pr, head: f.H });
+  expect(validation.validated).toBe('first'); expect(exec.mock.calls.length).toBeLessThanOrEqual(18); exec.mockClear();
+  const feedOptions = { ...f.o, now: f.state.now, plan: {} };
+  expect(planRedTeamFeed(feedOptions)[0].reason).toBe('m');
+  f.o.publishCarriedCheck.mockReturnValue({ ok: false }); f.tick();
+  expect(exec.mock.calls.length).toBeLessThanOrEqual(62); exec.mockClear();
+  expect(planRedTeamFeed(feedOptions)[0].reason).toBe('m'); expect(exec).not.toHaveBeenCalled();
+  f.o.lastDispatch = new Map(); f.tick(); expect(exec.mock.calls.length).toBeLessThanOrEqual(44);
+}));
+
+it.each(['locked', 'broken-lock'])('S2-race two processes %s: one exclusive creator, one comment, recovery settles newer mark', scenario => s2Execution(async f => {
+  const { spawn } = await import('node:child_process');
+  const { writeFileSync, unlinkSync } = await import('node:fs');
+  const childFile = join(f.root, 'contender.mjs'), barrierFile = join(f.root, 'barrier.mjs');
+  const thread = join(f.root, 'thread.json'), marker = join(f.root, 'marker'), posts = join(f.root, 'posts');
+  writeFileSync(thread, JSON.stringify(f.raw.comments));
+  const { createServer } = await import('node:net');
+  const { pathToFileURL } = await import('node:url');
+  const clients = new Map(), released = new Set();
+  const server = createServer(socket => {
+    socket.once('data', data => {
+      const key = String(data); clients.set(key, socket);
+      if (released.has(key)) socket.end('go');
+    });
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const socketPort = server.address().port;
+  writeFileSync(barrierFile, `import {createConnection} from 'node:net';
+const socket=createConnection({ port: Number(process.argv[2]), host: '127.0.0.1' });
+const timer=setTimeout(()=>{socket.destroy();process.exitCode=1;},8000);
+socket.on('connect',()=>socket.write(process.argv[3]));
+socket.on('data',()=>{clearTimeout(timer);socket.end();});
+socket.on('error',error=>{clearTimeout(timer);console.error(error.message);process.exitCode=1;});`);
+  const runtime = pathToFileURL(join(__dirname, '../../../scripts/lib/review-red-team-on-skip.mjs')).href;
+  const policyModule = pathToFileURL(join(__dirname, '../../../scripts/conveyor/soak/policy-isolation.mjs')).href;
+  const emptyPolicy = join(f.root, 'empty.json'); writeFileSync(emptyPolicy, '{}');
+  const preload = join(f.root, 'isolate.mjs');
+  writeFileSync(preload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
+import {policyReadKind} from ${JSON.stringify(policyModule)};
+const read=fs.readFileSync, root=${JSON.stringify(f.root)}, source=${JSON.stringify(join(__dirname, '../../..'))};
+fs.readFileSync=(file,...args)=>{
+ const name=String(file);
+ if(name.startsWith(root+'/')||name.startsWith(source+'/node_modules/'))return read(file,...args);
+ const kind=policyReadKind(file,source);
+ if(kind==='configuration')return read(${JSON.stringify(emptyPolicy)},...args);
+ if(kind==='source'||/\\.(?:mjs|cjs|js)$/.test(name))return read(file,...args);
+ throw Error('undeclared race fixture read: '+name);
+}; syncBuiltinESMExports();`);
+  const child = `import {runRedTeamOnSkip,readCleanMergeCarryPost,readCleanMergeCarryRefusal} from ${JSON.stringify(runtime)};
+import {existsSync,readFileSync,writeFileSync,appendFileSync,unlinkSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+const config=${JSON.stringify({ raw: f.raw, repo: f.repo, pr: f.pr, P: f.P, H: f.H, M: f.M, ID: f.ID, env: f.env, now: f.state.now, root: f.root, thread, marker, posts, barrierFile, socketPort })};
+const id=process.argv[2], scenario=process.argv[3]; let proofs=0;
+const barrier=step=>{process.send({step,id});execFileSync(process.execPath,[config.barrierFile,String(config.socketPort),id+'-'+step],{cwd:config.root,env:process.env,timeout:10000,maxBuffer:1048576});};
+const readComments=()=>JSON.parse(readFileSync(config.thread,'utf8'));
+const raw={...config.raw};
+const status={head:config.P,status:'finished',result:{status:'ran',findings:[],comment:'posted'}};
+const options={repo:config.repo,rawPrs:[raw],plan:{refusals:[{kind:'already-reviewed-head',prNumber:config.pr,headSha:config.H,nominatedBy:'clean-merge'}]},
+ env:config.env,cwd:config.root,recoveryOptions:{probe:{host:'fixture',namespace:'fixture',isAlive:()=>false,readPidStart:()=>null}},now:()=>config.now,setting:{enabled:true,cleanMergeCarry:true,retryCooldownMin:30},lastDispatch:new Map(),
+ readEvidence:({head})=>head===config.P?{ok:true,inFlight:false,queued:false,scheduled:false,completedRecorded:true,status}:{ok:true,inFlight:false,queued:false,scheduled:false,recorded:false,seatRecorded:false,completedRecorded:false,cleanRecorded:false,status:null},
+ readStatus:({head})=>head===config.P?status:null,readWitness:()=>({ok:true,rawWriter:{parsed:null}}),
+ readCarry:()=>null,readSeal:()=>null,readReviewRuns:()=>[],headNeverReviewed:()=>false,proveMove:()=>({ok:false}),readFixClaim:()=>null,
+ cleanMergeSource:()=>{proofs++;if(proofs===1)barrier('planned');if(proofs===2&&scenario==='locked'&&id==='A')barrier('locked');return {ok:true,fromSha:config.P,mainParent:config.M};},cleanMergePatchId:()=>config.ID,
+ readCarryPost:key=>readCleanMergeCarryPost({...key,env:config.env}),readCarryRefusal:key=>readCleanMergeCarryRefusal({...key,env:config.env}),
+ readCarriedCheck:()=>existsSync(config.marker),readCarriedCheckState:()=>existsSync(config.marker)?'owed':'absent',
+ markCarriedCheck:()=>{if(scenario==='broken-lock')barrier('mark');writeFileSync(config.marker,id);process.send({step:'marked',id});},
+ postCarryComment:({body})=>{appendFileSync(config.posts,JSON.stringify({id,body})+'\\n');writeFileSync(config.thread,JSON.stringify([...readComments(),{author:{login:'web-everything'},body}]));return 'https://example.invalid/comment/1';},
+ publishCarriedCheck:()=>{unlinkSync(config.marker);process.send({step:'published',id});return {ok:true};},
+ provider:{readPrState:()=>({...raw,comments:readComments()})},readComments,readCompleteReviews:()=>[],readHeadFiles:()=>({ok:false}),dispatch:()=>{throw Error('dispatch forbidden');},escalate:()=>{throw Error('escalation forbidden');},log:()=>{},
+ ...(scenario==='broken-lock'?{carryLock:(_path,fn)=>fn()}:{} )};
+const out=runRedTeamOnSkip(options);process.send({step:'done',id,out});process.disconnect();`;
+  writeFileSync(childFile, child);
+  const children = [], updates = [], waiters = [];
+  const observe = message => {
+    updates.push(message);
+    for (const waiter of [...waiters]) {
+      if (message.id === waiter.id && ['error', 'done'].includes(message.step) && !waiter.match(message)) { clearTimeout(waiter.timer); waiters.splice(waiters.indexOf(waiter), 1); waiter.reject(Error(JSON.stringify(message))); }
+      else if (waiter.match(message)) { clearTimeout(waiter.timer); waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(message); }
+    }
+  };
+  const waitFor = (id, step) => {
+    const hit = updates.find(m => m.id === id && m.step === step); if (hit) return Promise.resolve(hit);
+    return new Promise((resolve, reject) => {
+      const waiter = { id, reject, match: m => m.id === id && m.step === step, resolve,
+        timer: setTimeout(() => reject(Error('bounded race barrier expired: ' + id + '/' + step)), 12000) };
+      waiters.push(waiter);
+    });
+  };
+  const release = (id, step) => { const key = `${id}-${step}`; released.add(key); clients.get(key)?.end('go'); };
+  try {
+    for (const id of ['A', 'B']) {
+      const cp = spawn(process.execPath, ['--import', preload, childFile, id, scenario], { cwd: f.root,
+        env: { PATH: process.env.PATH, HOME: f.root, TMPDIR: f.root, WE_UNDER_TEST: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+      children.push(cp); cp.on('message', observe);
+      let stderr = '';
+      cp.stderr.on('data', chunk => { stderr += chunk; if (stderr.length > 1048576) cp.kill(); });
+      cp.on('error', error => observe({ id, step: 'error', message: error.message }));
+      cp.on('exit', code => { if (code !== 0) observe({ id, step: 'error', message: stderr }); });
+    }
+    await Promise.all(['A', 'B'].map(id => waitFor(id, 'planned')));
+    release('A', 'planned');
+    if (scenario === 'locked') {
+      await waitFor('A', 'locked'); release('B', 'planned');
+      const loser = await waitFor('B', 'done'); expect(loser.out.rows[0]).toMatchObject({ action: 'skip', why: 'carry lock busy' });
+      release('A', 'locked'); await waitFor('A', 'done');
+      expect(updates.filter(m => m.step === 'marked')).toHaveLength(1);
+    } else {
+      release('B', 'planned'); await Promise.all(['A', 'B'].map(id => waitFor(id, 'mark')));
+      release('B', 'mark'); await waitFor('B', 'done'); release('A', 'mark'); await waitFor('A', 'done');
+      expect(updates.filter(m => m.step === 'marked')).toHaveLength(2);
+      expect(existsSync(marker)).toBe(true); // loser's newer owe survives the earlier confirmed publish
+      f.raw.comments = JSON.parse(readFileSync(thread, 'utf8'));
+      f.o.readCarriedCheck = () => existsSync(marker); f.o.readCarriedCheckState = () => existsSync(marker) ? 'owed' : 'absent';
+      f.o.publishCarriedCheck.mockImplementation(() => { unlinkSync(marker); return { ok: true }; });
+      for (const age of [31, 62]) { f.o.lastDispatch = new Map(); f.state.now += age * 60000; f.tick(); }
+      expect(existsSync(marker)).toBe(false); expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(1);
+    }
+    expect(updates.filter(m => m.step === 'error')).toEqual([]);
+    expect(readFileSync(posts, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toHaveLength(1);
+    expect(JSON.parse(readFileSync(f.paths().post, 'utf8')).state).toBe('posted');
+    expect(f.o.postCarryComment).not.toHaveBeenCalled(); expect(f.o.escalate).not.toHaveBeenCalled();
+  } finally { waiters.forEach(w => clearTimeout(w.timer)); children.forEach(cp => { if (cp.exitCode === null) cp.kill(); }); clients.forEach(socket => socket.destroy()); server.close(); }
+}), 25000);
+
+it('S2-class daemon options always give the planner a non-null readWitness', () => s2Execution(f => {
+  vi.stubEnv('WE_RED_TEAM_DISPATCH_QUEUE', 'off');
+  vi.spyOn(resultLabelSync, 'syncResultOnHeadLabels').mockImplementation(({ rawPrs }) => ({ rawPrs }));
+  vi.spyOn(gateCatchUp, 'runGateCatchUp').mockReturnValue({});
+  const run = vi.spyOn(redTeamRecovery, 'runRedTeamOnSkip').mockReturnValue({ rows: [], dispatched: [] });
+  const cli = cliReviewTickOpts({ log: { error: vi.fn() }, readLivePr: () => f.raw });
+  const { readWitness, ...input } = f.o;
+  cli.redTeamOnSkip({ ...input, rawPrs: [], plan: { refusals: [] } });
+  expect(run.mock.calls[0][0].readWitness).toEqual(expect.any(Function));
+}));
+
+it('S2-pub invisible for three ticks then visible publishes once without repost or escalation', () => s2Execution(f => {
+  f.state.visible = false; f.tick();
+  for (const minutes of [10, 20, 30]) {
+    f.state.now = Date.parse('2026-12-01T01:00:00Z') + minutes * 60000; f.o.lastDispatch = new Map(); f.tick();
+  }
+  f.raw.comments.push({ author: { login: 'web-everything' }, body: f.state.posted[0] });
+  f.state.now += 10 * 60000; f.o.lastDispatch = new Map(); f.tick();
+  expect(f.state.posted).toHaveLength(1); expect(f.o.publishCarriedCheck).toHaveBeenCalledTimes(1); expect(f.o.escalate).not.toHaveBeenCalled();
+  expect(f.state.marker).toBe('absent'); expect(existsSync(f.paths().refused)).toBe(false);
+}));

@@ -74,6 +74,17 @@ export function readCarriedCheckUnpublished({ repo, pr, head, env = process.env 
   catch (error) { return error.code !== 'ENOENT'; }
 }
 
+/** Strict identity-bound marker state for clean-merge ownership recovery; legacy reader is unchanged. */
+export function readCarriedCheckState({ repo, pr, head, env = process.env, readFile = readFileSync }) {
+  try {
+    const text = readFile(carriedCheckOutboxPath({ repo, pr, head }, env), 'utf8');
+    if (typeof text !== 'string' || Buffer.byteLength(text) > 1024 * 1024) return 'unreadable';
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value)
+      && value.repo === repo && value.pr === Number(pr) && value.head === head ? 'owed' : 'unreadable';
+  } catch (error) { return error.code === 'ENOENT' ? 'absent' : 'unreadable'; }
+}
+
 /** How long a retry-marker write waits for the writers' lock. Longer than the writers' own 3 s: a publication holds the
  * lock across several GitHub calls, and a mark that gives up early leaves nothing for the recovery pass to retry from.
  * A mark that still times out throws (fail closed); its caller names that the operator must republish. */

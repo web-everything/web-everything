@@ -78,3 +78,50 @@ describe('red-team feed', () => {
     expect(createRedTeamFeed({ now: () => NOW })({ repo, plan, rawPrs: [pr()], inventoryComplete: false })).toBe(plan);
   });
 });
+
+
+describe('S2 clean merge feed', () => {
+  function options() {
+    return { repo, plan: {}, rawPrs: [pr({ labels: ['review:accepted'], comments: [finished, { ...gate, body: gate.body.replace(head, 'b'.repeat(40)) }] })], now: NOW,
+      cleanMergeSource: vi.fn(() => ({ ok: true, fromSha: 'b'.repeat(40), mainParent: 'c'.repeat(40) })),
+      readCarryPost: vi.fn(() => null), readFixClaim: vi.fn(() => null), readCarriedCheckState: vi.fn(() => 'owed') };
+  }
+  it('S2-feed m(i) nominates only a never-owned head with proof and a source result', () => {
+    const o = options();
+    expect(planRedTeamFeed(o)).toEqual([{ prNumber: 7, headSha: head, reason: 'm', nominatedBy: 'clean-merge' }]);
+    o.readCarryPost.mockReturnValue({ state: 'posted', bodyDigest: 'a'.repeat(64) });
+    expect(planRedTeamFeed(o)).toEqual([{ prNumber: 7, headSha: head, reason: 'm', nominatedBy: 'clean-merge' }]);
+    expect(o.cleanMergeSource).toHaveBeenCalledTimes(1); // ownership needs zero proof calls
+  });
+  it.each(['posting', 'posted', 'unreadable'])('S2-feed m(iv) %s nominates despite holds, claim or failed proof', state => {
+    const o = options(); o.rawPrs[0].labels = ['hold:fix'];
+    o.readCarryPost.mockReturnValue(state === 'unreadable' ? state : { state, bodyDigest: 'a'.repeat(64) });
+    o.cleanMergeSource.mockReturnValue({ ok: false }); o.readFixClaim.mockReturnValue({ who: 'fixture' });
+    expect(planRedTeamFeed(o)).toEqual([{ prNumber: 7, headSha: head, reason: 'm', nominatedBy: 'clean-merge' }]);
+    expect(o.cleanMergeSource).not.toHaveBeenCalled(); expect(o.readFixClaim).not.toHaveBeenCalled();
+  });
+  it.each(['cleanMergeSource', 'readCarryPost', 'readFixClaim', 'readCarriedCheckState'])('S2-feed missing %s turns m off', key => {
+    const o = options(); delete o[key]; expect(planRedTeamFeed(o)).toEqual([]);
+  });
+  it('S2-feed throwing ownership reader never nominates', () => {
+    const o = options(); o.readCarryPost.mockImplementation(() => { throw Error('EACCES'); });
+    expect(planRedTeamFeed(o)).toEqual([]); expect(o.cleanMergeSource).not.toHaveBeenCalled();
+  });
+  it('S2-feed m(i) claim refuses and existing reconcile refusal is preserved', () => {
+    const o = options(); o.readFixClaim.mockReturnValue({ who: 'fixture' }); expect(planRedTeamFeed(o)).toEqual([]);
+    o.plan.refusals = [{ kind: 'already-reviewed-head', prNumber: 7, headSha: head }];
+    o.readCarryPost.mockReturnValue('unreadable'); expect(planRedTeamFeed(o)).toEqual([]);
+  });
+});
+
+it('S2-feed m(iv) stops on confirmed publish plus matching visible envelope digest', async () => {
+  const { carryBodyDigest } = await import('../review-red-team-on-skip.mjs');
+  const P = 'b'.repeat(40), ID = 'c'.repeat(40);
+  const body = `<!-- review-verdict-carried from=${P} to=${head} patch-id=${ID} -->\nReview verdict carried across an identical contribution.\n${gate.body}`;
+  const proof = vi.fn();
+  const options = { repo, plan: {}, rawPrs: [pr({ labels: [], comments: [{ ...gate, body }] })], now: NOW,
+    cleanMergeSource: proof, readFixClaim: () => null, readCarriedCheckState: () => 'absent',
+    readCarryPost: () => ({ state: 'posting', bodyDigest: carryBodyDigest(body), at: '2026-12-01T00:00:00Z' }) };
+  expect(planRedTeamFeed(options)).toEqual([]); expect(proof).not.toHaveBeenCalled();
+  options.rawPrs[0].comments[0].body += '\n'; expect(planRedTeamFeed(options)).toEqual([]);
+});

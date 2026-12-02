@@ -2009,3 +2009,26 @@ describe('recovery while a quiet review awaits human confirm', () => {
     expect(planRedTeamRecovery(result)).toMatchObject({ mode: 'skip', why: 'review-unfinished' });
   });
 });
+
+
+describe('S2 carried check marker reader', () => {
+  it.each(['ENOENT', 'EACCES', 'valid', 'malformed', 'another head'])(
+    'S2 readCarriedCheckState %s is three-valued and hermetic', kind => {
+      const f = fixture(), readFile = vi.fn(() => {
+        if (['ENOENT', 'EACCES'].includes(kind)) throw Object.assign(Error(kind), { code: kind });
+        if (kind === 'malformed') return '{';
+        return JSON.stringify({ repo: f.repo, pr: f.pr, head: kind === 'another head' ? 'c'.repeat(40) : f.head });
+      });
+      expect(escalatedEvidence.readCarriedCheckState({ ...f, readFile })).toBe(kind === 'ENOENT' ? 'absent' : kind === 'valid' ? 'owed' : 'unreadable');
+      expect(readFile).toHaveBeenCalledTimes(1);
+    });
+});
+
+it('S2 marker EACCES: legacy stat stays owed and strict read is unreadable', async () => {
+  const fs = await import('node:fs'), f = fixture();
+  const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => { throw Object.assign(Error('denied'), { code: 'EACCES' }); });
+  try {
+    expect(escalatedEvidence.readCarriedCheckUnpublished(f)).toBe(true);
+    expect(escalatedEvidence.readCarriedCheckState({ ...f, readFile: () => { throw Object.assign(Error('denied'), { code: 'EACCES' }); } })).toBe('unreadable');
+  } finally { stat.mockRestore(); }
+});

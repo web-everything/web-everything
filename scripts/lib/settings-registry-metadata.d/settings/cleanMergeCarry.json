@@ -1,0 +1,6 @@
+{
+  "description": "Carry a completed red-team no-break across a proven clean main merge.",
+  "owner": "scripts/settings/review-red-team-on-skip.json",
+  "changeVia": "pr",
+  "instant": false
+}

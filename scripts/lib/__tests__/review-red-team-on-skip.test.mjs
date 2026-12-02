@@ -5,7 +5,7 @@ import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
 import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
 import { writeJsonAtomic } from '../atomic-json-file.mjs';
-import { latestAcceptRecord } from '../accept-carry-forward.mjs';
+import { isKnownMachineBody, latestAcceptRecord } from '../accept-carry-forward.mjs';
 import { proveCardOnlyHeadMove } from '../card-only-head-move.mjs';
 import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
 import * as numbering from '../numbering-carry.mjs';
@@ -1253,8 +1253,8 @@ describe('settings cascade', () => {
 
   it('loads the default tool settings from the filesystem under Vite', () => {
     const resolved = resolveReviewRedTeamOnSkip({ env: { WE_PLATFORM_PREFERENCES_FILE: '/missing-test-policy' } });
-    expect(resolved.value).toEqual({ enabled: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3 });
-    expect(resolved.sources).toMatchObject({ enabled: 'tool', retryCooldownMin: 'tool', staleRedispatchDailyCap: 'tool', ciHeldRecordRetryMax: 'tool' });
+    expect(resolved.value).toEqual({ enabled: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3, cleanMergeCarry: true });
+    expect(resolved.sources).toMatchObject({ enabled: 'tool', retryCooldownMin: 'tool', staleRedispatchDailyCap: 'tool', ciHeldRecordRetryMax: 'tool', cleanMergeCarry: 'tool' });
   });
   it('environment disables recovery and logs its source', () => {
     resetCascadeLogForTest(); const log = vi.fn();
@@ -1282,7 +1282,7 @@ describe('settings cascade', () => {
   it('malformed tool and environment values retain lower layers', () => {
     const resolved = resolveReviewRedTeamOnSkip({ env: { WE_REVIEW_RED_TEAM_ON_SKIP: 'garbage', WE_REVIEW_RED_TEAM_ON_SKIP_RETRY_COOLDOWN_MIN: '-1', WE_PLATFORM_PREFERENCES_FILE: '/missing-test-policy' },
       readFile: () => '{"enabled":"bad","retryCooldownMin":-1}' });
-    expect(resolved.value).toEqual({ enabled: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3 });
+    expect(resolved.value).toEqual({ enabled: true, retryCooldownMin: 30, staleRedispatchDailyCap: 3, ciHeldRecordRetryMax: 3, cleanMergeCarry: true });
   });
 });
 
@@ -3352,3 +3352,185 @@ it('a recovered result check settles the next pass without a recovery seat', () 
   expect(o.publishCheck).toHaveBeenCalledTimes(1);
   expect(o.dispatch).not.toHaveBeenCalled();
 });
+
+
+// S2 fixtures bind every mutable reader to local memory and a temporary state root.
+describe('S2 one final clean-merge validator', () => {
+  const P = 'b'.repeat(40), H = 'c'.repeat(40), M = 'd'.repeat(40), ID = 'e'.repeat(40);
+  const trusted = body => ({ body, author: { login: 'web-everything' }, createdAt: '2026-12-01T00:00:00Z' });
+  function check(mode, run) {
+    const cwd = mkdtempSync(join(tmpdir(), 's2-plan-'));
+    try {
+      const source = trusted(renderRedTeamComment({ pr, rev: P, findings: [], provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'accept' }));
+      const accept = trusted(`✅ review — accepted\n<!-- reviewed-sha: ${P} -->`);
+      const body = `<!-- review-verdict-carried from=${P} to=${H} patch-id=${ID} -->\nReview verdict carried across an identical contribution.\n${source.body.replace(redTeamMarker(pr, P), redTeamMarker(pr, H))}`;
+      const raw = { number: pr, headRefOid: H, labels: ['review:accepted'], comments: [accept, source], reviews: [] };
+      const status = { head: P, status: 'finished', result: { status: 'ran', findings: [], comment: { status: 'posted' } } };
+      const empty = { ok: true, inFlight: false, queued: false, scheduled: false, recorded: false,
+        seatRecorded: false, completedRecorded: false, cleanRecorded: false, status: null };
+      const state = { post: mode === 'retry' ? { state: 'posted', bodyDigest: 'pending', at: '2026-12-01T00:00:00Z' } : null,
+        sourceEvidence: { ok: true, inFlight: false, queued: false, scheduled: false, completedRecorded: true, status },
+        targetEvidence: empty, status, marker: 'owed', witnessP: { ok: true, rawWriter: { parsed: null } }, witnessH: { ok: true, rawWriter: { parsed: null } } };
+      if (mode === 'retry') raw.comments.push(trusted(body));
+      const order = [];
+      const o = { repo, rawPrs: [raw], refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: H, nominatedBy: 'clean-merge' }],
+        env: { WE_SHARED_RUNS_DIR: join(cwd, 'runs') }, cwd, now: Date.parse('2026-12-01T01:00:00Z'),
+        setting: { enabled: true, cleanMergeCarry: true, retryCooldownMin: 30 }, lastDispatch: new Map(),
+        readEvidence: ({ head }) => head === P ? state.sourceEvidence : state.targetEvidence,
+        readStatus: ({ head }) => head === P ? state.status : null,
+        readWitness: ({ head }) => head === P ? state.witnessP : state.witnessH,
+        readCarry: () => null, readSeal: () => null, readReviewRuns: () => [], headNeverReviewed: () => false, proveMove: () => ({ ok: false }),
+        readCarriedCheck: () => state.marker !== 'absent', readCarriedCheckState: () => state.marker,
+        readCarryPost: () => state.post, readCarryRefusal: () => null,
+        cleanMergeSource: vi.fn(() => { order.push('proof'); return { ok: true, fromSha: P, mainParent: M }; }),
+        cleanMergePatchId: vi.fn(() => { order.push('patch'); return ID; }),
+        readFixClaim: vi.fn(() => { order.push('claim'); return null; }) };
+      // Match the production envelope producer, independently of the validator under test.
+      const digest = text => trustedRecovery.normalizeCarryBody ? trustedRecovery.carryBodyDigest(text) : 'pending';
+      if (state.post) state.post.bodyDigest = digest(body);
+      const row = () => planRedTeamOnSkip(o)[0];
+      run({ o, raw, state, source, body, row, order, digest, cwd });
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  }
+  for (const mode of ['first', 'retry']) {
+    it(`S2-F1 ${mode} control reaches stamped terminal action`, () => check(mode, f => {
+      expect(f.row()).toMatchObject({ action: mode === 'first' ? 'carry-merge' : 'publish-carried-check', validated: mode, from: P });
+      expect(f.o.cleanMergeSource).toHaveBeenCalledTimes(1); expect(f.o.cleanMergePatchId).toHaveBeenCalledTimes(2);
+      expect(f.o.readFixClaim).toHaveBeenCalledTimes(1); expect(f.order.at(-1)).toBe('claim');
+    }));
+    const badSource = [
+      ['scheduled', f => { f.state.sourceEvidence.scheduled = true; }],
+      ['failed', f => { f.state.status.result = { status: 'failed', comment: 'posted' }; }],
+      ['error', f => { f.state.status.result = { status: 'error', comment: 'posted' }; }],
+      ['plain-string', f => { f.state.status.result = 'ran'; }],
+      ['withheld', f => { f.state.status.result.comment = 'withheld'; }],
+      ['queued evidence', f => { f.state.sourceEvidence.queued = true; }],
+      ['dead queued writer', f => { f.state.witnessP.rawWriter.parsed = { status: 'queued' }; }],
+      ['dead running writer', f => { f.state.witnessP.rawWriter.parsed = { status: 'running' }; }],
+    ];
+    it.each(badSource)(`S2-F1 ${mode} source %s refuses as not settled`, (_, change) => check(mode, f => {
+      change(f); expect(f.row()).toMatchObject({ action: 'skip', why: 'source red-team state not settled' });
+      expect(f.o.cleanMergeSource).toHaveBeenCalledTimes(1); expect(f.o.cleanMergePatchId).not.toHaveBeenCalled(); expect(f.o.readFixClaim).not.toHaveBeenCalled();
+      expect(f.state.marker).toBe('owed');
+    }));
+    for (const target of ['witnessP', 'witnessH']) {
+      it.each([{}, { status: 'paused' }, { status: 'queued' }, { status: 'running' },
+        { status: 'finished', staleAbandoned: { at: '2026-12-01T00:00:00Z' } },
+        { status: 'finished', staleAbandoned: true }, { status: 'finished', staleAbandoned: 'yes' }, 'bad'])(
+        `S2-wit ${mode} ${target} refuses %j`, parsed => check(mode, f => {
+          f.state[target].rawWriter.parsed = parsed;
+          expect(f.row().action).toBe('skip'); expect(f.o.cleanMergePatchId).not.toHaveBeenCalled(); expect(f.o.readFixClaim).not.toHaveBeenCalled();
+        }));
+      it(`S2-wit ${mode} ${target} finished false and null pass`, () => check(mode, f => {
+        f.state[target].rawWriter.parsed = { status: 'finished', staleAbandoned: false };
+        expect(f.row().validated).toBe(mode);
+        f.state[target].rawWriter.parsed = null; expect(f.row().validated).toBe(mode);
+      }));
+      it.each(['missing', 'ok false', 'throws'])(`S2-wit ${mode} ${target} %s refuses`, kind => check(mode, f => {
+        if (kind === 'missing') delete f.state[target].rawWriter;
+        else if (kind === 'ok false') f.state[target].ok = false;
+        else { const old = f.o.readWitness; f.o.readWitness = key => { if (key.head === (target === 'witnessP' ? P : H)) throw Error('witness unreadable'); return old(key); }; }
+        expect(f.row().action).toBe('skip'); expect(f.o.cleanMergePatchId).not.toHaveBeenCalled(); expect(f.o.readFixClaim).not.toHaveBeenCalled();
+      }));
+    }
+    it(`S2-F3 ${mode} unequal patch ids read P and H then refuse`, () => check(mode, f => {
+      f.o.cleanMergePatchId.mockImplementation(({ sha }) => sha === P ? ID : M);
+      expect(f.row()).toMatchObject({ action: 'skip', why: 'clean-merge patch-ids differ or unreadable' });
+      expect(f.o.cleanMergePatchId.mock.calls.map(([key]) => key.sha)).toEqual([P, H]); expect(f.o.readFixClaim).not.toHaveBeenCalled();
+    }));
+    it.each([null, 'timeout', 'throw'])(`S2-F3 ${mode} patch id %s refuses`, kind => check(mode, f => {
+      f.o.cleanMergePatchId.mockImplementation(() => { if (kind) throw Error(kind); return null; });
+      expect(f.row().action).toBe('skip'); expect(f.o.readFixClaim).not.toHaveBeenCalled();
+    }));
+    it(`S2-class ${mode} readFixClaim is last and a non-null claim refuses`, () => check(mode, f => {
+      f.o.readFixClaim.mockImplementation(() => { f.order.push('claim'); return { who: 'fixture' }; });
+      expect(f.row()).toMatchObject({ action: 'skip', why: 'clean-merge fix claim present or unreadable' }); expect(f.order.at(-1)).toBe('claim');
+    }));
+  }
+  it.each(['deleted', 'policy-clear', 'findings', 'carried', 'newer', 'byte', 'CRLF', 'digest', 'patch-id', 'no record', 'unreadable record', 'unreadable marker'])(
+    'S2-F2 retry refuses changed evidence: %s', kind => check('retry', f => {
+      if (kind === 'deleted') f.raw.comments.splice(1, 1);
+      if (kind === 'policy-clear') f.source.body = `${redTeamMarker(pr, P)}\nRed team not required on this head: card-only diff.`;
+      if (kind === 'findings') f.source.body = f.source.body.replace('no break found', 'break found');
+      if (kind === 'carried') f.source.body = `<!-- review-verdict-carried from=${M} to=${P} patch-id=${ID} -->\nReview verdict carried across an identical contribution.\n${f.source.body}`;
+      if (kind === 'newer') f.raw.comments.push({ ...f.source, body: f.source.body });
+      if (kind === 'byte') f.raw.comments.at(-1).body += 'x';
+      if (kind === 'CRLF') f.raw.comments.at(-1).body = f.body.replaceAll('\n', '\r\n');
+      if (kind === 'digest') f.state.post.bodyDigest = 'f'.repeat(64);
+      if (kind === 'patch-id') f.raw.comments.at(-1).body = f.body.replace(ID, M);
+      if (kind === 'no record') f.state.post = null;
+      if (kind === 'unreadable record') f.state.post = 'unreadable';
+      if (kind === 'unreadable marker') f.state.marker = 'unreadable';
+      const out = kind === 'no record' ? trustedRecovery.validateCleanMergeCarry({ ...f.o, rawPr: f.raw, pr, head: H, mode: 'retry' }) : f.row();
+      expect(out.action ?? 'skip').toBe('skip');
+      if (kind !== 'no record') expect(out.carryStuck).toBe(true);
+      expect(f.o.readFixClaim).not.toHaveBeenCalled(); expect(f.state.marker).not.toBe('absent');
+    }));
+  it('S2-F2 trailing newline is the same machine envelope', () => check('retry', f => {
+    f.raw.comments.at(-1).body += '\n'; expect(f.row().validated).toBe('retry');
+    expect(isKnownMachineBody(f.raw.comments.at(-1).body, f.raw.comments.at(-1))).toBe(true);
+    const crlf = f.body.replaceAll('\n', '\r\n');
+    expect(isKnownMachineBody(crlf, { ...f.raw.comments.at(-1), body: crlf })).toBe(false);
+  }));
+  it('S2-norm trims only trailing whitespace; preserves LF and CRLF distinctions', () => {
+    expect(trustedRecovery.normalizeCarryBody('a\nb')).toBe('a\nb');
+    expect(trustedRecovery.carryBodyDigest('a\nb\n')).toBe(trustedRecovery.carryBodyDigest('a\nb'));
+    expect(trustedRecovery.carryBodyDigest('a\r\nb')).not.toBe(trustedRecovery.carryBodyDigest('a\nb'));
+  });
+  it.each(['disabled', 'head changed', 'comments', 'unfinished', 'evidence', 'inFlight', 'queued', 'recorded', 'seatRecorded', 'status', 'not accepted', 'hold', 'blocked', 'later verdict', 'reviews', 'formal hold', 'cooldown'])(
+    'S2-class first %s gate executes before validator', kind => check('first', f => {
+      if (kind === 'disabled') f.o.setting.enabled = false;
+      if (kind === 'head changed') f.o.refusals[0].headSha = P;
+      if (kind === 'comments') f.raw.comments = undefined;
+      if (kind === 'unfinished') f.state.targetEvidence = { ok: false, reason: 'review-unfinished' };
+      if (kind === 'evidence') f.state.targetEvidence.ok = false;
+      if (['inFlight', 'queued', 'recorded', 'seatRecorded'].includes(kind)) f.state.targetEvidence[kind] = true;
+      if (kind === 'status') { f.state.targetEvidence.status = { head: H, status: 'finished', result: 'ran' }; f.o.readStatus = () => f.state.targetEvidence.status; }
+      if (kind === 'not accepted') f.raw.labels = [];
+      if (kind === 'hold') f.raw.labels.push('hold:fix');
+      if (kind === 'blocked') f.raw.labels.push('red-team:blocked');
+      if (kind === 'later verdict') f.raw.comments.push(trusted('🔁 review — changes requested'));
+      if (kind === 'reviews') delete f.raw.reviews;
+      if (kind === 'formal hold') f.raw.reviews = [{ state: 'CHANGES_REQUESTED', submittedAt: '2026-12-01T00:00:01Z' }];
+      if (kind === 'cooldown') f.o.lastDispatch.set(`${repo}#${pr}@${H}`, f.o.now);
+      expect(f.row().action).toBe('skip'); expect(f.o.cleanMergeSource).not.toHaveBeenCalled(); expect(f.o.cleanMergePatchId).not.toHaveBeenCalled(); expect(f.o.readFixClaim).not.toHaveBeenCalled();
+    }));
+  it.each(['pending', 'cooldown', 'marker absent'])('S2-class retry pre-validator %s', kind => check('retry', f => {
+    if (kind === 'pending') f.raw.labels.push('red-team:pending');
+    if (kind === 'cooldown') f.o.lastDispatch.set(`${repo}#${pr}@${H}#carried-check`, f.o.now);
+    if (kind === 'marker absent') f.state.marker = 'absent';
+    expect(f.row().action).toBe('skip'); expect(f.row().carryStuck).toBeUndefined(); expect(f.o.cleanMergeSource).not.toHaveBeenCalled();
+  }));
+  it('S2-own an ordinary carry with stale nomination and no record stays byte equal to main', () => check('retry', f => {
+    f.state.post = null;
+    expect(f.row()).toEqual({ prNumber: pr, head: H, action: 'publish-carried-check', why: 'carried red-team check unconfirmed; republishing from live evidence' });
+    expect(f.o.cleanMergeSource).not.toHaveBeenCalled();
+  }));
+  it('S2-own record read error on ordinary refusal fails closed', () => check('retry', f => {
+    delete f.o.refusals[0].nominatedBy; f.o.readCarryPost = () => { throw Error('EACCES'); };
+    expect(f.row()).toMatchObject({ action: 'skip', carryStuck: true }); expect(f.o.readFixClaim).not.toHaveBeenCalled();
+  }));
+});
+
+
+it.each(['0', '1'])('S2 setting cleanMergeCarry env=%s resolves and logs provenance with a temp platform', value => {
+  const root = mkdtempSync(join(tmpdir(), 's2-setting-'));
+  try {
+    const file = join(root, 'platform.json'); writeFileSync(file, '{}');
+    resetCascadeLogForTest(); const log = vi.fn();
+    const resolved = resolveReviewRedTeamOnSkip({ env: { WE_PLATFORM_PREFERENCES_FILE: file, WE_POLICY_CASCADE_LOG: '1',
+      WE_REVIEW_RED_TEAM_CLEAN_MERGE_CARRY: value }, readFile: () => '{"cleanMergeCarry":true}', log });
+    expect(resolved.value.cleanMergeCarry).toBe(value === '1'); expect(resolved.sources.cleanMergeCarry).toBe('env');
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`cleanMergeCarry=${value === '1'} (env)`));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+it.each(['null', 'false', '{', 'oversized', 'EACCES', 'ENOENT'])(
+  'S2 ownership record %s never proves absence except ENOENT', kind => {
+    const root = mkdtempSync(join(tmpdir(), 's2-record-reader-'));
+    try {
+      const readFile = () => { if (['EACCES', 'ENOENT'].includes(kind)) throw Object.assign(Error(kind), { code: kind }); return kind === 'oversized' ? 'x'.repeat(1024 * 1024 + 1) : kind; };
+      const key = { repo: 'fixture/repo', pr: 1, head: 'a'.repeat(40), env: { WE_SHARED_RUNS_DIR: join(root, 'runs') }, readFile };
+      if (kind === 'EACCES') expect(() => trustedRecovery.readCleanMergeCarryPost(key)).toThrow('EACCES');
+      else expect(trustedRecovery.readCleanMergeCarryPost(key)).toBe(kind === 'ENOENT' ? null : 'unreadable');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });

@@ -102,7 +102,10 @@ import { hostLoadAdmission } from '../../scripts/lib/host-load.mjs';
 import { pidAlive } from '../../scripts/lib/pid-alive.mjs';
 import { sampleHost } from '../../scripts/lib/host-sample.mjs';
 import { DEFAULT_MAX_REVIEW_DISPATCH_PER_TICK, loadHostOverloadSettings } from '../../scripts/lib/host-overload-settings.mjs';
-import { runRedTeamOnSkip } from '../../scripts/lib/review-red-team-on-skip.mjs';
+import { cleanMergeSource, cleanMergePatchId } from '../../scripts/lib/clean-main-merge.mjs';
+import { readRecoveryWitness, readCarriedCheckState } from '../../scripts/lib/drain-red-team-evidence.mjs';
+import { readLiveDrainClaim } from '../../scripts/conveyor/fix-procedure.mjs';
+import { readCleanMergeCarryPost, runRedTeamOnSkip } from '../../scripts/lib/review-red-team-on-skip.mjs';
 import { createRedTeamFeed } from '../../scripts/lib/red-team-feed.mjs';
 import { createRedTeamDispatchQueue, loadRedTeamQueueFloor, raiseReviewStartsPerTick, runWithRedTeamQueue, readLiveRedTeamPr } from '../../scripts/lib/red-team-dispatch-queue.mjs';
 import { syncResultOnHeadLabels } from '../../scripts/lib/red-team-result-label-sync.mjs';
@@ -1641,7 +1644,13 @@ export function cliReviewTickOpts({ log = console, factCache = null, listCommand
       try {
         runAutoAuditShadow({ repo: o.repo, rawPrs, log });
       } catch { /* Audit observation must never block the capacity queue. */ }
-      const options = { ...o, rawPrs,
+      const options = { ...o, rawPrs, cwd: o.cwd ?? SESSION_REAPER_REPO_ROOT,
+        cleanMergeSource: o.cleanMergeSource ?? (key => cleanMergeSource({ ...key, exec: o.exec ?? execFileSync, cwd: o.cwd ?? SESSION_REAPER_REPO_ROOT, env: o.env ?? process.env, mainRef: o.mainRef ?? 'origin/main' })),
+        cleanMergePatchId: o.cleanMergePatchId ?? (key => cleanMergePatchId({ ...key, exec: o.exec ?? execFileSync, cwd: o.cwd ?? SESSION_REAPER_REPO_ROOT, env: o.env ?? process.env, mainRef: o.mainRef ?? 'origin/main' })),
+        readFixClaim: o.readFixClaim ?? readLiveDrainClaim,
+        readCarryPost: o.readCarryPost ?? (key => readCleanMergeCarryPost({ ...key, env: o.env ?? process.env })),
+        readCarriedCheckState: o.readCarriedCheckState ?? (key => readCarriedCheckState({ ...key, env: o.env ?? process.env })),
+        readWitness: o.readWitness ?? (key => readRecoveryWitness({ ...key, env: o.env ?? process.env })),
         dispatch: d => {
           if (!leaseHeld()) throw Error('dispatch lease lost');
           const refusal = assertCapability(o.repo, 'review', { resolveProfile: o.resolveProfile });
@@ -1685,7 +1694,9 @@ export function cliReviewTickOpts({ log = console, factCache = null, listCommand
         lastRedTeamQueueFloorLine = floorLine;
       }
       // REDTEAM-FEED: nominate finished-review red-team:pending PRs, including nothing-owed (all logic in red-team-feed.mjs).
-      redTeamFeed ??= createRedTeamFeed({ log: options.log });
+      redTeamFeed ??= createRedTeamFeed({ log: options.log,
+        cleanMergeSource: key => options.cleanMergeSource(key), readFixClaim: key => options.readFixClaim(key),
+        readCarryPost: key => options.readCarryPost(key), readCarriedCheckState: key => options.readCarriedCheckState(key) });
       const fedPlan = redTeamFeed(options);
       return runWithRedTeamQueue({ ...options, plan: fedPlan, queue: redTeamDispatchQueue, run: runRedTeamOnSkip,
         floor, readLivePr: readQueuePr, readCpuIdlePct: () => sampleHost().idlePct });
