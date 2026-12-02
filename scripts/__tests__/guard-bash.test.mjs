@@ -2105,6 +2105,16 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
   const blockedMerge = (c) => expect(decide(c), c).toMatch(/assertMayMerge/);
   const allowed = (c) => expect(decide(c), c).toBeNull();
 
+  it.each([
+    'merge$EMPTY', 'merge"$N"', 'merge${IFS}1', 'merge{,}', 'merge*',
+    'merge${EMPTY}', 'merge$(printf "")', 'merge`printf ""`', 'merge?', 'merge[12]',
+  ])('the creation escape never authorizes an expanded merge action: %s', action => {
+    const command = `RAW_PR_CREATE_OK=1 gh pr ${action} 1 --admin`;
+    blockedMerge(command);
+    allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
+    expect(mergeBreakGlassUsed(`WE_MERGE_BREAK_GLASS=1 ${command}`)).toBe(true);
+  });
+
   const interiorWords = ['-R a/b', '--repo a/b', '--hostname github.com',
     '-Ra/b', '--repo="a/b"', '--hostname=github.com', '2>/dev/null',
     '2>>"$LOG"', '&>/dev/null'];
@@ -2116,6 +2126,10 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
     ["api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
       "api graphql -f query='query { viewer { login } }'", 'WE_MERGE_BREAK_GLASS', /assertMayMerge/],
   ];
+  it.each(guardedCommands)('a PR guard escape cannot authorize the other PR guard: %s', (action, _read, escape, diagnostic) => {
+    const otherEscape = escape === 'RAW_PR_CREATE_OK' ? 'WE_MERGE_BREAK_GLASS' : 'RAW_PR_CREATE_OK';
+    expect(decide(`${otherEscape}=1 gh ${action}`)).toMatch(diagnostic);
+  });
   it.each(guardedCommands.flatMap(([action, read, escape, diagnostic]) =>
     interiorWords.flatMap(interior => [
       [`gh ${interior} ${action}`, `gh ${interior} ${read}`, escape, diagnostic],

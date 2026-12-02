@@ -4983,7 +4983,9 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
   if (!/\bWE_MERGE_BREAK_GLASS=1\b/.test(s)) {
     const merge = rawPrOperation(s, 'merge')
       ?? (/^gh(?:\s|$)/.test(canon) ? rawPrOperation(canon, 'merge') : null);
-    if (merge === 'pr-merge')
+    // Keep the legacy denial additive: an expanded action such as merge$EMPTY is opaque to the
+    // argv reader, but the creation escape must never waive the independent merge gate.
+    if (merge === 'pr-merge' || atCommand(/^gh\s+pr\s+merge\b/))
       return 'a raw `gh pr merge` bypasses `scripts/lib/pr-merge-gate.mjs`\'s `assertMayMerge` — the ONE place a PR may merge to `main` (#2290\'s sole-writer invariant) — and, upstream of it, the review-escalation check (`review:pending`/`review:human`) that only runs inside the drain\'s own `classifyPr` call path (merge-ai-prs.mjs). That lets a drain-shaped PR merge straight past review. Apply the `ready-to-merge` label and let the drain land it (`node scripts/pr-land.mjs`, or the `/drain` skill) — that path calls `assertMayMerge` and is unaffected. Emergency-only escape (logged loudly): prefix `WE_MERGE_BREAK_GLASS=1`.';
     // The REST route to the same endpoint: `gh api repos/<owner>/<repo>/pulls/<n>/merge` MUTATED with `-X
     // PUT`/`--method PUT` (also the glued `-XPUT` form) — GitHub's merge endpoint requires PUT; a bare GET on
