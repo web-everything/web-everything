@@ -2188,10 +2188,16 @@ describe('guard-bash — raw gh-merge bypass block (#2290 assertMayMerge)', () =
     "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
     "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}){clientMutationId}}'",
     "gh api graphql -F query='mutation { mergePullRequest , (input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation{mergePullRequest # c\n(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+    "gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
   ])('blocks the GraphQL merge mutation like the REST merge: %s', command => {
     blockedMerge(command);
     allowed(`WE_MERGE_BREAK_GLASS=1 ${command}`);
     allowed(command.replace(/mutation\s*\{\s*\w+/, 'query { viewer'));
+  });
+  it('a merge field named only in a GraphQL comment or string is data, not a merge', () => {
+    allowed("gh api graphql -f query='query { viewer { login } } # mergePullRequest(x)'");
+    allowed("gh api graphql -f query='query { search(query: \"mergePullRequest(\") { issueCount } }'");
   });
   it('does NOT block a read-only `gh api …/pulls/<n>/merge` (no mutating method — checks merged status)', () => {
     allowed('gh api repos/acme/web-everything/pulls/1234/merge');

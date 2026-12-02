@@ -4648,9 +4648,11 @@ function rawPrCreation(head, kind = 'create') {
     const pathKnown = endpoint !== null && !dynamicEndpoint;
     if (pathKnown && /^\/?(?:api\/)?graphql$/.test(path)) {
       // Opaque GraphQL bodies stay with the raw-creation arm and its RAW_PR_CREATE_OK fallback.
-      // Commas and BOMs (\s) are ignored GraphQL tokens, so neither can hide the argument list.
-      const field = /\b(?:mergePullRequest|enablePullRequestAutoMerge)[\s,]*\(/;
-      return queries.some(query => field.test(query)) ? 'literal' : null;
+      // Strip strings and comments as the creation check does; a comment between the field and its
+      // arguments is ignored by GraphQL. Commas and BOMs (\s) are ignored tokens too.
+      const field = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)[\s,]*\(/;
+      return queries.some(query => field.test(
+        query.replace(/"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, ' '))) ? 'literal' : null;
     }
     // A visible unreadable method value may be PUT. Splitting words alone stay with the raw-creation
     // arm (denied there, with its own operator fallback), so ordinary escapes keep one prefix.
