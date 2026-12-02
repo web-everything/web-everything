@@ -132,6 +132,9 @@ function fixtureEnv() {
     PATH: process.env.PATH, HOME: base, TMPDIR: base,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(base, 'gitconfig'),
     WE_PLATFORM_PREFERENCES_FILE: join(base, 'preferences.json'),
+    // Preserve the Vitest-only host-load seams in the otherwise allowlisted child env.
+    // Admission still uses the fixture's real private slots, but never samples host load/memory.
+    VITEST: 'true', WE_TEST_HOST_LOAD1: '0', WE_TEST_HOST_MEMORY_MB: '1000000',
     WE_TELEMETRY: '0', LANE_POOL_ROOT: poolRoot,
     CONVEYOR_RUNNER_LOCK_ROOT: verifyLockRoot,
   };
