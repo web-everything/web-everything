@@ -25,3 +25,30 @@ For the first pass, admission checks `noRedTeamStateRefusal` before recovery and
 A finished flagged pass with one failed seat may take the existing single retry. Recovery binds its saved flag to the identical newest review (excluding only the flag), the same head, no carry, no completed seat, and unspent retry/redispatch markers. Both current `failed` and legacy `ran` failure results qualify. The job re-proves live acceptance before admission; a later hold or unreadable acceptance evidence refuses. Admission repeats the failed-seat and review binding under the status claim before spending the durable retry. The original stored review stays unchanged; a second failed attempt cannot retry again.
 
 The planner, job, policy, status claim and runner regressions live in `review-red-team-on-skip.test.mjs`, `review-job-red-team-only.test.mjs`, `review-recovery-witness.test.mjs` and `drain-red-team-evidence.test.mjs`. They cover machine notices after acceptance, later holds, spoofed accepts, complete unmemoized reads, admission races and unchanged historical dispositions. Fixtures use temporary stores and injected external IO. Dead flagged queued/running passes remain held because their newest stored review is unflagged; recovery of such a run is outside this rule.
+
+### Why a pending PR is not owed (RT-NOT-OWED-1)
+
+At the planner's `notOwed()` exit only, a kept `red-team:pending` with `acceptedReview === false` gains `reasonCode` and optional `reasonEvidence`. The pure `redTeamNotOwedCause({ loopPayload, comments, reviews, labels, head, noRedTeamState })` returns `{ code, evidence? }` for the first failed condition in this fixed order:
+
+| Code | Condition / evidence |
+| --- | --- |
+| `no-stored-review` | Null/undefined payload or null/undefined/missing verdict. |
+| `stored-verdict-not-changes` | Stored verdict is not `changes`; evidence is its string value. |
+| `stored-carried` | `carriedFrom` is present. |
+| `stored-basis-missing` | Basis revision is absent, empty or not a string. |
+| `stored-basis-other-head` | Basis revision differs from the live head. |
+| `accept-label-missing` | `review:accepted` is absent. |
+| `accept-not-proven` | Evidence, in priority order: `reviews-unreadable`, `formal-review-hold`, `no-accept-record-on-head`, `later-verdict-or-hold`. |
+| `clear-guard` | The existing policy-clear guard refuses; evidence is its text. |
+| `red-team-state-present` | `noRedTeamState` is false. |
+| `unknown` | Every condition passes despite reaching not-owed. |
+
+The closed list is exported from `red-team-skip-outcome.mjs`. A malformed payload/verdict (including arrays), invalid head, unreadable comments/labels, invalid comment body or label name, or any throwing read returns `null`, preserving the original row. Unreadable formal reviews are the named acceptance failure above. Non-string basis revisions count as missing and are never stringified. Evidence replaces control/format characters with spaces, collapses whitespace, trims and truncates to 120 characters at creation; absent evidence is omitted, never null or empty.
+
+`why`, `settle`, `escalate` and `escalationContext` retain their existing values. Full-review decisions, guarded/in-flight skips, rows with accepted review provenance and rows without pending retain their original shape. This rule changes no owed proof, dispatch, policy clear, settlement or label write. The pending label remains a hold for an existing settlement path or operator action.
+
+Escalation passes the valid code as `redTeam.cause`, keeping `redTeam.reason` unchanged. Notification identity is SHA-256 of `[repo, pr, head, embeddedReason, cause]` when cause is valid; without it the legacy identity and item are unchanged. Pending/published JSON carries optional `cause`, and the title is `cause=<code>`. Persistent `skip-published` receipts dedupe across passes and restarts. A changed code or head creates a new item. Publication failure retains the pending record for the existing bounded flush. Legacy records remain valid; unknown persisted causes and mismatched recomputed keys are quarantined as `.bad` for operator inspection. A daemon process logs the contextual `cause=<code>` note once per repo, PR, head and code, while invoking idempotent escalation every pass.
+
+The queue keeps block code `planner-skip`. Its evidence is exactly `<why> [cause=<code>; <evidence>]`, or `<why> [cause=<code>]` without evidence, then bounded by the existing 500-character reason limit. It writes/logs a block only when code or normalized evidence changes. These rows never increment attempts or emit attempt-hold/requeue notes; restart preserves that silence through the queue file. Existing bounded admission probe notes remain. Missing/unknown cause codes retain legacy attempts and requeues.
+
+Rollback first stops emitting causes while retaining cause-aware key validation and flushing. Revert the key handling only after no cause-bearing pending records remain; an immediate full revert would quarantine outstanding notifications. The live acceptance proof requires the deployed daemon: observe six admitted probes on an unchanged real PR head, record the actual stored verdict and `findings.read.netBasis`, one cause note/item, no repeated attempt/requeue notes and unchanged labels. Fixture tests cannot establish that live diagnosis.

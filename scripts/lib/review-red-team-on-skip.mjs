@@ -22,7 +22,7 @@ import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTea
 import { redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
-import { isRealHead, safeErrorText, settleRedTeamSkip } from './red-team-skip-outcome.mjs';
+import { isRealHead, safeErrorText, settleRedTeamSkip, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
 import { PreStartDispatchRefusalError } from './main-staleness.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryFact, resolveWeAppId,
@@ -389,6 +389,45 @@ export function trustedAcceptOwesRedTeam(input = {}) {
     const acceptance = provenAcceptance({ comments, reviews, labels, head });
     return acceptance !== null && publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true }) === null;
   } catch { return false; } // An unreadable proof leaves the existing hold intact.
+}
+
+/** PURE. Explain only a valid not-owed proof; unreadable evidence retains the existing unnamed hold. */
+export function redTeamNotOwedCause(input = {}) {
+  try {
+    const { loopPayload, comments, reviews, labels, head, noRedTeamState } = input;
+    const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (!isRealHead(head) || !Array.isArray(comments) || comments.some(c => typeof c?.body !== 'string')
+      || !Array.isArray(labels) || labels.some(label => {
+        const name = typeof label === 'string' ? label : record(label) ? label.name : undefined;
+        return typeof name !== 'string' || !name.trim();
+      }) || typeof noRedTeamState !== 'boolean'
+      || (loopPayload != null && !record(loopPayload))
+      || (loopPayload?.verdict != null && !record(loopPayload.verdict))) return null;
+    const cause = (code, rawEvidence) => {
+      const evidence = boundedNotOwedEvidence(rawEvidence);
+      return { code, ...(evidence ? { evidence } : {}) };
+    };
+    if (loopPayload?.verdict == null) return cause('no-stored-review');
+    if (loopPayload.verdict.verdict !== VERDICTS.CHANGES) return cause('stored-verdict-not-changes', loopPayload.verdict.verdict);
+    if (loopPayload.carriedFrom != null) return cause('stored-carried');
+    const basis = loopPayload.findings?.read?.netBasis?.rev;
+    if (typeof basis !== 'string' || !basis.trim()) return cause('stored-basis-missing');
+    if (basis !== head) return cause('stored-basis-other-head');
+    if (!labels.some(label => (typeof label === 'string' ? label : label.name) === 'review:accepted')) return cause('accept-label-missing');
+    if (!Array.isArray(reviews)) return cause('accept-not-proven', 'reviews-unreadable');
+    if (laterReviewHold(reviews)) return cause('accept-not-proven', 'formal-review-hold');
+    const acceptance = provenAcceptance({ comments, reviews, labels, head });
+    if (!acceptance) {
+      const record = latestAcceptRecord(comments, reviews);
+      const body = comments[record?.index]?.body;
+      return cause('accept-not-proven', record?.sha !== head || !/^\s*✅/.test(body) || isLaterVerdictBody(body)
+        ? 'no-accept-record-on-head' : 'later-verdict-or-hold');
+    }
+    const refusal = publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true });
+    if (refusal) return cause('clear-guard', refusal);
+    if (!noRedTeamState) return cause('red-team-state-present');
+    return cause('unknown');
+  } catch { return null; } // A diagnostic failure cannot loosen or rename an unreadable proof.
 }
 
 /** Normalize both persisted production result shapes at the recovery boundary. */
@@ -766,6 +805,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       const provenanceEscalation = keepsPending && !acceptedReview ? { escalate: true,
         escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look' } : {};
       const notOwed = (why = 'stored review does not owe a red team') => {
+        const cause = keepsPending && !acceptedReview ? redTeamNotOwedCause({ loopPayload: evidence?.loopPayload,
+          comments: rawPr.comments, reviews, labels: rawPr.labels, head, noRedTeamState }) : null;
+        const diagnostic = cause ? { reasonCode: cause.code, ...(cause.evidence ? { reasonEvidence: cause.evidence } : {}) } : {};
         // Review labels independently block merge; thread/formal holds still forbid settlement.
         const acceptance = latestAcceptRecord(rawPr.comments, reviews);
         const hold = reviews === null || laterReviewHold(reviews)
@@ -778,8 +820,8 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           && evidence.recorded === false && evidence.seatRecorded === false;
         const sealRefusal = canSettle
           ? storedSealRefusal({ repo, pr, head, env, readSeal, statuses: [evidence?.status, status] }) : null;
-        if (sealRefusal) return { ...skip(why), ...provenanceEscalation, settleError: sealRefusal };
-        return { ...skip(why), ...provenanceEscalation, ...(canSettle ? { settle: 'not-owed' } : {}) };
+        if (sealRefusal) return { ...skip(why), ...provenanceEscalation, ...diagnostic, settleError: sealRefusal };
+        return { ...skip(why), ...provenanceEscalation, ...diagnostic, ...(canSettle ? { settle: 'not-owed' } : {}) };
       };
       // A missing live-head review requires the full loop; stale reads cannot authorize a red-team-only pass.
       const storedHead = evidence?.loopPayload?.findings?.read?.netBasis?.rev;
@@ -884,6 +926,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
 }
 
 const lastDispatch = new Map();
+const notedNotOwedCauses = new Set(); // Process lifetime; persisted publication receipts independently dedupe restarts.
 /** Cooldown key of a carried-check republish, separate from a round dispatch's key on the same head. */
 const carriedCheckRetryKey = (repo, pr, head) => `${repo}#${pr}@${head}#carried-check`;
 export const CARRIED_CHECK_ESCALATION = 'carried red-team check not confirmed after retry; operator must inspect the head\'s check history';
@@ -983,10 +1026,10 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     ? key => readRecoveryWitness({ ...key, env }) : null,
   headNeverReviewed = key => headNeverReviewedFromRuns({ ...key, env }),
   settlePending = settlePendingFor({ provider, env }),
-  escalate = ({ repo, pr, head, why }) => {
+  escalate = ({ repo, pr, head, why, cause }) => {
     if (isUnderTest() || isUnderTest(env)) return;
     let error;
-    const result = settleRedTeamSkip({ repo, pr, head, redTeam: { status: 'skipped', reason: why },
+    const result = settleRedTeamSkip({ repo, pr, head, redTeam: { status: 'skipped', reason: why, ...(cause ? { cause } : {}) },
       io: { env, publishNeedsYou: publishAttention, log: message => { error = safeErrorText(message); } } });
     if (error) throw Error(error);
     return result;
@@ -1069,8 +1112,13 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
       try {
-        if (row.escalationContext) note(`review-daemon: ${repo}#${row.prNumber} ${row.why}: ${row.escalationContext}`);
-        const result = escalate({ repo, pr: row.prNumber, head: row.head, why: row.why });
+        const cause = isRedTeamNotOwedCauseCode(row.reasonCode) ? row.reasonCode : undefined;
+        const noteKey = cause ? JSON.stringify([repo, row.prNumber, row.head, cause]) : null;
+        if (row.escalationContext && (!cause || !notedNotOwedCauses.has(noteKey))) {
+          note(`review-daemon: ${repo}#${row.prNumber} ${row.why}: ${row.escalationContext}${cause ? ` cause=${cause}` : ''}`);
+          if (cause) notedNotOwedCauses.add(noteKey);
+        }
+        const result = escalate({ repo, pr: row.prNumber, head: row.head, why: row.why, ...(cause ? { cause } : {}) });
         if (result?.error || result?.outcome === 'error') {
           row.settleError = safeErrorText(result.error ?? result.reason ?? 'unknown error');
         }

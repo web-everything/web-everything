@@ -2102,3 +2102,66 @@ describe('a skip cannot exist without a reason (complete mediation)', () => {
     expect(f.logs.filter(line => line.includes('redteam-skip-unreasoned'))).toHaveLength(2);
   });
 });
+
+
+describe('RT-NOT-OWED-1 queue no-repeat', () => {
+  const why = 'stored review does not owe a red team';
+  function check(fn) {
+    const root = mkdtempSync(join(tmpdir(), 'not-owed-queue-'));
+    const file = join(root, 'queue.json'), logs = [];
+    const open = () => createRedTeamDispatchQueue({ file, now: () => 2_000_000, reprobeDir: null,
+      log: line => logs.push(line), env: { WE_SHARED_RUNS_DIR: join(root, 'runs') },
+      readLivePr: () => ({ state: 'OPEN', isDraft: false, headRefOid: head(9), comments: [], labels: ['red-team:pending'] }),
+      readStatus: () => null, readCarry: () => null, readCarriedCheck: () => false,
+      readCheckFact: () => ({ ok: false, reason: 'fixture has no check' }) });
+    let queue = open();
+    queue.sync(repo, candidates([9]));
+    const settle = (row = {}) => {
+      expect(queue.admit(repo, 1).map(entry => entry.pr)).toEqual([9]);
+      logs.length = 0;
+      const before = readFileSync(file, 'utf8');
+      queue.settle(repo, { rows: [{ prNumber: 9, action: 'skip', why, ...row }] });
+      return { before, after: readFileSync(file, 'utf8'), logs: [...logs] };
+    };
+    try { fn({ settle, logs, entries: () => queue.entries(), restart: () => { queue = open(); } }); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  it('six skipped probes write one exact block, retain attempts, then stay silent after restart', () => check(f => {
+    const row = { reasonCode: 'accept-not-proven', reasonEvidence: 'no-accept-record-on-head' };
+    const first = f.settle(row);
+    expect(first.logs).toEqual([`${prefix}blocked ${repo}#9: ${why} [cause=accept-not-proven; no-accept-record-on-head]`]);
+    expect(first.after).not.toBe(first.before);
+    expect(f.entries()[0]).toMatchObject({ attempts: 0, blocked: 'planner-skip',
+      blockedReason: `${why} [cause=accept-not-proven; no-accept-record-on-head]` });
+    for (let pass = 1; pass < 6; pass++) {
+      const out = f.settle(row);
+      expect(out.after).toBe(out.before); expect(out.logs).toEqual([]);
+      expect(f.entries()[0].attempts).toBe(0);
+    }
+    f.restart();
+    expect(f.settle(row).logs).toEqual([]);
+    expect(f.entries()[0].attempts).toBe(0);
+  }));
+  it('changed evidence or code writes one new block each without hold or requeue', () => check(f => {
+    f.settle({ reasonCode: 'accept-not-proven', reasonEvidence: 'no-accept-record-on-head' });
+    const evidence = f.settle({ reasonCode: 'accept-not-proven', reasonEvidence: 'formal-review-hold' });
+    expect(evidence.logs).toEqual([`${prefix}blocked ${repo}#9: ${why} [cause=accept-not-proven; formal-review-hold]`]);
+    const code = f.settle({ reasonCode: 'stored-basis-missing' });
+    expect(code.logs).toEqual([`${prefix}blocked ${repo}#9: ${why} [cause=stored-basis-missing]`]);
+    expect(f.entries()[0].attempts).toBe(0);
+  }));
+  it('normalizes controls and whitespace and bounds evidence to 120 before the 500 character block bound', () => check(f => {
+    f.settle({ reasonCode: 'stored-verdict-not-changes', reasonEvidence: `\u0000  needs\n\t human\u202e ${'x'.repeat(200)}` });
+    const evidence = `needs human ${'x'.repeat(200)}`.slice(0, 120);
+    expect(f.entries()[0].blockedReason).toBe(`${why} [cause=stored-verdict-not-changes; ${evidence}]`);
+    f.settle({ reasonCode: 'stored-carried', reasonEvidence: '\u0000 \t' });
+    expect(f.entries()[0].blockedReason).toBe(`${why} [cause=stored-carried]`);
+    f.settle({ why: 'w'.repeat(600), reasonCode: 'stored-carried' });
+    expect(f.entries()[0].blockedReason).toBe(`${'w'.repeat(465)} [truncated; inspect planner logs]`);
+  }));
+  it.each([undefined, 'unrecognized'])('cause %s keeps legacy attempts and requeues', reasonCode => check(f => {
+    const out = Array.from({ length: 6 }, () => f.settle({ reasonCode }));
+    expect(out.filter(turn => turn.logs.some(line => line.includes('requeue')))).toHaveLength(2);
+    expect(f.entries()[0]).toMatchObject({ attempts: 0, blockedReason: why });
+  }));
+});

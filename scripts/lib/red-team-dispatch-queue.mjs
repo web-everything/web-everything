@@ -6,7 +6,7 @@ import { boundedReason, defaultQueueFile, assertBlockReason, readReprobeRequests
 export { defaultQueueFile, requestRedTeamReprobe, assertBlockReason, BLOCK_REASON_CODES } from './red-team-queue-state.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { isRealHead } from './red-team-skip-outcome.mjs';
+import { isRealHead, isRedTeamNotOwedCauseCode, boundedNotOwedEvidence } from './red-team-skip-outcome.mjs';
 import { readBacklogOnlyNetFiles } from './red-team-backlog-only.mjs';
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
 import { isUnderTest } from './under-test.mjs';
@@ -384,8 +384,13 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
           if (failure.reason === 'no review capacity left') continue;
           if (nonRunnable(failure)) {
             const code = failure.skipped ? 'planner-skip' : failure.reason;
-            const evidence = failure.skipped ? failure.reason : (failure.why ?? failure.detail ?? row?.why
+            const namedSkip = failure.skipped && row?.action === 'skip' && isRedTeamNotOwedCauseCode(row.reasonCode);
+            let evidence = failure.skipped ? failure.reason : (failure.why ?? failure.detail ?? row?.why
               ?? (code === 'review-unfinished' ? 'review of this head has not finished' : undefined));
+            if (namedSkip && boundedReason(evidence)) {
+              const detail = boundedNotOwedEvidence(row.reasonEvidence);
+              evidence = boundedReason(`${evidence} [cause=${row.reasonCode}${detail ? `; ${detail}` : ''}]`);
+            }
             if (!boundedReason(evidence)) {
               // A skip with no reason is never recorded: the head stays runnable (fail open toward running the red team).
               note(log, `redteam-skip-unreasoned ${entry.key}: ${code} without evidence; not skipped`);
@@ -397,6 +402,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
               }
               const blockChanged = writeBlock(entry, { code, evidence });
               if (blockChanged) changed(`blocked ${entry.key}: ${entry.blockedReason}`);
+              if (namedSkip) continue; // A diagnosed hold is durable; only changed evidence needs another block note.
             }
           }
           const detail = nonRunnable(failure) ? '' : `: ${boundedReason(failure.reason) ?? 'reason missing'}`;
