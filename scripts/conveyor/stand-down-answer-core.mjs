@@ -310,7 +310,7 @@ export function readNoCodeRedTeamStatus({ repo, pr, head, read = readStoredRedTe
   catch { return { unreadable: true }; }
 }
 
-/** Called only for a pending label: absent acceptance, result and stored pass means pre-verdict. */
+/** Called only for a pending label: pre-verdict requires verified absence of a stored pass. */
 export function redTeamPendingBlocksNoCodeRearm({ labels, comments, headRefOid, redTeamStatus } = {}) {
   if (!Array.isArray(labels) || !Array.from(labels).every(l => typeof l === 'string')
     || !Array.isArray(comments) || !Array.from(comments).every(c => typeof c?.body === 'string')
@@ -326,8 +326,8 @@ export function redTeamPendingBlocksNoCodeRearm({ labels, comments, headRefOid, 
       if (headRefOid.toLowerCase().startsWith(match[1].toLowerCase())) return { blocks: true, reason: 'red-team hold stands' };
     }
   }
-  if (redTeamStatus?.unreadable === true) return { blocks: true, reason: 'red-team status unreadable' };
-  if (redTeamStatus !== undefined && redTeamStatus !== null) return { blocks: true, reason: 'red-team pass in flight' };
+  if (redTeamStatus === undefined || redTeamStatus?.unreadable === true) return { blocks: true, reason: 'red-team status unreadable' };
+  if (redTeamStatus !== null) return { blocks: true, reason: 'red-team pass in flight' };
   return { blocks: false, reason: 'red-team pending is pre-verdict' };
 }
 

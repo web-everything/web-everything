@@ -119,8 +119,10 @@ while `red-team:blocked` stands (a security fix is owed), when labels cannot be 
 and while `red-team:pending` stands with a verdict owed or in flight on the named head. That means
 the PR is accepted, a red-team result comment names the head, or a stored red-team status exists for
 the head or cannot be read. A pending label with none of these is pre-verdict and does not refuse.
-The planner holds on the same evidence from labels and thread. The mechanical rearm re-checks the
-stored status before it posts its receipt. The release mode keeps its refusal on any
+The planner also requires an explicitly read absent stored status (`null`); omitted, undefined or
+unreadable status keeps the hold. Callers that omit the status, including reconcile, therefore hold
+pending rulings. The mechanical rearm re-checks the stored status before it posts its receipt.
+The release mode keeps its refusal on any
 `red-team:pending`. The fixer resume path (`noCodeOwedAuthorization`) still refuses on any
 `red-team:pending`.
 Only one cap override is available per changes-verdict window. After it is spent, both a fresh answer

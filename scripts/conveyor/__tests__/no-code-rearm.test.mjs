@@ -115,10 +115,20 @@ describe('no-code rearm predicate', () => {
 describe('pre-verdict red-team pending admission', () => {
   const labels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
     'status:answered-waiting-fixer', 'red-team:pending'];
-  const pending = over => predicate({ labels, ...over });
+  const pending = over => predicate({ labels, redTeamStatus: null, ...over });
   it('planner admits pre-verdict pending', () => {
     expect(pending()).toMatchObject({ state: 'ready' });
     expect(pending({ redTeamStatus: null })).toMatchObject({ state: 'ready' });
+  });
+  it.each([
+    ['omitted', {}],
+    ['undefined', { redTeamStatus: undefined }],
+  ])('keeps the pending hold when the caller supplies %s red-team status', (_, status) => {
+    const evidence = { labels, comments, headRefOid: HEAD, ...status };
+    expect(core.redTeamPendingBlocksNoCodeRearm(evidence))
+      .toEqual({ blocks: true, reason: 'red-team status unreadable' });
+    expect(core.noCodeRearmPlan(evidence))
+      .toEqual({ state: 'held', answerId: 'answer', why: 'red-team status unreadable' });
   });
   it.each(['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'])('pending blocks when accepted: %s', accepted => {
     expect(pending({ labels: [...labels, accepted] })).toMatchObject({ state: 'held', why: 'red-team hold stands' });
