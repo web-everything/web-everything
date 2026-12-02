@@ -2833,7 +2833,8 @@ observation, and exhaustion retain the normal red/escalation path. Inject `loadH
 to probe both transitions, write failure, and the unchanged no-push kinds.
 
 `verify.gateCeiling` defaults to `load-scaled`, using rebuild smoke's bounded load/core
-factor; `fixed` restores 30 minutes. `VERIFY_DISPATCH_TIMEOUT_MS` sets the base ceiling; it never undercuts the announced gate budget.
+factor; `fixed` restores 30 minutes. `VERIFY_DISPATCH_TIMEOUT_MS` is an absolute override;
+the announced gate budget extends the default ceiling only when that override is unset.
 The gate job records the same resolved budget its supervisor used; admission waits
 still consume only the separate queue ceiling. Reconcile probes bound PIDs each pass
 and must discard a previous `pidAlive` value if the new probe is unknown.

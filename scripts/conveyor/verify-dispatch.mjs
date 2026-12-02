@@ -571,7 +571,7 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
         if (!budgetLineOversized && budgetCarry.startsWith(BUDGET_LINE_PREFIX)) {
           budgetSlotUsed = true;
           phaseBudget = parseBudgetLine(budgetCarry, nonceSuffix);
-          const toMs = gateCeilingFor(phaseBudget, gateCeilingMs);
+          const toMs = gateCeilingFor(phaseBudget, gateCeilingMs, env);
           if (toMs > gateCeilingMs) {
             effectiveGateCeilingMs = toMs;
             gateBudgetMs = toMs;

@@ -248,6 +248,9 @@ export function parseBudgetLine(line, nonceSuffix) {
 }
 
 /** Dispatch consumes the announced value without re-deriving its count or worker plan. */
-export function gateCeilingFor(budget, baseMs) {
+export function gateCeilingFor(budget, baseMs, env = {}) {
+  // The resolved explicit dispatch timeout is absolute; budgets size only the default ceiling.
+  const override = Number(env.VERIFY_DISPATCH_TIMEOUT_MS);
+  if (Number.isFinite(override) && override > 0) return baseMs;
   return budget && EXTENDING_SOURCES.has(budget.source) ? Math.max(baseMs, budget.ms + budget.floorMs) : baseMs;
 }

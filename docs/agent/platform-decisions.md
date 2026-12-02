@@ -6172,8 +6172,9 @@ to the floor with `count-unreadable` or `count-invalid`; disabling sizing keeps 
 A sized-budget overrun is an infrastructure `budget-exceeded`, never a test red or a smaller requeued
 selection; it may defer to CI under the existing exact-sha and open-only rules. verify-lane announces
 the budget once before gate start in a nonce-authenticated line. Dispatch consumes that same value:
-its whole-gate ceiling is `max(base, budget.ms + budget.floorMs)` for eligible sources;
-`VERIFY_DISPATCH_TIMEOUT_MS` sets the base and never undercuts it. Detached gate-job records and
+when `VERIFY_DISPATCH_TIMEOUT_MS` is unset, its whole-gate ceiling is
+`max(base, budget.ms + budget.floorMs)` for eligible sources. An explicit
+`VERIFY_DISPATCH_TIMEOUT_MS` remains the exact hard ceiling, without budget extensions. Detached gate-job records and
 results retain the effective ceiling and extension evidence. Planned workers and locally applied
 workers are separate evidence; only a main call under a held local slot receives the override.
 

@@ -21,7 +21,7 @@ import { VERIFY_DAEMON_LEASE_KEY, buildCliDaemonEffects, wireGateJobs } from '..
 import { createVerifyGateJobs, VERIFY_GATE_JOB_KIND, gatePath } from '../verify-gate-job.mjs';
 import { createJobStore, enqueueJob } from '../../lib/daemon-jobs-runtime.mjs';
 import { markClaimed, markFailed, markLaunching } from '../../lib/daemon-jobs.mjs';
-import { formatBudgetLine } from '../../lib/verify-settings.mjs';
+import { formatBudgetLine, parseBudgetLine, gateCeilingFor } from '../../lib/verify-settings.mjs';
 
 describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
   const sized = { ms: 3000, source: 'sized', reason: null, testCount: 1, needMs: 3000, floorMs: 1000, capMs: 7200000, workers: null };
@@ -227,6 +227,16 @@ describe('verify-dispatch CLI — the request → dispatch → green round trip 
 });
 
 describe('verify-dispatch CLI — the hard wall-clock ceiling (epic #3383, live incident 2026-09-14)', () => {
+  it.each(['sized', 'sized-capped', 'env', 'env-capped'])('an explicit dispatch timeout stays exact with an authenticated %s budget', source => {
+    const budget = { ms: 3000, source, reason: null, testCount: 1,
+      needMs: source === 'sized-capped' ? 6000 : 3000, floorMs: 1000,
+      capMs: source.endsWith('-capped') ? 3000 : 7200000, workers: null };
+    const suffix = ' [nonce=fixture]';
+    const parsed = parseBudgetLine(formatBudgetLine(budget, suffix), suffix);
+    expect(parsed).toEqual(budget);
+    expect(gateCeilingFor(parsed, 300, { VERIFY_DISPATCH_TIMEOUT_MS: '300' })).toBe(300);
+  });
+
   // A real hang, simulated: the gate sleeps far longer than the test-scoped ceiling, then touches a marker
   // file — the marker file existing later is proof the CHAIN kept running (an orphan), not just that the one
   // pid `execFileSync`'s own `timeout` option signals directly.
