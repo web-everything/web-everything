@@ -529,6 +529,7 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
     // Observer hooks cannot interfere with process supervision.
     try { onSpawn?.(child.pid); } catch {}
     let stderrTail = '';
+    let stderrTailAtLineStart = true;
     let markerSeen = false;
     let timedOutPhase = null;
     let effectiveGateCeilingMs = gateCeilingMs;
@@ -637,17 +638,22 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
       // Bounded tail — this only ever needs to catch ONE short literal line near the start of the stream;
       // keeping the last ~4KB is generous headroom without letting a chatty gate grow this buffer forever.
       const output = stderrTail + chunk.toString('utf8');
-      const markerIndex = output.indexOf(GATE_STARTED_MARKER);
+      // Match the protocol prefix at a real LF line boundary, never text inside a filename/notice.
+      // A truncated tail's first byte is not necessarily a line start. Require the marker delimiter too,
+      // so even a line starting with "⏱ gate execution starting.config.mjs" remains ordinary output.
+      const markerMatch = new RegExp(`(${stderrTailAtLineStart ? '^|' : ''}\n)⏱ ${GATE_STARTED_MARKER}(?= \\(|\n)`).exec(output);
+      const markerIndex = markerMatch ? markerMatch.index + markerMatch[1].length : -1;
       const hasMarker = markerIndex !== -1;
       // Feed new bytes only, stopping at the marker's actual position in this chunk.
       // A split marker may begin in stderrTail; none of this chunk then precedes it.
       scanBudget(hasMarker ? chunk.toString('utf8').slice(0, Math.max(0, markerIndex - stderrTail.length)) : chunk.toString('utf8'));
+      if (output.length > 4096) stderrTailAtLineStart = output[output.length - 4097] === '\n';
       stderrTail = output.slice(-4096);
       if (hasMarker) {
         markerSeen = true;
         armGate();
         // Whatever follows the first marker in this same chunk may already be a re-queue line.
-        scanLaterMarkers(output.slice(output.indexOf(GATE_STARTED_MARKER) + GATE_STARTED_MARKER.length));
+        scanLaterMarkers(output.slice(markerIndex + `⏱ ${GATE_STARTED_MARKER}`.length));
         if (typeof onGateStarted === 'function') {
           try {
             onGateStarted();
