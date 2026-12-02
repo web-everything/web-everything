@@ -1412,7 +1412,68 @@ describe('guard-bash — differential write-shape table (#2108 review r5)', () =
   });
 });
 
+describe('guard-bash — shared tokenizer redirects across wrapper-peeling guards', () => {
+  // Pin headWords through canonicalCommand itself: raw-create's shellWords pre-pass can
+  // otherwise hide a regression in the shared tokenizer from end-to-end creation tests.
+  const redirects = ['&>x', ' &> x', '&>>x', ' &>> x', ' 2>&1', ' 2>& 1',
+    ' 10>&2', ' 10>& 2', '&>"log file"', ' &>> "$LOG"'];
+  const wrappers = [['env', ''], ['timeout', ' 10'], ['sudo', ''], ['command', '']];
+  const prefixes = wrappers.flatMap(([wrapper, args]) =>
+    redirects.map(redirect => `${wrapper}${redirect}${args}`));
+  it.each(prefixes)('canonicalCommand peels a redirected wrapper directly: %s', prefix => {
+    expect(canonicalCommand(`${prefix} gh pr view 1`)).toBe('gh pr view 1');
+  });
+  const land = ['pr', 'land'].join('-');
+  const guards = [
+    ['merge', 'gh pr merge 1 --admin', /pr-merge-gate/],
+    ['skipPrePrReview', `node scripts/${land}.mjs --skipPrePrReview`, /--skipPrePrReview/],
+    ['force push', 'git push --force', /force/],
+    ['push main', 'git push origin main', /main/],
+    ['raw-create', 'gh pr create --fill', /authored-by-actor/],
+  ];
+  it.each(guards.flatMap(([guard, command, reason]) => prefixes.map(prefix =>
+    [guard, `${prefix} ${command}`, command, reason])))(
+    '%s retains its denial with a redirected wrapper: %s', (_guard, redirected, plain, reason) => {
+      expect(decide(plain)).toMatch(reason);
+      expect(decide(redirected)).toBe(decide(plain));
+    });
+  it.each(guards.flatMap(([guard, command, reason]) => redirects.map(redirect =>
+    [guard, `${command}${redirect}`, command, reason])))(
+    '%s retains its denial with a redirected final argument: %s', (_guard, redirected, plain, reason) => {
+      expect(decide(plain)).toMatch(reason);
+      expect(decide(redirected)).toBe(decide(plain));
+    });
+  it.each(['env "FLAG=&>x"', "env 'FLAG=&>>x'", 'env FLAG=\\&\\>x'])(
+    'canonicalCommand preserves quoted or escaped redirect text in assignments: %s', prefix => {
+      expect(canonicalCommand(`${prefix} gh pr view 1`)).toBe('gh pr view 1');
+    });
+  it('keeps an attached digit in the executable name instead of inventing an fd prefix', () => {
+    expect(canonicalCommand('env2>&1 gh pr view 1')).toBe('env2>&1 gh pr view 1');
+  });
+  it.each([
+    [`node scripts/${land}.mjs --skipPrePrReview&>x`, /--skipPrePrReview/],
+    ['env&>x gh pr merge 1 --admin', /pr-merge-gate/],
+    ['timeout&>x 10 gh pr merge 1 --admin', /pr-merge-gate/],
+    ['env&>x git push --force', /force/],
+  ])('denies the reported shared-tokenizer bypass through hook stdin: %s', (command, reason) => {
+    const output = execFileSync(process.execPath, ['scripts/guard-bash.mjs'], {
+      input: JSON.stringify({ tool_input: { command } }), encoding: 'utf8', timeout: 10000,
+    });
+    expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(reason),
+    });
+  });
+});
+
 describe('guard-bash — raw PR creation loses the author stamp', () => {
+  it.each([
+    ['gh api repos/$R/pulls/$N', 'gh api "repos/$R/pulls/$N"'],
+    ['gh api repos/$REPO/commits/$SHA/status', 'gh api "repos/$REPO/commits/$SHA/status"'],
+    ['gh -R $REPO pr view 1', 'gh -R "$REPO" pr view 1'],
+  ])('recommends quoting before the escape hatch for an ambiguous read: %s', (command, quoted) => {
+    expect(decide(command)).toMatch(/quote[\s\S]*RAW_PR_CREATE_OK=1/i);
+    expect(decide(quoted)).toBeNull();
+  });
   it.each(['2>/dev/null', '2>>"$LOG"', '0</dev/null', '3<>/dev/null',
     '2>&1', '0<&3', '10>/dev/null', '2>|/dev/null'].flatMap(redirect => [
     `gh ${redirect} pr create`, `gh pr ${redirect} new`,

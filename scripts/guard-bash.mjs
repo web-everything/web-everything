@@ -4930,7 +4930,7 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
   const creation = rawPrCreation(s)
     ?? (/^gh(?:\s|$)/.test(canon) ? rawPrCreation(canon) : null);
   if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && creation === 'dynamic')
-    return 'raw PR creation carries a shell expansion or opaque API payload the guard cannot read and may omit the `authored-by-actor` stamp. Write the gh command, subcommand and API query literally, or use the open-pr operation. Operator fallback: prefix `RAW_PR_CREATE_OK=1`.';
+    return 'The gh command carries a shell expansion or opaque API payload that could hide raw PR creation without the `authored-by-actor` stamp. For ordinary reads, quote expansions inside values (for example, gh api "repos/$REPO/pulls/$PR" or gh -R "$REPO" pr view 1). Write the command, subcommand and API query literally; for PR creation, use the open-pr operation. Operator fallback: prefix `RAW_PR_CREATE_OK=1`.';
   if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && creation === 'literal')
     return 'raw `gh pr create` opens a PR with no `authored-by-actor` stamp, so the review gate cannot prove reviewer independence and the mandatory referral reviewer\'s rulings are ignored (plateau-app #204). Open it with `node <web-everything lane>/scripts/operations/run.mjs open-pr --ref=<branch> …` run from the target repo\'s lane clone (works for plateau-app and frontierui too), or repair an existing PR with `node scripts/pr-body-edit.mjs --pr=<n> --repair`. Escape hatch: prefix `RAW_PR_CREATE_OK=1`.';
 
