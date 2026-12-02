@@ -1834,7 +1834,10 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       }
       // x40a9dk: a cancelled client is terminated only when the protected finish succeeded (it reaps the worker
       // UID and removes the run), answering either a matching receipt or the null of a run killed before one.
-      if(cancel.signal.aborted && !(result && verifyReceipt(text,expected,result.code,receiptCapabilities))) {
+      // Once finish upgraded to cancellation, its receipt confirms termination even
+      // when it also matches the earlier run result. Only an ordinary finish can win
+      // the completion race and retain the remote verdict.
+      if(cancel.signal.aborted && (cancelState.owner || !(result && verifyReceipt(text,expected,result.code,receiptCapabilities)))) {
         return (reply && reply.cancelAck === true && reply.v === 1 && reply.nonce === nonce && reply.run === run) || (reply && verifyReceipt(text,expected,reply.code,receiptCapabilities)) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : unconfirmed();
       }
       if(!result || !verifyReceipt(text,expected,result.code,receiptCapabilities)) return unconfirmed();

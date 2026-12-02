@@ -158,6 +158,34 @@ describe('timeout cancel phases', () => {
     expect(callsOf(f.exec).filter(c=>isCleanup(c)&&JSON.parse(c.input).cancel)).toHaveLength(1);
   });
 
+  it('a cancellation-owned finish overrides a valid receipt matching the earlier run result', async () => {
+    const f=fixture(), original=f.exec, controller=new AbortController();
+    let matchingReceipt;
+    f.cancelSignal=controller.signal;
+    f.clock=()=>1000;
+    const cancelledFinish=vi.fn();
+    f.exec=vi.fn(async call=>{
+      const result=await original(call);
+      if (isRun(call)) expect(result.code).toBe(0);
+      if (isCleanup(call)) {
+        if (!JSON.parse(call.input).cancel) {
+          matchingReceipt=result;
+          expect(JSON.parse(result.stdout)).toMatchObject({v:1,phase:'test',code:0});
+          controller.abort();
+          return {code:1,stdout:''};
+        }
+        // The cancelling finish owns termination even though its protected
+        // receipt is identical to the receipt for the successful run.
+        cancelledFinish();
+        expect(result).toEqual(matchingReceipt);
+      }
+      return result;
+    });
+    expect(await runRemote(f)).toEqual({mode:'cancelled',terminated:true,reason:'client-signal'});
+    expect(cancelledFinish).toHaveBeenCalledTimes(1);
+    expect(callsOf(f.exec).filter(c=>isCleanup(c)&&JSON.parse(c.input).cancel)).toHaveLength(1);
+  });
+
   it.each(['verified','failed then verified','state mismatch','past delivery deadline'])('finish already in flight: %s', async outcome=>{
     const f=fixture(), original=f.exec,controller=new AbortController();
     let now=1000;
@@ -334,6 +362,36 @@ function expectNoSecrets(exec) {
   const transport = JSON.stringify(callsOf(exec).map(({args,input}) => ({args,input})));
   for (const value of Object.values(forbiddenEnv)) expect(transport).not.toContain(value);
 }
+function resolveFixtureNpmCli({nodePath=process.execPath, realpath=realpathSync}={}) {
+  // Follow the installation's npm link rather than guessing its package layout
+  // or consulting PATH, which may contain shell admission shims.
+  return realpath(join(dirname(nodePath), 'npm'));
+}
+
+describe('fixture npm CLI resolution', () => {
+  it.each([
+    ['prefix', '/opt/node/bin/node', '/opt/node/lib/node_modules/npm/bin/npm-cli.js'],
+    ['Debian', '/usr/bin/node', '/usr/share/nodejs/npm/bin/npm-cli.js'],
+  ])('resolves the %s installation without consulting PATH shims', (_layout, nodePath, npmCli) => {
+    const npmLink=join(dirname(nodePath), 'npm');
+    const realpath=vi.fn(path=>{
+      if(path!==npmLink) throw new Error(`Unexpected fixture path: ${path}`);
+      return npmCli;
+    });
+    expect(resolveFixtureNpmCli({nodePath, realpath})).toBe(npmCli);
+    expect(realpath).toHaveBeenCalledTimes(1);
+    expect(realpath).toHaveBeenCalledWith(npmLink);
+  });
+
+  it('refuses an unreadable installation npm link instead of selecting a PATH shim', () => {
+    const error=Object.assign(new Error('fixture npm link unavailable'), {code:'ENOENT'});
+    const realpath=vi.fn(()=>{throw error;});
+    expect(()=>resolveFixtureNpmCli({nodePath:'/usr/bin/node', realpath})).toThrow(error);
+    expect(realpath).toHaveBeenCalledTimes(1);
+    expect(realpath).toHaveBeenCalledWith('/usr/bin/npm');
+  });
+});
+
 function realRemoteFixture(files) {
   const f = fixture();
   if(!files.includes('a.test.mjs'))files.push('a.test.mjs');
@@ -342,7 +400,7 @@ function realRemoteFixture(files) {
   const root = join(transportRoot, 'server');
   const bin = join(transportRoot, 'bin');
   mkdirSync(bin);
-  const npmCli = realpathSync(spawnSync('which', ['npm'], {encoding:'utf8'}).stdout.trim());
+  const npmCli = resolveFixtureNpmCli();
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   for (const name of ['user.npmrc','global.npmrc']) writeFileSync(join(transportRoot,name),'');
   symlinkSync(process.execPath, join(bin,'node'));
