@@ -2116,14 +2116,15 @@ describe('RT-NOT-OWED-1 queue no-repeat', () => {
       readCheckFact: () => ({ ok: false, reason: 'fixture has no check' }) });
     let queue = open();
     queue.sync(repo, candidates([9]));
-    const settle = (row = {}) => {
-      expect(queue.admit(repo, 1).map(entry => entry.pr)).toEqual([9]);
+    const settle = (row = {}, count = 1) => {
+      expect(queue.admit(repo, count).map(entry => entry.pr)).toEqual([9]);
       logs.length = 0;
       const before = readFileSync(file, 'utf8');
       queue.settle(repo, { rows: [{ prNumber: 9, action: 'skip', why, ...row }] });
       return { before, after: readFileSync(file, 'utf8'), logs: [...logs] };
     };
-    try { fn({ settle, logs, entries: () => queue.entries(), restart: () => { queue = open(); } }); }
+    try { fn({ settle, logs, entries: () => queue.entries(), restart: () => { queue = open(); },
+      sync: (targetRepo, prs) => queue.sync(targetRepo, candidates(prs)) }); }
     finally { rmSync(root, { recursive: true, force: true }); }
   }
   it('six skipped probes write one exact block, retain attempts, then stay silent after restart', () => check(f => {
@@ -2149,6 +2150,24 @@ describe('RT-NOT-OWED-1 queue no-repeat', () => {
     const code = f.settle({ reasonCode: 'stored-basis-missing' });
     expect(code.logs).toEqual([`${prefix}blocked ${repo}#9: ${why} [cause=stored-basis-missing]`]);
     expect(f.entries()[0].attempts).toBe(0);
+  }));
+  it('only a same-repo neighbour resumes diagnosed-skip attempts and rotation', () => check(f => {
+    const row = { reasonCode: 'stored-basis-missing' };
+    f.sync(otherRepo, [10]);
+    f.settle(row);
+    expect(f.entries().find(entry => entry.pr === 9).attempts).toBe(0);
+    f.restart();
+    expect(f.settle(row).logs).toEqual([]);
+    f.sync(repo, [9, 11]);
+    f.settle(row, 0);
+    expect(f.entries().find(entry => entry.pr === 9).attempts).toBe(1);
+    f.restart();
+    f.settle(row, 0);
+    expect(f.entries().find(entry => entry.pr === 9).attempts).toBe(2);
+    const rotated = f.settle(row, 0);
+    expect(rotated.logs).toEqual([`${prefix}requeue ${repo}#9: ${why}`]);
+    expect(numbers(f.entries().filter(entry => entry.repo === repo))).toEqual([11, 9]);
+    expect(f.entries().find(entry => entry.pr === 9).attempts).toBe(0);
   }));
   it('normalizes controls and whitespace and bounds evidence to 120 before the 500 character block bound', () => check(f => {
     f.settle({ reasonCode: 'stored-verdict-not-changes', reasonEvidence: `\u0000  needs\n\t human\u202e ${'x'.repeat(200)}` });

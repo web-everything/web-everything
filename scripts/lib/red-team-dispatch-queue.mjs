@@ -403,6 +403,10 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
               }
               const blockChanged = writeBlock(entry, { code, evidence });
               if (blockChanged) changed(`blocked ${entry.key}: ${entry.blockedReason}`);
+              // A diagnosed skip with no same-repo neighbour has nobody to rotate behind.
+              // Keep its attempts and unchanged block silent; count probes again as soon
+              // as another head can benefit from the bounded tail rotation.
+              if (namedSkip && !entries.some(candidate => candidate.repo === repo && candidate !== entry)) continue;
             }
           }
           const detail = nonRunnable(failure) ? '' : `: ${boundedReason(failure.reason) ?? 'reason missing'}`;
