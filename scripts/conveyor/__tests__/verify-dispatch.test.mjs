@@ -23,6 +23,7 @@ import { createVerifyGateJobs, VERIFY_GATE_JOB_KIND, gatePath } from '../verify-
 import { createJobStore, enqueueJob } from '../../lib/daemon-jobs-runtime.mjs';
 import { markClaimed, markFailed, markLaunching } from '../../lib/daemon-jobs.mjs';
 import { formatBudgetLine, parseBudgetLine, gateCeilingFor } from '../../lib/verify-settings.mjs';
+import { selectionNotice, summarizeSelection } from '../../lib/verify-selection-log.mjs';
 
 describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
   const sized = { ms: 3000, source: 'sized', reason: null, testCount: 1, needMs: 3000, floorMs: 1000, capMs: 7200000, workers: null };
@@ -32,9 +33,9 @@ describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
     const root = mkdtempSync(join(tmpdir(), 'budget-dispatch-'));
     const script = join(root, 'gate.mjs');
     const markerPath = join(root, '.git', '.lane-verify');
-    const nonceLine = text => text.replaceAll('TOKEN', '${process.env.WE_VERIFY_MARKER_NONCE}');
-    writeFileSync(script, `const text = \`${nonceLine(lines)}\`;\n`
-      + (split ? `process.stderr.write(text.slice(0, 43)); setTimeout(() => process.stderr.write(text.slice(43)), 50);\n` : 'process.stderr.write(text);\n')
+    const splitAt = typeof split === 'number' ? split : 43;
+    writeFileSync(script, `const text = ${JSON.stringify(lines)}.replaceAll('TOKEN', process.env.WE_VERIFY_MARKER_NONCE);\n`
+      + (split ? `process.stderr.write(text.slice(0, ${splitAt})); setTimeout(() => process.stderr.write(text.slice(${splitAt})), 50);\n` : 'process.stderr.write(text);\n')
       + (queue ? `setTimeout(() => process.stderr.write('⏳ gate queueing for admission [nonce=' + process.env.WE_VERIFY_MARKER_NONCE + ']\\n'), 100);\n` : '')
       + keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: ms + 1000, postlude: `setTimeout(() => process.exit(0), ${ms});` }));
     try {
@@ -63,6 +64,37 @@ describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
     expect(r.error).toBeUndefined();
     expect(r.value).toMatchObject({ gateCeilingMs: 4000, gateCeilingExtension: extension, phaseBudget: sized });
   }, 7000);
+  it.each(['pipe', 'split', 'file', 'control'])('selection filenames cannot start execution before the budget: %s', async delivery => {
+    const filename = delivery === 'control' ? 'package.json' : 'gate execution starting.config.mjs';
+    const notice = selectionNotice({ sha: 'abcdef12', summary: summarizeSelection({ gate: { decision: {
+      mode: 'full', changedFiles: [filename], reasons: [`unmapped file: ${filename}`],
+    } } }) });
+    const lines = notice + '\n' + budgetLine(sized) + started;
+    const r = await fixture(lines, { ms: 2500, file: delivery === 'file', split: delivery === 'split' });
+    expect(r.error).toBeUndefined();
+    expect(r.value).toMatchObject({ gateCeilingMs: 4000, gateCeilingExtension: extension, phaseBudget: sized });
+  }, 6000);
+  it.each([
+    'quoted ⏱ gate execution starting (filename.config.mjs)\n',
+    'gate execution starting.config.mjs\n',
+    '⏱ gate execution starting.config.mjs\n',
+    'prefix\rgate execution starting (filename.config.mjs)\n',
+    'prefix\u2028gate execution starting (filename.config.mjs)\n',
+    '\u200bgate execution starting (filename.config.mjs)\n',
+    '`gate execution starting` "gate execution starting" --../gate execution starting.config.mjs\n',
+  ])('ignores marker-shaped text before an authenticated budget: %j', async prelude => {
+    const r = await fixture(prelude + budgetLine(sized) + started, { ms: 100 });
+    expect(r.error).toBeUndefined();
+    expect(r.value).toMatchObject({ gateCeilingMs: 4000, phaseBudget: sized });
+  });
+  it.each(['clipped text', 'clipped newline'])('preserves line boundaries after a bounded-tail cut: %s', async variant => {
+    const falseMarker = 'gate execution starting (filename)';
+    const tail = variant === 'clipped text' ? falseMarker.padEnd(4096, 'x') : '\n'.padEnd(4096, 'x');
+    const prelude = 'prefix' + tail;
+    const r = await fixture(prelude + '\n' + budgetLine(sized) + started, { ms: 200, split: prelude.length });
+    expect(r.error).toBeUndefined();
+    expect(r.value).toMatchObject({ gateCeilingMs: 4000, phaseBudget: sized });
+  });
   it.each([
     ['flat-floor', budgetLine({ ...sized, ms: 1000, source: 'flat-floor', needMs: 1000 }) + started],
     ['flat', budgetLine({ ...sized, ms: 1000, source: 'flat', reason: 'count-unreadable', testCount: null, needMs: null }) + started],
@@ -981,7 +1013,7 @@ describe('runVerifyDispatch — run identity wiring (a fake spawnGate, a real ma
 describe('2026-10-05 hung gate starvation', () => {
   it('detects the marker before truncating a single large stderr write', async () => {
     const script = join(base, 'chatty-gate.mjs');
-    writeFileSync(script, `process.stderr.write(${JSON.stringify(GATE_STARTED_MARKER)} + 'x'.repeat(9000)); ${keepAliveScript({ maxLifetimeMs: 30_000 })}`);
+    writeFileSync(script, `process.stderr.write(${JSON.stringify(GATE_STARTED_MARKER)} + '\\n' + 'x'.repeat(9000)); ${keepAliveScript({ maxLifetimeMs: 30_000 })}`);
     let started = 0;
     const pids = [];
     await expect(spawnGateBounded([script], {
@@ -1086,7 +1118,7 @@ it('settles a superseded run in the background without overwriting the newer req
 
 it('detects a gate marker split across stderr chunks', async () => {
   const script = join(base, 'split-marker.mjs');
-  writeFileSync(script, `process.stderr.write('gate execution '); setTimeout(() => process.stderr.write('starting' + 'x'.repeat(9000)), 100); ${keepAliveScript({ maxLifetimeMs: 30_000 })}`);
+  writeFileSync(script, `process.stderr.write('gate execution '); setTimeout(() => process.stderr.write('starting\\n' + 'x'.repeat(9000)), 100); ${keepAliveScript({ maxLifetimeMs: 30_000 })}`);
   let started = 0;
   await expect(spawnGateBounded([script], { queueCeilingMs: 2000, gateCeilingMs: 100,
     onGateStarted: () => { started += 1; },

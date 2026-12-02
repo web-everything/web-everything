@@ -529,6 +529,7 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
     // Observer hooks cannot interfere with process supervision.
     try { onSpawn?.(child.pid); } catch {}
     let stderrTail = '';
+    let stderrTailAtLineStart = true;
     let markerSeen = false;
     let timedOutPhase = null;
     let effectiveGateCeilingMs = gateCeilingMs;
@@ -637,17 +638,24 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
       // Bounded tail — this only ever needs to catch ONE short literal line near the start of the stream;
       // keeping the last ~4KB is generous headroom without letting a chatty gate grow this buffer forever.
       const output = stderrTail + chunk.toString('utf8');
-      const markerIndex = output.indexOf(GATE_STARTED_MARKER);
+      // Selection notices contain filenames. Only a line-anchored protocol marker, with its delimiter,
+      // starts execution; a clipped tail must never promote the middle of a log line to a line start.
+      const markerPattern = new RegExp(String.raw`(^|\n)(?:⏱ )?${GATE_STARTED_MARKER}(?= \(|\r?\n)`, 'g');
+      let marker = markerPattern.exec(output);
+      if (marker?.index === 0 && marker[1] === '' && !stderrTailAtLineStart) marker = markerPattern.exec(output);
+      const markerIndex = marker ? marker.index + marker[1].length : -1;
       const hasMarker = markerIndex !== -1;
       // Feed new bytes only, stopping at the marker's actual position in this chunk.
       // A split marker may begin in stderrTail; none of this chunk then precedes it.
       scanBudget(hasMarker ? chunk.toString('utf8').slice(0, Math.max(0, markerIndex - stderrTail.length)) : chunk.toString('utf8'));
-      stderrTail = output.slice(-4096);
+      const tailStart = Math.max(0, output.length - 4096);
+      if (tailStart > 0) stderrTailAtLineStart = output[tailStart - 1] === '\n';
+      stderrTail = output.slice(tailStart);
       if (hasMarker) {
         markerSeen = true;
         armGate();
         // Whatever follows the first marker in this same chunk may already be a re-queue line.
-        scanLaterMarkers(output.slice(output.indexOf(GATE_STARTED_MARKER) + GATE_STARTED_MARKER.length));
+        scanLaterMarkers(output.slice(marker.index + marker[0].length));
         if (typeof onGateStarted === 'function') {
           try {
             onGateStarted();
