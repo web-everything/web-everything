@@ -1883,18 +1883,19 @@ it('wires each review sweep and disk probe into tick and publishes distinct open
     expect(first.transitions.some(t => t.type === 'opened' && t.key === 'disk-space::data-volume')).toBe(true);
     expect(sweepReviewTmp).toHaveBeenCalledWith(expect.objectContaining({ tmpRoot: dir, now, dryRun: false }));
     expect(probeDiskSpace).toHaveBeenCalledTimes(1);
-    expect(replay({ path })).toHaveLength(1);
+    expect(replay({ path })).toHaveLength(2); // independent warning and critical openings
     await tick({ ...flags, now: new Date(now + 1000).toISOString() }, deps);
-    expect(replay({ path })).toHaveLength(1); // still open, no duplicate
+    expect(replay({ path })).toHaveLength(2); // still open, no duplicate
     probeDiskSpace.mockReturnValue({ freeGb: 40 });
     const closed = await tick({ ...flags, now: new Date(now + 2000).toISOString() }, deps);
     expect(closed.transitions.some(t => t.type === 'closed')).toBe(true);
     probeDiskSpace.mockReturnValue({ freeGb: 9 });
     await tick({ ...flags, now: new Date(now + 3000).toISOString() }, deps);
-    expect(replay({ path })).toHaveLength(2);
+    expect(replay({ path })).toHaveLength(4);
     const events = unacknowledged({ path });
-    expect(events).toHaveLength(2); // separate openings within the same minute
-    expect(new Set(events.map(e => `${e.repo}#${e.pr}@${e.head}:${e.kind}`)).size).toBe(2);
+    expect(events).toHaveLength(4); // both subjects, separate openings within the same minute
+    expect(new Set(events.map(e => `${e.repo}#${e.pr}@${e.head}:${e.kind}`)).size).toBe(4);
+    expect(events.filter(e => e.head.startsWith('data-volume-critical:'))).toHaveLength(2);
     for (const e of events) expect(e).toMatchObject({ repo: expect.any(String), pr: 0, head: expect.any(String), kind: 'disk-space' });
     probeDiskSpace.mockReturnValue({ freeGb: 40 });
     await tick({ ...flags, now: new Date(now + 4000).toISOString() }, deps);
@@ -1902,12 +1903,12 @@ it('wires each review sweep and disk probe into tick and publishes distinct open
     const sweepCalls = sweepReviewTmp.mock.calls.length;
     const dry = await tick({ ...flags, 'dry-run': true, now: new Date(now + 5000).toISOString() }, deps);
     expect(dry.transitions.some(t => t.type === 'opened')).toBe(true);
-    expect(replay({ path })).toHaveLength(2);
+    expect(replay({ path })).toHaveLength(4);
     expect(sweepReviewTmp).toHaveBeenCalledTimes(sweepCalls + 1);
     expect(sweepReviewTmp).toHaveBeenLastCalledWith(expect.objectContaining({ dryRun: true }));
     const fixture = await tick({ ...flags, 'tmp-sweep-root': undefined, 'state-root': dir, now: new Date(now + 6000).toISOString() }, deps);
     expect(fixture.transitions.some(t => t.type === 'opened')).toBe(true);
-    expect(replay({ path })).toHaveLength(2);
+    expect(replay({ path })).toHaveLength(4);
     expect(sweepReviewTmp).toHaveBeenCalledTimes(sweepCalls + 1);
   } finally {
     sealTestRoot.path = null; vi.unstubAllEnvs();

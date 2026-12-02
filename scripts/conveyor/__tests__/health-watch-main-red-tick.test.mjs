@@ -40,7 +40,7 @@ vi.mock('../nightly-coroner-job.mjs', async original => ({ ...await original(), 
 vi.mock('../health-watch-job.mjs', async original => ({
   ...await original(), resolveHealthJobSwitches: () => ({ ghProbes: false }),
 }));
-vi.mock('../review-tmp-health.mjs', () => ({ sweepReviewTmp: vi.fn(), probeDiskSpace: vi.fn() }));
+vi.mock('../review-tmp-health.mjs', () => ({ sweepReviewTmp: vi.fn(), probeDiskSpace: vi.fn(), probeDiskConsumers: vi.fn() }));
 vi.mock('../../lib/quiet-hours-io.mjs', async original => ({ ...await original(), flushDigest: vi.fn() }));
 vi.mock('../../lib/ledger-readiness-daily.mjs', async original => ({ ...await original(), runDailyReadinessCheck: vi.fn() }));
 

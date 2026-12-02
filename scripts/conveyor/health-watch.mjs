@@ -48,7 +48,8 @@
 import { runArchiveRetentionTick } from './archive-retention-tick.mjs';
 import { runUrgentSweepTick } from './urgent-sweep-tick.mjs';
 export { archiveRetentionTickAllowed } from './archive-retention-tick.mjs';
-import { sweepReviewTmp, probeDiskSpace } from './review-tmp-health.mjs';
+import { sweepReviewTmp, probeDiskSpace, probeDiskConsumers } from './review-tmp-health.mjs';
+import diskSpaceSmell from './health-smells/disk-space.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
 import { superviseNeedsYouFeed } from './needs-you-feed-job.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
@@ -1210,13 +1211,38 @@ export function probeOverlayMainSync(flags, roots = () => daemonCloneRoots(works
 /** One tick: probe, evaluate, diagnose, and persist. Returns the CLI summary. */
 // The one place this file calls the needs-you feed publisher (shared by every NEEDS-YOU line the tick writes).
 const feedPublish = (item, opts) => publishAttention(item, opts);
+function cachedDiskConsumers(cache, now) {
+  if (!Number.isFinite(cache?.at) || cache.at < 0 || cache.at > now) return null;
+  const o = cache.outcome;
+  if (!o || !['ok', 'partial', 'unknown', 'skipped'].includes(o.status) || !Array.isArray(o.top) || o.top.length > 3
+    || o.top.some(row => !row || typeof row.path !== 'string' || !row.path.startsWith('/') || !Number.isFinite(row.gib) || row.gib < 0)
+    || !Number.isSafeInteger(o.n) || !Number.isSafeInteger(o.k) || o.k < 0 || o.n < o.k || o.n > 3
+    || (o.status === 'ok' && (o.reason !== null || o.n === 0 || o.k !== o.n))
+    || (o.status === 'partial' && (!['timeout', 'failed'].includes(o.reason) || o.k === 0 || o.k === o.n))
+    || (o.status === 'unknown' && (!['timeout', 'failed'].includes(o.reason) || o.k !== 0 || o.top.length !== 0))
+    || (o.status === 'skipped' && (o.reason !== 'budget' || o.n !== 0 || o.k !== 0 || o.top.length !== 0))) return null;
+  return now - cache.at < (o.status === 'ok' ? 30 : 5) * MINUTE ? o : null;
+}
+
 export async function tick(flags = {}, { collectInventory = collectCredentialInventory, tmpSweepRun, ...deps } = {}) {
   const started = Date.now();
+  const clock = deps.clock ?? Date.now;
+  // Keep the existing diagnosis deadline anchored to tick entry. Its injected
+  // progress clock may already be late; consumer admission measures its own elapsed time.
+  const consumersStarted = clock();
+  // The parent owns the hard deadline. No evidence of that deadline means no scan.
+  const deadlineEnv = deps.env ?? process.env;
+  const tickDeadline = deps.tickDeadline ?? {
+    killAfterMs: /^\d+$/.test(deadlineEnv.WE_HEALTH_TICK_KILL_AFTER_MS ?? '') ? Number(deadlineEnv.WE_HEALTH_TICK_KILL_AFTER_MS) : NaN,
+    parentStartedAt: /^\d+$/.test(deadlineEnv.WE_HEALTH_TICK_STARTED_AT_MS ?? '') ? Number(deadlineEnv.WE_HEALTH_TICK_STARTED_AT_MS) : NaN,
+  };
   const now = flags.now ? Date.parse(flags.now) : started;
   const dir = healthDir(flags['state-root']);
   const statePath = join(dir, 'state.json');
   const prev = { ...emptyHealthState(), ...readJson(statePath, {}) };
-  const config = { ...DEFAULT_HEALTH_CONFIG, ...readJson(join(dir, 'config.json'), {}) };
+  const toolConfig = readJson(join(dir, 'config.json'), {});
+  const config = { ...DEFAULT_HEALTH_CONFIG, ...toolConfig };
+  config.health = diskSpaceSmell.configure(toolConfig?.health, { env: deadlineEnv }).value;
   const logsDir = flags['logs-dir'] || defaultLogsDir();
   const probeErrors = {};
   const probes = {};
@@ -1347,7 +1373,7 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
   // xegykal — the session watchdog (its own interval, every-tick probe; see probeSessionWatchdog).
   probes.sessionWatchdog = attempt('sessionWatchdog', () => probeSessionWatchdog({ dir, now, config, processes: probes.processes, flags }));
   if (probes.sessionWatchdog?.configError) probeErrors.sessionWatchdogConfig = probes.sessionWatchdog.configError;
-  probes.diskSpace = attempt('diskSpace', () => probeDiskSpace({ path: REPO_ROOT }));
+  probes.diskSpace = attempt('diskSpace', () => probeDiskSpace({ path: deps.repoRoot ?? REPO_ROOT }));
   probes.machineLoad = attempt('machineLoad', () => (flags['machine-load-fixture']
     ? JSON.parse(readFileSync(flags['machine-load-fixture'], 'utf8'))
     : probeMachineLoad()));
@@ -1530,6 +1556,37 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
     await attempt('needsYouFeed', () => (deps.ensureNeedsYouFeedJob ?? superviseNeedsYouFeed)({ now }));
   }
   const result = runHealthTick({ ...prev, silences, lastTick: lastTickForSmells }, probes, deps.smells || SMELLS, now, { config, probeErrors, activeCards, carryProbeErrors });
+  const diskBreaches = result.evaluations.find(e => e.smell.id === 'disk-space')?.results?.filter(r => r.breach) ?? [];
+  if (diskBreaches.length) {
+    let consumers = cachedDiskConsumers(prev.diskConsumers, now);
+    if (!consumers) {
+      const at = clock();
+      const knownDeadline = Number.isFinite(config.tickBudgetMs) && config.tickBudgetMs > 0
+        && Number.isFinite(consumersStarted) && Number.isFinite(at) && at >= consumersStarted
+        && Number.isFinite(tickDeadline.killAfterMs) && tickDeadline.killAfterMs > 0
+        && Number.isFinite(tickDeadline.parentStartedAt) && tickDeadline.parentStartedAt >= 0 && tickDeadline.parentStartedAt <= at;
+      const available = knownDeadline ? Math.min(config.tickBudgetMs - (at - consumersStarted),
+        tickDeadline.killAfterMs - (at - tickDeadline.parentStartedAt)) - 15000 : -1;
+      consumers = { status: 'skipped', reason: 'budget', roots: {}, n: 0, k: 0, top: [] };
+      if (available >= 3000) {
+        try {
+          const outcome = await (deps.probeDiskConsumers ?? probeDiskConsumers)({ now: clock, deadlineMs: Math.min(20000, available) });
+          if (!cachedDiskConsumers({ at: now, outcome }, now)) throw new Error('disk-consumers: malformed outcome');
+          consumers = outcome;
+        } catch (error) {
+          probeErrors.diskConsumers = scrubText(`disk-consumers: scan failed: ${error?.message ?? error}`);
+          consumers = { status: 'unknown', reason: 'failed', roots: {}, n: 0, k: 0, top: [] };
+        }
+      }
+      result.state.diskConsumers = { at: now, outcome: consumers };
+      console.error(`health-watch: disk-consumers ${consumers.status}${consumers.reason ? ` (${consumers.reason})` : ''}; ${consumers.k} of ${consumers.n} roots scanned`);
+    }
+    // The evaluated results and transitions refer to these same episodes. Fold only once.
+    for (const breach of diskBreaches) {
+      const ep = result.state.episodes[`disk-space::${breach.subject}`];
+      if (ep) ep.summary = diskSpaceSmell.summarize(ep, consumers);
+    }
+  }
   // Read history before evaluation, then persist this tick once. Synthetic process fixtures never persist.
   if (!flags['ps-fixture']) attempt('heavyRunSampleAppend', () => appendSample(heavyRunSamplesPath,
     probes.processes ? summarizeSample(findUngatedHeavyRuns(probes.processes), new Date(now).toISOString())
@@ -1543,7 +1600,7 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
   if (prSweepJob) state.prSweep = prSweepJob.state;
   else if (prev.prSweep) state.prSweep = prev.prSweep;
   if (!flags['state-root'] && !flags['dry-run']) {
-    for (const t of result.transitions.filter(t => t.type === 'opened' && t.episode?.smell === 'disk-space')) {
+    for (const t of result.transitions.filter(t => (t.type === 'opened' || t.type === 'flapping') && t.episode?.smell === 'disk-space')) {
       attempt('diskSpaceNeedsYou', () => feedPublish({
         repo: `host/${hostname()}`, pr: 0,
         // Episode report ids have minute precision. openedAt distinguishes even
@@ -1862,11 +1919,14 @@ async function main(argv) {
  * execFileSync probes block the very event loop the timer needs.)
  * @returns {Promise<number>} the exit code: the child's own, or 3 when the watchdog killed it
  */
-export function runTickWithWatchdog(argv, { dir, killAfterMs, script = fileURLToPath(import.meta.url), spawnChild = spawn }) {
+export function runTickWithWatchdog(argv, { dir, killAfterMs, script = fileURLToPath(import.meta.url), spawnChild = spawn,
+  now = Date.now, env = process.env }) {
   // Keep the reviewed spawn call explicit while allowing hermetic watchdog fixtures.
   const spawn = spawnChild;
   return new Promise((resolveExit) => {
-    const child = spawn(process.execPath, [script, ...argv, '--in-process'], { stdio: 'inherit' });
+    const parentStartedAt = now();
+    const child = spawn(process.execPath, [script, ...argv, '--in-process'], { stdio: 'inherit', env: { ...env,
+      WE_HEALTH_TICK_KILL_AFTER_MS: String(killAfterMs), WE_HEALTH_TICK_STARTED_AT_MS: String(parentStartedAt) } });
     let killed = false;
     const timer = setTimeout(() => {
       killed = true;

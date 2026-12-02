@@ -3388,6 +3388,76 @@ notifies in shadow mode, and sends an opening event through the needs-you feed's
 publisher. Host, subject and opening time identify each event, including reopenings within
 the same minute. Fixture state roots and dry runs never publish these events.
 
+The same smell opens **separate** `data-volume-fall` and `data-volume-critical` episodes;
+crossing below 10 GiB therefore alerts even with an existing warning. Every disk opening,
+including a flapping opening, publishes once. These subjects remain observation-only for
+the responder. Missing or throwing disk probes preserve all disk episodes unchanged.
+A present but unevaluable observation omits the fall subject and counts as clean under
+normal episode hysteresis (including the extra clean observations for flapping).
+
+`runHealthTick` alone folds persisted `diskSamples: [{ at, freeGb }]`. It drops negative,
+non-finite or out-of-order observations, replaces equal timestamps, prunes ages over two
+hours and keeps at most 48 samples. The earliest sample aged **15 through 60 minutes**
+(both inclusive) supplies the fall rate in GiB/h. A reset state needs 15 minutes of new
+history. Every tick replaces `diskFall: { fallGbPerHour, windowMin, fallGb, freeGb, valid }`;
+the first three fields are null without qualifying history; an unusable current observation
+also has null `freeGb` and `valid: false`. Rate alerts require **all** of
+`health.diskFallGbPerHour` (12 GiB/h), `health.diskFallMinGb` (4 GiB absolute fall), and free
+space strictly below `health.diskFallWatchBelowGb` (100 GiB). Rates and absolute falls
+at their thresholds qualify. These three defaults are provisional; non-numeric, non-finite
+or sub-1 values use the defaults, while exactly 1 is valid. Flat/rising space is recovery.
+The existing `health.diskFreeMinGb` warning rule and its floor of 10 remain unchanged.
+The `health` policy uses the shared settings cascade (standard → platform → tool health
+config; the environment selects the platform-preferences file). Effective values and sources
+are logged; invalid explicit tool thresholds use the standard defaults.
+
+Only a breaching disk tick scans consumers: `probeDiskConsumers` runs `du -x -k -d 1`
+on `/private/tmp` excluding `claude-501`, depth 2 on `/private/tmp/claude-501`, and depth 1
+on the real system tmpdir (omitted when it resolves to `/private/tmp`). Only rows exactly
+at that root's requested depth qualify: root and intermediate totals never compete with
+session directories. Canonicalize eligible paths, discard rows whose realpath fails,
+dedupe equal paths and let ancestors win over descendants, then take three descending
+sizes (GiB = KiB / 2^20), ties by ascending path. A missing root counts as scanned with
+no rows. Exit 1 with parseable stdout is usable; other exits, signals and output over
+8 MiB fail that root. No alert deletes files.
+
+Each root has a 15-second cap. Root resolution, subprocesses and row realpaths share an
+aggregate deadline: `min(20000, min(softRemaining, hardRemaining) - 15000)` ms, preserving
+15 seconds for publication and persistence. Below 3000 ms available, skip the scan.
+The watchdog supplies `WE_HEALTH_TICK_KILL_AFTER_MS` and `WE_HEALTH_TICK_STARTED_AT_MS`;
+missing/invalid parent timing skips scanning. The hard limit is
+`min(tickKillCeilingMs, ceil(tickBudgetMs * 3 * loadScale))`; the smaller remaining
+budget always decides. Deadline/overflow kills running children with SIGKILL and discards
+their output; the probe returns within one second after its deadline. Scan failures never
+prevent alert publication or state persistence. Other whole-tick overruns may still be
+killed by the watchdog.
+
+The outcome is `{ status, reason, roots, n, k, top: [{ path, gib }] }`. Non-duplicate roots
+count toward `n`; `ok` and `missing` roots count toward `k`. In order: a scan not admitted
+is `skipped/budget`; all missing or all ok/missing is `ok/null`; some ok/missing plus
+failures is `partial` (timeout reason wins over failed); no usable roots is `unknown`
+with timeout winning over failed. All missing is the explicit empty-success exception.
+`state.diskConsumers = { at, outcome }` caches the whole outcome for strictly less than
+30 minutes after success, five minutes otherwise. Cache stamps must be finite numbers
+between zero and now inclusive, with a known outcome status and well-formed top array;
+invalid/future entries are misses and cannot park scanning.
+
+Episode summaries contain a headline (at most 100 characters) and newline-separated full
+detail. Rate headlines read `Disk falling <r> GiB/h to <to> GiB free; top <path> <gib> GiB`;
+warning headlines begin `Warning: <free> GiB free (warn <configured min>)`, critical ones
+`CRITICAL: <free> GiB free (critical <10)`. Partial headlines append `(partial <k> of <n>)`;
+empty results say `no consumers found`; unknown/skip headlines say `consumers unknown`
+with `(scan failed)`, `(scan timed out)` or `(tick budget)`. Elide long top paths in the
+middle until the headline is exactly 100 characters. Detail keeps all three full paths,
+one decimal for rates/sizes/windows, and `Top: none found.` for an empty list. Partial
+detail uses `Top (partial: <k> of <n> roots scanned):`; unknown detail says
+`Top consumers unknown (scan timed out).`, `(scan failed).` or
+`(scan skipped: tick budget).` The feed remains capped at 100 characters through
+`sanitizeForFeed(headline + '\n' + detail, 100)`: a short headline includes the start of
+detail, an elided headline fills the cap. The unchanged warning summary is used without
+an outcome; critical without an outcome reads `CRITICAL: <free> GiB free (critical <10).`
+Long-term rate retention/calibration and bounded observation holds are separate follow-ups.
+
 ### Tests-first delivery settings
 
 Prepared open cards must replace the Acceptance scaffold's `TODO: a command` with executable

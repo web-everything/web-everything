@@ -47,7 +47,7 @@ export const HOUR = 60 * MINUTE;
 export const DEFAULT_HEALTH_CONFIG = Object.freeze({
   ...TMP_SWEEP_DEFAULTS,
   tmp: { reviewSeatTtlMin: 120, backlogIndexMaxMb: 2048 },
-  health: { diskFreeMinGb: 30 },
+  health: { diskFreeMinGb: 30, diskFallGbPerHour: 12, diskFallMinGb: 4, diskFallWatchBelowGb: 100 },
   ...CLAUDE_JOBS_ARCHIVE_DEFAULTS,
   mode: 'shadow',
   tickBudgetMs: 60_000,
@@ -911,9 +911,36 @@ export function renderHealthSection(state, { now, reportDir = '', staleAfterMs =
  *   their existing error streak is held as it is — neither cleared (a streak is cleared by a success, not by an
  *   absent read) nor grown (nothing failed again). A name that also appears in `probeErrors` was sampled and grows.
  */
+function foldDiskSamples(previous, observation, at) {
+  const finite = value => Number.isFinite(value) && value >= 0;
+  const samples = [];
+  for (const sample of Array.isArray(previous) ? previous : []) {
+    if (!sample || !finite(sample.at) || !finite(sample.freeGb) || sample.at < (samples.at(-1)?.at ?? 0)) continue;
+    if (sample.at === samples.at(-1)?.at) samples.pop();
+    samples.push({ at: sample.at, freeGb: sample.freeGb });
+  }
+  const valid = finite(at) && finite(observation?.freeGb) && at >= (samples.at(-1)?.at ?? 0);
+  if (valid) {
+    if (at === samples.at(-1)?.at) samples.pop();
+    samples.push({ at, freeGb: observation.freeGb });
+  }
+  const kept = samples.filter(sample => !finite(at) || sample.at >= at - 2 * HOUR).slice(-48);
+  const fall = { fallGbPerHour: null, windowMin: null, fallGb: null, freeGb: valid ? observation.freeGb : null, valid };
+  const oldest = valid && kept.find(sample => at - sample.at >= 15 * MINUTE && at - sample.at <= HOUR);
+  if (oldest) {
+    fall.windowMin = (at - oldest.at) / MINUTE;
+    fall.fallGb = oldest.freeGb - observation.freeGb;
+    fall.fallGbPerHour = fall.fallGb / ((at - oldest.at) / HOUR);
+  }
+  return { diskSamples: kept, diskFall: fall };
+}
+
 export function runHealthTick(prevState, probes, smells, now, { config = {}, activeCards, probeErrors = {}, carryProbeErrors = [] } = {}) {
   const cfg = { ...DEFAULT_HEALTH_CONFIG, ...config };
   const state = { ...emptyHealthState(), ...(prevState || {}) };
+  Object.assign(state, foldDiskSamples(state.diskSamples, probes.diskSpace, now));
+  // Preserve an absent probe as absent: it skips evaluation and holds every disk episode.
+  if (probes.diskSpace !== undefined) probes = { ...probes, diskSpace: { ...probes.diskSpace, fall: state.diskFall } };
   const daemons = { ...(state.daemons || {}) };
   for (const s of probes.daemonLogs || []) daemons[s.name] = foldDaemonMemory(daemons[s.name], s, now);
   // builder-starved — the build-dispatch daemon's own JSON tick records, folded across samples.
