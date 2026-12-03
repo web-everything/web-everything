@@ -29,7 +29,8 @@ import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryF
   POLICY_CLEAR_HOLD_OWED } from './red-team-check-run.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
 import { cascadePolicy } from './policy-cascade.mjs';
-import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat, ruledRedTeamRerun } from './red-team-run-result.mjs';
+import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat, ruledRedTeamRerun, ruledRedTeamResume,
+  readRuledRedTeamSourceSeals } from './red-team-run-result.mjs';
 import { redTeamResultId } from './red-team-gate.mjs';
 
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
@@ -151,7 +152,8 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
   const payload = isRealHead(provenHead) && w.newest ? { ...w.newest, trustedAcceptHead: provenHead } : w.newest;
   if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
-  if (w.markers.retry === false && ruledRedTeamRerun({ comments: w.comments, pr: w.pr, head: w.head, status: raw, checkFact: w.checkFact })) {
+  if (w.markers.retry === false && ruledRedTeamRerun({ comments: w.comments, pr: w.pr, head: w.head, status: raw,
+    checkFact: w.checkFact, sourceSeals: w.sourceSeals })) {
     return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true,
       ruledRerun: redTeamResultId(redTeamForHead(w.comments, w.pr, w.head)) };
   }
@@ -272,6 +274,9 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     executionPrior = completed || resumable ? { ...raw, status: 'finished', result: resumable ? raw.result : 'ran' }
       : interruptedFailure ? { ...raw, status: 'finished', result: 'failed' } : null;
   }
+  if ((redTeamForHead(w.comments, w.pr, w.head) || w.seats.some(row => row.ruledResult !== undefined))
+    && !ruledRedTeamResume({ ...w, status: executionPrior, retrySpent: w.markers.retry }))
+    return reject('red-team result already on head or ruled publication evidence incomplete; inspect stored evidence');
   const retry = failedRedTeamRetry(executionPrior, { failedSeatCount, completedRecorded: completed });
   const priorResult = normalizeRedTeamResult(executionPrior?.result).priorResult;
   const mode = completed ? 'resume' : 'fresh';
@@ -708,13 +713,27 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       }
       if (readCheckFact) {
         const fact = readCheckFact({ repo, pr, headSha: head });
+        const status = readWitness ? readStatus({ repo, pr, head }) : undefined;
+        if (status?.retryCount === 1 && readWitness) {
+          const w = readWitness({ repo, pr, head });
+          if (w?.ok === false) return skip(w.reason ?? 'ruled publication evidence unreadable; inspect stored evidence');
+          if (w.seats?.some(seat => seat.ruledResult !== undefined)) {
+            const recovery = planRedTeamRecovery({ ...w, comments: rawPr.comments,
+              sourceSeals: readRuledRedTeamSourceSeals({ comments: rawPr.comments, repo, pr, head, env, readSeal }) },
+            { ...recoveryOptions, now, env, setting });
+            return recovery.mode === 'resume'
+              ? dispatchDecision({ action: 'dispatch', mode: 'resume', why: 'recorded ruled pass needs its result comment/effects' })
+              : skip(recovery.why ?? 'ruled publication evidence incomplete; inspect stored evidence');
+          }
+        }
         if (fact?.ok !== true && fact?.reason === 'no red-team check run on head')
           return { ...row, action: 'publish-result', why: 'red-team result on head missing check' };
         // A recovery attempt that died (or failed its clear) after its success left its own hold: only the
         // policy-clear writer clears it, so route the head back to it rather than skip it as settled.
         if (fact?.ok !== true && fact?.reason === POLICY_CLEAR_HOLD_OWED)
           return { ...row, action: 'publish-result', why: 'red-team check success still under its policy-clear hold' };
-        if (ruledRedTeamRerun({ comments: rawPr.comments, pr, head, status: readStatus({ repo, pr, head }), checkFact: fact }))
+        if (ruledRedTeamRerun({ comments: rawPr.comments, pr, head, status: readWitness ? status : readStatus({ repo, pr, head }), checkFact: fact,
+          sourceSeals: readRuledRedTeamSourceSeals({ comments: rawPr.comments, repo, pr, head, env, readSeal }) }))
           return dispatchDecision({ action: 'dispatch', mode: 'fresh', ruledRerun: redTeamResultId(redTeamForHead(rawPr.comments, pr, head)),
             why: 'operator released the failed round; one fresh red-team run' });
         if (fact?.ok !== true) return skip(fact?.reason ?? 'red-team check evidence unreadable; inspect check history');

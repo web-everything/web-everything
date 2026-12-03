@@ -1,6 +1,8 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { runRedTeam } from '../review-extra-seats.mjs';
-import { CONFIRMED_BREAKS_DEFAULTS, parseRedTeamComment, planRedTeamActions, liveResultGateState, redTeamGateMarker } from '../../lib/red-team-gate.mjs';
+import { planRedTeamRecovery, planRedTeamOnSkip } from '../../lib/review-red-team-on-skip.mjs';
+import { CONFIRMED_BREAKS_DEFAULTS, parseRedTeamComment, planRedTeamActions, liveResultGateState, redTeamGateMarker,
+  readRedTeamDisposition, sealedBreakKeys, redTeamResultId } from '../../lib/red-team-gate.mjs';
 import { FINDING_CLASSES } from '../../lib/finding-class-policy.mjs';
 import { readRoutingPolicy } from '../../lib/dispatch-routing-policy-io.mjs';
 /**
@@ -47,12 +49,13 @@ describe('operator-ruled red-team seat and brief', () => {
   const head = 'a'.repeat(40), pr = 5762;
   function fixture() {
     const bot = (body, minute) => ({ body, user: { login: 'web-everything', type: 'Bot' }, created_at: `2026-09-26T14:${minute}:00Z` });
-    const finding = { summary: 'ruled break', file: 'scripts/x.mjs', line: 12, category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true };
+    const finding = { summary: 'ruled break', file: 'scripts/x.mjs', line: 12, category: 'edge-case', impactIfUnfixed: 'broken',
+      confirmedByRecheck: true, failure_scenario: 'a real failure', recheckReason: 'observed failure', filesRead: ['scripts/x.mjs'] };
     const result = bot(renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'sol', recheckStatus: 'ok', foldedVerdict: 'changes', findings: [finding] }), '01');
     const id = liveResultGateState([result], pr, head).resultId;
     const comments = [result, bot(`${redTeamGateMarker(pr, head, 'round-cap', id)}\n- 1 confirmed break(s) NOT sent back: cap (#1).`, '02'),
       { ...bot(`${redTeamGateMarker(pr, head, 'operator-card', id)}\n- 1 finding(s) carded by the operator to \`we:backlog/8141-fixture.md\` (#1).`, '03'), user: { login: 'chalbert', type: 'User' } }];
-    const prior = { repo: REPO, pr, head, status: 'finished', result: 'ran' };
+    const prior = { repo: REPO, pr, head, status: 'finished', result: 'ran', sealedBreaks: sealedBreakKeys([finding]) };
     const queued = { repo: REPO, pr, head, status: 'queued', result: 'ran', retryCount: 1, pid: 1234 };
     const redTeamAdmission = { schema: 1, pid: 1234, prior, queued, retrySpent: true, ruledRerun: id };
     const seen = [];
@@ -78,6 +81,116 @@ describe('operator-ruled red-team seat and brief', () => {
     if (kind === 'unreadable check') f.io.readRecoveryCheckFact = () => null;
     expect((await runRedTeam(f.input, f.io)).status).toBe('not-owed');
     expect(f.seen).toEqual([]);
+  });
+  it('publishes the fresh ruled result over the same-head comment and resumes only that result idempotently', async () => {
+    for (const summary of ['different break', 'ruled break', null]) {
+      const f = fixture(), posted = [], records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo: REPO, pr, rev: head,
+        status: 'ok', findings: [{ summary: 'old seat must not be reused' }] }];
+      const findings = summary === null ? [] : [{ summary, file: 'scripts/x.mjs', line: 12,
+        category: 'edge-case', impactIfUnfixed: 'broken', failure_scenario: 'a real failure' }];
+      const runSeat = vi.fn(() => ({ exitCode: 0, report: { lastMessage: answer({ 'red-team': {
+        verdict: findings.length ? 'changes' : 'accept', findings } }) } }));
+      Object.assign(f.io, { readRecords: () => records, append: row => records.push(row), runSeat,
+        runRecheck: () => ({ checks: [{ index: 0, confirmed: true, filesRead: ['scripts/x.mjs'], reason: 'observed failure' }] }),
+        listComments: () => f.comments,
+        postComment: ({ body }) => { posted.push(body); f.comments.push({ body, user: { login: 'web-everything', type: 'Bot' }, created_at: '2026-09-26T15:01:00Z' }); } });
+      f.input.post = true;
+      const result = await runRedTeam(f.input, f.io);
+      expect(result).toMatchObject({ status: 'ran', comment: { status: 'posted' } });
+      expect(runSeat).toHaveBeenCalledTimes(1);
+      expect(posted).toHaveLength(1);
+      const freshId = liveResultGateState(f.comments, pr, head).resultId;
+      expect(freshId).toBe(redTeamResultId(parseRedTeamComment(posted[0])));
+      if (summary === 'ruled break') expect(freshId).toBe(f.id);
+      const disposition = readRedTeamDisposition({ comments: f.comments, pr, head, repo: REPO, sealed: null, env: {} });
+      expect([...disposition.held, ...disposition.sendBack].length > 0).toBe(summary !== null);
+      const resumed = await speculateRedTeam({ pr, repo: REPO, lanePath: policy.root, read: f.input.loopPayload.findings.read,
+        env: f.input.env }, f.io);
+      expect(resumed.status).toBe('already-ran');
+      expect(runSeat).toHaveBeenCalledTimes(1);
+      expect(posted).toHaveLength(1);
+      // The row survived but its publication did not: resume must still publish its own occurrence.
+      f.comments.pop();
+      const recovered = await speculateRedTeam({ pr, repo: REPO, lanePath: policy.root, read: f.input.loopPayload.findings.read,
+        env: f.input.env }, f.io);
+      expect(recovered).toMatchObject({ status: 'resumed', comment: { status: 'posted' } });
+      expect(runSeat).toHaveBeenCalledTimes(1);
+      expect(posted).toHaveLength(2);
+      // Unknown or replaced live evidence must never be treated as an absent result.
+      f.io.listComments = () => null;
+      expect((await speculateRedTeam({ pr, repo: REPO, lanePath: policy.root, read: f.input.loopPayload.findings.read,
+        env: f.input.env }, f.io)).comment.status).toBe('error');
+      expect(posted).toHaveLength(2);
+      f.io.listComments = () => f.comments;
+      f.comments.at(-1).body = renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'sol',
+        recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ summary: 'another result arrived',
+          file: 'scripts/x.mjs', line: 13, category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }] });
+      expect((await speculateRedTeam({ pr, repo: REPO, lanePath: policy.root, read: f.input.loopPayload.findings.read,
+        env: f.input.env }, f.io)).comment.status).toBe('error');
+      expect(posted).toHaveLength(2);
+    }
+  });
+  it('plans resume for a persisted ruled rerun after publication fails without another provider call', async () => {
+    const f = fixture(), records = [], posted = [];
+    const findings = [{ summary: 'different persisted break', file: 'scripts/x.mjs', line: 13,
+      category: 'edge-case', impactIfUnfixed: 'broken', failure_scenario: 'a real failure' }];
+    const runSeat = vi.fn(() => ({ exitCode: 0, report: { lastMessage: answer({ 'red-team': { verdict: 'changes', findings } }) } }));
+    const reserveCalls = vi.fn(f.io.reserveCalls);
+    Object.assign(f.io, { readRecords: () => records, append: row => records.push(row), runSeat, reserveCalls,
+      runRecheck: () => ({ checks: [{ index: 0, confirmed: true, filesRead: ['scripts/x.mjs'], reason: 'observed failure' }] }),
+      listComments: () => f.comments, postComment: () => {
+        expect(records.some(row => row.seat === 'red-team' && row.ruledResult?.id === f.id)).toBe(true);
+        throw Error('injected publication failure after persistence');
+      } });
+    f.input.post = true;
+    const result = await runRedTeam(f.input, f.io);
+    expect(result).toMatchObject({ status: 'ran', comment: { status: 'error' } });
+    const status = { repo: REPO, pr, head, status: 'finished', retryCount: 1, result };
+    const w = { repo: REPO, pr, head, newest: f.input.loopPayload, rawWriter: { parsed: status },
+      seats: records.filter(row => row.seat === 'red-team'), markers: { retry: true, redispatch: null }, comments: f.comments };
+    const options = { now: NOW, env: f.input.env, setting: { enabled: true, retryCooldownMin: 30 } };
+    const recovery = planRedTeamRecovery(w, options);
+    expect(recovery).toMatchObject({ mode: 'resume', retry: false });
+    for (const damage of ['missing row', 'missing predecessor', 'changed predecessor', 'missing time', 'unspent retry',
+      'unreadable comments', 'unreadable seal', 'unreadable row', 'published result', 'different stored findings', 'withdrawn release', 'operator block']) {
+      const invalid = structuredClone(w);
+      if (damage === 'missing row') invalid.seats = [];
+      if (damage === 'missing predecessor') delete invalid.seats[0].ruledResult;
+      if (damage === 'changed predecessor') invalid.seats[0].ruledResult.id = '0'.repeat(16);
+      if (damage === 'missing time') delete invalid.seats[0].ruledResult.at;
+      if (damage === 'unspent retry') invalid.markers.retry = false;
+      if (damage === 'unreadable comments') invalid.comments = null;
+      if (damage === 'unreadable seal') invalid.rawWriter.parsed.sealedBreaks = 'unreadable';
+      if (damage === 'unreadable row') invalid.seats[0].findings = [null];
+      if (damage === 'published result') invalid.rawWriter.parsed.result.comment.status = 'posted';
+      if (damage === 'different stored findings') invalid.rawWriter.parsed.result.findings[0].summary = 'unrecorded break';
+      if (damage === 'withdrawn release') invalid.comments.pop();
+      if (damage === 'operator block') invalid.comments.push({ ...invalid.comments[2],
+        body: `${redTeamGateMarker(pr, head, 'operator-block', f.id)}\n- 1 confirmed break(s) sent back to the fixer (#1).`,
+        created_at: '2026-09-26T14:04:00Z' });
+      expect(planRedTeamRecovery(invalid, options).mode, damage).toBe('skip');
+    }
+    const daemon = planRedTeamOnSkip({ ...options, repo: REPO, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
+      rawPrs: [{ number: pr, headRefOid: head, comments: f.comments, labels: [], reviews: [] }], lastDispatch: new Map(),
+      readStatus: () => status, readWitness: () => w, readCheckFact: f.io.readRecoveryCheckFact,
+      readEvidence: () => { throw Error('the saved rerun must use its witness'); } });
+    expect(daemon[0]).toMatchObject({ action: 'dispatch', mode: 'resume' });
+    const input = { ...f.input, redTeamMode: recovery.mode, redTeamAdmission: undefined };
+    f.io.readRedTeamStatus = () => status;
+    const liveComments = f.io.readRecoveryComments;
+    f.io.readRecoveryComments = () => [{ ...f.comments[0], body: f.comments[0].body.replace('ruled break', 'another predecessor') }, ...f.comments.slice(1)];
+    expect((await runRedTeam(input, f.io)).status).toBe('not-owed');
+    f.io.readRecoveryComments = liveComments;
+    f.io.postComment = ({ body }) => { posted.push(body); f.comments.push({ body, user: { login: 'web-everything', type: 'Bot' }, created_at: '2026-09-26T15:01:00Z' }); };
+    const resumed = await runRedTeam(input, f.io);
+    expect(resumed).toMatchObject({ status: 'resumed', comment: { status: 'posted' } });
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toContain('different persisted break');
+    expect(runSeat).toHaveBeenCalledTimes(1);
+    expect(reserveCalls).toHaveBeenCalledTimes(1);
+    expect(status.retryCount).toBe(1);
+    const disposition = readRedTeamDisposition({ comments: f.comments, pr, head, repo: REPO, sealed: null, env: {} });
+    expect([...disposition.held, ...disposition.sendBack]).toContainEqual(expect.objectContaining({ summary: 'different persisted break' }));
   });
   it('brief caps ruled findings, excludes security, preserves the empty prompt and the read fingerprint', () => {
     const args = { pr, repo: REPO, title: 'fixture', inline: { body: '', diffText: '+code' }, claudeFindings: [{ summary: 'reviewer finding' }] };

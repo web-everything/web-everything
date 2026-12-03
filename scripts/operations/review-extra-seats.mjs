@@ -8,8 +8,10 @@ import { recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir } from '../lib
 import { publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCheckRunIsEvidence } from '../lib/red-team-check-run.mjs';
 import { normalizeRedTeamResult } from '../lib/review-red-team-on-skip.mjs';
-import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, readRuledRedTeamRerunEvidence } from '../lib/red-team-run-result.mjs';
-import { redTeamResultId } from '../lib/red-team-gate.mjs';
+import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, ruledRedTeamResume, readRuledRedTeamRerunEvidence,
+  readRuledRedTeamSourceSeals } from '../lib/red-team-run-result.mjs';
+import { redTeamResultId, redTeamResultCommentForHead, isPublishableRedTeamResult, parseRedTeamComment } from '../lib/red-team-gate.mjs';
+import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
@@ -1650,6 +1652,7 @@ export function renderRedTeamComment({ pr, rev, provider, model, findings, reche
  */
 async function finishRedTeamEffects({
   pr, repo, rev, title, callId, provider, model, findings, recheckStatus, foldedVerdict, builder, records, seatRow, post, record,
+  ruledResult,
   // Defaults from the fresh pass's own seat row (already stamped by buildSeatRows). A RESUME (`seatRow: null`,
   // no fresh diff in hand) passes it explicitly from the prior row instead — see resumeRedTeam.
   changedFiles = seatRow?.changedFiles ?? null,
@@ -1689,7 +1692,8 @@ async function finishRedTeamEffects({
     }
   }
 
-  // ONE advisory comment per head.
+  // Normal passes retain head deduplication. A sanctioned rerun owes its own result occurrence, even if it
+  // re-reports the ruled break verbatim. Its stored predecessor also scopes resuming a failed publication.
   let comment;
   const body = renderRedTeamComment({ pr, rev, provider, model, findings, recheckStatus, foldedVerdict });
   // Exclude only the generated PR/head marker line; scrub all remaining comment content.
@@ -1699,7 +1703,20 @@ async function finishRedTeamEffects({
     comment = { status: 'not-posted', reason: 'replay: comments are never posted', body };
   } else {
     try {
-      if (redTeamCommentPosted(io.listComments({ pr, repo }), pr, rev)) comment = { status: 'deduped', body };
+      const comments = io.listComments({ pr, repo });
+      let posted;
+      if (ruledResult) {
+        if (!Array.isArray(comments)) throw Error('ruled rerun publication comments unreadable; inspect live evidence');
+        const live = redTeamResultCommentForHead(comments, pr, rev);
+        const at = Date.parse(commentCreatedAt(live?.comment));
+        const id = redTeamResultId(live?.parsed);
+        if (!isPublishableRedTeamResult(live?.parsed) || !Number.isFinite(at) || !Number.isFinite(ruledResult.at))
+          throw Error('ruled rerun publication result unreadable; inspect live evidence');
+        if (id === ruledResult.id && at === ruledResult.at) posted = false;
+        else if (at > ruledResult.at && id === redTeamResultId(parseRedTeamComment(body))) posted = true;
+        else throw Error('ruled rerun publication result changed; inspect live evidence');
+      } else posted = redTeamCommentPosted(comments, pr, rev);
+      if (posted) comment = { status: 'deduped', body };
       else { io.postComment({ pr, repo, body }); comment = { status: 'posted', body }; }
     } catch (e) {
       comment = { status: 'error', reason: String(e?.message ?? e).slice(0, 300), body };
@@ -1745,6 +1762,7 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   const done = await finishRedTeamEffects({
     pr, repo, rev, title, callId: prior.callId, provider: prior.provider, model: prior.model, findings,
     recheckStatus: publishableRecheckStatus(prior.recheckStatus ?? 'ok'), foldedVerdict: prior.foldedVerdict ?? null, builder, records, seatRow: null, post, record,
+    ruledResult: prior.ruledResult,
     // No fresh diff on a resume (the model never re-runs) — carry the prior row's OWN stamped scope forward
     // rather than defaulting through a null seatRow.
     changedFiles: prior.changedFiles ?? null,
@@ -1778,14 +1796,16 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
     const read = loopPayload?.findings?.read;
     let recovery;
     if (redTeamMode !== undefined) {
-      recovery = redTeamRecoveryGuard({ pr, repo, head: read?.netBasis?.rev, redTeamMode, redTeamAdmission }, io);
+      recovery = redTeamRecoveryGuard({ pr, repo, head: read?.netBasis?.rev, redTeamMode, redTeamAdmission, env }, io);
       if (recovery.status) return recovery;
     }
     const recording = record !== false && loopPayload?.replay !== true;
     const pass = await speculateRedTeam({ pr, repo, lanePath, read, claudeFindings: claudeFindingsFromLoop(loopPayload),
-      ruledFindings: recovery?.ruledFindings, env, post, record: recording, resumeOnly: resumeOnly || redTeamMode === 'resume' },
+      ruledFindings: recovery?.ruledFindings,
+      env, post, record: recording, resumeOnly: resumeOnly || redTeamMode === 'resume' },
       recovery ? { ...io, readRecords: () => recovery.records } : io);
     if (pass.status !== 'speculated') return pass;
+    if (recovery?.ruledResult) pass.ruledResult = recovery.ruledResult;
     return await completeRedTeam({ pr, repo, loopPayload, pass, post, record: recording }, io);
   } catch (e) {
     return { status: 'error', reason: String(e?.message ?? e).slice(0, MAX_TEXT) };
@@ -1793,7 +1813,7 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
 }
 
 /** Recovery alone requires complete evidence. Normal full reviews retain their existing policy. */
-function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission }, io) {
+function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, env }, io) {
   const refuse = (reason, terminal = false) => ({ status: 'not-owed', ...(!terminal ? { deferredByGuard: true } : {}),
     reason: `${reason}; inspect stored evidence before retrying — no call launched` });
   if (!['fresh', 'resume'].includes(redTeamMode) || typeof repo !== 'string' || !repo.trim()
@@ -1832,10 +1852,16 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission },
   if (result && redTeamMode === 'fresh') {
     try {
       ruled = ruledRedTeamRerun({ comments, pr, head, status,
+        sourceSeals: readRuledRedTeamSourceSeals({ comments, repo, pr, head, env, readSeal: io.readRecoverySeal }),
         checkFact: io.readRecoveryCheckFact({ repo, pr, head }) });
     } catch { return refuse('ruled rerun check evidence unreadable'); }
   }
-  if (result && !ruled) return refuse('red-team result already on head', true);
+  const resumingRuled = redTeamMode === 'resume' && ruledRedTeamResume({ repo, pr, head, comments, status, seats: records,
+    retrySpent: (admittedStatus ?? status)?.retryCount === 1,
+    sourceSeals: readRuledRedTeamSourceSeals({ comments, repo, pr, head, env, readSeal: io.readRecoverySeal }) });
+  if ((result || records.some(row => row?.repo === repo && Number(row.pr) === Number(pr)
+    && row.rev === head && row.ruledResult !== undefined)) && !ruled && !resumingRuled)
+    return refuse('red-team result already on head or ruled publication evidence incomplete', true);
   if (ruled && (!admittedStatus || redTeamAdmission.ruledRerun !== redTeamResultId(result)))
     return refuse('ruled rerun admission result changed');
   if (redTeamMode === 'fresh') {
@@ -1867,7 +1893,8 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission },
       || priorComment === 'posted') return refuse('prior red-team result is not resumable');
     if (!priorRedTeamRow(records, pr, head, repo)) return refuse('no clean prior red-team row');
   }
-  return { records, ...(ruled ? { ruledFindings: result.findings.filter(f => f.confirmed) } : {}) };
+  return { records, ...(ruled ? { ruledFindings: result.findings.filter(f => f.confirmed),
+    ruledResult: { id: redTeamResultId(result), at: Date.parse(commentCreatedAt(redTeamResultCommentForHead(comments, pr, head)?.comment)) } } : {}) };
 }
 
 /**
@@ -2189,6 +2216,7 @@ export async function completeRedTeam({ pr, repo, loopPayload, pass, post = true
       ...seatRow,
       rev,
       rubricVersion: RED_TEAM_RUBRIC,
+      ...(pass.ruledResult ? { ruledResult: pass.ruledResult } : {}),
       recheckStatus,
       confirmedMissCount: confirmed.length,
       foldedVerdict,
@@ -2206,6 +2234,7 @@ export async function completeRedTeam({ pr, repo, loopPayload, pass, post = true
     if (ran) {
       ({ rowsWritten, delegationTrial, comment } = await finishRedTeamEffects({
         pr, repo, rev, title: pass.title, callId, provider, model, findings, recheckStatus, foldedVerdict, builder, records, seatRow: row, post, record,
+        ruledResult: pass.ruledResult,
       }, io));
     } else if (record) {
       // A pass that did not run cleanly leaves only its seat row — the quota hold and the daily cap read it.

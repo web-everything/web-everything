@@ -1,6 +1,8 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import * as ruledRun from '../red-team-run-result.mjs';
-import { liveResultGateState, redTeamGateMarker } from '../red-team-gate.mjs';
+import { liveResultGateState, redTeamGateMarker, readRedTeamDisposition, sealedBreakKeys } from '../red-team-gate.mjs';
+import { sealedFromStatus } from '../red-team-sealed-status.mjs';
+import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
 import { runGhSync } from '../gh-throttle.mjs';
 import * as trustedRecovery from '../review-red-team-on-skip.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
@@ -128,7 +130,10 @@ describe('operator-ruled fresh red-team run', () => {
     const id = liveResultGateState([result], pr, head).resultId;
     const comments = [result, bot(`${redTeamGateMarker(pr, head, 'round-cap', id)}\n- ${count} confirmed break(s) NOT sent back: cap (${Array.from({ length: count }, (_, n) => `#${n + 1}`).join(', ')}).`, '02'),
       { ...bot(`${redTeamGateMarker(pr, head, 'operator-card', id)}\n- 1 finding(s) carded by the operator to \`we:backlog/8141-fixture.md\` (#1).`, '03'), user: { login: OPERATOR_LOGINS[0], type: 'User' } }];
-    const status = { repo, pr, head, status: 'finished', result: 'ran' };
+    const status = { repo, pr, head, status: 'finished', result: 'ran',
+      sealedBreaks: sealedBreakKeys(Array.from({ length: count }, (_, n) => ({ summary: `break ${n}`, file: 'scripts/x.mjs', line: n + 1,
+        category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true,
+        ...(security ? { securityReachableToday: true, findingClass: 'security-reachable-today' } : {}) }))) };
     const checkFact = { ok: false, reason: 'red-team check run failed (failure)' };
     const input = { comments, pr, head, status, checkFact };
     const options = fixture({ env: { HOME: policy.root }, readSeal: () => null, headNeverReviewed: () => false, readReviewRuns: () => [],
@@ -172,6 +177,52 @@ describe('operator-ruled fresh red-team run', () => {
     expect(planRedTeamRecovery({ repo, pr, head, newest: payload(), rawWriter: { parsed: f.input.status }, seats: [{ status: 'ok' }],
       markers: { retry: false, redispatch: null }, comments: f.input.comments, checkFact: f.input.checkFact }, { env: {}, now: 2_000_000 }))
       .toMatchObject({ mode: 'fresh', retry: true, ruledRerun: f.id });
+  });
+  it('refuses a ruled rerun when stored evidence is unreadable, unsealed or differs from the ruled result', () => {
+    const f = witness();
+    const validSeal = f.input.status.sealedBreaks;
+    expect(ruledRun.ruledRedTeamRerun(f.input)).toBe(true);
+    for (const seal of ['unreadable', undefined, sealedBreakKeys([{ summary: 'unruled stored break', confirmedByRecheck: true }])]) {
+      f.input.status.sealedBreaks = seal;
+      const disposition = readRedTeamDisposition({ ...f.input, repo, sealed: sealedFromStatus(f.input.status, head), env: {} });
+      expect(disposition.held).toContainEqual(expect.objectContaining({ index: 0 }));
+      expect(ruledRun.ruledRedTeamRerun(f.input)).toBe(false);
+      expect(f.row().action).toBe('skip');
+      expect(planRedTeamRecovery({ repo, pr, head, newest: payload(), rawWriter: { parsed: f.input.status },
+        seats: [{ status: 'ok' }], markers: { retry: false, redispatch: null }, comments: f.input.comments,
+        checkFact: f.input.checkFact }, { env: {}, now: 2_000_000 }).mode).toBe('skip');
+    }
+    f.input.status.sealedBreaks = validSeal;
+    const source = 'b'.repeat(40), result = f.input.comments[0];
+    f.input.comments.unshift({ ...result, body: result.body.replaceAll(head, source), created_at: '2026-12-02T17:00:00Z' });
+    result.body = `<!-- review-verdict-carried from=${source} to=${head} patch-id=${'c'.repeat(40)} -->\nReview verdict carried across an identical contribution.\n${result.body}`;
+    expect(ruledRun.ruledRedTeamRerun(f.input)).toBe(false);
+    const readSeal = vi.fn(() => { throw Error('unreadable source seal'); });
+    f.input.sourceSeals = ruledRun.readRuledRedTeamSourceSeals({ ...f.input, repo, readSeal });
+    expect(readSeal).toHaveBeenCalledWith(expect.objectContaining({ repo, pr, head: source }));
+    expect(f.input.sourceSeals).toEqual([{ head: source, sealed: { unreadable: true } }]);
+    expect(ruledRun.ruledRedTeamRerun(f.input)).toBe(false);
+    f.options.readSeal = readSeal;
+    expect(f.row().action).toBe('skip');
+    // A known absent origin seal has the unchanged reader's meaning; carrying does not remove eligibility.
+    f.input.sourceSeals = [{ head: source, sealed: null }];
+    expect(ruledRun.ruledRedTeamRerun(f.input)).toBe(true);
+    f.options.readSeal = () => null;
+    expect(f.row()).toMatchObject({ action: 'dispatch', mode: 'fresh' });
+  });
+  it('refuses a ruled rerun when a repository-scoped round extension reopened operator ownership', () => {
+    const f = witness();
+    expect(ruledRun.ruledRedTeamRerun(f.input)).toBe(true);
+    f.input.comments.splice(2, 0, { body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0],
+      channel: 'fixture', reason: 'one more repair round', at: '2026-12-02T17:02:30Z' }),
+      user: { login: OPERATOR_LOGINS[0], type: 'User' }, created_at: '2026-12-02T17:02:30Z' });
+    const disposition = readRedTeamDisposition({ ...f.input, repo, sealed: sealedFromStatus(f.input.status, head), env: {} });
+    expect(disposition.held).toContainEqual(expect.objectContaining({ index: 1 }));
+    expect(ruledRun.ruledRedTeamRerun(f.input)).toBe(false);
+    expect(f.row().action).toBe('skip');
+    expect(planRedTeamRecovery({ repo, pr, head, newest: payload(), rawWriter: { parsed: f.input.status },
+      seats: [{ status: 'ok' }], markers: { retry: false, redispatch: null }, comments: f.input.comments,
+      checkFact: f.input.checkFact }, { env: {}, now: 2_000_000 }).mode).toBe('skip');
   });
   it('once per head, no loop after a second result is ruled; another head has its own allowance', () => {
     const f = witness();

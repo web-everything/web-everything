@@ -502,10 +502,10 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   const readRuledRerunEvidence = injectedRuledEvidence ?? (key => readRuledRedTeamRerunEvidence({ ...key, env, readComments,
     gh: (args, options) => exec('gh', args, { ...options, cwd: root, env }) }));
   const ruledWitness = (key, w) => {
-    if (w.rawWriter?.parsed?.status !== 'finished') return w;
+    if (w.rawWriter?.parsed?.status !== 'finished' && !w.seats?.some(row => row.ruledResult !== undefined)) return w;
     const live = readRuledRerunEvidence(key);
     if (live?.head !== key.head) throw Error('ruled rerun head changed; inspect live evidence');
-    return { ...w, comments: live.comments, checkFact: live.checkFact };
+    return { ...w, comments: live.comments, checkFact: live.checkFact, sourceSeals: live.sourceSeals };
   };
   const provider = createGhProvider({ exec: (args, options) => exec('gh', args,
     { ...options, cwd: root, env, timeout: 60_000 }) });
@@ -550,7 +550,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     clearRedTeamQueued: restoreAdmission,
     planRedTeamMode: ({ pr, repo, head, ruledRerun }) => {
       const key = { pr, repo, head, env }, w = readWitness(key);
-      return planRedTeamRecovery(ruledRerun ? ruledWitness(key, w) : w,
+      return planRedTeamRecovery(ruledRerun || w.seats?.some(row => row.ruledResult !== undefined) ? ruledWitness(key, w) : w,
         { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env }).mode;
     },
     redTeamStatus: ({ acceptedAt, ...input }) => {
@@ -566,7 +566,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
             witness = readWitness(key);
             if (input.redTeamMode === 'fresh' && witness.markers?.retry === true)
               throw Object.assign(Error('retry already admitted'), { code: 'RED_TEAM_RETRY_ADMITTED' });
-            if (input.ruledRerun) witness = ruledWitness(key, witness);
+            if (input.ruledRerun || witness.seats?.some(row => row.ruledResult !== undefined)) witness = ruledWitness(key, witness);
             if (input.ruledRerun && !ruledRedTeamRerun({ ...witness, status: witness.rawWriter.parsed }))
               throw Error('ruled rerun evidence changed; inspect stored evidence');
             if (input.loopPayload?.trustedAcceptHead != null && !redTeamOwedFor(input.loopPayload)) throw Error('newest review does not owe a pass');
@@ -609,10 +609,11 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         }
         attempted = true;
         writeStatus(input, { env, ...(witness ? { expectedSha256: witness.rawWriter.sha256 } : {}),
-          ...(queued && recovery?.ruledRerun ? { admissionGuard: () => {
+          ...(queued && (recovery?.ruledRerun || recovery?.mode === 'resume' && witness?.seats?.some(row => row.ruledResult !== undefined)) ? { admissionGuard: () => {
             const fresh = ruledWitness(key, readWitness(key));
             const plan = planRedTeamRecovery(fresh, { now: now(), probe: recoveryProbe, env });
-            if (plan.ruledRerun !== recovery.ruledRerun || plan.mode !== 'fresh' || !plan.retry)
+            if (recovery.ruledRerun ? plan.ruledRerun !== recovery.ruledRerun || plan.mode !== 'fresh' || !plan.retry
+              : plan.mode !== 'resume' || plan.retry)
               throw Error('ruled rerun evidence changed; inspect live evidence');
           } } : {}),
           ...(queued && !recovery?.ruledRerun && input.redTeamMode === 'fresh' && isRealHead(input.loopPayload?.trustedAcceptHead)
