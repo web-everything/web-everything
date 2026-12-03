@@ -964,18 +964,23 @@ describe('a PR that touches a workflow file is never enqueued (human-only hold)'
     // The Bash guard names the mutation only to DENY a raw `gh api graphql` enqueue (PR #7586). It is a
     // detector, not a sender: exempt it only while it has exactly ONE token line, that line is a single
     // regex-literal assignment (no unescaped `/` in the body, so no second statement can hide on it), and
-    // the regex variable uses .test only; .exec returns matched text and could feed a query.
+    // the regex variable uses .test only; .exec returns matched text, and so do the legacy RegExp statics
+    // (RegExp.lastMatch, RegExp['$&']) after .test, so the file may not touch them.
     const detectors = new Set([new URL('guard-bash.mjs', root).pathname]);
     const regexLine = /^\s*const (\w+) = \/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*;\s*$/;
     const onlyDenyPattern = text => {
       const lines = text.split('\n').filter(l => token.test(l));
       const m = lines.length === 1 && regexLine.exec(lines[0]);
       if (!m) return false;
+      if (/\bRegExp\b(?!\s*\()|\b(?:lastMatch|lastParen|leftContext|rightContext)\b|\.constructor\b|\bglobalThis\b|\bReflect\b|\beval\s*\(|\bFunction\s*\(/.test(text)) return false;
       const uses = text.split(lines[0]).join('').match(new RegExp(`(?<![-'"\`\\w$.])${m[1]}\\b[^\\n]{0,6}`, 'g')) ?? [];
       return uses.every(u => /^\w+\.test\(/.test(u));
     };
     // Pin the exemption first, so a regression in the predicate fails even when the walk is clean.
     expect(onlyDenyPattern("const field = /\\b(?:enqueuePullRequest)\\(/;\nif (field.test(q)) deny();")).toBe(true);
+    expect.soft(onlyDenyPattern("const field = /enqueuePullRequest\\(/;\nif (field.test(q)) send('mutation{' + RegExp.lastMatch + '}');")).toBe(false);
+    expect.soft(onlyDenyPattern("const field = /enqueuePullRequest\\(/;\nif (field.test(q)) send('mutation{' + RegExp['$&'] + '}');")).toBe(false);
+    expect.soft(onlyDenyPattern("const field = /enqueuePullRequest\\(/;\nconst R = RegExp;\nif (field.test(q)) send(R.lastMatch);")).toBe(false);
     expect(onlyDenyPattern("const field = /enqueuePullRequest\\(/;\nconst op = field.exec(q)[0];\nsend(`mutation{${op}input:{}){x}}`);")).toBe(false);
     expect(onlyDenyPattern("const q = `mutation { enqueuePullRequest(input: $i) { clientMutationId } }`;")).toBe(false);
     expect(onlyDenyPattern("run(buildEnqueueArgs(pr));")).toBe(false);
