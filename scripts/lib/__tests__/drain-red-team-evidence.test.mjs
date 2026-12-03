@@ -246,6 +246,63 @@ describe('card-only carry round publication', () => {
       expect(f.state().step).toBe('done');
     });
 
+  it.each(['HTTP 503', 'incomplete comments', 'invalid live head'])(
+    'retries a published failure after writer evidence recovers: %s', boundary => {
+      const f = carryFixture(), gh = f.gh.getMockImplementation();
+      if (boundary === 'HTTP 503') {
+        f.writerComments.mockImplementationOnce(() => { throw Error('HTTP 503'); });
+      } else {
+        f.gh.mockImplementation((args, options) => {
+          if (boundary === 'incomplete comments' && args[1] === 'graphql') return JSON.stringify({
+            data: { repository: { pullRequest: { comments: { totalCount: f.live.comments.length + 1 } } } },
+          });
+          if (boundary === 'invalid live head' && args.includes('headRefOid,labels')) {
+            return JSON.stringify({ ...f.live, headRefOid: 'c'.repeat(40) });
+          }
+          return gh(args, options);
+        });
+      }
+      expect(f.run).toThrow('carry status projection not clear');
+      expect(f.writeStatus).toHaveReturnedWith(expect.objectContaining({ published: true }));
+      expect(f.checks).toMatchObject([{ status: 'completed', conclusion: 'failure',
+        output: { summary: expect.stringContaining('red-team evidence unreadable') } }]);
+      expect(f.state().step).toBe('comment');
+      expect(readRedTeamStatus(f.key)).toMatchObject({ status: 'finished', result: { status: 'skipped' } });
+      const plan = planRedTeamOnSkip({ repo: f.key.repo, env: f.key.env, now: Date.now(), lastDispatch: new Map(),
+        setting: { enabled: true, retryCooldownMin: 1 }, refusals: [{ kind: 'already-reviewed-head', prNumber: f.key.pr }],
+        rawPrs: [{ number: f.key.pr, ...f.live, reviews: [] }], readCarry: f.state, readEvidence: f.drain,
+        readStatus: () => readRedTeamStatus(f.key), readSeal: () => null, proveMove: () => ({ ok: true }),
+        readCheckFact: () => ({ ok: false, reason: 'check failed' }),
+        readReviewRuns: () => [], headNeverReviewed: () => false });
+      expect(plan).toMatchObject([{ action: 'dispatch', mode: 'fresh' }]);
+
+      f.gh.mockImplementation(gh);
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.checks.map(check => check.conclusion)).toEqual(['failure', 'success']);
+      expect(f.writeStatus).toHaveBeenCalledTimes(2);
+      expect(f.live.comments).toHaveLength(1);
+      expect(f.order.filter(effect => effect === 'label')).toHaveLength(1);
+      expect(f.state().step).toBe('done');
+      expect(f.run()).toEqual({ outcome: 'already' });
+      expect(f.writeStatus).toHaveBeenCalledTimes(2);
+    });
+
+  it.each(['missing', 'in progress', 'wrong head'])(
+    'refuses an unproven successful publication receipt: %s', boundary => {
+      const f = carryFixture(), write = f.writeStatus.getMockImplementation();
+      f.writeStatus.mockImplementationOnce((value, options) => {
+        const receipt = write(value, options);
+        if (boundary === 'missing') return { published: true };
+        return { ...receipt, check: { ...receipt.check,
+          ...(boundary === 'in progress' ? { status: 'in_progress' } : { head_sha: 'c'.repeat(40) }) } };
+      });
+      expect(f.run).toThrow('carry status projection not clear');
+      expect(f.state().step).toBe('comment');
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.writeStatus).toHaveBeenCalledTimes(2);
+      expect(f.live.comments).toHaveLength(1);
+    });
+
   it('crash after the comment, before the projection', () => {
     const f = carryFixture();
     f.options.checkpoint = step => { if (step === 'after-comment') throw Error('crash'); };
@@ -326,7 +383,7 @@ describe('card-only carry round publication', () => {
         return gh(args, options);
       });
 
-      expect(f.run).toThrow(/carry refused/);
+      expect(f.run).toThrow('carry status projection not clear');
       expect(f.checks.some(check => check.conclusion === 'success')).toBe(false);
       expect(f.checks).toMatchObject([{ conclusion: 'failure', output: { title: 'Red team held',
         summary: expect.stringContaining('confirmed a break requiring send-back') } }]);

@@ -66,8 +66,14 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
       }
       // FLOW-DMN-117: this cache proves visibility only; the writer re-reads under its status claim.
       const publication = writeStatus({ ...key(state), loopPayload: state.loopPayload, status: 'finished',
-        result: { status: 'skipped', policy: 'card-only' } }, { env });
+        result: { status: 'skipped', policy: 'card-only' } }, { env, includeCheck: true });
       if (publication?.published === false) throw Error('carry status projection not published; retry after inspecting remote evidence');
+      // A published failure (including transient unreadable evidence) is not a completed carry.
+      // Use the writer's exact payload, read and posted under its claim, rather than a later re-read.
+      if (publication?.published === true && (publication.check?.head_sha !== state.head
+        || publication.check?.status !== 'completed' || publication.check?.conclusion !== 'success')) {
+        throw Error('carry status projection not clear; retry after inspecting remote evidence');
+      }
     },
     labelApplied(state) {
       const current = readLive(key(state));

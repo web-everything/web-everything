@@ -907,7 +907,9 @@ export function recordRedTeamStatus(input, options = {}) {
               }
             }
             rmSync(`${path}.unpublished`, { force: true });
-            return { published: true };
+            // Carry completion needs the published verdict, not just transport success.
+            // Opt in so ordinary status writers retain their existing receipt shape.
+            return { published: true, ...(options.includeCheck === true ? { check: payload } : {}) };
           }
         }
         let reason = `Unpublished ${input.status} red-team round for PR #${input.pr} on ${head}: ${posted.reason}`;
