@@ -150,11 +150,6 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
   const payload = isRealHead(provenHead) && w.newest ? { ...w.newest, trustedAcceptHead: provenHead } : w.newest;
   if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
-  if (w.markers.retry === false && ruledRedTeamRerun({ comments, checkFact, pr: w.pr, head: w.head, status: raw })) {
-    const ruled = releasedRuledRedTeamResult({ comments, pr: w.pr, head: w.head, sealed: sealedFromStatus(raw, w.head) });
-    return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true, ruledRerun: ruled.id,
-      ruledResult: { id: ruled.id, at: ruled.at } };
-  }
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;
   let deathReason = 'age';
@@ -260,6 +255,11 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     }
     if (now - Date.parse(marker.abandonedAt) < setting.retryCooldownMin * 60_000) return reject('stale re-dispatch cooldown active');
     refill = true;
+  }
+  if (w.markers.retry === false && ruledRedTeamRerun({ comments, checkFact, pr: w.pr, head: w.head, status: raw })) {
+    const ruled = releasedRuledRedTeamResult({ comments, pr: w.pr, head: w.head, sealed: sealedFromStatus(raw, w.head) });
+    return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true, ruledRerun: ruled.id,
+      ruledResult: { id: ruled.id, at: ruled.at } };
   }
   const completed = w.seats.some(completedRedTeamSeat);
   const resumable = ['ran', 'resumed'].includes(normalizeRedTeamResult(raw?.result).priorResult);

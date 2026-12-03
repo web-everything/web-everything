@@ -1,5 +1,5 @@
 import { CONFIRMED_BREAKS_DEFAULTS, isPublishableRedTeamResult, operatorRulingsOnLiveResult,
-  readRedTeamDisposition, redTeamResultCommentForHead, redTeamResultId, parseRedTeamGateMarker } from './red-team-gate.mjs';
+  readRedTeamDisposition, redTeamResultCommentForHead, redTeamResultId, parseRedTeamGateMarker, sealedBreakKeys } from './red-team-gate.mjs';
 import { sealedFromStatus } from './red-team-sealed-status.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
 
@@ -8,7 +8,11 @@ import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
  */
 export function releasedRuledRedTeamResult({ comments, pr, head, sealed = null } = {}) {
   try {
-    if (!Array.isArray(comments)) return null;
+    if (!Array.isArray(comments) || !sealed) return null;
+    // The disposition's stored-findings projection masks security. Inspect the
+    // stored keys before that comparison, including a publisher scrub fallback.
+    const storedBreaks = [...(sealed.breaks ?? []), ...sealedBreakKeys(sealed.findings)];
+    if (storedBreaks.some(key => JSON.parse(key)[9] === true)) return null;
     const hit = redTeamResultCommentForHead(comments, pr, head);
     if (!hit || hit.carriedFrom || !isPublishableRedTeamResult(hit.parsed)) return null;
     const at = Date.parse(commentCreatedAt(hit.comment));

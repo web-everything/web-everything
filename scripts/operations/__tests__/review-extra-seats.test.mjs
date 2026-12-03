@@ -306,7 +306,8 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       if (change === 'new result') return [...f.comments, { ...f.comments[0], createdAt: '2026-12-02T17:30:00Z' }];
       if (change === 'unreadable') throw Error('thread unreadable');
       return f.comments;
-    }, readRecoveryHead: () => head, withRedTeamPublicationLock: (_key, fn) => fn(),
+    }, readRedTeamStatus: () => ({ ...f.status, status: 'running', retryCount: 1 }),
+    readRecoveryHead: () => head, withRedTeamPublicationLock: (_key, fn) => fn(),
     postComment: input => { if (change === 'post failure') throw Error('injected post failure'); posts.push(input); }, redTeamStatus: input => { statuses.push(input); } });
     const pass = { rev: head, provider: 'codex', model: 'fixture', effort: 'high', callId: 'fresh-r2',
       call: { status: 'ok', text: '' }, parsed: { 'red-team': { ok: true, verdict: 'accept', findings: [] } },
@@ -321,6 +322,40 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       expect(statuses.at(-1).result).toMatchObject({ status: 'failed', comment: { status: 'error' } });
       expect(statuses.at(-1).sendBack).toBe(true);
     }
+  });
+  it.each(['read failure', 'missing status', 'missing seal', 'unreadable seal', 'conflicting seal', 'other head'])('publication refuses changed stored evidence under its lock: %s', async change => {
+    const f = setup(), posts = [], statuses = [], reads = [], threadLocks = [];
+    let stored = f.status, locked = false;
+    const { io } = fakeSeatIo({ readRecords: () => [], append: () => {},
+      withRedTeamPublicationLock: (_key, fn) => {
+        locked = true;
+        try { return fn(); } finally { locked = false; }
+      },
+      listComments: () => {
+        threadLocks.push(locked);
+        stored = change === 'missing status' ? null : { ...f.status, status: 'running', retryCount: 1 };
+        if (change === 'missing seal') delete stored.sealedBreaks;
+        if (change === 'unreadable seal') stored.sealedBreaks = 'unreadable';
+        if (change === 'conflicting seal') stored.sealedBreaks = sealedBreakKeys([{ ...f.finding, summary: 'different stored break' }]);
+        if (change === 'other head') stored.head = 'b'.repeat(40);
+        return f.comments;
+      },
+      readRedTeamStatus: key => {
+        reads.push({ key, locked });
+        if (change === 'read failure') throw Error('stored evidence unreadable');
+        return stored;
+      },
+      readRecoveryHead: () => head, postComment: input => posts.push(input), redTeamStatus: input => statuses.push(input) });
+    const pass = { rev: head, provider: 'codex', model: 'fixture', effort: 'high', callId: 'fresh-r2',
+      call: { status: 'ok', text: '' }, parsed: { 'red-team': { ok: true, verdict: 'accept', findings: [] } },
+      findings: [], recheckStatus: 'ok', ruledResult: f.ruledResult };
+    const out = await completeRedTeam({ repo: REPO, pr, loopPayload: f.loopPayload, pass }, io);
+    expect(threadLocks).toEqual([true]);
+    expect(reads).toEqual([{ key: { repo: REPO, pr, head }, locked: true }]);
+    expect(posts).toHaveLength(0);
+    expect(out).toMatchObject({ status: 'failed', comment: { status: 'error',
+      reason: 'ruled rerun release withdrawn or result changed; not published' } });
+    expect(statuses.at(-1)).toMatchObject({ sendBack: true, result: { status: 'failed', comment: { status: 'error' } } });
   });
   it.each(['clean', 'same break', 'different break'])('fresh %s result owns its seal and the round check', async shape => {
     const f = setup(), env = { WE_SHARED_RUNS_DIR: join(policy.root, 'runs') };

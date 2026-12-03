@@ -1702,7 +1702,8 @@ async function finishRedTeamEffects({
       if (ruledResult) {
         comment = io.withRedTeamPublicationLock({ repo, pr, head: rev }, () => {
           const comments = io.listComments({ pr, repo });
-          const release = releasedRuledRedTeamResult({ comments, pr, head: rev });
+          const status = io.readRedTeamStatus({ repo, pr, head: rev });
+          const release = releasedRuledRedTeamResult({ comments, pr, head: rev, sealed: sealedFromStatus(status, rev) });
           if (io.readRecoveryHead({ repo, pr }) !== rev || release?.id !== ruledResult.id || release?.at !== ruledResult.at)
             return { status: 'error', reason: 'ruled rerun release withdrawn or result changed; not published' };
           io.postComment({ pr, repo, body });

@@ -153,6 +153,23 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     expect(ruledRuns.ruledRedTeamRerun?.(f)).toBe(true);
     expect(plan(f)).toMatchObject({ action: 'dispatch', mode: 'fresh', ruledRerun: f.id });
   });
+  it.each(['confirmed', 'confirmedByRecheck', 'sealed scrub fallback'])('stored security cannot be masked by a posted finding without its flag: %s', confirmation => {
+    const f = witness();
+    const stored = { category: 'edge-case', file: 'scripts/example.mjs', line: 3,
+      summary: 'released break', impactIfUnfixed: 'broken', [confirmation === 'confirmed' ? 'confirmed' : 'confirmedByRecheck']: true };
+    if (confirmation !== 'sealed scrub fallback') {
+      delete f.status.sealedBreaks;
+      f.status.result = { status: 'ran', comment: 'posted', findings: [stored] };
+    }
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
+    stored.securityReachableToday = true;
+    if (confirmation === 'sealed scrub fallback') {
+      f.status.sealedPosted = f.status.sealedBreaks;
+      f.status.sealedBreaks = sealedBreakKeys([stored]);
+    }
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f).action).toBe('skip');
+  });
   it.each([
     ['spent marker', f => { f.status.retryCount = 1; }],
     ['partial release', f => { Object.assign(f, witness({ two: true })); }],
@@ -197,6 +214,22 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       env: {}, probe: {}, setting: { retryCooldownMin: 30 } })).toMatchObject({ mode: 'fresh', retry: true, ruledRerun: f.id });
     expect(decide({ rawPrs: [{ number: pr, headRefOid: head, comments: f.comments }], readStatus: () => f.status,
       readCheckFact: () => f.checkFact, lastDispatch: new Map([[`${repo}#${pr}@${head}`, 2_000_000]]) }).why).toBe('retry cooldown active');
+  });
+  it.each([
+    ['malformed marker', 'corrupt', 'stale re-dispatch marker malformed; inspect stored evidence'],
+    ['missing marker', null, 'abandonment witness changed'],
+    ['changed writer', { writer: 'c'.repeat(64), evidence: 'b'.repeat(64) }, 'abandonment witness changed'],
+    ['changed evidence', { writer: 'a'.repeat(64), evidence: 'c'.repeat(64) }, 'abandonment witness changed'],
+    ['invalid history', { writer: 'a'.repeat(64), evidence: 'b'.repeat(64), abandonments: [] }, 'stale re-dispatch evidence unreadable; inspect stored evidence'],
+  ])('ruled recovery retains redispatch validation and abandonment binding: %s', (_name, redispatch, why) => {
+    const f = witness(), now = Date.parse('2026-12-02T18:00:00Z');
+    const w = { repo, pr, head, rawWriter: { parsed: f.status, sha256: 'a'.repeat(64) }, newest: payload(),
+      evidenceSha256: 'b'.repeat(64), seats: [{ status: 'ok' }], markers: { retry: false, redispatch: null } };
+    const options = { comments: f.comments, checkFact: f.checkFact, now, env: {}, probe: {}, setting: { retryCooldownMin: 30 } };
+    expect(planRedTeamRecovery(w, options)).toMatchObject({ mode: 'fresh', retry: true, ruledRerun: f.id });
+    f.status.staleAbandoned = true;
+    w.markers.redispatch = redispatch;
+    expect(planRedTeamRecovery(w, options)).toMatchObject({ mode: 'skip', why });
   });
 });
 
