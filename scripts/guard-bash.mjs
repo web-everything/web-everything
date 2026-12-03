@@ -4540,6 +4540,8 @@ function rawPrCreation(head) {
   const tokens = [];
   let redirectTarget = false;
   for (const raw of shellWords(head, true)) {
+    // A word-start comment ends argv; quoted or embedded hashes remain literal words.
+    if (scanRun(raw, 0, true)?.kind === 'comment') break;
     if (/^(?:\\\n)+$/.test(raw)) continue; // A line splice alone contributes neither argv nor a target.
     if (redirectTarget) { redirectTarget = false; continue; }
     if (/^(?:[0-9]+|\{[A-Za-z_]\w*\})?(?:&>>?|<<<|<<-?|<>|>>|[<>][&|]?)$/.test(raw.replace(/\\\n/g, ''))) {

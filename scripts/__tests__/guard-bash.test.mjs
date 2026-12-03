@@ -1674,6 +1674,43 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
       expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toBeNull();
     }
   });
+  describe('REST argv stops at shell comments', () => {
+    const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-comment-'));
+    const ctx = { cwd, agentSession: false, daemonCloneRoots: [] };
+    afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+
+    it.each([
+      'gh api -X POST repos/o/r/pulls # -X GET',
+      'gh api repos/o/r/pulls -f title=x # --method GET',
+      'gh api -X POST repos/o/r/pulls # -f x=1 -X DELETE',
+    ])('denies creation despite a method inside a trailing comment: %s', command => {
+      expect(decide(command, ctx)).toMatch(/authored-by-actor/);
+    });
+
+    it('allows a real GET despite POST inside a trailing comment', () => {
+      expect(decide('gh api repos/o/r/pulls # -X POST', ctx)).toBeNull();
+    });
+
+    it.each([
+      'gh api -X POST repos/o/r/pulls -f title=x #-X GET',
+      'gh api -X GET repos/o/r/pulls -f title=a#b -X POST',
+      "gh api -X GET repos/o/r/pulls -f '#' -X POST",
+      'gh api -X GET repos/o/r/pulls -f "#" -X POST',
+    ])('preserves creation denial with compact comments or literal hash words: %s', command => {
+      expect(decide(command, ctx)).toMatch(/authored-by-actor/);
+    });
+
+    it.each([
+      'gh pr list # -X POST',
+      'gh api -X POST repos/o/r/issues # note',
+      'gh api -X GET repos/o/r/pulls -f title=a#b',
+      "gh api -X GET repos/o/r/pulls -f '#'",
+      'gh api -X GET repos/o/r/pulls -f "#"',
+      "gh api -X GET repos/o/r/pulls -f title='x # -X POST'",
+    ])('preserves allowed commands with comments or literal hash words: %s', command => {
+      expect(decide(command, ctx)).toBeNull();
+    });
+  });
   it('GraphQL creation is refused whatever the method', () => {
     for (const flags of ['-X GET', '--method GET']) {
       const command = `gh api graphql ${flags} -f 'query=mutation { createPullRequest(input: {}) { id } }'`;
