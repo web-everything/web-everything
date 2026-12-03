@@ -1,6 +1,7 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../../lib/red-team-carry-io.mjs';
+import { redTeamCheckRunPayload } from '../../lib/red-team-check-run.mjs';
 import { readRedTeamCarry } from '../../lib/red-team-carry-machine.mjs';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -2048,6 +2049,17 @@ describe('PR 5890 persisted review-pr recovery rows', () => {
 
 
 describe('moved card-only skip settlement', () => {
+  // Lifecycle fixtures use a successful check transport; drain-red-team-evidence.test.mjs
+  // exercises the real status writer's publication, read failures and holds together.
+  function publishCarryStatus(value, options) {
+    recordRedTeamStatus(value, { env: options.env });
+    const headSha = value.loopPayload.findings.read.netBasis.rev;
+    const posted = options.postCheckRun({ ...value, headSha,
+      env: { ...options.env, WE_RED_TEAM_CHECK_LOCK_DIR: join(dirname(options.env.WE_SHARED_RUNS_DIR), 'check-locks') },
+      gh: () => '', payload: redTeamCheckRunPayload({ ...value, headSha, hold: null }) });
+    return { published: posted.ok === true };
+  }
+
   it('production carry adapter retries a lost comment reply through paged marker reads without repeating effects', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carry-adapter-'));
     const env = { WE_SHARED_RUNS_DIR: join(dir, 'runs'), WE_RED_TEAM_SKIP_CARD_ONLY: '1' };
@@ -2084,7 +2096,7 @@ describe('moved card-only skip settlement', () => {
     try {
       writeRun({ ...newRunRecord({ id: 'review-pr-adapter', op: 'review-pr', input: { repo, pr } }), ...old }, env.WE_SHARED_RUNS_DIR);
       recordRedTeamStatus({ repo, pr, loopPayload: old, status: 'finished', result: 'skipped' }, { env });
-      const io = createReviewJobIo({ root: dir, env, exec,
+      const io = createReviewJobIo({ root: dir, env, exec, writeStatus: publishCarryStatus,
         readEvidence: key => readDrainRedTeamEvidence({ ...key, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => [] }) });
       const input = { repo, pr, head, readHead: head, redTeam: { status: 'skipped', policy: 'card-only' },
         carry: { loopPayload: carried, lanePath: '/lanes/lane-7' } };
@@ -2112,8 +2124,9 @@ describe('moved card-only skip settlement', () => {
       let crash = true;
       const checkpoint = step => { if (crash && step === boundary) throw Error('crash'); };
       const writeStatus = vi.fn((value, options) => {
-        recordRedTeamStatus(value, options);
+        const publication = publishCarryStatus(value, options);
         checkpoint('lost-intent-reply');
+        return publication;
       });
       const applyLabel = vi.fn(() => {
         labels.push('red-team:clear');
@@ -2148,7 +2161,7 @@ describe('moved card-only skip settlement', () => {
         expect(runReviewJob({ repo, pr, redTeamOnly: true }, io).redTeam.outcome).toBe('policy-clear');
         expect(readRedTeamCarry({ repo, pr, head, env }).step).toBe('done');
         expect(readRedTeamStatus({ repo, pr, head, env }).loopPayload.verdict).toBeNull();
-        expect(writeStatus).toHaveBeenCalledTimes(1);
+        expect(writeStatus).toHaveBeenCalledTimes(['after-intent', 'before-done', 'lost-intent-reply'].includes(boundary) ? 2 : 1);
         expect(applyLabel).toHaveBeenCalledTimes(1);
         expect(postResult).toHaveBeenCalledTimes(1);
         expect(labels).toEqual(['red-team:clear']);
@@ -2350,7 +2363,7 @@ describe('moved card-only skip settlement', () => {
       redTeamStatus: vi.fn(production.redTeamStatus),
       settleRedTeamSkip: input => settleRedTeamSkip({ ...input, io: { env,
         readComments: () => comments, postComment, publishNeedsYou: vi.fn(),
-        carry: createRedTeamCarryIo({ env,
+        carry: createRedTeamCarryIo({ env, writeStatus: publishCarryStatus,
           readEvidence: key => production.readRedTeamOnlyPayload(key),
           readLive: () => ({ headRefOid: head, labels }), readComments: () => comments,
           proveMove: ({ fromSha, toSha }) => production.proveCardOnlyHeadMove({ fromSha, toSha, lanePath: input.carry.lanePath }),
@@ -2376,11 +2389,16 @@ describe('moved card-only skip settlement', () => {
       if (failFirstComment) {
         expect(out.redTeam).toMatchObject({ status: 'skipped', policy: 'card-only', outcome: 'non-policy' });
         expect(comments).toHaveLength(0);
-        const persisted = readRedTeamStatus({ repo, pr, head, env });
-        expect(redTeamSkipNeedsSettlement(persisted)).toBe(true);
-        expect(persisted.loopPayload).toMatchObject({ carriedFrom: fromSha, verdict: null,
-          findings: { read: { netBasis: { rev: head } } } });
+        // A failed comment must not publish the compatibility status or its round check.
+        // Recovery is durable in the carry journal until the result is visible.
+        expect(readRedTeamStatus({ repo, pr, head, env })).toBeNull();
+        const carry = readRedTeamCarry({ repo, pr, head, env });
+        expect(carry).toMatchObject({ step: 'label', loopPayload: { carriedFrom: fromSha, verdict: null,
+          findings: { read: { netBasis: { rev: head } } } } });
         const evidence = production.readRedTeamOnlyPayload({ repo, pr, head });
+        expect(evidence.carry).toEqual(carry);
+        expect(evidence.loopPayload).toEqual(carry.loopPayload);
+        expect(redTeamSkipNeedsSettlement(evidence.status)).toBe(true);
         expect(evidence.loopPayload.carriedFrom).toBe(fromSha);
         expect(redTeamOwedFor(evidence.loopPayload)).toBe(false);
         expect(plan()).toMatchObject({ action: 'dispatch', mode: 'fresh' });
@@ -2390,6 +2408,8 @@ describe('moved card-only skip settlement', () => {
       expect(out.redTeam).toMatchObject({ status: 'skipped', policy: 'card-only', outcome: 'policy-clear' });
       expect(comments).toHaveLength(1);
       expect(comments[0].body).toContain(redTeamMarker(pr, head));
+      expect(postComment).toHaveBeenCalledTimes(failFirstComment ? 2 : 1);
+      expect(readRedTeamCarry({ repo, pr, head, env }).step).toBe('done');
       expect(applyLabel).toHaveBeenCalledTimes(1);
       expect(plan()).toMatchObject({ action: 'skip', why: 'red-team result already on head' });
       expect(io.proveCardOnlyHeadMove).toHaveBeenCalledWith({ fromSha, toSha: head, lanePath: '/lanes/lane-7' });

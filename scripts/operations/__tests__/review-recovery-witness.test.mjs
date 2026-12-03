@@ -585,7 +585,8 @@ it.each([false, true])('C: production payload preserves carry conflict unless an
   const f = fixture();
   expect(() => resumeRedTeamCarry({ repo, pr, head, loopPayload: { ...payload(), carriedFrom: 'b'.repeat(40) } }, {
     env: f.env, eligible: () => true, intentRecorded: () => false,
-    recordIntent: () => { throw Error('stop after durable intent'); },
+    labelApplied: () => false,
+    applyLabel: () => { throw Error('stop after durable intent'); },
   })).toThrow('stop after durable intent');
   if (!exact) {
     const run = JSON.parse(readFileSync(f.run, 'utf8'));
