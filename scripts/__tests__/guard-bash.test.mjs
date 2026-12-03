@@ -674,10 +674,21 @@ describe('guard-bash — resolveEffectiveCwd expands home spellings of a leading
     expect(at(`${'HOME['.repeat(40000)}; cd ~/clone`)).toBe(`${HOME}/clone`);
     expect(Date.now() - started).toBeLessThan(2000);
   });
-  it('a pathological run of unclosed `${` stays linear', () => {
+  it('a pathological run of unclosed `${` stays linear and keeps the reported cwd', () => {
     const started = Date.now();
-    expect(at(`true ${'${'.repeat(40000)}; cd ~/clone`)).toBe(`${HOME}/clone`);
+    const command = `true ${'${'.repeat(40000)}; cd ~/clone`;
+    // An incomplete substitution owns the remaining text: the apparent cd is not a shell statement.
+    expect(parseSegments(command).unterminated).toBe(true);
+    expect(at(command)).toBe(REPORTED);
+    expect(decide(command)).toMatch(/UNTERMINATED/);
     expect(at(`echo ${'${'.repeat(40000)}`)).toBe(REPORTED);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+  it('a pathological run of literal `${` still resolves the following cd in bounded time', () => {
+    const started = Date.now();
+    const command = `true '${'${'.repeat(40000)}'; cd ~/clone`;
+    expect(parseSegments(command).unterminated).toBe(false);
+    expect(at(command)).toBe(`${HOME}/clone`);
     expect(Date.now() - started).toBeLessThan(2000);
   });
   it('arithmetic outside (( )), an IFS change, a trap or a pathological name keeps main\'s resolution', () => {
