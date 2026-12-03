@@ -26,21 +26,26 @@ export default {
     const env = { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_AUTHOR_NAME: 'Soak', GIT_AUTHOR_EMAIL: 'soak@localhost',
       GIT_COMMITTER_NAME: 'Soak', GIT_COMMITTER_EMAIL: 'soak@localhost' };
-    const git = (cwd, args) => execFileSync('git', args, { cwd, env, encoding: 'utf8',
-      timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     try {
       for (const [kind, seq, pr, terminalPrState, deleted] of [
         ['filing', 10, 6052, 'CLOSED', false], ['prevention', 50, 5969, 'MERGED', true],
       ]) {
         const laneDir = join(root, kind); mkdirSync(laneDir);
-        const remote = join(root, `${kind}.git`); git(root, ['init', '--bare', '-q', remote]);
-        git(laneDir, ['init', '-q']);
-        git(laneDir, ['commit', '--allow-empty', '-qm', 'base']);
-        const baseSha = git(laneDir, ['rev-parse', 'HEAD']).trim();
+        const remote = join(root, `${kind}.git`);
+        execFileSync('git', ['-C', root, 'init', '--bare', '-q', remote], { env, encoding: 'utf8',
+          timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+        execFileSync('git', ['-C', laneDir, 'init', '-q'], { env, encoding: 'utf8',
+          timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+        execFileSync('git', ['-C', laneDir, 'commit', '--allow-empty', '-qm', 'base'], { env, encoding: 'utf8',
+          timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+        const baseSha = execFileSync('git', ['-C', laneDir, 'rev-parse', 'HEAD'], { env, encoding: 'utf8',
+          timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
         const batchRef = `lane/card-batch-${kind}-${seq}`;
         // Copy local objects without a network transport or a host remote.
-        git(root, ['--git-dir', remote, 'fetch', '--no-tags', laneDir, `${baseSha}:refs/heads/main`]);
-        if (!deleted) git(remote, ['update-ref', `refs/heads/${batchRef}`, baseSha]);
+        execFileSync('git', ['-C', root, '--git-dir', remote, 'fetch', '--no-tags', laneDir, `${baseSha}:refs/heads/main`],
+          { env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+        if (!deleted) execFileSync('git', ['-C', remote, 'update-ref', `refs/heads/${batchRef}`, baseSha],
+          { env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
         const stateDir = join(root, `${kind}-state`); mkdirSync(stateDir);
         const members = ['7455', '7456'].map((id, i) => ({ cardId: id, idemKey: `card:${id}`,
           commitSha: String(i + 1).repeat(40), source: { repo: 'org/repo', pr: 42 }, admittedAt: now - 120_000 }));
@@ -70,12 +75,14 @@ export default {
           violations.push(`${kind}: successor slot did not contain exactly the new member`);
         }
         if (result.action === 'admit') {
-          const commits = git(remote, ['rev-list', '--count', `${baseSha}..refs/heads/${successorRef}`]).trim();
+          const commits = execFileSync('git', ['-C', remote, 'rev-list', '--count', `${baseSha}..refs/heads/${successorRef}`],
+            { env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
           if (commits !== '1') violations.push(`${kind}: successor has ${commits} commits`);
           const again = await admitCard(input, options);
           if (again.action !== 'dedupe' || reads !== 1) violations.push(`${kind}: retry did not dedupe without another PR read`);
         }
-        const oldRef = git(remote, ['for-each-ref', '--format=%(objectname)', `refs/heads/${batchRef}`]).trim();
+        const oldRef = execFileSync('git', ['-C', remote, 'for-each-ref', '--format=%(objectname)', `refs/heads/${batchRef}`],
+          { env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
         if (oldRef !== (deleted ? '' : baseSha)) violations.push(`${kind}: old ref changed`);
         // Also replay the archive independently, so the unfixed tree exposes the scan defect.
         const scanDir = join(root, `${kind}-scan`, 'sealed'); mkdirSync(scanDir, { recursive: true });
