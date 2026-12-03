@@ -256,6 +256,9 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
     // Exercise provider selection after admission, beyond the empty-diff/card-only skips.
     Object.assign(loopPayload.findings.read, { diffText: 'diff --git a/scripts/example.mjs b/scripts/example.mjs\n+changed',
       netChangedFiles: ['scripts/example.mjs'] });
+    // The stored newest review must carry the same read, or admission sees changed recovery evidence.
+    const readWitness = f.options.readWitness;
+    f.options.readWitness = key => ({ ...readWitness(key), newest: structuredClone(loopPayload) });
     const checkFact = () => evaluateRedTeamCheckFact({ repo, pr, headSha: head, appId: checkApp.id, checkRuns: checks });
     Object.defineProperty(f.live, 'checkFact', { get: checkFact });
     const write = f.options.writeStatus;
