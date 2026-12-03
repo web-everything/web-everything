@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { resumeRedTeamCarry, readRedTeamCarry } from '../red-team-carry-machine.mjs';
 import { createRedTeamCarryIo } from '../red-team-carry-io.mjs';
 import { redTeamMarker } from '../red-team-gate.mjs';
+import { redTeamCheckRunPayload } from '../red-team-check-run.mjs';
 
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -161,7 +162,14 @@ function liveFixture() {
   const effects = { applyLabel: vi.fn(() => { live.labels = ['red-team:clear']; }),
     postResult: vi.fn(({ body }) => live.comments.push({ body, author: { login: 'web-everything' } })) };
   const options = { env: f.io.env, ...effects, readStatus: () => live.status,
-    writeStatus: value => { live.status = value; }, readEvidence: () => live.evidence,
+    writeStatus: (value, options) => {
+      live.status = value;
+      const headSha = value.head;
+      const posted = options.postCheckRun({ ...value, headSha,
+        env: { ...options.env, WE_RED_TEAM_CHECK_LOCK_DIR: join(roots.at(-1), 'check-locks') },
+        gh: () => '', payload: redTeamCheckRunPayload({ ...value, headSha, hold: null }) });
+      return { published: posted.ok === true };
+    }, readEvidence: () => live.evidence,
     readLive: () => ({ headRefOid: live.headRefOid, labels: live.labels }), readComments: () => live.comments,
     skipPolicy: () => live.policy, proveMove: vi.fn(() => ({ ok: true })),
   };
@@ -170,6 +178,22 @@ function liveFixture() {
 }
 
 describe('carry production IO guards and marker postconditions', () => {
+  it.each([
+    { status: 'completed', conclusion: 'failure' },
+    { status: 'in_progress', conclusion: undefined },
+  ])('refuses a published $status/$conclusion projection and retries', projection => {
+    const f = liveFixture(), write = f.options.writeStatus;
+    f.options.writeStatus = (value, options) => write(value, { ...options,
+      postCheckRun: args => options.postCheckRun({ ...args, payload: { ...args.payload, ...projection } }),
+    });
+    expect(f.run).toThrow('carry status projection not published');
+    expect(f.state().step).toBe('comment');
+    f.options.writeStatus = write;
+    expect(f.run()).toEqual({ outcome: 'policy-clear' });
+    expect(f.effects.applyLabel).toHaveBeenCalledTimes(1);
+    expect(f.effects.postResult).toHaveBeenCalledTimes(1);
+  });
+
   const restampHeadline = '📌 review — acceptance re-stamped after a rebase (no new review)';
   const reviewComment = sha => ({ body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->`,
     author: { login: 'web-everything' } });

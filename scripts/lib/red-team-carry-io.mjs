@@ -7,6 +7,7 @@ import { readRedTeamProbes, redTeamForHead, redTeamMarker, readRedTeamDispositio
 import { parseReviewedSha, REVIEW_HOLD_LABELS } from './review-escalation.mjs';
 import { isLaterVerdictBody } from './accept-carry-forward.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
+import { postRedTeamCheckRun } from './red-team-check-run.mjs';
 
 const RESTAMP_HEADLINE = '📌 review — acceptance re-stamped after a rebase (no new review)';
 function isCurrentHeadRestamp(comment, head) {
@@ -65,9 +66,18 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
         throw Error('carry result not observed before status projection; retry');
       }
       // FLOW-DMN-117: this cache proves visibility only; the writer re-reads under its status claim.
+      let clearPublished = false;
       const publication = writeStatus({ ...key(state), loopPayload: state.loopPayload, status: 'finished',
-        result: { status: 'skipped', policy: 'card-only' } }, { env });
-      if (publication?.published === false) throw Error('carry status projection not published; retry after inspecting remote evidence');
+        result: { status: 'skipped', policy: 'card-only' } }, { env, postCheckRun: args => {
+        const posted = postRedTeamCheckRun(args);
+        clearPublished = posted?.ok === true && args.payload?.status === 'completed'
+          && args.payload?.conclusion === 'success';
+        // A failure or pending check is visible, but cannot finish this carry. Report it as
+        // unconfirmed so the writer retains both publication holds for the next attempt.
+        return clearPublished || posted?.ok !== true ? posted
+          : { ok: false, reason: 'carry requires a completed success check; retry' };
+      } });
+      if (publication?.published !== true || !clearPublished) throw Error('carry status projection not published; retry after inspecting remote evidence');
     },
     labelApplied(state) {
       const current = readLive(key(state));

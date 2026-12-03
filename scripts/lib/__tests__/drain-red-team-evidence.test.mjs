@@ -246,6 +246,46 @@ describe('card-only carry round publication', () => {
       expect(f.state().step).toBe('done');
     });
 
+  it.each(['API 502', 'incomplete thread', 'unreadable labels'])(
+    'keeps a non-clear projection retryable after %s in the status writer', failure => {
+      const f = carryFixture();
+      if (failure === 'unreadable labels') {
+        f.writerComments.mockImplementationOnce(() => {
+          f.gh.mockImplementationOnce(() => JSON.stringify({ headRefOid: f.key.head, labels: null }));
+          return f.live.comments;
+        });
+      } else {
+        f.writerComments.mockImplementationOnce(() => { throw Error(failure); });
+      }
+
+      expect(f.run).toThrow('carry status projection not published');
+      expect(f.state().step).toBe('comment');
+      expect(readRedTeamPublicationHold(f.key)).not.toBeNull();
+      expect(f.checks.some(check => check.conclusion === 'success')).toBe(false);
+
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.writeStatus).toHaveBeenCalledTimes(2);
+      expect(f.checks.at(-1)).toMatchObject({ status: 'completed', conclusion: 'success' });
+      expect(f.live.comments).toHaveLength(1);
+      expect(f.order.filter(effect => effect === 'label')).toHaveLength(1);
+      expect(readRedTeamPublicationHold(f.key)).toBeNull();
+      expect(f.state().step).toBe('done');
+      expect(f.run()).toEqual({ outcome: 'already' });
+    });
+
+  it.each([undefined, {}, { published: true }, { published: false }])(
+    'requires a confirmed clear check even when the writer returns %j', publication => {
+      const f = carryFixture();
+      f.writeStatus.mockImplementationOnce(value => {
+        recordRedTeamStatus(value, { env: f.key.env });
+        return publication;
+      });
+      expect(f.run).toThrow('carry status projection not published');
+      expect(f.state().step).toBe('comment');
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.checks.at(-1)).toMatchObject({ conclusion: 'success' });
+    });
+
   it('crash after the comment, before the projection', () => {
     const f = carryFixture();
     f.options.checkpoint = step => { if (step === 'after-comment') throw Error('crash'); };
@@ -326,10 +366,11 @@ describe('card-only carry round publication', () => {
         return gh(args, options);
       });
 
-      expect(f.run).toThrow(/carry refused/);
+      expect(f.run).toThrow('carry status projection not published');
       expect(f.checks.some(check => check.conclusion === 'success')).toBe(false);
-      expect(f.checks).toMatchObject([{ conclusion: 'failure', output: { title: 'Red team held',
-        summary: expect.stringContaining('confirmed a break requiring send-back') } }]);
+      expect(f.checks).toHaveLength(2); // Original failure and the writer's failure supersede.
+      expect(f.checks[0]).toMatchObject({ conclusion: 'failure', output: { title: 'Red team held',
+        summary: expect.stringContaining('confirmed a break requiring send-back') } });
       expect(threadReadsUnderClaim).toEqual([true]);
       expect(redTeamEnqueueHold({ ...f.input, comments: f.live.comments }))
         .toBe('post-accept red team confirmed a break requiring send-back');
