@@ -79,7 +79,7 @@ describe('PHASE-BUDGET-1 real CLI', () => {
         return { ...result, source: source + ${JSON.stringify(`
           export const acquireSlotBlocking = async () => ({ ok: true, slot: 0, waitedMs: 0 });
           export const heartbeatOwnedSlot = () => true;
-          export const releaseOwnedSlot = () => { appendFileSync(${JSON.stringify(join(dir, 'releases.txt'))}, 'released\n'); return true; };
+          export const releaseOwnedSlot = () => { appendFileSync(${JSON.stringify(join(dir, 'releases.txt'))}, 'released\\n'); return true; };
         `)} };
       }
       return result;
