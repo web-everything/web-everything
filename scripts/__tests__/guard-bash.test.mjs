@@ -1555,6 +1555,39 @@ describe('guard-bash — shared tokenizer redirects across wrapper-peeling guard
 });
 
 describe('guard-bash — raw PR creation loses the author stamp', () => {
+  const creationRedirects = ['< <(printf x)', '0< <(printf x)', '> >(cat)',
+    '2> >(cat)', '{FD}>/dev/null', '{FD}>>"$LOG"', '{FD}</dev/null',
+    '{FD}<>/dev/null', '{FD}>&1', '{FD}>&-', '{FD}< <(printf x)',
+    '{FD}> >(cat)', '< <(printf "%s" "x y")', '< <(printf x; printf y)',
+    '< <(cat < <(printf x))', '< \\\n <(printf x)', '{F\\\nD}>/dev/null',
+    '\\\n {FD}>/dev/null', '{FD}>/dev/null \\\n'];
+  const redirectedCreations = creationRedirects.flatMap(redirect => [
+    `gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`,
+    `gh api ${redirect} repos/a/b/pulls -X POST`,
+    `gh pr ${redirect} create`, `gh ${redirect} pr new`,
+    `env ${redirect} gh pr create`, `${redirect} gh pr create`,
+  ]);
+  it.each(redirectedCreations)('denies creation across process and named-descriptor redirects: %s', command => {
+    expect(decide(command)).toMatch(/authored-by-actor/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each(creationRedirects)('allows reads across process and named-descriptor redirects: %s', redirect => {
+    expect(decide(`gh ${redirect} pr view 1`)).toBeNull();
+    expect(decide(`gh api ${redirect} repos/a/b/pulls -X GET`)).toBeNull();
+  });
+  it.each(['gh "{FD}">/dev/null pr create', "gh '{FD}'>/dev/null pr create",
+    'gh \\{FD\\}>/dev/null pr create', 'gh "<(printf x)" pr create',
+    'gh \\<\\(printf\\ x\\) pr create', 'gh {FD} >/dev/null pr create'])(
+    'preserves literal redirect-like arguments: %s', command => {
+      expect(decide(command)).toBeNull();
+    });
+  it.each(['< <(printf x)', '{FD}>/dev/null', '{FD}< <(printf x)'])(
+    'denies redirected API creation through hook stdin: %s', redirect => {
+      const command = `gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`;
+      expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/authored-by-actor/),
+      });
+    });
   it('REST creation uses the final explicit method', () => {
     for (const flags of ['-X GET -X POST', '-X GET --method=POST', '-XGET --method POST',
       '-X GET -f head=h -X POST']) {

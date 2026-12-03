@@ -2892,13 +2892,14 @@ function shellWords(s, splitRedirections = false) {
       start = i;
     }
     // Split only outer-shell operators; redirects inside substitutions are opaque data here.
-    if (splitRedirections && !quote && !tick && depth === 0 && '<>&'.includes(ch)) {
+    if (splitRedirections && !quote && !tick && depth === 0 && '<>&'.includes(ch)
+      && !((ch === '<' || ch === '>') && s[i + 1] === '(')) {
       const redirect = /^(?:&>>?|<<<|<<-?|<>|>>|[<>][&|]?)/.exec(s.slice(i));
       if (redirect) {
         const prefix = s.slice(start, i);
-        // Keep an attached, unquoted fd with its operator: rejoining `2` and `>` with a
-        // space turns the descriptor into argv and can hide a later creation command.
-        const descriptor = ch !== '&' && /^[0-9]+$/.test(prefix);
+        // Keep an attached, unquoted numeric or named fd with its operator: rejoining it
+        // with a space turns the descriptor into argv and can hide a later creation command.
+        const descriptor = ch !== '&' && /^(?:[0-9]+|\{[A-Za-z_]\w*\})$/.test(prefix.replace(/\\\n/g, ''));
         if (prefix && !descriptor) words.push(prefix);
         words.push((descriptor ? prefix : '') + redirect[0]);
         i += redirect[0].length - 1;
@@ -4531,20 +4532,22 @@ function prePrReviewBypass(head) {
 /** Read raw creation argv without evaluating shell expansions or consulting gh configuration.
  * Keep quote provenance: '$GH' is literal text, while "$GH" is an unreadable command. */
 function rawPrCreation(head) {
-  // Mask expansion-bearing words before stripping redirects across word boundaries. This keeps
-  // substitutions (and redirects inside them) opaque, while `gh > out pr create` retains its argv.
-  // Separate outer redirects first, so their variable targets are discarded just like literal targets.
-  let masked = '';
-  const opaque = new Map();
+  // shellWords separates only outer redirects and keeps substitutions as whole words. Drop each
+  // operator and its target BEFORE reading argv shapes: a process substitution is one redirect
+  // target, and a named descriptor belongs to its operator, never to gh's arguments. Passing these
+  // words through headWords again would split `<(printf x)` at its `<` and leak `(printf x)` into argv.
+  const tokens = [];
+  let redirectTarget = false;
   for (const raw of shellWords(head, true)) {
+    if (/^(?:\\\n)+$/.test(raw)) continue; // A line splice alone contributes neither argv nor a target.
+    if (redirectTarget) { redirectTarget = false; continue; }
+    if (/^(?:[0-9]+|\{[A-Za-z_]\w*\})?(?:&>>?|<<<|<<-?|<>|>>|[<>][&|]?)$/.test(raw.replace(/\\\n/g, ''))) {
+      redirectTarget = true;
+      continue;
+    }
     const shape = argvWordShape(raw, true);
-    if (shape.dynamicAt >= 0 || shape.split) {
-      opaque.set(masked.length, { ...shape, expansionSplit: argvWordShape(raw).split });
-      masked += 'x'.repeat(raw.length) + ' ';
-    } else masked += raw + ' ';
+    tokens.push({ ...shape, expansionSplit: argvWordShape(raw).split });
   }
-  const tokens = headWords(masked, true).map(word => opaque.get(word.start)
-    ?? argvWordShape(masked.slice(word.start, word.end), true));
   const start = wrapperPrefixLength(tokens.map(word => word.value));
   const shapes = tokens.slice(start);
   const words = shapes.map(shape => shape.value);
