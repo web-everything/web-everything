@@ -14,7 +14,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { latestUnresolvedStandDown } from '../conveyor/stand-down-answer-core.mjs';
 import { standDownReason } from '../conveyor/stand-down.mjs';
 import { listFixDispatchClaims, fixDispatchSessionName } from '../conveyor/fix-claim-store.mjs';
-import { isClaimSessionLive } from '../conveyor/fix-dispatch-claim.mjs';
+import { isClaimSessionLive, runnerLiveness as defaultRunnerLiveness } from '../conveyor/fix-dispatch-claim.mjs';
 import { listBuildDispatchHolds } from '../conveyor/build-dispatch-claim.mjs';
 import { listBuildBackoffs } from '../conveyor/build-dispatch-failures.mjs';
 import { countGrantedRoundExtensions } from '../conveyor/round-extension-mark.mjs';
@@ -48,6 +48,7 @@ export function createWhyReader({
   readRequiredChecks = repo => defaultReadRequiredStatusChecks({ repo, gh: args => String(run('gh', args, { encoding: 'utf8', timeout: 60000 })) }),
   readChecks = (repo, sha) => parseJsonLines(run('gh', checksArgv({ repo, sha }), { encoding: 'utf8', timeout: 60000, maxBuffer: 32 * 1024 * 1024 })),
   readClaims = () => listFixDispatchClaims(join(coordinationRoot, 'fix-dispatch-claims')),
+  runnerLiveness = defaultRunnerLiveness,
   readBuildHolds = () => listBuildDispatchHolds({ lockRoot: join(coordinationRoot, 'build-dispatch-holds'), nowMs: now() }),
   readBackoffs = () => { const path = join(coordinationRoot, 'build-dispatch-failures.json'); if (pathExists(path)) JSON.parse(readText(path)); return listBuildBackoffs({ path, now: now() }); },
   // readFailureState repairs corrupt ledgers by renaming them. Read its format without that mutation.
@@ -102,7 +103,7 @@ export function createWhyReader({
       facts.linkedPrs = allPrs.filter(p => String(cardForPr(p)) === subject.id).sort((a, b) => Number(b.state === 'OPEN') - Number(a.state === 'OPEN') || b.number - a.number);
       // A single linked PR uses the same explanation, without enumerating all ownership sessions/lanes.
       if (facts.card.status === 'active' && facts.linkedPrs[0]) {
-        const linkedFacts = createWhyReader({ root, home, coordinationRoot, run, listFiles, readText, pathExists, env, readDelegation, tail, listPlists, readPlist, readCard, readComments, readOwnershipSettings, readRequiredChecks, readChecks, readClaims, readBuildHolds, readBackoffs, readPrepareFailures, readAgents, listPrs, now })({ pr: facts.linkedPrs[0].number, repo });
+        const linkedFacts = createWhyReader({ root, home, coordinationRoot, run, listFiles, readText, pathExists, env, readDelegation, tail, listPlists, readPlist, readCard, readComments, readOwnershipSettings, readRequiredChecks, readChecks, readClaims, runnerLiveness, readBuildHolds, readBackoffs, readPrepareFailures, readAgents, listPrs, now })({ pr: facts.linkedPrs[0].number, repo });
         facts.linkedPrs[0] = { ...facts.linkedPrs[0], explanation: explainWhy(linkedFacts) };
         gaps.push(...linkedFacts.gaps.map(g => ({ ...g, source: `linked PR ${g.source}` })));
       }
@@ -112,7 +113,11 @@ export function createWhyReader({
     if (claims.length) agents = safe('claim sessions', () => { const result = readAgents(); const rows = result.agents ?? result; if (!Array.isArray(rows)) throw new Error('expected agents array'); return rows; }, null);
     facts.claims = claims.map(c => {
       const session = c.meta.who ?? fixDispatchSessionName({ repo: key, pr, kind: c.meta.kind });
-      return { ...c, session, kind: c.meta.kind, live: agents ? isClaimSessionLive({ repo: key, pr, kind: c.meta.kind, agentsAll: agents, name: session }) : null };
+      const live = Number.isInteger(c.meta.runnerPid) ? runnerLiveness({ pid: c.meta.runnerPid, host: c.meta.host,
+        runnerStart: c.meta.runnerStart, runnerArgv: c.meta.runnerArgv, heartbeatAt: c.heartbeatAt,
+        ttlMinutes: c.meta.leaseMinutes ?? 10, borrowed: c.meta.borrowed }, { nowMs: now() }) === 'live'
+        : agents ? isClaimSessionLive({ repo: key, pr, kind: c.meta.kind, agentsAll: agents, name: session }) : null;
+      return { ...c, session, kind: c.meta.kind, live };
     });
     const itemId = pr ? cardForPr(allPrs.find(p => p.number === pr)) : subject.id;
     const matches = r => String(r.num ?? r.meta?.num) === String(itemId) && (!r.meta?.repo || [key, repo].includes(r.meta.repo));

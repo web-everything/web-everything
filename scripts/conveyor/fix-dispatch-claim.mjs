@@ -1,6 +1,13 @@
 import { pidIdentity, pidIdentityStamp, holderStartedBy } from '../lib/pid-alive.mjs';
 /**
  * @file scripts/conveyor/fix-dispatch-claim.mjs
+ * FIX-RUNNER-1 (S1): no fix or ci-heal launch while a runner stamped on either PR claim is live.
+ * One table serves dispatch, the sweep and why: same-host kernel/identity proof decides death; unknown
+ * identity stays live without expiry. Foreign-host runners use only their heartbeat TTL (10 minutes by
+ * default), which this host never refreshes. Both passes and dispatchers refuse before admission effects.
+ * A fix-run releases only its own pid/host stamp. A head moved during the CI wait ends superseded:
+ * no agent, repair-attempt record, escalation or claim release. Two dispatcher processes racing in one
+ * spawn window and runner-side leases remain outside S1 (FIX-RUNNER-LEASE).
  * @description #x0jphk5 (parent #4075, epic #3383) — THE REAL PER-(REPO, KIND, PR) CLAIM the fix-dispatch
  *   path was missing (see the CORRECTED section below, dup-heal-dispatch: the key was originally `(repo, pr,
  *   headSha)` — a real live incident proved that wrong, and this is the fixed shape). `we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs`'s own header used to claim this
@@ -77,7 +84,7 @@ import { pidIdentity, pidIdentityStamp, holderStartedBy } from '../lib/pid-alive
 import { makeAwaitingVerifyResolver } from './await-verify.mjs';
 import { hostname } from 'node:os';
 import {
-  reserve, readLockEntry, releaseLockDir, heartbeat, isLeaseExpired,
+  reserve, readLockEntry, releaseLockDir, releaseLockDirIf, heartbeat, isLeaseExpired,
 } from '../readiness/file-locks.mjs';
 import {
   DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES, fixDispatchClaimRoot, fixDispatchResource, readFixDispatchClaim,
@@ -114,7 +121,7 @@ export function transcriptActivityMs(row, { tail = readTranscriptTailActivity, s
   return newest;
 }
 import { readHungInfo, readTranscriptTailActivity, resolveHungThresholdMs, PENDING_CALL_GRACE_MULTIPLIER } from './hung-session.mjs';
-import { isClaimRunnerDead, isPidAlive } from '../lib/dispatch-throttle.mjs';
+import { isPidAlive } from '../lib/dispatch-throttle.mjs';
 import { cascadePolicy, readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { ghRepoSlug } from '../lib/constellation-repos.mjs';
@@ -166,6 +173,45 @@ export {
  *  is never mistaken for a reentrant "already mine" re-acquire. */
 export function fixDispatchClaimOwner({ host = hostname(), pid = process.pid } = {}) {
   return `${host}:${pid}`;
+}
+
+/** First matching row wins. Unknown local probes retain the runner; never probe a foreign pid locally. */
+export function runnerVerdict(rec, { thisHost = hostname(), alive = isPidAlive, identity = pidIdentity, nowMs = Date.now() } = {}) {
+  const { pid, host, runnerStart, runnerArgv, heartbeatAt, ttlMinutes = DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES } = rec;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return { live: false, row: 'R1', reason: `runner-pid-invalid (${pid})` };
+  if (!host || host !== thisHost) {
+    const heartbeatMs = Date.parse(heartbeatAt ?? '');
+    const age = Number.isFinite(heartbeatMs) ? nowMs - heartbeatMs : Infinity;
+    const live = age <= ttlMinutes * 60_000;
+    return { live, row: 'R2', reason: live ? null : `runner-ttl-expired (host ${host})` };
+  }
+  try {
+    if (alive(pid) === false) return { live: false, row: 'R3',
+      reason: `${rec.borrowed ? 'borrowed' : 'wrapped'}-runner-dead (pid ${pid} is gone)` };
+    const verdict = identity(pid, { expectStart: runnerStart, expectArgv: runnerArgv });
+    if (verdict?.alive === false) return { live: false, row: 'R4', reason: `runner-identity-dead (${verdict.reason})` };
+  } catch { return { live: true, row: 'R5', reason: 'runner-probe-unknown' }; }
+  return { live: true, row: 'R5', reason: null };
+}
+
+export function runnerLiveness(rec, options) {
+  return runnerVerdict(rec, options).live ? 'live' : 'dead';
+}
+
+/** Read both dispatch kinds: a live fix runner also holds off ci-heal, and vice versa. */
+export function readLiveFixRunner({ repo, pr, claimRoot = fixDispatchClaimRoot(),
+  thisHost = hostname(), alive = isPidAlive, identity = pidIdentity, nowMs = Date.now() } = {}) {
+  for (const kind of ['fix', 'ci-heal']) {
+    const entry = readFixDispatchClaim({ repo, pr, kind, lockRoot: claimRoot });
+    if (!Number.isInteger(entry?.meta?.runnerPid)) continue;
+    const meta = entry.meta;
+    const verdict = runnerVerdict({ pid: meta.runnerPid, host: meta.host, runnerStart: meta.runnerStart,
+      runnerArgv: meta.runnerArgv, heartbeatAt: entry.heartbeatAt,
+      ttlMinutes: meta.leaseMinutes ?? DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES, borrowed: meta.borrowed },
+    { thisHost, alive, identity, nowMs });
+    if (verdict.live) return { live: true, source: 'claim', kind, pid: meta.runnerPid, holder: entry.owner, row: verdict.row };
+  }
+  return { live: false };
 }
 
 /**
@@ -254,7 +300,7 @@ export function stampBorrowedRunnerPid({
 }
 
 /** Release only dispatch claims minted for the session that just posted its stand-down. */
-export function releaseSessionFixDispatchClaims({ repo, pr, who, lockRoot = fixDispatchClaimRoot() } = {}) {
+export function releaseSessionFixDispatchClaims({ repo, pr, who, runnerPid, host, fsDeps, lockRoot = fixDispatchClaimRoot() } = {}) {
   const released = [];
   const skipped = [];
   for (const kind of ['fix', 'ci-heal']) {
@@ -264,6 +310,15 @@ export function releaseSessionFixDispatchClaims({ repo, pr, who, lockRoot = fixD
     try { name = fixDispatchSessionName({ repo, pr, kind }); }
     catch { skipped.push({ kind, reason: 'unknown-session' }); continue; }
     if (name !== who) { skipped.push({ kind, reason: 'session-mismatch' }); continue; }
+    if (runnerPid !== undefined) {
+      if (!Number.isSafeInteger(runnerPid) || runnerPid <= 0 || !host
+        || entry.meta?.runnerPid !== runnerPid || entry.meta?.host !== host) {
+        skipped.push({ kind, reason: 'runner-mismatch' }); continue;
+      }
+      if (releaseLockDirIf(lockRoot, fixDispatchResource({ repo, pr, kind }), entry, fsDeps)) released.push({ kind, owner: entry.owner });
+      else skipped.push({ kind, reason: 'claim-changed' });
+      continue;
+    }
     const result = releaseFixDispatchClaim({ repo, pr, kind, owner: entry.owner, lockRoot });
     if (result.released) released.push({ kind, owner: entry.owner });
     else skipped.push({ kind, reason: result.reason });
@@ -386,6 +441,7 @@ export function refreshLiveFixDispatchClaims({
   hungThresholdMs = resolveHungThresholdMs(),
   alive = isPidAlive,
   identity = pidIdentity,
+  thisHost = hostname(),
   activityMsFor = transcriptActivityMs,
   idleRelease = resolveIdleClaimRelease(),
   prHeadFor = readPrHead,
@@ -462,18 +518,17 @@ export function refreshLiveFixDispatchClaims({
     // `claude agents` row: its liveness is its runner pid. Dead -> release now, with a reason; alive -> heartbeat.
     // (No pid stamped yet -> falls through to the plain TTL like any new claim.)
     if (Number.isInteger(entry.meta.runnerPid)) {
-      let identityReason = null;
-      const probeIdentity = (pid, expectations) => {
-        const verdict = identity(pid, expectations);
-        if (verdict.alive === false) identityReason = verdict.reason;
-        return verdict;
-      };
-      const runnerDead = isClaimRunnerDead(entry, alive, probeIdentity);
-      const heartbeatAt = runnerDead ? null : nowIso();
+      const verdict = runnerVerdict({ pid: entry.meta.runnerPid, host: entry.meta.host,
+        runnerStart: entry.meta.runnerStart, runnerArgv: entry.meta.runnerArgv,
+        heartbeatAt: entry.heartbeatAt, ttlMinutes: leaseMinutes, borrowed: entry.meta.borrowed },
+      { thisHost, alive, identity, nowMs });
+      // A foreign heartbeat belongs to its own host. Local observation never extends that lease.
+      if (verdict.live && verdict.row === 'R2') continue;
+      const heartbeatAt = verdict.live ? nowIso() : null;
       const cur = readUnchangedClaim(lockRoot, resource, entry);
       if (!cur) continue;
-      if (runnerDead) {
-        releaseStale(identityReason ? `runner-identity-dead (${identityReason})` : `${entry.meta.borrowed ? 'borrowed' : 'wrapped'}-runner-dead (pid ${entry.meta.runnerPid} is gone)`);
+      if (!verdict.live) {
+        releaseStale(verdict.reason);
       } else {
         const meta = { ...cur.meta };
         delete meta.idleHead;
