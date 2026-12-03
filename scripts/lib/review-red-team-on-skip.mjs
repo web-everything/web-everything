@@ -1,3 +1,4 @@
+import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
@@ -29,7 +30,7 @@ import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryF
   POLICY_CLEAR_HOLD_OWED } from './red-team-check-run.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
 import { cascadePolicy } from './policy-cascade.mjs';
-import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat } from './red-team-run-result.mjs';
+import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat, ruledRedTeamRerun, releasedRuledRedTeamResult } from './red-team-run-result.mjs';
 
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { isLaterVerdictBody, latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
@@ -138,7 +139,7 @@ export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now 
 }
 
 /** Pure decision on a raw witness. Probes and time are supplied by the caller. */
-export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, acceptedAt, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
+export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, acceptedAt, comments, checkFact, standingRuling, releaseSetting, operatorRulings, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
   if (trustedAcceptHead != null) {
     const refusal = noRedTeamStateRefusal(w, { acceptedAt, now });
     if (refusal && !(trustedAcceptHead === w?.head && trustedAcceptRetryWitness(w))) return { mode: 'skip', why: refusal };
@@ -255,6 +256,11 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     }
     if (now - Date.parse(marker.abandonedAt) < setting.retryCooldownMin * 60_000) return reject('stale re-dispatch cooldown active');
     refill = true;
+  }
+  if (w.markers.retry === false && ruledRedTeamRerun({ comments, checkFact, pr: w.pr, head: w.head, status: raw, repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings })) {
+    const ruled = releasedRuledRedTeamResult({ comments, pr: w.pr, head: w.head, sealed: sealedFromStatus(raw, w.head), repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings });
+    return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true, ruledRerun: ruled.id,
+      ruledResult: { id: ruled.id, at: ruled.at } };
   }
   const completed = w.seats.some(completedRedTeamSeat);
   const resumable = ['ran', 'resumed'].includes(normalizeRedTeamResult(raw?.result).priorResult);
@@ -667,7 +673,7 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
  */
 export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, readStatus, now, env = process.env,
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
-  setting, lastDispatch, readCheckFact, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
+  setting, lastDispatch, readCheckFact, readStandingRuling = standingRulingScope, releaseSetting, operatorRulings, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
   headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
@@ -709,6 +715,17 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         // policy-clear writer clears it, so route the head back to it rather than skip it as settled.
         if (fact?.ok !== true && fact?.reason === POLICY_CLEAR_HOLD_OWED)
           return { ...row, action: 'publish-result', why: 'red-team check success still under its policy-clear hold' };
+        if (fact?.ok === false && fact.reason === 'red-team check run failed (failure)') {
+          const status = readStatus({ repo, pr, head, env });
+          let standingRuling;
+          try { standingRuling = readStandingRuling({ repo, pr: { number: pr, headRefOid: head, comments: rawPr.comments } }); }
+          catch { return skip('ruled rerun standing ruling unreadable; inspect standing ruling before retrying'); }
+          if (ruledRedTeamRerun({ comments: rawPr.comments, pr, head, status, checkFact: fact, repo, standingRuling, env, setting: releaseSetting, operatorRulings })) {
+            const ruled = releasedRuledRedTeamResult({ comments: rawPr.comments, pr, head, sealed: sealedFromStatus(status, head), repo, standingRuling, env, setting: releaseSetting, operatorRulings });
+            return dispatchDecision({ action: 'dispatch', mode: 'fresh', ruledRerun: ruled.id,
+              why: 'operator released the sealed result; one fresh ruled red-team rerun' });
+          }
+        }
         if (fact?.ok !== true) return skip(fact?.reason ?? 'red-team check evidence unreadable; inspect check history');
       }
       return { ...skip('red-team result already on head'), ...(pendingEscalation() ?? {}) };
@@ -1363,6 +1380,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
             const result = dispatch({ pr: row.prNumber, repo,
               ...(row.head ? { expectedHead: row.head } : {}),
               ...(row.action === 'dispatch' ? { redTeamOnly: true, redTeamMode: row.mode } : {}),
+              ...(row.ruledRerun ? { ruledRerun: row.ruledRerun } : {}),
               ...(preferLane != null ? { preferLane } : {}) });
             if (result?.skipped || !Number.isInteger(result?.jobPid)) {
               const refundable = result?.skipped !== 'live-job'

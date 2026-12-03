@@ -1,10 +1,15 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { runGhSync } from '../gh-throttle.mjs';
 import * as trustedRecovery from '../review-red-team-on-skip.mjs';
+import * as ruledRuns from '../red-team-run-result.mjs';
+import { CONFIRMED_BREAKS_DEFAULTS } from '../red-team-gate.mjs';
+import { deriveRedTeamVerdictDetail } from '../red-team-verdict.mjs';
+import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
+import { liveResultGateState, redTeamGateMarker, sealedBreakKeys } from '../red-team-gate.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
 import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
 import { publishRedTeamPolicyClearCheck, POLICY_CLEAR_HOLD_OWED } from '../red-team-check-run.mjs';
-import { readSealedStatus, sealedStatusPath } from '../red-team-sealed-status.mjs';
+import { readSealedStatus, sealedStatusPath, sealedFromStatus } from '../red-team-sealed-status.mjs';
 import { writeJsonAtomic } from '../atomic-json-file.mjs';
 import { latestAcceptRecord } from '../accept-carry-forward.mjs';
 import { proveCardOnlyHeadMove } from '../card-only-head-move.mjs';
@@ -115,6 +120,176 @@ function fixture(over = {}) {
     now: 2_000_000, setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(), ...over };
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
+
+describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  function witness({ security = false, two = false } = {}) {
+    const findings = [{ summary: 'released break', file: 'scripts/example.mjs', line: 3,
+      category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true,
+      ...(security ? { securityReachableToday: true } : {}) }];
+    if (two) findings.push({ ...findings[0], line: 4, summary: 'second break' });
+    const result = { author: { login: 'web-everything', type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
+      body: renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'changes', findings }) };
+    const id = liveResultGateState([result], pr, head).resultId;
+    const gate = (outcome, text, at = '2026-12-02T17:00:00Z') => ({
+      author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+      body: `${redTeamGateMarker(pr, head, outcome, id)}\n${text}` });
+    const comments = [result,
+      gate('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-02T16:01:00Z'),
+      gate('operator-card', '- 1 finding(s) carded by the operator to `we:backlog/8141-fixture.md` (#1).')];
+    const status = { repo, pr, head, status: 'finished', result: 'ran', sealedBreaks: sealedBreakKeys(findings) };
+    const checkFact = { ok: false, reason: 'red-team check run failed (failure)' };
+    return { comments, status, checkFact, repo, pr, head, id, gate, standingRuling: null,
+      env: { HOME: policy.root, WE_SHARED_RUNS_DIR: join(policy.root, 'runs') }, setting: CONFIRMED_BREAKS_DEFAULTS, operatorRulings: { anyState: false } };
+  }
+  const plan = (f, over = {}) => decide({ releaseSetting: f.setting, operatorRulings: f.operatorRulings,
+    readStandingRuling: () => f.standingRuling, env: { HOME: policy.root, WE_SHARED_RUNS_DIR: join(policy.root, 'runs') },
+    refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: f.status.head }],
+    rawPrs: [{ number: pr, headRefOid: f.head, comments: f.comments }], readStatus: () => f.status,
+    readCheckFact: () => f.checkFact, readSeal: () => null, ...over });
+  it("a released operator card on the ruled result's failed round dispatches one fresh run", () => {
+    const f = witness();
+    expect(ruledRuns.ruledRedTeamRerun?.(f)).toBe(true);
+    expect(plan(f)).toMatchObject({ action: 'dispatch', mode: 'fresh', ruledRerun: f.id });
+  });
+  it('a human not-real ruling sanctions the same single fresh run', () => {
+    const f = witness();
+    f.comments[2] = f.gate('operator-not-real', '- 1 finding(s) left advisory (#1).');
+    expect(ruledRuns.ruledRedTeamRerun?.(f)).toBe(true);
+    expect(plan(f)).toMatchObject({ action: 'dispatch', mode: 'fresh', ruledRerun: f.id });
+  });
+  it.each(['confirmed', 'confirmedByRecheck', 'sealed scrub fallback'])('stored security cannot be masked by a posted finding without its flag: %s', confirmation => {
+    const f = witness();
+    const stored = { category: 'edge-case', file: 'scripts/example.mjs', line: 3,
+      summary: 'released break', impactIfUnfixed: 'broken', [confirmation === 'confirmed' ? 'confirmed' : 'confirmedByRecheck']: true };
+    if (confirmation !== 'sealed scrub fallback') {
+      delete f.status.sealedBreaks;
+      f.status.result = { status: 'ran', comment: 'posted', findings: [stored] };
+    }
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
+    stored.securityReachableToday = true;
+    if (confirmation === 'sealed scrub fallback') {
+      f.status.sealedPosted = f.status.sealedBreaks;
+      f.status.sealedBreaks = sealedBreakKeys([stored]);
+    }
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f).action).toBe('skip');
+  });
+  it.each([
+    ['spent marker', f => { f.status.retryCount = 1; }],
+    ['partial release', f => { Object.assign(f, witness({ two: true })); }],
+    ['operator block', f => { f.comments.push(f.gate('operator-block', '- 1 confirmed break(s) sent back to the fixer (#1).')); }],
+    ['security', f => { Object.assign(f, witness({ security: true })); }],
+    ['non-human', f => { f.comments[2].author = { login: 'web-everything', type: 'Bot' }; }],
+    ['wrong result', f => { f.comments[2].body = f.comments[2].body.replace(f.id, 'b'.repeat(16)); }],
+    ['early ruling', f => { f.comments.unshift(f.comments.pop()); }],
+    ['early timestamp', f => { f.comments[2].createdAt = '2026-12-02T15:00:00Z'; }],
+    ['standing ruling unread', f => { f.standingRuling = undefined; }],
+    ['automatic card', f => { f.comments.pop(); }],
+    ['check success', f => { f.checkFact = { ok: true }; }],
+    ['check running', f => { f.checkFact.reason = 'red-team check run in progress or incomplete'; }],
+    ['check unreadable', f => { f.checkFact = null; }],
+    ['head moved', f => { f.head = 'b'.repeat(40); }],
+    ['no findings', f => { f.comments[0].body = renderRedTeamComment({ pr, rev: head, findings: [], recheckStatus: 'ok', foldedVerdict: 'accept' }); }],
+    ['failed without seal', f => { f.status.result = 'failed'; delete f.status.sealedBreaks; }],
+    ['ran without seal', f => { delete f.status.sealedBreaks; }],
+    ['unreadable seal', f => { f.status.sealedBreaks = { unreadable: true }; }],
+    ['resumed', f => { f.status.result = 'resumed'; }],
+  ])('no sanction: %s', (_name, change) => {
+    const f = witness(); change(f);
+    expect(ruledRuns.ruledRedTeamRerun?.(f)).toBe(false);
+    expect(plan(f).action).toBe('skip');
+  });
+  it('once per head, no loop after another result is ruled; a new head has its own allowance', () => {
+    const f = witness(); f.status.retryCount = 1;
+    f.comments[0].body = f.comments[0].body.replace('released break', 'different break');
+    const next = liveResultGateState([f.comments[0]], pr, head).resultId;
+    f.comments = f.comments.map(c => ({ ...c, body: c.body.replaceAll(f.id, next) }));
+    expect(plan(f).action).toBe('skip');
+    const fresh = witness();
+    fresh.head = 'c'.repeat(40); fresh.status.head = fresh.head;
+    fresh.comments = fresh.comments.map(c => ({ ...c, body: c.body.replaceAll(head, fresh.head) }));
+    const freshId = liveResultGateState([fresh.comments[0]], pr, fresh.head).resultId;
+    fresh.comments = fresh.comments.map(c => ({ ...c, body: c.body.replaceAll(fresh.id, freshId) }));
+    expect(plan(fresh).action).toBe('dispatch');
+  });
+  it('daemon plan and in-job re-plan agree, and cooldown still applies', () => {
+    const f = witness();
+    const w = { repo, pr, head, rawWriter: { parsed: f.status }, newest: payload(), seats: [{ status: 'ok' }],
+      markers: { retry: false, redispatch: null } };
+    expect(planRedTeamRecovery(w, { comments: f.comments, checkFact: f.checkFact, now: 2_000_000, repo, standingRuling: null, releaseSetting: f.setting, operatorRulings: f.operatorRulings,
+      env: {}, probe: {}, setting: { retryCooldownMin: 30 } })).toMatchObject({ mode: 'fresh', retry: true, ruledRerun: f.id });
+    expect(decide({ rawPrs: [{ number: pr, headRefOid: head, comments: f.comments }], readStatus: () => f.status,
+      readCheckFact: () => f.checkFact, lastDispatch: new Map([[`${repo}#${pr}@${head}`, 2_000_000]]) }).why).toBe('retry cooldown active');
+  });
+  const released = f => ruledRuns.releasedRuledRedTeamResult?.({ ...f, sealed: sealedFromStatus(f.status, f.head) });
+  const pendingGrant = f => {
+    const at = '2026-12-02T16:30:00Z';
+    f.comments.splice(2, 0, { author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+      body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'chat', reason: 'one more round', at }) });
+    return f;
+  };
+  it('round-cap-only: passes the gate operator policy through unchanged', () => {
+    const f = witness();
+    f.comments[1] = f.gate('send-back', '- 1 confirmed break(s) sent back to the fixer (#1).', '2026-12-02T16:01:00Z');
+    expect(released(f)).toBeNull(); expect(plan(f).action).toBe('skip');
+    f.operatorRulings = { anyState: true };
+    expect(released(f)).toMatchObject({ id: f.id });
+    expect(plan(f)).toMatchObject({ action: 'dispatch', ruledRerun: f.id });
+  });
+  it('pending grant: an unconsumed extension prevents release even with any-state enabled', () => {
+    const f = pendingGrant(witness()); f.operatorRulings = { anyState: true };
+    expect(released(f)).toBeNull(); expect(plan(f).action).toBe('skip');
+    expect(released({ ...f, repo: undefined })).toBeNull();
+  });
+  it('standing ruling unread: missing scope and a throwing scope read refuse with a named reason', () => {
+    const f = witness();
+    expect(released({ ...f, standingRuling: undefined })).toBeNull();
+    expect(plan(f, { readStandingRuling: () => { throw Error('scope unreadable'); } }))
+      .toMatchObject({ action: 'skip', why: 'ruled rerun standing ruling unreadable; inspect standing ruling before retrying' });
+  });
+  it.each(['released', 'spent', 'partial', 'blocked', 'security', 'non-human', 'wrong-result', 'early', 'automatic',
+    'check-ok', 'check-running', 'check-unreadable', 'moved', 'empty', 'no-seal', 'unreadable-seal', 'send-back', 'send-back-any-state', 'grant'])
+    ('differential: a sanctioned %s fixture never contradicts the unchanged gate', shape => {
+      const f = witness({ two: shape === 'partial', security: shape === 'security' });
+      if (shape === 'spent') f.status.retryCount = 1;
+      if (shape === 'blocked') f.comments.push(f.gate('operator-block', '- 1 confirmed break(s) sent back to the fixer (#1).'));
+      if (shape === 'non-human') f.comments[2].author = { login: 'web-everything', type: 'Bot' };
+      if (shape === 'wrong-result') f.comments[2].body = f.comments[2].body.replace(f.id, 'b'.repeat(16));
+      if (shape === 'early') f.comments[2].createdAt = '2026-12-02T15:00:00Z';
+      if (shape === 'automatic') f.comments.pop();
+      if (shape === 'check-ok') f.checkFact = { ok: true };
+      if (shape === 'check-running') f.checkFact.reason = 'red-team check run in progress or incomplete';
+      if (shape === 'check-unreadable') f.checkFact = null;
+      if (shape === 'moved') f.head = 'b'.repeat(40);
+      if (shape === 'empty') f.comments[0].body = renderRedTeamComment({ pr, rev: head, findings: [], recheckStatus: 'ok', foldedVerdict: 'accept' });
+      if (shape === 'no-seal') delete f.status.sealedBreaks;
+      if (shape === 'unreadable-seal') f.status.sealedBreaks = 'unreadable';
+      if (shape.startsWith('send-back')) f.comments[1] = f.gate('send-back', '- 1 confirmed break(s) sent back to the fixer (#1).', '2026-12-02T16:01:00Z');
+      if (shape === 'send-back-any-state') { f.operatorRulings = { anyState: true }; f.env.WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE = 'true'; }
+      if (shape === 'grant') pendingGrant(f);
+      const release = released(f);
+      if (release) expect(deriveRedTeamVerdictDetail(f).verdict).not.toBe('held');
+      if (['released', 'spent', 'check-ok', 'check-running', 'check-unreadable', 'send-back-any-state'].includes(shape)) expect(release).toBeTruthy();
+      else expect(release).toBeNull();
+    });
+  it.each([
+    ['malformed marker', 'corrupt', 'stale re-dispatch marker malformed; inspect stored evidence'],
+    ['missing marker', null, 'abandonment witness changed'],
+    ['changed writer', { writer: 'c'.repeat(64), evidence: 'b'.repeat(64) }, 'abandonment witness changed'],
+    ['changed evidence', { writer: 'a'.repeat(64), evidence: 'c'.repeat(64) }, 'abandonment witness changed'],
+    ['invalid history', { writer: 'a'.repeat(64), evidence: 'b'.repeat(64), abandonments: [] }, 'stale re-dispatch evidence unreadable; inspect stored evidence'],
+  ])('ruled recovery retains redispatch validation and abandonment binding: %s', (_name, redispatch, why) => {
+    const f = witness(), now = Date.parse('2026-12-02T18:00:00Z');
+    const w = { repo, pr, head, rawWriter: { parsed: f.status, sha256: 'a'.repeat(64) }, newest: payload(),
+      evidenceSha256: 'b'.repeat(64), seats: [{ status: 'ok' }], markers: { retry: false, redispatch: null } };
+    const options = { comments: f.comments, checkFact: f.checkFact, standingRuling: null, releaseSetting: f.setting, operatorRulings: f.operatorRulings, now, env: {}, probe: {}, setting: { retryCooldownMin: 30 } };
+    expect(planRedTeamRecovery(w, options)).toMatchObject({ mode: 'fresh', retry: true, ruledRerun: f.id });
+    f.status.staleAbandoned = true;
+    w.markers.redispatch = redispatch;
+    expect(planRedTeamRecovery(w, options)).toMatchObject({ mode: 'skip', why });
+  });
+});
 
 describe('stale pre-accept status (planner)', () => {
   const statusAt = Date.parse('2026-11-28T01:56:00Z');

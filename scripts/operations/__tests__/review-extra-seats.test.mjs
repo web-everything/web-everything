@@ -1,4 +1,18 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS, parseRedTeamComment, planRedTeamActions } from '../../lib/red-team-gate.mjs';
+import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
+import { liveResultGateState, redTeamGateMarker, sealedBreakKeys, readRedTeamDisposition } from '../../lib/red-team-gate.mjs';
+import { OPERATOR_LOGINS } from '../../lib/marker-authorship.mjs';
+import { sealedFromStatus } from '../../lib/red-team-sealed-status.mjs';
+import { recordRedTeamStatus, readRedTeamStatus } from '../../lib/drain-red-team-evidence.mjs';
+import { redTeamCheckRunPayload, evaluateRedTeamCheckFact } from '../../lib/red-team-check-run.mjs';
+import { runRedTeam } from '../review-extra-seats.mjs';
+import * as ruledPids from '../../lib/pid-alive.mjs';
+const ruledHost = vi.hoisted(() => ({ active: false }));
+vi.mock('node:os', async original => {
+  const os = await original();
+  return { ...os, hostname: () => ruledHost.active ? 'fixture-host' : os.hostname() };
+});
 import { FINDING_CLASSES } from '../../lib/finding-class-policy.mjs';
 import { readRoutingPolicy } from '../../lib/dispatch-routing-policy-io.mjs';
 /**
@@ -188,6 +202,214 @@ function fakeSeatIo(over = {}, ledgerBox = {}) {
   };
   return { io, calls, rows, quotaObservations };
 }
+
+describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  let start, namespace;
+  beforeEach(() => {
+    ruledHost.active = true;
+    start = vi.spyOn(ruledPids, 'pidStartTime').mockReturnValue('fixture-start');
+    namespace = vi.spyOn(ruledPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+  });
+  afterEach(() => { start.mockRestore(); namespace.mockRestore(); ruledHost.active = false; });
+  const head = 'a'.repeat(40), pr = 5;
+  const ruledSeatIo = over => fakeSeatIo({ env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' }, readStandingRuling: () => null,
+    makeScratch: () => join(policy.root, 'lane-1'), readHeadMessage: () => '', ...over });
+  function setup() {
+    const finding = { summary: 'released break', category: 'edge-case', file: 'scripts/example.mjs', line: 3,
+      impactIfUnfixed: 'broken', confirmedByRecheck: true };
+    const bot = (body, at) => ({ author: { login: 'web-everything', type: 'Bot' }, createdAt: at, body });
+    const result = bot(renderRedTeamComment({ pr, rev: head, findings: [finding], recheckStatus: 'ok', foldedVerdict: 'changes' }), '2026-12-02T16:00:00Z');
+    const id = liveResultGateState([result], pr, head).resultId;
+    const note = (outcome, body, at) => ({ author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+      body: `${redTeamGateMarker(pr, head, outcome, id)}\n${body}` });
+    const comments = [result,
+      note('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-02T16:01:00Z'),
+      note('operator-card', '- 1 finding(s) carded by the operator to `we:backlog/8141-fixture.md` (#1).', '2026-12-02T17:00:00Z')];
+    const status = { repo: REPO, pr, head, status: 'finished', result: 'ran', sealedBreaks: sealedBreakKeys([finding]) };
+    const ruledResult = { id, at: Date.parse(result.createdAt) };
+    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo: REPO, pr, rev: head, status: 'ok', ruledResult }];
+    const loopPayload = { ...LOOP_PAYLOAD, verdict: { verdict: 'accept' } };
+    return { finding, bot, comments, status, ruledResult, records, loopPayload, note };
+  }
+  it('guard admits a ruled fresh run only with its durable retry and unchanged predecessor', async () => {
+    const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
+    const provider = vi.fn(() => false);
+    const { io } = ruledSeatIo({ readRecords: () => f.records.map(({ ruledResult: _r, ...row }) => row),
+      readRedTeamStatus: () => queued, readRecoveryComments: () => f.comments,
+      readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+      readRecoveryHead: () => head, cliAvailable: provider });
+    const input = { repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload, redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+      redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } };
+    const out = await runRedTeam(input, io);
+    expect(out.status).toBe('skipped');
+    expect(provider).toHaveBeenCalled();
+    provider.mockClear();
+    f.comments[0].body = f.comments[0].body.replace('released break', 'changed result');
+    expect((await runRedTeam(input, io)).status).toBe('not-owed');
+    expect(provider).not.toHaveBeenCalled();
+  });
+  it.each(['not at cap', 'pending grant', 'standing read failure', 'missing durable spend'])('brief equals release set: %s refuses before a brief or model call', async shape => {
+    const f = setup(), queued = { ...f.status, status: 'queued', retryCount: shape === 'missing durable spend' ? 0 : 1, pid: 123 };
+    if (shape === 'not at cap') f.comments[1] = f.note('send-back', '- 1 confirmed break(s) sent back to the fixer (#1).', '2026-12-02T16:01:00Z');
+    if (shape === 'pending grant') {
+      const at = '2026-12-02T16:30:00Z';
+      f.comments.splice(2, 0, { author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+        body: buildRoundExtensionComment({ repo: REPO, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'chat', reason: 'one more round', at }) });
+    }
+    const writeFile = vi.fn(), runSeat = vi.fn();
+    const { io } = ruledSeatIo({ readRecords: () => [], readRedTeamStatus: () => queued,
+      readRecoveryComments: () => f.comments, readRecoveryHead: () => head,
+      readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }), writeFile, runSeat,
+      readStandingRuling: () => { if (shape === 'standing read failure') throw Error('scope unreadable'); return null; } });
+    const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload, redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+      redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } }, io);
+    expect(out.status, JSON.stringify(out)).toMatch(/not-owed|skipped/);
+    expect(writeFile).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+  });
+  it('a ruled fresh run briefs and calls the model once, posts R2 once, and cannot run again', async () => {
+    const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
+    const records = f.records.map(({ ruledResult: _r, ...row }) => row), files = new Map();
+    const runSeat = vi.fn(async ({ taskFile }) => {
+      expect(files.get(taskFile)).toContain('Already ruled by the operator on this head');
+      expect(files.get(taskFile)).toContain('scripts/example.mjs:3 — released break');
+      expect(queued.retryCount).toBe(1);
+      return { exitCode: 0, report: { lastMessage: answer({ 'red-team': { verdict: 'accept', findings: [] } }) } };
+    });
+    const postComment = vi.fn();
+    const { io, rows } = ruledSeatIo({ readRecords: () => records, readRedTeamStatus: () => queued,
+      readRecoveryComments: () => f.comments, readRecoveryHead: () => head,
+      readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+      cliAvailable: provider => provider === 'codex', makeScratch: () => join(policy.root, 'lane-1'),
+      readHeadMessage: () => '', writeFile: (path, body) => files.set(path, body), runSeat,
+      listComments: () => f.comments, withRedTeamPublicationLock: (_key, fn) => fn(), postComment, redTeamStatus: () => {} });
+    const input = { repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload, redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+      redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } };
+    const out = await runRedTeam(input, io);
+    expect(out).toMatchObject({ status: 'ran', comment: { status: 'posted' }, ruledResult: f.ruledResult });
+    expect(runSeat).toHaveBeenCalledTimes(1); expect(postComment).toHaveBeenCalledTimes(1);
+    records.push(...rows);
+    expect((await runRedTeam(input, io)).status).toBe('not-owed');
+    expect(runSeat).toHaveBeenCalledTimes(1); expect(postComment).toHaveBeenCalledTimes(1);
+  });
+  it.each(['resume', undefined])('a completed ruled row cannot resume an unpublished comment (mode %s; zero posts or model calls)', async redTeamMode => {
+    const f = setup();
+    const postComment = vi.fn(), runSeat = vi.fn();
+    const { io } = ruledSeatIo({ readRecords: () => f.records, readRedTeamStatus: () => ({ ...f.status, retryCount: 1 }),
+      readRecoveryComments: () => [], listComments: () => [], postComment, runSeat });
+    const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
+      redTeamMode, env: {} }, io);
+    expect(out.status).toBe('not-owed');
+    expect(out.reason).toMatch(/ruled.*resum/);
+    expect(postComment).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+  });
+  it('brief bounds ruled findings, excludes security, preserves empty bytes and the read fingerprint', () => {
+    const f = setup(), read = structuredClone(f.loopPayload.findings.read);
+    const args = { pr, repo: REPO, title: 'fixture', dir: policy.root, diffFile: 'net.diff', bodyFile: 'body.md' };
+    expect(buildRedTeamTask({ ...args, ruledFindings: [] })).toBe(buildRedTeamTask(args));
+    const fingerprint = redTeamReadFingerprint(read);
+    const ruledFindings = Array.from({ length: 25 }, (_, line) => ({ ...f.finding, line: line + 1, summary: 'x'.repeat(600) }));
+    ruledFindings.unshift({ ...f.finding, securityReachableToday: true, summary: 'SECURITY-MUST-NOT-APPEAR' });
+    const text = buildRedTeamTask({ ...args, claudeFindings: [{ summary: 'reviewer finding' }], ruledFindings });
+    const heading = 'Already ruled by the operator on this head (card / not-real); do NOT repeat these. Report any DIFFERENT break; if unsure whether it is different, report it.';
+    expect(text).toContain(heading); expect(text.indexOf(heading)).toBeGreaterThan(text.indexOf('reviewer finding'));
+    const listed = text.slice(text.indexOf(heading) + heading.length).split('\n').filter(line => line.startsWith('- scripts/example.mjs:'));
+    expect(listed).toHaveLength(20); expect(listed.every(line => line.length <= 302)).toBe(true);
+    expect(text).not.toContain('SECURITY-MUST-NOT-APPEAR');
+    expect(redTeamReadFingerprint(read)).toBe(fingerprint);
+    expect(read).toEqual(f.loopPayload.findings.read);
+  });
+  it.each(['operator block', 'withdrawn release', 'new result', 'unreadable', 'post failure', 'standing read failure', 'unchanged'])('publication rechecks release: %s', async change => {
+    const f = setup(), posts = [], statuses = [];
+    const { io } = ruledSeatIo({ readRecords: () => [], append: () => {}, listComments: () => {
+      if (change === 'operator block') return [...f.comments, f.note('operator-block', '- 1 confirmed break(s) sent back to the fixer (#1).', '2026-12-02T17:30:00Z')];
+      if (change === 'withdrawn release') return f.comments.slice(0, 2);
+      if (change === 'new result') return [...f.comments, { ...f.comments[0], createdAt: '2026-12-02T17:30:00Z' }];
+      if (change === 'unreadable') throw Error('thread unreadable');
+      return f.comments;
+    }, readRedTeamStatus: () => ({ ...f.status, status: 'running', retryCount: 1 }),
+    readStandingRuling: () => { if (change === 'standing read failure') throw Error('scope unreadable'); return null; },
+    readRecoveryHead: () => head, withRedTeamPublicationLock: (_key, fn) => fn(),
+    postComment: input => { if (change === 'post failure') throw Error('injected post failure'); posts.push(input); }, redTeamStatus: input => { statuses.push(input); } });
+    const pass = { rev: head, provider: 'codex', model: 'fixture', effort: 'high', callId: 'fresh-r2',
+      call: { status: 'ok', text: '' }, parsed: { 'red-team': { ok: true, verdict: 'accept', findings: [] } },
+      findings: [], recheckStatus: 'ok', ruledResult: f.ruledResult };
+    const out = await completeRedTeam({ repo: REPO, pr, loopPayload: f.loopPayload, pass }, io);
+    if (change === 'unchanged') {
+      expect(posts).toHaveLength(1); expect(out.comment.status).toBe('posted');
+      expect(out.seat.ruledResult).toEqual(f.ruledResult);
+    } else {
+      expect(posts).toHaveLength(0); expect(out.comment.status).toBe('error');
+      expect(out.comment.reason).toBe('ruled rerun release withdrawn or result changed; not published');
+      expect(statuses.at(-1).result).toMatchObject({ status: 'failed', comment: { status: 'error' } });
+      expect(statuses.at(-1).sendBack).toBe(true);
+    }
+  });
+  it.each(['read failure', 'missing status', 'missing seal', 'unreadable seal', 'conflicting seal', 'other head'])('publication refuses changed stored evidence under its lock: %s', async change => {
+    const f = setup(), posts = [], statuses = [], reads = [], threadLocks = [];
+    let stored = f.status, locked = false;
+    const { io } = ruledSeatIo({ readRecords: () => [], append: () => {},
+      withRedTeamPublicationLock: (_key, fn) => {
+        locked = true;
+        try { return fn(); } finally { locked = false; }
+      },
+      listComments: () => {
+        threadLocks.push(locked);
+        stored = change === 'missing status' ? null : { ...f.status, status: 'running', retryCount: 1 };
+        if (change === 'missing seal') delete stored.sealedBreaks;
+        if (change === 'unreadable seal') stored.sealedBreaks = 'unreadable';
+        if (change === 'conflicting seal') stored.sealedBreaks = sealedBreakKeys([{ ...f.finding, summary: 'different stored break' }]);
+        if (change === 'other head') stored.head = 'b'.repeat(40);
+        return f.comments;
+      },
+      readRedTeamStatus: key => {
+        reads.push({ key, locked });
+        if (change === 'read failure') throw Error('stored evidence unreadable');
+        return stored;
+      },
+      readRecoveryHead: () => head, postComment: input => posts.push(input), redTeamStatus: input => statuses.push(input) });
+    const pass = { rev: head, provider: 'codex', model: 'fixture', effort: 'high', callId: 'fresh-r2',
+      call: { status: 'ok', text: '' }, parsed: { 'red-team': { ok: true, verdict: 'accept', findings: [] } },
+      findings: [], recheckStatus: 'ok', ruledResult: f.ruledResult };
+    const out = await completeRedTeam({ repo: REPO, pr, loopPayload: f.loopPayload, pass }, io);
+    expect(threadLocks).toEqual([true]);
+    expect(reads).toEqual([{ key: { repo: REPO, pr, head }, locked: true }]);
+    expect(posts).toHaveLength(0);
+    expect(out).toMatchObject({ status: 'failed', comment: { status: 'error',
+      reason: 'ruled rerun release withdrawn or result changed; not published' } });
+    expect(statuses.at(-1)).toMatchObject({ sendBack: true, result: { status: 'failed', comment: { status: 'error' } } });
+  });
+  it.each(['clean', 'same break', 'different break'])('fresh %s result owns its seal and the round check', async shape => {
+    const f = setup(), env = { WE_SHARED_RUNS_DIR: join(policy.root, 'runs') };
+    const options = { env, host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' };
+    const key = { repo: REPO, pr, head, env };
+    recordRedTeamStatus({ repo: REPO, pr, loopPayload: f.loopPayload, status: 'finished', result: { status: 'ran', findings: [f.finding], comment: 'posted' } }, options);
+    const findings = shape === 'clean' ? [] : [{ ...f.finding, ...(shape === 'different break' ? { summary: 'different break' } : {}) }];
+    const r2 = { status: 'ran', findings, comment: { status: 'posted' } };
+    recordRedTeamStatus({ repo: REPO, pr, loopPayload: f.loopPayload, status: 'finished', result: r2 }, options);
+    const stored = readRedTeamStatus(key);
+    expect(sealedFromStatus(stored, head).findings).toEqual(findings);
+    const comments = [...f.comments, f.bot(renderRedTeamComment({ pr, rev: head, findings, recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept' }), '2026-12-02T18:00:00Z')];
+    const d = readRedTeamDisposition({ comments, pr, head, sealed: sealedFromStatus(stored, head), setting: CONFIRMED_BREAKS_DEFAULTS, operatorRulings: { anyState: true } });
+    const held = d.held.length + d.sendBack.length > 0;
+    expect(held).toBe(shape !== 'clean');
+    const checks = [];
+    const written = recordRedTeamStatus({ repo: REPO, pr, loopPayload: f.loopPayload, status: 'finished', result: r2 }, {
+      ...options, comments, appWriterProbe: () => {}, postPublicationHold: () => ({ ok: true }),
+      gh: args => {
+        if (args[0] === 'pr' && args.includes('view')) return JSON.stringify({ headRefOid: head, labels: [] });
+        throw Error(`unexpected fixture gh: ${args.join(' ')}`);
+      }, postCheckRun: ({ payload }) => { checks.push(payload); return { ok: true }; }, log: () => {},
+    });
+    expect(written.published).toBe(true);
+    expect(checks).toHaveLength(1);
+    const check = checks[0];
+    expect(check.conclusion).toBe(held ? 'failure' : 'success');
+    const fixtureAppId = 123;
+    expect(evaluateRedTeamCheckFact({ repo: REPO, pr, headSha: head, appId: fixtureAppId,
+      checkRuns: [{ ...check, id: 2, app: { id: fixtureAppId } }] }).ok).toBe(!held);
+  });
+});
 
 describe('#4194 reviewSeatRoutes — which seats, on which provider', () => {
   it('routes the ADVISORY lenses and ONE extra juror to codex/agy-claude/agy-gemini, and never a mandatory lens\'s own seat', () => {
