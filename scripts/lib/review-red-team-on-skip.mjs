@@ -63,9 +63,10 @@ const pendingAbandonment = w => w.markers.redispatch?.priorWriter === w.rawWrite
 
 const TRUSTED_ACCEPT_STATE_REFUSAL = 'trusted-accept pass needs a head with no red-team state';
 
-/** STALE-NOTOWED-2. A finished, unspent not-owed writer is effectively absent only
- * when its finite statusAt is strictly before the proven same-head acceptedAt and
- * now >= acceptedAt. Require a raw parsed object, empty seats and explicit empty
+/** A finished, unspent not-owed writer is effectively absent when its finite
+ * statusAt precedes the proven same-head acceptedAt, or its own newest review run
+ * applied the accept and the local writer is positively dead. Require
+ * now >= acceptedAt, a raw parsed object, empty seats and explicit empty
  * retry/redispatch markers; posted comments, deferrals, retries and abandonment
  * exclude it. Missing/malformed/throwing evidence refuses. This only admits a
  * dispatch, never settlement or removal. Keep rawWriter intact for CAS and restore
@@ -75,7 +76,7 @@ const TRUSTED_ACCEPT_STATE_REFUSAL = 'trusted-accept pass needs a head with no r
  */
 export function staleNotOwedWitness(w, options = {}) {
   try {
-    const { head, acceptedAt, now } = options;
+    const { head, acceptedAt, now, probe } = options;
     const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
     if (!isRealHead(head) || !w || w.ok === false || w.head !== head
       || !object(w.rawWriter) || !Object.hasOwn(w.rawWriter, 'parsed')
@@ -83,19 +84,38 @@ export function staleNotOwedWitness(w, options = {}) {
       || !object(w.markers) || !Object.hasOwn(w.markers, 'retry') || w.markers.retry !== false
       || !Object.hasOwn(w.markers, 'redispatch') || w.markers.redispatch !== null
       || !Number.isFinite(w.statusAt) || !Number.isFinite(acceptedAt) || !Number.isFinite(now)
-      || w.statusAt >= acceptedAt || now < acceptedAt) return false;
+      || now < acceptedAt) return false;
     const raw = w.rawWriter.parsed;
     const { priorResult, priorComment } = normalizeRedTeamResult(raw.result);
-    return raw.head === head && raw.status === 'finished' && priorResult === 'not-owed'
+    const unspent = raw.head === head && raw.status === 'finished' && priorResult === 'not-owed'
       && raw.loopPayload?.trustedAcceptHead == null
       && priorComment !== 'posted' && !raw.result?.deferredByGuard && !raw.result?.deferredByCap
       && (raw.retryCount === undefined || raw.retryCount === 0) && !raw.staleAbandoned;
+    if (!unspent) return false;
+    if (w.statusAt < acceptedAt) return true; // Preserve the original pre-accept branch, with no probe required.
+    if (!probe || typeof raw.loopPayload.runId !== 'string' || !raw.loopPayload.runId
+      || w.newest?.id !== raw.loopPayload.runId || w.newest.verdict?.verdict !== VERDICTS.CHANGES
+      || !object(w.newest.effects) && !Array.isArray(w.newest.effects)
+      || !Array.isArray(raw.loopPayload.applied)) return false;
+    const accepts = Object.values(w.newest.effects).filter(effect => effect?.type === 'review.label-swap'
+      && effect.payload?.to === 'accepted' && effect.payload.reviewedHead === head
+      && effect.status === 'applied' && effect.result?.ok === true);
+    if (accepts.length !== 1 || typeof accepts[0].key !== 'string' || !accepts[0].key
+      || !raw.loopPayload.applied.includes(accepts[0].key)
+      || raw.host === undefined || raw.pidNamespace === undefined
+      || raw.host !== probe.host || raw.pidNamespace !== probe.namespace
+      || !Number.isInteger(raw.pid) || raw.pid <= 0) return false;
+    const alive = probe.isAlive(raw.pid);
+    if (alive === false) return true;
+    if (alive !== true || typeof raw.pidStart !== 'string' || !raw.pidStart.trim()) return false;
+    const start = probe.readPidStart(raw.pid);
+    return typeof start === 'string' && start.trim().length > 0 && start !== raw.pidStart;
   } catch { return false; }
 }
 
 /** Shared early and in-claim boundary. Incomplete witnesses cannot prove absence. */
-export function noRedTeamStateRefusal(w, { acceptedAt, now } = {}) {
-  if (staleNotOwedWitness(w, { head: w?.head, acceptedAt, now })) return null;
+export function noRedTeamStateRefusal(w, { acceptedAt, now, probe } = {}) {
+  if (staleNotOwedWitness(w, { head: w?.head, acceptedAt, now, probe })) return null;
   return w && w.ok !== false && w.rawWriter && Object.hasOwn(w.rawWriter, 'parsed')
     && w.rawWriter.parsed == null && Array.isArray(w.seats) && w.seats.length === 0
     && w.markers?.retry === false && Object.hasOwn(w.markers, 'redispatch') && w.markers.redispatch == null
@@ -125,8 +145,8 @@ const trustedAcceptRetryWitness = w => w?.ok !== false && Array.isArray(w?.seats
     completedRecorded: w.seats.some(completedRedTeamSeat) });
 
 /** Called after writer CAS, under the status claim and before any write. */
-export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now } = {}) {
-  const times = { acceptedAt, now };
+export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now, probe } = {}) {
+  const times = { acceptedAt, now, probe };
   if (!(noRedTeamStateRefusal(fresh, times) === null && noRedTeamStateRefusal(captured, times) === null
       || trustedAcceptRetryWitness(fresh) && trustedAcceptRetryWitness(captured))
     || !Object.hasOwn(fresh.rawWriter, 'sha256') || !Object.hasOwn(captured.rawWriter, 'sha256')
@@ -140,11 +160,11 @@ export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now 
 /** Pure decision on a raw witness. Probes and time are supplied by the caller. */
 export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, acceptedAt, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
   if (trustedAcceptHead != null) {
-    const refusal = noRedTeamStateRefusal(w, { acceptedAt, now });
+    const refusal = noRedTeamStateRefusal(w, { acceptedAt, now, probe });
     if (refusal && !(trustedAcceptHead === w?.head && trustedAcceptRetryWitness(w))) return { mode: 'skip', why: refusal };
   }
   if (w?.ok === false) return { mode: 'skip', why: w.reason };
-  const raw = staleNotOwedWitness(w, { head: trustedAcceptHead, acceptedAt, now }) ? null : w.rawWriter.parsed;
+  const raw = staleNotOwedWitness(w, { head: trustedAcceptHead, acceptedAt, now, probe }) ? null : w.rawWriter.parsed;
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
@@ -373,10 +393,15 @@ function isSettledReferralPauseNotice(comment, { persistRecovered = false } = {}
   return persistRecovered && PERSIST_EXHAUSTED_LEAD.test(body);
 }
 
+const preAcceptComment = (review, acceptedAt) => {
+  const at = Date.parse(review?.submitted_at ?? review?.submittedAt ?? '');
+  return String(review?.state ?? '').toUpperCase() === 'COMMENTED' && Number.isFinite(at) && at < acceptedAt;
+};
+
 /** A reviewed-sha marker alone never proves acceptance or supersedes a newer hold. */
-function provenAcceptance({ comments, reviews, labels, head }) {
+function provenAcceptance({ comments, reviews, labels, head }, { ignorePreAcceptComments = false } = {}) {
   if (!isRealHead(head) || !Array.isArray(comments) || comments.some(c => typeof c?.body !== 'string')
-    || !Array.isArray(reviews) || laterReviewHold(reviews) || !Array.isArray(labels)) return null;
+    || !Array.isArray(reviews) || !ignorePreAcceptComments && laterReviewHold(reviews) || !Array.isArray(labels)) return null;
   const names = labels.map(label => typeof label === 'string' ? label : label?.name);
   if (names.some(name => typeof name !== 'string' || !name.trim()) || !names.includes('review:accepted')) return null;
   const acceptance = latestAcceptRecord(comments, reviews);
@@ -384,6 +409,8 @@ function provenAcceptance({ comments, reviews, labels, head }) {
   const body = comments[acceptance.index]?.body;
   if (!/^\s*✅/.test(body) || isLaterVerdictBody(body)) return null;
   const acceptedAt = Date.parse(acceptance.at);
+  if (ignorePreAcceptComments && (!Number.isFinite(acceptedAt)
+    || laterReviewHold(reviews.filter(review => !preAcceptComment(review, acceptedAt))))) return null;
   if (comments.some((comment, index) => isLaterVerdictBody(comment.body)
     && (index > acceptance.index || Date.parse(comment.createdAt ?? comment.created_at) > acceptedAt))) return null;
   return acceptance;
@@ -419,7 +446,7 @@ export function trustedAcceptProof(input = {}) {
     if (!isRealHead(head) || !loopPayload?.verdict || typeof loopPayload.verdict !== 'object'
       || loopPayload.verdict.verdict !== VERDICTS.CHANGES || loopPayload.carriedFrom != null
       || loopPayload.findings?.read?.netBasis?.rev !== head) return null;
-    const acceptance = provenAcceptance({ comments, reviews, labels, head });
+    const acceptance = provenAcceptance({ comments, reviews, labels, head }, { ignorePreAcceptComments: true });
     return acceptance !== null && publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true }) === null
       ? { acceptedAt: Date.parse(acceptance.at) } : null;
   } catch { return null; } // An unreadable proof leaves the existing hold intact.
@@ -451,8 +478,11 @@ export function redTeamNotOwedCause(input = {}) {
     if (basis !== head) return cause('stored-basis-other-head');
     if (!labels.some(label => (typeof label === 'string' ? label : label.name) === 'review:accepted')) return cause('accept-label-missing');
     if (!Array.isArray(reviews)) return cause('accept-not-proven', 'reviews-unreadable');
-    if (laterReviewHold(reviews)) return cause('accept-not-proven', 'formal-review-hold');
-    const acceptance = provenAcceptance({ comments, reviews, labels, head });
+    const trusted = latestAcceptRecord(comments, reviews);
+    const acceptedAt = trusted?.sha === head ? Date.parse(trusted.at) : NaN;
+    const heldReviews = Number.isFinite(acceptedAt) ? reviews.filter(review => !preAcceptComment(review, acceptedAt)) : reviews;
+    if (laterReviewHold(heldReviews)) return cause('accept-not-proven', 'formal-review-hold');
+    const acceptance = provenAcceptance({ comments, reviews, labels, head }, { ignorePreAcceptComments: true });
     if (!acceptance) {
       const record = latestAcceptRecord(comments, reviews);
       const body = comments[record?.index]?.body;
@@ -827,7 +857,8 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         && evidence.recorded === false && evidence.seatRecorded === false && evidence.completedRecorded !== true
         && evidence.inFlight === false && !evidence.queued) {
         if (!matchesStatus(witness)) witness = readWitness({ repo, pr, head });
-        staleNotOwed = matchesStatus(witness) && staleNotOwedWitness(witness, { head, acceptedAt: proof.acceptedAt, now });
+        staleNotOwed = matchesStatus(witness) && staleNotOwedWitness(witness, { head, acceptedAt: proof.acceptedAt, now,
+          probe: recoveryOptions?.probe });
       }
       const effStatus = staleNotOwed ? null : status;
       const effEvidence = staleNotOwed ? { ...evidence, status: undefined } : evidence;

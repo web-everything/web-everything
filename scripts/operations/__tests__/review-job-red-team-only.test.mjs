@@ -219,6 +219,99 @@ describe('trusted accept red-team-only admission', () => {
       fn({ root, live, loopPayload, io, run: () => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' }, io) });
     } finally { cwd.mockRestore(); rmSync(root, { recursive: true, force: true }); }
   }
+  describe('REDTEAM-STALE-NOTOWED-FIRST-PASS admission', () => {
+    const acceptedAt = Date.parse('2026-12-03T01:55:06Z'), now = acceptedAt + 60_000;
+    const policy = usePolicyFixture(new Date(now));
+    function sameRun(fn, absent = false) {
+      const root = mkdtempSync(join(policy.root, 'same-run-job-'));
+      const env = { HOME: root, WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_PLATFORM_PREFERENCES_FILE: join(root, 'policy.json') };
+      writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+      const probe = { host: 'fixture-host', namespace: null, isAlive: () => false, readPidStart: () => 'writer-start' };
+      const start = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('job-start');
+      const namespace = vi.spyOn(claimPids, 'pidNamespace').mockReturnValue(null);
+      jobClaimHost.active = true; jobClaimHost.home = root;
+      try {
+        const runId = 'review-pr-round-budget-fixture', key = `${runId}#13#0`;
+        const run = { ...newRunRecord({ id: runId, op: 'review-pr', input: { repo, pr } }), ...payload(),
+          verdict: { verdict: 'changes' }, effects: [{ key, stepIndex: 13, index: 0, type: 'review.label-swap', status: 'applied',
+            result: { ok: true }, payload: { to: 'accepted', reviewedHead: head } }] };
+        writeRun(run, env.WE_SHARED_RUNS_DIR);
+        const status = { repo, pr, head, status: 'finished', result: 'not-owed', host: probe.host,
+          pidNamespace: null, pid: 82859, pidStart: 'writer-start', loopPayload: { runId, applied: [key] } };
+        const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+        mkdirSync(redTeamStatusDir(env), { recursive: true });
+        if (!absent) { writeFileSync(path, JSON.stringify(status)); utimesSync(path, (acceptedAt + 31_000) / 1000, (acceptedAt + 31_000) / 1000); }
+        const live = { headSha: head, labels: ['review:accepted', 'red-team:pending', 'ready-to-merge', 'review-status:reviewing'],
+          comments: [{ ...comment(`✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, 1), createdAt: new Date(acceptedAt).toISOString() }],
+          reviews: [3, 2].map(hours => ({ state: 'COMMENTED', user: { login: 'github-advanced-security[bot]' },
+            commit_id: 'b'.repeat(40), submitted_at: new Date(acceptedAt - hours * 3600_000).toISOString() })) };
+        const controls = { rows: [{ kind: 'review-job', name: `review-${pr}`, pid: process.pid, pr, repo, state: 'working' }] };
+        const dir = join(root, 'jobs'); writeJobRecord({ slug: `review-${pr}`, pid: process.pid, pr, repo, cwd: root }, dir);
+        const read = () => readRecoveryWitness({ repo, pr, head, env, now, list: () => [runId],
+          read: id => JSON.parse(readFileSync(join(env.WE_SHARED_RUNS_DIR, `${id}.json`), 'utf8')), readScorecards: () => [] });
+        const calls = [], queued = [];
+        const exec = (file, args) => {
+          expect(file).toBe('gh'); calls.push({ args, locked: existsSync(`${path}.retry-claim`) });
+          if (args[0] === 'pr') return JSON.stringify({ headRefOid: live.headSha, labels: live.labels });
+          if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: live.comments.length } } } } });
+          return JSON.stringify(args[1].includes('/issues/') ? live.comments : live.reviews);
+        };
+        const prod = productionJobIo({ root, env, dir, exec, readFile: () => '{}', now: () => now,
+          isAlive: () => true, readOwnershipRows: () => controls.rows, readSeatRecords: () => [], readWitness: read,
+          recoveryProbe: probe, readEvidence: () => ({ recorded: false, seatRecorded: false, completedRecorded: false, inFlight: false, queued: false }) });
+        const io = fakeIo({ root, now: () => now, acquireLane: () => ({ lanePath: join(root, 'lane-7') }),
+          recoveryProbe: probe, ...Object.fromEntries(['readJobRecord', 'pidAlive', 'readOwnershipRows', 'readSourceRedTeamStatus',
+            'readSourceRedTeamWitness', 'readRedTeamAcceptEvidence', 'readRedTeamOnlyPayload', 'planRedTeamMode',
+            'redTeamStatus', 'clearRedTeamQueued'].map(method => [method, prod[method]])) });
+        const write = io.redTeamStatus;
+        io.redTeamStatus = input => { if (input.status === 'queued') queued.push(input); return write(input); };
+        const before = absent ? null : { bytes: readFileSync(path, 'utf8'), mtime: statSync(path).mtimeMs };
+        fn({ io, live, run, probe, controls, read, path, env, calls, queued, before,
+          invoke: () => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' }, io) });
+      } finally {
+        start.mockRestore(); namespace.mockRestore(); jobClaimHost.active = false; delete jobClaimHost.home;
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+    it('#7771 shape: red-team-only job proves the accept over its own reviewing label and the same-run not-owed status, queues, admission passes', () => sameRun(f => {
+      expect(f.invoke().outcome).toBe('red-team-only'); expect(f.io.runRedTeam).toHaveBeenCalledTimes(1);
+      expect(f.queued[0].loopPayload.trustedAcceptHead).toBe(head);
+      expect(f.calls.some(call => call.locked)).toBe(true);
+    }));
+    it.each(['writer alive', 'newer run', 'later COMMENTED', 'foreign status label', 'ownership lost'])(
+      'admission race refuses: %s', kind => sameRun(f => {
+        const write = f.io.redTeamStatus;
+        f.io.redTeamStatus = input => {
+          expect(input.loopPayload.trustedAcceptHead).toBe(head); expect(input.acceptedAt).toBe(acceptedAt);
+          if (kind === 'writer alive') f.probe.isAlive = () => true;
+          if (kind === 'newer run') writeFileSync(join(f.env.WE_SHARED_RUNS_DIR, `${f.run.id}.json`), JSON.stringify({ ...f.run, id: 'review-pr-newer-fixture' }));
+          if (kind === 'later COMMENTED') f.live.reviews.push({ state: 'COMMENTED', submitted_at: new Date(acceptedAt + 1000).toISOString() });
+          if (kind === 'foreign status label') f.live.labels.push('review-status:needs-human');
+          if (kind === 'ownership lost') f.controls.rows = [];
+          return write(input);
+        };
+        expect(f.invoke().outcome).toBe('blocked-on-infra');
+        expect(f.io.runRedTeam).not.toHaveBeenCalled(); expect(f.queued).toHaveLength(1);
+        expect(readFileSync(f.path, 'utf8')).toBe(f.before.bytes); expect(statSync(f.path).mtimeMs).toBe(f.before.mtime);
+      }));
+    it('D: absent status, own label, sole owner → trustedAcceptHead set; admission re-proves', () => sameRun(f => {
+      expect(f.invoke().outcome).toBe('red-team-only'); expect(f.io.runRedTeam).toHaveBeenCalledTimes(1);
+      expect(f.queued[0]).toMatchObject({ ownLabelProof: true, loopPayload: { trustedAcceptHead: head } });
+      expect(f.calls.filter(call => call.locked).length).toBeGreaterThan(0);
+      expect(readFileSync(f.path, 'utf8')).not.toContain('ownLabelProof');
+    }, true));
+    it('D: absent status, ownership lost before admission refuses without writing', () => sameRun(f => {
+      const write = f.io.redTeamStatus;
+      f.io.redTeamStatus = input => { expect(input.loopPayload.trustedAcceptHead).toBe(head); f.controls.rows = []; return write(input); };
+      expect(f.invoke().outcome).toBe('blocked-on-infra'); expect(f.queued).toHaveLength(1);
+      expect(f.io.runRedTeam).not.toHaveBeenCalled(); expect(existsSync(f.path)).toBe(false);
+    }, true));
+    it('D: absent status, own label, not sole owner (a competing live row) → red-team-not-owed', () => sameRun(f => {
+      f.controls.rows.push({ ...f.controls.rows[0], name: 'other-review', pid: process.pid + 1 });
+      expect(f.invoke().outcome).toBe('red-team-not-owed'); expect(f.queued).toEqual([]);
+      expect(f.io.runRedTeam).not.toHaveBeenCalled(); expect(existsSync(f.path)).toBe(false);
+    }, true));
+  });
   describe('stale pre-accept gate', () => {
     const acceptedAt = Date.parse('2026-12-01T00:24:27Z'), statusAt = Date.parse('2026-11-28T01:56:00Z');
     const policy = usePolicyFixture(new Date('2026-12-02T00:00:00Z'));
