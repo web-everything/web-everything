@@ -1,9 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { usePolicyFixture } from '../soak/policy-fixture.mjs';
+import { describe, it, expect, vi } from 'vitest';
+import { basename } from 'node:path';
+import { sealedStatusPath } from '../../lib/red-team-sealed-status.mjs';
 import * as core from '../stand-down-answer-core.mjs';
 import { buildStandDownComment } from '../stand-down.mjs';
 import { planNoteComment } from '../reconcile-note-comment.mjs';
 import { planReconcile } from '../reconcile-core.mjs';
-import { REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER } from '../rearm-review.mjs';
+import { REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER, noCodeOwedAuthorization } from '../rearm-review.mjs';
 import { runStandDownAnswer } from '../stand-down-answer.mjs';
 
 const HEAD = 'a'.repeat(40);
@@ -36,7 +39,7 @@ describe('no-code rearm predicate', () => {
     ['non-string label', { labels: ['review:changes', {}] }],
     ['comments unreadable', { comments: null }],
     ['red-team blocked', { labels: ['review:changes', 'red-team:blocked'] }],
-    ['red-team pending', { labels: ['review:changes', 'red-team:pending'] }],
+    ['red-team pending', { labels: ['review:changes', 'red-team:pending'], redTeamStatus: { status: 'queued' } }],
     ['ineligible window', { comments: [stop, answer] }],
     ['poster is not operator', { comments: [...comments.slice(0, -1), { ...answer, author: { login: 'outsider' } }] }],
   ])('holds when %s', (_, over) => expect(predicate(over).state).toBe('held'));
@@ -304,5 +307,136 @@ describe('no-code rearm planning', () => {
     const result = plan(thread);
     expect(result.dispatch).toEqual([]);
     expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'thread-truncated' }));
+  });
+});
+
+
+describe('pre-verdict pending no-code evidence', () => {
+  const fixture = usePolicyFixture('2026-12-02T17:00:00Z');
+  const labels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
+    'status:answered-waiting-fixer', 'red-team:pending'];
+  const input = (over = {}) => ({ labels, comments, headRefOid: HEAD, ...over });
+  const gate = (over = {}) => core.redTeamPendingBlocksNoCodeRearm(input(over));
+  const marker = (rev, pr = 42) => `<!-- we:red-team-advisory pr=${pr} rev=${rev} -->`;
+
+  it('planner admits pre-verdict pending', () => {
+    expect(predicate({ labels })).toMatchObject({ state: 'ready',
+      why: 'ready; red-team status is re-read by the executor before any write' });
+    expect(predicate({ labels, redTeamStatus: null })).toMatchObject({ state: 'ready' });
+    const replay = planReconcile({ requiredChecks: ['gate'], agents: [], now: 0,
+      verdictSettings: { recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false },
+      prs: [{ number: 42, state: 'OPEN', headRefName: 'lane/fixture', headRefOid: HEAD, labels, comments,
+        mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }] }] });
+    expect(replay.dispatch).toContainEqual(expect.objectContaining({ kind: 'rearm-no-code',
+      why: 'ready; red-team status is re-read by the executor before any write' }));
+  });
+  it('planner omission still detects a spent pending answer', () => {
+    expect(predicate({ labels, comments: [...comments, c('r', core.NO_CODE_REARM_RECEIPT('answer', HEAD))] }))
+      .toMatchObject({ state: 'spent' });
+  });
+  it.each(['review:accepted', 'advisory:accepted', 'ready-to-merge', 'red-team:clear'])(
+    'pending blocks when accepted: %s', label => {
+      expect(gate({ labels: [...labels, label], redTeamStatus: null }))
+        .toEqual({ blocks: true, reason: 'red-team hold stands' });
+      expect(predicate({ labels: [...labels, label], redTeamStatus: null }))
+        .toMatchObject({ state: 'held', why: 'red-team hold stands' });
+    });
+  it.each([
+    [{ status: 'queued' }, 'red-team pass in flight'],
+    [{ status: 'running' }, 'red-team pass in flight'],
+    [{ status: 'finished', result: 'ran' }, 'red-team pass in flight'],
+    [{ unreadable: true }, 'red-team status unreadable'],
+    [false, 'red-team status unreadable'],
+  ])('pending blocks on stored status %j', (redTeamStatus, why) => {
+    expect(predicate({ labels, redTeamStatus })).toMatchObject({ state: 'held', why });
+  });
+  it.each([
+    ['full', marker(HEAD), 'chalbert', true],
+    ['short prefix', marker(HEAD.slice(0, 7)), 'chalbert', true],
+    ['uppercase', marker(HEAD.toUpperCase()), 'chalbert', true],
+    ['quoted mid-body', `quoted result\n> ${marker(HEAD)}\nend`, 'chalbert', true],
+    ['foreign PR', marker(HEAD, 999), 'chalbert', true],
+    ['six chars', marker(HEAD.slice(0, 6)), 'chalbert', false],
+    ['non hex', marker('z'.repeat(40)), 'chalbert', false],
+    ['another head', marker('b'.repeat(40)), 'chalbert', false],
+    ['viewer only', marker(HEAD), null, false],
+    ['outsider', marker(HEAD), 'outsider', false],
+    ['later matching marker', `${marker('b'.repeat(40))}\n${marker(HEAD)}`, 'chalbert', true],
+  ])('marker rule: %s', (_, body, login, blocks) => {
+    const result = c('red-team-result', body, login);
+    if (login === null) { delete result.author; result.viewerDidAuthor = true; }
+    const evidence = [...comments, result];
+    expect(gate({ comments: evidence, redTeamStatus: null }).blocks).toBe(blocks);
+    expect(predicate({ labels, comments: evidence, redTeamStatus: null }).state).toBe(blocks ? 'held' : 'ready');
+  });
+  it.each([
+    ['labels not array', { labels: null }],
+    ['non-string label', { labels: [...labels, {}] }],
+    ['comments not array', { comments: null }],
+    ['non-string body', { comments: [...comments, c('bad', null)] }],
+    ['null comment', { comments: [...comments, null] }],
+    ['head not 40 hex', { headRefOid: 'bad' }],
+    ['head newline', { headRefOid: HEAD + '\n' }],
+  ])('fail closed on %s', (_, over) => {
+    expect(gate(over)).toEqual({ blocks: true, reason: 'red-team evidence unreadable' });
+    expect(predicate({ labels, ...over })).toMatchObject({ state: 'held', why: 'red-team evidence unreadable' });
+  });
+  it.each([false, true].flatMap(pending => [false, true].map(accepted => ({ pending, accepted }))))(
+    'red-team:blocked always refuses: %j', ({ pending, accepted }) => {
+      expect(predicate({ labels: ['review:changes', 'red-team:blocked',
+        ...(pending ? ['red-team:pending'] : []), ...(accepted ? ['review:accepted'] : [])], redTeamStatus: null }))
+        .toMatchObject({ state: 'held', why: 'red-team hold stands' });
+    });
+  it('fixer path still refuses pending', () => {
+    expect(noCodeOwedAuthorization({ comments, liveHead: HEAD, labels, reviews: [] }))
+      .toMatchObject({ allowed: false, reason: expect.stringContaining('live review labels do not permit a no-code resume') });
+  });
+
+  const store = (over = {}) => {
+    const env = { WE_SHARED_RUNS_DIR: fixture.root + '/runs' };
+    const identity = { repo: 'owner/repo', pr: 42, head: HEAD, env };
+    const name = basename(sealedStatusPath(identity, env));
+    const listDir = vi.fn(() => ['other-head.json', name]);
+    const read = vi.fn(() => ({ status: 'queued' }));
+    const options = { ...identity, listDir, read, ...over };
+    return { options, name, listDir, read, run: () => core.readNoCodeRedTeamStatus(options) };
+  };
+  it.each([
+    { repo: 'bad' }, { repo: null }, { pr: Symbol('bad') }, { pr: 0 }, { pr: '1x' }, { pr: 1.5 },
+    { head: HEAD.slice(0, 7) }, { head: HEAD.toUpperCase() }, { head: HEAD + '\n' },
+  ])('store rejects bad identity without IO: %j', over => {
+    const s = store(over);
+    expect(s.run()).toEqual({ unreadable: true, why: 'identity' });
+    expect(s.listDir).not.toHaveBeenCalled(); expect(s.read).not.toHaveBeenCalled();
+  });
+  it.each(['ENOENT', 'ENOTDIR', 'EACCES'])('store listing %s is unreadable', code => {
+    const s = store({ listDir: () => { throw Object.assign(Error(code), { code }); } });
+    expect(s.run()).toEqual({ unreadable: true, why: 'store unreadable' });
+    expect(s.read).not.toHaveBeenCalled();
+  });
+  it.each([[], ['README'], null, [42]])('empty or malformed store listing refuses: %j', listing => {
+    const s = store({ listDir: () => listing });
+    expect(s.run()).toMatchObject({ unreadable: true }); expect(s.read).not.toHaveBeenCalled();
+  });
+  it('only a readable populated store without this head means absence', () => {
+    const s = store({ listDir: () => ['other-head.json'] });
+    expect(s.run()).toBe(null); expect(s.read).not.toHaveBeenCalled();
+    expect(s.options.listDir).toBeTypeOf('function');
+  });
+  it('store reads the exact writer path and passes through stored status', () => {
+    const status = { status: 'queued' };
+    const s = store({ read: vi.fn(() => status) });
+    expect(s.run()).toBe(status);
+    expect(s.listDir).toHaveBeenCalledWith(fixture.root + '/red-team-status');
+    expect(s.options.read).toHaveBeenCalledWith({ repo: 'owner/repo', pr: 42, head: HEAD, env: s.options.env });
+  });
+  it.each([null, undefined, false, 'malformed', { unreadable: true }])('vanished or malformed stored status: %j', status => {
+    const s = store({ read: () => status });
+    expect(s.run()).toMatchObject({ unreadable: true });
+    if (status === null) expect(s.run().why).toBe('status vanished');
+  });
+  it('stored read exceptions fail closed', () => {
+    expect(store({ read: () => { throw Error('read failed'); } }).run())
+      .toEqual({ unreadable: true, why: 'read failed' });
   });
 });

@@ -1,10 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { listOpenPrsPagedHydrated } from '../../lib/pr-list-paged.mjs';
+import { enrichPrsWithCompleteComments, LIST_COMMENTS_PAGE_SIZE } from '../pr-comments-complete.mjs';
+import { openPrPageFixture } from '../../__tests__/fixtures/open-pr-page-fixture.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { classifyMqFailureIntake, admitMqFailureRoute } from '../mq-failure-intake.mjs';
 import { refreshMqFailureHead } from '../../lib/mq-failure-refresh.mjs';
 import { collectMqFailureEvidence } from '../../lib/mq-failure-evidence.mjs';
 import { buildMqFailureRoute, parseMqFailureRoute } from '../../lib/mq-failure-route.mjs';
 import { planReconcile, BOOKKEEPING_MARKERS } from '../reconcile-core.mjs';
-import { runReconcileFixDispatch, fetchPrDiffPaths } from '../reconcile-fix-dispatch.mjs';
+import { runReconcileFixDispatch, fetchPrDiffPaths, readMqRouteLiveStateLive } from '../reconcile-fix-dispatch.mjs';
 import { createMqFailureLedger } from '../../lib/mq-failure-ledger.mjs';
 
 const identity = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
@@ -12,6 +18,20 @@ const route = { ...identity, version: 1, failedJobs: ['unit (node 22)'],
   testFiles: ['tests/widget.test.mjs'], assertions: ['FAIL tests/widget.test.mjs > keeps state', 'AssertionError: expected true'], complete: true, stale: false };
 const changedFiles = { ...identity, files: ['src/unrelated.mjs'], complete: true };
 const classify = (overrides = {}) => classifyMqFailureIntake({ ...identity, route: structuredClone(route), changedFiles: structuredClone(changedFiles), ...overrides });
+
+it('initializes MQ dispatch while the stack planner is importing', async () => {
+  vi.resetModules();
+  const [stack, dispatch] = await Promise.all([
+    import('../pr-stack.mjs'),
+    import('../reconcile-fix-dispatch.mjs'),
+  ]);
+  expect(stack.detectStacks([], { isAncestor: () => false, now: () => 1_800_000_000_000 }).pairs).toEqual([]);
+  const state = { headRefOid: identity.head, state: 'OPEN', isDraft: false,
+    mergeStateStatus: 'CLEAN', baseRefName: 'main', labels: [] };
+  const run = vi.fn(() => JSON.stringify(state));
+  expect(dispatch.readMqRouteLiveStateLive({ repo: identity.repo, pr: identity.pr, run })).toEqual(state);
+  expect(run).toHaveBeenCalledTimes(1);
+});
 
 // Reconcile-facing helpers consume an already authenticated parsed route. They
 // must retain fix admission/evidence even when their executor hint is refresh.
@@ -171,7 +191,7 @@ describe('mq failure durable fixer fallback', () => {
     };
     const dispatch = vi.fn(planned => ({ pr: planned.pr, sessionId: 'fixture-fixer' }));
     const pass = lanes => runReconcileFixDispatch({
-      root: 'fixture/dispatch', repo: 'we', dryRun: false,
+      root: 'fixture/dispatch', repo: 'we', readMqRouteLiveState: () => liveMqState(), dryRun: false,
       reconcile: () => ({ dispatch: [{ kind: 'fix', prNumber: identity.pr,
         headRefName: 'topic', headRefOid: identity.head, files: ['src/unrelated.mjs'],
         mqFailureRecovery: admitMqFailureRoute({ ...identity, repo,
@@ -222,7 +242,7 @@ describe('mq failure production changed-files intake', () => {
       const fetchFiles = vi.fn(number => fetchPrDiffPaths(number, { root: 'fixture/dispatch', repo, exec }));
       const refresh = vi.fn(() => ({ action: 'refreshed', head: 'b'.repeat(40) }));
       const dispatch = vi.fn(planned => ({ pr: planned.pr }));
-      const result = runReconcileFixDispatch({ root: 'fixture/dispatch', repo: 'we', dryRun: false,
+      const result = runReconcileFixDispatch({ root: 'fixture/dispatch', repo: 'we', readMqRouteLiveState: () => liveMqState(), dryRun: false,
         reconcile: () => planReconcile({ repo: 'we', prs: [structuredClone(pr)], agents: [], durableCounts: {} }),
         checkStaleness: () => ({ fresh: true, behind: 0 }),
         mqFailureIo: { readHead }, mqFailureLedger: { readFixFallback: () => false },
@@ -270,6 +290,7 @@ describe('mq recovery admission precedence and cap', () => {
     ['red-team:pending', { labels: [{ name: 'review:changes' }, { name: 'red-team:pending' }] }],
     ['not OPEN (merged)', { state: 'MERGED' }],
     ['not OPEN (closed)', { state: 'CLOSED' }],
+    ...['UNSTABLE', 'BLOCKED', 'BEHIND', 'UNKNOWN', undefined].map(mergeStateStatus => [String(mergeStateStatus), { mergeStateStatus }]),
     ['draft', { isDraft: true, statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'failure' }] }],
   ])('existing holds override authenticated MQ recovery: %s', (_name, overrides) => {
     const withRoute = plan(routedPr(overrides));
@@ -314,7 +335,7 @@ describe('mq recovery dispatcher guards', () => {
     const fetchFiles = vi.fn(() => ['src/unrelated.mjs']);
     const head = readHead ?? vi.fn(() => identity.head);
     const refreshMqFailure = refresh ?? vi.fn(() => ({ action: 'refreshed', head: 'b'.repeat(40) }));
-    const result = runReconcileFixDispatch({ root: 'fixture/dispatch', repo: 'we', ...(omitDryRun ? {} : { dryRun }),
+    const result = runReconcileFixDispatch({ root: 'fixture/dispatch', repo: 'we', readMqRouteLiveState: () => liveMqState(), ...(omitDryRun ? {} : { dryRun }),
       reconcile: () => ({ dispatch: entries, refusals: [] }),
       checkStaleness: () => ({ fresh: true, behind: 0 }),
       mqFailureIo: { readHead: head }, mqFailureLedger: ledger, refreshMqFailure,
@@ -400,5 +421,119 @@ describe('mq recovery dispatcher guards', () => {
     expect(f.dispatch).not.toHaveBeenCalled();
     expect(f.result.refusals).toContainEqual(expect.objectContaining({ kind: 'mq-failure-refresh', pr: identity.pr,
       why: expect.stringMatching(/operator inspection required/) }));
+  });
+});
+
+
+const liveMqState = (overrides = {}) => ({ headRefOid: identity.head, state: 'OPEN', isDraft: false,
+  mergeStateStatus: 'CLEAN', baseRefName: 'main', labels: [{ name: 'ready-to-merge' }], ...overrides });
+const liveRefusalWhy = 'MQ route live state not CLEAN/unblocked at head; retried next pass';
+describe('post-marker MQ live-state boundary', () => {
+  const dirs = [];
+  afterEach(() => { vi.restoreAllMocks(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+  function runLive({ prs = [routedPr()], entries, read = () => liveMqState(), dryRun = false } = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'mq-live-')); dirs.push(root);
+    const dispatch = vi.fn(p => ({ pr: p.pr })); const refresh = vi.fn(() => ({ action: 'refreshed' }));
+    const log = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const reader = vi.fn(read);
+    const result = runReconcileFixDispatch({ root, repo: 'we', dryRun, now: 1_800_000_000_000,
+      clock: () => 1_800_000_000_000, stepNow: () => 1_800_000_000_000, stepLog: () => {},
+      readMqRouteLiveState: reader, readPushHold: () => null, readPrView: () => { throw Error('unexpected PR read'); },
+      reconcile: () => entries ? { dispatch: entries, refusals: [] } : planReconcile({ repo: 'we', prs, agents: [], durableCounts: {}, now: 1_800_000_000_000 }),
+      mqFailureLedger: { readFixFallback: () => false }, refreshMqFailure: refresh,
+      mqFailureIo: { readHead: () => identity.head },
+      fetchItemlessDiffPaths: pr => pr === 42 ? route.testFiles : [`tests/widget-${pr - 100}.test.mjs`],
+      checkStaleness: () => ({ fresh: true, behind: 0 }), loadItems: () => [], findItemFn: () => null,
+      pickFreeLanes: () => Array.from({ length: 17 }, (_, i) => i + 1),
+      tryResume: () => ({ resumed: false }), tryResumeRound: null,
+      listFixClaims: () => [], listBuildClaims: () => [], priorityShadow: null, dispatch });
+    return { result, dispatch, refresh, reader, log };
+  }
+  function refused(f, pr = identity.pr) {
+    expect(f.dispatch).not.toHaveBeenCalled(); expect(f.refresh).not.toHaveBeenCalled();
+    expect(f.result.refusals).toEqual([{ pr, kind: 'mq-failure-refresh', why: liveRefusalWhy }]);
+  }
+  it('same-head UNSTABLE marker stays inert until CLEAN', () => {
+    expect(mqRows(plan(routedPr({ mergeStateStatus: 'UNSTABLE' })))).toEqual([]);
+    expect(mqRows(plan(routedPr()))).toHaveLength(1);
+  });
+  const races = [
+    ['UNSTABLE', { mergeStateStatus: 'UNSTABLE' }],
+    ...['review:human', 'red-team:blocked', 'red-team:pending'].map(name => [name, { labels: [{ name }] }]),
+    ['CLEAN control', {}],
+  ];
+  it.each(races)('paged hydration: stale CLEAN list fields plus a fresh marker: %s', (_name, change) => {
+    const pr = routedPr({ isDraft: false, baseRefName: 'main', title: 'Fixture', mergeable: 'MERGEABLE' });
+    const exec = vi.fn((_file, args) => {
+      if (args.includes('graphql')) return JSON.stringify(openPrPageFixture([pr], args.find(a => a.startsWith('query='))));
+      expect(args.slice(0, 3)).toEqual(['pr', 'view', '42']); return JSON.stringify({ comments: pr.comments });
+    });
+    const listed = listOpenPrsPagedHydrated({ repo: wePrRepo, exec, nowMs: 1_800_000_000_000,
+      paging: { pageSize: 20, pageRetries: 1, heavyMaxAgeSeconds: 1 }, heavyFields: ['comments'] });
+    expect(exec).toHaveBeenCalledTimes(2); expect(listed.rows[0].mergeStateStatus).toBe('CLEAN');
+    expect(mqRows(plan(listed.rows[0]))).toHaveLength(1);
+    const f = runLive({ prs: listed.rows, read: () => liveMqState(change) });
+    expect(f.reader).toHaveBeenCalledTimes(1);
+    if (Object.keys(change).length) refused(f); else expect(f.dispatch).toHaveBeenCalledTimes(1);
+  });
+  it.each(races)('comment completion: preserved CLEAN fields plus a completed marker: %s', (_name, change) => {
+    const comments = Array.from({ length: LIST_COMMENTS_PAGE_SIZE }, (_, i) => ({ body: `ordinary ${i}`, author: { login: 'fixture' } }));
+    const pr = routedPr({ comments });
+    const readComments = vi.fn(() => [...comments, routedPr().comments[0]]);
+    const prs = enrichPrsWithCompleteComments([pr], { repo: wePrRepo, readComments, annotate: p => p });
+    expect(readComments).toHaveBeenCalledTimes(1); expect(prs[0].mergeStateStatus).toBe('CLEAN');
+    expect(mqRows(plan(prs[0]))).toHaveLength(1);
+    const f = runLive({ prs, read: () => liveMqState(change) });
+    expect(f.reader).toHaveBeenCalledTimes(1);
+    if (Object.keys(change).length) refused(f); else expect(f.dispatch).toHaveBeenCalledTimes(1);
+  });
+  it.each([{ state: 'CLOSED' }, { isDraft: true }, { isDraft: undefined }, { baseRefName: 'other' },
+    { headRefOid: 'd'.repeat(40) }, { headRefOid: '' }, { mergeStateStatus: undefined }, { state: { toString: null } }, null, 'throws'])(
+    'live re-read refuses closed, draft, retargeted, head-changed, unreadable and throwing states: %j', change => {
+      const f = runLive({ read: () => { if (change === 'throws') throw Error('unreadable'); return change === null ? null : liveMqState(change); } });
+      refused(f); expect(f.reader).toHaveBeenCalledTimes(1);
+      if (change === 'throws') expect(f.log).toHaveBeenCalledWith(expect.stringContaining('-> refuse (unreadable)'));
+    });
+  it.each([undefined, null, {}, [{ name: '' }], [{ name: 7 }], Array.from({ length: 100 }, () => ({ name: 'safe' }))])(
+    'live re-read refuses incomplete labels: %j', labels => refused(runLive({ read: () => liveMqState({ labels }) })));
+  it('exactly 99 unblocked labels admit', () => {
+    const f = runLive({ read: () => liveMqState({ labels: Array.from({ length: 99 }, () => ({ name: 'safe' })) }) });
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+  });
+  it('transition boundary: the decision follows the post-marker read only', () => {
+    refused(runLive({ read: () => liveMqState({ mergeStateStatus: 'UNSTABLE' }) }));
+    let world = liveMqState();
+    const f = runLive({ read: () => { const observed = structuredClone(world); world.mergeStateStatus = 'UNSTABLE'; return observed; } });
+    expect(f.reader).toHaveBeenCalledTimes(1); expect(world.mergeStateStatus).toBe('UNSTABLE');
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+  });
+  it('at most sixteen live re-reads per pass', () => {
+    const entries = Array.from({ length: 17 }, (_, i) => ({ kind: 'fix', prNumber: 100 + i, headRefName: `topic-${i}`, headRefOid: identity.head,
+      files: [`tests/widget-${i}.test.mjs`], mqFailureRecovery: { repo: wePrRepo, pr: 100 + i, head: identity.head,
+        evidence: { failedJobs: route.failedJobs, testFiles: [`tests/widget-${i}.test.mjs`], assertions: route.assertions, complete: true } } }));
+    const f = runLive({ entries });
+    expect(f.reader).toHaveBeenCalledTimes(16);
+    expect(f.log.mock.calls.filter(([line]) => line.includes('mq-route-live'))).toHaveLength(16);
+    expect(f.result.refusals).toContainEqual({ pr: 116, kind: 'mq-failure-refresh', why: liveRefusalWhy });
+    expect(f.dispatch.mock.calls.map(([p]) => p.pr)).not.toContain(116);
+    expect(f.dispatch).toHaveBeenCalledTimes(16); expect(f.refresh).not.toHaveBeenCalled();
+  });
+  it('live read runs in dry-run before any refresh', () => {
+    const f = runLive({ dryRun: true, read: () => liveMqState({ mergeStateStatus: 'UNSTABLE' }) });
+    refused(f); expect(f.reader).toHaveBeenCalledTimes(1);
+  });
+  it('production live reader arguments', () => {
+    const run = vi.fn(() => JSON.stringify(liveMqState()));
+    expect(readMqRouteLiveStateLive({ repo: wePrRepo, pr: 42, run })).toEqual(liveMqState());
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith('gh', ['pr', 'view', '42', '--repo', wePrRepo, '--json',
+      'headRefOid,state,isDraft,mergeStateStatus,baseRefName,labels'], expect.objectContaining({ timeout: 30_000, throttle: { noMemo: true } }));
+  });
+  it('each live read logs its observed state with control characters stripped', () => {
+    const f = runLive({ read: () => liveMqState({ labels: [{ name: 'review:human' }] }) });
+    const lines = f.log.mock.calls.map(([s]) => s).filter(s => s.includes('mq-route-live'));
+    expect(lines).toEqual(['reconcile-fix-dispatch: PR #42 mq-route-live head=aaaaaaaaaaaa state=OPEN draft=false mergeState=CLEAN base=main blocking=review:human -> refuse\n']);
+    const bad = runLive({ read: () => liveMqState({ mergeStateStatus: 'UN\nSTABLE\u001b' }) });
+    expect(bad.log.mock.calls.map(([s]) => s).filter(s => s.includes('mq-route-live')).at(-1)).toContain('mergeState=UN STABLE ');
   });
 });

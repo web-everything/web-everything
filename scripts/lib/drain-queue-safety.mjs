@@ -355,7 +355,7 @@ function mqRefreshChecksGreen(checks, exec, opts) {
   });
 }
 
-function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow }) {
+function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false }) {
   const key = `${repo}#${pr}@${head}`;
   const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
   const prefix = `mq-same-head-refresh: #${safe(pr)} head ${safe(head)} — `;
@@ -366,8 +366,15 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow }) {
     log(`${prefix}skipped (${safe(reason)})`);
   };
   const unavailable = () => skip('state unavailable; inspect shared refresh ledger and lock before retrying');
-  if (!store) { unavailable(); return; }
-  try { if (store.has(key)) { skip('already requested'); return; } } catch { unavailable(); return; }
+  // The refresh ledger gates only the branch refresh. A claim spent at H (even by a failed update-branch,
+  // or before the recovery route existed) must not block the separate first-failure route, so a route
+  // candidate consults the ledger only after the route branch below has declined.
+  const spent = () => {
+    if (!store) { unavailable(); return true; }
+    try { if (store.has(key)) { skip('already requested'); return true; } } catch { unavailable(); return true; }
+    return false;
+  };
+  if (!routeFirstFailure && spent()) return;
   exec = createMqLiveReader(exec);
   const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } };
@@ -393,6 +400,12 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow }) {
     let checksOk = false;
     try { checksOk = unstable ? requiredGreen() : mqRefreshChecksGreen(live.statusCheckRollup, exec, opts); } catch { checksOk = false; }
     if (!checksOk) { skip('checks not green'); return; }
+    // Recovery publication retains the same rollup validation as a refresh.
+    if (routeFirstFailure && live.mergeStateStatus === 'CLEAN') {
+      skip('first real failure offered to the recovery route');
+      return true;
+    }
+    if (routeFirstFailure && spent()) return;
     // Unreadable enqueue or approval evidence is never permission to refresh.
     let allowed = false;
     try { allowed = allow?.() === true; } catch { /* Fail closed before labels or claim. */ }
@@ -1108,7 +1121,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           newestSuccess.set(name, wins[0]);
         }
         // Name-level proof: CI uploads each shard's vitest JSON report (artifact `timing-unit-<n>`). The SAME shard on
-        // the PR head's run and on the deciding main run must list the failing test, by exact file and full name,
+        // the PR head's run and on main must list the failing test, by exact file and full name,
         // with status `passed`. Anything unreadable, expired, unparsable or ambiguous fails closed.
         const shardArtifact = check => /^test-shard \((\d+)\)$/.exec(localJob(check.name))?.[1];
         const runOf = check => {
@@ -1117,25 +1130,122 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           return url.origin === 'https://github.com' && !url.search && m && `${m[1]}/${m[2]}` === repo ? Number(m[3]) : NaN;
         };
         const reports = new Map();
-        const readReport = (runId, shard, sha) => {
+        const readReport = (runId, shard, sha, allowAbsent = false) => {
           const key = `${runId}:${shard}`;
-          if (reports.has(key)) return reports.get(key);
+          if (reports.has(key)) {
+            if (reports.get(key) === null && !allowAbsent) throw new Error('report artifact missing');
+            return reports.get(key);
+          }
           if (!Number.isSafeInteger(runId) || runId <= 0 || budget <= 3) throw new Error('retry evidence budget exhausted');
           budget -= 2;
-          const list = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${runId}/artifacts?name=timing-unit-${shard}&per_page=100`],
-            { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-          // The artifact must belong to exactly this run, built from exactly the expected commit.
-          const found = (list?.artifacts ?? []).filter(a => a?.name === `timing-unit-${shard}` && a.expired !== true && Number.isSafeInteger(a.id)
-            && a.workflow_run?.id === runId && mqOid(a.workflow_run?.head_sha) === mqOid(sha));
-          if (found.length !== 1) throw new Error('report artifact missing, expired or ambiguous');
-          const zip = exec('gh', ['api', `repos/${repo}/actions/artifacts/${found[0].id}/zip`],
+          const raw = exec('gh', ['api', `repos/${repo}/actions/runs/${runId}/artifacts?name=timing-unit-${shard}&per_page=100`],
+            { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } });
+          let list;
+          try { list = JSON.parse(raw); } catch { throw new Error('report artifact list malformed or incomplete'); }
+          if (!Number.isSafeInteger(list?.total_count) || list.total_count < 0 || list.total_count > 100
+            || !Array.isArray(list.artifacts) || list.artifacts.length !== list.total_count)
+            throw new Error('report artifact list malformed or incomplete');
+          // The endpoint is name-filtered: unexpected rows are malformed, never evidence of absence.
+          if (list.artifacts.some(a => !a || typeof a !== 'object' || Array.isArray(a) || a.name !== `timing-unit-${shard}`))
+            throw new Error('report artifact list malformed or incomplete');
+          // Check ambiguity before expiry or identity: an invalid second match cannot disappear from the proof.
+          if (list.artifacts.length > 1) throw new Error('report artifact ambiguous');
+          if (list.artifacts.length === 0) {
+            reports.set(key, null);
+            if (!allowAbsent) throw new Error('report artifact missing');
+            return null;
+          }
+          const found = list.artifacts[0];
+          if (found.expired !== false) throw new Error('report artifact expired');
+          if (!Number.isSafeInteger(found.id) || found.id <= 0) throw new Error('report artifact malformed');
+          if (found.workflow_run?.id !== runId || !mqOid(sha) || mqOid(found.workflow_run?.head_sha) !== mqOid(sha))
+            throw new Error('report artifact not from this run or commit');
+          const zip = exec('gh', ['api', `repos/${repo}/actions/artifacts/${found.id}/zip`],
             { encoding: 'buffer', timeout: 120_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } });
           const json = String(exec('funzip', [], { input: zip, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
             stdio: ['pipe', 'pipe', 'pipe'] }));
-          const report = JSON.parse(json);
+          let report;
+          try { report = JSON.parse(json); } catch { throw new Error('unparsable report'); }
           if (!Array.isArray(report?.testResults)) throw new Error('unparsable report');
           reports.set(key, report);
           return report;
+        };
+        // Only positive card-only job evidence permits an absent deciding report to use the exact-sha MQ run.
+        // Cache the complete list, including failures, across tests and shards in this deciding run.
+        let decidingJobs, decidingJobsFailure, decidingJobsRead = false;
+        const requireCardOnlyShard = shard => {
+          if (!decidingJobsRead) {
+            decidingJobsRead = true;
+            try {
+              if (budget <= 0) throw new Error('retry evidence budget exhausted');
+              budget--;
+              const raw = exec('gh', ['api', `repos/${repo}/actions/runs/${deciding.id}/jobs?filter=latest&per_page=100`],
+                { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+                  stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } });
+              let list;
+              try { list = JSON.parse(raw); } catch { throw new Error('deciding jobs list malformed or incomplete'); }
+              if (!Number.isSafeInteger(list?.total_count) || list.total_count < 1 || list.total_count > 100
+                || !Array.isArray(list.jobs) || list.jobs.length !== list.total_count
+                || list.jobs.some(job => !Number.isSafeInteger(job?.id))
+                || new Set(list.jobs.map(job => job.id)).size !== list.jobs.length)
+                throw new Error('deciding jobs list malformed or incomplete');
+              if (list.jobs.some(job => job.run_id !== deciding.id || !mqOid(deciding.head_sha)
+                || mqOid(job.head_sha) !== mqOid(deciding.head_sha)))
+                throw new Error('deciding run job evidence is not a card-only shard');
+              decidingJobs = list.jobs;
+            } catch (error) { decidingJobsFailure = { error }; }
+          }
+          if (decidingJobsFailure) throw decidingJobsFailure.error;
+          const jobs = decidingJobs.filter(job => job.name === `test-shard (${shard})`);
+          const steps = jobs[0]?.steps;
+          if (jobs.length !== 1 || jobs[0].status !== 'completed' || jobs[0].conclusion !== 'success' || !Array.isArray(steps))
+            throw new Error('deciding run job evidence is not a card-only shard');
+          const receipts = steps.filter(step => step?.name === 'Card-only unit scope receipt');
+          const uploads = steps.filter(step => step?.name === 'Upload shard timings');
+          const full = steps.filter(step => step?.name === 'Full test run (no quarantine exclusions)');
+          const shards = steps.filter(step => typeof step?.name === 'string' && step.name.startsWith('Unit suite shard '));
+          const noCoverage = steps.filter(step => typeof step?.name === 'string' && step.name.startsWith('Unit suite no-coverage group'));
+          const units = steps.filter(step => typeof step?.name === 'string' && step.name.startsWith('Unit suite '));
+          if (receipts.length !== 1 || receipts[0].conclusion !== 'success'
+            || uploads.length !== 1 || uploads[0].conclusion !== 'skipped'
+            || full.length !== 1 || full[0].conclusion !== 'skipped'
+            || shards.length !== 1 || noCoverage.length !== 1
+            || units.some(step => step.conclusion !== 'skipped'))
+            throw new Error('deciding run job evidence is not a card-only shard');
+        };
+        // A card-only main push reused the full CI of this exact merge-queue commit. Read once, including failure.
+        let mergeQueueRun, mergeQueueRunFailure, mergeQueueRunRead = false;
+        const readMergeQueueRun = () => {
+          if (!mergeQueueRunRead) {
+            mergeQueueRunRead = true;
+            try {
+              if (budget <= 0) throw new Error('retry evidence budget exhausted');
+              budget--;
+              const raw = exec('gh', ['api', `repos/${repo}/actions/runs?event=merge_group&head_sha=${deciding.head_sha}&per_page=100`],
+                { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+                  stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } });
+              let list;
+              try { list = JSON.parse(raw); } catch { throw new Error('merge-queue run list malformed or incomplete'); }
+              if (!Number.isSafeInteger(list?.total_count) || list.total_count < 0 || list.total_count > 100
+                || !Array.isArray(list.workflow_runs) || list.workflow_runs.length !== list.total_count
+                || list.workflow_runs.some(run => !Number.isSafeInteger(run?.id) || run.id <= 0)
+                || new Set(list.workflow_runs.map(run => run.id)).size !== list.workflow_runs.length
+                || list.workflow_runs.some(run => run.event !== 'merge_group' || !mqOid(deciding.head_sha)
+                  || mqOid(run.head_sha) !== mqOid(deciding.head_sha)))
+                throw new Error('merge-queue run list malformed or incomplete');
+              const ci = list.workflow_runs.filter(run => run.path === '.github/workflows/ci.yml');
+              if (ci.length === 0) throw new Error('no merge-queue CI run for the deciding commit');
+              if (ci.length > 1) throw new Error('merge-queue CI run for the deciding commit ambiguous');
+              const run = ci[0];
+              if (typeof run.head_branch !== 'string' || !run.head_branch.startsWith('gh-readonly-queue/main/')
+                || run.status !== 'completed' || run.conclusion !== 'success')
+                throw new Error('merge-queue CI run for the deciding commit not green');
+              if (!(timestamp(run.created_at) > removedAt)) throw new Error('merge-queue CI run predates the ejection');
+              mergeQueueRun = run;
+            } catch (error) { mergeQueueRunFailure = { error }; }
+          }
+          if (mergeQueueRunFailure) throw mergeQueueRunFailure.error;
+          return mergeQueueRun;
         };
         const passedIn = (report, file, name) => {
           const suffix = `/${file}`;
@@ -1149,31 +1259,48 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
           return hits.length === 1 && hits[0].status === 'passed';
         };
         const headIdentity = new Map();
+        let flakeMiss;
         flaky = headGreen && failed.every(check => shardArtifact(check) !== undefined || derivedAggregate(check));
         if (flaky) {
           flaky = readQuarantineCover({ repo, commit: oid, failed, exec, flake: { passed: (file, name, check) => {
-            const shard = shardArtifact(check);
-            const headRuns = [newestSuccess.get(localJob(check.name))].filter(Boolean);
-            const headRunId = headRuns.length === 1 ? runOf(headRuns[0]) : NaN;
-            const identityKey = `${headRunId}:${headRuns[0]?.id}`;
-            if (!headIdentity.has(identityKey)) {
-              // The run must be this repo's ci.yml on the PR head, and the job must be this check's own job in that run.
-              budget -= 2;
-              const runInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${headRunId}`], { encoding: 'utf8',
-                timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-              const jobInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/jobs/${Number(/\/job\/([1-9][0-9]*)$/.exec(new URL(headRuns[0].details_url).pathname)?.[1])}`],
-                { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-              headIdentity.set(identityKey, runInfo?.id === headRunId && runInfo.path === '.github/workflows/ci.yml'
-                && mqOid(runInfo.head_sha) === head && jobInfo?.run_id === headRunId && jobInfo.name === headRuns[0].name
-                && mqOid(jobInfo.head_sha) === head);
+            try {
+              const shard = shardArtifact(check);
+              const headRuns = [newestSuccess.get(localJob(check.name))].filter(Boolean);
+              const headRunId = headRuns.length === 1 ? runOf(headRuns[0]) : NaN;
+              const identityKey = `${headRunId}:${headRuns[0]?.id}`;
+              if (!headIdentity.has(identityKey)) {
+                // The run must be this repo's ci.yml on the PR head, and the job must be this check's own job in that run.
+                budget -= 2;
+                const runInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${headRunId}`], { encoding: 'utf8',
+                  timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+                const jobInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/jobs/${Number(/\/job\/([1-9][0-9]*)$/.exec(new URL(headRuns[0].details_url).pathname)?.[1])}`],
+                  { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+                headIdentity.set(identityKey, runInfo?.id === headRunId && runInfo.path === '.github/workflows/ci.yml'
+                  && mqOid(runInfo.head_sha) === head && jobInfo?.run_id === headRunId && jobInfo.name === headRuns[0].name
+                  && mqOid(jobInfo.head_sha) === head);
+              }
+              if (headIdentity.get(identityKey) !== true || shard === undefined || headRuns.length !== 1 || headRuns[0].conclusion !== 'success')
+                throw new Error('PR head run or job identity mismatch');
+              if (!passedIn(readReport(headRunId, shard, head), file, name))
+                throw new Error('test not passed in the PR head report');
+              const mainReport = readReport(deciding.id, shard, deciding.head_sha, true);
+              if (mainReport !== null) {
+                if (!passedIn(mainReport, file, name)) throw new Error('test not passed in the deciding main report');
+                return true;
+              }
+              requireCardOnlyShard(shard);
+              const mergeQueue = readMergeQueueRun();
+              if (!passedIn(readReport(mergeQueue.id, shard, deciding.head_sha), file, name))
+                throw new Error('test not passed in the merge-queue report');
+              return true;
+            } catch (error) {
+              flakeMiss ??= String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').slice(0, 200);
+              return false;
             }
-            if (headIdentity.get(identityKey) !== true) return false;
-            return shard !== undefined && headRuns.length === 1 && headRuns[0].conclusion === 'success'
-              && passedIn(readReport(runOf(headRuns[0]), shard, head), file, name)
-              && passedIn(readReport(deciding.id, shard, deciding.head_sha), file, name);
           } } }) === true;
         }
-        if (!flaky && headGreen && !flakeReason) flakeReason = 'per-test pass proof missing, unreadable, expired or not from this shard (fails closed)';
+        if (!flaky && headGreen && !flakeReason) flakeReason = 'per-test pass proof missing, unreadable, expired or not from this shard (fails closed)'
+          + (flakeMiss ? ` (${flakeMiss})` : '');
       } catch { flaky = false; }
     }
     // P settles the named run's latest attempt; the historical named attempt need only be completed.
@@ -1240,7 +1367,7 @@ function mqRetryDeclineReasonBase(evidence, holdLine) {
   return 'retry conditions not met';
 }
 
-export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, dryRun = false, now = Date.now(),
+export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, routeFirstFailure = false, dryRun = false, now = Date.now(),
   // Hermetic under test: the live ops/quarantine branch is only consulted when a test injects a reader.
   readFreeze = readSharedFreeze,
   quarantine = { readList: process.env.VITEST || process.env.WE_UNDER_TEST ? null : () => readQuarantine() } } = {}) {
@@ -1273,12 +1400,19 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     event?.__typename === 'RemovedFromMergeQueueEvent'
     && mqFailureReasons.has(mqRemovalReason(event))
     && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
+  let routeOffered = false;
   if (!decision.hold && decision.line) log(decision.line);
   if (decision.hold) {
     log(decision.line);
     if (timelineHasFailedChecks(timeline, currentHead))
       log(`mq-same-head-retry-declined: #${String(pr).replace(/\D/g, '')} head ${currentHead} — ${mqRetryDeclineReason(retryEvidence, decision.line)}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.derivedNames?.length && retryEvidence.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`);
-    if (refresh && confirmed) mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh });
+    const failures = (Array.isArray(timeline?.nodes) ? timeline.nodes : []).filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
+      && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
+    const routeShape = routeFirstFailure && confirmed && decision.line?.endsWith(' — failed_checks')
+      && failures.length === 1 && !timeline.nodes.slice(timeline.nodes.indexOf(failures[0]) + 1)
+        .some(event => event?.__typename === 'AddedToMergeQueueEvent');
+    if (refresh && confirmed) routeOffered = mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh,
+      routeFirstFailure: routeShape }) === true;
   }
   // Keep the historical enumerable hold/line shape for existing callers. Outcome producers
   // explicitly forward reason so catch-up logs retain the explanation and deciding main run.
@@ -1287,6 +1421,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     : decision.line;
   Object.defineProperties(decision, {
     cause: { value: decision.hold ? (confirmed ? 'head-failed' : 'unknown') : null },
+    routeOffered: { value: routeOffered },
     reason: { value: reason }, mainRunId: { value: retryEvidence?.mainRunId ?? null },
   });
   return decision;
