@@ -5,7 +5,7 @@ import { createPrestageWorld } from './fixtures/merge-ai-prs-prestage-world.mjs'
 vi.mock('node:child_process', async () => (await import('./fixtures/merge-ai-prs-cli-harness.mjs')).childProcessMock);
 // Allow the CLI's label-lag repolls and fresh imports under Vitest's async test timer.
 vi.setConfig({ testTimeout: 120_000 });
-import { mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canConsumePrestagedAdmission, prestageFixClaimHeld } from '../merge-ai-prs.mjs';
@@ -13,6 +13,7 @@ import { reserve } from '../readiness/file-locks.mjs';
 import { fixDispatchResource } from '../conveyor/fix-claim-store.mjs';
 import { readLiveFixClaim } from '../conveyor/fix-procedure.mjs';
 import { createPrestageCache, resolvePrestageSettings, enqueuePrestage } from '../lib/drain-prestage.mjs';
+import { parseMqFailureRoute } from '../lib/mq-failure-route.mjs';
 import { buildLedgerEvent, EVENT_TYPES } from '../lib/verdict-ledger.mjs';
 import { createAsyncShadow } from '../lib/drain-async-shadow.mjs';
 
@@ -510,5 +511,52 @@ describe('real drain pre-stage path', () => {
     const next = (await run(true));
     expect(next.stderr).toContain('full fast drain');
     expect(next.calls.some(a => a[0] === 'pr' && a[1] === 'list' || a.some(x => x.includes('pullRequests(')))).toBe(true);
+  }));
+});
+
+
+describe('full-cascade first-failure route', () => {
+  const removal = () => ({ __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks', createdAt: '2026-11-01T12:00:00Z',
+    beforeCommit: { oid: 'b'.repeat(40), parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: sha }] } } });
+  async function routeWorld(fn) {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+    try {
+      vi.stubEnv('WE_MERGE_QUEUE_SKIP_REBASE_APPROVED_HUMAN_SURFACE', 'off');
+      await world(async context => {
+        vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', join(context.dir, 'preferences.json'));
+        await fn(context);
+      });
+    } finally { vi.unstubAllEnvs(); vi.useRealTimers(); }
+  }
+  it('cascade pass offers a first real failure and publishes it before the skip-reasons row', () => routeWorld(async ({ pr, run, dir, slug }) => {
+    pr.mergeStateStatus = 'CLEAN'; pr.mqRoute = true; pr.mqTimeline = [removal()];
+    pr.statusCheckRollup[0] = { name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: sha };
+    const next = await run();
+    const success = 'mq-failure-recovery: #42 Real MQ failure routed for recovery';
+    expect(next.stderr).toContain(success);
+    expect(next.stderr.indexOf(success)).toBeLessThan(next.stderr.indexOf('merge-ai-prs · skip-reasons:'));
+    const writes = readFileSync(join(dir, 'calls.jsonl.writes'), 'utf8').trim().split('\n').map(JSON.parse);
+    expect(writes).toHaveLength(2); expect(writes[0]).toMatchObject({ op: 'comment', pr: 42, body: expect.any(String) });
+    expect(parseMqFailureRoute({ comment: { body: writes[0].body, author: { login: 'chalbert' } }, expected: { repo: slug, pr: 42, head: sha } }))
+      .toMatchObject({ repo: slug, pr: 42, head: sha, stale: false, complete: true,
+        failedJobs: ['unit'], testFiles: ['tests/widget.test.mjs'] });
+    expect(writes[1]).toEqual({ op: 'labels', endpoint: `repos/${slug}/issues/42/labels`, payload: { labels: ['mq-failure-recovery'] } });
+    expect(next.calls.filter(a => a.includes('PUT'))).toHaveLength(0);
+    expect(next.calls.filter(a => a.some(x => x.includes('enqueuePullRequest')))).toHaveLength(0);
+  }));
+  it.each(['green-event prestage', 'admission-callback'])('%s holds keep main refresh and offer no route', mode => routeWorld(async ({ pr, run, dir }) => {
+    if (mode === 'green-event prestage') expect((await run()).stderr).toContain('eligible=true');
+    pr.mergeStateStatus = 'CLEAN'; pr.mqRoute = true; pr.mqTimeline = [removal()];
+    pr.statusCheckRollup[0] = { name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: sha };
+    if (mode === 'admission-callback') { pr.inQueue = true; pr.loseQueueAfterAdmission = true; }
+    const next = await run(mode === 'green-event prestage');
+    expect(next.report.enqueueOutcomes).toMatchObject([{ kind: 'mq-same-head-failed' }]);
+    expect(existsSync(join(dir, 'calls.jsonl.writes')), existsSync(join(dir, 'calls.jsonl.writes')) ? readFileSync(join(dir, 'calls.jsonl.writes'), 'utf8') : next.stderr).toBe(false);
+    expect(next.stderr).not.toContain('Real MQ failure routed for recovery');
+  }));
+  it('fixtures without mqRoute produce no write capture', () => routeWorld(async ({ pr, run, dir }) => {
+    pr.mqTimeline = [removal()]; pr.statusCheckRollup[0] = { name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: sha };
+    const next = await run(); expect(existsSync(join(dir, 'calls.jsonl.writes'))).toBe(false);
+    expect(next.calls.filter(a => a.some(x => x.includes('timelineItems(')))).toHaveLength(1);
   }));
 });

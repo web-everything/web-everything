@@ -5,7 +5,7 @@
  */
 import { op } from './registry.mjs';
 import { compute, effect } from './step-kinds.mjs';
-import { QUESTION_HASH, findAudit, isAcceptedQuestionHash, resolvePriorQuestionHashes } from './codex-audit.mjs';
+import { QUESTION_HASH, findAudit, hasConflictingVerdict, isAcceptedQuestionHash, resolvePriorQuestionHashes } from './codex-audit.mjs';
 import { carriesAcross } from '../lib/net-diff-fingerprint.mjs';
 export const PROTOTYPE_LOAD_OP = 'prototype-load';
 export const PROTOTYPE_LOAD_EFFECT = 'prototype-load.apply';
@@ -183,20 +183,19 @@ export function canonicalAuditEvidence(records, sha, covers = () => true, liveFp
   };
   // Unruled own WEAKENED stops before git; a matching ruling still needs canonical base coverage.
   if (own.some((d) => d.record.verdict === 'WEAKENED' && !ruled(d.record))) return { ok: false, reason: 'weakened' };
-  // Round 3: a live-head WEAKENED that findAudit cannot use (contradictory findings, unparsable time) must not vanish
-  // and leave the live head looking unaudited, which would let a carried pass decide. Only a foreign question is ignored.
-  // The same holds for a PRIOR-question WEAKENED still inside its accepted window (round 5): it is a real negative
-  // verdict on this head that findAudit may reject (contradictory findings), so the veto judges it by the same
-  // acceptance rule, with the same defaults, and an expired or unknown hash stays ignored.
   const { priorQuestionHashes = resolvePriorQuestionHashes(), now = Date.now() } = auditOptions ?? {};
-  // The veto holds per BASE, not only when the live head has no decision at all (a usable pass on base X must not hide
-  // an unusable WEAKENED on base Y). A base with a usable decision is judged by findAudit alone, so a superseded record
-  // never blocks forever. A CARRIED head is deliberately not widened: "carry veto follows findAudit" (round 4) pins that
-  // an unusable record on a carried head never blocks the carry.
-  if (list.some((r) => r?.head === sha && r.base !== sha && r.verdict === 'WEAKENED'
+  const wellFormed = (r) => Array.isArray(r.findings) && r.findings.every((f) => typeof f === 'string');
+  // Only a later well-formed FULL-ledger decision clears a negative on its base. Reuse own: a suffix or single-row
+  // lookup can resurrect a prior-question pass hidden by an unusable current record. Carried heads stay unchanged.
+  for (const [i, r] of list.entries()) {
     // An unparsable time cannot place the record outside its window, so it is judged by the hash's own expiry alone
     // (fail closed, matching a current-question record, which blocks whatever its time).
-    && isAcceptedQuestionHash(r.questionHash, { priorQuestionHashes, now, at: Number.isFinite(Date.parse(text(r.at))) ? r.at : undefined }) && !own.some((d) => d.base === r.base))) return { ok: false, reason: 'weakened' };
+    if (r?.head !== sha || r.base === sha || !isAcceptedQuestionHash(r.questionHash,
+      { priorQuestionHashes, now, at: Number.isFinite(Date.parse(text(r.at))) ? r.at : undefined })) continue;
+    const d = own.find((entry) => entry.base === r.base)?.record ?? null;
+    const candidate = !wellFormed(r) || (r !== d && (r.verdict === 'WEAKENED' || hasConflictingVerdict(r.verdict, r.findings)));
+    if (candidate && !(d && wellFormed(d) && list.indexOf(d) > i)) return { ok: false, reason: 'weakened' };
+  }
   // Round 6: a carried head's PRIOR-question WEAKENED that findAudit would accept on its own can be hidden by an unusable
   // current-question record for the same head+base (findAudit lets even an unusable current record block the prior
   // fallback, which is right for a PASS but fail-open for a NEGATIVE verdict). Such a record keeps vetoing, judged by

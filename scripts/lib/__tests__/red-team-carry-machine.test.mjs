@@ -9,10 +9,11 @@ import { join } from 'node:path';
 import { resumeRedTeamCarry, readRedTeamCarry } from '../red-team-carry-machine.mjs';
 import { createRedTeamCarryIo } from '../red-team-carry-io.mjs';
 import { redTeamMarker } from '../red-team-gate.mjs';
+import { redTeamCheckRunPayload } from '../red-team-check-run.mjs';
 
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-const boundaries = ['after-intent', 'after-label', 'after-comment', 'before-done'];
+const boundaries = ['after-label', 'after-comment', 'after-intent', 'before-done'];
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'red-team-carry-'));
   roots.push(root);
@@ -36,23 +37,24 @@ function fixture() {
 }
 
 describe('resumable red-team not-owed carry', () => {
-  it.each(boundaries)('resumes a crash %s exactly once', boundary => {
+  it.each(boundaries)('resumes a crash %s without repeating the label or comment', boundary => {
     const f = fixture();
     f.io.checkpoint = vi.fn(step => { if (step === boundary) throw Error('crash'); });
     expect(f.run).toThrow('crash');
     delete f.io.checkpoint;
     expect(f.run()).toMatchObject({ outcome: 'policy-clear' });
     expect(f.state()).toMatchObject({ step: 'done', loopPayload: { verdict: null } });
-    expect(f.io.recordIntent).toHaveBeenCalledTimes(1);
+    expect(f.io.recordIntent).toHaveBeenCalledTimes(['after-intent', 'before-done'].includes(boundary) ? 2 : 1);
     expect(f.io.applyLabel).toHaveBeenCalledTimes(1);
     expect(f.io.postResult).toHaveBeenCalledTimes(1);
   });
-  it.each(['recordIntent', 'applyLabel', 'postResult'])('observes %s after a crash before its journal write', method => {
+  it.each(['applyLabel', 'postResult', 'recordIntent'])('observes %s after a crash before its journal write', method => {
     const f = fixture(), action = f.io[method].getMockImplementation();
     f.io[method].mockImplementationOnce(() => { action(); throw Error('lost reply'); });
     expect(f.run).toThrow('lost reply');
     f.run();
-    expect(f.io[method]).toHaveBeenCalledTimes(1);
+    // Status/check projection is retryable even when the status persisted before the lost reply.
+    expect(f.io[method]).toHaveBeenCalledTimes(method === 'recordIntent' ? 2 : 1);
     expect(f.state().step).toBe('done');
   });
   it('a done key performs no IO or writes', () => {
@@ -126,7 +128,7 @@ describe('resumable red-team not-owed carry', () => {
     expect(JSON.parse(readFileSync(effects, 'utf8'))).toEqual({ intent: 1, label: 1, comment: 1 });
     expect(f.state().step).toBe('done');
   });
-  it.each(['intent', 'label', 'comment'])('does not mark an unobserved %s effect complete', step => {
+  it.each(['label', 'comment', 'intent'])('does not mark an unobserved %s effect complete', step => {
     const f = fixture();
     f.io[{ intent: 'recordIntent', label: 'applyLabel', comment: 'postResult' }[step]].mockImplementation(() => {});
     expect(f.run).toThrow(/not observed/);
@@ -135,7 +137,7 @@ describe('resumable red-team not-owed carry', () => {
   it.each(['invalid JSON', 'wrong identity', 'accept verdict', 'unknown step'])(
     'unreadable journal (%s) refuses with an operator diagnostic and no effects', kind => {
       const f = fixture();
-      f.io.checkpoint = () => { throw Error('crash'); };
+      f.io.labelApplied = vi.fn().mockImplementationOnce(() => { throw Error('crash'); });
       expect(f.run).toThrow('crash');
       const state = f.state(), dir = join(roots.at(-1), 'red-team-status', 'carry');
       if (kind === 'wrong identity') state.pr++;
@@ -160,7 +162,14 @@ function liveFixture() {
   const effects = { applyLabel: vi.fn(() => { live.labels = ['red-team:clear']; }),
     postResult: vi.fn(({ body }) => live.comments.push({ body, author: { login: 'web-everything' } })) };
   const options = { env: f.io.env, ...effects, readStatus: () => live.status,
-    writeStatus: value => { live.status = value; }, readEvidence: () => live.evidence,
+    writeStatus: (value, options) => {
+      live.status = value;
+      const headSha = value.head;
+      const posted = options.postCheckRun({ ...value, headSha,
+        env: { ...options.env, WE_RED_TEAM_CHECK_LOCK_DIR: join(roots.at(-1), 'check-locks') },
+        gh: () => '', payload: redTeamCheckRunPayload({ ...value, headSha, hold: null }) });
+      return { published: posted.ok === true };
+    }, readEvidence: () => live.evidence,
     readLive: () => ({ headRefOid: live.headRefOid, labels: live.labels }), readComments: () => live.comments,
     skipPolicy: () => live.policy, proveMove: vi.fn(() => ({ ok: true })),
   };
@@ -169,6 +178,22 @@ function liveFixture() {
 }
 
 describe('carry production IO guards and marker postconditions', () => {
+  it.each([
+    { status: 'completed', conclusion: 'failure' },
+    { status: 'in_progress', conclusion: undefined },
+  ])('refuses a published $status/$conclusion projection and retries', projection => {
+    const f = liveFixture(), write = f.options.writeStatus;
+    f.options.writeStatus = (value, options) => write(value, { ...options,
+      postCheckRun: args => options.postCheckRun({ ...args, payload: { ...args.payload, ...projection } }),
+    });
+    expect(f.run).toThrow('carry status projection not published');
+    expect(f.state().step).toBe('comment');
+    f.options.writeStatus = write;
+    expect(f.run()).toEqual({ outcome: 'policy-clear' });
+    expect(f.effects.applyLabel).toHaveBeenCalledTimes(1);
+    expect(f.effects.postResult).toHaveBeenCalledTimes(1);
+  });
+
   const restampHeadline = '📌 review — acceptance re-stamped after a rebase (no new review)';
   const reviewComment = sha => ({ body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->`,
     author: { login: 'web-everything' } });
@@ -273,7 +298,7 @@ describe('carry production IO guards and marker postconditions', () => {
     });
   it('each execution re-proves the move, including a pinned carried read', () => {
     const f = liveFixture();
-    f.options.checkpoint = step => { if (step === 'after-label') throw Error('crash'); };
+    f.options.checkpoint = step => { if (step === 'after-intent') throw Error('crash'); };
     expect(f.run).toThrow('crash');
     f.live.evidence = { ...f.live.evidence, loopPayload: f.state().loopPayload,
       status: { ...f.live.status, head: f.input.head, skipCardOnly: true } };

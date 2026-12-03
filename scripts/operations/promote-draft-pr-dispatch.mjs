@@ -83,7 +83,7 @@ import { reduceCheckState } from './pr-status.mjs';
 import { getRequiredStatusChecks } from '../lib/required-status-checks.mjs';
 import { applyReviewStatus } from '../conveyor/review-status-tag.mjs';
 import { readLiveDrainClaim } from '../conveyor/fix-procedure.mjs';
-import { CLOSE_SUPERSEDED_MARKER, noCodeRearmPlan, NO_CODE_REARM_RECEIPT, parseNoCodeRearmReceipt } from '../conveyor/stand-down-answer-core.mjs';
+import { CLOSE_SUPERSEDED_MARKER, noCodeRearmPlan, NO_CODE_REARM_RECEIPT, parseNoCodeRearmReceipt, readNoCodeRedTeamStatus, redTeamPendingBlocksNoCodeRearm } from '../conveyor/stand-down-answer-core.mjs';
 import { isGithubStacked, stackReviewWhileBaseOpen } from '../lib/stack-review-while-open.mjs';
 
 const THIS_CODE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -307,6 +307,7 @@ export function runReconcilePromoteDraftDispatch({
   rearm = defaultNoCodeRearm,
   acquireRearmLock = acquireNoCodeRearmLock,
   readClaim = readLiveDrainClaim,
+  readRedTeamStatus = readNoCodeRedTeamStatus,
   // #3902 — strips `ready-to-merge` when the STUCK restore variant applies its review hold.
   removeLabel = defaultRemoveLabel,
   // #2811/#2821 follow-up — clear the now-stale `review-status:awaiting-ci` / `review-status:awaiting-base` label the INSTANT a draft promotes,
@@ -503,14 +504,23 @@ export function runReconcilePromoteDraftDispatch({
       refusals.push({ pr: entry.prNumber, kind: 'label-failed', why: String((e && e.message) || e).split('\n')[0] });
     }
   }
-  // Finish each entry atomically; defer the remaining entries when the tick must yield.
-  const rearmEntries = (reconciled.dispatch ?? []).filter(e => e.kind === 'rearm-no-code');
+  // Finish each entry atomically. Always finish the first rearm entry of the pass even past the deadline
+  // (planning alone outlasts the budget, as for promote entries above); defer the rest on the deadline,
+  // and every entry on an adoption yield.
+  let rearmEntries = (reconciled.dispatch ?? []).filter(e => e.kind === 'rearm-no-code');
+  if (deadlineAt != null || cursor != null) {
+    rearmEntries.sort((a, b) => a.prNumber - b.prNumber);
+    const start = rearmEntries.findIndex(entry => entry.prNumber >= cursor);
+    if (start > 0) rearmEntries = [...rearmEntries.slice(start), ...rearmEntries.slice(0, start)];
+  }
+  let rearmHandled = 0;
   for (const [index, entry] of rearmEntries.entries()) {
     yieldedForAdoption ||= safeAdoptYield(shouldYield);
-    if (yieldedForAdoption || (deadlineAt != null && now() > deadlineAt)) {
+    if (yieldedForAdoption || (deadlineAt != null && now() > deadlineAt && rearmHandled > 0)) {
       deferred.push(...rearmEntries.slice(index).map(row => row.prNumber));
       break;
     }
+    rearmHandled += 1;
     handled += 1;
     const prNumber = entry.prNumber;
     let release;
@@ -531,7 +541,15 @@ export function runReconcilePromoteDraftDispatch({
         refusals.push({ pr: prNumber, kind: 'rearm-no-code-unreadable', why: `${String(e?.message ?? e).split('\n')[0]}; operator must inspect the complete thread and labels before a fresh answer` });
         continue;
       }
-      const plan = noCodeRearmPlan({ comments, labels, headRefOid: entry.expectHead });
+      const pendingPath = labels.includes('red-team:pending') && !labels.includes('red-team:blocked');
+      const readStatus = () => {
+        try {
+          const status = readRedTeamStatus({ repo: repoSlug, pr: prNumber, head: entry.expectHead });
+          return status === undefined ? { unreadable: true } : status;
+        } catch { return { unreadable: true }; }
+      };
+      const plan = noCodeRearmPlan({ comments, labels, headRefOid: entry.expectHead,
+        ...(pendingPath ? { redTeamStatus: readStatus() } : {}) });
       if (plan.state !== 'ready' || plan.answerId !== entry.answerId) {
         refusals.push({ pr: prNumber, kind: 'rearm-no-code-stale', why: plan.why });
         continue;
@@ -549,11 +567,12 @@ export function runReconcilePromoteDraftDispatch({
         refusals.push({ pr: prNumber, kind: 'rearm-no-code-unreadable', why: String(e?.message ?? e).split('\n')[0] });
         continue;
       }
+      let posted;
       try {
         const receipt = NO_CODE_REARM_RECEIPT(plan.answerId, entry.expectHead);
         const priorIds = new Set(comments.map(c => c.id));
         postComment({ repoSlug, prNumber, comment: receipt });
-        const posted = readThread(prNumber, { repo: repoSlug, maxPages: 10 });
+        posted = readThread(prNumber, { repo: repoSlug, maxPages: 10 });
         if (!Array.isArray(posted) || !posted.some(c => c.id != null && !priorIds.has(c.id)
           && c.body === receipt && parseNoCodeRearmReceipt(c)?.answerId === plan.answerId)) {
           throw Error('receipt author could not be confirmed; operator must inspect the posted receipt');
@@ -561,6 +580,19 @@ export function runReconcilePromoteDraftDispatch({
       } catch (e) {
         refusals.push({ pr: prNumber, kind: 'rearm-no-code-receipt-failed', why: String(e?.message ?? e).split('\n')[0] });
         continue;
+      }
+      if (pendingPath) {
+        try {
+          const freshLabels = validatePrLabels(readPrLabels({ repoSlug, prNumber, expectHead: entry.expectHead }))
+            .map(l => typeof l === 'string' ? l : l.name);
+          if (freshLabels.includes('red-team:blocked')) throw Error('red-team hold stands');
+          const pending = redTeamPendingBlocksNoCodeRearm({ labels: freshLabels, comments: posted,
+            headRefOid: entry.expectHead, redTeamStatus: readStatus() });
+          if (pending.blocks) throw Error(pending.reason);
+        } catch (e) {
+          refusals.push({ pr: prNumber, kind: 'rearm-no-code-stale', why: `after receipt: ${String(e?.message ?? e).split('\n')[0]}` });
+          continue;
+        }
       }
       let child, observed;
       try {
@@ -600,7 +632,14 @@ export function runReconcilePromoteDraftDispatch({
       refusals.push({ pr: entry.prNumber, kind: 'close-failed', why: String((e && e.message) || e).split('\n')[0] });
     }
   }
-  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, refusals, reconcileRefusals: reconciled.refusals?.length ?? 0, reconcileRefusalDetails: reconciled.refusals };
+  let nextCursor = deferred[0] ?? null;
+  if (deadlineAt != null || cursor != null) {
+    // Both action kinds rotate by this shared cursor. Resume at the next deferred PR in that same
+    // circular order: insertion order favours promotion deferrals and can starve later rearms forever.
+    const deferredInPrOrder = [...deferred].sort((a, b) => a - b);
+    nextCursor = deferredInPrOrder.find(pr => pr >= cursor) ?? deferredInPrOrder[0] ?? null;
+  }
+  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor, dispatched, refusals, reconcileRefusals: reconciled.refusals?.length ?? 0, reconcileRefusalDetails: reconciled.refusals };
 }
 
 const IS_CLI = process.argv[1] && new URL(import.meta.url).pathname === process.argv[1];

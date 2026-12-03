@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import * as completeComments from '../../conveyor/pr-comments-complete.mjs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { assertTrustedAcceptAdmission, planRedTeamOnSkip, planRedTeamRecovery, staleNotOwedWitness } from '../review-red-team-on-skip.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newRunRecord, readRun, writeRun } from '../../operations/run-store.mjs';
@@ -12,8 +14,12 @@ import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
 import { pidStartTime } from '../pid-alive.mjs';
+import * as claimPids from '../pid-alive.mjs';
+import * as claimGate from '../red-team-gate.mjs';
+import { createHash } from 'node:crypto';
 import { reviewRunIndexPath } from '../review-run-index.mjs';
 import { readRedTeamCarry, resumeRedTeamCarry } from '../red-team-carry-machine.mjs';
+import { createRedTeamCarryIo } from '../red-team-carry-io.mjs';
 import { evaluateRedTeamCheckFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
 import { publishStoredRedTeamResult, needsPublish } from '../red-team-withheld-publish.mjs';
 import { RED_TEAM_UNSEALED_HOLD_PREFIX, RED_TEAM_NO_RESULT_HOLD_PREFIX, statusOwesPublication } from '../drain-red-team-evidence.mjs';
@@ -21,6 +27,12 @@ import * as escalatedReview from '../../operations/review-pr.mjs';
 import * as escalatedJury from '../jury-core.mjs';
 import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
 import { NOW as ESC_NOW, redTeamFixture } from '../../conveyor/soak/breaks/review-human-escalated-head-no-advisory.mjs';
+
+const claimHost = vi.hoisted(() => ({ active: false }));
+vi.mock('node:os', async original => {
+  const os = await original();
+  return { ...os, hostname: () => claimHost.active ? 'fixture-host' : os.hostname() };
+});
 
 describe('#7385 red-team evidence after the owed advisory', () => {
   const policyFixture = usePolicyFixture(ESC_NOW);
@@ -72,7 +84,428 @@ const sealAtFinish = (f, { findings = [], comments = [cleanResultComment(f)], ca
 };
 const payload = head => ({ verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } });
 
+describe('card-only carry round publication', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T12:00:00Z'));
+  beforeEach(() => {
+    claimHost.active = true;
+    vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+    vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+  });
+  afterEach(() => { claimHost.active = false; vi.restoreAllMocks(); });
+
+  function carryFixture() {
+    const root = mkdtempSync(join(policy.root, 'carry-')), runsDir = join(root, 'runs');
+    mkdirSync(runsDir);
+    const env = { HOME: root, WE_SHARED_RUNS_DIR: runsDir, OPERATION_RUNS_DIR: runsDir,
+      WE_RED_TEAM_CHECK_LOCK_DIR: join(root, 'check-locks') };
+    const key = { repo: 'owner/repo', pr: 42, head: 'a'.repeat(40), env };
+    const from = 'b'.repeat(40);
+    const read = { netBasis: { rev: key.head }, diffText: '+card', netChangedFiles: ['backlog/123-card.md'] };
+    const input = { ...key, loopPayload: { verdict: null, carriedFrom: from, findings: { read } } };
+    const sourcePayload = { ...payload(from), findings: { read: { ...read, netBasis: { rev: from } } } };
+    const sourceEvidence = { loopPayload: sourcePayload, recorded: false, seatRecorded: false, inFlight: false,
+      status: { head: from, status: 'finished', result: 'skipped', skipCardOnly: true, loopPayload: sourcePayload } };
+    const live = { headRefOid: key.head, labels: ['red-team:pending'], comments: [] };
+    const order = [], checks = [], publications = [];
+    const state = () => readRedTeamCarry(key);
+    const gh = vi.fn((args, opts = {}) => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify(live);
+      if (args[0] === 'pr' && args[1] === 'edit') {
+        order.push('label'); live.labels = ['red-team:clear']; return '';
+      }
+      if (args[0] === 'api' && args[1] === 'installation/repositories?per_page=1') return '1';
+      if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify({
+        data: { repository: { pullRequest: { comments: { totalCount: live.comments.length } } } },
+      });
+      if (args[0] === 'api' && args.includes('--paginate')) {
+        const escape = value => value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t/g, '\\t');
+        return live.comments.map(c => [c.body, c.createdAt, c.author.login, c.id].map(escape).join('\t')).join('\n');
+      }
+      if (args[0] === 'api' && args[1] === `repos/${key.repo}/issues/${key.pr}/comments`) {
+        if (!args.includes('POST')) return JSON.stringify(live.comments);
+        expect(state().step).toBe('label');
+        order.push('comment');
+        live.comments.push({ ...JSON.parse(opts.input), id: `IC_${live.comments.length + 1}`,
+          createdAt: new Date().toISOString(), author: { login: 'web-everything' } });
+        return '{}';
+      }
+      if (args[0] === 'api' && args[1] === `repos/${key.repo}/check-runs`) {
+        order.push('check'); checks.push(JSON.parse(opts.input)); return '{}';
+      }
+      if (args[0] === 'api' && args[1] === `repos/${key.repo}/statuses/${key.head}`) {
+        publications.push(JSON.parse(opts.input)); return '{}';
+      }
+      throw Error(`unexpected fixture gh: ${JSON.stringify(args)}`);
+    });
+    const drain = () => readDrainRedTeamEvidence({ ...key, runsDir, readScorecards: () => [],
+      lookup: () => ({ run: sourcePayload }), now: Date.now(), host: 'fixture-host', namespace: 'fixture-namespace',
+      isAlive: () => { throw Error('unexpected pid probe'); }, readPidStart: () => 'fixture-start' });
+    const writeStatus = vi.fn((value, options) => recordRedTeamStatus(value, { ...options, gh,
+      host: 'fixture-host', namespace: 'fixture-namespace', readPidStart: () => 'fixture-start', log: () => {} }));
+    const writerComments = vi.spyOn(completeComments, 'readCompletePrComments');
+    const options = { env, lanePath: root, readLive: () => JSON.parse(gh(['pr', 'view', String(key.pr)])),
+      readComments: () => JSON.parse(gh(['api', `repos/${key.repo}/issues/${key.pr}/comments`])),
+      readEvidence: () => state() ? drain() : sourceEvidence, writeStatus,
+      skipPolicy: () => true, proveMove: () => ({ ok: true }),
+      applyLabel: () => gh(['pr', 'edit', String(key.pr), '--add-label', 'red-team:clear', '--remove-label', 'red-team:pending']),
+      postResult: ({ body }) => gh(['api', `repos/${key.repo}/issues/${key.pr}/comments`, '--method', 'POST', '--input', '-'],
+        { input: JSON.stringify({ body }) }) };
+    const run = () => resumeRedTeamCarry(input, createRedTeamCarryIo(options));
+    return { key, input, live, order, checks, publications, state, gh, drain, writeStatus, writerComments, options, run };
+  }
+
+  it('carry posts its result before the round check (integration)', () => {
+    const f = carryFixture();
+    expect(f.run()).toEqual({ outcome: 'policy-clear' });
+    expect(f.checks).toEqual([expect.objectContaining({ conclusion: 'success',
+      output: { title: 'Red team clear', summary: expect.not.stringContaining('unknown(missing)') } })]);
+    expect(f.order).toEqual(['label', 'comment', 'check']);
+    expect(f.writeStatus).toHaveBeenCalledTimes(1);
+    // The status writer must observe the posted result through its own read under the claim.
+    expect(f.writerComments).toHaveReturnedWith(f.live.comments);
+    expect(f.writerComments.mock.invocationCallOrder[0]).toBeGreaterThan(f.writeStatus.mock.invocationCallOrder[0]);
+    expect(f.publications.at(-1)).toMatchObject({ context: 'red-team/publication #42', state: 'success' });
+    expect(f.state().step).toBe('done');
+    expect(readRedTeamPublicationHold(f.key)).toBeNull();
+  });
+
+  it.each(['after-label', 'after-comment', 'lost comment reply', 'failed projection', 'lost projection reply'])(
+    'repairs a prior-order failed check on resume: %s', boundary => {
+      const f = carryFixture();
+      // Recreate the old ordering: status/check publication preceded the result comment.
+      f.options.checkpoint = step => { if (step === 'after-label') throw Error('old crash'); };
+      expect(f.run).toThrow('old crash');
+      f.writeStatus({ ...f.key, loopPayload: f.state().loopPayload, status: 'finished',
+        result: { status: 'skipped', policy: 'card-only' } }, { env: f.key.env });
+      expect(f.checks.at(-1)).toMatchObject({ conclusion: 'failure' });
+      expect(readRedTeamStatus(f.key)).toMatchObject({ status: 'finished', result: { status: 'skipped' } });
+      expect(createRedTeamCarryIo(f.options).intentRecorded(f.state())).toBe(true);
+      f.writeStatus.mockClear();
+      delete f.options.checkpoint;
+
+      if (boundary === 'after-comment') {
+        f.options.checkpoint = step => { if (step === 'after-comment') throw Error('new crash'); };
+        expect(f.run).toThrow('new crash');
+        delete f.options.checkpoint;
+      } else if (boundary === 'lost comment reply') {
+        const post = f.options.postResult;
+        f.options.postResult = value => { post(value); throw Error('lost reply'); };
+        expect(f.run).toThrow('lost reply');
+        f.options.postResult = post;
+      } else if (boundary === 'failed projection') {
+        f.writeStatus.mockImplementationOnce(() => { throw Error('projection unavailable'); });
+        expect(f.run).toThrow('projection unavailable');
+        expect(f.state().step).not.toBe('done');
+        expect(f.checks.at(-1)).toMatchObject({ conclusion: 'failure' });
+      } else if (boundary === 'lost projection reply') {
+        const write = f.writeStatus.getMockImplementation();
+        f.writeStatus.mockImplementationOnce((value, options) => {
+          write(value, options);
+          throw Error('lost projection reply');
+        });
+        expect(f.run).toThrow('lost projection reply');
+        expect(f.state().step).not.toBe('done');
+        expect(f.checks.at(-1)).toMatchObject({ conclusion: 'success' });
+        expect(createRedTeamCarryIo(f.options).intentRecorded(f.state())).toBe(true);
+      }
+
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.writeStatus).toHaveBeenCalled();
+      const retries = boundary === 'lost projection reply' ? ['check'] : [];
+      expect(f.checks.map(check => check.conclusion)).toEqual(['failure', 'success', ...retries.map(() => 'success')]);
+      expect(f.order).toEqual(['label', 'check', 'comment', 'check', ...retries]);
+      expect(f.live.comments).toHaveLength(1);
+      expect(readRedTeamPublicationHold(f.key)).toBeNull();
+      expect(f.state().step).toBe('done');
+      const writes = f.writeStatus.mock.calls.length;
+      expect(f.run()).toEqual({ outcome: 'already' });
+      expect(f.writeStatus).toHaveBeenCalledTimes(writes);
+    });
+
+  it.each(['check post', 'publication hold clear'])(
+    'keeps a failed %s retryable even after the status persists', boundary => {
+      const f = carryFixture(), gh = f.gh.getMockImplementation();
+      f.gh.mockImplementation((args, options) => {
+        if (boundary === 'check post' && args[1] === `repos/${f.key.repo}/check-runs`) throw Error('check unavailable');
+        if (boundary === 'publication hold clear' && args[1] === `repos/${f.key.repo}/statuses/${f.key.head}`
+          && JSON.parse(options.input).state === 'success') throw Error('status unavailable');
+        return gh(args, options);
+      });
+      expect(f.run).toThrow('carry status projection not published');
+      expect(readRedTeamStatus(f.key)).toMatchObject({ status: 'finished', result: { status: 'skipped' } });
+      expect(f.state().step).toBe('comment');
+      expect(readRedTeamPublicationHold(f.key)).not.toBeNull();
+
+      f.gh.mockImplementation(gh);
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.writeStatus).toHaveBeenCalledTimes(2);
+      expect(f.checks.at(-1)).toMatchObject({ conclusion: 'success' });
+      expect(f.live.comments).toHaveLength(1);
+      expect(f.order.filter(effect => effect === 'label')).toHaveLength(1);
+      expect(readRedTeamPublicationHold(f.key)).toBeNull();
+      expect(f.state().step).toBe('done');
+    });
+
+  it.each(['API 502', 'incomplete thread', 'unreadable labels'])(
+    'keeps a non-clear projection retryable after %s in the status writer', failure => {
+      const f = carryFixture();
+      if (failure === 'unreadable labels') {
+        f.writerComments.mockImplementationOnce(() => {
+          f.gh.mockImplementationOnce(() => JSON.stringify({ headRefOid: f.key.head, labels: null }));
+          return f.live.comments;
+        });
+      } else {
+        f.writerComments.mockImplementationOnce(() => { throw Error(failure); });
+      }
+
+      expect(f.run).toThrow('carry status projection not published');
+      expect(f.state().step).toBe('comment');
+      expect(readRedTeamPublicationHold(f.key)).not.toBeNull();
+      expect(f.checks.some(check => check.conclusion === 'success')).toBe(false);
+
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.writeStatus).toHaveBeenCalledTimes(2);
+      expect(f.checks.at(-1)).toMatchObject({ status: 'completed', conclusion: 'success' });
+      expect(f.live.comments).toHaveLength(1);
+      expect(f.order.filter(effect => effect === 'label')).toHaveLength(1);
+      expect(readRedTeamPublicationHold(f.key)).toBeNull();
+      expect(f.state().step).toBe('done');
+      expect(f.run()).toEqual({ outcome: 'already' });
+    });
+
+  it.each([undefined, {}, { published: true }, { published: false }])(
+    'requires a confirmed clear check even when the writer returns %j', publication => {
+      const f = carryFixture();
+      f.writeStatus.mockImplementationOnce(value => {
+        recordRedTeamStatus(value, { env: f.key.env });
+        return publication;
+      });
+      expect(f.run).toThrow('carry status projection not published');
+      expect(f.state().step).toBe('comment');
+      expect(f.run()).toEqual({ outcome: 'policy-clear' });
+      expect(f.checks.at(-1)).toMatchObject({ conclusion: 'success' });
+    });
+
+  it('crash after the comment, before the projection', () => {
+    const f = carryFixture();
+    f.options.checkpoint = step => { if (step === 'after-comment') throw Error('crash'); };
+    expect(f.run).toThrow('crash');
+    expect(f.state().step).toBe('comment');
+    expect(readRedTeamStatus(f.key)).toBeNull();
+    expect(f.writeStatus).not.toHaveBeenCalled();
+    expect(f.checks).toEqual([]);
+    expect(f.drain()).toMatchObject({ carry: { step: 'comment' }, loopPayload: { verdict: null },
+      status: { status: 'finished', result: { status: 'skipped', policy: 'card-only' } } });
+    const plan = planRedTeamOnSkip({ repo: f.key.repo, env: f.key.env, now: Date.now(), lastDispatch: new Map(),
+      setting: { enabled: true, retryCooldownMin: 1 }, refusals: [{ kind: 'already-reviewed-head', prNumber: f.key.pr }],
+      rawPrs: [{ number: f.key.pr, ...f.live, reviews: [] }], readCarry: f.state, readEvidence: f.drain,
+      readStatus: () => readRedTeamStatus(f.key), readSeal: () => null, proveMove: () => ({ ok: true }),
+      readReviewRuns: () => [], headNeverReviewed: () => false });
+    expect(plan).toMatchObject([{ action: 'dispatch', mode: 'fresh' }]);
+    delete f.options.checkpoint;
+    expect(f.run()).toEqual({ outcome: 'policy-clear' });
+    expect(f.order).toEqual(['label', 'comment', 'check']);
+    expect(f.writeStatus).toHaveBeenCalledTimes(1);
+    expect(f.checks).toMatchObject([{ conclusion: 'success', output: { title: 'Red team clear' } }]);
+    expect(f.state().step).toBe('done');
+  });
+
+  it('a crash in recordIntent keeps the comment journal and its unfinished projection', () => {
+    const f = carryFixture();
+    f.writeStatus.mockImplementationOnce(() => { throw Error('crash'); });
+    expect(f.run).toThrow('crash');
+    expect(f.state().step).toBe('comment');
+    expect(f.order).toEqual(['label', 'comment']);
+    expect(readRedTeamStatus(f.key)).toBeNull();
+    expect(f.checks).toEqual([]);
+    expect(f.drain()).toMatchObject({ carry: { step: 'comment' }, loopPayload: { verdict: null },
+      status: { status: 'finished', result: { status: 'skipped', policy: 'card-only' } } });
+  });
+
+  it.each(['never observed', 'missing', 'untrusted', 'wrong head'])(
+    'projection refuses without an observed result: %s', kind => {
+      const f = carryFixture(), io = createRedTeamCarryIo(f.options);
+      if (kind === 'untrusted' || kind === 'wrong head') f.live.comments.push({
+        ...policyClearComment({ ...f.key, ...(kind === 'wrong head' ? { head: 'c'.repeat(40) } : {}) }),
+        ...(kind === 'untrusted' ? { author: { login: 'attacker' } } : {}),
+      });
+      const observe = io.resultVisible;
+      io.resultVisible = state => { if (kind !== 'never observed') observe(state); return true; };
+      expect(() => resumeRedTeamCarry(f.input, io)).toThrow('carry result not observed before status projection; retry');
+      expect(f.writeStatus).not.toHaveBeenCalled();
+      expect(readRedTeamStatus(f.key)).toBeNull();
+      expect(f.checks).toEqual([]);
+    });
+
+  it.each(['before status claim', 'publication setup'])(
+    'FLOW-DMN-117: a send-back arriving during %s keeps the carried head held', boundary => {
+      const f = carryFixture();
+      const claim = join(redTeamStatusDir(f.key.env),
+        `${encodeURIComponent(f.key.repo)}-${f.key.pr}-${f.key.head}.json.retry-claim`);
+      const sendBack = () => {
+        expect(f.live.comments).toHaveLength(1);
+        f.live.comments.push({ id: 'IC_send_back', createdAt: new Date().toISOString(),
+          author: { login: 'web-everything' },
+          body: renderRedTeamComment({ pr: f.key.pr, rev: f.key.head, provider: 'fixture', model: 'fixture',
+            recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ category: 'correctness', impact: 'broken',
+              summary: 'confirmed break arriving after the carry cache read', confirmedByRecheck: true }] }) });
+      };
+      const writeStatus = f.writeStatus.getMockImplementation();
+      if (boundary === 'before status claim') f.writeStatus.mockImplementationOnce((value, options) => {
+        expect(existsSync(claim)).toBe(false);
+        sendBack();
+        return writeStatus(value, options);
+      });
+      const gh = f.gh.getMockImplementation(), threadReadsUnderClaim = [];
+      f.gh.mockImplementation((args, options) => {
+        if (boundary === 'publication setup' && args[1] === 'installation/repositories?per_page=1') {
+          expect(existsSync(claim)).toBe(true);
+          sendBack();
+        }
+        if (args.includes('--paginate')) threadReadsUnderClaim.push(existsSync(claim));
+        return gh(args, options);
+      });
+
+      expect(f.run).toThrow('carry status projection not published');
+      expect(f.checks.some(check => check.conclusion === 'success')).toBe(false);
+      expect(f.checks).toHaveLength(2); // Original failure and the writer's failure supersede.
+      expect(f.checks[0]).toMatchObject({ conclusion: 'failure', output: { title: 'Red team held',
+        summary: expect.stringContaining('confirmed a break requiring send-back') } });
+      expect(threadReadsUnderClaim).toEqual([true]);
+      expect(redTeamEnqueueHold({ ...f.input, comments: f.live.comments }))
+        .toBe('post-accept red team confirmed a break requiring send-back');
+      expect(f.state().step).toBe('comment');
+    });
+
+  it.each(['send-back', 'later verdict'])('a later verdict still wins: %s', kind => {
+    const f = carryFixture();
+    f.options.checkpoint = step => {
+      if (step !== 'after-comment') return;
+      f.live.comments.push({ author: { login: 'web-everything' }, body: kind === 'later verdict'
+        ? `🔁 review — changes requested\n<!-- reviewed-sha: ${f.key.head} -->`
+        : renderRedTeamComment({ pr: f.key.pr, rev: f.key.head, provider: 'fixture', model: 'fixture',
+          recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ category: 'correctness', impact: 'broken',
+            summary: 'confirmed break', confirmedByRecheck: true }] }) });
+    };
+    expect(f.run).toThrow(/carry refused/);
+    expect(f.state().step).toBe('comment');
+    expect(f.writeStatus).not.toHaveBeenCalled();
+    expect(readRedTeamStatus(f.key)).toBeNull();
+    expect(f.checks).toEqual([]);
+    expect(f.order).toEqual(['label', 'comment']);
+  });
+});
+
 describe('status persistence and check publication share one claim', () => {
+  describe('trusted-accept claim guard', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      claimHost.active = true;
+      vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+      vi.spyOn(claimGate, 'readRedTeamProbes').mockReturnValue({ value: { skipCardOnly: false } });
+    });
+    afterEach(() => { claimHost.active = false; vi.restoreAllMocks(); vi.useRealTimers(); });
+    describe('rollback preserves the time witness', () => {
+      const acceptedAt = Date.parse('2026-11-30T00:00:00Z'), statusAt = acceptedAt - 86_400_000;
+      const policy = usePolicyFixture(new Date('2026-11-30T12:00:00Z'));
+      function stale() {
+        const root = mkdtempSync(join(policy.root, 'stale-rollback-')), runsDir = join(root, 'runs');
+        const f = { repo: 'web-everything/web-everything', pr: 5439, head: 'b'.repeat(40), runsDir,
+          readScorecards: () => [], env: { HOME: root, WE_SHARED_RUNS_DIR: runsDir } };
+        vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+        const loopPayload = { ...payload(f.head), verdict: { verdict: 'changes' } };
+        const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+        mkdirSync(redTeamStatusDir(f.env), { recursive: true });
+        writeFileSync(path, JSON.stringify({ repo: f.repo, pr: f.pr, head: f.head, loopPayload, status: 'finished', result: 'not-owed' }));
+        utimesSync(path, statusAt / 1000, statusAt / 1000);
+        const read = () => escalatedEvidence.readRecoveryWitness({ ...f, list: () => [], now: Date.now(), readScorecards: () => [] });
+        const w = read(); w.newest = loopPayload;
+        const times = { acceptedAt, now: Date.now() };
+        const admit = (checkAdmission = true) => {
+          const captured = read();
+          return recordRedTeamStatus({ ...f, loopPayload: { ...loopPayload, trustedAcceptHead: f.head }, status: 'queued', admissionId: 'ours' },
+            { env: f.env, expectedSha256: captured.rawWriter.sha256,
+              ...(checkAdmission ? { admissionGuard: () => assertTrustedAcceptAdmission(read(), captured, times) } : {}) });
+        };
+        return { f, path, read, w, times, admit };
+      }
+      it.each(['guard deferral', 'cap deferral', 'disabled execution', 'queued-readback failure'])('%s restores mtime and permits a successful redispatch', () => {
+        const { f, path, read, w, times, admit } = stale();
+        admit(false); expect(read().rawWriter.parsed.status).toBe('queued');
+        escalatedEvidence.restoreRecoveryWriter(f, w, 'ours');
+        expect(statSync(path).mtimeMs).toBe(w.statusAt);
+        expect(staleNotOwedWitness(read(), { head: f.head, ...times })).toBe(true);
+        const restored = read();
+        const planned = planRedTeamRecovery({ ...restored, newest: w.newest }, { trustedAcceptHead: f.head, ...times, env: {}, setting: {} });
+        expect(planned).toMatchObject({ mode: 'fresh', executionPrior: null }); expect(planned.rawWriter).toBe(restored.rawWriter);
+        admit(); expect(read().rawWriter.parsed.status).toBe('queued');
+      });
+      it('invalid admission writes nothing and preserves mtime', () => {
+        const { f, path, read, w, times } = stale();
+        const bytes = readFileSync(path, 'utf8');
+        const changed = read(); changed.evidenceSha256 = 'changed';
+        expect(() => assertTrustedAcceptAdmission(changed, w, times)).toThrow();
+        expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(w.head), status: 'queued' },
+          { env: f.env, admissionGuard: () => assertTrustedAcceptAdmission(changed, w, times) })).toThrow();
+        expect(readFileSync(path, 'utf8')).toBe(bytes); expect(statSync(path).mtimeMs).toBe(w.statusAt);
+      });
+      it('mtime-only rewrite between capture and locked admission refuses without writing queued', () => {
+        const { f, path, w, times } = stale();
+        utimesSync(path, (w.statusAt + 1000) / 1000, (w.statusAt + 1000) / 1000);
+        expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued' }, { env: f.env,
+          expectedSha256: w.rawWriter.sha256, admissionGuard: () => assertTrustedAcceptAdmission(escalatedEvidence.readRecoveryWitness({ ...f, list: () => [] }), w, times) }))
+          .toThrow('trusted-accept');
+        expect(readFileSync(path, 'utf8')).toBe(w.rawWriter.bytes.toString('utf8'));
+      });
+      it.each([{ admissionId: 'another', status: 'queued' }, { admissionId: 'ours', status: 'running' }])('another writer wins unchanged: %j', changed => {
+        const { f, path, w } = stale();
+        writeFileSync(path, JSON.stringify({ ...w.rawWriter.parsed, ...changed }));
+        const bytes = readFileSync(path, 'utf8'), at = statSync(path).mtimeMs;
+        escalatedEvidence.restoreRecoveryWriter(f, w, 'ours');
+        expect(readFileSync(path, 'utf8')).toBe(bytes); expect(statSync(path).mtimeMs).toBe(at);
+      });
+      it('non-finite capture time keeps the later mtime and blocks the exception', () => {
+        const { f, path, w, times, admit, read } = stale(); admit(false);
+        escalatedEvidence.restoreRecoveryWriter(f, { ...w, statusAt: NaN }, 'ours');
+        expect(statSync(path).mtimeMs).toBeGreaterThanOrEqual(acceptedAt);
+        expect(staleNotOwedWitness(read(), { head: f.head, ...times })).toBe(false);
+      });
+    });
+  it('admissionGuard runs inside the status claim before any write', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+    const guard = vi.fn(() => {
+      expect(existsSync(`${path}.retry-claim`)).toBe(true);
+      expect(existsSync(path)).toBe(false);
+    });
+    try {
+      recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued' }, { env: f.env, admissionGuard: guard });
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(existsSync(`${path}.retry-claim`)).toBe(false);
+    } finally { pid.mockRestore(); }
+  });
+  it('a throwing admissionGuard leaves no writer, hold or retry marker and releases the claim', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`);
+    const guardError = Error('fixture admission refused'), publish = vi.fn();
+    try {
+      expect(() => recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'queued', retryCount: 1 },
+        { env: f.env, postCheckRun: publish, admissionGuard: () => { throw guardError; } })).toThrow(guardError);
+      for (const suffix of ['', '.unpublished', '.retry-1', '.retry-claim']) expect(existsSync(`${path}${suffix}`)).toBe(false);
+      expect(publish).not.toHaveBeenCalled();
+    } finally { pid.mockRestore(); }
+  });
+  it('writer hash validation precedes admissionGuard', () => {
+    const f = fixture(), pid = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start'), guard = vi.fn();
+    try {
+      const input = { ...f, loopPayload: payload(f.head), status: 'queued' };
+      recordRedTeamStatus(input, { env: f.env });
+      expect(() => recordRedTeamStatus(input, { env: f.env, expectedSha256: createHash('sha256').update('prior bytes').digest('hex'), admissionGuard: guard }))
+        .toThrow('raw recovery writer changed');
+      expect(guard).not.toHaveBeenCalled();
+    } finally { pid.mockRestore(); }
+  });
+  });
   it.each(['pending', 'running', 'finished'])('under-test %s writes without an injected publisher never call gh or create a publication hold', status => {
     const f = fixture();
     const gh = vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('real gh forbidden'); });
@@ -599,7 +1032,7 @@ describe('drain reads actual head-bound review scheduler inputs', () => {
       } } };
       // Power loss immediately after the journal rename, before the compatibility status.
       expect(() => resumeRedTeamCarry({ ...f, loopPayload }, { env: f.env, eligible: () => true,
-        intentRecorded: () => false, recordIntent: () => { throw Error('crash'); },
+        labelApplied: () => false, applyLabel: () => { throw Error('crash'); },
       })).toThrow('crash');
       if (kind === 'real panel status') {
         recordRedTeamStatus({ ...f, loopPayload: payload(f.head), status: 'finished', result: 'ran' }, f);
@@ -1303,7 +1736,7 @@ describe('bounded review evidence scans', () => {
     const loopPayload = { verdict: null, carriedFrom: from, findings: { read: {
       netBasis: { rev: f.head }, diffText: '+card', netChangedFiles: ['backlog/123-card.md'] } } };
     expect(() => resumeRedTeamCarry({ ...f, loopPayload }, { env: f.env, eligible: () => true,
-      intentRecorded: () => false, recordIntent: () => { throw Error('crash'); } })).toThrow('crash');
+      labelApplied: () => false, applyLabel: () => { throw Error('crash'); } })).toThrow('crash');
   };
   it('recovery resolves a carry journal past the cap from the existing scan, like the drain', () => {
     const f = fixture(), from = 'c'.repeat(40);

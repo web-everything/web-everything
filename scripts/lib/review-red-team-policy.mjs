@@ -40,6 +40,11 @@ export function redTeamOwedFor(loopPayload) {
   const verdict = loopPayload?.verdict;
   if (!verdict || typeof verdict !== 'object') return false;
   if (redTeamRequired(verdict.verdict ?? null)) return true;
+  // Only the red-team-only job's fresh trusted-accept proof supplies this flag.
+  const trustedAcceptHead = loopPayload?.trustedAcceptHead;
+  if (verdict.verdict === VERDICTS.CHANGES && loopPayload.carriedFrom == null
+    && typeof trustedAcceptHead === 'string' && /^[a-f0-9]{40}$/.test(trustedAcceptHead)
+    && trustedAcceptHead === loopPayload.findings?.read?.netBasis?.rev) return true;
   // A confirm-step accept of a `prevention-outstanding` run is an accepted head too (live #6949).
   if (verdict.verdict === VERDICTS.PREVENTION_OUTSTANDING && loopPayload?.findings?.confirm === 'accept') return true;
   if (verdict.verdict !== VERDICTS.NEEDS_HUMAN || verdict.humanRequired !== true) return false;

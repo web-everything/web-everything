@@ -202,6 +202,7 @@ describe('runner freshness policy', () => {
         "extend-rounds",
         "file-held-cards",
         "file-item",
+        "fix-hold-release",
         "free-scope",
         "gap-sweep-status",
         "gate-health",

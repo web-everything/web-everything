@@ -1613,6 +1613,8 @@ export function buildReviewJudgeRequest({ read, lens, aim = '', seatProvider = n
     // (`we:scripts/lib/judge-panel.mjs`) never forwards `allowedTools`, so wiring the panel would have made
     // the security seat — and the correctness one with it — `--tools ''`. That is #3158, and it is open.
     allowedTools: REVIEW_JUROR_TOOLS,
+    probePr: read.pr,
+    probeRepo: read.repo,
   };
 }
 

@@ -7,6 +7,7 @@ import { readRedTeamProbes, redTeamForHead, redTeamMarker, readRedTeamDispositio
 import { parseReviewedSha, REVIEW_HOLD_LABELS } from './review-escalation.mjs';
 import { isLaterVerdictBody } from './accept-carry-forward.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
+import { postRedTeamCheckRun } from './red-team-check-run.mjs';
 
 const RESTAMP_HEADLINE = '📌 review — acceptance re-stamped after a rebase (no new review)';
 function isCurrentHeadRestamp(comment, head) {
@@ -21,7 +22,7 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
   readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readLive, readComments,
   proveMove = proveCardOnlyHeadMove, skipPolicy = () => readRedTeamProbes({ env }).value.skipCardOnly,
   applyLabel, postResult, checkpoint, lanePath } = {}) {
-  let live, comments, proved = false, witness;
+  let live, comments, resultComments, proved = false, witness;
   const key = state => ({ repo: state.repo, pr: state.pr, head: state.head, env });
   return {
     env, checkpoint, witness: () => witness,
@@ -61,8 +62,22 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
         && JSON.stringify(status.loopPayload) === JSON.stringify(state.loopPayload);
     },
     recordIntent(state) {
-      writeStatus({ ...key(state), loopPayload: state.loopPayload, status: 'finished',
-        result: { status: 'skipped', policy: 'card-only' } }, { env });
+      if (!Array.isArray(resultComments) || !redTeamForHead(resultComments, state.pr, state.head)) {
+        throw Error('carry result not observed before status projection; retry');
+      }
+      // FLOW-DMN-117: this cache proves visibility only; the writer re-reads under its status claim.
+      let clearPublished = false;
+      const publication = writeStatus({ ...key(state), loopPayload: state.loopPayload, status: 'finished',
+        result: { status: 'skipped', policy: 'card-only' } }, { env, postCheckRun: args => {
+        const posted = postRedTeamCheckRun(args);
+        clearPublished = posted?.ok === true && args.payload?.status === 'completed'
+          && args.payload?.conclusion === 'success';
+        // A failure or pending check is visible, but cannot finish this carry. Report it as
+        // unconfirmed so the writer retains both publication holds for the next attempt.
+        return clearPublished || posted?.ok !== true ? posted
+          : { ok: false, reason: 'carry requires a completed success check; retry' };
+      } });
+      if (publication?.published !== true || !clearPublished) throw Error('carry status projection not published; retry after inspecting remote evidence');
     },
     labelApplied(state) {
       const current = readLive(key(state));
@@ -74,9 +89,9 @@ export function createRedTeamCarryIo({ env = process.env, readEvidence = readDra
     },
     applyLabel: state => applyLabel(key(state)),
     resultVisible(state) {
-      const thread = readComments(key(state));
-      if (!Array.isArray(thread)) throw Error('carry comments unreadable');
-      return Boolean(redTeamForHead(thread, state.pr, state.head));
+      resultComments = readComments(key(state));
+      if (!Array.isArray(resultComments)) throw Error('carry comments unreadable');
+      return Boolean(redTeamForHead(resultComments, state.pr, state.head));
     },
     postResult: state => postResult({ ...key(state), body: `${redTeamMarker(state.pr, state.head)}\n\nRed team not required on this head: card-only diff (policy redTeam.skipCardOnly)` }),
   };
