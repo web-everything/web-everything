@@ -62,7 +62,7 @@ function fixture({ checks = [job(21)], events = history(1), mergeState = 'CLEAN'
     if (args.includes('POST')) {
       posts.push([...args]);
       if (args[0] === 'api' && args[1] === '-X' && args[2] === 'POST'
-        && new RegExp(`^repos/${repo}/actions/jobs/[1-9][0-9]*/rerun$`).test(endpoint)) return '';
+        && new RegExp(`^repos/${repo}/actions/runs/[1-9][0-9]*/rerun-failed-jobs$`).test(endpoint)) return '';
       unexpected.push(args);
       throw new Error('unexpected GitHub mutation');
     }
@@ -92,8 +92,8 @@ function fixture({ checks = [job(21)], events = history(1), mergeState = 'CLEAN'
     } };
 }
 
-function expectPosts(f, ids) {
-  expect(f.posts).toEqual(ids.map(id => ['api', '-X', 'POST', `repos/${repo}/actions/jobs/${id}/rerun`]));
+function expectPosts(f, runs) {
+  expect(f.posts).toEqual(runs.map(run => ['api', '-X', 'POST', `repos/${repo}/actions/runs/${run}/rerun-failed-jobs`]));
 }
 function expectRerunRetry(decision) {
   // The private reader's classification is observable through the public retry line.
@@ -149,11 +149,11 @@ describe('rerun-confirmed MQ flakes through mqSameHeadGuard', () => {
   });
 
   it.each([['assertion failure', testLog], ['heavy-admission run ceiling', ceilingLog]])(
-    'requests one rerun per failed Actions job on first sight of %s and holds visibly', (_name, logText) => {
+    'requests one rerun per Actions run on first sight of %s and holds visibly', (_name, logText) => {
       const f = fixture({ checks: [job(21), job(22)], logText });
       const decision = f.guard();
       expect(decision.hold).toBe(true);
-      expectPosts(f, [21, 22]);
+      expectPosts(f, [201]);
       expect(decision.reason ?? decision.line).toMatch(/rerun requested/i);
       expect(f.checkReads).toHaveLength(1);
       expect(f.checkReads[0]).toContain('filter=all');
@@ -165,7 +165,7 @@ describe('rerun-confirmed MQ flakes through mqSameHeadGuard', () => {
     // Deliberately unordered: later means completion time, not API array position.
     f.setChecks([rerun(b, 42), a, rerun(a, 41), b]);
     expectRerunRetry(f.guard());
-    expectPosts(f, [21, 22]);
+    expectPosts(f, [201]);
   });
 
   it.each([['failed', 'failure'], ['still in progress', null]])(
@@ -176,7 +176,7 @@ describe('rerun-confirmed MQ flakes through mqSameHeadGuard', () => {
       f.setChecks([a, rerun(a, 41, conclusion)]);
       expect(f.guard().hold).toBe(true);
       expect(f.posts).toEqual(initialPosts);
-      expectPosts(f, [21]);
+      expectPosts(f, [201]);
     });
 
   it('holds mixed evidence when one job reran green and another failed twice', () => {
@@ -184,6 +184,24 @@ describe('rerun-confirmed MQ flakes through mqSameHeadGuard', () => {
     const f = fixture({ checks: [a, b, rerun(a, 41), rerun(b, 42, 'failure')] });
     expect(f.guard().hold).toBe(true);
     expectPosts(f, []);
+  });
+
+  it.each([1, 3])('holds identical-timestamp parallel failures after only one succeeds, threshold %s', maxFailures => {
+    vi.mocked(readSettings).mockReturnValue({ drain: { mqEjectAfterFailures: maxFailures } });
+    try {
+      const app = { slug: 'github-actions', id: 15368 };
+      const a = job(21, 'test-shard (5)', 'failure', { app });
+      const parallel = job(22, a.name, 'failure', { app });
+      const carried = job(42, a.name, 'failure', { app });
+      const f = fixture({ checks: [a, parallel, { ...rerun(a, 41), app }, carried] });
+      const decision = f.guard();
+      expect(decision.hold).toBe(true);
+      expect(decision.reason ?? decision.line).toMatch(/operator must inspect/);
+      expect(decision.line).not.toContain('rerun-confirmed flake');
+      expectPosts(f, []);
+    } finally {
+      vi.mocked(readSettings).mockReturnValue({ drain: {} });
+    }
   });
 
   it('never re-enqueues a real failure whose job failed twice, including repeated later sightings', () => {
@@ -239,7 +257,7 @@ describe('rerun-confirmed MQ flakes through mqSameHeadGuard', () => {
       setting(3);
       const f = fixture({ checks: chain('failure') });
       expect(f.guard().hold).toBe(true);
-      expectPosts(f, [41]);
+      expectPosts(f, [201]);
       const h = fixture({ checks: [...chain('failure', 'failure'), second(job(21), 81, 'success')] });
       expect(h.guard().hold).toBe(true);
       expectPosts(h, []);
@@ -283,11 +301,11 @@ describe('rerun-confirmed MQ flakes through mqSameHeadGuard', () => {
     });
   });
 
-  it('requests at most ten reruns at the failed-job bound, once per Actions job', () => {
+  it('requests one run rerun for ten candidates at the failed-job bound', () => {
     const checks = Array.from({ length: MAX_JOBS }, (_, i) => job(21 + i));
     const f = fixture({ checks });
     expect(f.guard().hold).toBe(true);
-    expectPosts(f, checks.map((_, i) => 21 + i));
+    expectPosts(f, [201]);
   });
 
   it('fails closed above the ten-job bound with an operator fallback and bounded rerun cost', () => {

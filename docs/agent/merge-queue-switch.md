@@ -288,6 +288,79 @@ operator inspection and manual enqueue. The ten-job cap still bounds ordinary pe
 log scans; proven freeze routes can cover a whole cancelled CI run above that cap.
 The evidence read limits and two-retry budget stay unchanged.
 
+## Same-head real failure: route to the fixer
+
+Only the full-cascade enqueue site offers recovery for a confirmed same-head hold
+whose decision ends ` — failed_checks`, with exactly one head-bound removal and no
+queue re-entry after it. With `routeFirstFailure: true`, refresh's own live read at H
+must see CLEAN and pass the existing `statusCheckRollup` validation. Failing, pending,
+missing, malformed or unreadable check evidence retains the hold without offering a
+route; the operator must inspect the checks before retrying. A validated read logs
+`skipped (first real failure offered to the recovery route)` and returns before
+authorization, claim or update-branch. The guard exposes
+non-enumerable `routeOffered: true`. All other holds, the green-event prestage site,
+and the admission callback retain ordinary refresh behavior. Dry-run offers nothing.
+
+The drain keeps a FIFO for this pass and an attempted set for this process keyed by
+`repo#pr@H`. Offers are synchronous and deduplicated. At most three routes run per
+pass, sequentially, before skip reasons are built. Overflow is logged and discarded;
+the next cascade can offer it again. Each selected key is attempted before the route
+runs. Declines and exceptions retain the GitHub hold and are not retried until restart;
+a new head or repository is a new key. A throwing route logs
+`mq-failure-recovery: #N route threw; hold retained` and the next route still runs.
+Skip rows, kinds, causes and ownership stay unchanged.
+
+Load the recovery adapter inside `main()`, after the drain module graph evaluates.
+A static import can race the stack planner's deferred claim-reader import and leave
+concurrent Vite imports unresolved; the intake regression exercises that import order.
+
+Routing requires uncached `authorize: () => refresh.allow() === true`: missing,
+throwing or non-true authorization declines before any read. Immediately before each
+comment or label write, the route authorizes again, reads the live PR (head H, CLEAN,
+main base, OPEN and explicitly non-draft), then reads complete head-bound labels and
+refuses any send-back or red-team hold. The existing once-per-head claim and the
+single-removal, unspent-retry lower routing contract remain in force.
+
+The planner requires a CLEAN snapshot before emitting an MQ row. That is only a
+pre-filter: list state and labels predate hydrated comments. After observing the marker,
+the fix dispatcher synchronously re-reads live state before incomplete-evidence handling,
+ledger fallback, diff reads, refresh or fixer admission, in dry-run too. It admits only
+H, OPEN, explicitly non-draft, CLEAN, base main, with fewer than 100 labels, each with a
+non-empty string name, and no `review:human`, `red-team:blocked` or `red-team:pending`.
+Unknown, malformed, unreadable or throwing evidence refuses. At most sixteen live reads
+run per pass, independently of the existing eight-diff-read bound; overflow refuses
+unread for the next pass. The existing ninth-diff fallback still admits an ordinary fix.
+
+Each read emits a control-character-stripped `reconcile-fix-dispatch: PR #N mq-route-live`
+line with head (12 characters or none), state, draft, mergeState, base, blocking label
+(or none) and `-> admit|refuse`; an exception ends `-> refuse (unreadable)`. Refusals
+use kind `mq-failure-refresh` and the exact reason
+`MQ route live state not CLEAN/unblocked at head; retried next pass`.
+A passing read proves CLEAN and unblocked at H only at that observation point.
+The unchanged spawn-time push reader rechecks OPEN, base, head and fix-hold labels,
+but not merge state. A later merge-state change before launch is outside this guarantee.
+
+The route reads each failed job log whole, up to 2 MiB (the evidence collector's ceiling).
+Unit-shard logs commonly exceed 1 MiB. A larger log is unreadable: the route logs
+`Unproven or non-defect evidence`, publishes nothing and retains the hold for operator
+inspection.
+
+Bounds are per-call, not a wall-clock deadline. The route retains 128 calls and
+`maxAttempts: 1`. Its request default is 30 seconds, overridden by caller options;
+the timeline reader therefore retains its 60-second timeout, while all other route
+reads and both writes use 30 seconds. Worst case is 60 seconds + 127 × 30 seconds.
+The consumer reader uses 30 seconds and `throttle: { noMemo: true }`.
+MQ-ROUTE-DEADLINE-PROPAGATION owns a wall-clock bound; MQ-ROUTE-SPAWN-MERGESTATE
+owns a possible merge-state check at launch; MQ-ROUTE-REFRESH-FALLBACK owns restoring
+refresh after a declined route. Ownership outcomes, routing after spent retries,
+and green-event routing remain separate follow-ups.
+
+Live graduation is pending until both prototype processes report the adopted SHAs,
+a real eligible failure publishes exactly one marker and label with no refresh or
+enqueue at H, a later consumer read refuses non-CLEAN/blocked evidence, and a CLEAN,
+unblocked read admits a fixer for in-diff or incomplete evidence. Two later drain
+passes must publish nothing at H. No PR is opened before that proof.
+
 ## Rollback
 
 Freeze the drain for the whole rollback, for the same reason as above: between the settings revert and the

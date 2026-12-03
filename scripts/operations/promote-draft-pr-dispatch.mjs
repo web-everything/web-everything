@@ -504,14 +504,23 @@ export function runReconcilePromoteDraftDispatch({
       refusals.push({ pr: entry.prNumber, kind: 'label-failed', why: String((e && e.message) || e).split('\n')[0] });
     }
   }
-  // Finish each entry atomically; defer the remaining entries when the tick must yield.
-  const rearmEntries = (reconciled.dispatch ?? []).filter(e => e.kind === 'rearm-no-code');
+  // Finish each entry atomically. Always finish the first rearm entry of the pass even past the deadline
+  // (planning alone outlasts the budget, as for promote entries above); defer the rest on the deadline,
+  // and every entry on an adoption yield.
+  let rearmEntries = (reconciled.dispatch ?? []).filter(e => e.kind === 'rearm-no-code');
+  if (deadlineAt != null || cursor != null) {
+    rearmEntries.sort((a, b) => a.prNumber - b.prNumber);
+    const start = rearmEntries.findIndex(entry => entry.prNumber >= cursor);
+    if (start > 0) rearmEntries = [...rearmEntries.slice(start), ...rearmEntries.slice(0, start)];
+  }
+  let rearmHandled = 0;
   for (const [index, entry] of rearmEntries.entries()) {
     yieldedForAdoption ||= safeAdoptYield(shouldYield);
-    if (yieldedForAdoption || (deadlineAt != null && now() > deadlineAt)) {
+    if (yieldedForAdoption || (deadlineAt != null && now() > deadlineAt && rearmHandled > 0)) {
       deferred.push(...rearmEntries.slice(index).map(row => row.prNumber));
       break;
     }
+    rearmHandled += 1;
     handled += 1;
     const prNumber = entry.prNumber;
     let release;
@@ -623,7 +632,14 @@ export function runReconcilePromoteDraftDispatch({
       refusals.push({ pr: entry.prNumber, kind: 'close-failed', why: String((e && e.message) || e).split('\n')[0] });
     }
   }
-  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor: deferred[0] ?? null, dispatched, refusals, reconcileRefusals: reconciled.refusals?.length ?? 0, reconcileRefusalDetails: reconciled.refusals };
+  let nextCursor = deferred[0] ?? null;
+  if (deadlineAt != null || cursor != null) {
+    // Both action kinds rotate by this shared cursor. Resume at the next deferred PR in that same
+    // circular order: insertion order favours promotion deferrals and can starve later rearms forever.
+    const deferredInPrOrder = [...deferred].sort((a, b) => a - b);
+    nextCursor = deferredInPrOrder.find(pr => pr >= cursor) ?? deferredInPrOrder[0] ?? null;
+  }
+  return { ...(yieldedForAdoption ? { yieldedForAdoption: true } : {}), handled, deferred, nextCursor, dispatched, refusals, reconcileRefusals: reconciled.refusals?.length ?? 0, reconcileRefusalDetails: reconciled.refusals };
 }
 
 const IS_CLI = process.argv[1] && new URL(import.meta.url).pathname === process.argv[1];

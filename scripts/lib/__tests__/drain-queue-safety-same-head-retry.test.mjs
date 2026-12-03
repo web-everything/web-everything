@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
 import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
 import * as mqReruns from '../drain-mq-flake-rerun.mjs';
+import * as policyCascade from '../policy-cascade.mjs';
+import * as settingsFiles from '../settings-files.mjs';
 import { scopedScanFiles } from '../repo-scan-tests.mjs';
 
 // A merge-queue failed_checks removal whose ONLY failing tests are in the active red-main quarantine
@@ -68,6 +70,79 @@ function fixture(test) {
 }
 
 const declined = f => f.log.mock.calls.map(([line]) => line).filter(line => /^mq-same-head-retry-declined:/.test(line));
+
+describe('S1 copy histories through mqSameHeadGuard', () => {
+  const actualCascade = policyCascade.cascadePolicy;
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'mq-s1-copies-'));
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({ drain: {} });
+    vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((policy, tool, options) =>
+      actualCascade(policy, tool, { ...options, env: {}, platform: {}, operatorOverride: {} }));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const historyFixture = (test, { secondAggregator = false, cancelledRegroup = false } = {}) => fixture(f => {
+    const removedAt = Date.parse(removed().createdAt);
+    const c = (id, name, start, end, conclusion = 'failure') => ({
+      id: id + 1000, name, status: 'completed', conclusion, head_sha: mergeCommit,
+      app: { slug: 'github-actions', id: 15368 },
+      started_at: new Date(removedAt + start).toISOString(), completed_at: new Date(removedAt + end).toISOString(),
+      details_url: `https://github.com/${repo}/actions/runs/800/job/${id}`,
+      output: { title: '', summary: '' },
+    });
+    const name = cancelledRegroup ? 'test' : 'soak-shard (5)';
+    f.checks = [c(31, name, -240_000, -180_000), c(41, name, -240_000, -180_000),
+      ...(cancelledRegroup ? [c(32, 'cancelled-job', -120_000, -60_000, 'cancelled')]
+        : [c(32, 'daemon-soak', -120_000, -60_000)]),
+      ...(secondAggregator ? [c(42, 'daemon-soak', 60_000, 120_000)] : [])];
+    f.logs = { 31: 'AssertionError: fixture failure\n', 41: 'AssertionError: parallel fixture failure\n',
+      32: 'AssertionError: fixture failure\n' };
+    f.list = { ok: false, error: 'fixture has no quarantine' };
+    const base = f.exec;
+    f.exec = vi.fn((command, args, options) => {
+      if (args.includes('POST') && args.at(-1) === `repos/${repo}/actions/runs/800/rerun-failed-jobs`) return '';
+      if (args.some(arg => arg.includes('/actions/workflows/ci.yml/runs?'))) return JSON.stringify({ total_count: 0, workflow_runs: [] });
+      return base(command, args, options);
+    });
+    f.guard = () => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log, now: NOW,
+      readFreeze: () => ({ frozen: false, source: 'fixture' }),
+      quarantine: { readList: () => f.list, now: () => NOW } });
+    test(f);
+  });
+  const posts = f => f.exec.mock.calls.filter(([, args]) => args.includes('POST')).map(([, args]) => args);
+
+  it('#7754 shape holds for ambiguous shard failures and the second aggregator failure', () => historyFixture(f => {
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
+    expect(posts(f)).toEqual([]);
+  }, { secondAggregator: true }));
+
+  it('cancelled-regroup with ambiguous equal-timestamp failures holds', () => historyFixture(f => {
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
+    expect(posts(f)).toEqual([]);
+  }, { cancelledRegroup: true }));
+
+  it('suspected copy-only history holds without a rerun POST on repeated sightings', () => historyFixture(f => {
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
+    expect(posts(f)).toEqual([]);
+    expect(f.guard().hold).toBe(true);
+    expect(posts(f)).toHaveLength(0);
+    expect(f.exec.mock.calls.some(([, args]) => args.includes(`repos/${repo}/actions/jobs/41/logs`))).toBe(true);
+  }));
+});
 
 function causePreferences(fn) {
   const root = mkdtempSync(join(tmpdir(),'same-head-cause-'));
@@ -947,7 +1022,7 @@ describe('merge-queue same-head retry for evidence-backed flakes', () => {
         completed_at: new Date(REMOVED_AT + 120_000).toISOString() });
       const base = f.exec;
       f.exec = vi.fn((command, args, opts) => {
-        if (command === 'gh' && JSON.stringify(args) === JSON.stringify(['api', '-X', 'POST', `repos/${repo}/actions/jobs/31/rerun`])) return '';
+        if (command === 'gh' && JSON.stringify(args) === JSON.stringify(['api', '-X', 'POST', `repos/${repo}/actions/runs/800/rerun-failed-jobs`])) return '';
         return base(command, args, opts);
       });
     };
@@ -962,7 +1037,7 @@ describe('merge-queue same-head retry for evidence-backed flakes', () => {
     it('an overlong line no longer blocks the rerun request', () => overlongSetup(f => {
       const result = f.guard();
       expect(result.hold).toBe(true);
-      expect(posts(f).map(([, args]) => args)).toEqual([['api', '-X', 'POST', `repos/${repo}/actions/jobs/31/rerun`]]);
+      expect(posts(f).map(([, args]) => args)).toEqual([['api', '-X', 'POST', `repos/${repo}/actions/runs/800/rerun-failed-jobs`]]);
       expect(result.reason).toContain('rerun requested; wait for successful rerun evidence before enqueueing');
       expect(result.reason).not.toContain('512-character');
     }, f => rerunFixture(f)));
@@ -1154,7 +1229,7 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
       if (runId && f.runs[runId]) return JSON.stringify(f.runs[runId]);
       const jobsRun = /\/actions\/runs\/(\d+)\/jobs$/.exec(path)?.[1];
       if (jobsRun && f.runJobs[jobsRun]) return page(endpoint, 'jobs', f.runJobs[jobsRun]);
-      if (/\/actions\/jobs\/\d+\/rerun$/.test(path) && args.includes('POST')) return '';
+      if (/\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(path) && args.includes('POST')) return '';
       const jobId = /\/actions\/jobs\/(\d+)$/.exec(path)?.[1];
       if (jobId && f.jobs[jobId]) return JSON.stringify(f.jobs[jobId]);
       const annId = /\/check-runs\/(\d+)\/annotations$/.exec(path)?.[1];
@@ -1512,7 +1587,7 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
     expect(f.exec.mock.calls.filter(([, args]) => args.includes(`repos/${repo}/actions/artifacts/8001/zip`))).toHaveLength(1);
     expect(f.exec.mock.calls.filter(([, args]) => args.some(a => a.includes(`commits/${mergeCommit}/check-runs`)))).toHaveLength(1);
     expect(f.guard().hold).toBe(false);
-    expect(f.exec.mock.calls.filter(([, args]) => args.includes('POST') && args.includes(`repos/${repo}/actions/jobs/31/rerun`))).toHaveLength(1);
+    expect(f.exec.mock.calls.filter(([, args]) => args.includes('POST') && args.includes(`repos/${repo}/actions/runs/800/rerun-failed-jobs`))).toHaveLength(1);
     const logReads = f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/jobs\/\d+\/logs$/.test(arg)));
     expect(logReads).toHaveLength(2); // One read per guard invocation, shared by the staged readers.
     expect(logReads.every(([, args]) => args.includes('--allow-escape-sequences'))).toBe(true);
@@ -1597,4 +1672,115 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
     expect(f.guard().hold).toBe(false);
     expect(f.log.mock.calls[0][0]).toMatch(/^mq-same-head-retry: #6903 head \w+ — failed_checks infra retry 2\/2/);
   }));
+});
+
+
+describe('first real failure route offer', () => {
+  it.each([
+    ['failing', [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' }]],
+    ['pending', [{ name: 'test', status: 'IN_PROGRESS' }]],
+    ['pending alongside success', [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'lint', status: 'QUEUED' }]],
+    ['missing', undefined], ['null', null], ['empty', []], ['non-array', {}],
+    ['malformed row', [null]], ['unknown conclusion', [{ status: 'COMPLETED', conclusion: 'UNKNOWN' }]],
+    ['unreadable', new Error('checks offline')], ['invalid JSON', '{'],
+  ])('CLEAN recovery refuses %s rollup evidence before offering a route or mutating', (scenario, rollup) => causePreferences(() => fixture(f => {
+    f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+    const allow = vi.fn(() => true), claim = vi.fn(() => true);
+    const store = { has: vi.fn(() => false), claim };
+    const base = f.exec;
+    const exec = vi.fn((file, args, opts) => {
+      if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) {
+        if (rollup instanceof Error) throw rollup;
+        if (scenario === 'invalid JSON') return rollup;
+        return JSON.stringify({ headRefOid: head, mergeStateStatus: 'CLEAN', statusCheckRollup: rollup });
+      }
+      if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+      if (args.includes('PUT')) return '{}';
+      return base(file, args, opts);
+    });
+    const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+      quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: true });
+    expect(result).toMatchObject({ hold: true, line: expect.stringMatching(/ — failed_checks$/) });
+    expect(result.routeOffered).toBe(false);
+    expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+    expect(exec.mock.calls.some(([, args]) => args.includes('PUT') || args.includes('POST')
+      || (args[0] === 'pr' && args[1] === 'comment'))).toBe(false);
+  })));
+
+  it.each(['CLEAN', 'UNSTABLE', 'two removals', 're-entry', 'spent retries', 'unknown cause', 'default caller'])(
+    'routeFirstFailure skips refresh only for route-shape holds read CLEAN: %s', scenario => causePreferences(() => fixture(f => {
+      f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+      if (scenario === 'two removals') f.events.push({ ...removed(), createdAt: '2026-11-07T22:22:51Z' });
+      if (scenario === 're-entry') f.events.push(added);
+      if (scenario === 'spent retries') f.events.push(added, { ...removed(), createdAt: '2026-11-07T23:01:00Z' });
+      const allow = vi.fn(() => true), claim = vi.fn(() => true);
+      const store = { has: vi.fn(() => false), claim };
+      const put = vi.fn(); const base = f.exec;
+      const exec = vi.fn((file, args, opts) => {
+        if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return JSON.stringify({ headRefOid: head,
+          mergeStateStatus: scenario === 'UNSTABLE' ? 'UNSTABLE' : 'CLEAN',
+          statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+        if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+        if (args.includes('--required')) return JSON.stringify([{ name: 'test', bucket: 'pass' }]);
+        if (args.includes('PUT')) { put(); return '{}'; }
+        if (scenario === 'unknown cause' && args.some(a => a.includes('timelineItems'))) throw Error('timeline unreadable');
+        return base(file, args, opts);
+      });
+      const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+        quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: scenario !== 'default caller' });
+      expect(result.hold).toBe(true); expect(result.routeOffered).toBe(scenario === 'CLEAN');
+      expect(Object.keys(result)).toEqual(['hold', 'line']);
+      if (scenario === 'CLEAN') {
+        expect(put).not.toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+        expect(f.log).toHaveBeenCalledWith(expect.stringContaining('skipped (first real failure offered to the recovery route)'));
+      } else if (scenario !== 'unknown cause') {
+        expect(put).toHaveBeenCalledTimes(1); expect(allow).toHaveBeenCalledTimes(1); expect(claim).toHaveBeenCalledTimes(1);
+      } else { expect(put).not.toHaveBeenCalled(); }
+    })));
+
+  // A refresh claim spent at H (e.g. by a pre-upgrade update-branch that failed) gates only the refresh,
+  // never the separate recovery route: the route still needs the same live CLEAN + green read.
+  it.each([
+    ['spent claim', 'CLEAN', { has: () => true }, true],
+    ['unreadable ledger', 'CLEAN', { has: () => { throw Error('ledger locked'); } }, true],
+    ['no store', 'CLEAN', null, true],
+    ['spent claim, UNSTABLE', 'UNSTABLE', { has: () => true }, false],
+    ['spent claim, not CLEAN', 'BLOCKED', { has: () => true }, false],
+  ])('a %s never blocks the first-failure recovery route (%s)', (scenario, mergeState, ledger, offered) => causePreferences(() => fixture(f => {
+    f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+    const allow = vi.fn(() => true), claim = vi.fn(() => true);
+    const store = ledger && { has: vi.fn(ledger.has), claim };
+    const put = vi.fn(); const base = f.exec;
+    const exec = vi.fn((file, args, opts) => {
+      if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return JSON.stringify({ headRefOid: head,
+        mergeStateStatus: mergeState, statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+      if (args.includes('labels,headRefOid')) return JSON.stringify({ headRefOid: head, labels: [{ name: 'ready-to-merge' }] });
+      if (args.includes('--required')) return JSON.stringify([{ name: 'test', bucket: 'pass' }]);
+      if (args.includes('PUT')) { put(); return '{}'; }
+      return base(file, args, opts);
+    });
+    const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+      quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: true });
+    expect(result.hold).toBe(true); expect(result.routeOffered).toBe(offered);
+    // The spent/unreadable claim is never re-spent and no refresh is ever authorized or requested.
+    expect(put).not.toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+    // The route is offered only after the live CLEAN + green read; a refresh path never reads labels on a spent claim.
+    expect(exec.mock.calls.some(([, args]) => args.includes('mergeStateStatus,headRefOid,statusCheckRollup'))).toBe(true);
+    expect(exec.mock.calls.some(([, args]) => args.includes('labels,headRefOid'))).toBe(false);
+  })));
+
+  it('a spent claim still short-circuits a non-route hold before any live refresh read', () => causePreferences(() => fixture(f => {
+    f.list = { ok: false, error: 'real failure, no retry proof' }; f.checks = [];
+    f.events.push({ ...removed(), createdAt: '2026-11-07T22:22:51Z' });
+    const allow = vi.fn(() => true), claim = vi.fn(() => true);
+    const store = { has: vi.fn(() => true), claim };
+    const base = f.exec;
+    const exec = vi.fn((file, args, opts) => base(file, args, opts));
+    const result = mqSameHeadGuard({ repo, pr, head, exec, log: f.log, now: NOW, readFreeze: () => null,
+      quarantine: { readList: () => f.list, now: () => NOW }, refresh: { store, allow }, routeFirstFailure: true });
+    expect(result.hold).toBe(true); expect(result.routeOffered).toBe(false);
+    expect(exec.mock.calls.some(([, args]) => args.includes('mergeStateStatus,headRefOid,statusCheckRollup'))).toBe(false);
+    expect(store.has).toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
+  })));
 });
