@@ -140,6 +140,23 @@ describe('pollingLoopReason / decide — no polling', () => {
   it.each(ALLOWED)('allows: %s', (c) => {
     expect(pollingLoopReason(c)).toBeNull();
   });
+  it.each([
+    ['30_000', 30], ['30 * 1000', 30], ['.5 * 60 * 1000', 30],
+    ['2 ** 3 ** 2 * 10', 5.12], ['2 * 3 ** 2 * 1000', 18],
+    ['010 * 1000', 8], ['0', 0], ['1000.', 1],
+  ])('interprets numeric timeout %s without dynamic evaluation', (expression, seconds) => {
+    const command = `node -e 'setTimeout(()=>{},${expression})'`; // keepalive-helper-ok: inert command fixture
+    expect(pollingLoopReason(command, { settings: { maxSleepSeconds: seconds, heartbeatMaxSeconds: 0 } })).toBeNull();
+    if (seconds > 0) {
+      expect(pollingLoopReason(command, { settings: { maxSleepSeconds: seconds / 2, heartbeatMaxSeconds: 0 } })).toMatch(/exceed/);
+    }
+  });
+  it.each(['1 000', '1..0', '2 *** 3', '* 1000', '1000 *', '2 **', '.', ' ', '10 ** 1000',
+    '** 0', '1..0 ** 0', '00.5'])(
+    'refuses malformed or non-finite timeout %s', expression => {
+      const command = `node -e 'setTimeout(()=>{},${expression})'`; // keepalive-helper-ok: inert command fixture
+      expect(pollingLoopReason(command)).toMatch(/unbounded|non-literal/);
+    });
   it('the deny message names the sanctioned alternatives', () => {
     const r = pollingLoopReason(INCIDENT);
     expect(r).toMatch(/#5137/);

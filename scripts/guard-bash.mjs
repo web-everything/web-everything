@@ -2452,6 +2452,20 @@ const INTERPRETER_SCRIPT = [
 ];
 /** A loop construct in some interpreter's script (a wait inside one is a polling loop whatever the language). */
 const SCRIPT_LOOP = /\b(?:while|until|for|foreach|loop|forever|setInterval)\b/;
+// The timeout scanner admits only numeric literals, multiplication and exponentiation. Interpret that
+// small grammar directly: dynamic code evaluation prevents the enqueue scanner proving detector-only use.
+function timeoutMilliseconds(expression) {
+  return expression.replace(/_/g, '').split(/(?<!\*)\*(?!\*)/).reduce((product, term) => {
+    const powers = term.split('**').map(part => {
+      const literal = part.trim();
+      if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(literal) || /^0[0-7]+\./.test(literal)) return NaN;
+      // Preserve the legacy octal integers accepted by the previous non-strict evaluator.
+      return /^0[0-7]+$/.test(literal) ? parseInt(literal, 8) : Number(literal);
+    });
+    if (powers.some(Number.isNaN)) return NaN; // NaN ** 0 is 1; invalid operands must still refuse.
+    return product * powers.reduceRight((exponent, base) => base ** exponent);
+  }, 1);
+}
 /** Every wait an interpreter SCRIPT (a one-liner body or a heredoc fed to the interpreter) performs, in seconds
  *  (NaN when not a literal), plus whether the script loops. Pure. Only CALL syntax counts, never a bare word — a
  *  script that merely MENTIONS sleep (`print('sleep deprivation')`, `/sleep/`, a `.replace("sleep 100", …)` edit of
@@ -2476,7 +2490,7 @@ function scriptWaits(body, prog = '') {
     waits.push(Number.isFinite(n) ? n : NaN);
   }
   for (const x of body.matchAll(/setTimeout\s*\([^,]*,\s*([\d_.*\s]+)\)/g)) {
-    let ms = NaN; try { ms = Function(`return (${x[1].replace(/_/g, '')})`)(); } catch { /* unknown */ }
+    const ms = timeoutMilliseconds(x[1]);
     waits.push(Number.isFinite(ms) ? ms / 1000 : NaN);
   }
   if (/setTimeout\s*\(/.test(body) && !/setTimeout\s*\([^,]*,\s*[\d_.*\s]+\)/.test(body)) waits.push(NaN);
