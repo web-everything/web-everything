@@ -169,7 +169,7 @@ describe('card-only carry round publication', () => {
     expect(readRedTeamPublicationHold(f.key)).toBeNull();
   });
 
-  it.each(['after-label', 'after-comment', 'lost comment reply', 'failed projection'])(
+  it.each(['after-label', 'after-comment', 'lost comment reply', 'failed projection', 'lost projection reply'])(
     'repairs a prior-order failed check on resume: %s', boundary => {
       const f = carryFixture();
       // Recreate the old ordering: status/check publication preceded the result comment.
@@ -179,6 +179,7 @@ describe('card-only carry round publication', () => {
         result: { status: 'skipped', policy: 'card-only' } }, { env: f.key.env });
       expect(f.checks.at(-1)).toMatchObject({ conclusion: 'failure' });
       expect(readRedTeamStatus(f.key)).toMatchObject({ status: 'finished', result: { status: 'skipped' } });
+      expect(createRedTeamCarryIo(f.options).intentRecorded(f.state())).toBe(true);
       f.writeStatus.mockClear();
       delete f.options.checkpoint;
 
@@ -196,12 +197,23 @@ describe('card-only carry round publication', () => {
         expect(f.run).toThrow('projection unavailable');
         expect(f.state().step).not.toBe('done');
         expect(f.checks.at(-1)).toMatchObject({ conclusion: 'failure' });
+      } else if (boundary === 'lost projection reply') {
+        const write = f.writeStatus.getMockImplementation();
+        f.writeStatus.mockImplementationOnce((value, options) => {
+          write(value, options);
+          throw Error('lost projection reply');
+        });
+        expect(f.run).toThrow('lost projection reply');
+        expect(f.state().step).not.toBe('done');
+        expect(f.checks.at(-1)).toMatchObject({ conclusion: 'success' });
+        expect(createRedTeamCarryIo(f.options).intentRecorded(f.state())).toBe(true);
       }
 
       expect(f.run()).toEqual({ outcome: 'policy-clear' });
       expect(f.writeStatus).toHaveBeenCalled();
-      expect(f.checks.map(check => check.conclusion)).toEqual(['failure', 'success']);
-      expect(f.order).toEqual(['label', 'check', 'comment', 'check']);
+      const retries = boundary === 'lost projection reply' ? ['check'] : [];
+      expect(f.checks.map(check => check.conclusion)).toEqual(['failure', 'success', ...retries.map(() => 'success')]);
+      expect(f.order).toEqual(['label', 'check', 'comment', 'check', ...retries]);
       expect(f.live.comments).toHaveLength(1);
       expect(readRedTeamPublicationHold(f.key)).toBeNull();
       expect(f.state().step).toBe('done');
