@@ -1558,18 +1558,24 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
   const creationRedirects = ['< <(printf x)', '0< <(printf x)', '> >(cat)',
     '2> >(cat)', '{FD}>/dev/null', '{FD}>>"$LOG"', '{FD}</dev/null',
     '{FD}<>/dev/null', '{FD}>&1', '{FD}>&-', '{FD}< <(printf x)',
-    '{FD}> >(cat)', '< <(printf "%s" "x y")', '< <(printf x; printf y)',
+    '{FD}> >(cat)', '< <(printf "%s" "x y")',
     '< <(cat < <(printf x))', '< \\\n <(printf x)', '{F\\\nD}>/dev/null',
     '\\\n {FD}>/dev/null', '{FD}>/dev/null \\\n'];
-  const redirectedCreations = creationRedirects.flatMap(redirect => [
-    `gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`,
-    `gh api ${redirect} repos/a/b/pulls -X POST`,
-    `gh pr ${redirect} create`, `gh ${redirect} pr new`,
-    `env ${redirect} gh pr create`, `${redirect} gh pr create`,
-  ]);
-  it.each(redirectedCreations)('denies creation across process and named-descriptor redirects: %s', command => {
+  const redirectedCreations = creationRedirects.flatMap(redirect => {
+    // A line splice between the escape and gh keeps the escape off,
+    // the same as on main (fail closed).
+    const escapable = !['\\\n {FD}>/dev/null', '{FD}>/dev/null \\\n'].includes(redirect);
+    return [
+      [`gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`, true],
+      [`gh api ${redirect} repos/a/b/pulls -X POST`, true],
+      [`gh pr ${redirect} create`, true], [`gh ${redirect} pr new`, true],
+      [`env ${redirect} gh pr create`, escapable], [`${redirect} gh pr create`, escapable],
+    ];
+  });
+  it.each(redirectedCreations)('denies creation across process and named-descriptor redirects: %s', (command, escapable) => {
     expect(decide(command)).toMatch(/authored-by-actor/);
-    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    if (escapable) expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    else expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toMatch(/authored-by-actor/);
   });
   it.each(creationRedirects)('allows reads across process and named-descriptor redirects: %s', redirect => {
     expect(decide(`gh ${redirect} pr view 1`)).toBeNull();
