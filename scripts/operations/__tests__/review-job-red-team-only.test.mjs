@@ -27,6 +27,7 @@ import { createExtraSeatsIo } from '../review-extra-seats.mjs';
 import { newRunRecord, writeRun } from '../run-store.mjs';
 import { OPERATOR_LOGINS } from '../../lib/marker-authorship.mjs';
 import { execFileSyncThrottled } from '../../lib/gh-throttle.mjs';
+import { ruledRedTeamRerun, sealedRedTeamRerunCandidate } from '../../lib/red-team-run-result.mjs';
 
 vi.mock('../../lib/red-team-status-labels.mjs', () => ({ syncRedTeamStatusLabels: vi.fn() }));
 const jobClaimHost = vi.hoisted(() => ({ active: false }));
@@ -296,6 +297,29 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
     };
     expect(() => productionJobIo(f.options).redTeamStatus(f.input)).toThrow(/ruled|release|result/);
     expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+  });
+  it.each([
+    ['disabled execution', { status: 'disabled', reason: 'kill switch thrown' }],
+    ['guard deferral', { status: 'not-owed', deferredByGuard: true, reason: 'transient read' }],
+    ['cap deferral', { status: 'skipped', deferredByCap: true, reason: 'daily cap' }],
+  ])('a ruled rerun %s before any model call refunds the marker and keeps the ruled result eligible', (kind, runnerOut) => {
+    const f = setup();
+    const prod = productionJobIo(f.options);
+    const io = fakeIo({ runRedTeam: vi.fn(input => {
+      expect(input.redTeamAdmission).toMatchObject({ retrySpent: true, ruledResult: { id: f.id } });
+      return runnerOut;
+    }) });
+    for (const method of ['redTeamStatus', 'clearRedTeamQueued', 'settleRedTeamSkip', 'restoreRedTeamAdmission']) {
+      if (prod[method]) io[method] = prod[method];
+    }
+    runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh', ruledRerun: f.id }, io);
+    const after = readRedTeamStatus({ repo, pr, head, env: f.env });
+    expect(io.runRedTeam).toHaveBeenCalledTimes(1);
+    expect(after).toMatchObject({ status: 'finished', result: 'ran' });
+    expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+    expect(sealedRedTeamRerunCandidate(after, head)).toBe(true);
+    expect(ruledRedTeamRerun({ comments: f.live.comments, pr, head, status: after, checkFact: f.live.checkFact,
+      repo, standingRuling: null, env: f.env })).toBe(true);
   });
 });
 

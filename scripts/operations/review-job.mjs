@@ -1308,7 +1308,7 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
       const redTeamDeferredByCap = Boolean(redTeam?.deferredByCap);
       const status = redTeam?.status;
       const ruledResult = redTeam?.ruledResult ?? seatsBox.input?.redTeamAdmission?.ruledResult;
-      if (ruledResult && !redTeam?.deferredByGuard && !redTeam?.deferredByCap) {
+      if (ruledResult && !redTeam?.deferredByGuard && !redTeam?.deferredByCap && status !== 'disabled') {
         const comment = redTeam?.comment ?? { status: 'error', reason: 'ruled rerun did not publish a fresh result; inspect this head' };
         ruledOutcome = { status: status === 'ran' && comment.status === 'posted' ? 'ran' : 'failed',
           ruledResult, findings: redTeam?.findings, comment, ...(comment.reason ? { reason: comment.reason } : {}) };
