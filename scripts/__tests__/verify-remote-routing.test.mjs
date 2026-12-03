@@ -71,7 +71,7 @@ describe('timeout preservation', () => {
       slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
       heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(),
       ADMISSION_LOCK_ROOT: '', ADMISSION_CAP: 1, REPO: repo, SLOT_HEARTBEAT_MS: 1000,
-      PHASE_TIMEOUT_MS: 60000, MARKER_NONCE_SUFFIX: '', performance,
+      PHASE_TIMEOUT_MS: 60000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
       process: { env: {}, stderr: { write: vi.fn() } },
     };
     const acquireAdmission = runInNewContext(`${source.slice(admissionStart, admissionEnd)}; acquireAdmission`, context);
@@ -83,7 +83,7 @@ describe('timeout preservation', () => {
     expect(result.exitCode).toBe(0);
     expect(runGate).toHaveBeenCalledTimes(1);
     expect(runGate).toHaveBeenCalledWith('npm run test:unit -- scripts/changed.test.mjs --testTimeout=15000 --hookTimeout=30000',
-      undefined, { forgeDispatch: true });
+      undefined, { forgeDispatch: true, timeout: { ms: 60000, source: 'file', workers: null } });
     expect(acquireSlotBlocking).not.toHaveBeenCalled();
     expect(decidePhaseRemote).toHaveBeenCalledTimes(1);
     expect(context.vitestAdmittedLocally).toBe(true);
@@ -217,7 +217,7 @@ describe('proven local fallback verdict', () => {
         slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
         heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(),
         ADMISSION_LOCK_ROOT: '', ADMISSION_CAP: 1, REPO: repo, SLOT_HEARTBEAT_MS: 1000,
-        PHASE_TIMEOUT_MS: 10000, MARKER_NONCE_SUFFIX: '', performance,
+        PHASE_TIMEOUT_MS: 10000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
         process: { stderr: { write: vi.fn() } },
       };
       const timedRunGate = runInNewContext(`${source.slice(start, end)}; timedRunGate`, context);
@@ -225,9 +225,9 @@ describe('proven local fallback verdict', () => {
       if (confirm) {
         expect(runGate).toHaveBeenCalledTimes(2);
         expect(runGate).toHaveBeenNthCalledWith(1, phaseAdmissionPlan({ command, decision: { remote: true } }).command,
-          undefined, { forgeDispatch: true });
+          undefined, { forgeDispatch: true, timeout: { ms: 10000, source: 'file', workers: null } });
         expect(runGate).toHaveBeenNthCalledWith(2, phaseAdmissionPlan({ command, decision: { remote: true } }).command,
-          undefined, { forgeDispatch: true });
+          undefined, { forgeDispatch: true, timeout: { ms: 10000, source: 'file', workers: null } });
         expect(acquireAdmission).not.toHaveBeenCalled();
         expect(result.exitCode).toBe(confirmationExitCode);
         expect(result.ranOn).toEqual({ location: confirmationLocation, receiptId: 'run-654321',
@@ -253,7 +253,7 @@ describe('proven local fallback verdict', () => {
       expect(result).toBe(failure);
       expect(runGate).toHaveBeenCalledTimes(1);
       expect(runGate).toHaveBeenCalledWith(phaseAdmissionPlan({ command, decision: { remote: true } }).command,
-        undefined, { forgeDispatch: true });
+        undefined, { forgeDispatch: true, timeout: { ms: 10000, source: 'file', workers: null } });
       expect(acquireAdmission).not.toHaveBeenCalled();
       expect(recordOutcome).toHaveBeenCalledWith(phase.replace(/Ms$/, ''), expect.objectContaining({ exitCode: failure.exitCode,
         failureDetails: failure.failureDetails }));
@@ -707,10 +707,10 @@ describe('verify remote routing', () => {
 // Native child-process fixture: only admission IO and the nested npm wrapper are faked.
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, resolve, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-const repo = process.cwd();
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 describe('verify-lane remote phase spawn', () => {
   const cases = [
     ['remote', 0, 'remote', false],

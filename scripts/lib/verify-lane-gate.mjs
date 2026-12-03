@@ -65,7 +65,7 @@
 import { hostSaturation } from './verify-ci-only.mjs';
 import { repoKeyForSlug, DEFAULT_REPO_KEY } from './constellation-repos.mjs';
 import { canonicalRepoSlug } from './lane-alternates.mjs';
-import { loadVerifySettingsFile, resolveVerifySettings } from './verify-settings.mjs';
+import { loadVerifySettingsFile, resolveVerifySettings, resolvePhaseBudget } from './verify-settings.mjs';
 import { resolveBuildPolicy } from './build-policy.mjs';
 
 import { createHash } from 'node:crypto';
@@ -88,6 +88,22 @@ import { buildReverseImportGraph, selectRelatedTests, isVitestTestFile, testDept
 import { handoffHome } from './handoff-path.mjs';
 
 const defaultFileConfig = loadVerifySettingsFile();
+
+/** Share one lazy host reading (including a failed read) across a process's gate resolutions. */
+export function onceSaturation(reader = hostSaturation) {
+  let called = false;
+  let value;
+  let failed = false;
+  let error;
+  return () => {
+    if (!called) {
+      called = true;
+      try { value = reader(); } catch (caught) { failed = true; error = caught; }
+    }
+    if (failed) throw error;
+    return value;
+  };
+}
 
 const TOOLING_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 // One bounded, hardened read port for startup identity and external alias evidence.
@@ -195,6 +211,24 @@ function gitPathLines(out, { trim = false } = {}) {
 
 /** The pathspecs `testsNaming` greps — every vitest test-file suffix (PR #2680 review: one list, pinned by a test). */
 export const VITEST_TEST_PATHSPECS = Object.freeze(['*.test.ts', '*.test.tsx', '*.test.js', '*.test.jsx', '*.test.mjs', '*.test.cjs', '*.test.mts', '*.test.cts']);
+
+/** A separate bounded, untrimmed inventory read; the lane's general git adapter is never used here. */
+export function makeBoundedCountGit({ cwd, env, timeoutMs = 10_000 }) {
+  return () => execFileSync('git', hardenLaneGitArgs(['ls-files', '-z', '--cached']), {
+    cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs,
+    killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+export function countTrackedTests(countGit) {
+  let output;
+  try { output = countGit(); } catch { return { ok: false, reason: 'count-unreadable' }; }
+  if (typeof output !== 'string' || (output !== '' && !output.includes('\0'))) return { ok: false, reason: 'count-unreadable' };
+  const paths = output.split('\0');
+  if (paths.at(-1) === '') paths.pop();
+  const count = new Set(paths.filter(path => isVitestTestFile(path) && !path.split('/').includes('node_modules'))).size;
+  return count < 1 || count > 100_000 ? { ok: false, reason: 'count-invalid' } : { ok: true, count };
+}
 
 /** Local discovery policy, resolved from environment, file, then safe built-ins. */
 export function verifyRelatedMode(env, fileConfig = defaultFileConfig) {
@@ -473,9 +507,15 @@ export function phaseAdmissionKind({ phase, decision, standardsScoped, env, file
  * @param {{base?: string, runGit: (args:string[]) => string, env?: Record<string,string|undefined>, scripts?: Iterable<string>|null, fileExists?: (repoRelativePath: string) => boolean, saturation?: () => {saturated: boolean, reason?: string}}} args
  * @returns {{ command: string, gateReasons: string[], decision: import('../readiness/test-selection.mjs').SelectionDecision & {changedFiles: string[]|null} }}
  */
-export function resolveDefaultGate({ base = 'origin/main', runGit, env = process.env, scripts, fileExists, readRepoFile, fileConfig = defaultFileConfig, allowCardOnlySkip = true, hasGreen, saturation = hostSaturation } = {}) {
+export function resolveDefaultGate({ base = 'origin/main', runGit, env = process.env, scripts, fileExists, readRepoFile, fileConfig = defaultFileConfig, allowCardOnlySkip = true, hasGreen, saturation = hostSaturation, countGit, cpus, admissionCap } = {}) {
   const args = { runGit, env, scripts, fileExists, readRepoFile, fileConfig, allowCardOnlySkip, saturation };
-  const withMode = (gate, selectionMode) => ({ ...gate, decision: { ...gate.decision, selectionMode } });
+  const withMode = (gate, selectionMode) => {
+    const fullFallback = gate.decision.mode === 'full' && gate.testCommand === 'npx vitest run';
+    const settings = resolveVerifySettings({ fileConfig, env });
+    const phaseBudget = resolvePhaseBudget({ ...settings, fullFallback,
+      countResult: fullFallback ? countTrackedTests(countGit) : null, cpus, admissionCap, env });
+    return { ...gate, decision: { ...gate.decision, selectionMode, phaseBudget } };
+  };
   const setting = resolveVerifySettings({ fileConfig, env }).values.selection;
   if (setting !== 'since-last-green') return withMode(resolveGateFromBase({ ...args, base }), { mode: 'pr', reason: `verify.selection is '${setting}'` });
   // #xgqwuq5 — select from the delta since this PR's last green when that range is only the PR's own commits.
@@ -1170,6 +1210,10 @@ export function selectionRefusalFromOutput({ status, signal, error, stdout = '',
         : ` No prep suggestion (${hint.reason}); inspect the prep and supply --gate manually, or use CI for exhaustive verification.`) };
 }
 
+// Filenames and other diagnostic fields must not introduce protocol-looking output lines.
+const gateDiagnosticField = value => String(value).replace(/[\r\n\u2028\u2029]/g,
+  character => ({ '\r': '\\r', '\n': '\\n', '\u2028': '\\u2028', '\u2029': '\\u2029' })[character]);
+
 /** Human-readable default selection and its reasons, before execution. Pure. */
 export function describeGate(gate) {
   const text = describeGateBody(gate);
@@ -1177,29 +1221,29 @@ export function describeGate(gate) {
   const mode = gate?.decision?.selectionMode;
   if (!mode) return text;
   const line = mode.mode === 'since-last-green'
-    ? `  selection mode: since-last-green — delta ${mode.base.slice(0, 8)}..HEAD only (${mode.reason})`
-    : `  selection mode: pr — whole PR diff vs origin/main (${mode.reason})`;
+    ? `  selection mode: since-last-green — delta ${gateDiagnosticField(mode.base.slice(0, 8))}..HEAD only (${gateDiagnosticField(mode.reason)})`
+    : `  selection mode: pr — whole PR diff vs origin/main (${gateDiagnosticField(mode.reason)})`;
   const [first, ...rest] = text.split('\n');
   return [first, line, ...rest].join('\n');
 }
 
 function describeGateBody({ command, decision, scanCommands = [] }) {
   if (decision.mode === 'card-only-skip') return `verify-lane gate: SKIPPED — card-only diff (CI's definition, scripts/ci-card-only.mjs); CI runs the full check:standards and stays the merge authority.`;
-  if (decision.mode === 'blocked') return `verify-lane gate: BLOCKED selection — ${decision.reasons.join('; ')}`;
+  if (decision.mode === 'blocked') return `verify-lane gate: BLOCKED selection — ${decision.reasons.map(gateDiagnosticField).join('; ')}`;
   const out = [];
   if (decision.mode === 'full') {
     out.push('verify-lane gate: FULL — the whole unit tier plus standards');
   } else if (decision.mode === 'shrink') {
     out.push(`verify-lane gate: SELECTED tests only — ${decision.changedFiles.length} changed path(s) → \`vitest related\` on ${decision.targets.length} target(s) (${decision.referencedTests.length} added because they name a changed file). CI still runs the full suite.`);
-    if (decision.selection) out.push(`  related-test selection: ${decision.selection.status} — ${decision.selection.reason}`
-      + (decision.selection.hubs?.length ? ` (hubs: ${decision.selection.hubs.map((h) => `${h.file} ${h.direct}/${h.transitive}`).join(', ')})` : ''));
+    if (decision.selection) out.push(`  related-test selection: ${gateDiagnosticField(decision.selection.status)} — ${gateDiagnosticField(decision.selection.reason)}`
+      + (decision.selection.hubs?.length ? ` (hubs: ${decision.selection.hubs.map((h) => gateDiagnosticField(`${h.file} ${h.direct}/${h.transitive}`)).join(', ')})` : ''));
   } else {
     out.push('verify-lane gate: FULL SUITE (fallback) — the diff could not be safely scoped:');
   }
-  for (const r of decision.reasons || []) out.push(`  - ${r}`);
+  for (const r of decision.reasons || []) out.push(`  - ${gateDiagnosticField(r)}`);
   if (scanCommands.length) out.push(`  repo-scanning tests (#3887, not reachable by \`vitest related\`): ${scanCommands.length} command(s), scoped to the changed files where the test supports it`);
-  if (decision.standards?.run === false) out.push(`  check:standards: ${decision.standards.reason}`);
-  out.push(`  command: ${command}`);
+  if (decision.standards?.run === false) out.push(`  check:standards: ${gateDiagnosticField(decision.standards.reason)}`);
+  out.push(`  command: ${gateDiagnosticField(command)}`);
   return out.join('\n');
 }
 
