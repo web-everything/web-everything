@@ -1,10 +1,10 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { createHash } from 'node:crypto';
-import { renderRedTeamComment } from '../review-extra-seats.mjs';
+import { renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
 import { liveResultGateState, redTeamGateMarker, sealedBreakKeys } from '../../lib/red-team-gate.mjs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../../lib/red-team-carry-io.mjs';
-import { redTeamCheckRunPayload } from '../../lib/red-team-check-run.mjs';
+import { redTeamCheckRunPayload, evaluateRedTeamCheckFact } from '../../lib/red-team-check-run.mjs';
 import { readRedTeamCarry } from '../../lib/red-team-carry-machine.mjs';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -247,6 +247,33 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
     expect(admitted.redTeamAdmission).toMatchObject({ retrySpent: true, ruledResult: { id: f.id }, queued: { retryCount: 1 } });
     expect(() => recordRedTeamStatus({ ...f.input, retryCount: 1 }, { env: f.env,
       host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' })).toThrow(expect.objectContaining({ code: 'RED_TEAM_RETRY_ADMITTED' }));
+  });
+  it('production queued publication preserves the admitted ruled run through the seat guard', async () => {
+    const f = setup(), checks = [{ id: 1, app: { id: 123 }, ...redTeamCheckRunPayload({ repo, pr, headSha: head,
+      status: 'finished', hold: 'confirmed break' }) }];
+    const checkFact = () => evaluateRedTeamCheckFact({ repo, pr, headSha: head, appId: 123, checkRuns: checks });
+    Object.defineProperty(f.live, 'checkFact', { get: checkFact });
+    const write = f.options.writeStatus;
+    f.options.writeStatus = (value, options) => write(value, { ...options,
+      appWriterProbe: () => {}, postPublicationHold: () => ({ ok: true }),
+      postCheckRun: ({ payload }) => { checks.push({ ...payload, id: checks.length + 1, app: { id: 123 } }); return { ok: true }; } });
+    expect(checkFact()).toEqual({ ok: false, reason: 'red-team check run failed (failure)' });
+    const admitted = productionJobIo(f.options).redTeamStatus(f.input);
+    expect(checks).toHaveLength(2);
+    expect(checkFact()).toEqual({ ok: false, reason: 'red-team check run in progress or incomplete' });
+    expect(existsSync(`${f.path}.retry-1`)).toBe(true);
+    const cliAvailable = vi.fn(() => false), runSeat = vi.fn();
+    const seatIo = { ...createExtraSeatsIo({ env: f.env }),
+      readSeatSettings: () => ({ tool: {}, platform: {} }), readHeadMessage: () => '', readAiRouting: () => ({}),
+      readRecords: () => [], readRedTeamStatus: key => readRedTeamStatus({ ...key, env: f.env }),
+      readRecoveryComments: () => f.live.comments, readRecoveryHead: () => head,
+      readRecoveryCheckFact: checkFact, readStandingRuling: () => null, cliAvailable, runSeat, log: () => {} };
+    const out = await runRedTeam({ repo, pr, lanePath: policy.root, loopPayload: payload(), redTeamMode: 'fresh',
+      redTeamAdmission: admitted.redTeamAdmission, env: f.env }, seatIo);
+    expect(out.status).toBe('skipped');
+    expect(cliAvailable).toHaveBeenCalled();
+    expect(runSeat).not.toHaveBeenCalled();
+    expect(readRedTeamStatus({ repo, pr, head, env: f.env }).retryCount).toBe(1);
   });
   it.each(['newer result', 'withdrawn release', 'head moved'])('evidence changed between plan and admission refuses: %s', change => {
     const f = setup();

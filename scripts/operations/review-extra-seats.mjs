@@ -1849,11 +1849,18 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
   if (redTeamMode === 'fresh' && sealedRedTeamRerunCandidate(status, head) && redTeamForHead(comments, pr, head)) {
     try {
       const standingRuling = io.readStandingRuling({ repo, pr: { number: pr, headRefOid: head, comments } });
-      ruled = io.readRecoveryHead({ repo, pr }) === head && ruledRedTeamRerun({ comments, pr, head, status,
-        checkFact: io.readRecoveryCheckFact({ repo, pr, head }), repo, standingRuling, env });
+      const checkFact = io.readRecoveryCheckFact({ repo, pr, head });
+      // Locked admission proved the failed round before spending the retry and publishing its queued check.
+      // That in-progress check may now be newest. Only the exact admitted queued writer (validated above),
+      // its durable spend and its bound predecessor may carry that release into execution.
+      const queuedRuledRerun = redTeamAdmission?.ruledResult && admittedStatus?.retryCount === 1
+        && checkFact?.ok === false && checkFact.reason === 'red-team check run in progress or incomplete';
+      ruled = io.readRecoveryHead({ repo, pr }) === head && (queuedRuledRerun || ruledRedTeamRerun({ comments, pr, head, status,
+        checkFact, repo, standingRuling, env }));
       if (ruled) {
         release = releasedRuledRedTeamResult({ comments, pr, head, sealed: sealedFromStatus(status, head), repo, standingRuling, env });
-        if (redTeamAdmission?.ruledResult && (release.id !== redTeamAdmission.ruledResult.id || release.at !== redTeamAdmission.ruledResult.at)) ruled = false;
+        ruled = Boolean(release) && (!redTeamAdmission?.ruledResult
+          || release.id === redTeamAdmission.ruledResult.id && release.at === redTeamAdmission.ruledResult.at);
       }
     } catch { return refuse('ruled rerun evidence unreadable', true); }
   }
