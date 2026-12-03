@@ -12,6 +12,30 @@ const state = { batchRef: 'lane/card-batch-prevention-7', seq: 7, headSha: 'h1',
   lease: { owner: 'alice', expiresAt: now + 1000 }, members: [member] };
 const plan = (overrides = {}) => planAdmit({ state: null, input, policy, now, owner: 'alice', ...overrides });
 
+it.each([
+  ['MERGED', {}, {}, { action: 'retire', terminalPrState: 'MERGED' }],
+  ['CLOSED', {}, {}, { action: 'retire', terminalPrState: 'CLOSED' }],
+  ['numeric string PR', {}, { number: '9' }, { action: 'retire', terminalPrState: 'MERGED' }],
+  ['OPEN', {}, { state: 'OPEN' }, { prState: 'OPEN' }],
+  ['missing PR', { pr: null }, {}, { prState: 'missing-pr' }],
+  ['unreadable', {}, null, { prState: 'unreadable' }],
+  ['number mismatch', {}, { number: 10 }, { prState: 'unreadable' }],
+  ['head mismatch', {}, { headRefName: 'lane/other' }, { prState: 'unreadable' }],
+  ['unknown state', {}, { state: 'WEIRD' }, { prState: 'unreadable' }],
+  ['unsealed', { sealedAt: null }, {}, { prState: 'unreadable' }],
+  ['missing batch', { batchRef: null }, {}, { prState: 'unreadable' }],
+])('planSealedRetirement: %s without mutation', async (name, changes, evidence, expected) => {
+  const api = await import('../card-batch.mjs');
+  const sealed = { ...state, sealedAt: now, pr: 9, ...changes };
+  const view = evidence === null ? null : { number: 9, headRefName: state.batchRef,
+    state: name === 'CLOSED' ? 'CLOSED' : 'MERGED', ...evidence };
+  const before = JSON.stringify({ sealed, view });
+  expect(api.planSealedRetirement).toBeTypeOf('function');
+  expect(api.planSealedRetirement({ state: sealed, view })).toEqual(expected.action === 'retire'
+    ? expected : { action: 'refuse', reason: 'batch-sealed', ...expected });
+  expect(JSON.stringify({ sealed, view })).toBe(before);
+});
+
 describe('card batch planner', () => {
   it('allocates monotonically and retains an open ref', () => {
     expect(plan()).toEqual({ action: 'admit', seq: 1, batchRef: 'lane/card-batch-prevention-1' });

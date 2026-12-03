@@ -9,7 +9,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { setImmediate } from 'node:timers/promises';
-import { mergeMembers, planAdmit } from './card-batch.mjs';
+import { mergeMembers, planAdmit, planSealedRetirement } from './card-batch.mjs';
 import { automationStateRoot } from '../lib/automation-home.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -104,10 +104,39 @@ export function atomicRecord(path, state) {
   } finally { rmSync(temporary, { force: true }); }
 }
 
+/** Archive before releasing the active slot; a retry preserves extraction audit fields. */
+export function retireSealedState(statePath, state, { kind, repo, terminalPrState, held, crash }) {
+  const archiveDir = join(dirname(statePath), 'sealed');
+  const archive = join(archiveDir, `${repo.replaceAll('/', '-')}-${state.seq}-${kind}.json`);
+  mkdirSync(archiveDir, { recursive: true });
+  let existing;
+  try {
+    existing = JSON.parse(readFileSync(archive, 'utf8'));
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) throw new Error('not an object');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error('archive-malformed', { cause: error });
+  }
+  if (existing && existing.batchRef !== state.batchRef) throw new Error('archive-conflict');
+  if (existing && !existing.sealFailure && existing.seal?.step !== 'label-on-green' && !existing.terminalPrState) {
+    throw new Error('archive-unexpected');
+  }
+  crash('retire-before-archive');
+  if (!held()) throw new Error('lease-held');
+  atomicRecord(archive, { ...existing, ...state, kind, repo, terminalPrState });
+  crash('retire-archived');
+  if (!held()) throw new Error('lease-held');
+  const seed = { seq: state.seq, lastSealedState: archive };
+  atomicRecord(statePath, seed);
+  return seed;
+}
+
 /** Returns admission/dedupe/refusal; injected crashes throw CARD_BATCH_CRASH at the named boundary. */
 export async function admitCard(input, {
   stateDir = cardBatchStateDir(), remote = 'origin', clock = Date.now,
   owner = `${process.pid}:${randomUUID()}`, policy, leaseMs = 60_000, crashAt, hook,
+  readPrState = ({ repo, pr }) => JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo,
+    '--json', 'number,state,headRefName'], { encoding: 'utf8', timeout: 30_000,
+    maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })),
 } = {}) {
   const now = () => ms(clock());
   const initial = planAdmit({ state: null, input, policy, now: now(), owner });
@@ -141,10 +170,23 @@ export async function admitCard(input, {
   try {
     // Permit independent producers to contend even when Git itself is synchronous.
     await setImmediate();
-    const recorded = readJSON(statePath);
+    let recorded = readJSON(statePath);
     if (recorded?.batchRef && !COMMIT_ID.test(String(recorded.headSha))) return refuse('head-mismatch');
     // The lockfile is authoritative. State's lease is the audit snapshot of its last writer.
     let plan = planAdmit({ state: recorded && { ...recorded, lease: auditLease }, input, policy, now: now(), owner });
+    if (plan.reason === 'batch-sealed') {
+      let view = null;
+      if (recorded.pr != null) {
+        try { view = await readPrState({ repo: input.source.repo, pr: recorded.pr }); }
+        catch { view = null; }
+      }
+      if (!stillHeld()) return refuse('lease-held');
+      const retirement = planSealedRetirement({ state: recorded, view });
+      if (retirement.action !== 'retire') return plan;
+      recorded = retireSealedState(statePath, recorded, { kind: input.kind, repo: input.source.repo,
+        terminalPrState: retirement.terminalPrState, held: stillHeld, crash });
+      plan = planAdmit({ state: recorded, input, policy, now: now(), owner });
+    }
     if (plan.action === 'refuse') return plan;
     const seq = recorded?.batchRef ? recorded.seq : (recorded?.seq ?? 0) + 1;
     const ref = `refs/heads/${recorded?.batchRef ?? `lane/card-batch-${input.kind}-${seq}`}`;

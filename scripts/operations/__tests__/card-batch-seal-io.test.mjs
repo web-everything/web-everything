@@ -9,6 +9,26 @@ import { loadCardBatchPolicy } from '../../lib/card-batch-policy.mjs';
 import { resolveVerifyRetryMinutes } from '../../lib/card-batch-settings.mjs';
 import { admissionLockRoot, admissionStatus, tryAcquireSlot } from '../../readiness/heavy-admission.mjs';
 const dirs = [];
+
+it.each(['no pause', 'future pause', 'past pause, full capacity', 'unmarked control'])(
+  'a terminal archive is never relaunched, whatever the pause or capacity: %s', async variant => {
+    const dir = mkdtempSync(join(tmpdir(), 'terminal-archive-')); dirs.push(dir);
+    const sealed = join(dir, 'sealed'); mkdirSync(sealed);
+    const path = join(sealed, 'org-repo-1-prevention.json');
+    const now = Date.parse('2026-12-03T12:00:00Z');
+    writeFileSync(path, JSON.stringify({ kind: 'prevention', batchRef: 'lane/card-batch-prevention-1',
+      seq: 1, pr: 9, openedAt: now - 120_000, sealedAt: now - 60_000, seal: { step: 'remove-hold' },
+      members: [], ...(variant === 'unmarked control' ? {} : { terminalPrState: 'CLOSED' }),
+      ...(variant.includes('pause') && variant !== 'no pause'
+        ? { verifyRetryAfter: new Date(now + (variant === 'future pause' ? 60_000 : -1)).toISOString() } : {}) }));
+    const spawn = vi.fn(() => ({ once(event, cb) { if (event === 'spawn') queueMicrotask(cb); }, unref() {} }));
+    const readHeavyQueue = vi.fn(async () => ({ freeCount: 0 }));
+    expect(await sealDueBatches({ now, stateDir: dir, policy: loadCardBatchPolicy(), spawn, readHeavyQueue }))
+      .toEqual(variant === 'unmarked control' ? [path] : []);
+    expect(spawn).toHaveBeenCalledTimes(variant === 'unmarked control' ? 1 : 0);
+    expect(readHeavyQueue).not.toHaveBeenCalled();
+  },
+);
 afterEach(() => vi.unstubAllEnvs());
 afterEach(() => dirs.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
 function fixture({ maxCards = 2, red = false, descendant = false, descendantMessages = 'Repair CI\n',

@@ -6,6 +6,19 @@ import {
 const refuse = reason => ({ action: 'refuse', reason });
 const millis = value => typeof value === 'number' ? value : Date.parse(value);
 
+/** Only matching terminal PR evidence permits retirement of a sealed active slot. */
+export function planSealedRetirement({ state, view }) {
+  let prState = 'unreadable';
+  if (state?.sealedAt && state.batchRef) {
+    if (state.pr == null) prState = 'missing-pr';
+    else if (Number(view?.number) === Number(state.pr) && view?.headRefName === state.batchRef) {
+      if (view.state === 'MERGED' || view.state === 'CLOSED') return { action: 'retire', terminalPrState: view.state };
+      if (view.state === 'OPEN') prState = 'OPEN';
+    }
+  }
+  return { ...refuse('batch-sealed'), prState };
+}
+
 /** Merge by idempotency key, preserving the original member and input arrays. */
 export function mergeMembers(members = [], additions = []) {
   const merged = [...members];

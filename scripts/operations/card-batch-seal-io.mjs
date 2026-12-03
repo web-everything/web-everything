@@ -322,7 +322,7 @@ export async function sealDueBatches({ now = Date.now(), stateDir = CARD_BATCH_S
       const path = resolve(stateDir, file);
       const state = readState(path);
       if (!state.batchRef) continue;
-      if (basename(stateDir) === 'sealed' && (state.sealFailure || state.seal?.step === 'label-on-green')) continue;
+      if (basename(stateDir) === 'sealed' && (state.sealFailure || state.seal?.step === 'label-on-green' || state.terminalPrState)) continue;
       const kind = kindOf(state, path);
       if (state.verifyRetryAfter && !state.sealFailure) {
         // Verify could not run (capacity): wait out the pause, then re-arm only when the heavy queue has a free slot.
