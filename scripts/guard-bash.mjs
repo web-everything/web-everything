@@ -2476,7 +2476,19 @@ function scriptWaits(body, prog = '') {
     waits.push(Number.isFinite(n) ? n : NaN);
   }
   for (const x of body.matchAll(/setTimeout\s*\([^,]*,\s*([\d_.*\s]+)\)/g)) {
-    let ms = NaN; try { ms = Function(`return (${x[1].replace(/_/g, '')})`)(); } catch { /* unknown */ }
+    // Parse only decimal products and powers, without executing source from the command.
+    // Powers associate right-to-left and bind more tightly than multiplication.
+    const number = String.raw`(?:\d+\.?\d*|\.\d+)`;
+    const expression = x[1].replace(/_/g, '').trim();
+    let ms = NaN;
+    if (new RegExp(`^${number}(?:\\s*\\*\\*?\\s*${number})*$`).test(expression)) {
+      ms = expression.split(/(?<!\*)\*(?!\*)/).reduce((product, term) => {
+        const powers = term.split('**').map(Number);
+        let value = powers.pop();
+        while (powers.length) value = powers.pop() ** value;
+        return product * value;
+      }, 1);
+    }
     waits.push(Number.isFinite(ms) ? ms / 1000 : NaN);
   }
   if (/setTimeout\s*\(/.test(body) && !/setTimeout\s*\([^,]*,\s*[\d_.*\s]+\)/.test(body)) waits.push(NaN);
