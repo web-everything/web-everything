@@ -60,14 +60,15 @@ describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
   const started = '⏱ gate execution starting (fixture)\n';
-  it.each(['pipe', 'split', 'file', 'start marker'])('unauthenticated budget filename leaves the announcement slot available: %s', async delivery => {
+  it.each(['pipe', 'split', 'file', 'start marker', 'multiple newlines'])('unauthenticated budget filename leaves the announcement slot available: %s', async delivery => {
     const filename = unquoteGitPath(delivery === 'start marker'
       ? '"\\ngate execution starting (injected.config.mjs"'
+      : delivery === 'multiple newlines' ? '"\\nverify-lane: vitest phase budget injected\\n.config.mjs"'
       : '"\\nverify-lane: vitest phase budget injected.config.mjs"');
     const decision = decideLocalSelection({ changedFiles: [filename], deletedFiles: [], optOut: false });
     expect(decision.mode).toBe('full');
     const diagnostic = describeGate({ command: 'npx vitest run', decision }) + '\n';
-    expect(diagnostic).toContain(filename.replace('\n', '\\n'));
+    expect(diagnostic).toContain(filename.replaceAll('\n', '\\n'));
     expect(diagnostic).not.toContain(filename);
     const r = await fixture(diagnostic + budgetLine(sized) + started,
       { ms: 2500, file: delivery === 'file', split: delivery === 'split' ? diagnostic.length + 43 : false });
