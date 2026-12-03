@@ -355,7 +355,15 @@ function mqRefreshChecksGreen(checks, exec, opts) {
   });
 }
 
-function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false }) {
+/** MQ-ROUTE-EXIT-1: a declined route checks all refresh gates, claims the existing route slot,
+ * then repeats the gates live before the refresh claim and expected-head PUT. Every caller
+ * defers on a submitted rerun, invalid history, or active history (60 minutes from its newest
+ * start; no ceiling without a start). Unread history uses 60 minutes from the latest removal.
+ * Submitted job claims also protect later guards in this process while check history is unchanged.
+ * Check-phase failures spend nothing; write-phase failures retain the route slot and any refresh claim.
+ */
+function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false,
+  rerunState, now = Date.now(), phase }) {
   const key = `${repo}#${pr}@${head}`;
   const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
   const prefix = `mq-same-head-refresh: #${safe(pr)} head ${safe(head)} — `;
@@ -374,7 +382,8 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     try { if (store.has(key)) { skip('already requested'); return true; } } catch { unavailable(); return true; }
     return false;
   };
-  if (!routeFirstFailure && spent()) return;
+  if (phase !== undefined && phase !== 'check' && phase !== 'write') { skip('invalid refresh phase; operator inspection required'); return; }
+  if (!routeFirstFailure && phase === undefined && spent()) return;
   exec = createMqLiveReader(exec);
   const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } };
@@ -405,6 +414,24 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
       skip('first real failure offered to the recovery route');
       return true;
     }
+    if (rerunState) {
+      const { requested, checksState, inFlight, activeStartedAt, removalAt } = rerunState;
+      const defer = elapsed => skip(`rerun in flight; refresh deferred ${Number.isFinite(elapsed) ? Math.max(0, Math.floor(elapsed / 60_000)) : 0} of 60 min`);
+      if (!Number.isFinite(now)) { skip('rerun clock unreadable; refresh deferred; operator inspection required'); return; }
+      if (requested) { defer(now - Date.parse(removalAt)); return; }
+      if (checksState === 'invalid') { skip('rerun state unknown (invalid check record); refresh deferred'); return; }
+      if (checksState === 'valid') {
+        if (inFlight) {
+          if (activeStartedAt === null || !Number.isFinite(activeStartedAt) || now - activeStartedAt < 3_600_000) {
+            defer(activeStartedAt === null ? NaN : now - activeStartedAt); return;
+          }
+          if (phase !== 'write') log(`${prefix}rerun deferral expired at 60:00`);
+        } else if (inFlight !== false) { skip('rerun state unknown (invalid check record); refresh deferred'); return; }
+      } else if (checksState === 'unread') {
+        const removed = typeof removalAt === 'string' ? Date.parse(removalAt) : NaN;
+        if (!Number.isFinite(removed) || now - removed < 3_600_000) { defer(now - removed); return; }
+      } else { skip('rerun state unknown (invalid check record); refresh deferred'); return; }
+    }
     if (routeFirstFailure && spent()) return;
     // Unreadable enqueue or approval evidence is never permission to refresh.
     let allowed = false;
@@ -423,6 +450,8 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     if (names.some(name => typeof name !== 'string' || !name.trim())) { skip('labels unreadable'); return; }
     if (sendBackReason(names) || redTeamLabelHoldReason(names)) { skip('blocking label'); return; }
   } catch { skip(stage); return; }
+  if (phase !== undefined && spent()) return;
+  if (phase === 'check') return 'ready';
   try { if (store.claim(key) !== true) { skip('claim lost'); return; } }
   catch { unavailable(); return; }
   try {
@@ -782,10 +811,40 @@ function readMqRetryEvidence(options) {
   return live(exact ?? base);
 }
 
+// Same scope, identity and lifetime as requestMqReruns' claims. Only jobs in a submitted POST
+// enter this set, so it is a subset of that producer's bounded 10,000 claim keys per scope.
+// Match current candidates rather than runs: once a later attempt is visible, the normal
+// in-flight ceiling or completed-rerun decision applies instead of the old submission signal.
+const mqRerunSubmissions = new WeakMap();
+
+/** Validate the whole head-bound history before deriving a rerun clock; a null start forbids expiry. */
+export function mqCheckHistoryState(checks, commit, now) {
+  const invalid = { checksState: 'invalid' };
+  const statuses = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending', 'completed']);
+  const timestamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
+  if (!Number.isFinite(now) || !Array.isArray(checks) || checks.length === 0) return invalid;
+  let inFlight = false, activeStartedAt = null, missingStart = false;
+  for (const check of checks) {
+    if (!check || !statuses.has(check.status) || check.head_sha !== commit) return invalid;
+    if (check.status === 'completed') {
+      if (!Number.isFinite(timestamp(check.completed_at))) return invalid;
+    } else {
+      inFlight = true;
+      if (check.started_at === null) missingStart = true;
+      else {
+        const start = timestamp(check.started_at);
+        if (!Number.isFinite(start) || start > now + 300_000) return invalid;
+        activeStartedAt = activeStartedAt === null ? start : Math.max(activeStartedAt, start);
+      }
+    }
+  }
+  return { checksState: 'valid', inFlight, activeStartedAt: missingStart ? null : activeStartedAt };
+}
+
 /** At most ten failed jobs, with metadata, logs, reruns and main pages sharing a 30-call budget.
  * Incomplete evidence leaves the historical hold in place for operator inspection.
  */
-function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, dryRun = false, quarantine, retryPolicy, readFreeze, now = Date.now() }) {
+function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, rerunState, dryRun = false, quarantine, retryPolicy, readFreeze, now = Date.now() }) {
   try {
     const removals = timeline.nodes.filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
       && mqFailureReasons.has(mqRemovalReason(event))
@@ -824,6 +883,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
       throw new Error('truncated retry evidence; operator must inspect full history');
     };
     const rawChecks = readPages(`repos/${repo}/commits/${oid}/check-runs?filter=all`, 'check_runs');
+    if (rerunState) Object.assign(rerunState, mqCheckHistoryState(rawChecks, oid, now));
     const cancelled = check => ['cancelled', 'startup_failure'].includes(check.conclusion);
     const passingCheck = check => ['success', 'neutral', 'skipped'].includes(check.conclusion);
     const rawFailed = rawChecks.filter(check => !passingCheck(check));
@@ -834,6 +894,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         && retryPolicy.mqAggregateJobs.includes(localJob(check.name)));
     const ejectAfter = retryPolicy.mqEjectAfterFailures ?? 1;
     const attempts = inspectMqReruns({ checks: rawChecks, repo, commit: oid, removedAt, maxFailures: ejectAfter });
+    if (rerunState && attempts.candidates.some(id => mqRerunSubmissions.get(rerunScope)?.has(`${repo}#${id}`)))
+      rerunState.requested = true;
     // Shadow: what the validator would say at 3, so the live evidence exists before the setting is raised.
     const verdict = a => a.confirmed ? 'confirmed' : a.reason ? 'hold' : a.candidates.length ? 'rerun' : 'pending';
     const shadow = ejectAfter === 1 ? (() => {
@@ -1040,7 +1102,26 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, d
         + `; read failure: ${kind} on job ${jobId}${unreadable.size > 1 ? ` (+${unreadable.size - 1} more)` : ''}`;
     }
     let infra = !logReason && !overlongLine && (noLogInfra || intrinsic.every(check => !hasAggregateCandidates && summaryInfra(check)));
-    const rerun = requestMqReruns({ attempts, repo, exec, scope: rerunScope,
+    const recordSubmission = args => {
+      if (rerunState) rerunState.requested = true;
+      let submitted = mqRerunSubmissions.get(rerunScope);
+      if (!submitted) { submitted = new Set(); mqRerunSubmissions.set(rerunScope, submitted); }
+      for (const job of attempts.candidateJobs) {
+        if (args.at(-1) === `repos/${repo}/actions/runs/${job.run}/rerun-failed-jobs`)
+          submitted.add(`${repo}#${job.id}`);
+      }
+    };
+    const rerun = requestMqReruns({ attempts, repo, exec: (file, args, opts) => {
+      try {
+        const output = exec(file, args, opts);
+        recordSubmission(args);
+        return output;
+      } catch (error) {
+        if (![error?.stderr, error?.message].some(value => /\(HTTP 4\d\d\)/.test(String(value ?? ''))))
+          recordSubmission(args);
+        throw error;
+      }
+    }, scope: rerunScope,
       eligible: !infra && !logReason && !hasAggregateCandidates && unreadable.size === 0, dryRun,
       spend: () => { if (budget <= 2) throw new Error('retry evidence budget exhausted'); budget--; } });
     if (rerun.reason) logReason = rerun.reason;
@@ -1379,15 +1460,23 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   const queue = readMergeQueueState({ repo, pr, readJson: args => JSON.parse(exec('gh', args,
     { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })) });
   const currentHead = mqOid(head);
-  let timeline, retryEvidence;
-  const decision = queue.error || !currentHead || mqOid(queue.head) !== currentHead
-    ? mqSameHeadHold({ pr, head }, 'unreadable or mismatched live merge-queue state; inspect queue before retrying')
-    : allowAlreadyQueued && queue.inQueue === true ? { hold: false, line: null }
-      : decideMqSameHead({ pr, head, timeline: (timeline = readMqTimeline({ repo, pr, exec })),
-        retryEvidence: (retryEvidence = timelineHasFailedChecks(timeline, currentHead)
-          ? readMqRetryEvidence({ repo, pr, head: currentHead, timeline, exec, rerunScope, dryRun, quarantine, now, readFreeze,
-            retryPolicy: readDrainQueueSafety().value }) : undefined),
-        mergeState: timelineHasConflict(timeline) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
+  let timeline, retryEvidence, rerunState, decision;
+  if (queue.error || !currentHead || mqOid(queue.head) !== currentHead)
+    decision = mqSameHeadHold({ pr, head }, 'unreadable or mismatched live merge-queue state; inspect queue before retrying');
+  else if (allowAlreadyQueued && queue.inQueue === true) decision = { hold: false, line: null };
+  else {
+    timeline = readMqTimeline({ repo, pr, exec });
+    if (timelineHasFailedChecks(timeline, currentHead)) {
+      const removals = timeline.nodes.filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
+        && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
+      rerunState = { requested: false, checksState: 'unread', inFlight: false, activeStartedAt: null,
+        removalAt: removals.at(-1)?.createdAt };
+      retryEvidence = readMqRetryEvidence({ repo, pr, head: currentHead, timeline, exec, rerunScope, rerunState,
+        dryRun, quarantine, now, readFreeze, retryPolicy: readDrainQueueSafety().value });
+    }
+    decision = decideMqSameHead({ pr, head, timeline, retryEvidence,
+      mergeState: timelineHasConflict(timeline) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
+  }
   // Unknown/incomplete history cannot authorize recovery. Require a failed removal bound to H.
   const confirmed = !timeline?.error && timeline?.hasPreviousPage === false
     && Array.isArray(timeline.nodes) && timeline.nodes.every(event =>
@@ -1412,7 +1501,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
       && failures.length === 1 && !timeline.nodes.slice(timeline.nodes.indexOf(failures[0]) + 1)
         .some(event => event?.__typename === 'AddedToMergeQueueEvent');
     if (refresh && confirmed) routeOffered = mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh,
-      routeFirstFailure: routeShape }) === true;
+      routeFirstFailure: routeShape, rerunState, now }) === true;
   }
   // Keep the historical enumerable hold/line shape for existing callers. Outcome producers
   // explicitly forward reason so catch-up logs retain the explanation and deciding main run.
@@ -1423,6 +1512,10 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     cause: { value: decision.hold ? (confirmed ? 'head-failed' : 'unknown') : null },
     routeOffered: { value: routeOffered },
     reason: { value: reason }, mainRunId: { value: retryEvidence?.mainRunId ?? null },
+  });
+  if (routeOffered && refresh) Object.defineProperty(decision, 'refreshAfterDecline', {
+    value: ({ now: callNow, phase }) => mqSameHeadRefresh({ repo, pr, head: currentHead, exec, log, ...refresh,
+      routeFirstFailure: false, rerunState, now: callNow ?? Date.now(), phase }),
   });
   return decision;
 }

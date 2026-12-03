@@ -2,7 +2,7 @@
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { ciJobLogApiArgs } from './gh-ci-log.mjs';
 import { createMqLiveReader, readMqTimeline, decideMqSameHead, sendBackReason, redTeamLabelHoldReason } from './drain-queue-safety.mjs';
-import { collectMqFailureEvidence } from './mq-failure-evidence.mjs';
+import { collectMqFailureEvidence, classifyMqFailureEvidence } from './mq-failure-evidence.mjs';
 import { createMqFailureLedger } from './mq-failure-ledger.mjs';
 import { drainMqFailureRecovery } from './drain-mq-failure-recovery.mjs';
 
@@ -95,11 +95,17 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
 
 export const productionIo = createDrainMqFailureRecoveryIo();
 
-/** Called by a drain when mqSameHeadGuard holds. Always retain the guard; routing is best-effort. */
+/** MQ-ROUTE-EXIT-1: a readable, labels-complete, non-real pre-claim DECLINE offers main's
+ * refresh in this call. Check all refresh gates without writing, claim the existing route slot,
+ * then recheck live gates, including OPEN, non-draft main-base eligibility, before the refresh write.
+ * A route winning that same slot excludes the
+ * exit. Write-phase failures spend the slot; any head move restores eligibility. Misses, claims,
+ * authorization refusals and throws retain the hold. Always retain the guard's enqueue hold.
+ */
 export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
   // Same default as the reconcile dispatcher: an omitted argument inherits DRY_RUN, so no caller can write by omission.
   dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true',
-  log = () => {}, io = productionIo } = {}) {
+  log = () => {}, io = productionIo, now = Date.now() } = {}) {
   const finish = (routed, reason) => {
     try { log(safe(`mq-failure-recovery: #${pr} ${reason}`)); } catch { /* Logging cannot interrupt the drain. */ }
     return { routed, reason };
@@ -131,10 +137,11 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
       || live.state !== 'OPEN' || live.isDraft !== false)
       return finish(false, 'Live head or CLEAN main-base evidence unavailable; operator inspection required');
     const removal = { ...identity, mergeGroupHead: event.beforeCommit.oid };
-    const currentHead = async () => {
+    const currentHead = async ({ refresh = false } = {}) => {
       if (authorize() !== true) throw new Error('Authorization refused; operator inspection required');
       const current = await active.readPr({ repo, pr });
-      if (current?.headRefOid !== head || current.mergeStateStatus !== 'CLEAN' || current.baseRefName !== 'main'
+      if (current?.headRefOid !== head || (current.mergeStateStatus !== 'CLEAN'
+        && !(refresh && current.mergeStateStatus === 'UNSTABLE')) || current.baseRefName !== 'main'
         || current.state !== 'OPEN' || current.isDraft !== false)
         throw new Error('Head or merge state changed; operator inspection required');
       const labels = await active.readLabels({ repo, pr });
@@ -143,21 +150,57 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
         || sendBackReason(labels.labels) || redTeamLabelHoldReason(labels.labels))
         throw new Error('Labels unreadable or blocking; operator inspection required');
     };
+    let evidence, labels, claimCalled = false, claimRefused = false;
+    let evidenceState = 'throw', labelsState = 'incomplete';
     const result = await drainMqFailureRecovery({ removal,
       hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
-      dryRun: false, ledger: active.ledger,
+      dryRun: false, ledger: { async claim(args) {
+        claimCalled = true;
+        const result = await active.ledger.claim(args);
+        claimRefused = result?.claimed === false;
+        return result;
+      } },
       io: {
-        collectEvidence: args => active.collectEvidence(args),
+        async collectEvidence(args) {
+          evidence = await active.collectEvidence(args); evidenceState = 'read'; return evidence;
+        },
         async readLabels(args) {
-          const labels = await active.readLabels(args);
-          return { ...labels, complete: labels?.complete === true && labels.head === head };
+          labelsState = 'throw';
+          labels = await active.readLabels(args);
+          const complete = labels?.complete === true && labels.head === head && Array.isArray(labels.labels)
+            && labels.labels.every(name => typeof name === 'string' && name.length > 0);
+          labelsState = complete ? 'complete' : 'incomplete';
+          return { ...labels, complete };
         },
         async postComment(args) { await currentHead(); return active.postComment(args); },
         async addLabel(args) { await currentHead(); return active.addLabel(args); },
       },
     });
-    return finish(result.action === 'routed', result.note ?? (result.action === 'routed'
+    const outcome = finish(result.action === 'routed', result.note ?? (result.action === 'routed'
       ? 'Real MQ failure routed for recovery' : 'MQ hold retained; operator inspection required'));
+    const classification = evidenceState === 'read' ? classifyMqFailureEvidence(evidence) : 'none';
+    if (claimRefused && labelsState === 'complete' && !labels.labels.includes('mq-failure-recovery'))
+      finish(false, 'route slot held by an earlier exit; real evidence not routed');
+    if (outcome.routed || claimCalled) return outcome;
+    const decline = evidenceState === 'read' && labelsState === 'complete' && classification !== 'real';
+    if (!decline) {
+      finish(false, `not a decline (evidence=${evidenceState}, complete=${evidence?.complete === true}, class=${classification}, labels=${labelsState})`);
+      return outcome;
+    }
+    finish(false, 'route declined at this head; main refresh offered');
+    if (typeof guard.refreshAfterDecline !== 'function'
+      || await guard.refreshAfterDecline({ now, phase: 'check' }) !== 'ready') return outcome;
+    try {
+      const claim = await active.ledger.claim({ repo, pr, head, kind: 'route' });
+      if (claim?.claimed !== true) {
+        finish(false, claim?.claimed === false ? 'route slot already owned; no refresh' : 'route slot unreadable; hold retained');
+        return outcome;
+      }
+    } catch { finish(false, 'route slot unreadable; hold retained'); return outcome; }
+    finish(false, 'route slot claimed for main refresh');
+    await currentHead({ refresh: true });
+    await guard.refreshAfterDecline({ now, phase: 'write' });
+    return outcome;
   } catch { return finish(false, 'MQ recovery evidence or IO unavailable; operator inspection required'); }
 }
 
