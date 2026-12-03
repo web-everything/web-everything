@@ -20,7 +20,7 @@ import {
   isTreeWritingBuildRun, isGeneratorScriptRun, isFileWriteRedirect, primaryTreeWriteReason,
   daemonCloneWriteReason,
   mainSessionDelegateNudge, hasLeadingEnvEscape, canonicalCommand, shellTokens, stripHeredocBodies,
-  splitSegments, runnerInvocation, parseSegments, unparseableReason, heredocScan, envSplitString,
+  splitSegments, runnerInvocation, parseSegments, unparseableReason, heredocScan, envSplitString, argvWordShape,
   nestedCommandStrings, fileWriteTargets, collateralStepsNotice, mergeBreakGlassUsed,
   rawHeavyCommandReason, vitestRunFileTargetCount,
 } from '../guard-bash.mjs';
@@ -1567,6 +1567,10 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     `gh pr ${redirect} create`, `gh ${redirect} pr new`,
     `env ${redirect} gh pr create`, `${redirect} gh pr create`,
   ]);
+  it.each(creationRedirects)('shared segmentation preserves each redirect fixture: %s', redirect => {
+    const command = `gh pr ${redirect} create`;
+    expect(splitSegments(command)).toEqual([command.replace(/\\\n/g, '')]);
+  });
   it.each(redirectedCreations)('denies creation across process and named-descriptor redirects: %s', command => {
     expect(decide(command)).toMatch(/authored-by-actor/);
     expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
@@ -1588,15 +1592,42 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
         permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/authored-by-actor/),
       });
     });
+  it.each(['gh pr < <(printf x; printf y) create', 'env \\\n {FD}>/dev/null gh pr create'])(
+    'hook stdin preserves substitution denial and multiline authorization: %s', command => {
+      expect(JSON.parse(rawPrHook(command)).hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/authored-by-actor/),
+      });
+      expect(rawPrHook(`RAW_PR_CREATE_OK=1 ${command}`)).toBe('');
+    });
   it('REST creation uses the final explicit method', () => {
     for (const flags of ['-X GET -X POST', '-X GET --method=POST', '-XGET --method POST',
-      '-X GET -f head=h -X POST']) {
+      '-X GET -f head=h -X POST', '-X "$METHOD" -X POST', '--method="$METHOD" --method=POST',
+      '-X"$METHOD" -XPOST', '-X $METHOD -X GET', '-X "$@" -X GET']) {
       expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toMatch(/authored-by-actor|expansion/);
     }
     for (const flags of ['-X POST -X GET', '--method POST -X GET', '--method=POST -XGET',
-      '-X POST -X GET -f head=h']) {
+      '-X POST -X GET -f head=h', '-X "$METHOD" -X GET', '--method="$METHOD" --method=GET',
+      '-X"$METHOD" -XGET']) {
       expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toBeNull();
     }
+  });
+  it.each(['env FOO=1 \\\n gh pr create', 'env \\\n {FD}>/dev/null gh pr create',
+    'gh \\\n pr \\\n create', 'gh pr create \\\n --title=t', 'env \\\n {F\\\nD}>/dev/null \\\n gh pr create'])(
+    'every denied multiline fixture accepts its explicit escape: %s', command => {
+      expect(decide(command)).toMatch(/authored-by-actor/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    });
+  it('multiline escape stays within its logical command and guard', () => {
+    expect(decide('RAW_PR_CREATE_OK=1 env \\\n gh pr create; gh pr create')).toMatch(/authored-by-actor/);
+    expect(decide('RAW_PR_CREATE_OK=1 echo ok && \\\n gh pr create')).toMatch(/authored-by-actor/);
+    expect(decide('RAW_PR_CREATE_OK=1 echo "$(true; gh pr create)"')).toMatch(/authored-by-actor/);
+    expect(decide('RAW_PR_CREATE_OK=1 env \\\n gh pr merge 1')).toMatch(/merge/i);
+    expect(decide('RAW_PR_CREATE_OK=1 env \\\n bash -c "gh pr create"')).toBeNull();
+    expect(decide('RAW_PR_CREATE_OK=1 env \\\n echo "$(true; gh pr create)"')).toMatch(/authored-by-actor/);
+    expect(decide('RAW_PR_CREATE_OK=1 echo \\\n git push origin lane/claimed', {
+      fixPushes: [{ segment: 'git push origin lane/claimed', targets: ['lane/claimed'],
+        claimed: [{ branch: 'lane/claimed', message: 'foreign fix claim' }] }],
+    })).toBe('foreign fix claim');
   });
   it('GraphQL creation is refused whatever the method', () => {
     for (const flags of ['-X GET', '--method GET']) {
@@ -1832,6 +1863,18 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     expect(decide(`gh pr -R ${'{'.repeat(4000)}repo} view`)).toBeNull();
     expect(decide(`gh pr -R ${'{'.repeat(4000)}a,b} view`)).toMatch(/expansion/);
     expect(performance.now() - start).toBeLessThan(HANG_BUDGET_MS);
+  });
+  it('scans a literal brace span once regardless of its length', () => {
+    for (const size of [4000, 40000]) {
+      for (const suffix of ['repo}', 'repo']) {
+        let scans = 0;
+        const raw = '{'.repeat(size) + suffix;
+        const shape = argvWordShape(raw, true, () => { scans++; return false; });
+        expect(shape.value).toBe(raw);
+        expect(shape.dynamicAt).toBe(-1);
+        expect(scans).toBe(1);
+      }
+    }
   });
   it('normalizes REST creation endpoints and denies unreadable methods', () => {
     for (const endpoint of ['repos/a/b/pulls', '/repos/a/b/pulls', 'repos/a/b/pulls?x=1',
@@ -2973,6 +3016,42 @@ describe('guard-bash — the shared normalizers the #2788 arms and canonicalGitO
     expect(canonicalGitOp('')).toBe('');
   });
 
+  it.each([';', '&&', '||', '|', '\n'].flatMap(separator => [
+    `$(printf x ${separator} printf y)`, `<(printf x ${separator} printf y)`,
+    `>(printf x ${separator} printf y)`, '`printf x ' + separator + ' printf y`',
+    `$(echo "$(printf x ${separator} printf y)")`,
+    `<(cat <(printf x ${separator} printf y))`,
+  ]))('shared splitter keeps substitution separators inside their command: %s', substitution => {
+    const command = `echo ${substitution} end`;
+    expect(splitSegments(command)).toEqual([command]);
+    expect(splitSegments(`${command} && gh pr create`)).toEqual([`${command} `, ' gh pr create']);
+    expect(parseSegments(`${command} | cat`).pipedFrom).toEqual([false, true]);
+    // All per-segment guards receive the same intact outer command through decide().
+    for (const tail of ['gh pr create', 'git push origin main', 'gh pr merge 1']) {
+      expect(decide(`${command}; ${tail}`), tail).toBeTypeOf('string');
+    }
+  });
+  it.each(['$(true; echo gh) pr create', '`true; echo gh` pr create',
+    'gh < <(:;:) pr create', 'gh pr < <(printf ")"; printf y) create',
+    'gh pr < <(printf \\##; printf y) create', 'gh pr < <(printf \\); printf y) create',
+    'gh pr < <(printf x # ) is comment\n; printf y) create'])(
+    'substitution segmentation cannot hide raw creation: %s', command => {
+      expect(decide(command)).toMatch(/authored-by-actor|expansion/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    });
+  it.each(['echo $(printf x', 'echo <(printf x', 'echo >(printf x', 'echo `printf x'])(
+    'fails closed for incomplete substitutions: %s', command => {
+      expect(parseSegments(command).unterminated).toBe(true);
+      expect(decide(command)).toMatch(/cannot be parsed/);
+    });
+  it.each(['$(true; gh pr create)', '<(true; gh pr create)', '>(true; gh pr create)',
+    '`true; gh pr create`', '<(printf x # ) is comment\n; gh pr create)',
+    '<(cat <(true; gh pr create))'])(
+    'intact substitutions still expose nested creation to every guard: %s', substitution => {
+      expect(decide(`echo ${substitution}`)).toMatch(/authored-by-actor/);
+      // Assignment prefixes do not enter substitutions, which execute before the command.
+      expect(decide(`RAW_PR_CREATE_OK=1 echo ${substitution}`)).toMatch(/authored-by-actor/);
+    });
   it('splitSegments cuts on UNQUOTED separators only (#2994)', () => {
     // the ordinary separators still cut, and a run of them collapses to one cut
     expect(splitSegments('a && b').map((s) => s.trim())).toEqual(['a', 'b']);
