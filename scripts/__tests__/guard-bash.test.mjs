@@ -3,7 +3,7 @@
  *   strict lane-only enforcement: a DIRECT push to `main` is blocked, a `lane/*` push is allowed, and the
  *   sanctioned `MAIN_PUSH_OK=1` escape passes through. The stdin/JSON I/O is the boundary; `decide` is pure.
  */
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -32,6 +32,15 @@ import { fileURLToPath } from 'node:url';
 // catastrophic regression is exponential (seconds to forever), so a generous bound still catches it and
 // does not flake under coverage on a busy shared runner (was 250 ms; saw 252 ms).
 const HANG_BUDGET_MS = 2000;
+
+// Shared by segmentation and guard wiring checks: outer argv must survive every inner separator.
+const substitutionFixtures = [';', '&&', '|', '\n'].flatMap(separator => {
+  const body = `printf x ${separator} printf y`;
+  return [`$(${body})`, `<(${body})`, `>(${body})`, '`' + body + '`',
+    `<(cat <($(${body})))`, `$(printf '%s' ")" ${separator} printf y)`,
+    `$(printf '%s' "$(printf x ${separator} printf y)")`];
+}).concat(['$(echo \\x#text; printf gh)', "$(printf '%s' $'a\\\'b'; printf gh)",
+  '$(printf x # ) comment\n; printf gh)']);
 
 // xxna58l (#3383) — the raw-heavy-command arm (a raw eleventy/vitest/playwright invocation reached directly,
 // or through this file's own nested-command extraction) denies a raw command for an UNRELATED reason (it
@@ -1490,6 +1499,12 @@ describe('guard-bash — shared tokenizer redirects across wrapper-peeling guard
     ['push main', 'git push origin main', /main/],
     ['raw-create', 'gh pr create --fill', /authored-by-actor/],
   ];
+  it.each(guards.flatMap(([guard, command, verdict]) => substitutionFixtures.map(substitution =>
+    [guard, `echo ${substitution}; ${command}`, verdict])))(
+    '%s sees outer commands after every substitution fixture: %s', (_guard, command, verdict) => {
+      expect(splitSegments(command)).toHaveLength(2);
+      expect(decide(command)).toMatch(verdict);
+    });
   it.each(guards.flatMap(([guard, command, reason]) => prefixes.map(prefix =>
     [guard, `${prefix} ${command}`, command, reason])))(
     '%s retains its denial with a redirected wrapper: %s', (_guard, redirected, plain, reason) => {
@@ -1558,25 +1573,47 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
   const creationRedirects = ['< <(printf x)', '0< <(printf x)', '> >(cat)',
     '2> >(cat)', '{FD}>/dev/null', '{FD}>>"$LOG"', '{FD}</dev/null',
     '{FD}<>/dev/null', '{FD}>&1', '{FD}>&-', '{FD}< <(printf x)',
-    '{FD}> >(cat)', '< <(printf "%s" "x y")',
+    '{FD}> >(cat)', '< <(printf "%s" "x y")', '< <(printf x; printf y)',
     '< <(cat < <(printf x))', '< \\\n <(printf x)', '{F\\\nD}>/dev/null',
     '\\\n {FD}>/dev/null', '{FD}>/dev/null \\\n'];
-  const redirectedCreations = creationRedirects.flatMap(redirect => {
-    // A line splice between the escape and gh keeps the escape off,
-    // the same as on main (fail closed).
-    const escapable = !['\\\n {FD}>/dev/null', '{FD}>/dev/null \\\n'].includes(redirect);
-    return [
-      [`gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`, true],
-      [`gh api ${redirect} repos/a/b/pulls -X POST`, true],
-      [`gh pr ${redirect} create`, true], [`gh ${redirect} pr new`, true],
-      [`env ${redirect} gh pr create`, escapable], [`${redirect} gh pr create`, escapable],
-    ];
-  });
-  it.each(redirectedCreations)('denies creation across process and named-descriptor redirects: %s', (command, escapable) => {
+  const redirectedCreations = creationRedirects.flatMap(redirect => [
+    `gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`,
+    `gh api ${redirect} repos/a/b/pulls -X POST`,
+    `gh pr ${redirect} create`, `gh ${redirect} pr new`,
+    `env ${redirect} gh pr create`, `${redirect} gh pr create`,
+  ]);
+  it.each(redirectedCreations)('denies creation across process and named-descriptor redirects: %s', command => {
+    expect(splitSegments(command)).toHaveLength(1);
     expect(decide(command)).toMatch(/authored-by-actor/);
-    if (escapable) expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
-    else expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toMatch(/authored-by-actor/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
   });
+  it.each(substitutionFixtures)('keeps substitution boundaries through guard argv parsing: %s', substitution => {
+    const command = substitution.startsWith('<(') || substitution.startsWith('>(')
+      ? `gh pr ${substitution[0]} ${substitution} create`
+      : `${substitution} pr create`;
+    expect(splitSegments(command)).toEqual([command]);
+    expect(splitSegments(`${command} && echo done`)).toEqual([`${command} `, ' echo done']);
+    expect(decide(command)).toMatch(/authored-by-actor|expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each(['< <(printf x; gh pr create)', '> >(printf x && gh pr create)',
+    '$(printf x | gh pr create)', '`printf x; gh pr create`'])(
+    'inspects executable substitution bodies without inheriting the outer escape: %s', substitution => {
+      expect(decide(`RAW_PR_CREATE_OK=1 echo ${substitution}`)).toMatch(/authored-by-actor/);
+    });
+  it.each(['gh pr < <(printf x; printf y create', '$(true; echo gh pr create',
+    '`true; echo gh pr create'])(
+    'fails closed on incomplete substitution evidence: %s', command => {
+      expect(decide(command)).toMatch(/UNTERMINATED/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toMatch(/UNTERMINATED/);
+    });
+  it.each(['env FOO=1 \\\n gh pr create', 'env \\\n {FD}>/dev/null gh pr create',
+    '{FD}>/dev/null \\\n gh pr create'])(
+    'retains the leading escape across logical line splices: %s', command => {
+      expect(decide(command)).toMatch(/authored-by-actor/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+      expect(decide(`echo RAW_PR_CREATE_OK=1; ${command}`)).toMatch(/authored-by-actor/);
+    });
   it.each(creationRedirects)('allows reads across process and named-descriptor redirects: %s', redirect => {
     expect(decide(`gh ${redirect} pr view 1`)).toBeNull();
     expect(decide(`gh api ${redirect} repos/a/b/pulls -X GET`)).toBeNull();
@@ -1587,7 +1624,7 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     'preserves literal redirect-like arguments: %s', command => {
       expect(decide(command)).toBeNull();
     });
-  it.each(['< <(printf x)', '{FD}>/dev/null', '{FD}< <(printf x)'])(
+  it.each(['< <(printf x)', '< <(printf x; printf y)', '{FD}>/dev/null', '{FD}< <(printf x)'])(
     'denies redirected API creation through hook stdin: %s', redirect => {
       const command = `gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`;
       expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
@@ -1596,11 +1633,12 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     });
   it('REST creation uses the final explicit method', () => {
     for (const flags of ['-X GET -X POST', '-X GET --method=POST', '-XGET --method POST',
-      '-X GET -f head=h -X POST']) {
+      '-X GET -f head=h -X POST', '-X "$METHOD" -X POST', '--method="$METHOD" -X POST',
+      '-X $METHOD -X GET', '--method=$METHOD -X GET']) {
       expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toMatch(/authored-by-actor|expansion/);
     }
     for (const flags of ['-X POST -X GET', '--method POST -X GET', '--method=POST -XGET',
-      '-X POST -X GET -f head=h']) {
+      '-X POST -X GET -f head=h', '-X "$METHOD" -X GET', '--method="$METHOD" -X GET']) {
       expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toBeNull();
     }
   });
@@ -1834,10 +1872,24 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     });
   });
   it('bounds pattern scanning in long persistent values', () => {
-    const start = performance.now();
-    expect(decide(`gh pr -R ${'{'.repeat(4000)}repo} view`)).toBeNull();
+    const value = `${'{'.repeat(4000)}repo}`;
+    const indexOf = String.prototype.indexOf;
+    let scans = 0;
+    const spy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (search, from) {
+      if (String(this) === value && search === '}') scans++;
+      return indexOf.call(this, search, from);
+    });
+    try {
+      expect(decide(`gh pr -R ${value} view`)).toBeNull();
+      // Multiple guard passes may inspect the word; none may scan once per opening brace.
+      expect(scans).toBeGreaterThan(0);
+      expect(scans).toBeLessThan(100);
+    } finally { spy.mockRestore(); }
     expect(decide(`gh pr -R ${'{'.repeat(4000)}a,b} view`)).toMatch(/expansion/);
-    expect(performance.now() - start).toBeLessThan(HANG_BUDGET_MS);
+  });
+  it('uses bounded command traversal for deeply nested process bodies', () => {
+    const command = `echo ${'<(cat '.repeat(1000)}printf x${')'.repeat(1000)}`;
+    expect(decide(command)).toBeNull();
   });
   it('normalizes REST creation endpoints and denies unreadable methods', () => {
     for (const endpoint of ['repos/a/b/pulls', '/repos/a/b/pulls', 'repos/a/b/pulls?x=1',

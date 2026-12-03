@@ -1438,7 +1438,8 @@ export function shellTokens(segment) {
  *
  * A redirect operator run (`>`, `>>`, `>|`, `>&`, `&>`, `<`, `<<`) is consumed whole, so the `|`/`&` glued
  * into it is never mistaken for a separator (this is what retires `decide`'s old `>|`→`>` pre-normalization).
- * Same non-shell-parser threat model as `shellTokens`: no expansion, no command substitution.
+ * Substitutions remain opaque in this outer view; their executable bodies are inspected separately
+ * by `withNestedCommands`. The same span reader is used by `shellWords` before argv parsing.
  *
  * #2994 review r3 — this is the function every loosening signature reduced to, so it no longer hides what it
  * could not parse. It reports its own parse state alongside the segments:
@@ -1489,6 +1490,17 @@ export function parseSegments(command, { spliceContinuations = true } = {}) {
       atWordStart = false;
       continue;
     }
+    if (!inComment) {
+      const end = substitutionEnd(s, i);
+      if (end !== null) {
+        if (end < 0) unterminated = true;
+        const stop = end < 0 ? s.length - 1 : end;
+        cur += s.slice(i, stop + 1);
+        i = stop;
+        atWordStart = false;
+        continue;
+      }
+    }
     if (ch === '>' || ch === '<' || (ch === '&' && s[i + 1] === '>')) {
       let j = i;
       if (ch === '&') { cur += s[j]; j += 1; }                     // `&>` / `&>>`
@@ -1523,15 +1535,74 @@ export function splitSegments(command) {
   return parseSegments(command).segments;
 }
 
+/** End of a substitution at `i`, null if none, or -1 if incomplete. One iterative scan, shared by
+ * segmentation and argv reading. Quotes, comments and nested substitutions own their delimiters. */
+function substitutionEnd(s, i) {
+  const opener = at => s[at] === '`' ? '`'
+    : s[at + 1] === '(' && '$<>'.includes(s[at]) ? ')'
+      : s[at] === '$' && s[at + 1] === '{' ? '}' : null;
+  const end = opener(i);
+  if (!end) return null;
+  const stack = [{ end, quote: null, comment: false, wordStart: true }];
+  for (let j = i + (end === '`' ? 1 : 2); j < s.length; j++) {
+    const frame = stack.at(-1);
+    const ch = s[j];
+    if (frame.comment) {
+      if (ch === '\n') { frame.comment = false; frame.wordStart = true; }
+      continue;
+    }
+    if (frame.quote === "'") {
+      if (ch === "'") frame.quote = null;
+      continue;
+    }
+    if (ch === '\\') { if (s[j + 1] !== '\n') frame.wordStart = false; j++; continue; }
+    if (frame.quote === 'ansi') {
+      if (ch === "'") frame.quote = null;
+      continue;
+    }
+    if (ch === '"') { frame.quote = frame.quote === '"' ? null : '"'; frame.wordStart = false; continue; }
+    if (!frame.quote && ch === '$' && s[j + 1] === "'") {
+      frame.quote = 'ansi'; j++;
+      frame.wordStart = false;
+      continue;
+    }
+    if (!frame.quote && ch === "'") {
+      frame.quote = "'";
+      frame.wordStart = false;
+      continue;
+    }
+    if (!frame.quote && ch === frame.end) {
+      stack.pop();
+      if (!stack.length) return j;
+      continue;
+    }
+    const nested = opener(j);
+    if (nested && (!frame.quote || s[j] === '$' || ch === '`')) {
+      frame.wordStart = false;
+      stack.push({ end: nested, quote: null, comment: false, wordStart: true });
+      if (nested !== '`') j++;
+      continue;
+    }
+    if (frame.quote) continue;
+    if (ch === '(') {
+      stack.push({ end: ')', quote: null, comment: false, wordStart: true });
+      continue;
+    }
+    if (ch === '#' && frame.wordStart && frame.end !== '}') { frame.comment = true; continue; }
+    frame.wordStart = /[\s;&|]/.test(ch);
+  }
+  return -1;
+}
+
 /** The fail-closed deny reason for a command the parser CANNOT represent, or null. Pure.
- *  Today there is exactly one such state: an unterminated quoted run. It is not a judgement call — bash
+ *  An unterminated quote or substitution is not a judgement call — bash
  *  rejects the identical input with `unexpected EOF while looking for matching quote`, so this denies
  *  nothing that would ever have run, and it removes the only way a command can reach the deny arms as one
  *  opaque blob. Deliberately has NO escape hatch: there is no legitimate command in this state. */
 export function unparseableReason(command) {
   const hd = heredocScan(command);
   if (!hd.unterminated && !parseSegments(hd.text).unterminated) return null;
-  return 'this command cannot be parsed — it contains an UNTERMINATED quote (a `\'`, `"`, `$\'` or `$"` run with no closing quote), so the guard cannot tell where one command ends and the next begins. bash rejects the same input outright (`unexpected EOF while looking for matching quote`), so nothing that would actually have run is being blocked. The guard fails CLOSED here rather than degrading to a single opaque blob in which no deny rule is anchored at command position (#2994 review r3) — that degradation is the mechanism behind every loosening found in this review. Fix the quoting and re-run. If the text is prose (a commit message, a PR body), pass it via a quoted heredoc (`<<\'EOF\'`), where an apostrophe is data.';
+  return 'this command cannot be parsed — it contains an UNTERMINATED quote or substitution (a quote, backtick, `$(…)`, `${…}` or process substitution with no closer), so the guard cannot tell where one command ends and the next begins. bash rejects the same input outright (`unexpected EOF while looking for matching quote`), so nothing that would actually have run is being blocked. The guard fails CLOSED here rather than degrading to a single opaque blob in which no deny rule is anchored at command position (#2994 review r3) — that degradation is the mechanism behind every loosening found in this review. Fix the quoting and re-run. If the text is prose (a commit message, a PR body), pass it via a quoted heredoc (`<<\'EOF\'`), where an apostrophe is data.';
 }
 
 // ── #2994 review r5 — the text bash RE-EXECUTES ────────────────────────────────────────────────────────
@@ -1574,7 +1645,7 @@ function groupEnd(s, open) {
   return -1;
 }
 
-/** Every COMMAND-SUBSTITUTION body in `s` — `$( … )` and `` ` … ` ``, at any nesting depth, INCLUDING
+/** Every substitution body in `s` — `$( … )`, `<( … )`, `>( … )` and `` ` … ` ``, at any nesting depth, INCLUDING
  *  inside a double-quoted run (bash still expands there, which is exactly how `echo "$(git push origin
  *  main)"` really pushes) but never inside a single-quoted one (bash expands nothing there). Pure.
  *
@@ -1599,11 +1670,11 @@ function substitutionBodies(s, out = [], heredoc = false) {
     if (!heredoc && !inDouble && ch === '#' && atWordStart) { inComment = true; continue; }
     if (!heredoc && !inDouble && ch === "'") { const e = s.indexOf("'", i + 1); if (e === -1) return out; i = e; atWordStart = false; continue; }
     if (!heredoc && ch === '"') { inDouble = !inDouble; atWordStart = false; continue; }
-    if (ch === '$' && s[i + 1] === '(') {
-      const e = groupEnd(s, i + 1);
+    if ((ch === '$' || (!heredoc && !inDouble && (ch === '<' || ch === '>'))) && s[i + 1] === '(') {
+      const e = substitutionEnd(s, i);
       const body = s.slice(i + 2, e === -1 ? s.length : e);
       out.push(body);
-      substitutionBodies(body, out);
+      if (ch === '$') substitutionBodies(body, out); // Process nesting follows withNestedCommands' caps.
       if (e === -1) return out;
       i = e;
       continue;
@@ -2890,6 +2961,10 @@ function shellWords(s, splitRedirections = false) {
     if (start < 0) {
       if (/\s/.test(ch)) continue;
       start = i;
+    }
+    if (!quote && !tick) {
+      const end = substitutionEnd(s, i);
+      if (end !== null) { i = end < 0 ? s.length - 1 : end; continue; }
     }
     // Split only outer-shell operators; redirects inside substitutions are opaque data here.
     if (splitRedirections && !quote && !tick && depth === 0 && '<>&'.includes(ch)
@@ -4619,7 +4694,7 @@ function rawPrCreation(head) {
       splitApiValue ||= !!shapes[valueAt]?.split;
       if (flag === '-X' || flag === '--method') {
         method = value;
-        dynamicMethod ||= unreadable;
+        dynamicMethod = unreadable;
       } else if (flag === '--input') {
         payload = true;
         opaqueInput = true;
@@ -4670,7 +4745,7 @@ function rawPrCreation(head) {
 }
 
 
-export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLiveLease = false, markedLeaseSlug = null, contestedHolderSlug = null, dispatchKind = null, cwd = null, daemonCloneRoots = [], fixClaimedBranches = [], pushTargets = [], fixPushes = [] } = {}) {
+export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLiveLease = false, markedLeaseSlug = null, contestedHolderSlug = null, dispatchKind = null, cwd = null, daemonCloneRoots = [], fixClaimedBranches = [], pushTargets = [], fixPushes = [], physicalLineFallback = false } = {}) {
   const s = segment.trim();
   if (!s) return null;
 
@@ -4931,8 +5006,10 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
   }
 
   // Reuse command-position normalization so paths/env wrappers match, but quoted prose does not.
-  const creation = rawPrCreation(s)
-    ?? (/^gh(?:\s|$)/.test(canon) ? rawPrCreation(canon) : null);
+  // This argv parser already checks the logical command, including line splices. Rechecking a
+  // physical tail would discard its leading operator escape. Older arms retain their fallback.
+  const creation = physicalLineFallback ? null : (rawPrCreation(s)
+    ?? (/^gh(?:\s|$)/.test(canon) ? rawPrCreation(canon) : null));
   if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && creation === 'dynamic')
     return 'The gh command carries a shell expansion or opaque API payload that could hide raw PR creation without the `authored-by-actor` stamp. For ordinary reads, quote expansions inside values (for example, gh api "repos/$REPO/pulls/$PR" or gh -R "$REPO" pr view 1). Write the command, subcommand and API query literally; for PR creation, use the open-pr operation. Operator fallback: prefix `RAW_PR_CREATE_OK=1`.';
   if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && creation === 'literal')
@@ -5585,11 +5662,10 @@ export function decide(command, ctx = {}) {
   // real; it just removes the degradation path.
   if (parsed.unterminated) return unparseableReason(command);
   const segments = parsed.segments.slice();
-  // A `\`+newline is spliced the way bash splices it (F2). Where the two readings of a continuation can
-  // disagree — a MID-COMMAND splice joins a tail that the pre-#2994 per-line split saw as its own command —
-  // BOTH readings are checked, so the splice can never be a net loosening. Only pays for itself on the rare
-  // command that actually contains a line continuation.
-  if (parsed.continued) segments.push(...parseSegments(command, { spliceContinuations: false }).segments);
+  // Logical lines are checked first. For continuations, older arms also inspect the physical tails
+  // below to preserve their conservative coverage; the raw-creation argv parser uses logical lines.
+  // This keeps a leading operator escape in scope without exporting it into a different command.
+  // Only commands containing a line continuation pay for that second pass.
   // #2994 review r5 — …and the text bash RE-EXECUTES: a `$( )`/backtick substitution, a subshell group's
   // body, an `eval`/`sh -c`/`bash -c` script string, a runner's `exec` remainder. Making the split
   // quote-CORRECT (r1–r4) lost the coverage the quote-BLIND split had by accident, because a nested
@@ -5598,6 +5674,13 @@ export function decide(command, ctx = {}) {
   for (const seg of withNestedCommands(segments, command)) {
     const r = reason(seg, ctx);
     if (r) return r;
+  }
+  if (parsed.continued) {
+    const physical = parseSegments(command, { spliceContinuations: false }).segments;
+    for (const seg of withNestedCommands(physical, command)) {
+      const r = reason(seg, { ...ctx, physicalLineFallback: true });
+      if (r) return r;
+    }
   }
   return null;
 }
