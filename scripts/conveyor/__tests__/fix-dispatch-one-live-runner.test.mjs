@@ -155,6 +155,67 @@ it('a claude --bg claim (no runnerPid) is not judged here', () => {
   expect(alive).not.toHaveBeenCalled(); expect(identity).not.toHaveBeenCalled();
 });
 
+it.each(['fix', 'ci-heal'])('a legacy %s claim cannot move its PID birth bound on refresh', kind => {
+  const s = store({ kind });
+  s.edit(e => { e.meta.runnerStart = null; e.meta.runnerArgv = null; });
+  // An unreadable first probe keeps the runner, but must preserve the original upper birth bound.
+  expect(sweep(s, { identity: () => ({ alive: null }),
+    nowIso: () => new Date(NOW + 300_000).toISOString() }).refreshed).toHaveLength(1);
+  const identity = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => 'S Wed Dec  2 23:15:52 2026 unrelated-process' });
+  const options = { identity, nowMs: NOW + 300_000 };
+  expect(reader(s, options)({ repo: 'we', pr: PR })).toEqual({ live: false });
+  expect(sweep(s, options).released).toEqual([
+    expect.objectContaining({ reason: 'runner-identity-dead (started-after-holder)' })]);
+  expect(s.read()).toBeNull();
+});
+
+it.each([
+  [null, null], ['Wed Dec 2 23:15:52 2026', null], [null, 'unrelated-process'],
+])('a best-effort stamp bounds reused PIDs even with partial identity (%s, %s)', (runnerStart, runnerArgv) => {
+  const s = store();
+  expect(claims.stampBorrowedRunnerPid({ ...s.id, owner: OWNER, pid: PID, runnerStart, runnerArgv,
+    identityOf: () => null, nowIso: new Date(NOW).toISOString() })).toBe(true);
+  // A later heartbeat must not authorize a process born after the actual runner was stamped.
+  s.edit(e => { e.heartbeatAt = new Date(NOW + 600_000).toISOString(); });
+  const identity = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => 'S Wed Dec  2 23:15:52 2026 unrelated-process' });
+  expect(reader(s, { identity })({ repo: 'we', pr: PR })).toEqual({ live: false });
+  expect(sweep(s, { identity }).released).toHaveLength(1);
+});
+
+it('a late runner stamp uses its launch time rather than the original claim time', () => {
+  const s = store();
+  expect(claims.stampBorrowedRunnerPid({ ...s.id, owner: OWNER, pid: PID, identityOf: () => null,
+    nowIso: new Date(NOW + 600_000).toISOString() })).toBe(true);
+  const identity = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => 'S Wed Dec  2 23:22:52 2026 fixture-runner' });
+  expect(s.read().meta.runnerStampedAt).toBe(new Date(NOW + 600_000).toISOString());
+  expect(reader(s, { identity })({ repo: 'we', pr: PR }).live).toBe(true);
+});
+
+it.each(['fix', 'ci-heal'])('default dispatch readers hold both kinds for a live %s runner', async kind => {
+  const child = spawnKeepAlive({ anchorPid: process.pid, maxLifetimeMs: 60_000,
+    postlude: 'process.stdout.write("ready\\n");', cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+  const exit = once(child, 'exit');
+  onTestFinished(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await exit; });
+  await once(child.stdout, 'data');
+  const s = store({ kind });
+  expect(claims.stampBorrowedRunnerPid({ ...s.id, owner: OWNER, pid: child.pid, identityOf: () => null })).toBe(true);
+  s.edit(e => { e.meta.host = hostname(); });
+  const io = launchIo(s, { pollAttempts: () => [], sinks: { launch: vi.fn() } });
+  delete io.readLiveRunner; // Exercise each dispatcher's default closure with only the scratch claim root.
+  const before = s.bytes();
+  expect(dispatchFix(planned(), io)).toMatchObject({ held: true, reason: 'fix-runner-live' });
+  expect(await dispatchCiHeal(planned(), io)).toMatchObject({ held: true, reason: 'fix-runner-live' });
+  expect(io.acquireClaim).not.toHaveBeenCalled(); expect(io.spawnBorrowed).not.toHaveBeenCalled();
+  expect(io.sinks.launch).not.toHaveBeenCalled(); expect(io.stampRunner).not.toHaveBeenCalled();
+  expect(s.bytes()).toBe(before);
+  child.kill(); await exit;
+  expect(dispatchFix(planned(), io).pr).toBe(PR);
+  expect(io.acquireClaim).toHaveBeenCalledOnce(); expect(io.spawnBorrowed).toHaveBeenCalledOnce();
+});
+
 it.each([
   ['another pid', PID + 1, HOST, false], ['unstamped', undefined, HOST, false],
   ['another host', PID, 'other-host', false], ['own stamp', PID, HOST, true],

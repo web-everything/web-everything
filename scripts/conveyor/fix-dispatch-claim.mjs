@@ -188,7 +188,15 @@ export function runnerVerdict(rec, { thisHost = hostname(), alive = isPidAlive, 
   try {
     if (alive(pid) === false) return { live: false, row: 'R3',
       reason: `${rec.borrowed ? 'borrowed' : 'wrapped'}-runner-dead (pid ${pid} is gone)` };
-    const verdict = identity(pid, { expectStart: runnerStart, expectArgv: runnerArgv });
+    const expectations = { expectStart: runnerStart, expectArgv: runnerArgv };
+    if (!runnerStart || !runnerArgv) {
+      // An incomplete best-effort stamp still has an upper bound on the runner's birth.
+      // Legacy claims use their last heartbeat; the sweep pins it before renewing.
+      const stampedMs = Date.parse(rec.runnerStampedAt ?? '');
+      const startedBy = Number.isFinite(stampedMs) ? stampedMs : Date.parse(heartbeatAt ?? '');
+      expectations.startedBy = Number.isFinite(startedBy) ? startedBy : null;
+    }
+    const verdict = identity(pid, expectations);
     if (verdict?.alive === false) return { live: false, row: 'R4', reason: `runner-identity-dead (${verdict.reason})` };
   } catch { return { live: true, row: 'R5', reason: 'runner-probe-unknown' }; }
   return { live: true, row: 'R5', reason: null };
@@ -206,7 +214,7 @@ export function readLiveFixRunner({ repo, pr, claimRoot = fixDispatchClaimRoot()
     if (!Number.isInteger(entry?.meta?.runnerPid)) continue;
     const meta = entry.meta;
     const verdict = runnerVerdict({ pid: meta.runnerPid, host: meta.host, runnerStart: meta.runnerStart,
-      runnerArgv: meta.runnerArgv, heartbeatAt: entry.heartbeatAt,
+      runnerArgv: meta.runnerArgv, runnerStampedAt: meta.runnerStampedAt, heartbeatAt: entry.heartbeatAt,
       ttlMinutes: meta.leaseMinutes ?? DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES, borrowed: meta.borrowed },
     { thisHost, alive, identity, nowMs });
     if (verdict.live) return { live: true, source: 'claim', kind, pid: meta.runnerPid, holder: entry.owner, row: verdict.row };
@@ -295,7 +303,7 @@ export function stampBorrowedRunnerPid({
   const current = readUnchangedClaim(lockRoot, resource, entry);
   if (!current) return false;
   return heartbeat(lockRoot, resource, owner, nowIso, current.pid ?? null, {
-    ...(current.meta ?? {}), runnerPid: pid, runnerStart, runnerArgv,
+    ...(current.meta ?? {}), runnerPid: pid, runnerStart, runnerArgv, runnerStampedAt: nowIso,
   });
 }
 
@@ -519,7 +527,7 @@ export function refreshLiveFixDispatchClaims({
     // (No pid stamped yet -> falls through to the plain TTL like any new claim.)
     if (Number.isInteger(entry.meta.runnerPid)) {
       const verdict = runnerVerdict({ pid: entry.meta.runnerPid, host: entry.meta.host,
-        runnerStart: entry.meta.runnerStart, runnerArgv: entry.meta.runnerArgv,
+        runnerStart: entry.meta.runnerStart, runnerArgv: entry.meta.runnerArgv, runnerStampedAt: entry.meta.runnerStampedAt,
         heartbeatAt: entry.heartbeatAt, ttlMinutes: leaseMinutes, borrowed: entry.meta.borrowed },
       { thisHost, alive, identity, nowMs });
       // A foreign heartbeat belongs to its own host. Local observation never extends that lease.
@@ -531,6 +539,7 @@ export function refreshLiveFixDispatchClaims({
         releaseStale(verdict.reason);
       } else {
         const meta = { ...cur.meta };
+        if (!Number.isFinite(Date.parse(meta.runnerStampedAt ?? ''))) meta.runnerStampedAt = cur.heartbeatAt;
         delete meta.idleHead;
         if (heartbeat(lockRoot, resource, cur.owner, heartbeatAt, cur.pid ?? null, meta)) {
           refreshed.push({ repo, pr, kind, headSha, owner: entry.owner });

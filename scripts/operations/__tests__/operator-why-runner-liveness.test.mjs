@@ -23,7 +23,8 @@ function fixture({ alive = true, stamped = true, agents = [], host = 'fixture-ho
   const liveness = vi.fn(rec => runnerLiveness(rec, { thisHost: 'fixture-host', alive: kernel, identity, nowMs: NOW }));
   const claim = { owner: 'fixture-host:9999', heartbeatAt,
     meta: { repo: 'we', pr: 7770, kind: 'fix', host, leaseMinutes: 10,
-      ...(stamped ? { runnerPid: 7070, runnerStart: 'fixture-start', runnerArgv: 'node fix-run' } : {}) } };
+      ...(stamped ? { runnerPid: 7070, runnerStart: 'fixture-start', runnerArgv: 'node fix-run',
+        runnerStampedAt: new Date(NOW - 60_000).toISOString() } : {}) } };
   const read = createWhyReader({ root, home: root, coordinationRoot: join(root, 'coord'), env: {},
     run: (cmd, args) => {
       if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 7770,
@@ -45,7 +46,8 @@ it('a live codex runner with no agents row owns the fix round', () => {
   expect(f.explanation).toMatchObject({ owner: 'fix daemon (fix-7770)', waitingFor: 'fix round in progress', suggestedOp: null });
   expect(f.explanation.screen).not.toContain('clear-claim');
   expect(f.liveness).toHaveBeenCalledWith(expect.objectContaining({ pid: 7070, host: 'fixture-host', ttlMinutes: 10,
-    runnerStart: 'fixture-start', runnerArgv: 'node fix-run', heartbeatAt: new Date(NOW).toISOString() }), { nowMs: NOW });
+    runnerStart: 'fixture-start', runnerArgv: 'node fix-run', runnerStampedAt: new Date(NOW - 60_000).toISOString(),
+    heartbeatAt: new Date(NOW).toISOString() }), { nowMs: NOW });
 });
 it('a dead runner is a stale fix claim with clear-claim', () => {
   const f = fixture({ alive: false });
