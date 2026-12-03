@@ -9,7 +9,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import {
   orchestratorDelegateReason,
-  decide, reason, isBacklogMutation, isPrimaryCwd, isLaneCwd, resolveEffectiveCwd,
+  decide, reason, computeFixClaimCtx, isBacklogMutation, isPrimaryCwd, isLaneCwd, resolveEffectiveCwd,
   siblingLaneLeases,
   laneRootFromCwd, isDestructiveLaneGitOp, hasDestructiveLaneOp, canonicalGitOp,
   isVerificationRun, isBackgrounded, backgroundedVerificationReason, dispatchedAgentVerificationReason,
@@ -1666,13 +1666,79 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     });
   it('REST creation uses the final explicit method', () => {
     for (const flags of ['-X GET -X POST', '-X GET --method=POST', '-XGET --method POST',
-      '-X GET -f head=h -X POST']) {
+      '-X GET -f head=h -X POST', '-X "$METHOD" -X POST']) {
       expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toMatch(/authored-by-actor|expansion/);
     }
     for (const flags of ['-X POST -X GET', '--method POST -X GET', '--method=POST -XGET',
-      '-X POST -X GET -f head=h']) {
+      '-X POST -X GET -f head=h', '-X "$METHOD" -X GET']) {
       expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toBeNull();
     }
+  });
+  it.each([
+    'gh pr < <(printf x; printf y) create',
+    'gh pr < <(printf x; printf y) merge 1 --admin',
+    'git < <(printf x; printf y) push --force',
+    'gh > >(printf x; printf y) api repos/a/b/pulls -X POST',
+    'gh pr < <(printf x\nprintf y) create',
+    'gh pr < <(printf "%s" "$(printf x; printf y)"; printf z) create',
+    'env gh pr < <(printf x && printf y) merge 1 --admin',
+    'gh pr < <(printf x # )\nprintf y) create',
+    'git < <(printf x # (\nprintf y) push --force',
+    'cat <(gh pr < <(printf x; printf y) create)',
+    'gh pr < <(printf \\x#; printf "(") create',
+    'echo "$(gh pr < <(printf x; printf y) create)"',
+    'bash -c "gh pr < <(printf x; printf y) merge 1 --admin"',
+  ])('denies gated commands across multi-statement process substitutions through hook stdin: %s', command => {
+    expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+    });
+  });
+  it.each([
+    'echo ' + '<(:) '.repeat(65) + '<(gh pr < <(printf x; printf y) create)',
+    'echo <('.repeat(5) + 'gh pr < <(printf x; printf y) create' + ')'.repeat(5),
+    'gh pr < <(printf ${x:-(}; printf y) create',
+  ])('fails closed when process substitutions exceed inspection bounds or syntax: %s', command => {
+    expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+      permissionDecisionReason: expect.stringMatching(/process substitution.*simpler commands/),
+    });
+  });
+  it.each([
+    'gh pr < <(printf x; printf y) view 1',
+    'gh api < <(printf x # )\nprintf y) repos/a/b/pulls -X GET',
+    'echo "<(printf x; printf y)"',
+    "echo '<(printf x; printf y)'",
+    'echo \\<\\(printf\\ x\\;\\ printf\\ y\\)',
+    'echo \\\n# <(literal comment',
+    'echo "$(gh pr < <(printf x; printf y) view 1)"',
+    'bash -c "gh pr < <(printf x; printf y) view 1"',
+  ])('allows reads and literal process-substitution text: %s', command => {
+    expect(decide(command)).toBeNull();
+  });
+  it('keeps fix-claim pushes tied to their segments after expanding process substitutions', async () => {
+    const push = 'MAIN_PUSH_OK=1 git push origin HEAD:refs/heads/lane/held';
+    const command = `echo <(printf x; printf y); ${push}`;
+    const ctx = await computeFixClaimCtx(command, { deps: { fp: {
+      listLiveFixClaims: () => [{ meta: { repo: 'fixture', branch: 'lane/held', pr: 1 } }],
+      isClaimHolder: () => false,
+      resolvePushDestinations: segment => segment.trim() === push
+        ? [{ repoKey: 'fixture', branches: ['lane/held'] }] : [],
+      pushRefusal: () => ({ message: 'fixture fix claim held' }),
+    } } });
+    expect(ctx.fixPushes).toHaveLength(1);
+    expect(ctx.fixPushes[0].segment).toBe(push);
+    expect(decide(command, ctx)).toMatch(/fixture fix claim held/);
+  });
+  it.each([
+    'echo ${x:-(}; gh pr create --fill; case a in a) : };; esac',
+    'echo ${x:-(}; gh pr merge 1 --admin; case a in a) : };; esac',
+    'echo ${x:-(}; git push --force; case a in a) : };; esac',
+    'echo ${x:-(}\ngh pr create --fill\ncase a in a) : };; esac',
+    'echo ${x:-(}\ngh pr merge 1 --admin\ncase a in a) : };; esac',
+  ])('denies gated commands after a parameter-expansion parenthesis through hook stdin: %s', command => {
+    expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+    });
   });
   describe('REST argv stops at shell comments', () => {
     const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-comment-'));

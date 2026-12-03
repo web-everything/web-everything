@@ -1558,21 +1558,58 @@ const NESTED_NODE_CAP = 64;
 
 /** Index of the `)` that closes the group / command substitution opened at `s[open]` (a `(`), or -1.
  *  Quote-aware and nesting-aware. Pure. */
-function groupEnd(s, open) {
+function groupEnd(s, open, shellComments = false) {
   let depth = 0;
+  let atWordStart = true;
   for (let i = open; i < s.length; i++) {
     const ch = s[i];
-    if (ch === '\\') { i += 1; continue; }
+    if (shellComments && ch === '#' && atWordStart) { i = commentEnd(s, i) - 1; continue; }
+    if (ch === '\\') { if (s[i + 1] !== '\n') atWordStart = false; i += 1; continue; }
     if (quoteStartsAt(s, i)) {
       const e = quotedRunEnd(s, i);
       if (e === -1) return -1;
       i = e;
+      atWordStart = false;
       continue;
     }
     if (ch === '(') depth += 1;
     else if (ch === ')') { depth -= 1; if (depth === 0) return i; }
+    atWordStart = /[\s();&|<>]/.test(ch);
   }
   return -1;
+}
+
+/** An additional command view: a process substitution contributes one path to outer argv.
+ * Keep the original segment view as well, so preserving its separators cannot hide nested commands
+ * or weaken the existing parameter-expansion/case checks. Bodies go through the bounded walker. */
+function processSubstitutionView(s) {
+  let outer = '';
+  const bodies = [];
+  let atWordStart = true;
+  for (let i = 0; i < s.length; i++) {
+    const run = scanRun(s, i, atWordStart);
+    if (run) {
+      outer += s.slice(i, run.end + 1);
+      i = run.end;
+      if (run.kind !== 'continuation') atWordStart = run.kind === 'comment';
+      continue;
+    }
+    const ch = s[i];
+    if ((ch === '<' || ch === '>') && s[i + 1] === '(') {
+      const end = groupEnd(s, i + 1, true);
+      if (end !== -1) {
+        bodies.push(s.slice(i + 2, end));
+        outer += '/dev/fd/guard-process-substitution';
+        i = end;
+        atWordStart = false;
+        continue;
+      }
+      return { outer: s, bodies, error: true };
+    }
+    outer += ch;
+    atWordStart = /[\s();&|<>]/.test(ch);
+  }
+  return { outer, bodies };
 }
 
 /** Every COMMAND-SUBSTITUTION body in `s` — `$( … )` and `` ` … ` ``, at any nesting depth, INCLUDING
@@ -1753,10 +1790,12 @@ export function nestedCommandStrings(segment) {
  *  handed to the arms, so this can only ever ADD coverage, never invent a denial. */
 function withNestedCommands(segments, whole) {
   const out = segments.slice();
+  const nestedTexts = [];
   let budget = NESTED_NODE_CAP;
   const push = (text, depth) => {
     if (budget <= 0 || depth > NESTED_DEPTH_CAP || !String(text).trim()) return;
     budget -= 1;
+    nestedTexts.push(text);
     const inner = parseSegments(text).segments;
     out.push(...inner);
     for (const seg of inner) for (const n of nestedCommandStrings(seg)) push(n, depth + 1);
@@ -1769,7 +1808,39 @@ function withNestedCommands(segments, whole) {
   const g = leadingGroupBody(w);
   if (g !== null) push(g, 1);
   for (const seg of segments) for (const n of nestedCommandStrings(seg)) push(n, 1);
-  return out;
+  // Use a separate budget AFTER the legacy walk: new views must never consume the budget
+  // previously available to command substitutions, script strings and their existing deny arms.
+  let processBudget = NESTED_NODE_CAP;
+  let processError = false;
+  const seen = new Set();
+  const added = new Set(out.map(text => text.trim()));
+  const append = parts => {
+    for (const part of parts) {
+      if (added.has(part.trim())) continue;
+      added.add(part.trim());
+      out.push(part);
+    }
+  };
+  const visit = (text, depth, body = false) => {
+    if (processError) return;
+    if (depth > NESTED_DEPTH_CAP || (body && --processBudget < 0)) { processError = true; return; }
+    if (seen.has(text)) return;
+    seen.add(text);
+    const view = processSubstitutionView(text);
+    if (view.error) { processError = true; return; }
+    if (view.bodies.length) append(parseSegments(view.outer).segments
+      .flatMap(segment => [segment, shellArgvWords(segment).join(' ')]));
+    for (const inner of view.bodies) {
+      const parts = parseSegments(inner).segments;
+      append(parts);
+      visit(inner, depth + 1, true);
+      for (const part of parts) for (const nested of nestedCommandStrings(part)) visit(nested, depth + 1, true);
+    }
+  };
+  // Keep complete re-executed strings: the legacy segments may cut a process substitution apart.
+  const seeds = [w, ...nestedTexts];
+  for (const seed of seeds) visit(seed, 0);
+  return { segments: out, processError };
 }
 
 /** The file OPERANDS of a tokenized argument list — every non-flag token, honouring `--` and the options in
@@ -4530,14 +4601,13 @@ function prePrReviewBypass(head) {
   return found.includes('literal') ? 'literal' : found.includes('dynamic') ? 'dynamic' : null;
 }
 
-/** Read raw creation argv without evaluating shell expansions or consulting gh configuration.
- * Keep quote provenance: '$GH' is literal text, while "$GH" is an unreadable command. */
-function rawPrCreation(head) {
+/** Raw argv words with outer redirects removed; preserve quoting and stop at shell comments. */
+function shellArgvWords(head) {
   // shellWords separates only outer redirects and keeps substitutions as whole words. Drop each
   // operator and its target BEFORE reading argv shapes: a process substitution is one redirect
   // target, and a named descriptor belongs to its operator, never to gh's arguments. Passing these
   // words through headWords again would split `<(printf x)` at its `<` and leak `(printf x)` into argv.
-  const tokens = [];
+  const words = [];
   let redirectTarget = false;
   for (const raw of shellWords(head, true)) {
     // A word-start comment ends argv; quoted or embedded hashes remain literal words.
@@ -4548,9 +4618,17 @@ function rawPrCreation(head) {
       redirectTarget = true;
       continue;
     }
-    const shape = argvWordShape(raw, true);
-    tokens.push({ ...shape, expansionSplit: argvWordShape(raw).split });
+    words.push(raw);
   }
+  return words;
+}
+
+/** Read raw creation argv without evaluating shell expansions or consulting gh configuration.
+ * Keep quote provenance: '$GH' is literal text, while "$GH" is an unreadable command. */
+function rawPrCreation(head) {
+  const tokens = shellArgvWords(head).map(raw => ({
+    ...argvWordShape(raw, true), expansionSplit: argvWordShape(raw).split,
+  }));
   const start = wrapperPrefixLength(tokens.map(word => word.value));
   const shapes = tokens.slice(start);
   const words = shapes.map(shape => shape.value);
@@ -4622,7 +4700,9 @@ function rawPrCreation(head) {
       splitApiValue ||= !!shapes[valueAt]?.split;
       if (flag === '-X' || flag === '--method') {
         method = value;
-        dynamicMethod ||= unreadable;
+        // gh uses the final explicit method; earlier single-word uncertainty is superseded.
+        // splitApiValue remains sticky because a splitting expansion can inject other argv.
+        dynamicMethod = unreadable;
       } else if (flag === '--input') {
         payload = true;
         opaqueInput = true;
@@ -5509,7 +5589,8 @@ export async function computeFixClaimCtx(cmd, { caller = {}, cwd = process.cwd()
       if (!hd.unterminated && !parsed.unterminated) {
         const list = parsed.segments.slice();
         if (parsed.continued) list.push(...parseSegments(hd.text, { spliceContinuations: false }).segments);
-        segs = withNestedCommands(list, hd.text).map((x) => String(x).trim());
+        const nested = withNestedCommands(list, hd.text);
+        if (!nested.processError) segs = nested.segments.map((x) => String(x).trim());
       }
     } catch { segs = null; }
     const units = segs ? segs.map((seg, i) => ({ seg, prefix: segs.slice(0, i).join(' ; ') })) : [{ seg: null, prefix: '' }];
@@ -5606,7 +5687,10 @@ export function decide(command, ctx = {}) {
   // quote-CORRECT (r1–r4) lost the coverage the quote-BLIND split had by accident, because a nested
   // command stopped being torn open at its separators. Recursing into those positions restores it
   // structurally — and covers the `bash -c "npm run build"` shape base never caught at all.
-  for (const seg of withNestedCommands(segments, command)) {
+  const nested = withNestedCommands(segments, command);
+  if (nested.processError)
+    return 'The guard cannot safely inspect this process substitution: its syntax is incomplete or its nested commands exceed the inspection limit. Split it into simpler commands and run each step separately.';
+  for (const seg of nested.segments) {
     const r = reason(seg, ctx);
     if (r) return r;
   }
