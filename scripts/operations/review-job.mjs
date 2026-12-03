@@ -1670,8 +1670,17 @@ function runReviewArc({
             if (!proof && fresh?.headSha === head && soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io)) {
               const candidate = trustedAcceptProof({ loopPayload, head, comments: fresh.comments, reviews: fresh.reviews,
                 labels: withoutOwnReviewingLabel(fresh.labels, true) });
-              if (candidate && noRedTeamStateRefusal(io.readSourceRedTeamWitness?.(key), {
-                acceptedAt: candidate.acceptedAt, now: io.now(), probe: io.recoveryProbe }) === null) {
+              const witness = candidate && io.readSourceRedTeamWitness?.(key);
+              const times = { head, acceptedAt: candidate?.acceptedAt, now: io.now(), probe: io.recoveryProbe };
+              // With no writer, the persisted review must itself prove it applied
+              // this head's acceptance before we exempt our reviewing label.
+              const accepts = Object.values(witness?.newest?.effects ?? {}).filter(effect =>
+                effect?.type === 'review.label-swap' && effect.payload?.to === 'accepted'
+                && effect.payload.reviewedHead === head && effect.status === 'applied' && effect.result?.ok === true);
+              const appliedAccept = typeof witness?.newest?.id === 'string'
+                && accepts.length === 1 && typeof accepts[0].key === 'string' && accepts[0].key.length > 0;
+              if (candidate && (staleNotOwedWitness(witness, times)
+                || appliedAccept && noRedTeamStateRefusal(witness, times) === null)) {
                 proof = candidate;
                 ownStaleProof = true;
               }

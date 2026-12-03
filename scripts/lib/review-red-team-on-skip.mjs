@@ -865,7 +865,9 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       const pendingCardOnly = cardOnlySkipSettlementCandidate({ ...effEvidence, status: effStatus }, head);
       const noRedTeamState = effStatus == null && effEvidence.status == null && effEvidence.recorded === false
         && effEvidence.seatRecorded === false && effEvidence.completedRecorded !== true && effEvidence.inFlight === false && !effEvidence.queued;
-      const owed = redTeamOwedFor(effEvidence?.loopPayload) || (noRedTeamState && trustedAcceptOwesRedTeam({
+      // Historical COMMENTED reviews are exempt only for a proven stale writer.
+      // An absent writer keeps the original formal-review hold.
+      const owed = redTeamOwedFor(effEvidence?.loopPayload) || (noRedTeamState && (staleNotOwed || !laterReviewHold(reviews)) && trustedAcceptOwesRedTeam({
         loopPayload: effEvidence?.loopPayload, comments: rawPr.comments, reviews, labels: rawPr.labels, head }));
       const verdict = effEvidence?.loopPayload?.verdict?.verdict;
       const finishedNotOwed = [effEvidence?.status, effStatus].every(candidate => candidate?.status === 'finished'
