@@ -97,7 +97,7 @@ import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, r
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
 import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from '../lib/review-red-team-on-skip.mjs';
-import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult } from '../lib/red-team-run-result.mjs';
+import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult, ruledRedTeamRerun, readRuledRedTeamRerunEvidence } from '../lib/red-team-run-result.mjs';
 import { classifyRedTeamSkip, isRealHead, safeErrorText, settleRedTeamSkip } from '../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
@@ -471,7 +471,7 @@ function fetchPinnedPrHead({ lanePath, repo, pr, head, headChangedError, env, ex
 
 /** The real effects, each one command. `root` is the checkout the arc runs from (the daemon's clone). */
 export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = reviewJobsDir(env, root), readFile = readFileSync, exec = execReadRaw, spawnNode = spawnSync, readConfig = spawnSync, spawnPack = spawnSync, readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readEvidence = readDrainRedTeamEvidence,
-  readComments: injectedReadComments, redTeamResultVisible,
+  readComments: injectedReadComments, redTeamResultVisible, readRuledRerunEvidence: injectedRuledEvidence,
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
@@ -499,6 +499,14 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   const readComments = injectedReadComments ?? (({ repo, pr }) => readCompletePrComments(Number(pr), {
     repo, exec: (file, args, options) => exec(file, args, { ...options, cwd: root, env }),
   }));
+  const readRuledRerunEvidence = injectedRuledEvidence ?? (key => readRuledRedTeamRerunEvidence({ ...key, env, readComments,
+    gh: (args, options) => exec('gh', args, { ...options, cwd: root, env }) }));
+  const ruledWitness = (key, w) => {
+    if (w.rawWriter?.parsed?.status !== 'finished') return w;
+    const live = readRuledRerunEvidence(key);
+    if (live?.head !== key.head) throw Error('ruled rerun head changed; inspect live evidence');
+    return { ...w, comments: live.comments, checkFact: live.checkFact };
+  };
   const provider = createGhProvider({ exec: (args, options) => exec('gh', args,
     { ...options, cwd: root, env, timeout: 60_000 }) });
   const postComment = ({ repo, pr, body }) => exec('gh', [
@@ -540,8 +548,11 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       publishNeedsYou: isUnderTest(env) || isUnderTest(process.env) ? () => {} : item => publishAttention(item),
     } }),
     clearRedTeamQueued: restoreAdmission,
-    planRedTeamMode: ({ pr, repo, head }) => planRedTeamRecovery(readWitness({ pr, repo, head, env }),
-      { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env }).mode,
+    planRedTeamMode: ({ pr, repo, head, ruledRerun }) => {
+      const key = { pr, repo, head, env }, w = readWitness(key);
+      return planRedTeamRecovery(ruledRerun ? ruledWitness(key, w) : w,
+        { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env }).mode;
+    },
     redTeamStatus: ({ acceptedAt, ...input }) => {
       const head = input.loopPayload?.findings?.read?.netBasis?.rev;
       const key = { repo: input.repo, pr: input.pr, head, env };
@@ -553,12 +564,18 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         if (queued) {
           if (input.redTeamMode) {
             witness = readWitness(key);
+            if (input.redTeamMode === 'fresh' && witness.markers?.retry === true)
+              throw Object.assign(Error('retry already admitted'), { code: 'RED_TEAM_RETRY_ADMITTED' });
+            if (input.ruledRerun) witness = ruledWitness(key, witness);
+            if (input.ruledRerun && !ruledRedTeamRerun({ ...witness, status: witness.rawWriter.parsed }))
+              throw Error('ruled rerun evidence changed; inspect stored evidence');
             if (input.loopPayload?.trustedAcceptHead != null && !redTeamOwedFor(input.loopPayload)) throw Error('newest review does not owe a pass');
             recovery = planRedTeamRecovery(witness, { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env,
               trustedAcceptHead: input.loopPayload?.trustedAcceptHead, acceptedAt });
             if (recovery.abandon) log(`red-team run dead (infra): pid=${witness.rawWriter.parsed.pid} head=${head} reason=${recovery.deathReason}; requeued once`);
             if (recovery.mode === 'skip' || recovery.abandon || recovery.mode !== input.redTeamMode
               || JSON.stringify(recovery.payload?.findings?.read) !== JSON.stringify(input.loopPayload?.findings?.read)) throw Error(recovery.why ?? 'recovery evidence changed; retry next tick');
+            if (input.ruledRerun && recovery.ruledRerun !== input.ruledRerun) throw Error('ruled rerun result changed; inspect live evidence');
           }
           prior = witness ? witness.rawWriter.parsed : readStatus(key);
           rollbackWitness = witness ?? { rawWriter: { parsed: prior ?? null }, markers: { retry: existsSync(`${path}.retry-1`) } };
@@ -592,7 +609,13 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         }
         attempted = true;
         writeStatus(input, { env, ...(witness ? { expectedSha256: witness.rawWriter.sha256 } : {}),
-          ...(queued && input.redTeamMode === 'fresh' && isRealHead(input.loopPayload?.trustedAcceptHead)
+          ...(queued && recovery?.ruledRerun ? { admissionGuard: () => {
+            const fresh = ruledWitness(key, readWitness(key));
+            const plan = planRedTeamRecovery(fresh, { now: now(), probe: recoveryProbe, env });
+            if (plan.ruledRerun !== recovery.ruledRerun || plan.mode !== 'fresh' || !plan.retry)
+              throw Error('ruled rerun evidence changed; inspect live evidence');
+          } } : {}),
+          ...(queued && !recovery?.ruledRerun && input.redTeamMode === 'fresh' && isRealHead(input.loopPayload?.trustedAcceptHead)
             ? { admissionGuard: () => {
               // Re-prove live acceptance inside the same claim as the stale-writer
               // CAS. A hold arriving during fetch/admission cannot admit this pass.
@@ -619,7 +642,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
             try { restoreRecoveryWriter(key, rollbackWitness, admissionId); }
             catch (rollback) { process.stderr.write(`review-job: queued status rollback failed: ${rollback.message}\n`); }
           }
-          throw Error(`queued red-team status could not be persisted: ${tail(e.message, 300)}; inspect stored evidence before retrying`);
+          throw Object.assign(Error(`queued red-team status could not be persisted: ${tail(e.message, 300)}; inspect stored evidence before retrying`),
+            e.code ? { code: e.code } : {});
         }
         process.stderr.write(`review-job: red-team status write failed: ${e.message}\n`);
         return;
@@ -629,6 +653,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
           evidence: readEvidence(key), env, gh: settleGhFor(env), log: line => process.stderr.write(`${line}\n`) });
       } catch (e) { process.stderr.write(`review-job: red-team status label sync failed: ${e.message}\n`); }
       return { priorResult, ...(queued && input.redTeamMode ? { redTeamAdmission: { schema: 1, pid: process.pid, queued: stored,
+        ...(recovery?.ruledRerun ? { ruledRerun: recovery.ruledRerun } : {}),
         ...(input.retryCount === 1 ? { retrySpent: true } : {}),
         prior: admissionPrior == null ? null : { repo: admissionPrior.repo, pr: admissionPrior.pr, head: admissionPrior.head,
           status: admissionPrior.status, result: admissionPrior.result,
@@ -1340,7 +1365,7 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
       // admission's retry spend so the failed seat stays eligible once the cap, switch or transient read
       // clears. Deterministic skips (policy, no provider, no diff, result on head) keep the spend.
       const refundRetry = seatsBox.input?.redTeamAdmission?.retrySpent === true
-        && admissionDeferred;
+        && !seatsBox.input.redTeamAdmission.ruledRerun && admissionDeferred;
       io.redTeamStatus?.({ ...seatsBox.input, status: admissionDeferred && prior ? prior.status : 'finished', result,
         ...(refundRetry ? { refundRetry: true } : {}) });
     }
@@ -1466,7 +1491,7 @@ function carryClearedHead({ evidence, expectedHead, pr, repo }, io) {
 }
 
 function runReviewArc({
-  pr, repo, expectedHead, reviewModel = null, redTeamOnly = false, redTeamMode = 'fresh', preferLane = null, laneWaitMs = REVIEW_JOB_LANE_WAIT_MS, loopTimeoutMs = resolveLoopTimeoutMs(), pid = process.pid, onSessionSlug,
+  pr, repo, expectedHead, reviewModel = null, redTeamOnly = false, redTeamMode = 'fresh', ruledRerun, preferLane = null, laneWaitMs = REVIEW_JOB_LANE_WAIT_MS, loopTimeoutMs = resolveLoopTimeoutMs(), pid = process.pid, onSessionSlug,
 } = {}, io, seatsBox = {}) {
   const planned = planReviewDispatch({ pr, repo });
   const slug = planned.sessionSlug;
@@ -1623,7 +1648,7 @@ function runReviewArc({
     };
     if (redTeamOnly) {
       if (redTeamMode === 'auto') {
-        const mode = io.planRedTeamMode({ pr: planned.pr, repo: planned.repo, head });
+        const mode = io.planRedTeamMode({ pr: planned.pr, repo: planned.repo, head, ...(ruledRerun ? { ruledRerun } : {}) });
         redTeamMode = ['fresh', 'resume'].includes(mode) ? mode : 'fresh';
       }
       if (!['fresh', 'resume'].includes(redTeamMode)) throw Error('unknown red-team mode; inspect recovery settings before retrying');
@@ -1719,7 +1744,7 @@ function runReviewArc({
         return result({ ...classified, lanePath, redTeam: { ...redTeam, ...settled } });
       }
       classified = { outcome: 'red-team-only' };
-      return finishArc({ pr: planned.pr, repo: planned.repo, lanePath, loopPayload, slug, redTeamMode });
+      return finishArc({ pr: planned.pr, repo: planned.repo, lanePath, loopPayload, slug, redTeamMode, ...(ruledRerun ? { ruledRerun } : {}) });
     }
 
     // Card xbizuci — `review.speculativeRedTeam`: start the red team NOW, beside the loop. It waits for the loop's
@@ -1826,7 +1851,7 @@ function runReviewArc({
 export function dispatchReviewJob({
   careLevel = 'none', scopePaths = [], escalationReason = [],
   leaseHeld = () => true,
-  ciGate = readReviewCiGate, advisoryCiWaiver = null, redTeamOnly = false, redTeamMode = 'fresh',
+  ciGate = readReviewCiGate, advisoryCiWaiver = null, redTeamOnly = false, redTeamMode = 'fresh', ruledRerun,
   pr, repo, preferLane = null, root = REPO_ROOT, env = process.env, now = Date.now(), checkStaleness,
   dir = reviewJobsDir(env, root),
   spawnJob = defaultSpawnJob,
@@ -1879,6 +1904,7 @@ export function dispatchReviewJob({
     argv: [THIS_FILE, 'run', `--pr=${planned.pr}`, `--repo=${planned.repo}`,
       ...(tier === 'opus' ? ['--review-model=opus'] : []),
       ...(redTeamOnly ? [`--red-team-only=${redTeamMode}`] : []),
+      ...(ruledRerun ? [`--ruled-rerun=${ruledRerun}`] : []),
       ...(expectedHead === undefined ? [] : [`--expected-head=${expectedHead}`]),
       ...(Number.isInteger(preferLane) && preferLane > 0 ? [`--prefer-lane=${preferLane}`] : [])], cwd: root, env: childEnv, logPath,
   });
@@ -2066,6 +2092,7 @@ export function runReviewJobCli(argv = process.argv.slice(2), { runJob = runRevi
         return;
       }
       const out = runJob({ pr: flag('pr'), repo: flag('repo'), redTeamOnly, redTeamMode, onSessionSlug,
+        ...(flag('ruled-rerun') === undefined ? {} : { ruledRerun: flag('ruled-rerun') }),
         ...(reviewModel ? { reviewModel } : {}),
         ...(flag('expected-head') === undefined ? {} : { expectedHead: flag('expected-head') }),
         preferLane: Number.isInteger(lane) && lane > 0 ? lane : null });

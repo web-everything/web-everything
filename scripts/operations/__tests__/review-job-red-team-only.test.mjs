@@ -1,4 +1,7 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
+import { liveResultGateState, redTeamGateMarker, readRedTeamDisposition, sealedBreakKeys } from '../../lib/red-team-gate.mjs';
+import { evaluateRedTeamCheckFact } from '../../lib/red-team-check-run.mjs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../../lib/red-team-carry-io.mjs';
 import { redTeamCheckRunPayload } from '../../lib/red-team-check-run.mjs';
@@ -40,6 +43,91 @@ vi.mock('../../lib/atomic-json-file.mjs', async importOriginal => {
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), pr = 5762;
 const headFixture = () => ({ expectedHead: head, io: { liveHead: () => head } });
 const payload = () => ({ verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } });
+
+describe('operator-ruled retry admission', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  beforeEach(() => {
+    jobClaimHost.active = true;
+    vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture');
+  });
+  afterEach(() => { jobClaimHost.active = false; vi.restoreAllMocks(); });
+  function setup() {
+    const env = { HOME: policy.root, WE_SHARED_RUNS_DIR: join(policy.root, 'runs') };
+    const key = { repo, pr, head, env };
+    const finding = { summary: 'ruled break', file: 'scripts/x.mjs', line: 1, category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true };
+    const bot = (body, minute) => ({ body, user: { login: 'web-everything', type: 'Bot' }, created_at: `2026-12-02T17:${minute}:00Z` });
+    const result = bot(renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'sol', recheckStatus: 'ok', foldedVerdict: 'changes', findings: [finding] }), '01');
+    const id = liveResultGateState([result], pr, head).resultId;
+    const comments = [result, bot(`${redTeamGateMarker(pr, head, 'round-cap', id)}\n- 1 confirmed break(s) NOT sent back: cap (#1).`, '02'),
+      { ...bot(`${redTeamGateMarker(pr, head, 'operator-card', id)}\n- 1 finding(s) carded by the operator to \`we:backlog/8141-fixture.md\` (#1).`, '03'), user: { login: OPERATOR_LOGINS[0], type: 'User' } }];
+    const live = { head, comments, checkFact: { ok: false, reason: 'red-team check run failed (failure)' } };
+    const write = (input, options = {}) => recordRedTeamStatus(input, { ...options, env, host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture-start' });
+    write({ repo, pr, loopPayload: payload(), status: 'finished', result: 'ran' });
+    const statusFile = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+    writeJsonAtomic(statusFile, { ...readRedTeamStatus(key), sealedBreaks: sealedBreakKeys([finding]), sealedPosted: sealedBreakKeys([finding]) });
+    const readWitness = () => ({ ...readRecoveryWitness({ ...key, list: () => [],
+      readScorecards: () => [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok' }] }), newest: payload() });
+    const io = productionJobIo({ root: policy.root, env, now: () => Date.parse('2026-12-02T18:00:00Z'),
+      exec: () => { throw Error('external command forbidden'); }, readWitness, writeStatus: write,
+      readEvidence: () => ({ inFlight: false }), recoveryProbe: { host: 'fixture', namespace: 'fixture', isAlive: () => false }, readRuledRerunEvidence: () => structuredClone(live) });
+    return { key, env, io, live, write, id, finding, bot, read: () => readRedTeamStatus(key), input: { repo, pr, loopPayload: payload(), status: 'queued', redTeamMode: 'fresh', ruledRerun: id } };
+  }
+  it('ruled admission spends the exclusive marker before provider work and refuses a concurrent admission', () => {
+    const f = setup();
+    const admitted = f.io.redTeamStatus(f.input);
+    expect(f.read()).toMatchObject({ status: 'queued', retryCount: 1 });
+    expect(existsSync(join(redTeamStatusDir(f.env), `${encodeURIComponent(repo)}-${pr}-${head}.json.retry-1`))).toBe(true);
+    expect(admitted.redTeamAdmission).toMatchObject({ retrySpent: true, ruledRerun: f.id });
+    expect(() => f.io.redTeamStatus(f.input)).toThrow(/RED_TEAM_RETRY_ADMITTED|retry already admitted/);
+  });
+  it.each(['new result', 'withdrawn release', 'head moved', 'check unreadable'])(
+    'evidence changed inside the admission claim: %s refuses without spending', change => {
+      const f = setup();
+      const write = (input, options) => {
+        if (input.status === 'queued') {
+          if (change === 'new result') f.live.comments.push(f.bot(f.live.comments[0].body.replace('ruled break', 'new break'), '04'));
+          if (change === 'withdrawn release') f.live.comments.pop();
+          if (change === 'head moved') f.live.head = 'b'.repeat(40);
+          if (change === 'check unreadable') f.live.checkFact = null;
+        }
+        return f.write(input, options);
+      };
+      const io = productionJobIo({ root: policy.root, env: f.env, now: () => 1000, writeStatus: write,
+        readWitness: () => ({ ...readRecoveryWitness({ ...f.key, list: () => [], readScorecards: () => [] }), newest: payload() }),
+        recoveryProbe: { host: 'fixture', namespace: 'fixture', isAlive: () => false },
+        exec: () => { throw Error('external forbidden'); }, readRuledRerunEvidence: () => structuredClone(f.live) });
+      expect(() => io.redTeamStatus(f.input)).toThrow(/ruled.*changed/);
+      expect(f.read().retryCount).toBeUndefined();
+    });
+  it.each(['clean', 'ruled break', 'different break'])('fresh result publishes from itself: %s', kind => {
+    const f = setup();
+    f.io.redTeamStatus(f.input);
+    const findings = kind === 'clean' ? [] : [{ ...f.finding, summary: kind }];
+    const result = { status: 'ran', findings, provider: 'codex', model: 'sol', recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept', comment: { status: 'posted' } };
+    const r2 = f.bot(renderRedTeamComment({ pr, rev: head, ...result }), '04');
+    const comments = [...f.live.comments, r2];
+    const disposition = readRedTeamDisposition({ comments, pr, head, sealed: null, env: {} });
+    expect([...disposition.sendBack, ...disposition.held].length > 0).toBe(kind !== 'clean');
+    const runs = [];
+    recordRedTeamStatus({ repo, pr, loopPayload: payload(), status: 'finished', result }, { env: f.env,
+      host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture-start',
+      appWriterProbe: () => {}, comments,
+      gh: args => { if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: head, labels: [] }); throw Error('unexpected gh'); },
+      postPublicationHold: () => ({ ok: true }),
+      sealFinished: () => {
+        expect(f.read().sealedBreaks).toBeUndefined();
+        const path = join(redTeamStatusDir(f.env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+        writeJsonAtomic(path, { ...f.read(), ...(kind === 'clean' ? { sealedBreaks: [], sealedPosted: [] } : {}) });
+      },
+      postCheckRun: ({ payload: check }) => { runs.push(check); return { ok: true }; } });
+    expect(runs.at(-1)).toMatchObject({ status: 'completed', conclusion: kind === 'clean' ? 'success' : 'failure' });
+    const fixtureApp = { id: 1 };
+    expect(evaluateRedTeamCheckFact({ repo, pr, headSha: head, appId: fixtureApp.id, checkRuns: runs.map((r, n) => ({ ...r, id: n + 1, app: fixtureApp })) }).ok).toBe(kind === 'clean');
+    expect(f.read().retryCount).toBe(1);
+    expect(() => f.io.redTeamStatus(f.input)).toThrow();
+  });
+});
 
 // Migrate legacy normalized fixtures to raw witnesses; the production reader is exercised below
 // and in review-recovery-witness.test.mjs. Each queued fixture persists its panel read first.

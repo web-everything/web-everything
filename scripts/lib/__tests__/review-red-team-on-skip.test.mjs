@@ -1,4 +1,6 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import * as ruledRun from '../red-team-run-result.mjs';
+import { liveResultGateState, redTeamGateMarker } from '../red-team-gate.mjs';
 import { runGhSync } from '../gh-throttle.mjs';
 import * as trustedRecovery from '../review-red-team-on-skip.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
@@ -115,6 +117,78 @@ function fixture(over = {}) {
     now: 2_000_000, setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(), ...over };
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
+
+describe('operator-ruled fresh red-team run', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  function witness({ count = 1, security = false } = {}) {
+    const bot = (body, minute) => ({ body, user: { login: 'web-everything', type: 'Bot' }, created_at: `2026-12-02T17:${minute}:00Z` });
+    const result = bot(renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'sol', recheckStatus: 'ok', foldedVerdict: 'changes',
+      findings: Array.from({ length: count }, (_, n) => ({ summary: `break ${n}`, file: 'scripts/x.mjs', line: n + 1,
+        category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true, ...(security ? { securityReachableToday: true, findingClass: 'security-reachable-today' } : {}) })) }), '01');
+    const id = liveResultGateState([result], pr, head).resultId;
+    const comments = [result, bot(`${redTeamGateMarker(pr, head, 'round-cap', id)}\n- ${count} confirmed break(s) NOT sent back: cap (${Array.from({ length: count }, (_, n) => `#${n + 1}`).join(', ')}).`, '02'),
+      { ...bot(`${redTeamGateMarker(pr, head, 'operator-card', id)}\n- 1 finding(s) carded by the operator to \`we:backlog/8141-fixture.md\` (#1).`, '03'), user: { login: OPERATOR_LOGINS[0], type: 'User' } }];
+    const status = { repo, pr, head, status: 'finished', result: 'ran' };
+    const checkFact = { ok: false, reason: 'red-team check run failed (failure)' };
+    const input = { comments, pr, head, status, checkFact };
+    const options = fixture({ env: { HOME: policy.root }, readSeal: () => null, headNeverReviewed: () => false, readReviewRuns: () => [],
+      rawPrs: [{ number: pr, headRefOid: head, comments, labels: [], reviews: [] }], readStatus: () => status, readCheckFact: () => input.checkFact });
+    return { input, id, options, row: () => planRedTeamOnSkip(options)[0] };
+  }
+  it("a released operator card on the ruled result's failed round dispatches one fresh run", () => {
+    const f = witness();
+    expect(f.row()).toMatchObject({ action: 'dispatch', mode: 'fresh', ruledRerun: f.id });
+    expect(ruledRun.ruledRedTeamRerun(f.input)).toBe(true);
+    f.options.lastDispatch.set(`${repo}#${pr}@${head}`, f.options.now);
+    expect(f.row()).toMatchObject({ action: 'skip', why: 'retry cooldown active' });
+  });
+  it.each(['spent retry', 'partial release', 'block', 'security', 'bot', 'wrong result', 'early ruling', 'automatic card',
+    'ok check', 'in progress', 'unreadable check', 'moved head', 'no confirmed', 'missing comments', 'malformed status', 'missing cap', 'missing timestamp'])(
+    'no sanction: %s', kind => {
+      const f = witness({ count: kind === 'partial release' ? 2 : 1, security: kind === 'security' });
+      const i = f.input;
+      if (kind === 'spent retry') i.status.retryCount = 1;
+      if (kind === 'block') i.comments.push({ ...i.comments[2], body: `${redTeamGateMarker(pr, head, 'operator-block', f.id)}\n- 1 confirmed break(s) sent back to the fixer (#1).`, created_at: '2026-12-02T17:04:00Z' });
+      if (kind === 'bot') i.comments[2].user = { login: 'web-everything', type: 'Bot' };
+      if (kind === 'wrong result') i.comments[2].body = i.comments[2].body.replace(`result=${f.id}`, 'result=0000000000000000');
+      if (kind === 'early ruling') i.comments[2].created_at = '2026-12-02T17:00:00Z';
+      if (kind === 'automatic card') i.comments[2].body = i.comments[2].body.replace('operator-card', 'card-queued');
+      if (kind === 'missing cap') i.comments.splice(1, 1);
+      if (kind === 'missing timestamp') delete i.comments[2].created_at;
+      if (kind === 'ok check') i.checkFact = { ok: true };
+      if (kind === 'in progress') i.checkFact = { ok: false, reason: 'red-team check run in progress or incomplete' };
+      if (kind === 'unreadable check') i.checkFact = null;
+      if (kind === 'moved head') i.head = 'b'.repeat(40);
+      if (kind === 'no confirmed') i.comments[0].body = i.comments[0].body.replaceAll('**confirmed**', 'not confirmed');
+      if (kind === 'missing comments') i.comments = undefined;
+      if (kind === 'malformed status') i.status.retryCount = '0';
+      f.options.rawPrs[0].comments = i.comments;
+      f.options.rawPrs[0].headRefOid = i.head;
+      expect(ruledRun.ruledRedTeamRerun(i)).toBe(false);
+      expect(f.row().action).toBe('skip');
+    });
+  it('daemon plan and in-job re-plan agree on fresh and its ruled result binding', () => {
+    const f = witness();
+    expect(planRedTeamRecovery({ repo, pr, head, newest: payload(), rawWriter: { parsed: f.input.status }, seats: [{ status: 'ok' }],
+      markers: { retry: false, redispatch: null }, comments: f.input.comments, checkFact: f.input.checkFact }, { env: {}, now: 2_000_000 }))
+      .toMatchObject({ mode: 'fresh', retry: true, ruledRerun: f.id });
+  });
+  it('once per head, no loop after a second result is ruled; another head has its own allowance', () => {
+    const f = witness();
+    f.input.status.retryCount = 1;
+    const r2 = witness();
+    r2.input.status.retryCount = 1;
+    r2.input.comments[0].body = r2.input.comments[0].body.replace('break 0', 'different break');
+    const newerId = liveResultGateState([r2.input.comments[0]], pr, head).resultId;
+    for (const comment of r2.input.comments.slice(1)) comment.body = comment.body.replaceAll(r2.id, newerId);
+    expect(f.row().action).toBe('skip');
+    expect(r2.row().action).toBe('skip');
+    const other = witness(), newHead = 'b'.repeat(40);
+    other.input.head = other.input.status.head = other.options.rawPrs[0].headRefOid = other.options.refusals[0].headSha = newHead;
+    for (const comment of other.input.comments) comment.body = comment.body.replaceAll(head, newHead);
+    expect(other.row().action).toBe('dispatch');
+  });
+});
 
 describe('stale pre-accept status (planner)', () => {
   const statusAt = Date.parse('2026-11-28T01:56:00Z');

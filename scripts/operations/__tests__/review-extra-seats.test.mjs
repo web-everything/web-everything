@@ -1,4 +1,6 @@
-import { CONFIRMED_BREAKS_DEFAULTS, parseRedTeamComment, planRedTeamActions } from '../../lib/red-team-gate.mjs';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { runRedTeam } from '../review-extra-seats.mjs';
+import { CONFIRMED_BREAKS_DEFAULTS, parseRedTeamComment, planRedTeamActions, liveResultGateState, redTeamGateMarker } from '../../lib/red-team-gate.mjs';
 import { FINDING_CLASSES } from '../../lib/finding-class-policy.mjs';
 import { readRoutingPolicy } from '../../lib/dispatch-routing-policy-io.mjs';
 /**
@@ -39,6 +41,63 @@ import { EventEmitter } from 'node:events';
 
 const REPO = 'web-everything/web-everything';
 const NOW = Date.parse('2026-09-26T15:00:00Z');
+
+describe('operator-ruled red-team seat and brief', () => {
+  const policy = usePolicyFixture(new Date(NOW));
+  const head = 'a'.repeat(40), pr = 5762;
+  function fixture() {
+    const bot = (body, minute) => ({ body, user: { login: 'web-everything', type: 'Bot' }, created_at: `2026-09-26T14:${minute}:00Z` });
+    const finding = { summary: 'ruled break', file: 'scripts/x.mjs', line: 12, category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true };
+    const result = bot(renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'sol', recheckStatus: 'ok', foldedVerdict: 'changes', findings: [finding] }), '01');
+    const id = liveResultGateState([result], pr, head).resultId;
+    const comments = [result, bot(`${redTeamGateMarker(pr, head, 'round-cap', id)}\n- 1 confirmed break(s) NOT sent back: cap (#1).`, '02'),
+      { ...bot(`${redTeamGateMarker(pr, head, 'operator-card', id)}\n- 1 finding(s) carded by the operator to \`we:backlog/8141-fixture.md\` (#1).`, '03'), user: { login: 'chalbert', type: 'User' } }];
+    const prior = { repo: REPO, pr, head, status: 'finished', result: 'ran' };
+    const queued = { repo: REPO, pr, head, status: 'queued', result: 'ran', retryCount: 1, pid: 1234 };
+    const redTeamAdmission = { schema: 1, pid: 1234, prior, queued, retrySpent: true, ruledRerun: id };
+    const seen = [];
+    const io = { now: () => NOW, log: () => {}, readRecords: () => [], readRedTeamStatus: () => queued,
+      readRecoveryComments: () => comments, readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+      cliAvailable: () => true, readHeadMessage: () => '', readSeatSettings: () => ({ tool: {}, platform: {} }),
+      reserveCalls: () => ({ used: 0, callIds: ['ruled-call'] }), makeScratch: () => policy.root, removeScratch: () => {},
+      writeFile: (path, body) => seen.push([path, body]), append: () => {}, runSeat: () => ({ error: 'injected provider failure', report: null }) };
+    const input = { pr, repo: REPO, lanePath: policy.root, redTeamMode: 'fresh', redTeamAdmission,
+      loopPayload: { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head }, diffText: '+code', netChangedFiles: ['scripts/x.mjs'] } } }, env: { HOME: policy.root }, post: false };
+    return { input, io, seen, comments, id };
+  }
+  it('guard admits a ruled fresh run only with a durably spent retry and includes the ruled finding', async () => {
+    const f = fixture();
+    expect((await runRedTeam(f.input, f.io)).status).not.toBe('not-owed');
+    expect(f.seen.some(([, body]) => body.includes('scripts/x.mjs:12') && body.includes('ruled break'))).toBe(true);
+  });
+  it.each(['missing spend', 'changed result', 'withdrawn ruling', 'unreadable check'])('guard refuses %s without provider work', async kind => {
+    const f = fixture();
+    if (kind === 'missing spend') delete f.input.redTeamAdmission.queued.retryCount;
+    if (kind === 'changed result') f.comments[0].body = f.comments[0].body.replace('ruled break', 'new break');
+    if (kind === 'withdrawn ruling') f.comments.pop();
+    if (kind === 'unreadable check') f.io.readRecoveryCheckFact = () => null;
+    expect((await runRedTeam(f.input, f.io)).status).toBe('not-owed');
+    expect(f.seen).toEqual([]);
+  });
+  it('brief caps ruled findings, excludes security, preserves the empty prompt and the read fingerprint', () => {
+    const args = { pr, repo: REPO, title: 'fixture', inline: { body: '', diffText: '+code' }, claudeFindings: [{ summary: 'reviewer finding' }] };
+    const baseline = buildRedTeamTask(args);
+    expect(buildRedTeamTask({ ...args, ruledFindings: [] })).toBe(baseline);
+    const read = { netBasis: { rev: head }, diffText: '+code' }, before = redTeamReadFingerprint(read);
+    const findings = Array.from({ length: 22 }, (_, n) => ({ file: 'scripts/x.mjs', line: n + 1, summary: `${n} ${'x'.repeat(400)}` }));
+    findings.unshift({ file: 'secret.mjs', line: 1, summary: 'security must not appear', securityReachableToday: true });
+    const brief = buildRedTeamTask({ ...args, ruledFindings: findings });
+    const heading = 'Already ruled by the operator on this head (card / not-real); do NOT repeat these. Report any DIFFERENT break; if unsure whether it is different, report it.';
+    expect(brief).toContain(heading);
+    expect(brief.indexOf(heading)).toBeGreaterThan(brief.indexOf('Already raised by the reviewers'));
+    expect(brief).not.toContain('security must not appear');
+    expect(brief).not.toContain('scripts/x.mjs:21');
+    const lines = brief.split('\n').filter(line => line.startsWith('- scripts/x.mjs:'));
+    expect(lines).toHaveLength(20);
+    expect(lines.every(line => line.length <= 302)).toBe(true);
+    expect(redTeamReadFingerprint(read)).toBe(before);
+  });
+});
 
 const CARBON_PROMOTION_CASES = [
   { name: 'unpromoted (default)', env: { [PROVIDER_CAP_ENV['agy-gemini']]: '5' }, promoted: false, seatCount: 2 },

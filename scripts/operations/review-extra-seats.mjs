@@ -8,7 +8,9 @@ import { recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir } from '../lib
 import { publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCheckRunIsEvidence } from '../lib/red-team-check-run.mjs';
 import { normalizeRedTeamResult } from '../lib/review-red-team-on-skip.mjs';
-import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun } from '../lib/red-team-run-result.mjs';
+import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, readRuledRedTeamRerunEvidence } from '../lib/red-team-run-result.mjs';
+import { redTeamResultId } from '../lib/red-team-gate.mjs';
+import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
@@ -1405,7 +1407,7 @@ const FINDING_CLASS_MANDATE = [
   'security-reachable-today is never deferred unless the operator explicitly allows it. Report only the class and basis, never an action.',
 ].join('\n');
 
-export function buildRedTeamTask({ pr, repo, title, dir, diffFile, bodyFile, inline = null, changedFiles = [], claudeFindings = null, openOperatorSendBacks: open = [] }) {
+export function buildRedTeamTask({ pr, repo, title, dir, diffFile, bodyFile, inline = null, changedFiles = [], claudeFindings = null, ruledFindings = [], openOperatorSendBacks: open = [] }) {
   const files = changedFiles.length ? `Changed files: ${changedFiles.slice(0, 60).join(', ')}${changedFiles.length > 60 ? ', …' : ''}` : '';
   const where = inline
     ? [
@@ -1426,6 +1428,11 @@ export function buildRedTeamTask({ pr, repo, title, dir, diffFile, bodyFile, inl
     ? ['', 'Already raised by the reviewers (do NOT repeat these):', ...claudeFindings.slice(0, 20).map((f) => `- ${capText(f.summary, 300)}`)]
     : [];
   const example = { lenses: { [RED_TEAM_SEAT.key]: { verdict: 'accept', findings: [] } } };
+  const ruled = ruledFindings.filter(f => !f.securityReachableToday && f.findingClass !== 'security-reachable-today'
+    && !f.alsoClasses?.includes('security-reachable-today')).slice(0, 20);
+  const ruledBlock = ruled.length ? ['',
+    'Already ruled by the operator on this head (card / not-real); do NOT repeat these. Report any DIFFERENT break; if unsure whether it is different, report it.',
+    FENCED_DATA_RULE, fenceUntrusted('findings', ruled.map(f => `- ${`${f.file ?? '(no file)'}:${f.line ?? '?'} ${f.summary}`.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 300)}`).join('\n'))] : [];
   return renderNoPromptCommandRules([
     `You are the RED TEAM for pull request ${repo}#${pr}: ${JSON.stringify(String(title ?? ''))}.`,
     'Independent reviewers have ALREADY ACCEPTED this change. Your only job is to BREAK it: find a concrete failing input,',
@@ -1435,6 +1442,7 @@ export function buildRedTeamTask({ pr, repo, title, dir, diffFile, bodyFile, inl
     ...where,
     renderOperatorSendBackReviewBlock(open),
     ...known,
+    ...ruledBlock,
     '',
     FINDING_CLASS_MANDATE,
     'For every break: name the exact input or sequence that fails, what happens, and what should happen instead.',
@@ -1774,7 +1782,8 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
       if (recovery.status) return recovery;
     }
     const recording = record !== false && loopPayload?.replay !== true;
-    const pass = await speculateRedTeam({ pr, repo, lanePath, read, claudeFindings: claudeFindingsFromLoop(loopPayload), env, post, record: recording, resumeOnly: resumeOnly || redTeamMode === 'resume' },
+    const pass = await speculateRedTeam({ pr, repo, lanePath, read, claudeFindings: claudeFindingsFromLoop(loopPayload),
+      ruledFindings: recovery?.ruledFindings, env, post, record: recording, resumeOnly: resumeOnly || redTeamMode === 'resume' },
       recovery ? { ...io, readRecords: () => recovery.records } : io);
     if (pass.status !== 'speculated') return pass;
     return await completeRedTeam({ pr, repo, loopPayload, pass, post, record: recording }, io);
@@ -1818,12 +1827,22 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission },
     comments = io.readRecoveryComments({ pr, repo });
     if (!Array.isArray(comments)) throw Error('invalid comments');
   } catch { return refuse('PR comments unreadable'); }
-  if (redTeamForHead(comments, pr, head)) return refuse('red-team result already on head', true);
+  const result = redTeamForHead(comments, pr, head);
+  let ruled = false;
+  if (result && redTeamMode === 'fresh') {
+    try {
+      ruled = ruledRedTeamRerun({ comments, pr, head, status,
+        checkFact: io.readRecoveryCheckFact({ repo, pr, head }) });
+    } catch { return refuse('ruled rerun check evidence unreadable'); }
+  }
+  if (result && !ruled) return refuse('red-team result already on head', true);
+  if (ruled && (!admittedStatus || redTeamAdmission.ruledRerun !== redTeamResultId(result)))
+    return refuse('ruled rerun admission result changed');
   if (redTeamMode === 'fresh') {
     const rows = seatRows(records).filter(row => row.seat === RED_TEAM_SEAT.seat && row.repo === repo
       && Number(row.pr) === Number(pr) && row.rev === head);
     const retry = failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !completedRedTeamSeat(row)).length,
-      completedRecorded: rows.some(completedRedTeamSeat) });
+      completedRecorded: rows.some(completedRedTeamSeat) }) || ruled;
     // The status reader folds a surviving retry marker into retryCount. Check the admitted record too:
     // admission may have replaced a restored placeholder prior with null while the marker still stands.
     if (!retry && [status, admittedStatus].some(row => row?.retryCount !== undefined && row.retryCount !== 0)) return refuse('red-team retry already spent');
@@ -1848,7 +1867,7 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission },
       || priorComment === 'posted') return refuse('prior red-team result is not resumable');
     if (!priorRedTeamRow(records, pr, head, repo)) return refuse('no clean prior red-team row');
   }
-  return { records };
+  return { records, ...(ruled ? { ruledFindings: result.findings.filter(f => f.confirmed) } : {}) };
 }
 
 /**
@@ -1872,7 +1891,7 @@ export function redTeamReadFingerprint(read) {
  * `resumeOnly` refuses an unreadable store or missing completed prior row before provider selection or reservation.
  */
 export async function speculateRedTeam({
-  pr, repo, lanePath, read, claudeFindings = null, env = process.env, post = true, record = true, onReserved = null, onTiming = () => {}, resume = true, resumeOnly = false,
+  pr, repo, lanePath, read, claudeFindings = null, ruledFindings = [], env = process.env, post = true, record = true, onReserved = null, onTiming = () => {}, resume = true, resumeOnly = false,
 } = {}, io = createRedTeamIo({ env })) {
   try {
     if (!redTeamEnabled(env)) return { status: 'disabled', reason: `${RED_TEAM_ENV}=${env?.[RED_TEAM_ENV] ?? ''} ${EXTRA_SEATS_ENV}=${env?.[EXTRA_SEATS_ENV] ?? ''}`.trim() };
@@ -1886,7 +1905,7 @@ export async function speculateRedTeam({
       if (resumeOnly) return { status: 'skipped', reason: 'resume-only: scorecard store unreadable — no call launched' };
       io.log(`red team: could not read the scorecard store (${e.message}) — treating it as empty`);
     }
-    const prior = priorRedTeamRow(records, pr, rev, repo);
+    const prior = ruledFindings.length ? null : priorRedTeamRow(records, pr, rev, repo);
     if (resumeOnly && !prior) return { status: 'skipped', reason: 'resume-only: no clean prior red-team row — no call launched' };
     // A speculative pass (`resume: false`) must not finish a prior pass's effects before the verdict is known: it
     // reports the row and the job's sequential pass resumes it if, and only if, the review accepts.
@@ -2085,7 +2104,7 @@ export async function speculateRedTeam({
       const taskFile = join(inputDir, `task-red-team-${provider}.md`);
       const inline = INLINE_BRIEF_PROVIDERS.includes(provider) ? { diffText: read.diffText, body: read.body ?? '' } : null;
       io.writeFile(taskFile, buildRedTeamTask({
-        pr, repo, title: read.title, dir: scratch, diffFile, bodyFile, inline, changedFiles: read.netChangedFiles ?? [], claudeFindings, openOperatorSendBacks: read.openOperatorSendBacks,
+        pr, repo, title: read.title, dir: scratch, diffFile, bodyFile, inline, changedFiles: read.netChangedFiles ?? [], claudeFindings, ruledFindings, openOperatorSendBacks: read.openOperatorSendBacks,
       }));
       const schemaFile = `${taskFile}.schema.json`;
       io.writeFile(schemaFile, JSON.stringify(seatAnswerJsonSchema([RED_TEAM_SEAT.key])));
@@ -2308,6 +2327,8 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
       ? readStore({ path: storePath ?? resolveScorecardStorePath(env), strict: true }).records : base.readRecords(),
     readRedTeamStatus: input => readRedTeamStatus({ ...input, env }),
     readRecoveryComments: readCompleteComments,
+    readRecoveryCheckFact: key => readRuledRedTeamRerunEvidence({ ...key, env, readComments: () => [],
+      gh: (args, options) => execRead('gh', args, { ...options, cwd: root, env }) }).checkFact,
     redTeamStatus: input => {
       const outcome = recordStatus(input, { env, sealFinished });
       if (input.status === 'running' && outcome?.published !== true && checkRunIsEvidence(env, base.log))
