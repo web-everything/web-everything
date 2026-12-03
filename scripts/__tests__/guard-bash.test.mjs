@@ -1694,6 +1694,23 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
     });
   });
   it.each([
+    ['command substitution', command => `echo $(${command})`],
+    ['backtick substitution', command => `echo \`${command}\``],
+    ['shell script string', command => `bash -c '${command}'`],
+  ])('process substitutions cannot consume the legacy nested-command budget: %s', (_name, wrap) => {
+    // Both walks reach NESTED_NODE_CAP (64). Keep the guarded legacy command last,
+    // so processing the preceding process substitutions cannot steal its slot.
+    const processes = Array.from({ length: 64 }, (_, i) => `<(printf process-${i})`).join(' ');
+    const legacy = Array.from({ length: 63 }, (_, i) => wrap(`printf legacy-${i}`)).join('; ');
+    const command = tail => `cat ${processes}; ${legacy}; ${wrap(tail)}`;
+    expect(decide(command('gh pr view 1'))).toBeNull();
+    expect(decide(command('gh pr create'))).toMatch(/authored-by-actor/);
+    expect(JSON.parse(rawPrHook(command('gh pr create')) || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+      permissionDecisionReason: expect.stringMatching(/authored-by-actor/),
+    });
+  });
+  it.each([
     'echo ' + '<(:) '.repeat(65) + '<(gh pr < <(printf x; printf y) create)',
     'echo <('.repeat(5) + 'gh pr < <(printf x; printf y) create' + ')'.repeat(5),
     'gh pr < <(printf ${x:-(}; printf y) create',
