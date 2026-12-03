@@ -97,7 +97,7 @@ import { laterReviewHold } from '../lib/accept-carry-forward.mjs';
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
-import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from '../lib/review-red-team-on-skip.mjs';
+import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, noRedTeamStateRefusal, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate } from '../lib/red-team-run-result.mjs';
 import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
 import { readRedTeamRecoveryFact, resolveWeAppId } from '../lib/red-team-check-run.mjs';
@@ -529,6 +529,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   };
   return {
     ...ownershipIo,
+    recoveryProbe,
     restoreRedTeamAdmission: restoreAdmission,
     redTeamResultVisible: redTeamResultVisible ?? (isUnderTest(env) || isUnderTest(process.env) ? () => false :
       ({ repo, pr, head }) => Boolean(redTeamForHead(readComments({ repo, pr }), pr, head))),
@@ -560,7 +561,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       if (live.head !== undefined && live.head !== head) return 'skip';
       return planRedTeamRecovery(w, { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env, ...live }).mode;
     },
-    redTeamStatus: ({ acceptedAt, ...input }) => {
+    redTeamStatus: ({ acceptedAt, ownLabelProof, ...input }) => {
       const head = input.loopPayload?.findings?.read?.netBasis?.rev;
       const key = { repo: input.repo, pr: input.pr, head, env };
       const path = join(redTeamStatusDir(env), `${encodeURIComponent(input.repo)}-${Number(input.pr)}-${head}.json`);
@@ -631,14 +632,14 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
             ? { admissionGuard: () => {
               // Re-prove live acceptance inside the same claim as the stale-writer
               // CAS. A hold arriving during fetch/admission cannot admit this pass.
-              if (staleNotOwedWitness(witness, { head, acceptedAt, now: now() })) {
+              if (staleNotOwedWitness(witness, { head, acceptedAt, now: now(), probe: recoveryProbe }) || ownLabelProof) {
                 const live = readRedTeamAcceptEvidence(key);
                 const own = soleReviewingLabelOwner({ slug: planReviewDispatch(key).sessionSlug, pr: key.pr, repo: key.repo }, ownershipIo);
                 const proof = live?.headSha === head && trustedAcceptProof({ ...live, head, loopPayload: witness.newest,
                   labels: withoutOwnReviewingLabel(live.labels, own) });
-                if (!proof || proof.acceptedAt !== acceptedAt) throw Error('trusted-accept evidence changed; keeping hold');
+                if (ownLabelProof && own !== true || !proof || proof.acceptedAt !== acceptedAt) throw Error('trusted-accept evidence changed; keeping hold');
               }
-              assertTrustedAcceptAdmission(readWitness(key), witness, { acceptedAt, now: now() });
+              assertTrustedAcceptAdmission(readWitness(key), witness, { acceptedAt, now: now(), probe: recoveryProbe });
             } } : {}) });
         if (queued) {
           stored = witness ? readWitness(key).rawWriter.parsed : readStatus(key);
@@ -1654,6 +1655,7 @@ function runReviewArc({
         try {
           const queued = io.redTeamStatus({ ...input, status: 'queued',
             ...(seatsBox.acceptedAt !== undefined ? { acceptedAt: seatsBox.acceptedAt } : {}),
+            ...(seatsBox.ownLabelProof ? { ownLabelProof: true } : {}),
             ...(seatsBox.speculative ? { speculativePid: seatsBox.speculative.pid } : {}) });
           seatsBox.priorRedTeamResult = queued?.priorResult;
           if (input.redTeamMode && queued?.redTeamAdmission) input = { ...input, redTeamAdmission: queued.redTeamAdmission };
@@ -1710,19 +1712,30 @@ function runReviewArc({
             const key = { repo: planned.repo, pr: planned.pr, head };
             const prior = io.readSourceRedTeamStatus(key);
             let ownStaleProof = false;
-            if (!proof && prior != null && fresh?.headSha === head && soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io)) {
+            if (!proof && fresh?.headSha === head && soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io)) {
               const candidate = trustedAcceptProof({ loopPayload, head, comments: fresh.comments, reviews: fresh.reviews,
                 labels: withoutOwnReviewingLabel(fresh.labels, true) });
-              if (candidate && staleNotOwedWitness(io.readSourceRedTeamWitness?.(key), { head, acceptedAt: candidate.acceptedAt, now: io.now() })) {
+              const witness = candidate && io.readSourceRedTeamWitness?.(key);
+              const times = { head, acceptedAt: candidate?.acceptedAt, now: io.now(), probe: io.recoveryProbe };
+              // With no writer, the persisted review must itself prove it applied
+              // this head's acceptance before we exempt our reviewing label.
+              const accepts = Object.values(witness?.newest?.effects ?? {}).filter(effect =>
+                effect?.type === 'review.label-swap' && effect.payload?.to === 'accepted'
+                && effect.payload.reviewedHead === head && effect.status === 'applied' && effect.result?.ok === true);
+              const appliedAccept = typeof witness?.newest?.id === 'string'
+                && accepts.length === 1 && typeof accepts[0].key === 'string' && accepts[0].key.length > 0;
+              if (candidate && (staleNotOwedWitness(witness, times)
+                || appliedAccept && noRedTeamStateRefusal(witness, times) === null)) {
                 proof = candidate;
                 ownStaleProof = true;
               }
             }
             if (proof) {
-              if (ownStaleProof || prior == null || staleNotOwedWitness(io.readSourceRedTeamWitness?.(key), { head, acceptedAt: proof.acceptedAt, now: io.now() })
+              if (ownStaleProof || prior == null || staleNotOwedWitness(io.readSourceRedTeamWitness?.(key), { head, acceptedAt: proof.acceptedAt, now: io.now(), probe: io.recoveryProbe })
                 || trustedAcceptFailedSource(loopPayload, prior, head)) {
                 loopPayload = { ...loopPayload, trustedAcceptHead: head };
                 seatsBox.acceptedAt = proof.acceptedAt;
+                if (ownStaleProof) seatsBox.ownLabelProof = true;
               }
             }
           }
