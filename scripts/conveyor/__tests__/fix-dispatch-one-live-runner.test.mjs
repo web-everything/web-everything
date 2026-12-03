@@ -12,6 +12,110 @@ import { isPidAlive } from '../../lib/dispatch-throttle.mjs';
 import { pidIdentity, pidIdentityStamp } from '../../lib/pid-alive.mjs';
 import { spawnKeepAlive } from '../../lib/test-keepalive.mjs';
 
+// Variants: null/partial stamps, legacy claims, renewed heartbeats, later launches under
+// an older claim, both dispatch kinds, and the default reader rather than its injected seam.
+it.each(['fix', 'ci-heal'].flatMap(kind => ['null', 'missing', 'argv-only'].map(stamp => [kind, stamp])))
+('a recycled %s pid with a %s stamp neither blocks dispatch nor renews its claim', async (kind, stamp) => {
+  const s = store({ kind });
+  s.edit(e => { e.meta.runnerStart = null; e.meta.runnerArgv = null; });
+  if (stamp === 'missing') s.edit(e => { delete e.meta.runnerStart; delete e.meta.runnerArgv; });
+  if (stamp === 'argv-only') s.edit(e => { e.meta.runnerArgv = 'node'; });
+  const identity = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => 'S Thu Dec  3 00:12:52 2026 node unrelated-process' });
+  expect(reader(s, { identity })({ repo: 'we', pr: PR })).toEqual({ live: false });
+  const fix = launchIo(s, { readLiveRunner: reader(s, { identity }) });
+  const heal = launchIo(s, { readLiveRunner: reader(s, { identity }), pollAttempts: () => [],
+    routeHeal: () => null, sinks: { launch: vi.fn() } });
+  expect(dispatchFix(planned(), fix).pr).toBe(PR);
+  expect((await dispatchCiHeal(planned(), heal)).pr).toBe(PR);
+  expect(fix.spawnBorrowed).toHaveBeenCalledOnce();
+  expect(heal.sinks.launch).toHaveBeenCalledOnce();
+  expect(sweep(s, { identity }).released).toContainEqual(expect.objectContaining({
+    reason: 'runner-identity-dead (started-after-holder)',
+  }));
+});
+
+it('a recycled legacy pid cannot block dispatch past the refresh ceiling', () => {
+  const s = store();
+  s.edit(e => { e.meta.runnerStart = null; e.meta.runnerArgv = null;
+    e.meta.claimedAt = new Date(NOW - 5 * 3600_000).toISOString(); });
+  const identity = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => 'S Wed Dec  2 23:12:52 2026 node unrelated-process' });
+  expect(reader(s, { identity })({ repo: 'we', pr: PR })).toEqual({ live: false });
+  const before = s.bytes();
+  expect(sweep(s, { identity }).refreshed).toEqual([]);
+  expect(s.bytes()).toBe(before);
+  const io = launchIo(s, { readLiveRunner: reader(s, { identity }) });
+  expect(dispatchFix(planned(), io).pr).toBe(PR);
+  expect(io.spawnBorrowed).toHaveBeenCalledOnce();
+});
+
+it('a late launch uses its stamp time, which heartbeats cannot move', () => {
+  const s = store();
+  s.edit(e => { e.meta.claimedAt = new Date(NOW - 3600_000).toISOString(); });
+  expect(claims.stampBorrowedRunnerPid({ ...s.id, owner: OWNER, pid: PID,
+    identityOf: () => ({ runnerStart: null, runnerArgv: null }), nowIso: new Date(NOW).toISOString() })).toBe(true);
+  expect(s.read().meta.runnerStampedAt).toBe(new Date(NOW).toISOString());
+  const identity = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => 'S Wed Dec  2 23:12:52 2026 node actual-runner' });
+  expect(reader(s, { identity })({ repo: 'we', pr: PR }).live).toBe(true);
+  expect(sweep(s, { identity, nowIso: () => new Date(NOW + 3600_000).toISOString() }).refreshed).toHaveLength(1);
+  expect(s.read().meta.runnerStampedAt).toBe(new Date(NOW).toISOString());
+  const recycled = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => 'S Wed Dec  2 23:22:52 2026 node unrelated-process' });
+  expect(reader(s, { identity: recycled })({ repo: 'we', pr: PR })).toEqual({ live: false });
+});
+
+it('a new stamp for the same pid during a probe invalidates the sweep snapshot', () => {
+  const s = store();
+  const out = sweep(s, { identity: () => {
+    expect(claims.stampBorrowedRunnerPid({ ...s.id, owner: OWNER, pid: PID,
+      runnerStart: 'new-start', runnerArgv: 'node new-runner', nowIso: new Date(NOW + 1000).toISOString() })).toBe(true);
+    return { alive: false, reason: 'started-after-holder' };
+  } });
+  expect(out.released ?? []).toEqual([]);
+  expect(out.refreshed).toEqual([]);
+  expect(s.read().meta).toMatchObject({ runnerPid: PID, runnerStart: 'new-start',
+    runnerStampedAt: new Date(NOW + 1000).toISOString() });
+});
+
+it('a legacy exact birth stamp keeps a runner launched after claim acquisition', () => {
+  const s = store();
+  s.edit(e => { e.meta.claimedAt = new Date(NOW - 3600_000).toISOString();
+    e.meta.runnerStart = 'Wed Dec 2 23:12:52 2026'; e.meta.runnerArgv = 'node actual-runner'; });
+  const identity = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => 'S Wed Dec  2 23:12:52 2026 node actual-runner' });
+  expect(reader(s, { identity })({ repo: 'we', pr: PR }).live).toBe(true);
+  expect(sweep(s, { identity }).refreshed).toHaveLength(1);
+});
+
+it('an unreadable identity with a null stamp retains the claim', () => {
+  const s = store();
+  s.edit(e => { e.meta.runnerStart = null; e.meta.runnerArgv = null; });
+  const identity = (pid, expectations) => pidIdentity(pid, { ...expectations,
+    exec: () => { throw Object.assign(Error('ps forbidden'), { code: 'EPERM' }); } });
+  expect(reader(s, { identity })({ repo: 'we', pr: PR }).live).toBe(true);
+  expect(sweep(s, { identity }).refreshed).toHaveLength(1);
+});
+
+it.each(['fix', 'ci-heal'])('default dispatch readers honor a persisted live %s runner', async kind => {
+  const s = store({ kind });
+  s.edit(e => { e.meta.host = hostname(); e.meta.runnerPid = process.pid;
+    Object.assign(e.meta, pidIdentityStamp(process.pid));
+    e.meta.claimedAt = new Date().toISOString(); });
+  const before = s.bytes();
+  const fix = launchIo(s), heal = launchIo(s, { pollAttempts: () => [], sinks: { launch: vi.fn() } });
+  delete fix.readLiveRunner;
+  delete heal.readLiveRunner;
+  expect(dispatchFix(planned(), fix)).toMatchObject({ held: true, reason: 'fix-runner-live', heldBy: OWNER });
+  expect(await dispatchCiHeal(planned(), heal)).toMatchObject({ held: true, reason: 'fix-runner-live', heldBy: OWNER });
+  for (const io of [fix, heal]) for (const key of ['acquireClaim', 'spawnBorrowed', 'spawnAgent', 'stampRunner', 'postNotice']) {
+    expect(io[key]).not.toHaveBeenCalled();
+  }
+  expect(heal.sinks.launch).not.toHaveBeenCalled();
+  expect(s.bytes()).toBe(before);
+});
+
 // No fixture policy comes from this checkout or the operator's preferences.
 vi.mock('../../lib/settings-files.mjs', async original => ({ ...await original(),
   readSettings: () => ({}), readDeclaredSettings: () => ({ settings: {}, owners: {}, duplicates: [], errors: [] }),
@@ -136,7 +240,7 @@ describe('one liveness table', () => {
     } else if (edge.row === 'R3') expect(identity).not.toHaveBeenCalled();
     else {
       expect(alive.mock.invocationCallOrder[0]).toBeLessThan(identity.mock.invocationCallOrder[0]);
-      expect(identity).toHaveBeenCalledWith(PID, { expectStart: rec.runnerStart, expectArgv: rec.runnerArgv });
+      expect(identity).toHaveBeenCalledWith(PID, { expectStart: rec.runnerStart, expectArgv: rec.runnerArgv, startedBy: null });
     }
   });
 });

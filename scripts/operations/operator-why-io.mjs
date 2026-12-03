@@ -114,7 +114,8 @@ export function createWhyReader({
     facts.claims = claims.map(c => {
       const session = c.meta.who ?? fixDispatchSessionName({ repo: key, pr, kind: c.meta.kind });
       const live = Number.isInteger(c.meta.runnerPid) ? runnerLiveness({ pid: c.meta.runnerPid, host: c.meta.host,
-        runnerStart: c.meta.runnerStart, runnerArgv: c.meta.runnerArgv, heartbeatAt: c.heartbeatAt,
+        runnerStart: c.meta.runnerStart, runnerArgv: c.meta.runnerArgv,
+        runnerStampedAt: c.meta.runnerStampedAt, claimedAt: c.meta.claimedAt, heartbeatAt: c.heartbeatAt,
         ttlMinutes: c.meta.leaseMinutes ?? 10, borrowed: c.meta.borrowed }, { nowMs: now() }) === 'live'
         : agents ? isClaimSessionLive({ repo: key, pr, kind: c.meta.kind, agentsAll: agents, name: session }) : null;
       return { ...c, session, kind: c.meta.kind, live };

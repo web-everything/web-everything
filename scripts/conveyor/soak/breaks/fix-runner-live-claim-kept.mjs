@@ -24,6 +24,7 @@ const REPLAY = `async function replay() {
   const { runFixCli } = await imp('scripts/operations/fix-run.mjs');
   const { appendFixLoopRow } = await imp('scripts/conveyor/fix-loop-ledger.mjs');
   const { spawnKeepAlive } = await imp('scripts/lib/test-keepalive.mjs');
+  const { pidIdentity } = await imp('scripts/lib/pid-alive.mjs');
   const { lockDirFor } = await imp('scripts/readiness/file-locks.mjs');
   const now = Date.parse('2026-12-02T23:12:52Z');
   const host = hostname();
@@ -148,6 +149,37 @@ const REPLAY = `async function replay() {
         && message.includes('refusing to start the agent')), 'stale-lane replay had missing rows or unexpected settlement errors');
     require(readFileSync(process.env.WE_FIX_LOOP_LEDGER, 'utf8').trim().split('\\n').length === 3, 'ledger did not persist all refusal rows');
     require(readFileSync(control, 'utf8') === controlBefore, 'unrelated control rows changed');
+
+    // A failed best-effort identity stamp must not retain an unrelated process forever.
+    // Keep the real fixture child as the only kernel probe, and replay a later ps birth time.
+    for (const kind of ['fix', 'ci-heal']) {
+      const recycledKey = { ...key, pr: pr + 10, kind };
+      require(claims.acquireFixDispatchClaim({ ...recycledKey, owner, pid: process.pid, host, nowMs: now }).ok,
+        'recycled-pid claim acquisition failed');
+      require(claims.stampBorrowedRunnerPid({ ...recycledKey, owner, pid: child.pid,
+        identityOf: () => ({ runnerStart: null, runnerArgv: null }), nowIso: new Date(now).toISOString() }),
+        'null identity stamp failed');
+      const recycledPath = join(lockDirFor(lockRoot, claims.fixDispatchResource(recycledKey)), 'lock.json');
+      const entry = claims.readFixDispatchClaim(recycledKey);
+      entry.heartbeatAt = new Date(now + 3600_000).toISOString();
+      writeFileSync(recycledPath, JSON.stringify(entry));
+      const recycledIdentity = (pid, expectations) => {
+        require(pid === child.pid, 'recycled identity probe escaped fixture');
+        return pidIdentity(pid, { ...expectations,
+          exec: () => 'S Wed Dec  2 23:22:52 2026 node unrelated-process' });
+      };
+      const live = claims.readLiveFixRunner({ repo: 'we', pr: recycledKey.pr, claimRoot: lockRoot,
+        thisHost: host, alive, identity: recycledIdentity, nowMs: now + 3600_000 });
+      check(!live.live, \`recycled-\${kind}: null identity stamp blocked dispatch after pid reuse\`);
+      const swept = claims.refreshLiveFixDispatchClaims({ lockRoot, thisHost: host, alive,
+        identity: recycledIdentity, listAgentsAll: () => [], awaitingVerifyFor: null,
+        hungInfoFor: () => null, idleRelease: { enabled: false }, recordEvent: () => {},
+        nowMs: now + 3600_000, nowIso: () => new Date(now + 3600_000).toISOString() });
+      check((swept.released ?? []).some(row => row.pr === recycledKey.pr && row.kind === kind
+        && row.reason === 'runner-identity-dead (started-after-holder)'),
+        \`recycled-\${kind}: claim sweep did not release the reused pid\`);
+      evidence.push(\`recycled \${kind}: live=\${live.live}, released=\${!claims.readFixDispatchClaim(recycledKey)}\`);
+    }
     return { violations, evidence };
   } finally {
     if (child.exitCode === null && child.signalCode === null) {

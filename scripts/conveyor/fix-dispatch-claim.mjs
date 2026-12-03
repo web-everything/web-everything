@@ -188,7 +188,14 @@ export function runnerVerdict(rec, { thisHost = hostname(), alive = isPidAlive, 
   try {
     if (alive(pid) === false) return { live: false, row: 'R3',
       reason: `${rec.borrowed ? 'borrowed' : 'wrapped'}-runner-dead (pid ${pid} is gone)` };
-    const verdict = identity(pid, { expectStart: runnerStart, expectArgv: runnerArgv });
+    // Keep a fixed upper bound even when the best-effort ps stamp was unreadable.
+    // Heartbeats move; they must never make a recycled pid look like the original runner.
+    // A launch can follow claim acquisition by minutes, so prefer the PID stamp time.
+    // Legacy claims with an exact birth stamp already detect reuse without the older claim bound.
+    const stampedMs = Date.parse(rec.runnerStampedAt ?? '');
+    const claimedMs = Date.parse(rec.claimedAt ?? '');
+    const startedBy = Number.isFinite(stampedMs) ? stampedMs : !runnerStart && Number.isFinite(claimedMs) ? claimedMs : null;
+    const verdict = identity(pid, { expectStart: runnerStart, expectArgv: runnerArgv, startedBy });
     if (verdict?.alive === false) return { live: false, row: 'R4', reason: `runner-identity-dead (${verdict.reason})` };
   } catch { return { live: true, row: 'R5', reason: 'runner-probe-unknown' }; }
   return { live: true, row: 'R5', reason: null };
@@ -206,7 +213,8 @@ export function readLiveFixRunner({ repo, pr, claimRoot = fixDispatchClaimRoot()
     if (!Number.isInteger(entry?.meta?.runnerPid)) continue;
     const meta = entry.meta;
     const verdict = runnerVerdict({ pid: meta.runnerPid, host: meta.host, runnerStart: meta.runnerStart,
-      runnerArgv: meta.runnerArgv, heartbeatAt: entry.heartbeatAt,
+      runnerArgv: meta.runnerArgv, runnerStampedAt: meta.runnerStampedAt, claimedAt: meta.claimedAt,
+      heartbeatAt: entry.heartbeatAt,
       ttlMinutes: meta.leaseMinutes ?? DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES, borrowed: meta.borrowed },
     { thisHost, alive, identity, nowMs });
     if (verdict.live) return { live: true, source: 'claim', kind, pid: meta.runnerPid, holder: entry.owner, row: verdict.row };
@@ -259,6 +267,9 @@ function readUnchangedClaim(lockRoot, resource, expected) {
   const current = readLockEntry(lockRoot, resource);
   return current && current.owner === expected.owner
     && current.meta?.claimedAt === expected.meta?.claimedAt
+    && current.meta?.runnerStampedAt === expected.meta?.runnerStampedAt
+    && current.meta?.runnerStart === expected.meta?.runnerStart
+    && current.meta?.runnerArgv === expected.meta?.runnerArgv
     && current.meta?.runnerPid === expected.meta?.runnerPid ? current : null;
 }
 
@@ -295,7 +306,7 @@ export function stampBorrowedRunnerPid({
   const current = readUnchangedClaim(lockRoot, resource, entry);
   if (!current) return false;
   return heartbeat(lockRoot, resource, owner, nowIso, current.pid ?? null, {
-    ...(current.meta ?? {}), runnerPid: pid, runnerStart, runnerArgv,
+    ...(current.meta ?? {}), runnerPid: pid, runnerStart, runnerArgv, runnerStampedAt: nowIso,
   });
 }
 
@@ -411,7 +422,7 @@ function listFreshClaimAgents() {
  *    `state: 'working'` with a stale transcript is not "live" here either.
  *  - CEILING: past {@link MAX_FIX_DISPATCH_CLAIM_REFRESH_MS} since `meta.claimedAt`, a claim is never refreshed.
  *  - OWNERSHIP: after all identity probes, the entry is RE-READ immediately before each heartbeat/release and
- *    skipped unless owner, claimedAt and runnerPid still match the probed entry. A replaced dispatch or newly
+ *    skipped unless owner, claimedAt, runnerPid and its identity stamp still match the probed entry. A replaced dispatch or newly
  *    stamped runner is skipped, not overwritten/released. (Read-then-write, not atomic: the residual window is
  *    the microseconds between that re-read and the write.)
  *  - A session judged hung, or older than the ceiling, deliberately LOSES its claim to the plain TTL — so a
@@ -520,6 +531,7 @@ export function refreshLiveFixDispatchClaims({
     if (Number.isInteger(entry.meta.runnerPid)) {
       const verdict = runnerVerdict({ pid: entry.meta.runnerPid, host: entry.meta.host,
         runnerStart: entry.meta.runnerStart, runnerArgv: entry.meta.runnerArgv,
+        runnerStampedAt: entry.meta.runnerStampedAt, claimedAt: entry.meta.claimedAt,
         heartbeatAt: entry.heartbeatAt, ttlMinutes: leaseMinutes, borrowed: entry.meta.borrowed },
       { thisHost, alive, identity, nowMs });
       // A foreign heartbeat belongs to its own host. Local observation never extends that lease.
