@@ -97,7 +97,8 @@ export const productionIo = createDrainMqFailureRecoveryIo();
 
 /** MQ-ROUTE-EXIT-1: a readable, labels-complete, non-real pre-claim DECLINE offers main's
  * refresh in this call. Check all refresh gates without writing, claim the existing route slot,
- * then recheck live gates before the refresh write. A route winning that same slot excludes the
+ * then recheck live gates, including OPEN, non-draft main-base eligibility, before the refresh write.
+ * A route winning that same slot excludes the
  * exit. Write-phase failures spend the slot; any head move restores eligibility. Misses, claims,
  * authorization refusals and throws retain the hold. Always retain the guard's enqueue hold.
  */
@@ -136,10 +137,11 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
       || live.state !== 'OPEN' || live.isDraft !== false)
       return finish(false, 'Live head or CLEAN main-base evidence unavailable; operator inspection required');
     const removal = { ...identity, mergeGroupHead: event.beforeCommit.oid };
-    const currentHead = async () => {
+    const currentHead = async ({ refresh = false } = {}) => {
       if (authorize() !== true) throw new Error('Authorization refused; operator inspection required');
       const current = await active.readPr({ repo, pr });
-      if (current?.headRefOid !== head || current.mergeStateStatus !== 'CLEAN' || current.baseRefName !== 'main'
+      if (current?.headRefOid !== head || (current.mergeStateStatus !== 'CLEAN'
+        && !(refresh && current.mergeStateStatus === 'UNSTABLE')) || current.baseRefName !== 'main'
         || current.state !== 'OPEN' || current.isDraft !== false)
         throw new Error('Head or merge state changed; operator inspection required');
       const labels = await active.readLabels({ repo, pr });
@@ -196,6 +198,7 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
       }
     } catch { finish(false, 'route slot unreadable; hold retained'); return outcome; }
     finish(false, 'route slot claimed for main refresh');
+    await currentHead({ refresh: true });
     await guard.refreshAfterDecline({ now, phase: 'write' });
     return outcome;
   } catch { return finish(false, 'MQ recovery evidence or IO unavailable; operator inspection required'); }

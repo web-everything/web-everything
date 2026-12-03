@@ -214,6 +214,51 @@ describe('MQ-ROUTE-EXIT-1 exit and contract', () => {
     expect(guard.refreshAfterDecline({ now: T0, phase: 'check' })).toBe('ready');
     expect(f.puts()).toEqual([]); expect(f.store.claim).not.toHaveBeenCalled(); expect(f.slot()).toBeUndefined();
   });
+  it.each([
+    ['closed', { state: 'CLOSED' }], ['draft', { isDraft: true }], ['non-main base', { baseRefName: 'release' }],
+    ['unknown state', { state: undefined }], ['unknown draft', { isDraft: undefined }],
+    ['unknown base', { baseRefName: undefined }], ['unreadable PR', null], ['PR read throws', 'throw'],
+  ].flatMap(([name, live]) => ['evidence collection', 'route-slot claim'].map(stage => [name, stage, live])))(
+    'exit revalidates live PR eligibility: %s after %s', async (_name, stage, live) => {
+      const f = world(), guard = f.guard(), readPr = f.io.readPr.getMockImplementation();
+      let changed = false;
+      f.io.readPr.mockImplementation(async args => {
+        const current = await readPr(args);
+        if (!changed) return current;
+        if (live === 'throw') throw new Error('PR unavailable');
+        return live === null ? null : { ...current, ...live };
+      });
+      f.collect.mockImplementationOnce(async () => {
+        f.collectorCalls++;
+        await Promise.resolve();
+        if (stage === 'evidence collection') changed = true;
+        return f.evidence;
+      });
+      const claim = f.ledger.claim;
+      f.ledger.claim = async args => {
+        const result = await claim(args);
+        if (result.claimed && stage === 'route-slot claim') changed = true;
+        return result;
+      };
+      const result = await f.route(guard);
+      expect(f.puts()).toHaveLength(0); expect(f.publications).toHaveLength(0);
+      expect(result).toMatchObject({ routed: false,
+        reason: 'MQ recovery evidence or IO unavailable; operator inspection required' });
+      expect(f.io.readPr).toHaveBeenCalledTimes(2);
+      expect(f.store.claim).not.toHaveBeenCalled(); expect(f.slot()).toBe(true);
+      expect(guard.hold).toBe(true);
+    });
+  it('exit live eligibility revalidation preserves UNSTABLE refresh with green required checks', async () => {
+    const f = world(), guard = f.guard();
+    f.collect.mockImplementationOnce(async () => {
+      f.collectorCalls++; f.mergeState = 'UNSTABLE'; return f.evidence;
+    });
+    await f.route(guard);
+    expect(f.io.readPr).toHaveBeenCalledTimes(2);
+    expect(f.calls.filter(args => args.includes('--required'))).toHaveLength(2);
+    expect(f.puts()).toHaveLength(1); expect(f.publications).toHaveLength(0);
+    expect(f.slot()).toBe(true); expect(guard.hold).toBe(true);
+  });
   it('direct route call and fresh guard→queue pass after the PUT collect again but never PUT twice', async () => {
     const f = world(), guard = f.guard();
     await f.route(guard); await f.route(guard);
