@@ -224,6 +224,49 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       readCheckFact: () => f.checkFact, lastDispatch: new Map([[`${repo}#${pr}@${head}`, 2_000_000]]) }).why).toBe('retry cooldown active');
   });
   const released = f => ruledRuns.releasedRuledRedTeamResult?.({ ...f, sealed: sealedFromStatus(f.status, f.head) });
+  function standingGrantFixture(shape, { trusted = true } = {}) {
+    const f = witness(), grantId = 'IC_standing_grant';
+    const grantHead = shape === 'card-only' ? 'b'.repeat(40) : head;
+    const at = '2026-12-02T16:30:00Z', rulingId = `${repo}#8141`;
+    const ruling = { id: rulingId, author: OPERATOR_LOGINS[0], by: 1, maxPerPr: 3, repos: [repo] };
+    f.comments.splice(2, 0, { id: grantId,
+      author: { login: trusted ? 'web-everything' : 'untrusted-fixture', type: trusted ? 'Bot' : 'User' }, createdAt: at,
+      body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'standing-ruling',
+        reason: 'one more round', at, standingRuling: rulingId, head: grantHead, episode: `${repo}#${pr}@${grantHead}:round-cap:1/1` }) });
+    const readScope = args => standingRulingScope(args, {
+      readRuling: () => ruling,
+      cardOnly: ({ head: cited }) => {
+        if (shape === 'card-only' && cited === grantHead) throw Error('card-only unreadable');
+        return true;
+      },
+      unedited: () => {
+        if (shape === 'edit-history') throw Error('edit history unreadable');
+        return [grantId];
+      },
+    });
+    f.standingRuling = readScope({ repo, pr: { number: pr, headRefOid: head, comments: f.comments } });
+    return { f, readScope, grantId, grantHead };
+  }
+  it.each([
+    ['failing edit-history read refuses', 'edit-history'],
+    ['failing card-only read refuses', 'card-only'],
+    ['verified grant refuses too', 'verified'],
+  ])('%s', (_name, shape) => {
+    const { f, readScope, grantId, grantHead } = standingGrantFixture(shape);
+    expect(f.standingRuling).toMatchObject({ uneditedComments: shape === 'edit-history' ? [] : [grantId],
+      cardOnlyHeads: { [grantHead]: shape !== 'card-only' } });
+    expect(released(f)).toBeNull();
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f, { readStandingRuling: readScope }))
+      .toMatchObject({ action: 'skip', why: 'red-team check run failed (failure)' });
+  });
+  it('untrusted citation is ignored', () => {
+    const { f, readScope } = standingGrantFixture('edit-history', { trusted: false });
+    expect(f.standingRuling).toBeNull();
+    expect(released(f)).toMatchObject({ id: f.id });
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
+    expect(plan(f, { readStandingRuling: readScope })).toMatchObject({ action: 'dispatch', mode: 'fresh', ruledRerun: f.id });
+  });
   it('failed standing-ruling verification cannot hide a pending automatic grant and sanction a rerun', () => {
     const f = witness();
     expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
@@ -304,7 +347,8 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       .toMatchObject({ action: 'skip', why: 'ruled rerun standing ruling unreadable; inspect standing ruling before retrying' });
   });
   it.each(['released', 'spent', 'partial', 'blocked', 'security', 'non-human', 'wrong-result', 'early', 'automatic',
-    'check-ok', 'check-running', 'check-unreadable', 'moved', 'empty', 'no-seal', 'unreadable-seal', 'send-back', 'send-back-any-state', 'grant'])
+    'check-ok', 'check-running', 'check-unreadable', 'moved', 'empty', 'no-seal', 'unreadable-seal', 'send-back', 'send-back-any-state', 'grant',
+    'standing-edit-history', 'standing-card-only', 'standing-verified'])
     ('differential: a sanctioned %s fixture never contradicts the unchanged gate', shape => {
       const f = witness({ two: shape === 'partial', security: shape === 'security' });
       if (shape === 'spent') f.status.retryCount = 1;
@@ -323,6 +367,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       if (shape.startsWith('send-back')) f.comments[1] = f.gate('send-back', '- 1 confirmed break(s) sent back to the fixer (#1).', '2026-12-02T16:01:00Z');
       if (shape === 'send-back-any-state') { f.operatorRulings = { anyState: true }; f.env.WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE = 'true'; }
       if (shape === 'grant') pendingGrant(f);
+      if (shape.startsWith('standing-')) Object.assign(f, standingGrantFixture(shape.slice('standing-'.length)).f);
       const release = released(f);
       if (release) expect(deriveRedTeamVerdictDetail(f).verdict).not.toBe('held');
       if (['released', 'spent', 'check-ok', 'check-running', 'check-unreadable', 'send-back-any-state'].includes(shape)) expect(release).toBeTruthy();

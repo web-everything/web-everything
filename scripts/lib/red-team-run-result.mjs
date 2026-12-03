@@ -14,9 +14,8 @@ export function releasedRuledRedTeamResult({ comments, pr, head, sealed = null, 
   try {
     if (!Array.isArray(comments) || !sealed || sealed.unreadable || sealed.unsealed || sealed.legacyHold
       || typeof repo !== 'string' || !repo.trim() || standingRuling === undefined) return null;
-    // A null scope also represents failed verification. It proves no grant only
-    // when the thread cites none; otherwise keep the failed check for inspection.
-    if (standingRuling === null && citedGrantHeads(comments).length) return null;
+    // The scope cannot distinguish failed edit-history or card-only reads from verified negatives; any cited standing-ruling grant refuses a ruled rerun and leaves the failed check for the operator.
+    if (citedGrantHeads(comments).length > 0) return null;
     // The disposition's stored-findings projection masks security. Inspect the
     // stored keys before that comparison, including a publisher scrub fallback.
     const storedBreaks = [...(sealed.breaks ?? []), ...sealedBreakKeys(sealed.findings)];

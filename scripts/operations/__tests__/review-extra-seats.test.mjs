@@ -1,6 +1,7 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS, parseRedTeamComment, planRedTeamActions } from '../../lib/red-team-gate.mjs';
 import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
+import { standingRulingScope } from '../../conveyor/standing-ruling-io.mjs';
 import { liveResultGateState, redTeamGateMarker, sealedBreakKeys, readRedTeamDisposition } from '../../lib/red-team-gate.mjs';
 import { OPERATOR_LOGINS } from '../../lib/marker-authorship.mjs';
 import { sealedFromStatus } from '../../lib/red-team-sealed-status.mjs';
@@ -266,6 +267,32 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } }, io);
     expect(out.status, JSON.stringify(out)).toMatch(/not-owed|skipped/);
     expect(writeFile).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+  });
+  it('failing edit-history read at the seat guard refuses before building a ruled brief', async () => {
+    const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
+    const at = '2026-12-02T16:30:00Z', grantId = 'IC_standing_grant', rulingId = `${REPO}#8141`;
+    f.comments.splice(2, 0, { id: grantId, ...f.bot(buildRoundExtensionComment({ repo: REPO, pr, by: 1,
+      actor: OPERATOR_LOGINS[0], channel: 'standing-ruling', reason: 'one more round', at,
+      standingRuling: rulingId, head, episode: `${REPO}#${pr}@${head}:round-cap:1/1` }), at) });
+    const readStandingRuling = vi.fn(args => standingRulingScope(args, {
+      readRuling: () => ({ id: rulingId, author: OPERATOR_LOGINS[0], by: 1, maxPerPr: 3, repos: [REPO] }),
+      cardOnly: () => true,
+      unedited: () => { throw Error('edit history unreadable'); },
+    }));
+    const writeFile = vi.fn(), runSeat = vi.fn(), provider = vi.fn(() => true), postComment = vi.fn();
+    const { io } = ruledSeatIo({ readRecords: () => [], readRedTeamStatus: () => queued,
+      readRecoveryComments: () => f.comments, readRecoveryHead: () => head,
+      readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+      readStandingRuling, writeFile, runSeat, cliAvailable: provider, postComment });
+    const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
+      redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+      redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } }, io);
+    expect(readStandingRuling).toHaveBeenCalledWith({ repo: REPO, pr: { number: pr, headRefOid: head, comments: f.comments } });
+    expect(readStandingRuling.mock.results[0].value).toMatchObject({ uneditedComments: [] });
+    expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('red-team result already on head') });
+    // The guard exits before buildRedTeamTask, so no ruled brief is written or sent.
+    expect(writeFile).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+    expect(provider).not.toHaveBeenCalled(); expect(postComment).not.toHaveBeenCalled();
   });
   it('a ruled fresh run briefs and calls the model once, posts R2 once, and cannot run again', async () => {
     const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
