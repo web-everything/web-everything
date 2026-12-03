@@ -5,6 +5,7 @@ import * as ruledRuns from '../red-team-run-result.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../red-team-gate.mjs';
 import { deriveRedTeamVerdictDetail } from '../red-team-verdict.mjs';
 import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
+import { readStandingRuling, standingRulingScope } from '../../conveyor/standing-ruling-io.mjs';
 import { liveResultGateState, redTeamGateMarker, sealedBreakKeys } from '../red-team-gate.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
 import { redTeamForHead, redTeamMarker } from '../red-team-gate.mjs';
@@ -223,6 +224,60 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       readCheckFact: () => f.checkFact, lastDispatch: new Map([[`${repo}#${pr}@${head}`, 2_000_000]]) }).why).toBe('retry cooldown active');
   });
   const released = f => ruledRuns.releasedRuledRedTeamResult?.({ ...f, sealed: sealedFromStatus(f.status, f.head) });
+  it('failed standing-ruling verification cannot hide a pending automatic grant and sanction a rerun', () => {
+    const f = witness();
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
+    const at = '2026-12-02T16:30:00Z', rulingId = `${repo}#8141`, grantId = 'IC_pending_grant';
+    f.comments.splice(2, 0, { id: grantId, author: { login: 'web-everything', type: 'Bot' }, createdAt: at,
+      body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'standing-ruling',
+        reason: 'one more round', at, standingRuling: rulingId, head, episode: `${repo}#${pr}@${head}:round-cap:1/1` }) });
+    const input = { repo, pr: { number: pr, headRefOid: head, comments: f.comments } };
+    const verification = { cardOnly: () => true, unedited: () => [grantId] };
+    f.standingRuling = standingRulingScope(input, { ...verification, readRuling: () => ({
+      id: rulingId, author: OPERATOR_LOGINS[0], by: 1, maxPerPr: 3, repos: [repo] }) });
+    expect(f.standingRuling).toMatchObject({ id: rulingId, uneditedComments: [grantId] });
+    expect(released(f)).toBeNull();
+    expect(plan(f).action).toBe('skip');
+    const log = vi.fn();
+    f.standingRuling = standingRulingScope(input, { ...verification,
+      readRuling: slug => readStandingRuling(slug, { readIssues: () => { throw Error('verification unavailable'); }, log }) });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('verification unavailable'));
+    expect(f.standingRuling).toBeNull();
+    expect(released(f)).toBeNull();
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f)).toMatchObject({ action: 'skip', why: 'red-team check run failed (failure)' });
+  });
+  it('security findingClass and alsoClasses without the boolean refuse reruns in every evidence source', () => {
+    const classifications = [
+      { findingClass: 'security-reachable-today', classBasis: 'reachable on this head' },
+      { findingClass: 'live-reproduced', classBasis: 'observed failure', alsoClasses: ['security-reachable-today'] },
+    ];
+    classifications.forEach(classification => ['sealed', 'stored', 'scrub fallback', 'posted'].forEach(source => {
+      const f = witness(), label = `${source}: ${JSON.stringify(classification)}`;
+      expect(ruledRuns.ruledRedTeamRerun(f), label).toBe(true);
+      const stored = { category: 'edge-case', file: 'scripts/example.mjs', line: 3,
+        summary: 'released break', impactIfUnfixed: 'broken', confirmedByRecheck: true };
+      if (source === 'stored' || source === 'posted') {
+        delete f.status.sealedBreaks;
+        f.status.result = { status: 'ran', comment: 'posted', findings: [stored] };
+      }
+      if (source !== 'posted') Object.assign(stored, classification);
+      if (source === 'sealed' || source === 'scrub fallback') {
+        if (source === 'scrub fallback') f.status.sealedPosted = f.status.sealedBreaks;
+        f.status.sealedBreaks = sealedBreakKeys([stored]);
+      }
+      if (source === 'sealed' || source === 'posted') {
+        f.comments[0].body = renderRedTeamComment({ pr, rev: head, findings: [{ ...stored, ...classification }],
+          recheckStatus: 'ok', foldedVerdict: 'changes' });
+        const id = liveResultGateState([f.comments[0]], pr, head).resultId;
+        f.comments = f.comments.map(c => ({ ...c, body: c.body.replaceAll(f.id, id) }));
+        f.id = id;
+      }
+      expect(released(f), label).toBeNull();
+      expect(ruledRuns.ruledRedTeamRerun(f), label).toBe(false);
+      expect(plan(f).action, label).toBe('skip');
+    }));
+  });
   const pendingGrant = f => {
     const at = '2026-12-02T16:30:00Z';
     f.comments.splice(2, 0, { author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,

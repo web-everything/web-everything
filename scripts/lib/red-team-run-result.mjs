@@ -1,7 +1,11 @@
 import { isPublishableRedTeamResult, operatorRulingsOnLiveResult,
   readRedTeamDisposition, redTeamResultCommentForHead, redTeamResultId, parseRedTeamGateMarker, sealedBreakKeys } from './red-team-gate.mjs';
 import { sealedFromStatus } from './red-team-sealed-status.mjs';
+import { allClasses } from './finding-class-policy.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
+import { citedGrantHeads } from '../conveyor/standing-ruling-mark.mjs';
+
+const securityFinding = f => f.securityReachableToday === true || allClasses(f).includes('security-reachable-today');
 
 /** Shared release proof for admission and publication. No ruling is result-time evidence.
  * An explicit seal prevents the disposition reader from consulting a different stored head.
@@ -10,16 +14,22 @@ export function releasedRuledRedTeamResult({ comments, pr, head, sealed = null, 
   try {
     if (!Array.isArray(comments) || !sealed || sealed.unreadable || sealed.unsealed || sealed.legacyHold
       || typeof repo !== 'string' || !repo.trim() || standingRuling === undefined) return null;
+    // A null scope also represents failed verification. It proves no grant only
+    // when the thread cites none; otherwise keep the failed check for inspection.
+    if (standingRuling === null && citedGrantHeads(comments).length) return null;
     // The disposition's stored-findings projection masks security. Inspect the
     // stored keys before that comparison, including a publisher scrub fallback.
     const storedBreaks = [...(sealed.breaks ?? []), ...sealedBreakKeys(sealed.findings)];
-    if (storedBreaks.some(key => JSON.parse(key)[9] === true)) return null;
+    if (storedBreaks.some(key => {
+      const [, , , , , , findingClass, , alsoClasses, securityReachableToday] = JSON.parse(key);
+      return securityFinding({ findingClass, alsoClasses, securityReachableToday });
+    })) return null;
     const hit = redTeamResultCommentForHead(comments, pr, head);
     if (!hit || hit.carriedFrom || !isPublishableRedTeamResult(hit.parsed)) return null;
     const at = Date.parse(commentCreatedAt(hit.comment));
     if (!Number.isFinite(at)) return null;
     const findings = hit.parsed.findings.filter(f => f.confirmed);
-    if (!findings.length || findings.some(f => f.securityReachableToday === true)) return null;
+    if (!findings.length || findings.some(securityFinding)) return null;
     const id = redTeamResultId(hit.parsed);
     const rulings = operatorRulingsOnLiveResult(comments, pr, head);
     const disposition = readRedTeamDisposition({ comments, pr, head, sealed, repo, standingRuling, env, setting, operatorRulings });
