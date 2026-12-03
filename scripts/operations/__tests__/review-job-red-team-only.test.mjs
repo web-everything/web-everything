@@ -729,6 +729,7 @@ function runSharedRecovery(input, { status, records = [], recordsUnreadable = fa
       readRedTeamStatus: () => { if (staleStatus && firstStatusRead) { firstStatusRead = false; return status; } return env.WE_SHARED_RUNS_DIR ? readRedTeamStatus({ repo: input.repo, pr: input.pr, head: input.loopPayload.findings.read.netBasis.rev, env }) : status; },
       redTeamStatus: value => { if (env.WE_SHARED_RUNS_DIR) recordRedTeamStatus(value, { env }); },
       readRecoveryComments: () => { if (commentsUnreadable) throw Error('transient EIO'); return comments; },
+      readRecoveryCheckFact: () => ({ ok: false, reason: 'fixture has no operator-ruled rerun check' }),
       cliAvailable: probeFresh ? provider => { calls.provider++; return provider === 'codex'; } : forbid('provider'),
       reserveCalls: probeFresh ? () => { calls.reserve++; return capDeferred ? { used: 1, callIds: [] } : { used: 0, callIds: ['retry-call'] }; } : forbid('reserve'),
       makeScratch: () => 'fixture-scratch', writeFile: () => {}, removeScratch: () => {},
