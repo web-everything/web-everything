@@ -1,4 +1,4 @@
-import { isPublishableRedTeamResult, operatorRulingsOnLiveResult,
+import { isPublishableRedTeamResult, liveResultGateState, operatorRulingsOnLiveResult,
   readRedTeamDisposition, redTeamResultCommentForHead, redTeamResultId, parseRedTeamGateMarker, sealedBreakKeys } from './red-team-gate.mjs';
 import { sealedFromStatus } from './red-team-sealed-status.mjs';
 import { allClasses } from './finding-class-policy.mjs';
@@ -32,6 +32,8 @@ export function releasedRuledRedTeamResult({ comments, pr, head, sealed = null, 
     const id = redTeamResultId(hit.parsed);
     const rulings = operatorRulingsOnLiveResult(comments, pr, head);
     const disposition = readRedTeamDisposition({ comments, pr, head, sealed, repo, standingRuling, env, setting, operatorRulings });
+    // A grant posted after the release reopens the cap: a pending extension belongs to automation, as for new rulings.
+    if (liveResultGateState(comments, pr, head, repo, standingRuling).reopened) return null;
     if (rulings.resultId !== id || rulings.blocked.size || disposition.held.length || disposition.sendBack.length) return null;
     for (const f of findings) {
       const by = disposition.dispositions.get(f.index)?.by;

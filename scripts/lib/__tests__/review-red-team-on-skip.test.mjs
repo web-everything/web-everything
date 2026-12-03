@@ -340,6 +340,15 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     expect(released(f)).toBeNull(); expect(plan(f).action).toBe('skip');
     expect(released({ ...f, repo: undefined })).toBeNull();
   });
+  it('pending grant after a valid release: a later extension reopens the cap and refuses the ruled rerun', () => {
+    const f = witness(), at = '2026-12-02T17:30:00Z';
+    f.comments.push({ author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+      body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'chat', reason: 'one more round', at }) });
+    expect(liveResultGateState(f.comments, pr, head, repo, null).reopened).toBe(true);
+    expect(released(f)).toBeNull();
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f).action).toBe('skip');
+  });
   it('standing ruling unread: missing scope and a throwing scope read refuse with a named reason', () => {
     const f = witness();
     expect(released({ ...f, standingRuling: undefined })).toBeNull();
