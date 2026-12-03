@@ -6162,6 +6162,23 @@ initially conflate the two (see the amendment folded into #4294 below), and stat
 targets a CALLER choosing the full suite as a matter of course (a hardcoded `--gate=` override, a brief that
 always names the full command), never the engine's own documented, safety-motivated automatic fallback.
 
+**Amendment 2026-12-01 (PHASE-BUDGET-1):** The main vitest invocation of the engine's automatic
+full fallback uses its tracked test count: `need = count × 3 s`, `floor = min(phaseTimeoutMs, cap)`;
+every other gate shape and phase keeps that floor. The cap defaults to 120 minutes. At or below the cap,
+the budget is `max(floor, need)`; above it, the budget is exactly the cap and more vitest workers run
+within the admitted slot's CPU share. An explicit `WE_VERIFY_PHASE_TIMEOUT_MS` wins for every phase,
+still capped. Only an unreadable or invalid count (including a bounded git read timing out) falls back
+to the floor with `count-unreadable` or `count-invalid`; disabling sizing keeps the floor too.
+A sized-budget overrun is an infrastructure `budget-exceeded`, never a test red or a smaller requeued
+selection; it may defer to CI under the existing exact-sha and open-only rules. verify-lane announces
+the budget once before gate start in a nonce-authenticated line. Dispatch consumes that same value:
+its whole-gate ceiling is `max(base, budget.ms + budget.floorMs)` for eligible sources.
+`VERIFY_DISPATCH_TIMEOUT_MS` sets the base ceiling and never undercuts that budget. Detached gate-job records and
+results retain the effective ceiling and extension evidence. Planned workers and locally applied
+workers are separate evidence; only a main call under a held local slot with no explicit nonblank
+`WE_VITEST_MAX_WORKERS` receives the override. Forge-dispatched calls pass their own phase timeout
+to the nested admission wrapper, replacing an inherited timeout.
+
 **The full local run stays available as an explicit, deliberate override** — `we:scripts/verify-lane.mjs
 --gate="npm run test:unit && npm run check:standards"` — for a caller with a specific reason to distrust the
 diff-driven selection for one run, or a checkout CI cannot reach. `we:scripts/push-if-green.mjs`'s own default

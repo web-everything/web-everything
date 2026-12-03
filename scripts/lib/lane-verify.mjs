@@ -349,7 +349,7 @@ export function verifyStartBody({ sha, suites, startedAt, treeHash, runId, selec
  *  explicitly and wins. `prev` supplies only `startedAt`/`suites` (audit fields); `base.sha` is a fallback for
  *  legacy callers that pass their own start body as `prev`. */
 /** Classify process termination without inventing an OOM/host-load diagnosis from a signal alone. */
-export function verificationInfrastructureFailure({ exitCode, signal, timedOutPhase, ceilingMs, failureDetails, killer = 'dispatcher' } = {}) {
+export function verificationInfrastructureFailure({ exitCode, signal, timedOutPhase, ceilingMs, failureDetails, killer = 'dispatcher', budget } = {}) {
   if (exitCode === SHARD_UNSETTLED_EXIT && !failureDetails?.tests?.length && !signal && !timedOutPhase) return {
     reason: 'verify-unsettled',
     detail: 'verification unsettled: a test shard stayed INVENTORY-INCOMPLETE after one split retry (capacity/wait); no test verdict, not red, not green. Retry or wait.',
@@ -358,6 +358,12 @@ export function verificationInfrastructureFailure({ exitCode, signal, timedOutPh
     ? Object.entries(constants.signals).find(([, n]) => n === exitCode - 128)?.[0] : null;
   const killedBy = signal || inferred;
   if (!timedOutPhase && !killedBy) return null;
+  if (timedOutPhase && ['sized', 'sized-capped'].includes(budget?.source)) return {
+    reason: 'budget-exceeded', signal: killedBy || 'SIGKILL', phase: timedOutPhase, ceilingMs,
+    budgetMs: budget.ms, needMs: budget.needMs, testCount: budget.testCount,
+    workers: budget.workers ?? null, workersApplied: budget.workersApplied ?? null,
+    detail: `verification infrastructure failure: ${killer} killed the process tree with SIGKILL after the ${budget.ms}ms sized vitest budget (${budget.testCount} tests); no test verdict. Inspect the verify-daemon log before explicitly retrying.`,
+  };
   return {
     reason: timedOutPhase ? 'verify-timeout' : 'verify-signal',
     signal: killedBy || 'SIGKILL',
@@ -375,7 +381,7 @@ export function verifyFinishBody(prev, { finishedAt, exitCode, sha, treeHash, su
   return {
     sha: sha ?? base.sha ?? null,
     status: failure ? 'infrastructure-failure' : green ? 'green' : 'red',
-    ...Object.fromEntries(['selection', 'requeue', 'gateUncapped', 'gateExplicit', 'runId'].filter(k => base[k] !== undefined).map(k => [k, base[k]])),
+    ...Object.fromEntries(['selection', 'requeue', 'gateUncapped', 'gateExplicit', 'runId', 'phaseBudget'].filter(k => base[k] !== undefined).map(k => [k, base[k]])),
     ...(failure ? { infrastructure: failure } : {}),
     ...retryAuditOf({ retriedTimeouts, retriedFailures, isolatedRetry, flakes }),
     // A test verdict only: an infrastructure failure produced no verdict, so it carries no failing-test names.

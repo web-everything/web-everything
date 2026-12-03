@@ -2,8 +2,9 @@ import { it, expect, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+const TEST_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 import { runInNewContext } from 'node:vm';
 import { localPhaseReason, localPhaseShape, phaseAdmissionPlan, shouldConfirmRemoteRed, remoteInfrastructureFailure, mergeRunLocation, SHARD_RUN_SCRIPT } from '../verify-remote-routing.mjs';
 import { verificationInfrastructureFailure, verifyFinishBody } from '../lane-verify.mjs';
@@ -12,7 +13,7 @@ import { createFailureCollector } from '../verify-failures.mjs';
 it('a wrapper executing from an apostrophe path owns admission under every decision', () => {
   const directory = mkdtempSync(join(tmpdir(), "verify-executing-checkout's-"));
   try {
-    const sourceUrl = pathToFileURL(resolve('scripts/lib/verify-remote-routing.mjs'));
+    const sourceUrl = pathToFileURL(resolve(TEST_ROOT, 'scripts/lib/verify-remote-routing.mjs'));
     const source = readFileSync(sourceUrl, 'utf8').replace(/from '(\.\.?\/[^']+)'/g,
       (_, specifier) => `from ${JSON.stringify(new URL(specifier, sourceUrl).href)}`);
     const copy = join(directory, 'verify-remote-routing.mjs');
@@ -108,7 +109,7 @@ it.each([1, 75].flatMap(remoteExit => [false, true].flatMap(phaseAdmission => [f
     ranOnPhases: {}, phaseMs: {}, remoteUnconfirmed: false, phaseTimeout: null, vitestAdmittedLocally: false,
     resolvedGate: null, slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
     heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(), ADMISSION_LOCK_ROOT: '', ADMISSION_CAP: 1,
-    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, MARKER_NONCE_SUFFIX: '', performance,
+    REPO: TEST_ROOT, SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
     process: { stderr: { write: vi.fn() } },
   };
   const timedRunGate = runInNewContext(`${source.slice(start, end)}; timedRunGate`, context);
@@ -146,8 +147,8 @@ it.each([1, 75].flatMap(remoteExit => [false, true].flatMap(phaseAdmission => [f
     return;
   }
   expect(runGate).toHaveBeenCalledTimes(2);
-  expect(runGate).toHaveBeenNthCalledWith(1, 'npm run check:standards', undefined, { forgeDispatch: true });
-  expect(runGate).toHaveBeenNthCalledWith(2, 'npm run check:standards', undefined, { forgeDispatch: true });
+  expect(runGate).toHaveBeenNthCalledWith(1, 'npm run check:standards', undefined, { forgeDispatch: true, timeout: { ms: 10000, source: 'file', workers: null } });
+  expect(runGate).toHaveBeenNthCalledWith(2, 'npm run check:standards', undefined, { forgeDispatch: true, timeout: { ms: 10000, source: 'file', workers: null } });
   expect(acquireAdmission).not.toHaveBeenCalled();
   expect(context.releaseOwnedSlot).not.toHaveBeenCalled();
   expect(context.setInterval).not.toHaveBeenCalled();
@@ -203,7 +204,7 @@ it('keeps the first remote red when the Forge confirm run reports no location', 
     ranOnPhases: {}, phaseMs: {}, remoteUnconfirmed: false, phaseTimeout: null, vitestAdmittedLocally: false,
     resolvedGate: null, slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
     heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(), ADMISSION_LOCK_ROOT: '', ADMISSION_CAP: 1,
-    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, MARKER_NONCE_SUFFIX: '', performance,
+    REPO: TEST_ROOT, SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
     process: { stderr: { write: vi.fn() } },
   };
   const result = await runInNewContext(`${source.slice(start, end)}; timedRunGate`, context)('standardsMs', 'npm run check:standards');
@@ -229,7 +230,7 @@ it('keeps an unlocated Forge confirm infrastructure verdict (124) instead of rep
     ranOnPhases: {}, phaseMs: {}, remoteUnconfirmed: false, phaseTimeout: null, vitestAdmittedLocally: false,
     resolvedGate: null, slotHeartbeat: null, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn(),
     heartbeatOwnedSlot: vi.fn(), releaseOwnedSlot: vi.fn(), ADMISSION_LOCK_ROOT: '', ADMISSION_CAP: 1,
-    REPO: process.cwd(), SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, MARKER_NONCE_SUFFIX: '', performance,
+    REPO: TEST_ROOT, SLOT_HEARTBEAT_MS: 1000, PHASE_TIMEOUT_MS: 10000, PHASE_TIMEOUT_SOURCE: 'file', PHASE_BUDGET: null, MARKER_NONCE_SUFFIX: '', performance,
     process: { stderr: { write: vi.fn() } },
   };
   const result = await runInNewContext(`${source.slice(start, end)}; timedRunGate`, context)('standardsMs', 'npm run check:standards');
