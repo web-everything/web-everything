@@ -489,16 +489,17 @@ describe('the real layout (we:scripts/settings/ + legacy dispatch-settings.json)
     expect(extra, `new keys in scripts/dispatch-settings.json: ${extra.join(', ')} — ${LEGACY_FILE_GUARD_HINT}`).toEqual([]);
   });
 
-  it('names every direct legacy-file reader, distinguishing declaration inventories from legacy-only runtime readers', () => {
+  it('names every direct legacy-file reader, distinguishing inventories and fixtures from legacy-only runtime readers', () => {
     // Inventories inspect individual files for ownership, but also read scripts/settings/ through the checked
     // loader. Keep them out of LEGACY_ONLY_READERS: overlay-dropped uses that list to warn about lost settings.
     // settings-registry.test.mjs covers feature-file values, shared ownership and fail-closed checked reads.
     // The generated-doc merge resolver and its soak break only LIST the settings files as regeneration inputs
     // (a digest of paths); neither reads a setting value from the legacy file.
-    // The no-code answer soak test only NAMES the legacy path inside its fs shim, to hand back an empty `{}` for it;
-    // it reads no setting value from the file either.
     const declarationInventories = ['scripts/lib/settings-registry.mjs', 'scripts/lib/daemon-rebuild/advisory-merge.mjs',
-      'scripts/conveyor/soak/breaks/settings-registry-doc-conflict-regenerated.mjs',
+      'scripts/conveyor/soak/breaks/settings-registry-doc-conflict-regenerated.mjs'];
+    // These fixtures supply empty settings, never read live legacy values: the live-runner replay excludes the
+    // legacy file from its scratch copy and writes `{}`; the no-code answer test returns `{}` from its fs shim.
+    const settingsFixtures = ['scripts/conveyor/soak/breaks/fix-runner-live-claim-kept.mjs',
       'scripts/conveyor/soak/breaks/nocode-answer-resumed-fixer-reviews.soak.test.mjs'];
     const root = join(SETTINGS_DIR, '..', '..');
     const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -516,7 +517,7 @@ describe('the real layout (we:scripts/settings/ + legacy dispatch-settings.json)
       }
     };
     walk(join(root, 'scripts'));
-    expect(direct.sort(), 'an unclassified script reads scripts/dispatch-settings.json directly: runtime readers should use readSettings() (scripts/lib/settings-files.mjs); classify declaration inventories separately from LEGACY_ONLY_READERS').toEqual([...LEGACY_ONLY_READERS, ...declarationInventories].sort());
+    expect(direct.sort(), 'an unclassified script reads scripts/dispatch-settings.json directly: runtime readers should use readSettings() (scripts/lib/settings-files.mjs); classify declaration inventories and settings fixtures separately from LEGACY_ONLY_READERS').toEqual([...LEGACY_ONLY_READERS, ...declarationInventories, ...settingsFixtures].sort());
   });
 
   it('the legacy-file guard message does not promise that every reader sees scripts/settings/', () => {
