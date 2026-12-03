@@ -204,6 +204,7 @@ function fakeIo(over = {}) {
 
 describe('RT-RULING-REPUBLISH-CHECK admission', () => {
   const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  const checkApp = { id: 123 };
   let start, namespace;
   beforeEach(() => {
     jobClaimHost.active = true;
@@ -249,14 +250,14 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
       host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' })).toThrow(expect.objectContaining({ code: 'RED_TEAM_RETRY_ADMITTED' }));
   });
   it('production queued publication preserves the admitted ruled run through the seat guard', async () => {
-    const f = setup(), checks = [{ id: 1, app: { id: 123 }, ...redTeamCheckRunPayload({ repo, pr, headSha: head,
+    const f = setup(), checks = [{ id: 1, app: checkApp, ...redTeamCheckRunPayload({ repo, pr, headSha: head,
       status: 'finished', hold: 'confirmed break' }) }];
-    const checkFact = () => evaluateRedTeamCheckFact({ repo, pr, headSha: head, appId: 123, checkRuns: checks });
+    const checkFact = () => evaluateRedTeamCheckFact({ repo, pr, headSha: head, appId: checkApp.id, checkRuns: checks });
     Object.defineProperty(f.live, 'checkFact', { get: checkFact });
     const write = f.options.writeStatus;
     f.options.writeStatus = (value, options) => write(value, { ...options,
       appWriterProbe: () => {}, postPublicationHold: () => ({ ok: true }),
-      postCheckRun: ({ payload }) => { checks.push({ ...payload, id: checks.length + 1, app: { id: 123 } }); return { ok: true }; } });
+      postCheckRun: ({ payload }) => { checks.push({ ...payload, id: checks.length + 1, app: checkApp }); return { ok: true }; } });
     expect(checkFact()).toEqual({ ok: false, reason: 'red-team check run failed (failure)' });
     const admitted = productionJobIo(f.options).redTeamStatus(f.input);
     expect(checks).toHaveLength(2);

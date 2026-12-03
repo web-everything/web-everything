@@ -206,6 +206,7 @@ function fakeSeatIo(over = {}, ledgerBox = {}) {
 
 describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
   const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  const checkApp = { id: 123 };
   let start, namespace;
   beforeEach(() => {
     ruledHost.active = true;
@@ -296,11 +297,11 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
   });
   it.each(['failed', 'queued'])('a ruled fresh run with the %s check briefs and calls the model once, posts R2 once, and cannot run again', async checkStatus => {
     const f = setup(), queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
-    const checks = [{ id: 1, app: { id: 123 }, ...redTeamCheckRunPayload({ repo: REPO, pr, headSha: head,
+    const checks = [{ id: 1, app: checkApp, ...redTeamCheckRunPayload({ repo: REPO, pr, headSha: head,
       status: 'finished', hold: 'confirmed break' }) }];
-    const checkFact = () => evaluateRedTeamCheckFact({ repo: REPO, pr, headSha: head, appId: 123, checkRuns: checks });
+    const checkFact = () => evaluateRedTeamCheckFact({ repo: REPO, pr, headSha: head, appId: checkApp.id, checkRuns: checks });
     expect(checkFact()).toEqual({ ok: false, reason: 'red-team check run failed (failure)' });
-    if (checkStatus === 'queued') checks.push({ id: 2, app: { id: 123 },
+    if (checkStatus === 'queued') checks.push({ id: 2, app: checkApp,
       ...redTeamCheckRunPayload({ repo: REPO, pr, headSha: head, status: 'queued' }) });
     const records = f.records.map(({ ruledResult: _r, ...row }) => row), files = new Map();
     const runSeat = vi.fn(async ({ taskFile }) => {
@@ -337,7 +338,7 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       if (shape === 'queued mismatch') admission.queued = { ...queued, pid: 456 };
       if (shape === 'withdrawn release') f.comments.pop();
       if (shape === 'changed result') f.comments[0].body = f.comments[0].body.replace('released break', 'changed result');
-      const check = { id: 2, app: { id: 123 }, ...redTeamCheckRunPayload({ repo: REPO, pr, headSha: head,
+      const check = { id: 2, app: checkApp, ...redTeamCheckRunPayload({ repo: REPO, pr, headSha: head,
         status: shape === 'success check' ? 'finished' : 'queued', hold: null }) };
       const runSeat = vi.fn(), cliAvailable = vi.fn(), writeFile = vi.fn();
       const { io } = ruledSeatIo({ readRecords: () => [], readRedTeamStatus: () => queued,
@@ -345,7 +346,7 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
         readRecoveryCheckFact: () => {
           if (shape === 'unreadable check') throw Error('check unreadable');
           if (shape === 'unknown check') return { ok: false, reason: 'red-team check runs unreadable' };
-          return evaluateRedTeamCheckFact({ repo: REPO, pr, headSha: head, appId: 123, checkRuns: [check] });
+          return evaluateRedTeamCheckFact({ repo: REPO, pr, headSha: head, appId: checkApp.id, checkRuns: [check] });
         }, runSeat, cliAvailable, writeFile });
       const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
         redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' }, redTeamAdmission: admission }, io);
