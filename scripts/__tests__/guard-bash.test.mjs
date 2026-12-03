@@ -1466,6 +1466,47 @@ require('node:module').syncBuiltinESMExports();
 }
 
 describe('guard-bash — shared tokenizer redirects across wrapper-peeling guards', () => {
+  // Bash is the argv oracle: capture a harmless function's arguments on fd 3 so
+  // redirects cannot hide them, and never execute the guarded command itself.
+  const numericRedirects = ['>', '>>', '>|', '<', '<>', '>&', '<&', '&>', '&>>', '<<', '<<-', '<<<'];
+  const bashMajor = Number(execFileSync('bash', ['--noprofile', '--norc', '-c',
+    'printf "%s" "${BASH_VERSINFO[0]}"'], {
+    env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8', timeout: 5000, maxBuffer: 4096,
+  }));
+  const numericWrappers = [['timeout', '10'], ['nice -n', '5']];
+  const numericCommands = ['gh pr merge 1 --admin', 'git push --force', 'git push origin main', 'gh pr create --fill'];
+  const numericCorpus = numericWrappers.flatMap(([wrapper, number]) => numericRedirects.flatMap(operator =>
+    numericCommands.map(command => [wrapper, number, operator, command])));
+  it.each(numericCorpus)(
+    'matches Bash argv when %s %s has attached %s before %s', (wrapper, number, operator, command) => {
+      const root = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-argv-'));
+      try {
+        writeFileSync(join(root, 'x'), '');
+        const target = operator === '>&' ? '1' : operator === '<&' ? '0' : 'x';
+        const source = `${wrapper} ${number}${operator}${target} ${command}`;
+        // macOS Bash 3 predates &>>. Its documented equivalent keeps the number
+        // in argv and redirects stdout with append, then duplicates stderr.
+        const oracleSource = operator === '&>>' && bashMajor < 4
+          ? `${wrapper} ${number} >>${target} 2>&1 ${command}` : source;
+        const heredoc = operator === '<<' || operator === '<<-' ? '\nx\n' : '';
+        const name = wrapper.split(' ')[0];
+        const argv = execFileSync('bash', ['--noprofile', '--norc', '-c',
+          `exec 3>&1; ${name}() { printf '[%s]' "$@" >&3; }; ${oracleSource}${heredoc}`], {
+          cwd: root, env: { PATH: '/usr/bin:/bin' }, input: '',
+          encoding: 'utf8', timeout: 5000, maxBuffer: 4096,
+        });
+        const bashWords = [...argv.matchAll(/\[([^\]]*)\]/g)].map(match => match[1]);
+        expect(bashWords.length).toBeGreaterThan(0);
+        const expected = bashWords.slice(name === 'timeout' ? 1 : 2).join(' ');
+        expect(canonicalCommand(source)).toBe(expected);
+        if (expected === command) {
+          expect(decide(command)).not.toBeNull();
+          expect(decide(source)).toBe(decide(command));
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   // Pin headWords through canonicalCommand itself: raw-create's shellWords pre-pass can
   // otherwise hide a regression in the shared tokenizer from end-to-end creation tests.
   // Operator/target spacing is independent; fd digits must stay separate from the
@@ -1526,6 +1567,9 @@ describe('guard-bash — shared tokenizer redirects across wrapper-peeling guard
     [`node scripts/${land}.mjs --skipPrePrReview&>x`, /--skipPrePrReview/],
     ['env&>x gh pr merge 1 --admin', /pr-merge-gate/],
     ['timeout&>x 10 gh pr merge 1 --admin', /pr-merge-gate/],
+    ['timeout 10&>x gh pr merge 1 --admin', /pr-merge-gate/],
+    ['timeout 10&>>x git push --force', /force/],
+    ['nice -n 5&>x git push origin main', /main/],
     ['env&>x git push --force', /force/],
   ])('denies the reported shared-tokenizer bypass through hook stdin: %s', (command, reason) => {
     const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
@@ -1555,6 +1599,32 @@ describe('guard-bash — shared tokenizer redirects across wrapper-peeling guard
 });
 
 describe('guard-bash — raw PR creation loses the author stamp', () => {
+  const creationRoutes = [
+    'repositories/123/pulls', 'Repositories/123/Pulls',
+    'repos/a/b//pulls', 'repos/a/b/./pulls', 'repos/a/b/pulls/.',
+    'repos/a/b/Pulls', 'REPOS/a/b/PULLS', 'repos/a/b/pulls//./',
+    'repos/a/b/%2E/pulls', 'repos/a/b/pulls/%2e', 'repos/a/b%2F%2Fpulls',
+    'repos/a/b/unused/../pulls', 'repos/a/b/pulls/1/..',
+    'https://api.github.com/repos/a/b//Pulls/.',
+    'https://github.example/API//v3/./repositories/123/Pulls/.',
+  ];
+  it.each(creationRoutes)('denies PR collection route aliases when POST is possible: %s', endpoint => {
+    for (const flags of ['-X POST', '-f head=h -f base=main -f title=t', '-X "$METHOD"']) {
+      expect(decide(`gh api '${endpoint}' ${flags}`)).toMatch(/authored-by-actor|expansion/);
+    }
+  });
+  it.each(creationRoutes)('allows known reads and individual PR edits through route aliases: %s', endpoint => {
+    expect(decide(`gh api '${endpoint}' -X GET -f state=open`)).toBeNull();
+    expect(decide(`gh api '${endpoint}'`)).toBeNull();
+    expect(decide(`gh api '${endpoint}/1' -X POST -f title=t`)).toBeNull();
+  });
+  it.each(['repositories/123/pulls', 'repos/a/b//pulls', 'repos/a/b/./pulls', 'repos/a/b/Pulls'])(
+    'denies PR collection route aliases through hook stdin: %s', endpoint => {
+      const output = rawPrHook(`gh api ${endpoint} -f head=h -f base=main -f title=t`);
+      expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/authored-by-actor/),
+      });
+    });
   const creationRedirects = ['< <(printf x)', '0< <(printf x)', '> >(cat)',
     '2> >(cat)', '{FD}>/dev/null', '{FD}>>"$LOG"', '{FD}</dev/null',
     '{FD}<>/dev/null', '{FD}>&1', '{FD}>&-', '{FD}< <(printf x)',

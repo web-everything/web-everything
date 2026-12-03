@@ -1020,7 +1020,8 @@ function headWords(s, skipRedirections = false) {
     }
     if (skipRedirections && !inComment && (ch === '<' || ch === '>' || (ch === '&' && s[i + 1] === '>'))) {
       // Tokenize redirects before wrapper peeling, including attached fd prefixes and targets.
-      if (start >= 0 && !quoted && /^(?:[0-9]+|&)$/.test(cur)) {
+      // &> and &>> redirect both streams; a preceding number is still argv.
+      if (ch !== '&' && start >= 0 && !quoted && /^(?:[0-9]+|&)$/.test(cur)) {
         cur = ''; bash = ''; start = -1; end = -1;
       }
       flush();
@@ -4640,8 +4641,16 @@ function rawPrCreation(head) {
   // Normalise once before dispatching either API kind, including GH Enterprise URL prefixes.
   let path;
   try {
-    path = decodeURIComponent((endpoint ?? '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0])
-      .replace(/^\/?api\/v3\//, '/').replace(/\/+$/, '');
+    const decoded = decodeURIComponent((endpoint ?? '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0]);
+    // Compare routes only after decoding, case folding and segment normalization:
+    // aliases and URL-normalized collection paths must keep the same POST guard.
+    const segments = [];
+    for (const segment of decoded.toLowerCase().split('/')) {
+      if (!segment || segment === '.') continue;
+      if (segment === '..') segments.pop();
+      else segments.push(segment);
+    }
+    path = segments.join('/').replace(/^api\/v3\//, '');
   } catch { return 'dynamic'; } // An unreadable encoded endpoint needs the explicit operator fallback.
   if (/^\/?(?:api\/)?graphql$/.test(path)) {
     if (opaqueInput || splitApiValue) return 'dynamic';
@@ -4664,7 +4673,7 @@ function rawPrCreation(head) {
     // into query/fragment text after a PR collection. Only known non-POST calls are safe.
     return 'dynamic';
   }
-  if (!/^\/?repos\/[^/]+\/[^/]+\/pulls$/.test(path)) return null;
+  if (!/^(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)\/pulls$/.test(path)) return null;
   if (dynamicMethod || splitApiValue) return 'dynamic';
   return (method ? method.toUpperCase() === 'POST' : payload) ? (uncertain ? 'dynamic' : 'literal') : null;
 }
