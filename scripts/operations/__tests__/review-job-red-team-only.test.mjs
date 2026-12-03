@@ -1,4 +1,7 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { createHash } from 'node:crypto';
+import { renderRedTeamComment } from '../review-extra-seats.mjs';
+import { liveResultGateState, redTeamGateMarker, sealedBreakKeys } from '../../lib/red-team-gate.mjs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../../lib/red-team-carry-io.mjs';
 import { redTeamCheckRunPayload } from '../../lib/red-team-check-run.mjs';
@@ -198,6 +201,67 @@ function fakeIo(over = {}) {
     runRedTeam: vi.fn(() => ({ status: 'ran', findings: [], comment: { status: 'posted' } })),
     runRedTeamGate: vi.fn(() => ({ status: 'ok', outcome: 'advisory' })), redTeamStatus: vi.fn(), ...over };
 }
+
+describe('RT-RULING-REPUBLISH-CHECK admission', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  let start, namespace;
+  beforeEach(() => {
+    jobClaimHost.active = true;
+    start = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    namespace = vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+  });
+  afterEach(() => { start.mockRestore(); namespace.mockRestore(); jobClaimHost.active = false; });
+  function setup() {
+    const root = policy.root, env = { HOME: root, WE_SHARED_RUNS_DIR: join(root, 'runs') };
+    const finding = { summary: 'released break', category: 'edge-case', file: 'scripts/example.mjs', line: 3,
+      impactIfUnfixed: 'broken', confirmedByRecheck: true };
+    const result = { author: { login: 'web-everything', type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
+      body: renderRedTeamComment({ pr, rev: head, findings: [finding], recheckStatus: 'ok', foldedVerdict: 'changes' }) };
+    const id = liveResultGateState([result], pr, head).resultId;
+    const note = (outcome, body, time) => ({ author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: time,
+      body: `${redTeamGateMarker(pr, head, outcome, id)}\n${body}` });
+    const live = { head, comments: [result,
+      note('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-02T16:01:00Z'),
+      note('operator-card', '- 1 finding(s) carded by the operator to `we:backlog/8141-fixture.md` (#1).', '2026-12-02T17:00:00Z')],
+      checkFact: { ok: false, reason: 'red-team check run failed (failure)' } };
+    const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ repo, pr, head, status: 'finished', result: 'ran', sealedBreaks: sealedBreakKeys([finding]) }));
+    const readWitness = () => {
+      const bytes = readFileSync(path);
+      return { repo, pr, head, rawWriter: { parsed: JSON.parse(bytes), sha256: createHash('sha256').update(bytes).digest('hex') },
+        newest: payload(), seats: [{ status: 'ok' }], markers: { retry: existsSync(`${path}.retry-1`), redispatch: null } };
+    };
+    const input = { repo, pr, loopPayload: payload(), status: 'queued', redTeamMode: 'fresh', ruledRerun: id };
+    const options = { root, env, readWitness, readRuledEvidence: () => live, now: () => Date.parse('2026-12-02T18:00:00Z'),
+      recoveryProbe: { host: 'fixture', namespace: 'fixture', isAlive: () => false },
+      readComments: () => live.comments, readSeatRecords: () => [], log: () => {},
+      exec: () => { throw Error('unexpected external call'); },
+      writeStatus: (value, opts) => recordRedTeamStatus(value, { ...opts, host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' }) };
+    return { path, live, input, options, env, id };
+  }
+  it('ruled admission spends the marker and records retryCount 1 before provider work; a second spend refuses', () => {
+    const f = setup();
+    const admitted = productionJobIo(f.options).redTeamStatus(f.input);
+    expect(existsSync(`${f.path}.retry-1`)).toBe(true);
+    expect(admitted.redTeamAdmission).toMatchObject({ retrySpent: true, ruledResult: { id: f.id }, queued: { retryCount: 1 } });
+    expect(() => recordRedTeamStatus({ ...f.input, retryCount: 1 }, { env: f.env,
+      host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' })).toThrow(expect.objectContaining({ code: 'RED_TEAM_RETRY_ADMITTED' }));
+  });
+  it.each(['newer result', 'withdrawn release', 'head moved'])('evidence changed between plan and admission refuses: %s', change => {
+    const f = setup();
+    const write = f.options.writeStatus;
+    f.options.writeStatus = (value, options) => {
+      if (change === 'withdrawn release') f.live.comments.pop();
+      else if (change === 'head moved') f.live.head = 'b'.repeat(40);
+      else f.live.comments.push({ ...f.live.comments[0], createdAt: '2026-12-02T17:30:00Z',
+        body: f.live.comments[0].body.replace('released break', 'different break') });
+      return write(value, options);
+    };
+    expect(() => productionJobIo(f.options).redTeamStatus(f.input)).toThrow(/ruled|release|result/);
+    expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+  });
+});
 
 describe('trusted accept red-team-only admission', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-30T12:00:00Z')); });

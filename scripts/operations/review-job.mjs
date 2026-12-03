@@ -97,7 +97,9 @@ import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, r
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
 import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews } from '../lib/review-red-team-on-skip.mjs';
-import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult } from '../lib/red-team-run-result.mjs';
+import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate } from '../lib/red-team-run-result.mjs';
+import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
+import { readRedTeamRecoveryFact, resolveWeAppId } from '../lib/red-team-check-run.mjs';
 import { classifyRedTeamSkip, isRealHead, safeErrorText, settleRedTeamSkip } from '../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
@@ -471,7 +473,7 @@ function fetchPinnedPrHead({ lanePath, repo, pr, head, headChangedError, env, ex
 
 /** The real effects, each one command. `root` is the checkout the arc runs from (the daemon's clone). */
 export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = reviewJobsDir(env, root), readFile = readFileSync, exec = execReadRaw, spawnNode = spawnSync, readConfig = spawnSync, spawnPack = spawnSync, readStatus = readRedTeamStatus, writeStatus = recordRedTeamStatus, readEvidence = readDrainRedTeamEvidence,
-  readComments: injectedReadComments, redTeamResultVisible,
+  readComments: injectedReadComments, redTeamResultVisible, readRuledEvidence: injectedRuledEvidence,
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
@@ -499,6 +501,16 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   const readComments = injectedReadComments ?? (({ repo, pr }) => readCompletePrComments(Number(pr), {
     repo, exec: (file, args, options) => exec(file, args, { ...options, cwd: root, env }),
   }));
+  const readRuledEvidence = injectedRuledEvidence ?? (({ repo, pr, head }) => {
+    const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'],
+      { cwd: root, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, throttle: { noMemo: true } }));
+    if (!Array.isArray(live.labels)) throw Error('ruled rerun labels unreadable; inspect live PR');
+    const app = resolveWeAppId({ env });
+    if (!app.ok) throw Error(app.reason);
+    return { head: live.headRefOid, comments: readComments({ repo, pr }),
+      checkFact: readRedTeamRecoveryFact({ repo, pr, headSha: head, appId: app.appId, env,
+        gh: (args, opts) => exec('gh', args, { ...opts, cwd: root, env, throttle: { noMemo: true } }) }) };
+  });
   const provider = createGhProvider({ exec: (args, options) => exec('gh', args,
     { ...options, cwd: root, env, timeout: 60_000 }) });
   const postComment = ({ repo, pr, body }) => exec('gh', [
@@ -540,8 +552,12 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       publishNeedsYou: isUnderTest(env) || isUnderTest(process.env) ? () => {} : item => publishAttention(item),
     } }),
     clearRedTeamQueued: restoreAdmission,
-    planRedTeamMode: ({ pr, repo, head }) => planRedTeamRecovery(readWitness({ pr, repo, head, env }),
-      { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env }).mode,
+    planRedTeamMode: ({ pr, repo, head }) => {
+      const key = { pr, repo, head, env }, w = readWitness(key);
+      const live = sealedRedTeamRerunCandidate(w.rawWriter?.parsed, head) ? readRuledEvidence(key) : {};
+      if (live.head !== undefined && live.head !== head) return 'skip';
+      return planRedTeamRecovery(w, { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env, ...live }).mode;
+    },
     redTeamStatus: ({ acceptedAt, ...input }) => {
       const head = input.loopPayload?.findings?.read?.netBasis?.rev;
       const key = { repo: input.repo, pr: input.pr, head, env };
@@ -553,9 +569,15 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         if (queued) {
           if (input.redTeamMode) {
             witness = readWitness(key);
+            let ruledEvidence;
+            if (input.ruledRerun || input.redTeamMode === 'fresh' && sealedRedTeamRerunCandidate(witness.rawWriter?.parsed, head)) {
+              ruledEvidence = readRuledEvidence(key);
+              if (ruledEvidence?.head !== head) throw Error('ruled rerun head changed; keeping hold');
+            }
             if (input.loopPayload?.trustedAcceptHead != null && !redTeamOwedFor(input.loopPayload)) throw Error('newest review does not owe a pass');
             recovery = planRedTeamRecovery(witness, { now: now(), probe: recoveryProbe, deadlineMs: staleRunDeadlineMs(env), env,
-              trustedAcceptHead: input.loopPayload?.trustedAcceptHead, acceptedAt });
+              trustedAcceptHead: input.loopPayload?.trustedAcceptHead, acceptedAt, ...ruledEvidence });
+            if (input.ruledRerun && recovery.ruledRerun !== input.ruledRerun) throw Error('ruled rerun release withdrawn or result changed');
             if (recovery.abandon) log(`red-team run dead (infra): pid=${witness.rawWriter.parsed.pid} head=${head} reason=${recovery.deathReason}; requeued once`);
             if (recovery.mode === 'skip' || recovery.abandon || recovery.mode !== input.redTeamMode
               || JSON.stringify(recovery.payload?.findings?.read) !== JSON.stringify(input.loopPayload?.findings?.read)) throw Error(recovery.why ?? 'recovery evidence changed; retry next tick');
@@ -592,6 +614,15 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         }
         attempted = true;
         writeStatus(input, { env, ...(witness ? { expectedSha256: witness.rawWriter.sha256 } : {}),
+          ...(queued && recovery?.ruledResult ? { admissionGuard: () => {
+            const live = readRuledEvidence(key), fresh = readWitness(key);
+            const status = fresh.rawWriter?.parsed;
+            const ruled = releasedRuledRedTeamResult({ ...live, pr: key.pr, head, sealed: sealedFromStatus(status, head) });
+            if (live?.head !== head || fresh.markers?.retry !== false
+              || !ruledRedTeamRerun({ ...live, pr: key.pr, head, status })
+              || ruled?.id !== recovery.ruledResult.id || ruled?.at !== recovery.ruledResult.at)
+              throw Error('ruled rerun release withdrawn or result changed');
+          } } : {}),
           ...(queued && input.redTeamMode === 'fresh' && isRealHead(input.loopPayload?.trustedAcceptHead)
             ? { admissionGuard: () => {
               // Re-prove live acceptance inside the same claim as the stale-writer
@@ -630,8 +661,10 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       } catch (e) { process.stderr.write(`review-job: red-team status label sync failed: ${e.message}\n`); }
       return { priorResult, ...(queued && input.redTeamMode ? { redTeamAdmission: { schema: 1, pid: process.pid, queued: stored,
         ...(input.retryCount === 1 ? { retrySpent: true } : {}),
+        ...(recovery?.ruledResult ? { ruledResult: recovery.ruledResult } : {}),
         prior: admissionPrior == null ? null : { repo: admissionPrior.repo, pr: admissionPrior.pr, head: admissionPrior.head,
           status: admissionPrior.status, result: admissionPrior.result,
+          ...(recovery?.ruledResult ? { sealedBreaks: admissionPrior.sealedBreaks, sealedPosted: admissionPrior.sealedPosted } : {}),
           ...(admissionPrior.retryCount !== undefined ? { retryCount: admissionPrior.retryCount } : {}) } } } : {}) };
     },
     root,
@@ -1237,6 +1270,7 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
     }
   }
   let redTeamCompletionDeferredByCap = false;
+  let ruledOutcome = null;
   if (accepted && (out.redTeamSpeculative?.result || typeof io.runRedTeam === 'function')) {
     let redTeam = out.redTeamSpeculative?.result ?? null;
     if (!redTeam) {
@@ -1268,6 +1302,12 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
       // Gate admission must survive failures while deriving the printable summary.
       const redTeamDeferredByCap = Boolean(redTeam?.deferredByCap);
       const status = redTeam?.status;
+      const ruledResult = redTeam?.ruledResult ?? seatsBox.input?.redTeamAdmission?.ruledResult;
+      if (ruledResult && !redTeam?.deferredByGuard && !redTeam?.deferredByCap) {
+        const comment = redTeam?.comment ?? { status: 'error', reason: 'ruled rerun did not publish a fresh result; inspect this head' };
+        ruledOutcome = { status: status === 'ran' && comment.status === 'posted' ? 'ran' : 'failed',
+          ruledResult, findings: redTeam?.findings, comment, ...(comment.reason ? { reason: comment.reason } : {}) };
+      }
       // `failed` is execution failure, never an unpublished completion. Persist it below so
       // reviewRedTeamOnSkip can use failedRedTeamRetry's single, cooldown/cap-guarded retry.
       const completed = ['ran', 'resumed'].includes(status);
@@ -1331,17 +1371,18 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
     } else {
       // A pre-model deferral restores failed evidence too, so a refunded retry stays eligible.
       // An unsuccessful effects retry must keep the durable clean pass eligible for recovery.
-      const result = admissionDeferred && prior ? prior.result
+      const result = ruledOutcome ?? (admissionDeferred && prior ? prior.result
         : seatsBox.priorRedTeamResult != null && !['ran', 'resumed', 'failed'].includes(out.redTeam?.status)
           ? seatsBox.priorRedTeamResult : out.redTeam?.status === 'skipped'
             ? { status: 'skipped', ...(out.redTeam.policy === 'card-only' ? { policy: 'card-only' } : {}) }
-            : out.redTeam?.status ?? null;
+            : out.redTeam?.status ?? null);
       // A cap or guard deferral (including a disabled switch) precedes the model call. Return this
       // admission's retry spend so the failed seat stays eligible once the cap, switch or transient read
       // clears. Deterministic skips (policy, no provider, no diff, result on head) keep the spend.
       const refundRetry = seatsBox.input?.redTeamAdmission?.retrySpent === true
         && admissionDeferred;
       io.redTeamStatus?.({ ...seatsBox.input, status: admissionDeferred && prior ? prior.status : 'finished', result,
+        ...(seatsBox.input?.redTeamAdmission?.ruledResult && ruledOutcome?.status !== 'ran' ? { sendBack: true } : {}),
         ...(refundRetry ? { refundRetry: true } : {}) });
     }
   }
@@ -1466,7 +1507,7 @@ function carryClearedHead({ evidence, expectedHead, pr, repo }, io) {
 }
 
 function runReviewArc({
-  pr, repo, expectedHead, reviewModel = null, redTeamOnly = false, redTeamMode = 'fresh', preferLane = null, laneWaitMs = REVIEW_JOB_LANE_WAIT_MS, loopTimeoutMs = resolveLoopTimeoutMs(), pid = process.pid, onSessionSlug,
+  pr, repo, expectedHead, reviewModel = null, redTeamOnly = false, redTeamMode = 'fresh', ruledRerun, preferLane = null, laneWaitMs = REVIEW_JOB_LANE_WAIT_MS, loopTimeoutMs = resolveLoopTimeoutMs(), pid = process.pid, onSessionSlug,
 } = {}, io, seatsBox = {}) {
   const planned = planReviewDispatch({ pr, repo });
   const slug = planned.sessionSlug;
@@ -1719,7 +1760,7 @@ function runReviewArc({
         return result({ ...classified, lanePath, redTeam: { ...redTeam, ...settled } });
       }
       classified = { outcome: 'red-team-only' };
-      return finishArc({ pr: planned.pr, repo: planned.repo, lanePath, loopPayload, slug, redTeamMode });
+      return finishArc({ pr: planned.pr, repo: planned.repo, lanePath, loopPayload, slug, redTeamMode, ...(ruledRerun ? { ruledRerun } : {}) });
     }
 
     // Card xbizuci — `review.speculativeRedTeam`: start the red team NOW, beside the loop. It waits for the loop's
@@ -1833,7 +1874,7 @@ export function dispatchReviewJob({
   readCompletion = (slug) => { try { return tryReadCompletion(slug); } catch { return null; } },
   resolveSettingsEnv = () => resolveGhShimSettingsEnv(undefined, { env }),
   isAlive = pidAlive,
-  checkoutExists = existsSync, home = homedir(), expectedHead, io = createReviewJobIo({ root, env }),
+  checkoutExists = existsSync, home = homedir(), expectedHead, ruledRerun, io = createReviewJobIo({ root, env }),
   ...unsupported
 } = {}) {
   if (Object.keys(unsupported).length) throw Error(`unsupported review job option: ${Object.keys(unsupported).join(', ')}`);
@@ -1879,6 +1920,7 @@ export function dispatchReviewJob({
     argv: [THIS_FILE, 'run', `--pr=${planned.pr}`, `--repo=${planned.repo}`,
       ...(tier === 'opus' ? ['--review-model=opus'] : []),
       ...(redTeamOnly ? [`--red-team-only=${redTeamMode}`] : []),
+      ...(ruledRerun ? [`--ruled-rerun=${ruledRerun}`] : []),
       ...(expectedHead === undefined ? [] : [`--expected-head=${expectedHead}`]),
       ...(Number.isInteger(preferLane) && preferLane > 0 ? [`--prefer-lane=${preferLane}`] : [])], cwd: root, env: childEnv, logPath,
   });
@@ -2066,6 +2108,7 @@ export function runReviewJobCli(argv = process.argv.slice(2), { runJob = runRevi
         return;
       }
       const out = runJob({ pr: flag('pr'), repo: flag('repo'), redTeamOnly, redTeamMode, onSessionSlug,
+        ...(flag('ruled-rerun') === undefined ? {} : { ruledRerun: flag('ruled-rerun') }),
         ...(reviewModel ? { reviewModel } : {}),
         ...(flag('expected-head') === undefined ? {} : { expectedHead: flag('expected-head') }),
         preferLane: Number.isInteger(lane) && lane > 0 ? lane : null });

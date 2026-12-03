@@ -1,3 +1,62 @@
+import { CONFIRMED_BREAKS_DEFAULTS, isPublishableRedTeamResult, operatorRulingsOnLiveResult,
+  readRedTeamDisposition, redTeamResultCommentForHead, redTeamResultId, parseRedTeamGateMarker } from './red-team-gate.mjs';
+import { sealedFromStatus } from './red-team-sealed-status.mjs';
+import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
+
+/** Shared release proof for admission and publication. No ruling is result-time evidence.
+ * An explicit seal prevents the disposition reader from consulting a different stored head.
+ */
+export function releasedRuledRedTeamResult({ comments, pr, head, sealed = null } = {}) {
+  try {
+    if (!Array.isArray(comments)) return null;
+    const hit = redTeamResultCommentForHead(comments, pr, head);
+    if (!hit || hit.carriedFrom || !isPublishableRedTeamResult(hit.parsed)) return null;
+    const at = Date.parse(commentCreatedAt(hit.comment));
+    if (!Number.isFinite(at)) return null;
+    const findings = hit.parsed.findings.filter(f => f.confirmed);
+    if (!findings.length || findings.some(f => f.securityReachableToday === true)) return null;
+    const id = redTeamResultId(hit.parsed);
+    const rulings = operatorRulingsOnLiveResult(comments, pr, head);
+    const disposition = readRedTeamDisposition({ comments, pr, head, sealed,
+      setting: CONFIRMED_BREAKS_DEFAULTS, operatorRulings: { anyState: true } });
+    if (rulings.resultId !== id || rulings.blocked.size || disposition.held.length || disposition.sendBack.length) return null;
+    for (const f of findings) {
+      const by = disposition.dispositions.get(f.index)?.by;
+      if (!by || by.source !== 'operator' || !['card', 'not-real'].includes(by.kind)
+        || parseRedTeamGateMarker(comments[by.at]?.body)?.outcome !== (by.kind === 'card' ? 'operator-card' : 'operator-not-real')
+        || !rulings.ruled.get(f.index)?.some(action => ['card', 'advisory'].includes(action))
+        || !(Date.parse(commentCreatedAt(comments[by.at])) > at)) return null;
+    }
+    return { id, at, findings };
+  } catch { return null; } // Unknown evidence refuses the sanction; callers retain the failed check.
+}
+
+/**
+ * RT-RULING-REPUBLISH-CHECK contract: when human card/not-real rulings release every
+ * confirmed non-security break of the live publishable result, its failed round may
+ * sanction exactly one fresh run on that head. Require finished/ran, a readable seal
+ * and an unspent retry. Admission spends the exclusive per-head retry marker before
+ * provider work; plan, admission, seat and publication re-prove the bound release.
+ * The unchanged gate scores the new result and the normal writer publishes its check.
+ * A ruling never clears a newer finding, supplies result-time evidence or posts a check.
+ * Unpublished ruled runs never resume. Missing, malformed or ambiguous evidence refuses.
+ */
+export function ruledRedTeamRerun({ comments, pr, head, status, checkFact } = {}) {
+  if (!sealedRedTeamRerunCandidate(status, head)
+    || checkFact?.ok !== false || checkFact.reason !== 'red-team check run failed (failure)') return false;
+  return Boolean(releasedRuledRedTeamResult({ comments, pr, head, sealed: sealedFromStatus(status, head) }));
+}
+
+/** Limit live ruling reads to finished, sealed executions with a possible confirmed break. */
+export function sealedRedTeamRerunCandidate(status, head) {
+  if (status?.unreadable || status?.head !== head || status?.status !== 'finished'
+    || (typeof status.result === 'string' ? status.result : status.result?.status) !== 'ran'
+    || ![undefined, 0].includes(status.retryCount)) return false;
+  const sealed = sealedFromStatus(status, head);
+  return Boolean(sealed && !sealed.unreadable && !sealed.unsealed && !sealed.legacyHold
+    && (sealed.breaks?.length > 0 || sealed.findings?.some(f => f?.confirmedByRecheck === true || f?.confirmed === true)));
+}
+
 /** A successful seat execution can have a failing verdict. Reuse it without another model call. */
 export function completedRedTeamSeat(row) {
   return row?.status === 'ok' && (row.seatStatus === undefined || row.seatStatus === 'ok');

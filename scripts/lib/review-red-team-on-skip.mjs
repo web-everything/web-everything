@@ -29,7 +29,7 @@ import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryF
   POLICY_CLEAR_HOLD_OWED } from './red-team-check-run.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
 import { cascadePolicy } from './policy-cascade.mjs';
-import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat } from './red-team-run-result.mjs';
+import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat, ruledRedTeamRerun, releasedRuledRedTeamResult } from './red-team-run-result.mjs';
 
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { isLaterVerdictBody, latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
@@ -138,7 +138,7 @@ export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now 
 }
 
 /** Pure decision on a raw witness. Probes and time are supplied by the caller. */
-export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, acceptedAt, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
+export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, acceptedAt, comments, checkFact, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
   if (trustedAcceptHead != null) {
     const refusal = noRedTeamStateRefusal(w, { acceptedAt, now });
     if (refusal && !(trustedAcceptHead === w?.head && trustedAcceptRetryWitness(w))) return { mode: 'skip', why: refusal };
@@ -150,6 +150,11 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
   const payload = isRealHead(provenHead) && w.newest ? { ...w.newest, trustedAcceptHead: provenHead } : w.newest;
   if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
+  if (w.markers.retry === false && ruledRedTeamRerun({ comments, checkFact, pr: w.pr, head: w.head, status: raw })) {
+    const ruled = releasedRuledRedTeamResult({ comments, pr: w.pr, head: w.head, sealed: sealedFromStatus(raw, w.head) });
+    return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true, ruledRerun: ruled.id,
+      ruledResult: { id: ruled.id, at: ruled.at } };
+  }
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;
   let deathReason = 'age';
@@ -709,6 +714,14 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         // policy-clear writer clears it, so route the head back to it rather than skip it as settled.
         if (fact?.ok !== true && fact?.reason === POLICY_CLEAR_HOLD_OWED)
           return { ...row, action: 'publish-result', why: 'red-team check success still under its policy-clear hold' };
+        if (fact?.ok === false && fact.reason === 'red-team check run failed (failure)') {
+          const status = readStatus({ repo, pr, head, env });
+          if (ruledRedTeamRerun({ comments: rawPr.comments, pr, head, status, checkFact: fact })) {
+            const ruled = releasedRuledRedTeamResult({ comments: rawPr.comments, pr, head, sealed: sealedFromStatus(status, head) });
+            return dispatchDecision({ action: 'dispatch', mode: 'fresh', ruledRerun: ruled.id,
+              why: 'operator released the sealed result; one fresh ruled red-team rerun' });
+          }
+        }
         if (fact?.ok !== true) return skip(fact?.reason ?? 'red-team check evidence unreadable; inspect check history');
       }
       return { ...skip('red-team result already on head'), ...(pendingEscalation() ?? {}) };
@@ -1363,6 +1376,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
             const result = dispatch({ pr: row.prNumber, repo,
               ...(row.head ? { expectedHead: row.head } : {}),
               ...(row.action === 'dispatch' ? { redTeamOnly: true, redTeamMode: row.mode } : {}),
+              ...(row.ruledRerun ? { ruledRerun: row.ruledRerun } : {}),
               ...(preferLane != null ? { preferLane } : {}) });
             if (result?.skipped || !Number.isInteger(result?.jobPid)) {
               const refundable = result?.skipped !== 'live-job'
