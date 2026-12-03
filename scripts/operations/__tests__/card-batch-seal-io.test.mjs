@@ -10,6 +10,57 @@ import { resolveVerifyRetryMinutes } from '../../lib/card-batch-settings.mjs';
 import { admissionLockRoot, admissionStatus, tryAcquireSlot } from '../../readiness/heavy-admission.mjs';
 const dirs = [];
 
+it.each(['OPEN', 'merged', {}, true, '', null, 'MERGED', 'CLOSED'])(
+  'scan validates terminal evidence and aggregates invalid archives without blocking active batches: %j', async terminalPrState => {
+    const dir = mkdtempSync(join(tmpdir(), 'scan-terminal-enum-')); dirs.push(dir);
+    const sealed = join(dir, 'sealed'); mkdirSync(sealed);
+    const archive = join(sealed, 'org-repo-1-prevention.json');
+    const activePath = join(dir, 'org-repo-prevention.json');
+    const state = { kind: 'prevention', batchRef: 'lane/card-batch-prevention-1', seq: 1,
+      pr: 9, openedAt: 1000, sealedAt: 2000, seal: { step: 'remove-hold' }, members: [] };
+    writeFileSync(archive, JSON.stringify({ ...state, terminalPrState }));
+    writeFileSync(activePath, JSON.stringify({ ...state, seq: 2, batchRef: 'lane/card-batch-prevention-2' }));
+    const before = readFileSync(archive);
+    const spawn = vi.fn(() => ({ once(event, cb) { if (event === 'spawn') queueMicrotask(cb); }, unref() {} }));
+    const readHeavyQueue = vi.fn(() => { throw new Error('unexpected capacity read'); });
+    const policy = Object.fromEntries(['prevention', 'filing', 'prepare'].map(kind => [kind,
+      { enabled: true, maxCards: 10, maxAgeMinutes: 120, highPriorityBypass: true }]));
+    const result = sealDueBatches({ now: 3000, stateDir: dir, policy, spawn, readHeavyQueue });
+    if (terminalPrState === 'MERGED' || terminalPrState === 'CLOSED') {
+      expect(await result).toEqual([activePath]);
+    } else {
+      await expect(result).rejects.toMatchObject({ message: expect.stringContaining('terminal-state-invalid'),
+        launched: [activePath] });
+    }
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn.mock.calls[0][1]).toContain(`--state=${activePath}`);
+    expect(readHeavyQueue).not.toHaveBeenCalled();
+    expect(readFileSync(archive)).toEqual(before);
+  },
+);
+
+it.each(['MERGED', 'CLOSED'])('publishBatch refuses a retired %s archive before external calls or writes', async terminalPrState => {
+  const dir = mkdtempSync(join(tmpdir(), 'publish-terminal-')); dirs.push(dir);
+  const sealed = join(dir, 'sealed'); mkdirSync(sealed);
+  const statePath = join(sealed, 'org-repo-1-prevention.json');
+  writeFileSync(statePath, JSON.stringify({ kind: 'prevention', repo: 'org/repo',
+    batchRef: 'lane/card-batch-prevention-1', seq: 1, headSha: 'a'.repeat(40), pr: 9,
+    openedAt: 1000, sealedAt: 2000, seal: { step: 'remove-hold' }, terminalPrState,
+    restoreProtection: true, members: [] }));
+  const before = readFileSync(statePath);
+  const exec = vi.fn(() => { throw new Error('unexpected external call'); });
+  const gh = vi.fn(() => { throw new Error('unexpected GitHub call'); });
+  const policy = Object.fromEntries(['prevention', 'filing', 'prepare'].map(kind => [kind,
+    { enabled: true, maxCards: 10, maxAgeMinutes: 120, highPriorityBypass: true }]));
+  expect(await publishBatch({ statePath, laneDir: dir }, { root: dir, reference: dir, stateDir: dir,
+    exec, gh, clock: () => 3000, remote: 'fixture-origin', env: {}, policy }))
+    .toEqual({ action: 'refuse', reason: 'batch-terminal' });
+  expect(exec).not.toHaveBeenCalled();
+  expect(gh).not.toHaveBeenCalled();
+  expect(readFileSync(statePath)).toEqual(before);
+  expect(existsSync(`${statePath}.lock`)).toBe(false);
+});
+
 it.each(['no pause', 'future pause', 'past pause, full capacity', 'unmarked control'])(
   'a terminal archive is never relaunched, whatever the pause or capacity: %s', async variant => {
     const dir = mkdtempSync(join(tmpdir(), 'terminal-archive-')); dirs.push(dir);

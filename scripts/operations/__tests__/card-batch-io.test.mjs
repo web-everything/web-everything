@@ -11,6 +11,50 @@ import { admitCard, gitIn } from '../card-batch-io.mjs';
 
 const roots = [];
 
+it.each([undefined, 'OPEN', ''])('retireSealedState rejects terminal-state-invalid before any write: %s', async terminalPrState => {
+  const { retireSealedState } = await import('../card-batch-io.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'retire-terminal-invalid-')); roots.push(dir);
+  const statePath = join(dir, 'org-repo-prevention.json');
+  const state = { batchRef: 'lane/card-batch-prevention-1', seq: 1, sealedAt: 1000,
+    seal: { step: 'remove-hold' }, members: [] };
+  writeFileSync(statePath, JSON.stringify(state));
+  const before = readFileSync(statePath);
+  const checkpoints = [];
+  const options = { kind: 'prevention', repo: 'org/repo', terminalPrState,
+    held: () => { checkpoints.push('held'); return true; }, crash: point => checkpoints.push(point) };
+  expect(() => retireSealedState(statePath, state, options)).toThrow('terminal-state-invalid');
+  expect(readFileSync(statePath)).toEqual(before);
+  expect(readdirSync(dir)).toEqual(['org-repo-prevention.json']);
+  mkdirSync(join(dir, 'sealed'));
+  const archive = join(dir, 'sealed', 'org-repo-1-prevention.json');
+  writeFileSync(archive, JSON.stringify({ ...state, terminalPrState: 'CLOSED' }));
+  const archiveBefore = readFileSync(archive);
+  expect(() => retireSealedState(statePath, state, options)).toThrow('terminal-state-invalid');
+  expect(readFileSync(statePath)).toEqual(before);
+  expect(readFileSync(archive)).toEqual(archiveBefore);
+  expect(checkpoints).toEqual([]);
+});
+
+it.each(['OPEN', 'merged', {}, true, '', null])('retireSealedState rejects an unfinished archive with invalid terminal evidence: %j', async terminalPrState => {
+  const { retireSealedState } = await import('../card-batch-io.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'retire-archive-invalid-')); roots.push(dir);
+  const statePath = join(dir, 'org-repo-prevention.json');
+  const state = { batchRef: 'lane/card-batch-prevention-1', seq: 1, sealedAt: 1000,
+    seal: { step: 'remove-hold' }, members: [] };
+  writeFileSync(statePath, JSON.stringify(state));
+  mkdirSync(join(dir, 'sealed'));
+  const archive = join(dir, 'sealed', 'org-repo-1-prevention.json');
+  writeFileSync(archive, JSON.stringify({ ...state, terminalPrState }));
+  const before = readFileSync(statePath); const archiveBefore = readFileSync(archive);
+  const checkpoints = [];
+  expect(() => retireSealedState(statePath, state, { kind: 'prevention', repo: 'org/repo',
+    terminalPrState: 'MERGED', held: () => true, crash: point => checkpoints.push(point) }))
+    .toThrow('archive-unexpected');
+  expect(readFileSync(statePath)).toEqual(before);
+  expect(readFileSync(archive)).toEqual(archiveBefore);
+  expect(checkpoints).toEqual([]);
+});
+
 it.each([
   ['retires a sealed state whose PR merged on the next admission', 'merged'],
   ['closed-unmerged batch is archived and retired', 'closed'],

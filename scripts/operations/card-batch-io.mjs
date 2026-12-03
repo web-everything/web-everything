@@ -106,6 +106,7 @@ export function atomicRecord(path, state) {
 
 /** Archive before releasing the active slot; a retry preserves extraction audit fields. */
 export function retireSealedState(statePath, state, { kind, repo, terminalPrState, held, crash }) {
+  if (terminalPrState !== 'MERGED' && terminalPrState !== 'CLOSED') throw new Error('terminal-state-invalid');
   const archiveDir = join(dirname(statePath), 'sealed');
   const archive = join(archiveDir, `${repo.replaceAll('/', '-')}-${state.seq}-${kind}.json`);
   mkdirSync(archiveDir, { recursive: true });
@@ -117,7 +118,8 @@ export function retireSealedState(statePath, state, { kind, repo, terminalPrStat
     if (error.code !== 'ENOENT') throw new Error('archive-malformed', { cause: error });
   }
   if (existing && existing.batchRef !== state.batchRef) throw new Error('archive-conflict');
-  if (existing && !existing.sealFailure && existing.seal?.step !== 'label-on-green' && !existing.terminalPrState) {
+  if (existing && !existing.sealFailure && existing.seal?.step !== 'label-on-green'
+    && existing.terminalPrState !== 'MERGED' && existing.terminalPrState !== 'CLOSED') {
     throw new Error('archive-unexpected');
   }
   crash('retire-before-archive');

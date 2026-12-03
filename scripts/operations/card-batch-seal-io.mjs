@@ -61,6 +61,7 @@ export async function publishBatch(input, opts = {}) {
   const checkpoint = step => { if (crashAt === step) throw new Error(`card batch crash: ${step}`); };
   try {
     let state = readState(statePath);
+    if (state.terminalPrState === 'MERGED' || state.terminalPrState === 'CLOSED') return refuse('batch-terminal');
     // A terminal generation is archived before its active slot becomes a sequence-only successor seed.
     if (!state.batchRef && state.lastSealedState) {
       state = readState(state.lastSealedState);
@@ -321,8 +322,12 @@ export async function sealDueBatches({ now = Date.now(), stateDir = CARD_BATCH_S
     try {
       const path = resolve(stateDir, file);
       const state = readState(path);
+      if (basename(stateDir) === 'sealed') {
+        const terminal = state.terminalPrState === 'MERGED' || state.terminalPrState === 'CLOSED';
+        if (Object.hasOwn(state, 'terminalPrState') && !terminal) throw new Error(`terminal-state-invalid: ${path}`);
+        if (state.sealFailure || state.seal?.step === 'label-on-green' || terminal) continue;
+      }
       if (!state.batchRef) continue;
-      if (basename(stateDir) === 'sealed' && (state.sealFailure || state.seal?.step === 'label-on-green' || state.terminalPrState)) continue;
       const kind = kindOf(state, path);
       if (state.verifyRetryAfter && !state.sealFailure) {
         // Verify could not run (capacity): wait out the pause, then re-arm only when the heavy queue has a free slot.
