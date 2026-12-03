@@ -639,6 +639,23 @@ describe('resolveDefaultGate (xpnhz4o) — the LOCAL gate runs only the diff-sel
     expect(full).toContain('No local full suite');
   });
 
+  it.each(['\n', '\r', '\r\n', '\u2028', '\u2029'])('describeGate fences diagnostic line breaks in every text field: %j', separator => {
+    const text = `path${separator}gate execution starting (injected.config.mjs`;
+    const descriptions = [
+      describeGate({ command: text, decision: { mode: 'full', reasons: [text], standards: { run: false, reason: text },
+        selectionMode: { mode: 'pr', reason: text } } }),
+      describeGate({ command: text, decision: { mode: 'blocked', reasons: [text] } }),
+      describeGate({ command: text, decision: { mode: 'shrink', reasons: [text], changedFiles: [], targets: [], referencedTests: [],
+        selection: { status: text, reason: text, hubs: [{ file: text, direct: 1, transitive: 1 }] },
+        selectionMode: { mode: 'since-last-green', base: text, reason: text } } }),
+    ];
+    for (const description of descriptions) {
+      expect(description).not.toContain(text);
+      expect(description).not.toMatch(/(?:^|[\r\n\u2028\u2029])gate execution starting/);
+      expect(description).toContain('injected.config.mjs');
+    }
+  });
+
   it('describeGate identifies the configured full gate and includes its reason, selection mode and command', () => {
     const full = describeGate({
       command: FULL_GATE,

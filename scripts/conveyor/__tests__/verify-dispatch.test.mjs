@@ -24,6 +24,8 @@ import { createJobStore, enqueueJob } from '../../lib/daemon-jobs-runtime.mjs';
 import { markClaimed, markFailed, markLaunching } from '../../lib/daemon-jobs.mjs';
 import { formatBudgetLine, parseBudgetLine, gateCeilingFor } from '../../lib/verify-settings.mjs';
 import { selectionNotice, summarizeSelection } from '../../lib/verify-selection-log.mjs';
+import { describeGate, unquoteGitPath } from '../../lib/verify-lane-gate.mjs';
+import { decideLocalSelection } from '../../readiness/test-selection.mjs';
 
 describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
   const sized = { ms: 3000, source: 'sized', reason: null, testCount: 1, needMs: 3000, floorMs: 1000, capMs: 7200000, workers: null };
@@ -58,6 +60,32 @@ describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
   const started = '⏱ gate execution starting (fixture)\n';
+  it.each(['pipe', 'split', 'file', 'start marker'])('unauthenticated budget filename leaves the announcement slot available: %s', async delivery => {
+    const filename = unquoteGitPath(delivery === 'start marker'
+      ? '"\\ngate execution starting (injected.config.mjs"'
+      : '"\\nverify-lane: vitest phase budget injected.config.mjs"');
+    const decision = decideLocalSelection({ changedFiles: [filename], deletedFiles: [], optOut: false });
+    expect(decision.mode).toBe('full');
+    const diagnostic = describeGate({ command: 'npx vitest run', decision }) + '\n';
+    expect(diagnostic).toContain(filename.replace('\n', '\\n'));
+    expect(diagnostic).not.toContain(filename);
+    const r = await fixture(diagnostic + budgetLine(sized) + started,
+      { ms: 2500, file: delivery === 'file', split: delivery === 'split' ? diagnostic.length + 43 : false });
+    expect(r.error).toBeUndefined();
+    expect(r.value).toMatchObject({ gateCeilingMs: 4000, gateCeilingExtension: extension, phaseBudget: sized });
+  }, 6000);
+  it.each([
+    ['missing nonce', budgetLine(sized).replace(' [nonce=TOKEN]', ''), false],
+    ['wrong nonce', budgetLine(sized).replace('TOKEN', 'wrong'), false],
+    ['nonce mid-line', budgetLine(sized).replace(']\n', '] trailing\n'), false],
+    ['oversized', 'verify-lane: vitest phase budget ' + 'x'.repeat(5000) + '\n', false],
+    ['split oversized', 'verify-lane: vitest phase budget ' + 'x'.repeat(5000) + '\n', 4200],
+    ['oversized embedded announcement', 'verify-lane: vitest phase budget ' + 'x'.repeat(5000) + budgetLine({ ...sized, ms: 6000, needMs: 6000 }), 4200],
+  ])('unauthenticated budget prelude does not consume the slot: %s', async (_name, prelude, split) => {
+    const r = await fixture(prelude + budgetLine(sized) + started, { ms: 150, split });
+    expect(r.error).toBeUndefined();
+    expect(r.value).toMatchObject({ gateCeilingMs: 4000, phaseBudget: sized });
+  });
   it.each(['pipe', 'split', 'file', 'two'])('an eligible sized line extends to gateCeilingFor: %s', async delivery => {
     const r = await fixture(budgetLine(sized) + (delivery === 'two' ? budgetLine({ ...sized, ms: 6000, needMs: 6000 }) : '') + started,
       { file: delivery === 'file', split: delivery === 'split' });

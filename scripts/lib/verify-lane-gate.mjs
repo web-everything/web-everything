@@ -1210,6 +1210,10 @@ export function selectionRefusalFromOutput({ status, signal, error, stdout = '',
         : ` No prep suggestion (${hint.reason}); inspect the prep and supply --gate manually, or use CI for exhaustive verification.`) };
 }
 
+// Filenames and other diagnostic fields must not introduce protocol-looking output lines.
+const gateDiagnosticField = value => String(value).replace(/[\r\n\u2028\u2029]/g,
+  character => ({ '\r': '\\r', '\n': '\\n', '\u2028': '\\u2028', '\u2029': '\\u2029' })[character]);
+
 /** Human-readable default selection and its reasons, before execution. Pure. */
 export function describeGate(gate) {
   const text = describeGateBody(gate);
@@ -1217,29 +1221,29 @@ export function describeGate(gate) {
   const mode = gate?.decision?.selectionMode;
   if (!mode) return text;
   const line = mode.mode === 'since-last-green'
-    ? `  selection mode: since-last-green — delta ${mode.base.slice(0, 8)}..HEAD only (${mode.reason})`
-    : `  selection mode: pr — whole PR diff vs origin/main (${mode.reason})`;
+    ? `  selection mode: since-last-green — delta ${gateDiagnosticField(mode.base.slice(0, 8))}..HEAD only (${gateDiagnosticField(mode.reason)})`
+    : `  selection mode: pr — whole PR diff vs origin/main (${gateDiagnosticField(mode.reason)})`;
   const [first, ...rest] = text.split('\n');
   return [first, line, ...rest].join('\n');
 }
 
 function describeGateBody({ command, decision, scanCommands = [] }) {
   if (decision.mode === 'card-only-skip') return `verify-lane gate: SKIPPED — card-only diff (CI's definition, scripts/ci-card-only.mjs); CI runs the full check:standards and stays the merge authority.`;
-  if (decision.mode === 'blocked') return `verify-lane gate: BLOCKED selection — ${decision.reasons.join('; ')}`;
+  if (decision.mode === 'blocked') return `verify-lane gate: BLOCKED selection — ${decision.reasons.map(gateDiagnosticField).join('; ')}`;
   const out = [];
   if (decision.mode === 'full') {
     out.push('verify-lane gate: FULL — the whole unit tier plus standards');
   } else if (decision.mode === 'shrink') {
     out.push(`verify-lane gate: SELECTED tests only — ${decision.changedFiles.length} changed path(s) → \`vitest related\` on ${decision.targets.length} target(s) (${decision.referencedTests.length} added because they name a changed file). CI still runs the full suite.`);
-    if (decision.selection) out.push(`  related-test selection: ${decision.selection.status} — ${decision.selection.reason}`
-      + (decision.selection.hubs?.length ? ` (hubs: ${decision.selection.hubs.map((h) => `${h.file} ${h.direct}/${h.transitive}`).join(', ')})` : ''));
+    if (decision.selection) out.push(`  related-test selection: ${gateDiagnosticField(decision.selection.status)} — ${gateDiagnosticField(decision.selection.reason)}`
+      + (decision.selection.hubs?.length ? ` (hubs: ${decision.selection.hubs.map((h) => gateDiagnosticField(`${h.file} ${h.direct}/${h.transitive}`)).join(', ')})` : ''));
   } else {
     out.push('verify-lane gate: FULL SUITE (fallback) — the diff could not be safely scoped:');
   }
-  for (const r of decision.reasons || []) out.push(`  - ${r}`);
+  for (const r of decision.reasons || []) out.push(`  - ${gateDiagnosticField(r)}`);
   if (scanCommands.length) out.push(`  repo-scanning tests (#3887, not reachable by \`vitest related\`): ${scanCommands.length} command(s), scoped to the changed files where the test supports it`);
-  if (decision.standards?.run === false) out.push(`  check:standards: ${decision.standards.reason}`);
-  out.push(`  command: ${command}`);
+  if (decision.standards?.run === false) out.push(`  check:standards: ${gateDiagnosticField(decision.standards.reason)}`);
+  out.push(`  command: ${gateDiagnosticField(command)}`);
   return out.join('\n');
 }
 

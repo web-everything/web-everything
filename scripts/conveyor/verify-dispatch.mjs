@@ -558,18 +558,21 @@ export function spawnGateBounded(args, { queueCeilingMs, gateCeilingMs, onGateSt
     let budgetLineOversized = false;
     const scanBudget = text => {
       if (budgetSlotUsed) return;
-      // Bounded independently from marker detection. Never parse the tail of an oversized line.
+      // Bounded independently from marker detection. Never parse the tail of an oversized line,
+      // or let discarded, unauthenticated diagnostic text consume the announcement slot.
       for (const part of text.split(/(?<=\n)/)) {
         if (!part) continue;
         if (!budgetLineOversized) {
           budgetCarry += part;
           if (budgetCarry.length > 4096) {
-            if (budgetCarry.startsWith(BUDGET_LINE_PREFIX)) budgetSlotUsed = true;
             budgetCarry = ''; budgetLineOversized = true;
           }
         }
         if (!part.endsWith('\n')) continue;
-        if (!budgetLineOversized && budgetCarry.startsWith(BUDGET_LINE_PREFIX)) {
+        if (!budgetLineOversized && budgetCarry.startsWith(BUDGET_LINE_PREFIX)
+            && budgetCarry.endsWith(`${nonceSuffix}\n`)) {
+          // Authenticate before consuming the slot; the first authenticated announcement still
+          // owns it even when its payload is malformed or ineligible for an extension.
           budgetSlotUsed = true;
           phaseBudget = parseBudgetLine(budgetCarry, nonceSuffix);
           const toMs = gateCeilingFor(phaseBudget, gateCeilingMs);
