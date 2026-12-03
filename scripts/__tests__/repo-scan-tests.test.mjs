@@ -213,8 +213,9 @@ describe('#3887 regression: a NEW file with a repo literal is caught by the veri
   const rel = 'scripts/lib/__verify-scan-regression-3887.mjs';
   // The violating file lives ONLY in a throwaway tree (VERIFY_SCAN_ROOT): written into the live scripts/lib it would be
   // visible, for the whole child vitest run, to any other worker scanning the real tree in parallel (PR #3890 review).
-  // Reuses the outer admission lease; standalone runs still enter the host queue.
-  const run = (scanDir) => spawnSync(process.execPath, ['scripts/readiness/heavy-admission.mjs', 'run', '--wait-ms=900000', '--',
+  // The fixture exists only on this host. Keep the child local and admitted: remote dispatch would read the live
+  // checkout to build a bundle and cannot ship this throwaway scan root. The test sandbox may strip the outer lease.
+  const run = (scanDir) => spawnSync(process.execPath, ['scripts/readiness/heavy-admission.mjs', 'run', '--local', '--wait-ms=60000', '--',
     'npx', 'vitest', 'run', MULTI, '-t', 'keeps every scanned source', '--reporter=dot'], {
     cwd: root, encoding: 'utf8',
     env: { ...process.env, [SCAN_FILES_ENV]: JSON.stringify([rel]), [SCAN_ROOT_ENV]: scanDir },
