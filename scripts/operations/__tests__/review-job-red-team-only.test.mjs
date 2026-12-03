@@ -252,6 +252,10 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
   it('production queued publication preserves the admitted ruled run through the seat guard', async () => {
     const f = setup(), checks = [{ id: 1, app: checkApp, ...redTeamCheckRunPayload({ repo, pr, headSha: head,
       status: 'finished', hold: 'confirmed break' }) }];
+    const loopPayload = f.input.loopPayload;
+    // Exercise provider selection after admission, beyond the empty-diff/card-only skips.
+    Object.assign(loopPayload.findings.read, { diffText: 'diff --git a/scripts/example.mjs b/scripts/example.mjs\n+changed',
+      netChangedFiles: ['scripts/example.mjs'] });
     const checkFact = () => evaluateRedTeamCheckFact({ repo, pr, headSha: head, appId: checkApp.id, checkRuns: checks });
     Object.defineProperty(f.live, 'checkFact', { get: checkFact });
     const write = f.options.writeStatus;
@@ -269,9 +273,10 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
       readRecords: () => [], readRedTeamStatus: key => readRedTeamStatus({ ...key, env: f.env }),
       readRecoveryComments: () => f.live.comments, readRecoveryHead: () => head,
       readRecoveryCheckFact: checkFact, readStandingRuling: () => null, cliAvailable, runSeat, log: () => {} };
-    const out = await runRedTeam({ repo, pr, lanePath: policy.root, loopPayload: payload(), redTeamMode: 'fresh',
+    const out = await runRedTeam({ repo, pr, lanePath: policy.root, loopPayload, redTeamMode: 'fresh',
       redTeamAdmission: admitted.redTeamAdmission, env: f.env }, seatIo);
-    expect(out.status).toBe('skipped');
+    expect(out).toMatchObject({ status: 'skipped', reason: expect.stringContaining('no provider available') });
+    expect(out.reason).toContain('CLI not found on PATH');
     expect(cliAvailable).toHaveBeenCalled();
     expect(runSeat).not.toHaveBeenCalled();
     expect(readRedTeamStatus({ repo, pr, head, env: f.env }).retryCount).toBe(1);
