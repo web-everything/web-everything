@@ -6999,6 +6999,41 @@ refuses with `check <name> is <verdict>`, including a superseded failure beside 
 same name. That conservative refusal may defer a clearance until the stale row leaves the rollup.
 Other eligibility conditions, modes and the sanctioned writer remain unchanged.
 
+### Host-gate dry run is evidence only {#host-gate-dry-run}
+
+**[HGD-1](#host-gate-dry-run) (HOST-GATE-STALE-CHECKOUT).** Read-only diagnostic `daemon-host-gate-dryrun` uses
+zeroWrites runner, memory store, no call log, `git --no-optional-locks`, host-id `create:false`.
+It initiates no signals. Existing timeout kills inside called code are permitted: gh child,
+main/pinned scutil and gh-shim subprocess timeouts, and runner-freshness git probes.
+It makes one best-effort gh read of `contents/host?ref=daemon-host-owner`, disabling shim
+retries through the environment. Attempts are not bounded or counted by this diagnostic.
+Matching ledger lines are observed without claiming completeness; late lines and double
+rotation can lose evidence. Its report never authorizes a deploy; use HOST-GATE-REDEPLOY.
+
+Precedence: (1) not-loaded → no-gate; (2) vanished/unknown → unknown; (3) gh-* → unknown;
+(4) missing/invalid/unreadable host-id → main unknown and no
+candidates, while pinned live still follows the matrix; (5) pinned-import → pinned unknown;
+(6) apply the matrix to live and candidate records. Main predictions come only from main's
+`resolveHostRole`; pinned legacy identity is evaluated independently.
+
+| State | Main active | Main non-active | Pinned active | Pinned non-active |
+|---|---|---|---|---|
+| has-children | owner (E2) | revoke-possible | owner | revoke-possible-conditional-600s if unreadable; otherwise revoke-possible-next-poll |
+| no-children / loaded-idle | owner (E2) | standby | owner | standby |
+
+Children can be read helpers: `revoke-possible` never means `revoke`. Default: `studio` LF `studio=<host-id>` without trailing LF; `--candidates=bindings,uuid` adds bare UUID.
+
+| Error kinds / expected states | Complete / exit |
+|---|---|
+| launchagents-unreadable, plist-unreadable, plist-unparsable, duplicate-label, launchctl-failed, ps-failed, pgrep-failed, gate-vanished | false / 2 |
+| gh-timeout, gh-exec, gh-status, gh-body, gh-content, gh-sha, pinned-import, host-id-lookup | false / 2 |
+| ledger-unreadable (E1: observed null) | true / 0 |
+| unprovisioned or invalid-or-unreadable host-id | true / 0 |
+
+Freshness warnings are preserved; engine/freshness exceptions exit 1. Shim effects include ledger
+lines/rotation, budget blocks, admission logs/reservations, bucket/budget state, metrics, token
+cache, and in-flight descendants; these are not writes by the operation.
+
 ### Fixer outcome rows carry a deterministic learning cause
 
 Every unproductive outcome row the fix launcher writes carries exactly one `learningCause` from

@@ -39,10 +39,12 @@ import { execFileSync } from 'node:child_process';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { readLatestDecisions } from '../conveyor/health-responder-state.mjs';
 import { healthRespondOperation, HEALTH_RESPOND_OP } from './health-respond.mjs';
-import { resolve, join, dirname } from 'node:path';
-import { readFileSync } from 'node:fs';
-import { loadavg, userInfo } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { resolve, join, dirname, basename } from 'node:path';
+import { readFileSync, readdirSync, lstatSync, statSync } from 'node:fs';
+import { loadavg, userInfo, homedir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as hostGateGuard from '../lib/daemon-host-guard.mjs';
+import { HOST_GATE_DRYRUN_OP, hostGateDryrunOperation, finishHostGateDryrun, recordHostGateDryrunWarning, prepareHostGateDryrun } from './daemon-host-gate-dryrun.mjs';
 
 import { operatorSessionBootstrapOperation, finishBootstrap } from './operator-session-bootstrap.mjs';
 import { bootstrapPlan } from './operator-session-bootstrap-io.mjs';
@@ -109,7 +111,7 @@ import { createDeliveryCapacityTune } from './delivery-capacity-tune-shell.mjs';
 import { resolveDeliveryCapacity, assessCapacity } from '../lib/delivery-capacity.mjs';
 import { readSharedOpenPrs } from '../lib/pr-snapshot.mjs';
 import { ghRepoSlug, DEFAULT_REPO_KEY } from '../lib/constellation-repos.mjs';
-import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
+import { execFileSyncThrottled, ghThrottleLockRoot, ghThrottleLogPath } from '../lib/gh-throttle.mjs';
 import { readSettings, readSettingsChecked } from '../lib/settings-files.mjs';
 import { prePrCheckOperation, PRE_PR_CHECK_OP, finishPrePrCheckOutcome } from './pre-pr-check.mjs';
 import { createPrePrCheckReader } from './pre-pr-check-io.mjs';
@@ -281,6 +283,7 @@ export const CLI_ONLY_OPERATIONS = Object.freeze({
 });
 
 export const OPERATIONS = Object.freeze({
+  [HOST_GATE_DRYRUN_OP]: () => ({ declaration: hostGateDryrunOperation({ fs: { readFileSync, readdirSync, lstatSync, statSync }, path: { join, basename }, exec: execFileSync, guard: hostGateGuard, home: homedir(), repoRoot: resolve(dirname(fileURLToPath(import.meta.url)), '../..'), env: process.env, uid: process.getuid(), now: Date.now, nonce: () => crypto.randomUUID(), slug: ghRepoSlug(DEFAULT_REPO_KEY), ledgerPath: env => ghThrottleLogPath(ghThrottleLockRoot(undefined, env)), loadPinned: () => import(/* @vite-ignore */ `${pathToFileURL(join(homedir(), 'workspace/.daemon-host-gate')).href}/scripts/lib/daemon-host-guard.mjs`) }), sinks: {}, finish: finishHostGateDryrun }),
   [BRIEF_MODE_OP]: () => ({ declaration: briefModeOperation({ collect: () => loadDeliveryRoutes(readSettingsChecked) }),
     sinks: {}, finish: finishBriefMode }),
   [AI_ROUTING_OP]: () => ({ declaration: aiRoutingOperation({ collect: () => {
@@ -1043,7 +1046,7 @@ if (IS_CLI) {
   try {
     cliPreflight(name);
     assertRunnerFreshness({ declaration, moduleUrl: import.meta.url,
-      zeroWrites: controlPolicy.zeroWrites || [DELIVERY_FLOW_OP, PR_TRACE_OP, ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, STALE_STATE_OP, HEALTH_RESPOND_OP, ITEM_ACTIVITY_OP, WHY_OP, PR_SWEEP_OP].includes(name) });
+      zeroWrites: controlPolicy.zeroWrites || [HOST_GATE_DRYRUN_OP, DELIVERY_FLOW_OP, PR_TRACE_OP, ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, STALE_STATE_OP, HEALTH_RESPOND_OP, ITEM_ACTIVITY_OP, WHY_OP, PR_SWEEP_OP].includes(name) }, name === HOST_GATE_DRYRUN_OP ? { diagnostic: line => { recordHostGateDryrunWarning(declaration, line); writeAllSync(2, `${line}\n`); } } : undefined); if (name === HOST_GATE_DRYRUN_OP) { const parsed = parseOperationArgv(declaration, rest); if (!parsed.errors.length) await prepareHostGateDryrun(declaration, parsed.input); }
   } catch (e) {
     writeAllSync(2, `${String(e?.message ?? e)}\n`);
     process.exit(1);
@@ -1053,7 +1056,7 @@ if (IS_CLI) {
   const controlPreview = controlPolicy.memoryStore;
   const cliStores = controlPreview ? { store: createMemoryRunStore(), callLog: undefined }
     : name === RUNNER_ACTIVITY_OP ? createRunnerActivityCliStores()
-    : [DELIVERY_FLOW_OP, PR_TRACE_OP, ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, STALE_STATE_OP, HEALTH_RESPOND_OP, ITEM_ACTIVITY_OP, WHY_OP, PR_SWEEP_OP, PR_SIZE_OP].includes(name) ? { store: createMemoryRunStore(), callLog: undefined }
+    : [HOST_GATE_DRYRUN_OP, DELIVERY_FLOW_OP, PR_TRACE_OP, ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, STALE_STATE_OP, HEALTH_RESPOND_OP, ITEM_ACTIVITY_OP, WHY_OP, PR_SWEEP_OP, PR_SIZE_OP].includes(name) ? { store: createMemoryRunStore(), callLog: undefined }
     : { store: createFileRunStore(), callLog: createFileCallLogStore() };
   runOperationCli({
     declaration,
