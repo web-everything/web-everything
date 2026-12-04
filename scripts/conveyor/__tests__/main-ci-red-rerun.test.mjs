@@ -3,6 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as core from '../main-ci-red-core.mjs';
 import * as io from '../main-ci-red-io.mjs';
+import { validCost } from '../../lib/failure-record-fields.mjs';
+
+const rerunCost = (elapsedMs = null, waitLockMs = null) => ({
+  tokensFresh: { value: null, basis: 'unknown' }, tokensCacheRead: { value: null, basis: 'unknown' },
+  calls: { value: null, basis: 'unknown' }, elapsedMs: { value: elapsedMs, basis: elapsedMs === null ? 'unknown' : 'measured' },
+  waitMs: { value: null, basis: 'unknown' },
+  breakdown: { waitQueueMs: null, waitLockMs, tokensOutput: null, tokensCacheWrite: null },
+});
 
 const settings = core.mainCiRedSettings();
 const green = { databaseId: 1, headSha: 'abcdef0123456789', createdAt: '2026-10-14T01:00:00Z', status: 'completed', conclusion: 'success' };
@@ -410,7 +418,7 @@ describe('declared red-main repair owners', () => {
 
 
 // Each replay uses private files and explicit readers/sinks; no host or GitHub evidence is consulted.
-async function failureRecordRerunReplay(runTest) {
+async function failureRecordRerunReplay(runTest, { clock = () => 1000 } = {}) {
   const dir = mkdtempSync(join(process.env.TMPDIR, 'failure-record-rerun-'));
   const now = Date.parse('2026-12-01T20:00:00Z');
   const runs = [
@@ -420,7 +428,7 @@ async function failureRecordRerunReplay(runTest) {
   const path = io.ledgerPathIn(dir);
   const readLedger = () => JSON.parse(readFileSync(path, 'utf8'));
   const unexpected = () => { throw new Error('unexpected default effect'); };
-  const opts = { dir, now, weRoot: dir, repoSlug: 'fixture/repo', dryRun: false,
+  const opts = { dir, now, clock, weRoot: dir, repoSlug: 'fixture/repo', dryRun: false,
     config: { mainCiRedFlakeRerun: true, mainCiRedRerunCancelledTip: false },
     readRuns: () => ({ runs: structuredClone(runs) }), readPrs: () => [],
     listAgents: async () => [], gates: async () => ({ killed: true }), dispatch: vi.fn(unexpected),
@@ -438,6 +446,47 @@ async function failureRecordRerunReplay(runTest) {
   }
 }
 
+describe('rerun cost: bad and zero clocks', () => {
+  for (const fails of [false, true]) {
+    it.each(['NaN', 'throw', 'backwards', 'zero'])(`preserves ${fails ? 'failed error' : 'issued outcome'} with a %s clock`, async (kind) => {
+      let t = 1000;
+      const clock = kind === 'NaN' ? () => NaN : kind === 'throw' ? () => { throw new Error('clock unavailable'); }
+        : kind === 'backwards' ? () => (t -= 5) : () => 1000;
+      await failureRecordRerunReplay(async ({ opts, runs, readLedger }) => {
+        let reserved;
+        opts.rerun.mockImplementation(async () => {
+          reserved = structuredClone(readLedger()._reruns['2']);
+          // Independent of the clock, including the backwards-clock case.
+          if (fails) throw new Error('offline\nmore');
+        });
+        const result = await io.probeAndOwnMainCi({ ...opts, readRuns: () => ({ runs: structuredClone(runs),
+          failing: { jobs: ['integration'], flake: { runId: 2, eligible: true, reason: 'flaky-signature' } } }) });
+        expect(result.rerun).toMatchObject({ runId: 2, status: fails ? 'failed' : 'issued' });
+        const settled = readLedger()._reruns['2'];
+        expect(reserved).toMatchObject(rerunCost(null, kind === 'zero' ? 0 : null));
+        expect(settled).toEqual({ ...reserved, status: fails ? 'failed' : 'issued',
+          ...(fails ? { error: 'offline' } : {}), ...rerunCost(kind === 'zero' ? 0 : null, kind === 'zero' ? 0 : null) });
+        for (const row of [reserved, settled]) expect(validCost(row)).toEqual({ ok: true, error: null });
+        expect(opts.rerun).toHaveBeenCalledTimes(1);
+        expect(opts.rerun).toHaveBeenCalledWith(2);
+      }, { clock });
+    });
+  }
+
+  it('planned rerun in dry run leaves ledger bytes unchanged and reads no clock', async () => {
+    const clock = vi.fn(() => { throw new Error('unexpected clock'); });
+    await failureRecordRerunReplay(async ({ opts, runs, path }) => {
+      const before = readFileSync(path, 'utf8');
+      const result = await io.probeAndOwnMainCi({ ...opts, dryRun: true, readRuns: () => ({ runs: structuredClone(runs),
+        failing: { flake: { runId: 2, eligible: true, reason: 'flaky-signature' } } }) });
+      expect(result.rerun).toMatchObject({ runId: 2, status: 'dry-run' });
+      expect(readFileSync(path, 'utf8')).toBe(before);
+      expect(opts.rerun).not.toHaveBeenCalled();
+      expect(clock).not.toHaveBeenCalled();
+    }, { clock });
+  });
+});
+
 describe('failure record rerun fields', () => {
   const cases = [
     { name: 'distinct annotations', tests: ['same.test.mjs > first', 'same.test.mjs > first', 'same.test.mjs > second'],
@@ -447,33 +496,39 @@ describe('failure record rerun fields', () => {
     { name: 'rerun-metadata-survives-settlement-and-retry: unavailable tests', fields: { findings: 'none', evidenceUnknown: true } },
   ];
   for (const fails of [false, true]) {
-    it.each(cases)(`rerun fields ${fails ? 'failed' : 'issued'} and retry: $name`, async ({ tests, fields }) => failureRecordRerunReplay(async ({ opts, runs, readLedger }) => {
-      const prFields = { pr: 'none', card: `main-red-${runs[1].headSha.slice(0, 9)}` };
-      let reservation;
-      opts.rerun.mockImplementation(async (runId) => {
-        reservation = structuredClone(readLedger()._reruns['2']);
-        if (fails) throw new Error('offline\nmore');
-      });
-      const failing = { jobs: ['integration'], ...(tests ? { tests } : {}), flake: { runId: 2, eligible: true, reason: 'flaky-signature' } };
-      const input = { ...opts, readRuns: () => ({ runs: structuredClone(runs), failing }) };
-      const first = await io.probeAndOwnMainCi(input);
-      expect(first.rerun).toMatchObject({ runId: 2, status: fails ? 'failed' : 'issued' });
-      expect(opts.rerun).toHaveBeenNthCalledWith(1, 2);
-      expect(reservation).toEqual({ at: opts.now, kind: 'flake', sha: runs[1].headSha, reason: 'flaky-signature',
-        status: 'requested', rounds: 1, ...prFields, ...fields });
-      expect(readLedger()._reruns['2']).toEqual({ ...reservation, status: fails ? 'failed' : 'issued', ...(fails ? { error: 'offline' } : {}) });
-      if (!fails && tests?.length === 3) console.info(`FRF replay rerun: ${JSON.stringify(readLedger()._reruns['2'])}`);
-      const retryInput = { ...input, readRuns: () => ({ runs: [structuredClone(runs[0]), { ...runs[1], attempt: 2, conclusion: 'skipped' }], failing }) };
-      const retry = await io.probeAndOwnMainCi(retryInput);
-      expect(retry.rerun).toMatchObject({ retry: true, status: fails ? 'failed' : 'issued' });
-      expect(opts.rerun).toHaveBeenCalledTimes(2);
-      expect(opts.rerun).toHaveBeenNthCalledWith(2, 2);
-      expect(reservation).toEqual({ at: opts.now, kind: 'flake', sha: runs[1].headSha, reason: 'inconclusive-rerun',
-        status: 'requested', rounds: 2, ...prFields, ...fields });
-      expect(readLedger()._reruns['2']).toEqual({ ...reservation, status: fails ? 'failed' : 'issued', rounds: 2, ...(fails ? { error: 'offline' } : {}) });
-      expect((await io.probeAndOwnMainCi(retryInput)).rerun).toBeUndefined();
-      expect(opts.rerun).toHaveBeenCalledTimes(2);
-    }));
+    it.each(cases)(`rerun fields ${fails ? 'failed' : 'issued'} and retry: $name`, async ({ tests, fields }) => {
+      let t = 0;
+      await failureRecordRerunReplay(async ({ opts, runs, readLedger }) => {
+        const prFields = { pr: 'none', card: `main-red-${runs[1].headSha.slice(0, 9)}` };
+        let reservation;
+        opts.rerun.mockImplementation(async (runId) => {
+          reservation = structuredClone(readLedger()._reruns['2']);
+          t += 250;
+          if (fails) throw new Error('offline\nmore');
+        });
+        const failing = { jobs: ['integration'], ...(tests ? { tests } : {}), flake: { runId: 2, eligible: true, reason: 'flaky-signature' } };
+        const input = { ...opts, readRuns: () => ({ runs: structuredClone(runs), failing }) };
+        const first = await io.probeAndOwnMainCi(input);
+        expect(first.rerun).toMatchObject({ runId: 2, status: fails ? 'failed' : 'issued' });
+        expect(opts.rerun).toHaveBeenNthCalledWith(1, 2);
+        expect(reservation).toEqual({ at: opts.now, kind: 'flake', sha: runs[1].headSha, reason: 'flaky-signature',
+          status: 'requested', rounds: 1, ...prFields, ...fields, ...rerunCost(null, 5) });
+        expect(readLedger()._reruns['2']).toEqual({ ...reservation, status: fails ? 'failed' : 'issued', ...(fails ? { error: 'offline' } : {}), ...rerunCost(255, 10) });
+        for (const row of [reservation, readLedger()._reruns['2']]) expect(validCost(row).ok).toBe(true);
+        if (!fails && tests?.length === 3) console.info(`FRF replay rerun: ${JSON.stringify(readLedger()._reruns['2'])}`);
+        const retryInput = { ...input, readRuns: () => ({ runs: [structuredClone(runs[0]), { ...runs[1], attempt: 2, conclusion: 'skipped' }], failing }) };
+        const retry = await io.probeAndOwnMainCi(retryInput);
+        expect(retry.rerun).toMatchObject({ retry: true, status: fails ? 'failed' : 'issued' });
+        expect(opts.rerun).toHaveBeenCalledTimes(2);
+        expect(opts.rerun).toHaveBeenNthCalledWith(2, 2);
+        expect(reservation).toEqual({ at: opts.now, kind: 'flake', sha: runs[1].headSha, reason: 'inconclusive-rerun',
+          status: 'requested', rounds: 2, ...prFields, ...fields, ...rerunCost(null, 5) });
+        expect(readLedger()._reruns['2']).toEqual({ ...reservation, status: fails ? 'failed' : 'issued', rounds: 2, ...(fails ? { error: 'offline' } : {}), ...rerunCost(255, 10) });
+        for (const row of [reservation, readLedger()._reruns['2']]) expect(validCost(row).ok).toBe(true);
+        expect((await io.probeAndOwnMainCi(retryInput)).rerun).toBeUndefined();
+        expect(opts.rerun).toHaveBeenCalledTimes(2);
+      }, { clock: () => (t += 5) });
+    });
   }
 
   it('old _reruns rows load unchanged and expire only in the seven-day sweep', async () => failureRecordRerunReplay(async ({ opts, runs, path, readLedger }) => {

@@ -1,6 +1,7 @@
 /**
  * Failure-record serialization contract:
  * designs/failure-record-pr-findings-deep-prep-2026-12-01.md#spec (handoff).
+ * Cost fields: designs/failure-record-time-fields-deep-prep-2026-12-03.md#spec (handoff), pinned by FRC-V1.
  * FRF-V1 in __tests__/failure-record-fields.test.mjs pins the shared validators.
  * Findings paths contain only A-Z, a-z, 0-9, dot, underscore, slash and hyphen.
  * CI annotation normalization below is specific to the main-repo writers.
@@ -11,6 +12,73 @@ const positiveSafeInteger = (value) => Number.isSafeInteger(value) && value > 0;
 const validCard = (value) => typeof value === 'string' && !lineTerminator.test(value)
   && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value);
 const result = (ok, error) => ({ ok, error: ok ? null : error });
+
+const COST_DIMENSIONS = ['tokensFresh', 'tokensCacheRead', 'calls', 'elapsedMs', 'waitMs'];
+const COST_BREAKDOWN = ['waitQueueMs', 'waitLockMs', 'tokensOutput', 'tokensCacheWrite'];
+const COST_INPUTS = [...COST_DIMENSIONS.slice(0, 4), ...COST_BREAKDOWN];
+const WAIT_DERIVATION = { field: 'waitMs', commit: null, path: 'scripts/lib/failure-record-fields.mjs', rule: 'waitQueueMs+waitLockMs' };
+const nonNegativeSafeInteger = (value) => Number.isSafeInteger(value) && value >= 0;
+const plainObject = (value) => value !== null && typeof value === 'object'
+  && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+const exactKeys = (value, keys) => plainObject(value) && Reflect.ownKeys(value).length === keys.length
+  && keys.every((key) => Object.hasOwn(value, key));
+const costDimension = (value) => ({ value, basis: value === null ? 'unknown' : 'measured' });
+
+/** Clock failures, backwards time and unsafe rounded durations remain unknown. */
+export function measuredMs(start, end) {
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const d = end - start;
+  if (!Number.isFinite(d) || d < 0) return null;
+  const r = Math.round(d) + 0;
+  return Number.isSafeInteger(r) ? r : null;
+}
+
+export function sumKnown(a, b) {
+  if (!nonNegativeSafeInteger(a) || !nonNegativeSafeInteger(b)) return null;
+  const sum = a + b;
+  return Number.isSafeInteger(sum) ? sum : null;
+}
+
+/** Pure construction; invalid caller parts are programming errors, never invented measurements. */
+export function costFields(parts = {}) {
+  if (!plainObject(parts)) throw new Error('invalid-cost: parts');
+  for (const key of Reflect.ownKeys(parts)) {
+    if (!COST_INPUTS.includes(key)
+      || !(parts[key] === undefined || parts[key] === null || nonNegativeSafeInteger(parts[key]))) {
+      throw new Error(`invalid-cost: ${String(key)}`);
+    }
+  }
+  const block = Object.fromEntries(COST_DIMENSIONS.slice(0, 4).map((key) => [key, costDimension(parts[key] ?? null)]));
+  const breakdown = Object.fromEntries(COST_BREAKDOWN.map((key) => [key, parts[key] ?? null]));
+  const wait = sumKnown(breakdown.waitQueueMs, breakdown.waitLockMs);
+  return { ...block, waitMs: { value: wait, basis: wait === null ? 'unknown' : 'derived' }, breakdown,
+    ...(wait === null ? {} : { derivedFrom: [{ ...WAIT_DERIVATION }] }),
+  };
+}
+
+/** Validate each dimension's value and basis, including the named, safe wait derivation. */
+export function validCost(record) {
+  if (!plainObject(record) || Object.hasOwn(record, 'lockMs')) return result(false, 'invalid-cost: record');
+  for (const key of COST_DIMENSIONS) {
+    if (!Object.hasOwn(record, key) || !exactKeys(record[key], ['value', 'basis'])) return result(false, `invalid-cost: ${key}`);
+    const { value, basis } = record[key];
+    if (!(basis === 'unknown' ? value === null
+      : basis === 'measured' ? nonNegativeSafeInteger(value)
+        : basis === 'derived' && key === 'waitMs' && nonNegativeSafeInteger(value))) {
+      return result(false, `invalid-cost: ${key}`);
+    }
+  }
+  if (!Object.hasOwn(record, 'breakdown') || !exactKeys(record.breakdown, COST_BREAKDOWN)) return result(false, 'invalid-cost: breakdown');
+  for (const key of COST_BREAKDOWN) {
+    if (!(record.breakdown[key] === null || nonNegativeSafeInteger(record.breakdown[key]))) return result(false, `invalid-cost: ${key}`);
+  }
+  const wait = sumKnown(record.breakdown.waitQueueMs, record.breakdown.waitLockMs);
+  if (wait === null) return result(record.waitMs.basis === 'unknown' && record.waitMs.value === null, 'invalid-cost: waitMs');
+  if (record.waitMs.basis !== 'derived' || record.waitMs.value !== wait) return result(false, 'invalid-cost: waitMs');
+  return result(Array.isArray(record.derivedFrom) && record.derivedFrom.some((entry) => plainObject(entry)
+    && Object.entries(WAIT_DERIVATION).every(([key, value]) => Object.hasOwn(entry, key) && entry[key] === value)),
+  'invalid-cost: derivedFrom');
+}
 
 /** Strict, filesystem-free validation of the serialized PR identity. */
 export function validPr(value) {
