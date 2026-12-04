@@ -1,5 +1,5 @@
 /** Operator exit rulings: pure wire contract and dispatch policy. Head movement never lifts a ruling. */
-import { isOperatorAuthored } from '../lib/marker-authorship.mjs';
+import { isOperatorAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 
 export const EXIT_RULING_MARKER = '⛔ conveyor — exit ruling recorded';
@@ -42,7 +42,7 @@ export function buildExitRulingMark(fields) {
 
 /** null means not an operator marker; an unreadable operator marker carries a named diagnostic. */
 export function parseExitRulingMark(comment, { repo, pr }) {
-  if (!isOperatorAuthored(comment) || typeof comment?.body !== 'string') return null;
+  if (!isTrustedMarkerAuthor(comment) || !isOperatorAuthored(comment) || typeof comment?.body !== 'string') return null;
   const body = comment.body.replace(/\r\n/g, '\n');
   if (!body.startsWith(EXIT_RULING_MARKER + '\n')) return null;
   const lines = body.split('\n').filter(line => line.includes('<!-- exit-ruling:'));
