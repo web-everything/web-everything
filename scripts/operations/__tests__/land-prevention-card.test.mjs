@@ -1345,3 +1345,26 @@ describe('prevention batch landing', () => {
     expect(retract).not.toHaveBeenCalled();
   });
 });
+
+
+describe('pending prevention cap drain', () => {
+  it.each(['batch-cap-open', 'batch-cap-day', 'batch-cap-unknown', 'batch-sealed', 'lease-held', 'head-mismatch'])(
+    'drain stops admitting at a slot-wide refusal and keeps pruning: %s', async reason => {
+      const root = mkdtempSync(join(tmpdir(), 'cap-drain-')), pendingDir = join(root, 'spool'), lane = join(root, 'lane');
+      mkdirSync(pendingDir); mkdirSync(lane);
+      const rels = ['backlog/1-cap.md', 'backlog/2-cap.md', 'backlog/3-cap.md'];
+      for (const [i, rel] of rels.entries()) writeFileSync(join(pendingDir, `${i + 1}.json`), JSON.stringify({ rel, content: 'card', idemKey: rel, source: {} }));
+      const logs = [], probes = []; let now = 1000;
+      const batch = vi.fn(async () => ({ batched: false, reason: 'coordinator refused: ' + reason, stopDrain: reason !== 'head-mismatch' }));
+      const batchOptions = { batchCap: { maxPerDay: 6, maxOpenPrs: 2 } };
+      try {
+        await drainPendingPrevention({ lane }, { pendingDir, batch, batchOptions, clock: () => now++, write: line => logs.push(line),
+          exec: (_cmd, args) => { probes.push(args); return args.at(-1) === rels[2] ? 'on main' : ''; } });
+        expect(batch).toHaveBeenCalledTimes(reason === 'head-mismatch' ? 2 : 1);
+        expect(batch.mock.calls[0][1]).toBe(batchOptions); expect(probes).toHaveLength(3);
+        expect(readdirSync(pendingDir)).toEqual(['1.json', '2.json']);
+        expect(logs.join('')).toContain('pending 3.json (backlog/3-cap.md) already on main — removed');
+        expect(logs.join('')).toMatch(new RegExp('pending spool drain: admitted=0 pruned=1 retained=2 stopped=' + (reason === 'head-mismatch' ? 'none' : reason) + ' ms=\\d+'));
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+});

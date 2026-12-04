@@ -1201,3 +1201,23 @@ describe('audit: open phase failure isolation and portable receipts', () => {
     } finally { sinks.mockRestore(); fs.rmSync(dir,{recursive:true,force:true}); }
   });
 });
+
+
+import { tmpdir as capTmpdir } from 'node:os';
+it('batch-cap-open refusal retains the receipt and succeeds on retry', async () => {
+  const dir = fs.mkdtempSync(join(capTmpdir(), 'postmortem-cap-')), fileCard = vi.fn(async () => {}), planCard = vi.fn(() => ({ num: 'xabcdef', rel: 'backlog/xabcdef-cap.md', content: 'card' }));
+  const batchCard = vi.fn().mockResolvedValueOnce({ batched: false, reason: 'coordinator refused: batch-cap-open', retryable: true, stopDrain: true })
+    .mockResolvedValue({ batched: true });
+  const identity = 'example/repo#7:open-age';
+  const args = { repo: 'example/repo', dir, now: at(700), settings, listMerged: () => [], listOpen: () => [{ number: 7 }],
+    collectOpen: () => ({ ...fixture(7), state: 'open', openedAt: at(-4000), mergedAt: null, completeness: { core: 'complete' } }), planCard, fileCard, batchCard };
+  try {
+    expect((await runPostmortemPass(args)).open.incomplete).toBe(true);
+    const statePath = join(dir, 'open-stuck-example%2Frepo.json');
+    expect(JSON.parse(fs.readFileSync(statePath, 'utf8')).cards[identity]).toMatchObject({ filed: true, batched: false });
+    expect((await runPostmortemPass({ ...args, now: at(701) })).open.incomplete).toBe(false);
+    expect(JSON.parse(fs.readFileSync(statePath, 'utf8')).cards[identity]).toMatchObject({ filed: true, batched: true });
+    await runPostmortemPass({ ...args, now: at(702) });
+    expect(fileCard).toHaveBeenCalledTimes(1); expect(planCard).toHaveBeenCalledTimes(1); expect(batchCard).toHaveBeenCalledTimes(2);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

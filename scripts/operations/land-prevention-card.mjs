@@ -97,6 +97,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileIntoBatch, cardIdOf } from './card-batch-file.mjs';
 import { cardBatchStateDir } from './card-batch-io.mjs';
 import { loadPreventionBatchSettings } from '../lib/card-batch-settings.mjs';
+import { formatPreventionBatchCap, loadPreventionBatchCap } from '../lib/card-batch-settings.mjs';
 import { cardOnlyEligibility } from '../lib/card-batch-policy.mjs';
 import { extractSubmitResult } from './open-pr.mjs';
 import {
@@ -389,7 +390,10 @@ async function withRecoveryCard(lane, rel, content, admit) {
 export async function drainPendingPrevention({ lane }, {
   pendingDir = pendingPreventionDir(), exec = defaultExec, batch = fileIntoBatch,
   write = (line) => process.stdout.write(line), batchOptions = {},
+  clock = Date.now,
 } = {}) {
+  const started = clock();
+  let admitted = 0, pruned = 0, stopped = null;
   let entries;
   try { entries = readdirSync(pendingDir).filter(name => name.endsWith('.json')).sort(); }
   catch (error) {
@@ -403,18 +407,25 @@ export async function drainPendingPrevention({ lane }, {
       if (!cardOnlyEligibility([{ status: 'A', mode: '100644', path: entry.rel }]).ok) throw new Error('invalid pending card path');
       if (String(exec('git', ['-C', lane, 'ls-tree', 'origin/main', '--', entry.rel], {})).trim()) {
         rmSync(path);
+        pruned += 1;
+        write(`land-prevention-card: pending ${name} (${entry.rel}) already on main — removed\n`);
         continue;
       }
+      if (stopped) continue;
       const result = await withRecoveryCard(lane, entry.rel, entry.content, () => batch({
         laneDir: lane, cardPath: entry.rel, kind: 'prevention', actor: 'mechanical',
         idemKey: entry.idemKey, source: entry.source,
       }, batchOptions));
       if (result.batched) {
         rmSync(path);
+        admitted += 1;
         write(`land-prevention-card: batched ${entry.rel} into ${result.batchRef} (from the pending spool)\n`);
+      } else if (result.stopDrain) {
+        stopped = /batch-cap-[\w-]+|batch-sealed|lease-held/.exec(result.reason)?.[0] ?? 'slot-refused';
       }
     } catch (error) { write(`land-prevention-card: pending ${name} retained — ${errorReason(error)}\n`); }
   }
+  write(`land-prevention-card: pending spool drain: admitted=${admitted} pruned=${pruned} retained=${entries.length - admitted - pruned} stopped=${stopped ?? 'none'} ms=${clock() - started}\n`);
 }
 
 /** Fold only open, single-added-card prevention heads; their PR metadata remains untouched. */
@@ -491,6 +502,7 @@ export async function landPreventionCard(input, {
   dedupe = runCardDedupe,
   batch = fileIntoBatch,
   loadPreventionBatchSettings: loadBatchSettings = loadPreventionBatchSettings,
+  loadPreventionBatchCap: loadCapSettings = loadPreventionBatchCap,
   sleep: wait = sleep,
   removeCards = removeFiledCards,
   salvageCards = salvageLaneCards,
@@ -570,9 +582,19 @@ export async function landPreventionCard(input, {
     // one hop further out. A real delivery agent avoids this by `cd $LANE` + a RELATIVE `scripts/...` path; this
     // does the equivalent by building the lane's own absolute path explicitly.
     const laneRunMjs = join(lane, 'scripts', 'operations', 'run.mjs');
-    await drainPendingPrevention({ lane }, { pendingDir, exec, batch, write });
+    let batchCap;
+    try {
+      const resolved = loadCapSettings();
+      write(`${formatPreventionBatchCap(resolved)}\n`);
+      batchCap = { maxOpenPrs: resolved.batchMaxOpenPrs === 'off' ? null : resolved.batchMaxOpenPrs,
+        maxPerDay: resolved.batchMaxPerDay === 'off' ? null : resolved.batchMaxPerDay };
+    } catch (error) {
+      write(`land-prevention-card: batch-cap-unknown — ${errorReason(error)}\n`);
+      batchCap = {}; // Invalid bounds hold new openings while allowing pushed recovery, joins and dedupes.
+    }
+    await drainPendingPrevention({ lane }, { pendingDir, exec, batch, write, batchOptions: { batchCap } });
     if (input.foldOpenSingles) {
-      const summary = await foldOpenSingles({ lane }, { exec, batch, write });
+      const summary = await foldOpenSingles({ lane }, { exec, batch, write, batchOptions: { batchCap } });
       return { ok: true, step: 'folded', ...summary };
     }
     if (input.drainPending) return { ok: true, step: 'drained', pr: null };
@@ -669,7 +691,7 @@ export async function landPreventionCard(input, {
         const preventionSettings = loadBatchSettings();
         const retries = Math.ceil(preventionSettings.batchLeaseWaitMinutes * 60 / 30);
         result = await batch({ laneDir: lane, cardPath, kind: 'prevention', actor: 'mechanical', idemKey, source },
-          { preventionSettings, retries, pause: () => wait(30_000) });
+          { preventionSettings, batchCap, retries, pause: () => wait(30_000) });
       } catch (error) { result = { batched: false, reason: `admission failed: ${errorReason(error)}` }; }
       outcomes.push({ cardId, cardPath, idemKey, source, result, text });
     }

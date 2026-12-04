@@ -326,3 +326,289 @@ describe('durable card batch IO', () => {
     expect(readFileSync(new URL('../card-batch-io.mjs', import.meta.url), 'utf8')).not.toContain('--force');
   });
 });
+
+
+import { checkCapLedger } from '../card-batch.mjs';
+import { vi } from 'vitest';
+import * as capGh from '../../lib/gh-throttle.mjs';
+function capFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'prevention-cap-'));
+  roots.push(root);
+  const laneDir = join(root, 'lane'), remote = join(root, 'origin.git'), stateDir = join(root, 'state');
+  mkdirSync(laneDir); mkdirSync(stateDir);
+  const local = gitIn(laneDir);
+  local(['init', '--bare', '-q', remote]); local(['init', '-q']);
+  writeFileSync(join(laneDir, 'base'), 'base'); local(['add', 'base']); local(['commit', '-qm', 'base']);
+  const baseSha = local(['rev-parse', 'HEAD']).trim();
+  local(['remote', 'add', 'origin', remote]);
+  mkdirSync(join(laneDir, 'backlog'));
+  const statePath = join(stateDir, 'org-repo-prevention.json'), ledgerPath = statePath + '.cap.log';
+  writeFileSync(statePath, JSON.stringify({ seq: 0 }));
+  let time = Date.parse('2026-12-03T18:00:00Z');
+  const calls = [];
+  const options = { stateDir, remote, owner: 'cap-fixture', clock: () => time,
+    batchCap: { maxPerDay: 6, maxOpenPrs: 2 }, readCapPage: ({ query }) => { calls.push(query); return []; }, log: () => {} };
+  const card = (id = '599') => {
+    const cardPath = `backlog/${id}-cap.md`; writeFileSync(join(laneDir, cardPath), 'card ' + id);
+    return { kind: 'prevention', laneDir, cardPath, cardId: id, idemKey: 'card:' + id, baseSha, source: { repo: 'org/repo' } };
+  };
+  const ledgerText = () => existsSync(ledgerPath) ? readFileSync(ledgerPath, 'utf8') : '';
+  const ledger = () => ledgerText().trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const refs = () => gitIn(remote)(['for-each-ref', '--format=%(refname)', 'refs/heads/']).trim();
+  const row = suffix => ({ ref: 'lane/card-batch-prevention-' + suffix, repo: 'org/repo', created: '2026-12-03T17:00:00Z' });
+  return { root, laneDir, remote, stateDir, statePath, ledgerPath, calls, options, card, ledgerText, ledger, refs, row,
+    tick: delta => { time += delta; } };
+}
+
+describe('prevention cap admission IO', () => {
+  it.each([
+    ['day cap refuses at the bound', { maxPerDay: 6, maxOpenPrs: null }, 'day', 6, 'batch-cap-day', 'at-bound', 1],
+    ['extraction after the daily bound, at the bound', { maxPerDay: 6, maxOpenPrs: null }, 'remainder', 6, 'batch-cap-day', 'at-bound', 1],
+    ['open cap counts prevention batch heads and remainders only', { maxPerDay: null, maxOpenPrs: 2 }, 'open', 2, 'batch-cap-open', 'at-bound', 1],
+    ['closure between pages cannot undercount', { maxPerDay: null, maxOpenPrs: 2 }, 'full-open', 100, 'batch-cap-unknown', 'page-full', 1],
+    ['day page full inside today refuses', { maxPerDay: 6, maxOpenPrs: null }, 'day', 100, 'batch-cap-unknown', 'day-incomplete', 1],
+    ['zero day caps pause without reads', { maxPerDay: 0, maxOpenPrs: null }, 'throw', 0, 'batch-cap-day', 'zero', 0],
+    ['zero open caps pause without reads', { maxPerDay: null, maxOpenPrs: 0 }, 'throw', 0, 'batch-cap-open', 'zero', 0],
+    ['IO precedence: zero open beats a failing day read', { maxPerDay: 6, maxOpenPrs: 0 }, 'throw', 0, 'batch-cap-open', 'zero', 0],
+    ['IO precedence: zero day beats a failing open read', { maxPerDay: 0, maxOpenPrs: 2 }, 'throw', 0, 'batch-cap-day', 'zero', 0],
+    ['IO precedence: day refusal skips the open read', { maxPerDay: 6, maxOpenPrs: 2 }, 'day', 6, 'batch-cap-day', 'at-bound', 1],
+    ['invalid cap refuses without reads', { maxPerDay: '6', maxOpenPrs: 2 }, 'throw', 0, 'batch-cap-unknown', 'invalid-cap', 0],
+  ])('%s', async (_name, batchCap, kind, count, reason, detail, reads) => {
+    const f = capFixture(), before = readFileSync(f.statePath);
+    const readCapPage = ({ query }) => {
+      f.calls.push(query); expect(query).not.toContain('page=');
+      if (kind === 'throw') throw new Error('no read allowed');
+      if (kind === 'open') return [f.row('7'), f.row('5-r1'), { ref: 'lane/card-batch-filing-3' }, { ref: 'card-extract-4' }, { ref: 'other' }];
+      const rows = Array.from({ length: count }, (_, i) => f.row(String(i + 10)));
+      return kind === 'remainder' ? [...rows, f.row('5-r1')] : rows;
+    };
+    expect(await admitCard(f.card(), { ...f.options, batchCap, readCapPage })).toEqual({ action: 'refuse', reason });
+    expect(readFileSync(f.statePath)).toEqual(before); expect(f.refs()).toBe('');
+    expect(existsSync(f.statePath + '.lock')).toBe(false); expect(f.calls).toHaveLength(reads);
+    expect(f.ledger()).toEqual([expect.objectContaining({ decision: 'refused', reason, detail, cap: expect.any(Object) })]);
+  });
+  it.each([
+    ['throw', 'read-failed'], ['non-array', 'read-failed'], ['bad row', 'bad-row'], ['bad date', 'bad-created'],
+  ])('unreadable page refuses: %s', async (mode, detail) => {
+    const f = capFixture(), before = readFileSync(f.statePath);
+    const readCapPage = () => {
+      if (mode === 'throw') throw new Error('unreadable');
+      if (mode === 'non-array') return {};
+      return mode === 'bad row' ? [{}] : [{ ...f.row('1'), created: 'x' }];
+    };
+    expect(await admitCard(f.card(), { ...f.options, readCapPage })).toMatchObject({ reason: 'batch-cap-unknown' });
+    expect(f.ledger()[0].detail).toBe(detail); expect(f.refs()).toBe(''); expect(readFileSync(f.statePath)).toEqual(before);
+    expect(existsSync(f.statePath + '.lock')).toBe(false);
+  });
+  it.each(['near', 'during'])('lease %s cap read writes nothing', async mode => {
+    const f = capFixture(), before = readFileSync(f.statePath);
+    const options = { ...f.options, leaseMs: mode === 'near' ? 34_999 : 60_000,
+      readCapPage: ({ query }) => { f.calls.push(query); f.tick(60_000); return []; } };
+    expect(await admitCard(f.card(), options)).toEqual({ action: 'refuse', reason: 'lease-held' });
+    expect(f.calls).toHaveLength(mode === 'near' ? 0 : 1); expect(f.ledgerText()).toBe('');
+    expect(f.refs()).toBe(''); expect(readFileSync(f.statePath)).toEqual(before); expect(existsSync(f.statePath + '.lock')).toBe(false);
+  });
+  it.each([
+    ['extraction after the daily bound, below it', 'remainder', 5],
+    ['a PR created yesterday ET does not count', 'yesterday', 0],
+    ['a full day page ending before today is complete', 'full', 0],
+    ['both caps off read nothing', 'off', null],
+    ['no batchCap behaves as main', 'absent', null],
+  ])('%s', async (_name, mode, createdToday) => {
+    const f = capFixture();
+    const batchCap = mode === 'off' ? { maxPerDay: null, maxOpenPrs: null } : mode === 'absent' ? undefined : { maxPerDay: 6, maxOpenPrs: null };
+    const readCapPage = ({ query }) => {
+      f.calls.push(query);
+      if (mode === 'remainder') return [...Array.from({ length: 5 }, (_, i) => f.row(String(i))), f.row('3-r1')];
+      return Array.from({ length: mode === 'full' ? 100 : 6 }, (_, i) => ({ ...f.row(String(i)), created: '2026-12-03T04:59:00Z' }));
+    };
+    const result = await admitCard(f.card(), { ...f.options, batchCap, readCapPage });
+    expect(result.action).toBe('admit'); expect(f.refs()).toBe('refs/heads/lane/card-batch-prevention-1');
+    expect(JSON.parse(readFileSync(f.statePath, 'utf8')).batchRef).toBe(result.batchRef);
+    expect(gitIn(f.remote)(['rev-list', '--count', `${result.member.commitSha}^..${result.member.commitSha}`]).trim()).toBe('1');
+    if (mode === 'absent') expect(f.ledger()).toEqual([]);
+    else expect(f.ledger()).toEqual([expect.objectContaining({ decision: 'opened', confirmedBy: 'push', cap: expect.objectContaining({ createdToday }) })]);
+    if (['off', 'absent'].includes(mode)) expect(f.calls).toHaveLength(0);
+  });
+  it('cap never blocks a join or a dedupe', async () => {
+    const f = capFixture(); await admitCard(f.card(), { ...f.options, batchCap: undefined });
+    const options = { ...f.options, batchCap: { maxPerDay: 0, maxOpenPrs: 0 } };
+    expect((await admitCard(f.card('600'), options)).action).toBe('admit');
+    expect((await admitCard(f.card('600'), options)).action).toBe('dedupe');
+    expect(f.calls).toHaveLength(0); expect(f.ledger()).toEqual([]);
+  });
+  it('an opening is confirmed once after push', async () => {
+    const f = capFixture(); const result = await admitCard(f.card(), f.options);
+    const data = JSON.parse(gitIn(f.remote)(['show', '-s', '--format=%B', result.member.commitSha]).split('\n').find(line => line.startsWith('Card-Batch: ')).slice(12));
+    expect(f.ledger()).toEqual([expect.objectContaining({ decision: 'opened', confirmedBy: 'push', cap: data.cap })]);
+    expect(data.cap).toEqual({ maxPerDay: 6, maxOpenPrs: 2, createdToday: 0, openPrs: 0 });
+  });
+  it.each(['after-commit', 'after-push', 'after-ledger'])('%s retry produces one confirmed opening', async crashAt => {
+    const f = capFixture(), card = f.card();
+    await expect(admitCard(card, { ...f.options, crashAt })).rejects.toMatchObject({ code: 'CARD_BATCH_CRASH' });
+    expect(f.ledger()).toHaveLength(crashAt === 'after-ledger' ? 1 : 0);
+    await admitCard(card, f.options); await admitCard(card, f.options);
+    expect(f.ledger()).toEqual([expect.objectContaining({ decision: 'opened', confirmedBy: crashAt === 'after-push' ? 'recovery' : 'push' })]);
+  });
+  it.each(['after-push', 'after-record', 'after-commit'])('capped retry after a first-admission crash recovers with no read: %s', async crashAt => {
+    const f = capFixture(), card = f.card();
+    await expect(admitCard(card, { ...f.options, crashAt })).rejects.toMatchObject({ code: 'CARD_BATCH_CRASH' });
+    f.calls.length = 0;
+    const result = await admitCard(card, { ...f.options, batchCap: { maxPerDay: 0, maxOpenPrs: 0 } });
+    expect(result).toMatchObject(crashAt === 'after-commit' ? { reason: 'batch-cap-day' } : { action: 'dedupe' });
+    expect(f.calls).toHaveLength(0);
+  });
+  it('capped second producer reconciles an unrecorded push', async () => {
+    const f = capFixture();
+    await expect(admitCard(f.card(), { ...f.options, crashAt: 'after-push' })).rejects.toMatchObject({ code: 'CARD_BATCH_CRASH' });
+    f.calls.length = 0;
+    expect((await admitCard(f.card('600'), { ...f.options, batchCap: { maxPerDay: 0, maxOpenPrs: 0 } })).action).toBe('admit');
+    expect(JSON.parse(readFileSync(f.statePath, 'utf8')).members).toHaveLength(2); expect(f.calls).toHaveLength(0);
+  });
+  it('predeployment unrecorded push recovers after cap deployment', async () => {
+    const f = capFixture();
+    await expect(admitCard(f.card(), { ...f.options, batchCap: undefined, crashAt: 'after-push' })).rejects.toMatchObject({ code: 'CARD_BATCH_CRASH' });
+    expect((await admitCard(f.card('600'), f.options)).action).toBe('admit');
+    expect(f.calls).toHaveLength(0);
+    expect(f.ledger()).toEqual([expect.objectContaining({ confirmedBy: 'recovery', cap: null, legacy: true })]);
+    expect(checkCapLedger({ ledgerText: f.ledgerText(), prs: [{ ...f.row('1'), created: '2026-12-03T18:00:00Z' }], since: '2026-12-03T17:00:00Z' }).status).toBe('pass');
+  });
+  it.each(['refusal', 'opening'])('ledger append failure: %s', async mode => {
+    const f = capFixture(), card = f.card();
+    if (mode === 'refusal') mkdirSync(f.ledgerPath);
+    const hook = point => { if (mode === 'opening' && point === 'after-push') mkdirSync(f.ledgerPath); };
+    await expect(admitCard(card, { ...f.options, hook, batchCap: mode === 'refusal' ? { maxPerDay: 0, maxOpenPrs: null } : f.options.batchCap })).rejects.toThrow();
+    expect(f.refs()).toBe(mode === 'refusal' ? '' : 'refs/heads/lane/card-batch-prevention-1');
+    expect(JSON.parse(readFileSync(f.statePath, 'utf8'))).toEqual({ seq: 0 });
+    rmSync(f.ledgerPath, { recursive: true });
+    if (mode === 'opening') {
+      await admitCard(card, f.options); expect(f.ledger()[0].confirmedBy).toBe('recovery');
+    }
+  });
+  it.each(['unreadable', 'malformed', 'duplicate'])('an existing %s ledger blocks a new push and preserves the card', async mode => {
+    const f = capFixture(), card = f.card(), before = readFileSync(f.statePath);
+    const opening = { at: '2026-12-03T17:00:00Z', decision: 'opened', confirmedBy: 'push', batchRef: 'lane/card-batch-prevention-9',
+      cap: { maxPerDay: 6, maxOpenPrs: 2, createdToday: 0, openPrs: 0 } };
+    const evidence = mode === 'duplicate' ? `${JSON.stringify(opening)}\n`.repeat(2) : '{"at":"x","decision":"opened"}\n';
+    if (mode === 'unreadable') mkdirSync(f.ledgerPath);
+    else writeFileSync(f.ledgerPath, evidence);
+    await expect(admitCard(card, f.options)).rejects.toThrow();
+    expect(f.refs()).toBe('');
+    expect(readFileSync(f.statePath)).toEqual(before);
+    expect(readFileSync(join(f.laneDir, card.cardPath), 'utf8')).toBe('card 599');
+    expect(existsSync(f.statePath + '.lock')).toBe(false);
+    if (mode === 'unreadable') expect(readdirSync(f.ledgerPath)).toEqual([]);
+    else expect(f.ledgerText()).toBe(evidence);
+  });
+  it('partial opening append recovers once', async () => {
+    const f = capFixture(), card = f.card(), logs = [];
+    const earlier = JSON.stringify({ at: '2026-12-03T17:00:00Z', decision: 'refused', reason: 'batch-cap-day' }) + '\n';
+    writeFileSync(f.ledgerPath, earlier);
+    await expect(admitCard(card, { ...f.options, crashAt: 'after-ledger', hook: point => {
+      if (point === 'after-ledger') writeFileSync(f.ledgerPath, earlier + '{"decision":"opened"');
+    } })).rejects.toMatchObject({ code: 'CARD_BATCH_CRASH' });
+    await admitCard(card, { ...f.options, log: line => logs.push(line) }); await admitCard(card, f.options);
+    expect(logs.join('')).toContain('torn tail cut'); expect(f.ledgerText().startsWith(earlier)).toBe(true);
+    expect(f.ledger().filter(row => row.decision === 'opened')).toEqual([expect.objectContaining({ confirmedBy: 'recovery', cap: { maxPerDay: 6, maxOpenPrs: 2, createdToday: 0, openPrs: 0 } })]);
+  });
+  it('partial refusal append preserves subsequent records', async () => {
+    const f = capFixture();
+    const earlier = [1, 2].map(() => JSON.stringify({ at: '2026-12-03T17:00:00Z', decision: 'refused', reason: 'batch-cap-day' }) + '\n').join('');
+    writeFileSync(f.ledgerPath, earlier + '{"decision":"refused"');
+    await admitCard(f.card(), { ...f.options, batchCap: { maxPerDay: 0, maxOpenPrs: null } });
+    expect(f.ledgerText().startsWith(earlier)).toBe(true); expect(f.ledgerText().endsWith('\n')).toBe(true); expect(f.ledger()).toHaveLength(3);
+    expect(checkCapLedger({ ledgerText: f.ledgerText(), prs: [], since: '2026-12-03T17:00:00Z' }).status).toBe('pass');
+  });
+  it('push failure does not record an opening', async () => {
+    const f = capFixture();
+    writeFileSync(join(f.remote, 'hooks', 'pre-receive'), '#!/bin/sh\necho "[rejected] fixture" >&2\nexit 1\n');
+    chmodSync(join(f.remote, 'hooks', 'pre-receive'), 0o755);
+    expect(await admitCard(f.card(), f.options)).toMatchObject({ reason: 'ff-reject' }); expect(f.ledger()).toEqual([]); expect(f.refs()).toBe('');
+  });
+  it('actual admission ledger passes checkCapLedger', async () => {
+    const f = capFixture(), first = await admitCard(f.card(), f.options);
+    writeFileSync(f.statePath, JSON.stringify({ seq: 1 }));
+    const second = f.card('600');
+    await expect(admitCard(second, { ...f.options, crashAt: 'after-push' })).rejects.toMatchObject({ code: 'CARD_BATCH_CRASH' });
+    await admitCard(second, f.options);
+    writeFileSync(f.statePath, JSON.stringify({ seq: 2 }));
+    await admitCard(f.card('601'), { ...f.options, batchCap: { maxPerDay: 0, maxOpenPrs: null } });
+    expect(f.ledger().map(row => row.decision)).toEqual(['opened', 'opened', 'refused']);
+    expect(checkCapLedger({ ledgerText: f.ledgerText(), prs: [f.row('1'), f.row('2')], since: '2026-12-03T16:00:00Z' }).status).toBe('pass');
+    expect(first.action).toBe('admit');
+  });
+  it('concurrent openers under the cap open one batch', async () => {
+    const f = capFixture(), cards = [f.card(), f.card('600')];
+    const results = await Promise.all(cards.map((card, i) => admitCard(card, { ...f.options, owner: 'producer-' + i })));
+    const refused = results.findIndex(result => result.action === 'refuse');
+    if (refused >= 0) await admitCard(cards[refused], f.options);
+    expect(f.ledger().filter(row => row.decision === 'opened')).toHaveLength(1);
+    expect(JSON.parse(readFileSync(f.statePath, 'utf8')).members).toHaveLength(2);
+  });
+});
+
+
+it('malformed complete ledger evidence refuses publication without discarding it', async () => {
+  const f = capFixture(), before = readFileSync(f.statePath);
+  writeFileSync(f.ledgerPath, '{"at":"x","decision":"opened"}\n');
+  await expect(admitCard(f.card(), { ...f.options, batchCap: { maxPerDay: 0, maxOpenPrs: null } })).rejects.toThrow();
+  expect(readFileSync(f.statePath)).toEqual(before); expect(f.refs()).toBe('');
+  expect(f.ledgerText()).toBe('{"at":"x","decision":"opened"}\n');
+});
+
+it('a day rollover during cap reads holds the opening', async () => {
+  const f = capFixture();
+  const result = await admitCard(f.card(), { ...f.options, readCapPage: () => { f.tick(24 * 60 * 60 * 1000); return []; }, leaseMs: 2 * 24 * 60 * 60 * 1000 });
+  expect(result).toMatchObject({ action: 'refuse', reason: 'batch-cap-unknown' });
+  expect(f.refs()).toBe(''); expect(f.ledger()[0].detail).toBe('day-changed');
+});
+
+describe('repository-qualified prevention cap admission', () => {
+  it.each(['day', 'open', 'both'])('fork lookalikes consume neither bound: %s', async kind => {
+    const f = capFixture();
+    const batchCap = { maxPerDay: kind === 'open' ? null : 6, maxOpenPrs: kind === 'day' ? null : 2 };
+    const forks = ['20', '21'].map(suffix => ({ ...f.row(suffix), repo: 'contributor/repo' }));
+    const result = await admitCard(f.card(), { ...f.options, batchCap, readCapPage: ({ query }) => {
+      f.calls.push(query);
+      return query.startsWith('state=all')
+        ? [...Array.from({ length: 5 }, (_, i) => ({ ...f.row(String(i + 10)), repo: 'org/repo' })), ...forks]
+        : [{ ...f.row('7-r1'), repo: 'org/repo' }, ...forks, { ...f.row('22-r1'), repo: 'contributor/repo' }];
+    } });
+    expect(result.action).toBe('admit');
+    expect(f.calls).toEqual([...(kind === 'open' ? [] : ['state=all&sort=created&direction=desc']), ...(kind === 'day' ? [] : ['state=open'])]);
+    expect(f.ledger()).toEqual([expect.objectContaining({ decision: 'opened', cap: {
+      ...batchCap, createdToday: kind === 'open' ? null : 5, openPrs: kind === 'day' ? null : 1,
+    } })]);
+  });
+
+  it.each(['day', 'open'].flatMap(kind => [undefined, null, 42, 'not-a-slug'].map(repo => [kind, repo])))
+    ('unreadable head repository holds the %s cap: %s', async (kind, repo) => {
+      const f = capFixture(), before = readFileSync(f.statePath);
+      const batchCap = { maxPerDay: kind === 'day' ? 6 : null, maxOpenPrs: kind === 'open' ? 2 : null };
+      expect(await admitCard(f.card(), { ...f.options, batchCap, readCapPage: () => [{ ...f.row('7'), repo }] }))
+        .toEqual({ action: 'refuse', reason: 'batch-cap-unknown' });
+      expect(readFileSync(f.statePath)).toEqual(before); expect(f.refs()).toBe('');
+      expect(f.ledger()).toEqual([expect.objectContaining({ decision: 'refused', detail: 'bad-repo' })]);
+    });
+
+  it.each(['day', 'open'])('same repository identity is case insensitive for the %s bound', async kind => {
+    const f = capFixture();
+    const batchCap = { maxPerDay: kind === 'day' ? 1 : null, maxOpenPrs: kind === 'open' ? 1 : null };
+    expect(await admitCard(f.card(), { ...f.options, batchCap, readCapPage: () => [{ ...f.row('7'), repo: 'ORG/Repo' }] }))
+      .toEqual({ action: 'refuse', reason: 'batch-cap-' + kind });
+    expect(f.refs()).toBe('');
+  });
+
+  it('cap page projection preserves the head repository identity', async () => {
+    const f = capFixture();
+    const gh = vi.spyOn(capGh, 'execFileSyncThrottled').mockReturnValue('[]');
+    try {
+      expect((await admitCard(f.card(), { ...f.options, readCapPage: undefined })).action).toBe('admit');
+      expect(gh).toHaveBeenCalledTimes(2);
+      for (const [command, argv] of gh.mock.calls) {
+        expect(command).toBe('gh');
+        expect(argv[argv.indexOf('--jq') + 1]).toContain('repo: .head.repo.full_name');
+      }
+    } finally { gh.mockRestore(); }
+  });
+});
