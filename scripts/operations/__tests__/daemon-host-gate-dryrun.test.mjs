@@ -20,6 +20,8 @@ import sweptRepos from '../../lib/swept-repos.json';
 import cardBatchPolicy from '../../lib/card-batch-policy.json';
 import workerResultSchema from '../../../schemas/worker-result.v1.json';
 import { collectHostGateDryrun, hostGateDryrunOperation, finishHostGateDryrun, prepareHostGateDryrun } from '../daemon-host-gate-dryrun.mjs';
+import { findRawPushes } from '../../lib/push-gate-lint.mjs';
+import pushGateAllowlist from '../../push-gate-allowlist.json';
 
 vi.mock('node:child_process', async original => ({ ...await original() }));
 vi.mock('node:fs', async original => ({ ...await original() }));
@@ -242,6 +244,22 @@ describe('identity and record content', () => {
   });
 });
 describe('inventory', () => {
+  it('refuses malformed launchctl output without a PID instead of predicting standby', async () => {
+    for (const launchOutput of ['', 'garbage\n', 'state = running\n', 'state = unknown\n', 'state = waiting\nstate = running\n', 'state = waiting\nstate = waiting\n', 'state = waiting trailing garbage\n']) {
+      const r = await fixture({ specs: [{ label: 'com.we.gate', launchOutput }] }).run({ candidates: 'bindings,uuid' });
+      expect(r.complete, launchOutput).toBe(false);
+      expect(r.errors).toContainEqual({ kind: 'launchctl-failed', label: 'com.we.gate', detail: expect.any(String) });
+      expect(r.gates[0]).toMatchObject({ state: 'unknown', gatePid: null, childCount: null, live: { main: { decision: 'unknown' }, pinned: { decision: 'unknown' } } });
+      expect(r.gates[0].candidates).toHaveLength(2);
+      for (const candidate of r.gates[0].candidates) expect(candidate).toMatchObject({ main: { decision: 'unknown' }, pinned: { decision: 'unknown' } });
+      expect(finishHostGateDryrun({ run: { verdict: r }, code: 0 }).code).toBe(2);
+    }
+    for (const state of ['waiting', 'not running']) {
+      const r = await fixture({ specs: [{ label: 'com.we.gate', launchOutput: `state = ${state}\n` }] }).run();
+      expect(r.complete).toBe(true); expect(r.gates[0].state).toBe('loaded-idle');
+      expect(r.gates[0].live).toMatchObject({ main: { decision: 'standby' }, pinned: { decision: 'owner' } });
+    }
+  });
   it.each([[error(113), undefined, 'not-loaded', null], [error(1), undefined, 'unknown', 'launchctl-failed'], [null, 'pid = nope', 'unknown', 'launchctl-failed'], [null, 'pid = 0', 'unknown', 'launchctl-failed'], [null, 'pid = 10\npid = 11', 'unknown', 'launchctl-failed']])('launchctl exit 113 is not-loaded; another exit or a malformed pid line is launchctl-failed (%j %j)', async (launchError, launchOutput, state, kind) => {
     const r = await fixture({ specs: [{ label: 'com.we.gate', pid: 10, launchError, launchOutput }] }).run();
     expect(r.gates[0].state).toBe(state); expect(kinds(r)).toEqual(kind ? [kind] : []);
@@ -364,6 +382,47 @@ describe('ledger', () => {
 });
 
 describe('runner wiring and snapshot procedure', () => {
+  it('pins diagnostic Git commands and refuses same-count raw push substitutions', () => {
+    const file = 'scripts/operations/daemon-host-gate-dryrun.mjs', entry = pushGateAllowlist.entries[file];
+    const source = collectHostGateDryrun.toString();
+    expect(findRawPushes(source, file, entry.commands)).toHaveLength(entry.sites);
+    const calls = [...source.matchAll(/exec\('git', \[[^\]]+\]/g)];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      const replaced = source.slice(0, call.index) + "exec('git', ['push', branch]" + source.slice(call.index + call[0].length);
+      expect(findRawPushes(replaced, file)).toHaveLength(entry.sites);
+      expect(() => findRawPushes(replaced, file, entry.commands)).toThrow(/command.*not pinned/);
+    }
+    expect(entry.commands).toEqual([['rev-parse'], ['status', '--porcelain']]);
+  });
+  it('keeps real Git status read-only under executable checkout fsmonitor and inherited Git environment', async () => {
+    const f = fixture(), marker = path.join(f.root, 'fsmonitor-write'), trace = path.join(f.root, 'git-trace');
+    const cleanEnv = { HOME: f.home, PATH: process.env.PATH, TMPDIR: tmpdir(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    const git = (args, opts = {}) => realExec('git', args, { cwd: f.repoRoot, encoding: 'utf8', timeout: 5000, maxBuffer: 1048576, env: cleanEnv, ...opts });
+    git(['init', '--quiet', '--template=']);
+    fs.writeFileSync(path.join(f.repoRoot, 'tracked'), 'original\n'); git(['add', 'tracked']);
+    const tree = git(['write-tree']).trim();
+    const sha = git(['hash-object', '-t', 'commit', '-w', '--stdin'], { input: `tree ${tree}\nauthor Fixture <fixture@example.invalid> 1 +0000\ncommitter Fixture <fixture@example.invalid> 1 +0000\n\nfixture\n` }).trim();
+    git(['update-ref', 'HEAD', sha]);
+    const hook = path.join(f.root, 'fsmonitor');
+    fs.writeFileSync(hook, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, 'invoked'); process.stdout.write('token\\0');\n`, { mode: 0o700 });
+    git(['config', 'core.fsmonitor', hook]);
+    // Negative control: optional-lock suppression alone still executes the hook.
+    git(['--no-optional-locks', 'status', '--porcelain']);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('invoked'); fs.unlinkSync(marker);
+    const original = f.io.exec;
+    f.io.exec = (tool, args, opts) => tool === 'git' ? realExec(tool, args, opts) : original(tool, args, opts);
+    Object.assign(f.io.env, cleanEnv, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: hook,
+      GIT_CONFIG_PARAMETERS: `'core.fsmonitor=${hook}'`, GIT_TRACE: trace, GIT_TRACE2_EVENT: trace + '.json', GIT_OPTIONAL_LOCKS: '1' });
+    const before = snapshot(f.root), inherited = { ...f.io.env };
+    const clean = await f.run();
+    expect(fs.existsSync(marker)).toBe(false); expect(fs.existsSync(trace)).toBe(false); expect(fs.existsSync(trace + '.json')).toBe(false);
+    expect(snapshot(f.root)).toEqual(before); expect(f.io.env).toEqual(inherited);
+    expect(clean).toMatchObject({ mainSha: sha, mainDirty: false, complete: true });
+    fs.writeFileSync(path.join(f.repoRoot, 'tracked'), 'changed\n');
+    const dirtyBefore = snapshot(f.root), dirty = await f.run();
+    expect(dirty).toMatchObject({ mainSha: sha, mainDirty: true, complete: true }); expect(snapshot(f.root)).toEqual(dirtyBefore);
+  });
   it('the synchronous engine refuses unprepared or mismatched snapshots, and a failed preparation clears previous evidence', async () => {
     let fail = false;
     const f = fixture({ exec: tool => { if (fail && tool === 'git') throw new Error('git evidence refused'); } });

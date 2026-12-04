@@ -40,8 +40,15 @@ export async function collectHostGateDryrun(io, { candidates = 'bindings', timeo
   const add = (kind, label, detail) => errors.push({ kind, label, detail: String(detail?.message ?? detail) });
   const options = { encoding: 'utf8', timeout: 15000, maxBuffer: 1048576, stdio: ['ignore', 'pipe', 'pipe'], env };
   const call = (tool, args) => String(exec(tool, args, options));
-  const git = args => String(exec('git', ['--no-optional-locks', ...args], { ...options, cwd: repoRoot }));
-  const mainSha = git(['rev-parse', 'HEAD']).trim(), mainDirty = git(['status', '--porcelain']).length > 0;
+  // Git can execute fsmonitor from checkout config, and inherited Git variables can
+  // redirect the checkout, override config or write traces. Keep both reads literal
+  // so the push gate pins their command identities independently of the site count.
+  const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
+  Object.assign(gitEnv, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+  const mainSha = String(exec('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', repoRoot, 'rev-parse', 'HEAD'],
+    { encoding: options.encoding, timeout: options.timeout, maxBuffer: options.maxBuffer, stdio: options.stdio, env: gitEnv, cwd: repoRoot })).trim();
+  const mainDirty = String(exec('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', repoRoot, 'status', '--porcelain'],
+    { encoding: options.encoding, timeout: options.timeout, maxBuffer: options.maxBuffer, stdio: options.stdio, env: gitEnv, cwd: repoRoot })).length > 0;
   if (!/^[a-f0-9]{40}$/.test(mainSha)) throw new Error('dryrun: git HEAD unreadable; inspect executing checkout');
   const unknown = reason => ({ decision: 'unknown', reason });
   const agents = path.join(home, 'Library', 'LaunchAgents');
@@ -79,7 +86,12 @@ export async function collectHostGateDryrun(io, { candidates = 'bindings', timeo
     try { launch = call('launchctl', ['print', `gui/${uid}/${label}`]); }
     catch (e) { if (e.status === 113) gate.state = 'not-loaded'; else add('launchctl-failed', label, e); continue; }
     const pidLines = launch.split('\n').filter(line => /^\s*pid\b/.test(line));
-    if (!pidLines.length && launch.trim()) { gate.state = 'loaded-idle'; continue; }
+    if (!pidLines.length) {
+      const states = launch.split('\n').filter(line => /^\s*state\b/.test(line));
+      if (states.length === 1 && /^\s*state = (?:waiting|not running)\s*$/.test(states[0])) gate.state = 'loaded-idle';
+      else add('launchctl-failed', label, 'unrecognized or ambiguous idle state; inspect launchctl output manually');
+      continue;
+    }
     const pidMatch = pidLines.length === 1 && /^\s*pid = ([1-9]\d*)\s*$/.exec(pidLines[0]);
     if (!pidMatch || !Number.isSafeInteger(Number(pidMatch[1]))) { add('launchctl-failed', label, 'malformed or ambiguous pid'); continue; }
     const pid = Number(pidMatch[1]); gate.gatePid = pid;

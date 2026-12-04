@@ -7002,7 +7002,8 @@ Other eligibility conditions, modes and the sanctioned writer remain unchanged.
 ### Host-gate dry run is evidence only {#host-gate-dry-run}
 
 **[HGD-1](#host-gate-dry-run) (HOST-GATE-STALE-CHECKOUT).** Read-only diagnostic `daemon-host-gate-dryrun` uses
-zeroWrites runner, memory store, no call log, `git --no-optional-locks`, host-id `create:false`.
+zeroWrites runner, memory store, no call log, host-id `create:false`, and command-pinned Git reads
+with `--no-optional-locks`, `core.fsmonitor=false`, no inherited `GIT_*` or global/system config.
 It initiates no signals. Existing timeout kills inside called code are permitted: gh child,
 main/pinned scutil and gh-shim subprocess timeouts, and runner-freshness git probes.
 It makes one best-effort gh read of `contents/host?ref=daemon-host-owner`, disabling shim
@@ -7021,7 +7022,7 @@ candidates, while pinned live still follows the matrix; (5) pinned-import → pi
 | has-children | owner (E2) | revoke-possible | owner | revoke-possible-conditional-600s if unreadable; otherwise revoke-possible-next-poll |
 | no-children / loaded-idle | owner (E2) | standby | owner | standby |
 
-Children can be read helpers: `revoke-possible` never means `revoke`. Default: `studio` LF `studio=<host-id>` without trailing LF; `--candidates=bindings,uuid` adds bare UUID.
+Children can be read helpers: `revoke-possible` never means `revoke`. Without a PID, exactly one `state = waiting` or `state = not running` proves loaded-idle; other evidence is launchctl-failed (inspect launchctl output manually). Default: `studio` LF `studio=<host-id>` without trailing LF; `--candidates=bindings,uuid` adds bare UUID.
 
 | Error kinds / expected states | Complete / exit |
 |---|---|
