@@ -9,8 +9,17 @@
  * `loadModuleRegistry` against a throwaway fixture directory) safely under any vitest pool.
  *
  * A break module's default export shape (`breaks/index.mjs`'s header has the full field-by-field description):
- *   { id, title, card, fixedBy: { sha, where }, fixPresent(root), async run({ log }), judge(report) }
+ *   { id, title, card, fixedBy: { sha, where }, fixPresent: { marker } | { fixCommit } (or a grandfathered function), async run({ log }), judge(report) }
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { parse } from 'acorn';
+import grandfather from './fixpresent-grandfather.json' with { type: 'json' };
+
+const GRANDFATHER = new Set(grandfather);
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const SHA = /^[a-f0-9]{7,40}$/i;
 const REQUIRED_BREAK_FIELDS = Object.freeze(['id', 'title', 'card', 'fixedBy', 'fixPresent', 'run', 'judge']);
 
 /** Throws a loud, specific error when `mod` (the default export of `file`) is not a valid break shape; returns
@@ -29,8 +38,55 @@ export function validateBreakShape(mod, file) {
   if (!mod.fixedBy || typeof mod.fixedBy !== 'object' || typeof mod.fixedBy.sha !== 'string' || typeof mod.fixedBy.where !== 'string') {
     throw new Error(`soak/breaks/${file}: "fixedBy" must be an object with string "sha" and "where"`);
   }
-  if (typeof mod.fixPresent !== 'function') throw new Error(`soak/breaks/${file}: "fixPresent" must be a function`);
+  const presence = mod.fixPresent;
+  const legacy = typeof presence === 'function' && GRANDFATHER.has(mod.id);
+  const declared = presence && typeof presence === 'object' && !Array.isArray(presence)
+    && Object.keys(presence).length === 1
+    && ((typeof presence.marker === 'string' && IDENTIFIER.test(presence.marker))
+      || (typeof presence.fixCommit === 'string' && SHA.test(presence.fixCommit)));
+  if (!legacy && !declared) throw new Error(`soak/breaks/${file}: "fixPresent" requires { marker: '<export>' } or { fixCommit: '<sha>' }; functions require a grandfathered id`);
   if (typeof mod.run !== 'function') throw new Error(`soak/breaks/${file}: "run" must be a function`);
   if (typeof mod.judge !== 'function') throw new Error(`soak/breaks/${file}: "judge" must be a function`);
   return mod;
+}
+
+/** Resolve declarations without executing the behaviour under test. IO is injectable for fixture trees.
+ * Git evidence is local only, with bounded time/output. Unreadable or oversized evidence means absent:
+ * restore the marker/history or request human review of the fix before admitting the break.
+ */
+export function resolveFixPresent(b, root, { git = (args, input) => execFileSync('git', args, {
+  cwd: root, input, encoding: 'utf8', timeout: 5000, maxBuffer: 8 * 1024 * 1024,
+  env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' },
+}), readFile = readFileSync } = {}) {
+  validateBreakShape(b, `${b.id}.mjs`);
+  if (typeof b.fixPresent === 'function') return Boolean(b.fixPresent(root));
+  const { marker, fixCommit } = b.fixPresent;
+  try {
+    if (marker) {
+      // Only inspect exported declarations; a comment/string mentioning a marker is not evidence.
+      const files = String(git(['grep', '-l', '-w', '-e', marker, '--', '*.mjs', '*.js']))
+        .trim().split('\n').filter(Boolean);
+      if (files.length > 1024) return false;
+      let matches = 0;
+      for (const file of files) {
+        if (file.startsWith('/') || file.split('/').includes('..')) return false;
+        const source = readFile(join(root, file), 'utf8');
+        if (source.length > 1024 * 1024) return false;
+        const ast = parse(source, { ecmaVersion: 2020, sourceType: 'module' });
+        if (ast.body.some(n => n.type === 'ExportNamedDeclaration'
+          && (n.declaration?.id?.name === marker
+            || n.declaration?.declarations?.some(d => d.id.name === marker)))) matches++;
+      }
+      return matches === 1;
+    }
+    try { git(['merge-base', '--is-ancestor', fixCommit, 'HEAD']); return true; } catch { /* rebased fix */ }
+    const patch = String(git(['show', '--pretty=format:', '--no-ext-diff', '--no-textconv', fixCommit, '--']));
+    const id = String(git(['patch-id', '--stable'], patch)).trim().split(/\s+/)[0];
+    if (!id) return false;
+    // Keep commit headers so patch-id receives distinct, identifiable commit patches.
+    const history = git(['log', '--pretty=medium', '--no-ext-diff', '--no-textconv', '-p', 'HEAD', '--']);
+    return String(git(['patch-id', '--stable'], history)).trim().split('\n')
+      .some(line => line.trim().split(/\s+/)[0] === id);
+  } catch { return false; }
 }

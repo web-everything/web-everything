@@ -9,16 +9,22 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { resolveFixPresent } from './breaks-shape.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..');
 
-export function defineBreakTest(b) {
-  const present = b.fixPresent(REPO_ROOT);
+export function defineBreakTest(b, { root = REPO_ROOT, git, readFile, testApi = { describe, expect, it } } = {}) {
+  const { describe, expect, it } = testApi;
+  const present = resolveFixPresent(b, root, { git, readFile });
+  const legacyAbsent = !present && typeof b.fixPresent === 'function';
   const title = present
     ? `${b.title} — stays fixed (fix ${b.fixedBy.sha})`
+    : !legacyAbsent ? `[FIX ABSENT: restore declared evidence or request human review — ${b.card}] ${b.title}`
     : `[EXPECTED-FAIL: fix ${b.fixedBy.sha} (${b.fixedBy.where}) is not in this tree — ${b.card}] ${b.title}`;
   describe(`daemon soak — break ${b.id}`, () => {
-    (present ? it : it.fails)(title, async () => {
+    (legacyAbsent ? it.fails : it)(title, async () => {
+      // Declared sources fail closed; only grandfathered breaks retain expected-fail mode.
+      if (!legacyAbsent) expect(present).toBe(true);
       const report = await b.run({});
       expect(b.judge(report)).toEqual([]);
     });

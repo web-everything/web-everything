@@ -45,6 +45,14 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
+    scope: 'files',
+    why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',
+    matches: (f) => f.startsWith('scripts/conveyor/soak/breaks/') && f.endsWith('.mjs'),
+    inputs: ['scripts/conveyor/soak/fixpresent-grandfather.json', 'scripts/conveyor/soak/breaks-shape.mjs',
+      'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/drain-queue-safety-same-head-retry.test.mjs',
     scope: 'files',
     why: 'pins card-only shard evidence to the CI producer using workflow text in a temporary fixture',
