@@ -9,6 +9,7 @@ import { sealedFromStatus } from '../../lib/red-team-sealed-status.mjs';
 import { recordRedTeamStatus, readRedTeamStatus } from '../../lib/drain-red-team-evidence.mjs';
 import { redTeamCheckRunPayload, evaluateRedTeamCheckFact } from '../../lib/red-team-check-run.mjs';
 import { runRedTeam } from '../review-extra-seats.mjs';
+import * as ruledRuns from '../../lib/red-team-run-result.mjs';
 import * as ruledPids from '../../lib/pid-alive.mjs';
 const ruledHost = vi.hoisted(() => ({ active: false }));
 vi.mock('node:os', async original => {
@@ -254,6 +255,19 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
     expect(provider).not.toHaveBeenCalled();
   });
   describe('condition (5): a stored security finding, confirmed or not, refuses the ruled run', () => {
+    function setupWith(finding) {
+      const f = setup(), previousId = f.ruledResult.id;
+      f.finding = { ...f.finding, ...finding };
+      const result = { ...f.comments[0], body: renderRedTeamComment({ pr, rev: head,
+        findings: [f.finding], recheckStatus: 'ok', foldedVerdict: 'changes' }) };
+      const id = liveResultGateState([result], pr, head).resultId;
+      f.comments = [result, ...f.comments.slice(1).map(c => ({ ...c, body: c.body.replaceAll(previousId, id) }))];
+      f.status = { ...f.status, sealedBreaks: sealedBreakKeys([f.finding]) };
+      f.ruledResult = { id, at: Date.parse(result.createdAt) };
+      f.records = [{ ...f.records[0], ruledResult: f.ruledResult, findings: [f.finding] }];
+      f.priorRows = f.records.map(({ ruledResult: _r, ...row }) => row);
+      return f;
+    }
     const unconfirmed = { summary: 'unconfirmed stored finding', category: 'edge-case', file: 'scripts/other.mjs', line: 9,
       impactIfUnfixed: 'broken', confirmedByRecheck: false };
     async function guard(f, { status = f.status, rows = f.priorRows } = {}) {
@@ -268,6 +282,137 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
         redTeamAdmission: { schema: 1, pid: 123, queued, prior: status, ruledResult: f.ruledResult } }, io);
       return { out, provider, runSeat, postComment };
     }
+    it('P9a: a released confirmed break with category security refuses at the seat guard', async () => {
+      const f = setupWith({ category: 'security', findingClass: 'correctness-in-normal-use',
+        classBasis: 'normal use', confirmedByRecheck: true });
+      const { out, provider, runSeat } = await guard(f);
+      expect(out.status).toBe('not-owed'); expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+    });
+    it('P9b: an unconfirmed category-security finding held only in the seat row refuses at the seat guard', async () => {
+      const f = setup();
+      const rows = [{ ...f.priorRows[0], findings: [f.finding, { category: 'security', confirmedByRecheck: false }] }];
+      const { out, provider, runSeat } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+    });
+    it.each([
+      { category: 'security', findingClass: 'attacker-same-user' },
+      { category: 'edge-case', findingClass: 'attacker-same-user' },
+      { category: 'edge-case', findingClass: 'correctness-in-normal-use', alsoClasses: ['attacker-same-user'] },
+    ])('P9c: a released confirmed attacker-same-user break refuses at the seat guard (%j)', async signal => {
+      const f = setupWith({ ...signal, classBasis: 'same user', confirmedByRecheck: true });
+      const { out, provider, runSeat } = await guard(f);
+      expect(out.status).toBe('not-owed'); expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+    });
+    it.each([
+      { findingClass: 'attacker-same-user' },
+      { reportedSecurityClass: 'attacker-same-user' },
+    ])('P9 row-only class: an unconfirmed same-user finding held only in the seat row refuses (%j)', async signal => {
+      const f = setup();
+      const rows = [{ ...f.priorRows[0], findings: [f.finding, { ...unconfirmed, ...signal }] }];
+      const { out, provider, runSeat } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+    });
+    it.each(['model', 'recheck'])('W1 merge: a dropped %s security class survives as refusal-only evidence', source => {
+      const finding = { ...VALID_SEAT_FINDING, category: 'edge-case', findingClass: 'attacker-same-user', classBasis: 'same user' };
+      const check = { index: 0, confirmed: false, reason: 'x' };
+      if (source === 'recheck') {
+        delete finding.findingClass; delete finding.classBasis;
+        Object.assign(check, { findingClass: 'attacker-same-user', classBasis: 'same user' });
+      }
+      const [merged] = applyRecheck([finding], { checks: [check] });
+      expect(merged).toMatchObject({ reportedSecurityClass: 'attacker-same-user' });
+      expect(merged.findingClass).toBeUndefined();
+      expect(ruledRuns.isSecurityFinding(merged)).toBe(true);
+      const [kept] = applyRecheck([{ ...finding, findingClass: 'attacker-same-user', classBasis: 'same user' }],
+        { checks: [{ ...check, findingClass: 'attacker-same-user', classBasis: 'same user' }] });
+      expect(kept.findingClass).toBe('attacker-same-user');
+      expect(kept).not.toHaveProperty('reportedSecurityClass');
+      const [flagged] = applyRecheck([{ ...finding, findingClass: 'security-reachable-today' }], { checks: [check] });
+      expect(flagged.securityReachableToday).toBe(true);
+      expect(flagged).not.toHaveProperty('reportedSecurityClass');
+    });
+    async function writtenSameUserRows() {
+      const f = setup();
+      const finding = { ...VALID_SEAT_FINDING, category: 'edge-case', findingClass: 'attacker-same-user', classBasis: 'same user' };
+      const runSeat = vi.fn(async () => ({ exitCode: 0,
+        report: { lastMessage: answer({ 'red-team': { verdict: 'changes', findings: [finding] } }) } }));
+      const runRecheck = vi.fn(async () => ({ checks: [{ index: 0, confirmed: false, reason: 'x' }] }));
+      const { io, rows } = ruledSeatIo({ readRecords: () => [], readRedTeamStatus: () => null,
+        readRecoveryComments: () => [], readRecoveryHead: () => head, listComments: () => [],
+        cliAvailable: p => p === 'codex', runSeat, runRecheck, postComment: () => {},
+        withRedTeamPublicationLock: (_key, fn) => fn(), redTeamStatus: () => {} });
+      const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
+        redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' } }, io);
+      expect(out.status).toBe('ran'); expect(runSeat).toHaveBeenCalledTimes(1); expect(runRecheck).toHaveBeenCalledTimes(1);
+      expect(rows).toHaveLength(1);
+      return { f, rows };
+    }
+    it('W1 writer to guard: a model-reported attacker-same-user class dropped by the recheck merge still refuses', async () => {
+      const { f, rows } = await writtenSameUserRows();
+      const { out, provider, runSeat } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+      expect(rows[0].findings[0]).toMatchObject({ reportedSecurityClass: 'attacker-same-user' });
+    });
+    it.each(['category', 'writer'])('P9 publication re-check: fresh %s security evidence inside the lock is not published', async source => {
+      const { f, rows } = source === 'writer' ? await writtenSameUserRows() : { f: setup(), rows: null };
+      const queued = { ...f.status, status: 'queued', retryCount: 1, pid: 123 };
+      let strictReads = 0, locked = false;
+      const runSeat = vi.fn(async () => ({ exitCode: 0,
+        report: { lastMessage: answer({ 'red-team': { verdict: 'accept', findings: [] } }) } }));
+      const postComment = vi.fn();
+      const readRecords = vi.fn(options => {
+        if (options?.strict && ++strictReads === 2) {
+          expect(locked).toBe(true);
+          return rows ?? [{ ...f.priorRows[0], findings: [f.finding, { category: 'security', confirmedByRecheck: false }] }];
+        }
+        return f.priorRows;
+      });
+      const { io } = ruledSeatIo({ readRecords, readRedTeamStatus: () => queued,
+        readRecoveryComments: () => f.comments, readRecoveryHead: () => head, listComments: () => f.comments,
+        readRecoveryCheckFact: () => ({ ok: false, reason: 'red-team check run failed (failure)' }),
+        cliAvailable: p => p === 'codex', runSeat, postComment, redTeamStatus: () => {},
+        withRedTeamPublicationLock: (_key, fn) => {
+          locked = true;
+          try { return fn(); } finally { locked = false; }
+        } });
+      const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
+        redTeamMode: 'fresh', env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' },
+        redTeamAdmission: { schema: 1, pid: 123, queued, prior: f.status, ruledResult: f.ruledResult } }, io);
+      expect(runSeat).toHaveBeenCalledTimes(1); expect(strictReads).toBe(2);
+      expect(postComment).not.toHaveBeenCalled(); expect(out.comment.status).toBe('error');
+    });
+    it('W1 resume: a normal completed row retains reported security evidence', async () => {
+      const { f, rows } = await writtenSameUserRows();
+      const readEvidence = vi.fn(() => 'attacker-same-user'), provider = vi.fn();
+      Object.defineProperty(rows[0].findings[0], 'reportedSecurityClass', { get: readEvidence, enumerable: true });
+      const { io } = ruledSeatIo({ readRecords: () => rows, readRedTeamStatus: () => null,
+        readRecoveryHead: () => head, readRecoveryComments: () => [], listComments: () => [],
+        cliAvailable: provider, postComment: () => {}, withRedTeamPublicationLock: (_key, fn) => fn(), redTeamStatus: () => {} });
+      const out = await runRedTeam({ repo: REPO, pr, lanePath: policy.root, loopPayload: f.loopPayload,
+        env: {} }, io);
+      expect(out.status).toBe('resumed');
+      expect(readEvidence).toHaveBeenCalled();
+      expect(provider).not.toHaveBeenCalled();
+    });
+    it.each([
+      { securityReachableToday: true }, { category: 'Security' },
+      { findingClass: 'attacker-same-user' }, { alsoClasses: ['security-reachable-today'] },
+    ])('do-not-repeat brief never lists a security finding (%j)', signal => {
+      const f = setup();
+      const text = buildRedTeamTask({ pr, repo: REPO, title: 'fixture', dir: policy.root,
+        diffFile: 'net.diff', bodyFile: 'body.md', ruledFindings: [f.finding,
+          { ...f.finding, ...signal, summary: 'SECURITY-MUST-NOT-APPEAR' }] });
+      expect(text).toContain(f.finding.summary);
+      expect(text).not.toContain('SECURITY-MUST-NOT-APPEAR');
+    });
     it.each([
       ['flag with files read', { securityReachableToday: true, filesRead: ['scripts/other.mjs'] }],
       ['flag without files read', { securityReachableToday: true }],

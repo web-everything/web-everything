@@ -9,7 +9,7 @@ import { recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir } from '../lib
 import { publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCheckRunIsEvidence, readRedTeamRecoveryFact, resolveWeAppId, withRedTeamCheckLock } from '../lib/red-team-check-run.mjs';
 import { normalizeRedTeamResult } from '../lib/review-red-team-on-skip.mjs';
-import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity } from '../lib/red-team-run-result.mjs';
+import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';
 import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
@@ -1429,7 +1429,7 @@ export function buildRedTeamTask({ pr, repo, title, dir, diffFile, bodyFile, inl
     ? ['', 'Already raised by the reviewers (do NOT repeat these):', ...claudeFindings.slice(0, 20).map((f) => `- ${capText(f.summary, 300)}`)]
     : [];
   const example = { lenses: { [RED_TEAM_SEAT.key]: { verdict: 'accept', findings: [] } } };
-  const ruled = ruledFindings.filter(f => f && !f.securityReachableToday && (f.confirmed || f.confirmedByRecheck))
+  const ruled = ruledFindings.filter(f => !isSecurityFinding(f) && (f.confirmed || f.confirmedByRecheck))
     .slice(0, 20).map(f => `- ${`${f.file ?? '?'}:${f.line ?? '?'} — ${f.summary ?? ''}`.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 300)}`);
   const ruledBlock = ruled.length ? ['',
     'Already ruled by the operator on this head (card / not-real); do NOT repeat these. Report any DIFFERENT break; if unsure whether it is different, report it.',
@@ -1562,7 +1562,9 @@ export function applyRecheck(findings, value) {
       || [f.findingClass, c?.findingClass].includes('security-reachable-today');
     const classBasis = !findingClass ? undefined : findingClass === f.findingClass ? f.classBasis : c?.classBasis;
     const unverifiable = !c || c.unverifiable === true || (c.confirmed !== true && filesRead.length === 0);
+    const reportedClass = [f.findingClass, c?.findingClass].find(v => isSecurityFinding({ findingClass: v }));
     return { ...f, findingClass, classBasis, ...(alsoClasses.length ? { alsoClasses } : { alsoClasses: undefined }), ...(securityReachableToday ? { securityReachableToday: true } : {}), confirmedByRecheck: !unverifiable && c?.confirmed === true,
+      ...(!isSecurityFinding({ findingClass, alsoClasses, securityReachableToday }) && reportedClass !== undefined ? { reportedSecurityClass: reportedClass } : {}),
       recheckOutcome: unverifiable ? 'unverifiable' : c.confirmed ? 'confirmed' : 'not confirmed',
       filesRead, recheckReason: c ? publishableRecheckReason(c.reason) : 'insufficient evidence' };
   });
@@ -1750,6 +1752,7 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   }
   const findings = prior.findings.map((f) => withFileReadEvidence({
     summary: f.summary, findingClass: f.findingClass, classBasis: f.classBasis, alsoClasses: f.alsoClasses,
+    ...(f.reportedSecurityClass ? { reportedSecurityClass: f.reportedSecurityClass } : {}),
     ...(f.securityReachableToday === true ? { securityReachableToday: true } : {}), category: f.category ?? null, file: f.file ?? null, line: f.line ?? null, impactIfUnfixed: f.impactIfUnfixed ?? null,
     recheckOutcome: f.recheckOutcome ?? (f.confirmedByRecheck ? 'confirmed' : f.filesRead?.length ? 'not confirmed' : 'unverifiable'), filesRead: f.filesRead,
     failure_scenario: f.failure_scenario ?? null, confirmedByRecheck: f.confirmedByRecheck === true, recheckReason: f.recheckReason ?? null,
@@ -2227,6 +2230,7 @@ export async function completeRedTeam({ pr, repo, loopPayload, pass, post = true
       builder: { provider: builder.provider, model: builder.model, taskType: builder.taskType, source: builder.source },
       findings: seatRow.findings.map((f, i) => ({
         ...f, findingClass: findings[i]?.findingClass, classBasis: publishable(findings[i]?.classBasis), alsoClasses: findings[i]?.alsoClasses,
+        ...(findings[i]?.reportedSecurityClass ? { reportedSecurityClass: findings[i].reportedSecurityClass } : {}),
         ...(findings[i]?.securityReachableToday === true ? { securityReachableToday: true } : {}), category: publishable(findings[i]?.category), failure_scenario: publishable(findings[i]?.failure_scenario),
         recheckOutcome: findings[i]?.recheckOutcome, filesRead: findings[i]?.filesRead,
         confirmedByRecheck: findings[i]?.confirmedByRecheck ?? false, recheckReason: publishable(findings[i]?.recheckReason),

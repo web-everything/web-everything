@@ -2,6 +2,8 @@ import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { runGhSync } from '../gh-throttle.mjs';
 import * as trustedRecovery from '../review-red-team-on-skip.mjs';
 import * as ruledRuns from '../red-team-run-result.mjs';
+import { scanRoot, scopedScanFiles } from '../repo-scan-tests.mjs';
+import { fileURLToPath, URL as NodeURL } from 'node:url';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../red-team-gate.mjs';
 import { deriveRedTeamVerdictDetail } from '../red-team-verdict.mjs';
 import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
@@ -122,6 +124,70 @@ function fixture(over = {}) {
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
 
+// @repo-scanning-test — bounded to the four ruled-rerun evidence readers; honours VERIFY_SCAN_FILES/ROOT.
+const SECURITY_SCAN_FILES = [
+  'scripts/lib/red-team-run-result.mjs', 'scripts/operations/review-extra-seats.mjs',
+  'scripts/lib/review-red-team-on-skip.mjs', 'scripts/operations/review-job.mjs',
+];
+const SECURITY_SCAN_ALLOWLIST = [
+  { file: "scripts/lib/red-team-run-result.mjs", text: "const [category, , , , , , findingClass, , alsoClasses, securityReachableToday] = parsed;", reason: "predicate-input" },
+  { file: "scripts/lib/red-team-run-result.mjs", text: "return isSecurityFinding({ category, findingClass, alsoClasses, securityReachableToday });", reason: "predicate-input" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';", reason: "predicate-input" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "export const CLAUDE_SEAT_FOR_CATEGORY = Object.freeze({ security: 'judgeSecurity' });", reason: "miss-attribution" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "const CLAUDE_SEAT_LENS = Object.freeze({ judge: 'correctness', judgeSecurity: 'security' });", reason: "enum-constant" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "export const RED_TEAM_CATEGORIES = Object.freeze(['failing-input', 'edge-case', 'security']);", reason: "enum-constant" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "'security-reachable-today (reachable security flaw), theoretical-race (hypothetical concurrency),',", reason: "prompt-text" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "'attacker-same-user (same-user attacker, multi-tenant or productization concern), coverage-or-style (test coverage or style).',", reason: "prompt-text" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "'security-reachable-today is never deferred unless the operator explicitly allows it. Report only the class and basis, never an action.',", reason: "prompt-text" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "const securityReachableToday = f.securityReachableToday === true", reason: "write-side-carry" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "|| [f.findingClass, c?.findingClass].includes('security-reachable-today');", reason: "write-side-carry" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "return { ...f, findingClass, classBasis, ...(alsoClasses.length ? { alsoClasses } : { alsoClasses: undefined }), ...(securityReachableToday ? { securityReachableToday: true } : {}), confirmedByRecheck: !unverifiable && c?.confirmed === true,", reason: "write-side-carry" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "...(!isSecurityFinding({ findingClass, alsoClasses, securityReachableToday }) && reportedClass !== undefined ? { reportedSecurityClass: reportedClass } : {}),", reason: "write-side-carry" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "return CLAUDE_SEAT_FOR_CATEGORY[f?.category] ?? 'judge';", reason: "miss-attribution" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "+ `${f.securityReachableToday === true ? '\\n   - Security class: security-reachable-today' : ''}`", reason: "render" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "...(f.reportedSecurityClass ? { reportedSecurityClass: f.reportedSecurityClass } : {}),", reason: "write-side-carry" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "...(f.securityReachableToday === true ? { securityReachableToday: true } : {}), category: f.category ?? null, file: f.file ?? null, line: f.line ?? null, impactIfUnfixed: f.impactIfUnfixed ?? null,", reason: "write-side-carry" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "...(findings[i]?.reportedSecurityClass ? { reportedSecurityClass: findings[i].reportedSecurityClass } : {}),", reason: "write-side-carry" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "...(findings[i]?.securityReachableToday === true ? { securityReachableToday: true } : {}), category: publishable(findings[i]?.category), failure_scenario: publishable(findings[i]?.failure_scenario),", reason: "write-side-carry" },
+ ];
+
+// The root, file set and reader are explicit ports, including for the negative fixtures below.
+function scanSecurityTests({ root, files, read = readFileSync }) {
+  const sources = new Map(files.map(file => [file, read(join(root, file), 'utf8')]));
+  const definitions = [...sources].flatMap(([file, source]) =>
+    [...source.matchAll(/export function isSecurityFinding\b/g)].map(() => file));
+  const allowed = SECURITY_SCAN_ALLOWLIST.filter(entry => files.includes(entry.file));
+  const hits = [];
+  for (const [file, source] of sources) {
+    const outside = source.replace(/export function isSecurityFinding\(f\) \{[\s\S]*?^\}/gm, '')
+      .replace(/^export const SECURITY_FINDING_CLASSES = .*;$/gm, '');
+    for (const raw of outside.split('\n')) {
+      const text = raw.trim();
+      if (/^(?:\/\/|\/\*|\*|$)/.test(text)) continue;
+      if (/securityReachableToday|reportedSecurityClass|SECURITY_FINDING_CLASSES|security-reachable-today|attacker-same-user/.test(text)
+        || /['"]security['"]/.test(text)
+        || (/category/i.test(text) && (/security/i.test(text) || /CATEGORY\[/.test(text)))
+        || /\/[^/\n]*security[^/\n]*\//i.test(text)
+        || /\b(?:const|let|var|function)\s+securityFinding\b/.test(text)
+        || /^import .*\bisSecurityFinding\b/.test(text)) hits.push({ file, text });
+    }
+  }
+  const errors = [];
+  const predicateFile = SECURITY_SCAN_FILES[0], seatFile = SECURITY_SCAN_FILES[1];
+  if (files.includes(predicateFile) && (definitions.length !== 1 || definitions[0] !== predicateFile)) errors.push('predicate definition missing or duplicated');
+  if (!files.includes(predicateFile) && definitions.length) errors.push('predicate defined outside its authority');
+  if (sources.has(seatFile) && !/^import \{[^}]*\bisSecurityFinding\b[^}]*\} from ['"]\.\.\/lib\/red-team-run-result\.mjs['"];$/m.test(sources.get(seatFile))) errors.push('seat does not import the predicate');
+  const reasons = ['prompt-text', 'enum-constant', 'miss-attribution', 'write-side-carry', 'render', 'predicate-input'];
+  for (const entry of allowed) {
+    if (!reasons.includes(entry.reason)) errors.push('invalid allowlist reason');
+    if (hits.filter(hit => hit.file === entry.file && hit.text === entry.text).length !== 1) errors.push(`stale or duplicate allowlist: ${entry.file}: ${entry.text}`);
+  }
+  for (const hit of hits) {
+    if (allowed.filter(entry => entry.file === hit.file && entry.text === hit.text).length !== 1) errors.push(`ad-hoc security test: ${hit.file}: ${hit.text}`);
+  }
+  return errors;
+}
+
 describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
   const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
   function witness({ security = false, two = false, extra = [] } = {}) {
@@ -179,6 +245,113 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
   });
   const extraFinding = { summary: 'extra finding', file: 'scripts/other.mjs', line: 9,
     category: 'edge-case', impactIfUnfixed: 'broken' };
+  function witnessWith(signal) {
+    const f = witness(), oldId = f.id;
+    const finding = { summary: 'released break', file: 'scripts/example.mjs', line: 3,
+      category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true, ...signal };
+    const result = { ...f.comments[0], body: renderRedTeamComment({ pr, rev: head,
+      findings: [finding], recheckStatus: 'ok', foldedVerdict: 'changes' }) };
+    f.id = liveResultGateState([result], pr, head).resultId;
+    f.comments = [result, ...f.comments.slice(1).map(c => ({ ...c, body: c.body.replaceAll(oldId, f.id) }))];
+    f.status.sealedBreaks = sealedBreakKeys([finding]);
+    return f;
+  }
+  it('T-SCAN: no ad-hoc security test outside isSecurityFinding', async () => {
+    const root = scanRoot(fileURLToPath(new NodeURL('../../../', import.meta.url)));
+    const files = scopedScanFiles(SECURITY_SCAN_FILES);
+    const sourceFs = await vi.importActual('node:fs');
+    // Snapshot only the declared source inputs into the temporary fixture, never host state.
+    const fixtureRoot = join(policy.root, 'security-source');
+    for (const file of files) {
+      const destination = join(fixtureRoot, file);
+      mkdirSync(join(destination, '..'), { recursive: true });
+      writeFileSync(destination, sourceFs.readFileSync(join(root, file), 'utf8'));
+    }
+    expect(scanSecurityTests({ root: fixtureRoot, files })).toEqual([]);
+  });
+  it.each([
+    "const unsafe = f['securityReachableToday'];",
+    'const unsafe = f.securityReachableToday\n === true;',
+    "function helper(f) { return f.category === 'security'; }",
+    "const unsafe = f.category === 'cybersecurity';",
+    "const unsafe = /security/i.test(f.category);",
+    'const securityFinding = () => false;',
+    "const unsafe = f.reportedSecurityClass;",
+  ])('T-SCAN tripwire detects decision mentions: %s', text => {
+    const file = SECURITY_SCAN_FILES[2], root = join(policy.root, 'tripwire');
+    mkdirSync(join(root, 'scripts/lib'), { recursive: true });
+    writeFileSync(join(root, file), text);
+    expect(scanSecurityTests({ root, files: [file] })).toEqual(expect.arrayContaining([expect.stringContaining('ad-hoc security test')]));
+  });
+  it('T-SCAN refuses missing and unreadable sources', () => {
+    const root = join(policy.root, 'missing');
+    expect(() => scanSecurityTests({ root, files: SECURITY_SCAN_FILES })).toThrow();
+    expect(() => scanSecurityTests({ root, files: SECURITY_SCAN_FILES, read: () => { throw Error('unreadable'); } })).toThrow('unreadable');
+  });
+  it('P9a at the planner: a released category-security break refuses', () => {
+    const f = witnessWith({ category: 'security', findingClass: 'correctness-in-normal-use', classBasis: 'normal use' });
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f).action).toBe('skip');
+  });
+  it('P9c at the planner: a released attacker-same-user break refuses', () => {
+    const f = witnessWith({ category: 'edge-case', findingClass: 'attacker-same-user', classBasis: 'same user' });
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f).action).toBe('skip');
+  });
+  it('P9 posted: an unconfirmed category-security finding in the posted comment refuses', () => {
+    const f = witness({ extra: [{ ...extraFinding, category: 'security', confirmedByRecheck: false }] });
+    expect(ruledRuns.releasedRuledRedTeamResult({ ...f, sealed: sealedFromStatus(f.status, f.head) })).toBeNull();
+  });
+  it.each(['sealedBreaks', 'sealedPosted'])('P9 seal keys: a %s key whose category is security refuses', field => {
+    const f = witness();
+    const key = JSON.parse(f.status.sealedBreaks[0]);
+    expect(key).toHaveLength(10);
+    key[0] = 'security'; key[6] = 'correctness-in-normal-use'; key[9] = false;
+    f.status[field] = [JSON.stringify(key)];
+    expect(ruledRuns.releasedRuledRedTeamResult({ ...f, sealed: sealedFromStatus(f.status, f.head) })).toBeNull();
+  });
+  it('P9 status findings: a projected status finding with only category security refuses', () => {
+    const f = witness();
+    f.status.result = { status: 'ran', findings: [{ summary: 'projected finding', file: 'scripts/other.mjs',
+      line: 9, category: 'security', confirmed: false }] };
+    expect(ruledRuns.statusSecurityFinding(f.status)).toBe(true);
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+  });
+  describe('isSecurityFinding truth table', () => {
+    const securityClasses = ['security-reachable-today', 'attacker-same-user'];
+    it('exports exactly the two refusal classes', () => {
+      expect(ruledRuns.SECURITY_FINDING_CLASSES).toEqual(securityClasses);
+    });
+    it.each([
+      { securityReachableToday: true }, { securityReachableToday: 'true' },
+      { securityReachableToday: 0 }, { securityReachableToday: '' },
+      ...securityClasses.map(findingClass => ({ findingClass })),
+      { findingClass: ' Attacker-Same-User ' },
+      ...securityClasses.flatMap(cls => [
+        { alsoClasses: [cls] }, { findingClass: 'invalid', alsoClasses: [cls] },
+      ]),
+      { alsoClasses: 'attacker-same-user' }, { alsoClasses: [' SECURITY-REACHABLE-TODAY '] },
+      ...['attacker-same-user', '', false, null, undefined, 0, 'invalid'].map(reportedSecurityClass => ({ reportedSecurityClass })),
+      ...['security', 'Security', ' security ', 'security hole', 'security_issue', 'cybersecurity',
+        '[withheld: failed the secret scrub]'].map(category => ({ category })),
+      null, 'x', undefined, 42,
+      { get category() { throw Error('unreadable category'); } },
+    ])('refuses security or unreadable evidence (%#)', finding => {
+      expect(ruledRuns.isSecurityFinding(finding)).toBe(true);
+    });
+    it.each([
+      { category: 'edge-case', findingClass: 'correctness-in-normal-use' },
+      { category: 'failing-input' }, { securityReachableToday: false },
+      { securityReachableToday: null }, { securityReachableToday: undefined }, {},
+    ])('allows readable non-security evidence (%j)', finding => {
+      expect(ruledRuns.isSecurityFinding(finding)).toBe(false);
+    });
+    it('refuses a null sealed finding before inspecting its confirmed flag', () => {
+      const f = witness();
+      expect(ruledRuns.releasedRuledRedTeamResult({ ...f,
+        sealed: { ...sealedFromStatus(f.status, f.head), findings: [null] } })).toBeNull();
+    });
+  });
   it('T6 P6: the planner refuses unconfirmed security retained behind a seal on an object result', () => {
     const f = witness();
     f.status.result = { status: 'ran', comment: 'posted', findings: [

@@ -5,10 +5,21 @@ import { allClasses } from './finding-class-policy.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
 import { citedGrantHeads } from '../conveyor/standing-ruling-mark.mjs';
 
-const securityFinding = f => f.securityReachableToday === true || allClasses(f).includes('security-reachable-today')
-  // Condition (5) reads the raw class fields too: `allClasses` drops `alsoClasses` when the main class is missing or invalid.
-  || f.findingClass === 'security-reachable-today' || (Array.isArray(f.alsoClasses) && f.alsoClasses.includes('security-reachable-today'));
-const unsafeList = list => !Array.isArray(list) || list.some(f => !f || typeof f !== 'object' || securityFinding(f));
+export const SECURITY_FINDING_CLASSES = Object.freeze(['security-reachable-today', 'attacker-same-user']);
+
+/** Refusal-only security evidence for a ruled rerun, including unreadable or scrubbed evidence. */
+export function isSecurityFinding(f) {
+  try {
+    if (f === null || typeof f !== 'object') return true;
+    const flag = f.securityReachableToday;
+    if ((flag !== undefined && flag !== null && flag !== false) || 'reportedSecurityClass' in f) return true;
+    if (typeof f.category === 'string' && /security|withheld/i.test(f.category)) return true;
+    const also = f.alsoClasses;
+    return [f.findingClass, ...(Array.isArray(also) ? also : [also]), ...allClasses(f)]
+      .some(value => typeof value === 'string' && SECURITY_FINDING_CLASSES.includes(value.trim().toLowerCase()));
+  } catch { return true; }
+}
+const unsafeList = list => !Array.isArray(list) || list.some(isSecurityFinding);
 
 /** Condition (5) on the status's own stored findings (a seat-posted object result, or `storedFindings` carried across a
  * resume). The seal keeps confirmed breaks only, so it cannot answer this. True when any stored finding is security,
@@ -47,18 +58,18 @@ export function releasedRuledRedTeamResult({ comments, pr, head, sealed = null, 
     if (storedBreaks.some(key => {
       const parsed = JSON.parse(key);
       if (!Array.isArray(parsed) || parsed.length !== 10) return true; // Condition (5): a malformed stored key cannot prove "no security".
-      const [, , , , , , findingClass, , alsoClasses, securityReachableToday] = parsed;
-      return securityFinding({ findingClass, alsoClasses, securityReachableToday });
+      const [category, , , , , , findingClass, , alsoClasses, securityReachableToday] = parsed;
+      return isSecurityFinding({ category, findingClass, alsoClasses, securityReachableToday });
     })) return null;
     // Condition (5): no security finding allows the run, confirmed or not. The seal above keeps confirmed breaks only.
-    if (Array.isArray(sealed.findings) && sealed.findings.some(f => f && securityFinding(f))) return null;
+    if (Array.isArray(sealed.findings) && sealed.findings.some(isSecurityFinding)) return null;
     const hit = redTeamResultCommentForHead(comments, pr, head);
     if (!hit || hit.carriedFrom || !isPublishableRedTeamResult(hit.parsed)) return null;
     const at = Date.parse(commentCreatedAt(hit.comment));
     if (!Number.isFinite(at)) return null;
-    if (hit.parsed.findings.some(securityFinding)) return null; // Condition (5): every posted finding, before the confirmed filter.
+    if (hit.parsed.findings.some(isSecurityFinding)) return null; // Condition (5): every posted finding, before the confirmed filter.
     const findings = hit.parsed.findings.filter(f => f.confirmed);
-    if (!findings.length || findings.some(securityFinding)) return null;
+    if (!findings.length || findings.some(isSecurityFinding)) return null;
     const id = redTeamResultId(hit.parsed);
     const rulings = operatorRulingsOnLiveResult(comments, pr, head);
     const disposition = readRedTeamDisposition({ comments, pr, head, sealed, repo, standingRuling, env, setting, operatorRulings });
