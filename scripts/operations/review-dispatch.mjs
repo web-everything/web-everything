@@ -463,6 +463,7 @@ const REVIEW_CODE_PATH_FILES = new Set([
   // the operation engine review-pr / cli-adapter / review-loop-cli run on
   'scripts/operations/engine.mjs', 'scripts/operations/effect-executor.mjs', 'scripts/operations/registry.mjs',
   'scripts/operations/run-record.mjs', 'scripts/operations/run-store.mjs', 'scripts/operations/run.mjs',
+  'scripts/operations/operation-bindings.mjs',
   'scripts/operations/scaffold-io.mjs', 'scripts/operations/step-kinds.mjs',
   // cli-adapter's submit outcome summary and spawn diagnostic redaction helpers
   'scripts/operations/open-pr.mjs', 'scripts/lib/describe-spawn-failure.mjs',
