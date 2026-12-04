@@ -80,6 +80,27 @@ export function atomicWriteText(file, data, encoding = 'utf8') {
 
 const PR_LIST_LIMIT = 300;
 
+/** Validate in request order; a null plan defers pure planning until syntax and selection are valid. */
+function selectHeldItems(plan, items, flagValue) {
+  if (flagValue === true) return { refusals: ['item-flag-needs-value'] };
+  const refusals = [], requested = new Set();
+  const byNumber = new Map(items.map(item => [String(item.num), item]));
+  for (const token of String(flagValue).split(',')) {
+    // Require the absolute end: `$` alone would accept a trailing newline.
+    if (!/^[1-9][0-9]*$(?![\s\S])/.test(token)) {
+      refusals.push(`item-flag-invalid: ${token === '' ? '""' : token}`);
+      continue;
+    }
+    if (requested.has(token)) { refusals.push(`item-duplicate: ${token}`); continue; }
+    requested.add(token);
+    const item = byNumber.get(token);
+    if (!item) refusals.push(`item-unknown: ${token}`);
+    else if (item.done) refusals.push(`item-not-pending: ${token} (${item.doneReason})`);
+  }
+  if (refusals.length) return { refusals };
+  return { selected: (plan ?? planFiling(items)).filter(item => requested.has(String(item.num))) };
+}
+
 export async function main(argv, deps = {}) {
   const { env = process.env, stdout = process.stdout, stderr = process.stderr,
     exec = (bin, args, options) => execFileSync(bin, args, { ...options, encoding: 'utf8' }),
@@ -212,7 +233,9 @@ export async function main(argv, deps = {}) {
       return 0;
     }
     if (argv[0] !== 'file') throw new Error('usage: held-cards-io.mjs add|list|status|check|file');
-    const plan = planFiling(items);
+    const selection = 'item' in flags ? selectHeldItems(null, items, flags.item) : { selected: planFiling(items) };
+    if (selection.refusals) { stderr.write(selection.refusals.join('\n') + '\n'); return 2; }
+    const plan = selection.selected;
     if (!plan.length) { say('nothing to file'); return 0; }
     if (flags['dry-run']) {
       say(flags.json ? JSON.stringify(plan) : plan.map(item => `${item.num}. ${item.kind} ${item.size ?? '-'} ${item.title}`).join('\n'));
@@ -225,7 +248,10 @@ export async function main(argv, deps = {}) {
     const filing = withPathLock(`${list}.filing`, ({ touch }) => {
     beat = touch;
     holdsFiling = true;
-    const pending = planFiling(parseHeldCards(read(list, '')).items);
+    const lockedItems = parseHeldCards(read(list, '')).items;
+    const lockedSelection = 'item' in flags ? selectHeldItems(null, lockedItems, flags.item) : { selected: planFiling(lockedItems) };
+    if (lockedSelection.refusals) { stderr.write(lockedSelection.refusals.join('\n') + '\n'); return 2; }
+    const pending = lockedSelection.selected;
     if (!pending.length) { say('nothing to file'); return 0; }
     if (!flags.blocking) {
       const result = verdict();

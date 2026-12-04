@@ -44,6 +44,123 @@ function harness({ load = 1, fail = '', count = 1 } = {}) {
     text: () => fs.readFileSync(list, 'utf8'), matching: arg => calls.filter(c => c.args.includes(arg)) };
 }
 
+describe('held cards file item filter', () => {
+  function fixture(text = '1. **First.** body\n2. **Second.** body\n3. **Third.** body\n4. **Fourth.** body\n', failThird = false) {
+    const h = harness();
+    fs.writeFileSync(h.list, text);
+    const exec = h.deps.exec;
+    h.deps.exec = (bin, args, options) => {
+      // This fixture has no concurrent addition; item 3 is already in the list.
+      if (args.includes('open-pr')) {
+        h.calls.push({ bin, args, options });
+        return JSON.stringify({ run: { pr: { number: 4242 } } });
+      }
+      if (failThird && args.includes('file-item') && args.includes('--title=Third')) {
+        h.calls.push({ bin, args, options });
+        throw new Error('third refused');
+      }
+      return exec(bin, args, options);
+    };
+    h.file = args => h.run(['file', `--repo-root=${h.dir}`, ...args]);
+    return h;
+  }
+
+  it('selects exactly 2 and 3 in list order for text preview and real filing, even for reversed input', async () => {
+    const h = fixture();
+    const before = h.text();
+    expect(await h.file(['--dry-run', '--item=3,2'])).toBe(0);
+    expect(h.out.join('')).toBe('2. story 3 Second\n3. story 3 Third\n');
+    expect(h.calls).toEqual([]);
+    expect(h.text()).toBe(before);
+    expect(await h.file(['--item=2,3'])).toBe(0);
+    expect(h.matching('file-item').map(c => c.args.find(a => a.startsWith('--title='))))
+      .toEqual(['--title=Second', '--title=Third']);
+    expect(h.text().split('\n').filter(line => line.includes('FILED')).map(line => line.slice(0, 2))).toEqual(['2.', '3.']);
+    expect(h.text().split('\n')[0]).toBe(before.split('\n')[0]);
+    expect(h.text().split('\n')[3]).toBe(before.split('\n')[3]);
+  });
+
+  it('filters JSON previews to exactly the selected plan in list order', async () => {
+    const h = fixture();
+    expect(await h.file(['--dry-run', '--json', '--item=3,2'])).toBe(0);
+    expect(JSON.parse(h.out.join('')).map(item => item.num)).toEqual([2, 3]);
+    expect(h.calls).toEqual([]);
+  });
+
+  const refusals = [
+    ['--item=2,99', ['item-unknown: 99']],
+    ['--item=5', ['item-not-pending: 5 (FILED)']],
+    ['--item=6', ['item-not-pending: 6 (BUILT)']],
+    ['--item', ['item-flag-needs-value']],
+    ['--item=', ['item-flag-invalid: ""']],
+    ['--item=2,,3', ['item-flag-invalid: ""']],
+    ['--item=2,x', ['item-flag-invalid: x']],
+    ['--item=2, 3', ['item-flag-invalid:  3']],
+    ['--item=+2', ['item-flag-invalid: +2']],
+    ['--item=-2', ['item-flag-invalid: -2']],
+    ['--item=2.5', ['item-flag-invalid: 2.5']],
+    ['--item=02', ['item-flag-invalid: 02']],
+    ['--item=0', ['item-flag-invalid: 0']],
+    ['--item=2,2', ['item-duplicate: 2']],
+    ['--item=x,,+2', ['item-flag-invalid: x', 'item-flag-invalid: ""', 'item-flag-invalid: +2']],
+    ['--item=99,5,6,2,2', ['item-unknown: 99', 'item-not-pending: 5 (FILED)', 'item-not-pending: 6 (BUILT)', 'item-duplicate: 2']],
+  ];
+  it.each(refusals)('refuses %s without subprocesses, mutations or a leaked lock in preview and filing', async (flag, reasons) => {
+    const h = fixture('1. **First.** body\n2. **Second.** body\n3. **Third.** body\n5. **Done.** FILED\n6. **Built.** BUILT\n');
+    const before = h.text();
+    for (const mode of [['--dry-run'], []]) {
+      h.errors.length = 0;
+      expect(await h.file([...mode, flag])).toBe(2);
+      expect(h.errors.join('')).toBe(reasons.join('\n') + '\n');
+      expect(h.calls).toEqual([]);
+      expect(h.text()).toBe(before);
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    }
+  });
+
+  it('refuses a selected done item before the all-done early return', async () => {
+    const h = fixture('1. **Done.** BUILT\n');
+    const before = h.text();
+    expect(await h.file(['--item=1'])).toBe(2);
+    expect(h.errors.join('')).toBe('item-not-pending: 1 (BUILT)\n');
+    expect(h.calls).toEqual([]);
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  it('revalidates under the filing lock when a selected item becomes FILED, then releases the lock', async () => {
+    const h = fixture();
+    const before = h.text();
+    let reads = 0;
+    h.deps.readFile = (file, encoding) => {
+      if (file === h.list && ++reads === 2) return before.replace('2. **Second.** body', '2. **Second.** FILED');
+      return fs.readFileSync(file, encoding);
+    };
+    expect(await h.file(['--item=2,3'])).toBe(2);
+    expect(reads).toBe(2);
+    expect(h.errors.join('')).toBe('item-not-pending: 2 (FILED)\n');
+    expect(h.calls).toEqual([]);
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  it('publishes and marks only successful selected items after a partial failure', async () => {
+    const h = fixture(undefined, true);
+    expect(await h.file(['--item=2,3'])).toBe(0);
+    expect(h.matching('file-item').map(c => c.args.find(a => a.startsWith('--title='))))
+      .toEqual(['--title=Second', '--title=Third']);
+    expect(h.errors.join('')).toBe('NOT FILED 3: third refused\n');
+    expect(h.text().split('\n').filter(line => line.includes('FILED'))).toHaveLength(1);
+    expect(h.text()).toContain('2. **Second.** body — **FILED');
+    expect(h.text()).toContain('3. **Third.** body\n');
+    expect(h.matching('commit')[0].args.slice(-2)).toEqual(['--', 'backlog/4001.md']);
+    const bodyArg = h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile='));
+    expect(fs.readFileSync(bodyArg.slice(11), 'utf8')).toBe('- Held item 2 → 4001: Second\n');
+    expect(h.matching('verify')).toHaveLength(1);
+    expect(h.matching('release')).toHaveLength(1);
+  });
+});
+
 describe('held cards CLI with isolated files and fake subprocesses', () => {
   // #x0h3pe4: `add --size=` was stored as 0 (Number('')) and `--size=big` as NaN→null→the default 3.
   it('add: an empty --size= stores no size, and a non-numeric --size is refused (not silently defaulted)', async () => {

@@ -45,10 +45,13 @@ before skipping the item. It never edits the list.
 
 ```bash
 node scripts/held-cards-io.mjs file --dry-run     # the plan: which items, with kind and size
+node scripts/held-cards-io.mjs file --dry-run --item=612,613
 node scripts/held-cards-io.mjs file               # refuses when busy
 ```
 
-When quiet, it files every item not marked `FILED` or `BUILT`. A marker counts only on the item's first line: the
+With `--item`, it selects exactly the comma-separated positive item numbers in list order and refuses with exit 2, nothing filed, unless every token is well formed (no spaces, signs, decimals or leading zeros), distinct and currently pending; reasons follow token order, with an empty token shown as `""`.
+
+When quiet, without `--item` it files every item not marked `FILED` or `BUILT`. A marker counts only on the item's first line: the
 bold `**FILED …**` span it writes at the end of that line, or the word right after a leading bold title
 (`N. **Title.** BUILT`). The words in a title (even a title that starts with them), body or later line are ordinary
 text and never mark an item done. It uses ONE lane and the sanctioned `file-item`
