@@ -3,7 +3,8 @@ import { proposeHumanRequired } from '../direction-aware-human.mjs';
 import { sensitiveSurfaceHits } from '../human-review-surfaces.mjs';
 
 const surface = 'scripts/lib/human-review-surfaces.mjs';
-const runner = 'scripts/operations/run.mjs';
+// Exercise the current owner of sandbox grants and operation registration.
+const runner = 'scripts/operations/operation-bindings.mjs';
 const sweep = 'scripts/operations/scheduled-sweep.mjs';
 const dispatch = 'scripts/conveyor/health-investigate-dispatch.mjs';
 const permission = file => ({ file, category: 'permission', kind: 'sandbox-widening' });

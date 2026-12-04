@@ -15,7 +15,8 @@ import { verifyOperation } from '../operations/verify.mjs';
 import { createChecksRunner, VERIFY_LANE_CLI } from '../operations/verify-io.mjs';
 import { execFileSync } from 'node:child_process';
 
-const runner = 'scripts/operations/run.mjs';
+// Sandbox-bearing registration and IO bindings moved out of the CLI entry point.
+const runner = 'scripts/operations/operation-bindings.mjs';
 // Self-contained registration is provable without stored-array consumer evidence.
 const diffHunks = `diff --git a/${runner} b/${runner}
 --- a/${runner}
