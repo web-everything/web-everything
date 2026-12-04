@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeFailingTests, toPrFields, validFindings, validPr } from '../failure-record-fields.mjs';
+import { costFields, measuredMs, sumKnown, validCost, normalizeFailingTests, toPrFields, validFindings, validPr } from '../failure-record-fields.mjs';
 
 // Serialization contract only; producer-specific normalization is tested separately.
 // Until FAILURE-RECORD-VECTOR-PARITY lands this literal has no cross-repository parity guard.
@@ -143,5 +143,138 @@ describe('normalizeFailingTests', () => {
       findings: Array.from({ length: 200 }, (_, i) => `unlocated#${i + 1}`), findingsTotal: count,
       ...(count > 200 ? { findingsTruncated: true } : {}),
     });
+  });
+});
+
+// FRC-V1 is JSON-only so the handoff follow-up can copy the exact vectors.
+const FRC_V1 =
+// FRC-V1-BEGIN
+[
+  {"name":"unknown","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":true},
+  {"name":"unrelated-record-fields","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null},"pr":5,"findings":"none"},"ok":true},
+  {"name":"measured-and-derived","record":{"tokensFresh":{"value":10,"basis":"measured"},"tokensCacheRead":{"value":20,"basis":"measured"},"calls":{"value":1,"basis":"measured"},"elapsedMs":{"value":5,"basis":"measured"},"waitMs":{"value":7,"basis":"derived"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":2,"tokensCacheWrite":1},"derivedFrom":[{"field":"waitMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":true},
+  {"name":"measured-zero","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":0,"basis":"measured"},"waitMs":{"value":0,"basis":"derived"},"breakdown":{"waitQueueMs":0,"waitLockMs":0,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":true},
+  {"name":"lock-only","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null}},"ok":true},
+  {"name":"unsafe-sum-unknown","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":9007199254740991,"waitLockMs":1,"tokensOutput":null,"tokensCacheWrite":null}},"ok":true},
+  {"name":"bare-tokensFresh","record":{"tokensFresh":5,"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"bare-tokensCacheRead","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":5,"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"bare-calls","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":5,"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"bare-elapsedMs","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":5,"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"bare-waitMs","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":5,"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"missing-derivation","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":7,"basis":"derived"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"missing-rule","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":7,"basis":"derived"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs"}]},"ok":false},
+  {"name":"measured-wait","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":7,"basis":"measured"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":false},
+  {"name":"wrong-sum","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":8,"basis":"derived"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":false},
+  {"name":"known-parts-unknown-wait","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"unsafe-sum-derived","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":9007199254740992,"basis":"derived"},"breakdown":{"waitQueueMs":9007199254740991,"waitLockMs":1,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":false},
+  {"name":"unknown-as-zero","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":0,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"measured-null","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"measured"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"derived-elapsed","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":5,"basis":"derived"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"rule-in-basis","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":7,"basis":"derived:waitQueueMs+waitLockMs"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":false},
+  {"name":"dimension-extra-key","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown","extra":true},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"missing-dimension","record":{"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"missing-breakdown","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"}},"ok":false},
+  {"name":"breakdown-null","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":null},"ok":false},
+  {"name":"breakdown-array","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":[]},"ok":false},
+  {"name":"breakdown-extra-key","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null,"extra":1}},"ok":false},
+  {"name":"missing-lock-part","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"elapsed-negative","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":-1,"basis":"measured"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"output-negative","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":-1,"tokensCacheWrite":null}},"ok":false},
+  {"name":"elapsed-fraction","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":1.5,"basis":"measured"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"output-fraction","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":1.5,"tokensCacheWrite":null}},"ok":false},
+  {"name":"elapsed-string","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":"5","basis":"measured"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"output-string","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":"5","tokensCacheWrite":null}},"ok":false},
+  {"name":"elapsed-unsafe","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":9007199254740992,"basis":"measured"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"output-unsafe","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":9007199254740992,"tokensCacheWrite":null}},"ok":false},
+  {"name":"top-level-lockMs","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null},"lockMs":4},"ok":false},
+  {"name":"dimension-null","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":null,"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"dimension-array","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":[],"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"dimension-missing-basis","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":5},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"dimension-missing-value","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"basis":"unknown"},"waitMs":{"value":null,"basis":"unknown"},"breakdown":{"waitQueueMs":null,"waitLockMs":null,"tokensOutput":null,"tokensCacheWrite":null}},"ok":false},
+  {"name":"wrong-derivation-field","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":7,"basis":"derived"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"elapsedMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":false},
+  {"name":"wrong-derivation-path","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":7,"basis":"derived"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":null,"path":"other.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":false},
+  {"name":"wrong-derivation-commit","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":7,"basis":"derived"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":"abc","path":"scripts/lib/failure-record-fields.mjs","rule":"waitQueueMs+waitLockMs"}]},"ok":false},
+  {"name":"wrong-derivation-rule","record":{"tokensFresh":{"value":null,"basis":"unknown"},"tokensCacheRead":{"value":null,"basis":"unknown"},"calls":{"value":null,"basis":"unknown"},"elapsedMs":{"value":null,"basis":"unknown"},"waitMs":{"value":7,"basis":"derived"},"breakdown":{"waitQueueMs":3,"waitLockMs":4,"tokensOutput":null,"tokensCacheWrite":null},"derivedFrom":[{"field":"waitMs","commit":null,"path":"scripts/lib/failure-record-fields.mjs","rule":"other"}]},"ok":false}
+]
+// FRC-V1-END
+;
+
+describe('vector-FRC-V1-validCost', () => {
+  it.each(FRC_V1)('$name', ({ record, ok }) => {
+    expect(validCost(record)).toEqual({ ok, error: ok ? null : expect.stringContaining('invalid-cost') });
+  });
+
+  it.each([NaN, undefined, Infinity])('non-JSON numbers refuse: %j', (value) => {
+    for (const record of [
+      { ...structuredClone(FRC_V1[0].record), elapsedMs: { value, basis: 'measured' } },
+      { ...structuredClone(FRC_V1[0].record), breakdown: { ...FRC_V1[0].record.breakdown, tokensOutput: value } },
+    ]) expect(validCost(record)).toMatchObject({ ok: false, error: expect.stringContaining('invalid-cost') });
+  });
+
+  it.each([undefined, null, [], 5])('missing or malformed record refuses: %j', (record) => {
+    expect(validCost(record).ok).toBe(false);
+  });
+
+  it('refuses non-plain dimensions and breakdowns', () => {
+    const record = structuredClone(FRC_V1[0].record);
+    expect(validCost({ ...record, elapsedMs: Object.assign(new Date(0), record.elapsedMs) }).ok).toBe(false);
+    expect(validCost({ ...record, breakdown: Object.assign(new Date(0), record.breakdown) }).ok).toBe(false);
+  });
+});
+
+describe('costFields', () => {
+  it('defaults to the exact unknown block without a derivation', () => {
+    expect(costFields()).toEqual(FRC_V1[0].record);
+    expect(costFields(undefined)).toEqual(FRC_V1[0].record);
+    expect(costFields({})).toEqual(FRC_V1[0].record);
+    expect(costFields({ elapsedMs: null, calls: undefined })).toEqual(FRC_V1[0].record);
+    expect(validCost(costFields()).ok).toBe(true);
+  });
+
+  it('constructs measured values and names the wait derivation', () => {
+    const parts = { tokensFresh: 10, tokensCacheRead: 20, calls: 1, elapsedMs: 5,
+      waitQueueMs: 3, waitLockMs: 4, tokensOutput: 2, tokensCacheWrite: 1 };
+    expect(costFields(parts)).toEqual(FRC_V1.find((v) => v.name === 'measured-and-derived').record);
+    const wait = costFields({ waitQueueMs: 3, waitLockMs: 4 });
+    expect(wait).toEqual({ ...FRC_V1[0].record, waitMs: { value: 7, basis: 'derived' },
+      breakdown: { ...FRC_V1[0].record.breakdown, waitQueueMs: 3, waitLockMs: 4 },
+      derivedFrom: [{ field: 'waitMs', commit: null, path: 'scripts/lib/failure-record-fields.mjs', rule: 'waitQueueMs+waitLockMs' }] });
+    for (const block of [costFields(parts), wait]) expect(validCost(block).ok).toBe(true);
+  });
+
+  it.each([
+    { waitLockMs: 4 }, { elapsedMs: 0 }, { waitQueueMs: 0, waitLockMs: 0 },
+    { waitQueueMs: Number.MAX_SAFE_INTEGER, waitLockMs: 1 },
+  ])('preserves known parts and safe zero without inventing unknown values: %j', (parts) => {
+    const block = costFields(parts);
+    const value = parts.waitQueueMs === 0 ? 0 : null;
+    expect(block.waitMs).toEqual({ value, basis: value === null ? 'unknown' : 'derived' });
+    expect(block.elapsedMs).toEqual(parts.elapsedMs === 0 ? { value: 0, basis: 'measured' } : { value: null, basis: 'unknown' });
+    expect(block.breakdown).toEqual({ waitQueueMs: parts.waitQueueMs ?? null, waitLockMs: parts.waitLockMs ?? null,
+      tokensOutput: null, tokensCacheWrite: null });
+    expect(validCost(block).ok).toBe(true);
+  });
+
+  it.each([
+    { lockMs: 1 }, { waitMs: 1 }, { elapsedMs: -1 }, { elapsedMs: '5' }, { calls: 1.5 },
+    { elapsedMs: 9007199254740992 }, { elapsedMs: NaN }, { elapsedMs: Infinity },
+  ])('refuses invalid parts rather than dropping them: %j', (parts) => {
+    expect(() => costFields(parts)).toThrow(`invalid-cost: ${Object.keys(parts)[0]}`);
+  });
+});
+
+describe('cost measurements', () => {
+  it.each([
+    [10, 15.4, 5], [10, 10, 0], [10, 9.9, null], [10, 9, null], [NaN, 1, null],
+    [undefined, 1, null], [0, Infinity, null], [-Number.MAX_VALUE, Number.MAX_VALUE, null],
+    [0, 9007199254740993, null], [-0, -0, 0],
+  ])('measuredMs(%j, %j) = %j', (start, end, expected) => {
+    expect(measuredMs(start, end)).toBe(expected);
+    if (expected === 0) expect(Object.is(measuredMs(start, end), 0)).toBe(true);
+  });
+
+  it.each([[3, 4, 7], [0, 0, 0], [undefined, 4, null], [null, 4, null], [-1, 4, null],
+    [Number.MAX_SAFE_INTEGER, 1, null], [1.5, 4, null], ['3', 4, null]])('sumKnown(%j, %j) = %j', (a, b, expected) => {
+    expect(sumKnown(a, b)).toBe(expected);
   });
 });
