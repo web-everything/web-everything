@@ -437,7 +437,7 @@ describe('permissionChangeKind - grants whose owner or value sits outside the di
 describe('permissionChangeKind - adversarial round on the block-ruled repair (PR #4446)', () => {
   const wf = (body, heading = '') => `diff --git a/${WF} b/${WF}\n--- a/${WF}\n+++ b/${WF}\n@@ -20,4 +20,5 @@${heading}\n${body}\n`;
   const sb = (body) => `diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -50,3 +50,4 @@\n${body}\n`;
-  const BEARING = 'scripts/operations/run.mjs';
+  const BEARING = 'scripts/operations/operation-bindings.mjs';
   const CODEX = '.codex/config.toml';
 
   it.each([

@@ -1106,6 +1106,8 @@ describe('collectImportClosure — real tmpdir', () => {
       expect(c.files.has('scripts/lib/daemon-self-sync.mjs')).toBe(true);
       expect(c.complete).toBe(true);
       expect([...c.files].some((f) => f.startsWith('backlog/') || f.includes('__tests__/'))).toBe(false);
+      expect(c.files.has('scripts/operations/run.mjs')).toBe(false);
+      expect(decideRestart({ changedFiles: ['scripts/unrelated.mjs'], closure: c, uptimeMs: 1e9, minIntervalMs: 0 }).restart).toBe(false);
     }
   });
 });

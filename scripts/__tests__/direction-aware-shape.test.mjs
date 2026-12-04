@@ -58,7 +58,7 @@ describe('R131 direction-aware shape wiring', () => {
     expect(closure?.complete).toBe(true);
     expect(closure.files.has('scripts/lib/review-shape.mjs')).toBe(true);
     for (const file of ['scripts/review-core-cli.mjs', 'scripts/lib/read-only-ops.mjs',
-      'scripts/operations/run.mjs', 'scripts/operations/cli-adapter.mjs']) {
+      'scripts/operations/run.mjs', 'scripts/operations/operation-bindings.mjs', 'scripts/operations/cli-adapter.mjs']) {
       expect(closure.files.has(file)).toBe(false);
     }
   });

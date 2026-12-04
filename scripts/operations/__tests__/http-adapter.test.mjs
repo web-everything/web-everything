@@ -51,6 +51,7 @@ import { inFlight } from '../effect-executor.mjs';
 import { validateInput } from '../registry.mjs';
 import { buildCliSpec, judgeOutcome, parseOperationArgv, runOperationCli } from '../cli-adapter.mjs';
 import { OPERATIONS, CLI_ONLY_OPERATIONS, resolveOperation } from '../run.mjs';
+import * as operationBindings from '../operation-bindings.mjs';
 import * as auditIo from '../codex-audit-io.mjs';
 import { reviewPrOperation, REVIEW_PR_OP, REVIEW_EFFECTS } from '../review-pr.mjs';
 import { suggestNextOperation, SUGGEST_NEXT_OP } from '../suggest-next.mjs';
@@ -122,6 +123,14 @@ import {
   runReadOnly,
   segmentsUnder,
 } from '../http-adapter.mjs';
+
+describe('CLI and daemon operation bindings', () => {
+  it('re-exports the same operation tables and resolver for existing callers', () => {
+    expect(OPERATIONS).toBe(operationBindings.OPERATIONS);
+    expect(CLI_ONLY_OPERATIONS).toBe(operationBindings.CLI_ONLY_OPERATIONS);
+    expect(resolveOperation).toBe(operationBindings.resolveOperation);
+  });
+});
 
 describe('codex-audit runner output', () => {
   const scopeDiagnostic = 'audit scope: hunkContextLines=3 (tool)\n';
@@ -396,7 +405,7 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
    * DECLARES it reaches nothing that can act — its whole static import graph has zero non-relative
    * specifiers, so no `node:` builtin and no package. Its `compute` fns therefore hold no writer in lexical
    * scope, and the only way one can arrive is through the `deps` its builder is handed at the single call
-   * site in `../run.mjs`.
+   * site in `../operation-bindings.mjs`.
    *
    * THE HOLE, EQUALLY EXACTLY: `deps` is not covered, and for the one read-only operation that ships it is
    * where all the io lives — the test below asserts that too, rather than leaving it implied. This is the
@@ -512,9 +521,9 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
     'prototype-load': 'prototype-load.mjs',
     // Runs Codex and appends an audit record: effectful, never read-only.
     'codex-audit': 'codex-audit.mjs',
-    // Both declare ledger-writing effects inline in run.mjs; neither is read-only.
-    'urgent-verify': 'run.mjs',
-    'urgent-sweep': 'run.mjs',
+    // Both declare ledger-writing effects inline in operation-bindings.mjs; neither is read-only.
+    'urgent-verify': 'operation-bindings.mjs',
+    'urgent-sweep': 'operation-bindings.mjs',
     // Card 359 — READ-ONLY: snapshot reads are injected from operator-session-bootstrap-io.mjs.
     'operator-session-bootstrap': 'operator-session-bootstrap.mjs',
     // Card xvz55jf (epic #3931) — READ-ONLY and genuinely so: both steps are `compute`, the declaring module's

@@ -7035,6 +7035,10 @@ Freshness warnings are preserved; engine/freshness exceptions exit 1. Shim effec
 lines/rotation, budget blocks, admission logs/reservations, bucket/budget state, metrics, token
 cache, and in-flight descendants; these are not writes by the operation.
 
+The external pinned-checkout loader belongs to the CLI entrypoint. Daemon consumers import
+`operation-bindings.mjs`, preserving complete static closures and selective restarts. The CLI
+continues to re-export the shared operation API; metadata inspection never loads pinned code.
+
 ### Fixer outcome rows carry a deterministic learning cause
 
 Every unproductive outcome row the fix launcher writes carries exactly one `learningCause` from

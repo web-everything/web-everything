@@ -93,7 +93,7 @@ export const SANDBOX_BEARING_FILES = [
   'scripts/operations/deliver-item-wrapper.mjs',
   'scripts/operations/dispatch-lane-io.mjs',
   'scripts/operations/minimal-context-provider.mjs',
-  'scripts/operations/run.mjs',
+  'scripts/operations/operation-bindings.mjs',
   'scripts/operations/scheduled-sweep.mjs',
   'scripts/operator/converge.py',
   'scripts/operator/dispatch.mjs',

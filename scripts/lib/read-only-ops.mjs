@@ -20,8 +20,8 @@ export async function loadReadOnlyOps(root, { importModule = url => import(url),
   const names = new Set();
   if (typeof root !== 'string' || !root) return names;
   try {
-    const runner = await importModule(new URL('../operations/run.mjs', import.meta.url).href);
-    const runnerSource = readFileSync(resolve(trustedRoot, 'scripts/operations/run.mjs'), 'utf8');
+    const runner = await importModule(new URL('../operations/operation-bindings.mjs', import.meta.url).href);
+    const runnerSource = readFileSync(resolve(trustedRoot, 'scripts/operations/operation-bindings.mjs'), 'utf8');
     const imports = [...runnerSource.matchAll(/\bimport\s+(?:[^;'"]*?\s+from\s*)?['"]([^'"\n]+)['"]/g)]
       .map(match => match[1]).filter(spec => spec.startsWith('./') || spec.startsWith('../'));
     for (const name of Object.keys(runner.OPERATIONS)) {

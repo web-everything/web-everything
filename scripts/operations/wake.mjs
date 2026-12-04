@@ -39,7 +39,7 @@ import { applyPendingEffects, resolveInFlight } from './effect-executor.mjs';
 import { observeRun } from './effect-observer.mjs';
 import { withStepFinish, withStepStart } from './run-record.mjs';
 import { createFileRunStore } from './run-store.mjs';
-import { resolveOperation } from './run.mjs';
+import { resolveOperation } from './operation-bindings.mjs';
 import { createDispatchObservers, defaultListAgents, listedSessionIds, normalizeHandle } from './dispatch-lane-io.mjs';
 import { createExploreObservers, reclaimExploreScratch } from './explore-io.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
