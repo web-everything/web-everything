@@ -310,3 +310,30 @@ it('launchSealJob starts the seal worker as the worker App role even from a read
   finally { if (prior === undefined) delete process.env.WE_GITHUB_APP_ROLE; else process.env.WE_GITHUB_APP_ROLE = prior; }
   expect(spawn.mock.calls[0][2].env.WE_GITHUB_APP_ROLE).toBe('worker');
 });
+
+
+describe('prevention cap filing boundary', () => {
+  it.each(['batch-cap-open', 'batch-cap-day', 'batch-cap-unknown', 'batch-sealed', 'lease-held', 'head-mismatch'])('prevention refusal %s preserves the card and signals slot-wide stops', async reason => {
+    const stateDir = tempDir(), laneDir = tempDir(), log = vi.fn(), pause = vi.fn();
+    const admit = vi.fn(async () => ({ action: 'refuse', reason }));
+    const preventionSettings = resolvePreventionBatchSettings({ standard: loadCardBatchPolicy().prevention });
+    const result = await fileIntoBatch({ laneDir, cardPath: 'backlog/599-cap.md', kind: 'prevention' }, {
+      settings: settingsWith(), preventionSettings, stateDir, baseSha: 'a'.repeat(40), admit, launch: vi.fn(), log, pause, retries: 0,
+      batchCap: { maxPerDay: 6, maxOpenPrs: 2 },
+    });
+    expect(result).toMatchObject({ batched: false, retryable: true });
+    expect(result.stopDrain === true).toBe(reason !== 'head-mismatch');
+    expect(pause).not.toHaveBeenCalled(); expect(admit).toHaveBeenCalledTimes(1);
+    expect(admit.mock.calls[0][1].batchCap).toEqual({ maxPerDay: 6, maxOpenPrs: 2 });
+    expect(log.mock.calls[1][0]).toContain('prevention-batch cap:');
+  });
+  it.each(['prevention', 'filing'])('batchCap null passes through for prevention only: %s', async kind => {
+    const admit = vi.fn(async () => ({ action: 'refuse', reason: 'batch-sealed' }));
+    const result = await fileIntoBatch({ laneDir: tempDir(), cardPath: 'backlog/599-cap.md', kind }, {
+      settings: settingsWith(), preventionSettings: resolvePreventionBatchSettings({ standard: loadCardBatchPolicy().prevention }),
+      stateDir: tempDir(), baseSha: 'a'.repeat(40), admit, batchCap: null, log: () => {}, retries: 0,
+    });
+    if (kind === 'prevention') expect(admit.mock.calls[0][1]).toHaveProperty('batchCap', null);
+    else { expect(admit.mock.calls[0][1]).not.toHaveProperty('batchCap'); expect(result).not.toHaveProperty('stopDrain'); }
+  });
+});

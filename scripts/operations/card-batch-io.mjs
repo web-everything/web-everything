@@ -1,16 +1,17 @@
 /** Durable card admission: exclusive lease, isolated Git objects, remote recovery, atomic membership. */
 import { execFileSync } from 'node:child_process';
 import {
-  closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
-  realpathSync, renameSync, rmSync, statSync, writeFileSync,
+  appendFileSync, closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { setImmediate } from 'node:timers/promises';
-import { mergeMembers, planAdmit } from './card-batch.mjs';
+import { capDayET, checkCapLedger, mergeMembers, planAdmit, planBatchCap } from './card-batch.mjs';
 import { automationStateRoot } from '../lib/automation-home.mjs';
+import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 /**
@@ -104,10 +105,37 @@ export function atomicRecord(path, state) {
   } finally { rmSync(temporary, { force: true }); }
 }
 
+const defaultCapPage = ({ repo, query }) => JSON.parse(execFileSyncThrottled('gh', [
+  'api', `repos/${repo}/pulls?${query}&per_page=100`, '--jq', '[.[] | {ref: .head.ref, repo: .head.repo.full_name, created: .created_at}]',
+], { encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
+
+/** Called only under the coordinator lease. A torn tail cannot consume the next complete record. */
+function appendLedger(path, record, log, stillHeld) {
+  if (!stillHeld()) return false;
+  let bytes;
+  try { bytes = readFileSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; bytes = Buffer.alloc(0); }
+  const end = bytes.length && bytes.at(-1) !== 10 ? bytes.lastIndexOf(10) + 1 : bytes.length;
+  const complete = bytes.subarray(0, end).toString('utf8');
+  if (checkCapLedger({ ledgerText: complete + JSON.stringify(record) + '\n', prs: [], since: '1970-01-01T00:00:00Z' }).status !== 'pass') {
+    throw new Error('card-batch ledger: bad-ledger-record; retain the card for operator investigation');
+  }
+  const records = complete ? complete.slice(0, -1).split('\n').map(line => JSON.parse(line)) : [];
+  if (!stillHeld()) return false;
+  if (end !== bytes.length) {
+    truncateSync(path, end);
+    log(`card-batch ledger: torn tail cut (${bytes.length - end} bytes)`);
+  }
+  if (record.decision === 'opened' && records.some(row => row.decision === 'opened' && row.batchRef === record.batchRef)) return true;
+  if (!stillHeld()) return false;
+  appendFileSync(path, `${JSON.stringify(record)}\n`);
+  return true;
+}
+
 /** Returns admission/dedupe/refusal; injected crashes throw CARD_BATCH_CRASH at the named boundary. */
 export async function admitCard(input, {
   stateDir = cardBatchStateDir(), remote = 'origin', clock = Date.now,
   owner = `${process.pid}:${randomUUID()}`, policy, leaseMs = 60_000, crashAt, hook,
+  batchCap, readCapPage = defaultCapPage, log = line => console.error(line),
 } = {}) {
   const now = () => ms(clock());
   const initial = planAdmit({ state: null, input, policy, now: now(), owner });
@@ -186,7 +214,7 @@ export async function admitCard(input, {
           if (changed.length !== 3 || changed[0] !== 'A' || changed[1] !== data.cardPath
             || !tree.startsWith('100644 blob ') || data.source?.repo !== input.source.repo
             || data.kind !== input.kind || !Number.isFinite(Date.parse(data.admittedAt))) throw new Error('invalid card evidence');
-          return { commitSha, parentSha: parents[0], batchRef: data.batchRef, cardPath: data.cardPath,
+          return { commitSha, parentSha: parents[0], batchRef: data.batchRef, cardPath: data.cardPath, cap: data.cap,
             member: { cardId: data.cardId, idemKey: data.idemKey, commitSha, source: data.source, admittedAt: data.admittedAt } };
         });
       } catch { return refuse('head-mismatch'); }
@@ -201,6 +229,60 @@ export async function admitCard(input, {
       plan = planAdmit({ state, input, policy, now: now(), owner });
     }
     if (plan.action === 'refuse') return plan;
+    if (!stillHeld()) return refuse('lease-held');
+    const capEnabled = batchCap !== undefined && batchCap !== null && input.kind === 'prevention';
+    const opening = !recorded?.batchRef && !recovered && !remoteHead;
+    let cap;
+    const confirmOpening = (confirmedBy, evidence) => appendLedger(`${statePath}.cap.log`, {
+      at: new Date(now()).toISOString(), decision: 'opened', confirmedBy, seq, batchRef: state.batchRef,
+      cap: evidence ?? null, ...(evidence === undefined ? { legacy: true } : {}),
+    }, log, stillHeld);
+    if (capEnabled && recovered && !recorded?.batchRef && !confirmOpening('recovery', entries[0].cap)) return refuse('lease-held');
+    if (capEnabled && opening) {
+      cap = { openPrs: null, createdToday: null, maxOpenPrs: batchCap.maxOpenPrs, maxPerDay: batchCap.maxPerDay };
+      let reason = planBatchCap({ ...cap, openPrs: 0, createdToday: 0 });
+      let detail = reason === 'batch-cap-unknown' ? 'invalid-cap' : 'zero';
+      const today = capDayET(now());
+      if (!today) { reason = 'batch-cap-unknown'; detail = 'bad-clock'; }
+      if (!reason && (cap.maxPerDay !== null || cap.maxOpenPrs !== null) && lease.expiresAt - now() < 35_000) return refuse('lease-held');
+      for (const kind of ['day', 'open']) {
+        if (reason || (kind === 'day' ? cap.maxPerDay : cap.maxOpenPrs) === null) continue;
+        let rows;
+        try { rows = await readCapPage({ repo: input.source.repo, query: kind === 'day' ? 'state=all&sort=created&direction=desc' : 'state=open' }); }
+        catch { reason = 'batch-cap-unknown'; detail = 'read-failed'; }
+        if (!stillHeld()) return refuse('lease-held');
+        if (reason) break;
+        if (capDayET(now()) !== today) { reason = 'batch-cap-unknown'; detail = 'day-changed'; break; }
+        if (!Array.isArray(rows)) { reason = 'batch-cap-unknown'; detail = 'read-failed'; break; }
+        if (rows.some(row => typeof row?.ref !== 'string')) { reason = 'batch-cap-unknown'; detail = 'bad-row'; break; }
+        const coordinatorHeads = rows.filter(row => /^lane\/card-batch-prevention-\d+(?:-r\d+)?$/.test(row.ref));
+        if (coordinatorHeads.some(row => typeof row.repo !== 'string' || !/^[a-z\d-]+\/[a-z\d_.-]+(?![\s\S])/i.test(row.repo))) {
+          reason = 'batch-cap-unknown'; detail = 'bad-repo'; break;
+        }
+        const repositoryHeads = coordinatorHeads.filter(row => row.repo.toLowerCase() === input.source.repo.toLowerCase());
+        if (kind === 'day') {
+          const heads = repositoryHeads.filter(row => /^lane\/card-batch-prevention-\d+$/.test(row.ref));
+          if (heads.some(row => typeof row.created !== 'string' || !capDayET(row.created))) {
+            reason = 'batch-cap-unknown'; detail = 'bad-created'; break;
+          }
+          const lastDay = rows.length ? capDayET(rows.at(-1).created) : null;
+          if (rows.length > 100 || rows.length === 100 && (!lastDay || lastDay >= today)) {
+            reason = 'batch-cap-unknown'; detail = 'day-incomplete'; break;
+          }
+          cap.createdToday = heads.filter(row => capDayET(row.created) === today).length;
+          reason = planBatchCap({ ...cap, openPrs: 0 });
+        } else {
+          if (rows.length >= 100) { reason = 'batch-cap-unknown'; detail = 'page-full'; break; }
+          cap.openPrs = repositoryHeads.length;
+          reason = planBatchCap(cap);
+        }
+        detail = 'at-bound';
+      }
+      if (reason) {
+        if (!appendLedger(`${statePath}.cap.log`, { at: new Date(now()).toISOString(), decision: 'refused', reason, detail, seq, cap }, log, stillHeld)) return refuse('lease-held');
+        return refuse(reason);
+      }
+    }
     if (!stillHeld()) return refuse('lease-held');
     if (plan.action === 'dedupe') {
       if (recovered) atomicRecord(statePath, state);
@@ -218,7 +300,7 @@ export async function admitCard(input, {
     const tree = git(['write-tree']).trim();
     const admittedAt = new Date(now()).toISOString();
     const metadata = { cardPath: input.cardPath, cardId: input.cardId, idemKey: input.idemKey,
-      source: input.source, kind: input.kind, batchRef: state.batchRef, admittedAt };
+      source: input.source, kind: input.kind, batchRef: state.batchRef, admittedAt, ...(cap ? { cap } : {}) };
     // The trailer marks the commit as AI-authored, so the drain's AI-generated gate can land the batch PR.
     const message = `Admit card ${JSON.stringify(input.cardId)} (idemKey ${JSON.stringify(input.idemKey)})\n\n${MARKER}${JSON.stringify(metadata)}\n\n${AI_TRAILER}\n`;
     const commitSha = git(['commit-tree', tree, '-p', state.headSha], { input: message }).trim();
@@ -230,6 +312,9 @@ export async function admitCard(input, {
       throw error;
     }
     crash('after-push');
+    if (!stillHeld()) return refuse('lease-held');
+    if (cap && !confirmOpening('push', cap)) return refuse('lease-held');
+    if (cap) crash('after-ledger');
     if (!stillHeld()) return refuse('lease-held');
     const member = { cardId: input.cardId, idemKey: input.idemKey, commitSha, source: input.source, admittedAt };
     state = { ...state, headSha: commitSha, members: mergeMembers(state.members, [member]) };

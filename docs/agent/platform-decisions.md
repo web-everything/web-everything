@@ -6892,6 +6892,18 @@ from its class list) and the drain's existing proof-of-land gate (base lands fir
 6. **Ownership.** The coordinator owns the collector branch (lease plus state file). A sealed state whose PR is
    merged or closed on GitHub is retired on the next admission; an unreadable PR state keeps it sealed and held.
 
+7. **Throttle (prevention).**
+   - A genuinely new prevention batch opens only while two counts are below their bounds:
+     - the prevention batch PRs open on GitHub, read in one complete page at admission under the coordinator lease, are fewer than `prevention.batchMaxOpenPrs`;
+     - the non-remainder prevention batch PRs created on the current America/New_York day are fewer than `prevention.batchMaxPerDay`.
+   - `"off"` disables a bound, and 0 pauses new prevention batches.
+   - A count not answerable from one complete page refuses.
+   - Recovery of an already pushed batch, joins and dedupes are never capped.
+   - A refused card stays durable with its filer.
+   - Every cap refusal, and every push-confirmed opening (once per batch), is recorded in the coordinator's admission ledger.
+   - Extraction (rule 4) is never refused and never counts toward the day. Its remainder counts as open, so the open count may exceed its bound by one per extraction in flight.
+   - Filing has no throttle.
+
 **Defended by (planned cases, named in each slice's [A1]):** rules 1 to 3 by 6947 (`code changes refuse
 collection`, `count wins simultaneous count and age thresholds`, `every stream value is a cascade setting with its
 source logged`, `high and urgent bypass with shipped defaults`, `follow-up and expedite origins route to filing`, `expedite origin is
@@ -6904,7 +6916,10 @@ and surfaces nothing`, `closed-unmerged batch is archived, retired and surfaced`
 and held`; their `sealed/` archive counterparts are listed in 6941's edge case 6), plus the fault-injection case
 `archive failure preserves the active slot and retry preserves every member`.
 
+Rule 7 by PREVENTION-BATCH-MAX-OPEN-PRS (`day cap refuses at the bound`, `extraction after the daily bound`, `closure between pages cannot undercount`, `capped retry after a first-admission crash recovers with no read`, `after-commit retry produces one confirmed opening`, `unlogged batch PR deleted before the final snapshot is a violation`).
+
 **Lineage:** `#6940` (ruled 2026-10-18). Epic 6944.
+Rule 7: operator decision cards.preventionSpoolDrain = B (2026-12-03).
 
 ### Review and fixer may start while CI runs under cascade eligibility rules; the merge gate never moves {#review-fixer-early-start-rules}
 

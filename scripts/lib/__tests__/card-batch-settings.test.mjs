@@ -124,3 +124,45 @@ describe('prevention.* batch settings cascade', () => {
     expect(policy.prevention).toEqual({ enabled: false, maxAgeMinutes: 30, maxCards: 4, highPriorityBypass: true });
   });
 });
+
+
+import * as capSettings from '../card-batch-settings.mjs';
+describe('prevention batch cap settings', () => {
+  it('standard layer is off', () => {
+    expect(capSettings.resolvePreventionBatchCap({})).toEqual({ batchMaxOpenPrs: 'off', batchMaxPerDay: 'off',
+      sources: { batchMaxOpenPrs: 'standard', batchMaxPerDay: 'standard' }, invalid: [] });
+  });
+  it('repo file ships 2 and 6', () => {
+    expect(capSettings.loadPreventionBatchCap({ env: {}, repo: { batchMaxOpenPrs: 2, batchMaxPerDay: 6 }, read: () => '{}' }))
+      .toMatchObject({ batchMaxOpenPrs: 2, batchMaxPerDay: 6, sources: { batchMaxOpenPrs: 'repo', batchMaxPerDay: 'repo' } });
+  });
+  it('platform beats standard', () => {
+    expect(capSettings.resolvePreventionBatchCap({ platform: { batchMaxOpenPrs: 3 } }))
+      .toMatchObject({ batchMaxOpenPrs: 3, batchMaxPerDay: 'off', sources: { batchMaxOpenPrs: 'platform', batchMaxPerDay: 'standard' } });
+  });
+  it('repo beats platform', () => {
+    expect(capSettings.resolvePreventionBatchCap({ platform: { batchMaxOpenPrs: 3 }, repo: { batchMaxOpenPrs: 2 } }))
+      .toMatchObject({ batchMaxOpenPrs: 2, sources: { batchMaxOpenPrs: 'repo' } });
+  });
+  it.each([['off', 'off'], ['5', 5]])('env beats repo: %s', (raw, value) => {
+    expect(capSettings.resolvePreventionBatchCap({ repo: { batchMaxOpenPrs: 2 }, env: { WE_PREVENTION_BATCH_MAX_OPEN_PRS: raw } }))
+      .toMatchObject({ batchMaxOpenPrs: value, sources: { batchMaxOpenPrs: 'env' } });
+  });
+  it('zero is a valid pause', () => {
+    expect(capSettings.resolvePreventionBatchCap({ repo: { batchMaxPerDay: 0 } })).toMatchObject({ batchMaxPerDay: 0, sources: { batchMaxPerDay: 'repo' } });
+  });
+  it.each([-1, 1.5, '2', null, true, Number.MAX_SAFE_INTEGER + 1])('invalid values keep the lower layer: %j', value => {
+    expect(capSettings.resolvePreventionBatchCap({ platform: { batchMaxOpenPrs: 3 }, repo: { batchMaxOpenPrs: value },
+      env: { WE_PREVENTION_BATCH_MAX_OPEN_PRS: 'oops' } })).toMatchObject({ batchMaxOpenPrs: 3,
+        invalid: ['repo.batchMaxOpenPrs', 'env.batchMaxOpenPrs'] });
+  });
+  it('cap format line', () => {
+    expect(capSettings.formatPreventionBatchCap(capSettings.resolvePreventionBatchCap({ repo: { batchMaxOpenPrs: 2, batchMaxPerDay: 6 } })))
+      .toBe('prevention-batch cap: prevention.batchMaxOpenPrs=2 (repo), prevention.batchMaxPerDay=6 (repo)');
+  });
+  it('unreadable or malformed cap settings hold instead of disabling bounds', () => {
+    for (const read of [() => { throw new Error('unreadable'); }, () => '{', () => 'null']) {
+      expect(() => capSettings.loadPreventionBatchCap({ env: {}, repo: {}, read })).toThrow();
+    }
+  });
+});

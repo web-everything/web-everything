@@ -66,7 +66,7 @@ describe('raised-by admission against a real origin', () => {
         mkdirSync(join(ctx.clone, 'backlog/raised-by/6636'), { recursive: true });
         writeFileSync(join(ctx.clone, 'backlog/6636-card.md'), '# Card\n');
         writeFileSync(join(ctx.clone, sidecar), '# Raised by\n');
-        const options = { stateDir, baseSha, launch: () => {}, log: () => {} };
+        const options = { stateDir, baseSha, batchCap: null, launch: () => {}, log: () => {} };
         const input = { laneDir: ctx.clone, kind: 'prevention', source: { repo: 'org/repo', pr: 77 }, actor: 'mechanical' };
         const card = await fileIntoBatch({ ...input, cardPath: 'backlog/6636-card.md', idemKey: 'prevention:6636' }, options);
         const memberId = 'raised-by:6636:77-' + 'a'.repeat(24);
