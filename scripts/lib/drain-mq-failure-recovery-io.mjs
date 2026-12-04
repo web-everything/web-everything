@@ -1,8 +1,8 @@
 /** Production adapter for a drain's held same-head MQ failure. No work runs at import time. */
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { ciJobLogApiArgs } from './gh-ci-log.mjs';
-import { createMqLiveReader, readMqTimeline, decideMqSameHead } from './drain-queue-safety.mjs';
-import { collectMqFailureEvidence } from './mq-failure-evidence.mjs';
+import { createMqLiveReader, readMqTimeline, decideMqSameHead, sendBackReason, redTeamLabelHoldReason } from './drain-queue-safety.mjs';
+import { collectMqFailureEvidence, classifyMqFailureEvidence } from './mq-failure-evidence.mjs';
 import { createMqFailureLedger } from './mq-failure-ledger.mjs';
 import { drainMqFailureRecovery } from './drain-mq-failure-recovery.mjs';
 
@@ -10,6 +10,9 @@ const oid = value => typeof value === 'string' && /^[a-f0-9]{40}(?![\s\S])/.test
 const validIdentity = ({ repo, pr, head }) => typeof repo === 'string'
   && /^[\w.-]+\/[\w.-]+(?![\s\S])/.test(repo) && Number.isSafeInteger(pr) && pr > 0 && oid(head);
 const safe = text => String(text).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
+// Whole unit-shard job logs run past 1 MiB, so a smaller read declines real failures as unproven. This is the
+// evidence collector's own hard ceiling; a larger log stays unreadable and the hold is retained.
+const MAX_JOB_LOG_BYTES = 2 * 1024 * 1024;
 
 /** All requests, including timeline reads and publication, share a fresh bounded budget per route.
  * Inject exec and ledger for hermetic fixtures. Limits are hard ceilings, not policy settings.
@@ -48,7 +51,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
     ledger,
     forRoute: () => createDrainMqFailureRecoveryIo({ exec, ledger, maxCalls: limit }),
     readTimeline: ({ repo, pr }) => readMqTimeline({ repo, pr, exec: request }),
-    readPr: ({ repo, pr }) => json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,mergeStateStatus,baseRefName']),
+    readPr: ({ repo, pr }) => json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,mergeStateStatus,baseRefName,state,isDraft']),
     readLabels({ repo, pr }) {
       const data = json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,labels']);
       const complete = oid(data?.headRefOid) && Array.isArray(data?.labels) && data.labels.length < 100
@@ -56,7 +59,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
       return { labels: complete ? data.labels.map(label => label.name) : [], complete, head: data?.headRefOid };
     },
     collectEvidence({ removal }) {
-      return collectMqFailureEvidence({ removal, io: {
+      return collectMqFailureEvidence({ removal, limits: { maxLogBytes: MAX_JOB_LOG_BYTES }, io: {
         listRuns({ repo, page }) {
           const result = countPage(`repos/${repo}/actions/runs?event=merge_group&head_sha=${removal.mergeGroupHead}`, 'workflow_runs', page);
           const valid = result.workflow_runs.every(run => oid(run.head_sha) && typeof run.event === 'string'
@@ -66,7 +69,9 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
         },
         isAncestor({ repo, ancestor, descendant }) {
           if (!oid(ancestor) || !oid(descendant)) throw new Error('Unknown ancestry identity');
-          const comparison = json(['api', `repos/${repo}/compare/${ancestor}...${descendant}`]);
+          // Project: the full response carries commits and patches and can pass the default read bound.
+          const comparison = json(['api', `repos/${repo}/compare/${ancestor}...${descendant}`,
+            '--jq', '{status: .status, behind_by: .behind_by}']);
           return ['ahead', 'identical'].includes(comparison?.status) && comparison.behind_by === 0;
         },
         listJobs({ repo, runId, page }) {
@@ -78,8 +83,8 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
             && ['success', 'skipped', 'neutral', 'cancelled', 'failure'].includes(job.conclusion)) };
         },
         readJobLog({ repo, jobId }) {
-          const text = request('gh', ciJobLogApiArgs(`repos/${repo}/actions/jobs/${jobId}/logs`), { maxBuffer: 256 * 1024 });
-          return { text, complete: typeof text === 'string' && Buffer.byteLength(text) <= 256 * 1024 };
+          const text = request('gh', ciJobLogApiArgs(`repos/${repo}/actions/jobs/${jobId}/logs`), { maxBuffer: MAX_JOB_LOG_BYTES });
+          return { text, complete: typeof text === 'string' && Buffer.byteLength(text) <= MAX_JOB_LOG_BYTES };
         },
       } });
     },
@@ -90,11 +95,17 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
 
 export const productionIo = createDrainMqFailureRecoveryIo();
 
-/** Called by a drain when mqSameHeadGuard holds. Always retain the guard; routing is best-effort. */
-export async function routeMqFailureOnHold({ repo, pr, head, guard,
+/** MQ-ROUTE-EXIT-1: a readable, labels-complete, non-real pre-claim DECLINE offers main's
+ * refresh in this call. Check all refresh gates without writing, claim the existing route slot,
+ * then recheck live gates, including OPEN, non-draft main-base eligibility, before the refresh write.
+ * A route winning that same slot excludes the
+ * exit. Write-phase failures spend the slot; any head move restores eligibility. Misses, claims,
+ * authorization refusals and throws retain the hold. Always retain the guard's enqueue hold.
+ */
+export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
   // Same default as the reconcile dispatcher: an omitted argument inherits DRY_RUN, so no caller can write by omission.
   dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true',
-  log = () => {}, io = productionIo } = {}) {
+  log = () => {}, io = productionIo, now = Date.now() } = {}) {
   const finish = (routed, reason) => {
     try { log(safe(`mq-failure-recovery: #${pr} ${reason}`)); } catch { /* Logging cannot interrupt the drain. */ }
     return { routed, reason };
@@ -104,6 +115,8 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard,
     const identity = { repo, pr, head };
     if (!validIdentity(identity) || guard?.hold !== true || typeof guard.line !== 'string'
       || !guard.line.startsWith('mq-same-head-failed:')) return finish(false, 'No eligible same-head MQ hold');
+    if (typeof authorize !== 'function' || authorize() !== true)
+      return finish(false, 'Authorization refused or unreadable; hold retained for operator inspection');
     const active = io.forRoute ? io.forRoute() : io;
     const timeline = await active.readTimeline({ repo, pr });
     if (timeline?.error || timeline?.hasPreviousPage !== false || !Array.isArray(timeline?.nodes)
@@ -120,28 +133,119 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard,
     if (removals.length !== 1 || !oid(event?.beforeCommit?.oid)
       || !Number.isFinite(Date.parse(event?.createdAt))) return finish(false, 'Unbound removal evidence; operator inspection required');
     const live = await active.readPr({ repo, pr });
-    if (live?.headRefOid !== head || live.mergeStateStatus !== 'CLEAN' || live.baseRefName !== 'main')
+    if (live?.headRefOid !== head || live.mergeStateStatus !== 'CLEAN' || live.baseRefName !== 'main'
+      || live.state !== 'OPEN' || live.isDraft !== false)
       return finish(false, 'Live head or CLEAN main-base evidence unavailable; operator inspection required');
     const removal = { ...identity, mergeGroupHead: event.beforeCommit.oid };
-    const currentHead = async () => {
+    const currentHead = async ({ refresh = false } = {}) => {
+      if (authorize() !== true) throw new Error('Authorization refused; operator inspection required');
       const current = await active.readPr({ repo, pr });
-      if (current?.headRefOid !== head || current.mergeStateStatus !== 'CLEAN' || current.baseRefName !== 'main')
+      if (current?.headRefOid !== head || (current.mergeStateStatus !== 'CLEAN'
+        && !(refresh && current.mergeStateStatus === 'UNSTABLE')) || current.baseRefName !== 'main'
+        || current.state !== 'OPEN' || current.isDraft !== false)
         throw new Error('Head or merge state changed; operator inspection required');
+      const labels = await active.readLabels({ repo, pr });
+      if (labels?.complete !== true || labels.head !== head || !Array.isArray(labels.labels)
+        || labels.labels.some(name => typeof name !== 'string' || !name.length)
+        || sendBackReason(labels.labels) || redTeamLabelHoldReason(labels.labels))
+        throw new Error('Labels unreadable or blocking; operator inspection required');
     };
+    let evidence, labels, claimCalled = false, claimRefused = false;
+    let evidenceState = 'throw', labelsState = 'incomplete';
     const result = await drainMqFailureRecovery({ removal,
       hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
-      dryRun: false, ledger: active.ledger,
+      dryRun: false, ledger: { async claim(args) {
+        claimCalled = true;
+        const result = await active.ledger.claim(args);
+        claimRefused = result?.claimed === false;
+        return result;
+      } },
       io: {
-        collectEvidence: args => active.collectEvidence(args),
+        async collectEvidence(args) {
+          evidence = await active.collectEvidence(args); evidenceState = 'read'; return evidence;
+        },
         async readLabels(args) {
-          const labels = await active.readLabels(args);
-          return { ...labels, complete: labels?.complete === true && labels.head === head };
+          labelsState = 'throw';
+          labels = await active.readLabels(args);
+          const complete = labels?.complete === true && labels.head === head && Array.isArray(labels.labels)
+            && labels.labels.every(name => typeof name === 'string' && name.length > 0);
+          labelsState = complete ? 'complete' : 'incomplete';
+          return { ...labels, complete };
         },
         async postComment(args) { await currentHead(); return active.postComment(args); },
         async addLabel(args) { await currentHead(); return active.addLabel(args); },
       },
     });
-    return finish(result.action === 'routed', result.note ?? (result.action === 'routed'
+    const outcome = finish(result.action === 'routed', result.note ?? (result.action === 'routed'
       ? 'Real MQ failure routed for recovery' : 'MQ hold retained; operator inspection required'));
+    const classification = evidenceState === 'read' ? classifyMqFailureEvidence(evidence) : 'none';
+    if (claimRefused && labelsState === 'complete' && !labels.labels.includes('mq-failure-recovery'))
+      finish(false, 'route slot held by an earlier exit; real evidence not routed');
+    if (outcome.routed || claimCalled) return outcome;
+    const decline = evidenceState === 'read' && labelsState === 'complete' && classification !== 'real';
+    if (!decline) {
+      finish(false, `not a decline (evidence=${evidenceState}, complete=${evidence?.complete === true}, class=${classification}, labels=${labelsState})`);
+      return outcome;
+    }
+    finish(false, 'route declined at this head; main refresh offered');
+    if (typeof guard.refreshAfterDecline !== 'function'
+      || await guard.refreshAfterDecline({ now, phase: 'check' }) !== 'ready') return outcome;
+    try {
+      const claim = await active.ledger.claim({ repo, pr, head, kind: 'route' });
+      if (claim?.claimed !== true) {
+        finish(false, claim?.claimed === false ? 'route slot already owned; no refresh' : 'route slot unreadable; hold retained');
+        return outcome;
+      }
+    } catch { finish(false, 'route slot unreadable; hold retained'); return outcome; }
+    finish(false, 'route slot claimed for main refresh');
+    await currentHead({ refresh: true });
+    await guard.refreshAfterDecline({ now, phase: 'write' });
+    return outcome;
   } catch { return finish(false, 'MQ recovery evidence or IO unavailable; operator inspection required'); }
+}
+
+
+/** Pass-local FIFO, with once-per-head attempts retained for this drain process. */
+export function createMqFailureRouteQueue({ route = routeMqFailureOnHold, cap = 3, log = () => {} } = {}) {
+  const limit = Number.isSafeInteger(cap) && cap > 0 ? Math.min(cap, 3) : 3;
+  const attempted = new Set();
+  const pending = new Map();
+  let completing = false;
+  const note = line => { try { log(safe(line)); } catch { /* Logging cannot interrupt the drain. */ } };
+  const dropPending = () => {
+    if (pending.size) note(`mq-failure-recovery: ${pending.size} overflow offer(s) dropped; hold retained, re-offer next pass`);
+    pending.clear();
+  };
+  return {
+    beginPass() { dropPending(); },
+    add(offer) {
+      if (!offer || !validIdentity(offer) || offer.dryRun !== false || offer.guard?.hold !== true
+        || offer.guard.cause !== 'head-failed' || offer.guard.routeOffered !== true
+        || typeof offer.authorize !== 'function') {
+        note(`mq-failure-recovery: #${offer?.pr ?? 'unknown'} offer refused; ineligible hold retained`);
+        return false;
+      }
+      const key = `${offer.repo}#${offer.pr}@${offer.head}`;
+      if (completing || attempted.has(key) || pending.has(key)) {
+        note(`mq-failure-recovery: #${offer.pr} offer deferred; completion active or head already offered/attempted`);
+        return false;
+      }
+      pending.set(key, offer);
+      return true;
+    },
+    async complete() {
+      if (completing) { note('mq-failure-recovery: completion already active; hold retained'); return; }
+      completing = true;
+      try {
+        const selected = [...pending.entries()].slice(0, limit);
+        for (const [key] of selected) pending.delete(key);
+        dropPending();
+        for (const [key, offer] of selected) {
+          attempted.add(key);
+          try { await route(offer); }
+          catch { note(`mq-failure-recovery: #${offer.pr} route threw; hold retained`); }
+        }
+      } finally { completing = false; }
+    },
+  };
 }

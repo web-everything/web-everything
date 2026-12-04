@@ -121,7 +121,7 @@ describe('trusted accept production admission', () => {
       readRedTeamOnlyPayload: () => ({ head, loopPayload: f.readWitness().newest }),
       readSourceRedTeamStatus: () => null,
       readRedTeamAcceptEvidence: () => ({ headSha: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
-        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' } }] }),
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' }, createdAt: '2026-11-30T11:30:00Z' }] }),
       redTeamStatus: statusIo.redTeamStatus, clearRedTeamQueued: () => {}, runRedTeam: runner,
       ...overrides,
     });
@@ -144,6 +144,15 @@ describe('trusted accept production admission', () => {
     const f = fresh(), review = readFileSync(f.run, 'utf8');
     expect(f.admit().redTeamAdmission.queued).toMatchObject({ status: 'queued', loopPayload: { trustedAcceptHead: head, verdict: { verdict: 'changes' } } });
     expect(readFileSync(f.run, 'utf8')).toBe(review);
+  });
+  it('refuses a trusted accept with no timestamp without writes or runner calls', () => {
+    const f = fresh(), before = snapshot(f);
+    expect(f.job(f.makeIo(), {
+      readRedTeamAcceptEvidence: () => ({ headSha: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' } }] }),
+    }).outcome).toBe('red-team-not-owed');
+    expect(snapshot(f)).toEqual(before);
+    expect(f.runner).not.toHaveBeenCalled();
   });
   it.each(['unflagged', 'other head', 'carried'])('refuses %s changes at production admission', kind => {
     const f = fresh(), input = f.input(), before = snapshot(f);
@@ -196,7 +205,7 @@ describe('trusted accept production admission', () => {
       const plan = () => recovery.planRedTeamOnSkip({ repo, env: f.env, now: Date.now(),
         refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
         rawPrs: [{ number: pr, headRefOid: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
-          comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' } }] }],
+          comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' }, createdAt: '2026-11-30T11:30:00Z' }] }],
         readEvidence, readStatus, setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map(),
       })[0];
       expect(plan()).toMatchObject({ action: 'dispatch', mode: 'fresh' });
@@ -585,7 +594,8 @@ it.each([false, true])('C: production payload preserves carry conflict unless an
   const f = fixture();
   expect(() => resumeRedTeamCarry({ repo, pr, head, loopPayload: { ...payload(), carriedFrom: 'b'.repeat(40) } }, {
     env: f.env, eligible: () => true, intentRecorded: () => false,
-    recordIntent: () => { throw Error('stop after durable intent'); },
+    labelApplied: () => false,
+    applyLabel: () => { throw Error('stop after durable intent'); },
   })).toThrow('stop after durable intent');
   if (!exact) {
     const run = JSON.parse(readFileSync(f.run, 'utf8'));

@@ -66,12 +66,12 @@ import { armSelfReexecOnFastForward } from '../lib/main-staleness.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { assertCapability, repoProfile, briefTokensForRepo } from '../lib/repo-profile.mjs';
 import { resolvePrWorkUnit } from '../conveyor/pr-work-unit.mjs';
-import { freeLaneNumbers, fetchPrDiffPaths, queueBudgetFrom, queueCapWhy, fixerTableFor } from '../conveyor/reconcile-fix-dispatch.mjs'; // queueBudgetFrom/queueCapWhy: card xkyw1x4
+import { freeLaneNumbers, fetchPrDiffPaths, queueBudgetFrom, queueCapWhy, fixerTableFor, isSmokeDryRunPr } from '../conveyor/reconcile-fix-dispatch.mjs'; // queueBudgetFrom/queueCapWhy: card xkyw1x4
 import { runReconcilePass } from '../conveyor/reconcile-pass.mjs';
 import { readUnsupported, recordUnsupported } from '../conveyor/unsupported-repo.mjs';
 import { readPrsFromFile } from '../conveyor/open-pr-fetch.mjs';
 import {
-  acquireFixDispatchClaim, releaseFixDispatchClaim, fixDispatchClaimOwner, stampBorrowedRunnerPid,
+  acquireFixDispatchClaim, releaseFixDispatchClaim, fixDispatchClaimOwner, stampBorrowedRunnerPid, readLiveFixRunner,
 } from '../conveyor/fix-dispatch-claim.mjs';
 import { readLiveFixClaim, withAltBranchHint } from '../conveyor/fix-procedure.mjs';
 import { briefWithContextPack } from '../conveyor/fix-context-pack.mjs'; // ci-heal context pack: failing checks + log staged in the brief
@@ -247,6 +247,7 @@ export async function dispatchCiHeal(planned, {
   claimRoot,
   // fix procedure — injectable live fix-claim read (`fix-procedure.mjs#readLiveFixClaim`); a test stubs it.
   readFixClaim = ({ repo: r, pr }) => readLiveFixClaim({ repo: r, pr, ...(claimRoot ? { lockRoot: claimRoot } : {}) }),
+  readLiveRunner = isUnderTest() && !claimRoot ? () => null : (args) => isSmokeDryRunPr(args.pr) ? null : readLiveFixRunner({ ...args, claimRoot }),
   // agy-launcher-probation — THE ROUTE for this heal: `decideDispatchRoute` over the heal's own scope and reason,
   // read at this io edge (the same router the tick uses). Its `probationWorker` rides the effect payload; the
   // sink launches it when the gate is open, the heal is not critical, and launching is on. Quota read
@@ -261,6 +262,8 @@ export async function dispatchCiHeal(planned, {
   if (pending) return { held: true, reason: pending.error ?? 'CI-heal attempt is still running' };
   const fixClaim = readFixClaim({ repo, pr: planned.pr });
   if (fixClaim) return { held: true, reason: 'fix-claimed', heldBy: fixClaim.meta?.who ?? fixClaim.owner ?? null };
+  const liveRunner = readLiveRunner({ repo, pr: planned.pr });
+  if (liveRunner?.live) return { held: true, reason: 'fix-runner-live', heldBy: liveRunner.holder };
   // #x0jphk5 — acquire BEFORE building anything below; refuse loud (never throw) when another dispatcher
   // already holds this exact `(repo, kind, pr)` — `kind: 'ci-heal'` explicit, so a `fix` claim and a
   // `ci-heal` claim for the same PR never share one slot (dup-heal-dispatch: `headSha` no longer part of the
@@ -425,6 +428,7 @@ const LAUNCH_WAVE = 4;
 export async function runReconcileCiHealDispatch({
   root = REPO_ROOT,
   repo = null,
+  readLiveRunner = isUnderTest() ? () => null : readLiveFixRunner,
   dispatch = dispatchCiHeal,
   reconcile = runReconcilePass,
   pickFreeLanes = null,
@@ -580,6 +584,12 @@ export async function runReconcileCiHealDispatch({
       // TODO: expose PR labels in reconcile entries; the current plan only returns a PR count.
       if (hasFixHoldLabel(entry.labels)) {
         refusals.push({ pr: entry.prNumber, kind: 'fix-hold-label' });
+        continue;
+      }
+      const liveRunner = isSmokeDryRunPr(entry.prNumber) ? null : readLiveRunner({ repo: repoKey, pr: entry.prNumber });
+      if (liveRunner?.live) {
+        refusals.push({ pr: entry.prNumber, kind: 'fix-runner-live',
+          why: `${liveRunner.kind} runner pid ${liveRunner.pid} is live (held by ${liveRunner.holder}, ${liveRunner.row})` });
         continue;
       }
       const unsettled =healObservations.find(row => row.pr === entry.prNumber && row.status !== 'resolved');
@@ -764,7 +774,7 @@ export async function runReconcileCiHealDispatch({
       const dispatchStartedAt = clock();
       let result;
       try {
-        result = await dispatch(planned, { root, repo: repoKey, extraArgs: agentArgsFromEnv() });
+        result = await dispatch(planned, { root, repo: repoKey, extraArgs: agentArgsFromEnv(), readLiveRunner });
       } finally { dispatchMs = clock() - dispatchStartedAt; }
       if (result?.held) {
         outcome.refusals.push({ pr: entry.prNumber, kind: 'held', why: result.reason ?? `a CI-heal for PR #${entry.prNumber} is already in flight` });

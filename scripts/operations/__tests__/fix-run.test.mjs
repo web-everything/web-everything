@@ -423,15 +423,58 @@ describe('runFixCli', () => {
     expect(m.io.recordOutcome).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'no-change-unproven', reason: `missing or unverified fix evidence: ${missing}` }));
     expect(write).toHaveBeenCalledWith(expect.stringContaining('fix-run: PR #7 no-change-unproven'));
   });
-  it('records a truncated send-back as unproven for operator escalation', async () => {
-    const m = withSendBack();
-    const comments = await m.io.readComments();
-    m.io.readComments.mockResolvedValue([{ ...comments[0], body: comments[0].body + 'x'.repeat(4000) }]);
-    await runFixCli(argv, m.io);
-    expect(m.posted).toEqual([]);
-    expect(m.events).toEqual([]);
-    expect(m.io.recordOutcome).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'no-change-unproven',
-      reason: 'missing or unverified fix evidence: 1001#truncated' }));
+  describe('reader text completeness', () => {
+    let root;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'fix-evidence-fullbody-'));
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T17:00:00.000Z'));
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      vi.spyOn(fixSafety, 'resolveFixSafety').mockReturnValue({
+        value: { alertAtRoundCap: true, resetOnRepeatedFinding: true }, sources: {},
+      });
+      vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((_name, _tool, { standard }) => ({
+        value: standard, sources: {},
+      }));
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const runLongSendBack = async length => {
+      const m = withSendBack();
+      const comments = await m.io.readComments();
+      m.io.readComments.mockResolvedValue([{ ...comments[0], body: comments[0].body + 'x'.repeat(length) }]);
+      const lanePath = join(root, 'lane-fullbody');
+      mkdirSync(lanePath);
+      const run = (cmd, args, opts) => {
+        if (args.includes('acquire')) return JSON.stringify({ path: lanePath, holder: 'test-holder' });
+        if (args.includes('--absolute-git-dir')) return root;
+        return m.io.run(cmd, args, opts);
+      };
+      const args = argv.map(arg => arg.startsWith('--prompt-file=') ? `--prompt-file=${join(root, 'brief.md')}`
+        : arg.startsWith('--lane-repo=') ? `--lane-repo=${root}` : arg);
+      const out = await runFixCli(args, { ...m.io, run, weRoot: root, clock: () => Date.now(),
+        createRunId: () => 'fullbody-run', timingPolicy: { pushAfterCi: false }, fileExists: () => false,
+        renewLease: vi.fn(), sleep: vi.fn(async () => { throw new Error('unexpected wait'); }) });
+      expect(out.code).toBe(0);
+      return m;
+    };
+    it('a send-back over 4000 posts its evidence', async () => {
+      const m = await runLongSendBack(4000);
+      expect(m.posted).toHaveLength(1);
+      expect(m.posted[0]).toContain('<!-- addresses-operator-send-back: 1001 -->');
+      expect(m.events).toEqual(['comment', 'rearm']);
+      expect(m.io.recordOutcome).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: 'no-change-unproven' }));
+    });
+    it('a send-back at the 65536 ceiling stays unproven', async () => {
+      const m = await runLongSendBack(65536);
+      expect(m.posted).toEqual([]);
+      expect(m.events).toEqual([]);
+      expect(m.io.recordOutcome).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'no-change-unproven',
+        reason: 'missing or unverified fix evidence: 1001#truncated' }));
+    });
   });
   it.each(['100644', '100755'])('reads cited lines only from regular HEAD blobs (mode %s) through hardened git', async mode => {
     const m = withSendBack({ treeEntry: `${mode} blob ${'c'.repeat(40)}\tsrc/fix.mjs\0` });

@@ -22,7 +22,7 @@
  *   bug this item removes).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync, cpSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, cpSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -1041,10 +1041,21 @@ describe('classifySmokeFailure — pure, transient vs. code', () => {
     });
     it('runLiveSmokeWithRetry forwards changedFiles', async () => {
       const runChild = runChildFor();
-      const root = join(fileURLToPath(import.meta.url), '..', '..', '..', '..');
-      const r = await runLiveSmokeWithRetry({ root, env: {}, runChild, changedFiles: ['backlog/4143.md'] });
-      expect(r.verdict).toBe('pass');
-      expect(r.smoke.results.filter((x) => x.skipped)).toHaveLength(2);
+      const root = mkdtempSync(join(tmpdir(), 'smoke-changed-files-'));
+      try {
+        // Exercise the real closure reader on a fixed, complete graph. Production
+        // entries may gain dynamic imports, which must conservatively run checks.
+        for (const entry of new Set(SMOKE_CHECKS.flatMap(check => check.codeEntries ?? []))) {
+          const file = join(root, entry);
+          mkdirSync(dirname(file), { recursive: true });
+          writeFileSync(file, 'export {};\n');
+        }
+        const r = await runLiveSmokeWithRetry({ root, env: {}, runChild, changedFiles: ['backlog/4143.md'] });
+        expect(r.verdict).toBe('pass');
+        expect(r.smoke.results.filter((x) => x.skipped).map(x => x.name)).toEqual(['reconcile-dry-run', 'dispatch-dry-run']);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 

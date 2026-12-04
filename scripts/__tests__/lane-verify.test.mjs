@@ -11,7 +11,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { classifyRedCause } from '../lib/red-cause.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   verifyServerVerdict,
   VERIFY_FILENAME,
@@ -33,6 +34,18 @@ const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 const T0 = Date.parse('2026-08-02T00:00:00.000Z');
 const min = (n) => n * 60_000;
+
+it('PHASE-BUDGET-1 budget-exceeded is a durable infrastructure reason', () => {
+  const budget = { ms: 7200000, source: 'sized-capped', needMs: 8250000, testCount: 2750, workers: 8, workersApplied: 8 };
+  const i = verificationInfrastructureFailure({ timedOutPhase: 'vitest', ceilingMs: 7200000, budget });
+  expect(i).toMatchObject({ reason: 'budget-exceeded', phase: 'vitest', ceilingMs: 7200000,
+    budgetMs: 7200000, needMs: 8250000, testCount: 2750, workers: 8, workersApplied: 8 });
+  expect(verifyFinishBody({ sha: SHA, phaseBudget: budget }, { exitCode: 2, infrastructure: i, finishedAt: '2026-12-01T00:00:00Z' }))
+    .toMatchObject({ status: 'infrastructure-failure', infrastructure: i, phaseBudget: budget });
+  const old = verificationInfrastructureFailure({ timedOutPhase: 'vitest', ceilingMs: 7200000 });
+  expect(verificationInfrastructureFailure({ timedOutPhase: 'vitest', ceilingMs: 7200000, budget: { ...budget, source: 'flat' } })).toEqual(old);
+  expect(old.reason).toBe('verify-timeout');
+});
 
 describe('marker lifecycle bodies (running → green/red)', () => {
   it('verifyStartBody stamps a running marker keyed to the sha, finish fields null', () => {
@@ -604,7 +617,7 @@ describe('#3321 — the gate no longer passes when it cannot tell (requireVerifi
 //     scan and are pinned by a separate case.
 //   · Source adjacency is a checkable proxy for "the verify precedes the land", never a proof of execution order.
 describe('#3321 — every pr-land COMMAND STRING the tracked file set ships declares its posture (caller sweep)', () => {
-  const REPO = process.cwd();
+  const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   const WORKFLOW = 'skills-src/batch-backlog-items/parallel-execute.workflow.js';
   const DRAIN = 'scripts/lane-drain.mjs';
   // The ONE exclusion. pr-land's `--help` banner spells its own flags out as example command lines; they are

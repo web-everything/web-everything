@@ -72,8 +72,8 @@ export const NON_READ_OPERATIONS = Object.freeze([
   'graduation-progress-report', 'graduate-chain', 'judge-sweep-facts', 'route-pr-outcome', 'dispatch-lane', 'claim', 'open-pr', 'explore', 'stage-pr-view',
   'docket-refresh', 'restart-runner', 'priority-sync', 'live-state', 'live-work', 'sessions', 'record-referral-ruling', 'extend-rounds',
   'free-scope', 'operator-session-bootstrap', 'maintenance', 'perf-snapshot', 'pre-pr-check', 'resource-status', 'worker-capacity', 'prototype-load', 'codex-audit',
-  'unpark', 'retry-prepare', 'rearm', 'refresh', 'grant-rounds', 'clear-claim', 'ci-heal-reset', 'routing-override', 'update-branch',
-  'urgent-verify', 'urgent-sweep', 'build-priority-set',
+  'unpark', 'retry-prepare', 'rearm', 'refresh', 'grant-rounds', 'clear-claim', 'ci-heal-reset', 'routing-override', 'update-branch', 'fix-hold-release',
+  'urgent-verify', 'urgent-sweep', 'build-priority-set', 'daemon-host-gate-dryrun',
 ]);
 
 /** Pre-approved commands, as `node <root>/…` prefixes (the agent's cwd is a scratch dir outside any checkout). */

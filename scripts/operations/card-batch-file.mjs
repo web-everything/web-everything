@@ -35,6 +35,7 @@ import { fetchFresh, fetchFreshRemoteIdentity, fetchFreshWindowMs } from '../lib
 import { raisedByMemberId } from '../lib/raised-by.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { effectiveCardBatchPolicy, formatCardBatchSettings, loadCardBatchSettings, formatPreventionBatchSettings, loadPreventionBatchSettings } from '../lib/card-batch-settings.mjs';
+import { formatPreventionBatchCap, loadPreventionBatchCap } from '../lib/card-batch-settings.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const NOT_BATCHED_EXIT = 3;
@@ -116,8 +117,27 @@ export async function fileIntoBatch({
   settings = loadCardBatchSettings(), preventionSettings = loadPreventionBatchSettings(), admit = admitCard, launch = launchSealJob, stateDir = cardBatchStateDir(),
   baseSha, log = (line) => console.error(line), retries = 5, pause = (ms) => new Promise((done) => setTimeout(done, ms)),
   mainBase = freshMainBase,
+  batchCap,
 } = {}) {
   log(kind === 'prevention' ? formatPreventionBatchSettings(preventionSettings) : formatCardBatchSettings(settings));
+  let capOptions = {};
+  if (kind === 'prevention') {
+    try {
+      if (batchCap === undefined) {
+        const resolved = loadPreventionBatchCap();
+        log(formatPreventionBatchCap(resolved));
+        batchCap = { maxOpenPrs: resolved.batchMaxOpenPrs === 'off' ? null : resolved.batchMaxOpenPrs,
+          maxPerDay: resolved.batchMaxPerDay === 'off' ? null : resolved.batchMaxPerDay };
+      } else {
+        log(formatPreventionBatchCap({ batchMaxOpenPrs: batchCap?.maxOpenPrs ?? 'off', batchMaxPerDay: batchCap?.maxPerDay ?? 'off',
+          sources: { batchMaxOpenPrs: 'caller', batchMaxPerDay: 'caller' } }));
+      }
+      capOptions = { batchCap };
+    } catch (error) {
+      log(`prevention-batch cap: batch-cap-unknown — settings read failed: ${error.message}`);
+      capOptions = { batchCap: {} }; // Hold new openings; pushed recovery, joins and dedupes still run.
+    }
+  }
   const policy = effectiveCardBatchPolicy(settings, preventionSettings);
   const decision = decideBatchFiling({ batch, actor, priority, settings, preventionSettings, policy, kind });
   if (!decision.batch) return { batched: false, reason: decision.reason, ...(kind === 'prevention' ? { disabled: true } : {}) };
@@ -133,12 +153,13 @@ export async function fileIntoBatch({
     // Concurrent filers serialize on the coordinator's lease. An admission or body refresh holds it for seconds,
     // so a contended filer tries again a bounded number of times. A long hold (a seal running verify) outlasts
     // these attempts, and the caller decides how to retain the refused card (prevention filers spool it).
-    let result = await admit(input, { stateDir, policy });
+    let result = await admit(input, { stateDir, policy, ...capOptions });
     for (let attempt = 1; attempt <= retries && result.action === 'refuse' && RETRYABLE.has(result.reason); attempt += 1) {
       await pause(2_000 * attempt);
-      result = await admit(input, { stateDir, policy });
+      result = await admit(input, { stateDir, policy, ...capOptions });
     }
-    if (result.action === 'refuse') return { batched: false, reason: `coordinator refused: ${result.reason}`, ...(kind === 'prevention' ? { retryable: true } : {}) };
+    if (result.action === 'refuse') return { batched: false, reason: `coordinator refused: ${result.reason}`, ...(kind === 'prevention' ? { retryable: true,
+      ...(/^(?:batch-cap-.+|batch-sealed|lease-held)$/.test(result.reason) ? { stopDrain: true } : {}) } : {}) };
     const statePath = join(stateDir, `${repo.replaceAll('/', '-')}-${kind}.json`);
     launch(statePath);
     return { batched: true, batchRef: result.batchRef, member: result.member, statePath, deduped: result.action === 'dedupe' };

@@ -1,6 +1,17 @@
-/** Pure, fail-closed assembly of launcher-authored operator send-back evidence. */
+/**
+ * Pure, fail-closed assembly of launcher-authored operator send-back evidence.
+ * Spec: The fix-evidence builder and the required-citation list read the same complete send-back text
+ * (the reader's `fullBody` when it is a string, else the bounded `body`); a send-back is judged cut only
+ * when its text reaches the reader's ceiling (65536 with `fullBody`, 4000 for a legacy item), a cut one
+ * is refused as `#truncated` for operator escalation and is never closed on a digest, and every item
+ * of a complete send-back needs a verified citation before the closing marker is posted.
+ */
+function sendBackText(sendBack) {
+  return typeof sendBack?.fullBody === 'string' ? sendBack.fullBody : String(sendBack?.body ?? '');
+}
+
 function sendBackItemLines(sendBack) {
-  const lines = String(sendBack?.body ?? '').split(/\r\n?|\n/)
+  const lines = sendBackText(sendBack).split(/\r\n?|\n/)
     .map(line => line.replace(/^(?:[ \t]*>)+[ \t]?/, '').replace(/\t/g, '    '));
   // Deliberately over-count: headings and every nested bullet need evidence too.
   const items = lines.filter(line => /^[^\w\r\n]*(?:\d+[.)]|[-*+])(?:\s|$)/.test(line));
@@ -47,11 +58,11 @@ export function buildFixEvidenceComment({ openSendBacks, evidenceText, head, ver
       missing.push(...sendBackItems(sendBack).map(({ n }) => `${sendBack.id}#${n}`));
       continue;
     }
-    if (/<(?:li|ol|ul)/i.test(String(sendBack.body ?? ''))) {
+    if (/<(?:li|ol|ul)/i.test(sendBackText(sendBack))) {
       missing.push(`${sendBack.id}#unparsed`);
       continue;
     }
-    if (String(sendBack.body ?? '').length >= 4000) {
+    if (sendBackText(sendBack).length >= (typeof sendBack.fullBody === 'string' ? 65536 : 4000)) {
       missing.push(`${sendBack.id}#truncated`);
       continue;
     }

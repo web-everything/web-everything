@@ -116,6 +116,150 @@ function fixture(over = {}) {
 }
 const decide = over => planRedTeamOnSkip(fixture(over))[0];
 
+describe('REDTEAM-STALE-NOTOWED-FIRST-PASS', () => {
+  const acceptedAt = Date.parse('2026-12-03T01:55:06Z'), now = acceptedAt + 60_000;
+  const policy = usePolicyFixture(new Date(now));
+  const review = (state, at, login = 'github-advanced-security[bot]') => ({ state,
+    submitted_at: at === undefined ? undefined : new Date(at).toISOString(), user: { login }, commit_id: 'b'.repeat(40) });
+  const accept = at => ({ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`,
+    author: { login: OPERATOR_LOGINS[0] }, createdAt: new Date(at).toISOString() });
+  function check(fn) {
+    const root = mkdtempSync(join(policy.root, 'same-run-'));
+    try {
+      const env = { HOME: root, WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_PLATFORM_PREFERENCES_FILE: join(root, 'policy.json') };
+      writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+      const runId = 'review-pr-same-run-fixture', key = `${runId}#13#0`;
+      const effect = { key, stepIndex: 13, index: 0, type: 'review.label-swap', payload: { to: 'accepted', reviewedHead: head },
+        status: 'applied', result: { ok: true } };
+      const run = { ...newRunRecord({ id: runId, op: 'review-pr', input: { repo, pr } }),
+        ...payload(), verdict: { verdict: 'changes' }, effects: [effect] };
+      writeRun(run, env.WE_SHARED_RUNS_DIR);
+      const raw = { number: pr, headRefOid: head, labels: ['review:accepted', 'red-team:pending', 'ready-to-merge'],
+        comments: [accept(acceptedAt)], reviews: [review('COMMENTED', acceptedAt - 3 * 3600_000), review('COMMENTED', acceptedAt - 2 * 3600_000)] };
+      const status = { repo, pr, head, status: 'finished', result: 'not-owed', pid: 82859, host: 'fixture',
+        pidNamespace: null, pidStart: 'writer-start', loopPayload: { runId, applied: [key] } };
+      const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+      mkdirSync(redTeamStatusDir(env), { recursive: true });
+      const persist = (at = acceptedAt + 31_000) => { writeFileSync(path, JSON.stringify(status)); utimesSync(path, at / 1000, at / 1000); };
+      persist();
+      const read = () => readRecoveryWitness({ repo, pr, head, env, now, list: () => [runId],
+        read: id => JSON.parse(readFileSync(join(env.WE_SHARED_RUNS_DIR, `${id}.json`), 'utf8')), readScorecards: () => [] });
+      const probe = { host: 'fixture', namespace: null, isAlive: () => false, readPidStart: () => 'writer-start' };
+      const options = fixture({ env, now, rawPrs: [raw], readStatus: () => read().rawWriter.parsed,
+        readEvidence: () => ({ loopPayload: read().newest, status: read().rawWriter.parsed,
+          recorded: false, seatRecorded: false, completedRecorded: false, inFlight: false, queued: false }),
+        readWitness: read, readSeal: () => null, readCarry: () => null, readCarriedCheck: () => false,
+        readReviewRuns: () => [], headNeverReviewed: () => false, recoveryOptions: { now, probe, env } });
+      const proof = () => trustedRecovery.trustedAcceptProof({ ...raw, head, loopPayload: run });
+      fn({ root, env, run, effect, raw, status, path, persist, read, probe, options, proof,
+        row: () => planRedTeamOnSkip(options)[0] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  it('A: a pre-accept COMMENTED review does not block the trusted-accept proof', () => check(f => {
+    expect(f.proof()).toEqual({ acceptedAt });
+    f.raw.reviews[0].state = 'commented';
+    f.raw.reviews[1].submittedAt = f.raw.reviews[1].submitted_at; delete f.raw.reviews[1].submitted_at;
+    expect(f.proof()).toEqual({ acceptedAt });
+  }));
+  const refusals = [
+    ['COMMENTED at T', [review('COMMENTED', acceptedAt)]], ['COMMENTED after T', [review('COMMENTED', acceptedAt + 1000)]],
+    ['COMMENTED missing time', [review('COMMENTED')]], ['COMMENTED invalid time', [{ state: 'COMMENTED', submitted_at: 'bad' }]],
+    ['CHANGES_REQUESTED before T', [review('CHANGES_REQUESTED', acceptedAt - 2000)]],
+    ...['APPROVED', 'DISMISSED'].map(state => [`superseded changes by ${state}`, [review('CHANGES_REQUESTED', acceptedAt - 2000), review(state, acceptedAt - 1000)]]),
+    ['other approval', [review('CHANGES_REQUESTED', acceptedAt - 2000), review('APPROVED', acceptedAt - 1000, 'other')]],
+    ...['FOO', ''].flatMap(state => [-1000, 1000].map(delta => [`unknown ${state} ${delta}`, [review(state, acceptedAt + delta)]])),
+    ['null reviews', null], ['non-array reviews', {}],
+  ];
+  it.each(refusals)('A: everything else still refuses: %s', (_, reviews) => check(f => {
+    f.raw.reviews = reviews; expect(f.proof()).toBeNull(); expect(f.row().action).toBe('skip');
+  }));
+  it('A: accept on another sha refuses', () => check(f => {
+    f.raw.comments[0].body = f.raw.comments[0].body.replace(head, 'c'.repeat(40)); expect(f.proof()).toBeNull();
+  }));
+  it('A: clear and settle paths unchanged', () => check(f => {
+    f.run.verdict.verdict = 'accept'; writeRun(f.run, f.env.WE_SHARED_RUNS_DIR);
+    expect(f.row().action).not.toBe('clear'); expect(f.row().settle).not.toBe('not-owed');
+    const o = runFixture({ ...f.options, now: () => now, readComments: () => f.raw.comments,
+      readReviews: () => f.raw.reviews, readCompleteReviews: () => f.raw.reviews,
+      settle: vi.fn(),
+      provider: { readPrState: () => ({ headRefOid: head, labels: f.raw.labels }) } });
+    // Plan a settlement with no formal holds; introduce the historical comment at the final read.
+    o.rawPrs = [{ ...f.raw, reviews: [] }];
+    const out = runRedTeamOnSkip(o);
+    expect(JSON.stringify(out)).toContain('evidence changed before settlement');
+    expect(o.settle).not.toHaveBeenCalled();
+  }));
+  it.each(['later', 'equal', 'pid reuse', 'null host and namespace'])('B: same-run post-accept not-owed is stale through the production reader; planner dispatches (%s)', kind => check(f => {
+    if (kind === 'equal') f.persist(acceptedAt);
+    if (kind === 'pid reuse') { f.probe.isAlive = () => true; f.probe.readPidStart = () => 'other-start'; }
+    if (kind === 'null host and namespace') { f.status.host = null; f.probe.host = null; f.persist(); }
+    const w = f.read();
+    expect(w.newest.id).toBe(f.run.id);
+    expect(Object.values(w.newest.effects)).toContainEqual(f.effect);
+    expect(w.rawWriter.parsed.loopPayload.applied).toContain(f.effect.key);
+    expect(trustedRecovery.staleNotOwedWitness(w, { head, acceptedAt, now, probe: f.probe })).toBe(true);
+    expect(trustedRecovery.noRedTeamStateRefusal(w, { acceptedAt, now, probe: f.probe })).toBeNull();
+    expect(planRedTeamRecovery(w, { trustedAcceptHead: head, acceptedAt, now, probe: f.probe, env: f.env,
+      setting: f.options.setting })).toMatchObject({ mode: 'fresh', executionPrior: null });
+    expect(f.row()).toMatchObject({ action: 'dispatch', mode: 'fresh' });
+  }));
+  it('B: the predicate accepts effect object values as well as arrays', () => check(f => {
+    const w = f.read(); w.newest.effects = { accepted: f.effect };
+    expect(trustedRecovery.staleNotOwedWitness(w, { head, acceptedAt, now, probe: f.probe })).toBe(true);
+  }));
+  const invalid = [
+    ['live writer', f => { f.probe.isAlive = () => true; }],
+    ...[null, ''].map(start => [`unknown start ${start}`, f => { f.probe.isAlive = () => true; f.probe.readPidStart = () => start; }]),
+    ['throwing start', f => { f.probe.isAlive = () => true; f.probe.readPidStart = () => { throw Error('ps failed'); }; }],
+    ['unknown liveness', f => { f.probe.isAlive = () => null; }],
+    ['throwing liveness', f => { f.probe.isAlive = () => { throw Error('probe failed'); }; }],
+    ['missing writer start', f => { f.probe.isAlive = () => true; delete f.status.pidStart; }],
+    ['string null namespace', f => { f.status.pidNamespace = 'null'; }],
+    ['string probe namespace', f => { f.probe.namespace = 'null'; }],
+    ['foreign host', f => { f.status.host = 'foreign'; }], ['no probe', f => { f.options.recoveryOptions.probe = undefined; f.probe = undefined; }],
+    ['bad pid', f => { f.status.pid = 0; }], ['different writer run', f => { f.status.loopPayload.runId = 'review-pr-other'; }],
+    ['newer run', f => { f.run.id = 'review-pr-newest'; }], ['missing newest', f => { f.options.readWitness = () => ({ ...f.read(), newest: null }); }],
+    ['newest verdict', f => { f.run.verdict.verdict = 'accept'; }],
+    ['no accept effect', f => { f.run.effects = []; }], ['effect unapplied', f => { f.effect.status = 'pending'; }],
+    ['effect failed', f => { f.effect.result.ok = false; }], ['effect wrong head', f => { f.effect.payload.reviewedHead = 'c'.repeat(40); }],
+    ['key not applied', f => { f.status.loopPayload.applied = []; }], ['ambiguous effects', f => { f.run.effects.push(structuredClone(f.effect)); }],
+    ['flagged pass', f => { f.status.loopPayload.trustedAcceptHead = head; }],
+    ['posted result', f => { f.status.result = { status: 'not-owed', comment: { status: 'posted' } }; }],
+    ['retry spent', f => { f.status.retryCount = 1; }], ['abandoned', f => { f.status.staleAbandoned = {}; }],
+    ...['deferredByGuard', 'deferredByCap'].map(key => [key, f => { f.status.result = { status: 'not-owed', [key]: true }; }]),
+    ['recorded seats', f => { f.options.readWitness = () => ({ ...f.read(), seats: [{ status: 'ok' }] }); }],
+    ['retry marker', f => { f.options.readWitness = () => ({ ...f.read(), markers: { retry: true, redispatch: null } }); }],
+    ['redispatch marker', f => { f.options.readWitness = () => ({ ...f.read(), markers: { retry: false, redispatch: {} } }); }],
+  ];
+  it.each(invalid)('B: refusals: %s', (_, change) => check(f => {
+    change(f); writeFileSync(join(f.env.WE_SHARED_RUNS_DIR, 'review-pr-same-run-fixture.json'), JSON.stringify(f.run)); f.persist();
+    const w = f.options.readWitness();
+    expect(trustedRecovery.staleNotOwedWitness(w, { head, acceptedAt, now, probe: f.probe })).toBe(false);
+    expect(f.row().action).toBe('skip');
+  }));
+  it.each(['COMMENTED', 'CHANGES_REQUESTED', 'later verdict', 'review:human', 'red-team:blocked', 'review-status:needs-human'])(
+    'B: a later hold refuses: %s', kind => check(f => {
+      if (['COMMENTED', 'CHANGES_REQUESTED'].includes(kind)) f.raw.reviews.push(review(kind, acceptedAt + 1000));
+      else if (kind === 'later verdict') f.raw.comments.push({ ...accept(acceptedAt + 1000), body: '🔁 review — changes requested' });
+      else f.raw.labels.push(kind);
+      expect(f.proof()).toBeNull(); expect(f.row().action).toBe('skip');
+    }));
+  it.each([31_000, -1000])('B: several accept comments on the same head dispatch using the latest accept (%s)', delta => check(f => {
+    f.raw.comments.unshift(accept(acceptedAt - 10_000)); f.persist(acceptedAt + delta);
+    expect(f.proof()).toEqual({ acceptedAt }); expect(f.row().action).toBe('dispatch');
+  }));
+  it.each([true, false])('B: old-status branch unchanged with probe=%s', withProbe => check(f => {
+    f.persist(acceptedAt - 1000); f.status.loopPayload.runId = 'unrelated'; f.persist(acceptedAt - 1000);
+    expect(trustedRecovery.staleNotOwedWitness(f.read(), { head, acceptedAt, now, ...(withProbe ? { probe: f.probe } : {}) })).toBe(true);
+  }));
+  it('C: diagnostic names the real cause', () => check(f => {
+    const cause = () => trustedRecovery.redTeamNotOwedCause({ ...f.raw, head, loopPayload: f.run, noRedTeamState: true });
+    expect(cause()).not.toEqual({ code: 'accept-not-proven', evidence: 'formal-review-hold' });
+    f.raw.reviews.push(review('COMMENTED', acceptedAt + 1000));
+    expect(cause()).toEqual({ code: 'accept-not-proven', evidence: 'formal-review-hold' });
+  }));
+});
+
 describe('stale pre-accept status (planner)', () => {
   const statusAt = Date.parse('2026-11-28T01:56:00Z');
   const acceptedAt = Date.parse('2026-12-01T00:24:27Z');

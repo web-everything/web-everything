@@ -45,7 +45,7 @@ export function createRunsWriterExclusion({ isPidAlive = pidAlive, list = readdi
  * may leave; unfinished or resumable review runs and PR evidence stay local. Unreadable = NOT eligible.
  */
 export async function loadRunCompletion() {
-  const { OPERATIONS } = await import('../operations/run.mjs');
+  const { OPERATIONS } = await import('../operations/operation-bindings.mjs');
   const counts = new Map();
   for (const [name, make] of Object.entries(OPERATIONS)) {
     try { const n = make()?.declaration?.steps?.length; if (Number.isInteger(n)) counts.set(name, n); } catch { /* needs deps: unknown, retained */ }

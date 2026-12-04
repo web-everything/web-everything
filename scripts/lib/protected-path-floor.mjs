@@ -92,6 +92,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   'scripts/lib/pr-state/snapshot.mjs', 'scripts/lib/gh-app-shim.mjs', 'scripts/apply-review-request.mjs',
   'scripts/operations/review-pr.mjs', 'scripts/operations/review-pr-io.mjs', 'scripts/operations/engine.mjs',
   'scripts/operations/effect-executor.mjs', 'scripts/operations/cli-adapter.mjs', 'scripts/operations/run.mjs',
+  'scripts/operations/operation-bindings.mjs',
   // The imports of the ruling modules added in the PR #6381 self-review.
   'scripts/operations/action-record.mjs', 'scripts/operations/action-store.mjs', 'scripts/lib/red-team-disposition.mjs',
   'scripts/lib/review-loop-policy.mjs', 'scripts/operations/land-prevention-card.mjs', 'scripts/operations/card-batch-io.mjs',
@@ -326,6 +327,8 @@ export const LOCK_USERS = Object.freeze([
   'scripts/operations/completion-store.mjs', 'scripts/operations/coroner-pr-postmortem.mjs',
   'scripts/operations/daemon-status-io.mjs', 'scripts/operations/deliver-item-wrapper.mjs',
   'scripts/operations/delivery-metrics.mjs', 'scripts/operations/dispatch-lane-io.mjs',
+  // The fix-hold release op holds a per-PR lock dir through file-locks.mjs.
+  'scripts/operations/fix-hold-io.mjs',
   'scripts/operations/free-scope-io.mjs', 'scripts/operations/land-advance-gate.mjs',
   'scripts/operations/needs-you-feed.mjs', 'scripts/operations/operator-controls-io.mjs',
   'scripts/operations/prepare-stamp-land.mjs', 'scripts/operations/probation-build-run.mjs',

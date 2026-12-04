@@ -41,7 +41,7 @@ import { markFixPushAwaitingCi } from '../conveyor/fix-push-ci.mjs';
 import { execFileSync } from 'node:child_process';
 import * as nodeFs from 'node:fs';
 import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, hostname } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -69,7 +69,7 @@ const resolveDeliveryAgentProvider = async (name) => (await import('./deliver-it
 // LAZY for the same cycle reason: `fix-dispatch-claim.mjs` reaches `dispatch-lane-io.mjs`.
 // LAZY too: the complete (paginated) comment reader — a plain `--json comments` read truncates a long thread.
 const readAllComments = async (pr, o) => (await import('../conveyor/pr-comments-complete.mjs')).readCompletePrComments(pr, o);
-const releaseBorrowedClaim = async (o) => (await import('../conveyor/fix-dispatch-claim.mjs')).releaseSessionFixDispatchClaims(o);
+const releaseBorrowedClaim = async (o) => (await import('../conveyor/fix-dispatch-claim.mjs')).releaseSessionFixDispatchClaims({ ...o, runnerPid: process.pid, host: hostname() });
 
 export { FIX_RUN_EXECUTORS };
 
@@ -191,6 +191,7 @@ export function unmergedPaths(porcelain) {
 
 /** A refusal the launcher itself wrote: the only kind of error whose message may be posted to the public PR. */
 export class LauncherError extends Error {}
+export class SupersededError extends LauncherError {}
 
 export class LeaseLostError extends LauncherError {}
 
@@ -741,14 +742,17 @@ export async function runFixCli(argv = [], {
   let finalMessage = '';
   let abortMerge = null;
   let outcome = FIX_RUN_OUTCOME.FAILED;
+  let superseded = false;
   let reason = 'launch did not complete';
   const settle = async () => {
     if (!launch?.pr) return;
     const repo = launch.claimRepo ?? 'we';
     reason = singleLine(reason);
-    try { recordOutcome({ repo, pr: Number(launch.pr), outcome, reason }); } catch (e) { writeErr(`fix-run: could not record the outcome: ${String(e?.message ?? e)}\n`); }
+    if (!superseded) {
+      try { recordOutcome({ repo, pr: Number(launch.pr), outcome, reason }); } catch (e) { writeErr(`fix-run: could not record the outcome: ${String(e?.message ?? e)}\n`); }
+    }
     const head = before ?? prHeadSha;
-    if (launch.provider !== 'claude' && head) {
+    if (!superseded && launch.provider !== 'claude' && head) {
       try {
         const id = { repo, pr: Number(launch.pr), head };
         // `reason` (may carry raw command errors) stays in the local ledger; only `note` (the agent's final message
@@ -769,6 +773,10 @@ export async function runFixCli(argv = [], {
         if (row.outcome !== FIX_RUN_OUTCOME.PUSHED) row.learningCause = learningCauseFor(row);
         await appendLoopRow(row);
       } catch (e) { writeErr(`fix-run: could not record fix-loop outcome: ${String(e?.message ?? e)}\n`); }
+    }
+    if (superseded) {
+      write(`fix-run: PR #${launch.pr} ${outcome} (${reason}); claim kept (PR head moved; the dispatcher re-plans the new head)\n`);
+      return;
     }
     try {
       const r = await releaseClaim({ repo, pr: Number(launch.pr), who: launch.sessionSlug });
@@ -864,6 +872,23 @@ export async function runFixCli(argv = [], {
       }
     };
     const pushReadiness = timingPolicy.pushAfterCi ? await awaitPreviousCi() : null;
+    const checkSuperseded = () => {
+      let fresh;
+      try {
+        fresh = JSON.parse(run('gh', ['pr', 'view', pr, '--json', 'title,body,baseRefName,mergeable,headRefOid', ...(launch.repo ? [`--repo=${launch.repo}`] : [])],
+          { cwd: weRoot, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }) || '{}');
+      } catch (e) {
+        // Unreadable evidence does not prove a move. The existing lane-head check still refuses a mismatch.
+        writeErr(`fix-run: head re-read unavailable; retaining launch head for lane validation: ${singleLine(e?.message ?? e)}\n`);
+        return;
+      }
+      const head = fresh?.headRefOid;
+      if (typeof prHeadSha === 'string' && prHeadSha && typeof head === 'string' && head && head !== prHeadSha) {
+        superseded = true;
+        throw new SupersededError(`fix-run: superseded: PR head moved ${prHeadSha.slice(0, 9)} -> ${head.slice(0, 9)} during the previous-head CI wait; no agent started`);
+      }
+    };
+    checkSuperseded();
     if (pushReadiness?.ciFailures?.length) {
       prContext += `\n## Previous-head CI failures (same repair)\n${FENCED_DATA_RULE}\n${fenceUntrusted('material', JSON.stringify(pushReadiness.ciFailures))}\n`;
     }
@@ -893,7 +918,11 @@ export async function runFixCli(argv = [], {
     const configBefore = laneConfig();
     const risky = riskyLaneConfig(configBefore);
     if (risky.length) throw new LauncherError(`lane git config defines command/credential/remote-rewrite keys (${risky.join(', ')}); refusing to run in it`);
-    before = checkLane(prHeadSha).laneHead;
+    try { before = checkLane(prHeadSha).laneHead; }
+    catch (e) {
+      if (e instanceof LauncherError) checkSuperseded();
+      throw e;
+    }
     const rearmReview = () => {
       try {
         return run('node', [resolve(weRoot, 'scripts', 'conveyor', 'rearm-review.mjs'), pr, ...(launch.repo ? [`--repo=${launch.repo}`] : [])], { cwd: weRoot });

@@ -67,7 +67,7 @@ import {
 import { startRun, runStatus, rewindRunToStep } from './engine.mjs';
 import { createFileRunStore, newRunId, newReviewRunId } from './run-store.mjs';
 import { REPO_ROOT as SCAFFOLD_ROOT } from './scaffold-io.mjs';
-import { resolveOperation, createCliJudgeFactory } from './run.mjs';
+import { resolveOperation, createCliJudgeFactory } from './operation-bindings.mjs';
 import { appendEntry } from '../conveyor/learnings-drop.mjs';
 import {
   acceptResumeCommand, buildAcceptQueueEntry, buildPreventionFilingInput, buildPreventionQueueEntry, preventionHeadMarker,

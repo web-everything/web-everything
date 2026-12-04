@@ -23,6 +23,7 @@ function landDispatch(repo, enqueues = false) {
   const wiring = {
     c: { repo, num: 42 }, localSlug: 'we', traceHeadSha: 'a'.repeat(40),
     isPrAlreadyMerged: () => false, cardGrouping: { holdFor: () => null, mayHold: () => false },
+    mqFailureRoutes: { add: () => false },
     mergeStrategy: { enqueues: () => enqueues }, enqueueWithSameHeadGuard: enqueue,
     shouldPrepareBranchBeforeEnqueue: () => enqueues, branchPreparationRequired: () => true,
     prepareBranchBeforeEnqueue: branchPush, finishBranchPreparation: () => true,

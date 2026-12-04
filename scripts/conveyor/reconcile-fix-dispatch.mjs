@@ -326,7 +326,7 @@ import { briefWithContextPack } from './fix-context-pack.mjs'; // fixer context 
 import { parseAuthorActorId } from '../lib/review-independence.mjs';
 import { laneRefItemNum } from './lease-reaper.mjs';
 import {
-  acquireFixDispatchClaim, releaseFixDispatchClaim, readFixDispatchClaim, stampBorrowedRunnerPid, fixDispatchClaimOwner, listFixDispatchClaims,
+  acquireFixDispatchClaim, releaseFixDispatchClaim, readFixDispatchClaim, stampBorrowedRunnerPid, fixDispatchClaimOwner, listFixDispatchClaims, readLiveFixRunner,
 } from './fix-dispatch-claim.mjs';
 import { readLiveFixClaim, withAltBranchHint } from './fix-procedure.mjs';
 import { overlapsInFlight } from '../readiness/overlap-chain.mjs';
@@ -1769,6 +1769,7 @@ export function dispatchFix(planned, {
   healTrust = (d) => grantDispatchTrust(d),
   // fix procedure — injectable live fix-claim read (`fix-procedure.mjs#readLiveFixClaim`); a test stubs it.
   readFixClaim = ({ repo: r, pr }) => isSmokeDryRunPr(pr) ? null : readLiveFixClaim({ repo: r, pr, ...(claimRoot ? { lockRoot: claimRoot } : {}) }),
+  readLiveRunner = isUnderTestEnv() && !claimRoot ? () => null : (args) => isSmokeDryRunPr(args.pr) ? null : readLiveFixRunner({ ...args, claimRoot }),
   // The ruling-not-addressed send-back's durable notice (once per head). Injectable so a test posts nothing.
   postNotice = postRulingNotice,
   // advisor trial (#x331b7u) — the per-run sampling decision and its ledger row; a test stubs both.
@@ -1807,6 +1808,9 @@ export function dispatchFix(planned, {
       pr: planned.pr, itemNum: planned.itemNum, lane: planned.lane,
     };
   }
+  const liveRunner = readLiveRunner({ repo, pr: planned.pr });
+  if (liveRunner?.live) return { held: true, reason: 'fix-runner-live', heldBy: liveRunner.holder,
+    pr: planned.pr, itemNum: planned.itemNum, lane: planned.lane };
   const safety = resolveFixSafety();
   let repeat = { action: 'patch' };
   if (safety.value.resetOnRepeatedFinding) {
@@ -2055,6 +2059,15 @@ export function classifyEnvFaultRefusals(refusals) {
     ? { ...r, kind: 'dispatch-env-fault' } : r));
 }
 
+/** Live post-marker proof. Errors propagate to the per-entry fail-closed filter. */
+export function readMqRouteLiveStateLive({ repo, pr, run = execFileSyncThrottled }) {
+  return JSON.parse(run('gh', ['pr', 'view', String(pr), '--repo', repo, '--json',
+    'headRefOid,state,isDraft,mergeStateStatus,baseRefName,labels'], {
+    encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'], throttle: { noMemo: true },
+  }));
+}
+
 /**
  * we:scripts/conveyor/reconcile-fix-dispatch.mjs#runReconcileFixDispatch — the WHOLE pass: read
  * `reconcile-pass.mjs`'s plan (reused, not re-run by hand), narrow it to dispatchable fixes
@@ -2138,6 +2151,8 @@ export function runReconcileFixDispatch({
   refreshMqFailure = refreshMqFailureHeadSync,
   mqFailureLedger = null,
   mqFailureIo = null,
+  readMqRouteLiveState = isUnderTestEnv() ? () => null : readMqRouteLiveStateLive,
+  readLiveRunner = isUnderTestEnv() ? () => null : readLiveFixRunner,
   dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true',
   // PUSH-GATE-S4 — live hold read right before any launch; injectable so tests read nothing.
   readPushHold = readLivePushHold,
@@ -2381,7 +2396,7 @@ export function runReconcileFixDispatch({
       why: `PR #${entry.pr ?? entry.prNumber} not launched: ${hold.code} (${hold.reason})` } : null;
   };
   const mqRefreshRefusals = [];
-  let mqDiffReads = 0;
+  let mqDiffReads = 0, mqLiveReads = 0;
   dispatchEntries = dispatchEntries.filter(entry => {
     let recovery = entry.mqFailureRecovery;
     if (entry.kind !== 'fix' || !recovery) return true;
@@ -2389,6 +2404,30 @@ export function runReconcileFixDispatch({
     // wrong-PR data, so it is dropped from the entry and never reaches the fixer brief.
     if (recovery.repo !== ghRepoSlug(repoKey) || recovery.pr !== Number(entry.prNumber)
         || recovery.head !== entry.headRefOid) { delete entry.mqFailureRecovery; return true; }
+    let live, admitted = false;
+    const safeLive = value => (['string', 'number', 'boolean'].includes(typeof value) ? String(value) : 'none').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').slice(0, 160);
+    if (mqLiveReads < 16) {
+      mqLiveReads++;
+      let unreadable = false;
+      try {
+        live = readMqRouteLiveState({ repo: recovery.repo, pr: recovery.pr });
+        admitted = live?.headRefOid === recovery.head && live.state === 'OPEN' && live.isDraft === false
+          && live.mergeStateStatus === 'CLEAN' && live.baseRefName === 'main'
+          && Array.isArray(live.labels) && live.labels.length < 100
+          && live.labels.every(label => typeof label?.name === 'string' && label.name.length > 0)
+          && !live.labels.some(label => ['review:human', 'red-team:blocked', 'red-team:pending'].includes(label.name));
+      } catch { unreadable = true; }
+      const blocking = Array.isArray(live?.labels) ? live.labels.find(label =>
+        ['review:human', 'red-team:blocked', 'red-team:pending'].includes(label?.name))?.name : null;
+      process.stderr.write(`reconcile-fix-dispatch: PR #${safeLive(entry.prNumber)} mq-route-live head=${safeLive(typeof live?.headRefOid === 'string' && /^[a-f0-9]{40}$/.test(live.headRefOid) ? live.headRefOid.slice(0, 12) : null)} state=${safeLive(live?.state)} draft=${safeLive(live?.isDraft)} mergeState=${safeLive(live?.mergeStateStatus)} base=${safeLive(live?.baseRefName)} blocking=${safeLive(blocking)} -> ${admitted ? 'admit' : unreadable ? 'refuse (unreadable)' : 'refuse'}\n`);
+    } else {
+      process.stderr.write(`reconcile-fix-dispatch: PR #${safeLive(entry.prNumber)} MQ route live-read bound reached; retried next pass\n`);
+    }
+    if (!admitted) {
+      mqRefreshRefusals.push({ pr: Number(entry.prNumber), kind: 'mq-failure-refresh',
+        why: 'MQ route live state not CLEAN/unblocked at head; retried next pass' });
+      return false;
+    }
     // Incomplete evidence is the normal fixer's input but never authorizes a mechanical refresh.
     if (recovery.evidence?.complete !== true) {
       entry.mqFailureRecovery = { ...recovery, recoveryAction: 'fix' };
@@ -2627,6 +2666,12 @@ export function runReconcileFixDispatch({
     // Refuse existing holds before consuming any pass allowance, fixer slot or heavy-queue demand.
     const admissionHold = pushHoldRefusal(entry);
     if (admissionHold) { refusals.push(admissionHold); continue; }
+    const liveRunner = isSmokeDryRunPr(entry.pr) ? null : readLiveRunner({ repo: repoKey, pr: entry.pr });
+    if (liveRunner?.live) {
+      refusals.push({ pr: entry.pr, kind: 'fix-runner-live',
+        why: `${liveRunner.kind} runner pid ${liveRunner.pid} is live (held by ${liveRunner.holder}, ${liveRunner.row})` });
+      continue;
+    }
     if (conflict) conflictHandled += 1;
     if (mechanical) conflictExemptHandled += 1;
     handled += 1;
@@ -2780,7 +2825,7 @@ export function runReconcileFixDispatch({
     const holdRefusal = pushHoldRefusal(entry);
     if (holdRefusal) { lanes.unshift(lane); refusals.push(holdRefusal); continue; }
     try {
-      const result = fixStep('dispatch', () => dispatch({ ...entry, lane }, { root, repo: repoKey, extraArgs: agentArgsFromEnv(), resumeAttempt, readPushHold, readPushHoldOptions, ...(executorDecision ? { executorDecision } : {}), ...(borrowed ? { borrowed } : {}) }), entry.pr);
+      const result = fixStep('dispatch', () => dispatch({ ...entry, lane }, { root, repo: repoKey, extraArgs: agentArgsFromEnv(), resumeAttempt, readPushHold, readPushHoldOptions, readLiveRunner, ...(executorDecision ? { executorDecision } : {}), ...(borrowed ? { borrowed } : {}) }), entry.pr);
       if (result?.held) {
         // #x0jphk5 — a `(repo, pr, headRefOid)` claim already held elsewhere: nothing was spawned, so the lane
         // this iteration popped went unused — return it to the pool for the NEXT entry, exactly as a

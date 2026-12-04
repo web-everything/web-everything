@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCardBatchPolicy } from './card-batch-policy.mjs';
 import { readSettings } from './settings-files.mjs';
+import { readSettingsChecked } from './settings-files.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const CARD_BATCH_POLICY_PATH = join(HERE, 'card-batch-policy.json');
@@ -138,6 +139,48 @@ export function loadPreventionBatchSettings({
   let platform;
   try { platform = JSON.parse(read(platformPath, 'utf8'))?.prevention; } catch { /* no preference */ }
   return resolvePreventionBatchSettings({ standard: loadCardBatchPolicy().prevention, platform, repo, env });
+}
+
+const PREVENTION_CAP_KEYS = Object.freeze(['batchMaxOpenPrs', 'batchMaxPerDay']);
+const PREVENTION_CAP_ENV = Object.freeze({ batchMaxOpenPrs: 'WE_PREVENTION_BATCH_MAX_OPEN_PRS', batchMaxPerDay: 'WE_PREVENTION_BATCH_MAX_PER_DAY' });
+
+/** Independent throttle cascade; off is the standard, zero is a valid pause. */
+export function resolvePreventionBatchCap({ platform, repo, env } = {}) {
+  const out = { batchMaxOpenPrs: 'off', batchMaxPerDay: 'off' };
+  const sources = Object.fromEntries(PREVENTION_CAP_KEYS.map(key => [key, 'standard'])), invalid = [];
+  for (const [name, layer] of [['platform', platform], ['repo', repo], ['env', envLayer(env, PREVENTION_CAP_KEYS, PREVENTION_CAP_ENV)]]) {
+    if (!isObject(layer)) continue;
+    for (const key of PREVENTION_CAP_KEYS) {
+      if (!Object.hasOwn(layer, key)) continue;
+      const value = layer[key];
+      if (value !== 'off' && !(Number.isSafeInteger(value) && value >= 0)) { invalid.push(`${name}.${key}`); continue; }
+      out[key] = value; sources[key] = name;
+    }
+  }
+  return { ...out, sources, invalid };
+}
+
+export function formatPreventionBatchCap(settings) {
+  const parts = PREVENTION_CAP_KEYS.map(key => `prevention.${key}=${settings[key]} (${settings.sources?.[key] ?? 'standard'})`);
+  if (settings.invalid?.length) parts.push(`ignored invalid: ${settings.invalid.join(', ')}`);
+  return `prevention-batch cap: ${parts.join(', ')}`;
+}
+
+/** Missing optional platform preferences mean no overlay; unreadable evidence holds admission. */
+export function loadPreventionBatchCap({ env = process.env, read = readFileSync, platformPath = PLATFORM_PREFERENCES_PATH,
+  repo = (() => {
+    const { value, taint } = readSettingsChecked({ namespace: 'prevention' });
+    if (taint.length) throw new Error('unreadable or ambiguous prevention cap settings');
+    return value;
+  })() } = {}) {
+  let platform;
+  try {
+    const parsed = JSON.parse(read(platformPath, 'utf8'));
+    if (!isObject(parsed) || Object.hasOwn(parsed, 'prevention') && !isObject(parsed.prevention)) throw new TypeError('invalid prevention cap preferences');
+    platform = parsed.prevention;
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!isObject(repo)) throw new TypeError('missing prevention cap settings');
+  return resolvePreventionBatchCap({ platform, repo, env });
 }
 
 /**
