@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import ts from 'typescript';
 import { execFileSync } from 'node:child_process';
 import { scanScope } from '../../../lib/repo-scan-tests.mjs';
+import { findRawPushes } from '../../../lib/push-gate-lint.mjs';
 import * as shape from '../breaks-shape.mjs';
 import { defineBreakTest } from '../define-break-test.mjs';
 
@@ -13,6 +14,8 @@ import { defineBreakTest } from '../define-break-test.mjs';
 const sources = import.meta.glob('../breaks/*.mjs', { query: '?raw', import: 'default', eager: true });
 const lists = import.meta.glob('../fixpresent-grandfather.json', { eager: true, import: 'default' });
 const grandfather = Object.values(lists)[0];
+const shapeSources = import.meta.glob('../breaks-shape.mjs', { query: '?raw', import: 'default', eager: true });
+const pushAllowlists = import.meta.glob('../../../push-gate-allowlist.json', { eager: true, import: 'default' });
 const descriptor = (fixPresent, id = 'new-fixture') => ({ id, title: 'fixture', card: 'fixture',
   fixedBy: { sha: 'abc1234', where: 'fixture' }, fixPresent, run: async () => ({}), judge: () => [] });
 const fixture = (fn) => {
@@ -21,6 +24,21 @@ const fixture = (fn) => {
 };
 
 describe('declared fix presence', () => {
+  it('refuses replacing the ancestry check with a raw push at the same site count', () => fixture((root) => {
+    const file = 'scripts/conveyor/soak/breaks-shape.mjs';
+    const entry = Object.values(pushAllowlists)[0].entries[file];
+    const source = Object.values(shapeSources)[0];
+    const ancestry = "'merge-base', '--is-ancestor', fixCommit, 'HEAD'";
+    expect(source.split(ancestry)).toHaveLength(2);
+    const mutated = source.replace(ancestry, "'push', 'origin', fixCommit");
+    const path = join(root, 'breaks-shape.mjs');
+    writeFileSync(path, source);
+    expect(findRawPushes(readFileSync(path, 'utf8'), file, entry.commands)).toHaveLength(entry.sites);
+    writeFileSync(path, mutated);
+    const evidence = readFileSync(path, 'utf8');
+    expect(findRawPushes(evidence, file)).toHaveLength(entry.sites);
+    expect(() => findRawPushes(evidence, file, entry.commands)).toThrow(/not pinned/);
+  }));
   it('a new break whose fixPresent is a function is refused', () => {
     expect(() => shape.validateBreakShape(descriptor(() => true), 'fixture.mjs')).toThrow(/grandfather/);
   });
