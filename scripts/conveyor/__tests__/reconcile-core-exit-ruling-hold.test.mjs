@@ -14,7 +14,7 @@ vi.mock('../ci-heal-verdict-recheck.mjs', async original => ({ ...await original
 import { planReconcile, REFUSAL_KINDS } from '../reconcile-core.mjs';
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { buildAdvisoryFixComment } from '../advisory-fix-mark.mjs';
-import { CONVERTED_ADVISORY_NOTE_MARKER } from '../../lib/review-escalation.mjs';
+import { CONVERTED_ADVISORY_NOTE_MARKER, REVIEW_PR_CHANNEL } from '../../lib/review-escalation.mjs';
 import { buildMqFailureRoute } from '../../lib/mq-failure-route.mjs';
 import { reconcileHolds } from '../../operations/land-advance-items-io.mjs';
 import { planLandAdvance } from '../../operations/land-advance.mjs';
@@ -210,6 +210,25 @@ describe('exit rulings at the shared planner choke point', () => {
   ])('R13 %s does not lift', (_name, accept, before) => {
     const comments = before ? [advisory(), accept, marker()] : [advisory(), marker(), accept];
     has(held(plan(pr({ comments }))), { refusedMode: 'advisory-fix' });
+  });
+  it('R13 a live-head Net basis footer cannot lift a hold with an older-head accept stamp', () => {
+    const accept = stampHead => c([
+      '✅ review — accepted', '', `Recorded by fixture-bot via ${REVIEW_PR_CHANNEL}.`, '',
+      `<!-- reviewed-sha: ${stampHead} -->`, '', '---', '',
+      `Net basis: \`${BASE}..${HEAD}\` — 1 net changed file(s) vs current main`, '',
+      `_Recorded through ${REVIEW_PR_CHANNEL}._`,
+    ].join('\n'));
+    const conflicting = accept(BASE);
+    const control = plan(pr({ comments: [advisory(), conflicting] }));
+    has(control.dispatch, { kind: 'fix', mode: 'advisory-fix' });
+
+    const result = plan(pr({ comments: [advisory(), marker(), conflicting] }));
+    expect(result.dispatch).toEqual([]);
+    has(held(result), { refusedKind: 'fix', refusedMode: 'advisory-fix', exitRulingHolds: ['fix', 'review'] });
+
+    const lifted = plan(pr({ comments: [advisory(), marker(), accept(HEAD)] }));
+    expect(held(lifted)).toEqual([]);
+    has(lifted.dispatch, { kind: 'fix', mode: 'advisory-fix' });
   });
   it.each(['advisory', 'bounce'])('R14 the review-fix cap is unchanged by a hold: %s', kind => {
     const row = pr({ statusCheckRollup: [check('failure')],
