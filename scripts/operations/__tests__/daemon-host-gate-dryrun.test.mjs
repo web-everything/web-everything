@@ -106,8 +106,8 @@ function snapshot(root) {
   visit(root); return out;
 }
 
-// The real entrypoint loads normally. Its runtime path resolver and all host IO
-// are injected before import, so no source scanning or checkout-state reads occur.
+// The real entrypoint loads normally. Runtime data paths and host IO are injected
+// before import; executable source reads stay real for both Node and source digests.
 function entrypoint(options = {}) {
   const sourceRoot = fileURLToPath(new URL('../../../', import.meta.url));
   const f = fixture({ ...options, specs: [{ label: 'com.we.fixture' }] }), bin = path.join(f.root, 'bin'), audit = path.join(f.root, 'audit.jsonl');
@@ -149,7 +149,7 @@ const toPath=url.fileURLToPath,read=fs.readFileSync,write=fs.writeSync;
 const sourceRoot=${JSON.stringify(sourceRoot)},fixtureRoot=process.env.FIXTURE_REPO;
 const localPath=p=>{const value=p instanceof URL?toPath(p):p;return typeof value==='string'&&value.startsWith(sourceRoot)?fixtureRoot+'/'+value.slice(sourceRoot.length):p;};
 url.fileURLToPath=(...args)=>localPath(toPath(...args));
-fs.readFileSync=(p,...args)=>{if(p instanceof URL&&/\\.(?:mjs|cjs|js)$/.test(toPath(p)))return args[0]==='utf8'?'// fixture source':Buffer.from('// fixture source');return read(typeof p==='string'&&(/\\.(?:mjs|cjs|js)$/.test(p)||p.includes('/node_modules/'))?p:localPath(p),...args);};
+fs.readFileSync=(p,...args)=>{const value=p instanceof URL?toPath(p):p;return read(typeof value==='string'&&(/\\.(?:mjs|cjs|js)$/.test(value)||value.includes('/node_modules/'))?p:localPath(p),...args);};
 let freshnessThrown=false;
 fs.writeSync=(fd,...args)=>{if(fd===2&&process.env.FIXTURE_FAULT==='freshness'&&!freshnessThrown){freshnessThrown=true;throw Error('injected freshness exception');}return write(fd,...args);};
 cp.execFileSync=(name,args,opts)=>{if(name!=='gh')return exec(name,args,opts);
