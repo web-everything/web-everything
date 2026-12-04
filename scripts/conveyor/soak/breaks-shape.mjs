@@ -14,7 +14,8 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { parse } from 'acorn';
+import { transformSync } from 'esbuild';
+import ts from 'typescript';
 import grandfather from './fixpresent-grandfather.json' with { type: 'json' };
 
 const GRANDFATHER = new Set(grandfather);
@@ -77,10 +78,16 @@ export function resolveFixPresent(b, root, { git: injectedGit, readFile = readFi
         if (file.startsWith('/') || file.split('/').includes('..')) return false;
         const source = readFile(join(root, file), 'utf8');
         if (source.length > 1024 * 1024) return false;
-        const ast = parse(source, { ecmaVersion: 2020, sourceType: 'module' });
-        if (ast.body.some(n => n.type === 'ExportNamedDeclaration'
-          && (n.declaration?.id?.name === marker
-            || n.declaration?.declarations?.some(d => d.id.name === marker)))) matches++;
+        // Validate modern JavaScript without executing it. TypeScript supplies the AST
+        // below, but its tolerant parser alone accepts invalid JS (e.g. type annotations).
+        transformSync(source, { loader: 'js', target: 'esnext', format: 'esm', logLevel: 'silent' });
+        const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+        if (ast.parseDiagnostics.length) return false;
+        if (ast.statements.some(n => n.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)
+          && !n.modifiers.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)
+          && (((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name?.text === marker)
+            || (ts.isVariableStatement(n) && n.declarationList.declarations
+              .some(d => ts.isIdentifier(d.name) && d.name.text === marker))))) matches++;
       }
       return matches === 1;
     }

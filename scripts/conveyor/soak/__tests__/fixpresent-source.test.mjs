@@ -624,6 +624,57 @@ describe('declared fix presence', () => {
     await expect(body()).rejects.toThrow();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+  it.each([
+    ['public class field', 'export const FIX_PRESENT = true; class Example { value = 1; }'],
+    ['private fields and static block', 'export const FIX_PRESENT = true; class Example { #value = 1; static { this.value = 2; } }'],
+    ['top-level await', 'export const FIX_PRESENT = true; await Promise.resolve();'],
+    ['logical assignment', 'export const FIX_PRESENT = true; let value; value ??= 1;'],
+    ['import attributes', 'import data from "./data.json" with { type: "json" }; export const FIX_PRESENT = true;'],
+    ['hashbang', '#!/usr/bin/env node\nexport const FIX_PRESENT = true; class Example { value = 1; }'],
+    ['exported class', 'export class FIX_PRESENT { value = 1; }'],
+    ['exported function', 'export function FIX_PRESENT() {} await Promise.resolve();'],
+  ])('detects exported markers and runs the passing soak with %s', async (_name, source) => {
+    const b = descriptor({ marker: 'FIX_PRESENT' });
+    b.run = vi.fn(b.run);
+    const io = { git: () => 'fix.mjs', readFile: () => source };
+    expect(shape.resolveFixPresent(b, '/fixture', io)).toBe(true);
+    let body;
+    const register = (_title, fn) => { body = fn; };
+    register.fails = () => { throw new Error('declared break must never use expected-fail'); };
+    defineBreakTest(b, { root: '/fixture', ...io,
+      testApi: { describe: (_name, fn) => fn(), it: register, expect } });
+    await body();
+    expect(b.run).toHaveBeenCalledOnce();
+  });
+  it.each(['fix.mjs\nother.js', 'other.js\nfix.mjs'])(
+    'modern syntax in another matching module preserves marker detection (%s)', (files) => {
+      const readFile = (path) => path.endsWith('fix.mjs') ? 'export const FIX_PRESENT = true;'
+        : '// FIX_PRESENT\nclass Example { value = 1; } await Promise.resolve();';
+      expect(shape.resolveFixPresent(descriptor({ marker: 'FIX_PRESENT' }), '/fixture',
+        { git: () => files, readFile })).toBe(true);
+    });
+  it.each([
+    '// export const FIX_PRESENT = true;\nclass Example { value = 1; }',
+    'const text = "export const FIX_PRESENT = true;"; await Promise.resolve();',
+    'const text = `export const FIX_PRESENT = true;`; class Example { #value = 1; }',
+    'const pattern = /export const FIX_PRESENT/; await Promise.resolve();',
+    'const FIX_PRESENT = true; class Example { value = 1; }',
+    'export default class FIX_PRESENT { value = 1; }',
+    'export const FIX_PRESENT = ; class Example { value = 1; }',
+    'export const FIX_PRESENT: boolean = true;',
+    'export const FIX_PRESENT = true as boolean;',
+    'export const FIX_PRESENT;',
+    'export const FIX_PRESENT = 1; export const FIX_PRESENT = 2;',
+  ])('modern syntax does not turn non-evidence into a marker: %s', (source) => {
+    expect(shape.resolveFixPresent(descriptor({ marker: 'FIX_PRESENT' }), '/fixture',
+      { git: () => 'fix.mjs', readFile: () => source })).toBe(false);
+  });
+  it('duplicate exported markers in modern modules still refuse presence', () => {
+    expect(shape.resolveFixPresent(descriptor({ marker: 'FIX_PRESENT' }), '/fixture', {
+      git: () => 'first.mjs\nsecond.js',
+      readFile: () => 'export const FIX_PRESENT = true; class Example { value = 1; }',
+    })).toBe(false);
+  });
   it('fixCommit ancestry falls back to patch-id, and refuses when neither matches', () => fixture((root) => {
     const b = descriptor({ fixCommit: 'abc1234' });
     const git = vi.fn((args, input) => {
