@@ -124,11 +124,12 @@ const decide = over => planRedTeamOnSkip(fixture(over))[0];
 
 describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
   const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
-  function witness({ security = false, two = false } = {}) {
+  function witness({ security = false, two = false, extra = [] } = {}) {
     const findings = [{ summary: 'released break', file: 'scripts/example.mjs', line: 3,
       category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true,
       ...(security ? { securityReachableToday: true } : {}) }];
     if (two) findings.push({ ...findings[0], line: 4, summary: 'second break' });
+    findings.push(...extra);
     const result = { author: { login: 'web-everything', type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
       body: renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'changes', findings }) };
     const id = liveResultGateState([result], pr, head).resultId;
@@ -175,6 +176,43 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     }
     expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
     expect(plan(f).action).toBe('skip');
+  });
+  const extraFinding = { summary: 'extra finding', file: 'scripts/other.mjs', line: 9,
+    category: 'edge-case', impactIfUnfixed: 'broken' };
+  it.each([
+    ['security flag, not confirmed', { securityReachableToday: true, filesRead: ['scripts/other.mjs'] }],
+    ['security flag, unverifiable', { securityReachableToday: true }],
+    ['selected security class', { findingClass: 'security-reachable-today', classBasis: 'reachable on this head' }],
+    ['retained security class', { findingClass: 'correctness-in-normal-use', alsoClasses: ['security-reachable-today'] }],
+  ])('condition (5): unconfirmed security on the posted result refuses: %s', (_name, security) => {
+    const f = witness({ extra: [{ ...extraFinding, ...security }] });
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(ruledRuns.releasedRuledRedTeamResult({ ...f, sealed: sealedFromStatus(f.status, f.head) })).toBeNull();
+    expect(plan(f).action).toBe('skip');
+  });
+  it('condition (5): unconfirmed security in the stored result refuses', () => {
+    const f = witness();
+    delete f.status.sealedBreaks;
+    f.status.result = { status: 'ran', comment: 'posted', findings: [
+      { summary: 'released break', file: 'scripts/example.mjs', line: 3,
+        category: 'edge-case', impactIfUnfixed: 'broken', confirmed: true },
+      { ...extraFinding, confirmed: false },
+    ] };
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
+    f.status.result.findings[1].securityReachableToday = true;
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f).action).toBe('skip');
+  });
+  it('condition (5): a confirmed security finding refuses from the posted result alone', () => {
+    const f = witness({ security: true });
+    f.status.sealedBreaks = witness().status.sealedBreaks;
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f).action).toBe('skip');
+  });
+  it('condition (5): an unconfirmed non-security finding still allows the run', () => {
+    const f = witness({ extra: [{ ...extraFinding, filesRead: ['scripts/other.mjs'] }] });
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
+    expect(plan(f)).toMatchObject({ action: 'dispatch', mode: 'fresh', ruledRerun: f.id });
   });
   it.each([
     ['spent marker', f => { f.status.retryCount = 1; }],

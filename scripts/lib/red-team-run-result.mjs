@@ -23,10 +23,13 @@ export function releasedRuledRedTeamResult({ comments, pr, head, sealed = null, 
       const [, , , , , , findingClass, , alsoClasses, securityReachableToday] = JSON.parse(key);
       return securityFinding({ findingClass, alsoClasses, securityReachableToday });
     })) return null;
+    // Condition (5): no security finding allows the run, confirmed or not. The seal above keeps confirmed breaks only.
+    if (Array.isArray(sealed.findings) && sealed.findings.some(f => f && securityFinding(f))) return null;
     const hit = redTeamResultCommentForHead(comments, pr, head);
     if (!hit || hit.carriedFrom || !isPublishableRedTeamResult(hit.parsed)) return null;
     const at = Date.parse(commentCreatedAt(hit.comment));
     if (!Number.isFinite(at)) return null;
+    if (hit.parsed.findings.some(securityFinding)) return null; // Condition (5): every posted finding, before the confirmed filter.
     const findings = hit.parsed.findings.filter(f => f.confirmed);
     if (!findings.length || findings.some(securityFinding)) return null;
     const id = redTeamResultId(hit.parsed);
