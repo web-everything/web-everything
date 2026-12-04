@@ -109,17 +109,28 @@ const defaultCapPage = ({ repo, query }) => JSON.parse(execFileSyncThrottled('gh
   'api', `repos/${repo}/pulls?${query}&per_page=100`, '--jq', '[.[] | {ref: .head.ref, repo: .head.repo.full_name, created: .created_at}]',
 ], { encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
 
-/** Called only under the coordinator lease. A torn tail cannot consume the next complete record. */
-function appendLedger(path, record, log, stillHeld) {
-  if (!stillHeld()) return false;
+function validateLedger(ledgerText) {
+  if (checkCapLedger({ ledgerText, prs: [], since: '1970-01-01T00:00:00Z' }).status !== 'pass') {
+    throw new Error('card-batch ledger: bad-ledger-record; retain the card for operator investigation');
+  }
+}
+
+/** Inspect complete records without changing evidence; only an incomplete final line is repairable. */
+function readLedger(path) {
   let bytes;
   try { bytes = readFileSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; bytes = Buffer.alloc(0); }
   const end = bytes.length && bytes.at(-1) !== 10 ? bytes.lastIndexOf(10) + 1 : bytes.length;
   const complete = bytes.subarray(0, end).toString('utf8');
-  if (checkCapLedger({ ledgerText: complete + JSON.stringify(record) + '\n', prs: [], since: '1970-01-01T00:00:00Z' }).status !== 'pass') {
-    throw new Error('card-batch ledger: bad-ledger-record; retain the card for operator investigation');
-  }
+  validateLedger(complete);
   const records = complete ? complete.slice(0, -1).split('\n').map(line => JSON.parse(line)) : [];
+  return { bytes, end, records };
+}
+
+/** Called only under the coordinator lease. A torn tail cannot consume the next complete record. */
+function appendLedger(path, record, log, stillHeld) {
+  if (!stillHeld()) return false;
+  const { bytes, end, records } = readLedger(path);
+  validateLedger(`${JSON.stringify(record)}\n`);
   if (!stillHeld()) return false;
   if (end !== bytes.length) {
     truncateSync(path, end);
@@ -306,6 +317,11 @@ export async function admitCard(input, {
     const commitSha = git(['commit-tree', tree, '-p', state.headSha], { input: message }).trim();
     crash('after-commit');
     if (!stillHeld()) return refuse('lease-held');
+    // Known ledger corruption must block publication; later append failures still recover from commit metadata.
+    if (cap) {
+      readLedger(`${statePath}.cap.log`);
+      if (!stillHeld()) return refuse('lease-held');
+    }
     try { git(['push', target, `${commitSha}:${ref}`]); }
     catch (error) {
       if (/\[rejected\]|non-fast-forward|fetch first|cannot lock ref/.test(String(error.stderr))) return refuse('ff-reject');

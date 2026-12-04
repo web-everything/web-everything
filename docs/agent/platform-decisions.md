@@ -6901,6 +6901,7 @@ from its class list) and the drain's existing proof-of-land gate (base lands fir
    - Recovery of an already pushed batch, joins and dedupes are never capped.
    - A refused card stays durable with its filer.
    - Every cap refusal, and every push-confirmed opening (once per batch), is recorded in the coordinator's admission ledger.
+   - Complete ledger records must be readable and valid before a new batch is pushed. Duplicate opening records fail even without a matching PR in the supplied window. Invalid evidence is preserved and the card is retained for operator investigation; failures after a push remain recoverable from its commit metadata.
    - Extraction (rule 4) is never refused and never counts toward the day. Its remainder counts as open, so the open count may exceed its bound by one per extraction in flight.
    - Filing has no throttle.
 

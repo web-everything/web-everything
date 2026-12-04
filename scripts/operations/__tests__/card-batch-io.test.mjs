@@ -474,14 +474,31 @@ describe('prevention cap admission IO', () => {
     expect(checkCapLedger({ ledgerText: f.ledgerText(), prs: [{ ...f.row('1'), created: '2026-12-03T18:00:00Z' }], since: '2026-12-03T17:00:00Z' }).status).toBe('pass');
   });
   it.each(['refusal', 'opening'])('ledger append failure: %s', async mode => {
-    const f = capFixture(), card = f.card(); mkdirSync(f.ledgerPath);
-    await expect(admitCard(card, { ...f.options, batchCap: mode === 'refusal' ? { maxPerDay: 0, maxOpenPrs: null } : f.options.batchCap })).rejects.toThrow();
+    const f = capFixture(), card = f.card();
+    if (mode === 'refusal') mkdirSync(f.ledgerPath);
+    const hook = point => { if (mode === 'opening' && point === 'after-push') mkdirSync(f.ledgerPath); };
+    await expect(admitCard(card, { ...f.options, hook, batchCap: mode === 'refusal' ? { maxPerDay: 0, maxOpenPrs: null } : f.options.batchCap })).rejects.toThrow();
     expect(f.refs()).toBe(mode === 'refusal' ? '' : 'refs/heads/lane/card-batch-prevention-1');
     expect(JSON.parse(readFileSync(f.statePath, 'utf8'))).toEqual({ seq: 0 });
     rmSync(f.ledgerPath, { recursive: true });
     if (mode === 'opening') {
       await admitCard(card, f.options); expect(f.ledger()[0].confirmedBy).toBe('recovery');
     }
+  });
+  it.each(['unreadable', 'malformed', 'duplicate'])('an existing %s ledger blocks a new push and preserves the card', async mode => {
+    const f = capFixture(), card = f.card(), before = readFileSync(f.statePath);
+    const opening = { at: '2026-12-03T17:00:00Z', decision: 'opened', confirmedBy: 'push', batchRef: 'lane/card-batch-prevention-9',
+      cap: { maxPerDay: 6, maxOpenPrs: 2, createdToday: 0, openPrs: 0 } };
+    const evidence = mode === 'duplicate' ? `${JSON.stringify(opening)}\n`.repeat(2) : '{"at":"x","decision":"opened"}\n';
+    if (mode === 'unreadable') mkdirSync(f.ledgerPath);
+    else writeFileSync(f.ledgerPath, evidence);
+    await expect(admitCard(card, f.options)).rejects.toThrow();
+    expect(f.refs()).toBe('');
+    expect(readFileSync(f.statePath)).toEqual(before);
+    expect(readFileSync(join(f.laneDir, card.cardPath), 'utf8')).toBe('card 599');
+    expect(existsSync(f.statePath + '.lock')).toBe(false);
+    if (mode === 'unreadable') expect(readdirSync(f.ledgerPath)).toEqual([]);
+    else expect(f.ledgerText()).toBe(evidence);
   });
   it('partial opening append recovers once', async () => {
     const f = capFixture(), card = f.card(), logs = [];

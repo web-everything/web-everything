@@ -120,8 +120,11 @@ export function checkCapLedger({ ledgerText, prs, since } = {}) {
       }
     }
   }
+  for (const [batchRef, count] of opened) {
+    if (count > 1) violations.push({ batchRef, reason: 'opening-count', count });
+  }
   for (const pr of prs) {
-    if (preventionHead.test(pr.ref) && Date.parse(pr.created) >= start && opened.get(pr.ref) !== 1) {
+    if (preventionHead.test(pr.ref) && Date.parse(pr.created) >= start && !opened.has(pr.ref)) {
       violations.push({ batchRef: pr.ref, reason: 'opening-count', count: opened.get(pr.ref) ?? 0 });
     }
   }

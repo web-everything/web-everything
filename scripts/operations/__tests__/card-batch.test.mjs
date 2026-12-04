@@ -100,6 +100,12 @@ describe('cap proof checkers', () => {
   it('logged opening passes', () => { expect(check().status).toBe('pass'); });
   it('unlogged batch PR deleted before the final snapshot is a violation', () => { expect(check('').status).toBe('fail'); });
   it('duplicate opened lines fail', () => { expect(check(lines(opening, opening)).status).toBe('fail'); });
+  it('duplicate opening records fail without a matching PR in the window', () => {
+    for (const prs of [[], [{ ref: 'other', created: at }], [{ ...pr, created: '2026-12-02T00:00:00Z' }]]) {
+      expect(check(lines(opening, opening), prs)).toMatchObject({ status: 'fail',
+        violations: [{ batchRef, reason: 'opening-count', count: 2 }] });
+    }
+  });
   it('opening at its own bound fails', () => { expect(check(lines({ ...opening, cap: { ...opening.cap, openPrs: 2 } })).status).toBe('fail'); });
   it('opening with a non-numeric count for its own enabled bound fails', () => {
     expect(check(lines({ ...opening, cap: { ...opening.cap, openPrs: '1' } })).status).toBe('fail');
