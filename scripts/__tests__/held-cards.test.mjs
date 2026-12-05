@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseHeldCards, appendHeldCard, quietVerdict, planFiling, markFiled, heldTitle } from '../held-cards.mjs';
+import * as held from '../held-cards.mjs';
 
 const fixture = `# Held cards
 FILED 2026-10-05 in PR #3980: items 1–20 → backlog
@@ -143,5 +144,93 @@ describe('held cards ceiling', () => {
   });
   it('opted-in growth with no snapshot stays advisory', () => {
     expect(quietVerdict({ load1: 1, openPrs: 4, maxPrGrowth: 0 })).toMatchObject({ quiet: true, reasons: ['no previous PR snapshot; growth unknown'] });
+  });
+});
+
+describe('held queue requests and recovery binding', () => {
+  const md = '1. **First.** body\n2. **Second.** body\n';
+  const options = { dateEt: '2026-10-05 14:40', pr: 7 };
+  const suffix = n => `(Held-card #${n} from the operator handoff list.)`;
+  const card = (num, id, title) => {
+    const file = `backlog/${id}-${title.toLowerCase()}.md`;
+    return `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,7 @@\n+# ${title}\n+\n+Digest ${suffix(num)}\n+\n+## Acceptance\n+\n+- [ ] Done\n`;
+  };
+  const diff = card(1, 'x123abc', 'First') + card(2, 'x456def', 'Second');
+  const body = '- Held item 1 → x123abc [not queued]: First\n- Held item 2 → x456def: Second\n';
+  const bind = (text = diff, lines = body, list = md, selected = [1, 2]) => held.bindMarkItems({
+    items: parseHeldCards(list).items, selected,
+    bodyLines: held.parsePrBodyLines(lines), cards: held.parseCardDiff(text),
+  });
+
+  it('Q1 heldQueue reads only true, false or absent', () => {
+    for (const meta of [null, {}, { queue: true }]) expect(held.heldQueue(meta)).toBe(true);
+    expect(held.heldQueue({ queue: false })).toBe(false);
+    for (const queue of ['false', 'no', 0, null, undefined, [], {}]) expect(held.heldQueue({ queue })).toBeNull();
+  });
+  it('Q2 planFiling marks queue:false only from the meta and preserves default shapes', () => {
+    const item = parseHeldCards(md).items[0];
+    const baseline = planFiling([item])[0];
+    expect(planFiling([{ ...item, meta: { queue: false } }])).toEqual([{ ...baseline, queue: false }]);
+    expect(planFiling([{ ...item, meta: { queue: true } }])).toEqual([baseline]);
+    expect(baseline).not.toHaveProperty('queue');
+  });
+  it('Q3 markFiled notes a card filed off the queue inside its completion marker', () => {
+    const result = markFiled(md, [{ num: 1, id: 'x1', queue: false }], options);
+    expect(result.split('\n')[0]).toBe('1. **First.** body — **FILED 2026-10-05 14:40 as x1, PR #7, not queued**');
+    expect(held.completionMarker(result)).toBe('FILED');
+  });
+  it('Q4 queue:false meta round-trips through appendHeldCard', () => {
+    const result = appendHeldCard('', { title: 'First', meta: { queue: false }, nowEt: options.dateEt });
+    expect(parseHeldCards(result.md).items[0].meta).toEqual({ queue: false });
+  });
+  it('Q5 markFiled strict refuses a missing, FILED or BUILT item before making any markers', () => {
+    for (const [text, num, reason] of [[md, 9, 'item-unknown: 9'],
+      ['1. **First.** body — **FILED yesterday**\n', 1, 'item-not-pending: 1 (FILED)'],
+      ['2. **Two.** BUILT\n', 2, 'item-not-pending: 2 (BUILT)']]) {
+      expect(() => markFiled(text, [{ num, id: 'x1' }], { ...options, strict: true })).toThrow(reason);
+    }
+    expect(markFiled(md, [{ num: 9, id: 'x1' }], options)).toBe(md);
+    expect(markFiled('2. **Two.** BUILT\n', [{ num: 2, id: 'x1' }], options)).toContain('PR #7**');
+  });
+  it('Q6 bindMarkItems binds one to one with the queue request from each body line', () => {
+    expect(bind()).toEqual({ filings: [
+      { num: 1, id: 'x123abc', rel: 'backlog/x123abc-first.md', queue: false },
+      { num: 2, id: 'x456def', rel: 'backlog/x456def-second.md' },
+    ] });
+  });
+  it('Q6 refuses missing, repeated, mismatched or shared bindings in stage and selection order', () => {
+    const cases = [
+      [card(1, 'x123abc', 'First').replace('Digest ', `Quoted ${suffix(2)} Digest `), body, ['item-not-in-pr: 2']],
+      [diff + card(1, 'x999zzz', 'First'), body, ['item-in-pr-twice: 1']],
+      [diff, body + body.split('\n')[0], ['item-in-pr-body-twice: 1']],
+      [diff, body.split('\n')[1], ['item-not-in-pr-body: 1']],
+      [diff.replace('+# First', '+# Renamed'), body, ['item-title-mismatch: 1']],
+      [diff, body.replace('x123abc', 'x999zzz'), ['item-id-mismatch: 1']],
+      [diff.replaceAll('x456def', 'x123abc'), body.replace('x456def', 'x123abc'), ['card-id-twice: x123abc']],
+      [diff.replace('+# Second', '+# Renamed'), body.split('\n')[1], ['item-not-in-pr-body: 1', 'item-title-mismatch: 2']],
+      ['diff --git a/broken\n', '', ['pr-diff-unreadable: 0']],
+    ];
+    for (const [text, lines, refusals] of cases) expect(bind(text, lines)).toEqual({ refusals });
+    expect(bind('', '', md, [2, 1])).toEqual({ refusals: ['item-not-in-pr-body: 2', 'item-not-in-pr-body: 1'] });
+  });
+  it('Q7 parseCardDiff ignores sections that are not new regular backlog cards', () => {
+    const first = card(1, 'x123abc', 'First');
+    const ignored = [first.replace('new file mode 100644\n', 'index abc..def\n'),
+      first.replace('new file mode', 'deleted file mode'), first.replace('100644', '100755'),
+      first.replace('a/backlog/x123abc-first.md', 'a/backlog/x123abc-old.md'),
+      first.replaceAll('backlog/', 'docs/'), first.replaceAll('.md', '.txt'), first.replaceAll('x123abc', 'x1abc')];
+    for (const text of ignored) expect(bind(text, body.split('\n')[0], md, [1])).toEqual({ refusals: ['item-not-in-pr: 1'] });
+  });
+  it('Q7 parseCardDiff refuses unreadable headers and broken new-card hunks before binding', () => {
+    const first = card(1, 'x123abc', 'First');
+    const unreadable = ['diff --git a/broken\n', first.replace('@@ -0,0 +1,7 @@\n', ''),
+      first + '@@ -0,0 +9 @@\n+extra\n', first.replace('+Digest', ' Digest'), first.replace('+Digest', '-Digest')];
+    for (const text of unreadable) expect(bind(text, '', md, [1])).toEqual({ refusals: ['pr-diff-unreadable: 0'] });
+    expect(bind(card(61, 'x123abc', 'First'), '- Held item 6 → x123abc: First', '6. **First.** body\n', [6]))
+      .toEqual({ refusals: ['item-not-in-pr: 6'] });
+  });
+  it('Q8 the PR-body flag cannot come from a title or an age suffix', () => {
+    const lines = held.parsePrBodyLines('- Held item 1 → 4001: First (not queued)\n- Held item 2 → 4002 [not queued]: Second [not queued] (held yesterday)\n');
+    expect(lines).toEqual([{ num: 1, id: '4001' }, { num: 2, id: '4002', queue: false }]);
   });
 });
