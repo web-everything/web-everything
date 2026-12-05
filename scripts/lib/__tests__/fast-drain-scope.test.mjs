@@ -451,3 +451,75 @@ output({});
     expect(heavyReads).toEqual([]);
   }, 30_000);
 });
+
+import { resolveFastDrainIndexSetting, assertFastDrainIndexAge, createFastDrainHydrationBudget } from '../fast-drain-scope.mjs';
+describe('fast-drain identity index bounds', () => {
+  const setting = options => resolveFastDrainIndexSetting({ operatorOverride: null, env: {}, tool: {}, platform: {}, ...options });
+  it('age at cap −1 ms accepted, at cap deferred', () => {
+    expect(() => assertFastDrainIndexAge({ fetchedAtMs: 1 }, { now: 2_400_000, maxAgeMinutes: 40 })).not.toThrow();
+    expect(() => assertFastDrainIndexAge({ fetchedAtMs: 0 }, { now: 2_400_000, maxAgeMinutes: 40 })).toThrow('defer-to-pass:index-age');
+  });
+  it.each([undefined, NaN, Infinity, 101])('future, missing or NaN fetchedAtMs: index-age: %s', fetchedAtMs => {
+    expect(() => assertFastDrainIndexAge({ fetchedAtMs }, { now: 100, maxAgeMinutes: 40 })).toThrow('defer-to-pass:index-age');
+  });
+  it('budget 0 with one re-read defers', () => expect(() => createFastDrainHydrationBudget(0).take()).toThrow('defer-to-pass:budget'));
+  it('budget N ok, N+1 defers', () => {
+    const budget = createFastDrainHydrationBudget(2); budget.take(); budget.take();
+    expect(() => budget.take()).toThrow('defer-to-pass:budget');
+  });
+  it('related and race reads count, target re-read does not', () => {
+    const budget = createFastDrainHydrationBudget(2);
+    budget.take({ target: true }); budget.take({ target: true });
+    budget.take({ reason: 'related' }); budget.take({ reason: 'race' });
+    expect(() => budget.take()).toThrow('defer-to-pass:budget');
+  });
+  it.each([0, 121, 1.5, null, 'x', {}])("maxAgeMinutes invalid layers: index-setting: %s", value => {
+    for (const layer of ['tool', 'platform']) expect(setting({ [layer]: { index: { maxAgeMinutes: value } } })).toMatchObject({ ok: false, kind: 'defer-to-pass:index-setting' });
+  });
+  it.each([-1, 0.5, null, 51, 'x', {}])('hydrateBudget invalid layers: %s', value => {
+    for (const layer of ['tool', 'platform']) expect(setting({ [layer]: { index: { hydrateBudget: value } } })).toMatchObject({ ok: false, kind: 'defer-to-pass:index-setting' });
+  });
+  it('unreadable settings: index-setting', () => {
+    expect(setting({ tool: undefined, readSettings: () => { throw new Error('EACCES'); } })).toMatchObject({ ok: false, kind: 'defer-to-pass:index-setting' });
+    expect(setting({ tool: undefined, readSettings: () => ({ errors: [{ error: 'bad JSON' }], settings: {} }) })).toMatchObject({ ok: false, kind: 'defer-to-pass:index-setting' });
+  });
+  it('merges parent platform index bounds with the nested platform policy', () => {
+    const s = setting({ platform: undefined, readPlatform: () => ({ prefs: {
+      'mergeQueue.fastDrain': { index: { maxAgeMinutes: 1, hydrateBudget: 3 } },
+      'mergeQueue.fastDrain.index': { hydrateBudget: 2 },
+    } }) });
+    expect(s).toMatchObject({ ok: true, maxAgeMinutes: 1, hydrateBudget: 2 });
+    expect(s.line).toMatch(/maxAgeMinutes=1 \(platform\).*hydrateBudget=2 \(platform\)/);
+  });
+  it.each([null, [], 1, { index: null }, { index: [] }, { index: { maxAgeMinutes: null } },
+    { index: { maxAgeMinutes: 1.5 } }, { index: { maxAgeMinutes: 121 } }, { index: { hydrateBudget: -1 } }])(
+    'invalid parent platform policy defers even when nested and tool policies override it: %s', parent => {
+      expect(setting({ platform: undefined, tool: { index: { maxAgeMinutes: 20, hydrateBudget: 10 } },
+        readPlatform: () => ({ prefs: { 'mergeQueue.fastDrain': parent,
+          'mergeQueue.fastDrain.index': { maxAgeMinutes: 2, hydrateBudget: 2 } } }) }))
+        .toMatchObject({ ok: false, kind: 'defer-to-pass:index-setting' });
+    });
+  it('index settings resolve independently and log provenance', () => {
+    const s = setting({ platform: { index: { hydrateBudget: 4 } }, tool: { index: { maxAgeMinutes: 20 } } });
+    expect(s).toMatchObject({ ok: true, maxAgeMinutes: 20, hydrateBudget: 4 });
+    expect(s.line).toMatch(/maxAgeMinutes=20 \(tool\).*hydrateBudget=4 \(platform\)/);
+  });
+});
+
+
+it('an unknown clock or age bound refuses index evidence', () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(NaN);
+  try {
+  for (const now of [NaN, Infinity, undefined]) {
+    expect(() => assertFastDrainIndexAge({ fetchedAtMs: 1 }, { now, maxAgeMinutes: 40 })).toThrow('defer-to-pass:index-age');
+  }
+  for (const maxAgeMinutes of [null, NaN, Infinity, 0, 121, 1.5]) {
+    expect(() => assertFastDrainIndexAge({ fetchedAtMs: 1 }, { now: 100, maxAgeMinutes })).toThrow('defer-to-pass:index-setting');
+  }
+  } finally { clock.mockRestore(); }
+});
+it('an unknown hydration limit refuses before any read', () => {
+  for (const limit of [null, undefined, NaN, Infinity, -1, 51, 1.5]) {
+    expect(() => createFastDrainHydrationBudget(limit)).toThrow('defer-to-pass:index-setting');
+  }
+});

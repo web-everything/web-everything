@@ -191,6 +191,13 @@ export function buildEnqueueArgs({ nodeId, headSha, jump = false }) {
   return ['api', 'graphql', '-f', `query=${jump === true ? ENQUEUE_JUMP_MUTATION : ENQUEUE_MUTATION}`, '-f', `id=${nodeId}`, '-f', `sha=${headSha}`];
 }
 
+/** The enqueue-only executor accepts only this module's complete, head-pinned command. */
+export function isPinnedQueueEntryCommand(args) {
+  return Array.isArray(args) && args.length === 8 && args[0] === 'api' && args[1] === 'graphql'
+    && args[2] === '-f' && args[3] === `query=${ENQUEUE_MUTATION}` && args[4] === '-f'
+    && /^id=\S+$/.test(args[5]) && args[6] === '-f' && /^sha=[a-f0-9]{40}$/.test(args[7]);
+}
+
 /**
  * Transport for the explicitly instructed operator operation. Keep mutation dispatch in this module;
  * the caller owns its operator gates, credential environment, response handling and queue verification.
@@ -273,14 +280,15 @@ const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
  * `origin/<base>...<headSha>` (merge-base to head, what the queue lands) with `--no-renames`, so a rename shows
  * BOTH its old and new path. Every path is listed (no 3000-file REST cap). `{files}` or `{error}`. Never throws.
  * `withBaseSha`: also return `baseSha`, the base commit the diff was read against (null when unknown).
+ * `fetch: false`: read only existing objects and origin tracking refs; missing objects return `{error}`.
  */
-export function readPinnedChangedFiles({ headSha, base = 'main', cwd, exec = execFileSync, withBaseSha = false } = {}) {
+export function readPinnedChangedFiles({ headSha, base = 'main', cwd, exec = execFileSync, withBaseSha = false, fetch = true } = {}) {
   if (!SHA_RE.test(String(headSha))) return { error: 'head sha is not a 40-hex commit id' };
   if (!SAFE_BRANCH_RE.test(String(base)) || String(base).startsWith('-')) return { error: 'base branch name unusable' };
   if (!cwd) return { error: 'no checkout to read the pinned diff from' };
   const git = (args) => String(exec('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }) ?? '');
   try {
-    git(['fetch', '--quiet', '--end-of-options', 'origin', headSha, `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    if (fetch) git(['fetch', '--quiet', '--end-of-options', 'origin', headSha, `+refs/heads/${base}:refs/remotes/origin/${base}`]);
     git(['cat-file', '-e', `${headSha}^{commit}`]);
     // Pin the base tip BEFORE the diff and diff against that sha: another drain sharing this checkout can move the
     // remote-tracking ref at any moment, and `baseSha` must be the commit this list was actually read against.
@@ -305,7 +313,7 @@ function readBaseTip({ base, cwd, exec }) {
 }
 
 /** Re-read the live head/base, pinned workflow surface and any human-only license before a fresh enqueue. */
-function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense }) {
+function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense, expectedBase }) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo)) || !Number.isInteger(Number(num))) {
     return { ok: false, held: true, humanOnly: false, retryable: true, reason: 'unreadable', paths: [], error: 'changed files unreadable (repo or PR number is malformed)' };
   }
@@ -321,6 +329,10 @@ function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, hu
   const liveBase = pr?.baseRefName;
   if (typeof liveBase !== 'string' || liveBase === '') {
     return { ok: false, held: true, humanOnly: false, retryable: true, reason: 'unreadable', paths: [], error: 'changed files unreadable (the PR base branch is unreadable)' };
+  }
+  if (expectedBase !== undefined && (typeof expectedBase !== 'string' || !expectedBase || liveBase !== expectedBase)) {
+    return { ok: false, held: true, humanOnly: false, retryable: true, reason: 'base-moved', paths: [],
+      error: 'PR base no longer matches the branch whose queue protections were validated — retry next pass' };
   }
   // A prepared list describes `base...head` at one base commit: reuse it only while the head, the base branch AND
   // that branch's tip all still match (a retargeted PR, or a base that moved, can show a workflow edit the prepared
@@ -358,8 +370,8 @@ function readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, hu
  *   the live head/base, workflow surface, license and admission before one arrival-order fallback.
  *   Unknown outcomes and gate refusals retain the failure.
  */
-export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false }) {
-  const readSurface = () => readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense });
+export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, preparedSurface = null, humanOnlyLicense, sameHeadAdmission, jump = false, expectedBase }) {
+  const readSurface = () => readEnqueueSurface({ repo, num, headSha, cwd, exec, preparedSurface, humanOnlyLicense, expectedBase });
   const surface = readSurface();
   if (!surface.ok) return surface;
   let { nodeId, licenseResult } = surface;

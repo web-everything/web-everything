@@ -488,3 +488,221 @@ test('real fast drain with a null target base defers after both snapshot and liv
     if (!killSwitch) assert.match(run.stderr, /fast-drain: context fell back to full listing.*base branch unreadable/);
   }
 });
+
+import { buildOverlapRows, refineOverlapRowsToNetDiff } from '../merge-ai-prs.mjs';
+test('main moved between two reads: the second net-diff read is fresh, not cached by headSha@baseRefName', () => {
+  const x = { repo, number: 7, headSha: 'f13-target', baseRefName: 'main', files: [{ path: 'shared' }] };
+  const y = { ...x, number: 8, headSha: 'f13-partner' };
+  let moved = false;
+  const reads = [];
+  const readFiles = ({ headSha }) => { reads.push(headSha); return { files: moved ? ['after-main-moved'] : ['shared'] }; };
+  const options = { candidateRows: [x], openPrRows: [x, y], localSlug: repo, readFiles, fastDrain: true };
+  refineOverlapRowsToNetDiff(options);
+  moved = true;
+  const second = refineOverlapRowsToNetDiff(options);
+  assert.deepEqual(reads, ['f13-target', 'f13-partner', 'f13-target', 'f13-partner']);
+  assert.deepEqual(second.openPrRows[1].files.map(f => f.path), ['after-main-moved']);
+});
+
+test('capped, incomplete and unknown disjoint file lists require live net diffs', () => {
+  for (const patch of [
+    { files: Array.from({ length: 100 }, (_, i) => ({ path: `hidden-${i}` })) },
+    { filesComplete: false }, { files: undefined },
+  ]) {
+    const x = { repo, number: 7, headSha: 'target', baseRefName: 'main', files: [{ path: 'target-only' }], filesComplete: true };
+    const y = { ...x, number: 8, headSha: 'partner', files: [{ path: 'partner-only' }], ...patch };
+    const reads = [];
+    const options = { candidateRows: [x], openPrRows: [x, y], localSlug: repo, fastDrain: true };
+    const refined = refineOverlapRowsToNetDiff({ ...options, readFiles: ({ headSha }) => { reads.push(headSha); return { files: ['live-shared'] }; } });
+    assert.deepEqual(reads, ['target', 'partner']);
+    assert.deepEqual(refined.openPrRows[1].files, [{ path: 'live-shared', additions: 0, deletions: 0 }]);
+    assert.equal(refined.openPrRows[1].filesComplete, true);
+    assert.throws(() => refineOverlapRowsToNetDiff({ ...options, readFiles: () => ({ error: 'unreadable' }) }), /defer-to-pass:incomplete-context/);
+  }
+});
+
+test('an unreadable partner net diff defers fast drain and retains the full-pass listed hold', () => {
+  const x = { repo, number: 7, headSha: 'c'.repeat(40), baseRefName: 'main', files: [{ path: 'shared' }] };
+  const y = { ...x, number: 8, headSha: 'd'.repeat(40) };
+  const options = { candidateRows: [x], openPrRows: [x, y], localSlug: repo,
+    readFiles: ({ headSha }) => headSha === y.headSha ? { error: 'unreadable net diff' } : { files: [] } };
+  assert.throws(() => refineOverlapRowsToNetDiff({ ...options, fastDrain: true }), /defer-to-pass:incomplete-context/);
+  assert.deepEqual(refineOverlapRowsToNetDiff({ ...options, cache: new Map() }), { candidateRows: [x], openPrRows: [x, y] });
+});
+
+function hardenedContext({ target = pr(7, { manifest: manifest(107) }), siblings = [pr(8, { manifest: manifest(108) })],
+  targetManifest = p => p.manifest, siblingRead, groups = { groups: [] }, fullRead } = {}) {
+  const calls = [], logs = [];
+  const rows = new Map([[repo, [target]], [other, siblings]]);
+  const promise = readFastDrainContext({ repos: [repo, other], targetRepo: repo, onlyPr: 7, failClosed: true, legacy: false, now: () => Date.parse('2026-11-18T12:10:00Z'),
+    readSnapshot: r => rows.get(r),
+    listLean: r => { if (r === other && siblingRead) return siblingRead(); return inventory(rows.get(r).map(lean)); },
+    readFull: (r, n) => { calls.push(`${r}#${n}`); return fullRead ? fullRead(r, n) : rows.get(r).find(p => p.number === n); },
+    readManifest: (_r, p) => targetManifest(p), readGroups: () => groups, log: line => logs.push(line),
+  });
+  return { promise, calls, logs };
+}
+test('own blockedBy defers before related reads', async () => {
+  const h = hardenedContext({ target: pr(7, { manifest: manifest(107, [108]) }) });
+  await assert.rejects(h.promise, /defer-to-pass:ordered/);
+  assert.deepEqual(h.calls, [`${repo}#7`]);
+});
+test('legacy tree manifest with blockedBy defers', async () => {
+  const h = hardenedContext({ target: pr(7), targetManifest: () => manifest(107, [108]) });
+  await assert.rejects(h.promise, /defer-to-pass:ordered/);
+});
+test('tree read 500 defers manifest-unreadable', async () => {
+  const h = hardenedContext({ targetManifest: () => { throw new Error('HTTP 500'); } });
+  await assert.rejects(h.promise, /defer-to-pass:manifest-unreadable/);
+});
+test('manifest-less impl referenced from the frontierui carrier defers couple', async () => {
+  const h = hardenedContext({ target: pr(7), siblings: [pr(8, { manifest: { ...manifest(108), repos: [{ ref: 'lane/7' }] } })] });
+  await assert.rejects(h.promise, /defer-to-pass:couple-unknown/);
+});
+test('transitive A→B→target via deps defers couple', async () => {
+  const h = hardenedContext({ siblings: [pr(8, { manifest: manifest(108, [107]) }), pr(9, { manifest: manifest(109, [108]) })] });
+  await assert.rejects(h.promise, /defer-to-pass:couple/);
+  assert.ok(h.logs.some(line => line.includes(`${other}#8`) && line.includes(`${other}#9`)));
+});
+test('overlap-only partner does not defer and is read live', async () => {
+  const target = pr(7, { manifest: manifest(107) }), partner = pr(8, { files: target.files, manifest: manifest(108) });
+  const calls = [];
+  const rows = await readFastDrainContext({ repos: [repo], targetRepo: repo, onlyPr: 7, failClosed: true, legacy: false, now: () => Date.parse('2026-11-18T12:10:00Z'),
+    readSnapshot: () => [target, partner], listLean: () => inventory([target, partner].map(lean)),
+    readFull: (_r, n) => { calls.push(n); return n === 7 ? target : partner; }, readManifest: (_r, p) => p.manifest });
+  assert.deepEqual(calls, [7, 8]); assert.equal(rows.get(repo).length, 2);
+});
+test('card-group co-member defers', async () => {
+  const h = hardenedContext({ groups: { groups: [{ repo, pr: 7, sources: [{ num: 8 }] }] } });
+  await assert.rejects(h.promise, /defer-to-pass:card-group/);
+});
+test('unreadable sibling inventory fails with sibling-unreadable', async () => {
+  const h = hardenedContext({ siblingRead: () => { throw new Error('HTTP 500'); } });
+  await assert.rejects(h.promise, /defer-to-pass:sibling-unreadable/);
+});
+test('manifest-less target with incomplete sibling read defers', async () => {
+  const h = hardenedContext({ target: pr(7), siblingRead: () => inventory([], { totalCount: 1 }) });
+  await assert.rejects(h.promise, /defer-to-pass:couple-unknown/);
+});
+test('same number in two repos never cross-matches', async () => {
+  const h = hardenedContext({ siblings: [pr(7, { manifest: manifest(207), headRefName: 'lane/other' })] });
+  const rows = await h.promise;
+  assert.equal(rows.get(other)[0].manifest.item, 207);
+});
+
+function identityContext({ observed = 3000, heavy = observed, snapshotPatch = {}, livePatch = {}, fullPatch = {},
+  budget = 10, now = 600_000, includePartner = false, readFull } = {}) {
+  const epoch = Date.parse('2026-11-18T12:00:00Z');
+  const target = pr(7, { manifest: manifest(107) });
+  const partner = pr(8, { manifest: manifest(108), ...(includePartner ? { files: target.files } : {}) });
+  const cached = { ...partner, ...snapshotPatch }, live = { ...partner, ...livePatch };
+  const calls = [];
+  const promise = readFastDrainContext({ repos: [repo], targetRepo: repo, onlyPr: 7, failClosed: true, legacy: false,
+    indexSetting: { ok: true, maxAgeMinutes: 40, hydrateBudget: budget }, now: () => epoch + now,
+    readSnapshot: () => ({ repo, fetchedAtMs: epoch + observed, prs: [target, cached], heavyMeta: heavy === null ? {} : { 8: { fetchedAtMs: epoch + heavy } } }),
+    listLean: () => inventory([target, live].map(lean)),
+    readFull: (r, n) => { calls.push(n); return readFull ? readFull(r, n, calls) : n === 7 ? target : { ...live, ...fullPatch }; },
+    readManifest: (_r, p) => p.manifest,
+  });
+  return { promise, calls };
+}
+test('delayed consumption: row obs S+0.4 s with updatedAt S is re-read 10 min later', async () => {
+  const h = identityContext({ observed: 400 }); await h.promise; assert.deepEqual(h.calls, [7, 8]);
+});
+test('obs at S+3 s is trusted', async () => {
+  const h = identityContext(); await h.promise; assert.deepEqual(h.calls, [7]);
+});
+test('missing heavyMeta is re-read', async () => {
+  const h = identityContext({ heavy: null }); await h.promise; assert.deepEqual(h.calls, [7, 8]);
+});
+test('provenance boundary cases', async () => {
+  for (const heavy of [2999, NaN, Infinity, -1, 700_000]) {
+    const h = identityContext({ heavy }); await h.promise; assert.deepEqual(h.calls, [7, 8]);
+  }
+});
+test('updatedAt or head change is re-read', async () => {
+  for (const livePatch of [{ updatedAt: '2026-11-18T12:00:01Z' }, { headRefOid: 'b'.repeat(40) }]) {
+    const h = identityContext({ livePatch }); await h.promise; assert.deepEqual(h.calls, [7, 8]);
+  }
+});
+test('race twice: hydration-race', async () => {
+  const h = identityContext({ observed: 400, fullPatch: { updatedAt: '2026-11-18T12:00:02Z' } });
+  await assert.rejects(h.promise, /defer-to-pass:hydration-race/);
+  assert.deepEqual(h.calls, [7, 8, 8]);
+});
+test('stale-green overlap row: yield kept from the live read', async () => {
+  const h = identityContext({ includePartner: true, fullPatch: { labels: [{ name: 'review:changes' }], mergeStateStatus: 'BLOCKED' } });
+  const rows = await h.promise;
+  assert.equal(rows.get(repo)[1].mergeStateStatus, 'BLOCKED'); assert.deepEqual(h.calls, [7, 8]);
+});
+test('partner red in a stale index but green live is kept and net-diffed', async () => {
+  const h = identityContext({ includePartner: true,
+    snapshotPatch: { statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' }] } });
+  const context = await h.promise;
+  const verdicts = [{ repo, num: 7, decision: 'merge' }];
+  const rows = buildOverlapRows({ candidates: verdicts, verdicts, openPrContext: { prsByRepo: context }, localSlug: repo });
+  const reads = [];
+  const refined = refineOverlapRowsToNetDiff({ ...rows, localSlug: repo, fastDrain: true,
+    readFiles: ({ headSha }) => { reads.push(headSha); return { files: ['src/7.mjs'] }; } });
+  assert.deepEqual(h.calls, [7, 8]);
+  assert.deepEqual(refined.openPrRows.map(p => p.number), [7, 8]);
+  assert.deepEqual(reads, [pr(7).headRefOid, pr(8).headRefOid]);
+});
+test('partner red live is dropped', async () => {
+  const h = identityContext({ includePartner: true,
+    fullPatch: { statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' }] } });
+  const context = await h.promise;
+  const verdicts = [{ repo, num: 7, decision: 'merge' }];
+  const rows = buildOverlapRows({ candidates: verdicts, verdicts, openPrContext: { prsByRepo: context }, localSlug: repo });
+  const reads = [];
+  refineOverlapRowsToNetDiff({ ...rows, localSlug: repo, fastDrain: true,
+    readFiles: ({ headSha }) => { reads.push(headSha); return { files: ['src/7.mjs'] }; } });
+  assert.deepEqual(h.calls, [7, 8]);
+  assert.deepEqual(rows.openPrRows.map(p => p.number), [7]);
+  assert.deepEqual(reads, []);
+});
+test('missing files cannot remove an overlap hold', async () => {
+  const h = identityContext({ snapshotPatch: { files: undefined }, fullPatch: { files: undefined } });
+  await assert.rejects(h.promise); assert.ok(h.calls.includes(8));
+});
+test('closed or absent row is dropped', async () => {
+  const h = identityContext({ snapshotPatch: { number: 9, state: 'CLOSED' } });
+  const rows = await h.promise; assert.deepEqual(rows.get(repo).map(p => p.number), [7, 8]);
+});
+
+
+test('unknown card-group evidence refuses the index instead of assuming no membership', async () => {
+  for (const groups of [null, {}, { groups: null }, { groups: 'unreadable' }]) {
+    const h = hardenedContext({ groups });
+    await assert.rejects(h.promise, /defer-to-pass:incomplete-context/);
+    assert.deepEqual(h.calls, [`${repo}#7`]);
+  }
+});
+test('an index read never falls back when failClosed is omitted', async () => {
+  const target = pr(7, { manifest: manifest(107) });
+  await assert.rejects(readFastDrainContext({ repos: [repo], targetRepo: repo, onlyPr: 7,
+    now: () => 1_800_000, indexSetting: { ok: true, maxAgeMinutes: 40, hydrateBudget: 10 },
+    readSnapshot: () => null, listLean: () => inventory([target].map(lean)), readFull: () => target,
+    readManifest: (_repo, row) => row.manifest }), /defer-to-pass:index-age/);
+});
+
+test('budget 0 with one re-read defers before the non-target call', async () => {
+  const h = identityContext({ observed: 400, budget: 0 });
+  await assert.rejects(h.promise, /defer-to-pass:budget/); assert.deepEqual(h.calls, [7]);
+});
+test('budget N ok, N+1 defers for a race re-read and an overlap read', async () => {
+  const exact = identityContext({ observed: 400, budget: 1 });
+  await exact.promise; assert.deepEqual(exact.calls, [7, 8]);
+  const race = identityContext({ observed: 400, budget: 1, fullPatch: { updatedAt: '2026-11-18T12:00:02Z' } });
+  await assert.rejects(race.promise, /defer-to-pass:budget/); assert.deepEqual(race.calls, [7, 8]);
+  const related = identityContext({ includePartner: true, budget: 0 });
+  await assert.rejects(related.promise, /defer-to-pass:budget/); assert.deepEqual(related.calls, [7]);
+});
+test('the target stamped re-read does not count against the hydration budget', async () => {
+  let targets = 0;
+  const h = identityContext({ budget: 0, readFull: (_repo, n) => {
+    assert.equal(n, 7); targets++;
+    return pr(7, { manifest: manifest(107), ...(targets === 1 ? { updatedAt: '2026-11-18T12:00:01Z' } : {}) });
+  } });
+  await h.promise; assert.deepEqual(h.calls, [7, 7]);
+});

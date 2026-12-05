@@ -3412,3 +3412,93 @@ describe('catch-up snapshot-first scheduling', () => {
     } finally { f.handle.kill(); f.children.forEach(c => c.emit('close', 143)); }
   });
 });
+
+import { createHash } from 'node:crypto';
+function hermeticCatchUp(dir, extra) {
+  return catchUpSetup({ cwd: dir, localSlug: 'fixture/repo', scriptRoot: () => join(dir, 'code'), env: { TMPDIR: dir },
+    execFileSyncImpl: () => { throw Error('unexpected external IO'); },
+    readCodeVersion: () => 'c'.repeat(40), readRoundSnapshot: () => null,
+    refreshPending: () => ({ pending: false }), readPendingChange: () => ({ ok: true, paths: [] }),
+    prestageCache: { get: () => null }, resolvePrestage: () => ({ value: { prestageWhileCiRuns: false } }), ...extra });
+}
+describe('O1-O10 table', () => {
+  const cases = [
+    ['O1 verified', { enqueued: true }, 'yes', false, false],
+    ['O2 unreadable membership', { enqueued: true }, 'unknown', false, true],
+    ['O3 false membership', { enqueued: true }, 'no', true, true],
+    ['O4 hold', { kind: 'red-team-pending' }, null, true, false],
+    ['O5 same-head failure', { kind: 'mq-same-head-failed', cause: 'head-failed', reason: 'same-head failed_checks' }, null, true, false],
+    ['O6 retry', { kind: 'enqueue-backoff' }, null, true, true],
+    ...['ordered', 'couple', 'card-group', 'manifest-unreadable', 'red-team-override'].map(kind =>
+      [`O7 ${kind}`, { kind: `defer-to-pass:${kind}` }, null, true, false]),
+    ...['sibling-unreadable', 'hydration-race', 'budget', 'index-age', 'index-setting', 'queue-precondition', 'write-boundary:refresh', 'incomplete-context', 'couple-unknown'].map(kind =>
+      [`O8 ${kind}`, { kind: `defer-to-pass:${kind}` }, null, true, true]),
+    ['O9 timeout', { timeout: true }, null, false, false],
+    ['O10 error', { error: true }, null, false, true],
+    ['O5 BLOCKED skip', { skip: 'merge state BLOCKED' }, null, false, false],
+    ['O5 merge-gate skip', { skip: 'merge-gate hold' }, null, false, false],
+    ['transient classifier skip', { skip: 'required check pending' }, null, false, true],
+    ['REFINE absent target', { absent: true }, null, false, true],
+    ['REFINE untyped refusal', { refused: true }, null, false, true],
+  ];
+  it.each(cases)('%s writes memory after the outcome, returns only definite unused room, and controls next catch-up', async (_name, result, membership, missed, eligible) => {
+    vi.useFakeTimers();
+    const dir = mkdtempSync(join(process.env.TMPDIR, 'catchup-outcome-'));
+    const row = { ...READY_PR, headRefOid: 'table-head', checksDigest: 'table-checks', lastCheckCompletedAt: 1, lastLabelChangedAt: 1,
+      labelsDigest: createHash('sha256').update(JSON.stringify(['ready-to-merge'])).digest('hex') };
+    const json = result.skip ? { considered: 1, skipped: [{ num: 42, reason: result.skip }], skipReasons: [{ num: 42, reason: result.skip }] }
+      : result.absent ? { considered: 0 } : result.refused ? { ok: false, reason: 'unavailable' }
+        : { considered: 1, enqueueOutcomes: [{ num: 42, outcome: result.enqueued ? 'enqueued' : 'not-enqueued', ...result }] };
+    const f = hermeticCatchUp(dir, { manualFinish: true, timeoutMs: 1000,
+      readCodeVersion: () => 'c'.repeat(40),
+      readPr: async () => row, readCandidates: async () => ({ ok: true, queued: 0, mainCiRunId: 1, prs: [candidate(42, 0, row)] }),
+      readMembership: async () => membership === 'unknown' ? { ok: false } : { ok: true, inQueue: membership === 'yes' },
+      resolveSetting: () => ({ ...CATCH_UP_SETTING, catchUp: { ...CATCH_UP_SETTING.catchUp, blockedBackoffRounds: 2, timeoutBackoffRounds: 2 } }) });
+    const finish = async run => {
+      await vi.advanceTimersByTimeAsync(0);
+      const child = f.children.at(-1);
+      if (result.timeout) { child.kill = () => child.emit('close', null); await vi.advanceTimersByTimeAsync(1000); }
+      else if (result.error) child.emit('error', new Error('spawn failure'));
+      else { child.stdout.emit('data', JSON.stringify(json)); child.emit('close', 0); }
+      return run;
+    };
+    try {
+      const run = f.handle.catchUp();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.handle.misses().size).toBe(0);
+      expect(f.handle.blocked().size).toBe(0);
+      expect(f.handle.missBackoff().size).toBe(0);
+      await finish(run);
+      expect(f.handle.misses().has(42)).toBe(missed);
+      if (result.skip && eligible === false) {
+        expect(f.handle.blocked().get(42)).toMatchObject({ rounds: 2 });
+        expect(f.handle.missBackoff().has(42)).toBe(false);
+      }
+      if (result.enqueued && membership === 'yes') row.inQueue = true;
+      f.advance(600_000);
+      const second = f.handle.catchUp();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.calls.length).toBe(eligible ? 2 : 1);
+      if (eligible) await finish(second); else await second;
+    } finally { f.handle.kill(); vi.useRealTimers(); rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('O8 transient defer returns room to the next candidate in the same round', async () => {
+    const dir = mkdtempSync(join(process.env.TMPDIR, 'catchup-defer-'));
+    const f = hermeticCatchUp(dir, { readPr: async () => ({ ...READY_PR, headRefOid: 'room-head' }),
+      readCandidates: async () => ({ ok: true, queued: 0, prs: [candidate(42, 0), candidate(43, 1)] }),
+      readCapacity: () => ({ capacity: 1 }),
+      drainResult: num => ({ enqueueOutcomes: [{ num, outcome: 'not-enqueued', kind: 'defer-to-pass:index-age' }] }) });
+    try { await f.handle.catchUp(); expect(f.calls.map(c => c.args[1])).toEqual(['--only=42', '--only=43']); }
+    finally { f.handle.kill(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+it('an unknown defer cannot return queue room to start another candidate', async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR, 'catchup-unknown-'));
+  const f = hermeticCatchUp(dir, { readPr: async () => ({ ...READY_PR, headRefOid: 'room-head' }),
+    readCandidates: async () => ({ ok: true, queued: 0, prs: [candidate(42, 0), candidate(43, 1)] }),
+    readCapacity: () => ({ capacity: 1 }),
+    drainResult: num => ({ enqueueOutcomes: [{ num, outcome: 'not-enqueued', kind: 'defer-to-pass:unknown' }] }) });
+  try { await f.handle.catchUp(); expect(f.calls.map(c => c.args[1])).toEqual(['--only=42']); }
+  finally { f.handle.kill(); rmSync(dir, { recursive: true, force: true }); }
+});

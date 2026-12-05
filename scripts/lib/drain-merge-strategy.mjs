@@ -34,6 +34,7 @@ import { syncRedTeamStatusLabels } from './red-team-status-labels.mjs';
  *   (non-dry-run) pass ignores the variable and says so.
  */
 import { sweepStuckEntries } from './merge-queue-stuck-dequeue.mjs';
+import { createFastDrainWriteBoundary, requireFastDrainDeferKind } from './fast-drain-scope.mjs';
 import { guardEnqueue } from './drain-poison-guard.mjs';
 import { countTrustedLeadingMarker } from './marker-authorship.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
@@ -53,7 +54,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadMergeDeliveryPolicy, formatMergeDeliverySourcesLine, MERGE_DELIVERY_STRATEGIES } from './merge-delivery-policy.mjs';
-import { mergeActionFor, enqueuePr, planQueueFollowUps, REQUIRED_WORKFLOWS_UNSATISFIED, readPinnedChangedFiles, workflowEditHold, resolveMainFixJump } from './merge-queue-enqueue.mjs';
+import { mergeActionFor, enqueuePr, isPinnedQueueEntryCommand, planQueueFollowUps, REQUIRED_WORKFLOWS_UNSATISFIED, readPinnedChangedFiles, workflowEditHold, resolveMainFixJump } from './merge-queue-enqueue.mjs';
 import { getRequiredStatusChecks } from './required-status-checks.mjs';
 import { readSettings } from './settings-files.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
@@ -232,7 +233,7 @@ export function createDrainMergeStrategy({
   cwd = process.cwd(), // a clone of the local repo: enqueuePr reads the judged commit's change list from it
   // The located primary checkout, if any. A corrupt `cwd` self-heals only when it is a different clone (never the
   // primary itself); unknown (null) never heals.
-  primary = null,
+  primary = null, heal,
   // xym8nt4 — a source PR of a post-approval card group never enqueues on its own (the combined PR carries it).
   // The SAME path resolver grouping writes through (`resolveCardGroupStatePath`), so an override never splits them.
   // `isMainFix(c)`: is `c` a published main-red repair PR per THIS pass's live red-main signal (never a cached flag)?
@@ -246,13 +247,20 @@ export function createDrainMergeStrategy({
   readGrantScope = standingRulingScope, // PR #5758: the verified standing-ruling scope the red-team gate also reads
   redTeamDeadline, // resolved redTeam.deadlineAction (test seam); read from the cascade when absent
   publishNeedsYou, // operator note publisher; the real needs-you feed outside a test run
+  writeScope = 'full', targetPr = null, writeBoundary, expectedBase = null,
 } = {}) {
   const { policy, note } = resolved;
+  const boundary = writeBoundary ?? createFastDrainWriteBoundary({ writeScope, isPinnedQueueEntryCommand, repo: localSlug, num: targetPr,
+    log: line => log.write(`${line}\n`) });
+  exec = boundary.exec(exec);
+  if (writeScope === 'none') writeState = boundary.helper('local-state', writeState);
+  postConflictFinding = boundary.helper('post-conflict-finding', postConflictFinding);
+  if (requestRedTeamOpt) requestRedTeamOpt = boundary.helper('red-team-request', requestRedTeamOpt);
   // The red-team readers credit an automatic round grant exactly as the gate does; unreadable = no automatic credit.
   const grantScopeFor = (c, headSha, comments) => {
     try { return readGrantScope({ repo: slugOf(c.repo), pr: { number: c.num, headRefOid: headSha, comments } }) ?? null; } catch { return null; }
   };
-  const statusProvider = labelProvider ?? createGhProvider({ exec: (args, opts) => exec('gh', args, opts) });
+  const statusProvider = boundary.labelProvider(labelProvider ?? createGhProvider({ exec: (args, opts) => exec('gh', args, opts) }));
   const say = (line) => { if (!quiet) log.write(`${line}\n`); };
   const mainFixJump = resolveMainFixJump({ env });
   say(`  merge-queue: mainFixJump=${mainFixJump.value} (${mainFixJump.source})${mainFixJump.invalid.length ? `; invalid: ${mainFixJump.invalid.join('; ')}` : ''}`);
@@ -333,7 +341,7 @@ export function createDrainMergeStrategy({
   // Default wiring: a planner-skipped queue entry is re-requested (re-probed) once per head; the caller's once-per-head
   // spend is written before this runs. A dry run never writes the queue file.
   const requestRedTeam = requestRedTeamOpt !== undefined ? requestRedTeamOpt
-    : dryRun ? null : input => requestRedTeamReprobe({ repo: input.repo, pr: input.pr, head: input.head, env });
+    : dryRun ? null : boundary.helper('red-team-request', input => requestRedTeamReprobe({ repo: input.repo, pr: input.pr, head: input.head, env }));
   const safety = queueSafety ?? readDrainQueueSafety({ env, log: line => log.write(`  ${line}\n`) });
   const deadline = redTeamDeadline ?? readRedTeamDeadlineAction({ env, log: line => log.write(`  ${line}\n`) });
   const deadlineAction = deadline.value?.deadlineAction ?? 'requeue-then-hold';
@@ -374,7 +382,10 @@ export function createDrainMergeStrategy({
   const removeSentBack = (repo, num, labels) => {
     if (dryRun || !safety.value.dequeueOnSendBack || !Array.isArray(labels)) return;
     const reason = sendBackReason(labels);
-    if (reason) dequeueSentBack({ repo: slugOf(repo), pr: num, reason, exec, log: say });
+    if (reason) {
+      if (boundary.limited) boundary.refuse('dequeue');
+      dequeueSentBack({ repo: slugOf(repo), pr: num, reason, exec, log: say });
+    }
   };
   const enqueueMode = mergeActionFor(policy) === 'enqueue';
   const adaptiveBatching = () => batching ??= createAdaptiveBatching({ repo: localSlug, exec, dryRun, log: say });
@@ -383,6 +394,7 @@ export function createDrainMergeStrategy({
 
   return {
     policy,
+    writeBoundary: boundary,
     strategy: policy.strategy,
     enqueues,
     /** GitHub's queue re-tests every entry against the queue tip, so the drain's freshness refresh is skipped. */
@@ -390,6 +402,7 @@ export function createDrainMergeStrategy({
 
     /** Live open rows are unfiltered by ready-to-merge; also covers entries not in our follow-up file. */
     dequeueSendBacks(rows = [], repo = null) {
+      if (boundary.limited) return;
       if (dryRun || !enqueueMode || !safety.value.dequeueOnSendBack || !isLocalRepo(repo)) return;
       const candidates = rows.filter(row => Array.isArray(row.labels) && sendBackReason(row.labels));
       // Discover membership once, before any per-PR read. An incomplete discovery retries next pass;
@@ -450,6 +463,9 @@ export function createDrainMergeStrategy({
       } catch { return { allowed: false, reason: 'red-team evidence unreadable' }; }
     },
     enqueue(c, headSha, { comments = null, prepared = null, sameHeadAdmission } = {}) {
+      boundary.target(slugOf(c.repo), c.num);
+      if (boundary.limited && deadlineAction === RED_TEAM_DEADLINE_OVERRIDE)
+        throw new Error('defer-to-pass:red-team-override');
       if (!enqueues(c.repo)) throw new Error('enqueue called for a repo outside github-merge-queue');
       if (dryRun) throw new Error('enqueue refused in dry run');
       if (!headSha) throw new Error('github-merge-queue: no pinned head — refusing to enqueue (and NOT merging directly)');
@@ -468,8 +484,9 @@ export function createDrainMergeStrategy({
       const live = readLive(c.repo, c.num);
       if (live.headRefOid !== headSha || !Array.isArray(live.labels)) return { enqueued: false, deferred: true, kind: 'live-state-unreadable', reason: 'live head or labels do not match the judged state' };
       if (preparedAdmission && prepared.labels !== labelSignature(live.labels)) return { fallback: true };
-      const held = sendBackReason(live.labels);
+      const held = queueLabels(live.labels).includes('review:hold') ? 'state is review:hold' : sendBackReason(live.labels);
       if (held) {
+        if (boundary.limited && held !== 'state is review:hold') boundary.refuse('dequeue');
         removeSentBack(c.repo, c.num, live.labels);
         return { enqueued: false, deferred: true, kind: 'sent-back', reason: held };
       }
@@ -529,6 +546,7 @@ export function createDrainMergeStrategy({
           }
         }
         catch (e) { say(`red-team status labels #${c.num}: ${firstLine(e)}`); }
+        if (boundary.violations.length) throw new Error(requireFastDrainDeferKind(boundary.violations.at(-1)));
         if (reason) {
           before.redTeamPending ??= {};
           const wait = { headSha, firstPendingAt: sameHead ? pending.firstPendingAt : now(),
@@ -639,11 +657,15 @@ export function createDrainMergeStrategy({
       if (fresh?.headRefOid !== headSha || !Array.isArray(fresh?.labels)) {
         return { enqueued: false, deferred: true, kind: 'live-state-unreadable', reason: 'final live head or labels do not match the judged state' };
       }
-      const freshHeld = sendBackReason(fresh.labels);
+      const freshHeld = queueLabels(fresh.labels).includes('review:hold') ? 'state is review:hold' : sendBackReason(fresh.labels);
       const freshLabels = queueLabels(fresh.labels);
+      if (boundary.limited && queueLabels(live.labels).includes('review:accepted') && !freshLabels.includes('review:accepted')) {
+        return { enqueued: false, deferred: true, kind: 'live-state-unreadable', reason: 'review acceptance removed before final admission — retry next pass' };
+      }
       const freshLabelHold = redTeamLabelHoldReason(deadlineOverride
         ? freshLabels.filter(label => label !== 'red-team:pending') : freshLabels);
       if (freshHeld) {
+        if (boundary.limited && freshHeld !== 'state is review:hold') boundary.refuse('dequeue');
         removeSentBack(c.repo, c.num, fresh.labels);
         // Blocked labels still get send-back cleanup, with the admission hold's pending outcome.
         if (freshHeld !== freshLabelHold) return { enqueued: false, deferred: true, kind: 'sent-back', reason: freshHeld };
@@ -652,7 +674,7 @@ export function createDrainMergeStrategy({
       // Prepared file lists do not substitute for fresh Git evidence at identity admission.
       // A corrupt clone cache heals once and retries (logged); unreadable evidence holds the enqueue and never
       // reaches `comment`, so only a proven collision can label the PR.
-      const poison = guardEnqueue({ c, headSha, repo: slugOf(c.repo), exec, cwd, primary,
+      const poison = guardEnqueue({ c, headSha, repo: slugOf(c.repo), exec, cwd, primary, heal,
         log: line => log.write(`${line}\n`),
         emit: event => appendDaemonEvent(event, { env }),
         comment: (body, { kind, marker }) => {
@@ -683,10 +705,12 @@ export function createDrainMergeStrategy({
         const hold = checkRunAdmission(c, headSha, before) || checkRunDispositionHold(c, headSha, fresh);
         if (hold) return hold;
       }
+      boundary.authorizeEnqueue(slugOf(c.repo), c.num, headSha);
       let jump = false;
       try { jump = mainFixJump.value === 'on' && typeof c.hasManifest === 'boolean' && !isImplHalf(c) && !isCoupleCarrier(c) && isMainFix(c) === true; }
       catch (e) { say(`  merge-queue: #${c.num} main-fix signal unreadable (${firstLine(e)}) — enqueue without jump`); }
       const r = enqueuePr({ repo: slugOf(c.repo), num: c.num, headSha, cwd, exec, sameHeadAdmission, jump,
+        ...(boundary.limited ? { expectedBase } : {}),
         humanOnlyLicense: () => {
           const setting = resolveApprovalLicensesEnqueue({ env, readFile });
           say(`  human-only approvalLicensesEnqueue=${setting.value} (${setting.source})`);
@@ -698,6 +722,7 @@ export function createDrainMergeStrategy({
       if (r.jump?.applied === true) say(`  merge-queue: #${c.num} main-fix jumped to position ${r.entry.position}`);
       if (r.jump?.applied === false) say(`  merge-queue: #${c.num} main-fix jump refused (${r.jump.error})${r.ok ? ' — enqueued in arrival order' : `; fallback enqueue failed (${firstLine(r.error).replace(/[\x00-\x1f\x7f-\x9f]/g, '')})`}`);
       if (!r.ok) {
+        if (boundary.limited && r.reason === 'base-moved') return { enqueued: false, deferred: true, kind: 'live-state-unreadable', reason: r.error };
         if (r.reason === 'mq-same-head-failed') {
           // Preserve the strategy's historical enumerable result shape; the drain explicitly
           // records this typed metadata, just as it records mqSameHeadGuard's metadata.
@@ -730,6 +755,7 @@ export function createDrainMergeStrategy({
         try { writeState(statePath, state); }
         catch (e) { log.write(`  enqueue failure state write failed ${key}: ${firstLine(e)}\n`); }
         if (healthSmell && !quiet) log.write(`  health smell: ${key} enqueue failed ${count} times (enqueueFailureSmellAfter=${policy.enqueueFailureSmellAfter}, ${policy.sources?.enqueueFailureSmellAfter || 'standard'})\n`);
+        if (conflict && boundary.limited) boundary.refuse('post-conflict-finding');
         if (conflict && !failure.conflictRouted) {
           try {
             postConflictFinding({ pr: { number: c.num, headRefName: c.headRef }, enqueueRefusal: r.error, repo: slugOf(c.repo), exec });
@@ -744,6 +770,7 @@ export function createDrainMergeStrategy({
         if (r.reason === REQUIRED_WORKFLOWS_UNSATISFIED) { err.code = REQUIRED_WORKFLOWS_UNSATISFIED; err.headSha = headSha; }
         throw err;
       }
+      boundary.confirm();
       try { adaptiveBatching().confirm?.(c.num, batchingGroupId, { already: !!r.already }); } catch { /* batching bookkeeping never blocks an enqueue */ }
       const state = readQueueState(statePath, readFile);
       // The file can break between the pre-check above and here. Writing over it would erase every other pending
@@ -790,6 +817,7 @@ export function createDrainMergeStrategy({
      * @returns {Array} the pending entries whose follow-up this pass must confirm
      */
     collectQueueMerged({ merged, landedThisPass, landedIdsFor = () => [] }) {
+      if (boundary.limited) return [];
       if (enqueueMode) {
         try { cancelObsoleteRuns({ repo: localSlug, exec, dryRun, log }); }
         catch (e) { say(`  ⚠ merge-queue: obsolete run cancellation failed (${firstLine(e)}) — continuing drain pass`); }
