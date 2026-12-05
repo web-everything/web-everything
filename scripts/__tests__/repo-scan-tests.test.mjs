@@ -16,6 +16,7 @@ import {
   scanCommands, scanRoot, scanScope, scopedScanFiles, selectScanTests,
 } from '../lib/repo-scan-tests.mjs';
 import { resolveDefaultGate } from '../lib/verify-lane-gate.mjs';
+import { makeGitOverlay } from '../lib/hermetic-git-overlay.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MULTI = 'scripts/__tests__/multi-repo-checks.test.mjs';
@@ -549,10 +550,10 @@ describe('#3887 regression: a NEW file with a repo literal is caught by the veri
   // The violating file lives ONLY in a throwaway tree (VERIFY_SCAN_ROOT): written into the live scripts/lib it would be
   // visible, for the whole child vitest run, to any other worker scanning the real tree in parallel (PR #3890 review).
   // Reuses the outer admission lease; standalone runs still enter the host queue.
-  const run = (scanDir) => spawnSync(process.execPath, ['scripts/readiness/heavy-admission.mjs', 'run', '--wait-ms=900000', '--',
+  const run = (scanDir, gitEnv) => spawnSync(process.execPath, ['scripts/readiness/heavy-admission.mjs', 'run', '--wait-ms=900000', '--',
     'npx', 'vitest', 'run', MULTI, '-t', 'keeps every scanned source', '--reporter=dot'], {
     cwd: root, encoding: 'utf8',
-    env: { ...process.env, [SCAN_FILES_ENV]: JSON.stringify([rel]), [SCAN_ROOT_ENV]: scanDir },
+    env: { ...process.env, ...gitEnv, [SCAN_FILES_ENV]: JSON.stringify([rel]), [SCAN_ROOT_ENV]: scanDir },
   });
 
   it('the scan root override is how a fixture stays out of the live tree', () => {
@@ -563,7 +564,11 @@ describe('#3887 regression: a NEW file with a repo literal is caught by the veri
 
   it('the gate selects the scan for the new file, and the scoped real test fails on it', () => {
     const fixture = mkdtempSync(join(tmpdir(), 'verify-scan-3887-'));
+    let overlay;
     try {
+      // The child Vitest cache reporter reads origin/main. Pin that read to fixture refs,
+      // as in test-cache-shadow.test.mjs, while the scanner still reads the isolated source tree.
+      overlay = makeGitOverlay(root);
       // isolation: the fixture is outside the checkout, and the file never exists in the live tree
       expect(relative(root, fixture).startsWith('..')).toBe(true);
       mkdirSync(join(fixture, 'scripts/lib'), { recursive: true });
@@ -572,15 +577,18 @@ describe('#3887 regression: a NEW file with a repo literal is caught by the veri
       expect(existsSync(join(root, rel))).toBe(false);
 
       expect(scanCommands({ changedFiles: [rel] })[0]).toContain(JSON.stringify([rel]));
-      const scoped = run(fixture);
+      const scoped = run(fixture, overlay.env);
       expect(scoped.status, scoped.stdout + scoped.stderr).not.toBe(0);
       expect(scoped.stdout + scoped.stderr).toContain(rel);
       expect(existsSync(join(root, rel))).toBe(false);
 
       // and with the offending file gone the same scoped scan is green (the failure was the file, not the scoping)
       rmSync(join(fixture, rel));
-      const clean = run(fixture);
+      const clean = run(fixture, overlay.env);
       expect(clean.status, clean.stdout + clean.stderr).toBe(0);
-    } finally { rmSync(fixture, { recursive: true, force: true }); }
+    } finally {
+      overlay?.cleanup();
+      rmSync(fixture, { recursive: true, force: true });
+    }
   }, 60_000);
 });

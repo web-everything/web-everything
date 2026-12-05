@@ -15,9 +15,10 @@ import { defaultRegistryPath, readRegistry, writeRegistry, updateRegistry, ghExe
 import { assessFreeScope } from '../free-scope.mjs';
 import { main } from '../free-scope-cli.mjs';
 import { writeExecutableSync } from '../../lib/__tests__/helpers/write-executable.mjs';
-let root, registry, env;
+let root, registry, env, ghWriteCalls;
 const now = () => Date.parse('2026-10-05T10:00:00Z');
 beforeEach(() => {
+  const spies = ['writeFileSync', 'openSync', 'copyFileSync'].map((name) => vi.spyOn(fs, name));
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'free-scope-'));
   registry = path.join(root, 'state', 'agents.json');
   const gh = path.join(root, 'gh');
@@ -36,14 +37,32 @@ const fixture = [{number: 12, title: 'Fixture', url: 'https://example.test/12', 
 const capped = [{number: 7, title: 'Capped', url: 'u', files: Array.from({length: 100}, (_, i) => ({path: 'c' + i + '.mjs'}))}];
 console.log(JSON.stringify(repo === 'full/repo' ? full : ['capped/repo', 'paged/repo'].includes(repo) ? capped : require('node:fs').existsSync(__filename + '.twins') ? twin : repo === 'fixture/repo' ? fixture : []));
 `);
+  ghWriteCalls = spies.flatMap((spy) => spy.mock.calls).filter((args) => args.includes(gh));
   env ={ WE_AGENT_SCOPES_PATH: registry, WE_FREE_SCOPE_GH_BIN: gh };
   fs.mkdirSync(path.join(root, 'backlog'));
   fs.writeFileSync(path.join(root, 'backlog/123-some-card.md'), '---\nscope:\n  - we:card.mjs\n  - plateau:other.mjs\n---\n');
   fs.writeFileSync(path.join(root, 'backlog/1234-other.md'), '---\nscope: scalar.mjs\n---\n');
 });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
-// main cdab4cad8: Linux refused to exec the fake gh (ETXTBSY) because this multi-threaded worker had just
-// held it open for writing and a sibling thread's fork inherited that descriptor.
+// main cdab4cad8: Linux refused to exec the fake gh (ETXTBSY). Suspected: a sibling thread's fork
+// inherited a write descriptor from this worker; descriptor inheritance has not been reproduced.
+// Still-happens: runtime fix #7698 merged; recurrence unproven; gap = call-site and failure-propagation coverage.
+it('builds the shared fake gh without this process opening it for writing', () => {
+  const gh = env.WE_FREE_SCOPE_GH_BIN;
+  expect(ghWriteCalls).toEqual([]);
+  expect(fs.statSync(gh).mode & 0o111).toBe(0o111);
+  const output = execFileSync(gh, ['pr', 'list', '--repo', 'fixture/repo', '--limit', '200'], {
+    cwd: root, env: { PATH: path.dirname(process.execPath) }, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
+  });
+  expect(JSON.parse(output)).toEqual([
+    { number: 12, title: 'Fixture', url: 'https://example.test/12', files: [{ path: 'held.mjs' }] },
+  ]);
+});
+it('propagates a failed child write', () => {
+  const dest = path.join(root, 'missing', 'stub');
+  expect(() => writeExecutableSync(dest, '#!/bin/sh\necho ran\n')).toThrow();
+  expect(fs.existsSync(dest)).toBe(false);
+});
 it('writes an executable fixture without this process ever opening it for writing', () => {
   const dest = path.join(root, 'stub');
   const spies = ['writeFileSync', 'openSync', 'copyFileSync'].map((name) => vi.spyOn(fs, name));
