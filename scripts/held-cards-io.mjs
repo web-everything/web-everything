@@ -2,7 +2,7 @@
  * @file scripts/held-cards-io.mjs
  * @description IMPURE CLI for operator handoff rule 21 ("hold new cards while busy"): `add` appends to the held
  *   list (`~/workspace/.operations/handoff/cards-to-file.md`), `status` checks load and a readable PR count,
- *   with a queue ceiling, optional growth limit and age override for queue pressure. `file` files every un-filed
+ *   with a queue ceiling and optional growth limit. `file` files every un-filed
  *   item through the sanctioned `file-item` operation in ONE lane and ONE PR (`verify` + `open-pr`), marks them
  *   FILED in the list, and always releases the lane. All parsing/planning is pure in `we:scripts/held-cards.mjs`.
  *   Skill: `we:skills-src/held-cards/SKILL.md`.
@@ -127,7 +127,7 @@ export async function main(argv, deps = {}) {
     if (alive) beat();
     try { return exec(bin, args, { cwd, encoding: 'utf8' }); } finally { if (alive) beat(); } // refresh after a long run too
   };
-  const verdict = heldItems => {
+  const verdict = () => {
     const previous = JSON.parse(read(state, 'null'));
     let truncated = false;
     const openPrs = DEFAULT_REPOS.reduce((count, repo) => {
@@ -140,20 +140,18 @@ export async function main(argv, deps = {}) {
     const thresholds = {};
     for (const [key, flag, variable] of [['maxLoad', 'max-load', 'WE_HELD_CARDS_MAX_LOAD'],
       ['maxPrGrowth', 'max-pr-growth', 'WE_HELD_CARDS_MAX_PR_GROWTH'],
-      ['maxOpenPrs', 'max-open-prs', 'WE_HELD_CARDS_MAX_OPEN_PRS'],
-      ['maxHeldHours', 'max-held-hours', 'WE_HELD_CARDS_MAX_HELD_HOURS']]) {
+      ['maxOpenPrs', 'max-open-prs', 'WE_HELD_CARDS_MAX_OPEN_PRS']]) {
       const value = flags[flag] ?? env[variable];
       if (value !== undefined) {
         if (value === true || String(value).trim() === '' || !Number.isFinite(Number(value))) throw new Error(`invalid ${flag}`);
         const number = Number(value);
-        if ((key === 'maxOpenPrs' && (!Number.isInteger(number) || number < 1)) ||
-          (key === 'maxHeldHours' && number <= 0)) throw new Error(`invalid ${flag}`);
+        if (key === 'maxOpenPrs' && (!Number.isInteger(number) || number < 1)) throw new Error(`invalid ${flag}`);
         thresholds[key] = number;
       }
     }
-    return quietVerdict({ load1: loadavg()[0], openPrs, previous, truncated, heldItems, now: now(), ...thresholds });
+    return quietVerdict({ load1: loadavg()[0], openPrs, previous, truncated, ...thresholds });
   };
-  const busyText = result => `BUSY — ${result.reasons.join('; ')}${result.fileable ? `; aged items ${result.aged.join(', ')} file anyway` : ''}`;
+  const busyText = result => `BUSY — ${result.reasons.join('; ')}`;
 
   try {
     const md = read(list, '');
@@ -188,10 +186,10 @@ export async function main(argv, deps = {}) {
       return 0;
     }
     if (argv[0] === 'status') {
-      const result = verdict(items.filter(item => !item.done));
+      const result = verdict();
       say(flags.json ? JSON.stringify(result) : result.quiet ? `QUIET — ok to file ${items.filter(item => !item.done).length} held cards` : busyText(result));
       writeFile(state, JSON.stringify({ at: now().toISOString(), openPrs: result.openPrs }), 'utf8');
-      return result.fileable ? 0 : 1;
+      return result.quiet ? 0 : 1;
     }
     if (argv[0] === 'check') {
       // Read-only staleness guess: is a held item already on origin/main? Run before dispatching it.
@@ -258,9 +256,8 @@ export async function main(argv, deps = {}) {
     const pending = lockedSelection.selected;
     if (!pending.length) { say('nothing to file'); return 0; }
     if (!flags.blocking) {
-      const selectedNumbers = new Set(pending.map(item => item.num));
-      const result = verdict(lockedItems.filter(item => selectedNumbers.has(item.num)));
-      if (!result.fileable) { say(flags.json ? JSON.stringify(result) : busyText(result)); return 1; }
+      const result = verdict();
+      if (!result.quiet) { say(flags.json ? JSON.stringify(result) : busyText(result)); return 1; }
     }
     const dateEt = etTime(now());
     const stamp = dateEt.replaceAll('-', '').replace(' ', '-').replace(':', '');

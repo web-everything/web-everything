@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseHeldCards, appendHeldCard, quietVerdict, planFiling, markFiled, heldTitle, heldAt } from '../held-cards.mjs';
+import { parseHeldCards, appendHeldCard, quietVerdict, planFiling, markFiled, heldTitle } from '../held-cards.mjs';
 
 const fixture = `# Held cards
 FILED 2026-10-05 in PR #3980: items 1–20 → backlog
@@ -122,42 +122,26 @@ describe('heldTitle and the kind heuristic', () => {
   });
 });
 
-describe('held cards ceiling and age', () => {
+describe('held cards ceiling', () => {
+  it('no age override: an old stamp does not admit a busy queue', () => {
+    const result = quietVerdict({ load1: 1, openPrs: 25,
+      heldItems: [{ num: 7, text: '7. **Old.**\n    (held 2026-10-04 14:00 ET)' }],
+      now: new Date('2026-10-05T18:40:00Z'), maxHeldHours: 0.5 });
+    expect(result.quiet).toBe(false);
+    expect(result.reasons).toEqual(['open PRs 25 ≥ 20']);
+    expect(result).not.toHaveProperty('fileable');
+    expect(result).not.toHaveProperty('aged');
+  });
   it('growth of one under the ceiling is quiet', () => {
-    expect(quietVerdict({ load1: 1, openPrs: 11, previous: { openPrs: 10 } })).toMatchObject({ quiet: true, fileable: true, reasons: [] });
+    expect(quietVerdict({ load1: 1, openPrs: 11, previous: { openPrs: 10 } })).toMatchObject({ quiet: true, reasons: [] });
   });
   it('open PRs at the ceiling are busy', () => {
-    expect(quietVerdict({ load1: 1, openPrs: 20 })).toMatchObject({ quiet: false, fileable: false, maxOpenPrs: 20, reasons: ['open PRs 20 ≥ 20'] });
+    expect(quietVerdict({ load1: 1, openPrs: 20 })).toMatchObject({ quiet: false, maxOpenPrs: 20, reasons: ['open PRs 20 ≥ 20'] });
   });
   it('growth check applies when opted in', () => {
     expect(quietVerdict({ load1: 1, openPrs: 11, previous: { openPrs: 10 }, maxPrGrowth: 0 })).toMatchObject({ quiet: false, reasons: ['PR queue grew 10 → 11'] });
   });
   it('opted-in growth with no snapshot stays advisory', () => {
-    expect(quietVerdict({ load1: 1, openPrs: 4, maxPrGrowth: 0 })).toMatchObject({ quiet: true, fileable: true, reasons: ['no previous PR snapshot; growth unknown'] });
-  });
-  it('heldAt reads only the writer stamp', () => {
-    const raw = stamp => ({ text: `1. **Card.** body\n    (held ${stamp} ET)` });
-    for (const [stamp, utc] of [
-      ['2026-01-05 14:00', '2026-01-05T19:00:00Z'],
-      ['2026-10-04 14:00', '2026-10-04T18:00:00Z'],
-      ['2026-11-01 01:30', '2026-11-01T06:30:00Z'],
-    ]) expect(Number(heldAt(raw(stamp)))).toBe(Date.parse(utc));
-    expect(Number(heldAt({ text: raw('2026-10-04 14:00').text + '\n    <!-- held-card: {} -->\n\n' }))).toBe(Date.parse('2026-10-04T18:00:00Z'));
-    for (const stamp of ['2026-02-30 14:00', '2026-10-04 25:00', '2026-03-08 02:30']) expect(heldAt(raw(stamp))).toBeNull();
-    expect(heldAt({ text: '1. **No stamp.**' })).toBeNull();
-    expect(heldAt({ text: raw('2026-10-04 14:00').text + '\n    quoted above' })).toBeNull();
-    expect(heldAt({ text: raw('2026-10-04 14:00').text + '\n    (held invalid ET)' })).toBeNull();
-  });
-  it('age rule', () => {
-    const heldItems = [{ num: 7, text: '7. **Old.**\n    (held 2026-10-04 14:00 ET)' }];
-    const input = { load1: 1, openPrs: 25, heldItems, now: new Date('2026-10-05T18:01:00Z') };
-    expect(quietVerdict(input)).toMatchObject({ quiet: false, fileable: true, aged: [7] });
-    for (const extra of [
-      { now: new Date('2026-10-05T18:00:00Z') },
-      { now: new Date('2026-10-04T17:00:00Z') },
-      { load1: 16 }, { load1: 15 }, { truncated: true },
-      { heldItems: [{ ...heldItems[0], done: true }] },
-      { heldItems: [{ num: 7, text: '7. **Unstamped.**' }] },
-    ]) expect(quietVerdict({ ...input, ...extra }).fileable).toBe(false);
+    expect(quietVerdict({ load1: 1, openPrs: 4, maxPrGrowth: 0 })).toMatchObject({ quiet: true, reasons: ['no previous PR snapshot; growth unknown'] });
   });
 });

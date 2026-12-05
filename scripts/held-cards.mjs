@@ -9,7 +9,6 @@ import { UNSIZED_KINDS } from './backlog/scaffold.mjs';
 
 export const DEFAULT_MAX_LOAD = 15;
 export const DEFAULT_MAX_OPEN_PRS = 20;
-export const DEFAULT_MAX_HELD_HOURS = 24;
 
 /** The item's title: its first closed `**bold**` span, else the line with any unclosed `**` stripped; trailing
  *  `.`, `:` or `,` dropped (a lead like "Follow-up from #3981 (...):" reads as a title, not a dangling clause). */
@@ -90,30 +89,8 @@ export function appendHeldCard(md, { title, body = '', meta = null, nowEt }) {
   return { md: next, num };
 }
 
-/** Read only the structural writer stamp, rejecting impossible ET times and choosing the later fall-fold instant. */
-export function heldAt(rawItem) {
-  const lines = rawItem.text.split(/\r?\n/);
-  while (lines.length && !lines.at(-1).trim()) lines.pop();
-  if (/^    <!-- held-card: .* -->$/.test(lines.at(-1))) lines.pop();
-  const match = /^    \(held (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) ET\)$/.exec(lines.at(-1));
-  if (!match) return null;
-  const [, year, month, day, hour, minute] = match;
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const candidates = ['-05:00', '-04:00'].map(offset => Date.parse(`${year}-${month}-${day}T${hour}:${minute}:00${offset}`))
-    .filter(time => {
-      if (!Number.isFinite(time)) return false;
-      const parts = Object.fromEntries(formatter.formatToParts(time).map(({ type, value }) => [type, value]));
-      return parts.year === year && parts.month === month && parts.day === day && parts.hour === hour && parts.minute === minute;
-    });
-  return candidates.length ? Math.max(...candidates) : null;
-}
-
 export function quietVerdict({ load1, openPrs, previous, maxLoad = DEFAULT_MAX_LOAD,
-  maxOpenPrs = DEFAULT_MAX_OPEN_PRS, maxPrGrowth, truncated = false, heldItems = [], now,
-  maxHeldHours = DEFAULT_MAX_HELD_HOURS }) {
+  maxOpenPrs = DEFAULT_MAX_OPEN_PRS, maxPrGrowth, truncated = false }) {
   const reasons = [];
   const loadBusy = load1 >= maxLoad;
   if (truncated) reasons.push('PR list truncated at 300; count unreliable');
@@ -122,13 +99,7 @@ export function quietVerdict({ load1, openPrs, previous, maxLoad = DEFAULT_MAX_L
   if (maxPrGrowth !== undefined && previous && openPrs - previous.openPrs > maxPrGrowth) reasons.push(`PR queue grew ${previous.openPrs} → ${openPrs}`);
   const quiet = reasons.length === 0;
   if (maxPrGrowth !== undefined && !previous) reasons.push('no previous PR snapshot; growth unknown');
-  const aged = heldItems.filter(item => {
-    if (item.done) return false;
-    const at = heldAt(item);
-    return at !== null && Number(now) - at > maxHeldHours * 60 * 60 * 1000;
-  }).map(item => item.num);
-  const fileable = quiet || (aged.length > 0 && !loadBusy && !truncated);
-  return { quiet, fileable, reasons, aged, load1, openPrs, maxOpenPrs, previousOpenPrs: previous?.openPrs ?? null };
+  return { quiet, reasons, load1, openPrs, maxOpenPrs, previousOpenPrs: previous?.openPrs ?? null };
 }
 
 export function planFiling(items, { defaults = { kind: 'story', size: 3 } } = {}) {
