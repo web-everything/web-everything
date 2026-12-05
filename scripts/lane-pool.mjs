@@ -25,6 +25,17 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  * frontierui / plateau-app — the constellation) reuses this unchanged via `--repo=<checkout-path>`.
  *
  * gc/acquire auto-recover backed-up lanes; LANE_POOL_AUTO_RECOVER=0 or LANE_POOL_NO_RECOVER=1 disables recovery.
+ *
+ * Stale checkout: after help/unknown-command handling and existing flag validation, acquire/release/status
+ * validate --max-behind (integer >= 1; flag wins over WE_LANE_POOL_MAX_BEHIND, default 100), even when exempt.
+ * Other commands ignore that env value and reject --max-behind. Exact real pool lanes (any pool name),
+ * WE_DAEMON_MANAGED_CLONE=1 and a set VITEST are exempt. Otherwise three local Git reads measure the SCRIPT's
+ * checkout against its own refs/remotes/origin/main, without fetching, each capped at min(WE_CHILD_TIMEOUT_MS,
+ * 15s). Over the limit, one STALE CHECKOUT stderr line precedes dispatch: acquire and status warn and continue;
+ * release continues only with exactly one nonempty --lane=N and --session=slug, without --force, --discard,
+ * --release-reserved, --all, --all-pools or --item (including bare/empty/repeated forms). Other stale releases
+ * exit 3 before repo resolution or mutation. Existing release safety checks still apply. Unreadable, timed-out
+ * or malformed distance is advisory unknown: print nothing and run as today; an unreadable HEAD says unknown.
  * Usage:
  *   node scripts/lane-pool.mjs provision --count=N [--acquirable] [--no-install] [--force]   # ensure N lanes exist (clone missing) + refresh all + ensure deps + ensure the WE pool's FUI render-sibling (#2166); --acquirable grows PAST foreign-leased lanes so N ACQUIRABLE ones result (#2426)
  *   node scripts/lane-pool.mjs refresh           [--no-install] [--force]     # fetch + hard-reset existing lanes to origin/main (no creation)
@@ -106,6 +117,7 @@ import { ghRestGetPaged } from './lib/gh-rest-read.mjs';
 // one — dispatched or a human-driven single session alike — without ever touching the primary checkout.
 import { ensureWorktreeIsolationOff } from './lib/dispatch-bg-isolation.mjs';
 import { guardedPoolRoot, referenceArgs, checkoutRootFor } from './lib/lane-pool-paths.mjs';
+import { checkToolCheckout, resolveMaxBehind } from './lib/tool-checkout-freshness.mjs';
 import {
   LEASE_FILENAME,
   DEFAULT_LEASE_TTL_MINUTES,
@@ -6098,6 +6110,7 @@ function cmdUnmap(repo) {
 // reading a flag meant for a different command is a much smaller, less surprising mistake than an
 // unrecognized flag vanishing outright, and a flat set can't drift out of sync with which command reads what.
 const KNOWN_FLAGS = new Set([
+  'max-behind',
   'acquirable', 'adopt', 'all', 'all-pools', 'at', 'base', 'branch', 'count', 'discard', 'force', 'item', 'json', 'lane',
   'name', 'no-install', 'no-reap', 'no-reset', 'origin', 'pool', 'purpose', 'reference', 'release-reserved',
   'repo', 'reserve', 'scope', 'session', 'expect-holder', 'ttl-minutes', 'exact-ttl', 'wait-ms',
@@ -6218,7 +6231,7 @@ if (!cmd || cmd === 'help' || cmd === '--help' || !COMMANDS[cmd]) {
     'usage: lane-pool.mjs <gc|heal-siblings|salvage-unpushed|provision|refresh|status|list|path|acquire|renew|adopt|release|remove|trim|reclaim|keep|map|unmap> [--count=N] [--lane=N] [--all] [--all-pools] [--acquirable] [--max-new=N] ' +
       '[--item=NNN[,NNN…]] [--purpose=<slug>] [--session=<slug>] [--expect-holder=<slug>] [--adopt] [--base=<ref>] [--scope=<repo:path,...>] [--reserve] [--release-reserved] [--ttl-minutes=N] [--exact-ttl] [--no-reset] [--no-reap] [--limit=N] [--no-cache] [--cache-ttl-ms=N] [--scan-timeout-ms=N] [--list-contention-grace-ms=N] [--repo=<path>] [--pool=<name>] [--origin=<url>] ' +
       '[--reference=<path>] [--name=<slug>] [--branch=<ref>] [--no-install] [--force] [--json] [--max=N] [--dry-run] [--override] [--reason=<text>] ' +
-      '[--no-free-list] [--free-list-max-age-ms=N] [--leased-only]  # trim: shrink a pool to --max lanes (default per-repo cap; env LANE_POOL_TRIM_MAX)\n' +
+      '[--no-free-list] [--free-list-max-age-ms=N] [--leased-only] [--max-behind=N]  # trim: shrink a pool to --max lanes (default per-repo cap; env LANE_POOL_TRIM_MAX)\n' +
       '  # gc [--watch]: serialized maintenance; --watch repeats at lanes.gc.schedule (default 24h), host load may defer a pass\n' +
       '  # heal-siblings [--dry-run] (R817): recreate an absent/dangling pool-root frontierui/plateau-app clone and remove only a dangling symlink at <primary>/<name>; gc calls it each pass\n' +
       '  # salvage-unpushed [--dry-run]: park all abandoned branch/HEAD/stash tips on origin, verify each SHA, then reset; gc calls it each pass\n' +
@@ -6274,6 +6287,33 @@ if (flags.lane !== undefined && (
   !Number.isSafeInteger(Number(flags.lane))
 )) {
   fail(cmd === 'renew' ? RENEW_USAGE : '--lane requires a lane number');
+}
+
+// S1a: acquisition remains warn-only. Refuse only stale releases outside the exact own-lease shape,
+// before resolving a repo or entering any command's mutation path. Do not alter lease/lock primitives.
+const checksToolCheckout = ['acquire', 'release', 'status'].includes(cmd);
+if (!checksToolCheckout && flags['max-behind'] !== undefined) {
+  fail('--max-behind applies to acquire, release and status only');
+}
+if (checksToolCheckout) {
+  let maxBehind;
+  try { maxBehind = resolveMaxBehind(flags['max-behind'], process.env.WE_LANE_POOL_MAX_BEHIND); }
+  catch (error) { fail(error.message); }
+  const freshness = checkToolCheckout({
+    checkoutRoot: SCRIPT_CHECKOUT,
+    git: args => tryGit(args, SCRIPT_CHECKOUT, { timeout: LOCAL_GIT_TIMEOUT_MS }),
+    env: process.env, realpath: realpathSync, maxBehind,
+  });
+  if (freshness.stale) {
+    process.stderr.write(`${freshness.line.replace('<same command>', cmd)}\n`);
+    const ownLeaseRelease = rest.filter(a => a === '--lane' || a.startsWith('--lane=')).length === 1
+      && rest.some(a => /^--lane=[1-9]\d*(?![\s\S])/.test(a))
+      && rest.filter(a => a === '--session' || a.startsWith('--session=')).length === 1
+      && rest.some(a => a.startsWith('--session=') && a.length > '--session='.length)
+      && !['--force', '--discard', '--release-reserved', '--all', '--all-pools', '--item']
+        .some(flag => rest.some(a => a === flag || a.startsWith(`${flag}=`)));
+    if (cmd === 'release' && !ownLeaseRelease) process.exit(3);
+  }
 }
 
 const repo = resolveRepo();
