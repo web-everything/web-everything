@@ -15,6 +15,7 @@ import { assertInventoryComplete, buildOpenPrPageQuery, parseOpenPrPage } from '
 import { queueFileOverlap, completeListedFiles } from './queue-file-overlap.mjs';
 
 export const LEAN_OPEN_PR_FIELDS = 'number,headRefOid,updatedAt,baseRefName,isDraft,state';
+export const FAST_DRAIN_SOURCE_UNSERVABLE = 'fast-drain-source-unservable';
 export const fastDrainPrKey = (repo, number) => `${repo}#${number}`;
 
 /** Final authority for each inventory gate in the fast-drain fact matrix. */
@@ -189,8 +190,12 @@ export async function readFastDrainFacts(items, concurrency, read) {
     try { return { value: await read(item, index) }; }
     catch (error) { return { error }; }
   });
-  const failed = results.find(r => Object.hasOwn(r, 'error'));
-  if (failed) throw failed.error;
+  const failures = results.filter(r => Object.hasOwn(r, 'error')).map(r => r.error);
+  if (failures.length) {
+    const [first, ...others] = failures;
+    if (others.length && first && typeof first === 'object') Object.defineProperty(first, 'concurrentErrors', { value: others, enumerable: false, configurable: true });
+    throw first;
+  }
   return results.map(r => r.value);
 }
 
@@ -217,7 +222,7 @@ export async function readFastDrainPassInventory({ path, repos, targetRepo, snap
   const readSources = ({ refresh = false } = {}) => new Map(repos.map(repo => {
     let rows = readSnapshot(repo);
     if (!Array.isArray(rows) && refresh && typeof refreshSnapshot === 'function') rows = refreshSnapshot(repo);
-    if (!Array.isArray(rows)) throw new Error('snapshot unavailable/disabled/stale/dirty — retry next pass');
+    if (!Array.isArray(rows)) throw Object.assign(new Error('snapshot unavailable/disabled/stale/dirty — retry next pass'), { code: FAST_DRAIN_SOURCE_UNSERVABLE });
     return [repo, rows];
   }));
   const readHeads = async () => Object.fromEntries(await readFastDrainFacts(repos, concurrency, async repo => {

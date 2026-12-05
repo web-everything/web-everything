@@ -134,7 +134,7 @@ import { resolveSkipRebaseApprovedHumanSurface, readApprovedHumanSurfaceHold, re
 // re-exported-only names) — every existing importer of THIS file keeps resolving all five unchanged.
 import { runRenamedPrRefresh as rawRunRenamedPrRefresh, resolveRefreshSettings, logRefreshSettings } from './lib/renamed-pr-refresh.mjs';
 import { dispatchFastDrainIndex, resolveFastDrainIndexModeSetting, createFastDrainWriteBoundary, isFastDrainDeferKind, requireFastDrainDeferKind, shaCacheRepo, resolveFastDrainScopeSetting, resolveFastDrainListingSetting, resolveFastDrainIndexSetting, readFastDrainRoundListing, readFastDrainRoundDefaultBranch, mergeLiveTargetIntoRows, shouldReadContextCommits, filterToFastDrainTarget, readLegacyManifestCached, readLegacyLocalManifestAt } from './lib/fast-drain-scope.mjs';
-import { listLeanOpenPrsPaged, useFastDrainContext, readFastDrainContext, readFastDrainPassInventory, readFastDrainFacts, fastDrainPrKey, fastDrainListingAfterBranches, validateFastDrainQueuePrecondition } from './lib/fast-drain-context.mjs';
+import { listLeanOpenPrsPaged, useFastDrainContext, readFastDrainContext, readFastDrainPassInventory, readFastDrainFacts, fastDrainPrKey, fastDrainListingAfterBranches, validateFastDrainQueuePrecondition, FAST_DRAIN_SOURCE_UNSERVABLE } from './lib/fast-drain-context.mjs';
 import { resolveCachedDefaultBranch, createLiveDefaultBranchReader, defaultBranchHold, validDefaultBranch } from './lib/default-branch-cache.mjs';
 import { isTrustedMarkerAuthor, isOperatorAuthored } from './lib/marker-authorship.mjs';
 import { isAiGeneratedPr, hasLabel } from './lib/ai-pr-authorship.mjs';
@@ -6196,9 +6196,18 @@ async function runMain(argv, { env = process.env, stdout = process.stdout, exit 
       time: (phase, fn) => __t.timeAsync(phase, fn), log: line => process.stderr.write(`${line}\n`),
     })).catch(error => {
       if (!indexLive) {
-        if (!passBranchChanged || !error.cause?.message?.startsWith('pass main changed while reading')) throw error;
+        // Fall back only when the source check is the ONLY failure. A target read or any other read failing
+        // in the same concurrent batch (concurrentErrors) keeps the refusal.
+        const sourceUnservable = !!flags['from-catch-up'] && error?.cause?.code === FAST_DRAIN_SOURCE_UNSERVABLE
+          && !(error.cause.concurrentErrors?.length);
+        const branchChanged = passBranchChanged && !!error?.cause?.message?.startsWith('pass main changed while reading');
+        if (!sourceUnservable && !branchChanged) throw error;
+        // Both causes mean the pass snapshot cannot be trusted. Drop it and take the event path's live listing,
+        // the same listing every full pass uses. Nothing from the stale source decides admission.
         passListingSnapshot = null;
-        process.stderr.write('fast-drain: default branch changed during membership — discarded pass snapshot; falling back to live listing\n');
+        process.stderr.write(sourceUnservable
+          ? 'fast-drain: catch-up source snapshot unservable (stale/dirty/unavailable) — discarded pass snapshot; falling back to live listing\n'
+          : 'fast-drain: default branch changed during membership — discarded pass snapshot; falling back to live listing\n');
         return null;
       }
       throw error;

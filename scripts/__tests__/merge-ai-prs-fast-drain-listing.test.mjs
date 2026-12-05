@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, truncateSync, existsS
 import { join, dirname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { readFastDrainContext, readFastDrainPassInventory, LEAN_OPEN_PR_FIELDS, readFastDrainFacts } from '../lib/fast-drain-context.mjs';
+import * as fastDrainContext from '../lib/fast-drain-context.mjs';
 import { readSharedOpenPrs, SNAPSHOT_FIELDS } from '../lib/pr-snapshot.mjs';
 import { snapshotPath, PR_SNAPSHOT_VERSION, markPrSnapshotDirty } from '../lib/pr-snapshot-store.mjs';
 import { runEnqueueCandidates } from '../lib/drain-concurrency.mjs';
@@ -9,7 +10,7 @@ import { overlapYieldWaits } from '../conveyor/land-overlap-yield.mjs';
 import { reviewCiGate } from '../lib/review-ci-gate.mjs';
 import fixture from './fixtures/fast-drain-18-prs.json';
 import recorded from './fixtures/fast-drain-18-prs.recorded.json';
-import { it, expect, describe } from 'vitest';
+import { it, expect, describe, vi } from 'vitest';
 import { classifyChildFailure } from '../lib/child-failure-class.mjs';
 import { runFastDrainContextCli } from './fixtures/fast-drain-context-cli.mjs';
 
@@ -132,6 +133,160 @@ function pass(extra = {}) {
     now: () => 1000, env: {}, ...extra };
   return { options, close: () => rmSync(dir, { recursive: true, force: true }) };
 }
+
+describe('source snapshot fallback (DRAIN-CATCHUP-SNAPSHOT)', () => {
+  const sourceCode = 'fast-drain-source-unservable';
+  const sourceMessage = 'snapshot unavailable/disabled/stale/dirty — retry next pass';
+  const fallbackLine = 'fast-drain: catch-up source snapshot unservable (stale/dirty/unavailable) — discarded pass snapshot; falling back to live listing';
+  const nowMs = Date.parse('2026-11-20T12:00:00Z');
+  const run = options => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(nowMs);
+    try { return runFastDrainContextCli({ nowMs, rowCount: 18, workflowEditSetting: 'off', ...options }); }
+    finally { vi.useRealTimers(); }
+  };
+  const enqueueCalls = result => result.calls.filter(a => a.some(v => v.includes('enqueuePullRequest')));
+  const changedLabels = [{ name: 'ready-to-merge' }, { name: 'review:changes' }];
+  const reviewHeld = result => {
+    expect(result.status, result.stderr).toBe(0);
+    const decision = JSON.parse(result.stdout);
+    expect(decision.toMerge).toEqual([]);
+    expect(decision.skipped.some(p => p.num === 7 && /review/.test(p.reason)), result.stdout).toBe(true);
+    expect(enqueueCalls(result)).toEqual([]);
+  };
+  const localPass = extra => pass({
+    lock: async fn => ({ ok: true, value: await fn(() => true) }), ...extra,
+  });
+
+  it('F1: catch-up on a stale source falls back to the live listing and reaches classification', () => {
+    const result = run({ catchUp: true, sourceState: 'stale' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(fallbackLine);
+    expect(result.stderr).not.toContain('incomplete pass context');
+    expect(result.fullListings + result.heavyListings).toBeGreaterThan(0);
+    expect(result.passSnapshotPublished).toBe(false);
+    expect(JSON.parse(result.stdout).toMerge.map(p => p.num)).toEqual([7]);
+  });
+
+  it('F2: catch-up on a dirty source never serves its rows', () => {
+    const result = run({ catchUp: true, sourceState: 'dirty', livePatches: { 7: { labels: changedLabels } } });
+    expect(result.stderr).toContain(fallbackLine);
+    reviewHeld(result);
+  });
+
+  it.each([
+    ['admit', {}], ['refuse', { 7: { labels: changedLabels } }],
+  ])('F3: stale-source catch-up decides exactly as the event path (%s)', (_name, livePatches) => {
+    const catchUp = run({ catchUp: true, sourceState: 'stale', livePatches });
+    const event = run({ catchUp: false, sourceState: 'stale', livePatches });
+    expect(catchUp.status, catchUp.stderr).toBe(0);
+    expect(event.status, event.stderr).toBe(0);
+    expect(catchUp.stderr).toContain(fallbackLine);
+    const decisions = [catchUp, event].map(r => {
+      const decision = JSON.parse(r.stdout);
+      return { toMerge: decision.toMerge.map(p => p.num).sort((a, b) => a - b),
+        skipped: decision.skipped.map(({ num, reason }) => ({ num, reason })).sort((a, b) => a.num - b.num || a.reason.localeCompare(b.reason)) };
+    });
+    expect(decisions[0]).toEqual(decisions[1]);
+    expect(decisions[0].toMerge).toEqual(_name === 'admit' ? [7] : []);
+  });
+
+  it('F2b: dirty source inside the 10 s floor is served, but a changed row is read live', () => {
+    const result = run({ catchUp: true, sourceState: 'dirtyFresh',
+      livePatches: { 7: { updatedAt: '2026-11-19T00:00:00Z', labels: changedLabels } } });
+    expect(result.stderr).not.toContain(fallbackLine);
+    expect(result.passSnapshotPublished).toBe(true);
+    expect(result.fullListings + result.heavyListings).toBe(0);
+    reviewHeld(result);
+  });
+
+  it.each(['leanIncomplete', 'fullIncomplete', 'leanPageError'])('F4a: fresh source + %s refuses without fallback', fault => {
+    const result = run({ catchUp: true, sourceState: 'fresh', [fault]: true,
+      ...(fault === 'leanPageError' ? { rowCount: 101 } : {}) });
+    expect(result.status, result.stderr).not.toBe(0);
+    expect(result.stderr).toContain('retry next pass');
+    expect(result.stderr).toContain('incomplete pass context');
+    expect(result.stderr).not.toContain(fallbackLine);
+    expect(enqueueCalls(result)).toEqual([]);
+  });
+
+  it.each(['livePageError', 'livePageTruncated'])('F4b: stale source + %s after fallback never admits', fault => {
+    const result = run({ catchUp: true, sourceState: 'stale', [fault]: true,
+      ...(fault === 'livePageTruncated' ? { rowCount: 501 } : {}) });
+    expect(result.stderr).toContain(fallbackLine);
+    // The full listing reports a failed local repo as exit 4; a truncated listing reaches the closed context gate.
+    expect(result.status, result.stderr).toBe(fault === 'livePageError' ? 4 : 0);
+    if (result.status === 0) {
+      expect(JSON.parse(result.stdout).toMerge.map(p => p.num), result.stderr + '\n' + result.stdout).not.toContain(7);
+    }
+    if (fault === 'livePageTruncated') expect(result.stderr).toContain('DEGRADED');
+    expect(enqueueCalls(result)).toEqual([]);
+  });
+
+  it('F5: the source-unservable throw carries FAST_DRAIN_SOURCE_UNSERVABLE and the unchanged message', async () => {
+    const f = localPass({ readSnapshot: () => null });
+    try {
+      expect(fastDrainContext.FAST_DRAIN_SOURCE_UNSERVABLE).toBe(sourceCode);
+      await expect(readFastDrainPassInventory(f.options)).rejects.toMatchObject({ code: sourceCode, message: sourceMessage });
+      expect(existsSync(f.options.path)).toBe(false);
+    } finally { f.close(); }
+  });
+
+  it.each(['main SHA unreadable', 'lean inventory incomplete', 'lock-lost'])('F5: no other pass-inventory throw carries the code (%s)', async fault => {
+    const f = localPass({
+      ...(fault === 'main SHA unreadable' ? { readMain: async () => null } : {}),
+      ...(fault === 'lean inventory incomplete' ? { listLean: async () => ({ ...inventory(rows), truncated: true }) } : {}),
+      ...(fault === 'lock-lost' ? { lock: async fn => ({ ok: true, value: await fn(() => false) }) } : {}),
+    });
+    try {
+      const error = await readFastDrainPassInventory(f.options).catch(error => error);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toContain(fault);
+      expect(error.code).toBeUndefined();
+      expect(existsSync(f.options.path)).toBe(false);
+    } finally { f.close(); }
+  });
+
+  it('F7: a source failure never masks a concurrent target-read failure in the context', async () => {
+    const source = Object.assign(new Error(sourceMessage), { code: sourceCode });
+    const target = new Error('target boom');
+    const error = await readFastDrainContext({ repos: [repo], targetRepo: repo, onlyPr: 7, failClosed: true,
+      now: () => 1000, readInventory: async () => { throw source; }, readFull: async () => { throw target; },
+      readSnapshot: () => { throw new Error('unexpected snapshot read'); },
+      listLean: () => { throw new Error('unexpected lean read'); }, readGroups: () => ({ groups: [] }),
+      readManifest: () => { throw new Error('unexpected manifest read'); },
+    }).catch(error => error);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain('incomplete pass context');
+    expect(error.cause).toBe(source);
+    expect(error.cause.code).toBe(sourceCode);
+    expect(error.cause.concurrentErrors).toEqual([target]);
+  });
+
+  it('F7: one failed read leaves concurrentErrors undefined', async () => {
+    const first = new Error('only failure');
+    await expect(readFastDrainFacts([0, 1], 2, async n => { if (!n) throw first; return n; })).rejects.toBe(first);
+    expect(first.concurrentErrors).toBeUndefined();
+  });
+
+  it('F7: three failed reads throw the first and attach the other two in input order', async () => {
+    const errors = [new Error('first'), new Error('second'), new Error('third')];
+    await expect(readFastDrainFacts([0, 1, 2], 3, async n => {
+      if (!n) await setImmediate(); // Completion order differs from input order.
+      throw errors[n];
+    })).rejects.toBe(errors[0]);
+    expect(errors[0].concurrentErrors).toEqual(errors.slice(1));
+    expect(Object.keys(errors[0])).not.toContain('concurrentErrors');
+  });
+
+  it('F7: a stale source and concurrent CLI target-read failure refuses without fallback', () => {
+    const result = run({ catchUp: true, sourceState: 'stale', targetReadError: true });
+    expect(result.status, result.stderr).not.toBe(0);
+    expect(result.stderr).toContain('incomplete pass context');
+    expect(result.stderr).not.toContain(fallbackLine);
+    expect(enqueueCalls(result)).toEqual([]);
+  });
+});
 
 it('three concurrent catch-up drains share one base snapshot and revalidate lean membership per reader', async () => {
   let pages = 0, mains = 0, snapshotReads = 0;
