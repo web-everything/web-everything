@@ -8,7 +8,7 @@ import { prefixOwnPathMentions } from './operations/deliver-item-wrapper.mjs';
 import { UNSIZED_KINDS } from './backlog/scaffold.mjs';
 
 export const DEFAULT_MAX_LOAD = 15;
-export const DEFAULT_MAX_PR_GROWTH = 0;
+export const DEFAULT_MAX_OPEN_PRS = 20;
 
 /** The item's title: its first closed `**bold**` span, else the line with any unclosed `**` stripped; trailing
  *  `.`, `:` or `,` dropped (a lead like "Follow-up from #3981 (...):" reads as a title, not a dangling clause). */
@@ -89,13 +89,17 @@ export function appendHeldCard(md, { title, body = '', meta = null, nowEt }) {
   return { md: next, num };
 }
 
-export function quietVerdict({ load1, openPrs, previous, maxLoad = DEFAULT_MAX_LOAD, maxPrGrowth = DEFAULT_MAX_PR_GROWTH }) {
+export function quietVerdict({ load1, openPrs, previous, maxLoad = DEFAULT_MAX_LOAD,
+  maxOpenPrs = DEFAULT_MAX_OPEN_PRS, maxPrGrowth, truncated = false }) {
   const reasons = [];
-  if (load1 >= maxLoad) reasons.push(`load ${load1} ≥ ${maxLoad}`);
-  if (previous && openPrs - previous.openPrs > maxPrGrowth) reasons.push(`PR queue grew ${previous.openPrs} → ${openPrs}`);
+  const loadBusy = load1 >= maxLoad;
+  if (truncated) reasons.push('PR list truncated at 300; count unreliable');
+  if (loadBusy) reasons.push(`load ${load1} ≥ ${maxLoad}`);
+  if (openPrs >= maxOpenPrs) reasons.push(`open PRs ${openPrs} ≥ ${maxOpenPrs}`);
+  if (maxPrGrowth !== undefined && previous && openPrs - previous.openPrs > maxPrGrowth) reasons.push(`PR queue grew ${previous.openPrs} → ${openPrs}`);
   const quiet = reasons.length === 0;
-  if (!previous) reasons.push('no previous PR snapshot; growth unknown');
-  return { quiet, reasons, load1, openPrs, previousOpenPrs: previous?.openPrs ?? null };
+  if (maxPrGrowth !== undefined && !previous) reasons.push('no previous PR snapshot; growth unknown');
+  return { quiet, reasons, load1, openPrs, maxOpenPrs, previousOpenPrs: previous?.openPrs ?? null };
 }
 
 export function planFiling(items, { defaults = { kind: 'story', size: 3 } } = {}) {

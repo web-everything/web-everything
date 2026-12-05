@@ -1,8 +1,8 @@
 /**
  * @file scripts/held-cards-io.mjs
  * @description IMPURE CLI for operator handoff rule 21 ("hold new cards while busy"): `add` appends to the held
- *   list (`~/workspace/.operations/handoff/cards-to-file.md`), `status` says whether the host is quiet (1-min load
- *   under the limit and the open-PR count not growing since the last status), and `file` files every un-filed
+ *   list (`~/workspace/.operations/handoff/cards-to-file.md`), `status` checks load and a readable PR count,
+ *   with a queue ceiling and optional growth limit. `file` files every un-filed
  *   item through the sanctioned `file-item` operation in ONE lane and ONE PR (`verify` + `open-pr`), marks them
  *   FILED in the list, and always releases the lane. All parsing/planning is pure in `we:scripts/held-cards.mjs`.
  *   Skill: `we:skills-src/held-cards/SKILL.md`.
@@ -139,18 +139,20 @@ export async function main(argv, deps = {}) {
     }, 0);
     const thresholds = {};
     for (const [key, flag, variable] of [['maxLoad', 'max-load', 'WE_HELD_CARDS_MAX_LOAD'],
-      ['maxPrGrowth', 'max-pr-growth', 'WE_HELD_CARDS_MAX_PR_GROWTH']]) {
+      ['maxPrGrowth', 'max-pr-growth', 'WE_HELD_CARDS_MAX_PR_GROWTH'],
+      ['maxOpenPrs', 'max-open-prs', 'WE_HELD_CARDS_MAX_OPEN_PRS']]) {
       const value = flags[flag] ?? env[variable];
       if (value !== undefined) {
         if (value === true || String(value).trim() === '' || !Number.isFinite(Number(value))) throw new Error(`invalid ${flag}`);
-        thresholds[key] = Number(value);
+        const number = Number(value);
+        if (key === 'maxOpenPrs' && (!Number.isInteger(number) || number < 1)) throw new Error(`invalid ${flag}`);
+        thresholds[key] = number;
       }
     }
-    const result = quietVerdict({ load1: loadavg()[0], openPrs, previous, ...thresholds });
-    // A cut-off PR list is a lower bound: a flat count then does not prove the queue stopped growing.
-    if (truncated) { result.quiet = false; result.reasons.unshift(`PR list truncated at ${PR_LIST_LIMIT}; count unreliable`); }
-    return result;
+    return quietVerdict({ load1: loadavg()[0], openPrs, previous, truncated, ...thresholds });
   };
+  const busyText = result => `BUSY — ${result.reasons.join('; ')}`;
+
   try {
     const md = read(list, '');
     const { items } = parseHeldCards(md);
@@ -185,7 +187,7 @@ export async function main(argv, deps = {}) {
     }
     if (argv[0] === 'status') {
       const result = verdict();
-      say(flags.json ? JSON.stringify(result) : result.quiet ? `QUIET — ok to file ${items.filter(item => !item.done).length} held cards` : `BUSY — ${result.reasons.join('; ')}`);
+      say(flags.json ? JSON.stringify(result) : result.quiet ? `QUIET — ok to file ${items.filter(item => !item.done).length} held cards` : busyText(result));
       writeFile(state, JSON.stringify({ at: now().toISOString(), openPrs: result.openPrs }), 'utf8');
       return result.quiet ? 0 : 1;
     }
@@ -255,7 +257,7 @@ export async function main(argv, deps = {}) {
     if (!pending.length) { say('nothing to file'); return 0; }
     if (!flags.blocking) {
       const result = verdict();
-      if (!result.quiet) { say(flags.json ? JSON.stringify(result) : `BUSY — ${result.reasons.join('; ')}`); return 1; }
+      if (!result.quiet) { say(flags.json ? JSON.stringify(result) : busyText(result)); return 1; }
     }
     const dateEt = etTime(now());
     const stamp = dateEt.replaceAll('-', '').replace(' ', '-').replace(':', '');

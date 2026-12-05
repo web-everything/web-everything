@@ -84,8 +84,8 @@ describe('held cards', () => {
     expect(after.items.at(-1)).toMatchObject({ num: ok.num, done: false, meta: { size: 2 } });
   });
   it('judges load and growth independently of the unknown-growth note', () => {
-    expect(quietVerdict({ load1: 1, openPrs: 4 })).toMatchObject({ quiet: true, reasons: ['no previous PR snapshot; growth unknown'] });
-    expect(quietVerdict({ load1: 24.9, openPrs: 7, previous: { openPrs: 4 } })).toMatchObject({ quiet: false, reasons: ['load 24.9 ≥ 15', 'PR queue grew 4 → 7'] });
+    expect(quietVerdict({ load1: 1, openPrs: 4 })).toMatchObject({ quiet: true, reasons: [] });
+    expect(quietVerdict({ load1: 24.9, openPrs: 7, previous: { openPrs: 4 }, maxPrGrowth: 0 })).toMatchObject({ quiet: false, reasons: ['load 24.9 ≥ 15', 'PR queue grew 4 → 7'] });
     expect(quietVerdict({ load1: 15, openPrs: 0 }).quiet).toBe(false);
     expect(quietVerdict({ load1: 15, openPrs: 7, previous: { openPrs: 4 }, maxLoad: 16, maxPrGrowth: 3 }).quiet).toBe(true);
   });
@@ -119,5 +119,29 @@ describe('heldTitle and the kind heuristic', () => {
   it('a RATIFIED lead plans as a decision, an Umbrella (epic) as an epic', () => {
     const { items } = parseHeldCards('1. **RATIFIED (operator): plugin registries.** text\n2. **Umbrella (epic): harness steps.** text\n');
     expect(planFiling(items).map((p) => p.kind)).toEqual(['decision', 'epic']);
+  });
+});
+
+describe('held cards ceiling', () => {
+  it('no age override: an old stamp does not admit a busy queue', () => {
+    const result = quietVerdict({ load1: 1, openPrs: 25,
+      heldItems: [{ num: 7, text: '7. **Old.**\n    (held 2026-10-04 14:00 ET)' }],
+      now: new Date('2026-10-05T18:40:00Z'), maxHeldHours: 0.5 });
+    expect(result.quiet).toBe(false);
+    expect(result.reasons).toEqual(['open PRs 25 ≥ 20']);
+    expect(result).not.toHaveProperty('fileable');
+    expect(result).not.toHaveProperty('aged');
+  });
+  it('growth of one under the ceiling is quiet', () => {
+    expect(quietVerdict({ load1: 1, openPrs: 11, previous: { openPrs: 10 } })).toMatchObject({ quiet: true, reasons: [] });
+  });
+  it('open PRs at the ceiling are busy', () => {
+    expect(quietVerdict({ load1: 1, openPrs: 20 })).toMatchObject({ quiet: false, maxOpenPrs: 20, reasons: ['open PRs 20 ≥ 20'] });
+  });
+  it('growth check applies when opted in', () => {
+    expect(quietVerdict({ load1: 1, openPrs: 11, previous: { openPrs: 10 }, maxPrGrowth: 0 })).toMatchObject({ quiet: false, reasons: ['PR queue grew 10 → 11'] });
+  });
+  it('opted-in growth with no snapshot stays advisory', () => {
+    expect(quietVerdict({ load1: 1, openPrs: 4, maxPrGrowth: 0 })).toMatchObject({ quiet: true, reasons: ['no previous PR snapshot; growth unknown'] });
   });
 });

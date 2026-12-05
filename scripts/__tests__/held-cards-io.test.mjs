@@ -191,7 +191,7 @@ describe('held cards CLI with isolated files and fake subprocesses', () => {
     // Each worker pauses between its read and its write, so unlocked writers would all read the same list.
     const driver = path.join(h.dir, 'slow-add.mjs');
     fs.writeFileSync(driver, `import fs from 'node:fs';
-import { main } from ${JSON.stringify(path.resolve('scripts/held-cards-io.mjs'))};
+import { main } from ${JSON.stringify(path.resolve(__dirname, '../held-cards-io.mjs'))};
 const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
 const writeFile = (file, data, enc) => { if (String(file) === process.env.WE_HELD_CARDS_PATH) pause(); fs.writeFileSync(file, data, enc); };
 process.exitCode = await main(['add', '--title=' + process.argv[2]], { writeFile });
@@ -216,7 +216,7 @@ process.exitCode = await main(['add', '--title=' + process.argv[2]], { writeFile
     expect(JSON.parse(fs.readFileSync(h.state)).openPrs).toBe(3);
     // A persisted snapshot from the former two-repo roster still participates in growth detection.
     fs.writeFileSync(h.state, JSON.stringify({ openPrs: 2 }));
-    expect(await h.run(['status', '--json'])).toBe(1);
+    expect(await h.run(['status', '--json', '--max-pr-growth=0'])).toBe(1);
     expect(JSON.parse(h.out.at(-1)).reasons).toContain('PR queue grew 2 → 3');
     expect(await h.run(['status'])).toBe(0);
     const busy = harness({ load: 30 });
@@ -306,7 +306,7 @@ process.exitCode = await main(['add', '--title=' + process.argv[2]], { writeFile
     const log = path.join(h.dir, 'calls.log');
     const driver = path.join(h.dir, 'slow-file.mjs');
     fs.writeFileSync(driver, `import fs from 'node:fs';
-import { main } from ${JSON.stringify(path.resolve('scripts/held-cards-io.mjs'))};
+import { main } from ${JSON.stringify(path.resolve(__dirname, '../held-cards-io.mjs'))};
 const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
 const note = (what) => fs.appendFileSync(process.env.CALLS_LOG, what + '\\n');
 const exec = (bin, args) => {
@@ -395,12 +395,12 @@ describe('held cards durability and quiet check (items 91, 93)', () => {
     atomicWriteText(file, 'one'); atomicWriteText(file, 'two');
     expect(fs.readFileSync(file, 'utf8')).toBe('two');
     expect(fs.readdirSync(dir)).toEqual(['state.json']);
-    const source = fs.readFileSync('scripts/held-cards-io.mjs', 'utf8');
+    const source = fs.readFileSync(path.resolve(__dirname, '../held-cards-io.mjs'), 'utf8');
     expect(source).not.toMatch(/writeFile = fs\.writeFileSync/);
   });
 
   it('no script writes operator state under .operations with a bare writeFileSync', () => {
-    const scripts = path.resolve('scripts');
+    const scripts = path.resolve(__dirname, '..');
     const offenders = fs.readdirSync(scripts).filter(f => f.endsWith('.mjs')).filter(f => {
       const text = fs.readFileSync(path.join(scripts, f), 'utf8');
       return /writeFileSync\([^)]*\.operations/.test(text);
@@ -416,7 +416,83 @@ describe('held cards durability and quiet check (items 91, 93)', () => {
   });
 
   it('refreshes the lease after a subprocess as well as before', () => {
-    const source = fs.readFileSync('scripts/held-cards-io.mjs', 'utf8');
+    const source = fs.readFileSync(path.resolve(__dirname, '../held-cards-io.mjs'), 'utf8');
     expect(source).toMatch(/finally \{ if \(alive\) beat\(\)/);
+  });
+});
+
+describe('held cards ceiling CLI', () => {
+  const aged = '1. **First.** body\n    (held 2026-10-04 14:00 ET)\n';
+  const young = '2. **Second.** body\n';
+  function setup(options) {
+    const h = harness(options);
+    fs.writeFileSync(h.list, aged + young);
+    fs.writeFileSync(h.state, JSON.stringify({ openPrs: 0 }));
+    h.invoke = (command, flags = []) => h.run([command, `--repo-root=${h.dir}`, ...flags]);
+    return h;
+  }
+  it('status is quiet after growth of one', async () => {
+    const h = setup();
+    fs.writeFileSync(h.state, JSON.stringify({ openPrs: 2 }));
+    expect(await h.invoke('status')).toBe(0);
+    expect(h.out.join('')).toContain('QUIET');
+  });
+  it('opted-in growth with no snapshot is quiet', async () => {
+    const h = setup(); fs.unlinkSync(h.state);
+    expect(await h.invoke('status', ['--json', '--max-pr-growth=0'])).toBe(0);
+    expect(JSON.parse(h.out.at(-1))).toMatchObject({ quiet: true, reasons: ['no previous PR snapshot; growth unknown'] });
+  });
+  it.each([{ flags: [] }, { flags: ['--item=1'] }])('no age override: a busy queue refuses filing $flags', async ({ flags }) => {
+    const h = setup();
+    const before = h.text();
+    expect(await h.invoke('file', ['--max-pr-growth=0', ...flags])).toBe(1);
+    expect(h.out.join('')).toBe('BUSY — PR queue grew 0 → 3\n');
+    expect(h.calls).toHaveLength(3);
+    expect(h.calls.every(call => call.bin === 'gh' && call.options.cwd === h.dir)).toBe(true);
+    expect(h.matching('acquire')).toHaveLength(0);
+    expect(h.text()).toBe(before);
+    expect(fs.readFileSync(h.state, 'utf8')).toBe(JSON.stringify({ openPrs: 0 }));
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+  it.each([false, true])('no age override: busy status exits 1 (JSON %s)', async json => {
+    const h = setup();
+    const before = h.text();
+    expect(await h.invoke('status', ['--max-pr-growth=0', ...(json ? ['--json'] : [])])).toBe(1);
+    if (json) {
+      const result = JSON.parse(h.out.join(''));
+      expect(result).toMatchObject({ quiet: false, reasons: ['PR queue grew 0 → 3'] });
+      expect(result).not.toHaveProperty('fileable');
+      expect(result).not.toHaveProperty('aged');
+    } else expect(h.out.join('')).toBe('BUSY — PR queue grew 0 → 3\n');
+    expect(JSON.parse(fs.readFileSync(h.state, 'utf8'))).toEqual({ at: '2026-10-05T18:40:00.000Z', openPrs: 3 });
+    expect(h.calls).toHaveLength(3);
+    expect(h.calls.every(call => call.bin === 'gh' && call.options.cwd === h.dir)).toBe(true);
+    expect(h.text()).toBe(before);
+  });
+  it.each([15, 30])('aged item does not file under load %s, including the load limit', async load => {
+    const h = setup({ load }); const before = h.text();
+    expect(await h.invoke('file', ['--max-pr-growth=0'])).toBe(1);
+    expect(h.matching('acquire')).toHaveLength(0);
+    expect(h.text()).toBe(before);
+  });
+  it('truncated list refuses a real file even with an aged item', async () => {
+    const h = setup({ count: 300 });
+    expect(await h.invoke('file')).toBe(1);
+    expect(h.out.join('')).toContain('truncated');
+    expect(h.matching('acquire')).toHaveLength(0);
+  });
+  it('threshold validation', async () => {
+    for (const value of ['0', '-1', '1.5', 'Infinity', 'x', null, '']) {
+      const h = setup();
+      expect(await h.invoke('status', [`--max-open-prs${value === null ? '' : `=${value}`}`])).toBe(1);
+      expect(h.errors.join('')).toContain('invalid max-open-prs');
+    }
+    const h = setup(); fs.unlinkSync(h.state);
+    fs.writeFileSync(h.list, young);
+    h.deps.env.WE_HELD_CARDS_MAX_OPEN_PRS = '2';
+    expect(await h.invoke('status')).toBe(1);
+    expect(h.out.at(-1)).toContain('open PRs 3 ≥ 2');
+    expect(await h.invoke('status', ['--max-open-prs=5'])).toBe(0);
+    expect(h.out.at(-1)).toContain('QUIET');
   });
 });

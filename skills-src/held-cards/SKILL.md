@@ -7,7 +7,7 @@ description: Hold new backlog cards while the host is busy, and file them all la
 
 While load is high or the PR queue is not draining, do not file cards or open card-only PRs. Hold them in
 `~/workspace/.operations/handoff/cards-to-file.md` (override: `WE_HELD_CARDS_PATH`), then file them all at once
-when the host is quiet.
+when quiet.
 
 ## Add
 
@@ -25,10 +25,14 @@ know them, so filing needs no guessing.
 node scripts/held-cards-io.mjs status
 ```
 
-`QUIET` (exit 0) when the 1-minute load is under 15 and the open-PR count across both repos has not grown since
-the last status. Otherwise `BUSY` (exit 1) with the reasons. Thresholds: `--max-load=` / `WE_HELD_CARDS_MAX_LOAD`,
-`--max-pr-growth=` / `WE_HELD_CARDS_MAX_PR_GROWTH`. Each status saves the current PR count, so the next one can
-see growth.
+A held-cards run may file when it is not load-busy (1-minute load under `--max-load`, default 15), the PR count is readable (list not truncated), the open-PR count across the default repos is under `--max-open-prs` (default 20), and, only if `--max-pr-growth` is given, it has not grown by more than that since the last status; with growth on and no earlier snapshot, growth is unknown and does not block; `--blocking` skips this check unchanged.
+
+Filing rechecks status under its filing lock. `QUIET` reports the pending count; `BUSY` reports reasons.
+Exit 0 means quiet, otherwise exit 1. Load at or over the limit and a truncated PR list always block filing.
+
+Threshold flags override their environment variables: `--max-load=` / `WE_HELD_CARDS_MAX_LOAD`,
+`--max-open-prs=` / `WE_HELD_CARDS_MAX_OPEN_PRS` (integer ≥ 1), and opt-in `--max-pr-growth=` /
+`WE_HELD_CARDS_MAX_PR_GROWTH`. Each status saves the current PR count for optional growth checks.
 
 ## Check before dispatching a held item
 
