@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { resolveFixPresent } from './breaks-shape.mjs';
 /**
  * @file run.mjs — #4075 daemon soak harness CLI (card x0zg44l).
  *
@@ -49,7 +50,7 @@ async function main(argv) {
   const [cmd, arg] = argv;
   if (cmd === 'list') {
     for (const b of BREAKS) {
-      process.stdout.write(`${b.id.padEnd(28)} ${b.fixPresent(REPO_ROOT) ? 'fix present ' : 'FIX ABSENT  '} ${b.title} (${b.card}; fixed by ${b.fixedBy.sha} on ${b.fixedBy.where})\n`);
+      process.stdout.write(`${b.id.padEnd(28)} ${resolveFixPresent(b, REPO_ROOT) ? 'fix present ' : 'FIX ABSENT  '} ${b.title} (${b.card}; fixed by ${b.fixedBy.sha} on ${b.fixedBy.where})\n`);
     }
     for (const k of knownUnfixed(REPO_ROOT)) process.stdout.write(`known-unfixed on this tree: ${k}\n`);
     return 0;
@@ -83,7 +84,7 @@ async function main(argv) {
       for (const key of Object.keys(process.env)) delete process.env[key];
       Object.assign(process.env, clean);
       const b = breakById(arg);
-      process.stdout.write(`break ${b.id}: ${b.title}\n  card: ${b.card}; fixed by ${b.fixedBy.sha} on ${b.fixedBy.where}; fix present in this tree: ${b.fixPresent(REPO_ROOT)}\n`);
+      process.stdout.write(`break ${b.id}: ${b.title}\n  card: ${b.card}; fixed by ${b.fixedBy.sha} on ${b.fixedBy.where}; fix present in this tree: ${resolveFixPresent(b, REPO_ROOT)}\n`);
       const report = await b.run({});
       const problems = b.judge(report);
       // Not every break's `run()` drives the full `runSoak(...)` scenario shape (many are lighter, custom

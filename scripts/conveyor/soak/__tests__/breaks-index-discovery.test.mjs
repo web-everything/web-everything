@@ -30,7 +30,7 @@ export default {
   title: 'a temp break for the discovery test',
   card: 'test-only',
   fixedBy: { sha: 'deadbeef', where: 'main' },
-  fixPresent() { return true; },
+  fixPresent: { marker: 'TEMP_FIX' },
   async run() { return { violations: [] }; },
   judge() { return []; },
 };
