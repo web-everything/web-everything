@@ -11,6 +11,7 @@
  *   Ruling id: `<owner>/<repo>#<issue number>`.
  */
 import { createHash } from 'node:crypto';
+import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { isTrustedMarkerAuthor, OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
 
 export const STANDING_RULING_MARKER = '🧭 standing ruling — automatic review round grant';
@@ -85,9 +86,9 @@ export function citedGrantHeads(comments) {
 
 export const EXIT_CONTINUE_RULING_MARKER = '🧭 standing ruling — delegated exit-continue round grant';
 export const EXIT_CONTINUE_RULING_KIND = 'exit-continue';
-export const EXIT_CONTINUE_REPO = 'web-everything/web-everything';
+export const EXIT_CONTINUE_REPO = CONSTELLATION_REPOS.we.slug;
 export const EXIT_CONTINUE_LIFETIME_PER_PR = 1;
-export const EXIT_CONTINUE_BOUNDS_LINE = "Bounds: +1 review round per PR for its whole life, from one recorded CONTINUE exit ruling (revoking and re-granting never adds another); repo web-everything/web-everything only; the ledger row must name the PR's exact head and this repo, and its text is copied verbatim; posted by the automation for the orchestrator, who confirms by role, never as the PR's builder or preparer. Close this issue to revoke.";
+export const EXIT_CONTINUE_BOUNDS_LINE = `Bounds: +1 review round per PR for its whole life, from one recorded CONTINUE exit ruling (revoking and re-granting never adds another); repo ${EXIT_CONTINUE_REPO} only; the ledger row must name the PR's exact head and this repo, and its text is copied verbatim; posted by the automation for the orchestrator, who confirms by role, never as the PR's builder or preparer. Close this issue to revoke.`;
 
 /** PURE Lock 1: this is a separate authority from the card-only standing ruling. */
 export function buildExitContinueRulingBody({ ruledAt, confirmedAt, words }) {
@@ -151,7 +152,7 @@ export function classifyExitKey(key) {
     return { kind: 'pr', pr, form, mainKeyed: canonical };
   }
   const leftover = head.toLowerCase().replace(/[_-]/g, '');
-  if (['pr', 'we', 'wepr'].includes(leftover) || /^(we)?(pr)?[0-9]/.test(leftover)) return { kind: 'refuse', why: 'exit ledger PR-like key invalid' };
+  if (leftover === 'pr' || leftover === 'we' || leftover === 'wepr' || /^(we)?(pr)?[0-9]/.test(leftover)) return { kind: 'refuse', why: 'exit ledger PR-like key invalid' };
   return { kind: 'ignore' };
 }
 
