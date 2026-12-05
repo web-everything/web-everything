@@ -195,7 +195,7 @@ it('refuses retryably when mainRef moves while the pinned chain delegates prove'
   const exec = (cmd, args, opts) => {
     calls.push(args);
     const output = execFileSync(cmd, args, opts);
-    if (args[0] === 'rev-parse' && args[2] === 'origin/main^{commit}')
+    if (args[0] === 'rev-parse' && args[2] === 'refs/remotes/origin/main^{commit}')
       r.git('update-ref', 'refs/remotes/origin/main', r.from);
     return output;
   };

@@ -320,7 +320,7 @@ export function proveNumberingOnlyMove(options = {}) {
   }
 }
 
-export function proveNumberingWithRunner({ fromSha, toSha, mainRef = 'origin/main' } = {}, runner) {
+export function proveNumberingWithRunner({ fromSha, toSha, mainRef = 'refs/remotes/origin/main' } = {}, runner) {
   try {
     if (!fromSha || !toSha) return refuse('no head');
     if (fromSha === toSha) return refuse('no head move');

@@ -18,7 +18,7 @@ export function submoduleStrictExec(exec) {
   };
 }
 // Every hop contains at least one commit, so the shared commit limit also bounds hops.
-export function proveMixedMechanicalChain({ exec, cwd, fromSha, toSha, mainRef = 'origin/main',
+export function proveMixedMechanicalChain({ exec, cwd, fromSha, toSha, mainRef = 'refs/remotes/origin/main',
   numberingEnabled = true, netPatchEnabled = true } = {}) {
   const refuse = reason => ({ ok: false, reason: `${reason}; retain pending and request a fresh re-review of the current head` });
   try {

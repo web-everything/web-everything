@@ -5628,6 +5628,8 @@ may still defer to merge_group. A lapsed clearance cannot excuse test tampering 
 The carry rules below stand for plain accepts. Human clearances are constrained by
 [the exact human-original head rule](#human-clearance-numbering-only), including numbering and merge refreshes.
 
+When no main ref is passed, the human-clearance, chain, replay, net-patch and numbering carry proofs (and the merge gate's carry call) read main as `refs/remotes/origin/main`, never the bare `origin/main`, so a local tag or branch of that name cannot change the base a proof reads; an explicit `mainRef` from a caller is used as given.
+
 **Operator amendment, 2026-10-16 (open-PR time-loss fixes):** the existing sanctioned carry writers may
 also carry a recorded approval across a rebase or merge of main when each head's nonempty net diff against
 its own merge-base with main has the same `git patch-id --stable`, contribution fingerprint, and exact
