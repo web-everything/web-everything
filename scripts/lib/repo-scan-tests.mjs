@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/__tests__/privacy-fulltree-workflow.test.mjs',
+    scope: 'files',
+    why: 'pins complete-tree privacy evidence and checks changed workflows for duplicate check producers using temporary source snapshots',
+    matches: (f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f),
+    inputs: ['scripts/__tests__/privacy-fulltree-workflow.test.mjs', '.github/workflows/privacy-fulltree.yml'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',
