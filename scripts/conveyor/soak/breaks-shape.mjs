@@ -40,7 +40,8 @@ export function validateBreakShape(mod, file) {
     throw new Error(`soak/breaks/${file}: "fixedBy" must be an object with string "sha" and "where"`);
   }
   const presence = mod.fixPresent;
-  const legacy = typeof presence === 'function' && GRANDFATHER.has(mod.id);
+  // Expanded cases use <break-id>/<case-id>; only the base break owns legacy permission.
+  const legacy = typeof presence === 'function' && GRANDFATHER.has(mod.id.split('/')[0]);
   const declared = presence && typeof presence === 'object' && !Array.isArray(presence)
     && Object.keys(presence).length === 1
     && ((typeof presence.marker === 'string' && IDENTIFIER.test(presence.marker))

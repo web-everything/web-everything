@@ -542,6 +542,21 @@ describe('declared fix presence', () => {
       expect(shape.validateBreakShape(b, 'fixture.mjs')).toBe(b);
     }
   });
+  it('case-expanded id of a grandfathered break keeps legacy mode', () => fixture((root) => {
+    const base = descriptor(vi.fn(() => true), 'nocode-answer-resumed-fixer');
+    const b = { ...base, id: `${base.id}/nocode-resume-rearms` };
+    expect(shape.validateBreakShape(b, 'fixture.mjs')).toBe(b);
+    expect(shape.resolveFixPresent(b, root)).toBe(true);
+    expect(base.fixPresent).toHaveBeenCalledOnce();
+    expect(base.fixPresent).toHaveBeenCalledWith(root);
+  }));
+  it('case-expanded id of a non-grandfathered break still refuses', () => fixture((root) => {
+    const presence = vi.fn(() => true);
+    const b = descriptor(presence, 'new-fixture/nocode-answer-resumed-fixer');
+    expect(() => shape.validateBreakShape(b, 'fixture.mjs')).toThrow(/grandfather/);
+    expect(() => shape.resolveFixPresent(b, root)).toThrow(/grandfather/);
+    expect(presence).not.toHaveBeenCalled();
+  }));
   it.each([{ marker: 'FIX_PRESENT' }, { fixCommit: 'abc1234' }])('accepts declared form %j', (form) => {
     const b = descriptor(form);
     expect(shape.validateBreakShape(b, 'fixture.mjs')).toBe(b);
