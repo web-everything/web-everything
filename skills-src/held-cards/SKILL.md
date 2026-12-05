@@ -60,7 +60,23 @@ bold `**FILED …**` span it writes at the end of that line, or the word right a
 (`N. **Title.** BUILT`). The words in a title (even a title that starts with them), body or later line are ordinary
 text and never mark an item done. It uses ONE lane and the sanctioned `file-item`
 operation once per item. Then it makes one commit, runs `verify`, opens ONE PR via `open-pr`, marks each item
-`FILED <date> as <id>, PR #N` in the list, and always releases the lane. An item that `file-item` refuses stays
-unfiled and is listed as `NOT FILED`. `--blocking` skips the quiet check; use it only under rule 21's exception.
+`FILED <date> as <id>, PR #N` in the list, and releases the lane on success. An item that `file-item` refuses stays
+unfiled and is listed as `NOT FILED`.
+
+After `verify`, `file` runs the canonical codex-audit on the card commit. It opens the PR only when the audit says
+NOT WEAKENED for that exact commit. It opens the PR for that audited commit only (`open-pr --sha=<sha>`).
+Otherwise it stops before pushing the PR branch. By then `file-item` has already attempted to publish each card
+to the preservation branch; that publication can fail with a warning and leave the card only in the lane, so the
+kept lane is still needed.
+
+`--blocking` skips the quiet check and files every card with `file-item --queue=false`, so a blocking card is written
+but not cleared for the conveyor. Use it only under rule 21's exception. Clear one later with
+`node scripts/conveyor/queue.mjs add <id>`.
+
+If the run fails after its first `file-item` call and no PR opened, it keeps the lane. It prints the step that failed,
+each filed item as `<num> → <id> (<rel>)`, each item not filed, and the kept lane and holder, then exits 1. The held
+list is not marked. Do not run `file` again for those items: a second run files new cards. If the PR opened but marking
+failed, it releases the lane and prints the PR number and the filed ids. A release failure is reported separately
+and exits 1, preserving the original result and any success output.
 
 Run `file` from a background agent, not the orchestrator's foreground (rule 13). The verify step is long.

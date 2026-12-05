@@ -3,8 +3,9 @@
  * @description IMPURE CLI for operator handoff rule 21 ("hold new cards while busy"): `add` appends to the held
  *   list (`~/workspace/.operations/handoff/cards-to-file.md`), `status` checks load and a readable PR count,
  *   with a queue ceiling and optional growth limit. `file` files every un-filed
- *   item through the sanctioned `file-item` operation in ONE lane and ONE PR (`verify` + `open-pr`), marks them
- *   FILED in the list, and always releases the lane. All parsing/planning is pure in `we:scripts/held-cards.mjs`.
+ *   item through the sanctioned `file-item` operation in ONE lane and ONE PR (`verify` + canonical codex-audit
+ *   + `open-pr` pinned to the audited commit), then marks them FILED. A failure after filing starts keeps the lane
+ *   unless the PR opened. All parsing/planning is pure in `we:scripts/held-cards.mjs`.
  *   Skill: `we:skills-src/held-cards/SKILL.md`.
  */
 import { retryTransientGit } from './lib/git-fetch-retry.mjs';
@@ -123,9 +124,9 @@ export async function main(argv, deps = {}) {
   // Every subprocess first refreshes the filing lock (a no-op outside a filing run), so a long run is never "stale".
   let beat = () => {}, holdsFiling = false;
   // A run whose lock was lost stops before its next step; the lane release passes `alive = false` so it still runs.
-  const command = (bin, args, cwd = root, alive = true) => {
+  const command = (bin, args, cwd = root, alive = true, options = {}) => {
     if (alive) beat();
-    try { return exec(bin, args, { cwd, encoding: 'utf8' }); } finally { if (alive) beat(); } // refresh after a long run too
+    try { return exec(bin, args, { ...options, cwd, encoding: 'utf8' }); } finally { if (alive) beat(); } // refresh after a long run too
   };
   const verdict = () => {
     const previous = JSON.parse(read(state, 'null'));
@@ -264,14 +265,17 @@ export async function main(argv, deps = {}) {
     const lane = lastJson(command('node', [path.join(root, 'scripts/lane-pool.mjs'), 'acquire',
       `--purpose=held-cards-${stamp}`, '--adopt', '--json']));
     const filed = [], failed = [];
+    let step, started = false, pr = null, code = 0;
     try {
       if (!lane.lane || !lane.path || !lane.holder) throw new Error('invalid lane acquisition result');
       const operation = args => command('node', [path.join(lane.path, 'scripts/operations/run.mjs'), ...args, '--json'], lane.path);
       for (const item of pending) {
+        step = 'file-item';
+        started = true;
         try {
           const result = lastJson(operation(['file-item', `--title=${item.title}`, `--kind=${item.kind}`,
             ...(item.size != null ? [`--size=${item.size}`] : []), `--digest=${item.digest}`, ...(item.scope.length ? [`--scope=${item.scope.join(',')}`] : []),
-            ...(item.parent !== null ? [`--parent=${item.parent}`] : [])]));
+            ...(item.parent !== null ? [`--parent=${item.parent}`] : []), ...(flags.blocking ? ['--queue=false'] : [])]));
           const card = result.run?.verdict ?? result.verdict;
           const id = card?.num ?? card?.id;
           if (id == null || !card?.rel || path.isAbsolute(card.rel) || card.rel.split(/[\\/]/).includes('..')) throw new Error('invalid file-item verdict');
@@ -281,19 +285,38 @@ export async function main(argv, deps = {}) {
           stderr.write(`NOT FILED ${item.num}: ${error.message}\n`);
         }
       }
-      if (!filed.length) { say('no held cards filed'); return 1; }
+      if (!filed.length) throw new Error('no held cards filed');
       const rels = filed.map(item => item.rel);
+      step = 'add';
       command('git', ['-C', lane.path, 'add', '--', ...rels], lane.path);
+      step = 'commit';
       command('git', ['-C', lane.path, 'commit', '-m', `backlog: file ${filed.length} held cards (rule 21)`, '--', ...rels], lane.path);
+      step = 'head';
+      const sha = String(command('git', ['-C', lane.path, 'rev-parse', '--verify', 'HEAD^{commit}'], lane.path,
+        true, { timeout: 30_000, maxBuffer: 4096 })).trim();
+      if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('invalid card commit SHA');
+      step = 'verify';
       operation(['verify', `--checkout=${lane.path}`]);
+      step = 'audit';
+      // Strict JSON: progress, multiple objects or a pass for another head cannot authorize publication.
+      // Bound the audit below the filing lease; on timeout/overflow the lane is kept for operator recovery.
+      const audit = JSON.parse(String(command('node', [path.join(lane.path, 'scripts/operations/codex-audit.mjs'),
+        '--base=origin/main', `--head=${sha}`, '--json', '--now'], lane.path,
+      true, { timeout: 25 * 60_000, maxBuffer: 1024 * 1024 })));
+      if (!audit || Array.isArray(audit) || typeof audit.verdict !== 'string' || typeof audit.head !== 'string'
+        || audit.verdict !== 'NOT WEAKENED' || audit.head !== sha) throw new Error('audit must be NOT WEAKENED for the card commit');
+      step = 'body';
       const bodyFile = path.join(lane.path, '.git', `held-cards-${stamp}.md`);
+      beat();
       writeFile(bodyFile, filed.map(item => `- Held item ${item.num} → ${item.id}: ${item.title}`).join('\n') + '\n', 'utf8');
+      step = 'open-pr';
       const output = operation(['open-pr', `--ref=lane/held-cards-${stamp}`,
-        `--title=backlog: file ${filed.length} held cards`, `--bodyFile=${bodyFile}`]);
+        `--title=backlog: file ${filed.length} held cards`, `--bodyFile=${bodyFile}`, `--sha=${sha}`]);
       // Prefer the PR URL (unambiguous); fall back to a `number` field in the JSON envelope.
-      let pr = prNumber(String(output));
+      pr = prNumber(String(output));
       if (!pr) { try { pr = prNumber(lastJson(output)); } catch { /* no JSON either — refused below */ } }
       if (!pr) throw new Error('open-pr returned no PR number');
+      step = 'mark';
       // Re-read under the lock so an `add` that landed during filing is kept, not overwritten.
       // The PR exists now, so wait generously: failing here would leave its cards unmarked and refile them.
       beat();
@@ -303,11 +326,33 @@ export async function main(argv, deps = {}) {
         writeFile(list, marked, 'utf8');
       }, { timeoutMs: 60000 });
       say(flags.json ? JSON.stringify({ filed, failed, pr }) : filed.map(item => `FILED ${item.num} as ${item.id}, PR #${pr}`).join('\n'));
-      return 0;
+    } catch (error) {
+      code = 1;
+      if (!started) stderr.write(`${error.message}\n`);
+      else {
+        stderr.write(pr ? `PR #${pr} opened; marking failed: ${error.message}\n`
+          : `held-cards file stopped at ${step}: ${error.message}\n`);
+        for (const item of filed) stderr.write(`filed ${item.num} → ${item.id} (${item.rel})\n`);
+        for (const item of failed) stderr.write(`not filed ${item.num}: ${item.error}\n`);
+        if (!pr) {
+          stderr.write(`lane kept: ${lane.lane} (holder ${lane.holder}, ${lane.path})\n`);
+          stderr.write('do not run file again for these items; a second run files new cards\n');
+        }
+        if (flags.json) say(JSON.stringify({ ok: false, step, error: error.message, filed, failed, lane: lane.lane, holder: lane.holder }));
+      }
     } finally {
       // A malformed acquisition has nothing to release; releasing with undefined args would mask the real error.
-      if (lane.lane && lane.holder) command('node', [path.join(root, 'scripts/lane-pool.mjs'), 'release', `--lane=${lane.lane}`, `--session=${lane.holder}`], root, false);
+      // Once a file-item may have written a card, preserve the lane until its PR is known to have opened.
+      if ((!started || pr) && lane.lane && lane.holder) {
+        try {
+          command('node', [path.join(root, 'scripts/lane-pool.mjs'), 'release', `--lane=${lane.lane}`, `--session=${lane.holder}`], root, false);
+        } catch (error) {
+          stderr.write(`cleanup: lane release failed for ${lane.lane} (holder ${lane.holder}): ${error.message}\n`);
+          code = 1;
+        }
+      }
     }
+    return code;
     }, { timeoutMs: 0, leaseMinutes: FILING_LOCK_LEASE_MINUTES });
     return filing;
   } catch (error) {
