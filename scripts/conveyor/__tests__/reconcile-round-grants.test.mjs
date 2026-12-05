@@ -28,7 +28,9 @@ const plan = (comments, options = {}, over = {}) => core.planReconcile({ reviewT
     rowsComplete: true, rowsHead: over.headRefOid ?? 'a'.repeat(40),
     headRefName: 'lane/5169-repair', headRefOid: 'a'.repeat(40), mergeStateStatus: 'CLEAN',
     labels: [{ name: 'review:changes' }], statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }],
-    comments: [{ body: '🔁 human review — changes requested\n\nRepair the bug.' }, ...comments], ...over }], ...options });
+    // This opening review predates the rounds. An undated prefix would correctly stop the ledger anchor
+    // before it reached the dated rounds; unknown-date cases below supply that uncertainty explicitly.
+    comments: [{ createdAt: '2026-10-15T09:00:00Z', body: '🔁 human review — changes requested\n\nRepair the bug.' }, ...comments], ...over }], ...options });
 
 const H = 'a'.repeat(40);
 const autoGrant = { id: 'IC_auto', author: bot, createdAt: '2026-10-15T11:00:00Z', body: grants.buildRoundExtensionComment({
