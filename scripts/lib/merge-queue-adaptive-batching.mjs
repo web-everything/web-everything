@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { readDeclaredSettings } from './settings-files.mjs';
 import { PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
@@ -39,6 +40,10 @@ const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 const ADMISSION_GRACE_MS = 5 * MINUTE_MS;
 const active = (g) => g.status === 'forming' || g.status === 'queued';
+// Mirror the drain's enqueue holds without importing its runtime dependency graph.
+const ISOLATION_HOLD_LABELS = Object.freeze([
+  'review:changes', 'review:human', 'review:pending', 'red-team:blocked', 'red-team:pending',
+]);
 
 /** Settings IO only: a missing/unreadable platform file contributes no overrides. */
 function readPlatformSettings() {
@@ -127,6 +132,8 @@ export function initialBatchingState() {
 // proven merge conflicts also exit after group reconciliation in observeQueue.
 // Per-member deadlines cannot be extended by later failures. Old persisted states
 // get one bounded recovery window on their first read after upgrading.
+// Label-held admissions and a returning suspect waiting for grouped work neither
+// pause nor extend this deadline: on expiry it returns as a normal PR.
 function expireIsolation(state, nowMs, settings, closed = new Set(), merged = new Set()) {
   if (!state.isolate.length && !state.isolateSinceMs) return;
   state.isolateSinceMs ??= {};
@@ -179,18 +186,27 @@ function openGroup(state, num, nowMs, mode, size, priorityClass = 'normal') {
 /** PURE: decide enqueue admission and return a fresh JSON state, including on deferral.
  * A full group closes immediately; a timed-out forming group closes on the next admission.
  * Retrying an already admitted PR reuses its group rather than consuming another slot.
- * @param {{state:BatchingState,num:number,nowMs:number,settings:object,inQueue:Set<number>}} input
- * @returns {{admit:boolean,mode:string,groupId:string|null,reason:string|null,state:BatchingState}}
+ * A non-suspect may proceed as grouped only when every suspect is freshly proven
+ * label-held at this admission, out of the queue and in no active group. Unknown
+ * evidence keeps isolation. Held evidence is never persisted; isolation and its
+ * deadline remain unchanged. Returning suspects wait for all active grouped work
+ * (forming or queued, of any age) to leave before opening their singleton test.
+ * Strict mode keeps precedence over these isolation rules.
+ * @param {{state:BatchingState,num:number,nowMs:number,settings:object,inQueue:Set<number>,labelHeld?:Set<number>}} input
+ * @returns {{admit:boolean,mode:string,groupId:string|null,reason:string|null,state:BatchingState,pastHeld?:number[]}}
  */
-export function admitEnqueue({ state: input, num, nowMs, settings, inQueue, priorityClass = 'normal' }) {
+export function admitEnqueue({ state: input, num, nowMs, settings, inQueue, labelHeld = new Set(), priorityClass = 'normal' }) {
   priorityClass = batchClass(priorityClass);
   const state = structuredClone(input);
   if (settings.enabled) {
     healSoleSurvivors(state, inQueue, nowMs, settings);
     expireIsolation(state, nowMs, settings);
   }
-  const mode = currentMode(state, nowMs, settings);
-  const result = (admit, groupId = null, reason = null) => ({ admit, mode, groupId, reason, state });
+  let mode = currentMode(state, nowMs, settings);
+  let pastHeld;
+  const result = (admit, groupId = null, reason = null) => ({ admit, mode, groupId, reason, state,
+    ...(pastHeld ? { pastHeld } : {}),
+  });
   if (mode === 'off') return result(true);
   // A fresh queue snapshot acknowledges absent recovery entries before a new
   // reservation can reuse the PR number. Never dequeue that replacement later.
@@ -201,8 +217,18 @@ export function admitEnqueue({ state: input, num, nowMs, settings, inQueue, prio
     return result(false, null, 'recovery dequeues are still outstanding');
   }
   if (mode === 'isolate') {
-    if (!state.isolate.includes(num)) return result(false, null, `isolating culprit among ${state.isolate.map(n => `#${n}`).join(',')}`);
-    if (state.isolate.some(n => n !== num && inQueue.has(n))) return result(false, null, 'another isolate PR is in queue');
+    if (!state.isolate.includes(num)) {
+      if (!state.isolate.every(n => labelHeld.has(n) && !inQueue.has(n)
+        && !state.groups.some(g => active(g) && g.prs.includes(n)))) {
+        return result(false, null, `isolating culprit among ${state.isolate.map(n => `#${n}`).join(',')}`);
+      }
+      mode = 'grouped';
+      pastHeld = [...state.isolate];
+    } else {
+      const grouped = state.groups.filter(g => active(g) && g.mode === 'grouped').length;
+      if (grouped) return result(false, null, `isolate #${num} waits for ${grouped} grouped group(s) to leave the queue`);
+      if (state.isolate.some(n => n !== num && inQueue.has(n))) return result(false, null, 'another isolate PR is in queue');
+    }
   }
   // A seen member absent from the queue may have exited. Enqueueing into its group
   // before observation would hide that exit or blame the newcomer for it.
@@ -372,6 +398,19 @@ export function intermediateRunsToCancel({ nativeGroups = [], runs, groupingStra
 // IO shell: synchronous injected GitHub/filesystem calls, best-effort and fail-open.
 const ioOptions = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
 const errorText = e => String(e?.message ?? e).split('\n')[0];
+// A full (<100) label response is required; a truncated/malformed response cannot
+// prove a hold. Only fixed policy strings are returned for operator logging.
+function isolationLabelHolds(pr) {
+  if (pr?.state !== 'OPEN' || pr.isDraft !== false) throw new Error('suspect is not proven open and non-draft');
+  if (!Array.isArray(pr.labels) || pr.labels.length >= 100
+    || !pr.labels.every(l => typeof l?.name === 'string' && l.name.trim().length > 0)) {
+    throw new Error('incomplete suspect labels (requires fewer than 100 named entries)');
+  }
+  const names = pr.labels.map(l => l.name);
+  const holds = ISOLATION_HOLD_LABELS.filter(name => names.includes(name));
+  if (!holds.length && !names.includes('ready-to-merge')) holds.push('ready-to-merge missing');
+  return holds;
+}
 export function graphql(exec, query, fields = []) {
   const response = JSON.parse(exec('gh', ['api', 'graphql', '-f', `query=${query}`, ...fields.flatMap(f => ['-f', f])], ioOptions));
   if (response.errors?.length) throw new Error(response.errors.map(e => e.message).join('; '));
@@ -490,9 +529,32 @@ export function createAdaptiveBatching({ repo, exec = execFileSync, statePath = 
           }
           throw new Error(facts.error);
         }
-        const result = admitEnqueue({ state: load(), num, nowMs: nowMs(), settings, inQueue: facts.inQueue, priorityClass });
+        const state = load();
+        const labelHeld = new Set();
+        const holds = new Map();
+        // This read and the resulting reservation share the state transaction.
+        // No observation or previous admission supplies reusable label evidence.
+        if (currentMode(state, nowMs(), settings) === 'isolate' && !state.isolate.includes(num)) {
+          for (const member of state.isolate) {
+            if (facts.inQueue.has(member)) continue;
+            try {
+              const pr = JSON.parse(exec('gh', ['pr', 'view', String(member), '--repo', repo, '--json', 'state,isDraft,labels'],
+                { ...ioOptions, timeout: 30_000, maxBuffer: 1024 * 1024 }));
+              const reasons = isolationLabelHolds(pr);
+              if (reasons.length) { labelHeld.add(member); holds.set(member, reasons); }
+            } catch (e) {
+              const detail = stripVTControlCharacters(errorText(e)).replace(/\p{Cc}/gu, '').slice(0, 300);
+              say(`merge-queue batching: suspect #${member} unreadable (${detail}); isolation holds`);
+            }
+          }
+        }
+        const result = admitEnqueue({ state, num, nowMs: nowMs(), settings, inQueue: facts.inQueue, labelHeld, priorityClass });
         persist(result.state);
         const g = result.state.groups.find(g => g.id === result.groupId);
+        if (result.admit && result.pastHeld) {
+          say(`merge-queue batching: isolate suspects ${result.pastHeld.map(n => `#${n}`).join(',')} held by labels (${result.pastHeld
+            .map(n => `#${n}: ${holds.get(n).join(',')}`).join('; ')}) → admitting #${num} as grouped`);
+        }
         say(`merge-queue batching: ${result.mode} → ${result.admit
           ? `admit #${num} into group ${result.groupId ?? 'native-queue'} (${g?.prs.length ?? 1}/${result.mode === 'grouped' ? settings.groupSize : 1})`
           : `defer #${num} (${result.reason})`}`);
