@@ -18,7 +18,7 @@ import {
 } from '../auto-round-grant.mjs';
 import { autoRoundGrant, claimDir, LEDGER_BUSY_DEFER_MS, withPrLedger, redact, readPrThread, postPrComment, stuckAfterGrant, STUCK_AFTER_GRANT_MS } from '../auto-round-grant-io.mjs';
 import { buildRoundExtensionComment, countGrantedRoundExtensions, countStandingRulingGrantRecords, roundExtensionGrants, standingRulingGrantEpisodes } from '../round-extension-mark.mjs';
-import { buildStandingRulingBody, citedGrantHeads, pickStandingRuling, verifyStandingRuling } from '../standing-ruling-mark.mjs';
+import { exitContinueLedger, buildStandingRulingBody, citedGrantHeads, pickStandingRuling, verifyStandingRuling } from '../standing-ruling-mark.mjs';
 import { enrichPrsWithStandingRulingGrants, headBelongsToPr, headIsCardOnly, readOperatorIssues, readStandingRuling, readUneditedCommentIds, standingRulingScope } from '../standing-ruling-io.mjs';
 import { execFileSyncThrottled } from '../../lib/gh-throttle.mjs';
 import { planRoundExtension } from '../../operations/extend-rounds.mjs';
@@ -733,5 +733,40 @@ describe('daemon hook (runReconcileNotesAllRepos)', () => {
     const grant = vi.fn();
     runReconcileNotesAllRepos({ repos: ['we'], tick, dryRun: true, publish, safety, autoRoundGrant: grant });
     expect(grant).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('delegated records leave card-only admission independent', () => {
+  const delegated = () => ({ id: 'IC_delegated', author: { login: 'web-everything[bot]' }, createdAt: '2026-10-20T12:00:00Z',
+    body: buildRoundExtensionComment({ repo: WE, pr: 5654, by: 1, actor: 'chalbert', channel: 'delegated-exit-ruling', reason: `CONTINUE head=${HEAD} repo=${WE}`,
+      at: '2026-10-20T12:00:00Z', standingRuling: `${WE}#9000`, head: HEAD, delegate: 'orchestrator',
+      exitRuling: { index: 0, setAt: '2026-10-20 08:00 ET', valueSha256: createHash('sha256').update(`CONTINUE head=${HEAD} repo=${WE}`).digest('hex') },
+      episode: `${WE}#5654@${HEAD}:exit:2026-10-20 08:00 ET:${createHash('sha256').update(`CONTINUE head=${HEAD} repo=${WE}`).digest('hex')}` }) });
+  const ports = (gh) => {
+    let saved = null;
+    return { settings: ON, readRuling: () => RULING, readThread: gh.readThread, post: gh.post,
+      readNet: () => ({ ok: true, files: ['backlog/fixture.md'] }), now: () => '2026-10-20T12:00:00Z',
+      ledger: (_r, _p, fn) => fn({ seeded: !!saved, baseline: saved?.baseline ?? 0, entries: saved?.entries ?? [], save: next => { saved = next; } }),
+      scopeOf: ({ pr }) => ({ ...scope(), uneditedComments: pr.comments.map(c => c.id), exitContinue: {
+        ruling: { id: `${WE}#9000`, author: 'chalbert' },
+        ledger: exitContinueLedger(JSON.stringify({ key: 'review.loop.exit.pr5654', setAt: '2026-10-20 08:00 ET', new: { value: `CONTINUE head=${HEAD} repo=${WE}` } }), { pr: 5654 }),
+        uneditedComments: ['IC_delegated'], headsOfPr: [HEAD], liveHead: HEAD } }),
+    };
+  };
+  it('one delegated record does not consume used, the seed or already-claimed card episodes', () => {
+    const gh = fakeGh({ comments: [delegated()] });
+    expect(call(ports(gh))).toMatchObject({ action: 'granted', count: 1 });
+    expect(countStandingRulingGrantRecords([delegated()], { repo: WE, pr: 5654, kind: 'card-only' })).toBe(0);
+    expect(standingRulingGrantEpisodes([delegated()], { repo: WE, pr: 5654, kind: 'card-only' })).toEqual({ episodes: [], unrecoverable: 0 });
+  });
+  it('8 operator + 1 delegated admits one card-only round', () => {
+    const gh = fakeGh({ comments: [...Array.from({ length: 8 }, () => manualGrant()), delegated()] });
+    expect(call(ports(gh))).toMatchObject({ action: 'granted', count: 1 });
+  });
+  it('10 total refuses another', () => {
+    const gh = fakeGh({ comments: [...Array.from({ length: 9 }, () => manualGrant()), delegated()] });
+    expect(call(ports(gh))).toMatchObject({ action: 'skip', why: expect.stringContaining('ceiling') });
+    expect(gh.post).not.toHaveBeenCalled();
   });
 });

@@ -141,8 +141,8 @@ export function autoRoundGrant({ repo, note, pr }, {
         return { action: 'deferred', why: 'an operator grant landed after this note was raised; the next pass re-judges the cap' };
       }
       let entries = ledgerEntries;
-      const recordsNow = countStandingRulingGrantRecords(comments, { repo: slug, pr: note.prNumber });
-      const { episodes, unrecoverable } = standingRulingGrantEpisodes(comments, { repo: slug, pr: note.prNumber });
+      const recordsNow = countStandingRulingGrantRecords(comments, { repo: slug, pr: note.prNumber, kind: 'card-only' });
+      const { episodes, unrecoverable } = standingRulingGrantEpisodes(comments, { repo: slug, pr: note.prNumber, kind: 'card-only' });
       if (unrecoverable > 0) return { action: 'skip', why: `${unrecoverable} existing grant record(s) without a recoverable limit-hit key` };
       if (!seeded) {
         // Seed from the grants already on the PR, keyed by the limit hit each one answered, so a historical grant

@@ -201,6 +201,7 @@ describe('runner freshness policy', () => {
         "docket-refresh",
         "explore",
         "extend-rounds",
+        "extend-rounds-delegated",
         "file-held-cards",
         "file-item",
         "fix-hold-release",

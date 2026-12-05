@@ -19,8 +19,9 @@ export const ROUND_EXTENSION_MARKER = '➕ conveyor — review round extension g
 /** The most extra rounds all grants together may add to one PR; repeated grants clamp here, never grow past it. */
 export const MAX_TOTAL_ROUND_EXTENSIONS = 10;
 
-export function buildRoundExtensionComment({ repo, pr, by, actor, channel, reason, at, standingRuling, head, episode }) {
-  const record = { version: 1, repo, pr, by, actor, channel, reason, at, ...(standingRuling ? { standingRuling, head, episode } : {}) };
+export function buildRoundExtensionComment({ repo, pr, by, actor, channel, reason, at, standingRuling, head, episode, delegate, exitRuling }) {
+  const record = { version: 1, repo, pr, by, actor, channel, reason, at, ...(standingRuling ? { standingRuling, head, episode } : {}),
+    ...(delegate !== undefined ? { delegate } : {}), ...(exitRuling !== undefined ? { exitRuling } : {}) };
   // Escape markup in the machine record without changing the parsed operator words. U+2028/U+2029 are escaped too:
   // the counter's `.`/`^`/`$` treat them as line breaks, so a raw one would stop this grant from counting.
   const json = JSON.stringify(record).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')
@@ -33,7 +34,9 @@ export function buildRoundExtensionComment({ repo, pr, by, actor, channel, reaso
   const oneLine = (value) => prose(value).replace(/\r\n|[\r\n\u2028\u2029]/g, ' ');
   return [
     ROUND_EXTENSION_MARKER, '',
-    standingRuling
+    exitRuling
+      ? `Delegated exit ruling (${oneLine(exitRuling.setAt)}) under standing ruling ${oneLine(standingRuling)} (operator @${oneLine(actor)}) granted +1 auto-repair round via delegated-exit-ruling`
+      : standingRuling
       ? `Standing ruling ${oneLine(standingRuling)} (operator @${oneLine(actor)}) granted +${oneLine(by)} auto-repair round(s) via ${oneLine(channel)}`
       : `Operator @${oneLine(actor)} granted +${oneLine(by)} auto-repair round(s) via ${oneLine(channel)}`, '',
     ...prose(reason).split(/\r\n|[\r\n\u2028\u2029]/).map((line) => `> ${line}`), '',
@@ -49,6 +52,53 @@ export function buildRoundExtensionComment({ repo, pr, by, actor, channel, reaso
  */
 export function commentNodeId(c) { return typeof c?.node_id === 'string' ? c.node_id : c?.id; }
 export function commentCreatedAt(c) { return c?.createdAt ?? c?.created_at; }
+
+/** Eastern wall time, independent of the host zone. Two fixed offsets; earlier instant wins on the repeated hour.
+ * Kept here so this pure reader still stages with only its original two dependencies. */
+export function exitContinueRowTime(setAt) {
+  if (typeof setAt !== 'string') return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?: ET)?$/.exec(setAt);
+  if (!m) return null;
+  const [y, month, d, h, min, s] = m.slice(1).map(v => Number(v ?? 0));
+  const wall = Date.UTC(y, month - 1, d, h, min, s);
+  const format = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  for (const offset of [4, 5]) {
+    const at = wall + offset * 3600_000;
+    if (!Number.isFinite(at)) continue;
+    const parts = Object.fromEntries(format.formatToParts(at).map(p => [p.type, p.value]));
+    if ([parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second].map(Number)
+      .every((v, i) => v === [y, month, d, h, min, s][i])) return new Date(at).toISOString();
+  }
+  return null;
+}
+
+const EXIT_REPO = CONSTELLATION_REPOS.we.slug;
+const isExitRecord = c => !isOperatorAuthored(c) && isAutomationAuthored(c)
+  && typeof c?.body === 'string' && c.body.startsWith(ROUND_EXTENSION_MARKER + '\n') && c.body.includes('"exitRuling"');
+
+/** Unverified raw presence, before parsing: a broken/foreign first record consumes the thread's only slot. */
+export function exitContinueGrantRecords(comments, _scope = {}) {
+  return (Array.isArray(comments) ? comments : []).filter(isExitRecord);
+}
+
+function withinExitContinue(r, { repo, pr, slug }, scope, comment) {
+  const e = scope?.exitContinue, ruling = e?.ruling, ledger = e?.ledger, row = ledger?.firstGrantable;
+  if (!ruling || !ledger?.ok || !Array.isArray(ledger.rows) || !row || !ledger.rows.includes(row)) return null;
+  if (slug(repo) !== EXIT_REPO || slug(r.repo) !== EXIT_REPO || r.pr !== Number(pr) || r.by !== 1
+    || r.standingRuling !== ruling.id || r.actor !== ruling.author || r.delegate !== 'orchestrator') return null;
+  if (!Array.isArray(e.uneditedComments) || !e.uneditedComments.includes(commentNodeId(comment))
+    || !Array.isArray(e.headsOfPr) || !e.headsOfPr.includes(r.head)) return null;
+  if (row.kind !== 'continue' || row.repo !== EXIT_REPO || !/^[0-9a-f]{40}$/.test(row.head) || row.head !== r.head
+    || r.exitRuling?.index !== row.index || r.exitRuling?.setAt !== row.setAt || r.exitRuling?.valueSha256 !== row.valueSha256
+    || r.reason !== row.value) return null;
+  if (ledger.rows.some(later => later.index > row.index && later.kind === 'other')) return null;
+  if (r.episode !== `${EXIT_REPO}#${Number(pr)}@${r.head}:exit:${row.setAt}:${row.valueSha256}`) return null;
+  const at = exitContinueRowTime(row.setAt), created = commentCreatedAt(comment);
+  const posted = typeof created === 'string' ? Date.parse(created) : NaN;
+  if (!at || !Number.isFinite(posted) || posted < Date.parse(at) - 5 * 60_000 || posted > Date.parse(at) + 24 * 3600_000) return null;
+  return at;
+}
 
 /**
  * PURE: does an automation-posted record sit inside the verified standing ruling's bounds?
@@ -78,8 +128,10 @@ export function roundExtensionGrants(comments, { repo, pr, standingRuling = null
   let remaining = MAX_TOTAL_ROUND_EXTENSIONS;
   let autoSoFar = 0;
   const autoEpisodes = new Set();
+  const firstExit = exitContinueGrantRecords(comments)[0];
   return (Array.isArray(comments) ? comments : []).flatMap((comment, index) => {
     const operator = isOperatorAuthored(comment);
+    if (operator && typeof comment?.body === 'string' && comment.body.includes('"exitRuling"')) return [];
     const automation = !operator && standingRuling && isAutomationAuthored(comment);
     if ((!operator && !automation) || typeof comment?.body !== 'string'
       || !comment.body.startsWith(ROUND_EXTENSION_MARKER + '\n')) return [];
@@ -94,18 +146,25 @@ export function roundExtensionGrants(comments, { repo, pr, standingRuling = null
         || typeof r.channel !== 'string' || !r.channel.trim() || /[\r\n\u{2028}\u{2029}]/u.test(r.channel)
         || typeof r.at !== 'string' || !r.at.trim()) return [];
       const createdAt = commentCreatedAt(comment);
+      let exitAt = null;
       if (automation) {
-        if (!withinStandingRuling(r, { repo, slug }, standingRuling, autoSoFar, commentNodeId(comment))) return [];
+        if (isExitRecord(comment)) {
+          if (comment !== firstExit) return [];
+          exitAt = withinExitContinue(r, { repo, pr, slug }, standingRuling, comment);
+          if (!exitAt) return [];
+        } else {
+          if (typeof standingRuling.id !== 'string' || !withinStandingRuling(r, { repo, slug }, standingRuling, autoSoFar, commentNodeId(comment))) return [];
+          autoSoFar += 1;
+        }
         // The anchor time of an automatic grant is GitHub's own record of when the comment was posted, never the
         // body's `at` (which the automation writes): a missing or invalid creation time is not trusted.
         if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) return [];
         if (autoEpisodes.has(r.episode)) return [];
         autoEpisodes.add(r.episode);
-        autoSoFar += 1;
       }
       const by = Math.min(r.by, remaining);
       remaining -= by;
-      return by > 0 ? [{ index, by, at: automation ? createdAt : r.at, ...(automation ? { standingRuling: r.standingRuling, head: r.head } : {}) }] : [];
+      return by > 0 ? [{ index, by, at: exitAt ?? (automation ? createdAt : r.at), ...(automation ? { standingRuling: r.standingRuling, head: r.head } : {}) }] : [];
     } catch { return []; }
   });
 }
@@ -119,10 +178,11 @@ export function countGrantedRoundExtensions(comments, scope) {
  * CONSERVATIVE, unverified: the rounds every automation-posted standing-ruling grant record on this PR WOULD add if
  * trusted. For ceilings only (e.g. `extend-rounds`'s ten-round admission) — never to raise a cap.
  */
-export function countStandingRulingGrantRecords(comments, { repo, pr }) {
+export function countStandingRulingGrantRecords(comments, { repo, pr, kind = 'all' }) {
   const slug = (value) => CONSTELLATION_REPOS[value]?.slug ?? value;
   let total = 0;
   for (const comment of Array.isArray(comments) ? comments : []) {
+    if (kind !== 'all' && isExitRecord(comment) !== (kind === 'exit-continue')) continue;
     if (!isTrustedMarkerAuthor(comment)) continue;
     // Only the automation's own comments can ever become standing-ruling grants; anyone else's never consumes room.
     if (isOperatorAuthored(comment) || !isAutomationAuthored(comment)
@@ -141,11 +201,12 @@ export function countStandingRulingGrantRecords(comments, { repo, pr }) {
  * The limit-hit keys (`episode`) of every automation-posted standing-ruling grant record on this PR, unverified.
  * `unrecoverable` counts records with no usable key — a caller seeding a ledger from them must fail closed.
  */
-export function standingRulingGrantEpisodes(comments, { repo, pr }) {
+export function standingRulingGrantEpisodes(comments, { repo, pr, kind = 'all' }) {
   const slug = (value) => CONSTELLATION_REPOS[value]?.slug ?? value;
   const episodes = [];
   let unrecoverable = 0;
   for (const comment of Array.isArray(comments) ? comments : []) {
+    if (kind !== 'all' && isExitRecord(comment) !== (kind === 'exit-continue')) continue;
     if (!isTrustedMarkerAuthor(comment)) continue;
     if (isOperatorAuthored(comment) || !isAutomationAuthored(comment)
       || typeof comment?.body !== 'string' || !comment.body.startsWith(ROUND_EXTENSION_MARKER + '\n')) continue;

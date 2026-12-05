@@ -16,7 +16,9 @@ import { readHumanSurfaceNetFiles } from '../lib/human-surface-net-diff.mjs';
 import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { isCardOnlyNetDiff } from './auto-round-grant.mjs';
-import { citedGrantHeads, pickStandingRuling } from './standing-ruling-mark.mjs';
+import { citedGrantHeads, pickStandingRuling, pickExitContinueRuling, EXIT_CONTINUE_REPO, exitContinueLedger } from './standing-ruling-mark.mjs';
+import { exitContinueGrantRecords } from './round-extension-mark.mjs';
+import { readExitRulingsText } from '../operations/judge-sweep-exit-rulings.mjs';
 import { readCompletePrCommentEditHistory } from './pr-comments-complete.mjs';
 
 const slugOf = (repo) => CONSTELLATION_REPOS[repo]?.slug ?? repo;
@@ -69,6 +71,20 @@ export function readStandingRuling(repo, { readIssues = readOperatorIssues, log 
   catch (e) { log(`standing-ruling: read failed for ${slug}: ${firstLine(e)}`); return null; }
 }
 
+/** IO: operator issue is the only trust root for the fixed WE delegation. */
+export function readExitContinueRuling(repo, { readIssues = readOperatorIssues, log = quietLog } = {}) {
+  const slug = slugOf(repo);
+  if (slug !== EXIT_CONTINUE_REPO) return null;
+  try { return pickExitContinueRuling(readIssues(slug), { repo: slug }); }
+  catch (e) { log(`exit-continue: ruling read failed for ${slug}: ${firstLine(e)}`); return null; }
+}
+
+export function readExitContinueLedger({ pr }, { readText = readExitRulingsText } = {}) {
+  const read = readText();
+  if (read.errors?.length || typeof read.text !== 'string') return { ok: false, why: (read.errors ?? ['exit rulings unreadable']).join('; ') };
+  return exitContinueLedger(read.text, { pr });
+}
+
 /** IO: ids across the complete PR thread that GitHub shows as never edited. */
 export function readUneditedCommentIds({ repo, number }, { gh = ghApp, readEdits = readCompletePrCommentEditHistory } = {}) {
   const nodes = readEdits(number, { repo: slugOf(repo), exec: (_file, args) => gh(args) });
@@ -98,7 +114,7 @@ export function headIsCardOnly({ repo, number, head }, { readNet = readHumanSurf
  * Every cited head is re-judged too; edited comments are excluded.
  * @param {{repo:string, pr:{number:number, headRefOid:string, comments:Array}, ruling?:object|null}} o
  */
-export function standingRulingScope({ repo, pr, ruling: given }, {
+function cardOnlyStandingRulingScope({ repo, pr, ruling: given }, {
   readRuling = readStandingRuling, cardOnly = headIsCardOnly, unedited = readUneditedCommentIds,
 } = {}) {
   const heads = citedGrantHeads(pr?.comments);
@@ -124,13 +140,36 @@ export function standingRulingScope({ repo, pr, ruling: given }, {
   return { ...ruling, cardOnlyHeads, uneditedComments };
 }
 
+/** Card-only scope keeps its existing shape. Exit authority is independently re-read, never inferred from it. */
+export function standingRulingScope(input, {
+  readRuling = readStandingRuling, cardOnly = headIsCardOnly, unedited = readUneditedCommentIds,
+  readExitRuling = readExitContinueRuling, readLedger = readExitContinueLedger, belongs = headBelongsToPr, log = quietLog,
+} = {}) {
+  const cardScope = cardOnlyStandingRulingScope(input, { readRuling, cardOnly, unedited });
+  const { repo, pr } = input;
+  if (slugOf(repo) !== EXIT_CONTINUE_REPO || !exitContinueGrantRecords(pr?.comments).length) return cardScope;
+  try {
+    const liveHead = pr?.headRefOid;
+    if (typeof liveHead !== 'string' || !/^[0-9a-f]{40}$/.test(liveHead)) throw new Error('live head unreadable');
+    const ruling = readExitRuling(repo);
+    if (!ruling) throw new Error('no verified exit-continue standing ruling');
+    const ledger = readLedger({ pr: pr.number });
+    if (ledger?.ok !== true) throw new Error(ledger?.why ?? 'exit rulings unreadable');
+    const uneditedComments = unedited({ repo, number: pr.number });
+    if (!Array.isArray(uneditedComments)) throw new Error('comment edit history unreadable');
+    const headsOfPr = citedGrantHeads(pr.comments).filter(head => belongs({ repo, number: pr.number, head }) === true);
+    const exitContinue = { ruling, ledger, uneditedComments, headsOfPr, liveHead };
+    return cardScope ? { ...cardScope, exitContinue } : { exitContinue };
+  } catch (e) { log(`exit-continue: scope held: ${firstLine(e)}`); return cardScope; }
+}
+
 /** Reconcile enrich step: one ruling read per call, a scope on every PR whose thread cites a grant. Never throws. */
 export function enrichPrsWithStandingRulingGrants(prs, { repo, scope = standingRulingScope, readRuling = readStandingRuling } = {}) {
   if (!Array.isArray(prs)) return prs;
   let ruling;
   return prs.map((pr) => {
     try {
-      if (!citedGrantHeads(pr?.comments).length) return pr;
+      if (!citedGrantHeads(pr?.comments).length && !exitContinueGrantRecords(pr?.comments).length) return pr;
       if (ruling === undefined) ruling = readRuling(repo);
       const standingRuling = scope({ repo, pr, ruling });
       return standingRuling ? { ...pr, standingRuling } : pr;

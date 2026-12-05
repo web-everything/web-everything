@@ -1,3 +1,4 @@
+import { exitContinueLedger } from '../standing-ruling-mark.mjs';
 import { describe, it, expect, vi } from 'vitest';
 // The pass-level case below runs runReconcilePass: no test here reaches GitHub, the host or its policy cache.
 vi.mock('node:child_process', async (importOriginal) => ({ ...await importOriginal(), execFileSync: vi.fn() }));
@@ -171,4 +172,28 @@ it('grants nothing on an incomplete thread and ignores forged fix-end markers', 
   expect(plan([...comments, { ...end, author: { login: 'stranger' } }]).dispatch[0])
     .toMatchObject({ operatorSendBackRound: { used: 0 } });
   expect(core.operatorSendBackRound({ comments: [...comments, ...Array.from({ length: 100 - comments.length }, () => ({ body: '' }))] })).toBeNull();
+});
+
+
+describe('delegated ledger anchors survive comment replacement', () => {
+  const repo = 'web-everything/web-everything', setAt = '2026-10-15 07:00 ET';
+  const value = `CONTINUE head=${H} repo=${repo}`;
+  const ledger = exitContinueLedger(JSON.stringify({ key: 'review.loop.exit.pr5169', setAt, new: { value } }), { pr: 5169 });
+  const row = ledger.firstGrantable;
+  const delegated = (createdAt = '2026-10-15T11:00:00Z') => ({ id: 'IC_exit', author: bot, createdAt,
+    body: grants.buildRoundExtensionComment({ repo, pr: 5169, by: 1, actor: 'chalbert', channel: 'delegated-exit-ruling', reason: value,
+      at: createdAt, standingRuling: `${repo}#9000`, head: H, delegate: 'orchestrator',
+      exitRuling: { index: 0, setAt, valueSha256: row?.valueSha256 }, episode: `${repo}#5169@${H}:exit:${setAt}:${row?.valueSha256}` }) });
+  const exit = { ruling: { id: `${repo}#9000`, author: 'chalbert' }, ledger, uneditedComments: ['IC_exit'], headsOfPr: [H], liveHead: H };
+  const rounds = (count, at) => Array.from({ length: count }, () => ({ ...round(), createdAt: at }));
+  it('frees exactly one round at the ledger instant and both grant kinds count once', () => {
+    const comments = [...rounds(12, '2026-10-15T10:00:00Z'), delegated()];
+    expect(plan(comments, { roundCap: 10 }, { standingRuling: { exitContinue: exit } }).dispatch[0]).toMatchObject({ kind: 'fix', attempts: 12 });
+    expect(grants.countGrantedRoundExtensions([autoGrant, delegated()], { repo, pr: 5169, standingRuling: { ...verified, exitContinue: exit } })).toBe(2);
+  });
+  it('first record deleted after the round was spent, record reposted: total 1, reconcile frees no second round', () => {
+    const comments = [...rounds(12, '2026-10-15T10:00:00Z'), ...rounds(1, '2026-10-15T11:30:00Z'), delegated('2026-10-15T12:00:00Z')];
+    expect(grants.countGrantedRoundExtensions(comments, { repo, pr: 5169, standingRuling: { exitContinue: exit } })).toBe(1);
+    expect(plan(comments, { roundCap: 10 }, { standingRuling: { exitContinue: exit } }).refusals[0]).toMatchObject({ kind: 'cap-exhausted', attempts: 13, cap: 13 });
+  });
 });

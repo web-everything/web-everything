@@ -70,7 +70,7 @@ export const NON_READ_OPERATIONS = Object.freeze([
   'resolve', 'close-items', 'reopen-items', 'scaffold', 'file-item', 'file-held-cards', 'suggest-next', 'pr-status', 'land-advance', 'pr-reconcile', 'pr-ownership', 'pr-sweep',
   'agent-activity', 'item-activity', 'daemon-status', 'heavy-queue', 'host-capacity', 'delivery-capacity','review-seat-caps', 'gate-health', 'telemetry-summary',
   'graduation-progress-report', 'graduate-chain', 'judge-sweep-facts', 'route-pr-outcome', 'dispatch-lane', 'claim', 'open-pr', 'explore', 'stage-pr-view',
-  'docket-refresh', 'restart-runner', 'priority-sync', 'live-state', 'live-work', 'sessions', 'record-referral-ruling', 'extend-rounds',
+  'docket-refresh', 'restart-runner', 'priority-sync', 'live-state', 'live-work', 'sessions', 'record-referral-ruling', 'extend-rounds', 'extend-rounds-delegated',
   'free-scope', 'operator-session-bootstrap', 'maintenance', 'perf-snapshot', 'pre-pr-check', 'resource-status', 'worker-capacity', 'prototype-load', 'codex-audit',
   'unpark', 'retry-prepare', 'rearm', 'refresh', 'grant-rounds', 'clear-claim', 'ci-heal-reset', 'routing-override', 'update-branch', 'fix-hold-release',
   'urgent-verify', 'urgent-sweep', 'build-priority-set', 'daemon-host-gate-dryrun',

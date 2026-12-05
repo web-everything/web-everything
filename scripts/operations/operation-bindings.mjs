@@ -184,6 +184,8 @@ import { createWhyReader } from './operator-why-io.mjs';
 import { CONTROL_OPS, operatorControlOperation, finishOperatorControl } from './operator-controls.mjs';
 import { createOperatorControlsReader, createOperatorControlsSinks } from './operator-controls-io.mjs';
 // The operator's audited auto-repair round extension (cap + granted rounds, read by reconcile-core).
+import { extendRoundsDelegatedOperation, EXTEND_ROUNDS_DELEGATED_OP } from './extend-rounds-delegated.mjs';
+import { createExtendRoundsDelegatedReader, createExtendRoundsDelegatedSinks } from './extend-rounds-delegated-io.mjs';
 import { extendRoundsOperation, EXTEND_ROUNDS_OP } from './extend-rounds.mjs';
 import { createExtendRoundsReader, createExtendRoundsSinks, runRedTeamGateForPr } from './extend-rounds-io.mjs';
 // #4979 — the sanctioned writer of an OPERATOR's block/card/not-real ruling on a PR's mandatory referrals.
@@ -426,6 +428,10 @@ export const OPERATIONS = Object.freeze({
   // human `confirm` because the effect touches `~/.claude`, not this repo's own tree; `move` quarantines the
   // job directory (never deletes it) and is a no-op unless BOTH the verdict and the human agree.
   // read → plan → write: the operator's audited round extension, read back through the cap's own counter.
+  [EXTEND_ROUNDS_DELEGATED_OP]: () => ({
+    declaration: extendRoundsDelegatedOperation({ readExtensionContext: createExtendRoundsDelegatedReader() }),
+    sinks: createExtendRoundsDelegatedSinks({ regate: runRedTeamGateForPr }),
+  }),
   [EXTEND_ROUNDS_OP]: () => ({
     declaration: extendRoundsOperation({ readExtensionContext: createExtendRoundsReader() }),
     sinks: createExtendRoundsSinks({ regate: runRedTeamGateForPr }),

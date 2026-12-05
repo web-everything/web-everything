@@ -3,29 +3,42 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export function readExitRulingPrs({ path, readFile = readFileSync } = {}) {
-  if (path === undefined) {
+export function resolveExitRulingsPath({ readFile = readFileSync, home = homedir } = {}) {
     let settingsText;
+    let configuredPath;
     try {
       settingsText = String(readFile(new URL('../settings/judge-sweep-stall.json', import.meta.url), 'utf8'));
     } catch (error) {
-      if (error?.code !== 'ENOENT') return { prs: new Set(), errors: ['exit rulings settings unreadable'] };
+      if (error?.code !== 'ENOENT') return { errors: ['exit rulings settings unreadable'] };
     }
     if (settingsText !== undefined) {
       let settings;
       try { settings = JSON.parse(settingsText); }
-      catch { return { prs: new Set(), errors: ['exit rulings settings invalid'] }; }
+      catch { return { errors: ['exit rulings settings invalid'] }; }
       const configured = settings?.judgeSweepStall?.exitRulingsPath;
       if (typeof configured !== 'string' || !configured.trim()) {
-        return { prs: new Set(), errors: ['exit rulings settings invalid'] };
+        return { errors: ['exit rulings settings invalid'] };
       }
-      path = configured;
+      configuredPath = configured;
     }
-    path ??= join(homedir(), 'workspace/.operations/handoff/rulings-history.jsonl');
+    const path = configuredPath ?? join(home(), 'workspace/.operations/handoff/rulings-history.jsonl');
+    return { path, errors: [] };
+}
+
+export function readExitRulingsText({ path, readFile = readFileSync } = {}) {
+  if (path === undefined) {
+    const resolved = resolveExitRulingsPath({ readFile });
+    if (resolved.errors.length) return { errors: resolved.errors };
+    path = resolved.path;
   }
-  let text;
-  try { text = String(readFile(path, 'utf8')); }
-  catch { return { prs: new Set(), errors: ['exit rulings unreadable'] }; }
+  try { return { text: String(readFile(path, 'utf8')), errors: [] }; }
+  catch { return { errors: ['exit rulings unreadable'] }; }
+}
+
+export function readExitRulingPrs({ path, readFile = readFileSync } = {}) {
+  const result = readExitRulingsText({ path, readFile });
+  if (result.errors.length) return { prs: new Set(), errors: result.errors };
+  const text = result.text;
   const prs = new Set();
   let malformed = 0;
   for (const line of text.split('\n')) {
