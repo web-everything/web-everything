@@ -82,6 +82,7 @@ import { laneRefItemNum, laneRefAttemptTag, sessionSlugAttemptTag } from '../con
 import { parseSessionSlug } from '../conveyor/session-slug.mjs';
 import { classifyPr } from '../conveyor/pr-watch.mjs';
 import { deleteCompletion } from './completion-store.mjs';
+import { isSmokeSentinelPr, resolveSmokeRealWorker } from '../lib/smoke-real-worker.mjs';
 // #4174 — the WORKSPACE root (the shared parent of every primary checkout AND `.lanes/`), so a dispatched
 // session's cwd can be computed as a sibling of the checkout rather than a path inside it. Imported from the
 // guard rather than re-derived, for the SAME reason `explore-io.mjs#exploreScratchRoot` imports it: the region
@@ -117,7 +118,7 @@ import { assertMainNotStale, behindFiles, gitRun, isCodePath } from '../lib/main
 // #xrv69j6 — the pool-dir basenames a lane lives under (`web-everything` / `webeverything`), so the ONE lane
 // a dispatch will use can be resolved to an absolute path the same way `bootstrap-session.mjs#poolRoots`
 // already probes it, without re-deriving that table.
-import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
+import { CONSTELLATION_REPOS, ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { inFlight, notApplied } from './effect-executor.mjs';
 import { createFileRunStore } from './run-store.mjs';
 import { workerTierFor, probationWorkerForRoute } from '../lib/provider-routing.mjs';
@@ -1494,6 +1495,7 @@ export function releaseReservedLane(reservation, { run = execFileSync, root = RE
  * @param {string} [o.root] - THIS DISPATCHER'S OWN checkout — never the agent's cwd any more (#4174). Still what
  *   `assertNotALaneCheckout` checks and what the agent's brief is filled with an absolute path to (`{{WE_ROOT}}`),
  *   so it can `lane-pool acquire` before it has a checkout of its own; see {@link dispatchSessionCwd}.
+ * @param {string|null} [o.repo] - fallback repository binding; a payload repository takes precedence.
  * @param {Function} [o.spawnAgent] - injectable `(argv, opts) => stdout`; the default shells `claude`. Feeds
  *   the DEFAULT `provider` below; a caller supplying its own `provider` need not touch this at all.
  * @param {Function} [o.exec] - the `execFileSync`-shaped call the DEFAULT `spawnAgent` goes through. See
@@ -1512,6 +1514,7 @@ export function releaseReservedLane(reservation, { run = execFileSync, root = RE
  */
 export function createDispatchSinks({
   root = REPO_ROOT,
+  repo = null,
   exec = execFileSync,
   spawnAgent = (argv, opts) => defaultSpawnAgent(argv, opts, { exec }),
   // #3645/#3906 — EVERY REGISTERED KIND'S MODE, read from the environment ONCE, here, at sink-construction
@@ -1528,8 +1531,12 @@ export function createDispatchSinks({
   // agy-launcher-probation — `on`/`off`, read ONCE here like `modes` (see `probationLaunchFromEnv`).
   probationLaunch = probationLaunchFromEnv(),
   providerAvailable = dispatchProviderAvailable,
+  allowSentinel,
+  resolveSmoke = resolveSmokeRealWorker,
+  readLivePr = (query) => readLivePrState(query),
   provider = (request) => routeDispatchProvider(request, {
-    modes, registry, scriptExists, providerAvailable, agent: (r) => defaultClaudeProvider(r, { spawnAgent }), probationLaunch,
+    modes, registry, scriptExists, providerAvailable,
+    agent: (r) => defaultClaudeProvider(r, { spawnAgent, allowSentinel, resolveSmoke, readLivePr }), probationLaunch,
   }),
   mintSessionId = () => randomUUID(),
   now = () => new Date(),
@@ -1620,6 +1627,11 @@ export function createDispatchSinks({
       let wrappedPid = null;
       let handle;
       try {
+        // Provider-neutral admission: custom, probation and mechanical providers owe the same repair guard.
+        assertRepairPrAdmission(payload, {
+          repo: payload?.repo ?? repo ?? undefined, env: spawnEnv ?? process.env,
+          allowSentinel, resolveSmoke, readLivePr,
+        });
         handle = await provider({
           reportAttempt: (id) => { attemptId = id; },
           // 117 S3b — the provider ran this launch through the detached worker wrapper (its pid is the runner).
@@ -1647,7 +1659,7 @@ export function createDispatchSinks({
           effectKey: ctx?.key,
           // #3645/#3640 — WHICH KIND, WHICH LANE UNDER WHAT SCOPE, and (repairs) WHICH PR AND WHY. Already on
           // the effect payload; part of the port's request because a MECHANICAL provider (a wrapper, not an
-          // agent reading a brief) needs them as data. The `claude --bg` path ignores all five.
+          // agent reading a brief) needs them as data. Admission is checked before calling any provider.
           launchKind: payload?.launchKind,
           groupMembers: payload?.groupMembers,
           lane: payload?.lane,
@@ -1657,7 +1669,7 @@ export function createDispatchSinks({
           // agy-launcher-probation — the router's probation pick (a ci-heal dispatch carries it directly; a tick
           // dispatch carries it on its routing record) and the target repo, for `routeDispatchProvider`.
           probationWorker: payload?.probationWorker ?? payload?.routing?.probationWorker ?? null,
-          repo: payload?.repo,
+          repo: payload?.repo ?? repo ?? undefined,
           extraArgs,
           systemPromptFile: DISPATCHED_AGENT_SYSTEM_PROMPT_FILE,
           // #3857 — see `table` above; `modelReason` is `dispatch-lane.mjs`'s own input, riding the payload.
@@ -1943,6 +1955,65 @@ export function routeDispatchProvider(request, {
   return launchAgent(request);
 }
 
+/** Confirm a PR on the canonical GitHub host; unreadable evidence never authorizes a worker. */
+export function readLivePrState({ repo, pr }, {
+  run = (args, opts) => execFileSyncThrottled('gh', args, opts),
+} = {}) {
+  const refuse = (refusal) => ({ open: false, refusal });
+  try {
+    const result = JSON.parse(run([
+      'pr', 'view', String(pr), '--repo', `github.com/${repo}`, '--json', 'number,state,url',
+    ], {
+      encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
+      env: { ...process.env, GH_HOST: 'github.com' }, throttle: { noMemo: true },
+    }));
+    if (typeof result?.url !== 'string') return refuse('pr-unreadable');
+    const url = result.url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9]\d*)$/);
+    if (!url || url[1].toLowerCase() !== repo.toLowerCase() || url[2] !== String(pr)) return refuse('pr-wrong-host');
+    if (typeof result.number !== 'number' || result.number !== pr || !['OPEN', 'CLOSED', 'MERGED'].includes(result.state)) {
+      return refuse('pr-unreadable');
+    }
+    return result.state === 'OPEN' ? { open: true } : refuse('pr-not-open');
+  } catch (error) {
+    return refuse(/Could not resolve to a PullRequest/.test(`${error?.stderr ?? ''} ${error?.message ?? ''}`)
+      ? 'pr-not-found' : 'pr-unreadable');
+  }
+}
+
+/** Shared repair admission for sink dispatches and direct Claude calls. Returns the effective smoke opt-in. */
+function assertRepairPrAdmission(request, { repo: targetRepo, env, allowSentinel, resolveSmoke, readLivePr }) {
+  const kind = String(request.launchKind || 'build');
+  if (kind === 'fix' || kind === 'ci-heal') {
+    if (typeof allowSentinel !== 'boolean') allowSentinel = resolveSmoke({ env }).allowSentinel;
+    const refuse = (refusal, message = `operations: refusing to launch ${kind}: ${refusal}`) => {
+      throw notApplied(message, { code: 'WORKER_LAUNCH_REFUSED', refusal });
+    };
+    const slugPr = String(request.sessionSlug ?? '').match(/-(9\d{5})$/)?.[1];
+    const sentinelPr = isSmokeSentinelPr(request.pr) ? request.pr : slugPr;
+    if (sentinelPr != null) {
+      if (allowSentinel !== true) refuse('smoke-sentinel', `operations: refusing to launch a real worker for smoke sentinel PR #${sentinelPr} (set smokeRealWorker.allowSentinel or WE_SMOKE_ALLOW_REAL_WORKER=1 to allow)`);
+    }
+    // A smoke slug requires opt-in, but cannot exempt a supplied real or malformed PR.
+    const deliberateSmoke = isSmokeSentinelPr(request.pr) || (request.pr == null && slugPr != null);
+    if (kind === 'ci-heal' && !deliberateSmoke && !(request.pr == null && request.reason === 'main-red')) {
+      const validType = typeof request.pr === 'number' || (typeof request.pr === 'string' && /^[1-9]\d*$/.test(request.pr));
+      if (!validType) refuse('pr-malformed');
+      const pr = Number(request.pr);
+      if (!Number.isSafeInteger(pr) || pr <= 0) refuse('pr-malformed');
+      if (!targetRepo) refuse('repo-missing');
+      let repo;
+      try { repo = ghRepoSlug(targetRepo); } catch { refuse('repo-unresolved'); }
+      let verdict;
+      try { verdict = readLivePr({ repo, pr }); } catch { refuse('pr-unreadable'); }
+      if (verdict?.open !== true) {
+        refuse(verdict?.open === false && typeof verdict.refusal === 'string' && verdict.refusal
+          ? verdict.refusal : 'pr-unreadable');
+      }
+    }
+  }
+  return allowSentinel;
+}
+
 /**
  * THE DEFAULT provider port implementation (#3579) — Claude's own. Translates the port's CLI-independent
  * request into {@link buildAgentArgv}'s payload shape, hands the resulting argv to `spawnAgent`, and answers
@@ -1965,10 +2036,17 @@ export function defaultClaudeProvider(request, {
   wrapKind = (kind) => WRAPPABLE_LAUNCH_KINDS.includes(kind) && workerWrapperEnabledFor(kind),
   launchWrapped = launchWrappedClaudeWorker,
   resolveRoute = resolveOperationRoute,
+  allowSentinel,
+  resolveSmoke = resolveSmokeRealWorker,
+  readLivePr = (query) => readLivePrState(query),
 } = {}) {
+  const env = request.spawnEnv ?? process.env;
   if (request?.groupMembers?.length) {
     throw notApplied('dispatch-lane: grouped requests require a group-capable worker provider');
   }
+  const kind = String(request.launchKind || 'build');
+  // Keep direct provider calls guarded as well as sink dispatches; never trust a caller-supplied admission flag.
+  allowSentinel = assertRepairPrAdmission(request, { repo: request.repo, env, allowSentinel, resolveSmoke, readLivePr });
   // #x2psfwz — a PR_KIND session name (`review-`/`fix-`/`ci-heal-`/`inspect-<PR>`) carries NO attempt suffix
   // (session-slug.mjs's `mintSessionSlug` forbids one for these kinds), so a round-2 dispatch for the SAME PR
   // reuses the EXACT name round 1 used. Round 1's own agent brief wrote a completion record under that name
@@ -2022,11 +2100,11 @@ export function defaultClaudeProvider(request, {
   try { if (request.policyRoute) reportedModel = resolvePolicyModel('claude', launchedModel); } catch { /* Explicit reasoned pins may name models outside the policy catalogue. */ }
   request.reportModel?.(reportedModel);
   request.reportEffort?.(argv.find(arg => arg.startsWith('--effort='))?.slice(9) ?? argv[argv.indexOf('--effort') + 1]);
-  const kind = String(request.launchKind || 'build');
   if (wrapKind(kind)) {
     const launched = launchWrapped({
-      role: kind, session: request.sessionSlug, bgArgv: argv, cwd: request.cwd, env: workerSpawnEnv(request.spawnEnv ?? process.env), pr: request.pr ?? null,
+      role: kind, session: request.sessionSlug, bgArgv: argv, cwd: request.cwd, env: workerSpawnEnv(env), pr: request.pr ?? null,
       item: request.num ?? null, model: launchedModel, sessionId: request.sessionId,
+      allowRealSentinel: allowSentinel,
       route: claudeLaunchRouteFor({ policyRoute: request.policyRoute ?? request.route ?? resolveRoute({ operation: kind }),
         executor, reason: request.modelReason || request.table?.reason || `inherited ${kind} Claude tier route` }),
     });
