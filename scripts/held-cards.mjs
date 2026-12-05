@@ -6,9 +6,17 @@
 import { findUnmarkedLocusRefs } from './check-standards-rules.mjs';
 import { prefixOwnPathMentions } from './operations/deliver-item-wrapper.mjs';
 import { UNSIZED_KINDS } from './backlog/scaffold.mjs';
+import { idFromName } from './backlog/id.mjs';
 
 export const DEFAULT_MAX_LOAD = 15;
 export const DEFAULT_MAX_OPEN_PRS = 20;
+export const QUEUE_REQUEST_LINE = 'Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.';
+
+/** Only an absent field or literal booleans have a known queue request. */
+export function heldQueue(meta) {
+  if (meta == null || !Object.hasOwn(meta, 'queue')) return true;
+  return typeof meta.queue === 'boolean' ? meta.queue : null;
+}
 
 /** The item's title: its first closed `**bold**` span, else the line with any unclosed `**` stripped; trailing
  *  `.`, `:` or `,` dropped (a lead like "Follow-up from #3981 (...):" reads as a title, not a dangling clause). */
@@ -114,19 +122,96 @@ export function planFiling(items, { defaults = { kind: 'story', size: 3 } } = {}
     return { num: item.num, title: item.title, kind,
       // A task/feature is never sized and `file-item` refuses one that is (#x0h3pe4): file it with no size.
       size: UNSIZED_KINDS.has(kind) ? null : (meta.size ?? defaults.size), digest: `${digest} (Held-card #${item.num} from the operator handoff list.)`,
-      scope: meta.scope ?? [], parent: meta.parent ?? null };
+      scope: meta.scope ?? [], parent: meta.parent ?? null, ...(heldQueue(meta) === false ? { queue: false } : {}) };
   });
 }
 
-export function markFiled(md, filings, { dateEt, pr }) {
+export function markFiled(md, filings, { dateEt, pr, strict = false }) {
   const lines = md.split('\n');
-  const ids = new Map(filings.map(({ num, id }) => [num, id]));
-  for (const item of parseHeldCards(md).items) {
+  const items = parseHeldCards(md).items;
+  if (strict) {
+    for (const filing of filings) {
+      const matches = items.filter(item => item.num === filing.num);
+      if (!matches.length) throw new Error(`item-unknown: ${filing.num}`);
+      if (matches.length !== 1) throw new Error(`item-ambiguous: ${filing.num}`);
+      if (matches[0].done) throw new Error(`item-not-pending: ${filing.num} (${matches[0].doneReason})`);
+    }
+  }
+  const ids = new Map(filings.map(filing => [filing.num, filing]));
+  for (const item of items) {
     if (ids.has(item.num) && completionMarker(item.text) !== 'FILED') {
+      const filing = ids.get(item.num);
       const cr = lines[item.startLine].endsWith('\r') ? '\r' : '';
       lines[item.startLine] = lines[item.startLine].replace(/\r$/, '') +
-        ` — **FILED ${dateEt} as ${ids.get(item.num)}, PR #${pr}**${cr}`;
+        ` — **FILED ${dateEt} as ${filing.id}, PR #${pr}${filing.queue === false ? ', not queued' : ''}**${cr}`;
     }
   }
   return lines.join('\n');
+}
+
+/** The flag position precedes the title; title prose can never supply queue evidence. */
+export function parsePrBodyLines(body) {
+  return body.split(/\r?\n/).flatMap(line => {
+    const match = /^- Held item ([1-9][0-9]*) → (\d{1,5}|x[0-9a-z]{6})( \[not queued\])?: (.+)$/.exec(line);
+    return match ? [{ num: Number(match[1]), id: match[2], queue: !match[3] }] : [];
+  });
+}
+
+/** Classify every diff section before binding anything. Only complete, newly added card text is evidence. */
+export function parseCardDiff(diff) {
+  const sections = [];
+  const lines = diff.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  for (const line of lines) {
+    if (line.startsWith('diff --git')) sections.push([]);
+    if (!sections.length) return [{ kind: 'unreadable', index: 0 }];
+    sections.at(-1).push(line);
+  }
+  return sections.map((section, index) => {
+    const unreadable = { kind: 'unreadable', index }, ignored = { kind: 'ignored', index };
+    const header = /^diff --git a\/(\S+) b\/(\S+)$/.exec(section[0]);
+    if (!header) return unreadable;
+    const [, from, rel] = header;
+    if (from !== rel || !/^backlog\/[^/]+\.md$/.test(rel)) return ignored;
+    const mode = section.find(line => line.startsWith('new file mode '));
+    if (!mode) return ignored;
+    const hunks = section.flatMap((line, n) => line.startsWith('@@') ? [n] : []);
+    if (!section.includes('--- /dev/null') || hunks.length !== 1) return unreadable;
+    const hunk = /^@@ -0,0 \+1(?:,([0-9]+))? @@(?: .*)?$/.exec(section[hunks[0]]);
+    const added = section.slice(hunks[0] + 1);
+    if (!hunk || added.length !== Number(hunk[1] ?? 1) || added.some(line => !line.startsWith('+'))) return unreadable;
+    const id = idFromName(rel.slice('backlog/'.length, -'.md'.length));
+    if (mode !== 'new file mode 100644' || !id) return ignored;
+    const content = added.map(line => line.slice(1));
+    const heading = content.findIndex(line => line.startsWith('# '));
+    const leadEnd = content.findIndex((line, n) => n > heading && line.startsWith('## '));
+    const lead = heading < 0 ? '' : content.slice(heading + 1, leadEnd < 0 ? undefined : leadEnd).join('\n').trim();
+    const heldNum = /\(Held-card #([1-9][0-9]*) from the operator handoff list\.\)$/.exec(lead)?.[1];
+    return { kind: 'card', index, id, rel, title: heading < 0 ? null : content[heading].slice(2),
+      heldNum: heldNum === undefined ? null : Number(heldNum) };
+  });
+}
+
+/** Refuse the first failing evidence stage, collecting that stage's reasons in selection order. */
+export function bindMarkItems({ items, selected, bodyLines, cards }) {
+  const refusals = cards.filter(card => card.kind === 'unreadable').map(card => `pr-diff-unreadable: ${card.index}`);
+  if (refusals.length) return { refusals };
+  const filings = [];
+  for (const { num } of selected) {
+    const body = bodyLines.filter(line => line.num === num);
+    if (body.length !== 1) { refusals.push(`${body.length ? 'item-in-pr-body-twice' : 'item-not-in-pr-body'}: ${num}`); continue; }
+    const files = cards.filter(card => card.kind === 'card' && card.heldNum === num);
+    if (files.length !== 1) { refusals.push(`${files.length ? 'item-in-pr-twice' : 'item-not-in-pr'}: ${num}`); continue; }
+    if (files[0].title !== items.find(item => item.num === num)?.title) { refusals.push(`item-title-mismatch: ${num}`); continue; }
+    if (files[0].id !== body[0].id) { refusals.push(`item-id-mismatch: ${num}`); continue; }
+    filings.push({ num, id: files[0].id, rel: files[0].rel, queue: body[0].queue });
+  }
+  if (refusals.length) return { refusals };
+  const seen = new Set(), duplicates = new Set();
+  for (const { id } of filings) {
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  if (duplicates.size) return { refusals: [...duplicates].map(id => `card-id-twice: ${id}`) };
+  return { filings };
 }

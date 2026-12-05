@@ -13,11 +13,14 @@ when quiet.
 
 ```bash
 node scripts/held-cards-io.mjs add --title="<card title>" --body="<why, evidence, ET times>" \
-  [--kind=story|task|epic|decision --size=<fib> --scope=we:a.mjs,we:b.mjs --parent=<NNN>]
+  [--kind=story|task|epic|decision --size=<fib> --scope=we:a.mjs,we:b.mjs --parent=<NNN> --queue=false]
 ```
 
 It takes the next item number and stamps the time in ET. The structured flags are optional. Give them when you
 know them, so filing needs no guessing.
+`--queue=false` stores `queue:false` on the item; when it files, `file-item` gets `--queue=false`, so the
+card is written but not cleared for the conveyor; clear it later with
+`node scripts/conveyor/queue.mjs add <id>`. `false` is the only accepted value.
 
 ## Status
 
@@ -50,6 +53,7 @@ before skipping the item. It never edits the list.
 ```bash
 node scripts/held-cards-io.mjs file --dry-run     # the plan: which items, with kind and size
 node scripts/held-cards-io.mjs file --dry-run --item=612,613
+node scripts/held-cards-io.mjs file --item=612,613 --queue=false   # file, but do not clear for the conveyor
 node scripts/held-cards-io.mjs file               # refuses when busy
 ```
 
@@ -72,6 +76,24 @@ kept lane is still needed.
 `--blocking` skips the quiet check and files every card with `file-item --queue=false`, so a blocking card is written
 but not cleared for the conveyor. Use it only under rule 21's exception. Clear one later with
 `node scripts/conveyor/queue.mjs add <id>`.
+
+`file --queue=false` files every selected item off the queue for that run. An item files off the queue when
+its own field or the run flag says so, or on every `--blocking` run; nothing makes a `queue:false` item queue.
+Items without the field queue as before. A held-card `queue` value other than `true` or `false` refuses the
+run (exit 2, `item-queue-invalid: N`). Each off-queue item shows `[not queued]` after its dry-run title,
+between its id and title on its PR-body line, and `, not queued` inside its FILED marker. Every PR body ends
+with `Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.` These record the
+filing request, not a reading of the conveyor queue. The default still never queues an epic or a decision.
+
+`mark --pr=<P> --item=<n,...> [--dry-run] [--json] [--repo-root=<dir>]` recovers a held-cards PR that opened
+before marking failed. It reads the card id and queue request from each PR-body item line and checks them
+against the one new card file whose lead ends with `(Held-card #N from the operator handoff list.)`.
+It refuses (exit 2, nothing written) a body without the queue-request line: an older body cannot prove
+whether `--queue=false` was passed. Every item must still be pending, with valid queue metadata and the
+same title, when it writes, and must bind to its own new card file with a distinct id. A failed marking
+step prints this command for the items it filed. `--queue` is refused: recovery records the PR's request.
+`--json` prints one JSON object on stdout; diagnostics stay on stderr. A GitHub timeout or output overflow
+stops recovery without marking; inspect the PR manually and retry `mark` after readable evidence is available.
 
 If the run fails after its first `file-item` call and no PR opened, it keeps the lane. It prints the step that failed,
 each filed item as `<num> → <id> (<rel>)`, each item not filed, and the kept lane and holder, then exits 1. The held

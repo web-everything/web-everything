@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +12,24 @@ const lockDir = (file) => lockDirFor(lockRootFor(file), path.resolve(file));
 const dirs = [];
 const CARD_SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
-afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+const QUEUE_REQUEST_LINE = 'Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.';
+const heldSuffix = n => `(Held-card #${n} from the operator handoff list.)`;
+function heldPr({ state = 'OPEN', head = 'lane/held-cards-20261005-1440',
+  lines = ['- Held item 1 → x123abc [not queued]: First', '- Held item 2 → x456def: Second'],
+  cards = [{ path: 'backlog/x123abc-first.md', title: 'First', lead: `body ${heldSuffix(1)}` },
+    { path: 'backlog/x456def-second.md', title: 'Second', lead: `body ${heldSuffix(2)}` }], requestLine = true } = {}) {
+  const body = [...lines, ...(requestLine ? [QUEUE_REQUEST_LINE] : [])].join('\n') + '\n';
+  const diff = cards.map(card => {
+    const content = ['---', 'type: story', '---', `# ${card.title}`, '', card.lead, '', '## Acceptance', '', '- [ ] done'];
+    return `diff --git a/${card.path} b/${card.path}\nnew file mode 100644\nindex 0000000..abcdef0\n--- /dev/null\n+++ b/${card.path}\n@@ -0,0 +1,${content.length} @@\n${content.map(l => `+${l}`).join('\n')}\n`;
+  }).join('');
+  return { view: JSON.stringify({ number: 4242, state, headRefName: head, body }), diff };
+}
+afterEach(() => {
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 function harness({ load = 1, fail = '', count = 1 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'held-cards-'));
   dirs.push(dir);
@@ -46,6 +63,34 @@ function harness({ load = 1, fail = '', count = 1 } = {}) {
   };
   return { dir, list, state, calls, out, errors, deps, run: args => main(args, deps),
     text: () => fs.readFileSync(list, 'utf8'), matching: arg => calls.filter(c => c.args.includes(arg)) };
+}
+
+/** New queue/recovery cases cannot consult the checkout, host processes or wall clock. */
+function queueHarness(options = {}) {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-10-05T18:40:00Z'));
+  vi.spyOn(os, 'hostname').mockReturnValue('held-cards-fixture');
+  vi.spyOn(process, 'kill').mockImplementation(() => { throw new Error('unexpected host liveness probe'); });
+  const h = harness(options);
+  const exec = h.deps.exec;
+  h.pr = heldPr();
+  h.deps.exec = (bin, args, opts) => {
+    expect(opts.cwd).toBe(h.dir);
+    if (bin === 'gh' && (args[1] === 'view' || args[1] === 'diff')) {
+      h.calls.push({ bin, args, options: opts });
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(true);
+      return h.pr[args[1]];
+    }
+    return exec(bin, args, opts);
+  };
+  h.deps.readFile = (file, encoding) => {
+    if (!String(file).startsWith(h.dir + path.sep)) throw new Error('fixture read outside temp root');
+    return fs.readFileSync(file, encoding);
+  };
+  h.invoke = (verb, args = []) => h.run([verb, `--repo-root=${h.dir}`, ...args]);
+  h.mark = (args = []) => h.invoke('mark', ['--pr=4242', '--item=1,2', ...args]);
+  h.clear = () => { h.out.length = 0; h.errors.length = 0; h.calls.length = 0; };
+  return h;
 }
 
 describe('held cards file audit and recovery', () => {
@@ -213,6 +258,33 @@ describe('held cards file audit and recovery', () => {
     expect(h.text()).not.toContain('FILED');
   });
 
+  it.each([false, true])('a marking failure names the recovery command for filed items only (partial %s)', async partial => {
+    const h = queueHarness();
+    fs.writeFileSync(h.list, '1. **First.** body\n2. **Second.** body\n3. **Third.** body\n');
+    intercept(h, args => args.includes('open-pr'), () => JSON.stringify({ number: 4242 }));
+    if (partial) intercept(h, args => args.includes('file-item') && args.includes('--title=Second'), () => { throw new Error('second refused'); });
+    refuseMark(h);
+    const selection = partial ? '1,2,3' : '1';
+    expect(await file(h, [`--item=${selection}`])).toBe(1);
+    const nums = partial ? '1,3' : '1';
+    const command = `run: node scripts/held-cards-io.mjs mark --pr=4242 --item=${nums}`;
+    expect(h.errors.join('').split('\n').filter(l => l.startsWith('run:'))).toEqual([command]);
+    expect(h.errors.join('').match(/PR #4242 opened; marking failed/g)).toHaveLength(1);
+    if (partial) expect(h.errors.join('')).toContain('NOT FILED 2');
+    const bodyArg = h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile='));
+    const body = fs.readFileSync(bodyArg.slice(11), 'utf8');
+    expect(body.endsWith(QUEUE_REQUEST_LINE + '\n')).toBe(true);
+    const cards = nums.split(',').map((n, i) => ({ path: `backlog/${4001 + i}.md`,
+      title: n === '1' ? 'First' : 'Third', lead: `body ${heldSuffix(n)}` }));
+    h.pr = heldPr({ lines: body.trimEnd().split('\n'), cards, requestLine: false });
+    h.deps.writeFile = fs.writeFileSync;
+    h.out.length = 0;
+    expect(await h.invoke('mark', [`--pr=4242`, `--item=${nums}`])).toBe(0);
+    h.out.length = 0;
+    expect(await h.invoke('file', ['--dry-run'])).toBe(0);
+    expect(h.out.join('')).toBe(partial ? '2. story 3 Second\n' : '2. story 3 Second\n3. story 3 Third\n');
+  });
+
   it.each([false, true])('a release failure is reported apart and never replaces the result (mark fails %s)', async markingFails => {
     const h = harness({ fail: 'release' });
     if (markingFails) refuseMark(h);
@@ -342,7 +414,7 @@ describe('held cards file item filter', () => {
     expect(h.text()).toContain('3. **Third.** body\n');
     expect(h.matching('commit')[0].args.slice(-2)).toEqual(['--', 'backlog/4001.md']);
     const bodyArg = h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile='));
-    expect(fs.readFileSync(bodyArg.slice(11), 'utf8')).toBe('- Held item 2 → 4001: Second\n');
+    expect(fs.readFileSync(bodyArg.slice(11), 'utf8')).toBe('- Held item 2 → 4001: Second\n' + QUEUE_REQUEST_LINE + '\n');
     expect(h.matching('verify')).toHaveLength(1);
     expect(h.matching('release')).toHaveLength(1);
   });
@@ -690,5 +762,368 @@ describe('held cards ceiling CLI', () => {
     expect(h.out.at(-1)).toContain('open PRs 3 ≥ 2');
     expect(await h.invoke('status', ['--max-open-prs=5'])).toBe(0);
     expect(h.out.at(-1)).toContain('QUIET');
+  });
+});
+
+
+describe('held cards queue flags', () => {
+  it('add --queue=false stores the field; every other value refuses without a write', async () => {
+    const h = queueHarness();
+    expect(await h.invoke('add', ['--title=Third', '--queue=false'])).toBe(0);
+    expect(h.text()).toContain('"queue":false');
+    const before = h.text();
+    for (const flag of ['--queue', '--queue=', '--queue=true', '--queue=no']) {
+      h.clear();
+      expect(await h.invoke('add', ['--title=Fourth', flag])).toBe(1);
+      expect(h.errors.join('')).toBe('--queue only accepts false\n');
+      expect(h.calls).toEqual([]);
+      expect(h.text()).toBe(before);
+    }
+  });
+
+  it('a held queue:false item files off the queue, leaving the other request unchanged', async () => {
+    const h = queueHarness();
+    fs.writeFileSync(h.list, '1. **First.** body\n    <!-- held-card: {"queue":false} -->\n2. **Second.** body\n');
+    expect(await h.invoke('file')).toBe(0);
+    const calls = h.matching('file-item');
+    expect(calls[0].args.slice(-2)).toEqual(['--queue=false', '--json']);
+    expect(calls[1].args.some(a => a.startsWith('--queue'))).toBe(false);
+    expect(h.text()).toContain('as 4001, PR #4242, not queued**');
+    expect(h.text()).toContain('as 4002, PR #4242**');
+    const bodyArg = h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile='));
+    expect(fs.readFileSync(bodyArg.slice(11), 'utf8')).toBe('- Held item 1 → 4001 [not queued]: First\n- Held item 2 → 4002: Second\n' + QUEUE_REQUEST_LINE + '\n');
+  });
+
+  it.each(['--queue=false', '--blocking'])('%s files off the queue everywhere, including recovery', async flag => {
+    const h = queueHarness();
+    expect(await h.invoke('file', ['--dry-run', '--item=1', flag])).toBe(0);
+    expect(h.out.join('')).toBe('1. story 3 First [not queued]\n');
+    h.clear();
+    expect(await h.invoke('file', ['--item=1,2', flag])).toBe(0);
+    expect(h.matching('file-item').every(c => c.args.slice(-2).join(' ') === '--queue=false --json')).toBe(true);
+    expect(h.text().match(/, not queued\*\*/g)).toHaveLength(2);
+    const arg = h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile='));
+    const body = fs.readFileSync(arg.slice(11), 'utf8');
+    expect(body).toBe('- Held item 1 → 4001 [not queued]: First\n- Held item 2 → 4002 [not queued]: Second\n' + QUEUE_REQUEST_LINE + '\n');
+    fs.writeFileSync(h.list, '1. **First.** body\n2. **Second.** body\n');
+    h.pr = heldPr({ lines: body.trimEnd().split('\n'), requestLine: false, cards: [
+      { path: 'backlog/4001.md', title: 'First', lead: `body ${heldSuffix(1)}` },
+      { path: 'backlog/4002.md', title: 'Second', lead: `body ${heldSuffix(2)}` },
+    ] });
+    h.clear();
+    expect(await h.mark()).toBe(0);
+    expect(h.text().match(/, not queued\*\*/g)).toHaveLength(2);
+  });
+
+  it.each(['--queue=true', '--queue', '--queue=', '--queue=no', '--queue=false\n'])(
+    'file refuses invalid run flag %s before locking or executing', async flag => {
+      const h = queueHarness(), before = h.text();
+      expect(await h.invoke('file', [flag])).toBe(1);
+      expect(h.errors.join('')).toBe('invalid queue\n');
+      expect(h.calls).toEqual([]);
+      expect(h.text()).toBe(before);
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    });
+
+  it.each([[], ['--dry-run'], ['--item=1'], ['--dry-run', '--item=1']].map(flags => ({ flags })))('invalid held queue refuses $flags before any subprocess', async ({ flags }) => {
+    const h = queueHarness();
+    fs.writeFileSync(h.list, '1. **First.** body\n    <!-- held-card: {"queue":"no"} -->\n2. **Second.** body\n');
+    const before = h.text();
+    expect(await h.invoke('file', flags)).toBe(2);
+    expect(h.errors.join('')).toBe('item-queue-invalid: 1\n');
+    expect(h.calls).toEqual([]);
+    expect(h.text()).toBe(before);
+  });
+
+  it('file revalidates queue metadata under the filing lock before acquiring a lane', async () => {
+    const h = queueHarness(), before = h.text();
+    let reads = 0;
+    h.deps.readFile = (file, enc) => file === h.list && ++reads === 2
+      ? before.replace('    More text', '    <!-- held-card: {"queue":"false"} -->') : fs.readFileSync(file, enc);
+    expect(await h.invoke('file', ['--item=1'])).toBe(2);
+    expect(h.errors.join('')).toBe('item-queue-invalid: 1\n');
+    expect(h.calls).toEqual([]);
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  it('dry-run text and JSON show the effective request without subprocesses', async () => {
+    const h = queueHarness();
+    fs.writeFileSync(h.list, '1. **First.** body\n    <!-- held-card: {"queue":false} -->\n2. **Second.** body\n');
+    const before = h.text();
+    expect(await h.invoke('file', ['--dry-run'])).toBe(0);
+    expect(h.out.join('')).toBe('1. story 3 First [not queued]\n2. story 3 Second\n');
+    h.clear();
+    expect(await h.invoke('file', ['--dry-run', '--json'])).toBe(0);
+    const plan = JSON.parse(h.out.join(''));
+    expect(plan[0].queue).toBe(false);
+    expect(plan[1]).not.toHaveProperty('queue');
+    expect(h.calls).toEqual([]);
+    expect(h.text()).toBe(before);
+  });
+
+  it('a title containing not queued cannot forge the PR-body request or the recovered marker', async () => {
+    const h = queueHarness();
+    const before = '1. **First (not queued).** body\n2. **Second [not queued].** body\n    <!-- held-card: {"queue":false} -->\n';
+    fs.writeFileSync(h.list, before);
+    expect(await h.invoke('file')).toBe(0);
+    const arg = h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile='));
+    const body = fs.readFileSync(arg.slice(11), 'utf8');
+    expect(body).toBe('- Held item 1 → 4001: First (not queued)\n- Held item 2 → 4002 [not queued]: Second [not queued]\n' + QUEUE_REQUEST_LINE + '\n');
+    fs.writeFileSync(h.list, before);
+    h.pr = heldPr({ lines: body.trimEnd().split('\n'), requestLine: false, cards: [
+      { path: 'backlog/4001.md', title: 'First (not queued)', lead: `body ${heldSuffix(1)}` },
+      { path: 'backlog/4002.md', title: 'Second [not queued]', lead: `body ${heldSuffix(2)}` },
+    ] });
+    h.clear();
+    expect(await h.mark()).toBe(0);
+    expect(h.text()).toContain('as 4001, PR #4242**');
+    expect(h.text()).toContain('as 4002, PR #4242, not queued**');
+  });
+});
+
+describe('held cards mark recovery', () => {
+  it.each(['OPEN', 'MERGED'])('marks a %s PR using only its body and new files, preserving a concurrent addition', async state => {
+    const h = queueHarness();
+    h.pr = heldPr({ state });
+    const exec = h.deps.exec;
+    h.deps.exec = (bin, args, opts) => {
+      if (args[1] === 'diff') fs.appendFileSync(h.list, '3. **Concurrent.** keep\n');
+      return exec(bin, args, opts);
+    };
+    expect(await h.mark()).toBe(0);
+    expect(h.text()).toContain('as x123abc, PR #4242, not queued**');
+    expect(h.text()).toContain('as x456def, PR #4242**');
+    expect(h.text()).toContain('3. **Concurrent.** keep\n');
+    expect(h.calls.map(c => c.args)).toEqual([
+      ['pr', 'view', '4242', '--repo', 'web-everything/web-everything', '--json', 'number,state,headRefName,body'],
+      ['pr', 'diff', '4242', '--repo', 'web-everything/web-everything'],
+    ]);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  it('mark dry-run locks, binds in requested order, prints mappings, and writes nothing', async () => {
+    const h = queueHarness(), before = h.text();
+    h.deps.writeFile = () => { throw new Error('dry run must not write'); };
+    expect(await h.mark(['--item=2,1', '--dry-run'])).toBe(0);
+    expect(h.out.join('')).toBe('2 → x456def (backlog/x456def-second.md, default)\n1 → x123abc (backlog/x123abc-first.md, --queue=false)\n');
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  const refusalCases = [
+    ['other head', { head: 'lane/other' }, [], 'pr-not-held-cards'],
+    ['closed', { state: 'CLOSED' }, [], 'pr-closed'],
+    ['draft state', { state: 'DRAFT' }, [], 'pr-state-unknown: DRAFT'],
+    ['empty state', { state: '' }, [], 'pr-state-unknown: '],
+    ['missing pr', {}, ['NO_PR'], 'pr-flag-invalid', true],
+    ['bare pr', {}, ['--pr'], 'pr-flag-invalid', true],
+    ['zero pr', {}, ['--pr=0'], 'pr-flag-invalid', true],
+    ['text pr', {}, ['--pr=x'], 'pr-flag-invalid', true],
+    ['newline pr', {}, ['--pr=4242\n'], 'pr-flag-invalid', true],
+    ['missing item', {}, ['NO_ITEM'], 'item-flag-needs-value', true],
+    ['bare item', {}, ['--item'], 'item-flag-needs-value', true],
+    ['duplicate item', {}, ['--item=1,1'], 'item-duplicate: 1', true],
+    ['queue false flag', {}, ['--queue=false'], 'mark-queue-comes-from-pr', true],
+    ['queue true flag', {}, ['--queue=true'], 'mark-queue-comes-from-pr', true],
+    ['queue bare flag', {}, ['--queue'], 'mark-queue-comes-from-pr', true],
+    ['unknown flag', {}, ['--force'], 'mark-unknown-flag: force', true],
+    ['flag order', {}, ['--force', '--queue=false'], 'mark-unknown-flag: force', true],
+    ['flag order queue first', {}, ['--queue=', '--force'], 'mark-queue-comes-from-pr', true],
+    ['body twice', { lines: ['- Held item 1 → x123abc: First', '- Held item 1 → x123abc: First', '- Held item 2 → x456def: Second'] }, [], 'item-in-pr-body-twice: 1'],
+    ['no body', { lines: [] }, ['--item=1'], 'item-not-in-pr-body: 1'],
+    ['request line twice', { lines: ['- Held item 1 → x123abc: First', QUEUE_REQUEST_LINE] }, [], 'pr-queue-request-twice: 4242'],
+    ['two cards', { cards: [{ path: 'backlog/x123abc-first.md', title: 'First', lead: heldSuffix(1) }, { path: 'backlog/x999zzz-first.md', title: 'First', lead: heldSuffix(1) }] }, ['--item=1'], 'item-in-pr-twice: 1'],
+    ['title changed', { cards: [{ path: 'backlog/x123abc-first.md', title: 'Other', lead: heldSuffix(1) }] }, ['--item=1'], 'item-title-mismatch: 1'],
+    ['id changed', { lines: ['- Held item 1 → x999zzz: First'] }, ['--item=1'], 'item-id-mismatch: 1'],
+    ['same id', { lines: ['- Held item 1 → x123abc: First', '- Held item 2 → x123abc: Second'], cards: [
+      { path: 'backlog/x123abc-first.md', title: 'First', lead: heldSuffix(1) }, { path: 'backlog/x123abc-second.md', title: 'Second', lead: heldSuffix(2) }] }, [], 'card-id-twice: x123abc'],
+    ['mid-lead quote', { cards: [{ path: 'backlog/x123abc-first.md', title: 'First', lead: `${heldSuffix(1)} quoted only` }] }, ['--item=1'], 'item-not-in-pr: 1'],
+    ['short id', { cards: [{ path: 'backlog/x1abc-first.md', title: 'First', lead: heldSuffix(1) }] }, ['--item=1'], 'item-not-in-pr: 1'],
+    ['suffix 61 is not 6', { lines: ['- Held item 6 → x123abc: First'], cards: [{ path: 'backlog/x123abc-first.md', title: 'First', lead: heldSuffix(61) }] }, ['--item=6'], 'item-not-in-pr: 6'],
+  ];
+  it.each(refusalCases)('refuses %s without writing or leaking the filing lock', async (name, prOptions, flags, reason, early) => {
+    const h = queueHarness();
+    h.pr = heldPr(prOptions);
+    if (name === 'suffix 61 is not 6') fs.writeFileSync(h.list, '6. **First.** body\n');
+    const before = h.text();
+    const args = ['--pr=4242', '--item=1,2', ...flags].filter(a => a !== 'NO_PR' && a !== 'NO_ITEM');
+    if (flags.includes('NO_PR')) args.splice(0, 1);
+    if (flags.includes('NO_ITEM')) args.splice(args.indexOf('--item=1,2'), 1);
+    h.deps.writeFile = () => { throw new Error('refusal must not write'); };
+    expect(await h.invoke('mark', args)).toBe(2);
+    expect(h.errors.join('')).toBe(reason + '\n');
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    if (early) expect(h.calls).toEqual([]);
+  });
+
+  it.each(['FILED', 'BUILT', 'invalid queue'])('refuses a list item already %s before any subprocess', async variant => {
+    const h = queueHarness();
+    fs.writeFileSync(h.list, variant === 'invalid queue' ? '1. **First.** body\n    <!-- held-card: {"queue":"no"} -->\n'
+      : `1. **First.** ${variant}\n`);
+    const before = h.text();
+    expect(await h.mark(['--item=1'])).toBe(2);
+    expect(h.errors.join('')).toBe(variant === 'invalid queue' ? 'item-queue-invalid: 1\n' : `item-not-pending: 1 (${variant})\n`);
+    expect(h.text()).toBe(before);
+    expect(h.calls).toEqual([]);
+  });
+
+  it.each(['modified', 'context', 'missing hunk', 'multiple hunks', 'bad header'])('refuses %s diff evidence', async variant => {
+    const h = queueHarness();
+    if (variant === 'modified') h.pr.diff = h.pr.diff.replaceAll('new file mode 100644\n', '');
+    if (variant === 'context') h.pr.diff = h.pr.diff.replace('+body ', ' body ');
+    if (variant === 'missing hunk') h.pr.diff = h.pr.diff.replace(/^@@.*\n/m, '');
+    if (variant === 'multiple hunks') h.pr.diff = h.pr.diff.replace('+---\n', '@@ -0,0 +1,1 @@\n+---\n');
+    if (variant === 'bad header') h.pr.diff = 'diff --git a/only\n';
+    const before = h.text();
+    expect(await h.mark(['--item=1'])).toBe(2);
+    expect(h.errors.join('')).toBe(variant === 'modified' ? 'item-not-in-pr: 1\n' : 'pr-diff-unreadable: 0\n');
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  it.each(['view throws', 'diff throws', 'not json', 'array', 'missing body', 'wrong number', 'timeout', 'overflow'])(
+    'fails closed on GitHub %s, with bounded calls and no write', async variant => {
+      const h = queueHarness(), before = h.text();
+      const exec = h.deps.exec;
+      h.deps.exec = (bin, args, opts) => {
+        if (bin === 'gh') {
+          expect(opts.timeout).toBeGreaterThan(0);
+          expect(opts.timeout).toBeLessThanOrEqual(60_000);
+          expect(opts.maxBuffer).toBeGreaterThan(0);
+          expect(opts.maxBuffer).toBeLessThanOrEqual(16 * 1024 * 1024);
+          if (variant === 'timeout') throw new Error('gh timed out; retry mark after GitHub recovers');
+          if (variant === 'overflow') {
+            const oversized = 'x'.repeat(opts.maxBuffer + 1);
+            if (Buffer.byteLength(oversized) > opts.maxBuffer) throw new Error('gh output overflow; inspect PR manually');
+          }
+          if (variant === 'view throws' && args[1] === 'view' || variant === 'diff throws' && args[1] === 'diff') throw new Error(variant);
+        }
+        return exec(bin, args, opts);
+      };
+      if (variant === 'not json') h.pr.view = 'not json';
+      if (variant === 'array') h.pr.view = '[]';
+      if (variant === 'missing body') { const pr = JSON.parse(h.pr.view); delete pr.body; h.pr.view = JSON.stringify(pr); }
+      if (variant === 'wrong number') h.pr.view = h.pr.view.replace('4242', '4243');
+      expect(await h.mark()).toBe(1);
+      expect(h.errors.join('')).toContain(variant === 'timeout' ? 'gh timed out' : variant === 'overflow' ? 'gh output overflow'
+        : variant.endsWith('throws') ? variant : 'gh returned an invalid PR view');
+      expect(h.text()).toBe(before);
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    });
+
+  it.each([false, true])('refuses ambiguous legacy queue evidence (dry run %s)', async dry => {
+    for (const meta of ['', '    <!-- held-card: {"queue":false} -->\n', 'legacy blocking']) {
+      const h = queueHarness();
+      fs.writeFileSync(h.list, '1. **First.** body\n' + (meta === 'legacy blocking' ? '' : meta));
+      h.pr = heldPr({ lines: ['- Held item 1 → x123abc: First'], requestLine: false });
+      const before = h.text();
+      h.deps.writeFile = () => { throw new Error('legacy refusal must not write'); };
+      expect(await h.mark(['--item=1', ...(dry ? ['--dry-run'] : [])])).toBe(2);
+      expect(h.errors.join('')).toBe('pr-queue-request-unknown: 4242\n');
+      expect(h.text()).toBe(before);
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    }
+  });
+
+  it.each([false, true])('mark fails fast while file holds the filing lock (dry run %s)', async dry => {
+    const h = queueHarness();
+    const exec = h.deps.exec;
+    let nested;
+    h.deps.exec = (bin, args, opts) => {
+      if (args.includes('file-item') && !nested) nested = h.mark(dry ? ['--dry-run'] : []);
+      return exec(bin, args, opts);
+    };
+    expect(await h.invoke('file', ['--blocking'])).toBe(0);
+    expect(await nested).toBe(1);
+    expect(h.errors.join('')).toContain('another held-cards filing run is in progress');
+    expect(h.calls.filter(c => c.bin === 'gh')).toEqual([]);
+  });
+
+  it('mark stops when its filing lock is lost during diff and leaves the foreign lock standing', async () => {
+    const h = queueHarness(), before = h.text();
+    const exec = h.deps.exec;
+    const foreign = { owner: 'foreign-host:1:abc', path: `${h.list}.filing`, pid: null, heartbeatAt: '2026-10-05T18:40:00.000Z' };
+    h.deps.exec = (bin, args, opts) => {
+      if (args[1] === 'diff') fs.writeFileSync(path.join(lockDir(`${h.list}.filing`), 'lock.json'), JSON.stringify(foreign));
+      return exec(bin, args, opts);
+    };
+    expect(await h.mark()).toBe(1);
+    expect(h.errors.join('')).toContain('lost');
+    expect(h.text()).toBe(before);
+    expect(JSON.parse(fs.readFileSync(path.join(lockDir(`${h.list}.filing`), 'lock.json'), 'utf8')).owner).toBe(foreign.owner);
+  });
+
+  it.each(['FILED', 'BUILT', 'removed', 'queue', 'title'])('mark revalidates %s under the list lock and keeps concurrent edits', async variant => {
+    const h = queueHarness();
+    let changed = h.text().replace('    More text', '    More text\n3. **Concurrent.** keep');
+    if (variant === 'FILED' || variant === 'BUILT') changed = changed.replace('**First.** scripts/lib/jury-core.mjs', `**First.** ${variant}`);
+    if (variant === 'removed') changed = '2. **Second.** body\n3. **Concurrent.** keep\n';
+    if (variant === 'queue') changed = changed.replace('    More text', '    <!-- held-card: {"queue":"no"} -->');
+    if (variant === 'title') changed = changed.replace('**First.**', '**Renamed.**');
+    const read = h.deps.readFile;
+    h.deps.readFile = (file, enc) => {
+      if (file === h.list && fs.existsSync(lockDir(h.list))) fs.writeFileSync(h.list, changed);
+      return read(file, enc);
+    };
+    h.deps.writeFile = () => { throw new Error('locked refusal must not write'); };
+    expect(await h.mark()).toBe(2);
+    const reason = variant === 'removed' ? 'item-unknown: 1' : variant === 'queue' ? 'item-queue-invalid: 1'
+      : variant === 'title' ? 'item-title-mismatch: 1' : `item-not-pending: 1 (${variant})`;
+    expect(h.errors.join('')).toBe(reason + '\n');
+    expect(h.text()).toBe(changed);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    expect(fs.existsSync(lockDir(h.list))).toBe(false);
+  });
+
+  it.each(['missing', 'unreadable'])('mark refuses a %s list and never writes', async variant => {
+    const h = queueHarness();
+    const read = h.deps.readFile;
+    h.deps.readFile = (file, enc) => {
+      if (file === h.list) throw Object.assign(new Error(`list ${variant}`), { code: variant === 'missing' ? 'ENOENT' : 'EACCES' });
+      return read(file, enc);
+    };
+    expect(await h.mark()).toBe(1);
+    expect(h.errors.join('')).toContain(`list ${variant}`);
+    expect(h.calls).toEqual([]);
+  });
+
+  it.each([
+    [false, true, 'First', 'default', '--queue=false'],
+    [true, false, 'First', '--queue=false', 'default'],
+    [false, false, 'Epic: First', 'default', 'default'],
+  ])('the PR queue request is authoritative (PR flag %s, meta false %s)', async (prFlag, metaFalse, title, prRequest, listRequest) => {
+    const h = queueHarness();
+    fs.writeFileSync(h.list, `1. **${title}.** body\n${metaFalse ? '    <!-- held-card: {"queue":false} -->\n' : ''}`);
+    h.pr = heldPr({ lines: [`- Held item 1 → x123abc${prFlag ? ' [not queued]' : ''}: ${title}`],
+      cards: [{ path: 'backlog/x123abc-first.md', title, lead: heldSuffix(1) }] });
+    expect(await h.mark(['--item=1'])).toBe(0);
+    expect(h.text()).toContain(`as x123abc, PR #4242${prFlag ? ', not queued' : ''}**`);
+    expect(h.errors.join('')).toBe(prRequest === listRequest ? '' : `queue-request-differs: 1 (PR: ${prRequest}, list: ${listRequest})\n`);
+  });
+
+  it.each(['success', 'dry run', 'refusal', 'error'])('mark JSON is exactly one documented object on %s', async mode => {
+    const h = queueHarness();
+    if (mode === 'refusal') h.pr = heldPr({ lines: [] });
+    if (mode === 'error') h.deps.exec = () => { throw new Error('view failed'); };
+    const code = await h.mark(['--json', '--item=2,1', ...(mode === 'dry run' ? ['--dry-run'] : [])]);
+    const parsed = JSON.parse(h.out.join(''));
+    if (mode === 'refusal') {
+      expect(code).toBe(2);
+      expect(parsed).toEqual({ ok: false, code: 2, refusals: ['item-not-in-pr-body: 2', 'item-not-in-pr-body: 1'] });
+      expect(h.errors.join('')).toBe(parsed.refusals.join('\n') + '\n');
+    } else if (mode === 'error') {
+      expect(code).toBe(1);
+      expect(parsed).toEqual({ ok: false, code: 1, error: 'view failed' });
+      expect(h.errors.join('')).toBe('view failed\n');
+    } else {
+      expect(code).toBe(0);
+      expect(parsed).toEqual({ ok: true, dryRun: mode === 'dry run', pr: 4242, marked: [
+        { num: 2, id: 'x456def', rel: 'backlog/x456def-second.md', queue: 'default' },
+        { num: 1, id: 'x123abc', rel: 'backlog/x123abc-first.md', queue: '--queue=false' },
+      ] });
+      expect(h.errors.join('')).toBe('queue-request-differs: 1 (PR: --queue=false, list: default)\n');
+    }
   });
 });

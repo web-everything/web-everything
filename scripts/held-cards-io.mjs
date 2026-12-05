@@ -6,6 +6,7 @@
  *   item through the sanctioned `file-item` operation in ONE lane and ONE PR (`verify` + canonical codex-audit
  *   + `open-pr` pinned to the audited commit), then marks them FILED. A failure after filing starts keeps the lane
  *   unless the PR opened. All parsing/planning is pure in `we:scripts/held-cards.mjs`.
+ *   `queue:false` files a card without conveyor clearance; `mark` recovers FILED markers from a PR's evidence.
  *   Skill: `we:skills-src/held-cards/SKILL.md`.
  */
 import { retryTransientGit } from './lib/git-fetch-retry.mjs';
@@ -18,7 +19,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_REPOS } from './operations/free-scope.mjs';
 import { withPathLock } from './readiness/with-lock.mjs';
 import { assessItem, extractRefs, mergedSlices, overlap, prMentionsItem, wordStems, OVERLAP_MIN, OVERLAP_STRONG, HEURISTIC_NOTE } from './held-cards-check.mjs';
-import { appendHeldCard, parseHeldCards, planFiling, quietVerdict, markFiled } from './held-cards.mjs';
+import { appendHeldCard, parseHeldCards, planFiling, quietVerdict, markFiled, heldQueue,
+  QUEUE_REQUEST_LINE, parsePrBodyLines, parseCardDiff, bindMarkItems } from './held-cards.mjs';
 import { fetchFresh } from './lib/git-fetch-fresh.mjs';
 
 /** A filing run holds its lock for minutes (verify + open-pr); a crashed one is reclaimed after this long untouched. */
@@ -102,6 +104,25 @@ function selectHeldItems(plan, items, flagValue) {
   return { selected: (plan ?? planFiling(items)).filter(item => requested.has(String(item.num))) };
 }
 
+/** Keep ordinary plans byte-compatible; validate raw metadata before applying any off-queue override. */
+function queueSelection(items, flags, recovery = false) {
+  if (recovery && !('item' in flags)) return { refusals: ['item-flag-needs-value'] };
+  const selection = 'item' in flags ? selectHeldItems(null, items, flags.item) : { selected: planFiling(items) };
+  if (selection.refusals) return selection;
+  const selected = recovery ? String(flags.item).split(',').map(num => selection.selected.find(item => item.num === Number(num))) : selection.selected;
+  const refusals = [];
+  for (const { num } of selected) {
+    const matches = items.filter(item => item.num === num);
+    if (matches.length !== 1) { refusals.push(`item-ambiguous: ${num}`); continue; }
+    const item = matches[0];
+    // A malformed metadata comment must not masquerade as an absent queue field.
+    const comments = item.text.match(/<!-- held-card:/g) ?? [];
+    if (heldQueue(item.meta) === null || comments.length > 1 || comments.length === 1 && item.meta === null) refusals.push(`item-queue-invalid: ${num}`);
+  }
+  if (refusals.length) return { refusals };
+  return { selected: recovery ? selected : selected.map(item => flags.queue === 'false' || flags.blocking ? { ...item, queue: false } : item) };
+}
+
 export async function main(argv, deps = {}) {
   const { env = process.env, stdout = process.stdout, stderr = process.stderr,
     exec = (bin, args, options) => execFileSync(bin, args, { ...options, encoding: 'utf8' }),
@@ -115,6 +136,11 @@ export async function main(argv, deps = {}) {
   const state = env.WE_HELD_CARDS_STATE || path.join(os.homedir(), 'workspace/.operations/handoff/.held-cards-state.json');
   const root = flags['repo-root'] || repoRoot;
   const say = value => stdout.write(`${value}\n`);
+  const refuse = refusals => {
+    stderr.write(refusals.join('\n') + '\n');
+    if (argv[0] === 'mark' && flags.json) say(JSON.stringify({ ok: false, code: 2, refusals }));
+    return 2;
+  };
   const read = (file, fallback) => {
     try { return String(readFile(file, 'utf8')); } catch (error) {
       if (error.code === 'ENOENT') return fallback;
@@ -155,10 +181,28 @@ export async function main(argv, deps = {}) {
   const busyText = result => `BUSY — ${result.reasons.join('; ')}`;
 
   try {
-    const md = read(list, '');
+    if (argv[0] === 'mark') {
+      for (const arg of argv.slice(1)) {
+        const key = arg.replace(/^--/, '').split('=')[0];
+        if (key === 'queue') return refuse(['mark-queue-comes-from-pr']);
+        if (!arg.startsWith('--') || !['pr', 'item', 'dry-run', 'json', 'repo-root'].includes(key)) return refuse([`mark-unknown-flag: ${key}`]);
+      }
+      if (typeof flags.pr !== 'string' || !/^[1-9][0-9]*$(?![\s\S])/.test(flags.pr) || !Number.isSafeInteger(Number(flags.pr))) return refuse(['pr-flag-invalid']);
+      if (!('item' in flags)) return refuse(['item-flag-needs-value']);
+    }
+    if (argv[0] === 'file' || argv[0] === 'add') {
+      for (const arg of argv.slice(1)) {
+        if (arg === '--queue' || arg.startsWith('--queue=')) {
+          if (arg !== '--queue=false') throw new Error(argv[0] === 'add' ? '--queue only accepts false' : 'invalid queue');
+        }
+      }
+    }
+    // Recovery requires readable evidence, including a list that actually exists.
+    const md = argv[0] === 'mark' ? String(readFile(list, 'utf8')) : read(list, '');
     const { items } = parseHeldCards(md);
     if (argv[0] === 'add') {
       const meta = {};
+      if (flags.queue === 'false') meta.queue = false;
       for (const key of ['kind', 'size', 'scope', 'parent']) {
         // An empty `--size=` is absent (never 0) and a non-number is refused, not nulled (#x0h3pe4: the shared rule).
         if (key === 'size') {
@@ -235,13 +279,67 @@ export async function main(argv, deps = {}) {
       say(`\n${count('likely-done')} likely-done, ${count('partly-done')} partly-done, ${count('not-started')} not-started`);
       return 0;
     }
-    if (argv[0] !== 'file') throw new Error('usage: held-cards-io.mjs add|list|status|check|file');
-    const selection = 'item' in flags ? selectHeldItems(null, items, flags.item) : { selected: planFiling(items) };
-    if (selection.refusals) { stderr.write(selection.refusals.join('\n') + '\n'); return 2; }
+    if (argv[0] === 'mark') {
+      const selection = queueSelection(items, flags, true);
+      if (selection.refusals) return refuse(selection.refusals);
+      const pr = Number(flags.pr);
+      const recovery = withPathLock(`${list}.filing`, ({ touch }) => {
+        beat = touch;
+        holdsFiling = true;
+        // Both reads are bounded below the lease. A timeout/overflow throws and leaves the list untouched.
+        const gh = env.WE_HELD_CARDS_GH_BIN || 'gh';
+        const options = { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 };
+        const viewText = command(gh, ['pr', 'view', String(pr), '--repo', DEFAULT_REPOS[0], '--json', 'number,state,headRefName,body'], root, true, options);
+        let view;
+        try { view = JSON.parse(String(viewText)); } catch { throw new Error('gh returned an invalid PR view'); }
+        if (!view || Array.isArray(view) || typeof view.number !== 'number' || view.number !== pr
+          || typeof view.state !== 'string' || typeof view.headRefName !== 'string' || typeof view.body !== 'string') throw new Error('gh returned an invalid PR view');
+        const diff = String(command(gh, ['pr', 'diff', String(pr), '--repo', DEFAULT_REPOS[0]], root, true, options));
+        if (!view.headRefName.startsWith('lane/held-cards-')) return { refusals: ['pr-not-held-cards'] };
+        if (view.state === 'CLOSED') return { refusals: ['pr-closed'] };
+        if (!['OPEN', 'MERGED'].includes(view.state)) return { refusals: [`pr-state-unknown: ${view.state}`] };
+        const requestLines = view.body.split(/\r?\n/).filter(line => line === QUEUE_REQUEST_LINE).length;
+        if (requestLines !== 1) return { refusals: [`${requestLines ? 'pr-queue-request-twice' : 'pr-queue-request-unknown'}: ${pr}`] };
+        const evidence = { bodyLines: parsePrBodyLines(view.body), cards: parseCardDiff(diff) };
+        const binding = bindMarkItems({ items, selected: selection.selected, ...evidence });
+        if (binding.refusals) return binding;
+        // Re-read and re-bind under the list lock: a concurrent add is kept, and a changed item refuses.
+        const result = withPathLock(list, ({ touch: touchList }) => {
+          beat();
+          const liveMd = String(readFile(list, 'utf8'));
+          const liveItems = parseHeldCards(liveMd).items;
+          const liveSelection = queueSelection(liveItems, flags, true);
+          if (liveSelection.refusals) return liveSelection;
+          const liveBinding = bindMarkItems({ items: liveItems, selected: liveSelection.selected, ...evidence });
+          if (liveBinding.refusals) return liveBinding;
+          if (!flags['dry-run']) {
+            const marked = markFiled(liveMd, liveBinding.filings, { dateEt: etTime(now()), pr, strict: true });
+            touchList();
+            beat();
+            writeFile(list, marked, 'utf8');
+          }
+          return { ...liveBinding, liveItems };
+        }, { timeoutMs: 60_000 });
+        return result;
+      }, { timeoutMs: 0, leaseMinutes: FILING_LOCK_LEASE_MINUTES });
+      if (recovery.refusals) return refuse(recovery.refusals);
+      const request = queue => queue === false ? '--queue=false' : 'default';
+      for (const filing of recovery.filings) {
+        const listQueue = heldQueue(recovery.liveItems.find(item => item.num === filing.num).meta);
+        if (listQueue !== filing.queue) stderr.write(`queue-request-differs: ${filing.num} (PR: ${request(filing.queue)}, list: ${request(listQueue)})\n`);
+      }
+      const marked = recovery.filings.map(({ num, id, rel, queue }) => ({ num, id, rel, queue: request(queue) }));
+      say(flags.json ? JSON.stringify({ ok: true, dryRun: !!flags['dry-run'], pr, marked })
+        : marked.map(item => `${item.num} → ${item.id} (${item.rel}, ${item.queue})`).join('\n'));
+      return 0;
+    }
+    if (argv[0] !== 'file') throw new Error('usage: held-cards-io.mjs add|list|status|check|file|mark');
+    const selection = queueSelection(items, flags);
+    if (selection.refusals) return refuse(selection.refusals);
     const plan = selection.selected;
     if (!plan.length) { say('nothing to file'); return 0; }
     if (flags['dry-run']) {
-      say(flags.json ? JSON.stringify(plan) : plan.map(item => `${item.num}. ${item.kind} ${item.size ?? '-'} ${item.title}`).join('\n'));
+      say(flags.json ? JSON.stringify(plan) : plan.map(item => `${item.num}. ${item.kind} ${item.size ?? '-'} ${item.title}${item.queue === false ? ' [not queued]' : ''}`).join('\n'));
       return 0;
     }
     // ONE filing run at a time. The list lock only covers a single read-modify-write, but a run spends minutes
@@ -252,8 +350,8 @@ export async function main(argv, deps = {}) {
     beat = touch;
     holdsFiling = true;
     const lockedItems = parseHeldCards(read(list, '')).items;
-    const lockedSelection = 'item' in flags ? selectHeldItems(null, lockedItems, flags.item) : { selected: planFiling(lockedItems) };
-    if (lockedSelection.refusals) { stderr.write(lockedSelection.refusals.join('\n') + '\n'); return 2; }
+    const lockedSelection = queueSelection(lockedItems, flags);
+    if (lockedSelection.refusals) return refuse(lockedSelection.refusals);
     const pending = lockedSelection.selected;
     if (!pending.length) { say('nothing to file'); return 0; }
     if (!flags.blocking) {
@@ -275,7 +373,7 @@ export async function main(argv, deps = {}) {
         try {
           const result = lastJson(operation(['file-item', `--title=${item.title}`, `--kind=${item.kind}`,
             ...(item.size != null ? [`--size=${item.size}`] : []), `--digest=${item.digest}`, ...(item.scope.length ? [`--scope=${item.scope.join(',')}`] : []),
-            ...(item.parent !== null ? [`--parent=${item.parent}`] : []), ...(flags.blocking ? ['--queue=false'] : [])]));
+            ...(item.parent !== null ? [`--parent=${item.parent}`] : []), ...(item.queue === false ? ['--queue=false'] : [])]));
           const card = result.run?.verdict ?? result.verdict;
           const id = card?.num ?? card?.id;
           if (id == null || !card?.rel || path.isAbsolute(card.rel) || card.rel.split(/[\\/]/).includes('..')) throw new Error('invalid file-item verdict');
@@ -308,7 +406,7 @@ export async function main(argv, deps = {}) {
       step = 'body';
       const bodyFile = path.join(lane.path, '.git', `held-cards-${stamp}.md`);
       beat();
-      writeFile(bodyFile, filed.map(item => `- Held item ${item.num} → ${item.id}: ${item.title}`).join('\n') + '\n', 'utf8');
+      writeFile(bodyFile, filed.map(item => `- Held item ${item.num} → ${item.id}${item.queue === false ? ' [not queued]' : ''}: ${item.title}`).join('\n') + '\n' + QUEUE_REQUEST_LINE + '\n', 'utf8');
       step = 'open-pr';
       const output = operation(['open-pr', `--ref=lane/held-cards-${stamp}`,
         `--title=backlog: file ${filed.length} held cards`, `--bodyFile=${bodyFile}`, `--sha=${sha}`]);
@@ -333,6 +431,7 @@ export async function main(argv, deps = {}) {
         stderr.write(pr ? `PR #${pr} opened; marking failed: ${error.message}\n`
           : `held-cards file stopped at ${step}: ${error.message}\n`);
         for (const item of filed) stderr.write(`filed ${item.num} → ${item.id} (${item.rel})\n`);
+        if (pr) stderr.write(`run: node scripts/held-cards-io.mjs mark --pr=${pr} --item=${filed.map(item => item.num).join(',')}\n`);
         for (const item of failed) stderr.write(`not filed ${item.num}: ${item.error}\n`);
         if (!pr) {
           stderr.write(`lane kept: ${lane.lane} (holder ${lane.holder}, ${lane.path})\n`);
@@ -357,11 +456,10 @@ export async function main(argv, deps = {}) {
     return filing;
   } catch (error) {
     // Only a wait on the FILING lock means "another run is filing"; the inner list lock's timeout is its own error.
-    if (error.code === 'ELOCKTIMEOUT' && argv[0] === 'file' && !holdsFiling) {
-      stderr.write('another held-cards filing run is in progress; not filing the same cards twice\n');
-      return 1;
-    }
-    stderr.write(`${error.message}\n`);
+    const message = error.code === 'ELOCKTIMEOUT' && ['file', 'mark'].includes(argv[0]) && !holdsFiling
+      ? 'another held-cards filing run is in progress; not filing the same cards twice' : error.message;
+    stderr.write(`${message}\n`);
+    if (argv[0] === 'mark' && flags.json) say(JSON.stringify({ ok: false, code: 1, error: message }));
     return 1;
   }
 }
