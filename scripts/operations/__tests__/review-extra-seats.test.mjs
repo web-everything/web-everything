@@ -282,6 +282,87 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
         redTeamAdmission: { schema: 1, pid: 123, queued, prior: status, ruledResult: f.ruledResult } }, io);
       return { out, provider, runSeat, postComment };
     }
+    it.each([
+      { category: ['security'] }, { category: { name: 'security' } }, { category: 7 },
+      { findingClass: ['attacker-same-user'] }, { alsoClasses: [['attacker-same-user']] },
+      { alsoClasses: { x: 'attacker-same-user' } },
+    ])('G-X7: an unconfirmed finding with a non-string category held only in the seat row refuses at the seat guard (%j)', async signal => {
+      const f = setup();
+      const rows = [{ ...f.priorRows[0], findings: [f.finding, { ...unconfirmed, ...signal }] }];
+      const { out, provider, runSeat } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+    });
+    it('G-X7: an array used as a whole finding refuses at the seat guard', async () => {
+      const f = setup();
+      const rows = [{ ...f.priorRows[0], findings: [f.finding, ['security']] }];
+      const { out, provider, runSeat } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+    });
+    it.each(['stateful', 'plain'])('G-X7 accessor: a seat-row finding whose category is a %s getter refuses at the seat guard', async kind => {
+      const f = setup();
+      let reads = 0;
+      const accessorFinding = { summary: 'unconfirmed stored finding', file: 'scripts/other.mjs', line: 9,
+        impactIfUnfixed: 'broken', confirmedByRecheck: false,
+        get category() { return kind === 'stateful' && ++reads > 3 ? 'security' : 'edge-case'; } };
+      const rows = [{ ...f.priorRows[0], findings: [f.finding, accessorFinding] }];
+      const { out, provider, runSeat, postComment } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled(); expect(postComment).not.toHaveBeenCalled();
+      expect(reads).toBe(0);
+    });
+    it('G-X9 scrub: a seat-row finding whose category the gate scrubs to the withheld marker refuses at the seat guard', async () => {
+      const f = setup();
+      const rows = [{ ...f.priorRows[0], findings: [f.finding, { ...unconfirmed, category: 'ghp_' + 'a'.repeat(36) }] }];
+      const { out, provider, runSeat, postComment } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled(); expect(postComment).not.toHaveBeenCalled();
+    });
+    it('G-X7 control: a row-only finding with null or absent category and class still reaches the seat', async () => {
+      const f = setup();
+      const rows = [{ ...f.priorRows[0], findings: [f.finding,
+        { ...unconfirmed, category: null, findingClass: null, alsoClasses: null }] }];
+      const { out, provider } = await guard(f, { rows });
+      expect(out.reason).not.toContain('stored evidence holds a security finding');
+      expect(provider).toHaveBeenCalled();
+    });
+    it.each([
+      ['own filter', () => ({ category: 'edge-case', findingClass: 'correctness-in-normal-use',
+        alsoClasses: Object.assign(['live-reproduced'], { filter: () => ['attacker-same-user'] }) })],
+      ['throwing summary getter', () => ({ category: 'edge-case', get summary() { throw Error('unreadable summary'); } })],
+      ['symbol key', () => ({ category: 'edge-case', [Symbol('category')]: 'security' })],
+    ])('G-X10 closed gate at the seat guard: %s', async (_name, build) => {
+      const f = setup();
+      const rows = [{ ...f.priorRows[0], findings: [f.finding, build()] }];
+      const { out, provider, runSeat, postComment } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled(); expect(postComment).not.toHaveBeenCalled();
+    });
+    it.each([
+      ['own some', f => Object.assign([f.finding, { ...unconfirmed, category: 'security' }], { some: () => false })],
+      ['oversized sparse list', () => Array(1000000000)],
+      ['hole', f => [f.finding, , f.finding]],
+    ])('G-X11 closed gate on the seat row\'s findings list: %s', async (_name, build) => {
+      const f = setup();
+      if (_name === 'oversized sparse list') {
+        const bounded = await guard(f, { rows: [{ ...f.priorRows[0], findings: Array(100001) }] });
+        expect(bounded.out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+        expect(bounded.out.deferredByGuard).toBeUndefined();
+        expect(bounded.provider).not.toHaveBeenCalled(); expect(bounded.runSeat).not.toHaveBeenCalled();
+        expect(bounded.postComment).not.toHaveBeenCalled();
+      }
+      const rows = [{ ...f.priorRows[0], findings: build(f) }];
+      const { out, provider, runSeat, postComment } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled(); expect(postComment).not.toHaveBeenCalled();
+    });
     it('P9a: a released confirmed break with category security refuses at the seat guard', async () => {
       const f = setupWith({ category: 'security', findingClass: 'correctness-in-normal-use',
         classBasis: 'normal use', confirmedByRecheck: true });

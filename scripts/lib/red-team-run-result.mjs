@@ -4,28 +4,76 @@ import { sealedFromStatus } from './red-team-sealed-status.mjs';
 import { allClasses } from './finding-class-policy.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
 import { citedGrantHeads } from '../conveyor/standing-ruling-mark.mjs';
+import { types as utilTypes } from 'node:util';
+
+/** Deep plain JSON-like data only: plain objects and dense arrays of enumerable string-keyed data properties, with
+ * primitive leaves. No accessor, Proxy, class instance, own method, symbol key, hole or oversized value. Bounds are
+ * checked BEFORE any walk, so a sparse or huge array never allocates. Fails closed on any exception. PURE. */
+const PLAIN_MAX = Object.freeze({ depth: 16, nodes: 200000, array: 100000, string: 1000000 });
+function plainData(value) {
+  let nodes = 0;
+  const walk = (v, depth) => {
+    if (++nodes > PLAIN_MAX.nodes) return false;
+    if (v === null || v === undefined || typeof v === 'boolean') return true;
+    if (typeof v === 'string') return v.length <= PLAIN_MAX.string;
+    if (typeof v === 'number') return Number.isFinite(v);
+    if (typeof v !== 'object' || depth >= PLAIN_MAX.depth || utilTypes.isProxy(v)) return false;
+    const isArray = Array.isArray(v), proto = Object.getPrototypeOf(v);
+    if (isArray ? proto !== Array.prototype : (proto !== Object.prototype && proto !== null)) return false;
+    const length = isArray ? Object.getOwnPropertyDescriptor(v, 'length').value : 0;
+    if (isArray && !(Number.isInteger(length) && length <= PLAIN_MAX.array)) return false;
+    let indices = 0;
+    for (const key of Reflect.ownKeys(v)) {
+      if (typeof key !== 'string') return false;
+      if (isArray && key === 'length') continue;
+      if (isArray && !/^(0|[1-9]\d*)$/.test(key)) return false;
+      if (isArray) indices++;
+      const d = Object.getOwnPropertyDescriptor(v, key);
+      if (!d || !d.enumerable || !('value' in d) || !walk(d.value, depth + 1)) return false;
+    }
+    return !isArray || indices === length;
+  };
+  try { return walk(value, 0); } catch { return false; }
+}
 
 export const SECURITY_FINDING_CLASSES = Object.freeze(['security-reachable-today', 'attacker-same-user']);
 
 /** Refusal-only security evidence for a ruled rerun, including unreadable or scrubbed evidence. */
 export function isSecurityFinding(f) {
-  try {
-    if (f === null || typeof f !== 'object') return true;
-    const flag = f.securityReachableToday;
-    if ((flag !== undefined && flag !== null && flag !== false) || 'reportedSecurityClass' in f) return true;
-    if (typeof f.category === 'string' && /security|withheld/i.test(f.category)) return true;
-    const also = f.alsoClasses;
-    return [f.findingClass, ...(Array.isArray(also) ? also : [also]), ...allClasses(f)]
-      .some(value => typeof value === 'string' && SECURITY_FINDING_CLASSES.includes(value.trim().toLowerCase()));
-  } catch { return true; }
+  // CLOSED gate first (plainData): anything that is not deep plain JSON-like data is refused before ANY reader touches
+  // it. Then ONE decision on the raw fields and on the exact key the seal path builds (sealedBreakKeys), repeated until
+  // that normalisation stops changing them. The seal path calls this same function on its key fields.
+  const malformedField = v => v !== undefined && v !== null && typeof v !== 'string';
+  const securityClass = v => typeof v === 'string' && SECURITY_FINDING_CLASSES.includes(v.trim().toLowerCase());
+  const decide = (x, budget) => {
+    if (budget <= 0 || x === null || typeof x !== 'object' || Array.isArray(x)) return true;
+    const { category, findingClass, alsoClasses, securityReachableToday: flag } = x;
+    if ('reportedSecurityClass' in x) return true;
+    const extras = Array.isArray(alsoClasses) ? [...alsoClasses] : [alsoClasses];
+    if ([category, findingClass, ...extras].some(malformedField)) return true;
+    if (flag !== undefined && flag !== null && flag !== false) return true;
+    if (typeof category === 'string' && /security|withheld/i.test(category)) return true;
+    if ([findingClass, ...extras, ...allClasses(x)].some(securityClass)) return true;
+    const parsed = JSON.parse(sealedBreakKeys([{ ...x, confirmedByRecheck: true }])[0]);
+    if (!Array.isArray(parsed) || parsed.length !== 10) return true;
+    const next = { category: parsed[0], findingClass: parsed[6], alsoClasses: parsed[8], securityReachableToday: parsed[9] };
+    const same = JSON.stringify(next) === JSON.stringify({ category, findingClass, alsoClasses, securityReachableToday: flag });
+    return same ? false : decide(next, budget - 1);
+  };
+  try { return !plainData(f) || decide(f, 4); } catch { return true; }
 }
-const unsafeList = list => !Array.isArray(list) || list.some(isSecurityFinding);
+const unsafeList = list => {
+  if (!Array.isArray(list) || !plainData(list)) return true; // Closed gate on the container: no own `some`, no holes.
+  for (let i = 0; i < list.length; i++) if (isSecurityFinding(list[i])) return true;
+  return false;
+};
 
 /** Condition (5) on the status's own stored findings (a seat-posted object result, or `storedFindings` carried across a
  * resume). The seal keeps confirmed breaks only, so it cannot answer this. True when any stored finding is security,
  * confirmed or not, or when a present list cannot be read. */
 export function statusSecurityFinding(status) {
   try {
+    if (!plainData(status)) return true; // Closed gate on the whole stored status.
     const r = status?.result;
     return (r !== null && typeof r === 'object' && r.findings !== undefined && unsafeList(r.findings))
       || (status?.storedFindings !== undefined && unsafeList(status.storedFindings));
@@ -37,7 +85,7 @@ export function statusSecurityFinding(status) {
  * Separately require a completed predecessor. Fails closed: rows unreadable, no completed predecessor, or unreadable findings. */
 export function storedRedTeamSecurity(status, rows) {
   try {
-    if (!Array.isArray(rows) || statusSecurityFinding(status)) return true;
+    if (!Array.isArray(rows) || !plainData(rows) || statusSecurityFinding(status)) return true;
     const own = rows.filter(r => r?.ruledResult == null);
     return !own.some(completedRedTeamSeat) || own.some(r => unsafeList(r?.findings));
   } catch { return true; }
@@ -50,6 +98,7 @@ export function releasedRuledRedTeamResult({ comments, pr, head, sealed = null, 
   try {
     if (!Array.isArray(comments) || !sealed || sealed.unreadable || sealed.unsealed || sealed.legacyHold
       || typeof repo !== 'string' || !repo.trim() || standingRuling === undefined) return null;
+    if (!plainData(sealed)) return null; // Closed gate on the seal before any spread or method call.
     // The scope cannot distinguish failed edit-history or card-only reads from verified negatives; any cited standing-ruling grant refuses a ruled rerun and leaves the failed check for the operator.
     if (citedGrantHeads(comments).length > 0) return null;
     // The disposition's stored-findings projection masks security. Inspect the

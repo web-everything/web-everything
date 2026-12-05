@@ -346,6 +346,200 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     ])('allows readable non-security evidence (%j)', finding => {
       expect(ruledRuns.isSecurityFinding(finding)).toBe(false);
     });
+    it.each([
+      { category: ['security'] }, { category: ['edge-case'] }, { category: [] },
+      { category: { name: 'security' } }, { category: {} }, { category: 7 }, { category: 0 }, { category: false },
+      { findingClass: ['attacker-same-user'] }, { findingClass: {} }, { findingClass: 1 },
+      { alsoClasses: [['attacker-same-user']] }, { alsoClasses: [{ x: 'attacker-same-user' }] },
+      { alsoClasses: ['correctness-in-normal-use', 3] }, { alsoClasses: { x: 'attacker-same-user' } }, { alsoClasses: 5 },
+    ])('refuses present non-string category or class evidence (%j)', finding => {
+      expect(ruledRuns.isSecurityFinding(finding)).toBe(true);
+    });
+    it.each([
+      ['security'], [], [{ category: 'security' }], new Date(0), new Map(), new String('security'),
+    ].map(finding => [finding]))('refuses a finding that is not a plain object (%#)', finding => {
+      expect(ruledRuns.isSecurityFinding(finding)).toBe(true);
+    });
+    it.each([
+      ['stateful category getter', () => {
+        const read = vi.fn().mockReturnValueOnce('edge-case').mockReturnValueOnce('edge-case')
+          .mockReturnValueOnce('edge-case').mockReturnValue('security');
+        return { finding: { get category() { return read(); } }, read };
+      }],
+      ['plain category getter', () => {
+        const read = vi.fn(() => 'edge-case');
+        return { finding: { get category() { return read(); } }, read };
+      }],
+      ['plain findingClass getter', () => {
+        const read = vi.fn(() => 'live-reproduced');
+        return { finding: { get findingClass() { return read(); } }, read };
+      }],
+      ['setter-only flag', () => {
+        const read = vi.fn();
+        return { finding: { set securityReachableToday(value) { read(value); } }, read };
+      }],
+      ['alsoClasses entry getter', () => {
+        const read = vi.fn(() => 'attacker-same-user'), alsoClasses = ['live-reproduced'];
+        Object.defineProperty(alsoClasses, '1', { get: read, enumerable: true });
+        return { finding: { alsoClasses }, read };
+      }],
+      ['finding Proxy', () => ({ finding: new Proxy({ category: 'edge-case' }, {}) })],
+      ['nested Proxy', () => ({ finding: { alsoClasses: new Proxy(['live-reproduced'], {}) } })],
+      ['inherited category', () => ({ finding: Object.create({ category: 'security' }) })],
+    ])('refuses accessor, Proxy and inherited evidence without trusting a later read (%s)', (_name, build) => {
+      const { finding, read } = build();
+      expect(ruledRuns.isSecurityFinding(finding)).toBe(true);
+      if (read) expect(read).not.toHaveBeenCalled();
+    });
+    const keyVerdict = finding => {
+      const key = JSON.parse(sealedBreakKeys([{ ...finding, confirmedByRecheck: true }])[0]);
+      expect(key).toHaveLength(10);
+      return ruledRuns.isSecurityFinding({ category: key[0], findingClass: key[6], alsoClasses: key[8], securityReachableToday: key[9] });
+    };
+    it('G-X9 scrub at the predicate and the seal path: a category the gate scrubs refuses on both', () => {
+      const token = 'ghp_' + 'a'.repeat(36), finding = { category: token };
+      const key = JSON.parse(sealedBreakKeys([{ ...finding, confirmedByRecheck: true }])[0]);
+      expect(key[0]).toBe('[withheld: failed the secret scrub]');
+      const row = ruledRuns.isSecurityFinding(finding), sealed = keyVerdict(finding);
+      expect(row).toBe(true); expect(sealed).toBe(true); expect(row).toBe(sealed);
+      const f = witnessWith(finding);
+      expect(ruledRuns.releasedRuledRedTeamResult({ ...f, sealed: sealedFromStatus(f.status, f.head) })).toBeNull();
+    });
+    const writerFinding = { summary: 'released break', file: 'scripts/operations/review-job.mjs', line: 1390,
+      category: 'edge-case', impactIfUnfixed: 'broken', failure_scenario: 'A concrete failure.',
+      findingClass: 'correctness-in-normal-use', classBasis: 'normal use', alsoClasses: ['live-reproduced'],
+      recheckOutcome: 'confirmed', filesRead: ['scripts/example.mjs', 'scripts/other.mjs'],
+      confirmedByRecheck: true, recheckReason: null };
+    const token = 'ghp_' + 'a'.repeat(36);
+    it.each([
+      [{ category: token }, true, true],
+      [{ category: 'edge-case' }, false, false],
+      [{ category: 'edge-case', findingClass: 'correctness-in-normal-use', alsoClasses: ['live-reproduced'] }, false, false],
+      [{ category: '(security)' }, true, true], [{ category: 'sec urity' }, false, false],
+      [{ category: null }, false, false], [{}, false, false],
+      [{ findingClass: 'attacker-same-user' }, true, true],
+      [{ findingClass: 'correctness-in-normal-use', alsoClasses: ['attacker-same-user'] }, true, true],
+      [{ findingClass: 'invalid', alsoClasses: ['attacker-same-user'] }, true, true],
+      [{ securityReachableToday: true }, true, true], [{ category: 'failing-input' }, false, false],
+      [{ category: 'edge-case', summary: token }, false, false], [{ category: 'edge-case (rare)' }, false, false],
+      [{ category: 'x'.repeat(700) }, false, false], [writerFinding, false, false],
+      [{ category: ['edge-case'] }, true, false], [{ category: 'x'.repeat(600) + 'security' }, true, false],
+    ])('parity: the stored-finding predicate refuses everything the seal-key check refuses (%#)', (finding, expectedRow, expectedKey) => {
+      const row = ruledRuns.isSecurityFinding(finding), key = keyVerdict(finding);
+      expect(row).toBe(expectedRow); expect(key).toBe(expectedKey);
+      expect(key && !row).toBe(false);
+    });
+    it.each([
+      { category: null }, { category: undefined }, { findingClass: null }, { findingClass: undefined },
+      { alsoClasses: null }, { alsoClasses: undefined }, { alsoClasses: [] }, { alsoClasses: [null, undefined] },
+      { category: 'edge-case', findingClass: 'correctness-in-normal-use', alsoClasses: ['live-reproduced'] },
+      { alsoClasses: 'correctness-in-normal-use' }, Object.create(null), JSON.parse('{"category":"edge-case"}'),
+      Object.freeze({ category: 'edge-case', alsoClasses: Object.freeze(['live-reproduced']) }),
+    ])('allows absent or string non-security fields (%j)', finding => {
+      expect(ruledRuns.isSecurityFinding(finding)).toBe(false);
+    });
+    it.each([
+      [{ summary: 's', category: ['security'], confirmed: false }], [['security']],
+    ].map(list => [list]))('G-X7 stored findings: a non-string category or an array finding in storedFindings refuses (%#)', list => {
+      expect(ruledRuns.statusSecurityFinding({ storedFindings: list })).toBe(true);
+      const f = witness();
+      f.status.storedFindings = list;
+      expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    });
+    it('G-X8 control: a released confirmed break with a non-string category refuses on the seal path', () => {
+      const f = witnessWith({ category: ['security'] });
+      expect(ruledRuns.releasedRuledRedTeamResult({ ...f, sealed: sealedFromStatus(f.status, f.head) })).toBeNull();
+    });
+    const nestedFinding = levels => {
+      let finding = { category: 'edge-case' };
+      for (let i = 0; i < levels; i++) finding = { category: 'edge-case', nested: finding };
+      return finding;
+    };
+    it.each([
+      ['own filter on alsoClasses', () => ({ category: 'edge-case', findingClass: 'correctness-in-normal-use',
+        alsoClasses: Object.assign(['live-reproduced'], { filter: () => ['attacker-same-user'] }) })],
+      ...['summary', 'file', 'impactIfUnfixed', 'failure_scenario'].map(field => [
+        `throwing ${field} getter`, () => Object.defineProperty({ category: 'edge-case' }, field,
+          { enumerable: true, get() { throw Error('unreadable field'); } }),
+      ]),
+      ['own toString', () => ({ category: 'edge-case', summary: { toString() { return 'security'; } } })],
+      ['symbol key', () => ({ category: 'edge-case', [Symbol('category')]: 'security' })],
+      ['non-enumerable field', () => Object.defineProperty({}, 'category', { value: 'edge-case' })],
+      ['finding Proxy', () => new Proxy({ category: 'edge-case' }, {})],
+      ['nested Proxy', () => ({ category: 'edge-case', filesRead: new Proxy(['a.mjs'], {}) })],
+      ['class instance', () => new (class Finding { constructor() { this.category = 'edge-case'; } })()],
+      ['nested Date', () => ({ category: 'edge-case', at: new Date(0) })],
+      ['17 nested levels', () => nestedFinding(17)],
+      ['oversized string', () => ({ category: 'edge-case', summary: 'x'.repeat(1000001) })],
+      ['oversized dense array', () => ({ category: 'edge-case', filesRead: Array(100001).fill('a') })],
+      ['oversized sparse array', () => ({ category: 'edge-case', alsoClasses: Array(1000000000) })],
+      ['array hole', () => ({ alsoClasses: [, 'live-reproduced'] })],
+      ['NaN', () => ({ category: 'edge-case', line: NaN })],
+      ['Infinity', () => ({ category: 'edge-case', line: Infinity })],
+      ['function', () => ({ category: 'edge-case', fn: () => 1 })],
+      ['bigint', () => ({ category: 'edge-case', n: 1n })],
+      ['node budget', () => ({ category: 'edge-case', filesRead: Array.from({ length: 3 }, () => Array(70000).fill('a')) })],
+    ])('closed gate: refuses any finding that is not deep plain JSON data (%s)', (name, build) => {
+      // Fail at the first over-limit length before an unfixed reader can spread a billion entries.
+      if (name === 'oversized sparse array') expect(ruledRuns.isSecurityFinding({ alsoClasses: Array(100001) })).toBe(true);
+      const finding = build();
+      if (name === 'own filter on alsoClasses') {
+        expect(JSON.parse(sealedBreakKeys([{ ...finding, confirmedByRecheck: true }])[0])[8]).toEqual(['attacker-same-user']);
+      }
+      expect(ruledRuns.isSecurityFinding(finding)).toBe(true);
+    }, 1000);
+    it.each([
+      ['seat row', () => writerFinding],
+      ['unclassified merge', () => ({ ...writerFinding, findingClass: undefined, classBasis: null, alsoClasses: undefined,
+        recheckOutcome: 'not confirmed', confirmedByRecheck: false, filesRead: [] })],
+      ['nullable location', () => ({ ...writerFinding, file: null, line: null, failure_scenario: null })],
+      ['JSON round trip', () => JSON.parse(JSON.stringify(writerFinding))],
+      ['status projection', () => ({ summary: 'released break', file: 'scripts/example.mjs', line: 3, category: 'edge-case', confirmed: true })],
+      ['parsed comment', () => ({ recheckOutcome: 'unverifiable', index: 1, confirmed: false, category: 'failing-input',
+        impact: null, file: null, line: null, summary: 'released break', scenario: null, recheck: null,
+        findingClass: 'live-reproduced', classBasis: 'seen', alsoClasses: ['correctness-in-normal-use'] })],
+      ['seal-key fields', () => ({ category: 'edge-case', findingClass: null, alsoClasses: [], securityReachableToday: false })],
+      ['frozen seat row', () => Object.freeze({ ...writerFinding, filesRead: Object.freeze([...writerFinding.filesRead]) })],
+      ['15 nested levels', () => nestedFinding(15)],
+    ])('closed gate: legit rows as the writers produce them are still admitted (%s)', (_name, build) => {
+      expect(ruledRuns.isSecurityFinding(build())).toBe(false);
+    });
+    const clean = { summary: 'non-security finding', confirmedByRecheck: false };
+    const completed = findings => ({ status: 'ok', findings });
+    const hiddenSecurityList = () => Object.assign([clean, { summary: 's', category: 'security', confirmedByRecheck: false }],
+      { some: () => false });
+    it.each([
+      ['storedFindings own some', () => ruledRuns.statusSecurityFinding({ storedFindings: hiddenSecurityList() })],
+      ['result.findings own some', () => ruledRuns.statusSecurityFinding({ result: { status: 'ran', findings: hiddenSecurityList() } })],
+      ['seat findings own some', () => ruledRuns.storedRedTeamSecurity({}, [completed(hiddenSecurityList())])],
+      ['rows own filter', () => ruledRuns.storedRedTeamSecurity({}, Object.assign([completed([{ category: 'security' }])],
+        { filter: () => [completed([clean])] }))],
+      ['seal breaks own iterator', () => {
+        const f = witness(), sealed = sealedFromStatus(f.status, f.head);
+        sealed.breaks = Object.assign([...sealed.breaks], { [Symbol.iterator]: function* () {} });
+        return ruledRuns.releasedRuledRedTeamResult({ ...f, sealed }) === null;
+      }],
+      ['oversized sparse storedFindings', () => {
+        expect(ruledRuns.statusSecurityFinding({ storedFindings: Array(100001) })).toBe(true);
+        return ruledRuns.statusSecurityFinding({ storedFindings: Array(1000000000) });
+      }],
+      ['storedFindings hole', () => ruledRuns.statusSecurityFinding({ storedFindings: [clean, , clean] })],
+      ['ruled rerun own some', () => {
+        const f = witness();
+        f.status.storedFindings = hiddenSecurityList();
+        return !ruledRuns.ruledRedTeamRerun(f);
+      }],
+    ])('closed gate on containers: a findings list, rows array or seal that is not plain data refuses (%s)', (_name, check) => {
+      expect(check()).toBe(true);
+    }, 1000);
+    it.each([
+      ['storedFindings', () => ruledRuns.statusSecurityFinding({ storedFindings: [clean, clean] })],
+      ['empty status', () => ruledRuns.statusSecurityFinding({})],
+      ['absent status', () => ruledRuns.statusSecurityFinding(undefined)],
+      ['completed clean row', () => ruledRuns.storedRedTeamSecurity(witness().status, [completed([clean])])],
+    ])('closed gate on containers: plain containers are still read (%s)', (_name, check) => {
+      expect(check()).toBe(false);
+    });
     it('refuses a null sealed finding before inspecting its confirmed flag', () => {
       const f = witness();
       expect(ruledRuns.releasedRuledRedTeamResult({ ...f,
