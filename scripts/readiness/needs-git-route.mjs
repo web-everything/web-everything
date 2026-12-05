@@ -235,8 +235,10 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
           dependency(node.moduleReference.expression);
         } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
           || ts.isIdentifier(node.expression) && node.expression.text === 'require')) dependency(node.arguments[0]);
-        else if (ts.isCallExpression(node) && ts.isElementAccessExpression(node.expression)
-          && !literal(node.expression.argumentExpression)) throw new Error('unproven-computed-loader');
+        // Computed members can escape as loader values before a later call/apply/bind.
+        // Check the access itself, including computed destructuring property names.
+        else if (ts.isElementAccessExpression(node) && !literal(node.argumentExpression)
+          || ts.isComputedPropertyName(node) && !literal(node.expression)) throw new Error('unproven-computed-loader');
         ts.forEachChild(node, visit);
       };
       visit(source);

@@ -228,6 +228,42 @@ describe('transitive selection closure', () => {
   };
   const diskScan = (...roots) => selectionUnproven({ cwd, argv: argv(...roots) });
 
+  const computedLoaderAliases = [
+    "const load = module['re' + 'quire']; load.call(module, './helper.cjs');",
+    "const load = module['re' + 'quire']; load.apply(module, ['./helper.cjs']);",
+    "const load = module['re' + 'quire'].bind(module); load('./helper.cjs');",
+    "let load; load = module['re' + 'quire']; load.call(module, './helper.cjs');",
+    "const key = 'require'; const load = module[key]; load.call(module, './helper.cjs');",
+    "const load = (module)?.['re' + 'quire']; load?.call(module, './helper.cjs');",
+    "const load = module[('require')]; load.call(module, './helper.cjs');",
+    "const load = module[`re${'quire'}`]; load.call(module, './helper.cjs');",
+    String.raw`const load = module['re' + 'qu\u0069re']; load.call(module, './helper.cjs');`,
+    "const load = module[\n're' /* gap */ +\r'quire'\u2028]; load.call(module, './helper.cjs');",
+    "const { ['re' + 'quire']: load } = module; load.call(module, './helper.cjs');",
+    "let load; ({ ['re' + 'quire']: load } = module); load.call(module, './helper.cjs');",
+    "const loader = module; const load = loader['re' + 'quire']; load.call(loader, './helper.cjs');",
+    "const load = vi['import' + 'Actual']; load('./helper.cjs');",
+    "const { ['import' + 'Mock']: load } = vi; load('./helper.cjs');",
+    "const load = globalThis['ev' + 'al']; load('require(\"./helper.cjs\")');",
+  ];
+  it.each(computedLoaderAliases)('fails closed for computed loader values: %s', source => {
+    const files = { 'root.test.cjs': source,
+      'helper.cjs': "require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD']);" };
+    expect(scan(files, ['root.test.cjs'])).toBe(true);
+    expect(scan({ ...files, 'root.test.cjs': "require('./bridge.cjs');", 'bridge.cjs': source }, ['root.test.cjs'])).toBe(true);
+    expect(scan({ ...files, 'helper.cjs': 'module.exports = 1;' }, ['root.test.cjs'])).toBe(true);
+  });
+  it.each(computedLoaderAliases.slice(0, 3))('production detector keeps computed loader aliases local/bundled: %s', source => {
+    disk({ 'root.test.cjs': source,
+      'helper.cjs': "require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD']);" });
+    const options = { cwd, argv: argv('root.test.cjs') };
+    expect(detectTestNeedsGit(options)).toBe(true);
+    writeFileSync(join(cwd, 'helper.cjs'), 'module.exports = 1;');
+    expect(detectTestNeedsGit(options)).toBe(true);
+    writeFileSync(join(cwd, 'root.test.cjs'), "require('./helper.cjs');");
+    expect(detectTestNeedsGit(options)).toBe(false);
+  });
+
   const hiddenLoaderVariants = [
     "module . require('./helper.cjs');",
     "module /* gap */ . /* gap */ require ('./helper.cjs');",
