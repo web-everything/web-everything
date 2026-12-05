@@ -110,6 +110,15 @@ function withinExitContinue(r, { repo, pr, slug }, scope, comment) {
   const at = exitContinueRowTime(row.setAt), created = commentCreatedAt(comment);
   const posted = typeof created === 'string' ? Date.parse(created) : NaN;
   if (!at || !Number.isFinite(posted) || posted < Date.parse(at) - 5 * 60_000 || posted > Date.parse(at) + 24 * 3600_000) return null;
+  // Later CONTINUEs preserve an already posted grant, but cannot authorize a new post
+  // against a superseded binding. Unknown times cannot prove posting-time authority.
+  if (ledger.rows.some(later => {
+    if (later.index <= row.index) return false;
+    const laterAt = exitContinueRowTime(later.setAt);
+    // Repeated identical ledger entries do not change the head, words or ruling instant.
+    return !laterAt || (Date.parse(laterAt) <= posted
+      && (later.setAt !== row.setAt || later.valueSha256 !== row.valueSha256));
+  })) return null;
   return at;
 }
 

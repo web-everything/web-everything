@@ -158,7 +158,14 @@ export function exitContinueLedger(text, { pr }) {
     catch {
       const decoded = line.replace(/\\u([0-9a-f]{4})/gi, (_escape, hex) => String.fromCharCode(parseInt(hex, 16)));
       const namedPrs = [...decoded.matchAll(/review\.loop\.exit\.pr(\d+)(?=[".]|$)/gi)];
-      if (namedPrs.length && namedPrs.every(match => Number(match[1]) !== Number(pr))) continue;
+      // A reference in another field cannot identify a damaged key. Skip only a complete,
+      // leading key for another PR, with no second key that could conceal a revocation.
+      const field = /^\s*\{\s*("(?:[^"\\]|\\.)*")\s*:\s*("(?:[^"\\]|\\.)*")(?=\s*(?:[,}]|$))/.exec(line);
+      let key;
+      try { if (field && JSON.parse(field[1]) === 'key') key = JSON.parse(field[2]); } catch { /* incomplete key */ }
+      const otherPr = typeof key === 'string' && /^review\.loop\.exit\.pr(\d+)(\.final)?$/i.exec(key);
+      if (otherPr && Number(otherPr[1]) !== Number(pr) && [...decoded.matchAll(/"key"\s*:/g)].length === 1
+        && namedPrs.length && namedPrs.every(match => Number(match[1]) !== Number(pr))) continue;
       return { ok: false, why: `exit rulings malformed line ${index}` };
     }
     const match = typeof r?.key === 'string' && /^review\.loop\.exit\.pr(\d+)(\.final)?$/i.exec(r.key);

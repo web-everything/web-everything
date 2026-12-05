@@ -98,6 +98,25 @@ describe('append-only ledger identity and exact words', () => {
   ])('fails closed on a malformed ledger line: %s', (_kind, malformed) => {
     expect(ledger(`${line()}\n${malformed}`)).toEqual({ ok: false, why: 'exit rulings malformed line 1' });
   });
+  it('refuses a damaged ledger key despite unrelated PR references, without hiding a possible revocation', () => {
+    for (const malformed of [
+      '{"key":"review.loop.exit.pr","ref":"review.loop.exit.pr123"',
+      '{"key":"review.loop.exit.pr1,"ref":"review.loop.exit.pr123"',
+      '{"key":"review.loop.exit.","ref":"review.loop.exit.pr123"',
+      '{"key":"review\\u002eloop.exit.pr","ref":"review.loop.exit.pr123"',
+      '{"key":"review.loop.exit.pr123","key":"review.loop.exit.pr","ref":"review.loop.exit.pr123"',
+      '{"ref":"review.loop.exit.pr123","key":"review.loop.exit.pr',
+    ]) {
+      const f = fixture();
+      f.scope.exitContinue.ledger = ledger(`${line()}\n${malformed}`);
+      expect(f.scope.exitContinue.ledger, malformed).toEqual({ ok: false, why: 'exit rulings malformed line 1' });
+      expect(count([f.comment], f.scope), malformed).toBe(0);
+    }
+    const f = fixture();
+    f.scope.exitContinue.ledger = ledger(`${line()}\n{"key":"review.loop.exit.pr123","new":`);
+    expect(f.scope.exitContinue.ledger.ok).toBe(true);
+    expect(count([f.comment], f.scope)).toBe(1);
+  });
   it('resolves a repeated Eastern hour to the earlier instant and refuses nonexistent dates', () => {
     expect(grants.exitContinueRowTime('2026-11-01 01:30 ET')).toBe('2026-11-01T05:30:00.000Z');
     for (const t of ['2026-03-08 02:30 ET', '2026-02-30 10:00 ET', 'invalid']) expect(grants.exitContinueRowTime(t)).toBeNull();
@@ -205,6 +224,31 @@ describe('two read-time locks and the lifetime anchor', () => {
     expect(count([f.comment], f.scope)).toBe(0);
     f.scope.exitContinue.ledger = ledger(`${line()}\n${line()}`);
     expect(count([f.comment], f.scope)).toBe(1);
+  });
+  it('requires the cited ledger binding to be authoritative when GitHub records the grant post', () => {
+    const f = fixture(), nextHead = 'b'.repeat(40);
+    const nextValue = `CONTINUE head=${nextHead} repo=${WE}`;
+    f.scope.exitContinue.ledger = ledger(`${line()}\n${line(nextValue, '2026-12-05 11:00 ET')}`);
+    f.scope.exitContinue.headsOfPr.push(nextHead);
+    f.scope.exitContinue.liveHead = nextHead;
+    const read = comments => ({ state: 'OPEN', headRefOid: nextHead, comments, ...f.scope.exitContinue, now: '2026-12-05T18:00:00Z' });
+    const input = { pr: N, head: H, setAt: TIME };
+    // A genuine earlier post remains counted and replayable after a new head's CONTINUE.
+    expect(count([f.comment], f.scope)).toBe(1);
+    expect(planDelegatedRoundExtension(read([f.comment]), input)).toEqual({ alreadyGranted: true });
+    expect(() => planDelegatedRoundExtension(read([]), input)).toThrow(/live head/);
+    for (const createdAt of ['2026-12-05T16:00:00Z', '2026-12-05T18:00:00Z']) {
+      const stale = { ...f.comment, createdAt };
+      expect(count([stale], f.scope), createdAt).toBe(0);
+      expect(() => planDelegatedRoundExtension(read([stale]), input)).toThrow('existing grant record is not counted');
+    }
+    for (const [laterValue, laterTime] of [
+      [nextValue, 'invalid'], [nextValue, '2026-12-05 09:00 ET'],
+      [`${value} revised`, '2026-12-05 11:00 ET'],
+    ]) {
+      f.scope.exitContinue.ledger = ledger(`${line()}\n${line(laterValue, laterTime)}`);
+      expect(count([{ ...f.comment, createdAt: '2026-12-05T18:00:00Z' }], f.scope), laterTime).toBe(0);
+    }
   });
   it('record citing a later CONTINUE row: 0; three revoke/re-grant cycles never reopen admission', () => {
     const f = fixture();
