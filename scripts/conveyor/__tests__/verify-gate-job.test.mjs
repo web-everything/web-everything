@@ -36,6 +36,67 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const INPUT = { pool: 'we', lane: 3, dir: '/lanes/we/lane-3', headSha: 'abc12345', runId: 'run-1', suites: 'true', treeHash: 't1',
   requestStartedAt: '2026-10-10T10:00:00.000Z' };
+
+describe('PHASE-BUDGET-1 detached effective ceilings', () => {
+  const extension = { baseMs: 1500, budgetMs: 3000, floorMs: 1000, toMs: 4000, source: 'sized-capped' };
+  const deps = () => ({ input: { ...INPUT, dir: join(dir, 'lane') }, jobsDir: dir, log: () => {},
+    gateCeiling: { ms: 1500, source: 'file' }, now: () => new Date('2026-12-01T00:00:00Z'), host: () => 'fixture-host',
+    laneState: () => ({ headSha: INPUT.headSha, marker: { status: 'running', sha: INPUT.headSha, startedAt: INPUT.requestStartedAt } }),
+    probe: () => 'dead', pidExists: () => false, groupExists: () => false, readStart: () => 'start', listJobs: () => [],
+  });
+  it.each([false, true])('job result carries the effective ceiling (timeout=%s)', async timeout => {
+    const runGate = async o => {
+      o.onSpawn(4242);
+      o.onExtension?.({ gateCeilingMs: 4000, gateCeilingExtension: extension });
+      expect(JSON.parse(readFileSync(gatePath(dir, 'effective'), 'utf8'))).toMatchObject({ gateCeilingMs: 4000, gateCeilingExtension: extension });
+      if (timeout) throw Object.assign(new Error('sized gate ceiling'), { timedOutPhase: 'gate', gateCeilingMs: 4000, gateCeilingExtension: extension });
+      return { pid: 4242, gateCeilingMs: 4000, gateCeilingExtension: extension };
+    };
+    await runGateStep({ ...deps(), jobId: 'effective', runGate });
+    expect(JSON.parse(readFileSync(resultPath(dir, 'effective'), 'utf8'))).toMatchObject({
+      outcome: timeout ? 'timed-out' : 'green', gateCeilingMs: 4000, gateCeilingExtension: extension });
+    expect(JSON.parse(readFileSync(resultPath(dir, 'effective'), 'utf8')).queueCeilingMs).not.toBe(4000);
+  });
+  it('a relaunched attempt kills its predecessor and never inherits its ceiling', async () => {
+    writeFileSync(gatePath(dir, 'again'), JSON.stringify({ pid: 777, handle: 'h:777:s', gateCeilingMs: 4000, gateCeilingExtension: extension }));
+    let alive = true;
+    const kill = vi.fn(() => { alive = false; });
+    await runGateStep({ ...deps(), jobId: 'again', attempt: 2, kill, sleep: async () => {},
+      probe: () => alive ? 'alive' : 'dead', runGate: async o => {
+        expect(o.gateCeiling.ms).toBe(1500);
+        o.onSpawn(4242);
+        return { pid: 4242, gateCeilingMs: 1500, gateCeilingExtension: null };
+      } });
+    expect(kill).toHaveBeenCalledWith(-777, 'SIGKILL');
+    expect(JSON.parse(readFileSync(resultPath(dir, 'again'), 'utf8'))).toMatchObject({ gateCeilingMs: 1500, gateCeilingExtension: null });
+  });
+  it('extension survives a daemon restart and stored evidence prevents selected requeue', async () => {
+    const input = { ...INPUT, dir: join(dir, 'lane') };
+    mkdirSync(join(input.dir, '.git'), { recursive: true });
+    const markerPath = join(input.dir, '.git', '.lane-verify');
+    const marker = { sha: input.headSha, status: 'infrastructure-failure', runId: input.runId, suites: 'npx vitest run own.test.mjs' };
+    writeFileSync(markerPath, JSON.stringify(marker));
+    const q = enqueueJob({ store, kindDef: VERIFY_GATE_JOB_KIND, input, codeSha: 'c0de', now: Date.parse(AT) });
+    store.update(q.id, r => markClaimed(markLaunching(r, { at: AT }), { at: AT, handle: 'h:1:s', host: 'h', pid: 1, procStart: 's' }));
+    writeFileSync(gatePath(dir, q.id), JSON.stringify({ pid: 999, handle: 'h:999:s', gateCeilingMs: 4000, gateCeilingExtension: extension }));
+    const logs = [];
+    const options = { store, cloneRoot: dir, reattach: async () => ({ actions: [] }), readHead: () => 'c0de',
+      snapshot: {}, evict: () => {}, log: l => logs.push(l), now: () => Date.parse(AT),
+      pidExists: () => false, groupExists: () => false, scanLane: () => [] };
+    const firstFlight = new Map();
+    await createVerifyGateJobs({ ...options, probe: () => 'alive' }).sync(firstFlight);
+    expect(firstFlight.size).toBe(1);
+    store.update(q.id, r => markSucceeded(r, { at: AT }));
+    writeFileSync(resultPath(dir, q.id), JSON.stringify({ outcome: 'timed-out', timedOutPhase: 'gate', gateCeilingMs: 4000, gateCeilingExtension: extension }));
+    const restarted = createVerifyGateJobs({ ...options, probe: () => 'dead' });
+    const launch = vi.spyOn(restarted, 'launch');
+    await restarted.sync(new Map());
+    expect(logs.join('\n')).toContain('(gate-phase ceiling)');
+    expect(logs.join('\n')).toContain('4000ms');
+    expect(launch).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(markerPath, 'utf8'))).toEqual(marker);
+  });
+});
 const AT = '2026-10-10T10:00:01.000Z';
 
 describe('pure rules', () => {

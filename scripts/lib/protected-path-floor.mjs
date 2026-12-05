@@ -92,6 +92,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   'scripts/lib/pr-state/snapshot.mjs', 'scripts/lib/gh-app-shim.mjs', 'scripts/apply-review-request.mjs',
   'scripts/operations/review-pr.mjs', 'scripts/operations/review-pr-io.mjs', 'scripts/operations/engine.mjs',
   'scripts/operations/effect-executor.mjs', 'scripts/operations/cli-adapter.mjs', 'scripts/operations/run.mjs',
+  'scripts/operations/operation-bindings.mjs',
   // The imports of the ruling modules added in the PR #6381 self-review.
   'scripts/operations/action-record.mjs', 'scripts/operations/action-store.mjs', 'scripts/lib/red-team-disposition.mjs',
   'scripts/lib/review-loop-policy.mjs', 'scripts/operations/land-prevention-card.mjs', 'scripts/operations/card-batch-io.mjs',

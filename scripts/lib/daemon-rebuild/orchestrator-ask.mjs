@@ -7,7 +7,7 @@ import { readFileSync, appendFileSync, mkdirSync, statSync, openSync, readSync, 
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { ghRepoSlug } from '../constellation-repos.mjs';
-import { toPrFields, validFindings } from '../failure-record-fields.mjs';
+import { costFields, toPrFields, validFindings } from '../failure-record-fields.mjs';
 
 const MAX_READ = 4 * 1024 * 1024;
 
@@ -50,7 +50,7 @@ export function raiseOrchestratorAsk({ key, kind = 'pin-moved', ask, evidence, p
     }
     mkdir(dirname(file), { recursive: true });
     const prefix = text && !text.endsWith('\n') ? '\n' : '';
-    append(file, `${prefix}${JSON.stringify({ at: now(), repo: ghRepoSlug('we'), kind, key, ask, evidence, ...prFields, ...findingFields })}\n`);
+    append(file, `${prefix}${JSON.stringify({ at: now(), repo: ghRepoSlug('we'), kind, key, ask, evidence, ...prFields, ...findingFields, ...costFields() })}\n`);
     return { ok: true, asked: true };
   } catch (error) {
     return { ok: false, asked: false, error: String(error?.message || error) };

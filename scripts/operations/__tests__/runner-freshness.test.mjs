@@ -192,6 +192,7 @@ describe('runner freshness policy', () => {
         "clear-stuck-session",
         "close-items",
         "codex-audit",
+        "daemon-host-gate-dryrun",
         "daemon-status",
         "delivery-capacity",
         "delivery-flow",

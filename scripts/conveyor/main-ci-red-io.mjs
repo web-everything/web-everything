@@ -28,7 +28,7 @@ import {
   mainCiRedSettingSource, assessOwnerProgress, planEscalation, planStalledRecovery,
 } from './main-ci-red-core.mjs';
 import { writeMainRedPriority, writeMainRedState } from '../lib/main-red-priority.mjs';
-import { normalizeFailingTests } from '../lib/failure-record-fields.mjs';
+import { costFields, measuredMs, sumKnown, normalizeFailingTests } from '../lib/failure-record-fields.mjs';
 
 // Preserve the owner module's public reader API while sharing one read-only implementation.
 import { DEFAULT_REPO_SLUG, probeMainCiRuns, readFixPrCi, readOpenPrsForOwner } from './main-ci-red-probe.mjs';
@@ -103,7 +103,9 @@ export async function probeAndOwnMainCi({
   publishState = writeMainRedState,
   rerun = (runId) => rerunMainRun(runId, { repoSlug }),
   readPrCi = (pr) => readFixPrCi(pr, { repoSlug }),
+  clock = () => performance.now(),
 } = {}) {
+  const read = () => { try { return clock(); } catch { return NaN; } };
   const settings = mainCiRedSettings(config);
   const probe = readRuns({ repoSlug, settings, config });
   const ledgerPath = ledgerPathIn(dir);
@@ -133,24 +135,32 @@ export async function probeAndOwnMainCi({
     if (dryRun) return { ...plan, status: 'dry-run' };
     mkdirSync(dirname(ledgerPath), { recursive: true });
     let reserved = false;
+    let waitLockMs;
+    const reserveStart = read();
     withFileLock(`${ledgerPath}.lock`, () => {
+      waitLockMs = measuredMs(reserveStart, read());
       const ledger = readOwnerLedger(ledgerPath);
       ledger._reruns ??= {};
       const prev = ledger._reruns[plan.runId];
       if (Object.hasOwn(ledger._reruns, plan.runId) && !(plan.retry && (prev?.rounds ?? 1) < FLAKE_RERUN_ROUNDS)) return;
       ledger._reruns[plan.runId] = { at: now, kind: plan.kind, sha: plan.sha, reason: plan.reason, status: 'requested', rounds: prev ? (prev.rounds ?? 1) + 1 : 1,
-        pr: 'none', card: `main-red-${plan.sha.slice(0, 9)}`, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs) };
+        pr: 'none', card: `main-red-${plan.sha.slice(0, 9)}`, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs), ...costFields({ waitLockMs }) };
       writeJsonAtomic(ledgerPath, ledger);
       reserved = true;
     }, { timeoutMs: 30_000 });
     let outcome = null;
     if (reserved) {
       let status = 'issued', error;
+      let elapsedMs;
+      const actionStart = read();
       try { await rerun(plan.runId); issued = true; }
       catch (e) { status = 'failed'; error = String(e?.message ?? e).split('\n')[0]; }
+      finally { elapsedMs = measuredMs(actionStart, read()); }
+      const settleStart = read();
       withFileLock(`${ledgerPath}.lock`, () => {
+        const totalWaitLockMs = sumKnown(waitLockMs, measuredMs(settleStart, read()));
         const ledger = readOwnerLedger(ledgerPath);
-        ledger._reruns[plan.runId] = { ...ledger._reruns[plan.runId], status, ...(error !== undefined ? { error } : {}) };
+        ledger._reruns[plan.runId] = { ...ledger._reruns[plan.runId], status, ...(error !== undefined ? { error } : {}), ...costFields({ elapsedMs, waitLockMs: totalWaitLockMs }) };
         writeJsonAtomic(ledgerPath, ledger);
       }, { timeoutMs: 30_000 });
       outcome = { ...plan, status };
@@ -265,7 +275,10 @@ export async function probeAndOwnMainCi({
     mkdirSync(dirname(path), { recursive: true });
     const key = combineKey(combine.deadlock);
     let owed = false;
+    let waitLockMs;
+    const reserveStart = read();
     withFileLock(`${path}.lock`, () => {
+      waitLockMs = measuredMs(reserveStart, read());
       const l = readOwnerLedger(path);
       // A reservation still `dispatching` after the priority TTL is a crash between reserve and settle (a live dispatch
       // settles within seconds): reclaim it, or the fix PRs stay held `main-fix-combining` with no combine session ever
@@ -273,18 +286,23 @@ export async function probeAndOwnMainCi({
       const stale = l[key]?.status === 'dispatching' && now - (Number(l[key].at) || 0) >= settings.mainCiRedPriorityTtlMs;
       if (l[key] && !stale) return;
       l[key] = { at: now, status: 'dispatching', carrier: combine.deadlock.carrier,
-        pr: combine.deadlock.carrier, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs) };
+        pr: combine.deadlock.carrier, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs), ...costFields({ waitLockMs }) };
       writeJsonAtomic(path, l);
       owed = true;
     }, { timeoutMs: 30_000 });
     if (owed) {
       const sessionSlug = `main-fix-combine-${combine.deadlock.carrier}`;
       let out;
+      let elapsedMs;
+      const actionStart = read();
       try { out = await dispatch({ prompt: buildCombineBrief({ deadlock: combine.deadlock, weRoot: weRoot ?? process.cwd(), repoSlug, firstRedSha: state.firstRed.sha }), sessionSlug, state }); }
       catch (e) { out = e?.notApplied ? { held: true } : { handle: null }; }
+      finally { elapsedMs = measuredMs(actionStart, read()); }
+      const settleStart = read();
       withFileLock(`${path}.lock`, () => {
+        const totalWaitLockMs = sumKnown(waitLockMs, measuredMs(settleStart, read()));
         const l = readOwnerLedger(path);
-        if (out?.held) delete l[key]; else l[key] = { ...l[key], status: 'dispatched', sessionSlug, handle: out?.handle ?? null };
+        if (out?.held) delete l[key]; else l[key] = { ...l[key], status: 'dispatched', sessionSlug, handle: out?.handle ?? null, ...costFields({ elapsedMs, waitLockMs: totalWaitLockMs }) };
         writeJsonAtomic(path, l);
       }, { timeoutMs: 30_000 });
       if (!out?.held) base.combineDispatched = { sessionSlug, carrier: combine.deadlock.carrier };
@@ -307,30 +325,38 @@ export async function probeAndOwnMainCi({
   // Phase 1 (under the lock): read → decide → RESERVE. A concurrent tick then sees the reservation as the owner
   // and stands down. The lock is synchronous, so the (async) dispatch runs after it, against the reservation.
   let result = base;
+  let waitLockMs;
+  const reserveStart = dryRun ? NaN : read();
   lock(() => {
+    waitLockMs = measuredMs(reserveStart, dryRun ? NaN : read());
     const ledger = readOwnerLedger(path);
     const owner = findOwner({ firstRed: state.firstRed, prs: prs ?? [], agents, ledger, settings, redShas: state.redShas });
     const decision = decideOwner({ state, now, settings, owner, prs, killed, fixGate, rerunPending });
     result = { ...base, owner, decision };
     if (!decision.owed || dryRun) return;
     ledger[sha] = { at: now, sessionSlug, status: 'dispatching', latestRedSha: state.latestRed.sha,
-      pr: 'none', card: `main-red-${state.firstRed.sha.slice(0, 9)}`, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs) };
+      pr: 'none', card: `main-red-${state.firstRed.sha.slice(0, 9)}`, ...normalizeFailingTests(probe.failing?.tests, probe.failing?.jobs), ...costFields({ waitLockMs }) };
     writeJsonAtomic(path, ledger);
   });
   if (!result.decision?.owed || dryRun) return withProgress(result);
   // Phase 2: dispatch, then settle the reservation. A crash here leaves the reservation (never a second owner).
   const prompt = buildOwnerBrief({ state, failing: probe.failing, weRoot: weRoot ?? process.cwd(), repoSlug, settings });
   let out;
+  let elapsedMs;
+  const actionStart = read();
   try { out = await dispatch({ prompt, sessionSlug, state }); } catch (e) {
     const why = String(e?.message || e).split('\n')[0];
     // `notApplied` = provably nothing started (retry is safe); anything else may have started a session: keep it as owner.
     out = e?.notApplied ? { held: true, reason: `dispatch not started: ${why}` } : { handle: null, unknown: why };
   }
+  finally { elapsedMs = measuredMs(actionStart, read()); }
+  const settleStart = read();
   lock(() => {
+    const totalWaitLockMs = sumKnown(waitLockMs, measuredMs(settleStart, read()));
     const ledger = readOwnerLedger(path);
     // A refused launch started nothing: drop the reservation so the next tick may try again.
     if (out?.held) delete ledger[sha];
-    else ledger[sha] = { ...ledger[sha], at: now, sessionSlug, status: out?.unknown ? 'dispatch-unknown' : 'dispatched', handle: out?.handle ?? null, latestRedSha: state.latestRed.sha, ...(out?.unknown ? { error: out.unknown } : {}) };
+    else ledger[sha] = { ...ledger[sha], at: now, sessionSlug, status: out?.unknown ? 'dispatch-unknown' : 'dispatched', handle: out?.handle ?? null, latestRedSha: state.latestRed.sha, ...(out?.unknown ? { error: out.unknown } : {}), ...costFields({ elapsedMs, waitLockMs: totalWaitLockMs }) };
     writeJsonAtomic(path, ledger);
   });
   if (out?.held) return { ...result, owner: null, decision: { owed: true, reason: 'dispatch-held', why: out.reason } };

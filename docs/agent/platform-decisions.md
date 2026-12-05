@@ -6162,6 +6162,23 @@ initially conflate the two (see the amendment folded into #4294 below), and stat
 targets a CALLER choosing the full suite as a matter of course (a hardcoded `--gate=` override, a brief that
 always names the full command), never the engine's own documented, safety-motivated automatic fallback.
 
+**Amendment 2026-12-01 (PHASE-BUDGET-1):** The main vitest invocation of the engine's automatic
+full fallback uses its tracked test count: `need = count × 3 s`, `floor = min(phaseTimeoutMs, cap)`;
+every other gate shape and phase keeps that floor. The cap defaults to 120 minutes. At or below the cap,
+the budget is `max(floor, need)`; above it, the budget is exactly the cap and more vitest workers run
+within the admitted slot's CPU share. An explicit `WE_VERIFY_PHASE_TIMEOUT_MS` wins for every phase,
+still capped. Only an unreadable or invalid count (including a bounded git read timing out) falls back
+to the floor with `count-unreadable` or `count-invalid`; disabling sizing keeps the floor too.
+A sized-budget overrun is an infrastructure `budget-exceeded`, never a test red or a smaller requeued
+selection; it may defer to CI under the existing exact-sha and open-only rules. verify-lane announces
+the budget once before gate start in a nonce-authenticated line. Dispatch consumes that same value:
+its whole-gate ceiling is `max(base, budget.ms + budget.floorMs)` for eligible sources.
+`VERIFY_DISPATCH_TIMEOUT_MS` sets the base ceiling and never undercuts that budget. Detached gate-job records and
+results retain the effective ceiling and extension evidence. Planned workers and locally applied
+workers are separate evidence; only a main call under a held local slot with no explicit nonblank
+`WE_VITEST_MAX_WORKERS` receives the override. Forge-dispatched calls pass their own phase timeout
+to the nested admission wrapper, replacing an inherited timeout.
+
 **The full local run stays available as an explicit, deliberate override** — `we:scripts/verify-lane.mjs
 --gate="npm run test:unit && npm run check:standards"` — for a caller with a specific reason to distrust the
 diff-driven selection for one run, or a checkout CI cannot reach. `we:scripts/push-if-green.mjs`'s own default
@@ -6875,6 +6892,19 @@ from its class list) and the drain's existing proof-of-land gate (base lands fir
 6. **Ownership.** The coordinator owns the collector branch (lease plus state file). A sealed state whose PR is
    merged or closed on GitHub is retired on the next admission; an unreadable PR state keeps it sealed and held.
 
+7. **Throttle (prevention).**
+   - A genuinely new prevention batch opens only while two counts are below their bounds:
+     - the prevention batch PRs open on GitHub, read in one complete page at admission under the coordinator lease, are fewer than `prevention.batchMaxOpenPrs`;
+     - the non-remainder prevention batch PRs created on the current America/New_York day are fewer than `prevention.batchMaxPerDay`.
+   - `"off"` disables a bound, and 0 pauses new prevention batches.
+   - A count not answerable from one complete page refuses.
+   - Recovery of an already pushed batch, joins and dedupes are never capped.
+   - A refused card stays durable with its filer.
+   - Every cap refusal, and every push-confirmed opening (once per batch), is recorded in the coordinator's admission ledger.
+   - Complete ledger records must be readable and valid before a new batch is pushed. Duplicate opening records fail even without a matching PR in the supplied window. Invalid evidence is preserved and the card is retained for operator investigation; failures after a push remain recoverable from its commit metadata.
+   - Extraction (rule 4) is never refused and never counts toward the day. Its remainder counts as open, so the open count may exceed its bound by one per extraction in flight.
+   - Filing has no throttle.
+
 **Defended by (planned cases, named in each slice's [A1]):** rules 1 to 3 by 6947 (`code changes refuse
 collection`, `count wins simultaneous count and age thresholds`, `every stream value is a cascade setting with its
 source logged`, `high and urgent bypass with shipped defaults`, `follow-up and expedite origins route to filing`, `expedite origin is
@@ -6887,7 +6917,10 @@ and surfaces nothing`, `closed-unmerged batch is archived, retired and surfaced`
 and held`; their `sealed/` archive counterparts are listed in 6941's edge case 6), plus the fault-injection case
 `archive failure preserves the active slot and retry preserves every member`.
 
+Rule 7 by PREVENTION-BATCH-MAX-OPEN-PRS (`day cap refuses at the bound`, `extraction after the daily bound`, `closure between pages cannot undercount`, `capped retry after a first-admission crash recovers with no read`, `after-commit retry produces one confirmed opening`, `unlogged batch PR deleted before the final snapshot is a violation`).
+
 **Lineage:** `#6940` (ruled 2026-10-18). Epic 6944.
+Rule 7: operator decision cards.preventionSpoolDrain = B (2026-12-03).
 
 ### Review and fixer may start while CI runs under cascade eligibility rules; the merge gate never moves {#review-fixer-early-start-rules}
 
@@ -6965,6 +6998,46 @@ Green means SUCCESS, NEUTRAL or SKIPPED, case-insensitive. Any other verdict on 
 refuses with `check <name> is <verdict>`, including a superseded failure beside a newer success of the
 same name. That conservative refusal may defer a clearance until the stale row leaves the rollup.
 Other eligibility conditions, modes and the sanctioned writer remain unchanged.
+
+### Host-gate dry run is evidence only {#host-gate-dry-run}
+
+**[HGD-1](#host-gate-dry-run) (HOST-GATE-STALE-CHECKOUT).** Read-only diagnostic `daemon-host-gate-dryrun` uses
+zeroWrites runner, memory store, no call log, host-id `create:false`, and command-pinned Git reads
+with `--no-optional-locks`, `core.fsmonitor=false`, no inherited `GIT_*` or global/system config.
+It initiates no signals. Existing timeout kills inside called code are permitted: gh child,
+main/pinned scutil and gh-shim subprocess timeouts, and runner-freshness git probes.
+It makes one best-effort gh read of `contents/host?ref=daemon-host-owner`, disabling shim
+retries through the environment. Attempts are not bounded or counted by this diagnostic.
+Matching ledger lines are observed without claiming completeness; late lines and double
+rotation can lose evidence. Its report never authorizes a deploy; use HOST-GATE-REDEPLOY.
+
+Precedence: (1) not-loaded → no-gate; (2) vanished/unknown → unknown; (3) gh-* → unknown;
+(4) missing/invalid/unreadable host-id → main unknown and no
+candidates, while pinned live still follows the matrix; (5) pinned-import → pinned unknown;
+(6) apply the matrix to live and candidate records. Main predictions come only from main's
+`resolveHostRole`; pinned legacy identity is evaluated independently.
+
+| State | Main active | Main non-active | Pinned active | Pinned non-active |
+|---|---|---|---|---|
+| has-children | owner (E2) | revoke-possible | owner | revoke-possible-conditional-600s if unreadable; otherwise revoke-possible-next-poll |
+| no-children / loaded-idle | owner (E2) | standby | owner | standby |
+
+Children can be read helpers: `revoke-possible` never means `revoke`. Without a PID, exactly one `state = waiting` or `state = not running` proves loaded-idle; other evidence is launchctl-failed (inspect launchctl output manually). Default: `studio` LF `studio=<host-id>` without trailing LF; `--candidates=bindings,uuid` adds bare UUID.
+
+| Error kinds / expected states | Complete / exit |
+|---|---|
+| launchagents-unreadable, plist-unreadable, plist-unparsable, duplicate-label, launchctl-failed, ps-failed, pgrep-failed, gate-vanished | false / 2 |
+| gh-timeout, gh-exec, gh-status, gh-body, gh-content, gh-sha, pinned-import, host-id-lookup | false / 2 |
+| ledger-unreadable (E1: observed null) | true / 0 |
+| unprovisioned or invalid-or-unreadable host-id | true / 0 |
+
+Freshness warnings are preserved; engine/freshness exceptions exit 1. Shim effects include ledger
+lines/rotation, budget blocks, admission logs/reservations, bucket/budget state, metrics, token
+cache, and in-flight descendants; these are not writes by the operation.
+
+The external pinned-checkout loader belongs to the CLI entrypoint. Daemon consumers import
+`operation-bindings.mjs`, preserving complete static closures and selective restarts. The CLI
+continues to re-export the shared operation API; metadata inspection never loads pinned code.
 
 ### Fixer outcome rows carry a deterministic learning cause
 

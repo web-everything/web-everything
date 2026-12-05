@@ -85,7 +85,7 @@ import { isolatedRetryArgv, isolatedRetryFailures, describeIsolatedRetry, isolat
 import * as nodeFs from 'node:fs';
 import { writeFileSync, renameSync, existsSync, readFileSync, readdirSync, unlinkSync, lstatSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, cpus } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { recordLocalSlotFallback } from './lib/remote-fallback-log.mjs';
@@ -109,6 +109,7 @@ import { selectionRequiredResult } from './lib/verify-lane-gate.mjs';
 import { repoSlugFromRemote } from './lib/lane-verify.mjs';
 import { basename } from 'node:path';
 import { admissionLockRoot, resolveCap, resolveTimeoutMs, acquireSlotBlocking, releaseOwnedSlot, heartbeatOwnedSlot, ADMISSION_HELD_ENV, classifyCommandKind } from './readiness/heavy-admission.mjs';
+import { FAST_RUN_TIMEOUT_ENV } from './readiness/heavy-queue-projection.mjs';
 import { SHARD_RUN_SCRIPT, checkoutHasRetryableTestUnit, scanRetryCommand, localPhaseReason, localPhaseShape, localPhaseBypassDetail, phaseAdmissionPlan, shouldConfirmRemoteRed, decidePhaseRemote, readRemoteReport, phaseRunLocation, mergeRunLocation, overallRunLocation, remoteInfrastructureFailure, REMOTE_TERMINATION_UNCONFIRMED } from './lib/verify-remote-routing.mjs';
 import { SHARD_LOCAL_ENV } from './lib/verify-shard-run.mjs';
 import { SCAN_FILES_ENV, SCAN_ROOT_ENV } from './lib/repo-scan-tests.mjs';
@@ -116,6 +117,8 @@ import { startTreeWatchdog, markTreeKillUnverified } from './lib/tree-watchdog.m
 import { shellQuote, isShardWrapperCommand } from './lib/verify-lane-gate.mjs';
 import { randomBytes } from 'node:crypto';
 import { summarizeSelection, selectionNotice, verdictNotice } from './lib/verify-selection-log.mjs';
+import { resolvePhaseBudget, phaseBudgetFloor, formatBudgetLine } from './lib/verify-settings.mjs';
+import { makeBoundedCountGit, onceSaturation } from './lib/verify-lane-gate.mjs';
 
 const verificationInfrastructureFailure = result => baseInfrastructureFailure(result) ?? remoteInfrastructureFailure(result);
 
@@ -168,6 +171,7 @@ const MODE = flags['dry-run'] ? 'print-gate' : positionals[0] === 'check' ? 'che
 // `filter.*` driver is refused by the daemon before it spawns this (scripts/lib/lane-git-hardening.mjs#laneFilterDrivers).
 const GIT_ENV = laneGitHardeningEnv(process.env);
 const git = (args) => execFileSync('git', hardenLaneGitArgs(args), { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: GIT_ENV }).trim();
+const countGit = makeBoundedCountGit({ cwd: REPO, env: GIT_ENV });
 const tryGit = (args) => { try { return git(args); } catch { return null; } };
 
 // Resolve the marker inside the REAL git dir. `.git` is a DIRECTORY in a clone (the lane case) but a FILE in a
@@ -436,6 +440,7 @@ const isSelectedTestCommand = c => SELECTED_TEST_COMMAND.test(c) || String(c).st
 // `run` is the fix / ci-heal reproduce-and-confirm gate (`gateFor`): a card-only PR is CI-red exactly when CI's full
 // check:standards fails on a card, so `run` must execute the real gate. Only the marker-producing modes skip.
 const ALLOW_CARD_ONLY_SKIP = MODE !== 'run';
+const SATURATION = onceSaturation();
 resolveBuildPolicy({ log: line => process.stderr.write(line + '\n') });
 // R913: local defaults use related selection; the standard `full` value is not an opt-in.
 // Only tool/env full with a real test:unit script runs the whole unit tier. That policy gate still
@@ -447,7 +452,8 @@ function resolveBuildDefaultGate(env) {
   if (!runsWholeUnitTier(policy, scripts)) {
     const always = policy.finalGateStandards === 'always';
     const gateEnv = always ? { ...env, WE_VERIFY_STANDARDS: 'always', WE_VERIFY_SKIP_LOCAL_FOR_CARD_ONLY: '0' } : env;
-    const gate = resolveDefaultGate({ runGit: git, env: gateEnv, scripts: readCheckoutScripts(), fileExists: (p) => existsSync(join(REPO, p)), readRepoFile, allowCardOnlySkip: ALLOW_CARD_ONLY_SKIP, hasGreen });
+    const gate = resolveDefaultGate({ runGit: git, env: gateEnv, scripts: readCheckoutScripts(), fileExists: (p) => existsSync(join(REPO, p)), readRepoFile, allowCardOnlySkip: ALLOW_CARD_ONLY_SKIP, hasGreen,
+      saturation: SATURATION, countGit, cpus: cpus().length, admissionCap: resolveCap(env) });
     const source = always ? `build.finalGateStandards (${policy.sources.finalGateStandards})` : gate.decision.settingsSource.standards;
     gate.decision.standards.source = source;
     const reason = `build.finalGateStandards=${policy.finalGateStandards} (${policy.sources.finalGateStandards}); standards=${gate.decision.standards.policy} (${source})`;
@@ -517,7 +523,7 @@ if (typeof flags.gate === 'string') {
     // Only a KNOWN diff whose selection is blocked counts; an unresolvable diff (no `origin/main`) is unchanged.
     let defaultBlocked = false;
     try {
-      const { decision } = resolveDefaultGate({ runGit: git, env: process.env, scripts: readCheckoutScripts(), fileExists: (p) => existsSync(join(REPO, p)), readRepoFile, allowCardOnlySkip: ALLOW_CARD_ONLY_SKIP, hasGreen });
+      const { decision } = resolveDefaultGate({ runGit: git, env: process.env, scripts: readCheckoutScripts(), fileExists: (p) => existsSync(join(REPO, p)), readRepoFile, allowCardOnlySkip: ALLOW_CARD_ONLY_SKIP, hasGreen, saturation: SATURATION });
       // A runnable broad fallback still requires affected-test evidence for an explicit override.
       defaultBlocked = ['blocked', 'full'].includes(decision.mode) && Array.isArray(decision.changedFiles) && decision.changedFiles.length > 0;
     } catch { /* cannot tell ⇒ unchanged behaviour */ }
@@ -772,6 +778,17 @@ if (fullRetryGate) {
 }
 // The idle-host fallback already supplies separate commands; runAllPhases applies even without retries.
 const fullFallbackGate = resolvedGate?.decision?.mode === 'full' && resolvedGate.testCommand === 'npx vitest run';
+// Use the same cached tool policy as gate resolution; a file edit during the bounded count
+// must not give the later phases a different floor from the announced budget's floorMs.
+const phaseSettingKeys = ['phaseTimeoutMs', 'phaseBudgetPerTestMs', 'phaseBudgetCapMs'];
+const PHASE_SETTINGS = {
+  values: Object.fromEntries(phaseSettingKeys.map(key => [key, verifySetting(key, process.env)])),
+  sources: Object.fromEntries(phaseSettingKeys.map(key => [key, verifySettingSource(key, process.env)])),
+};
+const PHASE_BUDGET = resolvedGate?.decision?.phaseBudget ?? resolvePhaseBudget({ ...PHASE_SETTINGS, fullFallback: false, env: process.env });
+const PHASE_FLOOR = phaseBudgetFloor(PHASE_SETTINGS);
+process.stderr.write(`verify-lane: phaseBudgetPerTestMs=${PHASE_SETTINGS.values.phaseBudgetPerTestMs} (${PHASE_SETTINGS.sources.phaseBudgetPerTestMs}); phaseBudgetCapMs=${PHASE_SETTINGS.values.phaseBudgetCapMs} (${PHASE_SETTINGS.sources.phaseBudgetCapMs})\n`);
+process.stderr.write(formatBudgetLine(PHASE_BUDGET, MARKER_NONCE_SUFFIX));
 const guardGate = retryableGate || fullFallbackGate;
 const phasedTestGate = retryableGate || fullRetryGate || fullFallbackGate;
 // The helper resolves environment overrides over the running checkout's cached settings file.
@@ -828,8 +845,8 @@ const SLOT_HEARTBEAT_MS = verifySetting('slotHeartbeatMs', process.env);
 process.stderr.write(`verify-lane: slot heartbeat every ${SLOT_HEARTBEAT_MS}ms (slotHeartbeatMs, ${verifySettingSource('slotHeartbeatMs', process.env)})\n`);
 let slotHeartbeat = null;
 // verify-admission — the hard per-phase ceiling (verify setting `phaseTimeoutMs`, logged with its source).
-const PHASE_TIMEOUT_MS = verifySetting('phaseTimeoutMs', process.env);
-const PHASE_TIMEOUT_SOURCE = verifySettingSource('phaseTimeoutMs', process.env);
+const PHASE_TIMEOUT_MS = PHASE_FLOOR.ms;
+const PHASE_TIMEOUT_SOURCE = PHASE_FLOOR.source;
 process.stderr.write(`verify-lane: phase timeout ${PHASE_TIMEOUT_MS}ms (phaseTimeoutMs, ${PHASE_TIMEOUT_SOURCE})\n`);
 let phaseTimeout = null;
 let treeKillUnverified = false;
@@ -850,8 +867,22 @@ const HEAVY_ADMISSION_MODULE = new URL('./readiness/heavy-admission.mjs', import
 // PR #2982 round-2 review — re-sample the tree hash after the admission wait (and again after the gate, below):
 // a worker editing while this run queued or ran means the gate did not see the start-of-run tree.
 const preGateTreeHash = MODE === 'run' ? null : treeHashNow();
+function emitBudgetSuperseded(detail) {
+  emit({ sha: headSha, status: 'superseded', reason: 'superseded', exitCode: null,
+    detail: `${detail}; no marker written for this run.` }, 3);
+}
+if (MODE !== 'run') {
+  const live = readMarker();
+  if (!live || live.corrupt || live.status !== 'running' || live.sha !== headSha
+      || live.suites !== GATE || (DISPATCHED_RUN && live.runId !== flags['run-id'])) {
+    if (admission.ok) releaseOwnedSlot({ lockRoot: ADMISSION_LOCK_ROOT, cap: ADMISSION_CAP, owner: REPO });
+    emitBudgetSuperseded('phase budget marker ownership lost before gate start; refusing execution');
+  }
+  writeMarker({ ...live, phaseBudget: { ...PHASE_BUDGET, workersApplied: null } });
+}
 process.stderr.write(`⏱ gate execution starting (suites: ${GATE})\n`);
 let exitCode = 0;
+let gateSuperseded = null;
 let signal = null;
 let failureDetails;
 let retriedFailures = [];
@@ -861,13 +892,15 @@ let baseCandidate = null;
 let baseFailures = null;
 // The final exit code alone cannot say whether a 124 came from an unconfirmed remote attempt; the phases recorded it.
 const infrastructureNow = (exitCode, signal, failureDetails) => verificationInfrastructureFailure({ exitCode, signal, failureDetails }) ?? (remoteUnconfirmed ? { ...REMOTE_TERMINATION_UNCONFIRMED } : null);
-async function runGate(command, args, { forgeDispatch = false } = {}) {
+async function runGate(command, args, { forgeDispatch = false, timeout = { ms: PHASE_TIMEOUT_MS, source: PHASE_TIMEOUT_SOURCE, workers: null } } = {}) {
   forgeDispatch = !FORCE_LOCAL && forgeDispatch;
   const reportDir = mkdtempSync(join(tmpdir(), 'verify-remote-report-'));
   const reportFile = join(reportDir, 'report.jsonl');
   const childEnv = { ...process.env, WE_VERIFY_REMOTE_REPORT: reportFile };
+  if (!forgeDispatch && currentAdmission.ok && timeout.workers !== null) childEnv.WE_VITEST_MAX_WORKERS = String(timeout.workers);
   if (forgeDispatch) {
     childEnv.WE_FORGE_GATE_DISPATCH = '1';
+    childEnv[FAST_RUN_TIMEOUT_ENV] = String(timeout.ms);
     delete childEnv[ADMISSION_HELD_ENV];
   } else {
     delete childEnv.WE_FORGE_GATE_DISPATCH;
@@ -915,7 +948,7 @@ async function runGate(command, args, { forgeDispatch = false } = {}) {
     const announce = () => {
       if (announced) return;
       announced = true;
-      process.stderr.write(`\n✗ verify-lane: phase exceeded phaseTimeoutMs=${PHASE_TIMEOUT_MS} (${PHASE_TIMEOUT_SOURCE}) — stopping its process tree (pid ${child.pid}); recorded as a timeout, not a test verdict\n`);
+      process.stderr.write(`\n✗ verify-lane: phase exceeded phaseTimeoutMs=${timeout.ms} (${timeout.source}) — stopping its process tree (pid ${child.pid}); recorded as a timeout, not a test verdict\n`);
     };
     const finish = (code, closeSignal) => {
       if (settled) return;
@@ -938,7 +971,7 @@ async function runGate(command, args, { forgeDispatch = false } = {}) {
       else Promise.resolve(stopped).then(() => resolveGate(result));
     };
     const watchdog = Number.isInteger(child.pid) ? startTreeWatchdog({
-      pid: child.pid, timeoutMs: PHASE_TIMEOUT_MS,
+      pid: child.pid, timeoutMs: timeout.ms,
       kill: { orphansOfOwnGroup: true, marker: phaseMarker, outputFds: [child.stdout?._handle?.fd, child.stderr?._handle?.fd].filter((fd) => Number.isInteger(fd) && fd > 2) },
       ...(currentAdmission.ok ? { heartbeat: { module: HEAVY_ADMISSION_MODULE, exportName: 'heartbeatOwnedSlot', args: { lockRoot: ADMISSION_LOCK_ROOT, cap: ADMISSION_CAP, owner: REPO }, everyMs: SLOT_HEARTBEAT_MS } } : {}),
       onFire: () => {
@@ -962,7 +995,7 @@ async function runGate(command, args, { forgeDispatch = false } = {}) {
   });
   const reports = readRemoteReport(reportFile);
   if (reports.some(r => r.location === 'local-fallback')) process.stderr.write('verify-lane: remote attempt fell back to local admission (nested wrapper owns the slot)\n');
-  return { ...result, ...(result.timedOut || result.signal ? { outputTail: outputTail.finish() } : {}), remoteAttempt: forgeDispatch, ranOn: phaseRunLocation(reports, { remoteAttempt: forgeDispatch }), failureDetails: collector.finish(), output: bytes <= MAX_TIMEOUT_LOG_BYTES ? output : null };
+  return { ...result, timeout, timeoutMs: timeout.ms, timeoutSource: timeout.source, ...(result.timedOut || result.signal ? { outputTail: outputTail.finish() } : {}), remoteAttempt: forgeDispatch, ranOn: phaseRunLocation(reports, { remoteAttempt: forgeDispatch }), failureDetails: collector.finish(), output: bytes <= MAX_TIMEOUT_LOG_BYTES ? output : null };
   } finally { rmSync(reportDir, { recursive: true, force: true }); }
 }
 // #5141 — retain null for phases never run; retries and multiple scans accumulate wall time.
@@ -975,7 +1008,7 @@ function recordOutcome(key, outcome) {
   outcomes[key] = outcome;
 }
 // `outcomeKey` separates the always-run guard's outcome from the scanners' (it shares the `scan` admission kind).
-async function timedRunGate(phase, command, args, { outcomeKey } = {}) {
+async function timedRunGate(phase, command, args, { outcomeKey, mainVitest = false } = {}) {
   const kind = phase?.replace(/Ms$/, '');
   let acquired = null;
   if (firstPhaseAdmission) acquired = firstPhaseAdmission;
@@ -1024,7 +1057,7 @@ async function timedRunGate(phase, command, args, { outcomeKey } = {}) {
           glob: /[*?\[]/.test(match[0].replace(/'[^']*'|"(?:[^"\\]|\\.)*"|\\./gs, '')),
         });
       }
-      const refusal = () => { throw new Error('verify-lane: --local requires a selected Vitest command in the shard wrapper; use an unprefixed literal node path and an &&-joined gate'); };
+      const refusal = () => { throw Object.assign(new Error('verify-lane: --local requires a selected Vitest command in the shard wrapper; use an unprefixed literal node path and an &&-joined gate'), { classification: 'infrastructure' }); };
       if (offset !== command.length) {
         // An expansion can hide the entire wrapper path. Incomplete parsing cannot prove
         // local routing, even when neither the raw command nor its parsed prefix names it.
@@ -1085,20 +1118,32 @@ async function timedRunGate(phase, command, args, { outcomeKey } = {}) {
           // Keep the validated wrapper: it owns the executed-file completeness check, split retry and
           // budget. A scoped SHARD_LOCAL_ENV assignment keeps its shards on this host under our slot,
           // so it requires a slot we actually hold; without one the wrapper would route on its own.
-          if (!currentAdmission.ok) throw new Error('verify-lane: --local shard wrapper needs a held admission slot, but admission timed out; retry when capacity frees');
+          if (!currentAdmission.ok) throw Object.assign(new Error('verify-lane: --local shard wrapper needs a held admission slot, but admission timed out; retry when capacity frees'), { classification: 'infrastructure' });
           plan.command = `${plan.command.slice(0, words[start].start)}${SHARD_LOCAL_ENV}=1 ${plan.command.slice(words[start].start)}`;
         }
       }
       plan.takeLocalSlot = true;
       plan.setHeld = true;
     }
-    let result = await runGate(args ? command : plan.command, args, { forgeDispatch: !plan.takeLocalSlot });
+    const floorTimeout = { ms: PHASE_TIMEOUT_MS, source: PHASE_TIMEOUT_SOURCE, workers: null };
+    const timeout = mainVitest && PHASE_BUDGET ? { ms: PHASE_BUDGET.ms, source: PHASE_BUDGET.source,
+      workers: plan.takeLocalSlot && currentAdmission.ok && !process.env.WE_VITEST_MAX_WORKERS?.trim()
+        ? PHASE_BUDGET.workers : null } : floorTimeout;
+    if (mainVitest && PHASE_BUDGET && MODE !== 'run') {
+      const live = readMarker();
+      if (!live || live.corrupt || live.status !== 'running' || live.sha !== headSha
+          || live.suites !== GATE || (DISPATCHED_RUN && live.runId !== flags['run-id'])) {
+        throw Object.assign(new Error('phase budget marker ownership lost at main call; refusing execution'), { classification: 'superseded' });
+      }
+      writeMarker({ ...live, phaseBudget: { ...PHASE_BUDGET, workersApplied: timeout.workers } });
+    }
+    let result = await runGate(args ? command : plan.command, args, { forgeDispatch: !plan.takeLocalSlot, timeout });
     if (shouldConfirmRemoteRed({ plan, ...result })) {
       process.stderr.write(`verify-lane: remote phase red (exit ${result.exitCode}) - confirming on Forge\n`);
       // One fresh Forge job; the nested wrapper owns any local fallback and its slot.
       // Its verdict and failure inventory replace the first result before isolated retry.
       const first = result;
-      result = await runGate(args ? command : plan.command, args, { forgeDispatch: true });
+      result = await runGate(args ? command : plan.command, args, { forgeDispatch: true, timeout: floorTimeout });
       const where = result.ranOn?.location;
       if (where === 'local') process.stderr.write('verify-lane: Forge unreachable for the confirm run - confirmed on the Mac\n');
       // A GREEN confirm run with no report of where it ran proves nothing: the first red stands. Any other
@@ -1120,12 +1165,12 @@ async function timedRunGate(phase, command, args, { outcomeKey } = {}) {
     } : result.ranOn;
     const remoteFailure = remoteInfrastructureFailure(result);
     if (remoteFailure) remoteUnconfirmed = true;
-    if (result.timedOut && !phaseTimeout) phaseTimeout = { phase: kind || 'gate', ceilingMs: PHASE_TIMEOUT_MS };
+    if (result.timedOut && !phaseTimeout) phaseTimeout = { phase: kind || 'gate', ceilingMs: result.timeoutMs, timeout: result.timeout };
     if ((result.timedOut || result.signal) && result.outputTail?.length) killedOutputTail ??= result.outputTail;
     if (kind) recordOutcome(outcomeKey ?? kind, { ...buildPhaseOutcome({ ...result, kind, decision: resolvedGate?.decision }), ...(remoteFailure ? { reason: 'remote-termination-unconfirmed', infrastructure: remoteFailure } : {}) });
     return result;
   } catch (error) {
-    if (kind) recordOutcome(outcomeKey ?? kind, buildPhaseOutcome({ kind, signal: error?.signal,
+    if (kind && error?.classification !== 'superseded') recordOutcome(outcomeKey ?? kind, buildPhaseOutcome({ kind, signal: error?.signal,
       exitCode: Number.isFinite(error?.status) ? error.status : 2, decision: resolvedGate?.decision }));
     throw error;
   } finally {
@@ -1277,7 +1322,7 @@ try {
     // Item 59 (b) — a recognized default gate with a non-`vitest related` test half (a skipped-vitest echo)
     // runs the plan resolved under THIS (the daemon's) standards policy, not the requester's stamped command.
     // `GATE` stays the marker's `suites`, so the cache key still matches.
-    phasedTestGate ? resolvedGate.testCommand : (resolvedGate?.command ?? GATE), undefined, { fullPhase: resolvedGate?.decision?.mode === 'full' });
+    phasedTestGate ? resolvedGate.testCommand : (resolvedGate?.command ?? GATE), undefined, { mainVitest: true, fullPhase: resolvedGate?.decision?.mode === 'full' });
   if (retryFailed === 0 && retryableGate && vitestAdmittedLocally && isolatedRetryMode !== 'off' && result.exitCode !== 0 && !verificationInfrastructureFailure(result) && result.output) {
     // Edits during admission or test execution must also count as the change's own files.
     const changedNow = localChangedSet({ runGit: git });
@@ -1366,14 +1411,19 @@ try {
       runBase: (files) => withBaseRerunSlot(() => runVitestOnBase({ git, repo: REPO, baseSha, files, tmp: tmpdir(), spawnFn: spawn, collectorFactory: createFailureCollector, fs: nodeFs })) });
   }
 } catch (e) {
-  signal = e?.signal || null;
-  exitCode = Number.isFinite(e && e.status) ? e.status : 2;
+  if (e?.classification === 'superseded') gateSuperseded = e.message;
+  else {
+    signal = e?.signal || null;
+    exitCode = Number.isFinite(e && e.status) ? e.status : 2;
+  }
 } finally {
   if (alwaysRunReportDir) rmSync(alwaysRunReportDir, { recursive: true, force: true });
   gateMs = performance.now() - gateStarted;
   clearInterval(slotHeartbeat);
   if ((!phaseAdmission && admission.ok) || firstPhaseAdmission?.ok) releaseOwnedSlot({ lockRoot: ADMISSION_LOCK_ROOT, cap: ADMISSION_CAP, owner: REPO });
 }
+// Refusal is not a test verdict. Cleanup above runs before exiting, and the replacement marker stays intact.
+if (gateSuperseded) emitBudgetSuperseded(gateSuperseded);
 
 // #5466 — the revert-red check, inside the fixer's own verify: on a GREEN gate for a fix push (the fix role's own await
 // record names exactly this head), revert the fix's source changes, run only the tests it added or changed, and record
@@ -1418,9 +1468,10 @@ const retryAudit = isolatedRetryAudit(retriedFailures, isolatedRetry);
 const diagnostic = { ...(exitCode === 0 ? {} : { failureDetails }), ...retryAudit, ...(flakes.length ? { flakes } : {}) };
 const retryDetail = describeIsolatedRetry(retryAudit);
 // Item 99 — why the gate was red (also when a flaky failure outside the diff went green alone), with the files.
-const infrastructureBase = verificationInfrastructureFailure({ exitCode, signal, failureDetails, ...(phaseTimeout ? { timedOutPhase: phaseTimeout.phase, ceilingMs: phaseTimeout.ceilingMs, killer: 'verify-lane' } : {}) })
+const infrastructureBase = verificationInfrastructureFailure({ exitCode, signal, failureDetails, ...(phaseTimeout ? { timedOutPhase: phaseTimeout.phase, ceilingMs: phaseTimeout.ceilingMs, killer: 'verify-lane',
+  ...(['sized', 'sized-capped'].includes(phaseTimeout.timeout?.source) ? { budget: { ...PHASE_BUDGET, workersApplied: phaseTimeout.timeout.workers } } : {}) } : {}) })
   ?? (remoteUnconfirmed ? { ...REMOTE_TERMINATION_UNCONFIRMED } : null);
-const infrastructureWithOutput = infrastructureBase && killedOutputTail && ['verify-timeout', 'verify-signal'].includes(infrastructureBase.reason)
+const infrastructureWithOutput = infrastructureBase && killedOutputTail && ['verify-timeout', 'verify-signal', 'budget-exceeded'].includes(infrastructureBase.reason)
   ? { ...infrastructureBase, outputTail: killedOutputTail } : infrastructureBase;
 const infrastructure = treeKillUnverified ? markTreeKillUnverified(infrastructureWithOutput) : infrastructureWithOutput;
 // The gate's own diff plus whatever was edited while it queued or ran (the same set the isolated retry judges against).

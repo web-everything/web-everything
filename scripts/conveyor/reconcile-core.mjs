@@ -107,6 +107,7 @@ import { runEligibilityShadow, eligibilityShadowDeps, reportShadowError } from '
  * branch below is reachable in a test with no network and no credential.
  */
 import { roundExtensionGrants } from './round-extension-mark.mjs';
+import { EXIT_RULING_MARKER, exitRulingHold, exitRulingRefuses, exitRulingHoldNoteText, exitRulingIgnoredNoteText } from './exit-ruling-mark.mjs';
 import { isAiGeneratedPr, isMechanicalMergeCommit, isDrainBookkeepingCommit } from '../lib/ai-pr-authorship.mjs';
 import { reviewCiGate } from '../lib/review-ci-gate.mjs';
 import { REFERRAL_HOLD_MARKER } from './review-referral-hold.mjs';
@@ -192,7 +193,7 @@ import {
 // second derivation): `parseReviewedSha` recovers the head an ACCEPT-shaped verdict (`accepted`/`clear-human`/
 // `restamp`) covered. See {@link planReconcile}'s ONE-REVIEW-PER-HEAD refusal for why this pass needs it too.
 import {
-  parseReviewedSha, parseLatestHumanClearedSha, headEverHumanCleared, planConvertSupersededVerdict, targetedCheckQuestion, findAcceptVerdictComment, REVIEW_LABELS,
+  parseReviewedSha, parseLatestHumanClearedSha, headEverHumanCleared, planConvertSupersededVerdict, targetedCheckQuestion, findAcceptVerdictComment, REVIEW_LABELS, CONVERTED_ADVISORY_NOTE_MARKER,
 } from '../lib/review-escalation.mjs';
 import { loadExternalCheckApps, isExternalAppCheck } from './external-check-apps.mjs';
 // live incident, web-everything/web-everything PR #2752 (#4034/#2748) — a PR whose own content is ALREADY on `main`,
@@ -305,6 +306,8 @@ export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-tim
  *   `scope-bloat` / `ruling-dispute` — see the comments on the list below.
  */
 export const REFUSAL_KINDS = Object.freeze([
+  'exit-ruling-hold', // Operator ruling holds automatic fix/review rounds until a later ruling or live-head accept.
+  'exit-ruling-state', // Carries active holds to other planners when no dispatch candidate was refused.
   'review-hold', 'main-red', 'no-failing-check', 'x-merge-gate-unreadable',
   'no-code-rearm-held', 'no-code-rearm-spent',
   'fix-join-wait',
@@ -714,6 +717,9 @@ export function countFindings(comments) {
     if (typeof body !== 'string') continue;
     const head = body.trimStart();
     if (BOOKKEEPING_MARKERS.some((m) => head.startsWith(m))) continue;
+    // An operator's exit ruling is bookkeeping, including an unreadable one. Counting it as a finding
+    // would turn no-findings into a dispatch, violating EXITHOLD-0 even for an allowed conflict repair.
+    if (isOperatorAuthored(c) && body.replace(/\r\n/g, '\n').startsWith(EXIT_RULING_MARKER + '\n')) continue;
     // Park/release markers are bookkeeping ONLY from a trusted author: an untrusted comment starting with one must not hide findings.
     if ([OPERATOR_PARK_MARKER, OPERATOR_PARK_RELEASE_MARKER].some((m) => head.startsWith(m)) && isTrustedMarkerAuthor(c)) continue;
     if (head.split(/\r?\n/, 1)[0] === NOTE_COMMENT_MARKER && isTrustedMarkerAuthor(c)
@@ -1582,6 +1588,19 @@ function advisoryOutcomeAtSlot(c) {
   return /^\*\*Advisory outcome:\*\* `([a-z-]+)` — /.exec(lines[at - 4])?.[1] ?? null;
 }
 
+/** Only a trusted, unambiguous accept of the CURRENT head can lift an operator exit ruling. */
+function isReviewAcceptComment(c, liveHead) {
+  if (!isReviewVerdictComment(c) || !verdictJudged(c, liveHead)) return false;
+  const lead = String(c?.body ?? '').trimStart();
+  if (lead.startsWith(CONVERTED_ADVISORY_NOTE_MARKER)) return false;
+  if (lead.startsWith(ADVISORY_NOTE_MARKER)) return advisoryOutcomeAtSlot(c) === ADVISORY_OUTCOMES.ACCEPT;
+  // The shared head reader returns only the last head; the sole accept stamp must also judge the live head.
+  const stamps = String(c?.body ?? '').split('\n').filter(body => verdictKind({ ...c, body }) === 'accept');
+  if (stamps.length !== 1) return false;
+  return verdictKind(c) === 'accept' && reviewedHeadsOf(c).length === 1
+    && verdictJudged({ ...c, body: stamps[0] }, liveHead);
+}
+
 /** Head-local inputs for the joined-fix policy; prior and superseded verdicts cannot reopen findings. */
 const isReviewerBinding = b => /^review-/.test(b.agent?.name ?? b.agent?.sessionSlug ?? '');
 function timingFacts(pr, { agents = [], repo, requiredChecks = null, reviewDispatched = false } = {}) {
@@ -2333,6 +2352,8 @@ export function planReconcile({
   const dispatch = [];
   const refusals = [];
   const notes = [];
+  const exitRulingHolds = new Map();
+  const ignoredExitRulings = new Map();
   // A same-head pause whose live-head findings are all ruled resumes the ordinary review once (#5806).
   // `review:human` keeps its existing advisory-only path: a current advisory leaves the next step to the human;
   // without one (#5773), resume once to publish it. Every path requires exactly one finished review and one attempt.
@@ -2509,6 +2530,11 @@ export function planReconcile({
       refuse('thread-truncated', { why: `the comment list has ${pr.comments.length} comments and was not marked complete by its reader — it may be cut, so the markers after it cannot be counted; nothing is decided on this view` });
       continue;
     }
+    const { hold, ignored } = exitRulingHold(pr.comments, {
+      repo, pr: prNumber, isReviewAccept: c => isReviewAcceptComment(c, pr.headRefOid),
+    });
+    exitRulingHolds.set(prNumber, hold);
+    ignoredExitRulings.set(prNumber, ignored);
     // xilx617 (epic #4075/#3383) — EVERY `cap-exhausted` refusal EXCEPT the `ci-red` one above (which already
     // pushes its own `ci-heal-exhausted` note) also pushes a `round-cap-exhausted` note, mirroring that note's
     // own "refuse AND surface" treatment. `capKind` names the population; see {@link roundCapExhaustedNoteText}
@@ -4273,7 +4299,34 @@ export function planReconcile({
     if (since) entry.waitingSince = since;
   }
   const timedDispatch = [];
+  const exitHoldRefused = new Set();
+  const ignoredExitMarksNoted = new Set();
+  const exitRulingFields = ({ key, head, setAt, fixRounds, reviewRounds, commentAt, unreadable }) =>
+    ({ key, head, setAt, fixRounds, reviewRounds, commentAt, unreadable });
+  const exitRulingKinds = hold => [...(hold.fix ? ['fix'] : []), ...(hold.review ? ['review'] : [])];
+  const exitRulingDescription = hold => hold.unreadable
+    ? `exit ruling marker unreadable (posted ${hold.commentAt ?? 'at an unknown time'})`
+    : `exit ruling ${hold.key} (head ${hold.head.slice(0, 9)})`;
+  const exitRulingLift = 'a later readable ruling or a live-head review accept lifts the hold';
   for (const entry of dispatch) {
+    const exitHold = exitRulingHolds.get(entry.prNumber);
+    if (!ignoredExitMarksNoted.has(entry.prNumber)) {
+      ignoredExitMarksNoted.add(entry.prNumber);
+      for (const ignored of ignoredExitRulings.get(entry.prNumber) ?? []) {
+        notes.push({ kind: 'exit-ruling-mark-ignored', prNumber: entry.prNumber,
+          text: exitRulingIgnoredNoteText(entry.prNumber, ignored) });
+      }
+    }
+    if (exitRulingRefuses(entry, exitHold)) {
+      refusals.push({ ...entry, kind: 'exit-ruling-hold', refusedKind: entry.kind, refusedMode: entry.mode ?? null,
+        exitRuling: exitRulingFields(exitHold), exitRulingHolds: exitRulingKinds(exitHold),
+        why: `refused ${entry.kind}${entry.mode ? ` ${entry.mode}` : ''} — ${exitRulingDescription(exitHold)} holds this automatic round; ${exitRulingLift}` });
+      if (!exitHoldRefused.has(entry.prNumber) && !exitHold.unreadable) {
+        notes.push({ kind: 'exit-ruling-hold', prNumber: entry.prNumber, text: exitRulingHoldNoteText(entry.prNumber, exitHold) });
+      }
+      exitHoldRefused.add(entry.prNumber);
+      continue;
+    }
     const liveReviewer = entry.kind === 'review' ? liveReviewers.get(entry.prNumber) : null;
     if (liveReviewer) {
       refusals.push({ ...entry, kind: liveReviewer.kind, pid: liveReviewer.pid, sessionId: liveReviewer.sessionId,
@@ -4290,7 +4343,8 @@ export function planReconcile({
         why: 'waiting for the other CI/review input within fix.joinWaitMaxMin' });
       continue;
     }
-    if (decision.joined) {
+    // Preserve every existing wait/cap/liveness decision; a held fix can only lose the joined input.
+    if (decision.joined && !exitHold?.fix) {
       // One fix worker, using the existing fix claim shared with CI-heal; never emit a second healer.
       if (timedDispatch.some(d => d.prNumber === entry.prNumber && d.joinedInputs)) continue;
       timedDispatch.push({ ...entry, kind: 'fix', findings: facts.findings.length,
@@ -4298,6 +4352,11 @@ export function planReconcile({
         attempts: entry.reviewFixAttempts ?? entry.attempts,
         joinedInputs: { head: pr.headRefOid, ciFailures: facts.ciFailures, reviewFindings: facts.findings.map(c => c.body) } });
     } else timedDispatch.push(entry);
+  }
+  for (const [prNumber, hold] of exitRulingHolds) {
+    if (!hold || exitHoldRefused.has(prNumber)) continue;
+    refusals.push({ kind: 'exit-ruling-state', prNumber, exitRuling: exitRulingFields(hold),
+      exitRulingHolds: exitRulingKinds(hold), why: `${exitRulingDescription(hold)} holds automatic ${exitRulingKinds(hold).join(' and ')} rounds; ${exitRulingLift}` });
   }
   for (const d of timedDispatch) {
     if (d.kind !== 'review' || !d.churnCap || notes.some(n => n.kind === 'review-churn' && n.prNumber === d.prNumber)) continue;

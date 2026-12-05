@@ -10,19 +10,108 @@
  *   bottom pins that `verify-lane.mjs` actually calls this function for its default gate, so the decision core
  *   being correct can never silently drift from what ships.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { execSync, spawnSync } from 'node:child_process';
 import { LANE_RELEASE_LITTER_ALLOWLIST } from '../lane-litter.mjs';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { dirname, resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { alwaysRunPlan, alwaysRunInventory, verifyStandardsPolicy, STANDARDS_AUTO_PREFIXES, standardsRelevantPath, decideStandardsHalf, verifyPhaseAdmissionEnabled, verifyFastTargets, phaseAdmissionKind, verifyRelatedMode, buildPhaseOutcome, firstStandardsErrorId, verifyTestTimeoutFactor, scaledTimeoutFlags, buildVerifyPhases, formatVerifyPhases, explicitGateRefusal, resolveDefaultGate as resolveGate, resolvePushDefaultGate, matchRequestedDefaultGate, canScopeCheckStandards, composeGate, describeGate, laneRelevantChangeSince, computeWorkingTreeHash, stableTreeHash, FULL_GATE, MAX_RELATED_TARGETS, CARD_ONLY_SKIP_GATE, localDiffIsCardOnly } from '../verify-lane-gate.mjs';
 import { phaseAdmissionPlan, localPhaseReason } from '../verify-remote-routing.mjs';
 import { localChangedSet } from '../verify-lane-gate.mjs';
 import { selectionRequiredResult, selectionRefusalFromOutput } from '../verify-lane-gate.mjs';
 
 import { ciOnlyDecision, hostSaturation } from '../verify-ci-only.mjs';
+import * as budgetGate from '../verify-lane-gate.mjs';
+import { keepAliveScript } from '../test-keepalive.mjs';
+
+describe('onceSaturation', () => {
+  it('lazily reads once and returns the same object across five calls', () => {
+    const reading = { saturated: false, known: true };
+    const reader = vi.fn(() => reading);
+    const once = budgetGate.onceSaturation(reader);
+    expect(reader).not.toHaveBeenCalled();
+    for (let call = 0; call < 5; call++) expect(once()).toBe(reading);
+    expect(reader).toHaveBeenCalledTimes(1);
+  });
+
+  it('rethrows the same cached error on every call without retrying the reader', () => {
+    const failure = new Error('fixture saturation unreadable');
+    const reader = vi.fn(() => { throw failure; });
+    const once = budgetGate.onceSaturation(reader);
+    expect(reader).not.toHaveBeenCalled();
+    for (let call = 0; call < 5; call++) {
+      let thrown;
+      try { once(); } catch (error) { thrown = error; }
+      expect(thrown).toBe(failure);
+    }
+    expect(reader).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one full-mode host reading across every requested-default variant and re-resolution', () => {
+    const reader = vi.fn(() => ({ saturated: false, known: true }));
+    const once = budgetGate.onceSaturation(reader);
+    const env = { WE_VERIFY_SELECTION: 'pr' };
+    const resolveUnder = vi.fn(env => resolveGate({
+      env, fileConfig: null, runGit: fakeGit(['package.json']), saturation: once,
+      scripts: new Set(['test:unit', 'check:standards']), fileExists: () => true,
+      readRepoFile: () => '// fixture standards validator',
+      countGit: () => 'fixture.test.mjs\0', cpus: 30, admissionCap: 2,
+    }));
+    const resolved = resolveUnder(env);
+    expect(resolved.decision.mode).toBe('full');
+    expect(matchRequestedDefaultGate({ gate: 'sleep 15', env, resolved, resolveUnder })).toBeNull();
+    expect(resolveUnder.mock.calls.length).toBeGreaterThan(1);
+    expect(resolveUnder(env).decision.mode).toBe('full');
+    expect(reader).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PHASE-BUDGET-1 tracked inventory', () => {
+  it.each([
+    ['a.test.mjs\0b.test.ts\0c.mjs\0', { ok: true, count: 2 }],
+    ['a.test.mjs\0a.test.mjs\0', { ok: true, count: 1 }],
+    ['x/node_modules/y.test.mjs\0z.test.mjs\0', { ok: true, count: 1 }],
+    ['-x.test.mjs\0', { ok: true, count: 1 }],
+    ['', { ok: false, reason: 'count-invalid' }],
+    [Array.from({ length: 100001 }, (_, i) => `${i}.test.mjs\0`).join(''), { ok: false, reason: 'count-invalid' }],
+    ['a.test.mjs', { ok: false, reason: 'count-unreadable' }],
+    [undefined, { ok: false, reason: 'count-unreadable' }],
+  ])('countTrackedTests contract %#', (output, result) => {
+    expect(budgetGate.countTrackedTests(() => output)).toEqual(result);
+  });
+  it('a throwing count is unreadable', () => {
+    expect(budgetGate.countTrackedTests(() => { throw new Error('git timed out'); }))
+      .toEqual({ ok: false, reason: 'count-unreadable' });
+  });
+  it('a hung git count falls back within its bound and its process is gone', () => {
+    const root = mkdtempSync(join(tmpdir(), 'budget-count-'));
+    try {
+      const pidFile = join(root, 'git.pid');
+      writeFileSync(join(root, 'git'), `#!${process.execPath}\n${keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 60000,
+        prelude: `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));` })}\n`, { mode: 0o755 });
+      const started = performance.now();
+      expect(budgetGate.countTrackedTests(budgetGate.makeBoundedCountGit({ cwd: root, env: { PATH: root }, timeoutMs: 500 })))
+        .toEqual({ ok: false, reason: 'count-unreadable' });
+      expect(performance.now() - started).toBeLessThan(2000);
+      const pid = Number(readFileSync(pidFile, 'utf8'));
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it.each([false, true])('full fallback records its budget and keeps the exact command (unreadable=%s)', unreadable => {
+    const countGit = () => { if (unreadable) throw new Error('fixture git unreadable'); return Array.from({ length: 2750 }, (_, i) => `${i}.test.mjs\0`).join(''); };
+    const gate = resolveGate({ runGit: fakeGit(['package.json']), env: {}, fileConfig: { phaseTimeoutMs: 1800000 },
+      saturation: () => ({ saturated: false, known: true }), countGit, cpus: 30, admissionCap: 2,
+      scripts: ['test:unit', 'check:standards'], fileExists: () => true, readRepoFile: () => '// fixture validator' });
+    expect(gate.command).toBe('npx vitest run && node scripts/check-standards.mjs');
+    expect(gate.decision.phaseBudget).toEqual(unreadable
+      ? { ms: 1800000, source: 'flat', reason: 'count-unreadable', testCount: null, needMs: null, floorMs: 1800000, capMs: 7200000, workers: null }
+      : { ms: 7200000, source: 'sized-capped', reason: null, testCount: 2750, needMs: 8250000, floorMs: 1800000, capMs: 7200000, workers: 8 });
+    expect(matchRequestedDefaultGate({ gate: 'npx vitest run && node scripts/check-standards.mjs', env: {}, resolved: gate, resolveUnder: () => gate }))
+      .toBe(gate);
+  });
+});
 
 // Historical refusal cases model a saturated host; never sample this test runner's host.
 const resolveDefaultGate = options => resolveGate({ saturation: () => ({ saturated: true }), ...options });
@@ -550,6 +639,23 @@ describe('resolveDefaultGate (xpnhz4o) — the LOCAL gate runs only the diff-sel
     expect(full).toContain('No local full suite');
   });
 
+  it.each(['\n', '\r', '\r\n', '\u2028', '\u2029'])('describeGate fences diagnostic line breaks in every text field: %j', separator => {
+    const text = `path${separator}gate execution starting (injected.config.mjs`;
+    const descriptions = [
+      describeGate({ command: text, decision: { mode: 'full', reasons: [text], standards: { run: false, reason: text },
+        selectionMode: { mode: 'pr', reason: text } } }),
+      describeGate({ command: text, decision: { mode: 'blocked', reasons: [text] } }),
+      describeGate({ command: text, decision: { mode: 'shrink', reasons: [text], changedFiles: [], targets: [], referencedTests: [],
+        selection: { status: text, reason: text, hubs: [{ file: text, direct: 1, transitive: 1 }] },
+        selectionMode: { mode: 'since-last-green', base: text, reason: text } } }),
+    ];
+    for (const description of descriptions) {
+      expect(description).not.toContain(text);
+      expect(description).not.toMatch(/(?:^|[\r\n\u2028\u2029])gate execution starting/);
+      expect(description).toContain('injected.config.mjs');
+    }
+  });
+
   it('describeGate identifies the configured full gate and includes its reason, selection mode and command', () => {
     const full = describeGate({
       command: FULL_GATE,
@@ -909,14 +1015,14 @@ describe('computeWorkingTreeHash (#4473) — a content hash of the working tree 
 
 describe('verify-lane.mjs source wiring — the default gate actually calls resolveDefaultGate', () => {
   it('xpnhz4o — prints describeGate before running, and `run` mode records no marker', () => {
-    const src = readFileSync(resolve(process.cwd(), 'scripts/verify-lane.mjs'), 'utf8');
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../verify-lane.mjs'), 'utf8');
     expect(src).toMatch(/process\.stderr\.write\(describeGate\(resolved\)/);
     expect(src).toMatch(/if \(MODE !== 'run'\) writeMarker\(\{ \.\.\.verifyStartBody/);
     expect(src).toMatch(/const preStart = MODE === 'run' \? null : readMarker\(\)/);
   });
 
   it('imports resolveDefaultGate from ./lib/verify-lane-gate.mjs and uses it to build the default GATE', () => {
-    const src = readFileSync(resolve(process.cwd(), 'scripts/verify-lane.mjs'), 'utf8');
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../verify-lane.mjs'), 'utf8');
     expect(src).toMatch(/from ['"]\.\/lib\/verify-lane-gate\.mjs['"]/);
     expect(src).toMatch(/resolveDefaultGate\(/);
     // The literal bare default must be GONE — only the fallback constant inside verify-lane-gate.mjs keeps it.
@@ -924,13 +1030,13 @@ describe('verify-lane.mjs source wiring — the default gate actually calls reso
   });
 
   it('#3919 — injects the target checkout\'s package.json script names into resolveDefaultGate', () => {
-    const src = readFileSync(resolve(process.cwd(), 'scripts/verify-lane.mjs'), 'utf8');
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../verify-lane.mjs'), 'utf8');
     expect(src).toMatch(/join\(REPO, 'package\.json'\)/);
     expect(src).toMatch(/resolveDefaultGate\(\{[^}]*scripts: readCheckoutScripts\(\)/);
   });
 
   it('#4296 — both `check` paths (bare, and `--wait=`) feed laneRelevantChangeSinceForRecord into verifyGateDecision', () => {
-    const src = readFileSync(resolve(process.cwd(), 'scripts/verify-lane.mjs'), 'utf8');
+    const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../verify-lane.mjs'), 'utf8');
     expect(src).toMatch(/laneRelevantChangeSinceForRecord/);
     expect(src).toMatch(/from '\.\/lib\/verify-lane-gate\.mjs'/);
     // The bare `check` path — both calls go through the ONE shared guard+compute wrapper (converge round 1,

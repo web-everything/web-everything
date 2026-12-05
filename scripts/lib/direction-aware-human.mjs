@@ -26,7 +26,7 @@ const CLASSIFIERS = new Set(['scripts/lib/review-escalation.mjs', 'scripts/lib/p
   'scripts/lib/direction-aware-human.mjs', 'scripts/lib/review-shape.mjs', 'scripts/review-core-cli.mjs', 'scripts/settings/human-review-surfaces.json',
   'scripts/lib/policy-cascade.mjs', 'scripts/lib/merge-queue-enqueue.mjs', 'scripts/lib/read-only-ops.mjs', 'scripts/lib/import-closure.mjs', 'scripts/operations/registry.mjs',
   'scripts/operations/step-kinds.mjs', 'scripts/settings/direction-aware-human.json']);
-const ALLOW_LISTS = new Set(['scripts/operations/run.mjs', 'scripts/operations/scheduled-sweep.mjs',
+const ALLOW_LISTS = new Set(['scripts/operations/run.mjs', 'scripts/operations/operation-bindings.mjs', 'scripts/operations/scheduled-sweep.mjs',
   'scripts/conveyor/health-investigate-dispatch.mjs']);
 const yes = reason => ({ proposed: true, reason });
 const entry = text => /^\s*\/((?:\\[^\n]|[^/\\\n])+)\/([a-z]*),\s*(?:\/\/[^\n]*)?$/.exec(text);

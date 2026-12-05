@@ -34,6 +34,48 @@ import { validateDeliveryTarget } from './lib/poc-branches.mjs';
 
 const requireCjs = createRequire(import.meta.url);
 
+/** Gate refusals must distinguish supersession/infrastructure from a test failure. */
+export function scanVerifyGateThrows(docs) {
+  const findings = [];
+  const ts = requireCjs('typescript');
+  for (const { file, content } of docs) {
+    if (file !== 'scripts/verify-lane.mjs') continue;
+    const tree = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
+    const isError = node => node && ts.isNewExpression(node) && node.expression.getText(tree) === 'Error';
+    const callsCountedGate = node => (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+      && node.expression.text === 'runCountedTestGate') || ts.forEachChild(node, callsCountedGate);
+    const visit = (node, gateFunction = false, gateTry = false) => {
+      if (ts.isFunctionDeclaration(node)) gateFunction = node.name?.text === 'timedRunGate';
+      if (ts.isTryStatement(node)) {
+        const guarded = gateTry || gateFunction || (node.parent === tree && callsCountedGate(node.tryBlock));
+        visit(node.tryBlock, gateFunction, guarded);
+        if (node.catchClause) visit(node.catchClause, gateFunction, gateTry);
+        if (node.finallyBlock) visit(node.finallyBlock, gateFunction, gateTry);
+        return;
+      }
+      if (gateTry && ts.isThrowStatement(node) && node.expression) {
+        const expression = unwrap(node.expression);
+        const assigned = ts.isCallExpression(expression) && expression.expression.getText(tree) === 'Object.assign'
+          && isError(expression.arguments[0]);
+        // Only a literal, final classification is proof; a spread or later source can overwrite it.
+        const fields = assigned && expression.arguments.length === 2 && expression.arguments[1];
+        const last = fields && ts.isObjectLiteralExpression(fields) && fields.properties.at(-1);
+        const classified = last && ts.isPropertyAssignment(last) && last.name.getText(tree).replace(/['"]/g, '') === 'classification'
+          && ts.isStringLiteralLike(last.initializer) && ['infrastructure', 'superseded'].includes(last.initializer.text);
+        if ((isError(expression) || assigned) && !classified) {
+          const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+          findings.push({ message: `${file}:${line} throws an unclassified gate error; classify infrastructure or superseded refusals explicitly`,
+            descriptor: { id: 'verify-gate-unclassified-throw', file, line } });
+        }
+      }
+      ts.forEachChild(node, child => visit(child, gateFunction, gateTry));
+    };
+    visit(tree);
+  }
+  return findings;
+}
+
 /** The drain uses paged commit evidence; a capped --json commits field has no valid use here. */
 export function scanCappedCommitViews(docs) {
   const ts = requireCjs('typescript');

@@ -4,6 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ghRepoSlug } from '../../constellation-repos.mjs';
 import { askPinMoved, raiseOrchestratorAsk } from '../orchestrator-ask.mjs';
+import { validCost } from '../../failure-record-fields.mjs';
+
+const unknownCost = {
+  tokensFresh: { value: null, basis: 'unknown' }, tokensCacheRead: { value: null, basis: 'unknown' },
+  calls: { value: null, basis: 'unknown' }, elapsedMs: { value: null, basis: 'unknown' },
+  waitMs: { value: null, basis: 'unknown' },
+  breakdown: { waitQueueMs: null, waitLockMs: null, tokensOutput: null, tokensCacheWrite: null },
+};
 
 const roots = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
@@ -112,7 +120,7 @@ describe('failure-record ask fields', () => {
     expect(raiseOrchestratorAsk({ key: 'k', ask: 'a', evidence, env, now, ...fields })).toEqual({ ok: true, asked: true });
     expect(lines(file)).toEqual([{
       at: now(), repo: ghRepoSlug('we'), kind: 'pin-moved', key: 'k', ask: 'a', evidence,
-      ...fields, ...(fields.pr === null ? { pr: 'none' } : {}),
+      ...fields, ...(fields.pr === null ? { pr: 'none' } : {}), ...unknownCost,
     }]);
   });
 
@@ -122,7 +130,9 @@ describe('failure-record ask fields', () => {
     expect(lines(file)[0]).toMatchObject({
       ...(pr === null ? { pr: 'none', card: 'pin-moved-aaaaaaaa' } : { pr }), findings: 'none',
       evidence: { pr, ref: 'lane/fixture', adopted: sha('a'), newTip: sha('b') },
+      ...unknownCost,
     });
+    expect(validCost(lines(file)[0])).toEqual({ ok: true, error: null });
     if (pr !== null) expect(lines(file)[0]).not.toHaveProperty('card');
     console.info(`FRF replay pin-moved: ${JSON.stringify(lines(file)[0])}`);
   });
@@ -132,5 +142,16 @@ describe('failure-record ask fields', () => {
     const fs = { read: vi.fn(() => ''), mkdir: vi.fn(), append: vi.fn() };
     expect(askPinMoved({ ref: 'lane/fixture', pr: '55', adopted: sha('a'), newTip: sha('b'), env, now, fs })).toMatchObject({ ok: false });
     for (const call of Object.values(fs)) expect(call).not.toHaveBeenCalled();
+  });
+
+  it('ask rows carry the unknown cost block and ignore caller cost arguments', () => {
+    const { file, env } = fixture();
+    expect(raiseOrchestratorAsk({ key: 'cost', ask: 'fixture', pr: 55, findings: 'none', env, now,
+      cost: { elapsedMs: 123 }, elapsedMs: 999,
+    })).toEqual({ ok: true, asked: true });
+    const [row] = lines(file);
+    expect(row).toEqual({ at: now(), repo: ghRepoSlug('we'), kind: 'pin-moved', key: 'cost',
+      ask: 'fixture', pr: 55, findings: 'none', ...unknownCost });
+    expect(validCost(row)).toEqual({ ok: true, error: null });
   });
 });
