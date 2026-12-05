@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -10,11 +9,7 @@ export default {
   card: 'EXIT-RULING-FIX-GATE',
   fixedBy: { sha: '869aaf5990,8105e1cc41', where: 'lane/exit-ruling-fix-gate-4',
     paths: ['scripts/conveyor/reconcile-core.mjs', 'scripts/conveyor/exit-ruling-mark.mjs'] },
-  // marker-equivalent; convert to { marker: 'exitRulingRefuses' } once SOAK-FIXPRESENT-STRONG lands.
-  fixPresent(root) {
-    const f = join(root, 'scripts/conveyor/exit-ruling-mark.mjs');
-    return existsSync(f) && readFileSync(f, 'utf8').includes('export function exitRulingRefuses(');
-  },
+  fixPresent: { marker: 'exitRulingRefuses' },
   async run() {
     const root = process.env.SOAK_TREE_ROOT || ROOT;
     const { ghRepoSlug } = await import(pathToFileURL(join(root, 'scripts/lib/constellation-repos.mjs')).href);

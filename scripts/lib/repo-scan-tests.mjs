@@ -52,6 +52,15 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/__tests__/privacy-fulltree-workflow.test.mjs', '.github/workflows/privacy-fulltree.yml'],
   },
   {
+    test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
+    scope: 'files',
+    why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',
+    matches: (f) => f.startsWith('scripts/conveyor/soak/breaks/') && f.endsWith('.mjs'),
+    inputs: ['scripts/conveyor/soak/fixpresent-grandfather.json', 'scripts/conveyor/soak/breaks-shape.mjs',
+      'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs', 'scripts/push-gate-allowlist.json',
+      'scripts/lib/push-gate-lint.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/drain-queue-safety-same-head-retry.test.mjs',
     scope: 'files',
     why: 'pins card-only shard evidence to the CI producer using workflow text in a temporary fixture',
