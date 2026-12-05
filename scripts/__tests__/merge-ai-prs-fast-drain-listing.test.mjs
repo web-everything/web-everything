@@ -43,8 +43,14 @@ it('CLI catch-up check/status reads use the default gh-throttle transport within
   ]));
   expect(endpoints).toHaveLength(2);
   expect(result.fullListings + result.heavyListings).toBe(0);
-  // Includes the lean cross-repo membership and default-branch probes (27 calls
-  // in the fixture); a small fixed ceiling catches repeated hydration/listing.
+  expect(result.calls.filter(a => a[0] === 'pr' && a[1] === 'view'
+    && a[a.indexOf('--json') + 1] === 'headRefOid')).toHaveLength(1);
+  expect(result.calls.filter(a => a[0] === 'api' && a.includes('--paginate')
+    && a.includes('repos/fixture/web-everything/issues/7/comments'))).toHaveLength(1);
+  expect(result.calls.filter(a => a[0] === 'api' && a[1] === 'graphql'
+    && a.some(v => v.includes('comments{totalCount}')))).toHaveLength(1);
+  // Includes lean membership/default-branch probes and the live waiver head,
+  // paged comments and independent count; catches repeated hydration/listing.
   expect(result.calls.length, JSON.stringify(result.calls)).toBeLessThanOrEqual(30);
 });
 

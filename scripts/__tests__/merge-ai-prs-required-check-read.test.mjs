@@ -10,6 +10,7 @@ import {
   planLabelDrain, revalidateForMerge,
 } from '../merge-ai-prs.mjs';
 import { aiPr } from './fixtures/merge-ai-prs-fixtures.mjs';
+import { completeCommentReadFixture } from './fixtures/complete-comment-read-fixture.mjs';
 
 const repo = 'web-everything/web-everything';
 const sha = '07a3f88b3754b6d514d839a671ca102d770b92d0';
@@ -136,6 +137,11 @@ describe('drain CLI required-check fallback wiring', () => {
 const fs = require('node:fs');
 const a = process.argv.slice(2);
 const pr = JSON.parse(process.env.CHECK_PR);
+const commentRead = (${completeCommentReadFixture.toString()})([pr], a);
+if (commentRead !== undefined) {
+  fs.writeSync(1, typeof commentRead === 'string' ? commentRead : JSON.stringify(commentRead));
+  process.exit(0);
+}
 let out = [];
 if (a[0] === 'repo') out = 'main';
 else if (a[0] === 'pr' && a[1] === 'list') {
@@ -144,7 +150,10 @@ else if (a[0] === 'pr' && a[1] === 'list') {
   }
   out = [pr];
 }
-else if (a[0] === 'pr' && a[1] === 'view') out = { commits: pr.commits };
+else if (a[0] === 'pr' && a[1] === 'view') {
+  const fields = a[a.indexOf('--json') + 1].split(',');
+  out = Object.fromEntries(fields.map(field => [field, pr[field]]));
+}
 else if (a[0] === 'api' && a[1].includes('/check-runs?')) {
   if (process.env.CHECK_FAIL) { fs.writeSync(2, 'HTTP 503'); process.exit(1); }
   out = [{ check_runs: JSON.parse(process.env.CHECK_RUNS) }];
@@ -159,7 +168,7 @@ fs.writeSync(1, typeof out === 'string' ? out : JSON.stringify(out));
     '--this-repo', '--label=ready-to-merge', '--no-reconcile-labels', '--dry-run', '--json',
     '--no-drain-lease', '--no-red-main-freeze', '--no-rebase-drop', '--no-heal-collision', '--no-review-escalation', '--no-overlap-yield',
   ], { cwd: root, encoding: 'utf8', env: { ...process.env, ...daemonAppEnv(root), PATH: `${bin}:${process.env.PATH}`,
-    LANE_POOL_ROOT: root, CHECK_PR: JSON.stringify({ ...pr(), files: [{ path: 'README.md', changeType: 'MODIFIED' }] }),
+    LANE_POOL_ROOT: root, CHECK_PR: JSON.stringify({ ...pr(), comments: [], files: [{ path: 'README.md', changeType: 'MODIFIED' }] }),
     CHECK_RUNS: JSON.stringify([run()]), CHECK_FAIL: fail ? '1' : '',
     CHECK_LIST_ARGV: join(root, 'list-argv.json'), WE_DRAIN_WORKFLOW_EDIT_HUMAN: workflowEditHuman,
   } });
