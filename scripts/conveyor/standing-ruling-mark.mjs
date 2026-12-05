@@ -190,7 +190,7 @@ export function exitContinueLedger(text, { pr }) {
     if (typeof key !== 'string' || !key.trim()) return refuse('missing or invalid key');
     const match = /^review\.loop\.exit\.pr(\d+)(\.final)?$/i.exec(key);
     if (!match || match[0] !== key) {
-      if (/^review\.loop\.exit\.pr\d+/i.test(key)) return refuse('malformed exit key');
+      if (/^\s*review\.loop\.exit\.pr\d+/i.test(key)) return refuse('malformed exit key');
       continue;
     }
     const number = Number(match[1]);
@@ -212,7 +212,7 @@ export function exitContinueLedger(text, { pr }) {
   return { ok: true, rows, authoritative: rows.at(-1) ?? null, firstGrantable };
 }
 
-/** PURE: literal T2 — every other row, even an earlier PARK, must be strictly after posting. */
+/** PURE: firstGrantable must exist by posting; every other row, even an earlier PARK, must be strictly after. */
 export function exitContinueGrantableAt(ledger, { createdAt }) {
   if (ledger?.ok !== true) return { ok: false, why: 'exit ledger unavailable' };
   if (!ledger.firstGrantable) return { ok: false, why: 'no grantable row' };
@@ -222,6 +222,7 @@ export function exitContinueGrantableAt(ledger, { createdAt }) {
   for (const row of ledger.rows) {
     const time = exitRowTime(row.setAt);
     if (time === null) return { ok: false, why: `exit ledger row ${row.index}: unparseable setAt` };
+    if (row === ledger.firstGrantable && time > posted) return { ok: false, why: `exit ledger row ${row.index}: grantable row after createdAt` };
     if (row !== ledger.firstGrantable && time <= posted) return { ok: false, why: `exit ledger row ${row.index}: other row at or before createdAt` };
   }
   return { ok: true, row: ledger.firstGrantable };

@@ -102,6 +102,13 @@ const at = (parsed, createdAt = '2026-11-21T15:05:00Z') => exitContinueGrantable
 const withValue = value => ledger([row({ new: { value } })]);
 
 describe('parse-first exit ledger keys and T4', () => {
+  it('refuses a whitespace-prefixed PARK instead of keeping an earlier CONTINUE grantable', () => {
+    const parsed = ledger([row(), row({ key: ' review.loop.exit.pr42',
+      new: { value: 'PARK' }, setAt: '2026-11-21 10:01 ET' })]);
+    expect(parsed).toEqual({ ok: false, why: 'exit ledger row 1: malformed exit key' });
+    expect(at(parsed)).toEqual({ ok: false, why: 'exit ledger unavailable' });
+  });
+
   it('accepts lowercase and .final keys, omits other PRs, and indexes non-empty lines', () => {
     const result = ledger(['', row({ key: 'review.loop.D7' }), row(), '  ', row({ key: `review.loop.exit.pr${PR}.final` }), row({ key: 'review.loop.exit.pr43' })]);
     expect(result.ok).toBe(true);
@@ -230,6 +237,16 @@ describe('ledger rows, exact bytes and token grammar', () => {
 });
 
 describe('firstGrantable and T2 posting-time authority', () => {
+  it('refuses a firstGrantable CONTINUE recorded after posting, allowing equality', () => {
+    const parsed = ledger([row({ setAt: '2026-11-21 10:06 ET' })]);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.firstGrantable).toBe(parsed.rows[0]);
+    expect(at(parsed, '2026-11-21T15:05:00Z')).toEqual({
+      ok: false, why: 'exit ledger row 0: grantable row after createdAt',
+    });
+    expect(at(parsed, '2026-11-21T15:06:00Z')).toEqual({ ok: true, row: parsed.firstGrantable });
+  });
+
   it('firstGrantable is the first grantable row in file order', () => {
     const result = ledger([row({ new: { value: 'PARK' } }), row(), row({ setAt: '2026-11-21 11:00 ET' })]);
     expect(result.firstGrantable).toBe(result.rows[1]);
