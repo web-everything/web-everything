@@ -162,8 +162,8 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
     const ts = loadParser();
     const cache = new Map();
     const hiddenLoader = /createRequire|import\.meta\.resolve|module\.require|mainModule|new Function|eval\(|'node:vm'|'vm'|"vm"|new Worker/;
-    const isGitCommandText = text => text === 'git' || text.endsWith('/git')
-      || text.startsWith('git ') || text.includes('/git ');
+    const isGitCommandText = text => /(?:^|\/)git(?:\s|$)/.test(text);
+    const vitestLoaderName = text => text === 'importActual' || text === 'importMock';
     const escapedLetter = raw => {
       // Consume escaped backslashes as a pair, so `\\x69` is never decoded as a letter.
       const escapes = /\\(?:\\|x([\da-fA-F]{2})|u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|([0-3]?[0-7]{1,2})|.)/g;
@@ -198,6 +198,15 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
         info.deps.push(identity(resolve(readFile ? resolve(cwd, dirname(key)) : dirname(key), specifier)));
       };
       const visit = node => {
+        // Inspect cooked names too: escapes and renamed vi receivers must not hide a loader.
+        // A loader taken as a value can be aliased, so only a direct call is provable here.
+        if ((ts.isIdentifier(node) || literal(node)) && vitestLoaderName(node.text)) {
+          const member = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node
+            || ts.isElementAccessExpression(node.parent) && node.parent.argumentExpression === node
+            ? node.parent : node;
+          if (!ts.isCallExpression(member.parent) || member.parent.expression !== member) throw new Error('unproven-loader-alias');
+          dependency(member.parent.arguments[0]);
+        }
         if (literal(node) || ts.isTemplateExpression(node)) {
           const cooked = ts.isTemplateExpression(node) ? node.head.text : node.text;
           if (isGitCommandText(cooked) || escapedLetter(node.getText(source))) info.git = true;
@@ -208,6 +217,8 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
           dependency(node.moduleReference.expression);
         } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
           || ts.isIdentifier(node.expression) && node.expression.text === 'require')) dependency(node.arguments[0]);
+        else if (ts.isCallExpression(node) && ts.isElementAccessExpression(node.expression)
+          && !literal(node.expression.argumentExpression)) throw new Error('unproven-computed-loader');
         ts.forEachChild(node, visit);
       };
       visit(source);

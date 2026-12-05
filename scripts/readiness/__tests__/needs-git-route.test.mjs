@@ -228,6 +228,65 @@ describe('transitive selection closure', () => {
   };
   const diskScan = (...roots) => selectionUnproven({ cwd, argv: argv(...roots) });
 
+  it.each([
+    String.raw`'git\trev-parse --is-inside-work-tree'`,
+    String.raw`'git\x09rev-parse HEAD'`, String.raw`'git\u0009rev-parse HEAD'`,
+    String.raw`'/usr/bin/git\trev-parse HEAD'`, '`git\\t${args}`',
+    String.raw`'git\n'`, String.raw`'git\r'`,
+    String.raw`'git\u2028rev-parse HEAD'`, String.raw`'git\u00a0rev-parse HEAD'`,
+    "'git\trev-parse HEAD'", '`git\nrev-parse HEAD`',
+  ])('detects cooked shell whitespace after Git: %s', literal => {
+    const files = { 'root.test.mjs': "import './helper.mjs';",
+      'helper.mjs': child + `execSync(${literal});` };
+    expect(scan(files)).toBe(true);
+    expect(scan({ ...files, 'helper.mjs': `const command = ${literal};` })).toBe(false);
+  });
+  it.each([
+    "vi.importActual('./helper.mjs')", "vitest.importActual('./helper.mjs')",
+    "v.importActual('./helper.mjs')", "vi.importMock('./helper.mjs')",
+    "vi['importActual']('./helper.mjs')", 'vi.importActual(`./helper.mjs`)',
+    String.raw`vi['import\u0041ctual']('./helper.mjs')`,
+    String.raw`vi.import\u0041ctual('./helper.mjs')`,
+    "importActual('./helper.mjs')",
+  ])('follows Vitest runtime loader %s with a pure control', loader => {
+    const files = { 'root.test.mjs': `import { vi } from 'vitest'; const {head} = await ${loader}; head();`,
+      'helper.mjs': child + "export const head = () => execSync('git rev-parse HEAD');" };
+    expect(scan(files)).toBe(true);
+    expect(scan({ ...files, 'helper.mjs': 'export const head = () => 1;' })).toBe(false);
+  });
+  it.each([
+    "vi.importActual(name)", "vi.importMock('./' + name)", 'vi.importActual()',
+    "vi.importActual('./missing.mjs')", "vi.importMock('./helper')",
+    "const load = vi.importActual; load('./helper.mjs')",
+    "const { importActual: load } = vi; load('./helper.mjs')",
+    "const { importMock: load } = vi; load('./helper.mjs')",
+    "vi['import' + 'Actual']('./helper.mjs')",
+  ])('fails closed for an unresolved Vitest loader: %s', source => {
+    expect(scan({ 'root.test.mjs': `import { vi } from 'vitest'; ${source};`,
+      'helper.mjs': 'export {};' })).toBe(true);
+  });
+  it('follows a transitive Vitest loader and reads the resolved helper', () => {
+    const files = { 'root.test.mjs': "import './bridge.mjs';",
+      'bridge.mjs': "import {vi as v} from 'vitest'; export const head = await v.importMock('./helper.mjs');",
+      'helper.mjs': child + "export const head = () => execSync('git rev-parse HEAD');" };
+    const readFile = vi.fn(p => files[p]);
+    expect(scan(files, undefined, { readFile })).toBe(true);
+    expect(readFile).toHaveBeenCalledWith('helper.mjs');
+    expect(scan({ ...files, 'helper.mjs': 'export {};' })).toBe(false);
+  });
+  it.each([
+    ['escaped shell tab', "import './helper.mjs';",
+      String.raw`import {execSync} from 'node:child_process'; execSync('git\trev-parse --is-inside-work-tree');`],
+    ['vi.importActual', "import {vi} from 'vitest'; const {head} = await vi.importActual('./helper.mjs'); head();",
+      "import {execSync} from 'node:child_process'; export const head = () => execSync('git rev-parse HEAD');"],
+  ])('production detector requires Git for %s and proves a pure disk control', (_name, root, helper) => {
+    disk({ 'root.test.mjs': root, 'helper.mjs': helper });
+    const options = { cwd, argv: argv('root.test.mjs') };
+    expect(detectTestNeedsGit(options)).toBe(true);
+    writeFileSync(join(cwd, 'helper.mjs'), 'export const head = () => 1;');
+    expect(detectTestNeedsGit(options)).toBe(false);
+  });
+
   it('live chain is unproven while routeNeedsGit stays unchanged', () => {
     expect(scan(chain)).toBe(true);
     expect(routeNeedsGit({ cwd, argv: argv('root.test.mjs'), readFile: p => chain[p] })).toEqual({ local: false });
@@ -337,7 +396,7 @@ describe('transitive selection closure', () => {
   });
   it.each([
     ['`directory\n/git`', true], ['`directory\n/git status`', true],
-    [String.raw`'git\n'`, false], [String.raw`'git\r'`, false],
+    [String.raw`'git\n'`, true], [String.raw`'git\r'`, true],
   ])('cooked git shape handles multiline text and exact endings: %s', (literal, indicator) => {
     for (const hasChild of [false, true]) expect(scan({
       'root.test.mjs': "import './helper.mjs';" + (hasChild ? child : ''),

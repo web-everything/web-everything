@@ -488,13 +488,17 @@ it.each(['oversize', 'binary'])('legacy sibling still ships %s bytes with the sa
 });
 
 
-it.each(['rsync', 'git-bundle'])('tracked %s refuses a two-hop git closure and permits its pure control', async transport => {
+it.each(['rsync', 'git-bundle'].flatMap(transport => ['static import', 'escaped tab', 'importActual', 'importMock']
+  .map(loader => [transport, loader])))('tracked %s refuses a %s git closure and permits its pure control', async (transport, loader) => {
   env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: join(root, 'no-global-config'), FORGE_MANIFEST_REFUSALS_LOG: log };
   const clock = () => 1800000000000;
   await write('chain.test.mjs', "import './helper.mjs';");
-  await write('helper.mjs', "import './command.mjs';");
-  await write('command.mjs', "export const command = 'git'; import './spawn.mjs';");
+  await write('helper.mjs', loader.startsWith('import')
+    ? `import { vi } from 'vitest'; await vi.${loader}('./command.mjs');` : "import './command.mjs';");
+  await write('command.mjs', loader === 'escaped tab'
+    ? String.raw`export const command = 'git\trev-parse HEAD'; import './spawn.mjs';`
+    : "export const command = 'git'; import './spawn.mjs';");
   await write('spawn.mjs', "import * as cp from 'node:child_process';");
   commit();
   const argv = ['npx', 'vitest', 'run', 'chain.test.mjs'];
