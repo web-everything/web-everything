@@ -23,11 +23,11 @@ export function resolveMaxBehind(flagValue, envValue) {
 /** Returns {exempt}, {unknown}, or measured {behind, head, root, stale, line}. */
 export function checkToolCheckout({ checkoutRoot, git, env, realpath, maxBehind = DEFAULT_MAX_BEHIND }) {
   if (env.WE_DAEMON_MANAGED_CLONE === '1' || env.VITEST !== undefined) return { exempt: true };
-  const read = args => {
-    try { return git(args); }
+  const read = probe => {
+    try { return probe(); }
     catch { return null; } // Advisory unknown, including a bounded runner's timeout.
   };
-  const root = read(['rev-parse', '--show-toplevel']);
+  const root = read(() => git(['rev-parse', '--show-toplevel']));
   if (typeof root !== 'string' || !root.length) return { unknown: true };
   try {
     const pool = realpath(defaultPoolRoot(root, env));
@@ -37,9 +37,9 @@ export function checkToolCheckout({ checkoutRoot, git, env, realpath, maxBehind 
       return { exempt: true };
     }
   } catch { /* Unreadable identity is no exemption; still try the local distance. */ }
-  const headRead = read(['rev-parse', '--short=10', 'HEAD']);
+  const headRead = read(() => git(['rev-parse', '--short=10', 'HEAD']));
   const head = typeof headRead === 'string' && /^[a-fA-F0-9]+(?![\s\S])/.test(headRead) ? headRead : 'unknown';
-  const count = read(['rev-list', '--count', 'HEAD..refs/remotes/origin/main']);
+  const count = read(() => git(['rev-list', '--count', 'HEAD..refs/remotes/origin/main']));
   if (typeof count !== 'string' || !/^[0-9]+(?![\s\S])/.test(count) || !Number.isSafeInteger(Number(count))) {
     return { unknown: true };
   }

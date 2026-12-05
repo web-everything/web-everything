@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { checkToolCheckout, resolveMaxBehind, DEFAULT_MAX_BEHIND } from '../tool-checkout-freshness.mjs';
+import { findRawPushes } from '../push-gate-lint.mjs';
+import pushGateAllowlist from '../../push-gate-allowlist.json';
 
 const line = (root = '/w/main', n = 1578, limit = 100, head = 'a180ca2fab') =>
   `STALE CHECKOUT: ${root} is at ${head}, ${n} commits behind origin/main (limit ${limit}). Run this from a lane at origin/main instead: node <any lane>/scripts/lane-pool.mjs <same command>. Store warnings from this run can just mean this old code does not know a newer key.`;
@@ -13,6 +15,23 @@ function probe({ root = '/w/main', head = 'a180ca2fab', count = '1578', env = {}
   });
   return { git, result: checkToolCheckout({ checkoutRoot: '/code', git, env: { HOME: '/w', ...env }, realpath, maxBehind: 100, ...extra }) };
 }
+
+it('raw-push admission rejects a push substituted for any injected checkout read', () => {
+  // Parse the shipped helper without executing any mutated code or touching Git/host state.
+  const file = 'scripts/lib/tool-checkout-freshness.mjs';
+  const source = checkToolCheckout.toString();
+  const entry = pushGateAllowlist.entries[file];
+  const calls = [...source.matchAll(/\bgit\([^)]*\)/g)];
+  expect(calls.length).toBeGreaterThan(0);
+  for (const call of calls) {
+    const changed = source.slice(0, call.index) + "git(['push', 'origin', 'HEAD'])"
+      + source.slice(call.index + call[0].length);
+    expect(findRawPushes(changed, file, entry?.commands).length,
+      `push replacing ${call[0]} must exceed the allowed site count`).toBeGreaterThan(entry?.sites ?? 0);
+  }
+  expect(findRawPushes(source, file)).toEqual([]);
+  expect(entry).toBeUndefined();
+});
 
 describe('tool checkout freshness (injected local reads only)', () => {
   it('T1 stale non-lane checkout gets the exact line', () => {
