@@ -15,7 +15,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { appendDaemonEvent } from '../daemon-events.mjs';
 import { gitRun } from '../main-staleness.mjs';
 import { runLiveSmokeWithRetry } from '../daemon-live-smoke.mjs';
-import { acquireSmokeSlot, behindMainPriority } from '../daemon-smoke-slots.mjs';
+import { acquireSmokeSlot, behindMainPriority, entrySmokePriority } from '../daemon-smoke-slots.mjs';
 import { withWriteLock, inspectCloneLock } from '../daemon-clone-lock.mjs';
 import { runForceWatchTick, readForceAdopt, forceBlockedReason } from '../daemon-force-adopt.mjs';
 import { finalizeRebuild } from './adopt.mjs';
@@ -476,7 +476,9 @@ async function rebuildCloneInternal({
     const behindPriority = behindMainPriority({ behind, env: stEnv });
     const threshold = stEnv.WE_DAEMON_SMOKE_BEHIND_PRIORITY_THRESHOLD;
     log.error?.(`daemon-live-smoke: behindPriority=${behindPriority} (threshold=${JSON.stringify(threshold ?? 'off')}, source=${threshold === undefined ? 'default' : 'environment'}; behind=${behind ?? 'unreadable'})`);
-    const priority = forcedValid || behindPriority;
+    const entryPriority = entrySmokePriority({ entries, env: stEnv, log });
+    log.error?.(`daemon-live-smoke: entryPriority=${entryPriority} (entries=${Array.isArray(entries) ? entries.filter(entry => typeof entry === 'string').map(entry => basename(entry)).join(',') : ''})`);
+    const priority = forcedValid || behindPriority || entryPriority;
     const smokeSlotStartedMs = now();
     const slot = await acquireSmokeSlot({ env: stEnv, log, now, sleep, priority,
       onWait: async () => {

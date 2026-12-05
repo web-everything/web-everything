@@ -3,11 +3,15 @@
  * @description Card 310 — health-watch self-sync opts into detached rebuild jobs.
  */
 import { describe, it, expect } from 'vitest';
+import shipped from '../daemon-rebuild-settings.json';
 
 import { loadRebuildAsJobSettings } from '../daemon-rebuild/rebuild-job.mjs';
 import { resolveSelfSyncRebuildAsJob } from '../daemon-self-sync.mjs';
 
 describe('shipped detached rebuild settings', () => {
+  it('ships review and merge as smoke priority entries', () => {
+    expect(shipped.smokePriorityEntries).toEqual(['review-daemon.mjs', 'merge-ai-prs.mjs']);
+  });
   it('lists the health-watch pass daemon', () => {
     expect(loadRebuildAsJobSettings().entries).toContain('pass-daemon.mjs');
   });

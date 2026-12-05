@@ -1,11 +1,11 @@
 /**
  * Purpose: cap host-wide daemon rebuild live smokes with persistent FIFO tickets.
  * Queue expiry fails closed: give up this attempt so the next rebuild job can retry within the cap.
- * Exports: acquireSmokeSlot → {acquired, release()}, behindMainPriority → boolean.
+ * Exports: acquireSmokeSlot → {acquired, release()}, behindMainPriority → boolean, entrySmokePriority → boolean.
  */
 import fs, { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,27 @@ function queueWaitCeiling(staleMs) {
   return Math.max(MIN_QUEUE_WAIT_MS, ceiling);
 }
 const SETTINGS = join(dirname(fileURLToPath(import.meta.url)), 'daemon-rebuild-settings.json');
+
+/** Caller identity may raise queue priority only with a complete, valid configured list and aging protection. */
+export function entrySmokePriority({ entries, env = {}, log = {} } = {}) {
+  const routine = reason => {
+    log.error?.(`daemon-live-smoke: smokePriorityEntries disabled — routine order: ${reason}; inspect daemon-rebuild-settings.json and the effective queue wait before retrying`);
+    return false;
+  };
+  if (!Array.isArray(entries) || entries.length === 0) return routine('missing or non-array caller entries');
+  let configured;
+  try { configured = JSON.parse(fs.readFileSync(SETTINGS, 'utf8'))?.smokePriorityEntries; }
+  catch { return routine('settings read/parse failure'); }
+  if (!Array.isArray(configured) || !configured.every(item => typeof item === 'string' && item.trim() !== '')) {
+    return routine('missing or invalid smokePriorityEntries');
+  }
+  log.error?.(`daemon-live-smoke: smokePriorityEntries=${JSON.stringify(configured)} (tool)`);
+  if (configured.length === 0) return routine('empty smokePriorityEntries');
+  if (smokeQueueMaxWaitMs(env, log) <= PRIORITY_OVERTAKE_AGE_MS) return routine('queue wait does not exceed the overtake age');
+  const names = new Set(configured.map(item => basename(item)));
+  if (!entries.some(item => typeof item === 'string' && names.has(basename(item)))) return routine('no matching caller entry');
+  return true;
+}
 
 function setting(env, log, key, envKey, fallback, ceiling = Infinity) {
   let tool;
