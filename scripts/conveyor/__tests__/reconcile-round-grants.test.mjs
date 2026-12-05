@@ -196,4 +196,10 @@ describe('delegated ledger anchors survive comment replacement', () => {
     expect(grants.countGrantedRoundExtensions(comments, { repo, pr: 5169, standingRuling: { exitContinue: exit } })).toBe(1);
     expect(plan(comments, { roundCap: 10 }, { standingRuling: { exitContinue: exit } }).refusals[0]).toMatchObject({ kind: 'cap-exhausted', attempts: 13, cap: 13 });
   });
+  it.each([{}, { createdAt: 'invalid' }, { created_at: '2026-10-15T11:30:00Z' }])(
+    'does not move the ledger anchor for undated, invalid or REST-shaped later rounds: %j', timestamp => {
+      const comments = [...rounds(12, '2026-10-15T10:00:00Z'), { ...round(), ...timestamp }, delegated('2026-10-15T12:00:00Z')];
+      expect(plan(comments, { roundCap: 10 }, { standingRuling: { exitContinue: exit } }).refusals[0])
+        .toMatchObject({ kind: 'cap-exhausted', attempts: 13, cap: 13 });
+    });
 });
