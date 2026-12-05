@@ -25,14 +25,18 @@ export function heldTitle(firstLine) {
   return bold.trim().replace(/[.:,]+$/, '').trim();
 }
 
+function completionMatch(text) {
+  const rest = text.split('\n', 1)[0].replace(/^\d+\.\s+/, '');
+  const afterTitle = rest.replace(/^\*\*[^*]+\*\*/, '');
+  return /\*\*(FILED|BUILT)\b([^*]*)\*\*\s*$/.exec(afterTitle) ?? /^\*\*[^*]+\*\*\s+(FILED|BUILT)\b([^\n]*)/.exec(rest);
+}
+
 /** FILED|BUILT when an item's FIRST line carries a completion marker, else null. Two shapes only: the bold
  *  `**FILED …**` span `markFiled` appends at the END of the line (never the leading title span itself), and the
  *  word right after a leading bold title (`**Title.** BUILT`). An uppercase mention in a title, body,
  *  continuation line or metadata is ordinary prose, never a marker. */
 export function completionMarker(text) {
-  const rest = text.split('\n', 1)[0].replace(/^\d+\.\s+/, '');
-  const afterTitle = rest.replace(/^\*\*[^*]+\*\*/, '');
-  return /\*\*(FILED|BUILT)\b[^*]*\*\*\s*$/.exec(afterTitle)?.[1] ?? /^\*\*[^*]+\*\*\s+(FILED|BUILT)\b/.exec(rest)?.[1] ?? null;
+  return completionMatch(text)?.[1] ?? null;
 }
 
 export function parseHeldCards(md) {
@@ -222,9 +226,8 @@ export function bindMarkItems({ pr, items, selected, bodyLines, cards }) {
   }
   if (refusals.length) return { refusals };
   const markers = items.flatMap(item => {
-    const afterTitle = item.text.split('\n', 1)[0].replace(/^\d+\.\s+/, '').replace(/^\*\*[^*]+\*\*/, '');
-    const marker = /\*\*FILED\b[^*]*\*\*\s*$/.exec(afterTitle);
-    return marker ? [marker[0]] : [];
+    const marker = completionMatch(item.text);
+    return marker?.[1] === 'FILED' ? [marker[2]] : [];
   });
   for (const { id } of filings) {
     if (markers.some(marker => marker.includes(` as ${id}, PR #`))) refusals.push(`card-id-already-marked: ${id}`);

@@ -1019,6 +1019,27 @@ describe('held cards mark recovery', () => {
       expect(fs.existsSync(lockDir(h.list))).toBe(false);
     });
 
+  it.each(['first read', 'locked read', 'dry run'])(
+    'mark refuses an id in a title-followed-by-FILED marker: %s', async variant => {
+      const h = queueHarness();
+      const changed = h.text().replace('**Second.** body', '**Second.** FILED 2026-10-05 14:40 as x123abc, PR #7');
+      if (variant === 'locked read') {
+        const read = h.deps.readFile;
+        h.deps.readFile = (file, enc) => {
+          if (file === h.list && fs.existsSync(lockDir(h.list))) fs.writeFileSync(h.list, changed);
+          return read(file, enc);
+        };
+      } else fs.writeFileSync(h.list, changed);
+      const before = h.text(), writes = vi.fn(h.deps.writeFile);
+      h.deps.writeFile = writes;
+      expect(await h.mark(['--item=1', ...(variant === 'dry run' ? ['--dry-run'] : [])])).toBe(2);
+      expect(h.errors.join('')).toBe('card-id-already-marked: x123abc\n');
+      expect(writes).not.toHaveBeenCalled();
+      expect(h.text()).toBe(variant === 'locked read' ? changed : before);
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+      expect(fs.existsSync(lockDir(h.list))).toBe(false);
+    });
+
   it.each(['OPEN', 'MERGED'])('marks a %s PR using only its body and new files, preserving a concurrent addition', async state => {
     const h = queueHarness();
     h.pr = heldPr({ state });
