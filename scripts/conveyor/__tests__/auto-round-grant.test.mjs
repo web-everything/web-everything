@@ -769,4 +769,14 @@ describe('delegated records leave card-only admission independent', () => {
     expect(call(ports(gh))).toMatchObject({ action: 'skip', why: expect.stringContaining('ceiling') });
     expect(gh.post).not.toHaveBeenCalled();
   });
+  it('9 operator + 1 unverified delegated refuses without consuming card-only used or onGitHub', () => {
+    const gh = fakeGh({ comments: [...Array.from({ length: 9 }, () => manualGrant()), delegated()] });
+    const d = ports(gh), scopeOf = d.scopeOf;
+    d.scopeOf = args => ({ ...scopeOf(args), exitContinue: null });
+    const verified = scopeOf({ pr: { comments: gh.t.comments } });
+    expect(countAutoRoundGrants(gh.t.comments, { repo: WE, pr: 5654, standingRuling: verified })).toBe(0);
+    expect(countGrantedRoundExtensions(gh.t.comments, { repo: WE, pr: 5654, standingRuling: verified })).toBe(10);
+    expect(call(d)).toMatchObject({ action: 'skip', why: expect.stringContaining('ceiling') });
+    expect(gh.post).not.toHaveBeenCalled();
+  });
 });

@@ -152,11 +152,15 @@ function ledgerToken(value, name, pattern) {
 export function exitContinueLedger(text, { pr }) {
   if (typeof text !== 'string' || !Number.isSafeInteger(Number(pr)) || Number(pr) <= 0) return { ok: false, why: 'exit rulings input invalid' };
   const rows = [];
-  const mentionsPr = new RegExp(`review\\.loop\\.exit\\.pr${Number(pr)}(?:"|\\.)`, 'i');
   for (const [index, line] of text.split('\n').filter(l => l.trim()).entries()) {
     let r;
     try { r = JSON.parse(line); }
-    catch { if (mentionsPr.test(line)) return { ok: false, why: `exit rulings malformed line ${index}` }; else continue; }
+    catch {
+      const decoded = line.replace(/\\u([0-9a-f]{4})/gi, (_escape, hex) => String.fromCharCode(parseInt(hex, 16)));
+      const namedPrs = [...decoded.matchAll(/review\.loop\.exit\.pr(\d+)(?=[".]|$)/gi)];
+      if (namedPrs.length && namedPrs.every(match => Number(match[1]) !== Number(pr))) continue;
+      return { ok: false, why: `exit rulings malformed line ${index}` };
+    }
     const match = typeof r?.key === 'string' && /^review\.loop\.exit\.pr(\d+)(\.final)?$/i.exec(r.key);
     if (!match || Number(match[1]) !== Number(pr)) continue;
     if (typeof r.setAt !== 'string' || typeof r.new?.value !== 'string') return { ok: false, why: `exit rulings invalid row ${index}` };

@@ -413,7 +413,7 @@ export function createJudgeSweepFactsReader({ gh = operatorGh, now = () => Date.
           if (!state.result && redTeamJudgmentLabel) evidenceErrors.push('red-team label lacks live result evidence');
           const grants = gateRoundGrants(comments, p.number, repo, standingRuling);
           result.cap = gateRoundCap({ cap: baseCap, grants, roundAt: (at, g) => readReviewRoundAsOf({ repo, pr: p.number, at,
-            head: Number.isInteger(state.headReviewIndex) && state.headReviewIndex < g.index ? headSha : null, readLedgerRows: () => mine }) });
+            head: Number.isInteger(state.headReviewIndex) && state.headReviewIndex < (g.anchorIndex ?? g.index) ? headSha : null, readLedgerRows: () => mine }) });
           if (labels.includes('status:at-round-limit') && (round === null || round < result.cap - 1)) evidenceErrors.push('round-limit label disagrees with round evidence');
           const trusted = trustedAdvisoryComments(comments);
           result.verdictHistory = parseAdvisories(trusted).map(a => commentVerdict(trusted[a.index], a));

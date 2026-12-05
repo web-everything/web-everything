@@ -74,8 +74,21 @@ export function exitContinueRowTime(setAt) {
 }
 
 const EXIT_REPO = CONSTELLATION_REPOS.we.slug;
+// Only structure identifies the delegated kind. Quoted reason prose is never evidence.
+function hasExitRecordStructure(comment) {
+  const body = comment?.body;
+  if (typeof body !== 'string' || !body.startsWith(ROUND_EXTENSION_MARKER + '\n')) return false;
+  if (body.startsWith(ROUND_EXTENSION_MARKER + '\n\nDelegated exit ruling (')) return true;
+  const matches = [...body.matchAll(/^<!-- round-extension: (.+) -->$/gm)];
+  if (matches.length !== 1) return false;
+  try {
+    const record = JSON.parse(matches[0][1]);
+    return record !== null && typeof record === 'object'
+      && (Object.hasOwn(record, 'exitRuling') || Object.hasOwn(record, 'delegate'));
+  } catch { return false; } // The exit header above retains malformed first-record evidence.
+}
 const isExitRecord = c => !isOperatorAuthored(c) && isAutomationAuthored(c)
-  && typeof c?.body === 'string' && c.body.startsWith(ROUND_EXTENSION_MARKER + '\n') && c.body.includes('"exitRuling"');
+  && hasExitRecordStructure(c);
 
 /** Unverified raw presence, before parsing: a broken/foreign first record consumes the thread's only slot. */
 export function exitContinueGrantRecords(comments, _scope = {}) {
@@ -131,7 +144,7 @@ export function roundExtensionGrants(comments, { repo, pr, standingRuling = null
   const firstExit = exitContinueGrantRecords(comments)[0];
   return (Array.isArray(comments) ? comments : []).flatMap((comment, index) => {
     const operator = isOperatorAuthored(comment);
-    if (operator && typeof comment?.body === 'string' && comment.body.includes('"exitRuling"')) return [];
+    if (operator && hasExitRecordStructure(comment)) return [];
     const automation = !operator && standingRuling && isAutomationAuthored(comment);
     if ((!operator && !automation) || typeof comment?.body !== 'string'
       || !comment.body.startsWith(ROUND_EXTENSION_MARKER + '\n')) return [];
@@ -154,16 +167,17 @@ export function roundExtensionGrants(comments, { repo, pr, standingRuling = null
           if (!exitAt) return [];
         } else {
           if (typeof standingRuling.id !== 'string' || !withinStandingRuling(r, { repo, slug }, standingRuling, autoSoFar, commentNodeId(comment))) return [];
-          autoSoFar += 1;
         }
         // The anchor time of an automatic grant is GitHub's own record of when the comment was posted, never the
         // body's `at` (which the automation writes): a missing or invalid creation time is not trusted.
         if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) return [];
         if (autoEpisodes.has(r.episode)) return [];
         autoEpisodes.add(r.episode);
+        if (!exitAt) autoSoFar += 1;
       }
+      let anchorIndex;
       if (exitAt) {
-        // Reconcile counts the thread prefix at index, so a repost must retain the ledger-time anchor.
+        // Keep the grant's own index for identity; consumers count the ledger-time prefix at anchorIndex.
         // Stop at unknown dates as well as later ones; this prefix can only shorten the posting-time prefix.
         const rowTime = Date.parse(exitAt);
         let anchor = 0;
@@ -172,11 +186,11 @@ export function roundExtensionGrants(comments, { repo, pr, standingRuling = null
           if (typeof created !== 'string' || !(Date.parse(created) <= rowTime)) break;
           anchor += 1;
         }
-        index = anchor;
+        anchorIndex = anchor;
       }
       const by = Math.min(r.by, remaining);
       remaining -= by;
-      return by > 0 ? [{ index, by, at: exitAt ?? (automation ? createdAt : r.at), ...(automation ? { standingRuling: r.standingRuling, head: r.head } : {}) }] : [];
+      return by > 0 ? [{ index, ...(exitAt ? { anchorIndex } : {}), by, at: exitAt ?? (automation ? createdAt : r.at), ...(automation ? { standingRuling: r.standingRuling, head: r.head } : {}) }] : [];
     } catch { return []; }
   });
 }

@@ -6,6 +6,8 @@ import {
 } from '../standing-ruling-mark.mjs';
 import { standingRulingScope, readExitContinueRuling, enrichPrsWithStandingRulingGrants } from '../standing-ruling-io.mjs';
 import * as grants from '../round-extension-mark.mjs';
+import { gateRoundGrants } from '../../lib/red-team-gate.mjs';
+import { planDelegatedRoundExtension } from '../../operations/extend-rounds-delegated.mjs';
 
 vi.mock('../../lib/gh-throttle.mjs', async importOriginal => ({ ...await importOriginal(), execFileSyncThrottled: () => { throw new Error('unexpected external IO'); }, runGhSync: () => { throw new Error('unexpected external IO'); } }));
 const H = 'a'.repeat(40), N = 12, TIME = '2026-12-05 10:00 ET';
@@ -88,6 +90,14 @@ describe('append-only ledger identity and exact words', () => {
     expect(ledger('{"key":"review.loop.exit.pr123"').ok).toBe(true);
     expect(ledger(line(value, 'invalid')).firstGrantable).toBeNull();
   });
+  it.each([
+    ['escaped key', '{"key":"review\\u002eloop.exit.pr12","new":{"value":"ABANDON"}'],
+    ['cut before number', '{"key":"review.loop.exit.pr'],
+    ['unidentified corruption', '{broken'],
+    ['both PRs', '{"key":"review.loop.exit.pr123","old":"review\\u002eloop.exit.pr12"'],
+  ])('fails closed on a malformed ledger line: %s', (_kind, malformed) => {
+    expect(ledger(`${line()}\n${malformed}`)).toEqual({ ok: false, why: 'exit rulings malformed line 1' });
+  });
   it('resolves a repeated Eastern hour to the earlier instant and refuses nonexistent dates', () => {
     expect(grants.exitContinueRowTime('2026-11-01 01:30 ET')).toBe('2026-11-01T05:30:00.000Z');
     for (const t of ['2026-03-08 02:30 ET', '2026-02-30 10:00 ET', 'invalid']) expect(grants.exitContinueRowTime(t)).toBeNull();
@@ -100,7 +110,7 @@ describe('two read-time locks and the lifetime anchor', () => {
     expect(JSON.parse(/^<!-- round-extension: (.+) -->$/m.exec(comment.body)[1]).reason).toBe(value);
     expect(comment.body).toContain(`Delegated exit ruling (${TIME}) under standing ruling ${ruling.id}`);
     expect(grants.roundExtensionGrants([comment], { repo: WE, pr: N, standingRuling: scope })).toEqual([
-      { index: 0, by: 1, at: record.at, standingRuling: ruling.id, head: H },
+      { index: 0, anchorIndex: 0, by: 1, at: record.at, standingRuling: ruling.id, head: H },
     ]);
   });
   it('anchors a repost before intervening comments created after the ledger time', () => {
@@ -111,13 +121,13 @@ describe('two read-time locks and the lifetime anchor', () => {
       { ...f.comment, id: 'IC_2', createdAt: '2026-12-05T18:00:00Z' },
     ];
     expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })).toEqual([
-      { index: 1, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
+      { index: 2, anchorIndex: 1, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
     ]);
   });
   it.each([
     ['missing', {}], ['unparseable', { createdAt: 'invalid' }],
     ['non-string', { createdAt: 1764946800000 }],
-  ])('stops the returned index at the first %s timestamp', (_kind, timestamp) => {
+  ])('stops anchorIndex at the first %s timestamp, retaining the record index', (_kind, timestamp) => {
     const f = fixture();
     const comments = [
       { createdAt: '2026-12-05T14:00:00Z', body: 'Earlier round' },
@@ -126,19 +136,19 @@ describe('two read-time locks and the lifetime anchor', () => {
       { ...f.comment, id: 'IC_2', createdAt: '2026-12-05T18:00:00Z' },
     ];
     expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })).toEqual([
-      { index: 1, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
+      { index: 3, anchorIndex: 1, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
     ]);
   });
-  it('returns index zero when the first thread comment has an unknown timestamp', () => {
+  it('returns anchorIndex zero when the first thread comment has an unknown timestamp', () => {
     const f = fixture();
     const comments = [{ body: 'Undated first comment' }, f.comment];
     expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })).toEqual([
-      { index: 0, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
+      { index: 1, anchorIndex: 0, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
     ]);
   });
   it.each([
     { createdAt: '2026-12-05T15:00:00.000Z' }, { created_at: '2026-12-05T15:00:00Z' },
-  ])('includes a timestamp equal to exitAt in the returned index: %j', timestamp => {
+  ])('includes a timestamp equal to exitAt in anchorIndex: %j', timestamp => {
     const f = fixture();
     const comments = [
       { createdAt: '2026-12-05T14:00:00Z', body: 'Earlier round' },
@@ -147,8 +157,30 @@ describe('two read-time locks and the lifetime anchor', () => {
       { ...f.comment, id: 'IC_2', createdAt: '2026-12-05T18:00:00Z' },
     ];
     expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })).toEqual([
-      { index: 2, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
+      { index: 3, anchorIndex: 2, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
     ]);
+  });
+  it('editing a comment between ledger time and the record leaves gateRoundGrants id unchanged', () => {
+    const f = fixture();
+    const comments = [
+      { createdAt: '2026-12-05T14:00:00Z', body: 'Earlier round' },
+      { createdAt: '2026-12-05T15:30:00Z', body: 'Unrelated comment' },
+      { ...f.comment, createdAt: '2026-12-05T18:00:00Z' },
+    ];
+    const before = gateRoundGrants(comments, N, WE, f.scope);
+    comments[1] = { ...comments[1], body: 'Edited unrelated comment' };
+    const after = gateRoundGrants(comments, N, WE, f.scope);
+    expect(after.map(g => g.id)).toEqual(before.map(g => g.id));
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ index: 2, anchorIndex: 1 });
+    expect(after[0].id).toBe(createHash('sha256').update(JSON.stringify([comments[2].body, 1])).digest('hex').slice(0, 16));
+  });
+  it('planDelegatedRoundExtension reports alreadyGranted with a dated comment between row and record', () => {
+    const f = fixture();
+    const comments = [{ createdAt: '2026-12-05T15:30:00Z', body: 'Intervening comment' },
+      { ...f.comment, createdAt: '2026-12-05T18:00:00Z' }];
+    expect(planDelegatedRoundExtension({ state: 'OPEN', headRefOid: H, comments, ...f.scope.exitContinue,
+      now: '2026-12-05T18:00:00Z' }, { pr: N, head: H, setAt: TIME })).toEqual({ alreadyGranted: true });
   });
   it.each(['no scope', 'wrong ruling', 'edited', 'operator lookalike', 'unproven head', 'row head', 'hash', 'missing row', 'reason', 'foreign repo', 'missing repo', 'invalid time'])('refuses %s', why => {
     const f = fixture();
@@ -185,13 +217,20 @@ describe('two read-time locks and the lifetime anchor', () => {
       expect(count([{ ...f.comment, body: grants.buildRoundExtensionComment(later) }], f.scope)).toBe(0);
     }
   });
-  it.each(['marker removed from first record', '"exitRuling" key removed from first record', 'first record deleted after the round was spent, record reposted'])('%s: total stays 1, anchor unchanged', kind => {
+  it.each(['marker removed from first record', 'first record deleted after the round was spent, record reposted'])('%s: total stays 1, anchor unchanged', kind => {
     const f = fixture();
-    const first = { ...f.comment, body: kind.startsWith('marker') ? f.comment.body.replace(grants.ROUND_EXTENSION_MARKER, 'edited') : f.comment.body.replaceAll('"exitRuling"', '"removed"') };
+    const first = { ...f.comment, body: f.comment.body.replace(grants.ROUND_EXTENSION_MARKER, 'edited') };
     const repost = { ...f.comment, id: 'IC_2', createdAt: '2026-12-05T18:00:00Z' };
     const comments = kind.startsWith('first') ? [repost] : [first, repost];
     expect(count(comments, f.scope)).toBe(1);
     expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })[0].at).toBe('2026-12-05T15:00:00.000Z');
+  });
+  it('exitRuling key removed from first record retains its exit header and blocks a repost', () => {
+    const f = fixture();
+    const first = { ...f.comment, body: f.comment.body.replaceAll('"exitRuling"', '"removed"') };
+    const repost = { ...f.comment, id: 'IC_2', createdAt: '2026-12-05T18:00:00Z' };
+    expect(grants.exitContinueGrantRecords([first, repost])).toEqual([first, repost]);
+    expect(count([first, repost], f.scope)).toBe(0);
   });
   it('first invalid record blocks later records including another ruling id; concurrent identical records count once', () => {
     const f = fixture();
@@ -219,8 +258,75 @@ describe('two read-time locks and the lifetime anchor', () => {
     expect(grants.countStandingRulingGrantRecords([f.comment], { repo: WE, pr: N, kind: 'card-only' })).toBe(0);
     expect(grants.countStandingRulingGrantRecords([f.comment], { repo: WE, pr: N, kind: 'exit-continue' })).toBe(1);
     expect(grants.standingRulingGrantEpisodes([f.comment], { repo: WE, pr: N, kind: 'card-only' }).episodes).toEqual([]);
-    const broken = { ...f.comment, body: `${grants.ROUND_EXTENSION_MARKER}\n"exitRuling" broken` };
+    const broken = { ...f.comment, body: `${grants.ROUND_EXTENSION_MARKER}\n\nDelegated exit ruling (${TIME})\n\n<!-- round-extension: {broken -->` };
     expect(grants.exitContinueGrantRecords([broken, f.comment], { repo: WE, pr: N })).toEqual([broken, f.comment]);
+  });
+});
+
+describe('structural exit-record classification preserves main credit', () => {
+  const cardRuling = { id: `${WE}#5751`, author: 'chalbert', by: 1, maxPerPr: 3, repos: [WE],
+    cardOnlyHeads: { [H]: true }, uneditedComments: ['IC_card_0', 'IC_card_1', 'IC_card_2', 'IC_card_3'] };
+  const operator = (reason = 'repair', by = 1) => ({ author: { login: 'chalbert' }, body: grants.buildRoundExtensionComment({
+    repo: WE, pr: N, by, actor: 'chalbert', channel: 'console', reason, at: '2026-12-05T15:00:00Z' }) });
+  const card = (i = 0) => ({ id: `IC_card_${i}`, author: { login: 'web-everything[bot]' }, createdAt: '2026-12-05T15:00:00Z',
+    body: grants.buildRoundExtensionComment({ repo: WE, pr: N, by: 1, actor: 'chalbert', channel: 'standing-ruling-auto',
+      reason: 'The reason quotes "exitRuling"\nDelegated exit ruling (quoted prose only)', at: '2026-12-05T15:00:00Z',
+      standingRuling: cardRuling.id, head: H, episode: `${WE}#${N}@${H}:fix:${i}/10` }) });
+  it('operator grant whose reason quotes "exitRuling" is credited as on main', () => {
+    const comments = [operator('The reason quotes "exitRuling"', 2)];
+    // Pinned output of f2a784ee2d for these exact bytes; no checkout or git read in this test.
+    const onMain = [{ index: 0, by: 2, at: '2026-12-05T15:00:00Z' }];
+    expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N })).toEqual(onMain);
+    expect(count(comments, null)).toBe(2);
+  });
+  it('card-only records whose reason quotes "exitRuling" count as card-only, as on main', () => {
+    const comments = [card(0), card(1), card(2)];
+    const onMain = comments.map((_, index) => ({ index, by: 1, at: '2026-12-05T15:00:00Z', standingRuling: cardRuling.id, head: H }));
+    expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: cardRuling })).toEqual(onMain);
+    expect(grants.countStandingRulingGrantRecords(comments, { repo: WE, pr: N, kind: 'card-only' })).toBe(3);
+    expect(grants.standingRulingGrantEpisodes(comments, { repo: WE, pr: N, kind: 'card-only' })).toEqual({
+      episodes: [0, 1, 2].map(i => `${WE}#${N}@${H}:fix:${i}/10`), unrecoverable: 0 });
+    expect(count([...comments, card(3)], cardRuling)).toBe(3);
+  });
+  it.each(['invalid timestamp', 'duplicate episode'])('quoted card records preserve main credit after a %s', kind => {
+    const comments = [card(0), card(1), card(2), card(3)];
+    if (kind === 'invalid timestamp') {
+      for (let i = 0; i < 3; i++) comments[i].createdAt = 'invalid';
+    } else {
+      for (let i = 1; i < 3; i++) comments[i].body = comments[0].body;
+    }
+    // Main only spends card-only slots after the timestamp and episode have verified.
+    const indexesOnMain = kind === 'invalid timestamp' ? [3] : [0, 3];
+    expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: cardRuling })).toEqual(
+      indexesOnMain.map(index => ({ index, by: 1, at: '2026-12-05T15:00:00Z', standingRuling: cardRuling.id, head: H })));
+  });
+  it('quoted word never lifts the hard cap', () => {
+    const comments = [operator('"exitRuling"'), ...Array.from({ length: 9 }, () => operator())];
+    expect(count(comments, null)).toBe(10);
+    expect(count([...comments, operator()], null)).toBe(10);
+  });
+  it('quoted word never makes a delegated grant or takes its first-record slot', () => {
+    const f = fixture(), quoted = card();
+    expect(grants.countStandingRulingGrantRecords([quoted], { repo: WE, pr: N, kind: 'exit-continue' })).toBe(0);
+    expect(grants.exitContinueGrantRecords([quoted, f.comment])).toEqual([f.comment]);
+    expect(count([quoted], f.scope)).toBe(0);
+    expect(count([quoted, f.comment], f.scope)).toBe(1);
+    expect(count([quoted, f.comment], { ...cardRuling, ...f.scope })).toBe(2);
+  });
+  it('exit header with an unparseable record still consumes the first-record slot', () => {
+    const f = fixture();
+    const broken = { ...f.comment, body: `${grants.ROUND_EXTENSION_MARKER}\n\nDelegated exit ruling (${TIME})\n\n<!-- round-extension: {broken -->` };
+    expect(grants.exitContinueGrantRecords([broken, f.comment])).toEqual([broken, f.comment]);
+    expect(count([broken, f.comment], f.scope)).toBe(0);
+  });
+  it.each(['exitRuling', 'delegate'])('an own %s record key identifies an exit record without its header', key => {
+    const f = fixture();
+    const record = { ...f.record };
+    delete record[key === 'exitRuling' ? 'delegate' : 'exitRuling'];
+    const machineLine = /^<!-- round-extension: .+ -->$/m.exec(grants.buildRoundExtensionComment(record))[0];
+    const withoutHeader = { ...f.comment, body: `${grants.ROUND_EXTENSION_MARKER}\n\n${machineLine}` };
+    expect(grants.exitContinueGrantRecords([withoutHeader])).toEqual([withoutHeader]);
+    expect(count([withoutHeader, f.comment], f.scope)).toBe(0);
   });
 });
 

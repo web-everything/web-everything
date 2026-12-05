@@ -24,7 +24,7 @@ import { REVIEW_SETTINGS_FILE } from '../lib/review-seat-settings.mjs';
 import { platformPreference } from '../lib/policy-cascade.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import {
-  buildRoundExtensionComment, commentCreatedAt, countGrantedRoundExtensions, countStandingRulingGrantRecords, MAX_TOTAL_ROUND_EXTENSIONS,
+  buildRoundExtensionComment, commentCreatedAt, countGrantedRoundExtensions, countStandingRulingGrantRecords, exitContinueGrantRecords, MAX_TOTAL_ROUND_EXTENSIONS,
   ROUND_EXTENSION_MARKER, roundExtensionGrants, standingRulingGrantEpisodes,
 } from './round-extension-mark.mjs';
 import { isAutomationAuthored, isOperatorAuthored } from '../lib/marker-authorship.mjs';
@@ -177,7 +177,11 @@ export function autoRoundGrant({ repo, note, pr }, {
       if (verdict.action === 'skip') return verdict;
       if (verdict.action === 'cap-reached') return { ...verdict, reason: capReachedReason({ used, max, text: note.text }) };
       const before = countGrantedRoundExtensions(comments, { repo: slug, pr: note.prNumber, standingRuling: scope });
-      if (before + Math.max(0, recordsNow - onGitHub) + ruling.by > MAX_TOTAL_ROUND_EXTENSIONS) {
+      const exitRecordsNow = countStandingRulingGrantRecords(comments, { repo: slug, pr: note.prNumber, kind: 'exit-continue' });
+      const exitRecords = new Set(exitContinueGrantRecords(comments));
+      const exitVerified = roundExtensionGrants(comments, { repo: slug, pr: note.prNumber, standingRuling: scope })
+        .filter(g => exitRecords.has(comments[g.index])).reduce((sum, g) => sum + g.by, 0);
+      if (before + Math.max(0, recordsNow - onGitHub) + Math.max(0, exitRecordsNow - exitVerified) + ruling.by > MAX_TOTAL_ROUND_EXTENSIONS) {
         return { action: 'skip', why: `the ${MAX_TOTAL_ROUND_EXTENSIONS}-round extension ceiling leaves no room` };
       }
       if (thread?.headRefOid !== head) return { action: 'skip', why: `head moved (${String(thread?.headRefOid).slice(0, 12)} ≠ judged ${head.slice(0, 12)})` };
