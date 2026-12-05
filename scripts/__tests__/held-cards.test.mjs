@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseHeldCards, appendHeldCard, quietVerdict, planFiling, markFiled, heldTitle } from '../held-cards.mjs';
+import * as heldCards from '../held-cards.mjs';
 
 const fixture = `# Held cards
 FILED 2026-10-05 in PR #3980: items 1–20 → backlog
@@ -143,5 +144,72 @@ describe('held cards ceiling', () => {
   });
   it('opted-in growth with no snapshot stays advisory', () => {
     expect(quietVerdict({ load1: 1, openPrs: 4, maxPrGrowth: 0 })).toMatchObject({ quiet: true, reasons: ['no previous PR snapshot; growth unknown'] });
+  });
+});
+
+describe('held cards age admission', () => {
+  const now = new Date('2026-10-05T18:40:00Z');
+  const stamp = wall => `1. **Card.** body\n    (held ${wall} ET)`;
+
+  it('heldAt reads only the writer stamp and round-trips the shared ET formatter', () => {
+    for (const [wall, instant] of [
+      ['2026-01-04 14:00', '2026-01-04T19:00:00.000Z'],
+      ['2026-10-04 14:00', '2026-10-04T18:00:00.000Z'],
+      ['2026-11-01 01:30', '2026-11-01T06:30:00.000Z'],
+    ]) {
+      const date = heldCards.heldAt(stamp(wall));
+      expect(date?.toISOString()).toBe(instant);
+      expect(heldCards.etWallTime(date)).toBe(wall);
+      expect(heldCards.heldAt(`${stamp(wall)}\n    <!-- held-card: {"size":3} -->`)?.toISOString()).toBe(instant);
+    }
+    for (const text of [
+      '1. **No stamp.** body', null,
+      `${stamp('2026-10-04 14:00')}\n    quoted above; no structural stamp`,
+      stamp('2026-02-30 14:00'), stamp('2026-10-04 25:00'),
+      stamp('2026-03-08 02:30'), stamp('12-05 07:43'),
+      stamp('2026-10-04 14:00').replace(' ET)', ' ET, HIGH)'),
+      stamp('2026-10-04 14:00').replace(' ET)', ' ET, operator)'),
+      stamp('2026-10-04 14:00').replace('    (held', '   (held'),
+    ]) expect(heldCards.heldAt(text), String(text)).toBeNull();
+    expect(heldCards.heldAt(`${stamp('2026-10-04 14:00')}\n    (held 2026-10-05 14:00 ET)`)?.toISOString())
+      .toBe('2026-10-05T18:00:00.000Z');
+  });
+
+  it('old means strictly older than the limit; future, missing and done stamps never qualify', () => {
+    const items = [
+      { num: 6, text: stamp('2026-10-04 14:39') },
+      { num: 2, text: stamp('2026-10-04 14:40') },
+      { num: 3, text: stamp('2026-10-06 14:00') },
+      { num: 4, text: '4. **Missing.** body' },
+      { num: 5, text: stamp('2026-10-01 14:00'), done: true },
+      { num: 1, text: stamp('2026-10-04 14:00') },
+    ];
+    expect(heldCards.agedNums(items, { now, maxHeldHours: 24 })).toEqual([6, 1]);
+    expect(heldCards.agedNums(items, { now, maxHeldHours: 48 })).toEqual([]);
+    expect(heldCards.agedNums(items, { now })).toEqual([6, 1]);
+    expect(heldCards.agedNums(items, { now: new Date(NaN) })).toEqual([]);
+  });
+
+  it('admitFiling files only aged selected items when the queue alone is busy', () => {
+    const selected = [1, 2, 3], aged = new Set([2, 99]);
+    const verdict = quietVerdict({ load1: 1, openPrs: 20 });
+    expect(heldCards.admitFiling(verdict, selected, aged)).toEqual({ mode: 'aged', file: [2], waiting: [1, 3] });
+    expect(heldCards.admitFiling(quietVerdict({ load1: 1, openPrs: 0 }), selected, aged))
+      .toEqual({ mode: 'quiet', file: selected, waiting: [] });
+    for (const veto of [{ loadBusy: true }, { truncated: true }, { loadBusy: undefined }, { truncated: undefined }]) {
+      expect(heldCards.admitFiling({ ...verdict, ...veto }, selected, aged))
+        .toEqual({ mode: 'busy', file: [], waiting: selected });
+    }
+    expect(heldCards.admitFiling(verdict, selected, new Set()))
+      .toEqual({ mode: 'busy', file: [], waiting: selected });
+  });
+
+  it('quietVerdict reports its veto flags without changing quiet or reasons', () => {
+    expect(quietVerdict({ load1: 15, openPrs: 0 }))
+      .toMatchObject({ quiet: false, loadBusy: true, truncated: false, reasons: ['load 15 ≥ 15'] });
+    expect(quietVerdict({ load1: 1, openPrs: 0, truncated: true }))
+      .toMatchObject({ quiet: false, loadBusy: false, truncated: true, reasons: ['PR list truncated at 300; count unreliable'] });
+    expect(quietVerdict({ load1: 1, openPrs: 0 }))
+      .toMatchObject({ quiet: true, loadBusy: false, truncated: false, reasons: [] });
   });
 });

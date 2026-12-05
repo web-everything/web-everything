@@ -9,6 +9,52 @@ import { UNSIZED_KINDS } from './backlog/scaffold.mjs';
 
 export const DEFAULT_MAX_LOAD = 15;
 export const DEFAULT_MAX_OPEN_PRS = 20;
+export const DEFAULT_MAX_HELD_HOURS = 24;
+export const MIN_MAX_HELD_HOURS = 24;
+
+/** Shared writer/reader wall time; independent of the host time zone. */
+export function etWallTime(date) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date).map(({ type, value }) => [type, value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+/** Only the final writer stamp (optionally followed by its metadata) supplies age.
+ * Check both ET offsets by round-trip: gaps/invalid dates refuse; folds use the younger instant. */
+export function heldAt(text) {
+  if (typeof text !== 'string') return null;
+  const lines = text.split(/\r?\n/);
+  const last = lines.at(-1);
+  const line = /^    <!-- held-card: .* -->$/.test(last) ? lines.at(-2) : last;
+  const match = /^    \(held (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) ET\)$/.exec(line);
+  if (!match) return null;
+  const [, year, month, day, hour, minute] = match;
+  const wall = `${year}-${month}-${day} ${hour}:${minute}`;
+  const candidates = [4, 5].map(offset => new Date(Date.UTC(+year, +month - 1, +day, +hour + offset, +minute)))
+    .filter(date => etWallTime(date) === wall);
+  return candidates.length ? new Date(Math.max(...candidates.map(date => date.getTime()))) : null;
+}
+
+/** Pending raw item numbers strictly past the limit, in list order. No usable age means no exception. */
+export function agedNums(items, { now, maxHeldHours = DEFAULT_MAX_HELD_HOURS }) {
+  if (!Number.isFinite(now?.getTime()) || !Number.isFinite(maxHeldHours) || maxHeldHours < MIN_MAX_HELD_HOURS) return [];
+  return items.filter(item => {
+    if (item.done) return false;
+    const held = heldAt(item.text);
+    return held !== null && now - held > maxHeldHours * 3_600_000;
+  }).map(item => item.num);
+}
+
+/** Age changes filing admission, never quiet or its reasons. Unknown veto flags refuse the exception. */
+export function admitFiling(verdict, selected, aged) {
+  if (verdict?.quiet === true) return { mode: 'quiet', file: selected, waiting: [] };
+  if (verdict?.quiet !== false || verdict.loadBusy !== false || verdict.truncated !== false)
+    return { mode: 'busy', file: [], waiting: selected };
+  const file = selected.filter(num => aged.has(num));
+  return { mode: file.length ? 'aged' : 'busy', file, waiting: selected.filter(num => !aged.has(num)) };
+}
 
 /** The item's title: its first closed `**bold**` span, else the line with any unclosed `**` stripped; trailing
  *  `.`, `:` or `,` dropped (a lead like "Follow-up from #3981 (...):" reads as a title, not a dangling clause). */
@@ -99,7 +145,7 @@ export function quietVerdict({ load1, openPrs, previous, maxLoad = DEFAULT_MAX_L
   if (maxPrGrowth !== undefined && previous && openPrs - previous.openPrs > maxPrGrowth) reasons.push(`PR queue grew ${previous.openPrs} → ${openPrs}`);
   const quiet = reasons.length === 0;
   if (maxPrGrowth !== undefined && !previous) reasons.push('no previous PR snapshot; growth unknown');
-  return { quiet, reasons, load1, openPrs, maxOpenPrs, previousOpenPrs: previous?.openPrs ?? null };
+  return { quiet, reasons, loadBusy, truncated, load1, openPrs, maxOpenPrs, previousOpenPrs: previous?.openPrs ?? null };
 }
 
 export function planFiling(items, { defaults = { kind: 'story', size: 3 } } = {}) {

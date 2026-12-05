@@ -2,7 +2,8 @@
  * @file scripts/held-cards-io.mjs
  * @description IMPURE CLI for operator handoff rule 21 ("hold new cards while busy"): `add` appends to the held
  *   list (`~/workspace/.operations/handoff/cards-to-file.md`), `status` checks load and a readable PR count,
- *   with a queue ceiling and optional growth limit. `file` files every un-filed
+ *   with a queue ceiling and optional growth limit. When only the queue is busy, the age exception admits
+ *   only selected writer-stamped cards strictly over --max-held-hours (default/floor 24). Otherwise `file` files every un-filed
  *   item through the sanctioned `file-item` operation in ONE lane and ONE PR (`verify` + `open-pr`), marks them
  *   FILED in the list, and always releases the lane. All parsing/planning is pure in `we:scripts/held-cards.mjs`.
  *   Skill: `we:skills-src/held-cards/SKILL.md`.
@@ -17,7 +18,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_REPOS } from './operations/free-scope.mjs';
 import { withPathLock } from './readiness/with-lock.mjs';
 import { assessItem, extractRefs, mergedSlices, overlap, prMentionsItem, wordStems, OVERLAP_MIN, OVERLAP_STRONG, HEURISTIC_NOTE } from './held-cards-check.mjs';
-import { appendHeldCard, parseHeldCards, planFiling, quietVerdict, markFiled } from './held-cards.mjs';
+import { appendHeldCard, parseHeldCards, planFiling, quietVerdict, markFiled,
+  DEFAULT_MAX_HELD_HOURS, MIN_MAX_HELD_HOURS, etWallTime, heldAt, agedNums, admitFiling } from './held-cards.mjs';
 import { fetchFresh } from './lib/git-fetch-fresh.mjs';
 
 /** A filing run holds its lock for minutes (verify + open-pr); a crashed one is reclaimed after this long untouched. */
@@ -62,11 +64,7 @@ function prNumber(value) {
 }
 
 function etTime(date) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(date).map(({ type, value }) => [type, value]));
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+  return etWallTime(date);
 }
 
 /** Write operator state atomically: temp file in the same directory, then rename, so a reader never sees a torn file. */
@@ -154,6 +152,15 @@ export async function main(argv, deps = {}) {
   const busyText = result => `BUSY — ${result.reasons.join('; ')}`;
 
   try {
+    let maxHeldHours = DEFAULT_MAX_HELD_HOURS;
+    if (argv[0] === 'status' || argv[0] === 'file') {
+      const value = flags['max-held-hours'] ?? env.WE_HELD_CARDS_MAX_HELD_HOURS;
+      if (value !== undefined) {
+        if (value === true || String(value).trim() === '' || !Number.isFinite(Number(value)) || Number(value) < MIN_MAX_HELD_HOURS)
+          throw new Error('invalid max-held-hours');
+        maxHeldHours = Number(value);
+      }
+    }
     const md = read(list, '');
     const { items } = parseHeldCards(md);
     if (argv[0] === 'add') {
@@ -187,7 +194,11 @@ export async function main(argv, deps = {}) {
     }
     if (argv[0] === 'status') {
       const result = verdict();
-      say(flags.json ? JSON.stringify(result) : result.quiet ? `QUIET — ok to file ${items.filter(item => !item.done).length} held cards` : busyText(result));
+      const pending = items.filter(item => !item.done);
+      const aged = agedNums(pending, { now: now(), maxHeldHours });
+      const ageException = admitFiling(result, pending.map(item => item.num), new Set(aged)).mode === 'aged';
+      say(flags.json ? JSON.stringify({ ...result, aged, ageException }) : result.quiet ? `QUIET — ok to file ${pending.length} held cards` : busyText(result));
+      if (!flags.json && ageException) say(`AGED — ${aged.length} held over ${maxHeldHours} h may file while the queue is busy: ${aged.join(',')}`);
       writeFile(state, JSON.stringify({ at: now().toISOString(), openPrs: result.openPrs }), 'utf8');
       return result.quiet ? 0 : 1;
     }
@@ -240,7 +251,19 @@ export async function main(argv, deps = {}) {
     const plan = selection.selected;
     if (!plan.length) { say('nothing to file'); return 0; }
     if (flags['dry-run']) {
-      say(flags.json ? JSON.stringify(plan) : plan.map(item => `${item.num}. ${item.kind} ${item.size ?? '-'} ${item.title}`).join('\n'));
+      const time = now();
+      const raw = new Map(items.map(item => [item.num, item]));
+      const aged = new Set(agedNums(items, { now: time, maxHeldHours }));
+      const preview = plan.map(item => {
+        const held = heldAt(raw.get(item.num)?.text);
+        const hours = held === null ? NaN : (time - held) / 3_600_000;
+        return { ...item, aged: aged.has(item.num), heldHours: Number.isFinite(hours) && hours >= 0 ? hours : null };
+      });
+      say(flags.json ? JSON.stringify(preview) : preview.map(item => {
+        const age = item.heldHours === null ? 'no usable stamp' : `held ${item.heldHours.toFixed(1)} h`;
+        const outcome = item.aged ? 'files under the age exception only if the PR queue is the only BUSY reason and the load and PR-list checks pass' : 'files only when QUIET';
+        return `${item.num}. ${item.kind} ${item.size ?? '-'} ${item.title} — ${age}; ${outcome}`;
+      }).join('\n'));
       return 0;
     }
     // ONE filing run at a time. The list lock only covers a single read-modify-write, but a run spends minutes
@@ -253,11 +276,26 @@ export async function main(argv, deps = {}) {
     const lockedItems = parseHeldCards(read(list, '')).items;
     const lockedSelection = 'item' in flags ? selectHeldItems(null, lockedItems, flags.item) : { selected: planFiling(lockedItems) };
     if (lockedSelection.refusals) { stderr.write(lockedSelection.refusals.join('\n') + '\n'); return 2; }
-    const pending = lockedSelection.selected;
+    let pending = lockedSelection.selected;
     if (!pending.length) { say('nothing to file'); return 0; }
+    let ageException;
+    const raw = new Map(lockedItems.map(item => [item.num, item]));
+    let ageTime;
     if (!flags.blocking) {
       const result = verdict();
-      if (!result.quiet) { say(flags.json ? JSON.stringify(result) : busyText(result)); return 1; }
+      ageTime = now();
+      const aged = agedNums(pending.map(item => raw.get(item.num)), { now: ageTime, maxHeldHours });
+      const admission = admitFiling(result, pending.map(item => item.num), new Set(aged));
+      if (admission.mode === 'busy') {
+        say(flags.json ? JSON.stringify({ ...result, aged, ageException: false }) : busyText(result));
+        return 1;
+      }
+      if (admission.mode === 'aged') {
+        ageException = { reasons: result.reasons, filing: admission.file, waiting: admission.waiting };
+        const filing = new Set(admission.file);
+        pending = pending.filter(item => filing.has(item.num));
+        if (!flags.json) say(`${busyText(result)}; age exception: filing only ${admission.file.join(',')} (held over ${maxHeldHours} h); waiting: ${admission.waiting.join(',') || 'none'}`);
+      }
     }
     const dateEt = etTime(now());
     const stamp = dateEt.replaceAll('-', '').replace(' ', '-').replace(':', '');
@@ -287,7 +325,13 @@ export async function main(argv, deps = {}) {
       command('git', ['-C', lane.path, 'commit', '-m', `backlog: file ${filed.length} held cards (rule 21)`, '--', ...rels], lane.path);
       operation(['verify', `--checkout=${lane.path}`]);
       const bodyFile = path.join(lane.path, '.git', `held-cards-${stamp}.md`);
-      writeFile(bodyFile, filed.map(item => `- Held item ${item.num} → ${item.id}: ${item.title}`).join('\n') + '\n', 'utf8');
+      const body = filed.map(item => {
+        const held = ageException ? heldAt(raw.get(item.num)?.text) : null;
+        const suffix = held === null ? '' : ` (held ${etWallTime(held)} ET, ${((ageTime - held) / 3_600_000).toFixed(1)} h)`;
+        return `- Held item ${item.num} → ${item.id}: ${item.title}${suffix}`;
+      });
+      if (ageException) body.unshift(`Filed under the held-cards age exception (operator setting heldCards.ageException A): queue busy (${ageException.reasons.join('; ')}); only items held over ${maxHeldHours} h:`);
+      writeFile(bodyFile, body.join('\n') + '\n', 'utf8');
       const output = operation(['open-pr', `--ref=lane/held-cards-${stamp}`,
         `--title=backlog: file ${filed.length} held cards`, `--bodyFile=${bodyFile}`]);
       // Prefer the PR URL (unambiguous); fall back to a `number` field in the JSON envelope.
@@ -302,7 +346,7 @@ export async function main(argv, deps = {}) {
         touch(); // still the holder? Then commit.
         writeFile(list, marked, 'utf8');
       }, { timeoutMs: 60000 });
-      say(flags.json ? JSON.stringify({ filed, failed, pr }) : filed.map(item => `FILED ${item.num} as ${item.id}, PR #${pr}`).join('\n'));
+      say(flags.json ? JSON.stringify({ filed, failed, pr, ...(ageException ? { ageException } : {}) }) : filed.map(item => `FILED ${item.num} as ${item.id}, PR #${pr}`).join('\n'));
       return 0;
     } finally {
       // A malformed acquisition has nothing to release; releasing with undefined args would mask the real error.

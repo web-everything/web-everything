@@ -69,7 +69,7 @@ describe('held cards file item filter', () => {
     const h = fixture();
     const before = h.text();
     expect(await h.file(['--dry-run', '--item=3,2'])).toBe(0);
-    expect(h.out.join('')).toBe('2. story 3 Second\n3. story 3 Third\n');
+    expect(h.out.join('')).toBe('2. story 3 Second — no usable stamp; files only when QUIET\n3. story 3 Third — no usable stamp; files only when QUIET\n');
     expect(h.calls).toEqual([]);
     expect(h.text()).toBe(before);
     expect(await h.file(['--item=2,3'])).toBe(0);
@@ -158,6 +158,60 @@ describe('held cards file item filter', () => {
     expect(fs.readFileSync(bodyArg.slice(11), 'utf8')).toBe('- Held item 2 → 4001: Second\n');
     expect(h.matching('verify')).toHaveLength(1);
     expect(h.matching('release')).toHaveLength(1);
+  });
+
+  const mixed = '1. **First.** body\n    (held 2026-10-04 14:00 ET)\n' +
+    '2. **Second.** body\n    (held 2026-10-05 12:40 ET)\n3. **Third.** body\n';
+  it('a mixed selection files only the old item and reports every waiting item', async () => {
+    const h = fixture(mixed);
+    expect(await h.file(['--item=3,2,1', '--max-open-prs=2', '--json'])).toBe(0);
+    expect(h.matching('file-item').map(c => c.args.find(a => a.startsWith('--title=')))).toEqual(['--title=First']);
+    expect(h.text().slice(h.text().indexOf('2. **Second.**'))).toBe(mixed.slice(mixed.indexOf('2. **Second.**')));
+    expect(JSON.parse(h.out.at(-1))).toMatchObject({
+      ageException: { reasons: ['open PRs 3 ≥ 2'], filing: [1], waiting: [2, 3] }, pr: 4242,
+    });
+  });
+  it.each([1, 30])('dry-run shows conditional age eligibility without subprocesses or reading load %s', async load => {
+    const h = fixture(mixed);
+    h.deps.loadavg = () => { throw new Error(`preview read load ${load}`); };
+    expect(await h.file(['--dry-run'])).toBe(0);
+    expect(h.out.join('')).toBe(
+      '1. story 3 First — held 24.7 h; files under the age exception only if the PR queue is the only BUSY reason and the load and PR-list checks pass\n' +
+      '2. story 3 Second — held 2.0 h; files only when QUIET\n' +
+      '3. story 3 Third — no usable stamp; files only when QUIET\n');
+    expect(await h.file(['--dry-run', '--json'])).toBe(0);
+    expect(JSON.parse(h.out.at(-1))).toMatchObject([
+      { num: 1, aged: true, heldHours: 24 + 2 / 3 },
+      { num: 2, aged: false, heldHours: 2 }, { num: 3, aged: false, heldHours: null },
+    ]);
+    expect(h.calls).toEqual([]);
+    expect(h.text()).toBe(mixed);
+    expect(fs.existsSync(h.state)).toBe(false);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+  it('dry-run treats future and malformed stamps as unusable', async () => {
+    const h = fixture(mixed.replace('2026-10-04', '2026-10-06').replace('2026-10-05', '2026-02-30'));
+    expect(await h.file(['--dry-run', '--json'])).toBe(0);
+    expect(JSON.parse(h.out.at(-1)).every(item => item.aged === false && item.heldHours === null)).toBe(true);
+    expect(h.calls).toEqual([]);
+  });
+  it('a marking failure after the PR is published leaves the items eligible again', async () => {
+    const text = mixed.replace('    (held 2026-10-05 12:40 ET)\n3. **Third.** body\n', '');
+    const h = fixture(text), write = h.deps.writeFile;
+    h.deps.writeFile = (file, ...args) => {
+      if (file === h.list) throw new Error('list write refused');
+      return write(file, ...args);
+    };
+    expect(await h.file(['--max-open-prs=2'])).toBe(1);
+    expect(h.errors.join('')).toContain('list write refused');
+    expect(h.matching('open-pr')).toHaveLength(1);
+    expect(h.matching('release')).toHaveLength(1);
+    expect(h.text()).toBe(text);
+    h.deps.writeFile = write;
+    expect(await h.file(['--max-open-prs=2'])).toBe(0);
+    expect(h.matching('file-item').map(c => c.args.find(a => a.startsWith('--title=')))).toEqual(['--title=First', '--title=First']);
+    expect(h.matching('open-pr')).toHaveLength(2);
+    expect(h.matching('release')).toHaveLength(2);
   });
 });
 
@@ -442,8 +496,23 @@ describe('held cards ceiling CLI', () => {
     expect(await h.invoke('status', ['--json', '--max-pr-growth=0'])).toBe(0);
     expect(JSON.parse(h.out.at(-1))).toMatchObject({ quiet: true, reasons: ['no previous PR snapshot; growth unknown'] });
   });
-  it.each([{ flags: [] }, { flags: ['--item=1'] }])('no age override: a busy queue refuses filing $flags', async ({ flags }) => {
+  it.each([{ flags: [] }, { flags: ['--item=1'] }])('a busy queue files only the aged items $flags', async ({ flags }) => {
     const h = setup();
+    expect(await h.invoke('file', ['--max-pr-growth=0', ...flags])).toBe(0);
+    expect(h.out[0]).toBe(`BUSY — PR queue grew 0 → 3; age exception: filing only 1 (held over 24 h); waiting: ${flags.length ? 'none' : '2'}\n`);
+    expect(h.matching('file-item').map(c => c.args.find(a => a.startsWith('--title=')))).toEqual(['--title=First']);
+    for (const action of ['acquire', 'open-pr', 'release']) expect(h.matching(action)).toHaveLength(1);
+    expect(h.text()).toContain('1. **First.** body — **FILED');
+    expect(h.text()).toContain(young);
+    expect(h.text()).toContain('3. **Concurrent addition.** keep me\n');
+    const bodyArg = h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile='));
+    expect(fs.readFileSync(bodyArg.slice(11), 'utf8')).toBe(
+      'Filed under the held-cards age exception (operator setting heldCards.ageException A): queue busy (PR queue grew 0 → 3); only items held over 24 h:\n' +
+      '- Held item 1 → 4001: First (held 2026-10-04 14:00 ET, 24.7 h)\n');
+  });
+  it.each([{ flags: ['--item=2'] }, { flags: [], onlyYoung: true }])('young items alone still refuse while busy $flags', async ({ flags, onlyYoung }) => {
+    const h = setup();
+    if (onlyYoung) fs.writeFileSync(h.list, '2. **Second.** body\n    (held 2026-10-05 12:40 ET)\n');
     const before = h.text();
     expect(await h.invoke('file', ['--max-pr-growth=0', ...flags])).toBe(1);
     expect(h.out.join('')).toBe('BUSY — PR queue grew 0 → 3\n');
@@ -454,16 +523,15 @@ describe('held cards ceiling CLI', () => {
     expect(fs.readFileSync(h.state, 'utf8')).toBe(JSON.stringify({ openPrs: 0 }));
     expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
   });
-  it.each([false, true])('no age override: busy status exits 1 (JSON %s)', async json => {
+  it.each([false, true])('status exit code is unchanged with age eligibility (JSON %s)', async json => {
     const h = setup();
     const before = h.text();
     expect(await h.invoke('status', ['--max-pr-growth=0', ...(json ? ['--json'] : [])])).toBe(1);
     if (json) {
       const result = JSON.parse(h.out.join(''));
-      expect(result).toMatchObject({ quiet: false, reasons: ['PR queue grew 0 → 3'] });
+      expect(result).toMatchObject({ quiet: false, reasons: ['PR queue grew 0 → 3'], aged: [1], ageException: true });
       expect(result).not.toHaveProperty('fileable');
-      expect(result).not.toHaveProperty('aged');
-    } else expect(h.out.join('')).toBe('BUSY — PR queue grew 0 → 3\n');
+    } else expect(h.out.join('')).toBe('BUSY — PR queue grew 0 → 3\nAGED — 1 held over 24 h may file while the queue is busy: 1\n');
     expect(JSON.parse(fs.readFileSync(h.state, 'utf8'))).toEqual({ at: '2026-10-05T18:40:00.000Z', openPrs: 3 });
     expect(h.calls).toHaveLength(3);
     expect(h.calls.every(call => call.bin === 'gh' && call.options.cwd === h.dir)).toBe(true);
@@ -494,5 +562,94 @@ describe('held cards ceiling CLI', () => {
     expect(h.out.at(-1)).toContain('open PRs 3 ≥ 2');
     expect(await h.invoke('status', ['--max-open-prs=5'])).toBe(0);
     expect(h.out.at(-1)).toContain('QUIET');
+  });
+
+  it.each([{ load: 15 }, { count: 300 }])('load and truncation veto the age exception in JSON %j', async options => {
+    const h = setup(options);
+    expect(await h.invoke('file', ['--json'])).toBe(1);
+    expect(JSON.parse(h.out.at(-1))).toMatchObject({ quiet: false, aged: [1], ageException: false });
+    expect(h.matching('acquire')).toHaveLength(0);
+    expect(await h.invoke('status', ['--json'])).toBe(1);
+    expect(JSON.parse(h.out.at(-1))).toMatchObject({ aged: [1], ageException: false });
+  });
+  it.each([
+    '    (held 10-04 14:00 ET)', '    (held 2026-02-30 14:00 ET)',
+    '    (held 2026-10-04 14:00 ET, HIGH)',
+    '    (held 2026-10-04 14:00 ET)\n    quoted stamp above\n    (held 2026-10-05 14:00 ET)',
+  ])('unparseable or body-quoted old stamps never admit filing: %s', async line => {
+    const h = setup();
+    fs.writeFileSync(h.list, `1. **First.** body\n${line}\n${young}`);
+    const before = h.text();
+    expect(await h.invoke('file', ['--max-pr-growth=0'])).toBe(1);
+    expect(h.matching('acquire')).toHaveLength(0);
+    expect(h.text()).toBe(before);
+  });
+  it.each(['23.9', '0', '-1', 'Infinity', 'x', null, ''])('age limit validation refuses %j before any subprocess', async value => {
+    for (const mode of [['status'], ['file'], ['file', '--dry-run']]) {
+      const h = setup();
+      const before = h.text();
+      expect(await h.run([...mode, `--repo-root=${h.dir}`, `--max-held-hours${value === null ? '' : `=${value}`}`])).toBe(1);
+      expect(h.errors.join('')).toContain('invalid max-held-hours');
+      expect(h.calls).toEqual([]);
+      expect(h.text()).toBe(before);
+      expect(fs.readFileSync(h.state, 'utf8')).toBe(JSON.stringify({ openPrs: 0 }));
+    }
+  });
+  it('age limit accepts fractions, honors the env, and lets a flag override the env', async () => {
+    const h = setup();
+    expect(await h.invoke('file', ['--max-pr-growth=0', '--max-held-hours=48'])).toBe(1);
+    h.deps.env.WE_HELD_CARDS_MAX_HELD_HOURS = '48';
+    expect(await h.invoke('file', ['--max-pr-growth=0'])).toBe(1);
+    expect(h.matching('acquire')).toHaveLength(0);
+    expect(await h.invoke('status', ['--max-held-hours=36.5', '--json'])).toBe(0);
+    expect(JSON.parse(h.out.at(-1))).toMatchObject({ aged: [], ageException: false });
+    fs.writeFileSync(h.state, JSON.stringify({ openPrs: 0 }));
+    expect(await h.invoke('file', ['--max-pr-growth=0', '--max-held-hours=24'])).toBe(0);
+    expect(h.matching('file-item')).toHaveLength(1);
+  });
+  it.each(['young', 'FILED'])('the locked read decides age when the pre-lock old item becomes %s', async change => {
+    const h = setup(), before = h.text();
+    let reads = 0;
+    h.deps.readFile = (file, encoding) => {
+      if (file === h.list && ++reads === 2) return change === 'young'
+        ? before.replace('2026-10-04 14:00', '2026-10-05 14:00')
+        : before.replace('1. **First.** body', '1. **First.** body — **FILED yesterday**');
+      return fs.readFileSync(file, encoding);
+    };
+    expect(await h.invoke('file', ['--max-pr-growth=0'])).toBe(1);
+    expect(h.out.join('')).toBe('BUSY — PR queue grew 0 → 3\n');
+    expect(reads).toBe(2);
+    expect(h.matching('acquire')).toHaveLength(0);
+    expect(h.text()).toBe(before);
+  });
+  it('ceiling alone admits aged items with growth off and no previous state', async () => {
+    const h = setup({ count: 7 });
+    fs.unlinkSync(h.state);
+    expect(await h.invoke('status', ['--json'])).toBe(1);
+    expect(JSON.parse(h.out.at(-1))).toMatchObject({ quiet: false, reasons: ['open PRs 21 ≥ 20'], aged: [1], ageException: true });
+    fs.unlinkSync(h.state);
+    expect(await h.invoke('file')).toBe(0);
+    expect(h.matching('file-item').map(c => c.args.find(a => a.startsWith('--title=')))).toEqual(['--title=First']);
+    expect(h.text()).toContain(young);
+  });
+  it.each(['throws', 'timeout', 'not json', '{"number":1}'])('an unreadable PR list refuses with aged items: %s', async response => {
+    for (const action of ['file', 'status']) {
+      const h = setup(), before = h.text(), exec = h.deps.exec;
+      h.deps.exec = (bin, args, options) => {
+        if (bin === 'gh') {
+          h.calls.push({ bin, args, options });
+          if (response === 'throws') throw new Error('gh read failed');
+          if (response === 'timeout') throw Object.assign(new Error('gh timed out'), { code: 'ETIMEDOUT' });
+          return response;
+        }
+        return exec(bin, args, options);
+      };
+      expect(await h.invoke(action)).toBe(1);
+      expect(h.errors.join('')).not.toBe('');
+      expect(h.matching('acquire')).toHaveLength(0);
+      expect(h.text()).toBe(before);
+      expect(fs.readFileSync(h.state, 'utf8')).toBe(JSON.stringify({ openPrs: 0 }));
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    }
   });
 });
