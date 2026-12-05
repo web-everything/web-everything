@@ -1,10 +1,26 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import ts from 'typescript';
 import { detectTestNeedsGit } from '../remote-exec.mjs';
 import { sourceNeedsGit, testFilterArgs, routeNeedsGit, selectionUnproven, NEEDS_GIT_REASON } from '../needs-git-route.mjs';
+import { findRawPushes, isLintedScript } from '../../lib/push-gate-lint.mjs';
+
+it('keeps the scanner outside push exceptions and detects a push substituted for its cooked-text predicate', () => {
+  const file = 'scripts/readiness/needs-git-route.mjs';
+  const source = readFileSync(join(process.cwd(), file), 'utf8');
+  const { entries } = JSON.parse(readFileSync(join(process.cwd(), 'scripts/push-gate-allowlist.json'), 'utf8'));
+  // Inspect the real module as data; the substituted command is never executed.
+  const calls = source.match(/\b\w+\(cooked\)/g);
+  expect(calls).toHaveLength(1);
+  const substituted = "import { execSync } from 'node:child_process';\n"
+    + source.replace(calls[0], 'execSync("git push origin HEAD")');
+  expect(isLintedScript(file)).toBe(true);
+  expect(findRawPushes(substituted, file)).toEqual([expect.objectContaining({ kind: 'shell' })]);
+  expect(entries[file]).toBeUndefined();
+  expect(findRawPushes(source, file)).toEqual([]);
+});
 
 describe('sourceNeedsGit', () => {
   it('detects direct git spawns', () => {

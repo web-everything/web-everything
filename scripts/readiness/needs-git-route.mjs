@@ -162,7 +162,7 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
     const ts = loadParser();
     const cache = new Map();
     const hiddenLoader = /createRequire|import\.meta\.resolve|module\.require|mainModule|new Function|eval\(|'node:vm'|'vm'|"vm"|new Worker/;
-    const gitShape = text => text === 'git' || text.endsWith('/git')
+    const isGitCommandText = text => text === 'git' || text.endsWith('/git')
       || text.startsWith('git ') || text.includes('/git ');
     const escapedLetter = raw => {
       // Consume escaped backslashes as a pair, so `\\x69` is never decoded as a letter.
@@ -198,7 +198,7 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
       const visit = node => {
         if (literal(node) || ts.isTemplateExpression(node)) {
           const cooked = ts.isTemplateExpression(node) ? node.head.text : node.text;
-          if (gitShape(cooked) || escapedLetter(node.getText(source))) info.git = true;
+          if (isGitCommandText(cooked) || escapedLetter(node.getText(source))) info.git = true;
         }
         if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
           if (node.moduleSpecifier) dependency(node.moduleSpecifier);
