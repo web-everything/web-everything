@@ -1,6 +1,6 @@
 import { daemonAppEnv } from './fixtures/daemon-app-env.mjs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -132,7 +132,12 @@ describe('drain CLI required-check fallback wiring', () => {
     bin = join(root, 'bin');
     mkdirSync(bin);
     mkdirSync(join(root, 'backlog'));
-    execFileSync('git', ['init', '-q', root]);
+    // The complete-comment count binds evidence to the checkout's origin repository.
+    writeFileSync(join(bin, 'git'), `#!/usr/bin/env node
+if (JSON.stringify(process.argv.slice(2)) === JSON.stringify(['remote', 'get-url', 'origin'])) {
+  process.stdout.write('https://github.com/${repo}.git\\n');
+} else process.exit(1);
+`, { mode: 0o755 });
     writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
 const fs = require('node:fs');
 const a = process.argv.slice(2);
@@ -177,7 +182,7 @@ fs.writeSync(1, typeof out === 'string' ? out : JSON.stringify(out));
     const result = cli();
     expect(result.status, result.stderr).toBe(0);
     const report = JSON.parse(result.stdout);
-    expect(report.toMerge).toEqual([expect.objectContaining({ num: 3432 })]);
+    expect(report.toMerge, JSON.stringify(report.skipped)).toEqual([expect.objectContaining({ num: 3432, repo })]);
     expect(report.skipped).toEqual([]);
   });
 
