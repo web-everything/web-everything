@@ -1,6 +1,6 @@
 import { daemonAppEnv } from './fixtures/daemon-app-env.mjs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -133,12 +133,17 @@ describe('drain CLI required-check fallback wiring', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
     root = mkdtempSync(join(tmpdir(), 'drain-check-read-'));
-    execFileSync('git', ['init', root], { stdio: 'ignore', timeout: 10_000 });
-    execFileSync('git', ['-C', root, 'remote', 'add', 'origin', `https://github.com/${repo}.git`], { timeout: 10_000 });
     noOriginRoot = mkdtempSync(join(tmpdir(), 'drain-check-read-no-origin-'));
-    execFileSync('git', ['init', noOriginRoot], { stdio: 'ignore', timeout: 10_000 });
     bin = join(root, 'bin');
     mkdirSync(bin);
+    // Bind comment evidence to the fixture repo without giving the legacy-manifest
+    // fallback a real origin to fetch when the synthetic head is absent locally.
+    // Keep the no-origin case unidentified and refuse every other Git operation.
+    writeFileSync(join(bin, 'git'), `#!/usr/bin/env node
+if (JSON.stringify(process.argv.slice(2)) === JSON.stringify(['remote', 'get-url', 'origin']) && process.cwd() === ${JSON.stringify(root)}) {
+  process.stdout.write('https://github.com/${repo}.git');
+} else process.exit(1);
+`, { mode: 0o755 });
     mkdirSync(join(root, 'backlog'));
     mkdirSync(join(noOriginRoot, 'backlog'));
     writeFileSync(join(root, 'clock.cjs'), `const RealDate = Date;
