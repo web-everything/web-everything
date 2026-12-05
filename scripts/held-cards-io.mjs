@@ -286,21 +286,28 @@ export async function main(argv, deps = {}) {
       const recovery = withPathLock(`${list}.filing`, ({ touch }) => {
         beat = touch;
         holdsFiling = true;
-        // Both reads are bounded below the lease. A timeout/overflow throws and leaves the list untouched.
+        // All three reads are bounded below the lease. A timeout/overflow throws and leaves the list untouched.
         const gh = env.WE_HELD_CARDS_GH_BIN || 'gh';
         const options = { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 };
-        const viewText = command(gh, ['pr', 'view', String(pr), '--repo', DEFAULT_REPOS[0], '--json', 'number,state,headRefName,body'], root, true, options);
+        const validHead = oid => typeof oid === 'string' && oid.length === 40 && /^[0-9a-f]{40}$/.test(oid);
+        const viewText = command(gh, ['pr', 'view', String(pr), '--repo', DEFAULT_REPOS[0], '--json', 'number,state,headRefName,headRefOid,body'], root, true, options);
         let view;
         try { view = JSON.parse(String(viewText)); } catch { throw new Error('gh returned an invalid PR view'); }
         if (!view || Array.isArray(view) || typeof view.number !== 'number' || view.number !== pr
-          || typeof view.state !== 'string' || typeof view.headRefName !== 'string' || typeof view.body !== 'string') throw new Error('gh returned an invalid PR view');
+          || typeof view.state !== 'string' || typeof view.headRefName !== 'string' || typeof view.body !== 'string'
+          || !validHead(view.headRefOid)) throw new Error('gh returned an invalid PR view');
         const diff = String(command(gh, ['pr', 'diff', String(pr), '--repo', DEFAULT_REPOS[0]], root, true, options));
+        const headText = command(gh, ['pr', 'view', String(pr), '--repo', DEFAULT_REPOS[0], '--json', 'headRefOid'], root, true, options);
+        let head;
+        try { head = JSON.parse(String(headText)); } catch { throw new Error('gh returned an invalid PR view'); }
+        if (!head || Array.isArray(head) || !validHead(head.headRefOid)) throw new Error('gh returned an invalid PR view');
+        if (head.headRefOid !== view.headRefOid) return { refusals: [`pr-head-moved: ${pr}`] };
         if (!view.headRefName.startsWith('lane/held-cards-')) return { refusals: ['pr-not-held-cards'] };
         if (view.state === 'CLOSED') return { refusals: ['pr-closed'] };
         if (!['OPEN', 'MERGED'].includes(view.state)) return { refusals: [`pr-state-unknown: ${view.state}`] };
         const requestLines = view.body.split(/\r?\n/).filter(line => line === QUEUE_REQUEST_LINE).length;
         if (requestLines !== 1) return { refusals: [`${requestLines ? 'pr-queue-request-twice' : 'pr-queue-request-unknown'}: ${pr}`] };
-        const evidence = { bodyLines: parsePrBodyLines(view.body), cards: parseCardDiff(diff) };
+        const evidence = { pr, bodyLines: parsePrBodyLines(view.body), cards: parseCardDiff(diff) };
         const binding = bindMarkItems({ items, selected: selection.selected, ...evidence });
         if (binding.refusals) return binding;
         // Re-read and re-bind under the list lock: a concurrent add is kept, and a changed item refuses.

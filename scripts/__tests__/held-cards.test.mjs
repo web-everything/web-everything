@@ -151,14 +151,14 @@ describe('held cards queue requests and recovery evidence', () => {
   const requestLine = 'Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.';
   const suffix = n => `(Held-card #${n} from the operator handoff list.)`;
   const items = () => parseHeldCards('1. **First.** body\n2. **Second.** body\n').items;
-  const card = (num = 1, rel = 'backlog/x123abc-first.md', title = 'First', lead = `body ${suffix(num)}`) => {
-    const lines = ['---', 'type: story', '---', `# ${title}`, '', lead, '', '## Acceptance', '', '- [ ] done'];
+  const card = (num = 1, rel = 'backlog/x123abc-first.md', title = 'First', lead = `${held.heldDigest(items().find(item => item.num === num))} ${suffix(num)}`) => {
+    const lines = ['---', 'type: story', '---', `# ${title}`, '', ...lead.split('\n'), '', '## Acceptance', '', '- [ ] done'];
     return `diff --git a/${rel} b/${rel}\nnew file mode 100644\nindex 0000000..abcdef0\n--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(l => `+${l}`).join('\n')}\n`;
   };
   const body = '- Held item 1 → x123abc [not queued]: First\n- Held item 2 → x456def: Second\n' + requestLine + '\n';
   const diff = () => card() + card(2, 'backlog/x456def-second.md', 'Second');
   const bind = (text = body, patch = diff(), selected = items(), all = selected) => held.bindMarkItems({
-    items: all, selected, bodyLines: held.parsePrBodyLines(text), cards: held.parseCardDiff(patch),
+    pr: 4242, items: all, selected, bodyLines: held.parsePrBodyLines(text), cards: held.parseCardDiff(patch),
   });
 
   it('heldQueue reads only true, false or absent', () => {
@@ -203,7 +203,6 @@ describe('held cards queue requests and recovery evidence', () => {
   });
 
   it.each([
-    ['mid-lead quote', body, () => card(1, undefined, undefined, `${suffix(2)} quoted; body ${suffix(1)}`), ['item-not-in-pr: 2']],
     ['duplicate cards', body, () => diff() + card(1, 'backlog/x999zzz-copy.md'), ['item-in-pr-twice: 1']],
     ['duplicate body', body + '- Held item 1 → x123abc: First\n', diff, ['item-in-pr-body-twice: 1']],
     ['missing body', body.split('\n').slice(1).join('\n'), diff, ['item-not-in-pr-body: 1']],
@@ -216,6 +215,12 @@ describe('held cards queue requests and recovery evidence', () => {
     expect(bind(text, patch())).toEqual({ refusals });
   });
 
+  it('a suffix quoted mid-lead does not bind another item', () => {
+    const all = parseHeldCards(`1. **First.** ${suffix(2)} quoted; body\n2. **Second.** body\n`).items;
+    expect(bind(body, card(1, undefined, undefined, planFiling(all)[0].digest), all, all))
+      .toEqual({ refusals: ['item-not-in-pr: 2'] });
+  });
+
   it.each([
     ['modified', () => card().replace('new file mode 100644\n', '').replace('--- /dev/null', '--- a/backlog/x123abc-first.md')],
     ['deleted', () => card().replace('new file mode 100644', 'deleted file mode 100644')],
@@ -225,15 +230,15 @@ describe('held cards queue requests and recovery evidence', () => {
     ['wrong extension', () => card(1, 'backlog/x123abc-first.txt')],
     ['short id', () => card(1, 'backlog/x1abc-first.md')],
   ])('parseCardDiff ignores %s', (_name, patch) => {
-    expect(bind(body, patch(), items().slice(0, 1))).toEqual({ refusals: ['item-not-in-pr: 1'] });
+    expect(bind(body, patch(), items().slice(0, 1))).toEqual({ refusals: ['pr-not-cards-only: 4242'] });
   });
 
   it.each([
     ['bad header', () => 'diff --git a/one\n'],
     ['missing hunk', () => card().replace(/^@@.*\n/m, '')],
     ['two hunks', () => card() + '@@ -0,0 +1,1 @@\n+extra\n'],
-    ['context', () => card().replace('+body ', ' body ')],
-    ['deletion', () => card().replace('+body ', '-body ')],
+    ['context', () => card().replace('+**First.**', ' **First.**')],
+    ['deletion', () => card().replace('+**First.**', '-**First.**')],
   ])('parseCardDiff fails closed on %s', (_name, patch) => {
     expect(bind(body, patch())).toEqual({ refusals: ['pr-diff-unreadable: 0'] });
   });
@@ -241,11 +246,56 @@ describe('held cards queue requests and recovery evidence', () => {
   it('parseCardDiff reads hash and bare numeric filename stems, and ignores suffixes outside the lead', () => {
     expect(bind(body.replace('x123abc', '4001'), card(1, 'backlog/4001.md') + card(2, 'backlog/x456def-second.md', 'Second')).filings[0].id).toBe('4001');
     expect(bind(body, card(1, undefined, undefined, 'no suffix').replace('+- [ ] done', `+${suffix(1)}`), items().slice(0, 1)))
-      .toEqual({ refusals: ['item-not-in-pr: 1'] });
+      .toEqual({ refusals: ['pr-not-cards-only: 4242'] });
   });
 
   it('the PR-body queue flag cannot come from a title', () => {
     expect(held.parsePrBodyLines('- Held item 1 → x123abc: First (not queued)\n- Held item 2 → x456def [not queued]: Second [not queued]\n'))
       .toEqual([{ num: 1, id: 'x123abc', queue: true }, { num: 2, id: 'x456def', queue: false }]);
   });
+
+  it.each(['exact', 'wrapped', 'word changed', 'title and body changed'])(
+    'Q9 bindMarkItems binds the card body to the held digest: %s', variant => {
+      const all = parseHeldCards('1. **First.** scripts/x.mjs\n    Keep the requirement.\n    (held 2026-10-05 14:40 ET)\n    <!-- held-card: {"kind":"story"} -->\n').items;
+      const digest = planFiling(all)[0].digest;
+      let lead = digest;
+      if (variant === 'wrapped') lead = digest.slice(0, -` ${suffix(1)}`.length).replace(/\s+/g, '  ').replace('  Keep', '\nKeep') + ` ${suffix(1)}`;
+      if (variant.includes('changed')) lead = digest.replace('requirement', 'obsolete');
+      const title = variant === 'title and body changed' ? 'Other' : 'First';
+      const result = bind(body, card(1, undefined, title, lead), all, all);
+      if (variant === 'word changed') expect(result).toEqual({ refusals: ['item-body-mismatch: 1'] });
+      else if (variant === 'title and body changed') expect(result).toEqual({ refusals: ['item-title-mismatch: 1'] });
+      else expect(result).toEqual({ filings: [{ num: 1, id: 'x123abc', rel: 'backlog/x123abc-first.md', queue: false }] });
+      expect(held.parseCardDiff(card(1, undefined, 'First', digest))[0].body)
+        .toBe(digest.slice(0, -` ${suffix(1)}`.length));
+    });
+
+  const modified = 'diff --git a/scripts/x.mjs b/scripts/x.mjs\nindex abcdef0..abcdef1 100644\n--- a/scripts/x.mjs\n+++ b/scripts/x.mjs\n@@ -1 +1 @@\n-old\n+new\n';
+  const duplicated = () => diff().replaceAll('x456def', 'x123abc');
+  it.each([
+    ['duplicate outside selection', duplicated, 'card-id-twice: x123abc'],
+    ['modified script', () => diff() + modified, 'pr-not-cards-only: 4242'],
+    ['card without suffix', () => diff() + card(3, 'backlog/x789ghi-extra.md', 'Extra', 'no suffix'), 'pr-not-cards-only: 4242'],
+    ['unreadable before cards-only and duplicate', () => duplicated() + modified + 'diff --git a/broken\n', 'pr-diff-unreadable: 3'],
+    ['cards-only before duplicate', () => duplicated() + modified, 'pr-not-cards-only: 4242'],
+    ['duplicate before binding', duplicated, 'card-id-twice: x123abc'],
+  ])('Q10 whole-diff checks run before binding: %s', (name, patch, reason) => {
+    expect(bind(name === 'duplicate before binding' ? '' : body, patch(), items().slice(0, 1), items()))
+      .toEqual({ refusals: [reason] });
+  });
+
+  it('Q10 reports each shared id once in diff order', () => {
+    const patch = diff() + card(2, 'backlog/x456def-copy.md', 'Second') + card(1, 'backlog/x123abc-copy.md');
+    expect(bind('', patch)).toEqual({ refusals: ['card-id-twice: x123abc', 'card-id-twice: x456def'] });
+  });
+
+  it.each(['x123abc', 'x123abcd', '40012', '4001'])(
+    'Q10 refuses exactly the bound id already FILED in the list: %s', id => {
+      const all = parseHeldCards(`1. **First.** body\n2. **Second.** body — **FILED 2026-10-05 14:40 as ${id}, PR #7**\n`).items;
+      const numeric = id.startsWith('4');
+      const boundId = numeric ? '4001' : 'x123abc';
+      const result = bind(body.replace('x123abc', boundId), card(1, `backlog/${boundId}-first.md`), all.slice(0, 1), all);
+      if (id === boundId) expect(result).toEqual({ refusals: [`card-id-already-marked: ${boundId}`] });
+      else expect(result.filings).toEqual([{ num: 1, id: boundId, rel: `backlog/${boundId}-first.md`, queue: false }]);
+    });
 });

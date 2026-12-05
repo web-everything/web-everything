@@ -110,13 +110,18 @@ export function quietVerdict({ load1, openPrs, previous, maxLoad = DEFAULT_MAX_L
   return { quiet, reasons, load1, openPrs, maxOpenPrs, previousOpenPrs: previous?.openPrs ?? null };
 }
 
+/** The card body shared by filing and recovery; omit only held-list metadata and qualify own paths. */
+export function heldDigest(item) {
+  const raw = item.text.replace(/^\d+\.\s+/, '')
+    .replace(/^[ \t]*<!-- held-card:.*?-->[ \t]*(?:\n|$)/gm, '')
+    .replace(/^[ \t]*\(held .*? ET\)[ \t]*(?:\n|$)/gm, '').trim();
+  return prefixOwnPathMentions(raw, findUnmarkedLocusRefs(raw));
+}
+
 export function planFiling(items, { defaults = { kind: 'story', size: 3 } } = {}) {
   return items.filter(item => !item.done).map(item => {
     const meta = item.meta ?? {};
-    const raw = item.text.replace(/^\d+\.\s+/, '')
-      .replace(/^[ \t]*<!-- held-card:.*?-->[ \t]*(?:\n|$)/gm, '')
-      .replace(/^[ \t]*\(held .*? ET\)[ \t]*(?:\n|$)/gm, '').trim();
-    const digest = prefixOwnPathMentions(raw, findUnmarkedLocusRefs(raw));
+    const digest = heldDigest(item);
     const kind = meta.kind ?? (/^Epic\b|^Umbrella \(epic\)|\(epic\)/i.test(item.title) ? 'epic'
       : /^(RATIFIED|Decision)\b/i.test(item.title) ? 'decision' : defaults.kind);
     return { num: item.num, title: item.title, kind,
@@ -186,32 +191,44 @@ export function parseCardDiff(diff) {
     const heading = content.findIndex(line => line.startsWith('# '));
     const leadEnd = content.findIndex((line, n) => n > heading && line.startsWith('## '));
     const lead = heading < 0 ? '' : content.slice(heading + 1, leadEnd < 0 ? undefined : leadEnd).join('\n').trim();
-    const heldNum = /\(Held-card #([1-9][0-9]*) from the operator handoff list\.\)$/.exec(lead)?.[1];
+    const suffix = /\(Held-card #([1-9][0-9]*) from the operator handoff list\.\)$/.exec(lead);
     return { kind: 'card', index, id, rel, title: heading < 0 ? null : content[heading].slice(2),
-      heldNum: heldNum === undefined ? null : Number(heldNum) };
+      body: suffix ? lead.slice(0, suffix.index).trim() : lead,
+      heldNum: suffix === null ? null : Number(suffix[1]) };
   });
 }
 
 /** Refuse the first failing evidence stage, collecting that stage's reasons in selection order. */
-export function bindMarkItems({ items, selected, bodyLines, cards }) {
+export function bindMarkItems({ pr, items, selected, bodyLines, cards }) {
   const refusals = cards.filter(card => card.kind === 'unreadable').map(card => `pr-diff-unreadable: ${card.index}`);
   if (refusals.length) return { refusals };
+  if (cards.some(card => card.kind !== 'card' || card.heldNum === null)) return { refusals: [`pr-not-cards-only: ${pr}`] };
+  const counts = new Map();
+  for (const { id } of cards) counts.set(id, (counts.get(id) ?? 0) + 1);
+  const duplicates = [...counts].filter(([, count]) => count > 1).map(([id]) => `card-id-twice: ${id}`);
+  if (duplicates.length) return { refusals: duplicates };
+  const normalize = text => text.replace(/\s+/g, ' ').trim();
   const filings = [];
   for (const { num } of selected) {
     const body = bodyLines.filter(line => line.num === num);
     if (body.length !== 1) { refusals.push(`${body.length ? 'item-in-pr-body-twice' : 'item-not-in-pr-body'}: ${num}`); continue; }
     const files = cards.filter(card => card.kind === 'card' && card.heldNum === num);
     if (files.length !== 1) { refusals.push(`${files.length ? 'item-in-pr-twice' : 'item-not-in-pr'}: ${num}`); continue; }
-    if (files[0].title !== items.find(item => item.num === num)?.title) { refusals.push(`item-title-mismatch: ${num}`); continue; }
+    const item = items.find(item => item.num === num);
+    if (files[0].title !== item?.title) { refusals.push(`item-title-mismatch: ${num}`); continue; }
+    if (normalize(files[0].body) !== normalize(heldDigest(item))) { refusals.push(`item-body-mismatch: ${num}`); continue; }
     if (files[0].id !== body[0].id) { refusals.push(`item-id-mismatch: ${num}`); continue; }
     filings.push({ num, id: files[0].id, rel: files[0].rel, queue: body[0].queue });
   }
   if (refusals.length) return { refusals };
-  const seen = new Set(), duplicates = new Set();
+  const markers = items.flatMap(item => {
+    const afterTitle = item.text.split('\n', 1)[0].replace(/^\d+\.\s+/, '').replace(/^\*\*[^*]+\*\*/, '');
+    const marker = /\*\*FILED\b[^*]*\*\*\s*$/.exec(afterTitle);
+    return marker ? [marker[0]] : [];
+  });
   for (const { id } of filings) {
-    if (seen.has(id)) duplicates.add(id);
-    seen.add(id);
+    if (markers.some(marker => marker.includes(` as ${id}, PR #`))) refusals.push(`card-id-already-marked: ${id}`);
   }
-  if (duplicates.size) return { refusals: [...duplicates].map(id => `card-id-twice: ${id}`) };
+  if (refusals.length) return { refusals };
   return { filings };
 }

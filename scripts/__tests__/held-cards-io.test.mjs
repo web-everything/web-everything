@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { main, atomicWriteText } from '../held-cards-io.mjs';
+import { parseHeldCards, planFiling, heldDigest } from '../held-cards.mjs';
 import { lockDirFor, readLockEntry } from '../readiness/file-locks.mjs';
 import { lockRootFor } from '../readiness/with-lock.mjs';
 
@@ -14,16 +15,21 @@ const CARD_SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
 const QUEUE_REQUEST_LINE = 'Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.';
 const heldSuffix = n => `(Held-card #${n} from the operator handoff list.)`;
+const HELD_LIST = '1. **First.** scripts/lib/jury-core.mjs\n    More text\n2. **Second.** body\n';
 function heldPr({ state = 'OPEN', head = 'lane/held-cards-20261005-1440',
   lines = ['- Held item 1 → x123abc [not queued]: First', '- Held item 2 → x456def: Second'],
-  cards = [{ path: 'backlog/x123abc-first.md', title: 'First', lead: `body ${heldSuffix(1)}` },
-    { path: 'backlog/x456def-second.md', title: 'Second', lead: `body ${heldSuffix(2)}` }], requestLine = true } = {}) {
+  cards = [{ path: 'backlog/x123abc-first.md', title: 'First' },
+    { path: 'backlog/x456def-second.md', title: 'Second' }], requestLine = true,
+  items = parseHeldCards(HELD_LIST).items, headRefOid = CARD_SHA, headRefOidAfter = headRefOid } = {}) {
   const body = [...lines, ...(requestLine ? [QUEUE_REQUEST_LINE] : [])].join('\n') + '\n';
-  const diff = cards.map(card => {
-    const content = ['---', 'type: story', '---', `# ${card.title}`, '', card.lead, '', '## Acceptance', '', '- [ ] done'];
+  const diff = cards.map((card, index) => {
+    const item = items.find(item => item.num === (card.num ?? index + 1));
+    const lead = card.lead ?? `${heldDigest(item)} ${heldSuffix(item.num)}`;
+    const content = ['---', 'type: story', '---', `# ${card.title}`, '', ...lead.split('\n'), '', '## Acceptance', '', '- [ ] done'];
     return `diff --git a/${card.path} b/${card.path}\nnew file mode 100644\nindex 0000000..abcdef0\n--- /dev/null\n+++ b/${card.path}\n@@ -0,0 +1,${content.length} @@\n${content.map(l => `+${l}`).join('\n')}\n`;
   }).join('');
-  return { view: JSON.stringify({ number: 4242, state, headRefName: head, body }), diff };
+  return { view: JSON.stringify({ number: 4242, state, headRefName: head, headRefOid, body }), diff,
+    headView: JSON.stringify({ headRefOid: headRefOidAfter }) };
 }
 afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -35,7 +41,7 @@ function harness({ load = 1, fail = '', count = 1 } = {}) {
   dirs.push(dir);
   fs.mkdirSync(path.join(dir, '.git'));
   const list = path.join(dir, 'cards.md'), state = path.join(dir, 'state.json');
-  fs.writeFileSync(list, '1. **First.** scripts/lib/jury-core.mjs\n    More text\n2. **Second.** body\n');
+  fs.writeFileSync(list, HELD_LIST);
   const calls = [], out = [], errors = [];
   let num = 4000;
   const deps = {
@@ -79,7 +85,7 @@ function queueHarness(options = {}) {
     if (bin === 'gh' && (args[1] === 'view' || args[1] === 'diff')) {
       h.calls.push({ bin, args, options: opts });
       expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(true);
-      return h.pr[args[1]];
+      return args[1] === 'view' && args.at(-1) === 'headRefOid' ? h.pr.headView : h.pr[args[1]];
     }
     return exec(bin, args, opts);
   };
@@ -275,7 +281,8 @@ describe('held cards file audit and recovery', () => {
     const body = fs.readFileSync(bodyArg.slice(11), 'utf8');
     expect(body.endsWith(QUEUE_REQUEST_LINE + '\n')).toBe(true);
     const cards = nums.split(',').map((n, i) => ({ path: `backlog/${4001 + i}.md`,
-      title: n === '1' ? 'First' : 'Third', lead: `body ${heldSuffix(n)}` }));
+      title: n === '1' ? 'First' : 'Third',
+      lead: h.matching('file-item').find(c => c.args.includes(`--title=${n === '1' ? 'First' : 'Third'}`)).args.find(a => a.startsWith('--digest=')).slice(9) }));
     h.pr = heldPr({ lines: body.trimEnd().split('\n'), cards, requestLine: false });
     h.deps.writeFile = fs.writeFileSync;
     h.out.length = 0;
@@ -806,9 +813,9 @@ describe('held cards queue flags', () => {
     const body = fs.readFileSync(arg.slice(11), 'utf8');
     expect(body).toBe('- Held item 1 → 4001 [not queued]: First\n- Held item 2 → 4002 [not queued]: Second\n' + QUEUE_REQUEST_LINE + '\n');
     fs.writeFileSync(h.list, '1. **First.** body\n2. **Second.** body\n');
-    h.pr = heldPr({ lines: body.trimEnd().split('\n'), requestLine: false, cards: [
-      { path: 'backlog/4001.md', title: 'First', lead: `body ${heldSuffix(1)}` },
-      { path: 'backlog/4002.md', title: 'Second', lead: `body ${heldSuffix(2)}` },
+    h.pr = heldPr({ lines: body.trimEnd().split('\n'), requestLine: false, items: parseHeldCards(h.text()).items, cards: [
+      { path: 'backlog/4001.md', title: 'First' },
+      { path: 'backlog/4002.md', title: 'Second' },
     ] });
     h.clear();
     expect(await h.mark()).toBe(0);
@@ -871,9 +878,9 @@ describe('held cards queue flags', () => {
     const body = fs.readFileSync(arg.slice(11), 'utf8');
     expect(body).toBe('- Held item 1 → 4001: First (not queued)\n- Held item 2 → 4002 [not queued]: Second [not queued]\n' + QUEUE_REQUEST_LINE + '\n');
     fs.writeFileSync(h.list, before);
-    h.pr = heldPr({ lines: body.trimEnd().split('\n'), requestLine: false, cards: [
-      { path: 'backlog/4001.md', title: 'First (not queued)', lead: `body ${heldSuffix(1)}` },
-      { path: 'backlog/4002.md', title: 'Second [not queued]', lead: `body ${heldSuffix(2)}` },
+    h.pr = heldPr({ lines: body.trimEnd().split('\n'), requestLine: false, items: parseHeldCards(before).items, cards: [
+      { path: 'backlog/4001.md', title: 'First (not queued)' },
+      { path: 'backlog/4002.md', title: 'Second [not queued]' },
     ] });
     h.clear();
     expect(await h.mark()).toBe(0);
@@ -883,6 +890,135 @@ describe('held cards queue flags', () => {
 });
 
 describe('held cards mark recovery', () => {
+  it.each([false, true])('C17 mark refuses when the PR head moves between reads (dry run %s)', async dry => {
+    const h = queueHarness(), before = h.text();
+    h.pr = heldPr({ headRefOid: CARD_SHA, headRefOidAfter: OTHER_SHA });
+    const writes = vi.fn(h.deps.writeFile);
+    h.deps.writeFile = writes;
+    expect(await h.mark(dry ? ['--dry-run'] : [])).toBe(2);
+    expect(h.errors.join('')).toBe('pr-head-moved: 4242\n');
+    expect(writes).not.toHaveBeenCalled();
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    expect(h.calls.map(c => c.args)).toEqual([
+      ['pr', 'view', '4242', '--repo', 'web-everything/web-everything', '--json', 'number,state,headRefName,headRefOid,body'],
+      ['pr', 'diff', '4242', '--repo', 'web-everything/web-everything'],
+      ['pr', 'view', '4242', '--repo', 'web-everything/web-everything', '--json', 'headRefOid'],
+    ]);
+  });
+
+  it('C17 head movement is the first stage-5 refusal', async () => {
+    const h = queueHarness(), before = h.text();
+    h.pr = heldPr({ head: 'lane/other', state: 'CLOSED', headRefOidAfter: OTHER_SHA, requestLine: false });
+    expect(await h.mark()).toBe(2);
+    expect(h.errors.join('')).toBe('pr-head-moved: 4242\n');
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  it.each([
+    ['first', undefined], ['first', ''], ['first', 'abc'], ['first', 'A'.repeat(40)],
+    ['first', 'a'.repeat(39)], ['first', CARD_SHA + '\n'], ['first', 123],
+    ['second', undefined], ['second', ''], ['second', 'abc'], ['second', 'A'.repeat(40)],
+    ['second', 'a'.repeat(41)], ['second', CARD_SHA + '\n'], ['second', null],
+  ])('C8 fails closed on %s view headRefOid %s', async (which, headRefOid) => {
+    const h = queueHarness(), before = h.text();
+    if (which === 'first') {
+      const view = JSON.parse(h.pr.view);
+      if (headRefOid === undefined) delete view.headRefOid;
+      else view.headRefOid = headRefOid;
+      h.pr.view = JSON.stringify(view);
+    } else h.pr.headView = JSON.stringify({ headRefOid });
+    const writes = vi.fn(h.deps.writeFile);
+    h.deps.writeFile = writes;
+    expect(await h.mark()).toBe(1);
+    expect(h.errors.join('')).toBe('gh returned an invalid PR view\n');
+    expect(writes).not.toHaveBeenCalled();
+    expect(h.text()).toBe(before);
+    expect(h.calls.map(c => c.args[1])).toEqual(which === 'first' ? ['view'] : ['view', 'diff', 'view']);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  it.each(['throws', 'not JSON', 'array', 'null'])(
+    'C8 fails closed on the second PR view: %s', async variant => {
+      const h = queueHarness(), before = h.text();
+      const exec = h.deps.exec;
+      h.deps.exec = (bin, args, opts) => {
+        if (args[1] === 'view' && args.at(-1) === 'headRefOid') {
+          expect(opts).toMatchObject({ cwd: h.dir, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+          if (variant === 'throws') throw new Error('second view failed');
+        }
+        return exec(bin, args, opts);
+      };
+      if (variant !== 'throws') h.pr.headView = variant === 'not JSON' ? 'not json' : variant === 'array' ? '[]' : 'null';
+      const writes = vi.fn(h.deps.writeFile);
+      h.deps.writeFile = writes;
+      expect(await h.mark()).toBe(1);
+      expect(h.errors.join('')).toBe(variant === 'throws' ? 'second view failed\n' : 'gh returned an invalid PR view\n');
+      expect(writes).not.toHaveBeenCalled();
+      expect(h.text()).toBe(before);
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    });
+
+  it.each(['modified', 'missing suffix', 'deleted', 'rename'].flatMap(variant => [false, true].map(selectedOnly => ({ variant, selectedOnly }))))(
+    'C18 mark refuses a PR that changes more than held card files: $variant (selected only $selectedOnly)', async ({ variant, selectedOnly }) => {
+      const h = queueHarness(), before = h.text();
+      const extra = heldPr({ cards: [{ path: 'backlog/x789ghi-extra.md', title: 'Extra', lead: 'no held suffix' }] }).diff;
+      const patches = {
+        modified: 'diff --git a/scripts/x.mjs b/scripts/x.mjs\nindex abcdef0..abcdef1 100644\n--- a/scripts/x.mjs\n+++ b/scripts/x.mjs\n@@ -1 +1 @@\n-old\n+new\n',
+        'missing suffix': extra,
+        deleted: 'diff --git a/backlog/x789ghi-extra.md b/backlog/x789ghi-extra.md\ndeleted file mode 100644\n--- a/backlog/x789ghi-extra.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n',
+        rename: 'diff --git a/backlog/x789ghi-extra.md b/backlog/x789ghi-renamed.md\nsimilarity index 100%\nrename from backlog/x789ghi-extra.md\nrename to backlog/x789ghi-renamed.md\n',
+      };
+      h.pr.diff += patches[variant];
+      const writes = vi.fn(h.deps.writeFile);
+      h.deps.writeFile = writes;
+      expect(await h.mark(selectedOnly ? ['--item=1'] : [])).toBe(2);
+      expect(h.errors.join('')).toBe('pr-not-cards-only: 4242\n');
+      expect(writes).not.toHaveBeenCalled();
+      expect(h.text()).toBe(before);
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+    });
+
+  it.each(['older', 'wrapped'])('C19 mark binds the held requirement text: %s', async variant => {
+    const h = queueHarness(), before = h.text();
+    const digest = planFiling(parseHeldCards(before).items)[0].digest;
+    const lead = variant === 'older' ? digest.replace('More', 'Older')
+      : digest.slice(0, -` ${heldSuffix(1)}`.length).replace(/\s+/g, '  ').replace('  More', '\nMore') + ` ${heldSuffix(1)}`;
+    h.pr = heldPr({ cards: [{ path: 'backlog/x123abc-first.md', title: 'First', lead }] });
+    const writes = vi.fn(h.deps.writeFile);
+    h.deps.writeFile = writes;
+    expect(await h.mark(['--item=1'])).toBe(variant === 'older' ? 2 : 0);
+    if (variant === 'older') {
+      expect(h.errors.join('')).toBe('item-body-mismatch: 1\n');
+      expect(writes).not.toHaveBeenCalled();
+      expect(h.text()).toBe(before);
+    } else expect(h.text()).toContain('as x123abc, PR #4242, not queued**');
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  });
+
+  it.each(['first read', 'locked read', 'dry run', 'duplicate outside selection'])(
+    'C20 mark refuses an id already used outside the selection: %s', async variant => {
+      const h = queueHarness();
+      const changed = h.text().replace('**Second.** body', '**Second.** body — **FILED 2026-10-05 14:40 as x123abc, PR #7**');
+      if (variant === 'locked read') {
+        const read = h.deps.readFile;
+        h.deps.readFile = (file, enc) => {
+          if (file === h.list && fs.existsSync(lockDir(h.list))) fs.writeFileSync(h.list, changed);
+          return read(file, enc);
+        };
+      } else if (variant === 'duplicate outside selection') h.pr.diff = h.pr.diff.replaceAll('x456def', 'x123abc');
+      else fs.writeFileSync(h.list, changed);
+      const before = h.text(), writes = vi.fn(h.deps.writeFile);
+      h.deps.writeFile = writes;
+      expect(await h.mark(['--item=1', ...(variant === 'dry run' ? ['--dry-run'] : [])])).toBe(2);
+      expect(h.errors.join('')).toBe(variant === 'duplicate outside selection' ? 'card-id-twice: x123abc\n' : 'card-id-already-marked: x123abc\n');
+      expect(writes).not.toHaveBeenCalled();
+      expect(h.text()).toBe(variant === 'locked read' ? changed : before);
+      expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+      expect(fs.existsSync(lockDir(h.list))).toBe(false);
+    });
+
   it.each(['OPEN', 'MERGED'])('marks a %s PR using only its body and new files, preserving a concurrent addition', async state => {
     const h = queueHarness();
     h.pr = heldPr({ state });
@@ -896,8 +1032,9 @@ describe('held cards mark recovery', () => {
     expect(h.text()).toContain('as x456def, PR #4242**');
     expect(h.text()).toContain('3. **Concurrent.** keep\n');
     expect(h.calls.map(c => c.args)).toEqual([
-      ['pr', 'view', '4242', '--repo', 'web-everything/web-everything', '--json', 'number,state,headRefName,body'],
+      ['pr', 'view', '4242', '--repo', 'web-everything/web-everything', '--json', 'number,state,headRefName,headRefOid,body'],
       ['pr', 'diff', '4242', '--repo', 'web-everything/web-everything'],
+      ['pr', 'view', '4242', '--repo', 'web-everything/web-everything', '--json', 'headRefOid'],
     ]);
     expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
   });
@@ -938,8 +1075,8 @@ describe('held cards mark recovery', () => {
     ['id changed', { lines: ['- Held item 1 → x999zzz: First'] }, ['--item=1'], 'item-id-mismatch: 1'],
     ['same id', { lines: ['- Held item 1 → x123abc: First', '- Held item 2 → x123abc: Second'], cards: [
       { path: 'backlog/x123abc-first.md', title: 'First', lead: heldSuffix(1) }, { path: 'backlog/x123abc-second.md', title: 'Second', lead: heldSuffix(2) }] }, [], 'card-id-twice: x123abc'],
-    ['mid-lead quote', { cards: [{ path: 'backlog/x123abc-first.md', title: 'First', lead: `${heldSuffix(1)} quoted only` }] }, ['--item=1'], 'item-not-in-pr: 1'],
-    ['short id', { cards: [{ path: 'backlog/x1abc-first.md', title: 'First', lead: heldSuffix(1) }] }, ['--item=1'], 'item-not-in-pr: 1'],
+    ['mid-lead quote', { cards: [{ path: 'backlog/x123abc-first.md', title: 'First', lead: `${heldSuffix(1)} quoted only` }] }, ['--item=1'], 'pr-not-cards-only: 4242'],
+    ['short id', { cards: [{ path: 'backlog/x1abc-first.md', title: 'First', lead: heldSuffix(1) }] }, ['--item=1'], 'pr-not-cards-only: 4242'],
     ['suffix 61 is not 6', { lines: ['- Held item 6 → x123abc: First'], cards: [{ path: 'backlog/x123abc-first.md', title: 'First', lead: heldSuffix(61) }] }, ['--item=6'], 'item-not-in-pr: 6'],
   ];
   it.each(refusalCases)('refuses %s without writing or leaking the filing lock', async (name, prOptions, flags, reason, early) => {
@@ -972,13 +1109,13 @@ describe('held cards mark recovery', () => {
   it.each(['modified', 'context', 'missing hunk', 'multiple hunks', 'bad header'])('refuses %s diff evidence', async variant => {
     const h = queueHarness();
     if (variant === 'modified') h.pr.diff = h.pr.diff.replaceAll('new file mode 100644\n', '');
-    if (variant === 'context') h.pr.diff = h.pr.diff.replace('+body ', ' body ');
+    if (variant === 'context') h.pr.diff = h.pr.diff.replace('+**First.**', ' **First.**');
     if (variant === 'missing hunk') h.pr.diff = h.pr.diff.replace(/^@@.*\n/m, '');
     if (variant === 'multiple hunks') h.pr.diff = h.pr.diff.replace('+---\n', '@@ -0,0 +1,1 @@\n+---\n');
     if (variant === 'bad header') h.pr.diff = 'diff --git a/only\n';
     const before = h.text();
     expect(await h.mark(['--item=1'])).toBe(2);
-    expect(h.errors.join('')).toBe(variant === 'modified' ? 'item-not-in-pr: 1\n' : 'pr-diff-unreadable: 0\n');
+    expect(h.errors.join('')).toBe(variant === 'modified' ? 'pr-not-cards-only: 4242\n' : 'pr-diff-unreadable: 0\n');
     expect(h.text()).toBe(before);
     expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
   });
@@ -1055,22 +1192,25 @@ describe('held cards mark recovery', () => {
     expect(JSON.parse(fs.readFileSync(path.join(lockDir(`${h.list}.filing`), 'lock.json'), 'utf8')).owner).toBe(foreign.owner);
   });
 
-  it.each(['FILED', 'BUILT', 'removed', 'queue', 'title'])('mark revalidates %s under the list lock and keeps concurrent edits', async variant => {
+  it.each(['FILED', 'BUILT', 'removed', 'queue', 'title', 'body', 'marked id'])('mark revalidates %s under the list lock and keeps concurrent edits', async variant => {
     const h = queueHarness();
     let changed = h.text().replace('    More text', '    More text\n3. **Concurrent.** keep');
     if (variant === 'FILED' || variant === 'BUILT') changed = changed.replace('**First.** scripts/lib/jury-core.mjs', `**First.** ${variant}`);
     if (variant === 'removed') changed = '2. **Second.** body\n3. **Concurrent.** keep\n';
     if (variant === 'queue') changed = changed.replace('    More text', '    <!-- held-card: {"queue":"no"} -->');
     if (variant === 'title') changed = changed.replace('**First.**', '**Renamed.**');
+    if (variant === 'body') changed = changed.replace('More text', 'Older text');
+    if (variant === 'marked id') changed = changed.replace('**Second.** body', '**Second.** body — **FILED 2026-10-05 14:40 as x123abc, PR #7**');
     const read = h.deps.readFile;
     h.deps.readFile = (file, enc) => {
       if (file === h.list && fs.existsSync(lockDir(h.list))) fs.writeFileSync(h.list, changed);
       return read(file, enc);
     };
     h.deps.writeFile = () => { throw new Error('locked refusal must not write'); };
-    expect(await h.mark()).toBe(2);
+    expect(await h.mark(variant === 'marked id' ? ['--item=1'] : [])).toBe(2);
     const reason = variant === 'removed' ? 'item-unknown: 1' : variant === 'queue' ? 'item-queue-invalid: 1'
-      : variant === 'title' ? 'item-title-mismatch: 1' : `item-not-pending: 1 (${variant})`;
+      : variant === 'title' ? 'item-title-mismatch: 1' : variant === 'body' ? 'item-body-mismatch: 1'
+        : variant === 'marked id' ? 'card-id-already-marked: x123abc' : `item-not-pending: 1 (${variant})`;
     expect(h.errors.join('')).toBe(reason + '\n');
     expect(h.text()).toBe(changed);
     expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
@@ -1097,7 +1237,7 @@ describe('held cards mark recovery', () => {
     const h = queueHarness();
     fs.writeFileSync(h.list, `1. **${title}.** body\n${metaFalse ? '    <!-- held-card: {"queue":false} -->\n' : ''}`);
     h.pr = heldPr({ lines: [`- Held item 1 → x123abc${prFlag ? ' [not queued]' : ''}: ${title}`],
-      cards: [{ path: 'backlog/x123abc-first.md', title, lead: heldSuffix(1) }] });
+      items: parseHeldCards(h.text()).items, cards: [{ path: 'backlog/x123abc-first.md', title }] });
     expect(await h.mark(['--item=1'])).toBe(0);
     expect(h.text()).toContain(`as x123abc, PR #4242${prFlag ? ', not queued' : ''}**`);
     expect(h.errors.join('')).toBe(prRequest === listRequest ? '' : `queue-request-differs: 1 (PR: ${prRequest}, list: ${listRequest})\n`);

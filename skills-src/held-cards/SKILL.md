@@ -90,7 +90,11 @@ before marking failed. It reads the card id and queue request from each PR-body 
 against the one new card file whose lead ends with `(Held-card #N from the operator handoff list.)`.
 It refuses (exit 2, nothing written) a body without the queue-request line: an older body cannot prove
 whether `--queue=false` was passed. Every item must still be pending, with valid queue metadata and the
-same title, when it writes, and must bind to its own new card file with a distinct id. A failed marking
+same title and digest, when it writes, and must bind to its own new card file with a distinct id. It refuses
+a PR that changes anything besides held card files (`pr-not-cards-only: P`), a PR whose head changed between
+reads (`pr-head-moved: P`), and a card whose text differs from the held item's digest (`item-body-mismatch: N`).
+It also refuses duplicate ids across the whole PR (`card-id-twice: <id>`) and any bound id the list already
+marks FILED (`card-id-already-marked: <id>`), checked again under the list lock. `mark` does not prove the PR was audited. A failed marking
 step prints this command for the items it filed. `--queue` is refused: recovery records the PR's request.
 `--json` prints one JSON object on stdout; diagnostics stay on stderr. A GitHub timeout or output overflow
 stops recovery without marking; inspect the PR manually and retry `mark` after readable evidence is available.
