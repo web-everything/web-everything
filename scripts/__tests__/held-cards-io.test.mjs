@@ -10,6 +10,8 @@ import { lockRootFor } from '../readiness/with-lock.mjs';
 /** The lock dir the shared primitive keeps for `file` (exists only while the lock is held). */
 const lockDir = (file) => lockDirFor(lockRootFor(file), path.resolve(file));
 const dirs = [];
+const CARD_SHA = 'a'.repeat(40);
+const OTHER_SHA = 'b'.repeat(40);
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 function harness({ load = 1, fail = '', count = 1 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'held-cards-'));
@@ -33,6 +35,8 @@ function harness({ load = 1, fail = '', count = 1 } = {}) {
         return JSON.stringify({ run: { verdict: { num: ++num, rel: `backlog/${num}.md` } } });
       }
       if (args.includes(fail)) throw new Error(`${fail} failed`);
+      if (args.includes('rev-parse')) return `${CARD_SHA}\n`;
+      if (args[0].endsWith('/codex-audit.mjs')) return JSON.stringify({ verdict: 'NOT WEAKENED', head: CARD_SHA });
       if (args.includes('open-pr')) {
         fs.appendFileSync(list, '3. **Concurrent addition.** keep me\n');
         return JSON.stringify({ run: { pr: { number: 4242 } } });
@@ -43,6 +47,189 @@ function harness({ load = 1, fail = '', count = 1 } = {}) {
   return { dir, list, state, calls, out, errors, deps, run: args => main(args, deps),
     text: () => fs.readFileSync(list, 'utf8'), matching: arg => calls.filter(c => c.args.includes(arg)) };
 }
+
+describe('held cards file audit and recovery', () => {
+  const file = (h, flags = []) => h.run(['file', `--repo-root=${h.dir}`, ...flags]);
+  const auditCalls = h => h.matching(path.join(h.dir, 'scripts/operations/codex-audit.mjs'));
+  function intercept(h, matches, reply) {
+    const exec = h.deps.exec;
+    h.deps.exec = (bin, args, options) => {
+      if (!matches(args)) return exec(bin, args, options);
+      h.calls.push({ bin, args, options });
+      return reply(args, options);
+    };
+  }
+  function expectKept(h, before, step) {
+    expect(h.matching('open-pr')).toHaveLength(0);
+    expect(h.matching('release')).toHaveLength(0);
+    expect(h.text()).toBe(before);
+    expect(h.errors.join('')).toContain(`held-cards file stopped at ${step}:`);
+    expect(h.errors.join('')).toContain('filed 1 → 4001 (backlog/4001.md)');
+    expect(h.errors.join('')).toContain('filed 2 → 4002 (backlog/4002.md)');
+    expect(h.errors.join('')).toContain(`lane kept: lane-1 (holder session-1, ${h.dir})`);
+    expect(h.errors.join('')).toContain('do not run file again for these items; a second run files new cards');
+  }
+  function refuseMark(h) {
+    h.deps.writeFile = (target, data, encoding) => {
+      if (target === h.list) throw new Error('list writer failed');
+      fs.writeFileSync(target, data, encoding);
+    };
+  }
+
+  it('file audits the commit before open-pr', async () => {
+    const h = harness();
+    expect(await file(h)).toBe(0);
+    expect(h.calls.filter(c => c.bin !== 'gh').map(c => c.bin === 'git' ? c.args[2]
+      : c.args[0].endsWith('/codex-audit.mjs') ? 'codex-audit' : c.args[1]))
+      .toEqual(['acquire', 'file-item', 'file-item', 'add', 'commit', 'rev-parse', 'verify', 'codex-audit', 'open-pr', 'release']);
+    expect(h.matching('rev-parse')[0].args).toEqual(['-C', h.dir, 'rev-parse', '--verify', 'HEAD^{commit}']);
+    expect(auditCalls(h)).toHaveLength(1);
+    expect(auditCalls(h)[0]).toMatchObject({ bin: 'node', options: { cwd: h.dir } });
+    expect(auditCalls(h)[0].args).toEqual([path.join(h.dir, 'scripts/operations/codex-audit.mjs'),
+      '--base=origin/main', `--head=${CARD_SHA}`, '--json', '--now']);
+  });
+
+  it('open-pr publishes only the audited sha even when HEAD moves after the audit', async () => {
+    const h = harness();
+    let head = CARD_SHA;
+    intercept(h, args => args.includes('rev-parse'), () => `${head}\n`);
+    intercept(h, args => args[0].endsWith('/codex-audit.mjs'), () => {
+      head = OTHER_SHA;
+      return JSON.stringify({ verdict: 'NOT WEAKENED', head: CARD_SHA });
+    });
+    expect(await file(h)).toBe(0);
+    expect(head).toBe(OTHER_SHA);
+    expect(h.matching('open-pr')[0].args).toContain(`--sha=${CARD_SHA}`);
+    expect(h.calls.some(c => c.args.some(arg => arg.includes(OTHER_SHA)))).toBe(false);
+  });
+
+  const badAudits = [
+    ...[1, 2, 3, 4].map(status => [`exit ${status}`, () => { throw Object.assign(new Error(`audit exited ${status}`),
+      { status, stdout: JSON.stringify({ verdict: 'NOT WEAKENED', head: CARD_SHA }) }); }]),
+    ['not JSON', () => 'not json'],
+    ['another head', () => JSON.stringify({ verdict: 'NOT WEAKENED', head: OTHER_SHA })],
+    ['exit zero WEAKENED', () => JSON.stringify({ verdict: 'WEAKENED', head: CARD_SHA })],
+    ['missing verdict', () => JSON.stringify({ head: CARD_SHA })],
+    ['missing head', () => JSON.stringify({ verdict: 'NOT WEAKENED' })],
+    ['non-string verdict', () => JSON.stringify({ verdict: true, head: CARD_SHA })],
+    ['non-string head', () => JSON.stringify({ verdict: 'NOT WEAKENED', head: 1 })],
+    ['null', () => 'null'],
+    ['array', () => JSON.stringify([{ verdict: 'NOT WEAKENED', head: CARD_SHA }])],
+    ['multiple objects', () => `${JSON.stringify({ verdict: 'WEAKENED', head: CARD_SHA })}\n${JSON.stringify({ verdict: 'NOT WEAKENED', head: CARD_SHA })}`],
+    ['progress before JSON', () => `progress\n${JSON.stringify({ verdict: 'NOT WEAKENED', head: CARD_SHA })}`],
+  ];
+  it.each(badAudits)('an audit that is not NOT WEAKENED for this head stops before open-pr: %s', async (_name, reply) => {
+    const h = harness();
+    const before = h.text();
+    intercept(h, args => args[0].endsWith('/codex-audit.mjs'), reply);
+    expect(await file(h, ['--json'])).toBe(1);
+    expectKept(h, before, 'audit');
+    expect(JSON.parse(h.out.join(''))).toMatchObject({ ok: false, step: 'audit',
+      filed: [{ num: 1, id: 4001 }, { num: 2, id: 4002 }], failed: [], lane: 'lane-1', holder: 'session-1' });
+  });
+
+  it.each(['timeout', 'output overflow'])('bounds the audit and keeps the lane on %s with an operator recovery message', async reason => {
+    const h = harness();
+    const before = h.text();
+    intercept(h, args => args[0].endsWith('/codex-audit.mjs'), (_args, options) => {
+      expect(options.timeout).toBeGreaterThan(0);
+      expect(options.timeout).toBeLessThan(30 * 60_000);
+      expect(options.maxBuffer).toBeGreaterThan(0);
+      expect(options.maxBuffer).toBeLessThanOrEqual(1024 * 1024);
+      if (reason === 'output overflow') {
+        const oversized = 'x'.repeat(options.maxBuffer + 1);
+        if (Buffer.byteLength(oversized) > options.maxBuffer) throw new Error('audit output overflow');
+        return oversized;
+      }
+      throw Object.assign(new Error('audit timed out'), { code: 'ETIMEDOUT' });
+    });
+    expect(await file(h)).toBe(1);
+    expect(auditCalls(h)).toHaveLength(1);
+    expectKept(h, before, 'audit');
+    expect(h.errors.join('')).toContain(reason === 'timeout' ? 'audit timed out' : 'audit output overflow');
+  });
+
+  it.each(['add', 'commit', 'head throws', 'head invalid', 'body'])('each new phase reports its own step: %s', async failure => {
+    const h = harness({ fail: failure === 'add' || failure === 'commit' ? failure : '' });
+    const before = h.text();
+    const step = failure.startsWith('head') ? 'head' : failure;
+    if (step === 'head') intercept(h, args => args.includes('rev-parse'), () => {
+      if (failure === 'head throws') throw new Error('HEAD read failed');
+      return 'invalid-sha\n';
+    });
+    if (step === 'body') h.deps.writeFile = (target, data, encoding) => {
+      if (target === path.join(h.dir, '.git', 'held-cards-20261005-1440.md')) throw new Error('body writer failed');
+      fs.writeFileSync(target, data, encoding);
+    };
+    expect(await file(h)).toBe(1);
+    expectKept(h, before, step);
+    if (step !== 'body') {
+      expect(h.matching('verify')).toHaveLength(0);
+      expect(auditCalls(h)).toHaveLength(0);
+    }
+  });
+
+  it('--blocking files every card with --queue=false; ordinary file-item arguments stay unchanged', async () => {
+    const ordinary = harness();
+    expect(await file(ordinary)).toBe(0);
+    expect(ordinary.matching('file-item')).toHaveLength(2);
+    expect(ordinary.matching('file-item').every(c => c.args.every(a => !a.startsWith('--queue')))).toBe(true);
+    const blocking = harness();
+    expect(await file(blocking, ['--blocking'])).toBe(0);
+    expect(blocking.calls.some(c => c.bin === 'gh')).toBe(false);
+    for (const [index, call] of blocking.matching('file-item').entries()) {
+      expect(call.args.slice(-2)).toEqual(['--queue=false', '--json']);
+      expect(call.args.slice(1).filter(a => a !== '--queue=false')).toEqual(ordinary.matching('file-item')[index].args.slice(1));
+    }
+  });
+
+  it.each(['verify', 'open-pr', 'missing PR'])('a failure after a filed card keeps the lane and prints the filed ids: %s', async failure => {
+    const h = harness({ fail: failure });
+    if (failure === 'missing PR') intercept(h, args => args.includes('open-pr'), () => '{}');
+    const before = h.text();
+    expect(await file(h, ['--json'])).toBe(1);
+    const step = failure === 'verify' ? 'verify' : 'open-pr';
+    expect(h.matching('release')).toHaveLength(0);
+    expect(h.text()).toBe(before);
+    expect(h.errors.join('')).toContain(`stopped at ${step}`);
+    expect(h.errors.join('')).toContain('filed 1 → 4001 (backlog/4001.md)');
+    expect(h.errors.join('')).toContain('filed 2 → 4002 (backlog/4002.md)');
+    expect(h.errors.join('')).toContain('lane kept: lane-1 (holder session-1,');
+    expect(h.errors.join('')).toContain('do not run file again');
+    expect(JSON.parse(h.out.join(''))).toMatchObject({ ok: false, step, error: expect.any(String),
+      filed: [{ num: 1, id: 4001, rel: 'backlog/4001.md' }, { num: 2, id: 4002, rel: 'backlog/4002.md' }],
+      failed: [], lane: 'lane-1', holder: 'session-1' });
+  });
+
+  it('marking failure after the PR opened releases and names the PR', async () => {
+    const h = harness();
+    refuseMark(h);
+    expect(await file(h)).toBe(1);
+    expect(h.matching('release')).toHaveLength(1);
+    expect(h.errors.join('')).toContain('PR #4242 opened; marking failed: list writer failed');
+    expect(h.errors.join('')).toContain('filed 1 → 4001 (backlog/4001.md)');
+    expect(h.errors.join('')).toContain('filed 2 → 4002 (backlog/4002.md)');
+    expect(h.errors.join('')).not.toContain('lane kept');
+    expect(h.text()).not.toContain('FILED');
+  });
+
+  it.each([false, true])('a release failure is reported apart and never replaces the result (mark fails %s)', async markingFails => {
+    const h = harness({ fail: 'release' });
+    if (markingFails) refuseMark(h);
+    expect(await file(h, ['--json'])).toBe(1);
+    expect(h.matching('release')).toHaveLength(1);
+    expect(h.errors.join('')).toContain('cleanup: lane release failed for lane-1 (holder session-1): release failed');
+    if (markingFails) {
+      expect(h.errors.join('')).toContain('PR #4242 opened; marking failed: list writer failed');
+      expect(h.errors.join('')).toContain('filed 1 → 4001 (backlog/4001.md)');
+      expect(h.errors.join('')).toContain('filed 2 → 4002 (backlog/4002.md)');
+      expect(h.text()).not.toContain('FILED');
+    } else {
+      expect(JSON.parse(h.out.join(''))).toMatchObject({ pr: 4242, filed: [{ num: 1, id: 4001 }, { num: 2, id: 4002 }], failed: [] });
+      expect(h.text().match(/FILED .*PR #4242/g)).toHaveLength(2);
+    }
+  });
+});
 
 describe('held cards file item filter', () => {
   function fixture(text = '1. **First.** body\n2. **Second.** body\n3. **Third.** body\n4. **Fourth.** body\n', failThird = false) {
@@ -269,7 +456,7 @@ process.exitCode = await main(['add', '--title=' + process.argv[2]], { writeFile
     expect(h.text().match(/FILED/g)).toHaveLength(2);
     expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
   });
-  it('stops and still releases its lane when its filing lock was reclaimed mid-run, leaving the new owner\'s lock standing', async () => {
+  it('stops and keeps its lane when its filing lock was reclaimed mid-run, leaving the new owner\'s lock standing', async () => {
     const h = harness();
     const exec = h.deps.exec;
     const foreign = { owner: 'other-host:1:abc', path: `${h.list}.filing`, pid: null, heartbeatAt: new Date().toISOString() };
@@ -284,7 +471,8 @@ process.exitCode = await main(['add', '--title=' + process.argv[2]], { writeFile
     expect(await h.run(['file', '--blocking'])).toBe(1);
     expect(h.errors.join('')).toContain('lost');
     expect(h.matching('open-pr')).toHaveLength(0);
-    expect(h.matching('release')).toHaveLength(1);
+    expect(h.matching('release')).toHaveLength(0);
+    expect(h.errors.join('')).toContain('lane kept');
     expect(h.text()).toBe(before);
     // The first run's release must leave the second owner's lock standing.
     expect(JSON.parse(fs.readFileSync(path.join(lockDir(`${h.list}.filing`), 'lock.json'), 'utf8')).owner).toBe(foreign.owner);
@@ -312,6 +500,8 @@ const note = (what) => fs.appendFileSync(process.env.CALLS_LOG, what + '\\n');
 const exec = (bin, args) => {
   if (args.includes('acquire')) return JSON.stringify({ lane: 'lane-1', path: process.env.LANE_DIR, holder: 'session-' + process.pid });
   if (args.includes('file-item')) { pause(); note('file-item'); return JSON.stringify({ verdict: { num: 5000 + process.pid, rel: 'backlog/' + process.pid + '.md' } }); }
+  if (args.includes('rev-parse')) return '${CARD_SHA}';
+  if (args[0].endsWith('/codex-audit.mjs')) return JSON.stringify({ verdict: 'NOT WEAKENED', head: '${CARD_SHA}' });
   if (args.includes('open-pr')) { note('open-pr'); return JSON.stringify({ number: 4300 }); }
   return '{}';
 };
@@ -339,7 +529,7 @@ process.exitCode = await main(['file', '--blocking'], { exec });
     expect(h.errors.join('')).toContain('NOT FILED 1');
     expect(h.matching('release')).toHaveLength(1);
   });
-  it.each(['open-pr', 'verify', 'file-item'])('releases and marks nothing on %s failure', async fail => {
+  it.each(['open-pr', 'verify', 'file-item'])('keeps the lane and marks nothing on %s failure', async fail => {
     const h = harness({ fail });
     // Fail every item, as distinct from the single-item failure fixture.
     if (fail === 'file-item') {
@@ -352,7 +542,12 @@ process.exitCode = await main(['file', '--blocking'], { exec });
     const before = h.text();
     expect(await h.run(['file'])).toBe(1);
     expect(h.text()).toBe(before);
-    expect(h.matching('release')).toHaveLength(1);
+    expect(h.matching('release')).toHaveLength(0);
+    expect(h.errors.join('')).toContain('lane kept');
+    if (fail === 'file-item') {
+      expect(h.errors.join('')).toContain('not filed 1: all items failed');
+      expect(h.errors.join('')).toContain('not filed 2: all items failed');
+    }
     if (fail === 'verify') expect(h.matching('open-pr')).toHaveLength(0);
   });
   // A lane we do hold (lane + holder) is still released; one we cannot name is not.
@@ -373,10 +568,11 @@ process.exitCode = await main(['file', '--blocking'], { exec });
       expect(h.matching('release')).toHaveLength(releases);
       expect(h.text()).toBe(before);
     });
-  it('still releases a well-formed lane when filing fails', async () => {
+  it('keeps a well-formed lane when filing fails after file-item', async () => {
     const h = harness({ fail: 'verify' });
     expect(await h.run(['file', '--blocking'])).toBe(1);
-    expect(h.matching('release')).toHaveLength(1);
+    expect(h.matching('release')).toHaveLength(0);
+    expect(h.errors.join('')).toContain('lane kept');
   });
   it('does nothing when all cards are done', async () => {
     const h = harness();
