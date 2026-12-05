@@ -944,6 +944,33 @@ export function drainPinnedCwd(repo, { isLocalRepo, siblingCloneDir }) {
   const dir = siblingCloneDir(repo);
   return typeof dir === 'string' && dir ? dir : undefined;
 }
+/** Waivers disable escalation only; an unreadable or lapsed clearance never admits a merge. Read-only. */
+export function decideWaiverClearanceLapse({ pr, repo, expectedHeadSha, exec = execFileSync, readComments = readCompletePrComments }) {
+  try {
+    if (typeof expectedHeadSha !== 'string' || !/^[0-9a-f]{40}$/i.test(expectedHeadSha)) {
+      throw new Error('missing or malformed pass-start head');
+    }
+    const view = JSON.parse(exec('gh', ['pr', 'view', String(pr), ...(repo ? ['--repo', repo] : []),
+      '--json', 'headRefOid'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+    }));
+    const head = view?.headRefOid;
+    if (typeof head !== 'string' || !/^[0-9a-f]{40}$/i.test(head)) throw new Error('missing or malformed live head');
+    if (head.toLowerCase() !== expectedHeadSha.toLowerCase()) {
+      throw new Error(`live head ${head.slice(0, 9)} differs from pass-start head ${expectedHeadSha.slice(0, 9)}`);
+    }
+    const comments = readComments(pr, { repo, exec });
+    if (!Array.isArray(comments)) throw new Error('incomplete PR comments verification response');
+    const lapse = humanClearanceLapse(comments, head);
+    if (lapse.lapsed) return { action: 'park', applyLabel: null, humanRequired: true,
+      reason: `review:human — human clearance lapsed — ${lapse.reason}; a re-clear of this head is required` };
+    return { action: 'merge' };
+  } catch (error) {
+    return { action: 'defer', applyLabel: null,
+      reason: `review acceptance verification unreadable — merge deferred this pass: ${error?.message || error}` };
+  }
+}
+
 /** Unreadable verification defers this pass before any review-label writer runs. */
 export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
   if (readOptions?.workflowOnly && !decideDrainWorkflowEditHold({
@@ -6658,6 +6685,12 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         v.reason = allowPending
           ? 'review:human/review:changes not cleared — refusing to merge even under --no-review-escalation (human-only / reviewer-rejected, #2366)'
           : 'review-escalation label not cleared (review:pending/review:human/review:changes present without review:accepted) — refusing to merge (#2366)';
+        continue;
+      }
+      const lapse = decideWaiverClearanceLapse({ pr: v.num, repo: v.repo || localSlug,
+        expectedHeadSha: v.listedHeadSha || v.headSha });
+      if (lapse.action !== 'merge') {
+        v.decision = 'skip'; v.reason = lapse.reason; v.humanRequired = !!lapse.humanRequired;
       }
     }
   }
