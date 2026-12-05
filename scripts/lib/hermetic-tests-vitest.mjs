@@ -57,9 +57,8 @@ const expandHome = (p, home) => (p && p.startsWith('~/') ? join(home, p.slice(2)
  */
 export function setupHermeticTestFile({
   beforeEach, afterEach, afterAll, expect, repoRoot, ambient, violationsDir, fakeHome, afterSettle,
-  guardFs = { fs, fsPromises, fetchHost: globalThis },
+  guardFs = { fs, fsPromises, fetchHost: globalThis }, home = realHomedir(), cwd = () => process.cwd(), tmpdir = os.tmpdir,
 }) {
-  const home = realHomedir();
   const settings = loadHermeticSettings(repoRoot);
   const repo = real(repoRoot);
   const ctx = buildGuardContext({ home, repoRoot: repo, settings, ambient });
@@ -75,7 +74,7 @@ export function setupHermeticTestFile({
     testName: () => process.env[TEST_NAME_ENV],
   };
   // The guard object is shared per worker (installed once); this file's state is copied into it.
-  const guard = installHermeticGuards({ fs: guardFs.fs, fsPromises: guardFs.fsPromises, fetchHost: guardFs.fetchHost, syncBuiltinESMExports, state });
+  const guard = installHermeticGuards({ fs: guardFs.fs, fsPromises: guardFs.fsPromises, fetchHost: guardFs.fetchHost, syncBuiltinESMExports, state, cwd, tmpdir });
 
   // A private, empty HOME per test file: every home-derived default (~/.claude/*, ~/workspace/.lanes, …) lands in a
   // throwaway fixture. The guard above still fails anything that reaches the REAL roots by another route.
@@ -109,9 +108,10 @@ export function setupHermeticTestFile({
   const settle = (testLabel, violations) => {
     if (!violations.length) return;
     const lines = violations.map((v) => `  - ${v.kind} ${v.target}`).join('\n');
+    const sourceWrites = violations.filter(v => v.kind.startsWith('source-write.'));
     if (inDebt) {
       // A declared hermeticDebt file: recorded and printed, never failed (the pre-card behaviour) — see the settings.
-      process.stderr.write(`[hermetic-debt] ${testLabel}: ${violations.length} live access(es) (listed in hermeticDebt; fix and remove the entry)\n`);
+      process.stderr.write(`[hermetic-debt] ${testLabel}: ${violations.length} live access(es) (listed in hermeticDebt; fix and remove the entry)${sourceWrites.length ? '; ' + sourceWrites.map(v => hermeticMessage(v)).join('; ') : ''}\n`);
       return;
     }
     if (!enforce) {
@@ -124,8 +124,12 @@ export function setupHermeticTestFile({
       }
       return;
     }
-    throw new Error(`${LIVE_ACCESS_MESSAGE}: ${testLabel} made ${violations.length} live access(es):\n${lines}\n`
-      + hermeticMessage({ kind: violations[0].kind, target: violations[0].target, test: testLabel }));
+    const summary = sourceWrites.length === violations.length ? 'source tree write in test' : LIVE_ACCESS_MESSAGE;
+    const access = sourceWrites.length === violations.length ? 'source write(s)' : 'live access(es)';
+    throw new Error(`${summary}: ${testLabel} made ${violations.length} ${access}:\n${lines}\n`
+      + hermeticMessage({ ...violations[0], test: testLabel })
+      + (sourceWrites.length && !violations[0].kind.startsWith('source-write.')
+        ? '\n' + hermeticMessage({ ...sourceWrites[0], test: testLabel }) : ''));
   };
 
   beforeEach(() => {

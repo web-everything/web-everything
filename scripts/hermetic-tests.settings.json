@@ -20,6 +20,11 @@
       { "file": "scripts/conveyor/__tests__/health-watch.test.mjs", "reason": "gh api rate_limit / secrets reads through default runners; file held by open PR #4461" }
     ]
   },
+  "sourceWrites": {
+    "$comment": "no-source-tree-writes: blocking suites may not create or overwrite paths under these checkout roots via the covered in-process node:fs sync, callback or promise calls (writeFile, appendFile, truncate, mkdtemp, mkdir of a missing directory, copyFile/cp destination, either rename endpoint, symlink/link new path, and writing open). Reads and deletes are allowed. Resolve symlinks per operation, refuse unresolved paths, and compare lexical and physical roots. Ignore segments apply only below a protected root; only an OS temp directory inside a protected root is exempt. Every cp form also inspects the existing destination tree before copying, without parsing options or walking the source; nested links are checked, and unreadable or malformed evidence, directory cycles or repeated targets, and more than 1024 destination entries refuse with a named reason and a fresh os.tmpdir() destination as the fallback. Write fixtures under os.tmpdir(); no new opt-out or debt.",
+    "roots": ["scripts", "skills-src"],
+    "ignoreSegments": ["node_modules", "__pycache__", "target"]
+  },
   "guardedRoots": [
     { "id": "conveyor-state", "path": "~/.claude/daemon-self-sync-state", "why": "the machine-wide automation state home: the build queue, run scorecards, daemon last-good" },
     { "id": "conveyor-home", "path": "~/.claude/conveyor", "why": "the conveyor runner's own state" },

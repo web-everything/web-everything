@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * @file breaks-index-discovery.test.mjs — proves `breaks/index.mjs` builds its registry from the DIRECTORY,
  * not a hand-maintained import list (the #3729-style conflict this refactor removes): a new module file is
@@ -15,6 +16,7 @@
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
@@ -36,13 +38,9 @@ export default {
 };
 `;
 
-// Fixture dirs live INSIDE the project tree (this test file's own directory), not under the OS tmpdir: Vite's
-// dev-server-backed module loader (vite-node, what `vitest` uses for `import()`) restricts serving files from
-// outside its allowed roots, which flakily/loudly refuses a dynamic `import()` of a file under `os.tmpdir()`
-// ("Failed to load url ... Does the file exist?", even though it does) — a test-harness quirk, not a real fs
-// problem. Always removed in a `finally`, so nothing is left behind (and nothing here is ever committed).
+// Node environment permits dynamic imports of fixture modules under os.tmpdir().
 function tempDir() {
-  return mkdtempSync(join(HERE, '.tmp-fixture-'));
+  return mkdtempSync(join(tmpdir(), 'registry-fixture-'));
 }
 
 function loadBreaks(dir) {

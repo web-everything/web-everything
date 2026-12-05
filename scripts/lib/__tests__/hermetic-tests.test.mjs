@@ -1,6 +1,7 @@
 /** @file hermetic-tests.test.mjs — the hermetic-tests decision, shims, guard and declared settings (card xcu4cqf). */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import nodeFs, { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import nodePromises from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -392,6 +393,334 @@ describe('in-process guard', () => {
   });
 });
 
+describe('source-write guard (private fs and fixture checkout)', () => {
+  let box; let repo; let temp; let file; let input; let fs; let promises; let seen; let state;
+  beforeEach(() => {
+    box = realpathSync(mkdtempSync(join(tmpdir(), 'source-write-')));
+    repo = join(box, 'target', 'checkout'); temp = join(box, 'temp');
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    mkdirSync(join(repo, 'skills-src')); mkdirSync(temp);
+    file = join(repo, 'scripts', 'existing.txt'); input = join(temp, 'input.txt');
+    writeFileSync(file, 'original'); writeFileSync(input, 'input');
+    seen = [];
+  });
+  afterEach(() => rmSync(box, { recursive: true, force: true }));
+  function guard({ settings = {}, enforce = true, enabled = true, osTemp = temp, privateFs = {}, privatePromises = {} } = {}) {
+    fs = { ...nodeFs, ...privateFs }; promises = { ...nodePromises, ...privatePromises };
+    state = installHermeticGuards({
+      fs, fsPromises: promises, fetchHost: null, syncBuiltinESMExports: () => {},
+      cwd: () => repo, tmpdir: () => osTemp,
+      state: { ctx: buildGuardContext({ home: box, repoRoot: repo, settings: {
+        ...SETTINGS, guardedRoots: [{ id: 'live-fixture', path: join(box, 'live') }],
+        sourceWrites: { roots: ['scripts', 'skills-src'], ignoreSegments: ['node_modules', '__pycache__', 'target'] },
+        ...settings,
+      } }), enforce, enabled, onViolation: v => seen.push(v), testName: () => 'fixture case' },
+    });
+  }
+  function snapshot(dir = box) {
+    return nodeFs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).map(e => {
+      const p = join(dir, e.name);
+      return [e.name, e.isSymbolicLink() ? nodeFs.readlinkSync(p) : e.isDirectory() ? snapshot(p) : readFileSync(p, 'utf8')];
+    });
+  }
+  function refused(call, kind = 'source-write.', message = /os\.tmpdir\(\)/) {
+    const before = snapshot();
+    expect(call).toThrow(message);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].kind).toContain(kind);
+    expect(snapshot()).toEqual(before);
+  }
+  it('a write under a source root of the checkout is a violation', () => {
+    guard(); refused(() => fs.writeFileSync(file, 'changed'));
+    expect(seen[0].target).toContain(file);
+  });
+  it('an ordinary temp path beside the fixture checkout is not flagged', () => {
+    guard(); fs.writeFileSync(join(temp, 'ok.txt'), 'ok'); expect(seen).toEqual([]);
+  });
+  it.each(['sync', 'callback', 'promise'])('relative symlink target uses the link parent (%s)', async form => {
+    const directory = join(temp, 'links'); mkdirSync(directory);
+    const link = join(directory, 'alias');
+    guard({ settings: { guardedRoots: [{ id: 'live-parent', path: join(box, 'target') }] } });
+    if (form === 'sync') fs.symlinkSync('../input.txt', link);
+    else if (form === 'callback') await new Promise((resolve, reject) => fs.symlink('../input.txt', link, error => error ? reject(error) : resolve()));
+    else await promises.symlink('../input.txt', link);
+    expect(nodeFs.readlinkSync(link)).toBe('../input.txt');
+    expect(readFileSync(link, 'utf8')).toBe('input');
+    expect(seen).toEqual([]);
+  });
+  it.each(['sync', 'callback', 'promise'])('relative symlink target into live state is refused (%s)', async form => {
+    const link = join(temp, 'alias'); guard();
+    if (form === 'promise') await expect(promises.symlink('../live/secret', link)).rejects.toThrow(/live-fixture/);
+    else refused(() => form === 'sync' ? fs.symlinkSync('../live/secret', link)
+      : fs.symlink('../live/secret', link, () => {}), 'fs.symlink', /live-fixture/);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].target).toContain(join(box, 'live', 'secret'));
+    expect(nodeFs.existsSync(link)).toBe(false);
+  });
+  it('a temp directory inside a root is exempt', () => {
+    temp = join(repo, 'scripts', 'temp'); mkdirSync(temp); guard();
+    fs.writeFileSync(join(temp, 'ok'), 'ok'); fs.mkdirSync(join(temp, 'new'));
+    expect(seen).toEqual([]);
+  });
+  const functions = ['writeFile', 'appendFile', 'truncate', 'mkdtemp', 'mkdir', 'copyFile', 'cp', 'rename', 'symlink', 'link', 'open'];
+  it.each(functions.flatMap(fn => ['sync', 'callback', 'promise'].map(form => ({ fn, form }))))(
+    'source-write $fn $form', async ({ fn, form }) => {
+      guard();
+      const dest = join(repo, 'scripts', 'new');
+      const args = {
+        writeFile: [file, 'changed'], appendFile: [file, 'changed'], truncate: [file, 0],
+        mkdtemp: [dest], mkdir: [dest, { recursive: true }], copyFile: [input, file], cp: [input, file],
+        rename: [input, file], symlink: [input, dest], link: [input, dest], open: [file, 'w'],
+      }[fn];
+      const before = snapshot();
+      const invoke = async () => {
+        let result;
+        if (form === 'sync') result = fs[fn + 'Sync'](...args);
+        else if (form === 'promise') result = await promises[fn](...args);
+        else result = await new Promise((resolve, reject) => fs[fn](...args, (error, value) => error ? reject(error) : resolve(value)));
+        if (fn === 'open') {
+          if (form === 'promise') await result.close(); else nodeFs.closeSync(result);
+        }
+      };
+      await expect(invoke()).rejects.toMatchObject({ code: 'EHERMETIC' });
+      expect(seen).toEqual([{ kind: 'source-write.' + fn + (form === 'sync' ? 'Sync' : ''), target: expect.any(String) }]);
+      expect(snapshot()).toEqual(before);
+    });
+  it.each(['w', 'a', 'r+', nodeFs.constants.O_WRONLY, nodeFs.constants.O_RDWR | nodeFs.constants.O_CREAT])(
+    'writing open flag %s is refused', flags => {
+      guard(); refused(() => fs.openSync(file, flags));
+    });
+  it('reads, deletes and recursive mkdir of an existing directory are allowed', () => {
+    guard();
+    expect(fs.readFileSync(file, 'utf8')).toBe('original');
+    const fd = fs.openSync(file, 'r'); nodeFs.closeSync(fd);
+    fs.mkdirSync(join(repo, 'scripts'), { recursive: true });
+    fs.unlinkSync(file); expect(seen).toEqual([]);
+  });
+  it.each(['scripts/node_modules', 'scripts/__pycache__', 'scripts/target', 'skills-src/target', 'src', 'scripts-extra'])(
+    'writes in %s are allowed', dir => {
+      mkdirSync(join(repo, dir), { recursive: true }); guard();
+      fs.writeFileSync(join(repo, dir, 'ok'), 'ok'); expect(seen).toEqual([]);
+    });
+  it('a checkout under an ancestor named target stays protected', () => {
+    guard(); refused(() => fs.writeFileSync(file, 'changed'));
+  });
+  it('copy source under a root with destination outside is not flagged', () => {
+    guard(); fs.copyFileSync(file, join(temp, 'copy')); fs.cpSync(file, join(temp, 'cp'));
+    expect(seen).toEqual([]);
+  });
+  it.each(['into', 'out of'])('rename %s a root is refused', direction => {
+    guard(); refused(() => fs.renameSync(...(direction === 'into' ? [input, file] : [file, input])));
+  });
+  it.each(['writeFile', 'appendFile', 'truncate', 'open', 'copyFile', 'cp'])(
+    'a link in temp pointing at a file under a root: %s', fn => {
+      const link = join(temp, 'alias'); nodeFs.symlinkSync(file, link); guard();
+      const args = fn === 'copyFile' || fn === 'cp' ? [input, link] : [link, fn === 'open' ? 'w' : fn === 'truncate' ? 0 : 'x'];
+      refused(() => fs[fn + 'Sync'](...args));
+    });
+  it('a dangling link into a root is refused', () => {
+    const link = join(temp, 'alias'); nodeFs.symlinkSync(join(repo, 'scripts', 'missing'), link);
+    guard(); refused(() => fs.writeFileSync(link, 'x'));
+  });
+  it('a symlinked parent directory is resolved', () => {
+    nodeFs.symlinkSync(join(repo, 'scripts'), join(temp, 'alias'));
+    guard(); refused(() => fs.mkdirSync(join(temp, 'alias', 'new')));
+  });
+  it('a missing nested parent stays protected', () => {
+    guard(); refused(() => fs.mkdirSync(join(repo, 'scripts', 'missing', 'nested'), { recursive: true }));
+  });
+  it('cp onto a symlink under a root is refused before any change', () => {
+    const alias = join(repo, 'scripts', 'alias'); nodeFs.symlinkSync(input, alias);
+    guard(); refused(() => fs.cpSync(input, alias, { force: true }));
+  });
+  it('recursive cp into the checkout root is refused before any change', () => {
+    guard(); refused(() => fs.cpSync(temp, repo, { recursive: true }));
+  });
+  function recursiveCopyFixture() {
+    const source = join(temp, 'source'); const destination = join(temp, 'destination');
+    mkdirSync(join(source, 'subdir'), { recursive: true }); mkdirSync(destination);
+    writeFileSync(join(source, 'subdir', 'existing.txt'), 'overwrite');
+    writeFileSync(join(source, 'subdir', 'new.txt'), 'create');
+    return { source, destination, options: { recursive: true, dereference: true } };
+  }
+  it('recursive cp refuses a nested destination symlink into a protected root', () => {
+    const { source, destination, options } = recursiveCopyFixture();
+    nodeFs.symlinkSync(join(repo, 'scripts'), join(destination, 'subdir'));
+    guard();
+    const before = snapshot();
+    expect(() => fs.cpSync(source, destination, options)).toThrow(expect.objectContaining({ code: 'EHERMETIC' }));
+    expect(seen).toEqual([{ kind: 'source-write.cpSync', target: expect.stringContaining(join(repo, 'scripts')) }]);
+    expect(snapshot()).toEqual(before);
+    expect(readFileSync(file, 'utf8')).toBe('original');
+    expect(existsSync(join(repo, 'scripts', 'new.txt'))).toBe(false);
+  });
+  it.each(['callback', 'promise'])('recursive cp refuses a nested protected destination: %s', async form => {
+    const { source, destination, options } = recursiveCopyFixture();
+    nodeFs.symlinkSync(join(repo, 'scripts'), join(destination, 'subdir'));
+    guard(); const before = snapshot();
+    const copy = () => form === 'promise' ? promises.cp(source, destination, options)
+      : new Promise((resolve, reject) => fs.cp(source, destination, options, error => error ? reject(error) : resolve()));
+    await expect(copy()).rejects.toMatchObject({ code: 'EHERMETIC' });
+    expect(seen).toEqual([{ kind: 'source-write.cp', target: expect.stringContaining(join(repo, 'scripts')) }]);
+    expect(snapshot()).toEqual(before);
+  });
+  it('recursive cp with an ordinary destination is allowed', () => {
+    const { source, destination, options } = recursiveCopyFixture();
+    mkdirSync(join(destination, 'subdir'));
+    guard(); fs.cpSync(source, destination, options);
+    expect(readFileSync(join(destination, 'subdir', 'new.txt'), 'utf8')).toBe('create');
+    expect(seen).toEqual([]);
+  });
+  it('recursive cp refuses unreadable destination evidence before copying', () => {
+    const { source, destination, options } = recursiveCopyFixture();
+    const copy = vi.fn();
+    guard({ privateFs: { cpSync: copy, readdirSync: p => {
+      if (p === destination) throw Object.assign(Error('fixture unreadable'), { code: 'EACCES' });
+      return nodeFs.readdirSync(p);
+    } } });
+    refused(() => fs.cpSync(source, destination, options), 'source-write.cpSync', /source path unresolved.*EACCES.*os\.tmpdir\(\)/);
+    expect(copy).not.toHaveBeenCalled();
+  });
+  it('recursive cp refuses oversized destination evidence before copying', () => {
+    const { source, destination, options } = recursiveCopyFixture();
+    const copy = vi.fn();
+    guard({ privateFs: { cpSync: copy, readdirSync: p => p === destination
+      ? Array.from({ length: 1025 }, (_, i) => 'entry-' + i) : nodeFs.readdirSync(p) } });
+    refused(() => fs.cpSync(source, destination, options), 'source-write.cpSync', /destination.*1024.*os\.tmpdir\(\)/);
+    expect(copy).not.toHaveBeenCalled();
+  });
+  it.each(['sync', 'callback', 'promise'].flatMap(form => [
+    { evidence: 'non-array listing', listing: null, reason: 'listing malformed' },
+    { evidence: 'empty entry name', listing: [''], reason: 'entry malformed' },
+    { evidence: 'dot entry name', listing: ['.'], reason: 'entry malformed' },
+    { evidence: 'parent entry name', listing: ['..'], reason: 'entry malformed' },
+    { evidence: 'entry name with a path separator', listing: [join('nested', 'name')], reason: 'entry malformed' },
+    { evidence: 'entry name with a NUL', listing: ['bad\0name'], reason: 'entry malformed' },
+    { evidence: 'non-string entry name', listing: [42], reason: 'entry malformed' },
+  ].map(test => ({ ...test, form }))))('cp $form refuses $evidence before copying', async ({ form, listing, reason }) => {
+    const { source, destination, options } = recursiveCopyFixture();
+    const copy = vi.fn();
+    guard({ privateFs: { cpSync: copy, cp: copy,
+      readdirSync: p => p === destination ? listing : nodeFs.readdirSync(p),
+    }, privatePromises: { cp: copy } });
+    const before = snapshot();
+    const error = { code: 'EHERMETIC', message: expect.stringContaining(reason) };
+    if (form === 'promise') await expect(promises.cp(source, destination, options)).rejects.toMatchObject(error);
+    else expect(() => form === 'sync' ? fs.cpSync(source, destination, options)
+      : fs.cp(source, destination, options, () => {})).toThrow(expect.objectContaining(error));
+    expect(copy).not.toHaveBeenCalled();
+    expect(seen).toEqual([{ kind: 'source-write.cp' + (form === 'sync' ? 'Sync' : ''),
+      target: expect.stringContaining(reason) }]);
+    expect(snapshot()).toEqual(before);
+  });
+  it('recursive cp refuses a destination directory cycle before copying', () => {
+    const { source, destination, options } = recursiveCopyFixture();
+    nodeFs.symlinkSync(destination, join(destination, 'cycle'));
+    const copy = vi.fn(); guard({ privateFs: { cpSync: copy } });
+    refused(() => fs.cpSync(source, destination, options), 'source-write.cpSync', /destination.*cycle.*os\.tmpdir\(\)/);
+    expect(copy).not.toHaveBeenCalled();
+  });
+  it('recursive cp never reads a nested live-state destination', () => {
+    const { source, destination, options } = recursiveCopyFixture();
+    const live = join(box, 'live'); mkdirSync(live);
+    nodeFs.symlinkSync(live, join(destination, 'subdir'));
+    const reads = []; const copy = vi.fn();
+    const readers = Object.fromEntries(['lstatSync', 'readlinkSync', 'statSync', 'readdirSync'].map(fn => [fn, p => {
+      reads.push(p); return nodeFs[fn](p);
+    }]));
+    guard({ privateFs: { ...readers, cpSync: copy } });
+    refused(() => fs.cpSync(source, destination, options), 'fs.', /live-fixture/);
+    expect(copy).not.toHaveBeenCalled();
+    expect(reads.some(p => p === live || p.startsWith(live + '/'))).toBe(false);
+  });
+  it('a link through an ignored directory ending in a protected path is flagged', () => {
+    mkdirSync(join(repo, 'scripts', 'target'));
+    const alias = join(repo, 'scripts', 'target', 'alias'); nodeFs.symlinkSync(file, alias);
+    guard(); refused(() => fs.writeFileSync(alias, 'x'));
+  });
+  it('dot-dot after a symlink follows the filesystem', () => {
+    mkdirSync(join(repo, 'scripts', 'nested'));
+    nodeFs.symlinkSync(join(repo, 'scripts', 'nested'), join(temp, 'alias'));
+    guard(); refused(() => fs.writeFileSync(join(temp, 'alias') + '/../existing.txt', 'x'));
+  });
+  it.each(['loop', 'hop limit', 'metadata error'])('unresolved source path: %s terminates and refuses', scenario => {
+    const alias = join(temp, 'alias');
+    if (scenario === 'loop') nodeFs.symlinkSync(alias, alias);
+    if (scenario === 'hop limit') {
+      for (let i = 0; i < 33; i++) nodeFs.symlinkSync(i === 32 ? input : join(temp, 'hop' + (i + 1)), join(temp, 'hop' + i));
+    }
+    guard({ privateFs: scenario === 'metadata error' ? {
+      lstatSync: p => { if (p === alias) throw Object.assign(Error('unreadable'), { code: 'EACCES' }); return nodeFs.lstatSync(p); },
+    } : {} });
+    refused(() => fs.writeFileSync(scenario === 'hop limit' ? join(temp, 'hop0') : alias, 'x'), 'source-write.', /source path unresolved.*os\.tmpdir\(\)/);
+  });
+  it('missing component then dot-dot still resolves a later alias (audit :433)', () => {
+    nodeFs.symlinkSync(join(repo, 'scripts'), join(repo, 'alias')); guard();
+    refused(() => fs.mkdirSync(repo + '/missing/../alias/new', { recursive: true }));
+  });
+  it('mkdtemp treats dot-dot as a name prefix (audit :426)', () => {
+    guard(); refused(() => fs.mkdtempSync(join(repo, 'scripts') + '/..'));
+  });
+  it('mkdtemp outside roots is allowed', () => {
+    guard(); const p = fs.mkdtempSync(join(temp, 'x-'));
+    expect(nodeFs.statSync(p).isDirectory()).toBe(true); expect(seen).toEqual([]);
+  });
+  it('lossy Buffer paths are unresolved (audit :416)', () => {
+    guard(); refused(() => fs.writeFileSync(Buffer.concat([Buffer.from(temp + '/'), Buffer.from([0xff])]), 'x'),
+      'source-write.', /source path unresolved.*os\.tmpdir\(\)/);
+  });
+  it.each(['Buffer', 'file URL', 'relative'])('%s paths are checked', form => {
+    // The underlying private writer also uses the fixture cwd, including on the red run.
+    guard({ privateFs: form === 'relative' ? { writeFileSync: (p, data) => writeFileSync(join(repo, p), data) } : {} });
+    const p = form === 'Buffer' ? Buffer.from(file) : form === 'file URL' ? pathToFileURL(file) : 'scripts/existing.txt';
+    refused(() => fs.writeFileSync(p, 'x'));
+  });
+  it('metadata never reads a live-state symlink target (audit :430)', () => {
+    const live = join(box, 'live'); mkdirSync(live);
+    nodeFs.symlinkSync(join(live, 'secret'), join(temp, 'alias'));
+    const reads = [];
+    const readers = Object.fromEntries(['lstatSync', 'readlinkSync', 'statSync', 'readdirSync'].map(fn => [fn, p => {
+      reads.push(p); return nodeFs[fn](p);
+    }]));
+    guard({ privateFs: readers });
+    refused(() => fs.writeFileSync(join(temp, 'alias'), 'x'), 'fs.', /live-fixture/);
+    expect(reads.some(p => p === live || p.startsWith(live + '/'))).toBe(false);
+  });
+  it.each(['rename', 'cp'])('lexical symlink root remains protected for %s (audit :466)', fn => {
+    rmSync(join(repo, 'scripts'), { recursive: true });
+    const sibling = join(box, 'sibling'); mkdirSync(sibling);
+    nodeFs.symlinkSync(sibling, join(repo, 'scripts')); guard();
+    refused(() => fn === 'rename' ? fs.renameSync(join(repo, 'scripts'), join(temp, 'moved'))
+      : fs.cpSync(input, join(repo, 'scripts'), { recursive: true }));
+  });
+  it('report mode records and does not throw', () => {
+    guard({ enforce: false }); fs.writeFileSync(file, 'reported');
+    expect(seen).toHaveLength(1); expect(readFileSync(file, 'utf8')).toBe('reported');
+  });
+  it('a disabled guard records nothing', () => {
+    guard({ enabled: false }); fs.writeFileSync(file, 'disabled'); expect(seen).toEqual([]);
+  });
+  it('a settings object without sourceWrites leaves the rule off', () => {
+    guard({ settings: { sourceWrites: undefined } }); fs.writeFileSync(file, 'legacy'); expect(seen).toEqual([]);
+  });
+});
+
+describe('sourceWrites settings validation', () => {
+  const valid = { roots: ['scripts', 'skills-src'], ignoreSegments: ['target'] };
+  it.each([
+    null, [], 'scripts', 1, {}, { roots: [] }, { roots: ['scripts'] },
+    { ...valid, roots: null }, { ...valid, roots: 'scripts' },
+    ...['', '.', '..', '/scripts', '../scripts', 'scripts/../x', 'scripts/./x', 'scripts\\x', 3].map(root => ({ ...valid, roots: [root] })),
+    { ...valid, ignoreSegments: null }, { ...valid, ignoreSegments: 'target' },
+    ...['', '.', '..', '/target', 'a/b', 'a\\b', 3].map(segment => ({ ...valid, ignoreSegments: [segment] })),
+  ])('malformed sourceWrites refuses at load: %j', sourceWrites => {
+    expect(() => parseHermeticSettings({ ...SETTINGS, sourceWrites })).toThrow(/sourceWrites/);
+  });
+  it('older settings without the block remain supported', () => {
+    expect(parseHermeticSettings(SETTINGS)).toBe(SETTINGS);
+  });
+});
+
 // The per-file lifecycle (setupHermeticTestFile): drives the REAL function with captured hook callbacks, a stub fs (so
 // the worker's own guard is never re-pointed) and a throwaway checkout — see hermetic-tests-vitest.mjs#guardFs.
 describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', () => {
@@ -416,13 +745,15 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
       hermeticDebt: { files: debt.map((file) => ({ file, reason: 'declared debt for the lifecycle test' })) },
       guardedRoots: [{ id: 'live-root', path: live }],
       primaryCheckout: join(box, 'primary'),
+      sourceWrites: { roots: ['scripts', 'skills-src'], ignoreSegments: ['node_modules', '__pycache__', 'target'] },
     }));
     const hooks = { beforeEach: [], afterEach: [], afterAll: [] };
-    const fs = { readFileSync: () => 'bytes', existsSync: () => true };
+    const fs = { ...nodeFs, readFileSync: () => 'bytes', existsSync: () => true, writeFileSync: () => undefined };
     setupHermeticTestFile({
       beforeEach: (fn) => hooks.beforeEach.push(fn), afterEach: (fn) => hooks.afterEach.push(fn), afterAll: (fn) => hooks.afterAll.push(fn),
       expect: { getState: () => ({ testPath: join(repo, testFile), currentTestName: 'case one' }) },
-      repoRoot: repo, ambient, violationsDir, afterSettle, guardFs: { fs, fsPromises: {}, fetchHost: null },
+      repoRoot: repo, home: box, cwd: () => repo, tmpdir: () => join(box, 'os-temp'),
+      ambient, violationsDir, afterSettle, guardFs: { fs, fsPromises: {}, fetchHost: null },
     });
     const run = (hook) => hooks[hook].forEach((fn) => fn());
     const logRow = (testId, kind, target) => {
@@ -442,6 +773,32 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
     h.run('beforeEach');
     expect(() => h.run('afterEach')).not.toThrow();
     expect(() => h.run('afterAll')).not.toThrow();
+  });
+
+  it('a swallowed source-write violation still fails through setupHermeticTestFile', () => {
+    const h = harness(); h.run('beforeEach');
+    try { h.fs.writeFileSync(join(h.repo, 'scripts', 'fixture'), 'x'); } catch { /* intentional swallow */ }
+    expect(() => h.run('afterEach')).toThrow(/source-write\.writeFileSync.*[\s\S]*os\.tmpdir\(\)/);
+  });
+  it('a late source-write violation fails the file', () => {
+    const h = harness(); h.run('beforeEach'); h.run('afterEach');
+    expect(() => h.fs.writeFileSync(join(h.repo, 'scripts', 'late'), 'x')).toThrow(HermeticAccessError);
+    expect(() => h.run('afterAll')).toThrow(/source-write/);
+  });
+  it('source-write debt records and does not fail', () => {
+    const h = harness({ testFile: 'a/debt.test.mjs', debt: ['a/debt.test.mjs'] });
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      h.run('beforeEach'); h.fs.writeFileSync(join(h.repo, 'scripts', 'fixture'), 'x');
+      expect(() => h.run('afterEach')).not.toThrow();
+      expect(err.mock.calls.map(c => String(c[0])).join('')).toMatch(/\[hermetic-debt\].*source-write/);
+    } finally { err.mockRestore(); }
+  });
+  it('a run with both a live read and a source write reports both', () => {
+    const h = harness(); h.run('beforeEach');
+    try { h.fs.readFileSync(join(h.live, 'state')); } catch { /* intentional */ }
+    try { h.fs.writeFileSync(join(h.repo, 'scripts', 'fixture'), 'x'); } catch { /* intentional */ }
+    expect(() => h.run('afterEach')).toThrow(/fs\.readFileSync[\s\S]*source-write\.writeFileSync[\s\S]*os\.tmpdir\(\)/);
   });
 
   it('a live read the code under test SWALLOWED still fails the test in afterEach', () => {
@@ -544,6 +901,7 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
 describe('declared settings', () => {
   const settings = loadHermeticSettings(ROOT);
   it('parse, and every live-suite test exists with a reason', () => {
+    expect(settings.sourceWrites.roots).toEqual(['scripts', 'skills-src']);
     for (const f of liveSuiteFiles(settings)) expect(existsSync(join(ROOT, f)), f).toBe(true);
   });
   it('hermetic debt may only shrink: at most HERMETIC_DEBT_MAX files, each real, each with a reason, none live', () => {
