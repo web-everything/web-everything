@@ -7,6 +7,7 @@ export const FINDING_CLASSES = Object.freeze([
 ]);
 const DEFAULT_ACTIONS = Object.freeze(Object.fromEntries(FINDING_CLASSES.map((key, i) =>
   [key, i < 3 ? 'fix-now' : 'defer-card'])));
+export const DEFAULT_FINDING_CLASS_ACTIONS = DEFAULT_ACTIONS;
 
 /** The valid classes a finding retains besides its selected one; anything else is dropped. PURE. */
 export function validAlsoClasses(list, selected) {
