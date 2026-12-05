@@ -1,8 +1,11 @@
 /**
  * @file scripts/lib/__tests__/helpers/write-executable.mjs
- * @description Write an executable test fixture that is safe to exec at once. In a multi-threaded vitest
- * worker, a descriptor opened for writing here can be inherited by a sibling thread's fork, and Linux then
- * refuses the exec with ETXTBSY. A short-lived child does the write, so this process never holds one.
+ * @description Write an executable test fixture that is safe to exec at once.
+ * WRITE-EXECUTABLE-FIXTURE-1 invariant:
+ * "The parent never opens the executable fixture for writing; a synchronous child writes and chmods it, and successful child completion precedes execution; child failure propagates."
+ * Suspected cause of the Linux ETXTBSY flake (not reproduced): a sibling thread's fork inherited a
+ * write descriptor from a multi-threaded vitest worker. A short-lived child writes the fixture and
+ * exits before execution, removing that suspected path without proving it caused the observed failure.
  */
 import { execFileSync } from 'node:child_process';
 
