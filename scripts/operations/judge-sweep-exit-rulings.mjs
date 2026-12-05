@@ -3,29 +3,42 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+export function resolveExitRulingsPath({ readFile = readFileSync } = {}) {
+  let path;
+  let settingsText;
+  try {
+    settingsText = String(readFile(new URL('../settings/judge-sweep-stall.json', import.meta.url), 'utf8'));
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return { path: null, errors: ['exit rulings settings unreadable'] };
+  }
+  if (settingsText !== undefined) {
+    let settings;
+    try { settings = JSON.parse(settingsText); }
+    catch { return { path: null, errors: ['exit rulings settings invalid'] }; }
+    const configured = settings?.judgeSweepStall?.exitRulingsPath;
+    if (typeof configured !== 'string' || !configured.trim()) {
+      return { path: null, errors: ['exit rulings settings invalid'] };
+    }
+    path = configured;
+  }
+  path ??= join(homedir(), 'workspace/.operations/handoff/rulings-history.jsonl');
+  return { path, errors: [] };
+}
+
+export function readExitRulingsText({ path, readFile = readFileSync }) {
+  try { return { text: String(readFile(path, 'utf8')), errors: [] }; }
+  catch { return { text: null, errors: ['exit rulings unreadable'] }; }
+}
+
 export function readExitRulingPrs({ path, readFile = readFileSync } = {}) {
   if (path === undefined) {
-    let settingsText;
-    try {
-      settingsText = String(readFile(new URL('../settings/judge-sweep-stall.json', import.meta.url), 'utf8'));
-    } catch (error) {
-      if (error?.code !== 'ENOENT') return { prs: new Set(), errors: ['exit rulings settings unreadable'] };
-    }
-    if (settingsText !== undefined) {
-      let settings;
-      try { settings = JSON.parse(settingsText); }
-      catch { return { prs: new Set(), errors: ['exit rulings settings invalid'] }; }
-      const configured = settings?.judgeSweepStall?.exitRulingsPath;
-      if (typeof configured !== 'string' || !configured.trim()) {
-        return { prs: new Set(), errors: ['exit rulings settings invalid'] };
-      }
-      path = configured;
-    }
-    path ??= join(homedir(), 'workspace/.operations/handoff/rulings-history.jsonl');
+    const resolved = resolveExitRulingsPath({ readFile });
+    if (resolved.errors.length) return { prs: new Set(), errors: resolved.errors };
+    path = resolved.path;
   }
-  let text;
-  try { text = String(readFile(path, 'utf8')); }
-  catch { return { prs: new Set(), errors: ['exit rulings unreadable'] }; }
+  const read = readExitRulingsText({ path, readFile });
+  if (read.errors.length) return { prs: new Set(), errors: read.errors };
+  const text = read.text;
   const prs = new Set();
   let malformed = 0;
   for (const line of text.split('\n')) {
