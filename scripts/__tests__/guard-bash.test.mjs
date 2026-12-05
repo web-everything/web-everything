@@ -9,7 +9,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import {
   orchestratorDelegateReason,
-  decide, reason, isBacklogMutation, isPrimaryCwd, isLaneCwd, resolveEffectiveCwd,
+  decide, reason, computeFixClaimCtx, isBacklogMutation, isPrimaryCwd, isLaneCwd, resolveEffectiveCwd,
   siblingLaneLeases,
   laneRootFromCwd, isDestructiveLaneGitOp, hasDestructiveLaneOp, canonicalGitOp,
   isVerificationRun, isBackgrounded, backgroundedVerificationReason, dispatchedAgentVerificationReason,
@@ -20,7 +20,7 @@ import {
   isTreeWritingBuildRun, isGeneratorScriptRun, isFileWriteRedirect, primaryTreeWriteReason,
   daemonCloneWriteReason,
   mainSessionDelegateNudge, hasLeadingEnvEscape, canonicalCommand, shellTokens, stripHeredocBodies,
-  splitSegments, runnerInvocation, parseSegments, unparseableReason, heredocScan,
+  splitSegments, runnerInvocation, parseSegments, unparseableReason, heredocScan, envSplitString,
   nestedCommandStrings, fileWriteTargets, collateralStepsNotice, mergeBreakGlassUsed,
   rawHeavyCommandReason, vitestRunFileTargetCount,
 } from '../guard-bash.mjs';
@@ -1412,7 +1412,800 @@ describe('guard-bash — differential write-shape table (#2108 review r5)', () =
   });
 });
 
+// Exercise the real hook entry point with private state and explicit subprocess/clock fixtures.
+// Loading source modules is allowed; checkout settings and host services are never test evidence.
+function rawPrHook(command, { cwd, env = {} } = {}) {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'raw-pr-hook-fixture-'));
+  cwd ??= root;
+  try {
+    const bin = join(root, 'bin');
+    const home = join(root, 'home');
+    mkdirSync(bin);
+    mkdirSync(home);
+    const calls = join(root, 'external-calls');
+    writeFileSync(calls, '');
+    for (const name of ['gh', 'git', 'pgrep', 'ps', 'launchctl']) {
+      writeFileSync(join(bin, name), `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(calls)}, ${JSON.stringify(name + '\n')});
+process.exit(97);
+`, { mode: 0o755 });
+    }
+    const preferences = join(root, 'preferences.json');
+    writeFileSync(preferences, '{}');
+    const preload = join(root, 'fixture.cjs');
+    writeFileSync(preload, `
+const fs = require('node:fs');
+const os = require('node:os');
+const read = fs.readFileSync;
+const list = fs.readdirSync;
+fs.readFileSync = function (path, ...args) {
+  if (String(path).endsWith('/scripts/dispatch-settings.json')) return '{}';
+  return read.call(this, path, ...args);
+};
+fs.readdirSync = function (path, ...args) {
+  if (String(path).endsWith('/scripts/settings')) return [];
+  return list.call(this, path, ...args);
+};
+os.homedir = () => process.env.HOME;
+os.userInfo = () => ({ homedir: process.env.HOME, username: 'fixture', uid: 1000, gid: 1000, shell: '' });
+Date.now = () => 1796256000000;
+require('node:module').syncBuiltinESMExports();
+`);
+    const output = execFileSync(process.execPath, ['--require', preload,
+      join(dirname(fileURLToPath(import.meta.url)), '..', 'guard-bash.mjs')], {
+      cwd, env: { PATH: bin, HOME: home, TMPDIR: root, WE_HOOK_ROOT: cwd,
+        WE_PLATFORM_PREFERENCES_FILE: preferences, ...env },
+      input: JSON.stringify({ cwd, tool_input: { command } }), encoding: 'utf8',
+      timeout: 10000, maxBuffer: 1024 * 1024,
+    });
+    expect(readFileSync(calls, 'utf8'), 'hook must not consult external services').toBe('');
+    return output;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe('guard-bash — shared tokenizer redirects across wrapper-peeling guards', () => {
+  // Bash is the argv oracle: capture a harmless function's arguments on fd 3 so
+  // redirects cannot hide them, and never execute the guarded command itself.
+  const numericRedirects = ['>', '>>', '>|', '<', '<>', '>&', '<&', '&>', '&>>', '<<', '<<-', '<<<'];
+  const bashMajor = Number(execFileSync('bash', ['--noprofile', '--norc', '-c',
+    'printf "%s" "${BASH_VERSINFO[0]}"'], {
+    env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8', timeout: 5000, maxBuffer: 4096,
+  }));
+  const numericWrappers = [['timeout', '10'], ['nice -n', '5']];
+  const numericCommands = ['gh pr merge 1 --admin', 'git push --force', 'git push origin main', 'gh pr create --fill'];
+  const numericCorpus = numericWrappers.flatMap(([wrapper, number]) => numericRedirects.flatMap(operator =>
+    numericCommands.map(command => [wrapper, number, operator, command])));
+  it.each(numericCorpus)(
+    'matches Bash argv when %s %s has attached %s before %s', (wrapper, number, operator, command) => {
+      const root = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-argv-'));
+      try {
+        writeFileSync(join(root, 'x'), '');
+        const target = operator === '>&' ? '1' : operator === '<&' ? '0' : 'x';
+        const source = `${wrapper} ${number}${operator}${target} ${command}`;
+        // macOS Bash 3 predates &>>. Its documented equivalent keeps the number
+        // in argv and redirects stdout with append, then duplicates stderr.
+        const oracleSource = operator === '&>>' && bashMajor < 4
+          ? `${wrapper} ${number} >>${target} 2>&1 ${command}` : source;
+        const heredoc = operator === '<<' || operator === '<<-' ? '\nx\n' : '';
+        const name = wrapper.split(' ')[0];
+        const argv = execFileSync('bash', ['--noprofile', '--norc', '-c',
+          `exec 3>&1; ${name}() { printf '[%s]' "$@" >&3; }; ${oracleSource}${heredoc}`], {
+          cwd: root, env: { PATH: '/usr/bin:/bin' }, input: '',
+          encoding: 'utf8', timeout: 5000, maxBuffer: 4096,
+        });
+        const bashWords = [...argv.matchAll(/\[([^\]]*)\]/g)].map(match => match[1]);
+        expect(bashWords.length).toBeGreaterThan(0);
+        const expected = bashWords.slice(name === 'timeout' ? 1 : 2).join(' ');
+        expect(canonicalCommand(source)).toBe(expected);
+        if (expected === command) {
+          expect(decide(command)).not.toBeNull();
+          expect(decide(source)).toBe(decide(command));
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  // Pin headWords through canonicalCommand itself: raw-create's shellWords pre-pass can
+  // otherwise hide a regression in the shared tokenizer from end-to-end creation tests.
+  // Operator/target spacing is independent; fd digits must stay separate from the
+  // preceding executable (env2 is a different command, not env with fd 2).
+  const redirects = ['&>', '&>>'].flatMap(operator =>
+    ['', ' '].flatMap(before => ['', ' '].map(after => `${before}${operator}${after}x`)))
+    .concat([' 2>&1', ' 2>& 1', ' 10>&2', ' 10>& 2', '&>"log file"', ' &>> "$LOG"']);
+  const wrappers = [['env', ''], ['timeout', ' 10'], ['sudo', ''], ['command', '']];
+  const prefixes = wrappers.flatMap(([wrapper, args]) =>
+    redirects.map(redirect => `${wrapper}${redirect}${args}`));
+  it.each(prefixes)('canonicalCommand peels a redirected wrapper directly: %s', prefix => {
+    expect(canonicalCommand(`${prefix} gh pr view 1`)).toBe('gh pr view 1');
+  });
+  it.each(redirects)('envSplitString keeps its command across a redirect: %s', redirect => {
+    expect(envSplitString(`env${redirect} -S "gh pr view" 1`)).toBe('gh pr view 1');
+  });
+  const land = ['pr', 'land'].join('-');
+  const guards = [
+    ['merge', 'gh pr merge 1 --admin', /pr-merge-gate/],
+    ['skipPrePrReview', `node scripts/${land}.mjs --skipPrePrReview`, /--skipPrePrReview/],
+    ['force push', 'git push --force', /force/],
+    ['push main', 'git push origin main', /main/],
+    ['raw-create', 'gh pr create --fill', /authored-by-actor/],
+  ];
+  it.each(guards.flatMap(([guard, command, reason]) => prefixes.map(prefix =>
+    [guard, `${prefix} ${command}`, command, reason])))(
+    '%s retains its denial with a redirected wrapper: %s', (_guard, redirected, plain, reason) => {
+      expect(decide(plain)).toMatch(reason);
+      expect(decide(redirected)).toBe(decide(plain));
+    });
+  it.each(guards.flatMap(([guard, command, reason]) => redirects.map(redirect =>
+    [guard, `${command}${redirect}`, command, reason])))(
+    '%s retains its denial with a redirected final argument: %s', (_guard, redirected, plain, reason) => {
+      expect(decide(plain)).toMatch(reason);
+      expect(decide(redirected)).toBe(decide(plain));
+    });
+  it.each(['env "FLAG=&>x"', "env 'FLAG=&>>x'", 'env FLAG=\\&\\>x'])(
+    'canonicalCommand preserves quoted or escaped redirect text in assignments: %s', prefix => {
+      expect(canonicalCommand(`${prefix} gh pr view 1`)).toBe('gh pr view 1');
+    });
+  it('the raw-create escape never disarms another guard', () => {
+    for (const prefix of ['', ...prefixes]) {
+      for (const [command, reason] of [
+        ['gh pr merge 1 --admin', /pr-merge-gate/],
+        ['gh api repos/a/b/pulls/1/merge -X PUT', /pr-merge-gate/],
+        [`node scripts/${land}.mjs --skipPrePrReview`, /--skipPrePrReview/],
+        ['git push --force', /force/],
+        ['git push origin main', /main/],
+      ]) {
+        expect(decide(`RAW_PR_CREATE_OK=1 ${prefix} ${command}`), `${prefix} ${command}`).toMatch(reason);
+      }
+    }
+  });
+  it('keeps an attached digit in the executable name instead of inventing an fd prefix', () => {
+    expect(canonicalCommand('env2>&1 gh pr view 1')).toBe('env2>&1 gh pr view 1');
+  });
+  it.each([
+    [`node scripts/${land}.mjs --skipPrePrReview&>x`, /--skipPrePrReview/],
+    ['env&>x gh pr merge 1 --admin', /pr-merge-gate/],
+    ['timeout&>x 10 gh pr merge 1 --admin', /pr-merge-gate/],
+    ['timeout 10&>x gh pr merge 1 --admin', /pr-merge-gate/],
+    ['timeout 10&>>x git push --force', /force/],
+    ['nice -n 5&>x git push origin main', /main/],
+    ['env&>x git push --force', /force/],
+  ])('denies the reported shared-tokenizer bypass through hook stdin: %s', (command, reason) => {
+    const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
+    try {
+      const output = rawPrHook(command, { cwd });
+      expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(reason),
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+  it('denies a redirected merge through hook stdin at a primary cwd', () => {
+    const root = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
+    const cwd = join(root, 'web-everything', 'web-everything');
+    mkdirSync(cwd, { recursive: true });
+    try {
+      const output = rawPrHook('env&>x gh pr merge 1 --admin', { cwd });
+      expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny',
+        permissionDecisionReason: expect.stringMatching(/blocked at primary cwd/),
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('guard-bash — raw PR creation loses the author stamp', () => {
+  const creationRoutes = [
+    'repositories/123/pulls', 'Repositories/123/Pulls',
+    'repos/a/b//pulls', 'repos/a/b/./pulls', 'repos/a/b/pulls/.',
+    'repos/a/b/Pulls', 'REPOS/a/b/PULLS', 'repos/a/b/pulls//./',
+    'repos/a/b/%2E/pulls', 'repos/a/b/pulls/%2e', 'repos/a/b%2F%2Fpulls',
+    'repos/a/b/unused/../pulls', 'repos/a/b/pulls/1/..',
+    'https://api.github.com/repos/a/b//Pulls/.',
+    'https://github.example/API//v3/./repositories/123/Pulls/.',
+  ];
+  it.each(creationRoutes)('denies PR collection route aliases when POST is possible: %s', endpoint => {
+    for (const flags of ['-X POST', '-f head=h -f base=main -f title=t', '-X "$METHOD"']) {
+      expect(decide(`gh api '${endpoint}' ${flags}`)).toMatch(/authored-by-actor|expansion/);
+    }
+  });
+  it.each(creationRoutes)('allows known reads and individual PR edits through route aliases: %s', endpoint => {
+    expect(decide(`gh api '${endpoint}' -X GET -f state=open`)).toBeNull();
+    expect(decide(`gh api '${endpoint}'`)).toBeNull();
+    expect(decide(`gh api '${endpoint}/1' -X POST -f title=t`)).toBeNull();
+  });
+  it.each(['repositories/123/pulls', 'repos/a/b//pulls', 'repos/a/b/./pulls', 'repos/a/b/Pulls'])(
+    'denies PR collection route aliases through hook stdin: %s', endpoint => {
+      const output = rawPrHook(`gh api ${endpoint} -f head=h -f base=main -f title=t`);
+      expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/authored-by-actor/),
+      });
+    });
+  const creationRedirects = ['< <(printf x)', '0< <(printf x)', '> >(cat)',
+    '2> >(cat)', '{FD}>/dev/null', '{FD}>>"$LOG"', '{FD}</dev/null',
+    '{FD}<>/dev/null', '{FD}>&1', '{FD}>&-', '{FD}< <(printf x)',
+    '{FD}> >(cat)', '< <(printf "%s" "x y")',
+    '< <(cat < <(printf x))', '< \\\n <(printf x)', '{F\\\nD}>/dev/null',
+    '\\\n {FD}>/dev/null', '{FD}>/dev/null \\\n'];
+  const redirectedCreations = creationRedirects.flatMap(redirect => {
+    // A line splice between the escape and gh keeps the escape off,
+    // the same as on main (fail closed).
+    const escapable = !['\\\n {FD}>/dev/null', '{FD}>/dev/null \\\n'].includes(redirect);
+    return [
+      [`gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`, true],
+      [`gh api ${redirect} repos/a/b/pulls -X POST`, true],
+      [`gh pr ${redirect} create`, true], [`gh ${redirect} pr new`, true],
+      [`env ${redirect} gh pr create`, escapable], [`${redirect} gh pr create`, escapable],
+    ];
+  });
+  it.each(redirectedCreations)('denies creation across process and named-descriptor redirects: %s', (command, escapable) => {
+    expect(decide(command)).toMatch(/authored-by-actor/);
+    if (escapable) expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    else expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toMatch(/authored-by-actor/);
+  });
+  it.each(creationRedirects)('allows reads across process and named-descriptor redirects: %s', redirect => {
+    expect(decide(`gh ${redirect} pr view 1`)).toBeNull();
+    expect(decide(`gh api ${redirect} repos/a/b/pulls -X GET`)).toBeNull();
+  });
+  it.each(['gh "{FD}">/dev/null pr create', "gh '{FD}'>/dev/null pr create",
+    'gh \\{FD\\}>/dev/null pr create', 'gh "<(printf x)" pr create',
+    'gh \\<\\(printf\\ x\\) pr create', 'gh {FD} >/dev/null pr create'])(
+    'preserves literal redirect-like arguments: %s', command => {
+      expect(decide(command)).toBeNull();
+    });
+  it.each(['< <(printf x)', '{FD}>/dev/null', '{FD}< <(printf x)'])(
+    'denies redirected API creation through hook stdin: %s', redirect => {
+      const command = `gh ${redirect} api repos/a/b/pulls -f title=t -f head=feature -f base=main -f body=b`;
+      expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/authored-by-actor/),
+      });
+    });
+  it('REST creation uses the final explicit method', () => {
+    for (const flags of ['-X GET -X POST', '-X GET --method=POST', '-XGET --method POST',
+      '-X GET -f head=h -X POST', '-X "$METHOD" -X POST']) {
+      expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toMatch(/authored-by-actor|expansion/);
+    }
+    for (const flags of ['-X POST -X GET', '--method POST -X GET', '--method=POST -XGET',
+      '-X POST -X GET -f head=h', '-X "$METHOD" -X GET']) {
+      expect(decide(`gh api repos/a/b/pulls ${flags}`), flags).toBeNull();
+    }
+  });
+  it.each([
+    'gh pr < <(printf x; printf y) create',
+    'gh pr < <(printf x; printf y) merge 1 --admin',
+    'git < <(printf x; printf y) push --force',
+    'gh > >(printf x; printf y) api repos/a/b/pulls -X POST',
+    'gh pr < <(printf x\nprintf y) create',
+    'gh pr < <(printf "%s" "$(printf x; printf y)"; printf z) create',
+    'env gh pr < <(printf x && printf y) merge 1 --admin',
+    'gh pr < <(printf x # )\nprintf y) create',
+    'git < <(printf x # (\nprintf y) push --force',
+    'cat <(gh pr < <(printf x; printf y) create)',
+    'gh pr < <(printf \\x#; printf "(") create',
+    'echo "$(gh pr < <(printf x; printf y) create)"',
+    'bash -c "gh pr < <(printf x; printf y) merge 1 --admin"',
+  ])('denies gated commands across multi-statement process substitutions through hook stdin: %s', command => {
+    expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+    });
+  });
+  it.each([
+    ['command substitution', command => `echo $(${command})`],
+    ['backtick substitution', command => `echo \`${command}\``],
+    ['shell script string', command => `bash -c '${command}'`],
+  ])('process substitutions cannot consume the legacy nested-command budget: %s', (_name, wrap) => {
+    // Both walks reach NESTED_NODE_CAP (64). Keep the guarded legacy command last,
+    // so processing the preceding process substitutions cannot steal its slot.
+    const processes = Array.from({ length: 64 }, (_, i) => `<(printf process-${i})`).join(' ');
+    const legacy = Array.from({ length: 63 }, (_, i) => wrap(`printf legacy-${i}`)).join('; ');
+    const command = tail => `cat ${processes}; ${legacy}; ${wrap(tail)}`;
+    expect(decide(command('gh pr view 1'))).toBeNull();
+    expect(decide(command('gh pr create'))).toMatch(/authored-by-actor/);
+    expect(JSON.parse(rawPrHook(command('gh pr create')) || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+      permissionDecisionReason: expect.stringMatching(/authored-by-actor/),
+    });
+  });
+  it.each([
+    'echo ' + '<(:) '.repeat(65) + '<(gh pr < <(printf x; printf y) create)',
+    'echo <('.repeat(5) + 'gh pr < <(printf x; printf y) create' + ')'.repeat(5),
+    'gh pr < <(printf ${x:-(}; printf y) create',
+  ])('fails closed when process substitutions exceed inspection bounds or syntax: %s', command => {
+    expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+      permissionDecisionReason: expect.stringMatching(/process substitution.*simpler commands/),
+    });
+  });
+  it.each([
+    'gh pr < <(printf x; printf y) view 1',
+    'gh api < <(printf x # )\nprintf y) repos/a/b/pulls -X GET',
+    'echo "<(printf x; printf y)"',
+    "echo '<(printf x; printf y)'",
+    'echo \\<\\(printf\\ x\\;\\ printf\\ y\\)',
+    'echo \\\n# <(literal comment',
+    'echo "$(gh pr < <(printf x; printf y) view 1)"',
+    'bash -c "gh pr < <(printf x; printf y) view 1"',
+  ])('allows reads and literal process-substitution text: %s', command => {
+    expect(decide(command)).toBeNull();
+  });
+  it('keeps fix-claim pushes tied to their segments after expanding process substitutions', async () => {
+    const push = 'MAIN_PUSH_OK=1 git push origin HEAD:refs/heads/lane/held';
+    const command = `echo <(printf x; printf y); ${push}`;
+    const ctx = await computeFixClaimCtx(command, { deps: { fp: {
+      listLiveFixClaims: () => [{ meta: { repo: 'fixture', branch: 'lane/held', pr: 1 } }],
+      isClaimHolder: () => false,
+      resolvePushDestinations: segment => segment.trim() === push
+        ? [{ repoKey: 'fixture', branches: ['lane/held'] }] : [],
+      pushRefusal: () => ({ message: 'fixture fix claim held' }),
+    } } });
+    expect(ctx.fixPushes).toHaveLength(1);
+    expect(ctx.fixPushes[0].segment).toBe(push);
+    expect(decide(command, ctx)).toMatch(/fixture fix claim held/);
+  });
+  it.each([
+    'echo ${x:-(}; gh pr create --fill; case a in a) : };; esac',
+    'echo ${x:-(}; gh pr merge 1 --admin; case a in a) : };; esac',
+    'echo ${x:-(}; git push --force; case a in a) : };; esac',
+    'echo ${x:-(}\ngh pr create --fill\ncase a in a) : };; esac',
+    'echo ${x:-(}\ngh pr merge 1 --admin\ncase a in a) : };; esac',
+  ])('denies gated commands after a parameter-expansion parenthesis through hook stdin: %s', command => {
+    expect(JSON.parse(rawPrHook(command) || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+    });
+  });
+  describe('REST argv stops at shell comments', () => {
+    const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-comment-'));
+    const ctx = { cwd, agentSession: false, daemonCloneRoots: [] };
+    afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+
+    it.each([
+      'gh api -X POST repos/o/r/pulls # -X GET',
+      'gh api repos/o/r/pulls -f title=x # --method GET',
+      'gh api -X POST repos/o/r/pulls # -f x=1 -X DELETE',
+    ])('denies creation despite a method inside a trailing comment: %s', command => {
+      expect(decide(command, ctx)).toMatch(/authored-by-actor/);
+    });
+
+    it('allows a real GET despite POST inside a trailing comment', () => {
+      expect(decide('gh api repos/o/r/pulls # -X POST', ctx)).toBeNull();
+    });
+
+    it.each([
+      'gh api -X POST repos/o/r/pulls -f title=x #-X GET',
+      'gh api -X GET repos/o/r/pulls -f title=a#b -X POST',
+      "gh api -X GET repos/o/r/pulls -f '#' -X POST",
+      'gh api -X GET repos/o/r/pulls -f "#" -X POST',
+    ])('preserves creation denial with compact comments or literal hash words: %s', command => {
+      expect(decide(command, ctx)).toMatch(/authored-by-actor/);
+    });
+
+    it.each([
+      'gh pr list # -X POST',
+      'gh api -X POST repos/o/r/issues # note',
+      'gh api -X GET repos/o/r/pulls -f title=a#b',
+      "gh api -X GET repos/o/r/pulls -f '#'",
+      'gh api -X GET repos/o/r/pulls -f "#"',
+      "gh api -X GET repos/o/r/pulls -f title='x # -X POST'",
+    ])('preserves allowed commands with comments or literal hash words: %s', command => {
+      expect(decide(command, ctx)).toBeNull();
+    });
+  });
+  it('GraphQL creation is refused whatever the method', () => {
+    for (const flags of ['-X GET', '--method GET']) {
+      const command = `gh api graphql ${flags} -f 'query=mutation { createPullRequest(input: {}) { id } }'`;
+      expect(decide(command), flags).toMatch(/authored-by-actor/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`), flags).toBeNull();
+    }
+    expect(decide("gh api graphql -X GET -f 'query=query { viewer { login } }'")).toBeNull();
+  });
+  it('an endpoint that cannot be decoded is refused for any method', () => {
+    for (const command of ["gh api 'repos/a/b/%E0' -X GET", "gh api 'repos/a/b/pulls%' -X GET",
+      "gh api 'repos/a/b/%E0'"]) {
+      expect(decide(command), command).toMatch(/expansion/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`), command).toBeNull();
+    }
+  });
+  it.each([
+    ['gh api repos/$R/pulls/$N', 'gh api "repos/$R/pulls/$N"'],
+    ['gh api repos/$REPO/commits/$SHA/status', 'gh api "repos/$REPO/commits/$SHA/status"'],
+    ['gh -R $REPO pr view 1', 'gh -R "$REPO" pr view 1'],
+  ])('recommends quoting before the escape hatch for an ambiguous read: %s', (command, quoted) => {
+    expect(decide(command)).toMatch(/quote[\s\S]*RAW_PR_CREATE_OK=1/i);
+    expect(decide(quoted)).toBeNull();
+  });
+  it('offers a working quoted read before the escape hatch through hook stdin', () => {
+    const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
+    try {
+      const hook = command => JSON.parse(rawPrHook(command, { cwd }) || '{}');
+      expect(hook('gh api repos/$R/pulls/$N').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny',
+        permissionDecisionReason: expect.stringMatching(/quote[\s\S]*RAW_PR_CREATE_OK=1/i),
+      });
+      expect(hook('gh api "repos/$R/pulls/$N"').hookSpecificOutput?.permissionDecision).not.toBe('deny');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+  it.each(['2>/dev/null', '2>>"$LOG"', '0</dev/null', '3<>/dev/null',
+    '2>&1', '0<&3', '10>/dev/null', '2>|/dev/null'].flatMap(redirect => [
+    `gh ${redirect} pr create`, `gh pr ${redirect} new`,
+    `gh api ${redirect} repos/a/b/pulls -X POST`,
+    `env ${redirect} gh pr create`,
+  ]))('denies creation with attached file descriptors between command words: %s', command => {
+    expect(decide(command)).toEqual(expect.stringMatching(/authored-by-actor/));
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each(['gh 2 > /dev/null pr create', 'gh "2">/dev/null pr create',
+    "gh '2'>/dev/null pr create", 'gh 2\\>/dev/null pr create'])(
+    'preserves numeric argv that is separate from or quoted beside a redirect: %s', command => {
+      expect(decide(command)).toBeNull();
+    });
+  it.each(['>', '>>', '<', '&>', '&>>', '>&', '>|'].flatMap(operator =>
+    ['', ' '].flatMap(space => ['create', 'new'].flatMap(action =>
+      ['gh pr', 'gh -R a/b pr'].map(prefix => `${prefix} ${action}${space}${operator}/dev/null`)))))
+  ('denies every attached and spaced creation redirect: %s', command => {
+    expect(decide(command)).toMatch(/authored-by-actor/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each([
+    'gh api "repos/$REPO/pulls/$N"', 'gh api "repos/$REPO/pulls"',
+    'gh api "repos/$REPO/actions/runs/$ID"',
+    'gh api "repos/{owner}/{repo}/pulls/$PR/files" --paginate',
+    'gh api repos/a/b/issues/1/comments -f body=hi',
+    'gh api "$URL"', 'gh api user 2>"$LOG"', 'gh api user &>"$LOG"',
+    'gh api "$URL" --paginate --slurp',
+    'gh api user&>>"$LOG"', 'gh api user 2>$(printf log)',
+    'gh api "repos/$(printf a/b)/pulls"', 'gh api "repos/`printf a/b`/pulls"',
+    'gh api "repos/$REPO/pulls/$PR/comments" --paginate',
+    'gh api "repos/a/b/actions/runs/$ID" --jq .status',
+    'gh api repos/a/b/pulls?state=open',
+    'gh api "$EP" -X GET -f state=open',
+    'gh api "repos/$REPO/pulls" -X GET -f state=open',
+  ])('allows API reads and unrelated writes with variable paths: %s', command => {
+    expect(decide(command)).toBeNull();
+  });
+  it.each([
+    '"repos/$R/issues"', '"$EP/comments"', '"${EP}/comments"',
+    '"repos/$REPO/issues/$N/comments"',
+    '"repos/${R}/issues/$N/comments"', '"$EP"/comments',
+    '"$(printf repos/a/b/pulls?ignored=)/comments"', '"`printf repos/a/b/pulls#ignored=`/comments"',
+  ])('denies variable endpoints whose expansion moves the trailing resource into a query: %s', endpoint => {
+    const command = `gh api ${endpoint} -f title=t -f head=feature -f base=main`;
+    expect(decide(command)).toMatch(/expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    expect(decide(`${command} -X GET`)).toBeNull();
+    expect(decide(`gh api ${endpoint}`)).toBeNull();
+  });
+  it.each(['?', '#'])('blocks endpoint delimiter injection through hook stdin: %s', delimiter => {
+    const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'guard-bash-hook-'));
+    try {
+      const commands = [
+        'gh api "repos/$R/issues" -f title=t -f head=feature -f base=main',
+        'gh api "$EP/comments" -X POST --input body.json',
+      ];
+      for (const command of commands) {
+        const result = JSON.parse(rawPrHook(command, { cwd, env: {
+          R: `a/b/pulls${delimiter}ignored=`, EP: `repos/a/b/pulls${delimiter}ignored=`,
+        } }) || '{}');
+        expect(result.hookSpecificOutput, command).toMatchObject({ permissionDecision: 'deny' });
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+  it.each([
+    'gh api "$EP" -f head=h', 'gh api "repos/$R/pulls" -f head=h',
+    'gh api "$EP" -X POST', 'gh api "$EP" -X "$METHOD"',
+    'gh api -X POST "$EP"', 'gh api -f head=h "repos/$R/pulls"',
+    'gh api "$EP" --input body.json', 'gh api "$EP" -F head=h',
+    'gh api $EP', 'gh api $EP -X GET',
+    'gh api *', 'gh api {-XPOST,repos/a/b/pulls}',
+    'gh api repos/a/b/pulls "$FLAGS"', 'gh api "$EP" repos/a/b/pulls',
+    'gh api graphql -f "$Q"', 'gh api graphql -F "$Q"',
+  ])('denies opaque API endpoints that can create and opaque GraphQL fields: %s', command => {
+    expect(decide(command)).toMatch(/expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each(['env', 'sudo', 'timeout 10', 'nohup'].flatMap(wrapper =>
+    ['$GH', '"$GH"', '$(printf gh)'].flatMap(command =>
+      ['create', 'new'].map(action => `${wrapper} ${command} pr ${action}`))))
+  ('denies expanded creation commands behind wrappers: %s', command => {
+    expect(decide(command)).toMatch(/expansion/);
+    expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+  });
+  it.each(['gh pr "create&>/dev/null"', 'gh pr create\\&\\>/dev/null'])(
+    'keeps quoted and escaped redirect text literal: %s', command => {
+      expect(decide(command)).toBeNull();
+    });
+  it.each(['gh pr create>"$LOG"', 'gh pr new&>>"$LOG"',
+    'gh pr "$ACTION"&>"$LOG"', 'gh pr $(echo create >/dev/null)&>"$LOG"'])(
+    'separates outer redirects from opaque actions and targets: %s', command => {
+      expect(decide(command)).toMatch(/authored-by-actor|expansion/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    });
+  it.each(['gh pr create&>/dev/null', 'gh -R a/b pr new&>>/dev/null'])(
+    'denies combined redirects through the hook stdin boundary: %s', command => {
+      const output = rawPrHook(command);
+      expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/RAW_PR_CREATE_OK=1/),
+      });
+    });
+  it('requires a visible gh command or operation before rejecting unknown command words', () => {
+    for (const command of ['$CMD $ARG', '"$TOOL" "$F"', '"$BIN" "$@"',
+      'env FOO=1 "$CMD" "$ARG"', '$HOME/bin/tool $x', '$CMD -R $R view',
+      '"$CMD" --repo=$R list', '"$CMD" --hostname "$@" version']) {
+      expect.soft(decide(command), command).toBeNull();
+    }
+    for (const command of ['gh "$SUB"', 'gh -R a/b "$SUB"',
+      '$GH pr "$SUB"', '"$GH" -R a/b pr create',
+      '"$GH" api repos/a/b/pulls -X POST',
+      '"$GH" api graphql -f \'query=mutation { createPullRequest(input: {}) { id } }\'']) {
+      expect.soft(decide(command), command).toMatch(/expansion/);
+    }
+    // Raw-creation permission cannot authorize the independent operator-only review bypass.
+    const gated = ['pr', 'land'].join('-');
+    for (const prefix of ['', 'RAW_PR_CREATE_OK=1 ']) {
+      expect.soft(decide(`${prefix}"$NODE" "$@" scripts/${gated}.mjs`), prefix)
+        .toMatch(/--skipPrePrReview/);
+    }
+  });
+  it('denies creation across persistent-flag positions and expanded command words', () => {
+    for (const action of ['create', 'new']) {
+      for (const flags of ['-R a/b', '--repo a/b', '--hostname github.example']) {
+        for (const command of [`gh ${flags} pr ${action}`, `gh pr ${flags} ${action}`,
+          `gh pr ${action} ${flags}`, `gh ${flags} $X ${action}`, `gh pr ${flags} $X`]) {
+          expect.soft(decide(command), command).toMatch(/authored-by-actor|expansion/);
+        }
+        for (const command of [`gh ${flags} pr ${action}`, `gh pr ${flags} ${action}`, `gh pr ${action} ${flags}`]) {
+          const words = command.split(' ');
+          for (let position = 0; position < words.length; position++) {
+            for (const expansion of ['$X', '"$X"', '$(echo word)']) {
+              const variant = words.map((word, index) => index === position ? expansion : word).join(' ');
+              expect.soft(decide(variant), variant).toMatch(/authored-by-actor|expansion/);
+            }
+          }
+        }
+      }
+      for (const replacement of ['$X', '"$X"', '$(echo pr)', '`echo pr`']) {
+        for (const words of [[replacement, 'pr', action], ['gh', replacement, action], ['gh', 'pr', replacement]]) {
+          const command = words.join(' ');
+          expect.soft(decide(command), command).toMatch(/expansion/);
+        }
+      }
+      for (const redirect of ['> /dev/null', '2> /dev/null', '</dev/null']) {
+        for (const command of [`${redirect} gh pr ${action}`, `gh ${redirect} pr ${action}`,
+          `gh pr ${redirect} ${action}`, `gh pr ${action} ${redirect}`]) {
+          expect.soft(decide(command), command).toMatch(/authored-by-actor/);
+        }
+      }
+    }
+  });
+  it('allows read commands with quoted single repository values and denies opaque flag words', () => {
+    for (const command of ['gh -R "$R" pr view 1', 'gh --repo "$REPO" pr list',
+      'gh pr -R "$R" view 1', 'gh --repo="$REPO" pr list', 'gh pr -R"$R" view 1',
+      'gh pr -R "repos/*" view', 'gh pr -R repos/\\* view', 'gh pr -R \'$R\' view',
+      'gh pr -R "$*" view', 'gh pr -R "${REPOS[*]}" view']) {
+      expect.soft(decide(command), command).toBeNull();
+    }
+    for (const command of ['gh --$FLAG a/b pr create', 'gh -R$R pr create',
+      'gh --repo $REPO pr create', 'gh $FLAGS pr create', 'gh pr --$FLAG a/b create']) {
+      expect.soft(decide(command), command).toMatch(/expansion/);
+    }
+  });
+  it('requires the raw-create override when persistent values can inject or remove arguments', () => {
+    const reported = "R='a/b create --title t --head feature --base main --body'; gh pr -R $R view";
+    expect(decide(reported)).toMatch(/expansion/);
+    expect(decide('gh pr -R a/b create --title t --head feature --base main --body view'))
+      .toMatch(/authored-by-actor/);
+    for (const flag of ['-R ', '--repo ', '--hostname ', '-R', '--repo=', '--hostname=']) {
+      for (const value of ['$R', '${R}', '"a/b"$R', '$(printf repo)', '`printf repo`',
+        '"$@"', '"${REPOS[@]}"', '{a/b,create}', 'repos/*', 'repos/?', 'repos/[ab]',
+        'a/very/long/repository/prefix/*']) {
+        for (const command of [`gh pr ${flag}${value} view`, `gh ${flag}${value} pr view`,
+          `gh ${flag}${value} api repos/a/b/pulls -X GET`]) {
+          expect.soft(decide(command), command).toMatch(/expansion/);
+          expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`), command).toBeNull();
+        }
+      }
+    }
+    // An empty unquoted value can consume `pr` as the flag value and expose `create`.
+    expect(decide('gh -R $R pr create')).toMatch(/expansion/);
+    expect(decide('RAW_PR_CREATE_OK=1 gh pr -R $R view')).toBeNull();
+  });
+  it('denies splitting persistent values through the hook stdin boundary', () => {
+    const command = "R='a/b create --title t --head feature --base main --body'; gh pr -R $R view";
+    const output = rawPrHook(command);
+    expect(JSON.parse(output).hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/RAW_PR_CREATE_OK=1/),
+    });
+  });
+  it('bounds pattern scanning in long persistent values', () => {
+    const start = performance.now();
+    expect(decide(`gh pr -R ${'{'.repeat(4000)}repo} view`)).toBeNull();
+    expect(decide(`gh pr -R ${'{'.repeat(4000)}a,b} view`)).toMatch(/expansion/);
+    expect(performance.now() - start).toBeLessThan(HANG_BUDGET_MS);
+  });
+  it('normalizes REST creation endpoints and denies unreadable methods', () => {
+    for (const endpoint of ['repos/a/b/pulls', '/repos/a/b/pulls', 'repos/a/b/pulls?x=1',
+      'repos/a/b/pulls/', 'https://api.github.com/repos/a/b/pulls',
+      'https://github.example/api/v3/repos/a/b/pulls/?x=1', 'repos/a/b/%70ulls',
+      'repos/a/b/pulls%2F']) {
+      for (const method of ['-X POST', '--method=POST', '-f head=h', '-X "$M"', '--method=$M', '-X$M',
+        '--method "$M"', '-X "$(echo POST)"']) {
+        const command = `gh api '${endpoint}' ${method}`;
+        expect.soft(decide(command), command).toMatch(/authored-by-actor|expansion/);
+        expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`), command).toBeNull();
+      }
+      expect.soft(decide(`gh api '${endpoint}' -X GET -f state=open`), endpoint).toBeNull();
+    }
+  });
+  it.each(['-X=POST', '-iX=POST', '-isX=POST', '-X="POST"', "'-X=POST'", '-X=PO"ST"', '-X\\=POST'])(
+    'denies REST creation with short-option equals syntax: %s', (method) => {
+      const command = `gh api repos/a/b/pulls ${method} -f title=t -f head=feature -f base=main`;
+      expect(decide(command)).toMatch(/authored-by-actor/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    });
+  it.each(['-f=', '-F=', '-if=', '-sF=', '-isf='])(
+    'inspects GraphQL short-option equals fields: %s', (flag) => {
+      const command = `gh api graphql ${flag}'query=mutation {\n createPullRequest(input: {}) { id }\n}'`;
+      expect(decide(command)).toMatch(/authored-by-actor/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+      expect(decide(`gh api graphql ${flag}'query=query { viewer { login } }'`)).toBeNull();
+      expect(decide(`gh api graphql ${flag}'query=query { search(query: "createPullRequest") { issueCount } }'`)).toBeNull();
+    });
+  it.each(['-f=query=@query.graphql', '-F=query=@query.graphql', '-f=query="$QUERY"', '-F=query="$QUERY"'])(
+    'fails closed on opaque GraphQL short-option equals fields: %s', (field) => {
+      const command = `PR_BODY_STAMP_OK=1 gh api graphql ${field}`;
+      expect(decide(command)).toMatch(/expansion/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`)).toBeNull();
+    });
+  it.each(['-f=', '-F=', '-if=', '-sF=', '--field='])(
+    'preserves the independent body-file guard with equals fields: %s', (flag) => {
+      const command = `RAW_PR_CREATE_OK=1 gh api graphql ${flag}query=@query.graphql`;
+      expect(decide(command)).toMatch(/PR_BODY_STAMP_OK=1/);
+      expect(decide(`PR_BODY_STAMP_OK=1 ${command}`)).toBeNull();
+    });
+  it('preserves read methods, empty values and literal leading equals in API values', () => {
+    for (const method of ['-X=GET', '-isX=GET', '-X==POST', '--method==POST', '-X =POST']) {
+      expect.soft(decide(`gh api repos/a/b/pulls ${method} -f state=open`), method).toBeNull();
+    }
+    expect(decide('gh api -X= repos/a/b/pulls')).toBeNull();
+    expect(decide('gh api -X= repos/a/b/pulls -f head=feature')).toMatch(/authored-by-actor/);
+    for (const field of ['-f==query=', '--raw-field==query=', '-f =query=']) {
+      expect.soft(decide(`gh api graphql ${field}'mutation { createPullRequest(input: {}) { id } }'`), field).toBeNull();
+    }
+  });
+  it.each([
+    'gh api repos/a/b/pulls -X=POST -f title=t -f head=feature -f base=main',
+    "gh api graphql -f='query=mutation { createPullRequest(input: {}) { id } }'",
+  ])('denies short-option equals creation through the hook stdin boundary: %s', (command) => {
+    const output = rawPrHook(command);
+    expect(JSON.parse(output || '{}').hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny', permissionDecisionReason: expect.stringMatching(/RAW_PR_CREATE_OK=1/),
+    });
+  });
+  it('reads API endpoints after preview and clustered value flags and fails closed on bad encoding', () => {
+    for (const command of ['gh api -p nebula repos/a/b/pulls -X POST',
+      'gh api -iH "Accept: application/json" repos/a/b/pulls -X POST',
+      'gh api -sX POST repos/a/b/pulls', 'gh api repos/a/b/%ZZ -X POST']) {
+      expect.soft(decide(command), command).toMatch(/authored-by-actor|expansion/);
+    }
+    expect(decide('gh api -p nebula repos/a/b/pulls -X GET')).toBeNull();
+  });
+  it('denies API option values that can inject a creation method or query', () => {
+    for (const command of ['gh api repos/a/b/pulls -X GET -H $HEADERS',
+      'gh api repos/a/b/pulls -X GET -f $FIELDS',
+      'gh api graphql -f \'query=query { viewer { login } }\' -H $HEADERS']) {
+      expect.soft(decide(command), command).toMatch(/expansion/);
+    }
+    expect(decide('gh api repos/a/b/pulls -X GET -H "$HEADERS"')).toBeNull();
+  });
+  it('allows GraphQL reads containing creation-related text', () => {
+    for (const query of ['query { search(query: "createPullRequest", type: ISSUE, first: 1) { issueCount } }',
+      'query { viewer { login } } # createPullRequest',
+      'mutation { addComment(input: {body: "createPullRequest"}) { clientMutationId } }']) {
+      expect.soft(decide(`gh api graphql -f 'query=${query}'`), query).toBeNull();
+    }
+    expect(decide('gh api graphql -f \'query=query { repository(owner: $owner) { name } }\' -F owner="$OWNER"')).toBeNull();
+  });
+  it('denies opaque GraphQL input without the explicit escape', () => {
+    for (const input of ['--input body.json', '--input=body.json', '--input -', '--input "$BODY"',
+      '-f query=@query.graphql', '-F query=@query.graphql', '-f query="$QUERY"']) {
+      // Isolate creation from the independent guard on opaque PR-body edits.
+      const command = `PR_BODY_STAMP_OK=1 gh api graphql ${input}`;
+      expect.soft(decide(command), command).toMatch(/expansion/);
+      expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`), command).toBeNull();
+    }
+  });
+  it('denies GraphQL creation through fragments and ignored tokens', () => {
+    for (const query of ['mutation { createPullRequest , (input: {}) { id } }',
+      'mutation { createPullRequest\uFEFF(input: {}) { id } }',
+      'fragment NewPR on Mutation { createPullRequest(input: {}) { id } } mutation { ...NewPR }',
+      'mutation { other(input: """text \\""" more text""") { id } createPullRequest(input: {}) { id } }']) {
+      const command = `gh api graphql -f 'query=${query}'`;
+      expect.soft(decide(command), query).toMatch(/authored-by-actor/);
+      expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`), query).toBeNull();
+    }
+  });
+  it('applies GraphQL body policy after endpoint normalization', () => {
+    for (const endpoint of ['/graphql', 'https://api.github.com/graphql',
+      'https://github.example/api/graphql/?x=1', '%67raphql']) {
+      for (const payload of ["-f 'query=mutation { createPullRequest(input: {}) { id } }'", '--input -']) {
+        const command = `PR_BODY_STAMP_OK=1 gh api '${endpoint}' ${payload}`;
+        expect.soft(decide(command), command).toMatch(/authored-by-actor|expansion/);
+        expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`), command).toBeNull();
+      }
+      expect.soft(decide(`gh api '${endpoint}' -f 'query=query { viewer { login } }'`), endpoint).toBeNull();
+    }
+  });
+  it('inspects attached multiline GraphQL queries without treating quoted data as code', () => {
+    for (const flag of ['--raw-field=', '-f']) {
+      const command = `gh api graphql ${flag}'query=mutation {\n createPullRequest(input: {}) { id }\n}'`;
+      expect.soft(decide(command), command).toMatch(/authored-by-actor/);
+      expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`), command).toBeNull();
+      expect.soft(decide(`gh api graphql ${flag}'query=query {\n search(query: "createPullRequest") { issueCount }\n}'`), flag).toBeNull();
+    }
+  });
+  it('preserves redirects inside command substitutions', () => {
+    for (const command of ['gh $(echo pr > /dev/null) create', 'gh pr $(echo create > /dev/null)',
+      '$(echo gh > /dev/null) pr create', 'gh -R $(echo a/b > /dev/null) pr create']) {
+      expect.soft(decide(command), command).toMatch(/expansion/);
+      expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`), command).toBeNull();
+    }
+  });
+  it('denies creation with attached redirects and preserves the explicit escape', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'raw-pr-redirect-'));
+    try {
+      for (const redirect of [`>"${join(cwd, 'pr-output')}"`, '</dev/null']) {
+        const command = `gh pr create${redirect}`;
+        expect.soft(decide(command, { cwd }), command).toMatch(/authored-by-actor/);
+        expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`, { cwd }), command).toBeNull();
+      }
+      expect(decide('gh pr "create>/dev/null"', { cwd })).toBeNull();
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+  it('denies creation in command-string wrappers and preserves the explicit escape', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'raw-pr-wrapper-'));
+    try {
+      for (const wrapper of ['npx -c', `flock "${join(cwd, 'pr-lock')}" -c`, 'watch']) {
+        const command = `${wrapper} "gh pr create --fill"`;
+        expect.soft(decide(command, { cwd }), command).toMatch(/authored-by-actor/);
+        expect.soft(decide(`RAW_PR_CREATE_OK=1 ${command}`, { cwd }), command).toBeNull();
+        expect.soft(decide(`${wrapper} "gh pr list"`, { cwd }), wrapper).toBeNull();
+      }
+      expect(decide('git commit -m "gh pr create --fill"', { cwd })).toBeNull();
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+  it('denies global-flag, alias, REST, graphql and variable-word creation', () => {
+    for (const command of [
+      'gh -R a/b pr create --fill', 'gh --repo a/b pr create --fill',
+      'gh -Ra/b pr create --fill', 'gh --repo=a/b pr create --fill',
+      'gh --hostname github.example pr new --fill', 'gh --hostname=github.example pr create',
+      'gh pr new --fill',
+      'gh api repos/a/b/pulls -f title=t -f head=h -f base=main',
+      'gh api -X POST repos/{owner}/{repo}/pulls -f head=h',
+      'gh api repos/a/b/pulls --method POST',
+      ...['-F head=h', '--field head=h', '--raw-field=head=h', '--input body.json']
+        .map((flag) => `gh api repos/a/b/pulls ${flag}`),
+      'gh api graphql -f query="mutation{createPullRequest(input:{}){x}}"',
+      'G=gh; $G pr create --fill', '"$GH" pr create --fill', '${GH} pr new',
+      '`printf gh` pr create', '$(printf gh) pr new',
+      'gh pr $cmd --fill', 'gh pr "$SUB" --fill', 'gh pr $X list',
+    ]) expect.soft(decide(command), command).toMatch(/authored-by-actor|expansion/);
+  });
+  it('names unreadable expansions and the operator fallback', () => {
+    for (const command of ['$GH pr create', 'gh pr "$SUB"',
+      '$GH api repos/a/b/pulls -X POST',
+      '$GH api graphql -f \'query=mutation { createPullRequest(input: {}) { id } }\'']) {
+      expect(decide(command), command).toMatch(/expansion/);
+      expect(decide(command), command).toMatch(/RAW_PR_CREATE_OK=1/);
+      expect(decide(`RAW_PR_CREATE_OK=1 ${command}`), command).toBeNull();
+    }
+  });
   it('denies raw creation across repositories and command prefixes', () => {
     for (const command of ['gh pr create -R plateauapp/plateau-app --title t --body-file f',
       'cd /x && gh pr create --fill', 'env FOO=1 /usr/bin/gh pr create --fill']) {
@@ -1421,7 +2214,12 @@ describe('guard-bash — raw PR creation loses the author stamp', () => {
   });
   it('allows the explicit escape, reads and quoted mentions', () => {
     for (const command of ['RAW_PR_CREATE_OK=1 gh pr create --fill',
-      'gh pr view 204 -R plateauapp/plateau-app', 'git commit -m "mention gh pr create here"']) {
+      'gh pr view 204 -R plateauapp/plateau-app', 'git commit -m "mention gh pr create here"',
+      'gh pr list --json number', 'gh -R a/b pr view 1', 'gh api repos/a/b/pulls',
+      'gh api repos/a/b/pulls/1', 'gh api repos/a/b/pulls -X GET -f state=open',
+      'gh api repos/a/b/pulls/1 -X POST', 'gh api graphql -f query="query{viewer{login}}"',
+      'RAW_PR_CREATE_OK=1 gh -R a/b pr create --fill', 'git commit -m "gh pr new"',
+      '$GH pr view', "'\u0024GH' pr create", "gh pr '\u0024SUB'"]) {
       expect(decide(command), command).toBeNull();
     }
   });
