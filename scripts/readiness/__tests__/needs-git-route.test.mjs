@@ -1,7 +1,9 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import ts from 'typescript';
+import { detectTestNeedsGit } from '../remote-exec.mjs';
 import { sourceNeedsGit, testFilterArgs, routeNeedsGit, selectionUnproven, NEEDS_GIT_REASON } from '../needs-git-route.mjs';
 
 describe('sourceNeedsGit', () => {
@@ -180,5 +182,201 @@ describe('related + unproven selections (bundle transport)', () => {
   });
   it('still proves a named git-free file alongside a test-name option', () => {
     expect(selectionUnproven({ argv: ['npx', 'vitest', 'run', '-t', 'x', 'pure.test.mjs'], readFile: read })).toBe(false);
+  });
+});
+
+
+describe('transitive selection closure', () => {
+  let cwd;
+  beforeEach(() => { cwd = mkdtempSync(join(tmpdir(), 'git-closure-')); });
+  afterEach(() => { rmSync(cwd, { recursive: true, force: true }); });
+  const child = "import * as cp from 'node:child_process';";
+  const git = "export const command = 'git';";
+  const argv = (...roots) => ['npx', 'vitest', 'run', ...roots];
+  const chain = {
+    'root.test.mjs': "import './lint.mjs';",
+    'lint.mjs': "import './proc.mjs';",
+    'proc.mjs': "export const command = 'git'; import './throttle.mjs';",
+    'throttle.mjs': child,
+  };
+  const scan = (files, roots = ['root.test.mjs'], options = {}) => selectionUnproven({
+    cwd, argv: argv(...roots), readFile: p => {
+      if (!Object.hasOwn(files, p)) throw new Error('missing fixture: ' + p);
+      return files[p];
+    }, listFiles: () => [], ...options,
+  });
+  const disk = files => {
+    for (const [p, text] of Object.entries(files)) {
+      mkdirSync(join(cwd, p, '..'), { recursive: true }); writeFileSync(join(cwd, p), text);
+    }
+  };
+  const diskScan = (...roots) => selectionUnproven({ cwd, argv: argv(...roots) });
+
+  it('live chain is unproven while routeNeedsGit stays unchanged', () => {
+    expect(scan(chain)).toBe(true);
+    expect(routeNeedsGit({ cwd, argv: argv('root.test.mjs'), readFile: p => chain[p] })).toEqual({ local: false });
+  });
+  it('live chain with throttle imported before the git literal is unproven', () => {
+    expect(scan({ ...chain, 'proc.mjs': "import './throttle.mjs'; " + git })).toBe(true);
+  });
+  const forms = [
+    "import './lint.mjs';", "export * from './lint.mjs';", "import defer * as x from './lint.mjs';",
+    "import('./lint.mjs');", "require /* gap */ ('./lint.cjs');", 'import(`./lint.mjs`);',
+  ];
+  it.each(forms)('follows %s to a git closure and proves its pure control', source => {
+    for (const hasChild of [true, false]) expect(scan({ ...chain, 'root.test.mjs': source,
+      'lint.cjs': chain['lint.mjs'], 'throttle.mjs': hasChild ? child : 'export {};',
+    }), String(hasChild)).toBe(hasChild);
+  });
+  it.each(['js', 'cjs', 'ts', 'mts', 'cts', 'mjs'])('parses explicit .%s modules', ext => {
+    expect(scan({ 'root.test.mjs': `import './helper.${ext}';`, [`helper.${ext}`]: child + git })).toBe(true);
+    expect(scan({ 'root.test.mjs': `import './helper.${ext}';`, [`helper.${ext}`]: 'export {};' })).toBe(false);
+  });
+  it('source imports fail closed on the parser diagnostic', () => {
+    expect(scan({ ...chain, 'root.test.mjs': "import source x from './lint.mjs';" })).toBe(true);
+  });
+  it('preserves raw template git commands reached transitively', () => {
+    expect(scan({ ...chain, 'proc.mjs': child + 'execSync(`git status ${args}`);' })).toBe(true);
+  });
+  it.each([
+    [String.raw`'g\x69t'`, true, true], ["'git'", true, true], [String.raw`'g\u0069t'`, true, true],
+    [String.raw`'g\u{69}t'`, true, true], [String.raw`'g\151t'`, true, false],
+    [String.raw`'\x41BC'`, true, true], [String.raw`'\\x69'`, false, true],
+    [String.raw`'\X41'`, false, true], [String.raw`'\U0069'`, false, true],
+    [String.raw`'\x20'`, false, true], [String.raw`'\n'`, false, true], ["'0'", false, true],
+    ['`g\\x69t`', true, true], ['`g\\u{69}t${args}`', true, true],
+    [String.raw`'\101'`, true, false], [String.raw`'\377'`, false, false],
+  ])('literal %s has indicator %s (parse valid: %s)', (literal, indicator, valid) => {
+    for (const hasChild of [false, true]) expect(scan({
+      'root.test.mjs': "import './helper.mjs';",
+      'helper.mjs': `const word = ${literal};` + (hasChild ? child : ''),
+    }), String(hasChild)).toBe(!valid || hasChild && indicator);
+  });
+  it.each([child, git])('one indicator alone is proven: %s', source => {
+    expect(scan({ 'root.test.mjs': "import './helper.mjs';", 'helper.mjs': source })).toBe(false);
+  });
+  it.each(["'/usr/bin/git'", "'/usr/bin/git status'", "'git status'", '`git ${args}`'])('cooked git shape %s', literal => {
+    expect(scan({ 'root.test.mjs': "import './helper.mjs';", 'helper.mjs': child + `const x = ${literal};` })).toBe(true);
+  });
+  it.each([
+    ['`directory\n/git`', true], ['`directory\n/git status`', true],
+    [String.raw`'git\n'`, false], [String.raw`'git\r'`, false],
+  ])('cooked git shape handles multiline text and exact endings: %s', (literal, indicator) => {
+    for (const hasChild of [false, true]) expect(scan({
+      'root.test.mjs': "import './helper.mjs';" + (hasChild ? child : ''),
+      'helper.mjs': `const word = ${literal};`,
+    })).toBe(hasChild && indicator);
+  });
+  it('root and shared-module import order do not change closure membership', () => {
+    for (const deps of ["import './c.mjs'; import './g.mjs';", "import './g.mjs'; import './c.mjs';"]) {
+      for (const roots of [['a.test.mjs', 'b.test.mjs'], ['b.test.mjs', 'a.test.mjs']]) {
+        const shared = { 'a.test.mjs': "import './s.mjs';", 'b.test.mjs': "import './s.mjs';",
+          's.mjs': deps, 'c.mjs': child, 'g.mjs': git };
+        expect(scan(shared, roots)).toBe(true);
+        expect(scan({ ...shared, 'a.test.mjs': "import './c.mjs';", 'b.test.mjs': "import './g.mjs';" }, roots)).toBe(false);
+        expect(scan({ ...shared, 'b.test.mjs': 'export {};' }, roots)).toBe(true);
+        // A only caches git; B must count that same module in its own closure.
+        const cached = { ...shared, 'a.test.mjs': "import './g.mjs';", 'b.test.mjs': "import './s.mjs';" };
+        expect(scan(cached, roots)).toBe(true);
+        expect(scan(cached, ['b.test.mjs'])).toBe(true);
+      }
+    }
+  });
+  it('shared-module-parsed-once', () => {
+    const files = { 'a.test.mjs': "import './s.mjs';", 'b.test.mjs': "import './s.mjs';", 's.mjs': 'export {};' };
+    const readFile = vi.fn(p => files[p]);
+    const createSourceFile = vi.fn(ts.createSourceFile);
+    expect(scan(files, ['a.test.mjs', 'b.test.mjs'], { readFile, loadParser: () => ({ ...ts, createSourceFile }) })).toBe(false);
+    expect(readFile.mock.calls.filter(([p]) => p === 's.mjs')).toHaveLength(1);
+    expect(createSourceFile.mock.calls.filter(([p]) => p.endsWith('s.mjs'))).toHaveLength(1);
+  });
+  it('substring selection scans the transitive closure of every matched root', () => {
+    const files = { ...chain, 'pure.test.mjs': 'export {};', 'nested/prefix-pure.test.mjs': "import '../lint.mjs';" };
+    const options = { listFiles: () => ['pure.test.mjs', 'nested/prefix-pure.test.mjs'] };
+    expect(scan(files, ['pure.test.mjs'], options)).toBe(true);
+    expect(scan({ ...files, 'throttle.mjs': 'export {};' }, ['pure.test.mjs'], options)).toBe(false);
+  });
+  it.each([
+    "import './dir';", "require('./helper');", "import './x.wasm';", "import '#alias';",
+    "import 'file:./x.mjs';", "import '/x.mjs';", "import('./' + n);", 'require(name);',
+    'import();', 'require();', "import './missing.mjs';", 'const = ;',
+    'const createRequire = 1;', 'import.meta.resolve("x");', 'module.require("x");',
+    'process.mainModule;', 'new Function("x");', 'eval("x");', "import vm from 'node:vm';",
+    "import vm from 'vm';", 'new Worker("x");',
+  ])('fails closed with local/bundle fallback for unsupported or unreadable evidence: %s', source => {
+    expect(scan({ 'root.test.mjs': "import './helper.mjs';", 'helper.mjs': source })).toBe(true);
+  });
+  it('parser load failure fails closed; parser loading is lazy and once per scan', () => {
+    const loadParser = vi.fn(() => { throw new Error('parser unavailable'); });
+    expect(scan({ 'root.test.mjs': 'export {};' }, undefined, { loadParser })).toBe(true);
+    expect(loadParser).toHaveBeenCalledTimes(1);
+    loadParser.mockClear();
+    expect(scan(chain, undefined, { argv: ['node', 'x.mjs'], loadParser })).toBe(false);
+    expect(loadParser).not.toHaveBeenCalled();
+    expect(scan({ 'root.test.mjs': child + git }, undefined, { loadParser })).toBe(true);
+    expect(loadParser).not.toHaveBeenCalled();
+    loadParser.mockImplementation(() => ts);
+    expect(scan({ ...chain, 'throttle.mjs': 'export {};' }, undefined, { loadParser })).toBe(false);
+    expect(loadParser).toHaveBeenCalledTimes(1);
+  });
+  it('does not follow bare, node: or relative JSON specifiers', () => {
+    expect(scan({ 'root.test.mjs': "import './d.json'; import 'node:fs'; import 'some-package';" })).toBe(false);
+  });
+  it('terminates cycles, preserving both indicators', () => {
+    const files = { 'root.test.mjs': "import './a.mjs';", 'a.mjs': git + "import './b.mjs';", 'b.mjs': child + "import './a.mjs';" };
+    expect(scan(files)).toBe(true);
+    expect(scan({ ...files, 'a.mjs': "import './b.mjs';" })).toBe(false);
+  });
+  const modules = (count, prefix = 'm') => Object.fromEntries(Array.from({ length: count }, (_, i) =>
+    [`${prefix}${i}.mjs`, i + 1 === count ? 'export {};' : `import './${prefix}${i + 1}.mjs';`]));
+  it('400 modules are proven; 401 require bundle/local fallback', () => {
+    expect(scan(modules(400), ['m0.mjs'])).toBe(false);
+    expect(scan(modules(401), ['m0.mjs'])).toBe(true);
+  });
+  it('budget-across-roots', () => {
+    expect(scan({ ...modules(250, 'a'), ...modules(250, 'b') }, ['a0.mjs', 'b0.mjs'])).toBe(true);
+    expect(scan({ ...modules(250), 'a.test.mjs': "import './m0.mjs';", 'b.test.mjs': "import './m0.mjs';" }, ['a.test.mjs', 'b.test.mjs'])).toBe(false);
+  });
+  it.each(['jsx', 'tsx'])('a pure .%s root is unproven', ext => {
+    expect(scan({ [`root.test.${ext}`]: 'export {};' }, [`root.test.${ext}`])).toBe(true);
+  });
+  it('package directories are unproven, while an explicit pure index is proven', () => {
+    disk({ 'root.test.mjs': "require('./pkg');", 'pkg/package.json': '{"main":"lib.js"}',
+      'pkg/lib.js': child + git, 'pkg/index.js': 'export {};' });
+    expect(diskScan('root.test.mjs')).toBe(true);
+    writeFileSync(join(cwd, 'root.test.mjs'), "require('./pkg/index.js');");
+    expect(diskScan('root.test.mjs')).toBe(false);
+  });
+  it('a transitive outside-root import fails closed', () => {
+    disk({ 'repo/root.test.mjs': "import './a.mjs';", 'repo/a.mjs': "import '../../outside.mjs';", 'outside.mjs': 'export {};' });
+    expect(selectionUnproven({ cwd: join(cwd, 'repo'), argv: argv('root.test.mjs') })).toBe(true);
+  });
+  it('a transitive symlink escape fails closed', () => {
+    disk({ 'repo/root.test.mjs': "import './a.mjs';", 'repo/a.mjs': "import './link.mjs';", 'outside.mjs': 'export {};' });
+    symlinkSync(join(cwd, 'outside.mjs'), join(cwd, 'repo/link.mjs'));
+    expect(selectionUnproven({ cwd: join(cwd, 'repo'), argv: argv('root.test.mjs') })).toBe(true);
+  });
+  it('a transitive oversized import fails closed', () => {
+    disk({ 'root.test.mjs': "import './big.mjs';", 'big.mjs': ' '.repeat(1024 * 1024 + 1) });
+    expect(diskScan('root.test.mjs')).toBe(true);
+  });
+  it('alias-cycle-terminates', () => {
+    disk({ 'root.test.mjs': "import './a.mjs';", 'a.mjs': "import './alias.mjs';" });
+    symlinkSync('a.mjs', join(cwd, 'alias.mjs'));
+    expect(diskScan('root.test.mjs')).toBe(false);
+  });
+  it('symlink-import-resolves-from-target-directory in both root orders', () => {
+    disk({ 'a.test.mjs': "import './alias/link.mjs';", 'b.test.mjs': "import './target/helper.mjs';",
+      'alias/sibling.mjs': 'export {};', 'target/helper.mjs': "import './sibling.mjs';",
+      'target/sibling.mjs': child + git });
+    symlinkSync('../target/helper.mjs', join(cwd, 'alias/link.mjs'));
+    expect(diskScan('a.test.mjs')).toBe(true);
+    for (const roots of [['a.test.mjs', 'b.test.mjs'], ['b.test.mjs', 'a.test.mjs']]) expect(diskScan(...roots)).toBe(true);
+  });
+  it('production detector fails closed on parser load failure with a pure two-hop control', () => {
+    disk({ 'root.test.mjs': "import './a.mjs';", 'a.mjs': "import './b.mjs';", 'b.mjs': 'export {};' });
+    const options = { cwd, argv: argv('root.test.mjs') };
+    expect(detectTestNeedsGit({ ...options, unproven: o => selectionUnproven({ ...o, loadParser: () => { throw new Error('x'); } }) })).toBe(true);
+    expect(detectTestNeedsGit(options)).toBe(false);
   });
 });
