@@ -10,12 +10,16 @@
  *   #2274). The "overlapping run" is simulated by a GATE command that overwrites the marker with a red record
  *   for a DIFFERENT sha mid-run — i.e. between this run's start-write and its finish-write, exactly when a real
  *   sibling run B would claim the marker.
+ *   Every child verify-lane run that inherits this file's default resolves its admission pool
+ *   (`LANE_POOL_ROOT`) to a private, pre-created directory under the test's temp root; fixtures with their own
+ *   `LANE_POOL_ROOT` keep that private path and its intended created-or-absent state. No child uses the host
+ *   pool, so children never log to or queue on host admission.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync, renameSync, realpathSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { acquireRunnerLease, makeOwner, heartbeatRunnerLease, RUNNER_LEASE_MINUTES } from '../../skills-src/conveyor/runner-lock.mjs';
 import { VERIFY_DAEMON_LEASE_KEY } from '../../skills-src/conveyor/verify-daemon.mjs';
@@ -35,8 +39,214 @@ import { BUDGET_LINE_PREFIX, parseBudgetLine } from '../lib/verify-settings.mjs'
 import { resolveOperation } from '../operations/run.mjs';
 import { runOperationCli } from '../operations/cli-adapter.mjs';
 import { createMemoryRunStore } from '../operations/run-store.mjs';
+import * as fallbackLog from '../lib/remote-fallback-log.mjs';
+import { canonicalPath } from '../readiness/heavy-admission.mjs';
+import reviewPolicyContract from '../lib/review-policy.contract.json';
+import dispatchRoutingPolicy from '../lib/dispatch-routing-policy.json';
 
 const VERIFY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+
+describe('FALLBACK-LOG-NOISE host fallback log', () => {
+  const reason = 'remote.enabled=true (platform); loadPerCore=0.41 <= 0.6';
+  const logFile = root => join(root, 'remote-fallbacks.jsonl');
+  const rows = root => readFileSync(logFile(root), 'utf8').trim().split('\n').map(JSON.parse);
+  const record = options => fallbackLog.recordLocalSlotFallback({
+    lockRoot: join(lockRoot, 'fallback-log'), repo: dir, kind: 'files', reason,
+    now: () => 0, env: { VITEST: 'true' }, hostRoots: () => [join(lockRoot, 'host')], ...options,
+  });
+  const roots = options => fallbackLog.hostFallbackLockRoots({
+    userInfo: () => ({ homedir: join(lockRoot, 'home') }), homedir: () => join(lockRoot, 'home'),
+    moduleRoot: join(lockRoot, 'workspace', '.lanes', 'web-everything', 'lane-9'), ...options,
+  });
+
+  // Load production code, but inject every machine boundary for the real CLI children. In particular, no Git
+  // call may reach the tooling checkout or siblings, and no settings read may reach the real home/checkout.
+  function childEnvironment() {
+    const home = join(lockRoot, 'home');
+    const bin = join(lockRoot, 'bin');
+    const checkout = join(lockRoot, 'workspace', '.lanes', 'web-everything', 'lane-9');
+    for (const path of [home, bin, checkout, join(lockRoot, 'tmp')]) mkdirSync(path, { recursive: true });
+    const settings = join(lockRoot, 'verify-settings.json');
+    writeFileSync(settings, JSON.stringify({ phaseTimeoutMs: 60000, alwaysRunTests: [], retryFailed: 0,
+      selection: 'pr', standards: 'always' }));
+    const preferences = join(lockRoot, 'build-preferences.json');
+    writeFileSync(preferences, JSON.stringify({ build: { finalGate: 'related', finalGateStandards: 'selected' } }));
+    for (const [name, contract] of [['review-policy.contract.json', reviewPolicyContract], ['dispatch-routing-policy.json', dispatchRoutingPolicy]])
+      writeFileSync(join(lockRoot, name), JSON.stringify(contract));
+    const moduleUrl = name => pathToFileURL(join(VERIFY_ROOT, name)).href;
+    const logger = moduleUrl('scripts/lib/remote-fallback-log.mjs');
+    const admission = moduleUrl('scripts/readiness/heavy-admission.mjs');
+    const settingsUrl = moduleUrl('scripts/lib/verify-settings.mjs');
+    const loader = join(lockRoot, 'loader.mjs');
+    writeFileSync(loader, `export async function load(url, context, next) {
+      if (url === ${JSON.stringify(moduleUrl('skills-src/conveyor/verify-daemon.mjs'))}) return {
+        format: 'module', shortCircuit: true, source: ${JSON.stringify(`export const VERIFY_DAEMON_LEASE_KEY = ${JSON.stringify(VERIFY_DAEMON_LEASE_KEY)};`)} };
+      if (url === ${JSON.stringify(settingsUrl)}) return { format: 'module', shortCircuit: true,
+        source: 'export * from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; import { loadVerifySettingsFile as load } from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; export function loadVerifySettingsFile(path = ' + ${JSON.stringify(JSON.stringify(settings))} + ', options) { return load(path, options); }' };
+      const result = await next(url, context);
+      if ([${JSON.stringify(logger)}, ${JSON.stringify(admission)}].includes(url)) return { ...result,
+        source: String(result.source).replaceAll('import.meta.url', JSON.stringify(${JSON.stringify(pathToFileURL(join(checkout, 'scripts/lib/remote-fallback-log.mjs')).href)})) };
+      if (url === ${JSON.stringify(moduleUrl('scripts/lib/verify-lane-gate.mjs'))}) return { ...result,
+        source: String(result.source).replace('export function initializeVerifierIdentity(', 'function originalInitializeVerifierIdentity(')
+          .replace('export function aliasPolicyInputs(', 'function originalAliasPolicyInputs(')
+          + '\\nexport const initializeVerifierIdentity = () => ({ sha: "${'a'.repeat(40)}", scriptsClean: false }); export const aliasPolicyInputs = () => [];' };
+      if (url === ${JSON.stringify(moduleUrl('scripts/lib/verify-ci-only.mjs'))}) return { ...result,
+        source: String(result.source).replace('export function hostSaturation(', 'function originalHostSaturation(')
+          + '\\nexport const hostSaturation = () => ({ saturated: false, known: true });' };
+      return result;
+    }`);
+    for (const [name, status] of [['gh', 99], ['pgrep', 1], ['ps', 0], ['launchctl', 1], ['lsof', 0]]) {
+      const path = join(bin, name);
+      writeFileSync(path, `#!${process.execPath}\nprocess.exit(${status});\n`); chmodSync(path, 0o755);
+    }
+    // The watchdog captures its own source for a worker. Give that captured source the SAME clock origin;
+    // otherwise its real wall clock sees the fixture's deadline in the past and fires before the gate runs.
+    const clockSource = `const FixtureDate = Date;
+      globalThis.Date = class extends FixtureDate {
+        constructor(...args) { super(...(args.length ? args : [Date.now()])); }
+        static now() { return 1796472000000 + Math.floor(performance.timeOrigin + performance.now() - ${performance.timeOrigin}); }
+      };`;
+    const preload = 'data:text/javascript,' + encodeURIComponent(`
+      import os from 'node:os'; import fs from 'node:fs'; import cp from 'node:child_process';
+      import { register, syncBuiltinESMExports } from 'node:module';
+      os.homedir = () => ${JSON.stringify(home)};
+      os.userInfo = () => ({ homedir: ${JSON.stringify(home)}, username: 'fixture', uid: 1000, gid: 1000, shell: '/bin/sh' });
+      os.hostname = () => 'fixture-host'; os.cpus = () => Array.from({ length: 8 }, () => ({}));
+      os.loadavg = () => [0.8, 0.8, 0.8]; os.freemem = () => 16 * 1024 ** 3; os.totalmem = () => 32 * 1024 ** 3;
+      ${clockSource}
+      const exec = cp.execFileSync;
+      cp.execFileSync = (command, args, options = {}) => {
+        if (command === 'git') {
+          if (args.some(a => ['fetch', 'push', 'ls-remote'].includes(a))) throw new Error('fixture refuses network Git');
+          if (args.includes('remote')) return options.encoding ? '' : Buffer.alloc(0);
+          if (options.cwd !== ${JSON.stringify(dir)}) throw new Error('fixture refuses external Git cwd: ' + options.cwd);
+        }
+        return exec(command, args, { timeout: 5000, maxBuffer: 1024 * 1024, ...options });
+      };
+      const read = fs.readFileSync;
+      fs.readFileSync = (path, ...args) => {
+        const name = path instanceof URL ? path.pathname : String(path);
+        for (const contract of ['review-policy.contract.json', 'dispatch-routing-policy.json'])
+          if (name.endsWith('/' + contract)) return read(${JSON.stringify(lockRoot)} + '/' + contract, ...args);
+        if (name.endsWith('/tree-watchdog.mjs')) {
+          const source = read(path, ...args), captured = ${JSON.stringify(clockSource + '\n')} + source.toString();
+          return typeof source === 'string' ? captured : Buffer.from(captured);
+        }
+        if (!name.startsWith(${JSON.stringify(lockRoot + '/')}) && !name.startsWith(${JSON.stringify(dir + '/')})
+            && !/\\.[cm]?js$/.test(name) && !name.includes('/node_modules/'))
+          throw Object.assign(new Error('fixture refuses external data: ' + name), { code: 'ENOENT' });
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports(); register(${JSON.stringify(pathToFileURL(loader).href)});
+    `);
+    const env = { HOME: home, TMPDIR: join(lockRoot, 'tmp'), PATH: `${bin}:${process.env.PATH}`,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', VITEST: 'true', WE_TOOLS_ROOT_REEXEC: checkout,
+      WE_COORDINATION_ROOT: join(lockRoot, 'coordination'), WE_BUILD_FINAL_GATE: 'related',
+      WE_BUILD_FINAL_GATE_STANDARDS: 'selected', WE_PLATFORM_PREFERENCES_FILE: preferences, NODE_OPTIONS: `--import=${preload}` };
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    return { checkout, env };
+  }
+
+  it('normalizeFallbackReason maps decideRemote text to its class', () => {
+    for (const [raw, expected] of [[reason, 'local-below-threshold'],
+      ['remote.enabled=false (platform)', 'local-remote-disabled'],
+      ['remote.enabled=true (platform); load-unreadable', 'local-load-unreadable'],
+      ...['raw-command', 'no-checkout-admission-wrapper', 'vitest-related-local-only', 'local-flag',
+        'admission-bypass', 'remote-preflight-unreadable', null].map(raw => [raw, raw])]) {
+      expect(fallbackLog.normalizeFallbackReason(raw)).toBe(expected);
+    }
+  });
+  it('the eligible-but-local form stays a real fallback', () => {
+    for (const raw of ['remote.enabled=true (platform); loadPerCore=0.8 > 0.6', 'remote.enabled=true (platform); mode=always'])
+      expect(fallbackLog.normalizeFallbackReason(raw)).toBe(raw);
+  });
+  it('logged rows carry the class and the raw text as detail', () => {
+    expect(record()).toMatchObject({ reason: 'local-below-threshold', detail: reason });
+    expect(record({ detail: 'given' })).toMatchObject({ reason: 'local-below-threshold', detail: 'given' });
+    expect(rows(join(lockRoot, 'fallback-log'))).toHaveLength(2);
+  });
+  it('unreadable load stays a real cause in aggregation', () => {
+    expect(fallbackLog.summarize([{ reason: 'local-load-unreadable' }, { reason: 'local-below-threshold' }]))
+      .toMatchObject({ topReal: { reason: 'local-load-unreadable' }, advisory: 1 });
+  });
+  it.each([{ VITEST: 'true' }, { WE_UNDER_TEST: '1' }])('under test the logger refuses a host lock root (%j)', env => {
+    expect(record({ lockRoot, env, hostRoots: () => [lockRoot] })).toBeNull();
+    expect(existsSync(logFile(lockRoot))).toBe(false);
+  });
+  it('spelling variants still match', () => {
+    const link = join(lockRoot, 'link'); const target = join(lockRoot, 'target');
+    mkdirSync(target); symlinkSync(target, link);
+    for (const path of [link, target + '/']) {
+      expect(record({ lockRoot: path, hostRoots: () => [realpathSync(target)] })).toBeNull();
+      expect(existsSync(logFile(target))).toBe(false);
+    }
+  });
+  it('outside test the same root is written without discovering roots', () => {
+    const hostRoots = vi.fn(() => [lockRoot]);
+    expect(record({ lockRoot, env: {}, hostRoots })).not.toBeNull();
+    expect(rows(lockRoot)).toHaveLength(1); expect(hostRoots).not.toHaveBeenCalled();
+  });
+  it('under test a private root is written', () => {
+    expect(record()).not.toBeNull(); expect(rows(join(lockRoot, 'fallback-log'))).toHaveLength(1);
+  });
+  it('hostFallbackLockRoots names the home-derived host pool', () => {
+    expect(roots()).toContain(canonicalPath(join(lockRoot, 'home', 'workspace', '.lanes', '.admission', 'heavy')));
+  });
+  it('hostFallbackLockRoots names the module-derived host pool', () => {
+    expect(roots()).toEqual([
+      canonicalPath(join(lockRoot, 'home', 'workspace', '.lanes', '.admission', 'heavy')),
+      canonicalPath(join(lockRoot, 'workspace', '.lanes', '.admission', 'heavy')),
+    ]);
+  });
+  it('home discovery falls back to homedir when userInfo fails or is empty', () => {
+    for (const userInfo of [() => { throw new Error('x'); }, () => ({ homedir: '' })])
+      expect(roots({ userInfo })).toHaveLength(2);
+  });
+  it.each([() => { throw new Error('z'); }, () => null, () => [], () => [''], () => [42]])(
+    'root discovery failure never throws and refuses under test (%#)', hostRoots => {
+      expect(record({ lockRoot, hostRoots })).toBeNull(); expect(existsSync(logFile(lockRoot))).toBe(false);
+    });
+  it('an invalid lock root never throws', () => { expect(record({ lockRoot: 42 })).toBeNull(); });
+  it('moduleRoot undefined selects the checkout default', () => {
+    const { checkout, env } = childEnvironment();
+    const code = `import { hostFallbackLockRoots } from ${JSON.stringify(pathToFileURL(join(VERIFY_ROOT, 'scripts/lib/remote-fallback-log.mjs')).href)};
+      const options = { userInfo: () => ({ homedir: ${JSON.stringify(env.HOME)} }), homedir: () => ${JSON.stringify(env.HOME)} };
+      console.log(JSON.stringify([hostFallbackLockRoots(options), hostFallbackLockRoots({ ...options, moduleRoot: undefined })]));`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: dir, env, encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024,
+    });
+    expect(result.error, result.stderr).toBeUndefined(); expect(result.status, result.stderr).toBe(0);
+    const expected = [canonicalPath(join(env.HOME, 'workspace', '.lanes', '.admission', 'heavy')),
+      canonicalPath(join(checkout, '../../..', '.lanes', '.admission', 'heavy'))];
+    expect(JSON.parse(result.stdout)).toEqual([expected, expected]);
+  });
+  it('an unavailable module checkout is incomplete discovery', () => { expect(roots({ moduleRoot: null })).toBeNull(); });
+  it('a failed home source is incomplete discovery', () => {
+    expect(roots({ userInfo: () => { throw new Error('x'); }, homedir: () => { throw new Error('y'); } })).toBeNull();
+    expect(roots({ userInfo: () => ({ homedir: '' }), homedir: () => '' })).toBeNull();
+  });
+  it.each(['home', 'module'])('partial %s discovery refuses every row under test', missing => {
+    const hostRoots = () => roots(missing === 'home'
+      ? { userInfo: () => { throw new Error('x'); }, homedir: () => { throw new Error('y'); } } : { moduleRoot: null });
+    expect(record({ lockRoot, hostRoots })).toBeNull(); expect(existsSync(logFile(lockRoot))).toBe(false);
+  });
+  it('verify-lane children log to the private pool', () => {
+    childEnvironment();
+    const result = runVerify('true');
+    expect(result.code, result.stderr).toBe(0);
+    expect(rows(join(lockRoot, 'admission-pool', '.admission', 'heavy')))
+      .toContainEqual(expect.objectContaining({ lane: basename(dir), reason: 'raw-command' }));
+  });
+  it('a remote-disabled phase logs the class with the raw text as detail', () => {
+    childEnvironment();
+    const f = fixture({ phaseAdmission: '1' }); mkdirSync(join(dir, 'pool'), { recursive: true });
+    const result = f.invoke([], { CI: '', WE_HEAVY_ADMISSION_HELD: '', WE_HEAVY_ADMISSION: '' });
+    expect(result.stderr).toContain('remote.enabled=false (');
+    const logged = rows(join(dir, 'pool', '.admission', 'heavy'));
+    expect(logged, result.stderr).toContainEqual(expect.objectContaining({ reason: 'local-remote-disabled', detail: expect.stringMatching(/^remote\.enabled=false \(/) }));
+    expect(logged.some(row => row.reason.startsWith('remote.enabled='))).toBe(false);
+  });
+});
 
 describe('PHASE-BUDGET-1 real CLI', () => {
   function budgetFixture(hang = null, restamp = null) {
@@ -226,6 +436,9 @@ let previousLockRoot;
 beforeEach(() => {
   previousLockRoot = process.env.CONVEYOR_RUNNER_LOCK_ROOT;
   lockRoot = mkdtempSync(join(tmpdir(), 'verify-server-'));
+  const admissionPool = join(lockRoot, 'admission-pool');
+  mkdirSync(admissionPool);
+  vi.stubEnv('LANE_POOL_ROOT', admissionPool);
   seedVerifyServer(lockRoot);
   process.env.CONVEYOR_RUNNER_LOCK_ROOT = lockRoot;
   dir = mkdtempSync(join(tmpdir(), 'verify-lane-race-'));
@@ -278,7 +491,7 @@ function runVerify(gate) {
     const out = execFileSync('node', [VERIFY_LANE, `--gate=${gate}`, '--json'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     return { code: 0, json: JSON.parse(out.trim().split('\n').pop()) };
   } catch (e) {
-    return { code: e.status ?? null, json: (() => { try { return JSON.parse(String(e.stdout).trim().split('\n').pop()); } catch { return null; } })() };
+    return { code: e.status ?? null, stderr: String(e.stderr), json: (() => { try { return JSON.parse(String(e.stdout).trim().split('\n').pop()); } catch { return null; } })() };
   }
 }
 
@@ -1833,8 +2046,7 @@ it('an opted-out default request refuses before stamping a runnable marker', () 
   expect(existsSync(marker())).toBe(false);
 });
 
-describe('local timeout-only retry under admission', () => {
-  function fixture({ edited = false, mixed = false, retryExit = 0, standardsExit = 0, truncated = false, tooMany = false, live = false, phaseAdmission, scan = false, scanExit = 0, importsSource = false, guard = false, guardExit = 0, guardExcluded = false, guardReport = true, guardEntry = { assertionResults: [{ status: guardExit ? 'failed' : 'passed' }] }, liveGuard = null, retrySkipped = false, passingNamesake = false, outputLines = 148 } = {}) {
+function fixture({ edited = false, mixed = false, retryExit = 0, standardsExit = 0, truncated = false, tooMany = false, live = false, phaseAdmission, scan = false, scanExit = 0, importsSource = false, guard = false, guardExit = 0, guardExcluded = false, guardReport = true, guardEntry = { assertionResults: [{ status: guardExit ? 'failed' : 'passed' }] }, liveGuard = null, retrySkipped = false, passingNamesake = false, outputLines = 148 } = {}) {
     const files = (truncated || tooMany) ? Array.from({ length: truncated ? 21 : 4 }, (_, i) => `untouched-${i}.test.mjs`) : ['untouched-a.test.mjs', 'untouched-b.test.mjs'];
     // No trailing newline: a gate may end its stderr mid-line, and dispatch's markers must still start a line.
     const stderr = files.map((f, i) => ` FAIL  ${f} > case ${i}\n${mixed && i === 1 ? 'AssertionError: wrong value' : 'Error: Test timed out in 5000ms.'}\n`).join('').trimEnd();
@@ -1948,6 +2160,7 @@ process.exit(${standardsExit});
     return { files, invoke, calls: () => readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) };
   }
 
+describe('local timeout-only retry under admission', () => {
   it('retryFailed: an edited flaky file becomes green-with-flakes, persists audit, and logs host telemetry', () => {
     const f = fixture({ edited: true, mixed: true });
     const r = f.invoke([], { WE_VERIFY_RETRY_FAILED: '1' });

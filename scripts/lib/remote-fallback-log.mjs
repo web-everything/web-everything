@@ -4,13 +4,53 @@
  *   the heavy report no longer shows "NO FALLBACK LOGGED". Same row shape as heavy-admission's recorder
  *   (ts, reason, detail, lane, kind). Logging only: never throws, changes no routing decision.
  *   Also reads JSONL and summarizes real fallback causes separately from advisory warnings.
+ *   Under test (`isUnderTest`), a row whose lock root is a host pool lock root (the real user's
+ *   `workspace/.lanes`, or this module's checkout's workspace `.lanes`, each with `.admission/heavy`,
+ *   compared as canonical paths) is not written; root discovery runs only under test, inside the never-throw
+ *   guard, and is complete only when both roots are found; an incomplete or failed discovery refuses every
+ *   row, whatever its lock root.
+ *   A reason in `decideRemote`'s text form that names a local-by-design or unreadable-load outcome
+ *   (`remote.enabled=false…`, `…; loadPerCore=x <= y`, `…; load-unreadable`) is logged as its class
+ *   (`local-remote-disabled`, `local-below-threshold`, `local-load-unreadable`) with the original text as
+ *   `detail` when no detail was given; every other reason is logged unchanged.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { homedir as osHomedir, userInfo as osUserInfo } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { refineKind, holderLabel } from '../readiness/heavy-queue-projection.mjs';
+import { canonicalPath } from '../readiness/heavy-admission.mjs';
+import { isUnderTest } from './under-test.mjs';
+import { workspaceFor } from './lane-pool-paths.mjs';
 
 const MAX_BYTES = 512 * 1024;
 const bounded = value => String(value).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?').slice(0, 4096);
+const absoluteRoot = value => typeof value === 'string' && value.trim() !== '' && isAbsolute(value);
+
+/** Both host pool origins are required; partial discovery cannot protect the missing origin. Never throws. */
+export function hostFallbackLockRoots(options = {}) {
+  try {
+    const { userInfo = osUserInfo, homedir = osHomedir, moduleRoot } = options;
+    let home;
+    try { home = userInfo().homedir; } catch { /* the OS homedir fallback must still succeed */ }
+    if (!absoluteRoot(home)) home = homedir();
+    const checkout = moduleRoot === undefined ? resolve(dirname(fileURLToPath(import.meta.url)), '../..') : moduleRoot;
+    if (!absoluteRoot(home) || !absoluteRoot(checkout)) return null;
+    return [
+      canonicalPath(join(home, 'workspace', '.lanes', '.admission', 'heavy')),
+      canonicalPath(join(workspaceFor(checkout), '.lanes', '.admission', 'heavy')),
+    ];
+  } catch { return null; }
+}
+
+/** Only these local decision forms are classes; eligible-but-local and unknown reasons remain visible. */
+export function normalizeFallbackReason(reason) {
+  if (typeof reason !== 'string') return reason;
+  if (/^remote\.enabled=false\b/.test(reason)) return 'local-remote-disabled';
+  if (/^remote\.enabled=true\b.*; load-unreadable$/.test(reason)) return 'local-load-unreadable';
+  if (/^remote\.enabled=true\b.*; loadPerCore=\S+ <= \S+$/.test(reason)) return 'local-below-threshold';
+  return reason;
+}
 
 export function unloggedPathReason(caller) {
   return `unlogged-path:${typeof caller === 'string' && caller.trim() ? bounded(caller.trim()) : 'unknown'}`;
@@ -81,11 +121,21 @@ export function refinedFallbackKind(kind, argv = process.argv) {
   return kind == null || kind === 'other' ? refineKind(kind, { holder: holderLabel(argv) }) : kind;
 }
 
-export function recordLocalSlotFallback({ lockRoot, reason, detail, repo, kind: rawKind, now = () => Date.now() } = {}) {
+export function recordLocalSlotFallback({ lockRoot, reason, detail, repo, kind: rawKind, now = () => Date.now(),
+  env = process.env, hostRoots = hostFallbackLockRoots } = {}) {
   try {
+    if (isUnderTest(env)) {
+      const roots = hostRoots();
+      // Refuse unknown roots before any write, even when the supplied lock root looks private.
+      if (!Array.isArray(roots) || roots.length === 0 || !roots.every(absoluteRoot)) return null;
+      const target = canonicalPath(lockRoot);
+      if (roots.some(root => canonicalPath(root) === target)) return null;
+    }
+    const normalizedReason = normalizeFallbackReason(reason);
+    if (normalizedReason !== reason && detail == null) detail = reason;
     const kind = rawKind == null ? rawKind : refinedFallbackKind(rawKind);
     const file = join(lockRoot, 'remote-fallbacks.jsonl');
-    const row = { ts: new Date(now()).toISOString(), reason: bounded(reason ?? 'unknown'), detail: detail == null ? null : bounded(detail), lane: basename(String(repo)), kind: kind == null ? null : bounded(kind) };
+    const row = { ts: new Date(now()).toISOString(), reason: bounded(normalizedReason ?? 'unknown'), detail: detail == null ? null : bounded(detail), lane: basename(String(repo)), kind: kind == null ? null : bounded(kind) };
     mkdirSync(lockRoot, { recursive: true });
     // Append (atomic for one small write); trim only when oversized, so concurrent writers never rewrite each other.
     if (existsSync(file) && statSync(file).size > MAX_BYTES) {
