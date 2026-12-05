@@ -12,7 +12,8 @@ import { daemonAppEnv } from './daemon-app-env.mjs';
 
 export function runFastDrainContextCli({ root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), killSwitch = false,
   catchUp = false, scope = 'target', livePatches = {}, targetLabels = null, failDefaultBranch = false, outputAsJson = true, cachedBranch = null, liveDefaultBranch = 'main', branchAfterMembership = null, roundBranch = null, rowCount = 48, leanIncomplete = false, fullIncomplete = false, leanPageError = false, targetBaseRefName = 'main', workflowEditSetting = null,
-  sourceState = 'fresh', livePageError = false, livePageTruncated = false, targetReadError = false, nowMs = null } = {}) {
+  sourceState = 'fresh', livePageError = false, livePageTruncated = false, targetReadError = false, nowMs = null,
+  targetBlockedBy = null } = {}) {
   const dir = mkdtempSync(join(process.env.TMPDIR, 'fast-context-cli-'));
   try {
     const bin = join(dir, 'bin'), snapshots = join(dir, 'snapshots');
@@ -33,7 +34,8 @@ global.Date = class extends RealDate {
         updatedAt: '2026-11-18T00:00:00Z', baseRefName: number === 7 ? targetBaseRefName : 'main', isDraft: false,
         mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
         labels: number === 7 && targetLabels ? targetLabels : [{ name: 'ready-to-merge' }, { name: 'review:accepted' }], files: [{ path: `src/${number}.mjs` }],
-        body: embedManifestInBody('fixture', buildManifest({ item: number, repos: [{ repo: 'we', ref: `lane/${number}` }] })),
+        body: embedManifestInBody('fixture', buildManifest({ item: number, repos: [{ repo: 'we', ref: `lane/${number}` }],
+          ...(number === 7 && targetBlockedBy !== null ? { blockedBy: targetBlockedBy } : {}) })),
         comments: [{ author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${headRefOid} -->` }],
         rowsHead: headRefOid, rowsComplete: true,
         statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', workflowName: 'test' }] };
@@ -156,9 +158,10 @@ if (a[0] === 'api' && a[1] === 'graphql' && a.some(v => v.includes('pullRequests
 }
 out({});
 `, { mode: 0o755 });
-    if (livePageTruncated) {
+    if (livePageTruncated || targetBlockedBy !== null) {
       // Inject synthetic heavy-field IO instead of booting 500 worker VMs. The real page reader,
-      // hydrator, 500-row cap and completeness gates run unchanged; other reads keep the fake gh above.
+      // hydrator, 500-row cap and completeness gates run unchanged, including the complete-listing
+      // blocker control; other reads keep the fake gh above.
       writeFileSync(transportPath, `const cp = require('node:child_process');
 const fs = require('node:fs');
 const { promisify } = require('node:util');
@@ -184,7 +187,7 @@ syncBuiltinESMExports();
       : [join(root, 'scripts/merge-ai-prs.mjs'), '--this-repo', '--only=7', '--from-green-event', '--label=ready-to-merge',
         ...(outputAsJson ? ['--json'] : []), ...(roundBranch ? [`--listing-snapshot=${roundPath}`] : [])];
     const result = spawnSync(process.execPath, [...(nowMs !== null ? ['--require', clockPath] : []),
-      ...(livePageTruncated ? ['--require', transportPath] : []), ...args, '--dry-run', '--no-drain-lease',
+      ...(livePageTruncated || targetBlockedBy !== null ? ['--require', transportPath] : []), ...args, '--dry-run', '--no-drain-lease',
       '--no-red-main-freeze', '--no-review-escalation', '--repoll-delay=0'], {
       cwd: dir, encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, ...daemonAppEnv(dir), PATH: `${bin}:${process.env.PATH}`, WE_UNDER_TEST: '1',

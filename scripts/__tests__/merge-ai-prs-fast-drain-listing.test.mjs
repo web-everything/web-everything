@@ -210,17 +210,68 @@ describe('source snapshot fallback (DRAIN-CATCHUP-SNAPSHOT)', () => {
     expect(enqueueCalls(result)).toEqual([]);
   });
 
-  it.each(['livePageError', 'livePageTruncated'])('F4b: stale source + %s after fallback never admits', fault => {
-    const result = run({ catchUp: true, sourceState: 'stale', [fault]: true,
-      ...(fault === 'livePageTruncated' ? { rowCount: 501 } : {}) });
+  it('F4b-error: stale source + livePageError after fallback never admits', () => {
+    const result = run({ catchUp: true, sourceState: 'stale', livePageError: true });
     expect(result.stderr).toContain(fallbackLine);
-    // The full listing reports a failed local repo as exit 4; a truncated listing reaches the closed context gate.
-    expect(result.status, result.stderr).toBe(fault === 'livePageError' ? 4 : 0);
-    if (result.status === 0) {
-      expect(JSON.parse(result.stdout).toMerge.map(p => p.num), result.stderr + '\n' + result.stdout).not.toContain(7);
-    }
-    if (fault === 'livePageTruncated') expect(result.stderr).toContain('DEGRADED');
+    expect(result.status, result.stderr).toBe(4);
     expect(enqueueCalls(result)).toEqual([]);
+  });
+
+  it('F4b-truncated-parity: stale source + truncated live listing decides exactly as the event path', () => {
+    const world = { sourceState: 'stale', livePageTruncated: true, rowCount: 501 };
+    const catchUp = run({ ...world, catchUp: true });
+    const event = run({ ...world, catchUp: false });
+    expect(catchUp.stderr).toContain(fallbackLine);
+    const decisions = [catchUp, event].map(result => {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain('DEGRADED');
+      expect(enqueueCalls(result)).toEqual([]);
+      const decision = JSON.parse(result.stdout);
+      return { toMerge: decision.toMerge.map(p => p.num).sort((a, b) => a - b),
+        skipped: decision.skipped.map(({ num, reason }) => ({ num, reason }))
+          .sort((a, b) => a.num - b.num || a.reason.localeCompare(b.reason)) };
+    });
+    // A truncated listing cannot prove absence; it can still classify a target read live.
+    expect(decisions[0]).toEqual(decisions[1]);
+  });
+
+  it('F4c: stale source + truncated live listing + absent hash blocker never admits', () => {
+    const blocker = 'xabc9yz'; // Absent from both the synthetic PR rows and the empty fixture backlog.
+    const world = { catchUp: true, sourceState: 'stale', rowCount: 501, targetBlockedBy: [blocker] };
+    const truncated = run({ ...world, livePageTruncated: true });
+    expect(truncated.status, truncated.stderr).toBe(0);
+    expect(truncated.stderr).toContain(fallbackLine);
+    expect(truncated.stderr).toContain('DEGRADED');
+    expect(enqueueCalls(truncated)).toEqual([]);
+    const decision = JSON.parse(truncated.stdout);
+    expect(decision.toMerge.map(p => p.num), truncated.stdout).not.toContain(7);
+    expect(decision.deferred, truncated.stdout).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 7, waitOn: expect.arrayContaining([blocker]) }),
+    ]));
+  });
+
+  it('F4c-control: complete pagination at the cap still defers; a below-cap listing clears the absent hash blocker', () => {
+    const blocker = 'xabc9yz';
+    const world = { catchUp: true, sourceState: 'stale', rowCount: 501, targetBlockedBy: [blocker] };
+    // Turning pagination truncation off cannot prove absence at/above the standing 500-row cap.
+    const paged = run({ ...world, livePageTruncated: false });
+    expect(paged.status, paged.stderr).toBe(0);
+    expect(paged.stderr).toContain(fallbackLine);
+    expect(paged.stderr).toContain('DEGRADED');
+    expect(enqueueCalls(paged)).toEqual([]);
+    expect(JSON.parse(paged.stdout).deferred, paged.stdout).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 7, waitOn: expect.arrayContaining([blocker]) }),
+    ]));
+
+    // Keep the target and blocker identical, with an inventory small enough to prove absence.
+    const complete = run({ ...world, livePageTruncated: false, rowCount: 499 });
+    expect(complete.status, complete.stderr).toBe(0);
+    expect(complete.stderr).toContain(fallbackLine);
+    expect(complete.stderr).not.toContain('DEGRADED');
+    expect(enqueueCalls(complete)).toEqual([]);
+    const control = JSON.parse(complete.stdout);
+    expect(control.toMerge.map(p => p.num), complete.stdout).toContain(7);
+    expect(control.deferred.some(p => p.num === 7), complete.stdout).toBe(false);
   });
 
   it('F5: the source-unservable throw carries FAST_DRAIN_SOURCE_UNSERVABLE and the unchanged message', async () => {
