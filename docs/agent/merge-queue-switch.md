@@ -361,6 +361,47 @@ enqueue at H, a later consumer read refuses non-CLEAN/blocked evidence, and a CL
 unblocked read admits a fixer for in-diff or incomplete evidence. Two later drain
 passes must publish nothing at H. No PR is opened before that proof.
 
+## Same-head flake proof for a test file that failed to load
+
+A test file that failed to load in a merge group counts as a same-head flake only when
+its path and error match an unexpired entry of the code-owned known-flake list, the
+merge-group report shows only that file failed and with zero tests, and the whole file
+passed in the same shard on the PR head and on a later green main run. It uses the
+head's one flake retry. Anything else holds.
+
+The frozen `MQ_SUITE_FLAKE_SIGNATURES` list currently names only
+`scripts/__tests__/multi-repo-checks.test.mjs` with the observed `open` ENOENT for a
+UUID-named `scripts/conveyor/*.boundary-mutant-*.mjs` file. Its owner is
+`DEFLAKE-BOUNDARY-MUTANT-TEMP`; it expires at `2026-12-14T00:00:00Z`.
+Renewal or widening requires a new design ruling. Settings, labels and environment
+variables cannot change the list.
+
+The log must show exactly one suite-load failure and exactly one of each summary:
+`Test Files  1 failed | N passed (total)` and `Tests  M passed [| K skipped] (total)`.
+The counts must be safe integers and add up; N and M must be positive. The sole
+`Failed Suites 1` header permits only its surrounding rule characters. No named
+failures, extra summary groups or unhandled errors qualify; only the exit-code error
+may follow the file summary.
+
+The merge-group job and URL must name the same run. Its identity must be `ci.yml`,
+`merge_group`, on the ejected commit before reading its same-shard artifact. That
+report must have `success:false`, zero failed tests, one failed suite, and file/test
+totals matching the log. It must confirm the same message on exactly one matching
+failed file with zero assertions. Each bound head and main report must have
+`success:true`, zero failed tests and suites, exactly one matching passed file, and
+at least one passed assertion there. Every entry and assertion in all three reports
+must have a known status (`passed`, `failed`, `skipped`, `pending`, `todo`); no
+assertion anywhere may be failed, and no other file may be failed. Missing fields,
+wrong types and duplicate file matches refuse proof. A second suite-covered job
+refuses the proof.
+
+All existing flake gates still apply: CLEAN state, first removal without a re-add,
+later green main with its existing freshness rule, successful head checks without
+newer failures, the ten-job cap and shared report-read budget. Missing, ambiguous,
+expired, malformed or unreadable evidence retains the existing decline for operator
+inspection and manual enqueue. Quarantine, named-test, exact-test and other retry
+routes keep their existing rules.
+
 ## Rollback
 
 Freeze the drain for the whole rollback, for the same reason as above: between the settings revert and the

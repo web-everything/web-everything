@@ -1,4 +1,5 @@
 /** Queue admission and removal share this policy and head-bound red-team evidence. */
+import { suiteLogShape, matchSuiteFlake, fileLoadFailedOnly, fileWholePassed } from './mq-suite-flake-proof.mjs';
 import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { execFileSync } from 'node:child_process';
@@ -509,7 +510,7 @@ function readQuarantineCover({ repo, commit, failed, exec, quarantine, flake }) 
     const derived = new Set(QUARANTINE_SAFETY_NET_DEFAULTS.derivedJobs);
     const read1 = (endpoint, max) => String(exec('gh', endpoint.endsWith('/logs') ? ciJobLogApiArgs(endpoint) : ['api', endpoint], { encoding: 'utf8', timeout: 60_000,
       maxBuffer: max, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-    let units = 0;
+    let units = 0, suiteJobs = 0;
     for (const check of failed) {
       if (typeof check.name !== 'string' || !Number.isSafeInteger(check.id) || check.id <= 0) return null;
       const isDerived = derived.has(localJob(check.name));
@@ -540,10 +541,19 @@ function readQuarantineCover({ repo, commit, failed, exec, quarantine, flake }) 
       // Test output may print `##[error]` text; after vitest's summary only the final exit-code line may follow.
       const afterSummary = plain.slice(plain.search(/^\s*Test Files\s/m)).split('\n').filter(l => l.startsWith('##[error]'));
       if (afterSummary.length !== 1 || !afterSummary[0].startsWith('##[error]Process completed with exit code 1.')) return null;
-      if (failures.complete !== true || !summary || !/^##\[error\]Process completed with exit code 1\.\s*$/m.test(plain) || Number(summary[1]) !== names.size
+      const suite = flake && failures.tests.length === 1 && failures.tests[0].name === null
+        ? suiteLogShape(plain) : null;
+      if (failures.complete !== true || (!suite && (!summary || Number(summary[1]) !== names.size))
+        || !/^##\[error\]Process completed with exit code 1\.\s*$/m.test(plain)
         || failures.tests.some(t => t.name !== null && t.name.length >= 200)) return null;
       for (const { file, name } of failures.tests) {
-        if (flake) { if (name === null || !flake.passed(file, name, check)) return null; continue; }
+        if (flake) {
+          if (name === null) {
+            if (!suite || suite.file !== file || !flake.suite(file, suite.message, check, job, suite)) return null;
+            if (++suiteJobs > 1) return null;
+          } else if (!flake.passed(file, name, check)) return null;
+          continue;
+        }
         if (!entries.some(e => entryCoversJob(e, check.name)
           && (e.test === file || (name !== null && e.test === `${file}::${name}`)))) return null;
       }
@@ -1342,26 +1352,31 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
         const headIdentity = new Map();
         let flakeMiss;
         flaky = headGreen && failed.every(check => shardArtifact(check) !== undefined || derivedAggregate(check));
+        const headPassedCheck = check => {
+          const shard = shardArtifact(check);
+          const headRuns = [newestSuccess.get(localJob(check.name))].filter(Boolean);
+          const headRunId = headRuns.length === 1 ? runOf(headRuns[0]) : NaN;
+          const identityKey = `${headRunId}:${headRuns[0]?.id}`;
+          if (!headIdentity.has(identityKey)) {
+            // The run must be this repo's ci.yml on the PR head, and the job must be this check's own job in that run.
+            budget -= 2;
+            const runInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${headRunId}`], { encoding: 'utf8',
+              timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+            const jobInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/jobs/${Number(/\/job\/([1-9][0-9]*)$/.exec(new URL(headRuns[0].details_url).pathname)?.[1])}`],
+              { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+            headIdentity.set(identityKey, runInfo?.id === headRunId && runInfo.path === '.github/workflows/ci.yml'
+              && mqOid(runInfo.head_sha) === head && jobInfo?.run_id === headRunId && jobInfo.name === headRuns[0].name
+              && mqOid(jobInfo.head_sha) === head);
+          }
+          if (headIdentity.get(identityKey) !== true || shard === undefined || headRuns.length !== 1 || headRuns[0].conclusion !== 'success')
+            throw new Error('PR head run or job identity mismatch');
+          return { shard, headRunId };
+        };
+        const suiteRunIdentity = new Set();
         if (flaky) {
           flaky = readQuarantineCover({ repo, commit: oid, failed, exec, flake: { passed: (file, name, check) => {
             try {
-              const shard = shardArtifact(check);
-              const headRuns = [newestSuccess.get(localJob(check.name))].filter(Boolean);
-              const headRunId = headRuns.length === 1 ? runOf(headRuns[0]) : NaN;
-              const identityKey = `${headRunId}:${headRuns[0]?.id}`;
-              if (!headIdentity.has(identityKey)) {
-                // The run must be this repo's ci.yml on the PR head, and the job must be this check's own job in that run.
-                budget -= 2;
-                const runInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${headRunId}`], { encoding: 'utf8',
-                  timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-                const jobInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/jobs/${Number(/\/job\/([1-9][0-9]*)$/.exec(new URL(headRuns[0].details_url).pathname)?.[1])}`],
-                  { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
-                headIdentity.set(identityKey, runInfo?.id === headRunId && runInfo.path === '.github/workflows/ci.yml'
-                  && mqOid(runInfo.head_sha) === head && jobInfo?.run_id === headRunId && jobInfo.name === headRuns[0].name
-                  && mqOid(jobInfo.head_sha) === head);
-              }
-              if (headIdentity.get(identityKey) !== true || shard === undefined || headRuns.length !== 1 || headRuns[0].conclusion !== 'success')
-                throw new Error('PR head run or job identity mismatch');
+              const { shard, headRunId } = headPassedCheck(check);
               if (!passedIn(readReport(headRunId, shard, head), file, name))
                 throw new Error('test not passed in the PR head report');
               const mainReport = readReport(deciding.id, shard, deciding.head_sha, true);
@@ -1374,6 +1389,32 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
               if (!passedIn(readReport(mergeQueue.id, shard, deciding.head_sha), file, name))
                 throw new Error('test not passed in the merge-queue report');
               return true;
+            } catch (error) {
+              flakeMiss ??= String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').slice(0, 200);
+              return false;
+            }
+          }, suite: (file, message, check, job, totals) => {
+            try {
+              const runId = runOf(check);
+              if (!Number.isSafeInteger(runId) || runId <= 0 || job?.run_id !== runId
+                || !matchSuiteFlake(file, message, now)) return false;
+              if (budget <= 3) throw new Error('retry evidence budget exhausted');
+              const { shard, headRunId } = headPassedCheck(check);
+              if (!suiteRunIdentity.has(runId)) {
+                if (budget <= 3) throw new Error('retry evidence budget exhausted');
+                budget -= 2;
+                const runInfo = JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${runId}`], {
+                  encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+                  stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 },
+                }));
+                if (runInfo?.id !== runId || runInfo.path !== '.github/workflows/ci.yml'
+                  || runInfo.event !== 'merge_group' || mqOid(runInfo.head_sha) !== oid)
+                  throw new Error('merge-group run identity mismatch');
+                suiteRunIdentity.add(runId);
+              }
+              return fileLoadFailedOnly(readReport(runId, shard, oid), file, message, totals)
+                && fileWholePassed(readReport(headRunId, shard, head), file)
+                && fileWholePassed(readReport(deciding.id, shard, deciding.head_sha), file);
             } catch (error) {
               flakeMiss ??= String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').slice(0, 200);
               return false;
