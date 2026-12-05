@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ const lockDir = (file) => lockDirFor(lockRootFor(file), path.resolve(file));
 const dirs = [];
 const CARD_SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
+const QUEUE_REQUEST_LINE = 'Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.';
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 function harness({ load = 1, fail = '', count = 1 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'held-cards-'));
@@ -47,6 +48,203 @@ function harness({ load = 1, fail = '', count = 1 } = {}) {
   return { dir, list, state, calls, out, errors, deps, run: args => main(args, deps),
     text: () => fs.readFileSync(list, 'utf8'), matching: arg => calls.filter(c => c.args.includes(arg)) };
 }
+
+describe('held cards queue request', () => {
+  beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-05T18:40:00Z')); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const card = (num, title, meta, done = '') => `${num}. **${title}.**${done} body\n` +
+    (meta === undefined ? '' : `    <!-- held-card: ${JSON.stringify(meta)} -->\n`);
+  function setup({ firstMeta, secondMeta, firstTitle = 'First', secondTitle = 'Second', tail = '' } = {}) {
+    const h = harness();
+    fs.writeFileSync(h.list, card(1, firstTitle, firstMeta) + card(2, secondTitle, secondMeta) + tail);
+    // All operator reads and writes stay in this fixture; every subprocess is the harness's fake.
+    const local = target => {
+      if (!path.resolve(target).startsWith(h.dir + path.sep)) throw new Error(`non-fixture IO: ${target}`);
+    };
+    h.deps.readFile = (target, encoding) => { local(target); return fs.readFileSync(target, encoding); };
+    h.deps.writeFile = (target, data, encoding) => { local(target); fs.writeFileSync(target, data, encoding); };
+    const exec = h.deps.exec;
+    h.deps.exec = (bin, args, options) => {
+      expect(options.cwd).toBe(h.dir);
+      if (args.includes('open-pr')) {
+        h.calls.push({ bin, args, options });
+        return JSON.stringify({ number: 4242 });
+      }
+      return exec(bin, args, options);
+    };
+    h.invoke = (command, flags = []) => h.run([command, `--repo-root=${h.dir}`, ...flags]);
+    h.body = () => fs.readFileSync(h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile=')).slice(11), 'utf8');
+    return h;
+  }
+  function expectOffQueue(call) {
+    expect(call.args.filter(arg => arg === '--queue=false')).toHaveLength(1);
+    expect(call.args.slice(-2)).toEqual(['--queue=false', '--json']);
+  }
+  function expectRefused(h, before, reason) {
+    expect(h.errors.join('')).toBe(reason + '\n');
+    expect(h.calls).toEqual([]);
+    expect(h.text()).toBe(before);
+    expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(false);
+  }
+
+  it('add --queue=false stores the field; other values refuse', async () => {
+    const h = setup();
+    expect(await h.invoke('add', ['--title=Third', '--queue=false'])).toBe(0);
+    expect(h.text()).toContain('"queue":false');
+    expect(h.calls).toEqual([]);
+  });
+
+  it.each(['--queue', '--queue=', '--queue=true', '--queue=no'])('add refuses %s before locking', async flag => {
+    const h = setup();
+    const before = h.text();
+    expect(await h.invoke('add', ['--title=Third', flag])).toBe(1);
+    expectRefused(h, before, '--queue only accepts false');
+    expect(fs.existsSync(lockRootFor(h.list))).toBe(false);
+  });
+
+  it('a held queue:false item files with --queue=false, others unchanged', async () => {
+    const h = setup({ firstMeta: { queue: false } });
+    expect(await h.invoke('file')).toBe(0);
+    const [first, second] = h.matching('file-item');
+    expectOffQueue(first);
+    expect(second.args.some(arg => arg.startsWith('--queue'))).toBe(false);
+    expect(h.text()).toBe(card(1, 'First', { queue: false }).replace('body\n',
+      'body — **FILED 2026-10-05 14:40 as 4001, PR #4242, not queued**\n') +
+      '2. **Second.** body — **FILED 2026-10-05 14:40 as 4002, PR #4242**\n');
+    expect(h.body()).toBe('- Held item 1 → 4001 [not queued]: First\n- Held item 2 → 4002: Second\n' + QUEUE_REQUEST_LINE + '\n');
+  });
+
+  it('file --queue=false covers the whole run', async () => {
+    const h = setup();
+    expect(await h.invoke('file', ['--item=1,2', '--queue=false'])).toBe(0);
+    expect(h.matching('file-item')).toHaveLength(2);
+    h.matching('file-item').forEach(expectOffQueue);
+    expect(h.text().match(/, not queued\*\*/g)).toHaveLength(2);
+    expect(h.body()).toBe('- Held item 1 → 4001 [not queued]: First\n- Held item 2 → 4002 [not queued]: Second\n' + QUEUE_REQUEST_LINE + '\n');
+  });
+
+  it.each(['--queue=true', '--queue', '--queue=', '--queue=no'])('file refuses invalid queue flag %s before locking', async flag => {
+    const h = setup();
+    const before = h.text();
+    expect(await h.invoke('file', [flag])).toBe(1);
+    expectRefused(h, before, 'invalid queue');
+    expect(fs.existsSync(lockRootFor(h.list))).toBe(false);
+  });
+
+  it.each(['no', 'false', 0, null, '', [], {}].map(queue => ({ queue })))('an invalid held queue value $queue refuses the run and dry run before locking', async ({ queue }) => {
+    for (const flags of [[], ['--dry-run']]) {
+      const h = setup({ firstMeta: { queue } });
+      const before = h.text();
+      expect(await h.invoke('file', flags)).toBe(2);
+      expectRefused(h, before, 'item-queue-invalid: 1');
+      expect(fs.existsSync(lockRootFor(h.list))).toBe(false);
+    }
+  });
+
+  it('an invalid held queue value on the locked read refuses before acquire', async () => {
+    const h = setup({ firstMeta: { queue: true } });
+    const before = h.text(), readFile = h.deps.readFile;
+    let reads = 0;
+    h.deps.readFile = (target, encoding) => {
+      if (target === h.list && ++reads === 2) {
+        expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(true);
+        return before.replace('"queue":true', '"queue":"no"');
+      }
+      return readFile(target, encoding);
+    };
+    expect(await h.invoke('file', ['--item=1'])).toBe(2);
+    expect(reads).toBe(2);
+    expectRefused(h, before, 'item-queue-invalid: 1');
+  });
+
+  it('dry-run shows the queue state', async () => {
+    for (const json of [false, true]) {
+      const h = setup({ firstMeta: { queue: false } });
+      const before = h.text();
+      expect(await h.invoke('file', ['--dry-run', ...(json ? ['--json'] : [])])).toBe(0);
+      if (json) {
+        const [first, second] = JSON.parse(h.out.join(''));
+        expect(first).toMatchObject({ num: 1, queue: false });
+        expect(second).not.toHaveProperty('queue');
+      } else expect(h.out.join('')).toBe('1. story 3 First [not queued]\n2. story 3 Second\n');
+      expect(h.calls).toEqual([]);
+      expect(h.text()).toBe(before);
+      expect(fs.existsSync(lockRootFor(h.list))).toBe(false);
+    }
+  });
+
+  it('the PR-body flag cannot come from a title', async () => {
+    const h = setup({ firstTitle: 'First (not queued)', secondTitle: 'Second [not queued]', secondMeta: { queue: false } });
+    expect(await h.invoke('file')).toBe(0);
+    expect(h.body()).toBe('- Held item 1 → 4001: First (not queued)\n- Held item 2 → 4002 [not queued]: Second [not queued]\n' + QUEUE_REQUEST_LINE + '\n');
+    expect(h.text().split('\n')[0]).toBe('1. **First (not queued).** body — **FILED 2026-10-05 14:40 as 4001, PR #4242**');
+    expect(h.text()).toContain('as 4002, PR #4242, not queued**');
+  });
+
+  it('--blocking files off the queue everywhere', async () => {
+    const h = setup();
+    expect(await h.invoke('file', ['--blocking'])).toBe(0);
+    h.matching('file-item').forEach(expectOffQueue);
+    expect(h.body()).toBe('- Held item 1 → 4001 [not queued]: First\n- Held item 2 → 4002 [not queued]: Second\n' + QUEUE_REQUEST_LINE + '\n');
+    expect(h.text().match(/, not queued\*\*/g)).toHaveLength(2);
+    const preview = setup();
+    expect(await preview.invoke('file', ['--dry-run', '--blocking'])).toBe(0);
+    expect(preview.out.join('')).toBe('1. story 3 First [not queued]\n2. story 3 Second [not queued]\n');
+    expect(preview.calls).toEqual([]);
+  });
+
+  it.each([
+    { queue: true, flags: ['--queue=false'] },
+    { queue: true, flags: ['--blocking'] },
+    { queue: false, flags: ['--blocking', '--queue=false'] },
+  ])('a run-level opt-out overrides meta true: $flags, meta $queue', async ({ queue, flags }) => {
+    const h = setup({ firstMeta: { queue } });
+    expect(await h.invoke('file', ['--item=1', ...flags])).toBe(0);
+    expect(h.matching('file-item')).toHaveLength(1);
+    expectOffQueue(h.matching('file-item')[0]);
+    expect(h.body()).toBe('- Held item 1 → 4001 [not queued]: First\n' + QUEUE_REQUEST_LINE + '\n');
+    expect(h.text()).toContain('as 4001, PR #4242, not queued**');
+  });
+
+  it.each([['--queue=false'], ['--blocking'], ['--blocking', '--queue=false']].map(flags => ({ flags })))('an override does not excuse invalid meta: $flags', async ({ flags }) => {
+    const h = setup({ firstMeta: { queue: 'no' } });
+    const before = h.text();
+    expect(await h.invoke('file', flags)).toBe(2);
+    expectRefused(h, before, 'item-queue-invalid: 1');
+    expect(fs.existsSync(lockRootFor(h.list))).toBe(false);
+  });
+
+  it.each(['unselected', 'FILED', 'BUILT'])('invalid meta on an item not filed does not block: %s', async state => {
+    const tail = card(3, 'Third', { queue: 'no' }, state === 'unselected' ? '' : ` ${state} 2026-10-04`);
+    const h = setup({ tail });
+    expect(await h.invoke('file', state === 'unselected' ? ['--item=1,2'] : [])).toBe(0);
+    expect(h.matching('file-item').map(call => call.args.find(arg => arg.startsWith('--title='))))
+      .toEqual(['--title=First', '--title=Second']);
+    expect(h.text()).toContain('as 4001, PR #4242**');
+    expect(h.text()).toContain('as 4002, PR #4242**');
+    expect(h.text()).toContain(tail);
+  });
+
+  it.each([true, false])('the locked read decides the queue request (pre-lock queue %s)', async queue => {
+    const h = setup({ firstMeta: { queue } });
+    const before = h.text(), readFile = h.deps.readFile;
+    let reads = 0;
+    h.deps.readFile = (target, encoding) => {
+      if (target === h.list && ++reads === 2) {
+        expect(fs.existsSync(lockDir(`${h.list}.filing`))).toBe(true);
+        return before.replace(`"queue":${queue}`, `"queue":${!queue}`);
+      }
+      return readFile(target, encoding);
+    };
+    expect(await h.invoke('file', ['--item=1'])).toBe(0);
+    const call = h.matching('file-item')[0];
+    if (queue) expectOffQueue(call);
+    else expect(call.args.some(arg => arg.startsWith('--queue'))).toBe(false);
+    expect(h.body()).toBe(`- Held item 1 → 4001${queue ? ' [not queued]' : ''}: First\n${QUEUE_REQUEST_LINE}\n`);
+    expect(h.text()).toContain(`as 4001, PR #4242${queue ? ', not queued' : ''}**`);
+  });
+});
 
 describe('held cards file audit and recovery', () => {
   const file = (h, flags = []) => h.run(['file', `--repo-root=${h.dir}`, ...flags]);
@@ -342,7 +540,7 @@ describe('held cards file item filter', () => {
     expect(h.text()).toContain('3. **Third.** body\n');
     expect(h.matching('commit')[0].args.slice(-2)).toEqual(['--', 'backlog/4001.md']);
     const bodyArg = h.matching('open-pr')[0].args.find(a => a.startsWith('--bodyFile='));
-    expect(fs.readFileSync(bodyArg.slice(11), 'utf8')).toBe('- Held item 2 → 4001: Second\n');
+    expect(fs.readFileSync(bodyArg.slice(11), 'utf8')).toBe('- Held item 2 → 4001: Second\n' + QUEUE_REQUEST_LINE + '\n');
     expect(h.matching('verify')).toHaveLength(1);
     expect(h.matching('release')).toHaveLength(1);
   });

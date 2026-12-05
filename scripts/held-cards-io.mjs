@@ -6,6 +6,7 @@
  *   item through the sanctioned `file-item` operation in ONE lane and ONE PR (`verify` + canonical codex-audit
  *   + `open-pr` pinned to the audited commit), then marks them FILED. A failure after filing starts keeps the lane
  *   unless the PR opened. All parsing/planning is pure in `we:scripts/held-cards.mjs`.
+ *   `queue:false` per item, `--queue=false` per run or `--blocking` files cards without conveyor clearance.
  *   Skill: `we:skills-src/held-cards/SKILL.md`.
  */
 import { retryTransientGit } from './lib/git-fetch-retry.mjs';
@@ -18,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_REPOS } from './operations/free-scope.mjs';
 import { withPathLock } from './readiness/with-lock.mjs';
 import { assessItem, extractRefs, mergedSlices, overlap, prMentionsItem, wordStems, OVERLAP_MIN, OVERLAP_STRONG, HEURISTIC_NOTE } from './held-cards-check.mjs';
-import { appendHeldCard, parseHeldCards, planFiling, quietVerdict, markFiled } from './held-cards.mjs';
+import { appendHeldCard, parseHeldCards, planFiling, quietVerdict, markFiled, heldQueue, QUEUE_REQUEST_LINE } from './held-cards.mjs';
 import { fetchFresh } from './lib/git-fetch-fresh.mjs';
 
 /** A filing run holds its lock for minutes (verify + open-pr); a crashed one is reclaimed after this long untouched. */
@@ -102,6 +103,18 @@ function selectHeldItems(plan, items, flagValue) {
   return { selected: (plan ?? planFiling(items)).filter(item => requested.has(String(item.num))) };
 }
 
+/** Validate only selected pending items, before applying either run-level opt-out. Reused on the locked read. */
+function queueSelection(items, flags) {
+  const selection = 'item' in flags ? selectHeldItems(null, items, flags.item) : { selected: planFiling(items) };
+  if (selection.refusals) return selection;
+  const numbers = new Set(selection.selected.map(item => item.num));
+  const refusals = items.filter(item => numbers.has(item.num) && heldQueue(item.meta) === null)
+    .map(item => `item-queue-invalid: ${item.num}`);
+  if (refusals.length) return { refusals };
+  return { selected: selection.selected.map(item =>
+    flags.queue === 'false' || flags.blocking ? { ...item, queue: false } : item) };
+}
+
 export async function main(argv, deps = {}) {
   const { env = process.env, stdout = process.stdout, stderr = process.stderr,
     exec = (bin, args, options) => execFileSync(bin, args, { ...options, encoding: 'utf8' }),
@@ -158,7 +171,9 @@ export async function main(argv, deps = {}) {
     const md = read(list, '');
     const { items } = parseHeldCards(md);
     if (argv[0] === 'add') {
+      if ('queue' in flags && flags.queue !== 'false') throw new Error('--queue only accepts false');
       const meta = {};
+      if (flags.queue === 'false') meta.queue = false;
       for (const key of ['kind', 'size', 'scope', 'parent']) {
         // An empty `--size=` is absent (never 0) and a non-number is refused, not nulled (#x0h3pe4: the shared rule).
         if (key === 'size') {
@@ -236,12 +251,13 @@ export async function main(argv, deps = {}) {
       return 0;
     }
     if (argv[0] !== 'file') throw new Error('usage: held-cards-io.mjs add|list|status|check|file');
-    const selection = 'item' in flags ? selectHeldItems(null, items, flags.item) : { selected: planFiling(items) };
+    if ('queue' in flags && flags.queue !== 'false') throw new Error('invalid queue');
+    const selection = queueSelection(items, flags);
     if (selection.refusals) { stderr.write(selection.refusals.join('\n') + '\n'); return 2; }
     const plan = selection.selected;
     if (!plan.length) { say('nothing to file'); return 0; }
     if (flags['dry-run']) {
-      say(flags.json ? JSON.stringify(plan) : plan.map(item => `${item.num}. ${item.kind} ${item.size ?? '-'} ${item.title}`).join('\n'));
+      say(flags.json ? JSON.stringify(plan) : plan.map(item => `${item.num}. ${item.kind} ${item.size ?? '-'} ${item.title}${item.queue === false ? ' [not queued]' : ''}`).join('\n'));
       return 0;
     }
     // ONE filing run at a time. The list lock only covers a single read-modify-write, but a run spends minutes
@@ -252,7 +268,7 @@ export async function main(argv, deps = {}) {
     beat = touch;
     holdsFiling = true;
     const lockedItems = parseHeldCards(read(list, '')).items;
-    const lockedSelection = 'item' in flags ? selectHeldItems(null, lockedItems, flags.item) : { selected: planFiling(lockedItems) };
+    const lockedSelection = queueSelection(lockedItems, flags);
     if (lockedSelection.refusals) { stderr.write(lockedSelection.refusals.join('\n') + '\n'); return 2; }
     const pending = lockedSelection.selected;
     if (!pending.length) { say('nothing to file'); return 0; }
@@ -275,7 +291,7 @@ export async function main(argv, deps = {}) {
         try {
           const result = lastJson(operation(['file-item', `--title=${item.title}`, `--kind=${item.kind}`,
             ...(item.size != null ? [`--size=${item.size}`] : []), `--digest=${item.digest}`, ...(item.scope.length ? [`--scope=${item.scope.join(',')}`] : []),
-            ...(item.parent !== null ? [`--parent=${item.parent}`] : []), ...(flags.blocking ? ['--queue=false'] : [])]));
+            ...(item.parent !== null ? [`--parent=${item.parent}`] : []), ...(item.queue === false ? ['--queue=false'] : [])]));
           const card = result.run?.verdict ?? result.verdict;
           const id = card?.num ?? card?.id;
           if (id == null || !card?.rel || path.isAbsolute(card.rel) || card.rel.split(/[\\/]/).includes('..')) throw new Error('invalid file-item verdict');
@@ -308,7 +324,7 @@ export async function main(argv, deps = {}) {
       step = 'body';
       const bodyFile = path.join(lane.path, '.git', `held-cards-${stamp}.md`);
       beat();
-      writeFile(bodyFile, filed.map(item => `- Held item ${item.num} → ${item.id}: ${item.title}`).join('\n') + '\n', 'utf8');
+      writeFile(bodyFile, filed.map(item => `- Held item ${item.num} → ${item.id}${item.queue === false ? ' [not queued]' : ''}: ${item.title}`).join('\n') + '\n' + QUEUE_REQUEST_LINE + '\n', 'utf8');
       step = 'open-pr';
       const output = operation(['open-pr', `--ref=lane/held-cards-${stamp}`,
         `--title=backlog: file ${filed.length} held cards`, `--bodyFile=${bodyFile}`, `--sha=${sha}`]);

@@ -13,11 +13,13 @@ when quiet.
 
 ```bash
 node scripts/held-cards-io.mjs add --title="<card title>" --body="<why, evidence, ET times>" \
-  [--kind=story|task|epic|decision --size=<fib> --scope=we:a.mjs,we:b.mjs --parent=<NNN>]
+  [--kind=story|task|epic|decision --size=<fib> --scope=we:a.mjs,we:b.mjs --parent=<NNN> --queue=false]
 ```
 
 It takes the next item number and stamps the time in ET. The structured flags are optional. Give them when you
 know them, so filing needs no guessing.
+`--queue=false` stores `queue:false`; `false` is the only accepted value. Clear the filed card later with
+`node scripts/conveyor/queue.mjs add <id>`.
 
 ## Status
 
@@ -51,9 +53,19 @@ before skipping the item. It never edits the list.
 node scripts/held-cards-io.mjs file --dry-run     # the plan: which items, with kind and size
 node scripts/held-cards-io.mjs file --dry-run --item=612,613
 node scripts/held-cards-io.mjs file               # refuses when busy
+node scripts/held-cards-io.mjs file --item=612,613 --queue=false   # file, but do not clear for the conveyor
 ```
 
 With `--item`, it selects exactly the comma-separated positive item numbers in list order and refuses with exit 2, nothing filed, unless every token is well formed (no spaces, signs, decimals or leading zeros), distinct and currently pending; reasons follow token order, with an empty token shown as `""`.
+
+An item files off the queue when its metadata has `queue:false`, the run passes `--queue=false`, or `--blocking`
+says so (see below). There is no `--queue=true`; other run values refuse with `invalid queue`. A selected item's
+`queue` value other than absent, `true` or `false` refuses with exit 2, `item-queue-invalid: N`, even with a run
+opt-out. Off-queue items show `[not queued]` after the title in the dry run (`queue:false` in JSON), between the
+id and title on the PR-body line, and `, not queued` in the FILED marker. The body `file` writes ends with
+`Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.` The published PR body keeps
+it exactly once as a standalone line; publisher stamps may follow. `not queued` records the request, not the
+conveyor state.
 
 When quiet, without `--item` it files every item not marked `FILED` or `BUILT`. A marker counts only on the item's first line: the
 bold `**FILED …**` span it writes at the end of that line, or the word right after a leading bold title
