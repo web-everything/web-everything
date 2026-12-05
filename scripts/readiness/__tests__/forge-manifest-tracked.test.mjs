@@ -486,3 +486,49 @@ it.each(['oversize', 'binary'])('legacy sibling still ships %s bytes with the sa
     sha256: createHash('sha256').update(content).digest('hex'), tracked: true })]);
   await expect(fs.stat(log)).rejects.toMatchObject({ code: 'ENOENT' });
 });
+
+
+it.each(['rsync', 'git-bundle'].flatMap(transport => ['static import', 'escaped tab', 'importActual', 'importMock']
+  .map(loader => [transport, loader])))('tracked %s refuses a %s git closure and permits its pure control', async (transport, loader) => {
+  env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: join(root, 'no-global-config'), FORGE_MANIFEST_REFUSALS_LOG: log };
+  const clock = () => 1800000000000;
+  await write('chain.test.mjs', "import './helper.mjs';");
+  await write('helper.mjs', loader.startsWith('import')
+    ? `import { vi } from 'vitest'; await vi.${loader}('./command.mjs');` : "import './command.mjs';");
+  await write('command.mjs', loader === 'escaped tab'
+    ? String.raw`export const command = 'git\trev-parse HEAD'; import './spawn.mjs';`
+    : "export const command = 'git'; import './spawn.mjs';");
+  await write('spawn.mjs', "import * as cp from 'node:child_process';");
+  commit();
+  const argv = ['npx', 'vitest', 'run', 'chain.test.mjs'];
+  expect(routeNeedsGit({ argv, cwd })).toEqual({ local: false });
+  expect(selectionUnproven({ argv, cwd })).toBe(true);
+  await fallback('bundle-local', { transport, argv, clock });
+  expect(await lines()).toEqual([expect.objectContaining({ mode: 'tracked', reason: 'bundle-local' })]);
+
+  await write('spawn.mjs', 'export {};'); commit();
+  await fs.unlink(log);
+  expect(selectionUnproven({ argv, cwd })).toBe(false);
+  const calls = [], run = 'r-' + 'a'.repeat(32);
+  let request;
+  const result = await runRemote({ cwd, env, manifestMode: 'tracked', transport, argv, clock,
+    sshOptions: [], log: () => {}, exec: async call => {
+      calls.push(call);
+      if (call.file === 'git') return defaultExec(call);
+      if (call.file === 'rsync') return { code: 0, stdout: '' };
+      if (call.file !== 'ssh') throw new Error('Unexpected process');
+      const action = call.args.at(-1).split(' ').at(-1);
+      if (action === 'true') return { code: 0, stdout: '' };
+      if (action === 'bases') return { code: 254, stdout: '' };
+      if (action === 'prepare') return { code: 0, stdout: JSON.stringify({ run, capabilities: { commandClasses: 1 } }) };
+      if (action === 'run') { request = JSON.parse(call.input); return { code: 0, stdout: '' }; }
+      if (action === 'finish') return { code: 0, stdout: JSON.stringify({ v: 1, nonce: request.nonce, run,
+        inputDigest: request.inputDigest, argvDigest: request.argvDigest, lock: request.lock,
+        manifestDigest: request.manifestDigest, phase: 'test', code: 0 }) };
+      throw new Error('Unexpected remote operation');
+    } });
+  expect(result).toMatchObject({ mode: 'remote', code: 0 });
+  expect(calls.some(call => call.file === 'rsync')).toBe(true);
+  await expect(fs.access(log)).rejects.toMatchObject({ code: 'ENOENT' });
+});
