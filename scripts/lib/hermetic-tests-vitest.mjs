@@ -124,8 +124,12 @@ export function setupHermeticTestFile({
       }
       return;
     }
-    throw new Error(`${LIVE_ACCESS_MESSAGE}: ${testLabel} made ${violations.length} live access(es):\n${lines}\n`
-      + hermeticMessage({ kind: violations[0].kind, target: violations[0].target, test: testLabel }));
+    const sourceWrites = violations.some(v => v.kind.startsWith('source-write.'));
+    const label = sourceWrites ? 'hermetic test access' : LIVE_ACCESS_MESSAGE;
+    const access = sourceWrites ? 'hermetic violation(s)' : 'live access(es)';
+    const remedy = violations.find(v => v.kind.startsWith('source-write.')) || violations[0];
+    throw new Error(`${label}: ${testLabel} made ${violations.length} ${access}:\n${lines}\n`
+      + hermeticMessage({ kind: remedy.kind, target: remedy.target, test: testLabel }));
   };
 
   beforeEach(() => {

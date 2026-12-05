@@ -1,4 +1,6 @@
 /** @file hermetic-tests.test.mjs — the hermetic-tests decision, shims, guard and declared settings (card xcu4cqf). */
+import fsNative from 'node:fs';
+import promisesNative from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -376,6 +378,27 @@ describe('in-process guard', () => {
     expect(seen.map((v) => v.kind)).toEqual(['fs.readFileSync', 'fs.existsSync', 'fs.readFile', 'fetch']);
   });
 
+  it.each(['sync', 'callback', 'promise'])('symlink %s resolves relative targets from the link parent and guards both paths', async form => {
+    const called = vi.fn(); const seen = [];
+    const fs = { ...stubFs(), symlinkSync: called, symlink: called };
+    const fsPromises = { symlink: called };
+    installHermeticGuards({ fs, fsPromises, cwd: () => `${HOME}/workspace/.lanes/project/lane-1`,
+      syncBuiltinESMExports: () => {}, fetchHost: null,
+      state: { ctx, enforce: true, enabled: true, onViolation: v => seen.push(v) } });
+    const invoke = (target, dest) => form === 'promise' ? fsPromises.symlink(target, dest)
+      : form === 'callback' ? fs.symlink(target, dest, () => {}) : fs.symlinkSync(target, dest);
+    await invoke('../skills-src', '/fixture/.claude/skills');
+    expect(called).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([]);
+    const live = `${HOME}/.claude/daemon-self-sync-state`;
+    for (const [target, dest] of [[live, '/fixture/link'], ['daemon-self-sync-state', `${HOME}/.claude/link`], ['../fixture', `${live}/link`]]) {
+      if (form === 'promise') await expect(invoke(target, dest)).rejects.toMatchObject({ code: 'EHERMETIC' });
+      else expect(() => invoke(target, dest)).toThrow(HermeticAccessError);
+    }
+    expect(called).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(3);
+  });
+
   it('report: records and lets the access through', () => {
     const fs = stubFs(); const seen = [];
     installHermeticGuards({ fs, fsPromises: {}, syncBuiltinESMExports: () => {}, fetchHost: null, state: { ctx, enforce: false, enabled: true, onViolation: (v) => seen.push(v) } });
@@ -415,10 +438,11 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
       liveSuite: { schedule: { cron: '0 * * * *', intervalHours: 1 }, tests: [] },
       hermeticDebt: { files: debt.map((file) => ({ file, reason: 'declared debt for the lifecycle test' })) },
       guardedRoots: [{ id: 'live-root', path: live }],
+      sourceWrites: { roots: ['scripts', 'skills-src'], ignoreSegments: [] },
       primaryCheckout: join(box, 'primary'),
     }));
     const hooks = { beforeEach: [], afterEach: [], afterAll: [] };
-    const fs = { readFileSync: () => 'bytes', existsSync: () => true };
+    const fs = { readFileSync: () => 'bytes', existsSync: () => true, writeFileSync: () => undefined };
     setupHermeticTestFile({
       beforeEach: (fn) => hooks.beforeEach.push(fn), afterEach: (fn) => hooks.afterEach.push(fn), afterAll: (fn) => hooks.afterAll.push(fn),
       expect: { getState: () => ({ testPath: join(repo, testFile), currentTestName: 'case one' }) },
@@ -431,6 +455,28 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
     };
     return { fs, live, repo, run, logRow, violationsDir };
   }
+
+  it('a swallowed source write still fails afterEach, and a late write fails the file', () => {
+    const h = harness(); h.run('beforeEach');
+    try { h.fs.writeFileSync(join(h.repo, 'scripts', 'bad'), 'bad'); } catch { /* swallowed */ }
+    expect(() => h.run('afterEach')).toThrow(/source-write.*os.tmpdir/s);
+    expect(() => h.fs.writeFileSync(join(h.repo, 'scripts', 'late'), 'bad')).toThrow(HermeticAccessError);
+    expect(() => h.run('afterAll')).toThrow(/source-write/);
+  });
+  it('source writes in a hermeticDebt file record without failing', () => {
+    const h = harness({ testFile: 'a/debt.test.mjs', debt: ['a/debt.test.mjs'] });
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      h.run('beforeEach'); h.fs.writeFileSync(join(h.repo, 'scripts', 'bad'), 'bad');
+      expect(() => h.run('afterEach')).not.toThrow(); expect(err).toHaveBeenCalled();
+    } finally { err.mockRestore(); }
+  });
+  it('a run with both a live read and a source write reports both', () => {
+    const h = harness(); h.run('beforeEach');
+    try { h.fs.readFileSync(join(h.live, 'q')); } catch { /* recorded */ }
+    try { h.fs.writeFileSync(join(h.repo, 'scripts', 'bad'), 'bad'); } catch { /* recorded */ }
+    expect(() => h.run('afterEach')).toThrow(/fs.readFileSync.*source-write.writeFileSync/s);
+  });
 
   it('a clean test passes, and a failing one does not poison the next', () => {
     const h = harness();
@@ -543,6 +589,9 @@ describe('setupHermeticTestFile lifecycle (beforeEach / afterEach / afterAll)', 
 
 describe('declared settings', () => {
   const settings = loadHermeticSettings(ROOT);
+  it('source writes protect scripts and skills-src', () => {
+    expect(settings.sourceWrites.roots).toEqual(['scripts', 'skills-src']);
+  });
   it('parse, and every live-suite test exists with a reason', () => {
     for (const f of liveSuiteFiles(settings)) expect(existsSync(join(ROOT, f)), f).toBe(true);
   });
@@ -579,5 +628,208 @@ describe('declared settings', () => {
     for (const cfg of ['vitest.config.ts', 'vitest.integration.config.ts']) {
       expect(readFileSync(join(ROOT, cfg), 'utf8'), cfg).toContain('liveSuiteFiles(');
     }
+  });
+});
+
+
+describe('source tree writes', () => {
+  let base; let repo; let source; let outside;
+  beforeEach(() => {
+    base = realpathSync(mkdtempSync(join(tmpdir(), 'source-write-')));
+    repo = join(base, 'target', 'checkout');
+    source = join(repo, 'scripts');
+    outside = join(base, 'outside');
+    mkdirSync(source, { recursive: true });
+    mkdirSync(outside);
+    writeFileSync(join(source, 'file'), 'original');
+    writeFileSync(join(outside, 'file'), 'external');
+  });
+  afterEach(() => rmSync(base, { recursive: true, force: true }));
+  function guard({ enforce = true, enabled = true, tempDir = base, settings = { ...SETTINGS,
+    sourceWrites: { roots: ['scripts', 'skills-src'], ignoreSegments: ['node_modules', '__pycache__', 'target'] } }, fsOverrides = {} } = {}) {
+    const fs = { ...fsNative, ...fsOverrides }; const fsPromises = { ...promisesNative }; const seen = [];
+    const state = installHermeticGuards({ fs, fsPromises, fetchHost: null, syncBuiltinESMExports: () => {},
+      cwd: () => repo, tempDir: () => tempDir,
+      state: { ctx: buildGuardContext({ home: join(base, 'home'), repoRoot: repo, settings }),
+        enforce, enabled, testName: () => 'fixture case', onViolation: v => seen.push(v) } });
+    return { fs, fsPromises, seen, state };
+  }
+  function refused(g, fn) {
+    expect(fn).toThrow(/source-write.*os.tmpdir/);
+    expect(g.seen).toHaveLength(1);
+    expect(g.seen[0].kind).toMatch(/^source-write\./);
+    expect(readFileSync(join(source, 'file'), 'utf8')).toBe('original');
+  }
+  it('a write under a source root of the checkout is a violation', () => {
+    const g = guard(); refused(g, () => g.fs.writeFileSync(join(source, 'file'), 'changed'));
+  });
+  it('an ordinary temp path beside the fixture checkout is not flagged', () => {
+    const g = guard(); g.fs.writeFileSync(join(outside, 'new'), 'ok'); expect(g.seen).toEqual([]);
+  });
+  it('a temp directory inside a root is exempt', () => {
+    const tempDir = join(source, 'temporary'); mkdirSync(tempDir);
+    const g = guard({ tempDir }); g.fs.writeFileSync(join(tempDir, 'new'), 'ok'); expect(g.seen).toEqual([]);
+  });
+  const operations = {
+    writeFile: (p) => [p, 'changed'], appendFile: (p) => [p, 'changed'], truncate: (p) => [p, 0],
+    mkdir: (p) => [join(source, 'new')], mkdtemp: (p) => [join(source, 'new-')],
+    copyFile: (p) => [join(outside, 'file'), p], cp: (p) => [join(outside, 'file'), p],
+    rename: (p) => [p, join(outside, 'moved')], symlink: (p) => [join(outside, 'file'), join(source, 'new')],
+    link: (p) => [join(outside, 'file'), join(source, 'new')], open: (p) => [p, 'w'],
+  };
+  for (const [fn, args] of Object.entries(operations)) {
+    for (const form of ['sync', 'callback', 'promise']) {
+      it(`source-write ${fn} ${form}`, async () => {
+        const g = guard(); const before = fsNative.readdirSync(source);
+        const argv = args(join(source, 'file'));
+        if (form === 'promise') await expect(g.fsPromises[fn](...argv)).rejects.toMatchObject({ code: 'EHERMETIC' });
+        else expect(() => g.fs[fn + (form === 'sync' ? 'Sync' : '')](...argv, ...(form === 'callback' ? [() => {}] : []))).toThrow(HermeticAccessError);
+        expect(g.seen).toEqual([expect.objectContaining({ kind: `source-write.${fn}${form === 'sync' ? 'Sync' : ''}` })]);
+        expect(fsNative.readdirSync(source)).toEqual(before);
+        expect(readFileSync(join(source, 'file'), 'utf8')).toBe('original');
+        expect(readFileSync(join(outside, 'file'), 'utf8')).toBe('external');
+      });
+    }
+  }
+  it.each(['w', 'a', 'r+', fsNative.constants.O_WRONLY, fsNative.constants.O_RDWR, fsNative.constants.O_CREAT])('writing open flag %s', flag => {
+    const g = guard(); refused(g, () => g.fs.openSync(join(source, 'file'), flag));
+  });
+  it('reads and deletes under a root, and mkdir on an existing directory, are allowed', () => {
+    const g = guard(); expect(g.fs.readFileSync(join(source, 'file'), 'utf8')).toBe('original');
+    const fd = g.fs.openSync(join(source, 'file'), 'r'); fsNative.closeSync(fd);
+    g.fs.mkdirSync(source, { recursive: true }); g.fs.unlinkSync(join(source, 'file')); expect(g.seen).toEqual([]);
+  });
+  it.each(['scripts-extra', 'other', 'scripts/node_modules', 'scripts/__pycache__', 'scripts/target'])('allows %s', rel => {
+    const dest = join(repo, rel); mkdirSync(dest, { recursive: true });
+    const g = guard(); g.fs.writeFileSync(join(dest, 'new'), 'ok'); expect(g.seen).toEqual([]);
+  });
+  it('a checkout under an ancestor named target stays protected', () => {
+    const g = guard(); refused(g, () => g.fs.writeFileSync(join(source, 'file'), 'bad'));
+  });
+  it.each(['writeFileSync', 'appendFileSync', 'truncateSync', 'openSync', 'copyFileSync', 'cpSync'])('a link in temp pointing under a root: %s', fn => {
+    const link = join(outside, 'alias'); fsNative.symlinkSync(join(source, 'file'), link);
+    const g = guard(); const args = fn === 'copyFileSync' || fn === 'cpSync' ? [join(outside, 'file'), link] : [link, fn === 'openSync' ? 'w' : fn === 'truncateSync' ? 0 : 'bad'];
+    refused(g, () => g.fs[fn](...args));
+  });
+  it('a dangling link into a root is protected', () => {
+    const link = join(outside, 'alias'); fsNative.symlinkSync(join(source, 'missing'), link);
+    const g = guard(); refused(g, () => g.fs.writeFileSync(link, 'bad')); expect(existsSync(join(source, 'missing'))).toBe(false);
+  });
+  it('a symlinked parent directory and a missing nested parent are protected', () => {
+    fsNative.symlinkSync(source, join(outside, 'alias'));
+    for (const path of [join(outside, 'alias', 'file'), join(source, 'missing', 'nested', 'file')]) {
+      const g = guard(); refused(g, () => g.fs.writeFileSync(path, 'bad'));
+    }
+  });
+  it('dot dot after a symlink follows the filesystem', () => {
+    mkdirSync(join(source, 'dir')); fsNative.symlinkSync(join(source, 'dir'), join(outside, 'alias'));
+    const g = guard(); refused(g, () => g.fs.writeFileSync(`${outside}/alias/../file`, 'bad'));
+  });
+  it('a link through an ignored directory ending in a protected path is flagged', () => {
+    mkdirSync(join(source, 'target')); fsNative.symlinkSync(join(source, 'file'), join(source, 'target', 'alias'));
+    const g = guard(); refused(g, () => g.fs.writeFileSync(join(source, 'target', 'alias'), 'bad'));
+  });
+  it('mkdtemp resolves a symlinked parent when the prefix ends in a separator', () => {
+    const alias = join(outside, 'alias'); fsNative.symlinkSync(source, alias);
+    const mkdtemp = vi.fn(); const g = guard({ fsOverrides: { mkdtempSync: mkdtemp } });
+    refused(g, () => g.fs.mkdtempSync(`${alias}/`)); expect(mkdtemp).not.toHaveBeenCalled();
+  });
+  it('cp onto a symlink under a root is refused before any change', () => {
+    fsNative.symlinkSync(join(outside, 'file'), join(source, 'alias'));
+    const g = guard(); refused(g, () => g.fs.cpSync(join(outside, 'file'), join(source, 'alias')));
+  });
+  it('recursive cp into the checkout root is refused before any change', () => {
+    const g = guard(); refused(g, () => g.fs.cpSync(outside, repo, { recursive: true })); expect(existsSync(join(repo, 'file'))).toBe(false);
+  });
+  it.each(['sync', 'callback', 'promise'])('recursive cp %s refuses destination descendant links into protected roots and preserves bytes', async form => {
+    const input = join(outside, 'input'); const dest = join(outside, 'dest');
+    mkdirSync(join(input, 'child'), { recursive: true }); mkdirSync(dest);
+    writeFileSync(join(input, 'child', 'file'), 'overwrite');
+    fsNative.symlinkSync(source, join(dest, 'child'));
+    const g = guard(); const options = { recursive: true, dereference: true };
+    if (form === 'promise') await expect(g.fsPromises.cp(input, dest, options)).rejects.toMatchObject({ code: 'EHERMETIC' });
+    else refused(g, () => form === 'sync' ? g.fs.cpSync(input, dest, options) : g.fs.cp(input, dest, options, () => {}));
+    expect(g.seen).toHaveLength(1);
+    expect(g.seen[0].kind).toMatch(/^source-write\.cp/);
+    expect(readFileSync(join(source, 'file'), 'utf8')).toBe('original');
+  });
+  it('recursive cp follows safe destination aliases to check deeper protected links', () => {
+    const dest = join(outside, 'dest'); const aliasTarget = join(outside, 'alias-target');
+    mkdirSync(dest); mkdirSync(aliasTarget);
+    fsNative.symlinkSync(aliasTarget, join(dest, 'child'));
+    fsNative.symlinkSync(source, join(aliasTarget, 'nested'));
+    const cp = vi.fn(); const g = guard({ fsOverrides: { cpSync: cp } });
+    refused(g, () => g.fs.cpSync(join(outside, 'file'), dest, { recursive: true, dereference: true }));
+    expect(cp).not.toHaveBeenCalled();
+  });
+  it('recursive cp refuses unreadable destination descendants before invoking fs', () => {
+    const dest = join(outside, 'dest'); mkdirSync(dest);
+    const cp = vi.fn();
+    const g = guard({ fsOverrides: { cpSync: cp, readdirSync: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } } });
+    refused(g, () => g.fs.cpSync(outside, dest, { recursive: true }));
+    expect(cp).not.toHaveBeenCalled();
+  });
+  it('recursive cp to an ordinary destination remains allowed', () => {
+    const dest = join(outside, 'dest'); mkdirSync(dest);
+    const g = guard(); g.fs.cpSync(source, dest, { recursive: true });
+    expect(g.seen).toEqual([]);
+    expect(readFileSync(join(dest, 'file'), 'utf8')).toBe('original');
+  });
+  it('cp into any ancestor including the filesystem root is refused before invoking fs', () => {
+    for (const dest of [base, '/']) {
+      const cp = vi.fn(); const g = guard({ fsOverrides: { cpSync: cp } });
+      refused(g, () => g.fs.cpSync(outside, dest, { recursive: true })); expect(cp).not.toHaveBeenCalled();
+    }
+  });
+  it('file writes follow a final link out of the root, while entry operations only resolve its parent', () => {
+    const link = join(source, 'alias'); fsNative.symlinkSync(join(outside, 'file'), link);
+    const g = guard(); g.fs.writeFileSync(link, 'allowed'); expect(g.seen).toEqual([]);
+    expect(readFileSync(join(outside, 'file'), 'utf8')).toBe('allowed');
+    refused(g, () => g.fs.renameSync(link, join(outside, 'moved')));
+  });
+  it('the checkout and temp directory are compared by physical path', () => {
+    const alias = join(base, 'repo-alias'); fsNative.symlinkSync(repo, alias);
+    const temp = join(source, 'temp'); mkdirSync(temp);
+    const tempAlias = join(base, 'temp-alias'); fsNative.symlinkSync(temp, tempAlias);
+    const g = guard({ tempDir: tempAlias });
+    g.state.ctx.repo = alias;
+    g.fs.writeFileSync(join(tempAlias, 'ok'), 'ok'); expect(g.seen).toEqual([]);
+    refused(g, () => g.fs.writeFileSync(join(alias, 'scripts', 'file'), 'bad'));
+  });
+  it('copy source under a root with destination outside is not flagged', () => {
+    const g = guard(); g.fs.copyFileSync(join(source, 'file'), join(outside, 'copy')); expect(g.seen).toEqual([]);
+  });
+  it('rename in both directions is refused', () => {
+    const g = guard(); refused(g, () => g.fs.renameSync(join(outside, 'file'), join(source, 'file')));
+  });
+  it.each(['loop', 'hop limit', 'error'])('unresolved paths fail closed: %s', mode => {
+    const path = join(outside, 'alias');
+    if (mode === 'loop') fsNative.symlinkSync(path, path);
+    if (mode === 'hop limit') {
+      for (let i = 0; i < 34; i++) fsNative.symlinkSync(i === 33 ? join(outside, 'file') : `${path}${i + 1}`, `${path}${i}`);
+      fsNative.symlinkSync(`${path}0`, path);
+    }
+    const g = guard({ fsOverrides: mode === 'error' ? { lstatSync: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } } : {} });
+    refused(g, () => g.fs.writeFileSync(path, 'bad'));
+  });
+  it.each(['buffer', 'url', 'relative'])('checks %s paths with injected cwd', kind => {
+    const p = join(source, 'file'); const write = vi.fn();
+    const g = guard({ fsOverrides: kind === 'relative' ? { writeFileSync: write } : {} });
+    refused(g, () => g.fs.writeFileSync(kind === 'buffer' ? Buffer.from(p) : kind === 'url' ? pathToFileURL(p) : 'scripts/file', 'bad'));
+  });
+  it('report mode records without throwing', () => {
+    const g = guard({ enforce: false }); g.fs.writeFileSync(join(source, 'file'), 'report'); expect(g.seen).toHaveLength(1);
+  });
+  it('a disabled guard records nothing', () => {
+    const g = guard({ enabled: false }); g.fs.writeFileSync(join(source, 'file'), 'off'); expect(g.seen).toEqual([]);
+  });
+  it('settings without sourceWrites leave the rule off', () => {
+    const g = guard({ settings: SETTINGS }); g.fs.writeFileSync(join(source, 'file'), 'legacy'); expect(g.seen).toEqual([]);
+  });
+  it.each([null, [], 'bad', {}, { roots: [] }, { roots: ['scripts'] },
+    ...[null, 'scripts', [null], [''], ['/scripts'], ['../scripts'], ['scripts/./x'], ['scripts/../x'], ['.'], ['..'], ['C:\\scripts'], [42], ['a\\..\\scripts']].map(roots => ({ roots, ignoreSegments: [] })),
+    ...[null, 'target', [null], [''], ['.'], ['..'], ['a/b'], ['a\\b']].map(ignoreSegments => ({ roots: ['scripts'], ignoreSegments }))
+  ].map(value => [value]))('malformed sourceWrites fails closed: %j', sourceWrites => {
+    expect(() => parseHermeticSettings({ ...SETTINGS, sourceWrites })).toThrow(/sourceWrites/);
   });
 });

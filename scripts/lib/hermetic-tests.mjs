@@ -29,9 +29,10 @@
  * ({@link isHermetic}, {@link classifyFsPath}, {@link classifyGitArgs}, {@link classifyFetchUrl}); the settings
  * are declared data; the fixtures are what a test injects instead. The runtime half only applies the decision.
  */
-import { readFileSync } from 'node:fs';
-import { isAbsolute, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import nativeFs, { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
+import { fileURLToPath, URL as NativeURL } from 'node:url';
 
 export const SETTINGS_PATH = 'scripts/hermetic-tests.settings.json';
 /** `'0'` turns hermetic mode off. Only `vitest.live.config.ts` sets it; every blocking config sets `'1'`. */
@@ -85,6 +86,9 @@ export function hermeticMode(env = process.env) {
 
 /** One-line description of a violation, used by the error, the shims and the afterEach failure alike. */
 export function hermeticMessage({ kind, target, test } = {}) {
+  if (kind?.startsWith('source-write.')) {
+    return `source tree write in test (hermetic mode): ${kind} ${target}${test ? ` — test: ${test}` : ''}. Fix: write fixtures under os.tmpdir().`;
+  }
   return `${LIVE_ACCESS_MESSAGE} (hermetic mode): ${kind} ${target}${test ? ` — test: ${test}` : ''}. Fix: ${REMEDY}.`;
 }
 
@@ -107,6 +111,17 @@ export function parseHermeticSettings(raw) {
   if (!Array.isArray(s?.guardedRoots)) problems.push('guardedRoots must be an array');
   for (const [i, g] of (s?.guardedRoots || []).entries()) {
     if (!g?.id || !g?.path) problems.push(`guardedRoots[${i}] needs id + path`);
+  }
+  if (s && Object.hasOwn(s, 'sourceWrites')) {
+    const block = s.sourceWrites;
+    const segment = v => typeof v === 'string' && v.length > 0 && !['.', '..'].includes(v) && !/[\\/]/.test(v);
+    const root = v => typeof v === 'string' && v.length > 0 && !isAbsolute(v)
+      && !/^[A-Za-z]:/.test(v) && v.split(/[\\/]/).every(segment);
+    if (!block || typeof block !== 'object' || Array.isArray(block)
+      || !Array.isArray(block.roots) || !block.roots.length || !block.roots.every(root)
+      || !Array.isArray(block.ignoreSegments) || !block.ignoreSegments.every(segment)) {
+      problems.push('sourceWrites needs non-empty relative roots without traversal and single ignoreSegments');
+    }
   }
   if (problems.length) throw new Error(`${SETTINGS_PATH}: ${problems.join('; ')}`);
   return s;
@@ -144,7 +159,7 @@ function expandHome(p, home) {
 }
 
 const trimSlash = (p) => (p.length > 1 && p.endsWith(sep) ? p.slice(0, -1) : p);
-const within = (p, root) => p === root || p.startsWith(root + sep);
+const within = (p, root) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
 
 /**
  * The guard context: which absolute roots are live, and which subtrees inside them are the code under test.
@@ -165,7 +180,7 @@ export function buildGuardContext({ home, repoRoot, settings, ambient = {} }) {
   const exempt = [repo, ...(settings.siblingRepos || []).map((name) => join(parent, name))];
   // A guarded root that CONTAINS the checkout (the lane pool contains every lane) stays guarded around it: the
   // exemption is checked per path, so `<pool>/lane-7` is live while `<pool>/lane-2` (this checkout) is not.
-  return { roots, exempt, repo };
+  return { roots, exempt, repo, sourceWrites: settings.sourceWrites };
 }
 
 /**
@@ -376,18 +391,124 @@ exec "$_we_real" "$@"
 
 const FS_SYNC = ['readFileSync', 'readdirSync', 'statSync', 'lstatSync', 'openSync', 'opendirSync', 'writeFileSync',
   'appendFileSync', 'mkdirSync', 'rmSync', 'rmdirSync', 'unlinkSync', 'renameSync', 'copyFileSync', 'cpSync', 'accessSync',
-  'readlinkSync', 'mkdtempSync', 'utimesSync', 'truncateSync'];
+  'readlinkSync', 'mkdtempSync', 'utimesSync', 'truncateSync', 'symlinkSync', 'linkSync'];
 const FS_CALLBACK = ['readFile', 'readdir', 'stat', 'lstat', 'open', 'opendir', 'writeFile', 'appendFile', 'mkdir', 'rm',
-  'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'access', 'readlink', 'mkdtemp'];
-const TWO_PATH = new Set(['renameSync', 'copyFileSync', 'cpSync', 'rename', 'copyFile', 'cp']);
+  'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'access', 'readlink', 'mkdtemp', 'truncate', 'symlink', 'link'];
+const TWO_PATH = new Set(['renameSync', 'copyFileSync', 'cpSync', 'rename', 'copyFile', 'cp', 'symlinkSync', 'linkSync', 'symlink', 'link']);
 
 function toAbs(p, cwd) {
   let s;
   if (typeof p === 'string') s = p;
-  else if (p instanceof URL) { if (p.protocol !== 'file:') return null; s = fileURLToPath(p); }
+  else if (p instanceof URL || p instanceof NativeURL) { if (p.protocol !== 'file:') return null; s = fileURLToPath(p); }
   else if (p && typeof p === 'object' && typeof p.toString === 'function' && Buffer.isBuffer(p)) s = p.toString();
   else return null;
   return isAbsolute(s) ? s : resolve(cwd(), s);
+}
+
+// Resolve components in filesystem order: normalizing `..` before following a link changes its target.
+// Capture unwrapped readers so guard bookkeeping never recursively checks itself.
+function sourcePathResolver(fs, cwd) {
+  const lstat = (fs.lstatSync || nativeFs.lstatSync).bind(fs);
+  const readlink = (fs.readlinkSync || nativeFs.readlinkSync).bind(fs);
+  return function physical(p, followFinal = true) {
+    let text;
+    if (typeof p === 'string') text = p;
+    else if (Buffer.isBuffer(p)) text = p.toString();
+    else if ((p instanceof URL || p instanceof NativeURL) && p.protocol === 'file:') text = fileURLToPath(p);
+    else return null; // Numeric descriptors and file handles are outside this rule.
+    if (!isAbsolute(text)) text = `${cwd()}${sep}${text}`;
+    let current = parse(text).root;
+    let pending = text.slice(current.length).split(sep).filter(Boolean);
+    let hops = 0;
+    while (pending.length) {
+      const part = pending.shift();
+      if (part === '.') continue;
+      if (part === '..') { current = dirname(current); continue; }
+      const next = join(current, part);
+      if (!followFinal && !pending.length) return next;
+      let stat;
+      try { stat = lstat(next); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        return resolve(next, ...pending);
+      }
+      if (stat.isSymbolicLink()) {
+        if (++hops > 32) throw new Error('source path resolution exceeded 32 symlink hops; repair the path or use os.tmpdir()');
+        const target = String(readlink(next));
+        if (isAbsolute(target)) current = parse(target).root;
+        pending = [...target.split(sep).filter(Boolean), ...pending];
+      } else current = next;
+    }
+    return current;
+  };
+}
+
+const SOURCE_WRITES = new Set(['writeFile', 'appendFile', 'truncate', 'mkdtemp', 'mkdir', 'copyFile', 'cp', 'rename', 'symlink', 'link', 'open']);
+const FOLLOWS_FINAL = new Set(['writeFile', 'appendFile', 'truncate', 'open', 'copyFile', 'cp']);
+
+/** Operation-specific source-write classifier. Filesystem evidence comes from the injected readers. */
+function sourceWritePaths(name, args, ctx, physical, tempDir, fsStat, fsReadDir) {
+  if (!ctx.sourceWrites) return null;
+  const fn = name.replace(/Sync$/, '');
+  if (!SOURCE_WRITES.has(fn)) return null;
+  if (fn === 'open') {
+    const flags = args[1];
+    const mask = nativeFs.constants.O_WRONLY | nativeFs.constants.O_RDWR | nativeFs.constants.O_CREAT
+      | nativeFs.constants.O_TRUNC | nativeFs.constants.O_APPEND;
+    if (typeof flags === 'number' ? !(flags & mask) : typeof flags !== 'string' || !/[wa+]/.test(flags)) return null;
+  }
+  const paths = fn === 'rename' ? [args[0], args[1]]
+    : ['copyFile', 'cp', 'symlink', 'link'].includes(fn) ? [args[1]] : [args[0]];
+  for (const path of paths) {
+    if (!(typeof path === 'string' || Buffer.isBuffer(path) || path instanceof URL || path instanceof NativeURL)) continue;
+    try {
+      const repo = physical(ctx.repo);
+      const roots = ctx.sourceWrites.roots.map(root => physical(join(repo, root)));
+      const temp = physical(tempDir());
+      // A trailing separator makes the last named component mkdtemp's parent, not its name prefix.
+      const followsFinal = FOLLOWS_FINAL.has(fn) || (fn === 'mkdtemp' && String(path).endsWith(sep));
+      // Recursive cp can follow existing destination links below its top-level path.
+      // Inspect those referents before cp can mutate anything, using captured readers.
+      function* destinations() {
+        yield physical(path, followsFinal);
+        if (fn !== 'cp') return;
+        yield physical(path, false);
+        if (!args[2]?.recursive) return;
+        const pending = [physical(path)];
+        const visited = new Set();
+        while (pending.length) {
+          const entry = pending.pop();
+          const dest = physical(entry);
+          yield dest;
+          yield physical(entry, false);
+          if (visited.has(dest)) continue;
+          visited.add(dest);
+          try {
+            if (fsStat(dest).isDirectory()) {
+              for (const child of fsReadDir(dest)) pending.push(join(dest, child));
+            }
+          } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        }
+      }
+      if (fn === 'mkdir') {
+        try { if (fsStat(physical(path)).isDirectory()) continue; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      for (const dest of destinations()) {
+        if (dest === null) continue;
+        for (const root of roots) {
+          if (within(temp, root) && within(dest, temp)) continue;
+          if (within(dest, root)) {
+            const below = dest.slice(root.length).split(sep).filter(Boolean);
+            if (!below.some(part => ctx.sourceWrites.ignoreSegments.includes(part))) return { target: dest };
+          } else if (fn === 'cp' && within(root, dest)) return { target: dest };
+        }
+      }
+    } catch (error) {
+      return { target: `${String(path)} (source path unresolved: ${error.code || error.message}; use os.tmpdir())` };
+    }
+  }
+  return null;
 }
 
 const GUARD_KEY = Symbol.for('we.hermetic.guard');
@@ -400,17 +521,30 @@ const GUARD_KEY = Symbol.for('we.hermetic.guard');
  *
  * Installed ONCE per fs object (once per worker for the real one); later calls only swap `state` (the guard context
  * + sink of the current test file).
- * @param {{fs:object, fsPromises:object, syncBuiltinESMExports:Function, state:{ctx:object, enforce:boolean, onViolation:Function, enabled:boolean}}} o
+ * `cwd` and `tempDir` are injectable path providers; defaults follow the process and OS per operation.
+ * @param {{fs:object, fsPromises:object, syncBuiltinESMExports:Function, cwd?:Function, tempDir?:Function, state:{ctx:object, enforce:boolean, onViolation:Function, enabled:boolean}}} o
  */
-export function installHermeticGuards({ fs, fsPromises, syncBuiltinESMExports, state, fetchHost = globalThis }) {
+export function installHermeticGuards({ fs, fsPromises, syncBuiltinESMExports, state, fetchHost = globalThis, cwd = () => process.cwd(), tempDir = tmpdir }) {
   const existing = fs[GUARD_KEY];
   if (existing) { Object.assign(existing, state); return existing; }
   const live = Object.assign({}, state);
   Object.defineProperty(fs, GUARD_KEY, { value: live, enumerable: false });
-  const cwd = () => process.cwd();
+  const physical = sourcePathResolver(fs, cwd);
+  const fsStat = (fs.statSync || nativeFs.statSync).bind(fs);
+  const fsReadDir = (fs.readdirSync || nativeFs.readdirSync).bind(fs);
   const check = (name, args) => {
     if (!live.enabled) return null;
-    const paths = TWO_PATH.has(name) ? [args[0], args[1]] : [args[0]];
+    const source = sourceWritePaths(name, args, live.ctx, physical, tempDir, fsStat, fsReadDir);
+    if (source) {
+      const v = { kind: `source-write.${name}`, target: source.target };
+      live.onViolation(v);
+      return v;
+    }
+    // A symlink target is text relative to the new link's parent, not process.cwd().
+    // Still check both the destination and referent against the live-state roots.
+    const paths = name === 'symlink' || name === 'symlinkSync'
+      ? [args[1], toAbs(args[0], () => dirname(toAbs(args[1], cwd) || cwd()))]
+      : TWO_PATH.has(name) ? [args[0], args[1]] : [args[0]];
     for (const p of paths) {
       const abs = toAbs(p, cwd);
       const hit = abs && classifyFsPath(abs, live.ctx);

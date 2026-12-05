@@ -20,6 +20,11 @@
       { "file": "scripts/conveyor/__tests__/health-watch.test.mjs", "reason": "gh api rate_limit / secrets reads through default runners; file held by open PR #4461" }
     ]
   },
+  "sourceWrites": {
+    "$comment": "no-source-tree-writes: blocking suites must write fixtures under os.tmpdir(), never create or overwrite checkout source paths through sync, callback and promise writeFile/appendFile/truncate/mkdtemp/mkdir/copyFile/cp/rename/symlink/link and writing open calls. Rename protects either end; copies and links protect the destination. roots must be non-empty relative paths without dot/traversal segments; ignoreSegments must be single non-empty segments. Roots stay protected when the checkout is under temp. Only ignoreSegments below a resolved root and an OS temp directory itself inside a root are exempt. Reads/deletes and mkdir of an existing directory are allowed. Follow final links for file writes; resolve parents for entry operations. cp also refuses entry destinations and ancestors containing a root. Unresolved paths fail closed; repair the path or move the fixture to os.tmpdir(). Legacy settings without this block leave this rule off; debt/report semantics are unchanged.",
+    "roots": ["scripts", "skills-src"],
+    "ignoreSegments": ["node_modules", "__pycache__", "target"]
+  },
   "guardedRoots": [
     { "id": "conveyor-state", "path": "~/.claude/daemon-self-sync-state", "why": "the machine-wide automation state home: the build queue, run scorecards, daemon last-good" },
     { "id": "conveyor-home", "path": "~/.claude/conveyor", "why": "the conveyor runner's own state" },
