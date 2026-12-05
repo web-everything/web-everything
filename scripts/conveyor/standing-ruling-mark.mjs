@@ -141,6 +141,7 @@ export function classifyExitKey(key) {
   const suffix = key.slice(prefix.length);
   const dot = suffix.indexOf('.');
   const head = dot < 0 ? suffix : suffix.slice(0, dot);
+  if (!head) return { kind: 'refuse', why: 'exit ledger key head missing' };
   const tail = dot < 0 ? '' : suffix.slice(dot + 1);
   const match = /^(pr|we-)?([1-9][0-9]*)$/i.exec(head);
   if (match) {

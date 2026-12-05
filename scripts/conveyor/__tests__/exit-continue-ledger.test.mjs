@@ -148,6 +148,21 @@ const IGNORED_KEYS = [
 ];
 
 describe('complete exit-key grammar', () => {
+  it('refuses empty exit-key heads globally instead of discarding a PARK after CONTINUE', () => {
+    const createdAt = '2026-11-21T15:02:00Z';
+    expect(exitContinueGrantableAt(ledger([row()]), { createdAt }).ok).toBe(true);
+    for (const key of [
+      'review.loop.exit..pr42', 'review.loop.exit..pr42.final', 'review.loop.exit...pr42',
+      'review.loop.exit..42', 'review.loop.exit..we-42', 'Review.Loop.Exit..PR42',
+    ]) {
+      const text = lines([row(), row({ key, setAt: '2026-11-21 10:01 ET', new: { value: 'PARK' } })]);
+      const result = exitContinueLedger(text, { pr: 42 });
+      assertRefused(exitContinueGrantableAt(result, { createdAt }));
+      expect(classifyExitKey(key)).toMatchObject({ kind: 'refuse', why: expect.any(String) });
+      expect(result).toEqual({ ok: false, why: 'exit ledger key head missing (non-empty line 1)' });
+      assertRefused(exitContinueLedger(text, { pr: 99 }));
+    }
+  });
   it.each(REFUSED_KEYS)('refuses %j globally, including another PR line', key => {
     expect(classifyExitKey(key)).toMatchObject({ kind: 'refuse', why: expect.any(String) });
     assertRefused(ledger([row(), row({ key })]));
