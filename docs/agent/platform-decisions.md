@@ -5609,7 +5609,7 @@ human-original clearance (an operator comment that is not a re-stamp or carry re
 before a workflow-only merge and before the merge_group workflow decision; earlier workflow and carry
 evaluation may run, but cannot override a lapse. Every other head is refused. A covered moved head parks
 `review:human`; an uncovered one keeps the stale park. No record, carry, fingerprint or plain accept restores
-approval. The operator's pass-wide review waiver is outside this rule (WAIVER-HONORS-LAPSE).
+approval. A bare sweep or pass-wide review waiver turns off escalation only: every candidate it would merge first passes the same count-proven lapse read, bound to the pass-start head, and a lapsed or unreadable read skips it.
 
 The complete-thread read preserves `viewerDidAuthor` from the one-page view only for matching comment
 ids and only when the view's value is a boolean. The view supplies no rows, bodies, authors, dates or

@@ -6,6 +6,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SNAPSHOT_FIELDS } from '../pr-snapshot.mjs';
 import { PR_SNAPSHOT_VERSION } from '../pr-snapshot-store.mjs';
+import { completeCommentReadFixture } from '../../__tests__/fixtures/complete-comment-read-fixture.mjs';
 import { buildManifest, embedManifestInBody, extractManifestFromBody } from '../../readiness/lane-manifest.mjs';
 import { fetchPrReadsCached, prReadCacheIdentity, reduceOpenPrContext, planDrainPass } from '../../merge-ai-prs.mjs';
 import {
@@ -245,7 +246,7 @@ describe('snapshot fast drain CLI dependency context', () => {
     number, title: `fixture ${number}`, state: 'OPEN', headRefName: `lane/${item}`, headRefOid: number.toString(16).padStart(40, '0'),
     updatedAt: '2026-10-14T00:00:00Z', baseRefName: 'main', baseRefOid: 'a'.repeat(40), isDraft: false,
     mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
-    labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }], files: [],
+    labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }], files: [], comments: [],
     statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }],
     body: embedManifestInBody('fixture', buildManifest({ item, blockedBy,
       repos: [{ repo: 'we', ref: `lane/${item}` }] })),
@@ -276,6 +277,15 @@ const a = process.argv.slice(2);
 const f = JSON.parse(fs.readFileSync(process.env.CONTEXT_FIXTURE, 'utf8'));
 fs.appendFileSync(process.env.CONTEXT_LOG, JSON.stringify(a) + '\\n');
 const output = value => { fs.writeSync(1, JSON.stringify(value)); process.exit(0); };
+const commentRepo = a.find(arg => arg.startsWith('repos/'))?.split('/').slice(1, 3).join('/')
+  || (a.includes('owner=fixture') ? 'fixture/' + a.find(arg => arg.startsWith('name='))?.slice(5) : null)
+  || process.env.GH_REPO || 'fixture/repo';
+const commentRows = commentRepo === 'fixture/repo' ? f.live : (f.extraLive[commentRepo] || []);
+const commentRead = (${completeCommentReadFixture.toString()})(commentRows, a);
+if (commentRead !== undefined) {
+  fs.writeSync(1, typeof commentRead === 'string' ? commentRead : JSON.stringify(commentRead));
+  process.exit(0);
+}
 if (a[0] === 'repo' && a[1] === 'view') { fs.writeSync(1, 'main'); process.exit(0); }
 if (a[0] === 'api' && a[1] === 'graphql' && a.some(v => v.includes('pullRequest(number:') && v.includes('commits(first:100'))) {
   const number = Number(a.find(v => v.startsWith('number='))?.slice(7));

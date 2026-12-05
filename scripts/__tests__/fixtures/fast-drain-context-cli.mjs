@@ -9,6 +9,7 @@ import { PR_SNAPSHOT_VERSION } from '../../lib/pr-snapshot-store.mjs';
 import { buildManifest, embedManifestInBody } from '../../readiness/lane-manifest.mjs';
 import { fastDrainArgs } from '../../lib/enqueue-on-event.mjs';
 import { daemonAppEnv } from './daemon-app-env.mjs';
+import { completeCommentReadFixture } from './complete-comment-read-fixture.mjs';
 
 export function runFastDrainContextCli({ root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), killSwitch = false,
   catchUp = false, scope = 'target', livePatches = {}, targetLabels = null, failDefaultBranch = false, outputAsJson = true, cachedBranch = null, liveDefaultBranch = 'main', branchAfterMembership = null, roundBranch = null, rowCount = 48, leanIncomplete = false, fullIncomplete = false, leanPageError = false, targetBaseRefName = 'main', workflowEditSetting = null } = {}) {
@@ -53,6 +54,11 @@ const rows = JSON.parse(fs.readFileSync(process.env.CONTEXT_ROWS, 'utf8'));
 const r = a.includes('--repo') ? a[a.indexOf('--repo') + 1] : process.env.GH_REPO;
 const selected = !r || r === 'fixture/web-everything' ? rows : [];
 function out(v) { fs.writeSync(1, JSON.stringify(v)); process.exit(0); }
+const commentRead = (${completeCommentReadFixture.toString()})(selected, a);
+if (commentRead !== undefined) {
+  fs.writeSync(1, typeof commentRead === 'string' ? commentRead : JSON.stringify(commentRead));
+  process.exit(0);
+}
 if (a[0] === 'repo' && a[1] === 'view') {
   if (process.env.CONTEXT_FAIL_BRANCH === '1') { fs.writeSync(2, 'fixture default branch failure'); process.exit(1); }
   fs.writeSync(1, fs.readFileSync(process.env.CONTEXT_BRANCH_FILE, 'utf8')); process.exit(0);

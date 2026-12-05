@@ -44,7 +44,7 @@ export const DRAIN_GATES = Object.freeze([
   { id: 'red-team', where: 'merge-gate', input: 'github', signals: [], skipKinds: [],
     note: 'latest red-team check from WE_APP_ID on the exact PR head; missing or unreadable evidence holds' },
   { id: 'review-hold-labels', where: 'merge-gate', input: 'github', signals: ['hasUnclearedReviewLabel'], skipKinds: ['review-hold'] },
-  { id: 'review-acceptance', where: 'merge-gate', input: 'git', signals: ['decideDrainReviewGate', 'decideReviewGate', 'acceptanceCoversHead', 'decideAcceptCarryForward', 'decideDrainWorkflowEditHold'], skipKinds: ['review-hold'],
+  { id: 'review-acceptance', where: 'merge-gate', input: 'git', signals: ['decideDrainReviewGate', 'decideWaiverClearanceLapse', 'decideReviewGate', 'acceptanceCoversHead', 'decideAcceptCarryForward', 'decideDrainWorkflowEditHold'], skipKinds: ['review-hold'],
     note: 'acceptance covers the live head (reviewed-sha / reviewed-diff / contribution markers), escalation score, human-required, permission change, deviation; a workflow-file edit needs a clear-human ceremony at the exact head (merge-gate: workflowEditHold)' },
   { id: 'manifest-baseline', where: 'merge-gate', input: 'github', signals: ['diffBaseline'], skipKinds: ['escalated', 'parked'],
     note: 'drain baseline = first local sighting; CI baseline = every historical PR body (userContentEdits) — at least as strict' },
