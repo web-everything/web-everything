@@ -7621,7 +7621,9 @@ async function runMain(argv, { env = process.env, stdout = process.stdout, exit 
     logDrainOrder(p);
     return p;
   };
-  const toMerge = verdicts.filter((v) => v.decision === 'merge' && !v.prestagePendingCi); // @merge-gate-exempt the FINAL set actually merged; a held PR is `decision:'skip'` and MUST be excluded here — this is the hard AND that never lands a held PR
+  // Dry-run output must use the dependency-gated first-pass plan, just like its merge-order report.
+  // Live runs retain all candidates so replanning can release dependents after their blockers land.
+  const toMerge = (DRY_RUN ? preparedPass.plan.ready : verdicts).filter((v) => v.decision === 'merge' && !v.prestagePendingCi); // @merge-gate-exempt held/skipped PRs never enter the merge cascade
   if (!DRY_RUN) {
     try {
       // A dependency-held candidate may not have reached ready ordering. Never trigger a label read for telemetry.
