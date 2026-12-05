@@ -1849,16 +1849,23 @@ export async function main(options = {}) {
   return local(options.argv);
 }
 
+/** Without --host, heavy-admission owns host selection unchanged:
+ * the built-in list (including an identically configured list) checks mesa-01
+ * at /srv/forge-exec; an explicit host replaces that alias only on this list.
+ * Any other configured list is walked in order, ignoring an explicit host and
+ * skipping open/unreadable breakers, failed SSH probes and failed health admits.
+ * If no target is healthy, execution falls back to local admission.
+ */
 export function parseArgs(args) {
   const separator = args.indexOf('--');
-  if (separator < 0 || separator === args.length - 1) throw new Error('Usage: remote-exec.mjs [--host=forge] [--run-id=<id>] -- <command...>');
-  const options = { host: 'forge', runId: newRunId(), argv: args.slice(separator + 1) };
+  if (separator < 0 || separator === args.length - 1) throw new Error('Usage: remote-exec.mjs [--host=<alias>] [--run-id=<id>] -- <command...>');
+  const options = { runId: newRunId(), argv: args.slice(separator + 1) };
   for (const arg of args.slice(0, separator)) {
     if (arg.startsWith('--host=')) options.host = arg.slice(7);
     else if (arg.startsWith('--run-id=')) options.runId = arg.slice(9);
     else throw new Error('Unknown remote-exec option');
   }
-  if (!validateRunId(options.runId) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(options.host)) throw new Error('Invalid host or run id');
+  if (!validateRunId(options.runId) || (options.host !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(options.host))) throw new Error('Invalid host or run id');
   return options;
 }
 

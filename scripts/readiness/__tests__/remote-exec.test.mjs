@@ -21,6 +21,8 @@ import { createRunner, digestInput, digestArgv } from '../forge-exec-run.mjs';
 import * as remoteManifestAPI from '../remote-exec.mjs';
 import * as forgeManifestAPI from '../forge-exec-run.mjs';
 import { adaptLegacyRemoteResult, resolveAdmissionPolicy, runWithRemoteDecision } from '../heavy-admission.mjs';
+import * as admission from '../heavy-admission.mjs';
+import { easternTimestamp } from '../forge-exec-run.mjs';
 import {materializeWorktree} from '../forge-exec-bases.mjs';
 import {scanMaterializedGuards} from './fixtures/forge-git-guards.mjs';
 import {cachedPublicGitExec} from './fixtures/forge-public-git.mjs';
@@ -2139,9 +2141,79 @@ describe('explicit remote CLI decision', () => {
 });
 
 describe('parseArgs', () => {
+  beforeEach(() => vi.useFakeTimers({toFake:['Date'], now:Date.parse('2026-12-05T12:00:00Z')}));
+  afterEach(() => vi.useRealTimers());
+  it('no --host leaves the host unset', () => {
+    expect(parseArgs(['--', ...argv]).host).toBeUndefined();
+  });
+  it.each(['--host=', '--host=-x', '--host=a b', '--run-id=bad id'])(
+    'invalid explicit host or run id is still refused: %s', flag => {
+      expect(() => parseArgs([flag, '--', ...argv])).toThrow('Invalid host or run id');
+    });
   it('parses host/run-id options and preserves command args after the separator', () => {
     expect(parseArgs(['--host=x', '--run-id=abcdef-1', '--', ...argv]))
       .toEqual({ host: 'x', runId: 'abcdef-1', argv });
+  });
+});
+
+describe('CLI host selection delegates to heavy admission', () => {
+  const builtin = [{alias:'mesa-01',root:'/srv/forge-exec'}];
+  const configured = [{alias:'mesa-02',root:'/srv/forge-exec'}, ...builtin];
+  beforeEach(() => {
+    vi.useFakeTimers({toFake:['Date'], now:Date.parse('2026-12-05T12:00:00Z')});
+    const loadPolicy = admission.loadAdmissionPolicy;
+    vi.spyOn(admission, 'loadAdmissionPolicy').mockImplementation(options => loadPolicy({...options,repoRoot:cwd}));
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+  it.each([
+    ['built-in list, no --host, healthy', undefined, [], [], ['mesa-01'], 'mesa-01'],
+    ['identical configured list, no --host', builtin, [], [], ['mesa-01'], 'mesa-01'],
+    ['built-in list, no --host, runner down', undefined, [], ['mesa-01','forge'], ['mesa-01'], null],
+    ['configured list, no --host, first healthy', configured, [], [], ['mesa-02'], 'mesa-02'],
+    ['configured list, first down, second selected', configured, [], ['mesa-02'], ['mesa-02','mesa-01'], 'mesa-01'],
+    ['configured list, all down', configured, [], ['mesa-02','mesa-01'], ['mesa-02','mesa-01'], null],
+    ['explicit --host=mesa-03 is ignored for configured list', configured, ['--host=mesa-03'], [], ['mesa-02'], 'mesa-02'],
+    ['explicit --host still wins on the built-in list', undefined, ['--host=mesa-03'], [], ['mesa-03'], 'mesa-03'],
+  ])('%s', async (_name, hosts, flags, down, checked, selected) => {
+    const home = join(cwd, 'home');
+    mkdirSync(join(home, '.claude'), {recursive:true});
+    writeFileSync(join(home, '.claude', 'platform-preferences.json'),
+      JSON.stringify(hosts ? {heavyAdmission:{remote:{hosts}}} : {}));
+    if (hosts) expect(admission.loadAdmissionPolicy({home,checkoutRoot:cwd,env:{}}).settings.remote.hosts).toEqual(hosts);
+    const options = parseArgs([...flags, '--run-id=host-selection', '--', ...argv]);
+    if (flags.length) expect(options.host).toBe('mesa-03');
+    const targetExec = vi.fn(async () => ({code:0}));
+    targetExec.mockImplementation(async call => {
+      expect(call.file).toBe('ssh');
+      expect(call.args[0]).toBe('--');
+      expect(call.cwd).toBe(cwd);
+      return {code:down.includes(call.args[1]) ? 255 : 0};
+    });
+    const remoteExec = vi.fn(async () => ({mode:'remote',code:0}));
+    const local = vi.fn(async () => 7), log = vi.fn();
+    // main forwards its IO seams; inject the remaining host-load and capability seams
+    // at the shared decision boundary without changing production routing.
+    const decide = runWithRemoteDecision;
+    const decisionSpy = vi.spyOn(admission, 'runWithRemoteDecision').mockImplementation(options =>
+      decide({...options,loadPerCore:()=>0.1,hostOverloaded:()=>false,readCapability:()=>true}));
+    try {
+      expect(await remoteCliMain({...options,cwd,home,env:{},lockRoot:join(cwd,'heavy'),
+        clock:Date.now,readTelemetry:async()=>({sampledAtET:easternTimestamp(Date.now()),
+          cores:8,loadPerCore:0.1,memFreePct:90,activeRuns:0,recent:[]}),
+        targetExec,remoteExec,local,log})).toBe(selected ? 0 : 7);
+    } finally { decisionSpy.mockRestore(); }
+    expect(targetExec.mock.calls.map(([call]) => call.args[1])).toEqual(checked);
+    expect(remoteExec).toHaveBeenCalledTimes(selected ? 1 : 0);
+    expect(local).toHaveBeenCalledTimes(selected ? 0 : 1);
+    if (selected) {
+      expect(remoteExec).toHaveBeenCalledWith(expect.objectContaining({host:selected}));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(`location=remote host=${selected}`));
+      if (hosts && hosts !== builtin) expect(log).toHaveBeenCalledWith(expect.stringContaining(`selected=${selected}`));
+    } else {
+      expect(local).toHaveBeenCalledWith(argv);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('location=local reason=no-healthy-remote'));
+      for (const alias of checked) expect(log).toHaveBeenCalledWith(expect.stringContaining(`"alias":"${alias}"`));
+    }
   });
 });
 
