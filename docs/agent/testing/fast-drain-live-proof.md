@@ -1,4 +1,4 @@
-# Fast-drain identity-index shadow proof
+## Fast-drain identity-index shadow proof
 
 FASTDRAIN-SELF-REFRESH-HARDEN ships `mergeQueue.fastDrain.index.mode`
 with default `shadow`. `off` uses the existing drain alone. `shadow` evaluates

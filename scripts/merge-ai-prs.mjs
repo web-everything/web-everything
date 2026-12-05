@@ -4804,7 +4804,11 @@ const execFileSync = guardedExec(rawExecFileSync);
 const spawnSync = guardedExec(rawSpawnSync);
 const execFileP = guardedExec(execDrainAsync);
 const readGit = (args, options) => guardedExec((_file, a, o) => rawReadGit(a, o))('git', args, options);
-const readGh = (args, options) => guardedExec((_file, a, o) => rawReadGh(a, o))('gh', args, options);
+// Inject the guarded executor at the shared reader's process seam, so injected
+// executors also pass through the shadow boundary and the reader keeps its bounds.
+const readGh = (args, options) => rawReadGh(args, {
+  ...options, exec: guardedExec(options?.exec ?? execFileSyncThrottled),
+});
 const guardedHelper = (kind, run) => (...args) => {
   const boundary = drainWriteContext.getStore()?.boundary;
   return boundary ? boundary.helper(kind, run)(...args) : run(...args);
