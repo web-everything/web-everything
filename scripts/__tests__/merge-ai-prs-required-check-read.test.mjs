@@ -134,7 +134,9 @@ describe('drain CLI required-check fallback wiring', () => {
     vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
     root = mkdtempSync(join(tmpdir(), 'drain-check-read-'));
     execFileSync('git', ['init', root], { stdio: 'ignore', timeout: 10_000 });
-    execFileSync('git', ['-C', root, 'remote', 'add', 'origin', `https://github.com/${repo}.git`], { timeout: 10_000 });
+    const origin = join(root, 'remote', `${repo}.git`);
+    execFileSync('git', ['init', '--bare', origin], { stdio: 'ignore', timeout: 10_000 });
+    execFileSync('git', ['-C', root, 'remote', 'add', 'origin', origin], { timeout: 10_000 });
     noOriginRoot = mkdtempSync(join(tmpdir(), 'drain-check-read-no-origin-'));
     execFileSync('git', ['init', noOriginRoot], { stdio: 'ignore', timeout: 10_000 });
     bin = join(root, 'bin');
@@ -221,11 +223,22 @@ fs.writeSync(1, typeof out === 'string' ? out : JSON.stringify(out));
         CHECK_RUNS: JSON.stringify([run()]), CHECK_FAIL: fail ? '1' : '',
         CHECK_LIST_ARGV: join(fixtureRoot, 'list-argv.json'), CHECK_GH_ARGV: join(fixtureRoot, 'gh-argv.jsonl'),
         WE_DRAIN_WORKFLOW_EDIT_HUMAN: workflowEditHuman,
+        GIT_ALLOW_PROTOCOL: 'file',
       },
     });
     if (result.status !== 0) process.stderr.write(result.stdout);
     return result;
   };
+
+  it('uses a local bare origin ending in the repository slug', () => {
+    const origin = execFileSync('git', ['-C', root, 'remote', 'get-url', 'origin'], {
+      encoding: 'utf8', timeout: 10_000,
+    }).trim();
+    expect(origin).toBe(join(root, 'remote', `${repo}.git`));
+    expect(execFileSync('git', ['-C', origin, 'rev-parse', '--is-bare-repository'], {
+      encoding: 'utf8', timeout: 10_000,
+    }).trim()).toBe('true');
+  });
 
   it('admits the exactly-100-context listing through the real CLI', () => {
     const result = cli();
