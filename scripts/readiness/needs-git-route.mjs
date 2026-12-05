@@ -189,6 +189,8 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
       const dependency = node => {
         if (!node || !literal(node)) throw new Error('nonliteral-dependency');
         const specifier = node.text;
+        // Module loading uses the cooked name, including escaped letters and line continuations.
+        if (/^(?:node:)?child_process$/.test(specifier)) info.child = true;
         if (/^(#|\/|file:)/.test(specifier)) throw new Error('unsupported-specifier');
         if (!specifier.startsWith('./') && !specifier.startsWith('../')) return;
         if (specifier.endsWith('.json')) return;
@@ -202,6 +204,8 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
         }
         if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
           if (node.moduleSpecifier) dependency(node.moduleSpecifier);
+        } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+          dependency(node.moduleReference.expression);
         } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
           || ts.isIdentifier(node.expression) && node.expression.text === 'require')) dependency(node.arguments[0]);
         ts.forEachChild(node, visit);

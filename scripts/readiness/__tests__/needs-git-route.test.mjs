@@ -248,6 +248,67 @@ describe('transitive selection closure', () => {
     expect(scan({ 'root.test.mjs': `import './helper.${ext}';`, [`helper.${ext}`]: child + git })).toBe(true);
     expect(scan({ 'root.test.mjs': `import './helper.${ext}';`, [`helper.${ext}`]: 'export {};' })).toBe(false);
   });
+  it.each(['ts', 'mts', 'cts'])('follows TypeScript .%s import assignments with a pure control', ext => {
+    for (const prefix of ['', 'export ']) {
+      const files = { [`root.test.${ext}`]: `${prefix}import helper = require('./helper.cjs'); helper();`,
+        'helper.cjs': "const { execFileSync } = require('node:child_process'); module.exports = () => execFileSync('git', ['rev-parse', 'HEAD']);" };
+      expect(scan(files, [`root.test.${ext}`])).toBe(true);
+      expect(scan({ ...files, 'helper.cjs': 'module.exports = () => 1;' }, [`root.test.${ext}`])).toBe(false);
+    }
+  });
+  it('follows transitive import assignments and cooked relative paths', () => {
+    const files = { 'root.test.mjs': "import './helper.ts';",
+      'helper.ts': String.raw`import helper = require('./proc\u002ecjs'); helper();`, 'proc.cjs': child + git };
+    expect(scan(files)).toBe(true);
+    expect(scan({ ...files, 'proc.cjs': 'module.exports = () => 1;' })).toBe(false);
+  });
+  it.each(["'./missing.cjs'", "'./helper'", "'#alias'", 'name', ''])('fails closed for an unproven import assignment: %s', expression => {
+    expect(scan({ 'root.test.ts': `import helper = require(${expression});` }, ['root.test.ts'])).toBe(true);
+  });
+  it('does not treat an internal namespace import alias as a module dependency', () => {
+    expect(scan({ 'root.test.ts': 'namespace A { export const x = 1; } import B = A; B.x;' }, ['root.test.ts'])).toBe(false);
+  });
+  const childLoads = [
+    specifier => `import { execFileSync } from ${specifier};`,
+    specifier => `export { execFileSync } from ${specifier};`,
+    specifier => `const { execFileSync } = require(${specifier});`,
+    specifier => `const { execFileSync } = await import(${specifier});`,
+    specifier => `import cp = require(${specifier});`,
+  ];
+  it.each([
+    String.raw`'node:child_\u0070rocess'`, String.raw`"child_\x70rocess"`,
+    String.raw`'node:child_\u{70}rocess'`, "'node:child_\\\nprocess'",
+  ])('detects cooked child-process specifier %s in every dependency form', specifier => {
+    for (const load of childLoads) {
+      const files = { 'root.test.mjs': "import './helper.ts';", 'helper.ts': load(specifier) + git };
+      expect(scan(files), load(specifier)).toBe(true);
+      // Letter escapes already conservatively count as a possible Git indicator.
+      expect(scan({ ...files, 'helper.ts': load("'node:fs'") + git }), load(specifier)).toBe(false);
+    }
+  });
+  it.each([
+    ['require(`node:child_\\u0070rocess`);', 'require(`node:fs`);'],
+    ['import(`child_\\x70rocess`);', 'import(`fs`);'],
+  ])('detects cooked template module names: %s', (source, pure) => {
+    expect(scan({ 'root.test.mjs': "import './helper.mjs';", 'helper.mjs': source + git })).toBe(true);
+    expect(scan({ 'root.test.mjs': "import './helper.mjs';", 'helper.mjs': pure + git })).toBe(false);
+  });
+  it('does not decode a literal backslash twice when checking module names', () => {
+    expect(scan({ 'root.test.mjs': "import './helper.mjs';",
+      'helper.mjs': String.raw`import 'node:child_\\u0070rocess';` + git })).toBe(false);
+  });
+  it.each([
+    ['root.test.ts', "import helper = require('./helper.cjs'); helper();", 'helper.cjs',
+      "const { execFileSync } = require('node:child_process'); module.exports = () => execFileSync('git', ['rev-parse', 'HEAD']);"],
+    ['root.test.mjs', "import './helper.mjs';", 'helper.mjs',
+      String.raw`import { execFileSync } from 'node:child_\u0070rocess'; execFileSync('git', ['rev-parse', 'HEAD']);`],
+  ])('production detector marks %s as needing Git with a pure disk control', (root, source, helper, command) => {
+    disk({ [root]: source, [helper]: command });
+    const options = { cwd, argv: argv(root) };
+    expect(detectTestNeedsGit(options)).toBe(true);
+    writeFileSync(join(cwd, helper), helper.endsWith('.cjs') ? 'module.exports = () => 1;' : 'export {};');
+    expect(detectTestNeedsGit(options)).toBe(false);
+  });
   it('source imports fail closed on the parser diagnostic', () => {
     expect(scan({ ...chain, 'root.test.mjs': "import source x from './lint.mjs';" })).toBe(true);
   });
