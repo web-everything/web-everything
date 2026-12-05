@@ -228,6 +228,60 @@ describe('transitive selection closure', () => {
   };
   const diskScan = (...roots) => selectionUnproven({ cwd, argv: argv(...roots) });
 
+  const hiddenLoaderVariants = [
+    "module . require('./helper.cjs');",
+    "module /* gap */ . /* gap */ require ('./helper.cjs');",
+    "module\n.\rrequire\u2028('./helper.cjs');",
+    "module['require']('./helper.cjs');", 'module[`require`](`./helper.cjs`);',
+    String.raw`module.requ\u0069re('./helper.cjs');`,
+    "(module).require('./helper.cjs');", "module?.require?.('./helper.cjs');",
+    "const load = module . require; load('./helper.cjs');",
+    "const {require: load} = module; load('./helper.cjs');",
+    "module['re' + 'quire']('./helper.cjs');",
+    `eval ('require("./helper.cjs")');`,
+    `eval /* gap */ ('require("./helper.cjs")');`,
+    `eval\n('require("./helper.cjs")');`,
+    `(eval)('require("./helper.cjs")');`,
+    `(0, eval)('require("./helper.cjs")');`,
+    String.raw`ev\u0061l('require("./helper.cjs")');`,
+    `globalThis['eval']('require("./helper.cjs")');`,
+    `const load = eval; load('require("./helper.cjs")');`,
+    `new /* gap */ Function('return 1');`, `Function ('return 1');`,
+    `new\nWorker('./helper.cjs');`,
+    `import.meta . resolve('./helper.cjs');`,
+    `import.meta['resolve']('./helper.cjs');`,
+    `(import.meta).resolve('./helper.cjs');`,
+    `const meta = import.meta; meta.resolve('./helper.cjs');`,
+    `import.meta['re' + 'solve']('./helper.cjs');`,
+    String.raw`const load = create\u0052equire;`,
+    String.raw`process.main\u004dodule;`,
+    String.raw`require('node:\u0076m');`, 'import(`node:vm`);',
+  ];
+  it.each(hiddenLoaderVariants)('fails closed structurally for hidden loader %s', source => {
+    const files = { 'root.test.mjs': source,
+      'helper.cjs': "require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD']);" };
+    expect(scan(files)).toBe(true);
+    expect(scan({ ...files, 'root.test.mjs': "import './bridge.mjs';", 'bridge.mjs': source })).toBe(true);
+  });
+  it('still proves ordinary import.meta properties and literal require dependencies', () => {
+    expect(scan({ 'root.test.mjs': "const url = (import.meta).url; const same = import.meta['url']; require('./helper.cjs');",
+      'helper.cjs': 'module.exports = 1;' })).toBe(false);
+  });
+  it.each([
+    "module . require('./helper.cjs');",
+    `eval ('require("./helper.cjs")');`,
+  ])('production detector keeps hidden loader local/bundled: %s', source => {
+    disk({ 'root.test.cjs': source,
+      'helper.cjs': "require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD']);" });
+    const options = { cwd, argv: argv('root.test.cjs') };
+    expect(detectTestNeedsGit(options)).toBe(true);
+    // Hidden execution remains unproven even when the current helper happens to be pure.
+    writeFileSync(join(cwd, 'helper.cjs'), 'module.exports = 1;');
+    expect(detectTestNeedsGit(options)).toBe(true);
+    writeFileSync(join(cwd, 'root.test.cjs'), "require('./helper.cjs');");
+    expect(detectTestNeedsGit(options)).toBe(false);
+  });
+
   it.each([
     String.raw`'git\trev-parse --is-inside-work-tree'`,
     String.raw`'git\x09rev-parse HEAD'`, String.raw`'git\u0009rev-parse HEAD'`,

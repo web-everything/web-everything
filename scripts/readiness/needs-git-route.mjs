@@ -162,6 +162,7 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
     const ts = loadParser();
     const cache = new Map();
     const hiddenLoader = /createRequire|import\.meta\.resolve|module\.require|mainModule|new Function|eval\(|'node:vm'|'vm'|"vm"|new Worker/;
+    const hiddenLoaderNames = new Set(['createRequire', 'mainModule', 'Function', 'eval', 'Worker']);
     const isGitCommandText = text => /(?:^|\/)git(?:\s|$)/.test(text);
     const vitestLoaderName = text => text === 'importActual' || text === 'importMock';
     const escapedLetter = raw => {
@@ -191,6 +192,7 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
         const specifier = node.text;
         // Module loading uses the cooked name, including escaped letters and line continuations.
         if (/^(?:node:)?child_process$/.test(specifier)) info.child = true;
+        if (/^(?:node:)?vm$/.test(specifier)) throw new Error('unproven-loader');
         if (/^(#|\/|file:)/.test(specifier)) throw new Error('unsupported-specifier');
         if (!specifier.startsWith('./') && !specifier.startsWith('../')) return;
         if (specifier.endsWith('.json')) return;
@@ -198,6 +200,22 @@ export function selectionUnproven({ argv, cwd = process.cwd(), readFile, listFil
         info.deps.push(identity(resolve(readFile ? resolve(cwd, dirname(key)) : dirname(key), specifier)));
       };
       const visit = node => {
+        // Syntax trivia and escaped names must not bypass the raw-text fast guard.
+        // Even a reference can escape through an alias; only bare require calls are followed.
+        if (ts.isIdentifier(node) || literal(node)) {
+          if (hiddenLoaderNames.has(node.text)) throw new Error('unproven-loader');
+          if (node.text === 'require' && !(ts.isIdentifier(node) && ts.isCallExpression(node.parent)
+            && node.parent.expression === node)) throw new Error('unproven-loader-alias');
+        }
+        if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+          let receiver = node;
+          while (ts.isParenthesizedExpression(receiver.parent)) receiver = receiver.parent;
+          const member = receiver.parent;
+          const name = ts.isPropertyAccessExpression(member) ? member.name.text
+            : ts.isElementAccessExpression(member) && literal(member.argumentExpression) ? member.argumentExpression.text : undefined;
+          // Aliased or computed import.meta can expose resolve later; ordinary .url is safe.
+          if (name === undefined || name === 'resolve') throw new Error('unproven-loader');
+        }
         // Inspect cooked names too: escapes and renamed vi receivers must not hide a loader.
         // A loader taken as a value can be aliased, so only a direct call is provable here.
         if ((ts.isIdentifier(node) || literal(node)) && vitestLoaderName(node.text)) {
