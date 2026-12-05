@@ -16,7 +16,7 @@ export function logIdenticalNetPatchSetting(setting, log = s => process.stderr.w
   loggedSettings.add(key);
   log(`policy · review.carryAcrossIdenticalNetPatch=${setting.value} (${setting.source})\n`);
 }
-export function proveIdenticalNetPatch({ exec, cwd, fromSha, toSha, mainRef = 'origin/main' } = {}) {
+export function proveIdenticalNetPatch({ exec, cwd, fromSha, toSha, mainRef = 'refs/remotes/origin/main' } = {}) {
   try {
     if (![fromSha, toSha].every(s => /^[0-9a-f]{40}$/.test(s ?? ''))) throw Error('invalid head');
     const git = (args, input) => {

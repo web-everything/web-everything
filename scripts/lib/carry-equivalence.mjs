@@ -85,7 +85,7 @@ export function ensureCommitReadable({ exec, sha } = {}) {
  * `exec` is execFileSync-shaped and may already bind cwd. Missing objects get one fetch; every error refuses.
  * @returns {{ok:boolean, reason:string}}
  */
-export function proveReplayEquivalent({ exec, fromSha, toSha, mainRef = 'origin/main', transient = TRANSIENT_CARRY_PATHS } = {}) {
+export function proveReplayEquivalent({ exec, fromSha, toSha, mainRef = 'refs/remotes/origin/main', transient = TRANSIENT_CARRY_PATHS } = {}) {
   try {
     if (typeof exec !== 'function' || !fromSha || !toSha || !mainRef) return { ok: false, reason: 'no git reader or head' };
     const git = (args) => String(exec('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '');

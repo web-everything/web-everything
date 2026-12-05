@@ -98,7 +98,7 @@ const r = (id, status, reason) => ({ id, status, reason });
 
 let loggedCarryApproval = false;
 const defaultProveCarry = ({ evidence }) => proveHumanClearanceCarry({
-  evidence, enabled: true, exec: execFileSync, cwd: process.cwd(), mainRef: 'origin/main',
+  evidence, enabled: true, exec: execFileSync, cwd: process.cwd(), mainRef: 'refs/remotes/origin/main',
 });
 
 /**

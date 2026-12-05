@@ -621,6 +621,29 @@ describe('proveNumberingOnlyMove read-only regressions', () => {
     refused(r.prove(), /number.*already|collision/);
     expect(r.calls.filter((a) => a[0] === 'cat-file' && a[1] === 'blob')).toHaveLength(0);
   });
+  it('numbering proof reads the remote-tracking main by default', () => {
+    // Keep fixture commits independent of host Git config, hooks, identity and clock.
+    const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_PARAMETERS: '',
+      GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null',
+      GIT_CONFIG_KEY_1: 'commit.gpgsign', GIT_CONFIG_VALUE_1: 'false',
+      GIT_CONFIG_KEY_2: 'core.attributesFile', GIT_CONFIG_VALUE_2: '/dev/null',
+      GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+      GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
+      GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
+      GIT_ATTR_NOSYSTEM: '1', GIT_TEMPLATE_DIR: '' };
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('GIT_')) { vi.stubEnv(key, undefined); delete process.env[key]; }
+    }
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    try {
+      const r = proofReader({ trees: { 'origin/main': ['backlog/6053-existing.md'] } });
+      r.git(['update-ref', 'refs/tags/origin/main', r.from]);
+      refused(r.prove(), /number.*already|collision/);
+      expect(r.calls).toContainEqual(['ls-tree', '-r', '--name-only', '-z', 'refs/remotes/origin/main', '--', 'backlog/']);
+      expect(r.calls.flat().filter(arg => arg === 'origin/main' || arg === '^origin/main'
+        || arg.startsWith('origin/main^') || arg.startsWith('origin/main:'))).toEqual([]);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it.each(['a'.repeat(40), 'origin/main'])('fails closed when inventory %s is unreadable', (failTree) => {
     expect(proofReader({ failTree }).prove()).toMatchObject({ ok: false, retryable: true });
   });

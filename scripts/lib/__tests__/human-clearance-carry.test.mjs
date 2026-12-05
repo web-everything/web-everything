@@ -19,6 +19,8 @@ const DIFF = 'diff --git a/x.mjs b/x.mjs\n--- a/x.mjs\n+++ b/x.mjs\n@@ -1 +1 @@\
 const FP = normalizeDiffFingerprint(DIFF);
 import { A as chainA, C as chainC, chain } from './fixtures/accepted-never-started.mjs';
 import * as carryEquivalencePolicy from '../carry-equivalence.mjs';
+import { proveMixedMechanicalChain } from '../carry-chain.mjs';
+import { proveIdenticalNetPatch } from '../identical-net-patch.mjs';
 
 describe('accepted never started human live guard', () => {
   it.each([['human-clearance-second-hop-live-reread-carries', 'valid'],
@@ -137,6 +139,111 @@ describe('resolveHumanClearanceCarrySetting', () => {
   });
   it('the shipped settings file says true', () => {
     expect(resolveHumanClearanceCarrySetting({ env: {} })).toEqual({ value: true, source: 'settings' });
+  });
+});
+
+describe('default main ref (isolated real git)', () => {
+  // M0 → M1 on main; F starts at M0; H has first parent F and second parent M1.
+  function fixture() {
+    const cwd = mkdtempSync(join(tmpdir(), 'carry-main-ref-'));
+    const env = { PATH: process.env.PATH, TMPDIR: tmpdir(), LANG: 'C',
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1',
+      GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' };
+    const exec = (cmd, args, opts = {}) => {
+      if (cmd !== 'git' || args[0] === 'fetch') throw Error('fixture permits local git only');
+      return execFileSync(cmd, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+        '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.attributesFile=/dev/null',
+        '-c', 'init.templateDir=', ...args],
+      { ...opts, cwd, env, timeout: 5000, maxBuffer: 8 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
+    };
+    const git = (...args) => String(exec('git', args)).trim();
+    try {
+      git('init', '-q', '-b', 'main');
+      writeFileSync(join(cwd, 'x.mjs'), 'old\n');
+      git('add', '.'); git('commit', '-qm', 'M0');
+      const m0 = git('rev-parse', 'HEAD');
+      git('checkout', '-qb', 'feature');
+      writeFileSync(join(cwd, 'x.mjs'), 'new\n');
+      git('add', '.'); git('commit', '-qm', 'F');
+      const fromSha = git('rev-parse', 'HEAD');
+      git('checkout', '-q', 'main');
+      writeFileSync(join(cwd, 'main.txt'), 'upstream\n');
+      git('add', '.'); git('commit', '-qm', 'M1');
+      const m1 = git('rev-parse', 'HEAD');
+      git('update-ref', 'refs/remotes/origin/main', m1);
+      git('checkout', '-q', 'feature'); git('merge', '-q', '--no-edit', 'main');
+      const toSha = git('rev-parse', 'HEAD');
+      const headDiff = String(exec('git', ['diff', m1, toSha]));
+      const humanClearance = latestHumanClearance([clearHumanComment(fromSha, normalizeDiffFingerprint(headDiff))]);
+      return { cwd, exec, git, m0, m1, fromSha, toSha,
+        evidence: { humanClearance, headSha: toSha, headDiffSha: toSha, headDiff } };
+    } catch (error) { rmSync(cwd, { recursive: true, force: true }); throw error; }
+  }
+
+  it.each([['tag', 'tags'], ['branch', 'heads']])('local origin-main %s cannot change the merge-of-main proof', (_name, namespace) => {
+    const r = fixture();
+    try {
+      r.git('update-ref', `refs/${namespace}/origin/main`, r.m0);
+      const result = proveMechanicalMove(r);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, kind: 'merge' });
+    } finally { rmSync(r.cwd, { recursive: true, force: true }); }
+  });
+
+  it('default main ref clean control', () => {
+    const r = fixture();
+    try { expect(proveMechanicalMove(r)).toMatchObject({ ok: true, kind: 'merge' }); }
+    finally { rmSync(r.cwd, { recursive: true, force: true }); }
+  });
+
+  it('missing remote main refuses even with a shadow', () => {
+    const r = fixture();
+    try {
+      r.git('update-ref', '-d', 'refs/remotes/origin/main');
+      r.git('update-ref', 'refs/tags/origin/main', r.m1);
+      expect(proveMechanicalMove(r)).toMatchObject({ ok: false });
+      expect(proveMixedMechanicalChain(r)).toMatchObject({ ok: false,
+        reason: expect.stringContaining('mechanical chain evidence unreadable') });
+      expect(carryEquivalencePolicy.proveReplayEquivalent(r)).toMatchObject({ ok: false });
+      expect(proveIdenticalNetPatch(r)).toMatchObject({ ok: false });
+    } finally { rmSync(r.cwd, { recursive: true, force: true }); }
+  });
+
+  it('default main ref reaches every carry route', () => {
+    const r = fixture();
+    try {
+      r.git('update-ref', 'refs/tags/origin/main', r.m0);
+      const options = { ...r, pr: 9, repo: 'fixture/repo', dryRun: true, setting: ON,
+        mechanicalCarry: TRUST_DRAIN, equivalence: 'strict', log: quiet,
+        numberingSetting: { value: false, source: 'fixture' }, netPatchSetting: { value: true, source: 'fixture' },
+        proveNumbering: () => { throw Error('unexpected numbering proof'); },
+        readLiveEvidence: () => ({ headSha: r.toSha, comments: [clearHumanComment(r.fromSha, r.evidence.humanClearance.diff)], reviews: [] }) };
+      const routes = [
+        [applyHumanClearanceCarry, { carried: { recorded: false, tier: 'net-patch' } }],
+        [proveHumanClearanceCarry, { carry: true, tier: 'net-patch' }],
+        [proveMixedMechanicalChain, { ok: true }],
+        [carryEquivalencePolicy.proveReplayEquivalent, { ok: true }],
+        [proveIdenticalNetPatch, { ok: true }],
+      ];
+      for (const [prove, expected] of routes) {
+        const exec = vi.fn(r.exec);
+        expect(prove({ ...options, exec }), prove.name).toMatchObject(expected);
+        const args = exec.mock.calls.flatMap(([, argv]) => argv);
+        expect(args.some(arg => arg.includes('refs/remotes/origin/main')), prove.name).toBe(true);
+        expect(args.filter(arg => arg === 'origin/main' || arg === '^origin/main'
+          || arg.startsWith('origin/main^') || arg.startsWith('origin/main:')), prove.name).toEqual([]);
+      }
+    } finally { rmSync(r.cwd, { recursive: true, force: true }); }
+  });
+
+  it('an explicit mainRef is used as given', () => {
+    const r = fixture();
+    try {
+      r.git('update-ref', '-d', 'refs/remotes/origin/main');
+      r.git('update-ref', 'refs/heads/fixture-main', r.m1);
+      const exec = vi.fn(r.exec);
+      expect(proveMechanicalMove({ ...r, exec, mainRef: 'refs/heads/fixture-main' })).toMatchObject({ ok: true, kind: 'merge' });
+      expect(exec.mock.calls.flatMap(([, args]) => args)).toContain('^refs/heads/fixture-main');
+    } finally { rmSync(r.cwd, { recursive: true, force: true }); }
   });
 });
 
@@ -321,7 +428,7 @@ const graphExec = ({ parents, main, onComment = () => {}, view = null, tip = vie
   }
   if (args[0] === 'merge-base' && args[1] === '--is-ancestor') {
     const [a, b] = args.slice(2);
-    const ok = b === 'origin/main' ? mainSet.has(a) : ancestors(b).has(a);
+    const ok = b === 'refs/remotes/origin/main' ? mainSet.has(a) : ancestors(b).has(a);
     if (!ok) throw Object.assign(new Error('not ancestor'), { status: 1 });
     return '';
   }

@@ -121,7 +121,7 @@ export function sanitizeActor(actor) {
  * @param {{exec:Function, fromSha:string, toSha:string, mainRef?:string}} o - exec is execFileSync-shaped.
  * @returns {{ok:boolean, reason:string, commits?:string[]}}
  */
-function proveMergeOfMain({ exec, fromSha, toSha, mainRef = 'origin/main' } = {}) {
+function proveMergeOfMain({ exec, fromSha, toSha, mainRef = 'refs/remotes/origin/main' } = {}) {
   if (typeof exec !== 'function' || !fromSha || !toSha) return { ok: false, reason: 'no git reader or head' };
   const git = (args) => String(exec('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '');
   const isAncestor = (a, b) => gitIsAncestor(exec, a, b);
@@ -155,7 +155,7 @@ function gitIsAncestor(exec, fromSha, toSha) {
 }
 
 /** IO: descendants require merge-of-main proof; rewritten history requires replay; contribution requires both on descendants. */
-export function proveMechanicalMove({ exec, fromSha, toSha, mainRef = 'origin/main', requireReplay = false } = {}) {
+export function proveMechanicalMove({ exec, fromSha, toSha, mainRef = 'refs/remotes/origin/main', requireReplay = false } = {}) {
   try {
     if (typeof exec !== 'function' || !fromSha || !toSha) return { ok: false, reason: 'no git reader or head' };
     for (const sha of [fromSha, toSha]) {
@@ -205,7 +205,7 @@ export function decideHumanClearanceCarry({ enabled = true, clearance = null, he
  * @returns {{carry:boolean, applicable:boolean, reason:string, fromSha?:string, toSha?:string,
  *   fingerprint?:string, actor?:string, tier?:string, mechanicalReason?:string}}
  */
-export function proveHumanClearanceCarry({ evidence, enabled = true, exec, cwd, mainRef = 'origin/main',
+export function proveHumanClearanceCarry({ evidence, enabled = true, exec, cwd, mainRef = 'refs/remotes/origin/main',
   equivalence = resolveCarryEquivalenceSetting().value, proveNumbering = proveNumberingOnlyMove,
   numberingSetting = resolveNumberingHumanClearanceSetting(), numberingOnly = false,
   netPatchSetting = resolveIdenticalNetPatchSetting() } = {}) {
@@ -370,7 +370,7 @@ function liveCarryChange({ readLiveEvidence, carried }) {
  * Every carry and every refused carry of a real clearance is logged to stderr (the daemon log).
  */
 export function applyHumanClearanceCarry({
-  evidence, pr, repo = null, cwd, exec, dryRun = false, mainRef = 'origin/main', readLiveEvidence = null, readNumberingLiveEvidence = null,
+  evidence, pr, repo = null, cwd, exec, dryRun = false, mainRef = 'refs/remotes/origin/main', readLiveEvidence = null, readNumberingLiveEvidence = null,
   equivalence = resolveCarryEquivalenceSetting().value, proveNumbering = proveNumberingOnlyMove,
   numberingSetting = resolveNumberingHumanClearanceSetting(), numberingOnly = false,
   netPatchSetting = resolveIdenticalNetPatchSetting(),
