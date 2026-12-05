@@ -501,7 +501,13 @@ function sourceWritePaths(name, args, ctx, physical, tempDir, fsStat, fsReadDir)
           if (within(dest, root)) {
             const below = dest.slice(root.length).split(sep).filter(Boolean);
             if (!below.some(part => ctx.sourceWrites.ignoreSegments.includes(part))) return { target: dest };
-          } else if (fn === 'cp' && within(root, dest)) return { target: dest };
+          } else if ((fn === 'cp' || fn === 'rename') && within(root, dest)) return { target: dest };
+        }
+        // The generator resumes into captured stat/readdir calls after this yield.
+        // Refuse live referents before those unwrapped readers can traverse them.
+        if (fn === 'cp') {
+          const hit = classifyFsPath(dest, ctx);
+          if (hit) return { kind: `fs.${name}`, target: `${dest} (${hit.id})` };
         }
       }
     } catch (error) {
@@ -536,7 +542,7 @@ export function installHermeticGuards({ fs, fsPromises, syncBuiltinESMExports, s
     if (!live.enabled) return null;
     const source = sourceWritePaths(name, args, live.ctx, physical, tempDir, fsStat, fsReadDir);
     if (source) {
-      const v = { kind: `source-write.${name}`, target: source.target };
+      const v = { kind: source.kind || `source-write.${name}`, target: source.target };
       live.onViolation(v);
       return v;
     }

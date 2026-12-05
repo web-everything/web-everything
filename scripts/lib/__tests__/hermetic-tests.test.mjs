@@ -769,6 +769,39 @@ describe('source tree writes', () => {
     refused(g, () => g.fs.cpSync(outside, dest, { recursive: true }));
     expect(cp).not.toHaveBeenCalled();
   });
+  it('recursive cp refuses live destination aliases before preflight readers traverse them', () => {
+    const live = join(base, 'live'); mkdirSync(live);
+    writeFileSync(join(live, 'state'), 'live bytes');
+    for (const nested of [false, true]) {
+      const dest = join(outside, nested ? 'nested-dest' : 'direct-dest');
+      if (nested) mkdirSync(dest);
+      fsNative.symlinkSync(live, nested ? join(dest, 'alias') : dest);
+      const cp = vi.fn();
+      const stat = vi.fn(p => fsNative.statSync(p));
+      const readdir = vi.fn(p => fsNative.readdirSync(p));
+      const g = guard({ settings: { ...SETTINGS,
+        guardedRoots: [{ id: 'fixture-live', path: live }],
+        sourceWrites: { roots: ['scripts', 'skills-src'], ignoreSegments: [] } },
+      fsOverrides: { cpSync: cp, statSync: stat, readdirSync: readdir } });
+      expect(() => g.fs.cpSync(outside, dest, { recursive: true })).toThrow(HermeticAccessError);
+      expect(g.seen).toEqual([{ kind: 'fs.cpSync', target: `${live} (fixture-live)` }]);
+      expect(stat.mock.calls.some(([p]) => p === live)).toBe(false);
+      expect(readdir.mock.calls.some(([p]) => p === live)).toBe(false);
+      expect(cp).not.toHaveBeenCalled();
+      expect(readFileSync(join(live, 'state'), 'utf8')).toBe('live bytes');
+    }
+  });
+  it('rename refuses either endpoint containing protected roots before invoking fs', () => {
+    for (const ancestor of [repo, dirname(repo)]) {
+      for (const args of [[ancestor, join(outside, 'moved')], [outside, ancestor]]) {
+        const rename = vi.fn(); const g = guard({ fsOverrides: { renameSync: rename } });
+        refused(g, () => g.fs.renameSync(...args));
+        expect(g.seen[0]).toEqual({ kind: 'source-write.renameSync', target: ancestor });
+        expect(rename).not.toHaveBeenCalled();
+        expect(existsSync(source)).toBe(true);
+      }
+    }
+  });
   it('recursive cp to an ordinary destination remains allowed', () => {
     const dest = join(outside, 'dest'); mkdirSync(dest);
     const g = guard(); g.fs.cpSync(source, dest, { recursive: true });
