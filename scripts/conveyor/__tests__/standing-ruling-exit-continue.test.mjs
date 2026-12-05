@@ -103,6 +103,53 @@ describe('two read-time locks and the lifetime anchor', () => {
       { index: 0, by: 1, at: record.at, standingRuling: ruling.id, head: H },
     ]);
   });
+  it('anchors a repost before intervening comments created after the ledger time', () => {
+    const f = fixture();
+    const comments = [
+      { createdAt: '2026-12-05T14:00:00Z', body: 'Earlier round' },
+      { createdAt: '2026-12-05T15:30:00Z', body: 'Later round' },
+      { ...f.comment, id: 'IC_2', createdAt: '2026-12-05T18:00:00Z' },
+    ];
+    expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })).toEqual([
+      { index: 1, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
+    ]);
+  });
+  it.each([
+    ['missing', {}], ['unparseable', { createdAt: 'invalid' }],
+    ['non-string', { createdAt: 1764946800000 }],
+  ])('stops the returned index at the first %s timestamp', (_kind, timestamp) => {
+    const f = fixture();
+    const comments = [
+      { createdAt: '2026-12-05T14:00:00Z', body: 'Earlier round' },
+      { ...timestamp, body: 'Unknown round time' },
+      { createdAt: '2026-12-05T14:30:00Z', body: 'Cannot skip the unknown timestamp' },
+      { ...f.comment, id: 'IC_2', createdAt: '2026-12-05T18:00:00Z' },
+    ];
+    expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })).toEqual([
+      { index: 1, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
+    ]);
+  });
+  it('returns index zero when the first thread comment has an unknown timestamp', () => {
+    const f = fixture();
+    const comments = [{ body: 'Undated first comment' }, f.comment];
+    expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })).toEqual([
+      { index: 0, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
+    ]);
+  });
+  it.each([
+    { createdAt: '2026-12-05T15:00:00.000Z' }, { created_at: '2026-12-05T15:00:00Z' },
+  ])('includes a timestamp equal to exitAt in the returned index: %j', timestamp => {
+    const f = fixture();
+    const comments = [
+      { createdAt: '2026-12-05T14:00:00Z', body: 'Earlier round' },
+      { ...timestamp, body: 'Round at the ledger instant' },
+      { createdAt: '2026-12-05T15:01:00Z', body: 'Later round' },
+      { ...f.comment, id: 'IC_2', createdAt: '2026-12-05T18:00:00Z' },
+    ];
+    expect(grants.roundExtensionGrants(comments, { repo: WE, pr: N, standingRuling: f.scope })).toEqual([
+      { index: 2, by: 1, at: f.record.at, standingRuling: ruling.id, head: H },
+    ]);
+  });
   it.each(['no scope', 'wrong ruling', 'edited', 'operator lookalike', 'unproven head', 'row head', 'hash', 'missing row', 'reason', 'foreign repo', 'missing repo', 'invalid time'])('refuses %s', why => {
     const f = fixture();
     if (why === 'no scope') f.scope = null;

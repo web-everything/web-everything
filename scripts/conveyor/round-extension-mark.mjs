@@ -162,6 +162,18 @@ export function roundExtensionGrants(comments, { repo, pr, standingRuling = null
         if (autoEpisodes.has(r.episode)) return [];
         autoEpisodes.add(r.episode);
       }
+      if (exitAt) {
+        // Reconcile counts the thread prefix at index, so a repost must retain the ledger-time anchor.
+        // Stop at unknown dates as well as later ones; this prefix can only shorten the posting-time prefix.
+        const rowTime = Date.parse(exitAt);
+        let anchor = 0;
+        while (anchor < index) {
+          const created = commentCreatedAt(comments[anchor]);
+          if (typeof created !== 'string' || !(Date.parse(created) <= rowTime)) break;
+          anchor += 1;
+        }
+        index = anchor;
+      }
       const by = Math.min(r.by, remaining);
       remaining -= by;
       return by > 0 ? [{ index, by, at: exitAt ?? (automation ? createdAt : r.at), ...(automation ? { standingRuling: r.standingRuling, head: r.head } : {}) }] : [];
