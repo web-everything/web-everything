@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,8 @@ import { isReadOnlyOperation } from '../registry.mjs';
 import { operatorSessionBootstrapOperation } from '../operator-session-bootstrap.mjs';
 import { bootstrapPlan } from '../operator-session-bootstrap-io.mjs';
 import { withRealRepo } from './helpers/real-repo.mjs';
+import { DEFAULT_FINDING_CLASS_ACTIONS } from '../../lib/finding-class-policy.mjs';
+import redTeamSettingsSource from '../../settings/red-team.json?raw';
 const dirs = [];
 const temp = () => { const d = mkdtempSync(join(tmpdir(), 'needs-feed-')); dirs.push(d); return d; };
 afterEach(() => {
@@ -345,11 +347,11 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
   const gate = (view, comments) => async (_f, args) => (args[0] === 'api' ? JSON.stringify([comments]) : JSON.stringify(view));
   const items = () => itemsFromReport(report);
   const bare = ({ command, pick, ...rest }) => rest; // reclassified items drop the approve/merge instruction
-  const gateComments = ({ pr = 5768, rev = head, outcome = GATE_OUTCOMES.NOTHING_TO_SEND, broken = false, impact = 'broken', count = 1 } = {}) => {
+  const gateComments = ({ pr = 5768, rev = head, outcome = GATE_OUTCOMES.NOTHING_TO_SEND, broken = false, impact = 'broken', count = 1, finding = {} } = {}) => {
     const body = renderRedTeamComment({ pr, rev, provider: 'codex', model: 'm', recheckStatus: 'ok',
       foldedVerdict: broken ? 'changes' : 'accepted', findings: broken ? Array.from({ length: count }, (_, index) => ({ summary: 'confirmed break',
         category: 'edge-case', impactIfUnfixed: impact, file: 'scripts/x.mjs', line: 3 + index,
-        confirmedByRecheck: true, recheckReason: 'real' })) : [] });
+        confirmedByRecheck: true, recheckReason: 'real', ...finding })) : [] });
     return [
       { user: { login: 'web-everything' }, body, created_at: '2026-10-10T02:04:41Z' },
       { user: { login: 'web-everything' }, created_at: '2026-10-10T02:05:00Z',
@@ -448,8 +450,8 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
   });
   describe('owed send-back follows the break policy', () => {
     const cardPolicy = { broken: 'send-back', degraded: 'card', unconfirmed: 'advisory' };
-    const queued = (impact, count = 1) => {
-      const [res, rec] = gateComments({ outcome: GATE_OUTCOMES.CARD_QUEUED, broken: true, impact, count });
+    const queued = (impact, count = 1, options = {}) => {
+      const [res, rec] = gateComments({ outcome: GATE_OUTCOMES.CARD_QUEUED, broken: true, impact, count, ...options });
       const idx = Array.from({ length: count }, (_, i) => `#${i + 1}`).join(', ');
       return [res, { ...rec, body: `${rec.body}\n- ${count} finding(s) filed as a follow-up card (${idx}).` }];
     };
@@ -489,13 +491,100 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
       const one = { ...rec, body: `${rec.body}\n- 1 finding(s) filed as a follow-up card (#1).` };
       expect(await kind([res, one], () => cardPolicy)).toBe('confirmed-break-owed-send-back');
     });
-    it.each([['missing', null], ['malformed', '{not json'], ['without findingClasses', '{}'], ['incomplete', '{"findingClasses":{"live-reproduced":"fix-now"}}']])('readBreakPolicy refuses (strict) when the class preferences are %s', (_n, content) => {
+    it.each([['malformed', '{not json'], ['incomplete', '{"findingClasses":{"live-reproduced":"fix-now"}}']])('readBreakPolicy refuses (strict) when the class preferences are %s', (_n, content) => {
       const dir = temp(), file = join(dir, 'prefs.json');
       if (content !== null) writeFileSync(file, content);
       expect(() => readBreakPolicy({ env: { WE_PLATFORM_PREFERENCES_FILE: file } })).toThrow(/unreadable/);
     });
     const allClasses = Object.fromEntries(['live-reproduced', 'correctness-in-normal-use', 'security-reachable-today',
       'theoretical-race', 'attacker-same-user', 'coverage-or-style'].map(c => [c, 'fix-now']));
+    describe('finding-class defaults and #7783 replay (isolated IO)', () => {
+      const liveHead = 'ccf9232a476be7f1724aaa4bad305367ae9cd39d';
+      let root, prefsPath, settingsPath, env;
+      beforeEach(() => {
+        root = temp();
+        prefsPath = join(root, 'prefs.json');
+        settingsPath = join(root, 'red-team.json');
+        writeFileSync(settingsPath, redTeamSettingsSource);
+        env = { WE_PLATFORM_PREFERENCES_FILE: prefsPath };
+        vi.stubEnv('WE_SHARED_RUNS_DIR', join(root, 'runs'));
+        vi.spyOn(process, 'cwd').mockReturnValue(root);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime('2026-12-05T03:12:00Z');
+      });
+      const replay7783 = async (readPolicy, impact = 'degraded') => {
+        const replayReport = { ready: [{ repo, number: 7783, head: liveHead }] };
+        const comments = queued(impact, 1, { pr: 7783, rev: liveHead, finding: {
+          findingClass: 'correctness-in-normal-use', file: 'scripts/conveyor/soak/breaks-shape.mjs', line: 73,
+        } });
+        const logs = [];
+        const result = await gateReadyItems(itemsFromReport(replayReport), replayReport, {
+          gh: gate({ headRefOid: liveHead, labels: [] }, comments), cwd: root,
+          now: Date.parse('2026-12-05T03:12:00Z'), fixClaimLive: () => false, readPolicy, log: line => logs.push(line),
+        });
+        expect(logs).toEqual([]);
+        expect(result.held).toEqual([]);
+        expect(result.kept).toHaveLength(1);
+        expect(result.kept[0]).toMatchObject({ pr: 7783, head: liveHead });
+        return result.kept[0].kind;
+      };
+      it.each([['missing', null], ['empty object', '{}']])('U1 unset findingClasses resolves to the gate defaults (%s)', (_name, contents) => {
+        if (contents !== null) writeFileSync(prefsPath, contents);
+        const policy = readBreakPolicy({ env, settingsPath });
+        expect(DEFAULT_FINDING_CLASS_ACTIONS).toBeDefined();
+        expect(policy.findingClasses).toBe(DEFAULT_FINDING_CLASS_ACTIONS);
+        expect(policy.degraded).toBe('card');
+      });
+      it('U2 #7783 replay: a card-queued degraded correctness-in-normal-use break is not owed a send-back', async () => {
+        expect(await replay7783(() => readBreakPolicy({ env, settingsPath }))).toBe('needs-you');
+      });
+      it('P1 operator full map wins over the gate defaults', () => {
+        writeFileSync(prefsPath, JSON.stringify({ findingClasses: allClasses }));
+        const policy = readBreakPolicy({ env, settingsPath });
+        expect(policy.findingClasses).toEqual(allClasses);
+        expect(policy.findingClasses).not.toEqual(DEFAULT_FINDING_CLASS_ACTIONS);
+        expect(policy.findingClasses['theoretical-race']).toBe('fix-now');
+      });
+      it.each([
+        ['partial map', { 'live-reproduced': 'fix-now' }], ['empty map', {}], ['null', null],
+        ['invalid action', { ...allClasses, 'coverage-or-style': 'defer' }],
+      ])('P2 set-but-invalid file (%s) fails closed and alarms on #7783', async (_name, findingClasses) => {
+        writeFileSync(prefsPath, JSON.stringify({ findingClasses }));
+        const readPolicy = () => readBreakPolicy({ env, settingsPath });
+        expect(readPolicy).toThrow(/unreadable/);
+        expect(await replay7783(readPolicy)).toBe('confirmed-break-owed-send-back');
+      });
+      it.each([['array', []], ['string', 'fix-now'], ['number', 7], ['present undefined', undefined]])(
+        'P2 set-but-invalid reader (%s) fails closed and alarms on #7783', async (_name, findingClasses) => {
+          const readPolicy = () => readBreakPolicy({ env, settingsPath,
+            readPrefs: () => ({ prefs: { findingClasses }, errors: [] }) });
+          expect(readPolicy).toThrow(/unreadable/);
+          expect(await replay7783(readPolicy)).toBe('confirmed-break-owed-send-back');
+        });
+      it('P3 malformed preferences fail closed and alarm on #7783', async () => {
+        writeFileSync(prefsPath, '{not json');
+        const readPolicy = () => readBreakPolicy({ env, settingsPath });
+        expect(readPolicy).toThrow(/unreadable/);
+        expect(await replay7783(readPolicy)).toBe('confirmed-break-owed-send-back');
+      });
+      it('P3 unreadable preferences with an absent class key fail closed and alarm on #7783', async () => {
+        const readPolicy = () => readBreakPolicy({ env, settingsPath,
+          readPrefs: () => ({ prefs: {}, errors: ['fixture preferences: EACCES'] }) });
+        expect(readPolicy).toThrow(/unreadable/);
+        expect(await replay7783(readPolicy)).toBe('confirmed-break-owed-send-back');
+      });
+      it('P4 red-team settings still decide degraded with findingClasses unset', async () => {
+        writeFileSync(settingsPath, JSON.stringify({ redTeam: { confirmedBreaks: { ...cardPolicy, degraded: 'send-back' } } }));
+        const readPolicy = () => readBreakPolicy({ env, settingsPath });
+        expect(readPolicy().degraded).toBe('send-back');
+        expect(await replay7783(readPolicy)).toBe('confirmed-break-owed-send-back');
+      });
+      it('P4 a broken finding still alarms with findingClasses unset and the repo settings', async () => {
+        const readPolicy = () => readBreakPolicy({ env, settingsPath });
+        expect(readPolicy().broken).toBe('send-back');
+        expect(await replay7783(readPolicy, 'broken')).toBe('confirmed-break-owed-send-back');
+      });
+    });
     it.each([
       ['missing settings file', null],
       ['empty settings file', {}],

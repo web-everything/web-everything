@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { handoffHome } from './handoff-home.mjs';
 import { humanReviewHold } from './pr-sweep-core.mjs';
 import { readPlatformPreferences } from '../lib/policy-cascade.mjs';
-import { FINDING_CLASSES } from '../lib/finding-class-policy.mjs';
+import { FINDING_CLASSES, DEFAULT_FINDING_CLASS_ACTIONS } from '../lib/finding-class-policy.mjs';
 import { CONFIRMED_BREAK_ACTIONS, BREAK_CLASSES, CONFIRMED_BREAKS_ENV, RED_TEAM_SETTINGS_FILE, liveResultGateState, breakClass, planRedTeamActions, readConfirmedBreaks, parseRedTeamComment, RED_TEAM_COMMENT_MARKER, readRedTeamDisposition } from '../lib/red-team-gate.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { readLiveFixClaim } from '../conveyor/fix-procedure.mjs';
@@ -102,11 +102,10 @@ export function itemsFromReport(report) {
 const ALERT_BREAK_POLICY = Object.freeze({ broken: 'send-back', degraded: 'send-back', unconfirmed: 'advisory', findingClasses: Object.freeze({}) });
 /** The shared reader; a missing file or an unset/invalid broken/degraded value is unreadable (strict), never a default. */
 export function readBreakPolicy({ env = process.env, readPrefs = readPlatformPreferences, settingsPath = RED_TEAM_SETTINGS_FILE } = {}) {
-  // Unreadable or absent finding-class preferences are unreadable policy: the class reader would silently default to deferrals.
+  // Unset finding-class preferences use the gate's own defaults; a set map must name every class explicitly.
   // The preferences are read ONCE here and the validated classes are used as the policy (no second, divergent read).
   const prefs = readPrefs({ env, warn: () => {} });
-  const classes = prefs.prefs.findingClasses;
-  // Every class must be named explicitly: the class reader defaults any omitted class to a deferral.
+  const classes = Object.hasOwn(prefs.prefs, 'findingClasses') ? prefs.prefs.findingClasses : DEFAULT_FINDING_CLASS_ACTIONS;
   const complete = classes && typeof classes === 'object' && !Array.isArray(classes)
     && FINDING_CLASSES.every(c => classes[c] === 'fix-now' || classes[c] === 'defer-card');
   if (prefs.errors.length || !complete) throw new Error('findingClasses preferences are unreadable');

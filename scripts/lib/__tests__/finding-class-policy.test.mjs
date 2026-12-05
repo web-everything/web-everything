@@ -3,10 +3,41 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readConfirmedBreaks } from '../red-team-gate.mjs';
 import { describe, it, expect } from 'vitest';
-import { FINDING_CLASSES, classAction, stricterClass, readFindingClassPolicy } from '../finding-class-policy.mjs';
+import { FINDING_CLASSES, DEFAULT_FINDING_CLASS_ACTIONS, classAction, stricterClass, readFindingClassPolicy } from '../finding-class-policy.mjs';
 import { deriveVerdict, foldRedTeamVerdict } from '../jury-core.mjs';
 
 describe('finding class policy', () => {
+  it('D1 the exported default map acts exactly like the gate\'s unset read', () => {
+    const root = mkdtempSync(join(tmpdir(), 'finding-defaults-'));
+    try {
+      const unset = readFindingClassPolicy({ env: { WE_PLATFORM_PREFERENCES_FILE: join(root, 'missing.json') } });
+      expect(unset).toEqual({});
+      expect(DEFAULT_FINDING_CLASS_ACTIONS).toBeDefined();
+      expect(Object.isFrozen(DEFAULT_FINDING_CLASS_ACTIONS)).toBe(true);
+      expect(Object.keys(DEFAULT_FINDING_CLASS_ACTIONS)).toEqual(FINDING_CLASSES);
+      const same = finding => {
+        expect(classAction(finding, DEFAULT_FINDING_CLASS_ACTIONS)).toBe(classAction(finding, unset));
+      };
+      for (const findingClass of [...FINDING_CLASSES, 'bogus', undefined]) {
+        for (const basis of [{}, { classBasis: 'observed evidence' }]) {
+          for (const security of [{}, { securityReachableToday: false }, { securityReachableToday: true }]) {
+            const finding = { ...(findingClass === undefined ? {} : { findingClass }), ...basis, ...security };
+            same(finding);
+            for (const other of FINDING_CLASSES.filter(c => c !== findingClass)) same({ ...finding, alsoClasses: [other] });
+          }
+        }
+      }
+      for (const findingClass of ['theoretical-race', 'attacker-same-user', 'coverage-or-style']) {
+        for (const policy of [DEFAULT_FINDING_CLASS_ACTIONS, unset]) {
+          for (const security of [{}, { securityReachableToday: false }]) {
+            expect(classAction({ findingClass, classBasis: 'observed evidence', ...security }, policy)).toBe('defer-card');
+          }
+          expect(classAction({ findingClass, classBasis: 'observed evidence', securityReachableToday: true }, policy)).toBe('fix-now');
+          expect(classAction({ findingClass }, policy)).toBe('fix-now');
+        }
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   it('fails closed for missing, unknown and invalid classes', () => {
     for (const findingClass of [undefined, null, '', 'unknown', 'constructor', {}, 1]) {
       expect(classAction({ findingClass, classBasis: 'evidence' })).toBe('fix-now');

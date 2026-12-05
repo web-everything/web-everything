@@ -449,6 +449,13 @@ Settings cascade env > `scripts/settings/needs-you-feed.json` > defaults (`enabl
 `WE_NEEDS_YOU_FEED_INTERVAL_MINUTES`, `WE_NEEDS_YOU_FEED`, `WE_NEEDS_YOU_FEED_ALLOW_PRIMARY`.
 Disabling the feed retires queued and running jobs on the next health-watch tick, revoking ownership before
 signalling the producer. Failed signal attempts retain the handle for retirement on a later tick.
+
+A "your review" item is re-checked against the live red-team result with the same break policy the gate uses:
+`redTeam.confirmedBreaks` and the operator's `findingClasses`. When `findingClasses` is not set, the feed uses
+the gate's own defaults (`DEFAULT_FINDING_CLASS_ACTIONS` in `scripts/lib/finding-class-policy.mjs`). A set map
+must name all six classes with `fix-now` or `defer-card`; a partial or invalid map, or an unreadable preferences
+file, makes the feed alarm with its strict policy (every confirmed break owed a send-back).
+
 Daemon seam: a future daemon may consume the same `bootstrapPlan()` object instead of a chat session.
 
 ## Review timing and joined fixes

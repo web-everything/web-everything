@@ -8,6 +8,9 @@ import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import * as subject from '../shared-smoke-identity.mjs';
+import snapshotsSource from '../daemon-job-snapshots.mjs?raw';
+import depsSource from '../daemon-rebuild/deps-job.mjs?raw';
+import feedSource from '../../operations/needs-you-feed.mjs?raw';
 
 const SHA = 'a'.repeat(40);
 const MARKER = '2026-11-30T00:00:00.000Z\n';
@@ -18,7 +21,7 @@ const KEY = hash(LOCK).toString('hex').slice(0, 16);
 const PINS = {
   'scripts/lib/daemon-job-snapshots.mjs': 'd76d13de90035010ffe59924799cf6c07987371d',
   'scripts/lib/daemon-rebuild/deps-job.mjs': '14e4eca0f3f6cd3248046924d1d0d378eaba14f7',
-  'scripts/operations/needs-you-feed.mjs': '1e8857a5539ee873f98904e7c6f985c86278ced2',
+  'scripts/operations/needs-you-feed.mjs': '676087b967a7ecfd5b1774be08439c017b1f226a',
 };
 const MENTIONS = [
   'scripts/conveyor/__tests__/health-watch-jobs.test.mjs',
@@ -409,6 +412,22 @@ describe('closed-root identity', () => {
     expect(Object.isFrozen(subject.SHARED_SMOKE_MARKER_READERS.consumers)).toBe(true);
     expect(Object.isFrozen(subject.SHARED_SMOKE_MARKER_READERS.mentionOnly)).toBe(true);
     expect(Object.isFrozen(subject.SHARED_SMOKE_FS_RULES)).toBe(true);
+  });
+  it('marker-pin-matches-feed-blob', () => {
+    // Vite supplies source as data; the test's filesystem reads stay inside the injected checkout.
+    const root = join(base, 'checkout');
+    const sources = {
+      'scripts/lib/daemon-job-snapshots.mjs': snapshotsSource,
+      'scripts/lib/daemon-rebuild/deps-job.mjs': depsSource,
+      'scripts/operations/needs-you-feed.mjs': feedSource,
+    };
+    for (const key of Object.keys(PINS)) {
+      put(join(root, key), sources[key]);
+      const bytes = disk.readFileSync(join(root, key));
+      const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+      expect(oid, key).toBe(PINS[key]);
+      expect(oid, key).toBe(subject.SHARED_SMOKE_MARKER_READERS.consumers[key]);
+    }
   });
   it('marker-consumer-oid-drift-null', () => { const f = fixture(); put(join(f.snapshot, Object.keys(PINS)[0]), PINNED_CONSUMER.subarray(1)); bad(run(f), 'marker-consumer-drift'); });
   it('marker-consumer-disk-drift-null', () => {
