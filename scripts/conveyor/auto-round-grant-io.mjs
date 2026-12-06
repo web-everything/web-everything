@@ -25,7 +25,7 @@ import { platformPreference } from '../lib/policy-cascade.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import {
   buildRoundExtensionComment, commentCreatedAt, countGrantedRoundExtensions, countStandingRulingGrantRecords, MAX_TOTAL_ROUND_EXTENSIONS,
-  ROUND_EXTENSION_MARKER, roundExtensionGrants, standingRulingGrantEpisodes,
+  ROUND_EXTENSION_MARKER, roundExtensionGrants, standingRulingGrantEpisodes, exitContinueGrantRecords,
 } from './round-extension-mark.mjs';
 import { isAutomationAuthored, isOperatorAuthored } from '../lib/marker-authorship.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
@@ -132,6 +132,12 @@ export function autoRoundGrant({ repo, note, pr }, {
     return ledger(slug, note.prNumber, ({ seeded, baseline, entries: ledgerEntries, save }) => {
       let thread;
       try { thread = readThread(slug, note.prNumber); } catch (e) { return { action: 'skip', why: `thread unreadable: ${firstLine(e)}` }; }
+      if (!Array.isArray(thread?.comments)) return { action: 'skip', why: 'complete thread unreadable inside the ledger lock' };
+      const lockedRuling = readRuling(slug);
+      if (!lockedRuling || lockedRuling.id !== ruling.id || lockedRuling.author !== ruling.author
+        || lockedRuling.by !== ruling.by || lockedRuling.maxPerPr !== ruling.maxPerPr) {
+        return { action: 'skip', why: 'standing ruling changed or revoked inside the ledger lock' };
+      }
       const comments = thread?.comments ?? [];
       // An operator grant that landed after this note's snapshot means the note judged a cap that is no longer
       // current: the next pass re-judges it on a snapshot that includes the grant (bounded: one pass). Both counts use
@@ -141,8 +147,8 @@ export function autoRoundGrant({ repo, note, pr }, {
         return { action: 'deferred', why: 'an operator grant landed after this note was raised; the next pass re-judges the cap' };
       }
       let entries = ledgerEntries;
-      const recordsNow = countStandingRulingGrantRecords(comments, { repo: slug, pr: note.prNumber });
-      const { episodes, unrecoverable } = standingRulingGrantEpisodes(comments, { repo: slug, pr: note.prNumber });
+      const recordsNow = countStandingRulingGrantRecords(comments, { repo: slug, pr: note.prNumber, kind: 'card-only' });
+      const { episodes, unrecoverable } = standingRulingGrantEpisodes(comments, { repo: slug, pr: note.prNumber, kind: 'card-only' });
       if (unrecoverable > 0) return { action: 'skip', why: `${unrecoverable} existing grant record(s) without a recoverable limit-hit key` };
       if (!seeded) {
         // Seed from the grants already on the PR, keyed by the limit hit each one answered, so a historical grant
@@ -177,7 +183,11 @@ export function autoRoundGrant({ repo, note, pr }, {
       if (verdict.action === 'skip') return verdict;
       if (verdict.action === 'cap-reached') return { ...verdict, reason: capReachedReason({ used, max, text: note.text }) };
       const before = countGrantedRoundExtensions(comments, { repo: slug, pr: note.prNumber, standingRuling: scope });
-      if (before + Math.max(0, recordsNow - onGitHub) + ruling.by > MAX_TOTAL_ROUND_EXTENSIONS) {
+      const exitRecordsNow = countStandingRulingGrantRecords(comments, { repo: slug, pr: note.prNumber, kind: 'exit-continue' });
+      const exitIndexes = new Set(exitContinueGrantRecords(comments, { repo: slug, pr: note.prNumber }).map(g => g.index));
+      const exitVerified = roundExtensionGrants(comments, { repo: slug, pr: note.prNumber, standingRuling: scope })
+        .filter(g => exitIndexes.has(g.index)).reduce((sum, g) => sum + g.by, 0);
+      if (before + Math.max(0, recordsNow - onGitHub) + Math.max(0, exitRecordsNow - exitVerified) + ruling.by > MAX_TOTAL_ROUND_EXTENSIONS) {
         return { action: 'skip', why: `the ${MAX_TOTAL_ROUND_EXTENSIONS}-round extension ceiling leaves no room` };
       }
       if (thread?.headRefOid !== head) return { action: 'skip', why: `head moved (${String(thread?.headRefOid).slice(0, 12)} ≠ judged ${head.slice(0, 12)})` };
@@ -200,6 +210,41 @@ export function autoRoundGrant({ repo, note, pr }, {
         if (last?.headRefOid !== head || String(last?.state).toUpperCase() !== 'OPEN') {
           finish({ outcome: 'aborted', why: 'head moved or PR closed right before the post' });
           return { action: 'skip', why: 'head moved or PR closed right before the post' };
+        }
+        // Inside the same lock, refresh the authority and complete thread immediately before the external write.
+        const liveRuling = readRuling(slug);
+        if (!liveRuling || liveRuling.id !== ruling.id || liveRuling.author !== ruling.author || liveRuling.by !== ruling.by
+          || liveRuling.maxPerPr !== ruling.maxPerPr) {
+          finish({ outcome: 'aborted', why: 'standing ruling changed or revoked before the post' });
+          return { action: 'skip', why: 'standing ruling changed or revoked before the post' };
+        }
+        if (!Array.isArray(last.comments)) throw new Error('complete thread unreadable before the post');
+        const liveScope = scopeOf({ repo: slug, pr: { number: note.prNumber, headRefOid: last.headRefOid, comments: last.comments }, ruling: liveRuling });
+        if (liveScope?.id !== liveRuling.id || liveScope.cardOnlyHeads?.[head] !== true) {
+          finish({ outcome: 'aborted', why: 'standing ruling scope unreadable before the post' });
+          return { action: 'skip', why: 'standing ruling scope unreadable before the post' };
+        }
+        const liveGrants = roundExtensionGrants(last.comments, { repo: slug, pr: note.prNumber, standingRuling: liveScope });
+        const liveAuto = liveGrants.filter(g => g.standingRuling === liveRuling.id).reduce((sum, g) => sum + g.by, 0);
+        const liveExitIndexes = new Set(exitContinueGrantRecords(last.comments, { repo: slug, pr: note.prNumber }).map(g => g.index));
+        const liveExit = liveGrants.filter(g => liveExitIndexes.has(g.index)).reduce((sum, g) => sum + g.by, 0);
+        const liveRecords = countStandingRulingGrantRecords(last.comments, { repo: slug, pr: note.prNumber, kind: 'card-only' });
+        const liveExitRecords = countStandingRulingGrantRecords(last.comments, { repo: slug, pr: note.prNumber, kind: 'exit-continue' });
+        if (liveGrants.reduce((sum, g) => sum + g.by, 0) + Math.max(0, liveRecords - liveAuto)
+          + Math.max(0, liveExitRecords - liveExit) + liveRuling.by > MAX_TOTAL_ROUND_EXTENSIONS) {
+          finish({ outcome: 'aborted', why: 'extension ceiling changed before the post' });
+          return { action: 'skip', why: 'the 10-round extension ceiling leaves no room right before the post' };
+        }
+        const liveEpisodes = standingRulingGrantEpisodes(last.comments, { repo: slug, pr: note.prNumber, kind: 'card-only' });
+        if (liveEpisodes.unrecoverable || liveEpisodes.episodes.includes(key) || Math.max(liveAuto, liveRecords) >= max) {
+          finish({ outcome: 'aborted', why: 'card-only grant records changed before the post' });
+          return { action: 'skip', why: 'card-only grant records changed before the post' };
+        }
+        const ready = readThread(slug, note.prNumber);
+        if (ready?.headRefOid !== head || String(ready?.state).toUpperCase() !== 'OPEN' || !Array.isArray(ready.comments)
+          || JSON.stringify(ready.comments) !== JSON.stringify(last.comments)) {
+          finish({ outcome: 'aborted', why: 'live thread changed during final scope verification' });
+          return { action: 'skip', why: 'live thread changed during final scope verification; next pass required' };
         }
         post(slug, note.prNumber, body);
         const after = readThread(slug, note.prNumber);

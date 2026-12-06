@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/conveyor/__tests__/standing-ruling-exit-continue.test.mjs',
+    scope: 'files',
+    why: 'pins standing-ruling scope consumers by path and symbol using imported source snapshots in an injected temporary tree',
+    matches: (f) => f.startsWith('scripts/') && f.endsWith('.mjs') && !skipped(f),
+    inputs: ['scripts/conveyor/__tests__/standing-ruling-exit-continue.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',

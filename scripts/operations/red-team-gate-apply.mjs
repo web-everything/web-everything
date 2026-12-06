@@ -179,7 +179,7 @@ async function applyRedTeamGateInner({ repo, pr, dryRun = false, cap = resolveRo
     // this head like `readRound` does when the thread shows its review before the grant (thread order, not clocks).
     const grants = sendPending ? gateRoundGrants(view?.comments, pr, repo, standingRuling) : [];
     const effectiveCap = effectiveRoundCap({ env: { WE_REVIEW_ROUND_CAP: String(cap) }, grants, roundAt: (at, g) => {
-      const reviewed = Number.isInteger(headReviewIndex) && Number.isInteger(g?.index) && headReviewIndex < g.index;
+      const reviewed = Number.isInteger(headReviewIndex) && Number.isInteger(g?.index) && headReviewIndex < (g.anchorIndex ?? g.index);
       try { return io.readRoundAsOf?.({ repo, pr, at, head: reviewed ? head : null }) ?? null; } catch { return null; }
     } });
     // The round is the only bound on send-backs, so an unreadable one is the cap (the operator rules), never "round 1".

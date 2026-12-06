@@ -14,6 +14,7 @@ import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { buildAdvisoryFixComment } from '../advisory-fix-mark.mjs';
 import { CONFLICT_FIX_COMMENT_MARKER } from '../conflict-fix-round-count.mjs';
 import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
+import { exitContinueLedger, exitContinueGrantableAt } from '../standing-ruling-mark.mjs';
 const bot = { login: 'web-everything' };
 const round = () => ({ author: bot, body: REARM_COMMENT_MARKER });
 const grant = (by = 1) => ({ author: { login: 'chalbert' }, body: grants.buildRoundExtensionComment({
@@ -35,6 +36,75 @@ const autoGrant = { id: 'IC_auto', author: bot, createdAt: '2026-10-15T11:00:00Z
   standingRuling: 'web-everything/web-everything#5751', head: H, episode: `web-everything/web-everything#5169@${H}:fix:12/10` }) };
 const verified = { id: 'web-everything/web-everything#5751', author: 'chalbert', by: 1, maxPerPr: 3,
   repos: ['web-everything/web-everything'], cardOnlyHeads: { [H]: true }, uneditedComments: ['IC_auto'] };
+
+describe('EXIT-CONTINUE-CREDIT anchored lifetime', () => {
+  const repo = 'web-everything/web-everything', head2 = 'b'.repeat(40);
+  const createdAt = '2026-10-15T11:02:00Z';
+  const ledgerText = JSON.stringify({ key: 'review.loop.exit.pr5169', setAt: '2026-10-15 07:00 ET',
+    new: { value: `CONTINUE head=${H} repo=${repo}` } });
+  const parsed = exitContinueLedger(ledgerText, { pr: 5169 }), row = parsed.firstGrantable;
+  const exit = { id: 'IC_exit', author: bot, createdAt, body: grants.buildRoundExtensionComment({
+    repo, pr: 5169, by: 1, actor: 'chalbert', channel: 'delegated-exit-ruling', reason: row.value, at: createdAt,
+    standingRuling: `${repo}#6000`, head: H, delegate: 'orchestrator',
+    exitRuling: { index: row.index, setAt: row.setAt, valueSha256: row.valueSha256 },
+    episode: `${repo}#5169@${H}:exit:${row.setAt}:${row.valueSha256}` }) };
+  const scope = { exitContinue: { ruling: { id: `${repo}#6000`, author: 'chalbert' }, ledger: parsed,
+    uneditedComments: ['IC_exit'], headsOfPr: { [H]: true }, headAtPost: H,
+    grantableAt: exitContinueGrantableAt(parsed, { createdAt }) } };
+  const spent = () => ({ ...round(), createdAt: '2026-10-15T10:50:00Z' });
+  const thread = () => [{ author: bot, body: '🔁 human review — changes requested\n\nRepair the bug.', createdAt: '2026-10-15T10:00:00Z' },
+    ...Array.from({ length: 12 }, spent), exit];
+  const run = (comments, over = {}) => plan([], { roundCap: 10 }, { comments, standingRuling: scope, ...over });
+  it('delegated grant anchors at T3 and frees one round now', () => {
+    expect(run(thread()).dispatch[0]).toMatchObject({ kind: 'fix', attempts: 12,
+      roundExtensionAnchor: { caps: { fix: 13 } } });
+  });
+  it.each(['push', 'force-push'])('granted round %s after C+S retains credit and dispatches its final review', kind => {
+    const comments = [...thread(), { ...spent(), createdAt: '2026-10-15T11:30:00Z' }];
+    const enriched = enrichPrsWithStandingRulingGrants([{ number: 5169, headRefOid: head2, comments }], {
+      repo, readRuling: () => null, scope: input => standingRulingScope(input, {
+        readRuling: () => null, cardOnly: () => false, unedited: () => ['IC_exit'],
+        readExitRuling: () => scope.exitContinue.ruling, readLedger: () => ledgerText,
+        now: () => Date.parse('2026-10-15T12:00:00Z'), log: () => {},
+        readPrMeta: () => ({ isCrossRepository: false, headRefName: 'fixture', headRefOid: head2 }),
+        readActivity: () => [{ activity_type: kind === 'push' ? 'push' : 'force_push', before: H, after: head2, timestamp: '2026-10-15T11:30:00Z' },
+          { activity_type: 'push', before: head2, after: H, timestamp: '2026-10-15T10:30:00Z' }],
+        belongs: () => true, readForcePushes: () => kind === 'push' ? [] : ['2026-10-15T11:30:00Z'],
+      }),
+    });
+    expect(grants.countGrantedRoundExtensions(comments, { repo, pr: 5169, standingRuling: enriched[0].standingRuling })).toBe(1);
+    const result = run(comments, { headRefOid: head2, standingRuling: enriched[0].standingRuling, labels: [{ name: 'review:pending' }] });
+    expect(result.dispatch[0]).toMatchObject({ kind: 'review', finalReview: true });
+    expect(result.refusals.filter(r => r.kind === 'cap-exhausted')).toEqual([]);
+  });
+  it('reposting after a spent round frees no second round; T3 cap stays 13', () => {
+    const comments = thread();
+    comments.pop();
+    comments.push({ ...spent(), createdAt: '2026-10-15T10:58:00Z' }, { ...exit, createdAt: '2026-10-15T11:30:00Z' });
+    expect(run(comments).refusals[0]).toMatchObject({ kind: 'cap-exhausted', attempts: 13, cap: 13 });
+    expect(grants.roundExtensionGrants(comments, { repo, pr: 5169, standingRuling: scope })[0]).toMatchObject({ index: 14, anchorIndex: 13 });
+  });
+  it('an unreadable pass dispatches no final review; the next readable pass restores it', () => {
+    const comments = [...thread(), { ...spent(), createdAt: '2026-10-15T11:30:00Z' }];
+    const labels = [{ name: 'review:pending' }];
+    expect(run(comments, { labels }).dispatch[0]).toMatchObject({ kind: 'review', finalReview: true });
+    const unreadable = { exitContinue: { ...scope.exitContinue, headAtPost: null } };
+    const held = run(comments, { labels, standingRuling: unreadable });
+    expect(held.dispatch).toEqual([]);
+    expect(held.refusals[0]).toMatchObject({ kind: 'cap-exhausted', capKind: 'review' });
+    expect(run(comments, { labels }).dispatch[0]).toMatchObject({ kind: 'review', finalReview: true });
+  });
+  it('card-only PR holding both kinds counts each once', () => {
+    expect(grants.countGrantedRoundExtensions([autoGrant, exit], { repo, pr: 5169,
+      standingRuling: { ...verified, ...scope } })).toBe(2);
+  });
+  it('exit dropped by precedence never lowers the main anchored cap', () => {
+    const operators = Array.from({ length: 10 }, () => ({ ...grant(), createdAt }));
+    const comments = [...thread(), ...operators];
+    const main = run(comments, { standingRuling: null });
+    expect(run(comments)).toEqual(main);
+  });
+});
 
 describe('an automatic (standing-ruling) grant frees a round NOW (live #5690)', () => {
   // Twelve rounds spent against a cap of 10: an additive +1 (cap 11) would leave the PR stuck at its limit.

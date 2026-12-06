@@ -24,6 +24,7 @@ import { execFileSyncThrottled } from '../../lib/gh-throttle.mjs';
 import { planRoundExtension } from '../../operations/extend-rounds.mjs';
 import { gateRoundCap } from '../../lib/red-team-gate.mjs';
 import { runReconcileNotesAllRepos } from '../../../skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs';
+import { exitContinueLedger, exitContinueGrantableAt } from '../standing-ruling-mark.mjs';
 
 // The real transport, mocked only to read the options every default App-identity call passes (no test reaches GitHub).
 vi.mock('../../lib/gh-throttle.mjs', async (importOriginal) => ({ ...(await importOriginal()), execFileSyncThrottled: vi.fn() }));
@@ -294,6 +295,75 @@ const deps = (gh = fakeGh(), over = {}) => ({
   readNet: () => ({ ok: true, files: ['backlog/x8js7c9-prevention.md', 'backlog/raised-by/x8js7c9.json'], added: [] }), ...over,
 });
 const call = (d, n = note, head = HEAD) => autoRoundGrant({ repo: 'we', note: n, pr: { headRefOid: head } }, d);
+
+describe('EXIT-CONTINUE-CREDIT card-only writer isolation', () => {
+  const createdAt = '2026-10-20T12:00:00Z';
+  const parsed = exitContinueLedger(JSON.stringify({ key: 'review.loop.exit.pr5654', setAt: '2026-10-20 07:55 ET',
+    new: { value: `CONTINUE head=${HEAD} repo=${WE}` } }), { pr: 5654 });
+  const row = parsed.firstGrantable;
+  const delegated = () => ({ id: 'IC_exit', author: { login: 'web-everything[bot]' }, createdAt,
+    body: buildRoundExtensionComment({ repo: WE, pr: 5654, by: 1, actor: 'chalbert', channel: 'delegated-exit-ruling',
+      reason: row.value, at: createdAt, standingRuling: `${WE}#7000`, head: HEAD, delegate: 'orchestrator',
+      exitRuling: { index: row.index, setAt: row.setAt, valueSha256: row.valueSha256 },
+      episode: `${WE}#5654@${HEAD}:exit:${row.setAt}:${row.valueSha256}` }) });
+  const testDeps = (gh, verified = true) => {
+    let state = { seeded: false, baseline: 0, entries: [] };
+    return {
+    settings: ON, readRuling: () => RULING, readThread: gh.readThread, post: gh.post,
+    ledger: (_repo, _pr, fn) => fn({ ...state, save: next => { state = { ...next, seeded: true }; } }),
+    readNet: () => ({ ok: true, files: ['backlog/x8js7c9-prevention.md'], added: [] }),
+    now: () => createdAt,
+    scopeOf: ({ pr }) => ({ ...scope(), uneditedComments: pr.comments.map(c => c.id),
+      exitContinue: verified ? { ruling: { id: `${WE}#7000`, author: 'chalbert' }, ledger: parsed,
+        uneditedComments: ['IC_exit'], headsOfPr: { [HEAD]: true }, headAtPost: HEAD,
+        grantableAt: exitContinueGrantableAt(parsed, { createdAt }) } : null }),
+    };
+  };
+  const operators = n => Array.from({ length: n }, () => ({ ...manualGrant('chalbert'), createdAt }));
+  it('after one delegated record used and seed are the same as with none', () => {
+    const empty = fakeGh(), withExit = fakeGh({ comments: [delegated()] });
+    expect(call(testDeps(empty))).toMatchObject({ action: 'granted', count: 1 });
+    expect(call(testDeps(withExit))).toMatchObject({ action: 'granted', count: 1 });
+  });
+  it('malformed delegated episode does not trigger the card-only unrecoverable check', () => {
+    const bad = delegated();
+    bad.body = bad.body.replace(/"episode":"[^"]+"/, '"episode":null');
+    const gh = fakeGh({ comments: [bad] });
+    expect(call(testDeps(gh, false))).toMatchObject({ action: 'granted', count: 1 });
+  });
+  it('8 operator + 1 delegated admits one card-only round', () => {
+    const gh = fakeGh({ comments: [...operators(8), delegated()] });
+    expect(call(testDeps(gh))).toMatchObject({ action: 'granted', count: 1 });
+  });
+  it('10 total refuses another', () => {
+    const gh = fakeGh({ comments: [...operators(9), delegated()] });
+    expect(call(testDeps(gh))).toMatchObject({ action: 'skip', why: expect.stringContaining('ceiling') });
+    expect(gh.post).not.toHaveBeenCalled();
+  });
+  it('9 operator + 1 unverified delegated refuses', () => {
+    const gh = fakeGh({ comments: [...operators(9), delegated()] });
+    expect(call(testDeps(gh, false))).toMatchObject({ action: 'skip', why: expect.stringContaining('ceiling') });
+    expect(gh.post).not.toHaveBeenCalled();
+  });
+  it('ceiling is re-checked on the final live thread inside the ledger lock', () => {
+    const gh = fakeGh();
+    let reads = 0;
+    gh.readThread.mockImplementation(() => {
+      if (++reads === 3) gh.t.comments.push(...operators(9), delegated());
+      return { state: 'OPEN', headRefOid: HEAD, comments: gh.t.comments };
+    });
+    expect(call(testDeps(gh, false))).toMatchObject({ action: 'skip', why: expect.stringContaining('ceiling') });
+    expect(gh.post).not.toHaveBeenCalled();
+  });
+  it('a ruling revoked inside the lock before posting refuses', () => {
+    const gh = fakeGh();
+    let reads = 0;
+    const d = testDeps(gh);
+    d.readRuling = () => ++reads === 1 ? RULING : null;
+    expect(call(d)).toMatchObject({ action: 'skip', why: expect.stringContaining('ruling') });
+    expect(gh.post).not.toHaveBeenCalled();
+  });
+});
 
 describe('settings cascade', () => {
   it('standard is off with cap 3; the tool layer turns it on; never above 3', () => {
