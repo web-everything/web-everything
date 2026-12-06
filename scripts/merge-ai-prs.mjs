@@ -6703,6 +6703,17 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   // through the existing blockedBy ordering. Signals: blast radius (diff files), size, dismissed findings +
   // cross-repo (manifest). Best-effort per candidate; a signal-fetch miss defaults to no-escalate.
   const parked = [];
+  // A concurrent lander can merge after the listing but before a park. Probe only
+  // actual parking candidates, once at their mutually exclusive park site per pass.
+  // Unknown state retains the existing hold; it never grants merge permission.
+  const skipMergedPark = (v, dryRun) => {
+    if (dryRun || !isPrAlreadyMerged(v.repo, v.num)) return false;
+    v.decision = 'skip';
+    v.reason = 'already merged — park skipped';
+    v.parkSkippedMerged = true;
+    process.stderr.write(`  ✓ ${repoTag(v.repo)}${v.num} ${v.reason}\n`);
+    return true;
+  };
   // #2832 / #984 F2 — the ONE `ready-to-merge` strip seam every park site in the escalation pass goes through.
   // Keyed on `decideParkReadyStrip` (the PR's OBSERVED labels PLUS this park's own writes), NEVER on whether the
   // park happens to be applying a label. The shipped shape nested the strip inside `if (gate.applyLabel …)`,
@@ -6897,6 +6908,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       }
       const tamper = diffBaseline(priorBaseline, liveManifestValues);
       if (tamper.tampered) {
+        if (skipMergedPark(v, candidateDryRun)) continue;
         // A post-review WEAKENING edit — refuse the auto-land and re-park for a HUMAN look (a manifest tamper
         // is a trust-chain concern the agent panel must not clear for itself). `skip` keeps it out of the
         // merge cascade AND keeps it blocking its dependents; the durable comment records WHAT changed vs the
@@ -7007,6 +7019,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       // R1105: incomplete/head-mismatched evidence is an additional hold, never
       // clearance evidence. Leave the existing human-clearance decision unchanged.
       if (!v.workflowHoldRepark && (netDiffText.scored !== true || gaming.evidenceIncomplete || shouldReparkForTestTampering({ tampered: gaming.tampered, netDiffScored: netDiffText.scored, humanClearedSha, headSha: tamperHeadSha }))) {
+        if (skipMergedPark(v, candidateDryRun)) continue;
         v.decision = 'skip';
         v.escalated = 'yes';
         v.humanRequired = true;
@@ -7130,6 +7143,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         if (!AS_JSON) process.stderr.write(`  🔓 ${repoTag(v.repo)}${v.num} relieved — ${relief.reason}: ${score.reasons.join('; ') || 'agent-reviewable'}\n`);
         // leave v.decision === 'merge' → falls through to the land cascade below.
       } else if (gate.action === 'park' || gate.action === 'wait-author') {
+        if (skipMergedPark(v, candidateDryRun)) continue;
         v.decision = 'skip';
         // #2820-review-fix (de-dup, corrected round 3) — the final skip-stamp loop must NOT double-post a
         // byte-identical `skip` comment when THIS branch already recorded the WHY. But "entered this branch" is
@@ -7534,14 +7548,14 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     // store its writes land in, taken before it writes, so a shared-store miss is retried next pass.
     const readDrainLedger = await readDrainLedgerSnapshot(verdicts.map((v) => v.repo || localSlug));
     for (const v of skipped) {
-      if (v.prestagePendingCi || !v.reason || !(v.certifyLabel || v.aiGenerated)) continue;
+      if (v.parkSkippedMerged || v.prestagePendingCi || !v.reason || !(v.certifyLabel || v.aiGenerated)) continue;
       const held = recordDrainHold({ repo: v.repo || localSlug, pr: v.num, reason: v.reason, read: readDrainLedger });
       if (!held.ok && !AS_JSON) process.stderr.write(`  ⚠ ${repoTag(v.repo)}${v.num} verdict-ledger drain-hold append (E3 #3929, non-fatal) — ${held.errors.join('; ')}\n`);
     }
     for (const v of skipped) {
       // red-main-hold: a transient, pass-level hold recorded in the skip-reasons line + the drain-hold ledger; no PR
       // comment (one `gh pr view` per held PR per pass would burn the shared API budget for the whole red window).
-      if (v.prestagePendingCi || v.escalated === 'yes' || v.reviewParked || v.collisionHealed || v.redMainHold) continue;
+      if (v.parkSkippedMerged || v.prestagePendingCi || v.escalated === 'yes' || v.reviewParked || v.collisionHealed || v.redMainHold) continue;
       if (!(v.certifyLabel || v.aiGenerated)) continue;
       // xnsk54v follow-up — mirror the park path: record the acted-on manifest values into the durable skip
       // comment for a manifest-carrying PR (tamper-evidence), leaving orphan/impl skip comments unchanged.
@@ -8473,7 +8487,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const ledgerShadow = await runLedgerShadow({ verdicts, localSlug, dryRun: DRY_RUN });
   process.stderr.write(`${formatShadowLine(ledgerShadow)}\n`);
   await mqFailureRoutes.complete();
-  const skipReasons = buildSkipReasons({ verdicts, merged, failedMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes });
+  // A PR proven merged is reported in `skipped`, but is no longer held work.
+  const skipReasons = buildSkipReasons({ verdicts: verdicts.filter(v => !v.parkSkippedMerged), merged, failedMerges, revalidationAborted, pendingRebased, coupleHeld, deferred, parked, enqueueOutcomes });
   process.stderr.write(`merge-ai-prs · pass timings: ${formatTimingsSummary(timingSteps, { total: passTotalMs, order: PASS_STEP_ORDER })} (considered ${verdicts.length}, merged ${merged.length}, ${formatSkipSummary(skipReasons)}; ${formatConcurrencySources(resolvedMergePolicy.policy)})\n`);
   // Card 122 slice 1 — logging only: the machine-readable twin of the summary above (coroner / perf-snapshot read it).
   process.stderr.write(`${formatSkipReasonsLine(skipReasons)}\n`);
