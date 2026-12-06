@@ -75,7 +75,9 @@ import { createDraftPromoteProvider } from '../lib/draft-promote-provider.mjs';
 import { runReconcilePass } from '../conveyor/reconcile-pass.mjs';
 import { WITHDRAWN_LABEL, isOperatorParked, validatePrLabels } from '../conveyor/draft-promotion-rule.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
-import { countUnresolvedStandDowns, reviewHoldOnlyRed } from '../conveyor/reconcile-core.mjs';
+import { countUnresolvedStandDowns, unresolvedStandDownIndices, reviewHoldOnlyRed } from '../conveyor/reconcile-core.mjs';
+import { standDownHead, standDownHeadChangeAt, resolveStandDownHoldsAcrossHeads } from '../conveyor/stand-down.mjs';
+import { readHeadCommitDate } from '../conveyor/head-commit-date.mjs';
 import { readPrsFromFile } from '../conveyor/open-pr-fetch.mjs';
 import { runGhSync } from '../lib/gh-throttle.mjs';
 import { checksArgv, parseJsonLines } from './pr-status-io.mjs';
@@ -88,6 +90,14 @@ import { isGithubStacked, stackReviewWhileBaseOpen } from '../lib/stack-review-w
 
 const THIS_CODE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 let promoteClosureMemo;
+
+/** SHA-verified date plus a live-head read, using the shared bounded transport. */
+export function defaultReadHeadDate({ repoSlug, prNumber, headRefOid, runGh = runGhSync }) {
+  const result = readHeadCommitDate({ repo: repoSlug, number: prNumber, headRefOid,
+    exec: (_file, args, options) => runGh(args, options), now: Date.now });
+  if (!result?.ok) throw Error(`head-date unreadable: ${result?.reason ?? 'missing evidence'}; inspect the PR before retrying`);
+  return result.value;
+}
 
 /** The static import closure of THIS file in the running tree (memoized), or `null` if unreadable. This is the
  *  complete set of code a promote pass can run; a managed clone that is behind `origin/main` only in files
@@ -297,6 +307,7 @@ export function runReconcilePromoteDraftDispatch({
   // read says red/pending) with no `gh` on PATH. Defaults to the real `gh api commits/<sha>/check-runs` read.
   readHeadCheckState = defaultReadHeadCheckState,
   readPrLabels = defaultReadPrLabels,
+  readHeadDate = defaultReadHeadDate,
   readComments = readCompletePrComments,
   // The shared reader enforces maxPages on its parsed-JSON seam; the legacy exec path paginates itself.
   readThread = (pr, options) => readCompletePrComments(pr, { ...options, gh: args => JSON.parse(runGhSync(args, {
@@ -552,6 +563,23 @@ export function runReconcilePromoteDraftDispatch({
         ...(pendingPath ? { redTeamStatus: readStatus() } : {}) });
       if (plan.state !== 'ready' || plan.answerId !== entry.answerId) {
         refusals.push({ pr: prNumber, kind: 'rearm-no-code-stale', why: plan.why });
+        continue;
+      }
+      try {
+        const lapseOnNewHead = resolveStandDownHoldsAcrossHeads().value ? 'off' : 'on';
+        let held = unresolvedStandDownIndices(comments, { headRefOid: entry.expectHead, lapseOnNewHead });
+        if (held.some(i => !standDownHead(comments[i].body))) {
+          const headChangedAt = readHeadDate({ repoSlug, prNumber, headRefOid: entry.expectHead });
+          held = unresolvedStandDownIndices(comments, { headRefOid: entry.expectHead,
+            headChangedAt: standDownHeadChangeAt({ headRefOid: entry.expectHead, headChangedAt }), lapseOnNewHead });
+        }
+        if (held.length) {
+          refusals.push({ pr: prNumber, kind: 'rearm-no-code-stood-down',
+            why: `unresolved stand-down(s) ${held.map(i => String(comments[i].id)).join(', ')}; inspect the complete thread before a fresh answer` });
+          continue;
+        }
+      } catch (e) {
+        refusals.push({ pr: prNumber, kind: 'rearm-no-code-unreadable', why: String(e?.message ?? e).split('\n')[0] });
         continue;
       }
       try {

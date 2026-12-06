@@ -21,41 +21,119 @@ export function releaseSpanDigest(comments, from, to) {
   } catch { return null; } // Unreadable span is never approval evidence.
 }
 
-/** Preview only. The caller supplies strict unresolved indices; no hold reader consumes these rows. */
+/** The writer and hold readers use exactly the same eligibility bounds. */
 export function legacyReleaseCandidates(comments, { candidateIndices, targetIndex, answer, headRefOid, headChangedAt } = {}) {
   if (!Array.isArray(comments) || !Array.isArray(candidateIndices) || !Number.isSafeInteger(targetIndex)
     || targetIndex < 0 || targetIndex >= comments.length) return [];
   return [...new Set(candidateIndices)].filter(i => Number.isSafeInteger(i) && i >= 0 && i < targetIndex)
-    .sort((a, b) => a - b).map(index => {
-      const row = { id: null, index, eligible: false, why: 'unreadable', digest: null };
-      try {
-        const legacy = comments[index], target = comments[targetIndex];
-        const trusted = c => isTrustedMarkerAuthor({ ...c, viewerDidAuthor: false });
-        row.id = legacy.id == null ? null : String(legacy.id);
-        row.digest = releaseSpanDigest(comments, index, targetIndex);
-        if (!trusted(legacy) || legacy.id == null || standDownHead(legacy.body) !== null) row.why = 'unbound';
-        else if (typeof headRefOid !== 'string' || !/^[a-f0-9]{40}$/i.test(headRefOid)
-          || !Number.isFinite(Date.parse(headChangedAt)) || !Number.isFinite(Date.parse(legacy.createdAt))
-          || Date.parse(headChangedAt) > Date.parse(legacy.createdAt)) row.why = 'head-evidence';
-        else {
-          const claim = rearmWindow(comments.slice(0, index + 1)).claims.at(-1);
-          const targetHead = standDownHead(target.body);
-          if (typeof claim !== 'string' || !headRefOid.toLowerCase().startsWith(claim.toLowerCase())) row.why = 'raised-at-head';
-          else if (!isNoCodeRearmAnswer(answer) || typeof answer.head !== 'string' || !/^[a-f0-9]{40}$/i.test(answer.head)
-            || answer.head.toLowerCase() !== headRefOid.toLowerCase() || answer.standDownId !== String(target.id)
-            || !trusted(target) || !isTerminalStandDown(target) || !targetHead || targetHead.length < 7
-            || !headRefOid.toLowerCase().startsWith(targetHead.toLowerCase())) row.why = 'answer';
-          else if (comments.slice(index + 1, targetIndex).some(c => parseOperatorAnswer(c) || (trusted(c) && (
-            /^\s*🔒 conveyor fix-begin — fix claim held/.test(c.body)
-            || /^\s*(?:✅|🔁)\s+(?:human\s+)?review\s+[—-]/i.test(c.body)
-            || [REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER].some(m => c.body?.trimStart().startsWith(m))
-            || parseNoCodeRearmReceipt(c) || (isTerminalStandDown(c) && standDownHead(c.body) !== null))))) row.why = 'between';
-          else row.why = row.digest === null ? 'digest' : null;
-        }
-        row.eligible = row.why === null;
-      } catch { row.why = 'unreadable'; row.eligible = false; }
-      return row;
-    });
+    .sort((a, b) => a - b).map(index => legacyReleaseRow(comments, index, { targetIndex, answer, headRefOid, headChangedAt }));
+}
+
+export function legacyReleaseRow(comments, index, { targetIndex, answer, headRefOid, headChangedAt } = {}) {
+  const row = { id: null, index, eligible: false, why: 'unreadable', digest: null };
+  try {
+    if (!Array.isArray(comments) || !Number.isSafeInteger(index) || !Number.isSafeInteger(targetIndex)
+      || index < 0 || index >= targetIndex || targetIndex >= comments.length) return row;
+    const legacy = comments[index], target = comments[targetIndex];
+    const trusted = c => isTrustedMarkerAuthor({ ...c, viewerDidAuthor: false });
+    row.id = legacy.id == null ? null : String(legacy.id);
+    row.digest = releaseSpanDigest(comments, index, targetIndex);
+    if (!trusted(legacy) || legacy.id == null || !isTerminalStandDown(legacy) || standDownHead(legacy.body) !== null) row.why = 'unbound';
+    else if (typeof headRefOid !== 'string' || !/^[a-f0-9]{40}$/i.test(headRefOid)
+      || !Number.isFinite(Date.parse(headChangedAt)) || !Number.isFinite(Date.parse(legacy.createdAt))
+      || Date.parse(headChangedAt) > Date.parse(legacy.createdAt)) row.why = 'head-evidence';
+    else {
+      const claim = rearmWindow(comments.slice(0, index + 1)).claims.at(-1);
+      const targetHead = standDownHead(target.body);
+      if (typeof claim !== 'string' || !headRefOid.toLowerCase().startsWith(claim.toLowerCase())) row.why = 'raised-at-head';
+      else if (!isNoCodeRearmAnswer(answer) || typeof answer.head !== 'string' || !/^[a-f0-9]{40}$/i.test(answer.head)
+        || answer.head.toLowerCase() !== headRefOid.toLowerCase() || answer.standDownId !== String(target.id)
+        || !trusted(target) || !isTerminalStandDown(target) || !targetHead || targetHead.length < 7
+        || !headRefOid.toLowerCase().startsWith(targetHead.toLowerCase())) row.why = 'answer';
+      else if (comments.slice(index + 1, targetIndex).some(c => parseOperatorAnswer(c) || parseStandDownRelease(c) || (trusted(c) && (
+        /^\s*🔒 conveyor fix-begin — fix claim held/.test(c.body)
+        || /^\s*(?:✅|🔁)\s+(?:human\s+)?review\s+[—-]/i.test(c.body)
+        || [REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER].some(m => c.body?.trimStart().startsWith(m))
+        || parseNoCodeRearmReceipt(c) || (isTerminalStandDown(c) && standDownHead(c.body) !== null))))) row.why = 'between';
+      else row.why = row.digest === null ? 'digest' : null;
+    }
+    row.eligible = row.why === null;
+  } catch { row.why = 'unreadable'; row.eligible = false; }
+  return row;
+}
+
+export const RELEASE_MARKER = '<!-- conveyor-stand-down-release:v1 -->';
+
+export function buildStandDownRelease({ answerId, answerDigest, standDownId, releases, head, reason, actor, channel }) {
+  const idValid = id => typeof id === 'string' && /^[\w=-]+$/.test(id) && !/[\r\n]/.test(id);
+  const digestValid = digest => typeof digest === 'string' && digest.length === 64 && /^[a-f0-9]{64}$/i.test(digest);
+  if (!idValid(answerId) || !idValid(standDownId) || answerId === standDownId) throw Error('invalid release answer or stand-down id');
+  if (!digestValid(answerDigest)) throw Error('invalid release answer digest');
+  if (!Array.isArray(releases) || releases.length < 1 || releases.length > 20
+    || Array.from(releases).some(r => !idValid(r?.id) || r.id === standDownId || !digestValid(r.digest))
+    || new Set(releases.map(r => r.id)).size !== releases.length) {
+    throw Error('release requires 1-20 unique earlier ids with sha256 digests; preview the complete thread before retrying');
+  }
+  if (typeof head !== 'string' || head.length !== 40 || !/^[a-f0-9]{40}$/i.test(head)) throw Error('release head must be a 40-hex SHA');
+  for (const [key, value] of Object.entries({ reason, actor, channel })) {
+    if (typeof value !== 'string' || !value.trim()) throw Error(`${key} must be non-empty`);
+  }
+  if (!/^[\w-]+$/.test(actor) || /[\r\n]/.test(actor)) throw Error('actor must be a GitHub login');
+  if (/[\r\n]/.test(channel)) throw Error('channel must be one line');
+  const entries = releases.map(({ id, digest }) => ({ id, digest }));
+  const record = Buffer.from(JSON.stringify({ answerId, answerDigest, standDownId, releases: entries, head, reason, actor, channel })).toString('base64');
+  const escape = text => text.replace(/<!--/g, '&lt;!--').replace(/-->/g, '--&gt;');
+  const quote = escape(reason).split('\n').map(line => `> ${line}`).join('\n');
+  return `${RELEASE_MARKER}\n## Operator release — re-recorded stand-down\n\nRelayed on the operator's explicit instruction: @${actor}, via ${escape(channel)}.\nReleases earlier unbound stand-down(s) ${entries.map(r => `\`${r.id}\``).join(', ')} re-recorded by \`${standDownId}\`, under operator answer \`${answerId}\` (no code owed, head \`${head}\`). This does not clear review gates.\n\n${quote}\n\n<!-- conveyor-stand-down-release-record:${record} -->`;
+}
+
+export function parseStandDownRelease(comment) {
+  try {
+    if (!isTrustedMarkerAuthor({ ...comment, viewerDidAuthor: false })) return null;
+    const login = String(comment?.author?.login ?? '').toLowerCase();
+    if (![...AUTOMATION_LOGINS, ...OPERATOR_LOGINS].includes(login)) return null;
+    const body = comment?.body;
+    if (typeof body !== 'string' || !body.startsWith(`${RELEASE_MARKER}\n`)) return null;
+    const match = body.match(/\n<!-- conveyor-stand-down-release-record:([A-Za-z0-9+/=]+) -->$/);
+    if (!match) return null;
+    const record = JSON.parse(Buffer.from(match[1], 'base64').toString('utf8'));
+    return buildStandDownRelease(record) === body ? record : null;
+  } catch { return null; } // Malformed or unreadable evidence never releases a hold.
+}
+
+/** Every parse-valid answer is a ruling boundary, even if its target no longer exists. */
+export function noAnswerBetween(comments, from, to) {
+  return !comments.slice(from + 1, to).some(c => parseOperatorAnswer(c));
+}
+
+/** Explicit approval binds the live span and answer content on every evaluation. */
+export function isLegacyStandDownReleased(comments, index, evidence) {
+  try {
+    if (!Array.isArray(comments) || !Number.isSafeInteger(index) || index < 0 || index >= comments.length) return false;
+    const ids = new Set();
+    for (const comment of comments) {
+      if (comment?.id == null || typeof comment.body !== 'string' || typeof comment.author?.login !== 'string'
+        || !comment.author.login.trim() || ids.has(String(comment.id))) return false;
+      ids.add(String(comment.id));
+    }
+    for (let i = index + 1; i < comments.length; i += 1) {
+      const answer = parseOperatorAnswer(comments[i]);
+      if (!isNoCodeRearmAnswer(answer)) continue;
+      const named = namedStandDownIndex(comments, i, answer);
+      if (named <= index) continue;
+      const row = legacyReleaseRow(comments, index, { ...evidence, targetIndex: named, answer });
+      if (!row.eligible) continue;
+      const answerDigest = createHash('sha256').update(comments[i].body).digest('hex');
+      for (let r = i + 1; r < comments.length; r += 1) {
+        const release = parseStandDownRelease(comments[r]);
+        if (release?.answerId === String(comments[i].id) && release.answerDigest === answerDigest
+          && release.standDownId === answer.standDownId && release.head.toLowerCase() === answer.head.toLowerCase()
+          && noAnswerBetween(comments, i, r)
+          && release.releases.some(entry => entry.id === row.id && entry.digest === row.digest)) return true;
+      }
+    }
+  } catch { return false; }
+  return false;
 }
 
 /**

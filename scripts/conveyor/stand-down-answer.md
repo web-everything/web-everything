@@ -48,15 +48,17 @@ remains the LEGACY-ANSWER-HEAD-BINDING follow-up. Immediately before posting a l
 answer (and before returning a preview), re-read the live head again and refuse a changed or
 unreadable head. The unbound comment still has a residual gap between that final read and post.
 
-### Release preview (no release yet)
+### Explicit release of a re-recorded stand-down
 
 `--release-for=<answerId> --preview` inspects an existing head-bound no-code rearm-review
-answer. It must be the latest valid answer naming an earlier terminal stand-down, and its
+answer. No parse-valid operator answer may follow it, even one naming a nonexistent record, and its
 head must equal the live head. Alternatively, `--disposition=rearm-review --no-code-owed
 --releases=<id>@<sha256>[,<id>@<sha256>…] --preview` inspects a pending answer. The two
-release flags are preview-only: without `--preview` they refuse before any read with
-`release writes are not enabled in this build (STANDDOWN-RERECORD-RELEASE.S2)`. No release
-record or answer field is written, and no hold reader honours a release in this build.
+pending-answer form remains preview-only. To release, the Orchestrator alone, under R1012
+and the operator's explicit instruction, runs `--release-for=<answerId>
+--releases=<id>@<sha256>[,<id>@<sha256>…]`, first with `--preview`, then without it.
+Exactly one separate trusted `<!-- conveyor-stand-down-release:v1 -->` record is posted;
+the answer itself is unchanged. This CLI does not enforce the Orchestrator's identity.
 
 Candidates come from the strict unresolved-record indices, oldest first, before the
 named terminal record. Each must be an allowlisted author's unbound stand-down with a
@@ -65,7 +67,8 @@ timestamp, and the latest fix claim before it must prefix the live head. The ans
 be a no-code rearm-review answer bound to that head and naming the trusted head-bound
 terminal record. Between the candidate and target there must be no trusted fix-begin,
 review verdict, rearm or no-change marker, no-code receipt, head-bound terminal record,
-or accepted operator answer. Unknown or unreadable evidence makes a candidate ineligible.
+accepted operator answer, or parse-valid release record. Unknown or unreadable evidence
+makes a candidate ineligible. There is no implicit cover.
 
 Each row includes the lowercase SHA-256 of
 `JSON.stringify(span.map(c => [String(c.id), c.body]))`, with both endpoints included.
@@ -74,7 +77,15 @@ normalization. Missing ids or non-string bodies refuse the digest. Body edits an
 deletions change it; author and timestamp metadata are not hashed. Eligibility still
 checks that metadata separately.
 
-Release previews always replace the view's comment list with a complete paginated read,
+The canonical release record binds the answer's id and exact body SHA-256, the named
+stand-down id, the full live head, and each released id with its span digest. Its actual
+poster must be allowlisted; `viewerDidAuthor` alone never authorizes it. A release counts
+only after that answer, with no parse-valid operator answer between them. Later answers
+after the release do not revoke it. Every evaluation recomputes both content bindings;
+an edit or deletion in the span or to the answer voids the release. Deleting an intervening
+answer can make a release valid again, as with existing answer precedence.
+
+Release runs always replace the view's comment list with a complete paginated read,
 proved against GraphQL totalCount and unique ids (at most ten 100-row pages; a full final
 page refuses). A failure names the complete-thread error; inspect the full thread before
 retrying. One lazy, SHA-verified head-date read supplies candidate evidence; failure leaves
@@ -85,6 +96,24 @@ reason, digest), `releasesFlag`, and `leftover`, with no answer body. Eligible i
 pairs form E. A supplied `--releases` must equal E as a set; empty E refuses. Flags accept
 1–20 unique ids with lowercase 64-hex digests. After subtracting E from the real reader's
 unresolved indices, any leftover refuses and names its ids: the PR would stay held.
+
+Before a releasing write, a fresh `labels,headRefOid` view and another complete comment
+read must match the first live head, ordered comment ids, exact bodies and label name set.
+Eligibility and leftovers are recomputed from that fresh thread, including metadata.
+A changed or unreadable read refuses; re-run the preview against the current PR. The
+final record must leave no unresolved stand-down through the real hold reader.
+
+The planner re-evaluates releases on every complete thread read. The executor repeats
+the hold check inside its existing lock, after no-code admission and before the receipt
+and claim check. If an unbound hold remains it reads the verified head date once and
+recomputes; unreadable evidence or a remaining hold refuses before any receipt or rearm.
+Release eligibility is independent of `fix.standDownHoldsAcrossHeads`; that setting
+governs automatic lapse only. Missing head-date evidence retains the hold. Currently the
+production planner omits that enrichment when the setting is on, so releases then remain
+held pending STANDDOWN-RELEASE-HOLDS-ACROSS-HEADS-ENRICHMENT.
+An edit after the executor's check can still permit one review-label transition; the
+next planner tick holds again. Receipt read-back hold checks and recovery after a spent
+receipt are separate follow-ups. This release clears no review or merge gate.
 
 Ordinary answers and previews likewise run the real unresolved reader with the pending
 answer before returning or posting. A leftover refuses without writing. Short threads
@@ -107,8 +136,8 @@ even on the same head. Plain rearm-review answers clear the current round once; 
 Unrelated or nonexistent targets and other answers do not grant this exception.
 `--disposition=close-superseded` retains its existing close behavior.
 A rearm-review answer resolves only the stand-down it names, with or without `noCodeOwed` and an answer head.
-It never resolves an earlier stand-down it does not name, even one that is headless or proven to be on the same
-head; there is no implicit cover. The other exclusions above (trust, concurrent-author pause, watcher and advisory
+An earlier stand-down it does not name stays held except an explicitly listed, content-bound release,
+even if headless or proven to be on the same head; there is no implicit cover. The other exclusions above (trust, concurrent-author pause, watcher and advisory
 supersedes, plain-answer newest-wins, the conditional head lapse) are unchanged.
 
 The bare `--no-code-owed` flag requires `--disposition=rearm-review` and records an explicit boolean
@@ -136,7 +165,7 @@ This test does not replace the post-load live proof owed on #7321.
 The predicate in we:scripts/conveyor/stand-down-answer-core.mjs requires a trusted `author.login`, an
 exact versioned record, and a later answer targeting the specific stand-down. A quoted marker, unrelated
 comment ID, outsider's body, or `viewerDidAuthor` alone cannot clear the hold. Other unresolved stand-downs
-remain terminal. No review label, round cap, lifecycle field, or other refusal is cleared by this ceremony.
+remain terminal except an explicitly listed, content-bound release. No review label, round cap, lifecycle field, or other refusal is cleared by this ceremony.
 
 we:scripts/conveyor/reconcile-core.mjs treats that answer as the third supersede predicate. It carries the
 ruling through we:scripts/conveyor/reconcile-fix-dispatch.mjs into fresh and resumed fix prompts before

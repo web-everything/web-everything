@@ -3,6 +3,12 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import * as releaseCore from '../stand-down-answer-core.mjs';
 import * as reconcileCore from '../reconcile-core.mjs';
+import * as headCommitDate from '../head-commit-date.mjs';
+import * as standDownCore from '../stand-down.mjs';
+import * as fixLoopLedger from '../fix-loop-ledger.mjs';
+import * as childProcess from 'node:child_process';
+import { defaultReadPrs } from '../reconcile-pass.mjs';
+import { operatorHoldsFromPlan } from '../../../skills-src/conveyor/review-daemon.mjs';
 import { readCompletePrComments } from '../pr-comments-complete.mjs';
 import { GH_ARGV } from '../../lib/review-label-provider.mjs';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -29,6 +35,325 @@ const argv = ['3181', '--repo=web-everything/web-everything', `--reason=${reason
 const pr = (comments) => ({ number: 3181, state: 'OPEN', headRefName: 'lane/answer-test', headRefOid: 'a'.repeat(40),
   labels: [{ name: 'review:changes' }], mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' }],
   comments: [trusted('1. Correct the prepare scope guard.'), ...comments], files: [{ path: 'scripts/prepare.mjs' }] });
+
+describe('content-bound explicit release (STANDDOWN-RERECORD-RELEASE.S2)', () => {
+  const H = '332cdee292e06972214421204c60a9f8bf133ad1';
+  const date = '2026-11-25T18:54:00Z', at = '2026-11-25T18:55:00Z';
+  const now = Date.parse('2026-11-30T15:00:00Z');
+  usePolicyFixture(now);
+  const row = (id, body) => ({ ...trusted(body, id), createdAt: at });
+  const terminal = (id, head) => row(id, buildStandDownComment({ reason: 'needs-judgment', head }));
+  const ruling = (id = 'A', over = {}) => row(id, buildOperatorAnswer({ ...record, standDownId: 'N',
+    disposition: 'rearm-review', noCodeOwed: true, head: H, ...over }));
+  const thread = () => [row('V', '🔁 review — changes requested'),
+    row('B', `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture\` at \`${H.slice(0, 9)}\``),
+    terminal('L'), row('F', '🔓 conveyor fix-end — fix claim released'), terminal('N', H), ruling()];
+  const sha = text => createHash('sha256').update(text).digest('hex');
+  // Independent wire fixture: the red run exercises the hold, before the codec exists.
+  const released = (cs = thread()) => {
+    const fields = { answerId: 'A', answerDigest: sha(cs.find(c => c.id === 'A').body), standDownId: 'N',
+      releases: [{ id: 'L', digest: releaseCore.releaseSpanDigest(cs, cs.findIndex(c => c.id === 'L'), cs.findIndex(c => c.id === 'N')) }],
+      head: H, reason: 'R1012: same question re-recorded', actor: 'chalbert', channel: 'chat' };
+    const body = `<!-- conveyor-stand-down-release:v1 -->\n## Operator release — re-recorded stand-down\n\nRelayed on the operator's explicit instruction: @chalbert, via chat.\nReleases earlier unbound stand-down(s) \`L\` re-recorded by \`N\`, under operator answer \`A\` (no code owed, head \`${H}\`). This does not clear review gates.\n\n> ${fields.reason}\n\n<!-- conveyor-stand-down-release-record:${Buffer.from(JSON.stringify(fields)).toString('base64')} -->`;
+    return [...cs, row('R', body)];
+  };
+  const evidence = { headRefOid: H, headChangedAt: date };
+  const plan = cs => planReconcile({ repo: 'we', prs: [{ ...pr(cs), headRefOid: H, headChangedAt: date }], agents: [], now,
+    ciHealBudget: { cap: 3, capSource: 'fixture', resetOnFixHead: true, resetSource: 'fixture' },
+    ciHealBudgetRestore: false, verdictSettings: {}, codeqlOwnBudget: false, reviewLabelHeal: 'off',
+    standDownHoldsAcrossHeads: { value: false, source: 'fixture' }, shadowDeps: { mode: 'off' },
+    requiredChecks: ['test'], reviewTiming: { startAfter: 'ci-green' } });
+
+  it('#7483 shape: a content-bound release record for the existing no-code answer releases the earlier legacy stand-down', () => {
+    const cs = released();
+    expect(countUnresolvedStandDowns(cs, evidence)).toBe(0);
+    expect(plan(cs).refusals.some(r => r.kind === 'stood-down')).toBe(false);
+    expect(plan(cs).dispatch).toContainEqual(expect.objectContaining({ kind: 'rearm-no-code' }));
+    expect(releaseCore.noCodeRearmPlan({ comments: cs, labels: ['review:changes'], headRefOid: H }))
+      .toMatchObject({ state: 'ready', answerId: 'A' });
+  });
+  it('edit after the fresh read: a changed L body voids the release', () => {
+    const cs = released();
+    expect(countUnresolvedStandDowns(cs, evidence)).toBe(0);
+    cs.find(c => c.id === 'L').body += '\nA different question';
+    expect(countUnresolvedStandDowns(cs, evidence)).toBe(1);
+  });
+
+  const fields = (cs, over = {}) => ({ answerId: 'A', answerDigest: sha(cs.find(c => c.id === 'A').body), standDownId: 'N',
+    releases: [{ id: 'L', digest: releaseCore.releaseSpanDigest(cs, cs.findIndex(c => c.id === 'L'), cs.findIndex(c => c.id === 'N')) }],
+    head: H, reason: 'R1012: same question re-recorded', actor: 'chalbert', channel: 'chat', ...over });
+  const withRelease = (cs = thread(), over) => [...cs, row('R', releaseCore.buildStandDownRelease(fields(cs, over)))];
+  const held = cs => countUnresolvedStandDowns(cs, { ...evidence, lapseOnNewHead: 'off' });
+  const valid = cs => releaseCore.isLegacyStandDownReleased(cs, cs.findIndex(c => c.id === 'L'), evidence);
+
+  it('T-1: an operator-login re-record also releases; T-13: R leaves the honoured answer at A', () => {
+    const cs = thread(); cs[4].author.login = 'chalbert';
+    const all = withRelease(cs);
+    expect(held(all)).toBe(0); expect(valid(all)).toBe(true);
+    expect(rearmWindow(all).honouredAnswerAt).toBe(5);
+  });
+  it('N0/N14: no implicit cover for distinct questions; only explicit listing releases L', () => {
+    const cs = thread();
+    cs[2].body = buildStandDownComment({ reason: 'needs-judgment', detail: 'Question A' });
+    cs[4].body = buildStandDownComment({ reason: 'needs-judgment', detail: 'Question B', head: H });
+    expect(held(cs)).toBe(1); expect(held(withRelease(cs))).toBe(0);
+  });
+  it.each(['N', 'F', 'A'])('DG2-DG4: editing %s after approval voids the release', id => {
+    const cs = withRelease();
+    if (id === 'A') cs[5] = ruling('A', { reason: 'A different canonical ruling' });
+    else cs.find(c => c.id === id).body += '\nchanged';
+    expect(valid(cs)).toBe(false); expect(held(cs)).toBe(1);
+  });
+  it('DG5: a digest wrong by one hex character holds', () => {
+    const cs = thread(), f = fields(cs), d = f.releases[0].digest;
+    const all = withRelease(cs, { releases: [{ id: 'L', digest: (d[0] === '0' ? '1' : '0') + d.slice(1) }] });
+    expect(valid(all)).toBe(false); expect(held(all)).toBe(1);
+  });
+  it.each(['L', 'N', 'A', 'R', 'F'])('DEL2: deletion of %s invalidates release independently of remaining holds', id => {
+    // An older plain rearm answer keeps N answered even if A is deleted; it grants no release of L.
+    const before = thread(); before.splice(5, 0, ruling('backup', { noCodeOwed: undefined, head: undefined }));
+    const cs = withRelease(before).filter(c => c.id !== id);
+    expect(valid(cs)).toBe(false); expect(held(cs)).toBe(id === 'L' ? 0 : 1);
+  });
+  it('deleting the sole answer holds both L and N', () => {
+    const cs = withRelease().filter(c => c.id !== 'A'); expect(valid(cs)).toBe(false); expect(held(cs)).toBe(2);
+  });
+  it('LT1/RL3/DEL1: A→B→R holds, deletion of B makes R valid again', () => {
+    const cs = withRelease([...thread(), ruling('A2')]);
+    expect(valid(cs)).toBe(false); expect(held(cs)).toBe(1);
+    const deleted = cs.filter(c => c.id !== 'A2');
+    expect(valid(deleted)).toBe(true); expect(held(deleted)).toBe(0);
+  });
+  it('LT2/RL3: A→R→B keeps L released', () => {
+    const cs = [...withRelease(), ruling('A2')]; expect(valid(cs)).toBe(true); expect(held(cs)).toBe(0);
+  });
+  it('LA1: even an answer naming a nonexistent record between A and R voids R', () => {
+    const cs = withRelease([...thread(), ruling('A2', { standDownId: 'absent' })]);
+    expect(valid(cs)).toBe(false); expect(held(cs)).toBe(1);
+  });
+  it.each([
+    ['N1: no-code missing', cs => cs[5] = ruling('A', { noCodeOwed: undefined, head: undefined })],
+    ['N2: answer head differs', cs => cs[5] = ruling('A', { head: 'a'.repeat(40) })],
+    ['N2: named head differs', cs => cs[4] = terminal('N', 'a'.repeat(40))],
+    ['N3: named head missing', cs => cs[4] = terminal('N')],
+    ['N5: L is head-bound', cs => cs[2] = terminal('L', H)],
+    ['N7: intervening claim', cs => cs.splice(3, 0, { ...cs[1], id: 'B2' })],
+    ['N8: intervening changes', cs => cs.splice(3, 0, row('V2', '🔁 review — changes requested'))],
+    ['N8b: another verdict and claim', cs => cs.splice(3, 0, row('V2', '🔁 review — changes requested'), { ...cs[1], id: 'B2' })],
+    ['N8c: accepted', cs => cs.splice(3, 0, row('V2', '✅ human review — accepted'))],
+    ['N8c: rearm', cs => cs.splice(3, 0, row('M', REARM_COMMENT_MARKER))],
+    ['N8c: no change', cs => cs.splice(3, 0, row('M', NO_CHANGE_COMMENT_MARKER))],
+    ['N8c: receipt', cs => cs.splice(3, 0, row('M', releaseCore.NO_CODE_REARM_RECEIPT('prior', H)))],
+    ['N8c: answer', cs => cs.splice(3, 0, ruling('B2'))],
+    ['N8c: release', cs => cs.splice(3, 0, row('R0', releaseCore.buildStandDownRelease(fields(cs))))],
+    ['N8c: bound stand-down', cs => cs.splice(3, 0, terminal('N2', H))],
+    ['N9: latest claim at another head', cs => cs[1].body = cs[1].body.replace(H.slice(0, 9), 'a'.repeat(9))],
+    ['N10: no claim', cs => cs[1].body = 'unrelated'],
+    ['N4: L timestamp missing', cs => delete cs[2].createdAt],
+  ])('%s refuses even when the live span is listed', (_name, mutate) => {
+    const cs = thread(); mutate(cs); const all = withRelease(cs);
+    expect(valid(all)).toBe(false); expect(held(all)).toBeGreaterThanOrEqual(1);
+  });
+  it.each([undefined, 'garbage', '2026-11-25T18:56:00Z'])('N4: missing, invalid or later head evidence %s holds', headChangedAt => {
+    const cs = withRelease(), options = { headRefOid: H, headChangedAt, lapseOnNewHead: 'off' };
+    expect(releaseCore.isLegacyStandDownReleased(cs, 2, options)).toBe(false);
+    expect(countUnresolvedStandDowns(cs, options)).toBe(1);
+  });
+  it('N2: a different live head holds when automatic lapse is off', () => {
+    expect(countUnresolvedStandDowns(withRelease(), { ...evidence, headRefOid: 'a'.repeat(40), lapseOnNewHead: 'off' })).toBe(1);
+    expect(held(withRelease(thread(), { head: 'a'.repeat(40) }))).toBe(1);
+  });
+  it('N6: an unbound record after N cannot be released', () => {
+    const cs = thread(); cs.splice(5, 0, terminal('late'));
+    const all = withRelease(cs, { releases: [...fields(cs).releases, { id: 'late', digest: 'a'.repeat(64) }] });
+    expect(reconcileCore.unresolvedStandDownIndices(all, evidence).map(i => all[i].id)).toEqual(['late']);
+  });
+  it('N11: untrusted A and R fail parsing and leave L and N held', () => {
+    const cs = withRelease(); cs[5].author.login = 'outsider'; cs[6].author.login = 'outsider';
+    expect(parseOperatorAnswer(cs[5])).toBeNull(); expect(releaseCore.parseStandDownRelease(cs[6])).toBeNull();
+    expect(held(cs)).toBe(2);
+  });
+  it('N12: evidence-free readers retain their result even with R', () => {
+    const cs = withRelease(); expect(isOperatorAnswerStandDownSuperseded(cs, 2)).toBe(false);
+    expect(latestUnresolvedStandDown(cs).id).toBe('L'); expect(countUnresolvedStandDowns(cs)).toBe(1);
+  });
+  it.each(['outsider', 'viewer-only', 'tampered', 'before-A'])('RL2/RL4: %s release holds', kind => {
+    const cs = withRelease(), r = cs.at(-1);
+    if (kind === 'outsider') r.author.login = 'outsider';
+    if (kind === 'viewer-only') { delete r.author; r.viewerDidAuthor = true; }
+    if (kind === 'tampered') r.body += '\nextra';
+    if (kind === 'before-A') cs.splice(5, 0, cs.pop());
+    expect(valid(cs)).toBe(false); expect(held(cs)).toBe(1);
+  });
+  it('T-14: two listed legacy records release independently', () => {
+    const cs = thread(); cs.splice(3, 0, terminal('L2'));
+    const both = [...fields(cs).releases, { id: 'L2', digest: releaseCore.releaseSpanDigest(cs, 3, 5) }];
+    expect(held(withRelease(cs, { releases: both }))).toBe(0);
+    const one = withRelease(cs);
+    expect(reconcileCore.unresolvedStandDownIndices(one, evidence).map(i => one[i].id)).toEqual(['L2']);
+  });
+  it('B2: exact wire round-trip, escaped prose, separate answer type, and fail-closed malformed input', () => {
+    const cs = released(), f = fields(thread());
+    expect(releaseCore.buildStandDownRelease(f)).toBe(cs.at(-1).body);
+    expect(releaseCore.parseStandDownRelease(cs.at(-1))).toEqual(f);
+    expect(parseOperatorAnswer(cs.at(-1))).toBeNull();
+    const quoted = { ...f, channel: '<!-- channel -->', reason: '<!-- forged -->\nsecond line' };
+    const body = releaseCore.buildStandDownRelease(quoted);
+    expect(body).toContain('&lt;!-- forged --&gt;');
+    expect(releaseCore.parseStandDownRelease(row('R', body))).toEqual(quoted);
+    for (const bad of [null, {}, { body: cs.at(-1).body, viewerDidAuthor: true }, row('R', 'quoted\n' + cs.at(-1).body),
+      row('R', cs.at(-1).body.replace('no code owed', 'code owed')), row('R', '<!-- conveyor-stand-down-release:v1 -->\n<!-- conveyor-stand-down-release-record:eA== -->')]) {
+      expect(releaseCore.parseStandDownRelease(bad)).toBeNull();
+    }
+    for (const bad of [null, undefined, {}, []]) expect(releaseCore.isLegacyStandDownReleased(bad, 2, evidence)).toBe(false);
+    const broken = withRelease(); Object.defineProperty(broken[2], 'body', { get() { throw Error('unreadable'); } });
+    expect(releaseCore.isLegacyStandDownReleased(broken, 2, evidence)).toBe(false);
+  });
+  it.each([
+    { answerId: '' }, { answerId: 'a\nb' }, { standDownId: 'a b' }, { answerDigest: 'a'.repeat(63) },
+    { head: 'a'.repeat(39) }, { actor: 'bad actor' }, { channel: 'a\nb' }, { reason: '' },
+    { releases: [] }, { releases: Array(1) }, { releases: [{ id: 'N', digest: 'a'.repeat(64) }] },
+    { releases: [{ id: 'a\nb', digest: 'a'.repeat(64) }] }, { releases: [{ id: 'L', digest: 'x'.repeat(64) }] },
+    { releases: [{ id: 'L', digest: 'a'.repeat(64) }, { id: 'L', digest: 'b'.repeat(64) }] },
+    { releases: Array.from({ length: 21 }, (_, i) => ({ id: `L${i}`, digest: 'a'.repeat(64) })) },
+  ])('B2: invalid or oversized release record refuses (%j)', bad => {
+    expect(() => releaseCore.buildStandDownRelease(fields(thread(), bad))).toThrow();
+  });
+  it.each(['missing comment', 'missing body', 'missing author', 'duplicate id'])('incomplete thread: %s after A cannot authorize a release', kind => {
+    const cs = withRelease();
+    const bad = kind === 'missing comment' ? null : kind === 'missing body' ? row('unknown', null)
+      : kind === 'missing author' ? { id: 'unknown', body: 'unreadable poster' } : row('A', 'duplicate');
+    cs.splice(6, 0, bad);
+    expect(valid(cs)).toBe(false);
+  });
+
+  // All transports are declared. Both complete reads share normalized ids, independent of cwd.
+  const fake = (initial = thread(), changeFresh = () => {}, options = {}) => {
+    let current = structuredClone(initial), views = 0;
+    const gh = vi.fn(a => {
+      if (a[0] === 'pr' && a[1] === 'view') {
+        const onlyHead = a[a.indexOf('--json') + 1] === 'headRefOid';
+        if (!onlyHead && ++views === 2) changeFresh(current, options);
+        return JSON.stringify(onlyHead ? { headRefOid: H } : { headRefOid: options.head ?? H,
+          labels: options.labels ?? [{ name: 'review:changes' }], comments: current.slice(0, 100) });
+      }
+      if (a[0] === 'api' && a[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {
+        comments: { totalCount: options.badCount ? current.length + 1 : current.length },
+      } } } });
+      if (a[0] === 'api' && a[1].includes('/comments?')) {
+        if (views === 2 && options.throwFresh) throw Error('fresh comments timed out');
+        const page = Number(new URL(a[1], 'https://fixture.invalid/').searchParams.get('page'));
+        return JSON.stringify(current.slice((page - 1) * 100, page * 100).map((c, i) => ({
+          node_id: c.id, id: 1234 + i, body: c.body, user: c.author, created_at: c.createdAt,
+        })));
+      }
+      if (a[0] === 'api' && a[1].includes('/git/commits/')) {
+        if (options.throwDate) throw Error('date timed out');
+        return JSON.stringify({ sha: H, committer: { date } });
+      }
+      if (a[0] === 'pr' && a[1] === 'comment') return 'posted';
+      throw Error('undeclared fixture gh call: ' + JSON.stringify(a));
+    });
+    return gh;
+  };
+  const invoke = (gh, flags) => runStandDownAnswer([...argv, ...flags], { gh, now: () => now });
+  const flags = cs => ['--release-for=A', `--releases=L@${fields(cs).releases[0].digest}`];
+  const writes = gh => gh.mock.calls.filter(([a]) => a[0] === 'pr' && a[1] === 'comment');
+  it('RL1: complete first and fresh reads post exactly one release, retaining the no-code ruling', () => {
+    const cs = thread(), gh = fake(cs);
+    expect(invoke(gh, flags(cs))).toBe('posted');
+    expect(writes(gh)).toHaveLength(1);
+    const r = row('R', writes(gh)[0][0].at(-1));
+    expect(releaseCore.parseStandDownRelease(r)).toEqual(fields(cs, { reason, channel: record.channel }));
+    expect(held([...cs, r])).toBe(0);
+    expect(releaseCore.noCodeRearmPlan({ comments: [...cs, r], headRefOid: H, labels: ['review:changes'] }).state).toBe('ready');
+    expect(gh.mock.calls.filter(([a]) => a[1] === 'graphql')).toHaveLength(2);
+    expect(gh.mock.calls.filter(([a]) => a[1] === 'view' && a[a.indexOf('--json') + 1] === 'labels,headRefOid')).toHaveLength(1);
+    const preview = fake(cs); const out = JSON.parse(invoke(preview, [...flags(cs), '--preview']));
+    expect(out).not.toHaveProperty('body'); expect(writes(preview)).toEqual([]);
+    expect(preview.mock.calls.filter(([a]) => a[1] === 'graphql')).toHaveLength(1);
+  });
+  it.each([
+    ['FR1: added comment', cs => cs.push(row('extra', 'added'))], ['FR2: removed comment', cs => cs.splice(3, 1)],
+    ['FR3: edited L', cs => cs[2].body += '\nchanged'], ['FR4: moved head', (_cs, o) => o.head = 'a'.repeat(40)],
+    ['FR5: label changed', (_cs, o) => o.labels = []], ['FR6: throwing read', (_cs, o) => o.throwFresh = true],
+    ['FR: reordered comments', cs => cs.splice(0, 2, cs[1], cs[0])],
+    ['FR: unreadable labels', (_cs, o) => o.labels = [{}]], ['FR: missing live head', (_cs, o) => o.head = ''],
+  ])('%s refuses before posting', (_name, change) => {
+    const cs = thread(), gh = fake(cs, change);
+    expect(() => invoke(gh, flags(cs))).toThrow(/release refused:.*(?:changed since it was read|could not be read)/);
+    expect(writes(gh)).toEqual([]);
+  });
+  it('fresh re-evaluation refuses changed trust evidence even when ids, bodies, head and labels match', () => {
+    const cs = thread(), gh = fake(cs, fresh => fresh[4].author.login = 'outsider');
+    expect(() => invoke(gh, flags(cs))).toThrow(/release refused:|answer refused:/); expect(writes(gh)).toEqual([]);
+  });
+  it('fresh read compares labels as a set', () => {
+    const cs = thread(), o = { labels: [{ name: 'review:changes' }, { name: 'fixture' }] };
+    const gh = fake(cs, (_cs, fresh) => fresh.labels.reverse(), o);
+    expect(invoke(gh, flags(cs))).toBe('posted'); expect(writes(gh)).toHaveLength(1);
+  });
+  it.each(['missing', 'extra', 'digest', 'empty'])('A1-A3: %s exact-set evidence refuses a write', kind => {
+    const cs = thread(), d = fields(cs).releases[0].digest, gh = fake(cs);
+    const set = { missing: `other@${d}`, extra: `L@${d},other@${d}`, digest: `L@${'0'.repeat(64)}`, empty: '' }[kind];
+    expect(() => invoke(gh, ['--release-for=A', `--releases=${set}`])).toThrow('release refused:'); expect(writes(gh)).toEqual([]);
+  });
+  it.each([{ throwDate: true }, { badCount: true }])('C4/CR1: unreadable evidence refuses a write (%j)', options => {
+    const cs = thread(), gh = fake(cs, undefined, options);
+    expect(() => invoke(gh, flags(cs))).toThrow('release refused:'); expect(writes(gh)).toEqual([]);
+  });
+  it('CR2: a 130-comment thread proves and hashes the L..N span on page 2', () => {
+    const cs = [...Array.from({ length: 124 }, (_, i) => row(`f${i}`, 'filler')), ...thread()], gh = fake(cs);
+    expect(invoke(gh, flags(cs))).toBe('posted');
+    const r = row('R', writes(gh)[0][0].at(-1));
+    expect(releaseCore.parseStandDownRelease(r).releases[0].digest).toBe(releaseCore.releaseSpanDigest(cs, 126, 128));
+    expect(held([...cs, r])).toBe(0);
+    expect(gh.mock.calls.filter(([a]) => a[1]?.includes('/comments?'))).toHaveLength(4);
+  });
+  it('oversized release refuses with a shorten-and-preview fallback before writing', () => {
+    const cs = thread(), gh = fake(cs);
+    expect(() => runStandDownAnswer([...argv.map(a => a.startsWith('--reason=') ? `--reason=${'x'.repeat(65536)}` : a), ...flags(cs)],
+      { gh, now: () => now })).toThrow('release refused: record exceeds GitHub comment limit; shorten the reason and re-run the preview');
+    expect(writes(gh)).toEqual([]);
+  });
+  it('LA1 CLI: a canonical answer naming no existing record is still a later answer', () => {
+    const cs = [...thread(), ruling('A2', { standDownId: 'absent' })], gh = fake(cs);
+    expect(() => invoke(gh, flags(cs))).toThrow('release refused: a later operator answer stands; preview against it');
+    expect(writes(gh)).toEqual([]);
+  });
+  describe('I-1: production reader to planner to review operator holds', () => {
+    afterEach(() => vi.restoreAllMocks());
+    it.each([false, true])('holdsAcrossHeads=%s has the documented production evidence and decision', holdsAcrossHeads => {
+      vi.spyOn(standDownCore, 'resolveStandDownHoldsAcrossHeads').mockReturnValue({ value: holdsAcrossHeads, source: 'fixture' });
+      const dateReader = vi.spyOn(headCommitDate, 'readHeadCommitDate').mockReturnValue({ ok: true, value: date });
+      const realProcess = vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => { throw Error('real process forbidden'); });
+      vi.spyOn(fixLoopLedger, 'readFixLoopRows').mockReturnValue([]);
+      vi.spyOn(fixLoopLedger, 'fixLoopConfig').mockReturnValue({});
+      const cs = withRelease(), full = [...Array.from({ length: 100 }, (_, i) => row(`filler${i}`, 'filler')), ...cs];
+      const listed = { ...pr(cs), number: 7483, headRefOid: H, comments: full.slice(0, 100) };
+      const exec = vi.fn((file, a) => {
+        expect(file).toBe('gh'); expect(a.slice(0, 2)).toEqual(['pr', 'list']);
+        return JSON.stringify([listed]);
+      });
+      const readComments = vi.fn(() => cs);
+      // List pages cannot claim fewer total comments than the displayed page.
+      readComments.mockReturnValue(full);
+      const rows = defaultReadPrs({ repo: 'web-everything/web-everything', exec, readComments,
+        readCommits: () => { throw Error('review:changes must not read commit lists'); }, readOnly: true });
+      expect(rows).toHaveLength(1); expect(readComments).toHaveBeenCalledTimes(1);
+      expect(standDownCore.standDownHeadChangeAt(rows[0])).toBe(holdsAcrossHeads ? null : date);
+      const result = planReconcile({ repo: 'we', agents: [], prs: rows, now, requiredChecks: ['test'],
+        ciHealBudget: { cap: 3, capSource: 'fixture', resetOnFixHead: true, resetSource: 'fixture' },
+        ciHealBudgetRestore: false, verdictSettings: {}, codeqlOwnBudget: false, reviewLabelHeal: 'off',
+        standDownHoldsAcrossHeads: { value: holdsAcrossHeads, source: 'fixture' }, shadowDeps: { mode: 'off' },
+        reviewTiming: { startAfter: 'ci-green' } });
+      expect(result.refusals.some(r => r.kind === 'stood-down')).toBe(holdsAcrossHeads);
+      expect(operatorHoldsFromPlan(result).some(r => r.prNumber === 7483 && r.kind === 'stood-down')).toBe(holdsAcrossHeads);
+      expect(result.dispatch.some(r => r.kind === 'rearm-no-code')).toBe(!holdsAcrossHeads);
+      expect(dateReader).toHaveBeenCalledTimes(holdsAcrossHeads ? 0 : 1); expect(realProcess).not.toHaveBeenCalled();
+    });
+  });
+});
 
 describe('release preview and leftover refusal (STANDDOWN-RERECORD-RELEASE.S1)', () => {
   const H = '332cdee292e06972214421204c60a9f8bf133ad1';
@@ -170,7 +495,7 @@ describe('release preview and leftover refusal (STANDDOWN-RERECORD-RELEASE.S1)',
     cs[2].viewerDidAuthor = true;
     expect(candidates(cs)[0]).toMatchObject({ eligible: false, why: 'unbound' });
   });
-  it('X1/R0: index extraction preserves counts and planner holds; unrelated comments release nothing', () => {
+  it('X1/R0b: index extraction preserves counts and planner holds without a release; a content-bound listing releases L', () => {
     for (const cs of [thread(), [...thread(), row('later', 'operator preview only')], [terminal('L')], []]) {
       const options = { headRefOid: H, headChangedAt: date, lapseOnNewHead: 'off' };
       expect(reconcileCore.unresolvedStandDownIndices(cs, options).length).toBe(countUnresolvedStandDowns(cs, options));
@@ -186,6 +511,10 @@ describe('release preview and leftover refusal (STANDDOWN-RERECORD-RELEASE.S1)',
       }).refusals)
         .toContainEqual(expect.objectContaining({ kind: 'stood-down', standDowns: 1 }));
     }
+    const cs = thread();
+    cs.push(row('R', releaseCore.buildStandDownRelease({ answerId: 'A', answerDigest: createHash('sha256').update(cs[5].body).digest('hex'),
+      standDownId: 'N', releases: [{ id: 'L', digest: digest(cs) }], head: H, reason, actor: record.actor, channel: record.channel })));
+    expect(countUnresolvedStandDowns(cs, { headRefOid: H, headChangedAt: date })).toBe(0);
   });
   it('P2: pending no-code answer previews the exact eligible set without an answer body', () => {
     const cs = thread().slice(0, -1), gh = fake(cs);
@@ -200,9 +529,14 @@ describe('release preview and leftover refusal (STANDDOWN-RERECORD-RELEASE.S1)',
     expect(() => invoke(gh, ['--release-for=A', `--releases=${releases}`, '--preview'])).toThrow(`eligible releases are L@${d}; --releases must equal them`);
     expect(writes(gh)).toEqual([]);
   });
-  it.each([['--release-for=A'], [...noCode, `--releases=L@${'0'.repeat(64)}`]])('P3: release writes refuse before any IO (%s)', (...flags) => {
-    const gh = vi.fn(); expect(() => invoke(gh, flags)).toThrow('release writes are not enabled in this build (STANDDOWN-RERECORD-RELEASE.S2)');
-    expect(gh).not.toHaveBeenCalled();
+  it('P3b: --release-for without --releases still refuses before any IO; a complete exact-set write posts exactly one comment', () => {
+    for (const flags of [['--release-for=A'], [...noCode, `--releases=L@${'0'.repeat(64)}`]]) {
+      const gh = vi.fn(); expect(() => invoke(gh, flags)).toThrow('a write requires both --release-for and --releases');
+      expect(gh).not.toHaveBeenCalled();
+    }
+    const cs = thread(), gh = fake(cs);
+    expect(invoke(gh, ['--release-for=A', `--releases=L@${digest(cs)}`])).toBe('posted');
+    expect(writes(gh)).toHaveLength(1);
   });
   it.each([
     ['--release-for=A', '--disposition=rearm-review'], ['--release-for=A', '--no-code-owed'],

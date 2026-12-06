@@ -10,6 +10,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as releaseCore from '../../conveyor/stand-down-answer-core.mjs';
+import * as reconcileCore from '../../conveyor/reconcile-core.mjs';
+import * as standDownCore from '../../conveyor/stand-down.mjs';
+import * as promoteDispatch from '../promote-draft-pr-dispatch.mjs';
+import * as ghThrottle from '../../lib/gh-throttle.mjs';
 import { fixDispatchClaimRoot, fixDispatchResource } from '../../conveyor/fix-claim-store.mjs';
 import { lockDirFor } from '../../readiness/file-locks.mjs';
 import { runReconcilePromoteDraftDispatch, defaultNoCodeRearm, acquireNoCodeRearmLock, defaultReadHeadCheckState, defaultReadPrLabels, isPromoteCodePath, promoteCodeClosure } from '../promote-draft-pr-dispatch.mjs';
@@ -725,6 +731,141 @@ Fix defect`);
     return { options, postComment, rearm, run: () => runReconcilePromoteDraftDispatch(options) };
   }
 
+  describe('content-bound release executor (STANDDOWN-RERECORD-RELEASE.S2)', () => {
+    const policy = usePolicyFixture('2026-12-05T17:00:00Z');
+    afterEach(() => vi.restoreAllMocks());
+    const date = '2026-11-25T18:54:00Z', at = '2026-11-25T18:55:00Z';
+    const releaseThread = () => {
+      const cs = [verdict, begin, { ...c('L', buildStandDownComment({ reason: 'needs-judgment' })), createdAt: at },
+        stop, c('answer', buildOperatorAnswer({ standDownId: 'stop', actor: 'chalbert', reason: 'No code owed',
+          channel: 'chat', disposition: 'rearm-review', noCodeOwed: true, head }))];
+      return [...cs, c('R', releaseCore.buildStandDownRelease({ answerId: 'answer',
+        answerDigest: createHash('sha256').update(cs.at(-1).body).digest('hex'), standDownId: 'stop',
+        releases: [{ id: 'L', digest: releaseCore.releaseSpanDigest(cs, 2, 3) }], head,
+        reason: 'R1012: same question re-recorded', actor: 'chalbert', channel: 'chat' }))];
+    };
+    const executor = (cs = releaseThread(), over = {}) => {
+      const unlock = vi.fn(), posted = [];
+      const readHeadDate = vi.fn(() => date);
+      const postComment = vi.fn(({ comment }) => posted.push(c('receipt', comment)));
+      const s = setup({ readThread: () => [...cs, ...posted], postComment, readHeadDate,
+        acquireRearmLock: () => unlock, ...over });
+      return { ...s, postComment, readHeadDate, unlock };
+    };
+    const planner = (cs, holdsAcrossHeads, evidence) => planReconcile({ repo: 'we', agents: [], now: Date.parse('2026-12-05T17:00:00Z'),
+      prs: [{ number: 42, state: 'OPEN', headRefName: 'lane/fixture', headRefOid: head, labels: ['review:changes'],
+        mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' }],
+        files: [{ path: 'scripts/fixture.mjs' }], comments: cs, ...evidence }],
+      ciHealBudget: { cap: 3, capSource: 'fixture', resetOnFixHead: true, resetSource: 'fixture' },
+      ciHealBudgetRestore: false, verdictSettings: {}, codeqlOwnBudget: false, reviewLabelHeal: 'off',
+      standDownHoldsAcrossHeads: { value: holdsAcrossHeads, source: 'fixture' }, shadowDeps: { mode: 'off' },
+      requiredChecks: ['test'], reviewTiming: { startAfter: 'ci-green' } });
+    it('executor re-check refuses a rearm when the release no longer holds', () => {
+      const legacy = { ...c('L', buildStandDownComment({ reason: 'needs-judgment' })), createdAt: '2026-11-25T18:55:00Z' };
+      const boundAnswer = c('answer', buildOperatorAnswer({ standDownId: 'stop', actor: 'chalbert', reason: 'No code owed',
+        channel: 'chat', disposition: 'rearm-review', noCodeOwed: true, head }));
+      const cs = [verdict, begin, legacy, stop, boundAnswer];
+      const release = { answerId: 'answer', answerDigest: createHash('sha256').update(boundAnswer.body).digest('hex'),
+        standDownId: 'stop', releases: [{ id: 'L', digest: '0'.repeat(64) }], head,
+        reason: 'R1012: same question re-recorded', actor: 'chalbert', channel: 'chat' };
+      cs.push(c('R', `<!-- conveyor-stand-down-release:v1 -->\n## Operator release — re-recorded stand-down\n\nRelayed on the operator's explicit instruction: @chalbert, via chat.\nReleases earlier unbound stand-down(s) \`L\` re-recorded by \`stop\`, under operator answer \`answer\` (no code owed, head \`${head}\`). This does not clear review gates.\n\n> ${release.reason}\n\n<!-- conveyor-stand-down-release-record:${Buffer.from(JSON.stringify(release)).toString('base64')} -->`));
+      const unlock = vi.fn();
+      const s = setup({ readThread: () => cs, acquireRearmLock: () => unlock,
+        readHeadDate: vi.fn(() => '2026-11-25T18:54:00Z') });
+      expect(s.run().refusals).toContainEqual(expect.objectContaining({ kind: 'rearm-no-code-stood-down', why: expect.stringContaining('L') }));
+      expect(s.postComment).not.toHaveBeenCalled(); expect(s.rearm).not.toHaveBeenCalled();
+      expect(unlock).toHaveBeenCalledTimes(1);
+    });
+    it('EX2: a valid release posts one receipt and rearms once inside the lock', () => {
+      const s = executor(); expect(s.run().dispatched).toEqual([{ pr: 42, kind: 'rearm-no-code' }]);
+      expect(s.postComment).toHaveBeenCalledTimes(1); expect(s.rearm).toHaveBeenCalledTimes(1);
+      expect(s.readHeadDate).toHaveBeenCalledTimes(1); expect(s.unlock).toHaveBeenCalledTimes(1);
+    });
+    it.each(['throws', 'missing', 'malformed'])('EX3: %s head-date evidence refuses before a receipt', kind => {
+      const s = executor(undefined, { readHeadDate: () => { if (kind === 'throws') throw Error('head-date timed out'); return kind === 'missing' ? null : 'garbage'; } });
+      const result = s.run();
+      expect(result.refusals).toContainEqual(expect.objectContaining({ kind: kind === 'throws' ? 'rearm-no-code-unreadable' : 'rearm-no-code-stood-down' }));
+      expect(s.postComment).not.toHaveBeenCalled(); expect(s.rearm).not.toHaveBeenCalled(); expect(s.unlock).toHaveBeenCalledTimes(1);
+    });
+    it('EX4: without an unbound hold the head date is never read', () => {
+      const s = executor(thread()); expect(s.run().dispatched).toHaveLength(1); expect(s.readHeadDate).not.toHaveBeenCalled();
+    });
+    it('EX5: a head-bound unanswered stand-down before A refuses without reading a date', () => {
+      const cs = thread(); cs.splice(2, 0, c('earlier', buildStandDownComment({ reason: 'needs-judgment', head })));
+      const s = executor(cs);
+      expect(s.run().refusals).toContainEqual(expect.objectContaining({ kind: 'rearm-no-code-stood-down', why: expect.stringContaining('earlier') }));
+      expect(s.postComment).not.toHaveBeenCalled(); expect(s.rearm).not.toHaveBeenCalled(); expect(s.readHeadDate).not.toHaveBeenCalled();
+    });
+    it.each(['ok', 'throws', 'sha mismatch', 'date missing', 'head moves'])('EX7: default date adapter uses only injected transport (%s)', kind => {
+      const realGh = vi.spyOn(ghThrottle, 'runGhSync').mockImplementation(() => { throw Error('real gh forbidden'); });
+      const runGh = vi.fn((args, opts) => {
+        expect(opts.timeout).toBe(60000); expect(opts.maxBuffer).toBe(1048576);
+        if (kind === 'throws') throw Error('timeout');
+        if (args[0] === 'pr') return JSON.stringify({ headRefOid: kind === 'head moves' ? 'b'.repeat(40) : head });
+        return JSON.stringify({ sha: kind === 'sha mismatch' ? 'b'.repeat(40) : head, committer: kind === 'date missing' ? {} : { date } });
+      });
+      const read = () => promoteDispatch.defaultReadHeadDate({ repoSlug: 'web-everything/web-everything', prNumber: 42, headRefOid: head, runGh });
+      if (kind === 'ok') expect(read()).toBe(new Date(date).toISOString()); else expect(read).toThrow();
+      expect(realGh).not.toHaveBeenCalled(); expect(runGh.mock.calls.length).toBeLessThanOrEqual(2);
+    });
+    it.each([[false, 'headChangedAt'], [true, 'headChangedAt'], [false, 'commits'], [true, 'commits']])(
+      'PAR1-PAR4: planner/executor agree with holdsAcrossHeads=%s and %s evidence', (holdsAcrossHeads, shape) => {
+        vi.spyOn(standDownCore, 'resolveStandDownHoldsAcrossHeads').mockReturnValue({ value: holdsAcrossHeads, source: 'fixture' });
+        const cs = releaseThread(), evidence = shape === 'commits' ? { commits: [{ oid: head, committedDate: date }] } : { headChangedAt: date };
+        expect(countUnresolved(cs, standDownCore.standDownHeadChangeAt({ headRefOid: head, ...evidence }), holdsAcrossHeads)).toBe(0);
+        const result = planner(cs, holdsAcrossHeads, evidence);
+        expect(result.refusals.some(r => r.kind === 'stood-down')).toBe(false);
+        expect(result.dispatch).toContainEqual(expect.objectContaining({ kind: 'rearm-no-code' }));
+        const s = executor(cs); expect(s.run().dispatched).toHaveLength(1);
+        expect(s.readHeadDate).toHaveBeenCalledTimes(1); expect(s.postComment).toHaveBeenCalledTimes(1); expect(s.rearm).toHaveBeenCalledTimes(1);
+      });
+    const countUnresolved = (cs, headChangedAt, holds) => reconcileCore.countUnresolvedStandDowns(cs,
+      { headRefOid: head, headChangedAt, lapseOnNewHead: holds ? 'off' : 'on' });
+    it.each([false, true])('PAR5: later head date never authorizes a release; automatic lapse follows setting %s', holdsAcrossHeads => {
+      vi.spyOn(standDownCore, 'resolveStandDownHoldsAcrossHeads').mockReturnValue({ value: holdsAcrossHeads, source: 'fixture' });
+      const cs = releaseThread(), later = '2026-11-25T18:56:00Z';
+      expect(releaseCore.isLegacyStandDownReleased(cs, 2, { headRefOid: head, headChangedAt: later })).toBe(false);
+      expect(countUnresolved(cs, later, holdsAcrossHeads)).toBe(holdsAcrossHeads ? 1 : 0);
+      const result = planner(cs, holdsAcrossHeads, { headChangedAt: later });
+      expect(result.refusals.some(r => r.kind === 'stood-down')).toBe(holdsAcrossHeads);
+      const s = executor(cs, { readHeadDate: vi.fn(() => later) }), executed = s.run();
+      if (holdsAcrossHeads) {
+        expect(executed.refusals).toContainEqual(expect.objectContaining({ kind: 'rearm-no-code-stood-down' }));
+        expect(s.postComment).not.toHaveBeenCalled(); expect(s.rearm).not.toHaveBeenCalled();
+      } else { expect(executed.dispatched).toHaveLength(1); expect(s.postComment).toHaveBeenCalledTimes(1); expect(s.rearm).toHaveBeenCalledTimes(1); }
+    });
+    it('RACE1: an edit after the check permits this writer; the next planner tick holds again', () => {
+      const cs = releaseThread(), posted = [], s = executor(cs, {
+        postComment: vi.fn(({ comment }) => { cs[2].body += '\nchanged after check'; posted.push(c('receipt', comment)); }),
+        readThread: () => [...cs, ...posted],
+      });
+      expect(s.run().dispatched).toHaveLength(1); expect(s.rearm).toHaveBeenCalledTimes(1);
+      expect(planner([...cs, ...posted], false, { headChangedAt: date }).refusals).toContainEqual(expect.objectContaining({ kind: 'stood-down' }));
+    });
+    it('EX8: actual writer transitions a release-bearing thread once across two executor ticks', async () => {
+      // The sole permitted subprocess is the real writer using actualWriterFixture's private gh and HOME.
+      const realCp = await vi.importActual('node:child_process');
+      const spawn = (exe, args, opts) => {
+        expect(exe).toBe(process.execPath); expect(args[0]).toMatch(/\/scripts\/conveyor\/rearm-review\.mjs$/);
+        expect(opts.env.HOME).toBe(lockRoot);
+        return realCp.spawnSync(exe, args, { ...opts, cwd: policy.root });
+      };
+      const parentRoot = lockRoot;
+      lockRoot = policy.root;
+      try {
+        const { read, writer, postComment } = actualWriterFixture(releaseThread(), { spawn });
+        const s = setup({ readThread: () => read().comments, readPrLabels: () => read().labels, readHeadDate: () => date,
+          acquireRearmLock: () => () => {}, postComment, rearm: writer,
+          reconcile: () => planner(read().comments, false, { headChangedAt: date, labels: read().labels }) });
+        expect(s.run()).toMatchObject({ dispatched: [{ pr: 42, kind: 'rearm-no-code' }], refusals: [] });
+        expect(read().labels).toEqual(['review:pending']); const after = read();
+        expect(s.run().dispatched).toEqual([]); expect(read()).toEqual(after);
+        expect(after.writes).toEqual(['receipt', 'labels', 'comment']);
+        expect(writer).toHaveBeenCalledTimes(1); expect(postComment).toHaveBeenCalledTimes(1);
+      } finally { lockRoot = parentRoot; }
+    }, 120000);
+  });
+
   describe('pre-verdict pending executor admission', () => {
     usePolicyFixture('2026-12-02T17:00:00Z');
     const labels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
@@ -886,7 +1027,7 @@ Fix defect`);
     const release = s.options.acquireRearmLock({ repoSlug: 'web-everything/web-everything', prNumber: 42 });
     release();
   });
-  function actualWriterFixture(comments = thread()) {
+  function actualWriterFixture(comments = thread(), { spawn = spawnSync } = {}) {
     const stateFile = join(lockRoot, 'state.json');
     const ghPath = join(lockRoot, 'gh');
     writeFileSync(stateFile, JSON.stringify({ state: 'OPEN', headRefOid: head, labels: ['review:changes'], comments, writes: [] }));
@@ -904,7 +1045,7 @@ Fix defect`);
     chmodSync(ghPath, 0o755);
     const read = () => JSON.parse(readFileSync(stateFile, 'utf8'));
     const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(WE_|GH_|GITHUB_|LANE_POOL_ROOT$)/.test(k)));
-    const writer = vi.fn(args => defaultNoCodeRearm({ ...args, spawn: (exe, argv, opts) => spawnSync(exe, argv, { ...opts,
+    const writer = vi.fn(args => defaultNoCodeRearm({ ...args, spawn: (exe, argv, opts) => spawn(exe, argv, { ...opts,
       env: { ...cleanEnv, PATH: `${lockRoot}:${process.env.PATH}`, HOME: lockRoot, WE_COORDINATION_ROOT: lockRoot,
         WE_GH_THROTTLE_LOCK_ROOT: join(lockRoot, 'throttle'), REARM_TEST_STATE: stateFile },
     }) }));

@@ -128,7 +128,7 @@ import { countConflictFixComments } from './conflict-fix-round-count.mjs';
 const DEFAULT_FIXER_LADDER = Object.freeze({
   policy: DEFAULT_FIXER_ESCALATION, routes: Object.freeze({}), available: (rung) => rung.provider !== 'codex',
 });
-import { OPERATOR_ANSWER_MARKER, isOperatorAnswerStandDownSuperseded, latestOperatorAnswer } from './stand-down-answer-core.mjs';
+import { OPERATOR_ANSWER_MARKER, isOperatorAnswerStandDownSuperseded, isLegacyStandDownReleased, latestOperatorAnswer } from './stand-down-answer-core.mjs';
 import { classifyPr } from '../progress-board.mjs';
 import { reduceCheckState, CI_TRUTH_EXCLUDED_CHECKS } from '../operations/pr-status.mjs';
 import { collapseRollupToLatestPerName, FAILED_CHECK_CONCLUSIONS } from '../lib/rollup-collapse.mjs';
@@ -901,6 +901,7 @@ export function unresolvedStandDownIndices(comments, options = {}) {
     if (isStandDownSuperseded(comments, i)) continue;
     if (isAdvisoryMechanismStandDownSuperseded(comments, i)) continue;
     if (isOperatorAnswerStandDownSuperseded(comments, i)) continue;
+    if (isLegacyStandDownReleased(comments, i, options)) continue;
     indices.push(i);
   }
   return indices;
