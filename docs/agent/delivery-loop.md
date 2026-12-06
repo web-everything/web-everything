@@ -105,6 +105,8 @@ independence check (`we:scripts/lib/review-independence.mjs`) sees the author cl
 `review-set-label.mjs` then refuses — though not unconditionally: the refusal needs the PR body's
 `authored-by-actor` stamp to match, and `--to=clear-human` is exempt by design (#2895).
 
+When `review-set-label.mjs --to=accepted` refuses a self-clear, its JSON line also carries `observedReview: { reviewing, accepted }`: whether the label list it read showed exactly `review-status:reviewing` and exactly `review:accepted`; these are label observations only and never mean that an independent reviewer exists, that a verdict will follow, or that any hold is cleared; the refusal itself, its exit code (1) and its no-write guarantee are unchanged.
+
 **A headless process is.** It mints its own session id whichever way you invoke it
 (`judge-spawn.mjs:38` — three spawns carrying the parent's id in their environment each reported a
 different one). That, on its own, is what makes it independent.

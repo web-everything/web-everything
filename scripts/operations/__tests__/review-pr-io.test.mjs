@@ -1,7 +1,7 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { buildOperatorRulingComment, referralFindingKey, mandatoryReferralReviewer, normalizeFinding, renderReferralRecord,
   readReferralRecords, validateReferralRecord, mandatoryReferralState, activeReferrals, REFERRAL_CARRY_REASON } from '../../lib/jury-core.mjs';
-import { assertMandatoryReferralsCleared, decideSetLabel } from '../../review-set-label.mjs';
+import { assertMandatoryReferralsCleared, decideSetLabel, runReviewLabelCli } from '../../review-set-label.mjs';
 import * as labelIo from '../review-pr-io.mjs';
 import { reviewLoopAutoConfirm } from '../../lib/review-loop-policy.mjs';
 /**
@@ -660,6 +660,62 @@ describe('the label sink', () => {
     expect(thrown.notApplied).toBe(true);
     expect(isPermanentGuardRefusal(thrown)).toBe(true);
   });
+
+  // Capture the actual CLI output so changes to its prefix, suffix or JSON shape
+  // cannot drift away from the sink's permanent pre-write refusal classifier.
+  it.each([
+    [true, 'thrown'], [false, 'thrown'], [true, 'returned'], [false, 'returned'],
+  ])('turns the real self-clear refusal into a permanent guard refusal the executor recognises (labels=%s, %s)',
+    async (observed, transport) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+      vi.stubEnv('CLAUDE_CODE_SESSION_ID', 'session-a');
+      vi.stubEnv('HOME', root);
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+      const exit = vi.spyOn(process, 'exit').mockImplementation(code => {
+        throw Object.assign(new Error('fixture exit'), { exitCode: code });
+      });
+      try {
+        const chunks = [];
+        const provider = {
+          readPrState: () => ({ state: 'OPEN', headRefOid: payload.reviewedHead, headRefName: 'lane/fixture',
+            body: '<!-- authored-by-actor: session-a -->', comments: [],
+            labels: observed ? ['review-status:reviewing', 'review:accepted'] : ['review:pending'] }),
+          setLabels: vi.fn(), postComment: vi.fn(),
+        };
+        let status;
+        try {
+          runReviewLabelCli({ argv: ['7', '--repo=o/n', '--to=accepted', '--actor=test',
+            `--expect-head=${payload.reviewedHead}`, `--expect-fingerprint=${'0'.repeat(64)}`],
+            provider, emit: line => chunks.push(line),
+            referralOptions: { readRuns: () => [], cardReadable: () => false, env: {},
+              readNetDiff: () => { throw new Error('unexpected diff read'); } },
+            readGrantScope: () => null,
+          });
+        } catch (e) { if (typeof e.exitCode === 'number') status = e.exitCode; else throw e; }
+        expect(status).toBe(1);
+        expect(chunks).toHaveLength(1);
+        const stdout = chunks[0];
+        const captured = JSON.parse(stdout);
+        expect(captured.error).toContain('SELF-CLEAR REFUSED');
+        if (observed) expect(captured.observedReview).toEqual({ reviewing: true, accepted: true });
+        expect(provider.setLabels).not.toHaveBeenCalled();
+        expect(provider.postComment).not.toHaveBeenCalled();
+        const runNode = vi.fn(() => {
+          if (transport === 'thrown') throw Object.assign(new Error('label CLI exited 1'), { stdout, status });
+          return stdout;
+        });
+        const sinks = createReviewPrSinks({ root, cwd: root, tmpDir: root, env: {}, now: () => Date.now(),
+          publishGate: async () => ({ allowed: true, headSha: payload.reviewedHead }), runNode });
+        const thrown = await sinks[REVIEW_EFFECTS.LABEL](payload, CTX).catch(e => e);
+        expect(thrown).toBeInstanceOf(Error);
+        expect(thrown.notApplied).toBe(true);
+        expect(isPermanentGuardRefusal(thrown)).toBe(true);
+        expect(runNode).toHaveBeenCalledTimes(1);
+      } finally {
+        exit.mockRestore(); cwd.mockRestore(); vi.unstubAllEnvs(); vi.useRealTimers();
+      }
+    });
 
   it.each([
     '--body-file=gone.md is unreadable (ENOENT: no such file)',
