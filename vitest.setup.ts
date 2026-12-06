@@ -8,12 +8,14 @@ import { FAKE_GH_DIR_ENV, lazyTmpPath, writeFakeGhShim } from './scripts/lib/tes
 import { HERMETIC_ENV, isHermetic } from './scripts/lib/hermetic-tests.mjs';
 import { setupHermeticTestFile } from './scripts/lib/hermetic-tests-vitest.mjs';
 import { KEEPALIVE_ANCHOR_ENV, killKeepAlives } from './scripts/lib/test-keepalive.mjs';
+import { fenceContext, fixtureRootValue, fenceNodeOptions } from './scripts/lib/live-write-fence.mjs';
 
 // Host-store isolation: scripts/lib/operator-override-reader.mjs resolves the live operator-override store from
 // os.userInfo().homedir (account database, deliberately not $HOME). Point that at an empty path in every test
 // worker so no test reads the host's live overrides. Production code is untouched; a test passes `file`
 // explicitly or mocks node:os itself to opt into disk evidence.
 const realUserInfo = os.userInfo.bind(os);
+const REAL_HOME = realUserInfo().homedir;
 // Unique per test file (this setup runs once per file) and never pre-created; removed in afterAll below.
 const TEST_HOMEDIR = join(tmpdir(), `we-test-home-${process.pid}-${Math.random().toString(36).slice(2)}`);
 os.userInfo = ((...args: unknown[]) => ({ ...(realUserInfo as (...a: unknown[]) => object)(...args), homedir: TEST_HOMEDIR })) as typeof os.userInfo;
@@ -146,10 +148,13 @@ if (hermetic) {
   // pinned) — see we:scripts/lib/github-app-identity.mjs.
   if (process.env.WE_DELIVERY_IDENTITY === undefined) process.env.WE_DELIVERY_IDENTITY = 'none';
   const hermeticSettings = setupHermeticTestFile({ beforeEach, afterEach, afterAll, expect, repoRoot: REPO_ROOT, ambient: ambientEnv, violationsDir: lazyRoot('hermetic'), fakeHome: lazyRoot('home'), afterSettle: cleanupFileTmp }).settings;
+  // Live roots and the child fence share the write-specific rule in live-write-fence.mjs.
+  const rootContext = fenceContext({ realHome: REAL_HOME, repoRoot: REPO_ROOT, settings: hermeticSettings });
+  process.env.NODE_OPTIONS = fenceNodeOptions(process.env.NODE_OPTIONS);
   // Roots found from the checkout's location rather than the home (lane pool, telemetry): a private per-file dir.
   for (const [key, name] of Object.entries(hermeticSettings.fixtureRootEnv || {})) {
-    if (key.startsWith('$') || process.env[key] !== undefined) continue;
-    process.env[key] = lazyRoot(String(name));
+    if (key.startsWith('$')) continue;
+    process.env[key] = fixtureRootValue({ inherited: process.env[key], privatePath: lazyRoot(String(name)), ctx: rootContext });
     fixtureRootKeys.push(key);
   }
 }
