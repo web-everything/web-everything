@@ -27,6 +27,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { runDaemonLoadOverlay, mergeOverlayRef, dryRunOverlay, overlayInstalled } from '../daemon-load-overlay.mjs';
+import { classifySession } from '../../operations/maintenance.mjs';
+import { extractMetrics } from '../../operations/coroner-extract.mjs';
 import finalizeWaitBreak from '../../conveyor/soak/breaks/overlay-admission-finalize-wait.mjs';
 
 it('preserves the real rebuild finalize wait on first admission, late retries, and starvation', async () => {
@@ -1207,6 +1209,17 @@ describe('runRealDispatchSmoke — the smoke worker\'s completion record goes to
     expect(childStore).toBe(join(r.scratch, 'completions'));
     expect(seen.prompt).toContain(`OPERATION_COMPLETIONS_DIR='${childStore}'`); // the report command carries it explicitly too
     expect(seen.prompt).not.toContain(realStore);
+    expect(seen.slug).toBe('overlay-smoke-ci-heal-999998');
+    for (const [name, kind, count] of [[seen.slug, 'other', 0], ['ci-heal-999998', 'ci-heal', 1]]) {
+      expect(classifySession({ name }).kind).toBe(kind);
+      const metrics = extractMetrics({
+        window: { since: '2026-12-01T00:00:00.000Z', until: '2026-12-02T00:00:00.000Z' },
+        sessions: [{ state: { name, createdAt: '2026-12-01T12:00:00.000Z', updatedAt: '2026-12-01T12:05:00.000Z' } }],
+      });
+      expect(metrics.sessions.byKind[count ? 'ci-heal' : 'overlay-smoke-ci-heal'].count).toBe(1);
+      expect(metrics.errorRates.fixSessions.count).toBe(count);
+      expect(JSON.stringify(metrics.errorRates.fixSessions).includes('PR #999998')).toBe(Boolean(count));
+    }
     expect(seen.pr).toBe('999998'); // a synthetic id, never a real PR's record
     expect(seen.env.WE_SMOKE_ALLOW_REAL_WORKER).toBe('1');
     expect(existsSync(join(childStore, `${seen.slug}.json`))).toBe(true);
@@ -1239,7 +1252,7 @@ describe('runRealDispatchSmoke — the smoke worker\'s completion record goes to
     expect(reportOutputs).toHaveLength(2);
     const scratchStore = join(r.scratch, 'completions');
     const scratched = readdirSync(scratchStore).sort();
-    expect(scratched).toEqual(expect.arrayContaining(['ci-heal-999998.json', 'ci-heal-999998-envonly.json']));
+    expect(scratched).toEqual(expect.arrayContaining(['overlay-smoke-ci-heal-999998.json', 'overlay-smoke-ci-heal-999998-envonly.json']));
     expect(readdirSync(realStore)).toEqual([]); // neither the prompt's command nor the inherited env wrote to the real store
   });
 

@@ -368,13 +368,14 @@ describe('routed CI-heal and claim accounting', () => {
       const { createDispatchSinks } = await import('../../operations/dispatch-lane-io.mjs');
       const spawnAgent = vi.fn(() => 'backgrounded · 2be0905c · ci-heal-42\n');
       const launchCodex = vi.fn(() => 'pid:1');
+      const readLivePr = vi.fn(() => ({ open: true }));
       const routeHeal = vi.fn((p) => routeAvailableCiHeal(p, { readHolds: () => agy, readScores: () => scores, now: NOW }));
       const run = createRoutedCiHealDispatch({
         dispatch: dispatchCiHeal,
         route: () => chooseFixExecutor({ setting, launcherAvailable: true, ...extra }),
         createSinks: (o) => createDispatchSinks({ ...o, modes: {}, mintSessionId: () => 'sid', sessionCwdFor: () => '/scratch',
           ensureSessionCwd: (d) => d, grantLanePermission: () => {}, resolveSettingsEnv: () => null,
-          ensureWorktreeIsolation: () => {}, reserveLane: () => ({ reserved: false }), spawnAgent }),
+          ensureWorktreeIsolation: () => {}, reserveLane: () => ({ reserved: false }), spawnAgent, readLivePr }),
         launchCodex, writePrompt: vi.fn(), removePrompt: vi.fn(), stampExecutor: vi.fn(),
         profileFor: () => ({ slug: 'web-everything/web-everything', lanePoolRepo: '/repo' }),
       });
@@ -389,20 +390,23 @@ describe('routed CI-heal and claim accounting', () => {
         if (previousBuilder === undefined) delete process.env.WE_ROUTING_BUILDER;
         else process.env.WE_ROUTING_BUILDER = previousBuilder;
       });
-      return { result, spawnAgent, launchCodex, routeHeal, log };
+      return { result, spawnAgent, launchCodex, readLivePr, routeHeal, log };
     };
 
     it('still returns the quota-held refusal and spawns nothing', async () => {
-      const { result, spawnAgent, launchCodex, routeHeal } = await harness({ scores: claudeHold, agy: agyHold });
+      const { result, spawnAgent, launchCodex, readLivePr, routeHeal } = await harness({ scores: claudeHold, agy: agyHold });
       expect(routeHeal).toHaveBeenCalledTimes(1);
       expect(result).toEqual({ held: true, reason: 'native Claude quota held; no eligible CI-heal route' });
       expect(spawnAgent).not.toHaveBeenCalled();
       expect(launchCodex).not.toHaveBeenCalled();
+      expect(readLivePr).not.toHaveBeenCalled();
     });
 
     it('launches through the sink default provider (injected spawnAgent) after consulting the heal router', async () => {
-      const { result, spawnAgent, launchCodex, routeHeal } = await harness({ scores: [] });
+      const { result, spawnAgent, launchCodex, readLivePr, routeHeal } = await harness({ scores: [] });
       expect(routeHeal).toHaveBeenCalledTimes(1);
+      expect(readLivePr).toHaveBeenCalledTimes(2); // sink admission, then direct Claude admission
+      expect(readLivePr).toHaveBeenCalledWith({ repo: 'web-everything/web-everything', pr: 42 });
       expect(spawnAgent).toHaveBeenCalledTimes(1);
       expect(launchCodex).not.toHaveBeenCalled();
       expect(result.pr).toBe(42);

@@ -433,6 +433,7 @@ describe('#4415 round 2 — every gh-touching default in this module is execFile
   });
   it('defaultLaneRefForPr defaults exec to execFileSyncThrottled', () => {
     expect(IO_SOURCE).toMatch(/export function defaultLaneRefForPr\(pr, \{ exec = execFileSyncThrottled,/);
+    expect(IO_SOURCE).toMatch(/export function readLivePrState\([\s\S]*?run = \(args, opts\) => execFileSyncThrottled\('gh', args, opts\)/);
   });
   it('createDispatchObservers defaults exec to execFileSyncThrottled', () => {
     expect(IO_SOURCE).toMatch(/export function createDispatchObservers\(\{\n\s*exec = execFileSyncThrottled,/);

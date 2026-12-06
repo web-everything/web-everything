@@ -1088,10 +1088,26 @@ Process liveness helpers shared by drain evidence and review jobs live in the de
 
 Daemon rebuild dispatch dry-runs force `WE_WORKER_WRAPPER=off` so injected spawners capture both fix and
 review prompts. Missing or blank captures fail; synthetic review PRs inject an allowed CI gate so the brief
-check cannot silently skip dispatch. Wrapped launches also refuse sentinel PRs (`9xxxxx`) and session slugs
-ending in that sentinel unless `smokeRealWorker.allowSentinel` resolves true through the shared cascade
-(`scripts/settings/smoke-real-worker.json`, env `WE_SMOKE_ALLOW_REAL_WORKER=1|true`). The deliberate overlay
-real-worker smoke sets this opt-in itself. Test refusal with an injected launcher, for every default-on role.
+check cannot silently skip dispatch. At the provider-neutral dispatch sink and inside `defaultClaudeProvider`,
+a `fix` or `ci-heal` launch on either
+the wrapped or the `claude --bg` branch is admitted only when a sentinel PR or slug (`9xxxxx`) has
+`allowSentinel` true (an explicit io value wins; otherwise the request's effective env, then the tool setting,
+then the platform preference, then false) and a real-range ci-heal has github.com confirm that exact PR is
+open, except a PR-less `main-red` heal; test environment variables never authorize a launch. Tests inject
+the PR-state reader (or its GitHub runner) at each boundary they exercise. The sink checks before provider
+selection, including probation, mechanical and policy fallback routes. Direct Claude calls independently
+check admission, so a sink dispatch to Claude can read PR state at both boundaries. Any other launch refuses
+with `WORKER_LAUNCH_REFUSED` before the provider's own side effects (the sink may already have prepared the
+scratch session directory). The deliberate overlay real-worker smoke sets this opt-in itself. Test refusal
+with a sentinel slug and opt-in as well: a supplied real or malformed ci-heal PR still passes through PR
+validation; only a sentinel PR or a slug-only smoke with no PR supplied skips that read. Test refusal
+with an injected launcher, for every default-on role. The dispatch-lane fix path is not covered by the
+open-PR read; it relies on its lane-ref lookup. The overlay smoke's worker is named
+`overlay-smoke-<kind>-999998`, outside every repair reader's grammar.
+
+When changing dispatch provider behavior, inventory `scripts/conveyor/soak/breaks` for
+`defaultClaudeProvider` and `createDispatchSinks` callers and run the matching scenarios. Every PR-backed
+CI-heal fixture must inject `readLivePr`; the provider guard test inventories those soak call sites.
 
 ## Wrapped worker verification waits
 
