@@ -1,0 +1,39 @@
+name: privacy-fulltree
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 9 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: privacy-fulltree-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  privacy-fulltree:
+    name: privacy-fulltree
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: scan
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          T="$(git merge-base "$GITHUB_SHA" origin/main)"
+          ENTRY="$RUNNER_TEMP/privacy-fulltree-entry.mjs"
+          ENTRY_TREE="$(git ls-tree "$T" -- scripts/ci/privacy-fulltree-entry.mjs)"
+          if [ -n "$ENTRY_TREE" ]; then
+            git show "$T:scripts/ci/privacy-fulltree-entry.mjs" > "$ENTRY"
+          else
+            git show "$GITHUB_SHA:scripts/ci/privacy-fulltree-entry.mjs" > "$ENTRY"
+          fi
+          node "$ENTRY" --commit "$GITHUB_SHA" --trusted "$T"
