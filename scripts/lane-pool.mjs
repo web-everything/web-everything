@@ -589,6 +589,13 @@ const isShallowRepo = (dir) => {
   return out === null ? null : out === 'true';
 };
 
+// Classify only the launch paths, outside resolveRepo's origin/ownership rules. External worktree
+// ownership (with no lane-N path part) is a separate rule; no Git metadata is consulted here.
+function launchLaneOf(repo) {
+  return [repo.referencePath, repo.registryReferencePath].filter(Boolean).some(path =>
+    [path, resolveReal(path)].some(candidate => candidate.split(sep).some(part => /^lane-\d+$/.test(part))));
+}
+
 /** #3265 — the DECISION is pure and lives in `./lib/lane-pool-paths.mjs`; this just supplies the probe. */
 const cloneReferenceArgs = (p) => referenceArgs(p, isShallowRepo(p));
 
@@ -888,6 +895,7 @@ function lanePagePort(repo, n) {
   return base + 100 + n * 10;
 }
 function readPortRegistry(repo) {
+  if (repo.launchLane) return {};
   const file = registryPath(repo);
   if (!existsSync(file)) return {};
   try {
@@ -898,6 +906,7 @@ function readPortRegistry(repo) {
   }
 }
 function writePortRegistry(repo, entries) {
+  if (repo.launchLane) return;
   const file = registryPath(repo);
   mkdirSync(join(repo.referencePath, '.claude'), { recursive: true });
   writeFileSync(file, JSON.stringify(entries, null, 2) + '\n');
@@ -1157,14 +1166,16 @@ function cloneLane(repo, n) {
   if (!repo.originUrl) {
     fail(`could not determine an origin URL for pool "${repo.name}" — --pool selects an existing pool for read/release only; to clone/acquire a lane pass --repo=<checkout> or --origin=<url>`);
   }
-  const ref = cloneReferenceArgs(repo.referencePath);
+  const ref = repo.launchLane ? [] : cloneReferenceArgs(repo.referencePath);
   if (ref.length) {
     log(`  clone lane-${n} ← ${repo.originUrl} (--reference ${repo.referencePath}) …`);
     gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, repo.originUrl, dest]);
   } else {
     // `git clone --reference` is fatal for a shallow primary, but borrowing its objects through alternates is not:
     // init, point alternates at the primary's store, then fetch (transfers only what the primary lacks).
-    log(`  clone lane-${n} ← ${repo.originUrl} (alternates → ${repo.referencePath}, primary is shallow) …`);
+    log(`  clone lane-${n} ← ${repo.originUrl} (${repo.launchLane
+      ? 'reference is a lane; no object sharing'
+      : `alternates → ${repo.referencePath}, primary is shallow`}) …`);
     mkdirSync(dest, { recursive: true });
     gitQuiet(['init', '--quiet'], dest);
     gitQuiet(['remote', 'add', 'origin', repo.originUrl], dest);
@@ -1195,6 +1206,7 @@ function cloneLane(repo, n) {
 function msgOf(e) { return `${e && e.message ? e.message : e}\n${e && e.stderr ? e.stderr : ''}`; }
 // xsxu243 — heal the shared reference store's commit-graph if `err` names one. Returns true when it regenerated.
 function healSharedStoreFor(repo, err) {
+  if (repo.launchLane) return false;
   if (!looksLikeCommitGraphError(msgOf(err))) return false;
   try {
     return healSharedCommitGraph(repo.referencePath, { lockDir: join(repo.poolDir, '.shared-commit-graph.lock'), log }).healed;
@@ -2414,6 +2426,10 @@ function deadLeasePlan(repo, nowMs, ttlMs) {
 }
 
 function reapDeadLeasesInPool(repo, nowMs, ttlMs) {
+  if (repo.launchLane) {
+    log('reaper skipped: acquire launched from a lane');
+    return [];
+  }
   if (flags['no-reap']) return [];
   const { reap } = deadLeasePlan(repo, nowMs, ttlMs);
   const reaped = [];
@@ -2704,6 +2720,10 @@ const touchFreeList = (repo, lane, free) => touchFreeLaneList({
 });
 
 async function cmdAcquire(repo) {
+  const selfLane = ownLaneNumber(resolveReal(process.cwd()), resolveReal(repo.poolDir), sep);
+  if (repo.launchLane && selfLane !== null && Number(flags.lane) === selfLane) {
+    fail(`acquire --lane=${selfLane}: lane-${selfLane} is the lane this acquire runs from`);
+  }
   const assertExpectedHolder = (dir) => {
     if (flags['expect-holder'] === undefined) return;
     const expected = flags['expect-holder'];
@@ -2913,10 +2933,9 @@ async function cmdAcquire(repo) {
     // The caller's OWN lane, if they are standing in one. Auto-pick skips it: acquiring resets the lane to
     // the integration branch, so returning the lane the caller is working in changes their checkout out from
     // under them (observed 2026-09-06 — a bare `acquire --purpose=review-juror` returned the driving lane).
-    // A preference, not a refusal, and only for auto-pick: an explicit `--lane=N` is honoured as asked.
+    // Explicit --lane is refused above for a launch lane; other explicit references retain their behavior.
     // Pool-SCOPED (#1961 finding 3): a lane number only counts as "mine" when the cwd is inside the pool
     // being acquired from. Pure helper so the parsing is under test, not an inline regex nothing exercises.
-    const selfLane = ownLaneNumber(resolveReal(process.cwd()), resolveReal(repo.poolDir), sep);
     // #3383 — CONCURRENCY FIX, live-caught 2026-09-24: with 5 review dispatches acquiring at once, this loop
     // used to recompute `effectiveDirtyOrAhead` (a `git status` + `rev-list` + patch-equivalence probe
     // pipeline) for EVERY unleased lane, from scratch, on EVERY `ACQUIRE_POLL_MS` tick, in EACH caller — no
@@ -3180,6 +3199,10 @@ async function cmdAcquire(repo) {
           excluded.clear();
           continue;
         }
+      }
+      if (repo.launchLane && !recoveredOnce) {
+        log('recovery skipped: acquire launched from a lane');
+        recoveredOnce = true;
       }
       if (!recoveredOnce && recoveryEnabled() && !sawScanTimeout && !sawLockContention && !sawProvisionFailure && !laneEligibilityProbeFailed) {
         recoveredOnce = true;
@@ -4061,7 +4084,7 @@ async function cmdReleaseAllPools(repo) {
       // is the pool this iteration actually released from — round-2 review caught that `unmapLanes` matches
       // by `repo` field as well as lane number (see its own comment), so passing the wrong pool name here
       // would silently fail to clear this pool's own entries.
-      unmapLanes({ referencePath: repo.registryReferencePath || repo.referencePath, name }, lanes);
+      unmapLanes({ referencePath: repo.registryReferencePath || repo.referencePath, name, launchLane: repo.launchLane }, lanes);
     }
   }
   if (released === 0 && kept.length === 0) log(`  no leases held by ${selectorLabel} in any pool (${pools.length} pool(s) scanned)`);
@@ -6317,6 +6340,9 @@ if (checksToolCheckout) {
 }
 
 const repo = resolveRepo();
+if ((cmd === 'acquire' || cmd === 'release') && !flags.reference && !flags.repo) {
+  repo.launchLane = launchLaneOf(repo);
+}
 if (process.env.LANE_POOL_TRACE_ORIGIN === '1') {
   log(`lane-pool: bound origin ${repo.originUrl || 'none'} (from ${repo.originSource})`.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' '));
 }

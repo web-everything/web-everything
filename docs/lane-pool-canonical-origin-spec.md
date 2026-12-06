@@ -1,5 +1,27 @@
 # Lane pool canonical origin
 
+## Launch from a lane
+
+For `acquire` and `release` without `--reference` or `--repo`, a checkout is a
+launch lane when its path or realpath contains a complete `lane-N` path part.
+For `release --pool=<other>`, this also checks the caller's registry checkout.
+A linked worktree outside the pool is classified only by its path and realpath;
+without a `lane-N` part, it receives none of these protections. Git ownership
+classification for external worktrees is deferred to slice B.
+
+An acquire from a launch lane with an explicit or inherited origin clones new
+and replacement lanes without `--reference` or alternates. It neither reads nor
+writes the launch lane's lane-ports registry, and skips the dead-lease reaper,
+pool recovery and shared commit-graph heal. Within the selected pool, auto-pick
+excludes the caller's lane and an explicit `--lane=N` naming it refuses before
+candidate work. An external worktree's owning lane is not excluded by this rule.
+A release from a launch lane neither reads nor writes its registry, including
+through symlinked registry paths.
+
+All other commands retain their behavior, including `list --acquirable` reaping
+and `gc` recovery and registry writes. Without an origin, acquire from a lane
+still refuses. Explicit `--reference` and `--repo` retain their existing rules.
+
 ## Salvage canonical origin
 
 CLI `salvage-unpushed` requires canonical origin authority before scanning lanes,
