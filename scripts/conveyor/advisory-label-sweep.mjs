@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { RED_TEAM_STATUS_LABELS, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
+import { RED_TEAM_STATUS_LABELS, readCheckClearFact, settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
 import { readDrainRedTeamEvidence, redTeamStatusDir, settleUnknownEvidenceByComment } from '../lib/drain-red-team-evidence.mjs';
 import { needsPublish, publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCarrySources } from '../lib/red-team-gate.mjs';
@@ -27,8 +27,9 @@ import { resolveRunsDir } from '../operations/run-store.mjs';
  * put a PR in NEEDS YOU even before this sweep removes it.
  *
  * Advisory repair leaves `review:human` / `review:changes` / `review:accepted` alone. The red-team pass
- * recovers completed result comments and reconciles `red-team:*` labels. The ONLY other labels it may remove
- * are `review:pending` and
+ * recovers completed result comments and reconciles `red-team:*` labels.
+ * When the red-team run evidence is unknown with reason exactly `review-unfinished` (no other unknown reason), the sweep leaves an existing `red-team:clear` in place if the head's own red-team check run is a trusted, completed success with no open publication hold and no carried-check marker (`readCheckClearFact`); it never adds or removes a `red-team:*` label on that basis, and it never settles pending to clear.
+ * The ONLY other labels it may remove are `review:pending` and
  * `review:awaiting-advisory` (#4722), and only in the repair path, where the advisory has demonstrably run on the
  * live head (pinned by a test over every label mix). It
  * removes stale `advisory:*` labels (`planAdvisoryStaleLabels`) and, as the backstop for a missed `advise` label
@@ -69,6 +70,12 @@ import { LIST_COMMENTS_PAGE_SIZE, readCompletePrComments } from './pr-comments-c
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 
 export const PR_LIST_LIMIT = 200;
+
+/** The head's own check fact, read fresh when a runner is available; unreadable evidence cannot preserve clear. */
+export function defaultReadHeadCheckClear({ repo, pr, head, env = process.env, gh = settleGhFor(env), readFact = readCheckClearFact }) {
+  if (typeof gh !== 'function') return false;
+  try { return readFact({ repo, pr, head, env, gh }) === true; } catch { return false; }
+}
 
 /** True when the PR is human-gated: a covering advisory may be owed a label (see `planAdvisoryRepairLabels`). */
 export function isHumanGated(pr) {
@@ -163,6 +170,7 @@ export function defaultListUnpublishedStatuses({ dir = redTeamStatusDir() } = {}
 export function sweepAdvisoryLabels({
   repo = null, listPrs = defaultListPrs, readPr = defaultReadPr, provider = createGhProvider(), dryRun = false, readStatusEvidence = readDrainRedTeamEvidence,
   publishStored = publishStoredRedTeamResult, listUnpublishedStatuses = defaultListUnpublishedStatuses,
+  readHeadCheckClear = defaultReadHeadCheckClear,
   settleRuns = closeConfirmRunsAfterClearance,
   listRunIds = ({ repo, pr }) => readReviewRunIndex(resolveRunsDir(), repo, pr),
   readSeal = key => readSealedStatus({ ...key, env: process.env }),
@@ -257,7 +265,8 @@ export function sweepAdvisoryLabels({
       }
       evidence = settleUnknownEvidenceByComment(evidence, comments, pr.number, live.headRefOid, live.reviews);
       const plan = syncRedTeamStatusLabels({ repo: resolvedRepo, pr: pr.number, head: live.headRefOid,
-        evidence, live, comments, provider, dryRun, log });
+        evidence, live, comments, provider, dryRun, log, keepClearOnUnknown: readHeadCheckClear });
+      if (plan.kept) log(`red-team clear kept #${pr.number}@${live.headRefOid.slice(0, 9)}: head check clear while evidence is review-unfinished`);
       if (plan.add || plan.remove.length || Object.keys(publication).length) results.push({ num: pr.number, ...plan, ...publication });
     } catch (e) { results.push({ num: pr.number, ...publication, skipped: `red-team status: ${e.message}` }); }
   }

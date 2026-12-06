@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { usePolicyFixture } from '../soak/policy-fixture.mjs';
+import { settleGhFor } from '../../lib/red-team-status-labels.mjs';
+import * as sweepModule from '../advisory-label-sweep.mjs';
 
 import {
   defaultListUnpublishedStatuses, LIST_COMMENTS_CAP, carriesAdvisoryLabel, commentsMayBeTruncated, defaultReadPr, sweepAdvisoryLabels as realSweep,
@@ -316,6 +319,119 @@ describe('unknown red-team evidence settlement during sweep', () => {
         summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'broken',
         confirmedByRecheck: true, file: 'scripts/example.mjs', filesRead: ['scripts/example.mjs'],
       }] : [] }),
+  });
+
+  describe('head-check preservation while the review is active', () => {
+    const fixture = usePolicyFixture(startedAt + 30 * 60_000);
+    beforeEach(() => {
+      vi.stubEnv('WE_SHARED_RUNS_DIR', join(fixture.root, 'runs'));
+      vi.stubEnv('WE_RED_TEAM_STATUS_LABELS', 'true');
+      vi.stubEnv('WE_RED_TEAM_GATE_SOURCE', 'check-run');
+    });
+    afterEach(() => vi.unstubAllEnvs());
+    const setup = (extra = {}, label = 'red-team:clear') => {
+      const p = provider();
+      p.ensureLabel = vi.fn();
+      p.readPrState = () => ({ headRefOid: NEW_HEAD, labels: [label] });
+      p.readPrFiles = () => null;
+      const evidence = { ok: false, reason: 'review-unfinished', settleBounds: {
+        unfinishedStartedAt: startedAt, unfinishedActiveAt: startedAt,
+        evaluatedAt: startedAt + 30 * 60_000, unfinishedUndecided: true,
+        completeHeadRead: vi.fn(() => ({ complete: true, blocked: false })),
+      } };
+      const live = pr(42, [label], NEW_HEAD, [resultComment()]);
+      p.readComments = vi.fn(() => live.comments);
+      const options = { repo: 'o/n', provider: p, listPrs: () => [pr(42, [label], HEAD, [])],
+        readPr: () => live, readStatusEvidence: vi.fn(() => evidence),
+        readHeadCheckClear: vi.fn(() => true), publishStored: vi.fn(() => { throw Error('unexpected publish'); }),
+        log: vi.fn(), ...extra };
+      return { p, evidence, live, options };
+    };
+
+    it('keeps clear while an active unfinished review waits and the head check is clear', () => {
+      const { p, options } = setup();
+      expect(rawSweep(options)).toEqual([]);
+      expect(p.calls.set).toEqual([]);
+      expect(p.ensureLabel).not.toHaveBeenCalled();
+      expect(options.readHeadCheckClear).toHaveBeenCalledTimes(1);
+      expect(options.readHeadCheckClear).toHaveBeenCalledWith({ repo: 'o/n', pr: 42, head: NEW_HEAD });
+      expect(options.log).toHaveBeenCalledWith(`red-team clear kept #42@${NEW_HEAD.slice(0, 9)}: head check clear while evidence is review-unfinished`);
+    });
+    it('flips to pending when the head check is not clear', () => {
+      const { p, options } = setup({ readHeadCheckClear: () => false });
+      expect(rawSweep(options)).toEqual([{ num: 42, add: 'red-team:pending', remove: ['red-team:clear'] }]);
+      expect(p.calls.set).toEqual([{ repo: 'o/n', number: 42, spec: { add: 'red-team:pending', remove: ['red-team:clear'] } }]);
+    });
+    it('flips to pending for run-start-missing and scan-capped even with a clear head check', () => {
+      for (const reason of ['run-start-missing', 'scan-capped']) {
+        const { options, evidence } = setup();
+        evidence.reason = reason;
+        expect(rawSweep(options)).toEqual([{ num: 42, add: 'red-team:pending', remove: ['red-team:clear'] }]);
+        expect(options.readHeadCheckClear).not.toHaveBeenCalled();
+      }
+    });
+    it('three ticks hold clear at one head', () => {
+      const { p, options } = setup();
+      for (let tick = 0; tick < 3; tick++) expect(rawSweep(options)).toEqual([]);
+      expect(p.calls.set).toEqual([]);
+      expect(p.ensureLabel).not.toHaveBeenCalled();
+      expect(options.readHeadCheckClear).toHaveBeenCalledTimes(3);
+      expect(options.log.mock.calls.filter(([line]) => line.includes('red-team clear kept #42'))).toHaveLength(3);
+    });
+    it('the sweep never settles pending to clear', () => {
+      const { p, options } = setup({}, 'red-team:pending');
+      expect(rawSweep(options)).toEqual([]);
+      expect(p.calls.set).toEqual([]);
+      expect(p.ensureLabel).not.toHaveBeenCalled();
+      expect(options.readHeadCheckClear).not.toHaveBeenCalled();
+    });
+    it('the default reader starts no runner under test', () => {
+      const readFact = vi.fn(() => true);
+      expect(settleGhFor(process.env)).toBeUndefined();
+      expect(sweepModule.defaultReadHeadCheckClear({ repo: 'o/n', pr: 42, head: NEW_HEAD, readFact })).toBe(false);
+      expect(readFact).not.toHaveBeenCalled();
+    });
+    it('the default reader wiring over mocked transport', () => {
+      const run = { id: 10, name: 'red-team', head_sha: NEW_HEAD, external_id: 'o/n#42', app: { id: 123 },
+        status: 'completed', conclusion: 'success', output: { title: 'Red team clear' } };
+      const hold = { id: 5, context: 'red-team/publication #42', state: 'pending', creator: { login: 'x' }, description: 'hold' };
+      const cases = [
+        { runs: [run], expected: true },
+        { runs: [{ ...run, head_sha: HEAD }], expected: false },
+        { runs: [{ ...run, app: { id: 999 } }], expected: false },
+        { runs: [run], statuses: [hold], expected: false },
+        { runs: [], expected: false },
+        { reply: 'malformed json', expected: false },
+        { error: Error('gh timed out'), expected: false },
+      ];
+      for (const { runs, statuses = [], reply, error, expected } of cases) {
+        const gh = vi.fn(args => {
+          if (error) throw error;
+          if (reply) return reply;
+          if (String(args.at(-1)).includes('check-runs')) return JSON.stringify({ total_count: runs.length, check_runs: runs });
+          return JSON.stringify({ total_count: statuses.length, statuses });
+        });
+        expect(sweepModule.defaultReadHeadCheckClear({ repo: 'o/n', pr: 42, head: NEW_HEAD,
+          env: { WE_APP_ID: String(run.app.id), WE_SHARED_RUNS_DIR: join(fixture.root, 'runs') }, gh })).toBe(expected);
+        expect(gh).toHaveBeenCalled();
+      }
+    });
+    it('a throwing or non-true default fact refuses the keep', () => {
+      const gh = vi.fn();
+      for (const readFact of [() => { throw Error('fact unavailable'); }, () => 'true', () => undefined])
+        expect(sweepModule.defaultReadHeadCheckClear({ repo: 'o/n', pr: 42, head: NEW_HEAD, gh, readFact })).toBe(false);
+    });
+    it('a keep with publication metadata keeps the diagnostics', () => {
+      const { p, options, evidence } = setup({ publishStored: vi.fn(() => ({ status: 'posted' })) });
+      evidence.status = { repo: 'o/n', pr: 42, head: NEW_HEAD, status: 'finished',
+        result: { status: 'ran', comment: 'withheld', foldedVerdict: 'accept', findings: [] } };
+      expect(rawSweep(options)).toEqual([{ num: 42, add: null, remove: [], kept: 'head-check-clear', publishStatus: 'posted' }]);
+      expect(p.calls.set).toEqual([]);
+      expect(p.readComments).toHaveBeenCalledTimes(1);
+      expect(p.readComments).toHaveBeenCalledWith('o/n', 42);
+      expect(options.readStatusEvidence).toHaveBeenCalledTimes(2);
+      expect(options.log).toHaveBeenCalledWith(expect.stringContaining('red-team clear kept #42'));
+    });
   });
 
   it.each([

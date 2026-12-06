@@ -33,17 +33,17 @@ export default {
           foldedVerdict: 'accept', findings: [] }),
       };
       const replay = ({ name, comments = [result], active = false, complete = true, blocked = false,
-        expected = 'red-team:clear' }) => {
+        expected = 'red-team:clear', reason = 'review-unfinished', readHeadCheckClear = () => false }) => {
         const writes = [], reads = [], scans = [];
         // The stale snapshot only nominates; settlement must use the live head and thread.
         const listed = { number: pr, headRefOid: old, labels: ['red-team:clear'], comments: [] };
         const live = { ...listed, state: 'OPEN', headRefOid: head, comments };
-        const evidence = { ok: false, reason: 'review-unfinished', settleBounds: {
+        const evidence = { ok: false, reason, settleBounds: {
           unfinishedStartedAt: startedAt, unfinishedActiveAt: startedAt,
           evaluatedAt: startedAt + (active ? 30 : 61) * 60_000, unfinishedUndecided: true,
           completeHeadRead: query => { scans.push(query); return { complete, blocked }; },
         } };
-        const out = sweepAdvisoryLabels({ repo, listPrs: () => [listed],
+        const out = sweepAdvisoryLabels({ repo, listPrs: () => [listed], readHeadCheckClear,
           readPr: query => { reads.push(query); return live; },
           readStatusEvidence: query => {
             check(query.repo === repo && query.pr === pr && query.head === head,
@@ -58,7 +58,10 @@ export default {
           }, log: () => {},
         });
         check(JSON.stringify(reads) === JSON.stringify([{ repo, number: pr }]), `${name}: missing live PR read`);
-        if (expected === 'red-team:clear') {
+        if (expected === 'kept-clear') {
+          check(out.length === 0 && writes.length === 0, `${name}: clear head check did not preserve clear without writes`);
+          check(scans.length === 0, `${name}: active review unexpectedly settled by comment`);
+        } else if (expected === 'red-team:clear') {
           check(out.length === 0 && writes.length === 0, `${name}: clean clear result reverted or sweep failed`);
           check(scans.length === 1 && scans[0].pr === pr && scans[0].head === head,
             `${name}: did not verify complete live-head evidence`);
@@ -71,6 +74,10 @@ export default {
       };
       replay({ name: 'published clean result after more than one quiet hour' });
       replay({ name: 'active unfinished review stays pending', active: true, expected: 'red-team:pending' });
+      replay({ name: 'active unfinished review keeps clear when the head check is clear', active: true,
+        readHeadCheckClear: () => true, expected: 'kept-clear' });
+      replay({ name: 'active run-start-missing evidence stays pending despite a clear head check', active: true,
+        reason: 'run-start-missing', readHeadCheckClear: () => true, expected: 'red-team:pending' });
       replay({ name: 'missing result stays pending', comments: [], expected: 'red-team:pending' });
       replay({ name: 'other-head result stays pending', comments: [{ ...result,
         body: renderRedTeamComment({ pr, rev: old, provider: 'codex', model: 'soak', foldedVerdict: 'accept', findings: [] }) }],

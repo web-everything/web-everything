@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readDrainRedTeamEvidence, recordRedTeamStatus } from '../drain-red-team-evidence.mjs';
+import { readDrainRedTeamEvidence, recordRedTeamStatus, redTeamStatusDir } from '../drain-red-team-evidence.mjs';
 import { planRedTeamStatusLabels, syncRedTeamStatusLabels } from '../red-team-status-labels.mjs';
 import { resolveRedTeamProbes } from '../red-team-gate.mjs';
 import * as escalatedEvidence from '../drain-red-team-evidence.mjs';
@@ -245,5 +245,93 @@ describe('card-only head that bypasses the red-team pass loses a stale pending l
   });
   it('still removes a stale clear label alongside the pending one', () => {
     expect(plan(['red-team:pending', 'red-team:clear'], { loopPayload: card }).remove.sort()).toEqual(['red-team:clear', 'red-team:pending']);
+  });
+});
+
+describe('keeping an existing clear label during an unfinished review', () => {
+  const fixture = usePolicyFixture(ESC_NOW);
+  const unknown = { ok: false, reason: 'review-unfinished' };
+  const pending = { add: 'red-team:pending', remove: ['red-team:clear'] };
+  const kept = { add: null, remove: [], kept: 'head-check-clear' };
+  const env = () => ({ WE_SHARED_RUNS_DIR: join(fixture.root, 'runs'),
+    WE_RED_TEAM_STATUS_LABELS: 'true', WE_RED_TEAM_GATE_SOURCE: 'check-run' });
+  const plan = (extra = {}) => planRedTeamStatusLabels({ ...input, env: env(),
+    settingsPath: fixture.file, comments: [], evidence: unknown, ...extra });
+  const sync = (extra = {}) => {
+    const live = { headRefOid: head, labels: ['red-team:clear'] };
+    const provider = { ensureLabel: vi.fn(), setLabels: vi.fn(), readPrState: vi.fn(() => live),
+      readComments: vi.fn(() => []), readPrFiles: vi.fn(() => null) };
+    return { provider, plan: syncRedTeamStatusLabels({ ...input, env: env(), live,
+      comments: [], evidence: unknown, standingRuling: null, provider, ...extra }) };
+  };
+
+  it('unknown evidence keeps clear when the head check proved clear', () => {
+    expect(plan({ keepClear: true })).toEqual(kept);
+    expect(plan({ labels: [{ name: 'red-team:clear' }], keepClear: true })).toEqual(kept);
+  });
+  it('unknown evidence still flips clear to pending without the keep', () => {
+    expect(plan()).toEqual(pending);
+    for (const keepClear of [false, 'true', null, 1]) expect(plan({ keepClear })).toEqual(pending);
+  });
+  it('other unknown reasons flip to pending even with the keep', () => {
+    for (const reason of ['run-start-missing', 'scan-capped', undefined, '', 'Review-Unfinished'])
+      expect(plan({ evidence: { ok: false, reason }, keepClear: true })).toEqual(pending);
+  });
+  it('keep never overrides a break, a pending-only hold, pending or blocked', () => {
+    expect(plan({ comments: [result(broken)], keepClear: true }))
+      .toEqual({ add: 'red-team:blocked', remove: ['red-team:clear'] });
+    expect(plan({ labels: ['red-team:pending'], keepClear: true })).toEqual({ add: null, remove: [] });
+    expect(plan({ labels: ['red-team:clear', 'red-team:pending'], keepClear: true }))
+      .toEqual({ add: null, remove: ['red-team:clear'] });
+    expect(plan({ labels: ['red-team:clear', 'red-team:blocked'], keepClear: true }))
+      .toEqual({ add: null, remove: ['red-team:clear'] });
+    const dir = redTeamStatusDir(env());
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${encodeURIComponent(input.repo)}-${input.pr}-${head}.json`), JSON.stringify({
+      repo: input.repo, pr: input.pr, head, status: 'finished',
+      result: { status: 'ran', comment: 'withheld', foldedVerdict: 'accept', findings: [] },
+    }));
+    expect(plan({ comments: [result()], keepClear: true })).toEqual(pending);
+  });
+  it('sync reads the keep fact only for review-unfinished evidence with clear live', () => {
+    const keepClearOnUnknown = vi.fn(() => true);
+    expect(sync({ keepClearOnUnknown }).plan).toEqual(kept);
+    expect(keepClearOnUnknown).toHaveBeenCalledTimes(1);
+    expect(keepClearOnUnknown).toHaveBeenCalledWith({ repo: input.repo, pr: input.pr, head });
+    const cases = [
+      { live: { headRefOid: head, labels: ['red-team:pending'] } },
+      { live: { headRefOid: head, labels: ['red-team:clear', 'red-team:pending'] } },
+      { live: { headRefOid: head, labels: ['red-team:clear', 'red-team:blocked'] } },
+      { evidence: { ok: true, reason: 'review-unfinished' } },
+      { evidence: { reason: 'review-unfinished' } },
+      ...['run-start-missing', 'scan-capped', undefined, '', 'Review-Unfinished']
+        .map(reason => ({ evidence: { ok: false, reason } })),
+      { env: { ...env(), WE_RED_TEAM_GATE_SOURCE: 'drain-scan' } },
+    ];
+    for (const extra of cases) {
+      keepClearOnUnknown.mockClear();
+      sync({ keepClearOnUnknown, ...extra });
+      expect(keepClearOnUnknown).not.toHaveBeenCalled();
+    }
+  });
+  it('a throwing or non-true keep fact falls back to pending', () => {
+    for (const keepClearOnUnknown of [() => { throw Error('check unavailable'); },
+      ...[false, 'true', null, undefined, 1].map(value => () => value)]) {
+      const actual = sync({ keepClearOnUnknown });
+      expect(actual.plan).toEqual(pending);
+      expect(actual.provider.setLabels).toHaveBeenCalledWith(input.repo, input.pr, pending);
+    }
+  });
+  it('keep writes nothing and never settles pending', () => {
+    const clear = sync({ keepClearOnUnknown: () => true });
+    expect(clear.plan).toEqual(kept);
+    expect(clear.provider.setLabels).not.toHaveBeenCalled();
+    expect(clear.provider.ensureLabel).not.toHaveBeenCalled();
+    const keepClearOnUnknown = vi.fn(() => true);
+    const held = sync({ live: { headRefOid: head, labels: ['red-team:pending'] }, keepClearOnUnknown });
+    expect(held.plan).toEqual({ add: null, remove: [] });
+    expect(held.provider.setLabels).not.toHaveBeenCalled();
+    expect(held.provider.ensureLabel).not.toHaveBeenCalled();
+    expect(keepClearOnUnknown).not.toHaveBeenCalled();
   });
 });

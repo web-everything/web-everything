@@ -18,7 +18,7 @@ function settingsReadable(path) {
   try { JSON.parse(readFileSync(path, 'utf8')); return true; } catch { return false; }
 }
 
-export function planRedTeamStatusLabels({ labels = [], comments, repo, pr, head, evidence = {}, env = {}, standingRuling = null, headFiles = null, headVerified = true, settingsPath = RED_TEAM_SETTINGS_FILE, checkClear = false } = {}) {
+export function planRedTeamStatusLabels({ labels = [], comments, repo, pr, head, evidence = {}, env = {}, standingRuling = null, headFiles = null, headVerified = true, settingsPath = RED_TEAM_SETTINGS_FILE, checkClear = false, keepClear = false } = {}) {
   // The shared hold decision (PR #6622): the sealed stored evidence holds the head unless the posted comment shows the same
   // confirmed breaks. The PERSISTED status is read fresh (never the caller's snapshot, which may predate a publish), so one
   // pass never plans clear for a conflict it just recorded.
@@ -50,6 +50,10 @@ export function planRedTeamStatusLabels({ labels = [], comments, repo, pr, head,
   // Unknown run evidence holds, but after the break check: a recorded break still marks the PR blocked.
   if (evidence.ok === false && !broken) {
     const names = labels.map(label => typeof label === 'string' ? label : label?.name);
+    // The sweep may preserve an already clear head while only its review is unfinished. This never settles pending.
+    if (keepClear === true && evidence.reason === 'review-unfinished' && !pendingOnly
+      && names.includes('red-team:clear') && !names.includes('red-team:pending') && !names.includes('red-team:blocked'))
+      return { add: null, remove: [], kept: 'head-check-clear' };
     return { add: names.includes('red-team:pending') || names.includes('red-team:blocked') ? null : 'red-team:pending',
       remove: names.filter(name => name === 'red-team:clear') };
   }
@@ -119,6 +123,7 @@ export function readCheckClearFact({ repo, pr, head, env = process.env, gh = cre
 /** Uses the existing label provider/writer, including the known-label metadata provisioning path. */
 export function syncRedTeamStatusLabels({ repo, pr, head, evidence = {}, env = process.env,
   provider: injectedProvider, recheckProvider, log = () => {}, live, comments, dryRun = false, standingRuling, readGrantScope = standingRulingScope,
+  keepClearOnUnknown,
   // No injected runner means unknown (pending stays): the settle never builds a hidden live gh of its own.
   gh, readCheckClear = args => (typeof gh === 'function' ? readCheckClearFact({ ...args, env, gh }) : false) } = {}) {
   const provider = injectedProvider ?? createGhProvider();
@@ -157,7 +162,13 @@ export function syncRedTeamStatusLabels({ repo, pr, head, evidence = {}, env = p
   if (liveNames.includes('red-team:pending') && !liveNames.includes('red-team:blocked') && redTeamCheckRunIsEvidence({ env })) {
     try { checkClear = readCheckClear({ repo, pr, head }) === true; } catch { checkClear = false; }
   }
-  const planWith = (threadNow, clear) => planRedTeamStatusLabels({ ...state, repo, pr, head, evidence, env, comments: threadNow, standingRuling: scope, headFiles, headVerified, checkClear: clear });
+  let keepClear = false;
+  if (typeof keepClearOnUnknown === 'function' && evidence.ok === false && evidence.reason === 'review-unfinished'
+    && liveNames.includes('red-team:clear') && !liveNames.includes('red-team:pending') && !liveNames.includes('red-team:blocked')
+    && redTeamCheckRunIsEvidence({ env })) {
+    try { keepClear = keepClearOnUnknown({ repo, pr, head }) === true; } catch { keepClear = false; }
+  }
+  const planWith = (threadNow, clear) => planRedTeamStatusLabels({ ...state, repo, pr, head, evidence, env, comments: threadNow, standingRuling: scope, headFiles, headVerified, checkClear: clear, keepClear });
   let plan = planWith(thread, checkClear);
   // A check-derived settle only ever moves pending to clear. It re-verifies the head and re-reads the check and the thread
   // right before writing; a block always wins: a recorded break found on that re-read is written as blocked, never skipped.
