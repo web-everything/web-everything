@@ -79,8 +79,23 @@ describe('buildAntigravityJudgeArgv — the argv translation, per #3633\'s probe
       '--output-format', 'stream-json',
       '--disable-slash-commands',
       '--json-schema', '/tmp/schema.json',
+      '--settings', '{"permissions":{"deny":["command(*)","write_file(*)","mcp(*)","read_file(*)"]}}',
       '--print', '',
     ]);
+  });
+
+  it('read-cwd denies command, write_file and MCP while retaining native read permission and finish', () => {
+    const argv = buildAntigravityJudgeArgv({ ...base, toolPolicy: 'read-cwd' });
+    expect(argv.filter(arg => arg === '--settings')).toHaveLength(1);
+    expect(JSON.parse(argv[argv.indexOf('--settings') + 1])).toEqual({
+      permissions: { deny: ['command(*)', 'write_file(*)', 'mcp(*)'] },
+    });
+    expect(argv.indexOf('--settings')).toBeLessThan(argv.indexOf('--print'));
+    expect(argv).not.toContain('--dangerously-skip-permissions');
+  });
+
+  it.each([null, '', 'all', 'read-only', {}])('fails closed on unknown tool policy %s', toolPolicy => {
+    expect(() => buildAntigravityJudgeArgv({ ...base, toolPolicy })).toThrow(/toolPolicy/);
   });
 
   it('never passes --dangerously-skip-permissions or --sandbox — that is what keeps this seat tool-free', () => {
@@ -457,6 +472,20 @@ describe('antigravityJudgeSpawn — exercised over an injected spawn (real temp 
     };
     return { fn, seen };
   }
+
+  it.each(['none', 'read-cwd'])('passes the %s deny settings to the actual child unchanged', async toolPolicy => {
+    const { fn, seen } = fakeSpawn({ stdout: resultJsonl(OK_RESULT) });
+    const result = await antigravityJudgeSpawn({
+      mandate: 'm', input: 'i', shape: SHAPE, toolPolicy, cwd: process.cwd(), spawnFn: fn,
+      recordScorecard: () => {}, persistTranscript: () => null, readHold: () => null, saveHold: () => {},
+    });
+    expect(seen.argv.filter(arg => arg === '--settings')).toHaveLength(1);
+    expect(JSON.parse(seen.argv[seen.argv.indexOf('--settings') + 1])).toEqual({
+      permissions: { deny: ['command(*)', 'write_file(*)', 'mcp(*)', ...(toolPolicy === 'none' ? ['read_file(*)'] : [])] },
+    });
+    expect(result.argv).toEqual(seen.argv);
+    expect(result.value).toEqual(OK_RESULT.structured_output);
+  });
 
   it('writes the shape UNTRANSFORMED to a real temp schema file the argv points at', async () => {
     let schemaFileSeenDuringSpawn = null;

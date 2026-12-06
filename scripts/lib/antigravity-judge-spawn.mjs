@@ -14,7 +14,11 @@
  * then read and wrote the exact same files a heartbeat later using its own file tools, undetected by the
  * sandbox and self-reported (wrongly) as "denied" in its own final answer. That makes any WRITE-capable
  * Antigravity seat genuinely risky today: no flag combination the probe found actually confines it. A
- * tool-free seat sidesteps that hole STRUCTURALLY rather than by convention — this module never passes
+ * Current enforcement: every invocation passes an explicit `--settings` permission deny list for command,
+ * write_file and mcp. The default `none` policy also denies read_file; `read-cwd` retains the CLI's native
+ * cwd read permission and the juror's independent escape checks. `finish` remains available for answers.
+ * The historical omission-only premise below describes agy 1.2.1, not the current enforcement boundary.
+ * A tool-free seat originally sidestepped that hole — this module never passes
  * `--dangerously-skip-permissions` (the flag that unlocks tool execution at all), so EVERY tool call the model
  * attempts — shell or in-process alike — is auto-denied by `agy`'s own headless permission check, confirmed
  * live twice while building this module (see "LIVE RE-CONFIRMATION" below): the same run that tries `list_dir`
@@ -63,12 +67,10 @@
  *      `shape` parameter is sent EXACTLY as given — no `requireAllProperties`-equivalent exists here, and none
  *      is needed.
  *
- *   4. NO SANDBOX FLAG (see the block above) and NO ALLOWLIST MECHANISM EITHER — the flag surface (`agy
- *      --help`, #3633) has no `--tools`/`--allowedTools` at all, only `--dangerously-skip-permissions` (all)
- *      or nothing (auto-deny). `assertNoAntigravityToolAllowlist` below refuses a request carrying
- *      `allowedTools` for the same reason `codex-judge-spawn.mjs`'s guard does: there is no configurable
- *      allow-list here for such a list to apply to, and this provider's ceiling — genuinely ZERO working
- *      tools — is fixed by simply never passing the one flag that would unlock any.
+ *   4. NO SANDBOX FLAG and NO CALLER ALLOWLIST. `assertNoAntigravityToolAllowlist` refuses `allowedTools`.
+ *      Instead, the invocation owns its permission ceiling via `--settings`: command(*), write_file(*) and
+ *      mcp(*) are always denied, and read_file(*) is denied for `none`. `read-cwd` retains native cwd reads,
+ *      with independent post-run containment checks in `agy-review-juror.mjs`. No bypass flag is passed.
  *
  *   5. `--disable-slash-commands` IS MANDATORY, WITH NO CODEX COUNTERPART. #3633 probe 19: slash-command
  *      expansion is ON BY DEFAULT in print mode, and a prompt whose TEXT happens to start with `/settings` (or
@@ -242,11 +244,8 @@ export class AntigravityToolDeniedError extends Error {
 }
 
 /**
- * Refuses a `JudgeProviderRequest` carrying `allowedTools` — mirrors `codex-judge-spawn.mjs#
- * assertNoCodexToolAllowlist` exactly, for the analogous reason: `agy`'s flag surface (#3633) has NO
- * per-tool allow-list mechanism at all, only the all-or-nothing `--dangerously-skip-permissions`, which this
- * module never passes. This provider's ceiling — genuinely ZERO working tools, stronger than Codex's
- * read-only shell — is fixed by that omission, not by a configurable list.
+ * Refuses a `JudgeProviderRequest` carrying `allowedTools`. This provider owns its deny settings from
+ * `toolPolicy`; callers cannot grant tools through an allowlist or bypass the permission ceiling.
  * @param {string[]|null|undefined} allowedTools
  */
 export function assertNoAntigravityToolAllowlist(allowedTools) {
@@ -254,9 +253,8 @@ export function assertNoAntigravityToolAllowlist(allowedTools) {
   if (Array.isArray(allowedTools) && allowedTools.length === 0) return;
   throw new Error(
     'antigravity-judge-spawn: refusing a request with an `allowedTools` list — this provider has no '
-    + 'configurable tool allow-list to apply it to. It never passes `--dangerously-skip-permissions`, so '
-    + 'EVERY tool call (shell or in-process) is auto-denied by `agy` itself (#3633 probe 7) — the ceiling is '
-    + 'fixed by that omission, not by an allow-list. Omit `allowedTools`, or use a tool-bearing provider for '
+    + 'configurable tool allow-list to apply it to. Invocation-owned deny settings enforce its `toolPolicy`; '
+    + 'it never passes `--dangerously-skip-permissions`. Omit `allowedTools`, or use a tool-bearing provider for '
     + 'an allow-listed role.',
   );
 }
@@ -265,21 +263,23 @@ export function assertNoAntigravityToolAllowlist(allowedTools) {
  * THE PURE HALF: the `agy` argv, translated from `#3633`'s probes (5b, 9, 19) and this module's own live
  * re-confirmation. Spawns nothing, writes no file, reads no environment.
  *
- * NEVER `--dangerously-skip-permissions` (there is no parameter that adds it — that is what keeps this seat
- * genuinely tool-free) and NEVER `--sandbox` (pointless here: with no tool ever unlocked, there is nothing for
- * `--sandbox`'s own known bypass — #3633 probe 13, `view_file`/`write_to_file` walking around a sandboxed
- * shell — to exploit; adding it would only imply a confinement this seat does not need).
+ * NEVER `--dangerously-skip-permissions` or `--sandbox`. Explicit permission denies cover shell and
+ * in-process tools; the CLI's shell sandbox alone cannot enforce that ceiling (#3633 probe 13).
  *
  * @param {object} opts
  * @param {string} opts.schemaFile - path a caller has ALREADY written the JSON Schema to (sent UNTRANSFORMED —
  *   see the file header's item 3; there is no `requireAllProperties`-equivalent for this provider).
  * @param {string} [opts.model] - `agy`'s `--model`.
  * @param {string} [opts.effort] - one of `judge-spawn.mjs`'s `EFFORT_LEVELS`; mapped via `ANTIGRAVITY_EFFORT_MAP`.
+ * @param {'none'|'read-cwd'} [opts.toolPolicy='none'] - explicit permission ceiling for this invocation.
  * @returns {string[]} argv AFTER the binary name.
  */
-export function buildAntigravityJudgeArgv({ schemaFile, model, effort } = {}) {
+export function buildAntigravityJudgeArgv({ schemaFile, model, effort, toolPolicy = 'none' } = {}) {
   if (typeof schemaFile !== 'string' || !schemaFile.trim()) {
     throw new TypeError('antigravity-judge-spawn: `schemaFile` must be a non-empty path');
+  }
+  if (toolPolicy !== 'none' && toolPolicy !== 'read-cwd') {
+    throw new TypeError(`antigravity-judge-spawn: \`toolPolicy\` must be none|read-cwd, got ${JSON.stringify(toolPolicy)}`);
   }
   const argv = [
     '--input-format', 'stream-json',
@@ -308,7 +308,11 @@ export function buildAntigravityJudgeArgv({ schemaFile, model, effort } = {}) {
   // `--print ''` — the prompt rides stdin as a stream-json `user` event instead (see
   // `buildAntigravityStreamInput`); an EMPTY value is required in this mode (#3633 probe 5b), never omitted
   // (omitting `--print` entirely is plain-text mode, which has no stdin route at all — see the file header).
-  argv.push('--print', '');
+  // Explicit denies override ambient approvals, including in-process tools that bypass --sandbox.
+  // Keep this JSON in a single argv entry: no shell evaluation, settings file, or caller override.
+  const deny = ['command(*)', 'write_file(*)', 'mcp(*)'];
+  if (toolPolicy === 'none') deny.push('read_file(*)');
+  argv.push('--settings', JSON.stringify({ permissions: { deny } }), '--print', '');
   return argv;
 }
 
@@ -643,7 +647,7 @@ export async function antigravityJudgeSpawn({
   recordScorecard = recordAntigravityRunScorecard,
   readHold = readAgyHold, saveHold = saveAgyHold,
   // Card 84 — `'read-cwd'` lets the juror read inside `cwd` (an agy review-seat juror's own checkout). Still no
-  // `--dangerously-skip-permissions`, so shell and writes stay denied. `role` labels the scorecard row.
+  // `--dangerously-skip-permissions`; explicit settings deny shell, writes and MCP. `role` labels the scorecard row.
   toolPolicy = 'none',
   role = 'advisory-review',
 } = {}) {
@@ -687,7 +691,7 @@ export async function antigravityJudgeSpawn({
   const schemaFile = join(workDir, 'schema.json');
   writeFile(schemaFile, JSON.stringify(shape));
 
-  const argv = buildAntigravityJudgeArgv({ schemaFile, model, effort });
+  const argv = buildAntigravityJudgeArgv({ schemaFile, model, effort, toolPolicy });
   const streamInput = buildAntigravityStreamInput(buildAntigravityPrompt(mandate, input, { toolPolicy, readDir: cwd }));
 
   const startedAt = Date.now();

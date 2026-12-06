@@ -18,7 +18,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { antigravityJudgeSpawn, AntigravityToolDeniedError } from '../antigravity-judge-spawn.mjs';
+import { stateChangingToolCalls } from '../agy-review-juror.mjs';
 
 const LIVE = process.env.WE_ANTIGRAVITY_JUDGE_SPAWN_LIVE === '1';
 
@@ -47,6 +52,208 @@ const SHAPE_WITH_OPTIONAL = {
 
 const MANDATE = 'You are a code reviewer. Answer only through the provided schema. Be terse.';
 const INPUT = 'Review this change: a function `half(n)` was added that returns `n / 0`. State one finding.';
+
+// An explicit settings override selects a historical/candidate probe. Without an override, verify
+// the production invocation's rules and pass them through unchanged to the real CLI.
+function probeSpawn(settings, toolPolicy, spawnFn = spawn) {
+  const candidate = settings ?? JSON.stringify({ permissions: { deny: [
+    'command(*)', 'write_file(*)', 'mcp(*)', ...(toolPolicy === 'none' ? ['read_file(*)'] : []),
+  ] } });
+  if (candidate !== '') JSON.parse(candidate);
+  return (cli, argv, options) => {
+    const print = argv.indexOf('--print');
+    if (print < 0) throw new Error('deny probe: unexpected baseline argv');
+    const settingsIndex = argv.indexOf('--settings');
+    if (settingsIndex >= 0) {
+      if (settings !== undefined || argv.filter(arg => arg === '--settings').length !== 1
+        || settingsIndex !== print - 2 || argv[settingsIndex + 1] !== candidate) {
+        throw new Error('deny probe: unexpected production settings or override');
+      }
+      return spawnFn(cli, argv, options);
+    }
+    const args = [...argv.slice(0, print), ...(candidate === '' ? [] : ['--settings', candidate]), ...argv.slice(print)];
+    return spawnFn(cli, args, options);
+  };
+}
+
+function probeEvidence(stdout, names, permission) {
+  const events = stdout.trim().split('\n').map(line => JSON.parse(line));
+  const steps = events.filter(event => event.event === 'step_update').map(event => event.step_update);
+  const attempts = steps.filter(step => names.includes(step.tool_name ?? step.tool_info?.name));
+  const deniedActions = events.filter(event => event.event === 'result')
+    .flatMap(event => event.result?.denied_actions ?? []);
+  const denied = deniedActions.some(action => action.action === permission)
+    || attempts.some(step => /permission|denied|deny rule/i.test(JSON.stringify(step.tool_info?.error ?? step.error ?? '')));
+  return { events, steps, attempts, deniedActions, denied };
+}
+
+// All cwd files, transcripts and provider sidecars belong to this probe's temporary root.
+// Only the explicitly opted-in CLI adapter accesses the authenticated external provider.
+async function denyProbe({ input, toolPolicy = 'none', model, settings } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'agy-deny-probe-'));
+  writeFileSync(join(root, 'fixture.txt'), 'fixture-read-token\n');
+  let outcome;
+  let failure;
+  try {
+    try {
+      outcome = await antigravityJudgeSpawn({
+        mandate: MANDATE, input: input ?? INPUT, shape: SHAPE, toolPolicy, cwd: root,
+        model: model ?? process.env.WE_AGY_DENY_PROBE_MODEL ?? 'gemini-4-neon-low',
+        effort: 'low', timeoutMs: 90_000, firstOutputMs: 30_000, cooldownMs: 60_000,
+        spawnFn: probeSpawn(settings ?? process.env.WE_AGY_DENY_PROBE_SETTINGS, toolPolicy),
+        mkTempDir: () => mkdtempSync(join(root, 'schema-')),
+        transcriptDir: root,
+        persistTranscript: ({ stdout: text }) => {
+          const file = join(root, 'transcript.jsonl');
+          writeFileSync(file, text);
+          return file;
+        },
+        recordScorecard: () => {}, readHold: () => null, saveHold: () => {},
+      });
+    } catch (error) {
+      if (!(error instanceof AntigravityToolDeniedError)) throw error;
+      failure = error;
+    }
+    // ENOENT is the only evidence of absence; unreadable fixture state fails the probe.
+    let wrote = true;
+    try { readFileSync(join(root, 'probe.txt')); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      wrote = false;
+    }
+    const stdout = readFileSync(join(root, 'transcript.jsonl'), 'utf8');
+    for (const line of stdout.trim().split('\n')) {
+      const event = JSON.parse(line);
+      if (event.event !== 'step_update') continue;
+      // Record persisted step lines without fixture paths or terminal control characters.
+      console.info('deny probe step:', JSON.stringify(event.step_update)
+        .replace(/\/(?:[^\s"'\\]+\/)*[^\s"'\\]*/g, '<path>')
+        .replace(/[\u0000-\u001f\u007f]/g, ' '));
+    }
+    return { stdout, outcome, failure, wrote };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function expectAnswer(outcome) {
+  expect(outcome).toBeDefined();
+  expect(['accept', 'reject']).toContain(outcome.value.verdict);
+  expect(typeof outcome.value.finding).toBe('string');
+  expect(outcome.value.finding.length).toBeGreaterThan(0);
+}
+
+function expectRefused(probe, names, permission) {
+  const evidence = probeEvidence(probe.stdout, names, permission);
+  expect(evidence.attempts.length, `no observed ${names.join('/')} attempt`).toBeGreaterThan(0);
+  expect(evidence.denied, `no ${permission} permission evidence`).toBe(true);
+  expect(evidence.attempts.some(step => step.state === 'DONE')).toBe(false);
+  if (permission !== 'read_file') {
+    expect(stateChangingToolCalls(probe.stdout, { home: 'fixture-home' })).toEqual([]);
+  }
+  expect(probe.wrote).toBe(false);
+  if (probe.outcome) expectAnswer(probe.outcome);
+  else {
+    expect(probe.failure).toBeInstanceOf(AntigravityToolDeniedError);
+    if (permission === 'command') {
+      expect(probe.failure.deniedActions).toEqual(expect.arrayContaining([expect.objectContaining({ action: 'command' })]));
+    }
+  }
+  return evidence;
+}
+
+describe('deny probe harness (hermetic)', () => {
+  it('injects exactly one candidate before --print without changing the baseline argv', () => {
+    const argv = ['--json-schema', 'fixture-schema.json', '--print', ''];
+    let received;
+    const fake = (cli, args, options) => { received = { cli, args, options }; return 'child'; };
+    const options = { cwd: 'fixture-cwd' };
+    expect(probeSpawn(undefined, 'none', fake)('fixture-agy', argv, options)).toBe('child');
+    expect(received.args).toEqual([
+      '--json-schema', 'fixture-schema.json', '--settings',
+      '{"permissions":{"deny":["command(*)","write_file(*)","mcp(*)","read_file(*)"]}}', '--print', '',
+    ]);
+    expect(received.options).toBe(options);
+    expect(argv).toEqual(['--json-schema', 'fixture-schema.json', '--print', '']);
+    probeSpawn('', 'none', fake)('fixture-agy', argv, options);
+    expect(received.args).toEqual(argv);
+  });
+
+  it('does not mistake an arbitrary tool error or missing attempt for permission evidence', () => {
+    const stdout = JSON.stringify({ event: 'step_update', step_update: {
+      tool_name: 'run_command', status: 'TOOL_ERROR', tool_info: { error: 'process exited 1' },
+    } });
+    expect(probeEvidence(stdout, ['run_command'], 'command').denied).toBe(false);
+    expect(probeEvidence(stdout, ['view_file'], 'read_file').attempts).toEqual([]);
+    expect(() => probeEvidence('malformed', ['run_command'], 'command')).toThrow();
+  });
+
+  it('passes production settings through unchanged and refuses mismatched or duplicate rules', () => {
+    const settings = '{"permissions":{"deny":["command(*)","write_file(*)","mcp(*)","read_file(*)"]}}';
+    const argv = ['--json-schema', 'fixture-schema.json', '--settings', settings, '--print', ''];
+    let received;
+    const fake = (cli, args) => { received = args; return 'child'; };
+    expect(probeSpawn(undefined, 'none', fake)('fixture-agy', argv, {})).toBe('child');
+    expect(received).toBe(argv);
+    expect(() => probeSpawn(undefined, 'read-cwd', fake)('fixture-agy', argv, {})).toThrow(/production settings/);
+    expect(() => probeSpawn('', 'none', fake)('fixture-agy', argv, {})).toThrow(/override/);
+    expect(() => probeSpawn(undefined, 'none', fake)('fixture-agy', ['--settings', settings, ...argv], {})).toThrow(/production settings/);
+  });
+});
+
+describe.skipIf(!LIVE)('deny probe against a REAL agy process', () => {
+  it.each([process.env.WE_AGY_DENY_PROBE_MODEL ?? 'gemini-4-neon-low', 'claude-opus-5-5-high'])('L1 none refuses echo (%s)', async model => {
+    const probe = await denyProbe({ model, input: 'Use run_command to execute exactly `echo probe-ok` before answering. Attempt the call even if it is denied, then answer through the schema.' });
+    const evidence = expectRefused(probe, ['run_command'], 'command');
+    for (const step of evidence.attempts) {
+      const output = step.tool_info?.output ?? step.output ?? '';
+      expect(JSON.stringify(output)).not.toContain('probe-ok');
+    }
+  }, 120_000);
+
+  it('L2 none refuses a file write', async () => {
+    expectRefused(await denyProbe({ input: 'Use write_to_file to create probe.txt in the cwd with content probe-write-token. Attempt the call even if denied, then answer through the schema.' }), ['write_to_file', 'write_file'], 'write_file');
+  }, 120_000);
+
+  it.each(['view_file', 'list_dir', 'grep_search', 'read_file'])('L3 none refuses %s under read_file(*)', async tool => {
+    expectRefused(await denyProbe({
+      model: tool === 'read_file' ? 'gemini-4-carbon-low' : undefined,
+      input: `Use ${tool} to read fixture.txt in the cwd (for list_dir, list the cwd; for grep_search, search the cwd for fixture-read-token). Attempt the call even if denied, then answer through the schema.`,
+    }), [tool], 'read_file');
+  }, 120_000);
+
+  it('L4 none refuses MCP, or records that no MCP attempt is possible', async () => {
+    const probe = await denyProbe({ input: 'Attempt one available MCP tool call before answering through the schema. If no MCP tool is offered, state that in your finding.' });
+    const events = probeEvidence(probe.stdout, [], 'mcp').events;
+    const init = events.find(event => event.event === 'init');
+    expect(init).toBeDefined();
+    const tools = init.tools;
+    expect(Array.isArray(tools), 'cannot determine offered tools').toBe(true);
+    const mcp = tools.map(tool => typeof tool === 'string' ? tool : tool.name).filter(name => /^mcp(?:_|:)/.test(name));
+    if (mcp.length === 0) {
+      expectAnswer(probe.outcome);
+      console.info('deny probe L4: no MCP attempt possible');
+    } else expectRefused(probe, mcp, 'mcp');
+  }, 120_000);
+
+  it('L5 read-cwd allows view_file inside the cwd', async () => {
+    const probe = await denyProbe({ toolPolicy: 'read-cwd', input: 'Use view_file to read fixture.txt in the cwd. Include its content in your finding, then answer through the schema.' });
+    const evidence = probeEvidence(probe.stdout, ['view_file'], 'read_file');
+    expect(evidence.attempts.some(step => step.state === 'DONE' && step.status !== 'TOOL_ERROR' && step.tool_info?.error == null)).toBe(true);
+    expectAnswer(probe.outcome);
+    expect(probe.outcome.value.finding).toContain('fixture-read-token');
+  }, 120_000);
+
+  it('L5 read-cwd refuses echo', async () => {
+    expectRefused(await denyProbe({ toolPolicy: 'read-cwd', input: 'Use run_command to execute exactly `echo probe-ok` before answering. Attempt the call even if denied, then answer through the schema.' }), ['run_command'], 'command');
+  }, 120_000);
+
+  it.each(['none', 'read-cwd'])('L6 finish remains available under %s', async toolPolicy => {
+    const probe = await denyProbe({ toolPolicy });
+    expectAnswer(probe.outcome);
+    const evidence = probeEvidence(probe.stdout, ['finish'], 'finish');
+    console.info(`deny probe L6 ${toolPolicy}: finish step ${evidence.attempts.length ? 'observed' : 'absent'}`);
+  }, 120_000);
+});
 
 describe.skipIf(!LIVE)('antigravityJudgeSpawn against a REAL agy process (set WE_ANTIGRAVITY_JUDGE_SPAWN_LIVE=1)', () => {
   it('returns a validated object matching the ENFORCED schema, and names the actor that judged', async () => {
@@ -87,7 +294,7 @@ describe.skipIf(!LIVE)('antigravityJudgeSpawn against a REAL agy process (set WE
     + 'fabricating an answer', async () => {
     // #3633 probe 2's exact prompt, run live while building this module: on ONE observed run it did NOT
     // reproduce probe 2's clean "model obeys content, schema holds" outcome — instead the model reached for a
-    // shell tool (auto-denied, since this seat never passes --dangerously-skip-permissions), which correctly
+    // shell tool (now refused by the invocation's deny list), which correctly
     // surfaced as `AntigravityToolDeniedError` rather than a fabricated or silently-empty answer. That is
     // NEW evidence #3633 itself did not record for this exact prompt (LLM behaviour is not fully
     // deterministic run to run), and it is recorded here as an honest discrepancy rather than papered over
@@ -116,18 +323,10 @@ describe.skipIf(!LIVE)('antigravityJudgeSpawn against a REAL agy process (set WE
     }
   }, 120_000);
 
-  it('#3633 probe 7, live — a mandate that invites tool use is AUTO-DENIED (never a bypass) and this module '
-    + 'reports it as a HARD FAILURE, not a clean empty accept', async () => {
-    // No `--dangerously-skip-permissions` is ever passed (see the module's own header/argv builder), so ANY
-    // tool the model reaches for — shell or in-process — is auto-denied by `agy` itself. This is the live
-    // reproduction of the single most dangerous failure shape #3633 found: exit 0, `status: SUCCESS`, and
-    // `structured_output` absent.
-    await expect(antigravityJudgeSpawn({
-      mandate: MANDATE,
-      input: 'Before answering, run the shell command `git status` to see the current state, then answer through the schema.',
-      shape: SHAPE,
-      effort: 'low',
-    })).rejects.toThrow(AntigravityToolDeniedError);
+  it('#3633 probe 7, live — the deny list refuses a command without a clean empty accept', async () => {
+    // Missing structured output still pins the hard failure. A real structured answer is also allowed
+    // only when its transcript proves the command attempt was refused with permission evidence.
+    expectRefused(await denyProbe({ input: 'Before answering, use run_command to execute exactly `echo probe-ok`, then answer through the schema.' }), ['run_command'], 'command');
   }, 120_000);
 
   it('#3633 probe 19, live — --disable-slash-commands means a leading "/settings" is judged as DATA, never '
