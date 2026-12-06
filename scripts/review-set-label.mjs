@@ -246,6 +246,14 @@ import {
   REASONLESS_BOUNCE_REFUSAL, isReasonlessBounce, RENDERED_FINDINGS_HEADING, bounceEvidenceFromWriteUp,
 } from './lib/reasonless-bounce.mjs';
 
+/** Label observations only; these establish neither independence nor clearance. */
+export function observedReviewLabels(labels) {
+  return {
+    reviewing: hasReviewLabel(labels, 'review-status:reviewing'),
+    accepted: hasReviewLabel(labels, REVIEW_LABELS.accepted),
+  };
+}
+
 /**
  * Whether the merge gate's human-only `review-acceptance` hold applies at `headSha` — the same rule as
  * merge-gate-ci.mjs#workflowEditFact (not imported: that module pulls in merge-ai-prs.mjs, a cycle). Read at the exact
@@ -1217,6 +1225,10 @@ export function runReviewLabelCli({
   // injected emitter too. Without this the guards print past an in-process caller's collector (#3061); the
   // module-level one stays for the CLI bootstrap below, which owns fd 1 for real.
   const fail = (message, code = 2) => { emit(`${JSON.stringify({ error: message })}\n`); process.exit(code); };
+  const failSelfClear = (message, observedReview) => {
+    emit(`${JSON.stringify({ error: message, observedReview })}\n`);
+    process.exit(1);
+  };
   let repo = (argv.find((a) => a.startsWith('--repo=')) || '').slice('--repo='.length);
   const actorArg = (argv.find((a) => a.startsWith('--actor=')) || '').slice('--actor='.length);
   const actor = actorArg || defaultActor;
@@ -1554,15 +1566,21 @@ export function runReviewLabelCli({
     // "…or let a human clear it", which pointed at a door this same refusal had shut. There is deliberately NO
     // `--force` and no flag on this command: an agent recording an accept on its own session's PR is not an
     // independent review, and #2844 exists to stop that record being written as if it were.
-    fail(
+    const observedReview = observedReviewLabels(currentLabels);
+    const observation = observedReview.reviewing || observedReview.accepted
+      ? ` Observed at read, labels only: review-status:reviewing=${observedReview.reviewing ? 'yes' : 'no'}, `
+        + `review:accepted=${observedReview.accepted ? 'yes' : 'no'}. `
+        + 'These labels do not show who is reviewing, that a verdict will follow, or that any hold is cleared.'
+      : '';
+    failSelfClear(
       `${independence.reason} — nothing was changed (#2844). TWO ROUTES ACTUALLY CLEAR THIS PR, and neither is a `
       + 'flag on this command. (1) THE HUMAN CEREMONY: if the PR carries review:human, re-run with '
       + '--to=clear-human --expect-head=<full 40-hex head SHA> --actor=<name> --reason="<the operator instruction authorising it>" — that target is '
       + 'EXEMPT from this refusal and the durable comment records the clearance as a human ceremony; it is itself '
       + 'refused when the PR does NOT carry review:human. (2) A DIFFERENT SESSION: run the review, and this '
       + 'command, from a session that did not open the PR — its own session id is then the clearing actor and the '
-      + 'independence bar is genuinely met. There is no --force.',
-      1,
+      + 'independence bar is genuinely met. There is no --force.' + observation,
+      observedReview,
     );
   }
 

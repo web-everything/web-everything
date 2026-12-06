@@ -17,6 +17,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   decideSetLabel, presentRemoveLabels, buildVerdictComment, neutralizeCommentMarkers, normalizeChannel,
+  observedReviewLabels,
   runReviewLabelCli as runReviewLabelCliRaw, projectVerdictCommentLength, REVIEW_LABEL_TARGETS, GH_COMMENT_MAX,
   checkBodyFileLocation, bodyFileRoots,
   buildRearmVerdictBinding,
@@ -2194,6 +2195,139 @@ process.exit(0);
     // …and never advertise an env-var escape as sanctioned: unsetting the session id does not buy independence,
     // it only downgrades the record to "not established", so the message must not offer it as a way through.
     expect(err).not.toMatch(/env -u|unset|CLAUDE_CODE_SESSION_ID=/);
+  });
+
+  describe('observed review labels on the self-clear refusal', () => {
+    const BASELINE_PREFIX = `SELF-CLEAR REFUSED — the clearing actor (${AUTHOR}) is the PR's author; the clearing agent must not `
+      + "be the author (#2439, applying #2398's distinct-fresh-validator bar). Note that a subagent INHERITS its "
+      + "parent's CLAUDE_CODE_SESSION_ID, so every agent spawned by the session that opened this PR is this same actor"
+      + ' — nothing was changed (#2844). TWO ROUTES ACTUALLY CLEAR THIS PR, and neither is a '
+      + 'flag on this command. (1) THE HUMAN CEREMONY: if the PR carries review:human, re-run with '
+      + '--to=clear-human --expect-head=<full 40-hex head SHA> --actor=<name> --reason="<the operator instruction authorising it>" — that target is '
+      + 'EXEMPT from this refusal and the durable comment records the clearance as a human ceremony; it is itself '
+      + 'refused when the PR does NOT carry review:human. (2) A DIFFERENT SESSION: run the review, and this '
+      + 'command, from a session that did not open the PR — its own session id is then the clearing actor and the '
+      + 'independence bar is genuinely met. There is no --force.';
+    const suffix = (r, a) => `Observed at read, labels only: review-status:reviewing=${r}, review:accepted=${a}. `
+      + 'These labels do not show who is reviewing, that a verdict will follow, or that any hold is cleared.';
+    const PINNED_ACCEPT = ['--to=accepted', `--expect-head=${SHA}`, `--expect-fingerprint=${'0'.repeat(64)}`, '--actor=test'];
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+      vi.spyOn(process, 'cwd').mockReturnValue(dir);
+      vi.stubEnv('HOME', dir);
+    });
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); });
+
+    // All PR, actor, referral, ledger, clock and cwd evidence is fixture-owned. No
+    // branch ref is supplied: successful controls need no git/net-diff subprocess.
+    function observeCli({ labels = ['review:pending'], state = {}, sessionId = AUTHOR,
+      args = PINNED_ACCEPT, readFailure = false, runs = [] } = {}) {
+      vi.stubEnv('CLAUDE_CODE_SESSION_ID', sessionId);
+      const pr = { labels, body: BODY, headRefOid: SHA, headRefName: '', baseRefName: 'main',
+        state: 'OPEN', comments: [], ...state };
+      const provider = {
+        readPrState: vi.fn(() => { if (readFailure) throw new Error('gh pr view failed: fixture PR unavailable'); return pr; }),
+        readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+        readLabels: () => pr.labels,
+        setLabels: vi.fn(), postComment: vi.fn(),
+      };
+      const appendLedgerVerdict = vi.fn(() => ({ ok: true }));
+      const appendApproval = vi.fn(() => ({ ok: true }));
+      const chunks = [];
+      const exit = vi.spyOn(process, 'exit').mockImplementation(code => {
+        throw Object.assign(new Error('fixture exit'), { exitCode: code });
+      });
+      let exitCode;
+      try {
+        runReviewLabelCliRaw({ argv: ['1099', '--repo=o/n', ...args], provider,
+          defaultActor: 'test', usage: 'test', allowClearHuman: true,
+          buildComment: () => '# verdict', successResult: o => ({ ok: true, ...o }),
+          refusalResult: ({ decision }) => ({ error: decision.reason }),
+          emit: line => chunks.push(line),
+          referralOptions: { readRuns: () => runs, readNetDiff: () => { throw new Error('unexpected diff read'); },
+            cardReadable: () => false, env: {} },
+          readGrantScope: () => null, readHumanOnlyHold: () => false,
+          appendLedgerVerdict, appendApproval, closeConfirmRuns: () => ({ closed: [], failed: [] }),
+          signalFix: () => {}, readTrialStore: () => ({ trials: [] }),
+          fileApprovalPrevention: () => { throw new Error('unexpected prevention filing'); },
+          findFiledApprovalPrevention: () => null,
+        });
+      } catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
+      finally { exit.mockRestore(); }
+      expect(chunks).toHaveLength(1);
+      return { exitCode, payload: JSON.parse(chunks[0]), provider, appendLedgerVerdict, appendApproval };
+    }
+
+    function expectRefusal(labels, reviewing, accepted) {
+      const r = observeCli({ labels });
+      expect(r.exitCode).toBe(1);
+      expect(r.payload).toEqual({ error: BASELINE_PREFIX + (reviewing || accepted
+        ? ' ' + suffix(reviewing ? 'yes' : 'no', accepted ? 'yes' : 'no') : ''),
+        observedReview: { reviewing, accepted } });
+      expect(r.provider.readPrState).toHaveBeenCalledTimes(1);
+      expect(r.provider.setLabels).not.toHaveBeenCalled();
+      expect(r.provider.postComment).not.toHaveBeenCalled();
+      expect(r.appendLedgerVerdict).not.toHaveBeenCalled();
+      expect(r.appendApproval).not.toHaveBeenCalled();
+    }
+
+    it('self-clear refusal reports the reviewing label', () => {
+      expectRefusal(['review:pending', 'review-status:reviewing'], true, false);
+    });
+    it.each([REVIEW_LABELS.human, REVIEW_LABELS.heldMechanical, REVIEW_LABELS.changes])(
+      'accepted label with hold %s is reported, nothing more', hold => {
+        expectRefusal(['review:accepted', hold], false, true);
+      });
+    it('stale reviewing label reads as a label only', () => {
+      expectRefusal(['review-status:reviewing'], true, false);
+    });
+    it('no review label leaves the text unchanged', () => {
+      expectRefusal(['review:pending'], false, false);
+    });
+    it('both labels present produce exactly one observation sentence', () => {
+      expectRefusal(['review-status:reviewing', { name: 'review:accepted' }], true, true);
+    });
+    it.each([
+      [['x', null, { name: '' }, 'review-status:reviewing'], true, false],
+      [['review-status:reviewing-x', 'Review:Accepted', { name: 'review:accepted ' }], false, false],
+      [['review-status:reviewing', 'review:accepted'], true, true],
+      [[{ name: 'review-status:reviewing' }, { name: 'review:accepted' }], true, true],
+      [null, false, false], [undefined, false, false], ['review:accepted', false, false], [{}, false, false],
+    ])('observedReviewLabels matches exact names in %j', (labels, reviewing, accepted) => {
+      expect(observedReviewLabels(labels)).toEqual({ reviewing, accepted });
+    });
+    it.each(['referral hold', 'head mismatch', 'failed PR read', 'INVARIANT 2', 'non-open PR'])(
+      'no field on another refusal: %s', outcome => {
+        const options = {
+          'referral hold': { runs: [{ repo: 'o/n', pr: 1099, head: SHA, persistenceFailed: true }] },
+          'head mismatch': { state: { headRefOid: 'b'.repeat(40) } },
+          'failed PR read': { readFailure: true },
+          'INVARIANT 2': { sessionId: REVIEWER, labels: ['review:human'] },
+          'non-open PR': { state: { state: 'MERGED' } },
+        };
+        const reasons = { 'referral hold': /mandatory referral hold/, 'head mismatch': /live head differs/,
+          'failed PR read': /gh pr view failed/, 'INVARIANT 2': /human-ceremony-only/, 'non-open PR': /MERGED/ };
+        const r = observeCli(options[outcome]);
+        expect(r.exitCode).toBe(1);
+        expect(r.payload.error).toMatch(reasons[outcome]);
+        expect(r.payload).not.toHaveProperty('observedReview');
+        expect(r.provider.setLabels).not.toHaveBeenCalled();
+        expect(r.provider.postComment).not.toHaveBeenCalled();
+        expect(r.appendLedgerVerdict).not.toHaveBeenCalled();
+      });
+    it.each(['independent accept', 'author clear-human'])('no field on a success: %s', outcome => {
+      const r = observeCli(outcome === 'independent accept'
+        ? { sessionId: REVIEWER, args: ['--to=accepted', '--actor=test'] }
+        : { labels: ['review:human'], args: ['--to=clear-human', `--expect-head=${SHA}`,
+          '--actor=operator', '--reason=fixture operator instruction'] });
+      expect(r.exitCode).toBe(0);
+      expect(r.payload.ok).toBe(true);
+      expect(r.payload).not.toHaveProperty('observedReview');
+      expect(r.provider.setLabels).toHaveBeenCalledTimes(1);
+      expect(r.provider.postComment).toHaveBeenCalledTimes(1);
+    });
   });
 });
 
