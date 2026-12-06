@@ -9,6 +9,13 @@ import { UNSIZED_KINDS } from './backlog/scaffold.mjs';
 
 export const DEFAULT_MAX_LOAD = 15;
 export const DEFAULT_MAX_OPEN_PRS = 20;
+export const QUEUE_REQUEST_LINE = 'Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.';
+
+/** Default queueing, an explicit opt-out, or null for an invalid item-level request. */
+export function heldQueue(meta) {
+  const value = meta?.queue;
+  return value === undefined || value === true ? true : value === false ? false : null;
+}
 
 /** The item's title: its first closed `**bold**` span, else the line with any unclosed `**` stripped; trailing
  *  `.`, `:` or `,` dropped (a lead like "Follow-up from #3981 (...):" reads as a title, not a dangling clause). */
@@ -114,18 +121,19 @@ export function planFiling(items, { defaults = { kind: 'story', size: 3 } } = {}
     return { num: item.num, title: item.title, kind,
       // A task/feature is never sized and `file-item` refuses one that is (#x0h3pe4): file it with no size.
       size: UNSIZED_KINDS.has(kind) ? null : (meta.size ?? defaults.size), digest: `${digest} (Held-card #${item.num} from the operator handoff list.)`,
-      scope: meta.scope ?? [], parent: meta.parent ?? null };
+      scope: meta.scope ?? [], parent: meta.parent ?? null,
+      ...(heldQueue(meta) === false ? { queue: false } : {}) };
   });
 }
 
 export function markFiled(md, filings, { dateEt, pr }) {
   const lines = md.split('\n');
-  const ids = new Map(filings.map(({ num, id }) => [num, id]));
+  const ids = new Map(filings.map(filing => [filing.num, filing]));
   for (const item of parseHeldCards(md).items) {
     if (ids.has(item.num) && completionMarker(item.text) !== 'FILED') {
       const cr = lines[item.startLine].endsWith('\r') ? '\r' : '';
       lines[item.startLine] = lines[item.startLine].replace(/\r$/, '') +
-        ` — **FILED ${dateEt} as ${ids.get(item.num)}, PR #${pr}**${cr}`;
+        ` — **FILED ${dateEt} as ${ids.get(item.num).id}, PR #${pr}${ids.get(item.num).queue === false ? ', not queued' : ''}**${cr}`;
     }
   }
   return lines.join('\n');

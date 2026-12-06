@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseHeldCards, appendHeldCard, quietVerdict, planFiling, markFiled, heldTitle } from '../held-cards.mjs';
+import * as heldCards from '../held-cards.mjs';
 
 const fixture = `# Held cards
 FILED 2026-10-05 in PR #3980: items 1–20 → backlog
@@ -19,6 +20,44 @@ item 32 was implemented: BUILT
 49. **Another (epic).** body
 50. Unbolded title
 `;
+
+describe('held cards queue request', () => {
+  it('heldQueue reads only true, false or absent', () => {
+    for (const meta of [{}, null, { queue: true }]) expect(heldCards.heldQueue(meta)).toBe(true);
+    expect(heldCards.heldQueue({ queue: false })).toBe(false);
+    for (const queue of ['false', 'no', 0, null, '', [], {}]) expect(heldCards.heldQueue({ queue })).toBeNull();
+  });
+
+  it('planFiling marks queue:false only from the meta', () => {
+    const item = { num: 1, title: 'First', text: '1. **First.** body' };
+    const plain = { num: 1, title: 'First', kind: 'story', size: 3,
+      digest: '**First.** body (Held-card #1 from the operator handoff list.)', scope: [], parent: null };
+    expect(planFiling([{ ...item, meta: { queue: false } }])).toEqual([{ ...plain, queue: false }]);
+    expect(planFiling([item])).toEqual([plain]);
+    expect(planFiling([{ ...item, meta: { queue: true } }])).toEqual([plain]);
+  });
+
+  it('markFiled notes a card filed off the queue', () => {
+    const md = '1. **First.** body\n';
+    const options = { dateEt: '2026-10-05 14:40', pr: 7 };
+    const marked = markFiled(md, [{ num: 1, id: 'x1', queue: false }], options);
+    expect(marked).toBe('1. **First.** body — **FILED 2026-10-05 14:40 as x1, PR #7, not queued**\n');
+    expect(heldCards.completionMarker(marked)).toBe('FILED');
+    expect(markFiled(md, [{ num: 1, id: 'x1' }], options))
+      .toBe('1. **First.** body — **FILED 2026-10-05 14:40 as x1, PR #7**\n');
+  });
+
+  it('queue:false meta round-trips through appendHeldCard', () => {
+    const { md, num } = appendHeldCard('', { title: 'First', body: 'body',
+      meta: { queue: false }, nowEt: '2026-10-05 14:40' });
+    expect(parseHeldCards(md).items).toMatchObject([{ num, meta: { queue: false }, done: false }]);
+  });
+
+  it('exports the standalone queue-request body line', () => {
+    expect(heldCards.QUEUE_REQUEST_LINE)
+      .toBe('Held-cards queue request: [not queued] = --queue=false; no flag = file-item default.');
+  });
+});
 
 describe('held cards', () => {
   it('parses boundaries, titles, metadata and completion notes', () => {
