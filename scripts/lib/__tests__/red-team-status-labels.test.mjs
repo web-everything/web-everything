@@ -250,7 +250,7 @@ describe('card-only head that bypasses the red-team pass loses a stale pending l
 
 describe('keeping an existing clear label during an unfinished review', () => {
   const fixture = usePolicyFixture(ESC_NOW);
-  const unknown = { ok: false, reason: 'review-unfinished' };
+  const unknown = { ok: false, reason: 'review-unfinished', settleBounds: { unfinishedUndecided: true } };
   const pending = { add: 'red-team:pending', remove: ['red-team:clear'] };
   const kept = { add: null, remove: [], kept: 'head-check-clear' };
   const env = () => ({ WE_SHARED_RUNS_DIR: join(fixture.root, 'runs'),
@@ -276,6 +276,17 @@ describe('keeping an existing clear label during an unfinished review', () => {
   it('other unknown reasons flip to pending even with the keep', () => {
     for (const reason of ['run-start-missing', 'scan-capped', undefined, '', 'Review-Unfinished'])
       expect(plan({ evidence: { ok: false, reason }, keepClear: true })).toEqual(pending);
+  });
+  it('decided unfinished evidence flips clear to pending even with the keep', () => {
+    expect(plan({ evidence: { ...unknown, settleBounds: { unfinishedUndecided: false } }, keepClear: true }))
+      .toEqual(pending);
+  });
+  it.each([ESC_NOW, undefined, null])('an unread boundary flips clear to pending even with the keep (%s)', unreadBoundaryAt => {
+    expect(plan({ evidence: { ...unknown, settleBounds: { unfinishedUndecided: true, unreadBoundaryAt } }, keepClear: true }))
+      .toEqual(pending);
+  });
+  it.each([undefined, null, {}, { unfinishedUndecided: 'true' }])('missing or unproven settle bounds flip clear to pending (%j)', settleBounds => {
+    expect(plan({ evidence: { ...unknown, settleBounds }, keepClear: true })).toEqual(pending);
   });
   it('keep never overrides a break, a pending-only hold, pending or blocked', () => {
     expect(plan({ comments: [result(broken)], keepClear: true }))
@@ -321,6 +332,18 @@ describe('keeping an existing clear label during an unfinished review', () => {
       expect(actual.plan).toEqual(pending);
       expect(actual.provider.setLabels).toHaveBeenCalledWith(input.repo, input.pr, pending);
     }
+  });
+  it.each([
+    { unfinishedUndecided: false },
+    { unfinishedUndecided: true, unreadBoundaryAt: ESC_NOW },
+    { unfinishedUndecided: true, unreadBoundaryAt: undefined },
+    undefined,
+  ])('sync never reads the keep fact for decided, unread or missing bounds (%j)', settleBounds => {
+    const keepClearOnUnknown = vi.fn(() => true);
+    const actual = sync({ evidence: { ...unknown, settleBounds }, keepClearOnUnknown });
+    expect(keepClearOnUnknown).not.toHaveBeenCalled();
+    expect(actual.plan).toEqual(pending);
+    expect(actual.provider.setLabels).toHaveBeenCalledWith(input.repo, input.pr, pending);
   });
   it('keep writes nothing and never settles pending', () => {
     const clear = sync({ keepClearOnUnknown: () => true });

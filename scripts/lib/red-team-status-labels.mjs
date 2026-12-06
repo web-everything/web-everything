@@ -50,8 +50,9 @@ export function planRedTeamStatusLabels({ labels = [], comments, repo, pr, head,
   // Unknown run evidence holds, but after the break check: a recorded break still marks the PR blocked.
   if (evidence.ok === false && !broken) {
     const names = labels.map(label => typeof label === 'string' ? label : label?.name);
-    // The sweep may preserve an already clear head while only its review is unfinished. This never settles pending.
+    // Preserve clear only for an explicitly undecided unfinished review with no unread scan boundary. Never settle pending.
     if (keepClear === true && evidence.reason === 'review-unfinished' && !pendingOnly
+      && evidence.settleBounds?.unfinishedUndecided === true && !Object.hasOwn(evidence.settleBounds, 'unreadBoundaryAt')
       && names.includes('red-team:clear') && !names.includes('red-team:pending') && !names.includes('red-team:blocked'))
       return { add: null, remove: [], kept: 'head-check-clear' };
     return { add: names.includes('red-team:pending') || names.includes('red-team:blocked') ? null : 'red-team:pending',
@@ -164,6 +165,7 @@ export function syncRedTeamStatusLabels({ repo, pr, head, evidence = {}, env = p
   }
   let keepClear = false;
   if (typeof keepClearOnUnknown === 'function' && evidence.ok === false && evidence.reason === 'review-unfinished'
+    && evidence.settleBounds?.unfinishedUndecided === true && !Object.hasOwn(evidence.settleBounds, 'unreadBoundaryAt')
     && liveNames.includes('red-team:clear') && !liveNames.includes('red-team:pending') && !liveNames.includes('red-team:blocked')
     && redTeamCheckRunIsEvidence({ env })) {
     try { keepClear = keepClearOnUnknown({ repo, pr, head }) === true; } catch { keepClear = false; }

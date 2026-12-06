@@ -362,6 +362,13 @@ describe('unknown red-team evidence settlement during sweep', () => {
       expect(rawSweep(options)).toEqual([{ num: 42, add: 'red-team:pending', remove: ['red-team:clear'] }]);
       expect(p.calls.set).toEqual([{ repo: 'o/n', number: 42, spec: { add: 'red-team:pending', remove: ['red-team:clear'] } }]);
     });
+    it('flips to pending for a decided unfinished review despite a clear head check', () => {
+      const { p, options, evidence } = setup();
+      evidence.settleBounds.unfinishedUndecided = false;
+      expect(rawSweep(options)).toEqual([{ num: 42, add: 'red-team:pending', remove: ['red-team:clear'] }]);
+      expect(p.calls.set).toEqual([{ repo: 'o/n', number: 42, spec: { add: 'red-team:pending', remove: ['red-team:clear'] } }]);
+      expect(options.readHeadCheckClear).not.toHaveBeenCalled();
+    });
     it('flips to pending for run-start-missing and scan-capped even with a clear head check', () => {
       for (const reason of ['run-start-missing', 'scan-capped']) {
         const { options, evidence } = setup();
