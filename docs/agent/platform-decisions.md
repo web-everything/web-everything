@@ -6581,6 +6581,45 @@ override"*, then "Ok" to defaults (a), (a), (a). Composes with [config-extends-p
 
 **Lineage:** `#6268` (ruled 2026-10-17). Instance of [config-extends-platform-default](#config-extends-platform-default).
 
+### The canonical audit may read a reviewed design; it tags each finding and can only downgrade {#audit-design-context}
+
+Given `--design=<reviewed prep>`, the canonical audit answers the same fixed question with the design as
+fenced untrusted evidence. A finding counts as INTENDED only when the model tags it with a real design
+section, its file is in the design's Scope, and its file is plain or the one pinned lock user
+(`scripts/held-cards-io.mjs`) that no other floor entry covers. The tool can only lower the model's verdict.
+It refuses a design whose last review event is not a PASS or closure bound to the design's own normalized
+sha256, a merge-path design, or any design scope or audited change touching a guard. Without `--design`,
+the audit keeps its fixed question, prompt, result and record contract.
+
+`--design` is an operator-controlled merge-path and security-judging capability. For an admitted INTENDED
+finding, the hash-bound design supplies the exact scope of X1 under
+[the classified-outcome rule](#review-stringency-classified-outcomes). The per-finding accepted-risk card
+remains required; the handoff build path checks it in S2b. Direct CLI/HTTP use cannot authenticate that the
+review ran or check those cards: a correctly bound stamp is integrity evidence, not proof of review authority.
+S2 checks review-store provenance. S1a keeps standalone design runs disabled until S1b; only injected
+adapters can exercise them, with persistence directed to scratch evidence.
+
+The design is one regular, non-symlink file named `*-prep-YYYY-MM-DD.md`, opened nonblocking and read from
+one descriptor up to 128 KiB. BOM, invalid UTF-8, lone CR, malformed/missing/revoked review stamps,
+ambiguous Merge path, incomplete Scope or changed-file evidence refuse with `design-refused:` and no
+model call or record; repair the design/evidence or rerun without a design. Hash normalization converts
+CRLF to LF, removes only column-zero review-stamp lines outside backtick/tilde fences, and preserves the
+final newline. Legacy PASS events never accept; a later hash-bound PASS or valid closure may supersede them.
+
+Guard classification uses the shared path matcher, the auditor/review/lock floor groups, configured
+protection lists before floor union, and the named audit/guard/waiver/red-team families. Unreadable or
+malformed policy protects every path. Guard tests inherit their subject's protection; other lock users
+stay guards. The frozen one-entry lock-user exception requires exact membership and no other matching
+floor pattern. Extending it requires a new operator ruling; a new guard outside the floor must enter the
+named guard list in the same change.
+
+Every finding must end with exactly one `INTENDED (§ <heading>)` or `WEAKENED` tag. Tool acceptance requires
+an actual design heading, a positive repo-relative file:line in Scope, and a non-guard file. Missing or
+invalid tags downgrade, as does unreadable hunk policy; a model WEAKENED is never upgraded. The question
+hash stays fixed. Records add the original-byte design hash, normalized reviewed hash, basename and fixed
+design-instruction hash. A designed record has no fingerprint and never supplies a delta basis; a design
+run always audits the full three-dot range. Thus its pass remains bound to the exact head.
+
 ### Review findings are classed from a closed list; the class and level pick one of four outcomes; debt gates the level move {#review-stringency-classified-outcomes}
 
 **Ratified 2026-10-17 by the operator (Nicolas Gilbert), in conversation, all three forks at the card's default
@@ -6704,6 +6743,8 @@ public preview/release as `prod`. It does not replace the broader level/debt lif
 | D3 | Hardening beyond the current contract | advisory + card | card; block if required by the prod contract |
 | X1 | Loosening explicitly ruled by authenticated operator; quoted ruling id and exact scope | ship + accepted-risk card | same |
 | X2 | Incomplete, unparseable or contradictory audit evidence | no clearance; per-finding adjudication | same |
+
+Design-tagged INTENDED findings: see [the audit design rule](#audit-design-context).
 
 **Rules of use.** Apply an authenticated operator ruling first, bound exactly to file, line, invariant,
 trigger, consequence and relation. An X1 with no authenticated exact match remains unresolved as X2

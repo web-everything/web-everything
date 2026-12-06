@@ -107,8 +107,11 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
       if (result.error || (result.status !== 0 && result.status !== 1)) throw new Error('ancestry unavailable');
       return result.status === 0;
     },
-    diffFiles: (basis, head) => run('git', ['diff', '--name-only', '--no-renames', '-z', `${basis}..${head}`, '--'], { timeout: 30_000 })
-      .split('\0').filter(Boolean),
+    diffFiles: (basis, head, { mergeBase = false } = {}) => {
+      if (![basis, head].every(sha => typeof sha === 'string' && /^[a-fA-F0-9]{40}(?![\s\S])/.test(sha))) throw new Error('invalid diff operands');
+      return run('git', ['diff', '--name-only', '--no-renames', '-z', `${basis}${mergeBase ? '...' : '..'}${head}`, '--'], { timeout: 30_000 })
+        .split('\0').filter(Boolean);
+    },
     fingerprint: (base, head) => netDiffFingerprint(cwd, base, head),
     resolveSha: ref => run('git', ['rev-parse', '--verify', `${ref}^{commit}`], { timeout: 30_000 }).trim(),
     runCodex(prompt, scope) {

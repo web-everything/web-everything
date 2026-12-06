@@ -527,3 +527,24 @@ describe('audit settings (R528)', () => {
 it('audit freshness protects per-key settings and capacity metadata inputs', () => {
   expect(GUARD_FLOOR).toContain('scripts/lib/settings-registry-metadata.d/**/*.json');
 });
+
+
+describe('configured audit protection paths (D11)', () => {
+  it('exposes only the pre-floor file, platform and env union without changing resolved values', () => {
+    const r = resolveAuditSettings({ fileRead: file(full({ raceBlockPaths: ['custom/file.mjs'], guardFloorPaths: ['custom/file-guard.mjs'] })),
+      platform: { raceBlockPaths: ['custom/platform.mjs'] },
+      env: { WE_AUDIT_RACE_BLOCK_PATHS: '["custom/env.mjs","custom/file.mjs"]' }, log: () => {} });
+    expect(r.configured).toEqual({ raceBlockPaths: ['custom/platform.mjs', 'custom/file.mjs', 'custom/env.mjs'], guardFloorPaths: ['custom/file-guard.mjs'] });
+    expect(r.value.raceBlockPaths).toEqual([...new Set([...GUARD_FLOOR, ...r.configured.raceBlockPaths])]);
+    expect(r.value.guardFloorPaths).toEqual([...GUARD_FLOOR, 'custom/file-guard.mjs']);
+    expect(resolve(full()).configured).toEqual({ raceBlockPaths: [], guardFloorPaths: [] });
+  });
+  it('exposes the strictest wildcard for each unreadable or invalid layer', () => {
+    for (const options of [{ fileRead: () => { throw new Error('unreadable'); } }, { platform: false },
+      { env: { WE_AUDIT_RACE_BLOCK_PATHS: 'invalid' } }]) {
+      const r = resolveAuditSettings({ fileRead: file(full()), platform: null, env: {}, log: () => {}, ...options });
+      expect(r.configured.raceBlockPaths).toEqual(['**']);
+      expect(r.value.raceBlockPaths).toContain('**');
+    }
+  });
+});
