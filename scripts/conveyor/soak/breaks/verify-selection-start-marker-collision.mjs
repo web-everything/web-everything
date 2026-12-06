@@ -11,7 +11,7 @@ import { decideLocalSelection } from '../../../readiness/test-selection.mjs';
 export default {
   id: 'verify-selection-start-marker-collision',
   title: 'filenames containing execution or budget markers preserve the selected phase budget',
-  card: 'x1b8hlo / PR #7771',
+  card: '5726 / PR #7771',
   fixedBy: { sha: 'verify-selection-start-marker-collision', where: 'scripts/conveyor/verify-dispatch.mjs',
     paths: ['scripts/conveyor/verify-dispatch.mjs', 'scripts/lib/verify-lane-gate.mjs'] },
   fixPresent(root) {
