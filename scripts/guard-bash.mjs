@@ -1018,13 +1018,15 @@ function headWords(s, skipRedirections = false) {
       i = run.end;
       continue;
     }
-    if (skipRedirections && !inComment && (ch === '<' || ch === '>')) {
+    if (skipRedirections && !inComment && (ch === '<' || ch === '>' || (ch === '&' && s[i + 1] === '>'))) {
       // Tokenize redirects before wrapper peeling, including attached fd prefixes and targets.
-      if (start >= 0 && !quoted && /^(?:[0-9]+|&)$/.test(cur)) {
+      // &> and &>> redirect both streams; a preceding number is still argv.
+      if (ch !== '&' && start >= 0 && !quoted && /^(?:[0-9]+|&)$/.test(cur)) {
         cur = ''; bash = ''; start = -1; end = -1;
       }
       flush();
       let j = i + 1;
+      if (ch === '&') { j += s[j + 1] === '>' ? 2 : 1; }
       if (s[j] === ch) j += 1;
       if (ch === '<' && s[j - 1] === '<' && s[j] === '<') j += 1;
       if (s[j] === '|' || s[j] === '&' || (ch === '<' && s[j] === '>') || (ch === '<' && s[j] === '-')) j += 1;
@@ -1556,21 +1558,58 @@ const NESTED_NODE_CAP = 64;
 
 /** Index of the `)` that closes the group / command substitution opened at `s[open]` (a `(`), or -1.
  *  Quote-aware and nesting-aware. Pure. */
-function groupEnd(s, open) {
+function groupEnd(s, open, shellComments = false) {
   let depth = 0;
+  let atWordStart = true;
   for (let i = open; i < s.length; i++) {
     const ch = s[i];
-    if (ch === '\\') { i += 1; continue; }
+    if (shellComments && ch === '#' && atWordStart) { i = commentEnd(s, i) - 1; continue; }
+    if (ch === '\\') { if (s[i + 1] !== '\n') atWordStart = false; i += 1; continue; }
     if (quoteStartsAt(s, i)) {
       const e = quotedRunEnd(s, i);
       if (e === -1) return -1;
       i = e;
+      atWordStart = false;
       continue;
     }
     if (ch === '(') depth += 1;
     else if (ch === ')') { depth -= 1; if (depth === 0) return i; }
+    atWordStart = /[\s();&|<>]/.test(ch);
   }
   return -1;
+}
+
+/** An additional command view: a process substitution contributes one path to outer argv.
+ * Keep the original segment view as well, so preserving its separators cannot hide nested commands
+ * or weaken the existing parameter-expansion/case checks. Bodies go through the bounded walker. */
+function processSubstitutionView(s) {
+  let outer = '';
+  const bodies = [];
+  let atWordStart = true;
+  for (let i = 0; i < s.length; i++) {
+    const run = scanRun(s, i, atWordStart);
+    if (run) {
+      outer += s.slice(i, run.end + 1);
+      i = run.end;
+      if (run.kind !== 'continuation') atWordStart = run.kind === 'comment';
+      continue;
+    }
+    const ch = s[i];
+    if ((ch === '<' || ch === '>') && s[i + 1] === '(') {
+      const end = groupEnd(s, i + 1, true);
+      if (end !== -1) {
+        bodies.push(s.slice(i + 2, end));
+        outer += '/dev/fd/guard-process-substitution';
+        i = end;
+        atWordStart = false;
+        continue;
+      }
+      return { outer: s, bodies, error: true };
+    }
+    outer += ch;
+    atWordStart = /[\s();&|<>]/.test(ch);
+  }
+  return { outer, bodies };
 }
 
 /** Every COMMAND-SUBSTITUTION body in `s` — `$( … )` and `` ` … ` ``, at any nesting depth, INCLUDING
@@ -1751,10 +1790,12 @@ export function nestedCommandStrings(segment) {
  *  handed to the arms, so this can only ever ADD coverage, never invent a denial. */
 function withNestedCommands(segments, whole) {
   const out = segments.slice();
+  const nestedTexts = [];
   let budget = NESTED_NODE_CAP;
   const push = (text, depth) => {
     if (budget <= 0 || depth > NESTED_DEPTH_CAP || !String(text).trim()) return;
     budget -= 1;
+    nestedTexts.push(text);
     const inner = parseSegments(text).segments;
     out.push(...inner);
     for (const seg of inner) for (const n of nestedCommandStrings(seg)) push(n, depth + 1);
@@ -1767,7 +1808,39 @@ function withNestedCommands(segments, whole) {
   const g = leadingGroupBody(w);
   if (g !== null) push(g, 1);
   for (const seg of segments) for (const n of nestedCommandStrings(seg)) push(n, 1);
-  return out;
+  // Use a separate budget AFTER the legacy walk: new views must never consume the budget
+  // previously available to command substitutions, script strings and their existing deny arms.
+  let processBudget = NESTED_NODE_CAP;
+  let processError = false;
+  const seen = new Set();
+  const added = new Set(out.map(text => text.trim()));
+  const append = parts => {
+    for (const part of parts) {
+      if (added.has(part.trim())) continue;
+      added.add(part.trim());
+      out.push(part);
+    }
+  };
+  const visit = (text, depth, body = false) => {
+    if (processError) return;
+    if (depth > NESTED_DEPTH_CAP || (body && --processBudget < 0)) { processError = true; return; }
+    if (seen.has(text)) return;
+    seen.add(text);
+    const view = processSubstitutionView(text);
+    if (view.error) { processError = true; return; }
+    if (view.bodies.length) append(parseSegments(view.outer).segments
+      .flatMap(segment => [segment, shellArgvWords(segment).join(' ')]));
+    for (const inner of view.bodies) {
+      const parts = parseSegments(inner).segments;
+      append(parts);
+      visit(inner, depth + 1, true);
+      for (const part of parts) for (const nested of nestedCommandStrings(part)) visit(nested, depth + 1, true);
+    }
+  };
+  // Keep complete re-executed strings: the legacy segments may cut a process substitution apart.
+  const seeds = [w, ...nestedTexts];
+  for (const seed of seeds) visit(seed, 0);
+  return { segments: out, processError };
 }
 
 /** The file OPERANDS of a tokenized argument list — every non-flag token, honouring `--` and the options in
@@ -2878,7 +2951,7 @@ function rebindingOf(name) {
 }
 
 // A statement's words, split on unquoted whitespace outside `( … )`, `${ … }` and backticks. Linear.
-function shellWords(s) {
+function shellWords(s, splitRedirections = false) {
   const words = [];
   let start = -1;
   let depth = 0;
@@ -2889,6 +2962,22 @@ function shellWords(s) {
     if (start < 0) {
       if (/\s/.test(ch)) continue;
       start = i;
+    }
+    // Split only outer-shell operators; redirects inside substitutions are opaque data here.
+    if (splitRedirections && !quote && !tick && depth === 0 && '<>&'.includes(ch)
+      && !((ch === '<' || ch === '>') && s[i + 1] === '(')) {
+      const redirect = /^(?:&>>?|<<<|<<-?|<>|>>|[<>][&|]?)/.exec(s.slice(i));
+      if (redirect) {
+        const prefix = s.slice(start, i);
+        // Keep an attached, unquoted numeric or named fd with its operator: rejoining it
+        // with a space turns the descriptor into argv and can hide a later creation command.
+        const descriptor = ch !== '&' && /^(?:[0-9]+|\{[A-Za-z_]\w*\})$/.test(prefix.replace(/\\\n/g, ''));
+        if (prefix && !descriptor) words.push(prefix);
+        words.push((descriptor ? prefix : '') + redirect[0]);
+        i += redirect[0].length - 1;
+        start = -1;
+        continue;
+      }
     }
     if (quote === "'") { if (ch === "'") quote = null; continue; }
     if (ch === '\\') { i++; continue; }
@@ -4390,11 +4479,20 @@ function isBraceExpansion(raw, i) {
  *  in `"…"`) or unquoted glob/brace pattern, or -1; `split` marks an expansion that can become any number of
  *  new words: an UNQUOTED one (word splitting), or a quoted `"$@"` / `"${@…}"` / `"${a[@]…}"` / `"${!…}"`
  *  (`"${!a[@]}"`, `"${!p@}"`, and indirection `"${!x}"`, which becomes `"$@"` when `x=@`), which bash expands to
- *  one word PER element even inside `"…"`. `'…'` and `$'…'` text never expands. */
-function argvWordShape(raw) {
+ *  one word PER element even inside `"…"`. `'…'` and `$'…'` text never expands.
+ *  `splitPatterns` also tracks unquoted glob/brace expansion throughout values for the raw-PR parser. */
+function argvWordShape(raw, splitPatterns = false) {
   let value = '';
   let dynamicAt = -1;
   let split = false;
+  let literalBraceEnd = -1;
+  const braceExpansion = i => {
+    if (i <= literalBraceEnd) return false;
+    if (isBraceExpansion(raw, i)) return true;
+    const close = raw.indexOf('}', i + 1);
+    literalBraceEnd = close < 0 ? raw.length : close;
+    return false;
+  };
   const mark = () => { if (dynamicAt < 0) dynamicAt = value.length; };
   const expands = (t, j) => t[j] === '`' || (t[j] === '$' && /[\w{(@*#?$!-]/.test(t[j + 1] || ''));
   // Sticky, so each `$` is tested in place and the read stays linear. `${#a[@]}` (a count), `"$*"` /
@@ -4425,11 +4523,14 @@ function argvWordShape(raw) {
       continue;
     }
     if (expands(raw, i)) { mark(); split = true; }
-    // A pattern only matters while it can sit inside a flag-name prefix of the flag, so the brace scan runs
-    // at most once per prefix position, and it is one indexOf + slice test (no backtracking regex), so the
-    // whole read stays linear in the word.
-    else if (dynamicAt < 0 && value.length <= SKIP_PRE_PR_REVIEW.length
-      && ('*?['.includes(raw[i]) || (raw[i] === '{' && isBraceExpansion(raw, i)))) mark();
+    // Raw PR option values need pattern detection at any offset. Stop once splitting is known;
+    // cache literal brace spans so nested non-expansions cannot cause repeated suffix scans.
+    // Other callers only need patterns in the bounded flag-name prefix, as before.
+    else if ((splitPatterns ? !split : (dynamicAt < 0 && value.length <= SKIP_PRE_PR_REVIEW.length))
+      && ('*?['.includes(raw[i]) || (raw[i] === '{' && braceExpansion(i)))) {
+      mark();
+      if (splitPatterns) split = true;
+    }
     value += raw[i];
   }
   // A NUL only ever comes from a `$'…'` fragment, and `runValue` already ends THAT fragment there.
@@ -4499,6 +4600,166 @@ function prePrReviewBypass(head) {
   const found = shapes.slice(i).map(mayBeSkipFlag);
   return found.includes('literal') ? 'literal' : found.includes('dynamic') ? 'dynamic' : null;
 }
+
+/** Raw argv words with outer redirects removed; preserve quoting and stop at shell comments. */
+function shellArgvWords(head) {
+  // shellWords separates only outer redirects and keeps substitutions as whole words. Drop each
+  // operator and its target BEFORE reading argv shapes: a process substitution is one redirect
+  // target, and a named descriptor belongs to its operator, never to gh's arguments. Passing these
+  // words through headWords again would split `<(printf x)` at its `<` and leak `(printf x)` into argv.
+  const words = [];
+  let redirectTarget = false;
+  for (const raw of shellWords(head, true)) {
+    // A word-start comment ends argv; quoted or embedded hashes remain literal words.
+    if (scanRun(raw, 0, true)?.kind === 'comment') break;
+    if (/^(?:\\\n)+$/.test(raw)) continue; // A line splice alone contributes neither argv nor a target.
+    if (redirectTarget) { redirectTarget = false; continue; }
+    if (/^(?:[0-9]+|\{[A-Za-z_]\w*\})?(?:&>>?|<<<|<<-?|<>|>>|[<>][&|]?)$/.test(raw.replace(/\\\n/g, ''))) {
+      redirectTarget = true;
+      continue;
+    }
+    words.push(raw);
+  }
+  return words;
+}
+
+/** Read raw creation argv without evaluating shell expansions or consulting gh configuration.
+ * Keep quote provenance: '$GH' is literal text, while "$GH" is an unreadable command. */
+function rawPrCreation(head) {
+  const tokens = shellArgvWords(head).map(raw => ({
+    ...argvWordShape(raw, true), expansionSplit: argvWordShape(raw).split,
+  }));
+  const start = wrapperPrefixLength(tokens.map(word => word.value));
+  const shapes = tokens.slice(start);
+  const words = shapes.map(shape => shape.value);
+  const hidden = i => shapes[i]?.dynamicAt >= 0 || shapes[i]?.split;
+  if (words[0]?.split('/').at(-1) !== 'gh' && !hidden(0)) return null;
+  let i = 1;
+  let uncertain = hidden(0);
+  // Persistent flags may precede either command word. Only single-argument dynamic values
+  // preserve a visible read command: splitting values can inject `create` or consume `pr`.
+  const skipFlags = () => {
+    while (words[i]?.startsWith('-')) {
+      const flag = words[i];
+      const valueFlag = ['-R', '--repo', '--hostname'].includes(flag);
+      const attachedValue = /^(?:-R.|--(?:repo|hostname)=)/.test(flag);
+      if (shapes[i]?.split) return false;
+      if (hidden(i)) {
+        const prefix = flag.slice(0, shapes[i].dynamicAt);
+        if (!attachedValue || !/^(?:-R|--(?:repo|hostname)=)/.test(prefix)) return false;
+        uncertain = true;
+      }
+      i += 1;
+      if (valueFlag) {
+        if (shapes[i]?.split) return false;
+        uncertain ||= hidden(i);
+        i += 1;
+      }
+      if (flag === '--') break;
+    }
+    return true;
+  };
+  if (!skipFlags()) {
+    // A splitting value alone still does not identify an unknown launcher as gh.
+    if (hidden(0) && !words.slice(i).some(word => ['pr', 'api'].includes(word))) return null;
+    return 'dynamic';
+  }
+  // An unknown launcher AND unknown subcommand alone do not identify a gh operation (`$CMD $ARG`).
+  // A visible `gh` still fails closed on its subcommand; an unknown launcher with visible `pr`/`api`
+  // continues below. Leave other launchers to their own guards, including dynamic Node invocations.
+  if (hidden(i)) return hidden(0) ? null : 'dynamic';
+  if (words[i] === 'pr') {
+    i += 1;
+    if (!skipFlags() || hidden(i)) return 'dynamic';
+    if (['create', 'new'].includes(words[i])) return uncertain ? 'dynamic' : 'literal';
+    return null;
+  }
+  if (words[i] !== 'api') return null;
+  let endpoint = null;
+  let dynamicEndpoint = false;
+  let method = null;
+  let dynamicMethod = false;
+  let splitApiValue = false;
+  let payload = false;
+  let opaqueInput = false;
+  const queries = [];
+  for (let k = i + 1; k < words.length; k++) {
+    const arg = words[k];
+    const option = /^(--[\w-]+)(?:=(.*))?$|^-[is]*([XfFRHqtp])(.+)?$/s.exec(arg);
+    const flag = option ? option[1] ?? `-${option[3]}` : arg;
+    // pflag accepts -XPOST and -X=POST (also in clusters). Strip only the short
+    // option separator; a second '=' belongs to the value, as does an empty value.
+    const inline = option ? option[2] ?? option[4]?.replace(/^=/, '') : undefined;
+    const takesValue = ['-X', '--method', '-f', '-F', '--field', '--raw-field', '--input',
+      '-R', '--repo', '--hostname', '-H', '--header', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview'].includes(flag);
+    if (takesValue) {
+      const optionAt = k;
+      const valueAt = inline === undefined ? ++k : k;
+      const value = inline ?? words[valueAt];
+      const unreadable = hidden(optionAt) || hidden(valueAt) || value === undefined;
+      splitApiValue ||= !!shapes[valueAt]?.split;
+      if (flag === '-X' || flag === '--method') {
+        method = value;
+        // gh uses the final explicit method; earlier single-word uncertainty is superseded.
+        // splitApiValue remains sticky because a splitting expansion can inject other argv.
+        dynamicMethod = unreadable;
+      } else if (flag === '--input') {
+        payload = true;
+        opaqueInput = true;
+      } else if (['-f', '-F', '--field', '--raw-field'].includes(flag)) {
+        payload = true;
+        if (value?.startsWith('query=')) {
+          opaqueInput ||= unreadable || value.startsWith('query=@');
+          queries.push(value.slice('query='.length));
+        } else if (unreadable && !/^[A-Za-z_]\w*=/.test(value ?? '')) opaqueInput = true;
+      }
+    } else if (shapes[k]?.expansionSplit || (shapes[k]?.split && shapes[k].dynamicAt === 0)
+      || (arg.startsWith('-') && hidden(k))) return 'dynamic';
+    else if (!arg.startsWith('-') && endpoint === null) {
+      endpoint = arg;
+      dynamicEndpoint = hidden(k);
+    } else if (hidden(k) || (!arg.startsWith('-') && dynamicEndpoint)) return 'dynamic';
+  }
+  // Normalise once before dispatching either API kind, including GH Enterprise URL prefixes.
+  let path;
+  try {
+    const decoded = decodeURIComponent((endpoint ?? '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0]);
+    // Compare routes only after decoding, case folding and segment normalization:
+    // aliases and URL-normalized collection paths must keep the same POST guard.
+    const segments = [];
+    for (const segment of decoded.toLowerCase().split('/')) {
+      if (!segment || segment === '.') continue;
+      if (segment === '..') segments.pop();
+      else segments.push(segment);
+    }
+    path = segments.join('/').replace(/^api\/v3\//, '');
+  } catch { return 'dynamic'; } // An unreadable encoded endpoint needs the explicit operator fallback.
+  if (/^\/?(?:api\/)?graphql$/.test(path)) {
+    if (opaqueInput || splitApiValue) return 'dynamic';
+    // GraphQL strings, block strings and comments are data, including creation-related text.
+    // Only a mutation with the actual creation field is a known inline creation.
+    const creates = queries.some(query => {
+      const code = query.replace(/"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, ' ')
+        .replace(/[,\uFEFF]/g, ' ');
+      // Fragments can precede the operation that spreads them. Commas and BOMs are ignored
+      // GraphQL tokens, so neither can hide the field's argument list.
+      return /\bmutation\b/.test(code) && /\bcreatePullRequest\s*\(/.test(code);
+    });
+    return creates ? (uncertain ? 'dynamic' : 'literal') : null;
+  }
+  // Individual PR endpoints are edits; owner/repo placeholders are valid gh endpoints.
+  const canPost = dynamicMethod || splitApiValue || (method ? method.toUpperCase() === 'POST' : payload);
+  if (!canPost) return null;
+  if (dynamicEndpoint) {
+    // An opaque expansion can contain ? or #, turning even a literal /comments suffix
+    // into query/fragment text after a PR collection. Only known non-POST calls are safe.
+    return 'dynamic';
+  }
+  if (!/^(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)\/pulls$/.test(path)) return null;
+  if (dynamicMethod || splitApiValue) return 'dynamic';
+  return (method ? method.toUpperCase() === 'POST' : payload) ? (uncertain ? 'dynamic' : 'literal') : null;
+}
+
 
 export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLiveLease = false, markedLeaseSlug = null, contestedHolderSlug = null, dispatchKind = null, cwd = null, daemonCloneRoots = [], fixClaimedBranches = [], pushTargets = [], fixPushes = [] } = {}) {
   const s = segment.trim();
@@ -4712,7 +4973,7 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
     // a file and is the same hole by another spelling.
     if (atCommand(/^gh\s+api\b/)
       && (/\bpulls\/\d+/.test(s) || /(?:^|\s)graphql\b/.test(s))
-      && /(?:^|\s)(?:--input\b|-{1,2}[a-zA-Z-]*\s*[\w.]+=@)/.test(s))
+      && /(?:^|\s)(?:--input\b|-{1,2}[a-zA-Z-]*=?\s*[\w.]+=@)/.test(s))
       return 'a `gh api` call whose payload comes from a FILE (`--input`, or a `field=@file` value) cannot be inspected by this guard, and it may rewrite a PR body — which drops the `authored-by-actor` stamp. Refused on shape. Use `node scripts/pr-body-edit.mjs`, or prefix `PR_BODY_STAMP_OK=1` if the payload genuinely does not touch a body.';
   }
 
@@ -4761,7 +5022,11 @@ export function reason(segment, { primaryCwd = false, staleBehind = 0, foreignLi
   }
 
   // Reuse command-position normalization so paths/env wrappers match, but quoted prose does not.
-  if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && atCommand(/^gh\s+pr\s+create\b/))
+  const creation = rawPrCreation(s)
+    ?? (/^gh(?:\s|$)/.test(canon) ? rawPrCreation(canon) : null);
+  if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && creation === 'dynamic')
+    return 'The gh command carries a shell expansion or opaque API payload that could hide raw PR creation without the `authored-by-actor` stamp. For ordinary reads, quote expansions inside values (for example, gh api "repos/$REPO/pulls/$PR" or gh -R "$REPO" pr view 1). Write the command, subcommand and API query literally; for PR creation, use the open-pr operation. Operator fallback: prefix `RAW_PR_CREATE_OK=1`.';
+  if (!hasLeadingEnvEscape(s, 'RAW_PR_CREATE_OK') && creation === 'literal')
     return 'raw `gh pr create` opens a PR with no `authored-by-actor` stamp, so the review gate cannot prove reviewer independence and the mandatory referral reviewer\'s rulings are ignored (plateau-app #204). Open it with `node <web-everything lane>/scripts/operations/run.mjs open-pr --ref=<branch> …` run from the target repo\'s lane clone (works for plateau-app and frontierui too), or repair an existing PR with `node scripts/pr-body-edit.mjs --pr=<n> --repair`. Escape hatch: prefix `RAW_PR_CREATE_OK=1`.';
 
   // Operator-only bypass: inspect script argv, not prose or Node option values.
@@ -5324,7 +5589,8 @@ export async function computeFixClaimCtx(cmd, { caller = {}, cwd = process.cwd()
       if (!hd.unterminated && !parsed.unterminated) {
         const list = parsed.segments.slice();
         if (parsed.continued) list.push(...parseSegments(hd.text, { spliceContinuations: false }).segments);
-        segs = withNestedCommands(list, hd.text).map((x) => String(x).trim());
+        const nested = withNestedCommands(list, hd.text);
+        if (!nested.processError) segs = nested.segments.map((x) => String(x).trim());
       }
     } catch { segs = null; }
     const units = segs ? segs.map((seg, i) => ({ seg, prefix: segs.slice(0, i).join(' ; ') })) : [{ seg: null, prefix: '' }];
@@ -5421,7 +5687,10 @@ export function decide(command, ctx = {}) {
   // quote-CORRECT (r1–r4) lost the coverage the quote-BLIND split had by accident, because a nested
   // command stopped being torn open at its separators. Recursing into those positions restores it
   // structurally — and covers the `bash -c "npm run build"` shape base never caught at all.
-  for (const seg of withNestedCommands(segments, command)) {
+  const nested = withNestedCommands(segments, command);
+  if (nested.processError)
+    return 'The guard cannot safely inspect this process substitution: its syntax is incomplete or its nested commands exceed the inspection limit. Split it into simpler commands and run each step separately.';
+  for (const seg of nested.segments) {
     const r = reason(seg, ctx);
     if (r) return r;
   }
