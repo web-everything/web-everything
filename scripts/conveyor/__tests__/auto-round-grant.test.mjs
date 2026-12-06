@@ -325,6 +325,32 @@ describe('EXIT-CONTINUE-CREDIT card-only writer isolation', () => {
     expect(call(testDeps(empty))).toMatchObject({ action: 'granted', count: 1 });
     expect(call(testDeps(withExit))).toMatchObject({ action: 'granted', count: 1 });
   });
+  it('an edited exit header cannot erase historical card-only usage or episodes on a fresh ledger', () => {
+    const disguise = c => ({ ...c, body: c.body.replace(/^Standing ruling .*$/m, delegated().body.split('\n')[2]) });
+    const historical = Array.from({ length: 3 }, (_, i) => autoGrant({ episode: `${WE}#5654@${HEAD}:review:${i + 1}/0` }));
+    const comments = historical.map(disguise);
+    const cardOnly = { repo: WE, pr: 5654, kind: 'card-only' };
+    const gh = fakeGh({ comments });
+    expect(call(testDeps(gh, false))).toMatchObject({ action: 'cap-reached', used: 3, max: 3 });
+    expect(gh.post).not.toHaveBeenCalled();
+    expect(countStandingRulingGrantRecords(comments, cardOnly)).toBe(3);
+    expect(standingRulingGrantEpisodes(comments, cardOnly)).toEqual(standingRulingGrantEpisodes(historical, cardOnly));
+
+    const oversized = fakeGh({ comments: [...comments, disguise(autoGrant())] });
+    expect(call(testDeps(oversized, false))).toMatchObject({ action: 'cap-reached', used: 4, max: 3 });
+    expect(oversized.post).not.toHaveBeenCalled();
+    const answered = fakeGh({ comments: [disguise(autoGrant({ episode: `${WE}#5654@${HEAD}:review:8/7` }))] });
+    expect(call(testDeps(answered, false))).toMatchObject({ action: 'skip', why: expect.stringContaining('already claimed') });
+    expect(answered.post).not.toHaveBeenCalled();
+    const broken = fakeGh({ comments: [disguise(autoGrant({ episode: null }))] });
+    expect(call(testDeps(broken, false))).toMatchObject({ action: 'skip', why: expect.stringContaining('recoverable') });
+    expect(broken.post).not.toHaveBeenCalled();
+
+    // A header still reserves the first exit slot; restoring card accounting must not grant a later exit record.
+    const mixed = [...comments, delegated()];
+    expect(roundExtensionGrants(mixed, { repo: WE, pr: 5654,
+      standingRuling: testDeps(gh).scopeOf({ pr: { comments: mixed } }) })).toEqual([]);
+  });
   it('malformed delegated episode does not trigger the card-only unrecoverable check', () => {
     const bad = delegated();
     bad.body = bad.body.replace(/"episode":"[^"]+"/, '"episode":null');

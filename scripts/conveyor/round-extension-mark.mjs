@@ -53,6 +53,10 @@ export function buildRoundExtensionComment({ repo, pr, by, actor, channel, reaso
 export function commentNodeId(c) { return typeof c?.node_id === 'string' ? c.node_id : c?.id; }
 export function commentCreatedAt(c) { return c?.createdAt ?? c?.created_at; }
 
+function hasExitContinueFields(record) {
+  return !!record && (Object.hasOwn(record, 'exitRuling') || Object.hasOwn(record, 'delegate'));
+}
+
 /** Structural classification only. Quoted reasons never confer authority or consume an exit slot. */
 function isExitContinueRecord(comment) {
   if (isOperatorAuthored(comment) || !isAutomationAuthored(comment) || typeof comment?.body !== 'string'
@@ -62,7 +66,7 @@ function isExitContinueRecord(comment) {
   if (matches.length !== 1) return false;
   try {
     const r = JSON.parse(matches[0][1]);
-    return !!r && (Object.hasOwn(r, 'exitRuling') || Object.hasOwn(r, 'delegate'));
+    return hasExitContinueFields(r);
   } catch { return false; }
 }
 
@@ -198,13 +202,15 @@ export function countGrantedRoundExtensions(comments, scope) {
 /**
  * CONSERVATIVE, unverified: the rounds every automation-posted standing-ruling grant record on this PR WOULD add if
  * trusted. For ceilings only (e.g. `extend-rounds`'s ten-round admission) — never to raise a cap.
+ * An exit header reserves an exit slot but cannot erase a parsed card-only record from its lifetime usage.
+ * Such an ambiguous comment conservatively consumes room in both kinds; `all` still counts it once.
  */
 export function countStandingRulingGrantRecords(comments, { repo, pr, kind = 'all' }) {
   const slug = (value) => CONSTELLATION_REPOS[value]?.slug ?? value;
   let total = 0;
   for (const comment of Array.isArray(comments) ? comments : []) {
     const exit = isExitContinueRecord(comment);
-    if (kind === 'card-only' && exit || kind === 'exit-continue' && !exit) continue;
+    if (kind === 'exit-continue' && !exit) continue;
     if (!isTrustedMarkerAuthor(comment)) continue;
     // Only the automation's own comments can ever become standing-ruling grants; anyone else's never consumes room.
     if (isOperatorAuthored(comment) || !isAutomationAuthored(comment)
@@ -213,11 +219,12 @@ export function countStandingRulingGrantRecords(comments, { repo, pr, kind = 'al
     for (const m of comment.body.matchAll(/^<!-- round-extension: (.+) -->$/gm)) {
       try {
         const r = JSON.parse(m[1]);
+        if (kind === 'card-only' && exit && hasExitContinueFields(r)) continue;
         if (r?.standingRuling && slug(r.repo) === slug(repo) && r.pr === Number(pr)) total += Math.min(Math.max(Number(r.by) || 1, 1), 5);
       } catch { /* not a record */ }
     }
     // A broken exit header still owns the lifetime slot and reserves room in conservative admission.
-    if (exit && total === beforeExit) total += 1;
+    if (kind !== 'card-only' && exit && total === beforeExit) total += 1;
   }
   return total;
 }
@@ -225,6 +232,7 @@ export function countStandingRulingGrantRecords(comments, { repo, pr, kind = 'al
 /**
  * The limit-hit keys (`episode`) of every automation-posted standing-ruling grant record on this PR, unverified.
  * `unrecoverable` counts records with no usable key — a caller seeding a ledger from them must fail closed.
+ * Card-only episodes, like lifetime usage, follow the parsed record even when its prose claims an exit grant.
  */
 export function standingRulingGrantEpisodes(comments, { repo, pr, kind = 'all' }) {
   const slug = (value) => CONSTELLATION_REPOS[value]?.slug ?? value;
@@ -232,13 +240,14 @@ export function standingRulingGrantEpisodes(comments, { repo, pr, kind = 'all' }
   let unrecoverable = 0;
   for (const comment of Array.isArray(comments) ? comments : []) {
     const exit = isExitContinueRecord(comment);
-    if (kind === 'card-only' && exit || kind === 'exit-continue' && !exit) continue;
+    if (kind === 'exit-continue' && !exit) continue;
     if (!isTrustedMarkerAuthor(comment)) continue;
     if (isOperatorAuthored(comment) || !isAutomationAuthored(comment)
       || typeof comment?.body !== 'string' || !comment.body.startsWith(ROUND_EXTENSION_MARKER + '\n')) continue;
     for (const m of comment.body.matchAll(/^<!-- round-extension: (.+) -->$/gm)) {
       let r;
       try { r = JSON.parse(m[1]); } catch { continue; }
+      if (kind === 'card-only' && exit && hasExitContinueFields(r)) continue;
       if (!r?.standingRuling || slug(r.repo) !== slug(repo) || r.pr !== Number(pr)) continue;
       if (typeof r.episode === 'string' && r.episode.startsWith(`${slug(repo)}#${Number(pr)}@`)) episodes.push(r.episode);
       else unrecoverable += 1;
