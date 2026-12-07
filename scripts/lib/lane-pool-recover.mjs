@@ -1,10 +1,12 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { isUnderTest } from './under-test.mjs';
+import { handoffHome } from './handoff-path.mjs';
+import { workspaceFor } from './lane-pool-paths.mjs';
 import { laneFilterDrivers, laneGitHardeningEnv, LANE_CONFIG_LIST_ARGS, scrubGitRepoEnv } from './lane-git-hardening.mjs';
 import { realSalvageIo, salvagePushLane } from './lane-pool-salvage-push.mjs';
 
@@ -176,12 +178,44 @@ export function buildNeedsYouItem({ repoName, diagnosis, nowIso = new Date().toI
     head: 'lane-pool-full', reason: clean(diagnosis.summary, 100), title: clean(`Lane pool full: ${diagnosis.summary}`, 200), at: nowIso };
 }
 
-export async function emitFullPoolNeedsYou({ repoName, diagnosis, publish }) {
+// Resolve absent feed directories through their nearest existing ancestor, including symlink aliases.
+function realFeedPath(path, realpath) {
+  const missing = [];
+  let ancestor = resolve(path);
+  for (;;) {
+    try { return join(realpath(ancestor), ...missing.reverse()); }
+    catch (e) {
+      if (e.code !== 'ENOENT' || dirname(ancestor) === ancestor) throw e;
+      // A dangling symlink exists but has no proven identity; keep the feed guarded.
+      if (lstatSync(ancestor, { throwIfNoEntry: false })) throw e;
+      missing.push(basename(ancestor));
+      ancestor = dirname(ancestor);
+    }
+  }
+}
+
+/** FLOW-MSG-028: only the feed's own workspace pool may publish to a non-private feed. */
+export async function emitFullPoolNeedsYou({ repoName, poolDir, diagnosis, publish,
+  env = process.env, home = homedir(), file, realpath = realpathSync, log = console.error }) {
   try {
-    if (!publish && isUnderTest() && !process.env.WE_NEEDS_YOU_FEED) throw new Error('test attention publishing requires a private WE_NEEDS_YOU_FEED');
-    const publisher = publish || (await import('../operations/needs-you-feed.mjs')).publishAttention;
-    await publisher(buildNeedsYouItem({ repoName, diagnosis }));
-  } catch (e) { console.error(`lane-pool recovery: attention publish failed: ${message(e)}`); }
+    if (!publish && (isUnderTest() || isUnderTest(env)) && !env.WE_NEEDS_YOU_FEED) throw new Error('test attention publishing requires a private WE_NEEDS_YOU_FEED');
+    const { resolveSettings, publishAttention } = await import('../operations/needs-you-feed.mjs');
+    const { path } = resolveSettings({ env, home, file });
+    let privateFeed = false;
+    if (path.source === 'env') {
+      try {
+        const fallback = resolveSettings({ env: {}, home, file: {} }).path.value;
+        privateFeed = realFeedPath(path.value, realpath) !== realFeedPath(fallback, realpath);
+      } catch { /* Unknown feed identity is non-private: require the canonical pool below. */ }
+    }
+    if (!privateFeed) {
+      let canonical = false;
+      try { canonical = !!poolDir && realpath(dirname(poolDir)) === realpath(join(workspaceFor(handoffHome({ home })), '.lanes')); }
+      catch { /* Missing or unreadable roots cannot establish canonical ownership. */ }
+      if (!canonical) { log(`lane-pool recovery: attention suppressed: non-canonical pool ${clean(poolDir)}`); return; }
+    }
+    await (publish || publishAttention)(buildNeedsYouItem({ repoName, diagnosis }), { path: path.value });
+  } catch (e) { log(`lane-pool recovery: attention publish failed: ${message(e)}`); }
 }
 
 export async function collectVerdicts({ lanePoolDir, runWhois = execFileSync }) {
