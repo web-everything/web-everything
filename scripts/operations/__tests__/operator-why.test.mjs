@@ -269,6 +269,10 @@ describe('drainHold producer log classes', () => {
   ])('C2 a confirmed enqueue clears the previous hold (%s)', message => {
     expect(drainHold(`${h2}\n${drainLine(message)}`, 9)).toBeNull();
   });
+  it('an unverified enqueue with unreadable membership preserves the previous hold', () => {
+    const result = drainLine('#9 fast drain exit 0 — passed every drain gate — enqueued (unverified: membership unreadable)', '2026-12-06T20:52:00.000Z');
+    expect(drainHold(`${h1}\n${result}`, 9)).toEqual({ at: HOLD_AT, reason: 'fast drain TIMED OUT', head: 'abcdef123' });
+  });
   it('an attempt-start, failed fast drain and not-enqueued result never clear a hold', () => {
     const text = [h2,
       drainLine("catch-up #9 catch-up — running the drain's single-PR fast drain 17s after the last event"),

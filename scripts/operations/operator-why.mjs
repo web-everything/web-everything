@@ -31,7 +31,8 @@ export function drainHold(text, pr) {
     if (backoff) held = { at, reason: backoff[1], head: backoff[2] };
     else if (miss) held = { at, reason: miss[1], head: null };
     else if (skip) held = skip[1] === 'already queued' ? null : { at, reason: skip[1], head: null };
-    else if (/\bfast drain exit 0\b/.test(body) && /\[outcome=enqueued\]|passed every drain gate — enqueued/.test(body)) held = null;
+    else if (/\bfast drain exit 0\b/.test(body) && !/\bunverified:/.test(body)
+      && /\[outcome=enqueued\]|passed every drain gate — enqueued/.test(body)) held = null;
   }
   return held;
 }
