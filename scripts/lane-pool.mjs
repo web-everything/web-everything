@@ -3195,7 +3195,7 @@ async function cmdAcquire(repo) {
           const verdictByLane = await collectVerdicts({ lanePoolDir: repo.poolDir });
           const diagnosis = diagnosePool({ ...result, verdictByLane, rejected: names.rejected });
           log(diagnosis.summary);
-          await emitFullPoolNeedsYou({ repoName: repo.name, diagnosis });
+          await emitFullPoolNeedsYou({ repoName: repo.name, poolDir: repo.poolDir, diagnosis });
         } catch (e) { log(`auto-recover failed: ${String(e.message).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ')}`); }
       }
       // #3383 bug 3b / #xj2k2pp — say WHICH happened: a scan that never finished (never proven "all held/dirty"
