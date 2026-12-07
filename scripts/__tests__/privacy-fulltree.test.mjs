@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -51,7 +51,7 @@ function fixture() {
   const f = { root, env, git, put, policy, commit, oid };
   f.scan = async (C, T = C, options = {}, flags = []) => {
     const result = await scanPrivacyFullTree(['--commit', C, '--trusted', T, ...flags],
-      { cwd: root, env, now: () => 0, spawn, spawnSync, ...options });
+      { cwd: root, env, now: () => 0, spawn, spawnSync, readCode: path => readFileSync(join(root, path)), ...options });
     expect(result.output.trim().split('\n')).toHaveLength(1);
     const inventory = JSON.parse(result.output);
     expect(inventory.schema).toBe('privacy-fulltree.v1');
@@ -174,6 +174,48 @@ describe('complete-tree privacy proof', () => {
     const f = fixture(); const C = f.commit();
     const r = await f.scan(C, C, {}, [flag, value]);
     expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('invalid-arguments');
+  });
+  it('exempted private path is still hashed', async () => {
+    const f = fixture(); const path = 'fixtures' + home;
+    const pathEntry = { ...exactEntry(path), lineSha256: hash(path) };
+    const pathLine = { ...exactEntry(policyPath), lineSha256: hash('      "path": "' + path + '",') };
+    f.put(path, home); f.policy([pathEntry, pathLine]); const C = f.commit();
+    const r = await f.scan(C);
+    expect(r.status).toBe(1); expect(r.inventory.incomplete).toEqual([]);
+    expect(r.inventory.findings).toEqual([{ path: 'sha256:' + hash(path), category: 'home-path', count: 1 }]);
+    expect(r.output).not.toContain(path);
+  });
+  it('running code that differs from the trusted blobs refuses', async () => {
+    const f = fixture(); f.put('public.md', 'Public text'); const C = f.commit();
+    const r = await f.scan(C, C, { readCode: undefined });
+    expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('untrusted-code');
+    expect(r.inventory.trustedCode[codePaths[0]]).toBe(f.oid(C, codePaths[0]));
+  });
+  it('running code equal to the trusted blobs is accepted', async () => {
+    const f = fixture();
+    for (const path of codePaths) f.put(path, readFileSync(new URL('../../' + path, import.meta.url)));
+    const C = f.commit();
+    const r = await f.scan(C, C, { readCode: undefined });
+    expect(r.inventory.incomplete).toEqual([]);
+    expect(r.inventory.trustedCode).toEqual(Object.fromEntries(codePaths.map(path => [path, f.oid(C, path)])));
+  });
+  it('a matching scanner with a mismatched library refuses before any blob read', async () => {
+    const f = fixture(); f.put('public.md', 'Public text'); const C = f.commit(); let batches = 0;
+    const r = await f.scan(C, C, { spawn: (...args) => { batches++; return spawn(...args); },
+      readCode: path => path === codePaths[1] ? Buffer.from('mismatched library') : readFileSync(join(f.root, path)) });
+    expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('untrusted-code');
+    expect(r.inventory.incomplete).not.toContain('operational-error');
+    expect(r.inventory.trustedCode).toEqual(Object.fromEntries(codePaths.map(path => [path, f.oid(C, path)])));
+    expect(batches).toBe(0); expect(r.inventory.blobsRead).toBe(0);
+  });
+  it('a code-reader exception refuses without leaking its text', async () => {
+    const f = fixture(); f.put('public.md', 'Public text'); const C = f.commit(); let batches = 0;
+    const sentinel = 'uniquereadersentinel';
+    const r = await f.scan(C, C, { spawn: (...args) => { batches++; return spawn(...args); },
+      readCode: () => { throw new Error(sentinel); } });
+    expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('untrusted-code');
+    expect(r.inventory.incomplete).not.toContain('operational-error');
+    expect(batches).toBe(0); expect(r.output + r.stderr).not.toContain(sentinel);
   });
   it('unchanged tracked hit present at the trusted revision still fails the full-tree scan', async () => {
     const f = fixture(); f.put('unchanged.md', home); const T = f.commit();

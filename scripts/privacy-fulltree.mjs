@@ -1,6 +1,7 @@
 // Complete-tree R972 evidence. Candidate content is data, never executable code.
 import { spawn as nativeSpawn, spawnSync as nativeSpawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +13,7 @@ const CODE = ['scripts/privacy-fulltree.mjs', 'scripts/lib/privacy-terms.mjs'];
 const CEILINGS = { '--budget-ms': 2700000, '--max-entries': 200000,
   '--max-blob-bytes': 64 * 1024 * 1024, '--max-total-bytes': 2 * 1024 ** 3 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const blobOid = bytes => createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
 class Refusal extends Error { constructor(reason) { super(reason); this.reason = reason; } }
 const refuse = reason => { throw new Refusal(reason); };
 
@@ -33,10 +35,11 @@ function parseTree(bytes) {
   return entries;
 }
 
-/** Explicit process, root, environment and clock ports keep fixture runs independent of host state. */
+/** Explicit process, root, environment, clock and code-reader ports keep fixture runs independent of host state. */
 export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = process.env,
   now = () => performance.now(), spawnSync = nativeSpawnSync, spawn = nativeSpawn,
-  setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  setTimer = setTimeout, clearTimer = clearTimeout,
+  readCode = path => readFileSync(new URL('../' + path, import.meta.url)) } = {}) {
   const inventory = { schema: 'privacy-fulltree.v1', commit: null, trusted: null,
     trustedCode: Object.fromEntries(CODE.map(path => [path, null])), policy: { trusted: null, candidate: null },
     entries: 0, blobEntries: 0, gitlinks: 0, blobsRead: 0, bytes: 0, unreadEntries: 0,
@@ -118,6 +121,8 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
       const entry = at(trustedEntries, path);
       if (!entry || !['100644', '100755'].includes(entry.mode)) refuse('untrusted-revision');
       inventory.trustedCode[path] = entry.oid;
+      let running; try { running = blobOid(readCode(path)); } catch { refuse('untrusted-code'); }
+      if (running !== entry.oid) refuse('untrusted-code');
     }
     const basePolicy = at(trustedEntries, POLICY), candidatePolicy = at(entries, POLICY);
     inventory.policy.trusted = basePolicy?.oid ?? null; inventory.policy.candidate = candidatePolicy?.oid ?? null;
@@ -201,7 +206,8 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
         operatorUsernameSha256: identities };
       const options = { path: entry.path, allowlist, operatorUsername: '' };
       const pathHits = scanText(entry.rawPath, options);
-      const safePath = !pathHits.length && /^[\x20-\x7e]+$/.test(entry.rawPath.toString('latin1'))
+      const redact = scanText(entry.rawPath, { ...options, allowlist: { entries: [], operatorUsernameSha256: identities } });
+      const safePath = !redact.length && /^[\x20-\x7e]+$/.test(entry.rawPath.toString('latin1'))
         ? entry.path : 'sha256:' + sha256(entry.rawPath);
       for (const hit of pathHits) record(safePath, 'path:' + hit.pattern);
       if (entry.type === 'commit') { record(safePath, 'unscannable-gitlink'); continue; }

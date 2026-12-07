@@ -107,8 +107,12 @@ and pinning the `privacy-fulltree` workflow to main; rollout and existing-hit cl
    `blobsRead`, `bytes`, `unreadEntries`, `inventorySha256`, `findings`
    (`{ path, category, count }`), `incomplete` reason codes and `result`.
    The digest hashes each `<mode> <oid>\t<path>\0` record in ls-tree order.
-   Paths are literal only if printable ASCII and their own path scan has no
-   hit; otherwise use `sha256:<hex of path bytes>`. Match/line text, line numbers,
+   `trustedCode` names the code that runs: before reading any policy or content
+   blob, the scanner computes the Git blob oid of the bytes of its own file and
+   of the `scripts/lib/privacy-terms.mjs` file it imports, as read from disk,
+   and refuses with `untrusted-code` unless each equals its `trustedCode` oid.
+   Paths are literal only if printable ASCII and their own path scan, run
+   without exemptions, has no hit; otherwise use `sha256:<hex of path bytes>`. Match/line text, line numbers,
    decoded views and error messages never reach stdout, stderr or inventory.
    Stderr contains fixed reason codes only. All child processes are bounded,
    killed on refusal/deadline and awaited before returning.
