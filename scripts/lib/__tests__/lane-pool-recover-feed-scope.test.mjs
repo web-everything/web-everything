@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emitFullPoolNeedsYou } from '../lane-pool-recover.mjs';
@@ -59,6 +59,28 @@ function unreadable(path) {
 }
 
 describe('FLOW-MSG-028 full-pool feed scope', () => {
+  it('an empty caller env cannot hide ambient VITEST or WE_UNDER_TEST from the publishing refusal', async () => {
+    const realpath = vi.fn(realpathSync);
+    const assertRefused = async () => {
+      await emit({ poolDir: canonicalPool, publish: undefined, env: {}, realpath });
+      expect(log.mock.calls).toEqual([['lane-pool recovery: attention publish failed: test attention publishing requires a private WE_NEEDS_YOU_FEED']]);
+      expect(realpath).not.toHaveBeenCalled();
+      expect(existsSync(defaultFeed)).toBe(false);
+    };
+    try {
+      vi.stubEnv('WE_NEEDS_YOU_FEED', undefined);
+      vi.stubEnv('VITEST', 'true');
+      vi.stubEnv('WE_UNDER_TEST', undefined);
+      await assertRefused();
+      log.mockClear();
+      vi.stubEnv('VITEST', undefined);
+      vi.stubEnv('WE_UNDER_TEST', '1');
+      await assertRefused();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('a throwaway pool named web-everything does not publish to the default feed', async () => {
     await emit();
     suppressed();

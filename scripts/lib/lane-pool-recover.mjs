@@ -198,7 +198,7 @@ function realFeedPath(path, realpath) {
 export async function emitFullPoolNeedsYou({ repoName, poolDir, diagnosis, publish,
   env = process.env, home = homedir(), file, realpath = realpathSync, log = console.error }) {
   try {
-    if (!publish && isUnderTest(env) && !env.WE_NEEDS_YOU_FEED) throw new Error('test attention publishing requires a private WE_NEEDS_YOU_FEED');
+    if (!publish && (isUnderTest() || isUnderTest(env)) && !env.WE_NEEDS_YOU_FEED) throw new Error('test attention publishing requires a private WE_NEEDS_YOU_FEED');
     const { resolveSettings, publishAttention } = await import('../operations/needs-you-feed.mjs');
     const { path } = resolveSettings({ env, home, file });
     let privateFeed = false;
