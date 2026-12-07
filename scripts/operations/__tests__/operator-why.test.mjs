@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withRealRepo } from './helpers/real-repo.mjs';
-import { explainWhy, lastMentionLine, whyOperation } from '../operator-why.mjs';
+import { drainHold, holdStatus, explainWhy, lastMentionLine, whyOperation } from '../operator-why.mjs';
 import { ADVISORY_NOTE_MARKER } from '../../conveyor/advisory-round-count.mjs';
 import { advisoryHeadMoveState } from '../../conveyor/reconcile-core.mjs';
 import { createWhyReader, delegationStands } from '../operator-why-io.mjs';
+import * as settingsFiles from '../../lib/settings-files.mjs';
+import { resolveEnqueueOnEventSetting } from '../../lib/enqueue-on-event.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../../lib/review-escalation.mjs';
 
 const base = { subject: { kind: 'pr', id: 5017 }, repo: 'web-everything/web-everything', pr: { state: 'OPEN', labels: [] }, logs: [], checks: [], gaps: [] };
@@ -30,7 +32,7 @@ describe('why first-match owner rules', () => {
     ['skipped review', { pr: { labels: ['review:pending'] }, logs: [{ name: 'review', line: 'skipped: held' }] }, 'review daemon', 'skipped: held', 'rearm'],
     ['red CI', { pr: { labels: ['ready-to-merge'] }, checks: [{ name: 'unit', conclusion: 'FAILURE' }] }, 'drain', 'CI', null],
     ['behind', { pr: { labels: ['ready-to-merge'] }, logs: [{ name: 'drain', line: 'behind main' }] }, 'drain', 'behind main', 'refresh'],
-    ['merge queue', { pr: { labels: ['ready-to-merge'] }, mergePosition: 2 }, 'drain', 'merge queue position 2', null],
+    ['merge queue', { pr: { labels: ['ready-to-merge'] }, mergeQueue: { inQueue: true, position: 2, state: 'QUEUED' } }, 'drain', 'GitHub merge queue position 2 (QUEUED)', null],
     ['fallback', {}, 'unknown', 'no signal found', null],
   ];
   for (const [name, facts, owner, waitingFor, op] of rows) it(name, () => {
@@ -183,6 +185,247 @@ it('keeps the screen bounded while retaining all structured evidence and gaps', 
 it('does not claim CI is green when required checks are unreadable', () => {
   expect(explainWhy({ ...base, pr: { labels: ['ready-to-merge'] }, checksUnavailable: true }).waitingFor).toBe('required checks unavailable');
 });
+
+const HOLD_AT = '2026-12-06T20:51:04.796Z';
+const queueHold = { reason: 'mq-same-head-failed', head: '65bc0560a', at: HOLD_AT };
+const qualifyingFacts = { pr: { headRefOid: '65bc0560a' + '0'.repeat(31) }, headCommittedDate: '2026-12-06T20:00:00Z', readAtMs: Date.parse('2026-12-06T20:55:00Z'), drainHoldPolicy: { enabled: true, ttlMinutes: 30 } };
+const holdLine = `last drain hold: mq-same-head-failed at head 65bc0560a (drain log ${HOLD_AT})`;
+const drainLine = (message, at = HOLD_AT) => `[drain-daemon] ${at} enqueue-on-event: ${message}`;
+const queueSection = out => out.sections.find(section => section.name === 'queue').lines;
+
+describe('why real GitHub merge queue position', () => {
+  const ready = { ...base, ...qualifyingFacts, pr: { ...qualifyingFacts.pr, labels: ['ready-to-merge'] } };
+
+  it('P3 queue position beats a hold and a stale line', () => {
+    const out = explainWhy({ ...ready, mergeQueue: { inQueue: true, position: 1, state: 'AWAITING_CHECKS' },
+      drainHold: queueHold, logs: [{ name: 'drain', line: 'behind main' }] });
+    expect(out.owner).toBe('drain');
+    expect(out.waitingFor).toBe('GitHub merge queue position 1 (AWAITING_CHECKS)');
+    expect(queueSection(out)).toContain('merge queue: position 1, AWAITING_CHECKS (source: GitHub mergeQueueEntry)');
+    expect(queueSection(out)).toContain(holdLine);
+  });
+
+  it.each([{}, { checks: [{ name: 'unit', conclusion: 'failure' }] }, { checksUnavailable: true }])('live checks precede a qualifying hold and show no number (%j)', extra => {
+    const out = explainWhy({ ...ready, ...extra, mergeQueue: { inQueue: false }, drainHold: queueHold });
+    expect(out.owner).toBe('drain'); expect(out.waitingFor).toBe(extra.checksUnavailable ? 'required checks unavailable' : extra.checks ? 'CI' : holdLine);
+    expect(queueSection(out)).toContain(holdLine);
+    expect(out.screen).not.toMatch(/position \d/);
+  });
+
+  it('unknown queue never prints a number from a stale computed rank', () => {
+    const out = explainWhy({ ...ready, mergeQueue: null, mergePosition: 1, mergeOrdering: 'old computed rank',
+      gaps: [{ source: 'merge queue', error: 'graphql timed out' }] });
+    expect(out.waitingFor).toBe('merge queue position unknown (GitHub read failed)');
+    expect(queueSection(out)).toContain('merge queue: unknown (graphql timed out)');
+    expect(out.screen).not.toMatch(/position \d/);
+    expect(out.screen).not.toContain('old computed rank');
+  });
+
+  it('not queued and not held says position unknown', () => {
+    const out = explainWhy({ ...ready, mergeQueue: { inQueue: false }, drainHold: null });
+    expect(out.waitingFor).toBe('not in the GitHub merge queue (position unknown)');
+    expect(queueSection(out)).toContain('merge queue: not in the GitHub merge queue');
+    expect(out.screen).not.toMatch(/position \d/);
+  });
+
+  it('a hold without a head remains history when the GitHub read fails', () => {
+    const out = explainWhy({ ...ready, mergeQueue: null, drainHold: { reason: 'stale base', head: null, at: HOLD_AT } });
+    expect(out.waitingFor).toBe(`last drain hold: stale base (drain log ${HOLD_AT})`);
+    expect(out.screen).not.toMatch(/position \d/);
+  });
+});
+
+describe('drainHold producer log classes', () => {
+  const h1 = drainLine('catch-up #9 — backed off: fast drain TIMED OUT at head abcdef123 (1 of 6 catch-up(s) left; retry later)');
+  const h2 = drainLine('catch-up #9 — miss-backoff: skipped (reason stale base) until head/labels change or TTL');
+
+  it('drainHold reads the real log lines and ignores a later summary and longer PR number', () => {
+    const text = [
+      drainLine('catch-up listed 3 ready PRs; fast drain for #7747 #7526 #7800', '2026-12-06T20:48:40.000Z'),
+      drainLine('#7800 fast drain exit 0 — passed every drain gate — enqueued (already queued) (verified: isInMergeQueue=true, position 1, state AWAITING_CHECKS)', '2026-12-06T20:49:31.000Z'),
+      drainLine('catch-up #7526 — backed off: older hold at head 65bc0560a (2 of 6 catch-up(s) left)', '2026-12-06T20:49:38.000Z'),
+      drainLine('catch-up #7800 — skipped: already queued', '2026-12-06T20:50:55.000Z'),
+      drainLine('catch-up #7526 — backed off: mq-same-head-failed at head 65bc0560a (2 of 6 catch-up(s) left)'),
+      drainLine('catch-up listed 3 ready PRs; fast drain for #7747 #7526 #7800'),
+      drainLine('catch-up #75260 — skipped: held by label'),
+    ].join('\n');
+    expect(drainHold(text, 7526)).toEqual(queueHold);
+    expect(drainHold(text, 7800)).toBeNull();
+  });
+
+  it('H1 records the timeout reason and head', () => {
+    expect(drainHold(h1, 9)).toEqual({ at: HOLD_AT, reason: 'fast drain TIMED OUT', head: 'abcdef123' });
+  });
+  it('H2 records miss-backoff without a known head', () => {
+    expect(drainHold(h2, 9)).toEqual({ at: HOLD_AT, reason: 'stale base', head: null });
+  });
+  it('H3 records a skip other than already queued', () => {
+    expect(drainHold(drainLine('catch-up #9 — skipped: held by label'), 9)).toEqual({ at: HOLD_AT, reason: 'held by label', head: null });
+  });
+  it('C1 already queued clears the previous hold', () => {
+    expect(drainHold(`${h1}\n${drainLine('catch-up #9 — skipped: already queued')}`, 9)).toBeNull();
+  });
+  it.each([
+    '#9 fast drain exit 0 — passed every drain gate — enqueued (verified) [outcome=enqueued]',
+    '#9 fast drain exit 0 — passed every drain gate — enqueued (verified)',
+    'catch-up #9 fast drain exit 0 — verified [outcome=enqueued]',
+  ])('C2 a confirmed enqueue clears the previous hold (%s)', message => {
+    expect(drainHold(`${h2}\n${drainLine(message)}`, 9)).toBeNull();
+  });
+  it('an unverified enqueue with unreadable membership preserves the previous hold', () => {
+    const result = drainLine('#9 fast drain exit 0 — passed every drain gate — enqueued (unverified: membership unreadable)', '2026-12-06T20:52:00.000Z');
+    expect(drainHold(`${h1}\n${result}`, 9)).toEqual({ at: HOLD_AT, reason: 'fast drain TIMED OUT', head: 'abcdef123' });
+  });
+  it('an attempt-start, failed fast drain and not-enqueued result never clear a hold', () => {
+    const text = [h2,
+      drainLine("catch-up #9 catch-up — running the drain's single-PR fast drain 17s after the last event"),
+      drainLine('catch-up #9 fast drain exit 1, 0B stderr, class=incomplete-context — no result'),
+      drainLine('#9 fast drain exit 0 — not enqueued: stale base'),
+    ].join('\n');
+    expect(drainHold(text, 9)).toEqual({ at: HOLD_AT, reason: 'stale base', head: null });
+  });
+  it('inconclusive lines alone supply no hold', () => {
+    const text = [drainLine('catch-up listed 1 ready PR; fast drain for #9'),
+      drainLine("catch-up #9 catch-up — running the drain's single-PR fast drain 17s after the last event")].join('\n');
+    expect(drainHold(text, 9)).toBeNull();
+  });
+  it('another producer or another PR mentioned in a result cannot clear the hold', () => {
+    const text = [h2, `${HOLD_AT} other-daemon: catch-up #9 — skipped: already queued`,
+      drainLine('#90 fast drain exit 0 — passed every drain gate — enqueued [outcome=enqueued]'),
+      drainLine('#10 fast drain exit 0 — passed every drain gate — enqueued #9 [outcome=enqueued]')].join('\n');
+    expect(drainHold(text, 9)).toEqual({ at: HOLD_AT, reason: 'stale base', head: null });
+  });
+});
+
+// All host/forge/process IO is replaced; the only files read are disposable fixture log tails.
+function withQueueFixture(test) {
+  const root = mkdtempSync(join(tmpdir(), 'operator-why-queue-'));
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+  const pr = { number: 5017, state: 'OPEN', labels: ['ready-to-merge'], headRefOid: 'a'.repeat(40) };
+  const drainPath = join(root, 'workspace', 'plateau-app', '.drain-daemon', 'daemon.log');
+  const graphql = vi.fn(() => JSON.stringify({ data: { repository: { pullRequest: {
+    isInMergeQueue: true, mergeQueueEntry: { position: 1, state: 'AWAITING_CHECKS' },
+  } } } }));
+  const run = vi.fn((command, args) => {
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'view') return JSON.stringify(pr);
+    if (command === 'gh' && args[0] === 'api' && args[1] === 'graphql') return graphql();
+    if (command === 'gh' && args[0] === 'api' && args[1] === `repos/${base.repo}/commits/${pr.headRefOid}`) return HOLD_AT;
+    throw new Error(`unexpected external call: ${command} ${args.join(' ')}`);
+  });
+  const unexpected = () => { throw new Error('unexpected host read'); };
+  const tail = vi.fn((path, { maxBytes }) => {
+    expect(path.startsWith(`${root}/`)).toBe(true);
+    return { text: path === drainPath ? readFileSync(path).subarray(-maxBytes).toString('utf8') : '' };
+  });
+  const create = overrides => createWhyReader({
+    root, home: root, coordinationRoot: join(root, 'coordination'), env: {}, run,
+    listFiles: () => [], readText: unexpected, pathExists: () => false, tail, listPlists: () => [], readPlist: unexpected,
+    readCard: () => ({ status: 'active' }), readComments: () => [], readOwnershipSettings: unexpected, readDelegation: unexpected,
+    readRequiredChecks: () => [], readChecks: () => [], readClaims: () => [], runnerLiveness: unexpected,
+    readBuildHolds: () => [], readBackoffs: () => [], readPrepareFailures: () => ({ failures: {} }), readAgents: unexpected,
+    listPrs: () => [], now: () => Date.parse(HOLD_AT), ...overrides,
+  });
+  try {
+    mkdirSync(join(drainPath, '..'), { recursive: true }); writeFileSync(drainPath, '');
+    return test({ root, pr, create, run, graphql, tail, drainPath, input: { pr: pr.number, repo: base.repo } });
+  } finally { cwd.mockRestore(); rmSync(root, { recursive: true, force: true }); }
+}
+
+describe('why queue reader', () => {
+  it('reader uses GitHub and bounds the default GraphQL call with the required fields', () => withQueueFixture(({ create, input, run, graphql }) => {
+    const facts = create()(input);
+    expect(facts.mergeQueue).toEqual({ inQueue: true, position: 1, state: 'AWAITING_CHECKS' });
+    expect(facts.gaps).toEqual([]); expect(graphql).toHaveBeenCalledTimes(1);
+    const [, args, options] = run.mock.calls.find(([, args]) => args[1] === 'graphql');
+    expect(args.join(' ')).toContain('isInMergeQueue mergeQueueEntry{state position}');
+    expect(args.join(' ')).toContain('pullRequest(number:5017)');
+    expect(args).toContain(`owner=${base.repo.split('/')[0]}`); expect(args).toContain(`name=${base.repo.split('/')[1]}`);
+    expect(options).toMatchObject({ encoding: 'utf8', timeout: 60000, maxBuffer: expect.any(Number) });
+    expect(options.maxBuffer).toBeGreaterThan(0); expect(options.maxBuffer).toBeLessThanOrEqual(32 * 1024 * 1024);
+    expect(facts).not.toHaveProperty('mergePosition'); expect(facts).not.toHaveProperty('mergeOrdering');
+  }));
+
+  it.each([
+    ['zero position', { isInMergeQueue: true, mergeQueueEntry: { position: 0 } }],
+    ['missing entry', { isInMergeQueue: true, mergeQueueEntry: null }],
+    ['fractional position', { isInMergeQueue: true, mergeQueueEntry: { position: 1.5 } }],
+    ['string position', { isInMergeQueue: true, mergeQueueEntry: { position: '1' } }],
+    ['negative position', { isInMergeQueue: true, mergeQueueEntry: { position: -1 } }],
+    ['missing membership', { mergeQueueEntry: null }],
+    ['ambiguous membership', { isInMergeQueue: 'true', mergeQueueEntry: { position: 1 } }],
+    ['missing PR', null],
+  ])('reader records a merge queue gap for %s', (_name, answer) => withQueueFixture(({ create, input, graphql }) => {
+    graphql.mockReturnValue(JSON.stringify({ data: { repository: { pullRequest: answer } } }));
+    const facts = create()(input);
+    expect(facts.mergeQueue).toBeNull();
+    expect(facts.gaps).toEqual([expect.objectContaining({ source: 'merge queue', error: expect.any(String) })]);
+    expect(facts).not.toHaveProperty('mergePosition');
+    expect(explainWhy(facts).waitingFor).toBe('merge queue position unknown (GitHub read failed)');
+    expect(explainWhy(facts).screen).not.toMatch(/position \d/);
+  }));
+
+  it.each(['timed out', 'permission denied', 'malformed JSON', 'oversized response'])('reader fails closed when GraphQL returns %s', failure => withQueueFixture(({ create, input, graphql }) => {
+    if (failure === 'malformed JSON') graphql.mockReturnValue('{bad');
+    else graphql.mockImplementation(() => { throw new Error(failure); });
+    const facts = create()(input);
+    expect(facts.mergeQueue).toBeNull();
+    expect(facts.gaps).toEqual([expect.objectContaining({ source: 'merge queue', error: expect.any(String) })]);
+    expect(explainWhy(facts).waitingFor).toBe('merge queue position unknown (GitHub read failed)');
+    expect(explainWhy(facts).screen).not.toMatch(/position \d/);
+    expect(facts).not.toHaveProperty('mergePosition');
+  }));
+
+  it('a false GitHub membership remains unqueued with a null entry', () => withQueueFixture(({ create, input, graphql }) => {
+    graphql.mockReturnValue(JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: false, mergeQueueEntry: null } } } }));
+    const facts = create()(input);
+    expect(facts.mergeQueue).toEqual({ inQueue: false, position: null, state: null }); expect(facts.gaps).toEqual([]);
+  }));
+
+  it.each([[['review:pending']], [[]]])('a non-ready PR never reads the queue or adds a queue gap (%j)', labels => withQueueFixture(({ create, input, pr, graphql }) => {
+    pr.labels = labels;
+    const readQueueEntry = vi.fn(() => { throw new Error('must not read the queue'); });
+    const facts = create({ readQueueEntry })(input);
+    expect(facts.mergeQueue).toBeNull(); expect(readQueueEntry).not.toHaveBeenCalled(); expect(graphql).not.toHaveBeenCalled();
+    expect(facts.gaps).toEqual([]);
+  }));
+
+  it('an item without a linked PR never reads the queue or adds a queue gap', () => withQueueFixture(({ create, graphql }) => {
+    const readQueueEntry = vi.fn(() => { throw new Error('must not read the queue'); });
+    const facts = create({ readQueueEntry })({ item: '5754', repo: base.repo });
+    expect(facts.mergeQueue).toBeNull(); expect(readQueueEntry).not.toHaveBeenCalled(); expect(graphql).not.toHaveBeenCalled();
+    expect(facts.gaps).toEqual([]);
+  }));
+
+  it('linked ready PR uses the injected queue reader and propagates its gap', () => withQueueFixture(({ create, pr, graphql }) => {
+    const readQueueEntry = vi.fn(() => ({ inQueue: true, position: 7, state: 'QUEUED' }));
+    const read = create({ readQueueEntry, listPrs: () => [{ ...pr, headRefName: 'lane/5754-fixture' }] });
+    expect(read({ item: '5754', repo: base.repo }).linkedPrs[0].explanation.waitingFor).toBe('GitHub merge queue position 7 (QUEUED)');
+    expect(readQueueEntry).toHaveBeenCalledTimes(1); expect(readQueueEntry).toHaveBeenCalledWith(base.repo, pr.number); expect(graphql).not.toHaveBeenCalled();
+    readQueueEntry.mockImplementation(() => { throw new Error('queue offline'); });
+    const failed = read({ item: '5754', repo: base.repo });
+    expect(failed.linkedPrs[0].explanation.waitingFor).toBe('merge queue position unknown (GitHub read failed)');
+    expect(failed.gaps).toContainEqual({ source: 'linked PR merge queue', error: 'queue offline' });
+  }));
+
+  it('reads the hold from the same bounded drain tail once, preserving lastMentionLine', () => withQueueFixture(({ create, input, pr, tail, drainPath }) => {
+    const hold = drainLine(`catch-up #${pr.number} — backed off: mq-same-head-failed at head 65bc0560a (2 of 6 catch-up(s) left)`);
+    const summary = drainLine(`catch-up listed 3 ready PRs; fast drain for #7747 #${pr.number}`);
+    writeFileSync(drainPath, `#${pr.number} outside the tail\n${'x'.repeat(600 * 1024)}\n${hold}\n${summary}`);
+    pr.headRefOid = '65bc0560a' + '0'.repeat(31);
+    const facts = create({ readHoldPolicy: () => ({ enabled: true, ttlMinutes: 30 }), readQueueEntry: () => ({ inQueue: false, position: null, state: null }) })(input);
+    expect(facts.drainHold).toEqual(queueHold); expect(explainWhy(facts).waitingFor).toBe(holdLine);
+    expect(facts.logs.find(log => log.name === 'drain').line).toBe(summary);
+    expect(tail.mock.calls.filter(([path]) => path === drainPath)).toEqual([[drainPath, { maxBytes: 512 * 1024 }]]);
+  }));
+
+  it('unreadable drain tail records a gap and never invents a hold or position', () => withQueueFixture(({ create, input }) => {
+    const facts = create({ readQueueEntry: () => ({ inQueue: false }), tail: () => ({ error: 'log unreadable' }) })(input);
+    expect(facts.drainHold).toBeNull(); expect(facts.gaps).toContainEqual({ source: 'log drain', error: 'log unreadable' });
+    expect(explainWhy(facts).waitingFor).toBe('not in the GitHub merge queue (position unknown)');
+    expect(explainWhy(facts).screen).not.toMatch(/position \d/);
+  }));
+});
+
 it('reads daemon paths from plists, binds both claim kinds, and catches individual read failures', () => {
   const read = createWhyReader({
     run: () => JSON.stringify({ number: 5017, state: 'OPEN', labels: [], headRefOid: 'sha' }),
@@ -297,7 +540,7 @@ describe('delegated human hold ownership', () => {
   });
 
   it('delegated hold does not fall to the drain row', () => {
-    const out = explainWhy(hold({ mergePosition: 1 }, ['ready-to-merge']));
+    const out = explainWhy(hold({ mergeQueue: { inQueue: true, position: 1 } }, ['ready-to-merge']));
     expect(out.owner).toBe('orchestrator (R1035)'); expect(out.waitingFor).toBe('human review / park');
   });
 
@@ -445,5 +688,128 @@ describe('delegation reader', () => {
     expect(failed.linkedPrs[0].explanation.owner).toBe('operator');
     expect(failed.gaps).toContainEqual({ source: 'linked PR delegation setting', error: 'delegation offline' });
     expect(readText).not.toHaveBeenCalled();
+  }));
+});
+
+const readyHoldFacts = extra => ({ ...base, ...qualifyingFacts,
+  pr: { ...qualifyingFacts.pr, labels: ['ready-to-merge'] }, drainHold: queueHold, mergeQueue: { inQueue: false }, ...extra });
+const ignoredHolds = [
+  ['hold time unreadable', { drainHold: { ...queueHold, at: 'garbage' } }],
+  ['read time unknown', { readAtMs: NaN }],
+  ['hold time in the future', { drainHold: { ...queueHold, at: '2026-12-06T20:56:00Z' } }],
+  ...[null, { enabled: true, ttlMinutes: 0 }, { enabled: true, ttlMinutes: 1441 }, { enabled: true, ttlMinutes: '30' },
+    { enabled: 'true', ttlMinutes: 30 }, { enabled: true, ttlMinutes: 30.5 }].map(drainHoldPolicy => ['TTL unknown', { drainHoldPolicy }]),
+  ['miss-backoff disabled', { drainHoldPolicy: { enabled: false, ttlMinutes: 30 } }],
+  ...[null, ''].map(headRefOid => ['head unknown', { pr: { labels: ['ready-to-merge'], headRefOid } }]),
+  ['hold head malformed', { drainHold: { ...queueHold, head: 'xyz' } }],
+  ['head moved', { drainHold: { ...queueHold, head: 'aaaaaaaaa' } }],
+  ['head date unknown', { headCommittedDate: null }],
+  ['older than the head commit', { headCommittedDate: '2026-12-06T20:52:00Z' }],
+  ['older than 30 min', { readAtMs: Date.parse('2026-12-06T21:30:00Z') }],
+];
+describe('why ready-to-merge precedence', () => {
+  it.each([
+    ['P1 unreadable checks beat the queue position', { checksUnavailable: true }, 'required checks unavailable'],
+    ['P2 failing CI beats the queue position', { checks: [{ name: 'unit', conclusion: 'failure' }] }, 'CI'],
+  ])('%s', (_name, extra, expected) => {
+    const out = explainWhy(readyHoldFacts({ ...extra, mergeQueue: { inQueue: true, position: 1, state: 'AWAITING_CHECKS' } }));
+    expect(out.waitingFor).toBe(expected); expect(out.suggestedOp).toBeNull();
+    expect(queueSection(out).join(' ')).toContain('position 1');
+  });
+  it('P2b failing CI beats a drain hold', () => {
+    expect(explainWhy(readyHoldFacts({ checks: [{ name: 'unit', conclusion: 'failure' }] })).waitingFor).toBe('CI');
+  });
+  it('P4 stale base beats a drain hold and keeps refresh', () => {
+    const out = explainWhy(readyHoldFacts({ logs: [{ name: 'drain', line: 'behind main' }] }));
+    expect(out.waitingFor).toBe('behind main'); expect(out.suggestedOp).toContain('refresh');
+  });
+  it.each(ignoredHolds)('P5b ignored holds fall to not-queued: %s (%j)', (reason, extra) => {
+    const out = explainWhy(readyHoldFacts(extra));
+    expect(out.waitingFor).toBe('not in the GitHub merge queue (position unknown)');
+    expect(queueSection(out).at(-1)).toBe(`last drain hold: ${extra.drainHold?.reason ?? queueHold.reason}${(extra.drainHold ?? queueHold).head ? ` at head ${(extra.drainHold ?? queueHold).head}` : ''} (drain log ${(extra.drainHold ?? queueHold).at}); ignored: ${reason}`);
+    expect(out.suggestedOp).toBeNull();
+  });
+  it.each([['CLOSED', ['ready-to-merge'], 'nobody', 'nothing (closed)'], ['OPEN', ['review:pending'], 'review daemon', 'review']])('hold does not change earlier rules: %s %j', (state, labels, owner, waitingFor) => {
+    const out = explainWhy(readyHoldFacts({ pr: { ...qualifyingFacts.pr, state, labels } }));
+    expect(out.owner).toBe(owner); expect(out.waitingFor).toBe(waitingFor);
+    if (labels[0] !== 'ready-to-merge') expect(queueSection(out)).toContain(holdLine);
+  });
+});
+describe('holdStatus', () => {
+  it.each(ignoredHolds)('fails closed: %s (%j)', (ignored, extra) => {
+    expect(holdStatus(readyHoldFacts(extra))).toEqual({ qualifies: false, ignored });
+  });
+  it('no hold has no ignore reason', () => expect(holdStatus({})).toEqual({ qualifies: false, ignored: null }));
+  it.each([
+    { drainHold: { ...queueHold, head: '65BC0560A' } },
+    { drainHold: { ...queueHold, head: null } },
+    { drainHold: { ...queueHold, head: null }, headCommittedDate: HOLD_AT },
+  ])('accepts matching heads and headless evidence at or after the commit: %j', extra => {
+    expect(holdStatus(readyHoldFacts(extra))).toEqual({ qualifies: true, ignored: null });
+  });
+  it.each([
+    [{ ...queueHold, at: 'garbage', head: 'aaaaaaaaa' }, null, 'hold time unreadable'],
+    [{ ...queueHold, head: 'aaaaaaaaa' }, null, 'TTL unknown'],
+  ])('first failure wins: %j', (drainHold, drainHoldPolicy, ignored) => {
+    expect(holdStatus(readyHoldFacts({ drainHold, drainHoldPolicy })).ignored).toBe(ignored);
+  });
+  it.each([[30, 30 * 60000, false], [30, 30 * 60000 - 1, true], [5, 6 * 60000, false], [5, 4 * 60000, true], [1440, 20 * 60 * 60000, true]])('TTL %i at age %i qualifies=%s', (ttlMinutes, age, qualifies) => {
+    expect(holdStatus(readyHoldFacts({ drainHoldPolicy: { enabled: true, ttlMinutes }, readAtMs: Date.parse(HOLD_AT) + age })))
+      .toEqual({ qualifies, ignored: qualifies ? null : `older than ${ttlMinutes} min` });
+  });
+});
+function fixtureHold(pr, drainPath, head = '65bc0560a') {
+  pr.headRefOid = qualifyingFacts.pr.headRefOid;
+  writeFileSync(drainPath, drainLine(`catch-up #${pr.number} — backed off: mq-same-head-failed at head ${head} (2 of 6 catch-up(s) left)`));
+}
+describe('why hold policy reader', () => {
+  it.each(['ready with hold', 'ready without hold', 'review with hold'])('reader reads the hold policy only for a ready PR with a hold: %s', kind => withQueueFixture(({ create, input, pr, drainPath }) => {
+    if (kind !== 'ready without hold') fixtureHold(pr, drainPath);
+    if (kind === 'review with hold') pr.labels = ['review:pending'];
+    const readHoldPolicy = vi.fn(() => ({ enabled: true, ttlMinutes: 30 }));
+    const facts = create({ readHoldPolicy })(input);
+    expect(readHoldPolicy).toHaveBeenCalledTimes(kind === 'ready with hold' ? 1 : 0);
+    expect(facts.readAtMs).toBe(Date.parse(HOLD_AT));
+  }));
+  it('throwing policy adds a gap and ignores the hold as TTL unknown', () => withQueueFixture(({ create, input, pr, drainPath }) => {
+    fixtureHold(pr, drainPath);
+    const facts = create({ readHoldPolicy: () => { throw new Error('policy offline'); }, readQueueEntry: () => ({ inQueue: false }) })(input);
+    expect(facts.drainHoldPolicy).toBeNull(); expect(facts.gaps).toContainEqual({ source: 'drain hold policy', error: 'policy offline' });
+    expect(holdStatus(facts).ignored).toBe('TTL unknown');
+    expect(explainWhy(facts).waitingFor).toBe('not in the GitHub merge queue (position unknown)');
+  }));
+  it('default hold policy resolves through the injected env', () => withQueueFixture(({ create, input, pr, drainPath, root }) => {
+    fixtureHold(pr, drainPath);
+    const env = { WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') };
+    const resolveEnqueueSetting = vi.fn(() => ({ catchUp: { missBackoff: { enabled: true, ttlMinutes: 5 } } }));
+    expect(create({ env, resolveEnqueueSetting })(input).drainHoldPolicy).toEqual({ enabled: true, ttlMinutes: 5 });
+    expect(resolveEnqueueSetting).toHaveBeenCalledTimes(1); expect(resolveEnqueueSetting.mock.calls[0][0].env).toBe(env);
+  }));
+  it.each([false, true])('real resolver parity and malformed lower-layer fallback: malformed=%s', malformed => withQueueFixture(({ create, input, pr, drainPath, root }) => {
+    fixtureHold(pr, drainPath);
+    const env = { WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') };
+    if (malformed) writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{bad');
+    // Replace checkout settings IO; the resolver and cascade remain real.
+    const settings = vi.spyOn(settingsFiles, 'readDeclaredSettings').mockReturnValue({ settings: {} });
+    try {
+      const options = malformed ? { resolveEnqueueSetting: ({ env }) => resolveEnqueueOnEventSetting({ env, tool: { catchUp: { missBackoff: 'garbage' } } }) } : {};
+      const facts = create({ env, ...options })(input);
+      expect(facts.drainHoldPolicy).toEqual(malformed ? { enabled: true, ttlMinutes: 30 } : resolveEnqueueOnEventSetting({ env }).catchUp.missBackoff);
+      expect(facts.gaps).toEqual([]); expect(holdStatus(facts)).toEqual({ qualifies: true, ignored: null });
+    } finally { settings.mockRestore(); }
+  }));
+  it('linked PR uses the injected hold policy', () => withQueueFixture(({ create, pr, drainPath }) => {
+    fixtureHold(pr, drainPath);
+    const readHoldPolicy = vi.fn(() => ({ enabled: true, ttlMinutes: 30 }));
+    const facts = create({ readHoldPolicy, readQueueEntry: () => ({ inQueue: false }), listPrs: () => [{ ...pr, headRefName: 'lane/5754-fixture' }] })({ item: '5754', repo: base.repo });
+    expect(readHoldPolicy).toHaveBeenCalledTimes(1); expect(facts.linkedPrs[0].explanation.waitingFor).toBe(holdLine);
+  }));
+  it('why ignores a stale drain hold end to end', () => withQueueFixture(({ create, input, pr, drainPath }) => {
+    fixtureHold(pr, drainPath, 'aaaaaaaaa');
+    const declaration = whyOperation({ readWhy: create({ readHoldPolicy: () => ({ enabled: true, ttlMinutes: 30 }), readQueueEntry: () => ({ inQueue: false }) }) });
+    const read = declaration.steps[0].step.fn({ input });
+    const out = declaration.steps[1].step.fn({ findings: { read } });
+    expect(out.screen).toContain('; ignored: head moved');
+    expect(out.waitingFor).toBe('not in the GitHub merge queue (position unknown)'); expect(out.screen).not.toMatch(/position \d/);
   }));
 });
