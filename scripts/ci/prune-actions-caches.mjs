@@ -24,10 +24,10 @@ import { pathToFileURL } from 'node:url';
 
 // schema-componentsHash-language-CodeQLVersion-commit-runId-attempt
 const OVERLAY = /^codeql-overlay-base-database-\d+-[0-9a-f]{16}-(?<lang>[a-z][a-z0-9+-]*?)-\d+\.\d+\.\d+(?:-[0-9a-z.]+)?-[0-9a-f]{40}-\d+-\d+(?![\s\S])/i;
-// TRAP keys carry a schema version, a CodeQL language, then opaque cache identity.
+// TRAP keys carry schema-CodeQLVersion-language, then opaque cache identity.
 // Enumerate languages to keep the hyphen in c-cpp unambiguous; unfamiliar formats
 // remain unmatched and are retained outside closed PRs.
-const TRAP = /^codeql-trap-\d+-(?<lang>actions|c-cpp|cpp|csharp|go|java|javascript|python|ruby|rust|swift)-[a-z0-9][a-z0-9._-]*(?![\s\S])/i;
+const TRAP = /^codeql-trap-\d+-\d+\.\d+\.\d+-(?<lang>actions|c-cpp|cpp|csharp|go|java|javascript|python|ruby|rust|swift)-[a-z0-9][a-z0-9._-]*(?![\s\S])/i;
 
 export function overlayLanguage(key) {
   const m = OVERLAY.exec(String(key));

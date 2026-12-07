@@ -12,8 +12,11 @@ const script = fileURLToPath(new URL('../prune-actions-caches.mjs', import.meta.
 const c = (id, key, created_at, ref = 'refs/heads/main') => ({ id, key, ref, created_at });
 // Key layout sampled in review; its abbreviated commit is reconstructed for fixtures.
 const overlayKey = (language, id) => `codeql-overlay-base-database-1-c801913f1ee29663-${language}-2.27.5-a8ce0d12ae780000000000000000000000000000-${45461855920 + id}-1`;
-// The TRAP suffix identifies the cache contents/run and is opaque to retention.
-const trapKey = (language, id) => `codeql-trap-1-${language}-c801913f1ee29663-a8ce0d12ae780000000000000000000000000000-${45461855920 + id}-1`;
+// Verbatim actions/caches key supplied by the live inventory in PR #7803's review.
+const sampledTrapKey = 'codeql-trap-1-2.27.6-javascript-67910583091ef155da1caab9e92943ef01a97934';
+// Derive language and identity variants from the sampled format for retention cases.
+const trapKey = (language, id) => sampledTrapKey.replace('javascript', language)
+  .replace('67910583091ef155da1caab9e92943ef01a97934', id.toString(16).padStart(40, '0'));
 const trap = (id, day, language = 'javascript', ref) => c(id, trapKey(language, id), `2026-11-${day}T00:00:00Z`, ref);
 const js = (id, day, ref) => c(id, overlayKey('javascript', id), `2026-11-${day}T00:00:00Z`, ref);
 const py = (id, day, ref) => c(id, overlayKey('python', id), `2026-11-${day}T00:00:00Z`, ref);
@@ -51,19 +54,43 @@ describe('prune-actions-caches', () => {
     expect(ids(selectCachesToDelete(caches, new Set([9])))).toEqual([1, 3, 4, 7, 8, 10, 11, 13]);
   });
 
+  it('prunes the verbatim live TRAP key across CodeQL versions', () => {
+    const caches = [
+      c(1, sampledTrapKey, '2026-11-20T00:00:00Z'),
+      { ...trap(2, '22'), key: trapKey('javascript', 2).replace('2.27.6', '2.28.0') },
+    ];
+    expect(ids(selectCachesToDelete(caches, new Set()))).toEqual([1]);
+  });
+
+  it.each([
+    ['overlay', js],
+    ['TRAP', (id, day, ref) => trap(id, day, 'javascript', ref)],
+  ])('selects each closed-PR %s cache exactly once', (_kind, make) => {
+    const ref = 'refs/pull/5/merge';
+    const caches = [make(1, '20', ref), make(2, '22', ref)];
+    const selectedIds = ids(selectCachesToDelete(caches, new Set()));
+    expect(selectedIds).toEqual([1, 2]);
+    expect(new Set(selectedIds).size).toBe(selectedIds.length);
+  });
+
+  it.each(['refs/heads/main', 'refs/pull/9/merge'])('retains two unknown-language TRAP caches on %s', (ref) => {
+    const caches = [trap(1, '20', 'unknown', ref), trap(2, '22', 'unknown', ref)];
+    expect(selectCachesToDelete(caches, new Set([9]))).toEqual([]);
+  });
+
   it('retains overlays and TRAP caches independently on the same ref and language', () => {
     const caches = [js(1, '20'), js(2, '22'), trap(3, '21'), trap(4, '23')];
     expect(ids(selectCachesToDelete(caches, new Set()))).toEqual([1, 3]);
   });
 
   it('keeps an unmatched key outside closed PRs', () => {
-    const keys = ['other-key', 'codeql-trap-', 'codeql-trap-1-javascript-',
-      'codeql-trap-1-unknown-content', `${trapKey('javascript', 1)}\n`,
+    const keys = ['other-key', 'codeql-trap-', 'codeql-trap-1-2.27.6-javascript-',
+      'codeql-trap-1-javascript-content', `${trapKey('javascript', 1)}\n`,
       `${trapKey('javascript', 1)}\r`, `${trapKey('javascript', 1)}\u2028`];
-    const caches = keys.flatMap((key, i) => [
-      c(i * 2 + 20, key, '2026-11-01T00:00:00Z'),
-      c(i * 2 + 21, key, '2026-11-02T00:00:00Z', 'refs/pull/9/merge'),
-    ]);
+    const caches = keys.flatMap((key, i) => ['refs/heads/main', 'refs/pull/9/merge'].flatMap((ref, j) => [
+      c(i * 4 + j * 2 + 20, key, '2026-11-01T00:00:00Z', ref),
+      c(i * 4 + j * 2 + 21, key, '2026-11-02T00:00:00Z', ref),
+    ]));
     expect(selectCachesToDelete([...caches, trap(1, '20'), trap(2, '22')], new Set([9])).map(d => d.id)).toEqual([1]);
   });
 
@@ -205,7 +232,7 @@ if(a.includes('/pulls')){
 
     it('prunes TRAP caches through the CLI and verifies listed sizes and npm preservation', () => {
       const caches = [
-        trap(1, '20'), trap(2, '22'), trap(3, '23', 'python'),
+        c(1, sampledTrapKey, '2026-11-20T00:00:00Z'), trap(2, '22'), trap(3, '23', 'python'),
         trap(4, '24', 'javascript', 'refs/pull/7/merge'),
         c(5, 'node-cache-x', '2026-11-01T00:00:00Z', 'refs/pull/7/merge'),
       ].map(cache => ({ ...cache, size_in_bytes: 1040000000 }));
