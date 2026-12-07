@@ -51,6 +51,7 @@ import {
   detachedGateExecFn,
   setupScratchClone,
   captureDiff,
+  CAPTURE_GIT_MAX_BUFFER,
   runGate,
   runCodexDirectExec,
   codexDirectTask,
@@ -763,6 +764,99 @@ function initGitRepo(dir) {
 }
 
 describe('captureDiff — the review artifact, never a commit/push', () => {
+  function largeDiffFixture(check) {
+    const dir = mkdtempSync(join(tmpdir(), 'we-capture-large-'));
+    try {
+      for (const key of Object.keys(process.env)) {
+        if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
+      }
+      for (const [key, value] of Object.entries({
+        HOME: dir, XDG_CONFIG_HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
+        GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+      })) vi.stubEnv(key, value);
+      const git = (...args) => defaultExecFn('git', ['-C', dir, ...args], { cwd: dir }).trim();
+      git('init', '--quiet', '--template=');
+      mkdirSync(join(dir, 'other'));
+      writeFileSync(join(dir, 'other/b.txt'), 'before\n');
+      git('add', 'other/b.txt');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+        '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'baseline');
+      const startSha = git('rev-parse', 'HEAD');
+      writeFileSync(join(dir, 'large.txt'), `${'x'.repeat(1000)}\n`.repeat(60_000));
+      check({ dir, startSha });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('diff larger than 50 MiB is captured', () => {
+    largeDiffFixture(({ dir, startSha }) => {
+      const result = captureDiff({ dir, startSha });
+      expect(result.hasChanges).toBe(true);
+      expect(result.diff.length).toBeGreaterThan(50 * 1024 * 1024);
+    });
+  });
+
+  it('write outside the task area is still reported', () => {
+    largeDiffFixture(({ dir, startSha }) => {
+      writeFileSync(join(dir, 'other/b.txt'), 'after\n');
+      const result = captureDiff({ dir, startSha });
+      expect(result.status).toContain('?? large.txt');
+      expect(result.status).toContain(' M other/b.txt');
+      expect(result.diff).toContain('diff --git a/other/b.txt b/other/b.txt');
+      expect(result.diff).toContain('-before\n+after');
+    });
+  });
+
+  it('every captureDiff git call carries the larger limit', () => {
+    const calls = [];
+    captureDiff({ dir: '/fixture', startSha: 'sha0', execFn: (bin, args, opts) => {
+      calls.push({ bin, args, opts });
+      return args.includes('status') ? '?? new.txt\0' : '';
+    } });
+    expect(CAPTURE_GIT_MAX_BUFFER).toBe(256 * 1024 * 1024);
+    for (const command of ['config', 'status', 'add', 'diff', 'log']) {
+      expect(calls.some(({ args }) => args.includes(command))).toBe(true);
+    }
+    expect(calls.filter(({ args }) => args.includes('diff'))).toHaveLength(2);
+    expect(calls.every(({ bin, opts }) => bin === 'git' && opts.maxBuffer === CAPTURE_GIT_MAX_BUFFER)).toBe(true);
+  });
+
+  it.each(['config', 'status', 'diff', 'diff --stat', 'log', 'add'])('overflow on git %s is a named error and fails closed', (command) => {
+    const cause = Object.assign(new Error('spawnSync git ENOBUFS'), { code: 'ENOBUFS' });
+    const calls = [];
+    let thrown;
+    try {
+      captureDiff({ dir: '/fixture', startSha: 'sha0', execFn: (bin, args) => {
+        calls.push(args);
+        if (command === 'diff --stat' ? args.includes('diff') && args.includes('--stat') : args.includes(command)) throw cause;
+        return args.includes('status') ? '?? new.txt\0' : '';
+      } });
+    } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown?.code).toBe('ENOBUFS');
+    expect(thrown?.cause).toBe(cause);
+    expect(thrown?.message).toContain(`git ${command.split(' ')[0]}`);
+    expect(thrown?.message).toContain(String(256 * 1024 * 1024));
+    expect(thrown?.message).toContain('/fixture');
+    expect(thrown?.message).toContain('clean stray intent-to-add entries');
+    if (command === 'add') expect(calls.some(args => args.includes('diff'))).toBe(false);
+  });
+
+  it('keeps non-overflow intent-to-add failures best-effort', () => {
+    const calls = [];
+    const result = captureDiff({ dir: '/fixture', startSha: 'sha0', execFn: (bin, args) => {
+      calls.push(args);
+      if (args.includes('status')) return '?? new.txt\0';
+      if (args.includes('add')) throw Object.assign(new Error('add failed'), { code: 'EACCES' });
+      return args.includes('diff') ? 'tracked change' : '';
+    } });
+    expect(result.hasChanges).toBe(true);
+    expect(result.diff).toBe('tracked change');
+    expect(calls.some(args => args.includes('log'))).toBe(true);
+  });
+
   it('bounds every git read with an explicit deadline so a hung one fails the run', () => {
     const calls = [];
     captureDiff({ dir: '/scratch', startSha: 'sha0', execFn: (bin, args, opts) => { calls.push({ bin, opts }); return ''; } });
