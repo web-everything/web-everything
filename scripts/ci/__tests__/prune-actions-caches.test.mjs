@@ -12,6 +12,9 @@ const script = fileURLToPath(new URL('../prune-actions-caches.mjs', import.meta.
 const c = (id, key, created_at, ref = 'refs/heads/main') => ({ id, key, ref, created_at });
 // Key layout sampled in review; its abbreviated commit is reconstructed for fixtures.
 const overlayKey = (language, id) => `codeql-overlay-base-database-1-c801913f1ee29663-${language}-2.27.5-a8ce0d12ae780000000000000000000000000000-${45461855920 + id}-1`;
+// The TRAP suffix identifies the cache contents/run and is opaque to retention.
+const trapKey = (language, id) => `codeql-trap-1-${language}-c801913f1ee29663-a8ce0d12ae780000000000000000000000000000-${45461855920 + id}-1`;
+const trap = (id, day, language = 'javascript', ref) => c(id, trapKey(language, id), `2026-11-${day}T00:00:00Z`, ref);
 const js = (id, day, ref) => c(id, overlayKey('javascript', id), `2026-11-${day}T00:00:00Z`, ref);
 const py = (id, day, ref) => c(id, overlayKey('python', id), `2026-11-${day}T00:00:00Z`, ref);
 const ids = (r) => r.map((d) => d.id).sort((a, b) => a - b);
@@ -32,6 +35,45 @@ describe('prune-actions-caches', () => {
   it('keeps the newest overlay per language and lists the rest for deletion', () => {
     const caches = [js(1, '20'), js(2, '22'), js(3, '21'), py(4, '19'), py(5, '23')];
     expect(ids(selectCachesToDelete(caches, new Set()))).toEqual([1, 3, 4]);
+  });
+
+  it('keeps only the newest TRAP cache per ref and language', () => {
+    const caches = [
+      trap(1, '20'), { ...trap(2, '22'), key: trapKey('javascript', 2).replace('trap-1-', 'trap-2-') }, trap(3, '21'),
+      trap(4, '19', 'python'), trap(5, '23', 'python'),
+      trap(6, '24', 'javascript', 'refs/pull/9/merge'),
+      trap(7, '21', 'javascript', 'refs/pull/9/merge'),
+      trap(8, '25', 'javascript', 'refs/pull/5/merge'),
+      trap(9, '26', 'c-cpp'), trap(10, '20', 'c-cpp'),
+      { ...trap(11, '18'), key: trapKey('javascript', 11).toUpperCase() },
+      trap(12, '26', 'cpp'), trap(13, '20', 'cpp'),
+    ];
+    expect(ids(selectCachesToDelete(caches, new Set([9])))).toEqual([1, 3, 4, 7, 8, 10, 11, 13]);
+  });
+
+  it('retains overlays and TRAP caches independently on the same ref and language', () => {
+    const caches = [js(1, '20'), js(2, '22'), trap(3, '21'), trap(4, '23')];
+    expect(ids(selectCachesToDelete(caches, new Set()))).toEqual([1, 3]);
+  });
+
+  it('keeps an unmatched key outside closed PRs', () => {
+    const keys = ['other-key', 'codeql-trap-', 'codeql-trap-1-javascript-',
+      'codeql-trap-1-unknown-content', `${trapKey('javascript', 1)}\n`,
+      `${trapKey('javascript', 1)}\r`, `${trapKey('javascript', 1)}\u2028`];
+    const caches = keys.flatMap((key, i) => [
+      c(i * 2 + 20, key, '2026-11-01T00:00:00Z'),
+      c(i * 2 + 21, key, '2026-11-02T00:00:00Z', 'refs/pull/9/merge'),
+    ]);
+    expect(selectCachesToDelete([...caches, trap(1, '20'), trap(2, '22')], new Set([9])).map(d => d.id)).toEqual([1]);
+  });
+
+  it('deletes an unmatched non-npm key on a closed PR', () => {
+    const caches = [
+      c(1, 'other-key', '2026-11-01T00:00:00Z', 'refs/pull/5/merge'),
+      c(2, 'codeql-trap-unmatched', '2026-11-02T00:00:00Z', 'refs/pull/5/merge'),
+      c(3, 'node-cache-x', '2026-11-03T00:00:00Z', 'refs/pull/5/merge'),
+    ];
+    expect(ids(selectCachesToDelete(caches, new Set()))).toEqual([1, 2]);
   });
 
   it('groups the same language across components hashes, CodeQL versions, commits and attempts', () => {
@@ -70,12 +112,14 @@ describe('prune-actions-caches', () => {
   });
 
   it('fails closed without open-PR evidence', () => {
-    const caches = [c(20, 'build-x', '2026-11-01T00:00:00Z', 'refs/pull/7/merge'), js(1, '20'), js(2, '21')];
+    const caches = [c(20, 'build-x', '2026-11-01T00:00:00Z', 'refs/pull/7/merge'), js(1, '20'), js(2, '21'), trap(3, '20'), trap(4, '21')];
     expect(selectCachesToDelete(caches)).toEqual([]);
   });
 
   it.each([
     ['refs/heads/main', overlayKey('javascript', 4)],
+    ['refs/heads/main', trapKey('javascript', 4)],
+    ['refs/pull/7/merge', trapKey('javascript', 4)],
     ['refs/pull/7/merge', overlayKey('javascript', 4)],
     ['refs/pull/7/merge', 'build-x'],
     ['refs/heads/main', 'node-cache-x'],
@@ -157,6 +201,37 @@ if(a.includes('/pulls')){
       const { r, deletes } = run(['--apply']);
       expect(r.status).toBe(0);
       expect(deletes).toEqual(['api -X DELETE repos/o/r/actions/caches/1']);
+    });
+
+    it('prunes TRAP caches through the CLI and verifies listed sizes and npm preservation', () => {
+      const caches = [
+        trap(1, '20'), trap(2, '22'), trap(3, '23', 'python'),
+        trap(4, '24', 'javascript', 'refs/pull/7/merge'),
+        c(5, 'node-cache-x', '2026-11-01T00:00:00Z', 'refs/pull/7/merge'),
+      ].map(cache => ({ ...cache, size_in_bytes: 1040000000 }));
+      const dry = run(['--require-candidates'], { caches });
+      expect(dry.r.status).toBe(0);
+      expect(dry.r.stdout).toContain('2 of 5 caches selected');
+      expect(dry.deletes).toEqual([]);
+      const applied = run(['--apply', '--verify-acceptance'], { caches });
+      expect(applied.r.status).toBe(0);
+      expect(applied.deletes).toEqual([
+        'api -X DELETE repos/o/r/actions/caches/1',
+        'api -X DELETE repos/o/r/actions/caches/4',
+      ]);
+      expect(applied.r.stdout).toContain('Acceptance passed: 3120000000 bytes < 4000000000; all 1 npm cache IDs remain');
+    });
+
+    it('rejects a negative remaining size even when it cancels an oversized positive record', () => {
+      const { r } = run(['--apply', '--verify-acceptance'], {
+        after: [
+          { ...c(3, 'node-cache-x', '2026-11-01T00:00:00Z'), size_in_bytes: 5000000000 },
+          { id: 9, size_in_bytes: -2000000000 },
+        ],
+      });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('every remaining cache size and their sum must be safe non-negative integers');
+      expect(r.stdout).not.toContain('Acceptance passed');
     });
 
     it.each([

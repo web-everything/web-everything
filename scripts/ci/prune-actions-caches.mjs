@@ -3,8 +3,9 @@
  * prune-actions-caches: prune obsolete GitHub Actions caches.
  *
  * CodeQL default setup writes a ~1.7 GB `codeql-overlay-base-database-...` cache
- * on every main push; only the newest one per (ref, language) is useful. This
- * deletes the older overlays plus non-npm caches that belong to closed PR refs.
+ * on every main push; only the newest one per (ref, language) is useful. TRAP
+ * caches (`codeql-trap-...`) follow the same policy, independently of overlays.
+ * This deletes older caches plus non-npm caches that belong to closed PR refs.
  * npm `node-cache-*` caches are always kept. Malformed cache records are skipped;
  * bad enumeration responses, invalid timestamps on any remaining record, or
  * missing open-PR evidence block the entire batch before any DELETE.
@@ -23,10 +24,21 @@ import { pathToFileURL } from 'node:url';
 
 // schema-componentsHash-language-CodeQLVersion-commit-runId-attempt
 const OVERLAY = /^codeql-overlay-base-database-\d+-[0-9a-f]{16}-(?<lang>[a-z][a-z0-9+-]*?)-\d+\.\d+\.\d+(?:-[0-9a-z.]+)?-[0-9a-f]{40}-\d+-\d+(?![\s\S])/i;
+// TRAP keys carry a schema version, a CodeQL language, then opaque cache identity.
+// Enumerate languages to keep the hyphen in c-cpp unambiguous; unfamiliar formats
+// remain unmatched and are retained outside closed PRs.
+const TRAP = /^codeql-trap-\d+-(?<lang>actions|c-cpp|cpp|csharp|go|java|javascript|python|ruby|rust|swift)-[a-z0-9][a-z0-9._-]*(?![\s\S])/i;
 
 export function overlayLanguage(key) {
   const m = OVERLAY.exec(String(key));
   return m ? m.groups.lang.toLowerCase() : null;
+}
+
+function retentionGroup(key) {
+  const overlay = overlayLanguage(key);
+  if (overlay) return { kind: 'overlay', lang: overlay };
+  const trap = TRAP.exec(key);
+  return trap ? { kind: 'TRAP', lang: trap.groups.lang.toLowerCase() } : null;
 }
 
 const prNumber = (ref) => {
@@ -50,9 +62,9 @@ export function selectCachesToDelete(caches, openPrs = null) {
   if (!(openPrs instanceof Set) || list.some((c) => !Number.isFinite(time(c)))) return [];
   const newest = new Map();
   for (const c of list) {
-    const lang = overlayLanguage(c.key);
-    if (!lang) continue;
-    const k = `${c.ref}\n${lang}`;
+    const group = retentionGroup(c.key);
+    if (!group) continue;
+    const k = `${c.ref}\n${group.kind}\n${group.lang}`;
     const cur = newest.get(k);
     if (!cur || time(c) > time(cur)) newest.set(k, c);
   }
@@ -61,12 +73,12 @@ export function selectCachesToDelete(caches, openPrs = null) {
     const pr = prNumber(c.ref);
     if (pr !== null) {
       if (!openPrs.has(pr)) out.push({ id: c.id, key: c.key, reason: `closed PR #${pr}` });
-      if (!overlayLanguage(c.key) || !openPrs.has(pr)) continue;
+      if (!openPrs.has(pr)) continue;
     }
-    const lang = overlayLanguage(c.key);
-    if (!lang) continue;
-    if (newest.get(`${c.ref}\n${lang}`).id !== c.id) {
-      out.push({ id: c.id, key: c.key, reason: `older codeql overlay (${lang}) on ${c.ref}` });
+    const group = retentionGroup(c.key);
+    if (!group) continue;
+    if (newest.get(`${c.ref}\n${group.kind}\n${group.lang}`).id !== c.id) {
+      out.push({ id: c.id, key: c.key, reason: `older codeql ${group.kind} (${group.lang}) on ${c.ref}` });
     }
   }
   return out;
