@@ -11,9 +11,11 @@
  *
  * Usage: node scripts/ci/prune-actions-caches.mjs [--apply] [--repo=owner/name]
  *   --require-candidates: fail if no pruning candidate is found (live dry-run gate).
- *   --verify-acceptance: after --apply, assert usage < 4 GB and all pre-run npm IDs
- *     remain. A failed check needs operator inspection; retention alone cannot
- *     guarantee a byte budget, and concurrent expiry/eviction can remove npm IDs.
+ *   --verify-acceptance: after --apply, require every remaining size_in_bytes to
+ *     be a safe non-negative integer, their sum strictly below 4000000000 bytes,
+ *     and every pre-run npm id still present. A failed check needs operator
+ *     inspection; retention alone cannot guarantee a byte budget, and concurrent
+ *     expiry/eviction can remove npm IDs.
  * Default is a dry run. Uses the `gh` CLI (GH_BIN overrides the binary, for tests).
  */
 import { spawnSync } from 'node:child_process';
@@ -115,8 +117,14 @@ function main() {
   console.log(`${doomed.length} of ${caches.length} caches ${apply ? 'deleted' : 'selected (dry run)'}`);
   if (verifyAcceptance) {
     const after = parseCaches(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/caches?per_page=100`]));
-    const usage = JSON.parse(gh(['api', `repos/${repo}/actions/cache/usage`]));
-    const bytes = usage?.active_caches_size_in_bytes;
+    let bytes = 0;
+    for (const cache of after) {
+      const size = cache?.size_in_bytes;
+      if (!Number.isSafeInteger(size) || size < 0 || !Number.isSafeInteger(bytes + size)) {
+        throw new Error('Acceptance failed: every remaining cache size and their sum must be safe non-negative integers; inspect retained caches');
+      }
+      bytes += size;
+    }
     if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes >= 4_000_000_000) {
       throw new Error('Acceptance failed: cache usage must be known and below 4000000000 bytes; inspect retained caches');
     }

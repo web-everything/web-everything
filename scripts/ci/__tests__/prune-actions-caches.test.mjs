@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { overlayLanguage, parseCaches, parseOpenPrs, selectCachesToDelete } from '../prune-actions-caches.mjs';
 
+const script = fileURLToPath(new URL('../prune-actions-caches.mjs', import.meta.url));
 const c = (id, key, created_at, ref = 'refs/heads/main') => ({ id, key, ref, created_at });
 // Key layout sampled in review; its abbreviated commit is reconstructed for fixtures.
 const overlayKey = (language, id) => `codeql-overlay-base-database-1-c801913f1ee29663-${language}-2.27.5-a8ce0d12ae780000000000000000000000000000-${45461855920 + id}-1`;
@@ -106,7 +108,7 @@ describe('prune-actions-caches', () => {
       const log = join(dir, 'calls.log');
       const fake = join(dir, 'gh');
       const payload = {
-        caches: [{ actions_caches: options.caches ?? [js(1, '20'), js(2, '22'), c(3, 'node-cache-x', '2026-11-01T00:00:00Z')] }],
+        caches: [{ actions_caches: options.caches ?? [js(1, '20'), js(2, '22'), c(3, 'node-cache-x', '2026-11-01T00:00:00Z')].map(c => ({ ...c, size_in_bytes: 1500000000 })) }],
         pulls: [[{ number: 1 }]],
       };
       writeFileSync(
@@ -122,12 +124,13 @@ if(a.includes('/pulls')){
 }else{
   const deleted=fs.readFileSync(${JSON.stringify(log)},'utf8').split('\\n').filter(l=>l.includes('-X DELETE')).map(l=>Number(l.split('/').pop()));
   const records=p.caches[0].actions_caches.filter(c=>!deleted.includes(c.id) && !(o.loseNpm && deleted.length && c.key.startsWith('node-cache-')));
-  process.stdout.write(JSON.stringify([{actions_caches:records}]));
+  process.stdout.write(deleted.length && o.afterRaw !== undefined ? o.afterRaw : JSON.stringify([{actions_caches:deleted.length && o.after !== undefined ? o.after : records}]));
 }\n`,
       );
       chmodSync(fake, 0o755);
-      const r = spawnSync(process.execPath, ['scripts/ci/prune-actions-caches.mjs', '--repo=o/r', ...extraArgs], {
-        env: { ...process.env, GH_BIN: fake },
+      const r = spawnSync(process.execPath, [script, '--repo=o/r', ...extraArgs], {
+        cwd: dir,
+        env: { PATH: process.env.PATH, GH_BIN: fake },
         encoding: 'utf8',
         timeout: 10_000,
       });
@@ -143,7 +146,7 @@ if(a.includes('/pulls')){
     });
 
     it('requires --apply for post-run acceptance without issuing any gh call', () => {
-      const r = spawnSync(process.execPath, ['scripts/ci/prune-actions-caches.mjs', '--verify-acceptance'], {
+      const r = spawnSync(process.execPath, [script, '--verify-acceptance'], {
         env: { ...process.env, GH_BIN: '/nonexistent/gh' }, encoding: 'utf8', timeout: 10_000,
       });
       expect(r.status).toBe(1);
@@ -185,30 +188,47 @@ if(a.includes('/pulls')){
       expect(empty.deletes).toEqual([]);
     });
 
-    it('post-prune usage is below 4 GB and pre-run npm cache IDs remain', () => {
-      const { r, calls, deletes } = run(['--apply', '--verify-acceptance']);
+    it('measures acceptance from the post-delete list', () => {
+      const { r, calls, deletes } = run(['--apply', '--verify-acceptance'], { usageBytes: 11020000000 });
       expect(r.status).toBe(0);
       expect(r.stdout).toContain('Acceptance passed: 3000000000 bytes < 4000000000; all 1 npm cache IDs remain');
       expect(deletes).toEqual(['api -X DELETE repos/o/r/actions/caches/1']);
-      expect(calls.slice(-2)).toEqual([
+      expect(calls).toEqual([
         'api --paginate --slurp repos/o/r/actions/caches?per_page=100',
-        'api repos/o/r/actions/cache/usage',
+        'api --paginate --slurp repos/o/r/pulls?state=open&per_page=100',
+        'api -X DELETE repos/o/r/actions/caches/1',
+        'api --paginate --slurp repos/o/r/actions/caches?per_page=100',
       ]);
     });
 
+    const remaining = (size) => [{ ...c(3, 'node-cache-x', '2026-11-01T00:00:00Z'), size_in_bytes: size }];
     it.each([
-      { usageBytes: 4000000000 },
-      { usageBytes: 5000000000 },
-      { usageRaw: '{}' },
-      { usageRaw: 'garbage' },
-      { usageBytes: -1 },
-      { usageBytes: '3000000000' },
+      { after: remaining(4000000000) },
+      { after: remaining(5000000000) },
+      { after: remaining(undefined) },
+      { after: remaining(null) },
+      { after: remaining(-1) },
+      { after: remaining(0.5) },
+      { after: remaining('3000000000') },
+      { after: remaining(Number.MAX_SAFE_INTEGER + 1) },
+      { after: [...remaining(Number.MAX_SAFE_INTEGER), { id: 9, size_in_bytes: 1 }] },
+      { after: [...remaining(1), null] },
+      { afterRaw: '[{}]' },
+      { afterRaw: '[]' },
+      { afterRaw: 'garbage' },
       { loseNpm: true },
-    ])('fails operational acceptance on excessive/unknown usage or missing npm IDs: %j', (options) => {
+    ])('fails operational acceptance on excessive/unknown listed sizes or missing npm IDs: %j', (options) => {
       // loseNpm applies only after a DELETE so the pre-run inventory includes it.
       const { r } = run(['--apply', '--verify-acceptance'], options);
       expect(r.status).toBe(1);
       expect(r.stdout).not.toContain('Acceptance passed');
+      expect(r.stderr).toMatch(/Acceptance failed|actions_caches|JSON|nonempty array/);
+    });
+
+    it('accepts a listed total one byte below the limit', () => {
+      const { r } = run(['--apply', '--verify-acceptance'], { after: remaining(3999999999) });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('Acceptance passed: 3999999999 bytes');
     });
   });
 
