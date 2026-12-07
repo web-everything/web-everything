@@ -21,10 +21,9 @@ import { countGrantedRoundExtensions } from '../conveyor/round-extension-mark.mj
 import { listDaemonPlistFiles, readPlistAsJson, extractDaemonSpec, classifyDaemonSpec, tailFile } from './daemon-status-io.mjs';
 import { resolveCoordinationRoot } from './coordination-root.mjs';
 import { evaluatePr, rulingNeededRow, redTeamRulingRow } from './operator-queue.mjs';
-import { orderReadyCandidates } from '../merge-ai-prs.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
-import { explainWhy, lastMentionLine } from './operator-why.mjs';
+import { drainHold, explainWhy, lastMentionLine } from './operator-why.mjs';
 
 /** Standing approval delegation; the structured switch, not prose edits, revokes it. */
 export function delegationStands(doc) {
@@ -47,6 +46,18 @@ export function createWhyReader({
   readOwnershipSettings = loadPrOwnershipSettings,
   readRequiredChecks = repo => defaultReadRequiredStatusChecks({ repo, gh: args => String(run('gh', args, { encoding: 'utf8', timeout: 60000 })) }),
   readChecks = (repo, sha) => parseJsonLines(run('gh', checksArgv({ repo, sha }), { encoding: 'utf8', timeout: 60000, maxBuffer: 32 * 1024 * 1024 })),
+  readQueueEntry = (repo, pr) => {
+    const [owner, name, ...extra] = String(repo ?? '').split('/');
+    if (!owner || !name || extra.length || !Number.isInteger(pr) || pr < 1) throw new Error('invalid merge queue repo or PR number');
+    const query = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequest(number:${pr}){isInMergeQueue mergeQueueEntry{state position}}}}`;
+    const response = run('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`], { encoding: 'utf8', timeout: 60000, maxBuffer: 1024 * 1024 });
+    let answer;
+    try { answer = JSON.parse(response); }
+    catch (error) { throw new Error('malformed GitHub merge queue JSON response', { cause: error }); }
+    if (answer?.errors) throw new Error('GitHub merge queue GraphQL response contains errors');
+    const entry = answer?.data?.repository?.pullRequest;
+    return { inQueue: entry?.isInMergeQueue, position: entry?.mergeQueueEntry?.position ?? null, state: entry?.mergeQueueEntry?.state ?? null };
+  },
   readClaims = () => listFixDispatchClaims(join(coordinationRoot, 'fix-dispatch-claims')),
   runnerLiveness = defaultRunnerLiveness,
   readBuildHolds = () => listBuildDispatchHolds({ lockRoot: join(coordinationRoot, 'build-dispatch-holds'), nowMs: now() }),
@@ -60,11 +71,16 @@ export function createWhyReader({
   return ({ pr = 0, item = '', repo }) => {
     const subject = { kind: pr ? 'pr' : 'item', id: pr || item.trim() }, gaps = [];
     const safe = (source, fn, fallback) => { try { return fn(); } catch (error) { gaps.push({ source, error: String(error?.message ?? error).split('\n')[0] }); return fallback; } };
-    const facts = { subject, repo, gaps, operatorLogins: [...OPERATOR_LOGINS] };
+    const facts = { subject, repo, gaps, operatorLogins: [...OPERATOR_LOGINS], mergeQueue: null, drainHold: null };
     const key = repoKeyForSlug(repo) ?? repo;
     const allPrs = safe(pr ? 'open PRs' : 'linked PRs', () => { const rows = listPrs(repo, { state: pr ? 'open' : 'all' }); if (!Array.isArray(rows)) throw new Error('expected PR array'); if (rows.length >= 10000) gaps.push({ source: pr ? 'open PRs' : 'linked PRs', error: 'listing may be truncated' }); return rows; }, []);
     if (pr) {
       facts.pr = safe('PR state', () => JSON.parse(run('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'number,state,isDraft,labels,headRefOid,mergeable,statusCheckRollup,commits'], { encoding: 'utf8', timeout: 60000, maxBuffer: 32 * 1024 * 1024 })), {});
+      if ((facts.pr.labels ?? []).some(label => (label.name ?? label) === 'ready-to-merge')) facts.mergeQueue = safe('merge queue', () => {
+        const entry = readQueueEntry(repo, pr);
+        if (typeof entry?.inQueue !== 'boolean' || (entry.inQueue && (!Number.isInteger(entry.position) || entry.position < 1))) throw new Error('invalid GitHub merge queue membership or position');
+        return entry;
+      }, null);
       if ((facts.pr.labels ?? []).some(label => (label.name ?? label) === 'review:human')) {
         facts.humanHoldDelegated = safe('delegation setting', () => delegationStands(readDelegation()), false);
       }
@@ -93,17 +109,12 @@ export function createWhyReader({
         return rulingNeededRow(repo, facts.pr) || redTeamRulingRow(repo, facts.pr) ? 'RULING NEEDED'
           : evaluation.ready ? 'NEEDS YOU' : facts.standDown ? 'STOOD DOWN' : human ? evaluation.transient ? 'PENDING' : `NOT READY: ${evaluation.reasons.join('; ')}` : 'not in the queue';
       }, 'classification unavailable');
-      // Reuse the drain's pure ready-age ordering; label-age/priority context is explicitly unavailable here.
-      const ready = allPrs.filter(p => (p.labels ?? []).some(l => (l.name ?? l) === 'ready-to-merge')).map(p => ({ ...p, num: p.number }));
-      const ordered = orderReadyCandidates(ready, { now: now() }).ordered;
-      facts.mergePosition = ordered.findIndex(p => p.num === pr) + 1 || null;
-      facts.mergeOrdering = 'drain orderReadyCandidates (ready-age; ages/priority facts unknown; PR-number tie-break)';
     } else {
       facts.card = safe('card', () => { const card = readCard({ ref: item }); if (card.found === false) throw new Error('card not found'); return { ...card, type: card.type ?? readField(card.content ?? '', 'type') ?? readField(card.content ?? '', 'kind') }; }, {});
       facts.linkedPrs = allPrs.filter(p => String(cardForPr(p)) === subject.id).sort((a, b) => Number(b.state === 'OPEN') - Number(a.state === 'OPEN') || b.number - a.number);
       // A single linked PR uses the same explanation, without enumerating all ownership sessions/lanes.
       if (facts.card.status === 'active' && facts.linkedPrs[0]) {
-        const linkedFacts = createWhyReader({ root, home, coordinationRoot, run, listFiles, readText, pathExists, env, readDelegation, tail, listPlists, readPlist, readCard, readComments, readOwnershipSettings, readRequiredChecks, readChecks, readClaims, runnerLiveness, readBuildHolds, readBackoffs, readPrepareFailures, readAgents, listPrs, now })({ pr: facts.linkedPrs[0].number, repo });
+        const linkedFacts = createWhyReader({ root, home, coordinationRoot, run, listFiles, readText, pathExists, env, readDelegation, tail, listPlists, readPlist, readCard, readComments, readOwnershipSettings, readRequiredChecks, readChecks, readQueueEntry, readClaims, runnerLiveness, readBuildHolds, readBackoffs, readPrepareFailures, readAgents, listPrs, now })({ pr: facts.linkedPrs[0].number, repo });
         facts.linkedPrs[0] = { ...facts.linkedPrs[0], explanation: explainWhy(linkedFacts) };
         gaps.push(...linkedFacts.gaps.map(g => ({ ...g, source: `linked PR ${g.source}` })));
       }
@@ -138,7 +149,8 @@ export function createWhyReader({
     }
     for (const file of safe('pass logs', () => listFiles(reviewRoot), [])) if (/^pass-daemon\..*\.log$/.test(file)) paths[`pass:${file.slice(12, -4)}`] ??= join(reviewRoot, file);
     facts.logs = Object.entries(paths).map(([name, path]) => ({ name, path, kb: 512, line: safe(`log ${name}`, () => {
-      const result = tail(path, { maxBytes: 512 * 1024 }); if (!result || result.error) throw new Error(result?.error ?? 'log missing');
+      const result = tail(path, { maxBytes: 512 * 1024 }); if (!result || result.error || typeof result.text !== 'string') throw new Error(result?.error ?? 'log missing');
+      if (name === 'drain' && pr) facts.drainHold = drainHold(result.text, pr);
       return lastMentionLine(result.text, subject);
     }, null) }));
     return facts;

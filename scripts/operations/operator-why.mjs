@@ -1,4 +1,6 @@
-/** Operator decision 2026-10-13: manual intervention without a worker. Pure read-only explanation. */
+/** Operator decision 2026-10-13: manual intervention without a worker. Pure read-only explanation.
+ * For a ready-to-merge PR, why prints GitHub's merge queue position (`mergeQueueEntry.position`, read live) only when GitHub says the PR is in the queue. Otherwise it prints the drain's latest hold line for the PR if there is one, and else says the position is unknown. It never prints a computed rank.
+ */
 import { op } from './registry.mjs';
 import { compute } from './step-kinds.mjs';
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY } from '../lib/constellation-repos.mjs';
@@ -14,6 +16,26 @@ export function lastMentionLine(text, subject) {
   return String(text ?? '').split('\n').filter(line => { try { if (Object.hasOwn(JSON.parse(line), 'timings')) return false; } catch { /* decision prose */ } return pattern.test(line); }).at(-1) ?? null;
 }
 
+/** Latest conclusive hold/clear in the existing drain tail; attempts are not clearance evidence. */
+export function drainHold(text, pr) {
+  if (!/^[1-9]\d*$/.test(String(pr))) return null;
+  const subject = new RegExp(`(?:^|\\s)(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z)\\s+enqueue-on-event: (?:catch-up )?#${pr}(?!\\d)(.*)$`);
+  let held = null;
+  for (const line of String(text ?? '').split('\n')) {
+    const match = line.match(subject);
+    if (!match || !Number.isFinite(Date.parse(match[1]))) continue;
+    const [, at, body] = match;
+    const backoff = body.match(/^ — backed off: (.+) at head ([0-9a-f]{9}) \(/i);
+    const miss = body.match(/ — miss-backoff: skipped \(reason (.+)\) until head\/labels change or TTL$/);
+    const skip = body.match(/^ — skipped: (.+)$/);
+    if (backoff) held = { at, reason: backoff[1], head: backoff[2] };
+    else if (miss) held = { at, reason: miss[1], head: null };
+    else if (skip) held = skip[1] === 'already queued' ? null : { at, reason: skip[1], head: null };
+    else if (/\bfast drain exit 0\b/.test(body) && /\[outcome=enqueued\]|passed every drain gate — enqueued/.test(body)) held = null;
+  }
+  return held;
+}
+
 export function explainWhy(facts) {
   const f = facts, subject = f.subject, isPr = subject.kind === 'pr';
   const labels = names(f.pr?.labels), has = label => labels.includes(label);
@@ -26,6 +48,7 @@ export function explainWhy(facts) {
   const claim = f.claims?.find(c => c.live === true) ?? f.claims?.[0];
   const parked = f.buildHolds?.[0] ?? f.backoffs?.find(b => b.exhausted || b.reason === 'dispatch-backoff-exhausted');
   const linked = f.linkedPrs?.[0];
+  const hold = f.drainHold ? `last drain hold: ${f.drainHold.reason}${f.drainHold.head ? ` at head ${f.drainHold.head}` : ''} (drain log ${f.drainHold.at})` : null;
   // A send-back only counts while it is the latest round verdict AND newer than the current head (a push since then means a stale one).
   // Only operator-authored verdicts count, and a send-back that names another head ("on head <sha>") is not about this head.
   const verdicts = (f.pr?.comments ?? []).filter(c => (f.operatorLogins ?? []).includes(String(c?.author?.login ?? c?.user?.login ?? '').toLowerCase()) && f.operatorLogins.length > 0).map(c => {
@@ -62,10 +85,12 @@ export function explainWhy(facts) {
         /round[- ]?(?:cap|limit)|max.*round/i.test(fixRefusal) ? command('grant-rounds', '--kind=fix --n=1') : blockers.length ? null : command('unpark'));
     }],
     [isPr && has('ready-to-merge'), () => {
+      if (f.mergeQueue?.inQueue === true) return row('drain', `GitHub merge queue position ${f.mergeQueue.position} (${f.mergeQueue.state})`);
+      if (hold) return row('drain', hold);
       if (f.checksUnavailable) return row('drain', 'required checks unavailable');
       if ((f.checks ?? []).some(c => !/^(success|neutral|skipped)$/i.test(c.conclusion ?? c.state ?? ''))) return row('drain', 'CI');
       if (/behind|stale/i.test(log('drain'))) return row('drain', log('drain'), command('refresh'));
-      return row('drain', `merge queue position ${f.mergePosition ?? 'unknown'}`);
+      return row('drain', f.mergeQueue?.inQueue === false ? 'not in the GitHub merge queue (position unknown)' : 'merge queue position unknown (GitHub read failed)');
     }],
     [!isPr && parked, () => row(`nobody (parked: ${parked.reason ?? parked.meta?.reason ?? 'build hold'})`, 'operator unpark', command(['prepare-unstamped', 'prepare-stamp-pending'].includes(parked.reason ?? parked.meta?.reason) ? 'retry-prepare' : 'unpark'))],
     [!isPr && f.prepareFailures?.some(p => p.held && !p.completed), () => row('nobody (parked: prepare failure)', 'prepare failure held', command('retry-prepare'))],
@@ -88,7 +113,12 @@ export function explainWhy(facts) {
       ...(f.prepareFailures ?? []).map(p => `prepare: ${p.cause ?? 'unknown'}; held=${p.held}; completed=${p.completed ?? false}`),
       ...(f.roundExtensions != null ? [`round extensions granted: ${f.roundExtensions}`] : []),
     ]),
-    section('queue', isPr ? [f.queueSection ?? 'not in the queue', `merge queue: ${f.mergePosition ?? '—'}; ${f.mergeOrdering ?? 'ordering unavailable'}`] : [f.card?.queued == null ? '—' : `queued: ${f.card.queued}`]),
+    section('queue', isPr ? [f.queueSection ?? 'not in the queue',
+      f.mergeQueue?.inQueue === true ? `merge queue: position ${f.mergeQueue.position}, ${f.mergeQueue.state} (source: GitHub mergeQueueEntry)`
+        : f.mergeQueue?.inQueue === false ? 'merge queue: not in the GitHub merge queue'
+          : `merge queue: unknown (${f.gaps?.find(g => g.source === 'merge queue')?.error ?? 'GitHub read unavailable'})`,
+      ...(hold ? [hold] : []),
+    ] : [f.card?.queued == null ? '—' : `queued: ${f.card.queued}`]),
     section('owner', [`owner: ${result.owner}`, `waiting for: ${result.waitingFor}`]),
   ];
   // Preserve complete structured evidence; bound only the operator's screen, with explicit omitted counts.
