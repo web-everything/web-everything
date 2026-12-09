@@ -415,6 +415,20 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
     it('RED->GREEN: a blocker indexed before ACC(H0) but later by finite time still blocks', () => {
       expect(derive([adv('changes', H, 12), acc(OTHER, 7), stamp('restamp', 13)])).toBe('sent-back-review');
     });
+    const zFor = (head, hour) => comment(`${producer.CHANGES_VERDICT_PREFIX}\nStill blocked.\n${escalation.buildReviewedShaMarker(head)}`, hour);
+    const zBare = hour => comment(`${producer.CHANGES_VERDICT_PREFIX}\nStill blocked.`, hour);
+    it.each(stampNames)('r11 block: [ADV(ch,H), ACC(OTHER), %s(H)] and [Z(H), ACC(OTHER), %s(H)]', name => {
+      expect(derive([adv('changes', H, 6), acc(OTHER, 7), stamp(name, 9)])).toBe('sent-back-review');
+      expect(derive([zFor(H, 6), acc(OTHER, 7), stamp(name, 9)])).toBe('sent-back-review');
+    });
+    it('r11 block: [ACC(H0), Z(H0) or headless Z, RESTAMP(H1)] stays blocked when the blocker follows the accept', () => {
+      expect(derive([acc(OTHER, 7), zFor(OTHER, 8), stamp('restamp', 9)])).toBe('sent-back-review');
+      expect(derive([acc(OTHER, 7), zBare(8), stamp('restamp', 9)])).toBe('sent-back-review');
+    });
+    it('r11 ready: a Z for another head or a headless Z is cleared by any later fresh accept', () => {
+      expect(derive([zFor(OTHER, 6), acc(OTHER, 7), stamp('restamp', 9)])).toBe('ready-to-merge');
+      expect(derive([zBare(6), acc(OTHER, 7), stamp('restamp', 9)])).toBe('ready-to-merge');
+    });
     it.each(['restamp', 'human carry'])('GREEN both: [ADV(changes,H0), ACC(H0), %s(H1)] is ready', name => {
       expect(derive([adv('changes', OTHER, 7), acc(OTHER, 8), stamp(name, 9)])).toBe('ready-to-merge');
     });
@@ -458,8 +472,11 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
       to: 'accepted', actor: 'fixture', headSha: H, body: adv('accept').body,
     }))], 'ready-to-merge'],
     ...['accepted', 'clear-human', 'restamp', 'carried restamp', 'human carry', 'numbering restamp'].map(name =>
-      [`B1 producer ${name}`, () => [adv('changes'), comment(producerBodies().find(([kind]) => kind === name)[1])],
-        ['accepted', 'clear-human'].includes(name) ? 'ready-to-merge' : 'sent-back-review']), // r10: no-new-review stamps never clear a same-head blocker
+      [`B1 producer ${name}`, () => ['accepted', 'clear-human'].includes(name)
+        ? [adv('changes'), comment(producerBodies().find(([kind]) => kind === name)[1])]
+        // r11: a no-new-review stamp follows an earlier approval that outlived the changes advisory (other head)
+        : [adv('changes', OTHER, 7), acc(OTHER, 8), comment(producerBodies().find(([kind]) => kind === name)[1], 9)],
+      'ready-to-merge']),
     ['N1 later advisory', () => [acc(), adv('changes', H, 10)], 'sent-back-review'],
     ['N1 replay then advisory', () => [...replay(), adv('changes', H, 10)], 'sent-back-review'],
     ['F3 replay then changes', () => [...replay(), changes()], 'sent-back-review'],

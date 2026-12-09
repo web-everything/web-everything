@@ -17,7 +17,7 @@ import { latestUnresolvedStandDown, isTerminalStandDown, isOperatorAnswerStandDo
 import { isAdvisoryMechanismStandDownSuperseded } from './advisory-fix-mark.mjs';
 import { reviewedHeadVerdicts } from './review-churn.mjs';
 import { parseReviewedSha, acceptanceCoversHead } from '../lib/review-escalation.mjs';
-import { isReviewVerdictComment, verdictKind } from './mechanical-round-cap.mjs';
+import { isReviewVerdictComment, verdictKind, verdictJudged } from './mechanical-round-cap.mjs';
 
 // Module-private, frozen: callers can neither mutate the allowlist nor widen it.
 const ACCEPT_HEADINGS = Object.freeze([
@@ -164,22 +164,23 @@ export function headVerdictState({ labels, comments, head } = {}) {
   // Fail closed: the raw first line must equal one of the four producer headings.
   const firstLine = String(trusted[acceptIndex]?.body ?? '').split('\n', 1)[0].replace('\r', '');
   if (!isAcceptHeading(firstLine)) return 'block';
-  // r10: only a FRESH review accept (accepted or clear-human) anchors ordering; "no new review" restamps and
-  // carries do not move the anchor, so they can never clear a blocker the earlier approval did not outlive.
-  const anchor = trusted.findLastIndex(c => FRESH_HEADINGS.has(String(c?.body ?? '').split('\n', 1)[0].replace('\r', ''))
-    && reviewedHeadVerdicts([c]).at(-1)?.accept === true);
-  const anchorAt = anchor < 0 ? NaN : timeOf(trusted[anchor]);
-  // Any later trusted canonical changes-requested comment blocks, with or without advisory fields.
-  const isChanges = c => isReviewVerdictComment(c) && verdictKind(c) === 'changes';
-  const laterChanges = trusted.some((c, i) => isChanges(c)
-    && (i > anchor || (Number.isFinite(anchorAt) && Number.isFinite(timeOf(c)) && timeOf(c) > anchorAt)));
-  if (laterChanges) return 'block';
-  const blocked = parseAdvisories(trusted).some(a => {
-    if (a.outcome === ADVISORY_OUTCOMES.ACCEPT || !advisoryCoversHead(a, head)) return false;
-    const blockingAt = timeOf(trusted[a.index]);
-    return a.index >= anchor
-      || (Number.isFinite(anchorAt) && Number.isFinite(blockingAt) && blockingAt > anchorAt);
+  // r11: per-blocker clearing. Only a FRESH review accept (accepted or clear-human heading) clears a blocker;
+  // "no new review" restamps and carries never do. A blocker naming the current head is cleared only by a later
+  // fresh accept OF the current head; any other blocker (other head, headless) by any later fresh accept.
+  // "Later" = later index and not earlier by a finite timestamp.
+  const fresh = trusted.flatMap((c, i) => {
+    const v = reviewedHeadVerdicts([c]).at(-1);
+    return FRESH_HEADINGS.has(String(c?.body ?? '').split('\n', 1)[0].replace('\r', '')) && v?.accept
+      ? [{ i, at: timeOf(c), head: v.head }] : [];
   });
+  const clearedBy = (bi, bAt, onHead) => fresh.some(f => f.i > bi
+    && !(Number.isFinite(f.at) && Number.isFinite(bAt) && bAt > f.at) && (!onHead || f.head === head));
+  // Any trusted canonical changes-requested comment (with or without advisory fields) blocks until cleared.
+  const isChanges = c => isReviewVerdictComment(c) && verdictKind(c) === 'changes';
+  const laterChanges = trusted.some((c, i) => isChanges(c) && !clearedBy(i, timeOf(c), verdictJudged(c, head)));
+  if (laterChanges) return 'block';
+  const blocked = parseAdvisories(trusted).some(a => a.outcome !== ADVISORY_OUTCOMES.ACCEPT
+    && advisoryCoversHead(a, head) && !clearedBy(a.index, timeOf(trusted[a.index]), true));
   return blocked ? 'block' : 'accept';
 }
 
