@@ -7,10 +7,10 @@
  * `failure`. A `cancelled` run with no failed job in any attempt is skipped; a `failure` run
  * with no failed job ends collection; at least one run must contribute. A `cancelled` latest
  * attempt (a rerun stopped after the queue branch was removed) therefore does not hide the
- * earlier attempt's failed jobs. Each job counts by its latest non-cancelled row only (rule
- * F7.1): the highest `run_attempt` whose conclusion is not `cancelled` decides, and only
- * `failure` counts. Success, skipped and neutral rows count nothing; cancelled rows never
- * decide or count. The collector returns wholly empty evidence if any row's `run_attempt`
+ * earlier attempt's failed jobs. Each job counts by its latest success-or-failure row only
+ * (rule F7.4): the highest `run_attempt` whose conclusion is `success` or `failure` decides,
+ * and only `failure` counts. Only a passing rerun shows a failure was fixed; cancelled,
+ * skipped and neutral rows never decide or count. The collector returns wholly empty evidence if any row's `run_attempt`
  * is missing or not an integer, or a job name repeats within one attempt.
  * Regression coverage in __tests__/mq-failure-evidence.test.mjs:
  * - positive_cancelled_latest_attempt1_failed retains failures followed by cancellation.
@@ -25,7 +25,7 @@
  * admits that as `real`, and drain-mq-failure-recovery.mjs may then route it for a normal fix
  * (never a mechanical refresh). This exception is preserved unchanged.
  */
-/** Rule F7.1: per job name, the latest NON-CANCELLED row (highest run_attempt) decides; only a `failure` there counts.
+/** Rule F7.4: per job name, the latest SUCCESS-or-FAILURE row (highest run_attempt) decides; only a `failure` there counts.
  * Returns null (fail closed) when any row lacks an integer run_attempt or a name repeats within one attempt. */
 export function decidingFailedJobs(jobs) {
   const attemptsByName = new Map(), decidingByName = new Map();
@@ -35,7 +35,7 @@ export function decidingFailedJobs(jobs) {
     attempts.add(job.run_attempt);
     attemptsByName.set(job.name, attempts);
     const deciding = decidingByName.get(job.name);
-    if (job.conclusion !== 'cancelled' && (!deciding || job.run_attempt > deciding.run_attempt)) decidingByName.set(job.name, job);
+    if ((job.conclusion === 'success' || job.conclusion === 'failure') && (!deciding || job.run_attempt > deciding.run_attempt)) decidingByName.set(job.name, job);
   }
   return [...decidingByName.values()].filter(job => job.conclusion === 'failure');
 }
