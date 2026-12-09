@@ -19,12 +19,17 @@ import { reviewedHeadVerdicts } from './review-churn.mjs';
 import { parseReviewedSha, acceptanceCoversHead } from '../lib/review-escalation.mjs';
 import { isReviewVerdictComment, verdictKind } from './mechanical-round-cap.mjs';
 
-export const ACCEPT_HEADINGS = Object.freeze(new Set([
+// Module-private, frozen: callers can neither mutate the allowlist nor widen it.
+const ACCEPT_HEADINGS = Object.freeze([
   '✅ review — accepted',
   '✅ review — `review:human` cleared via the sanctioned path',
   '📌 review — acceptance re-stamped after a rebase (no new review)',
   '📌 review — human clearance carried forward (equivalent change after a mechanical refresh, no new review)',
-]));
+]);
+/** True only for an exact producer accept heading (no prefix match). */
+export const isAcceptHeading = (line) => ACCEPT_HEADINGS.includes(line);
+/** A fresh copy of the four headings; mutating it never changes `isAcceptHeading`. */
+export const acceptHeadings = () => [...ACCEPT_HEADINGS];
 
 export const PR_STATUS_PREFIX = 'status:';
 export const PR_STATUS_STATES = Object.freeze([
@@ -156,7 +161,7 @@ export function headVerdictState({ labels, comments, head } = {}) {
   });
   // Fail closed: the raw first line must equal one of the four producer headings.
   const firstLine = String(trusted[acceptIndex]?.body ?? '').split('\n', 1)[0].replace('\r', '');
-  if (!ACCEPT_HEADINGS.has(firstLine)) return 'block';
+  if (!isAcceptHeading(firstLine)) return 'block';
   const acceptAt = timeOf(trusted[acceptIndex]);
   // Any later trusted canonical changes-requested comment blocks, with or without advisory fields.
   const isChanges = c => isReviewVerdictComment(c) && verdictKind(c) === 'changes';

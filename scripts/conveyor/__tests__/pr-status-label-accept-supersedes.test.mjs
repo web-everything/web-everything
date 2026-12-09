@@ -61,6 +61,10 @@ vi.mock('node:fs', async original => {
     'provider-capacity.json': JSON.stringify((await vi.importActual('../../settings/provider-capacity.json')).default),
     'worker-result.v1.json': JSON.stringify((await vi.importActual('../../../schemas/worker-result.v1.json')).default),
   };
+  const DECLARED_EMPTY_JSON = ['scripts/dispatch-settings.json', 'scripts/lib/delivery-platform-preferences.json',
+    'scripts/lib/delivery-priority-settings.json', 'scripts/settings/fix-executor.json', 'scripts/settings/fix.json',
+    'scripts/settings/red-team.json', 'scripts/settings/stand-down.json', 'scripts/verify-settings.json',
+    'scripts/conveyor/ci-heal-verdict-settings.json'];
   const nameOf = path => path instanceof URL ? fileURLToPath(path) : String(path);
   const inFixture = path => io.root && nameOf(path).startsWith(`${io.root}/`);
   const refuse = path => {
@@ -77,8 +81,9 @@ vi.mock('node:fs', async original => {
         'dispatch-thresholds.mjs', 'settings-files.mjs', 'seat-assessment.mjs'].includes(name.split('/').at(-1))) {
         return 'fixture source bytes for unrelated policy digests';
       }
-      if (name.endsWith('.json')) return '{}'; // Explicit empty configuration, never a host read.
-      return refuse(path);
+      // Declared empty configuration: only these exact repo settings files, never a host read.
+      if (DECLARED_EMPTY_JSON.some(suffix => name.endsWith(`/${suffix}`))) return '{}';
+      return refuse(path); // Every other read (JSON included) is recorded in io.unexpected.
     },
     existsSync: path => inFixture(path) ? fs.existsSync(path) : false,
     realpathSync: path => inFixture(path) ? fs.realpathSync(path) : nameOf(path),
@@ -391,9 +396,24 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
   it('four-heading producer pin: the real producers and ACCEPT_HEADINGS are equal in both directions', () => {
     const produced = new Set(producerBodies().map(([, body]) => body.split('\n', 1)[0]));
     expect(produced.size).toBe(4);
-    expect(Object.isFrozen(status.ACCEPT_HEADINGS)).toBe(true);
-    expect(new Set(status.ACCEPT_HEADINGS)).toEqual(produced);
-    expect(produced).toEqual(status.ACCEPT_HEADINGS);
+    expect(status.ACCEPT_HEADINGS).toBeUndefined();
+    expect(new Set(status.acceptHeadings())).toEqual(produced);
+    for (const heading of produced) expect(status.isAcceptHeading(heading)).toBe(true);
+    expect(status.isAcceptHeading('✅ review — accepted? No')).toBe(false);
+  });
+  it('fixture IO guard: an undeclared JSON read throws and lands in io.unexpected (no empty-config fallback)', async () => {
+    const guardedFs = await import('node:fs');
+    const path = '/nonexistent-host/undeclared-config.json';
+    expect(() => guardedFs.readFileSync(path, 'utf8')).toThrow(/undeclared fixture IO/);
+    expect(io.unexpected).toEqual([path]);
+    io.unexpected.length = 0; // consumed: the afterEach assertion would otherwise fail this test on purpose
+  });
+  it('acceptHeadings() returns a copy: mutating it never widens isAcceptHeading', () => {
+    const copy = status.acceptHeadings();
+    copy.push('✅ review — forged'); copy.length = 0;
+    expect(status.isAcceptHeading('✅ review — forged')).toBe(false);
+    expect(status.isAcceptHeading('✅ review — accepted')).toBe(true);
+    expect(status.acceptHeadings()).toHaveLength(4);
   });
 
   // Each matrix row is one independently measured derive outcome (no helper-export dependency).
@@ -533,7 +553,7 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
       const collect = node => { allNodes.push(node); ts.forEachChild(node, collect); };
       collect(sf);
       expect(allNodes.filter(ts.isStringLiteralLike).map(node => node.text).filter(value => value.includes(' review — ')))
-        .toEqual([...status.ACCEPT_HEADINGS]);
+        .toEqual(status.acceptHeadings());
       expect(text).not.toContain("from '../review-set-label.mjs'");
       const strings = nodes.filter(node => ts.isStringLiteralLike(node)).map(node => node.text);
       expect(strings.filter(value => value.includes('<!--') || value.includes('✅ review'))).toEqual([]);
