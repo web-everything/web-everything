@@ -153,8 +153,8 @@ describe('mq failure integration completeness', () => {
         head_branch: `gh-readonly-queue/main/pr-${identity.pr}-${'b'.repeat(40)}` }], complete: true, nextPage: null })),
       isAncestor: vi.fn(async () => true),
       listJobs: vi.fn(async () => ({ jobs: [
-        { id: 901, name: 'outside-diff tests', conclusion: 'failure' },
-        { id: 902, name: 'unidentified failing tests', conclusion: 'failure' },
+        { id: 901, name: 'outside-diff tests', conclusion: 'failure', run_attempt: 1 },
+        { id: 902, name: 'unidentified failing tests', conclusion: 'failure', run_attempt: 1 },
       ], complete: true, nextPage: null })),
       readJobLog: vi.fn(async ({ jobId }) => ({ text: jobId === 901
         ? 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected true'
