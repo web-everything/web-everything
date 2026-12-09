@@ -694,7 +694,7 @@ export const OPERATIONS = Object.freeze({
   }),
   'codex-audit': () => ({
     declaration: op('codex-audit', {
-      input: { base: { type: 'string' }, head: { type: 'string' }, designed: { type: 'string', optional: true } },
+      input: { base: { type: 'string' }, head: { type: 'string' }, designed: { type: 'string', required: false } },
       verdictFrom: 'assess',
       audit: effect({ reads: ['input.base', 'input.head', 'input.designed'], effects: ({ input }) => [{
         type: 'codex-audit.run', payload: input, idempotent: false,
