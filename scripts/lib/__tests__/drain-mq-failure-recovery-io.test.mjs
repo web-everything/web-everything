@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDrainMqFailureRecoveryIo, routeMqFailureOnHold, createMqFailureRouteQueue } from '../drain-mq-failure-recovery-io.mjs';
 import { createMqFailureLedger } from '../mq-failure-ledger.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
+import { classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
 import { admitMqFailureRoute } from '../../conveyor/mq-failure-intake.mjs';
 
 const identity = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
@@ -366,4 +367,251 @@ describe('pass-local MQ route FIFO', () => {
     'queue ignores dry-run, unknown-cause and non-offered holds: %j', async overrides => {
       const f = queue(); expect(f.q.add(offer(overrides))).toBe(false); await f.q.complete(); expect(f.route).not.toHaveBeenCalled();
     });
+});
+
+
+const attemptJob = (id, name, attempt, conclusion) => ({ id, name, run_attempt: attempt, conclusion, status: 'completed' });
+function cancelledRows(names = ['A']) {
+  return [1, 2].flatMap(attempt => names.map((name, i) => attemptJob(1000 + attempt * 100 + i, name, attempt,
+    attempt === 1 ? 'failure' : 'cancelled')));
+}
+function recoveryWorld({ conclusion = 'cancelled', jobs = cancelledRows(), runs, jobsByRun = {}, logs = {},
+  pageError = false, total, compare, held = false } = {}) {
+  const f = fixture(); const original = f.exec.getMockImplementation();
+  const runRow = (id, end = conclusion) => ({ id, event: 'merge_group', head_sha: mergeHead, head_branch: branch, conclusion: end });
+  const rows = runs ?? [runRow(701)];
+  f.exec.mockImplementation((file, args, options) => {
+    const endpoint = args.find(a => a.startsWith(`repos/${identity.repo}/`)) ?? '';
+    if (endpoint.includes('/actions/runs?')) return JSON.stringify({ total_count: rows.length, workflow_runs: rows });
+    if (endpoint.includes('/compare/') && compare) return compare(endpoint);
+    const match = /\/actions\/runs\/(\d+)\/jobs\?/.exec(endpoint);
+    if (match) {
+      const all = jobsByRun[Number(match[1])] ?? jobs;
+      const latest = Math.max(...all.map(j => j.run_attempt ?? 1));
+      const selected = endpoint.includes('filter=all') ? all : all.filter(j => (j.run_attempt ?? 1) === latest);
+      const page = Number(new URL(`https://fixture/${endpoint}`).searchParams.get('page'));
+      if (page === 2 && pageError === 'throws') throw Error('page two unreadable');
+      return JSON.stringify({ total_count: total ?? selected.length,
+        jobs: page === 2 && pageError ? [] : selected.slice((page - 1) * 100, page * 100) });
+    }
+    const logMatch = /\/actions\/jobs\/(\d+)\/logs$/.exec(endpoint);
+    if (logMatch) {
+      const text = logs[Number(logMatch[1])] ?? failureLog;
+      if (text instanceof Error) throw text;
+      return text;
+    }
+    return original(file, args, options);
+  });
+  const ledger = f.options.io.ledger;
+  if (held) ledger.claim({ ...identity, kind: 'route' });
+  f.options.io = createDrainMqFailureRecoveryIo({ exec: f.exec, ledger });
+  f.evidence = () => f.options.io.forRoute().collectEvidence({ removal: { ...identity, mergeGroupHead: mergeHead } });
+  f.jobCalls = () => f.exec.mock.calls.filter(([, args]) => args.some(a => /\/actions\/runs\/\d+\/jobs\?/.test(a)));
+  f.summary = () => f.log.mock.calls.map(([line]) => line).filter(line => line.includes(' evidence head='));
+  return f;
+}
+function adapterRun(id, conclusion = 'failure', head = mergeHead) {
+  return { id, event: 'merge_group', head_sha: head, head_branch: branch, conclusion };
+}
+function expectAdapterUnknown(evidence) {
+  expect(evidence.complete).toBe(false); expect(evidence.failureProven).not.toBe(true);
+  expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
+}
+
+describe('cancelled rerun production IO red-first contract', () => {
+  it.each(['failure', 'cancelled'])('T1 jobs_endpoint_filter_all_for_cancelled_reads_only %s', async conclusion => {
+    const names = [...Array.from({ length: 6 }, (_, i) => `soak shard (${i + 1})`), 'daemon-soak'];
+    const jobs = cancelledRows(names);
+    for (const attempt of [1, 2]) for (let i = 0; i < 26; i++) jobs.push(attemptJob(2000 + attempt * 100 + i,
+      `passing ${i}`, attempt, i === 25 ? 'skipped' : 'success'));
+    expect(jobs).toHaveLength(66);
+      const f = recoveryWorld({ conclusion, jobs }); await f.evidence();
+      expect(f.jobCalls().map(([, args]) => args)).toEqual([
+        ['api', `repos/${identity.repo}/actions/runs/701/jobs?${conclusion === 'cancelled' ? 'filter=all&' : ''}per_page=100&page=1`],
+      ]);
+  });
+  it.each(['timed_out', 'startup_failure', 'action_required'])('T10 timed_out_job_keeps_page_incomplete %s', async conclusion => {
+    const jobs = [attemptJob(901, 'A', 1, 'failure'), attemptJob(902, 'B', 1, conclusion)];
+    const f = recoveryWorld({ conclusion: 'failure', jobs }); expectAdapterUnknown(await f.evidence());
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false }); expect(f.writes()).toEqual([]);
+  });
+  it.each([undefined, null, 1])('T11 conclusion_not_string_is_invalid %s', async conclusion => {
+    const f = recoveryWorld({ runs: [adapterRun(701), { ...adapterRun(702), conclusion }] });
+    const evidence = await f.evidence(); expectAdapterUnknown(evidence); expect(evidence.failedJobs).toEqual([]);
+    expect(f.jobCalls()).toEqual([]);
+  });
+  it('T12 duplicate_job_id_across_attempts_refused', async () => {
+    const jobs = cancelledRows(); jobs[1].id = jobs[0].id;
+    const f = recoveryWorld({ conclusion: 'failure', jobs: [attemptJob(901, 'base', 2, 'failure'), ...jobs] });
+    // Duplicate identities on a complete page, including rows from different attempts, are refused.
+    const original = f.exec.getMockImplementation();
+    f.exec.mockImplementation((file, args, opts) => args.some(a => a.includes('/701/jobs?'))
+      ? JSON.stringify({ total_count: jobs.length, jobs }) : original(file, args, opts));
+    expectAdapterUnknown(await f.evidence());
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false }); expect(f.writes()).toEqual([]);
+  });
+  it('T13 route_slot_claimed_nothing_published', async () => {
+    const f = recoveryWorld({ conclusion: 'failure', jobs: [attemptJob(901, 'unit', 1, 'failure')], held: true });
+    const claim = vi.spyOn(f.options.io.ledger, 'claim');
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false, reason: expect.stringMatching(/already/i) });
+    expect(claim).toHaveBeenCalledTimes(1); expect(claim).toHaveBeenCalledWith({ ...identity, mergeGroupHead: mergeHead, kind: 'route' });
+    expect(f.writes()).toEqual([]);
+  });
+  it.each([true, false])('T14 adapter_through_collector_cancelled_latest filter honoured=%s', async honour => {
+    const f = recoveryWorld({ jobs: honour ? cancelledRows() : cancelledRows().filter(j => j.run_attempt === 2) });
+    const evidence = await f.evidence();
+    expect(classifyMqFailureEvidence(evidence)).toBe(honour ? 'real' : 'unknown');
+    if (honour) expect(evidence).toMatchObject({ complete: true, failedJobs: ['A'], testFiles: ['tests/widget.test.mjs'] });
+    else expectAdapterUnknown(evidence);
+  });
+  it.each(['failure positive', 'failure missing', 'failure throws', 'cancelled positive'])(
+    'T15 adapter_through_collector_page_two_failure %s', async mode => {
+      const cancelled = mode.startsWith('cancelled');
+      const jobs = Array.from({ length: 100 }, (_, i) => attemptJob(3000 + i, `passing ${i}`, cancelled ? 2 : 1, 'success'));
+      jobs.push(...(cancelled ? cancelledRows() : [attemptJob(901, 'unit', 1, 'failure')]));
+      const f = recoveryWorld({ conclusion: cancelled ? 'cancelled' : 'failure', jobs,
+        pageError: mode.endsWith('missing') ? 'missing' : mode.endsWith('throws') ? 'throws' : false });
+      const evidence = await f.evidence();
+      if (mode.endsWith('positive')) {
+        expect(classifyMqFailureEvidence(evidence)).toBe('real');
+        expect(evidence.failedJobs).toEqual([cancelled ? 'A' : 'unit']); expect(f.jobCalls()).toHaveLength(2);
+      } else {
+        expectAdapterUnknown(evidence); expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false });
+        expect(f.writes()).toEqual([]);
+      }
+    });
+  it('T18 stale_attempt_failure_not_counted', async () => {
+    const f = recoveryWorld({ conclusion: 'failure', jobs: [attemptJob(901, 'A', 1, 'failure'),
+      attemptJob(902, 'A', 2, 'success'), attemptJob(903, 'B', 2, 'failure')] });
+    const evidence = await f.evidence(); expect(evidence.failedJobs).toEqual(['B']); expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    expect(f.exec.mock.calls.some(([, args]) => args.some(a => a.endsWith('/901/logs')))).toBe(false);
+    expect(f.jobCalls()[0][1].join(' ')).not.toContain('filter=');
+  });
+  it.each(['A passed', 'A failed'])('T25 assertion_then_infra_failure_gives_infra %s', async mode => {
+    const f = recoveryWorld({ conclusion: 'failure', jobs: [attemptJob(901, 'A', 1, 'failure'),
+      attemptJob(902, 'A', 2, mode === 'A passed' ? 'success' : 'failure'), attemptJob(903, 'B', 2, 'failure')],
+      logs: { 901: failureLog, 902: 'The runner has lost communication with the server.', 903: 'The runner has lost communication with the server.' } });
+    const evidence = await f.evidence(); expect(classifyMqFailureEvidence(evidence)).toBe('infra');
+    expect(evidence.failedJobs).toEqual(mode === 'A passed' ? ['B'] : ['A', 'B']);
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false }); expect(f.writes()).toEqual([]);
+  });
+  it.each(['duplicate', 'bad attempt', 'timed_out', 'startup_failure', 'action_required', 'ancestry false', 'ancestry unreadable',
+    'log unreadable', 'log unparsed', 'nameless', 'derived', 'oversized'])(
+    'T28 base_real_stays_head_real_parity %s', async mode => {
+      let jobs = cancelledRows();
+      if (mode === 'duplicate') jobs.push({ ...jobs[1], id: 9999 });
+      if (mode === 'bad attempt') jobs[0].run_attempt = '1';
+      if (['timed_out', 'startup_failure', 'action_required'].includes(mode)) jobs[1].conclusion = mode;
+      if (mode === 'nameless') jobs[0].name = '';
+      if (mode === 'derived') jobs = cancelledRows(['test']);
+      const f = recoveryWorld({ runs: [adapterRun(701), adapterRun(702, 'cancelled')],
+        jobsByRun: { 701: [attemptJob(901, 'unit', 1, 'failure')], 702: jobs },
+        logs: { 1100: mode === 'log unreadable' ? Error('expired') : mode === 'log unparsed' ? 'unparsed exit 1'
+          : mode === 'derived' ? 'Unit shards did not all succeed; coverage merge is skipped.' : failureLog } });
+      const original = f.exec.getMockImplementation(); let comparisons = 0;
+      f.exec.mockImplementation((file, args, opts) => {
+        if (args.some(a => a.includes('/compare/')) && ++comparisons % 2 === 0 && mode.startsWith('ancestry')) {
+          if (mode === 'ancestry unreadable') throw Error('compare unavailable');
+          return JSON.stringify({ status: 'diverged', behind_by: 1 });
+        }
+        if (mode === 'oversized' && args.some(a => a.includes('/702/jobs?'))) return JSON.stringify({ total_count: 1001, jobs: [] });
+        return original(file, args, opts);
+      });
+      const evidence = await f.evidence(); expect(classifyMqFailureEvidence(evidence)).toBe('real');
+      expect(evidence.failedJobs).toContain('unit');
+      comparisons = 0;
+      expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true }); expect(f.writes()).toHaveLength(2);
+    });
+  it('T28(5) base_real_stays_head_real_parity publication survives the shared 128-call budget', async () => {
+    const baseJobs = Array.from({ length: 100 }, (_, i) => attemptJob(4000 + i, `unit-${i}`, 1, 'failure'));
+    const large = [...cancelledRows(['unit-0']), ...Array.from({ length: 998 }, (_, i) => attemptJob(6000 + i, `passing-${i}`, 2, 'success'))];
+    const runs = [adapterRun(701), ...Array.from({ length: 15 }, (_, i) => adapterRun(702 + i, 'cancelled'))];
+    const jobsByRun = Object.fromEntries(runs.map(r => [r.id, r.id === 701 ? baseJobs : r.id === 702 ? large : []]));
+    const f = recoveryWorld({ runs, jobsByRun });
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
+    expect(f.writes()).toHaveLength(2); expect(f.exec.mock.calls.length).toBeLessThanOrEqual(128);
+    const body = f.writes().find(([, args]) => args[0] === 'pr' && args[1] === 'comment')[2].input;
+    expect(parseMqFailureRoute({ comment: { body, author: { login: 'chalbert' } }, expected: identity }).failedJobs).toHaveLength(100);
+  });
+  it('T31 invalid_head_sha_rejects_whole_page_unchanged', async () => {
+    const f = recoveryWorld({ runs: [adapterRun(701), adapterRun(702, 'cancelled', 'invalid')] });
+    const evidence = await f.evidence(); expectAdapterUnknown(evidence); expect(evidence.failedJobs).toEqual([]);
+    expect(f.jobCalls()).toEqual([]);
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false }); expect(f.writes()).toEqual([]);
+  });
+  it.each([true, false])('T20 evidence_summary_log_line held=%s', async held => {
+    const names = Array.from({ length: 7 }, (_, i) => `shard ${i}`);
+    const f = recoveryWorld({ jobs: cancelledRows(names), held });
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: !held });
+    expect(f.summary()).toEqual([`mq-failure-recovery: #42 evidence head=${identity.head} class=real complete=true failureProven=false claim=${held ? 'refused' : 'won'} failed=7 runs=701:cancelled:7 jobs=${names.map(encodeURIComponent).join(',')}`]);
+    if (held) { expect(f.writes()).toEqual([]); expect(f.log.mock.calls.map(([line]) => line)).toContain('mq-failure-recovery: #42 route slot held by an earlier exit; real evidence not routed'); }
+  });
+  it('T20 evidence_summary_log_line unknown', async () => {
+    const f = recoveryWorld({ jobs: cancelledRows().filter(j => j.run_attempt === 2) });
+    await routeMqFailureOnHold(f.options);
+    expect(f.summary()).toEqual([`mq-failure-recovery: #42 evidence head=${identity.head} class=unknown complete=false failureProven=false claim=none failed=0 runs=701:cancelled:0 jobs=`]);
+  });
+  it.each([false, true])('T20 evidence_summary_log_line sibling order reversed=%s', async reverse => {
+    const runs = [adapterRun(701, 'cancelled'), adapterRun(702, 'cancelled')];
+    if (reverse) runs.reverse();
+    const f = recoveryWorld({ runs, jobs: cancelledRows(Array.from({ length: 7 }, (_, i) => `shard ${i}`)), jobsByRun: { 702: [] }, held: true });
+    await routeMqFailureOnHold(f.options);
+    expect(f.summary()).toHaveLength(1);
+    expect(f.summary()[0]).toContain(`failed=7 runs=${reverse ? '702:cancelled:0,701:cancelled:7' : '701:cancelled:7,702:cancelled:0'} jobs=`);
+  });
+  it('T20 evidence_summary_log_line two-page run listed once', async () => {
+    const jobs = [...Array.from({ length: 100 }, (_, i) => attemptJob(3000 + i, `passing ${i}`, 2, 'success')), ...cancelledRows()];
+    const f = recoveryWorld({ jobs }); await routeMqFailureOnHold(f.options);
+    expect(f.summary()).toHaveLength(1); expect(f.summary()[0]).toContain('failed=1 runs=701:cancelled:1 jobs=A');
+  });
+  it('T20 evidence_summary_log_line fake io without trace', async () => {
+    const f = recoveryWorld({ conclusion: 'failure', jobs: [attemptJob(901, 'unit', 1, 'failure')] });
+    const io = f.options.io.forRoute(); delete io.forRoute; delete io.evidenceTrace;
+    expect(await routeMqFailureOnHold({ ...f.options, io })).toMatchObject({ routed: true });
+    expect(f.summary()).toHaveLength(1); expect(f.summary()[0]).toContain('claim=won failed=0 runs= jobs=unit');
+  });
+  it('T21 evidence_summary_log_bounded', async () => {
+    const names = ['x'.repeat(500), ' runs=1:failure:9 class=real', 'line\nbreak\u0001',
+      'a'.repeat(79) + '😀tail', 'lone\ud800', ...Array.from({ length: 25 }, (_, i) => `job ${i}`)];
+    const f = recoveryWorld({ conclusion: 'failure', jobs: names.map((name, i) => attemptJob(2000 + i, name, 1, 'failure')) });
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
+    expect(f.summary()).toHaveLength(1); const line = f.summary()[0];
+    const expected = names.slice(0, 10).map(name => encodeURIComponent(Array.from(name.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').toWellFormed()).slice(0, 80).join('')));
+    expect(line).toContain(`jobs=${expected.join(',')}`);
+    expect(line).toMatch(/\+20 more$/);
+    expect(line.split('jobs=')[1].split('+')[0].replace(/[, ]+$/, '').split(',')).toHaveLength(10);
+    expect(line).not.toMatch(/[\r\n\u0001]/); expect(line).not.toContain('AssertionError');
+    expect(line).not.toContain(' runs=1:failure:9 class=real');
+  });
+  it('T21 evidence_summary_log_bounded encoding fallback never drops the line', async () => {
+    const f = recoveryWorld({ conclusion: 'failure', jobs: [attemptJob(901, 'unit', 1, 'failure')] });
+    const encoding = vi.spyOn(globalThis, 'encodeURIComponent').mockImplementation(() => { throw Error('encoding unavailable'); });
+    try {
+      expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
+      expect(f.summary()).toHaveLength(1); expect(f.summary()[0]).toContain('jobs=unavailable');
+    } finally { encoding.mockRestore(); }
+  });
+});
+
+
+describe('evidence summary route identity isolation', () => {
+  it.each(['head', 'PR'])('T20 evidence_summary_log_line isolates two %s identities and claim state', async dimension => {
+    const f = recoveryWorld({ conclusion: 'failure', jobs: [attemptJob(901, 'unit', 1, 'failure')] });
+    const original = f.exec.getMockImplementation(); let second = false;
+    const nextHead = 'e'.repeat(40), nextPr = dimension === 'PR' ? 43 : 42;
+    f.exec.mockImplementation((file, args, options) => {
+      const response = original(file, args, options);
+      return second && typeof response === 'string' ? response.replaceAll(identity.head, nextHead)
+        .replaceAll('pr-42-', `pr-${nextPr}-`).replaceAll('"id":701', '"id":702') : response;
+    });
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true });
+    second = true;
+    // Refuse the next identity: claim=won from the preceding route must not leak.
+    f.options.io.ledger.claim({ ...identity, pr: nextPr, head: nextHead, kind: 'route' });
+    expect(await routeMqFailureOnHold({ ...f.options, pr: nextPr, head: nextHead })).toMatchObject({ routed: false });
+    expect(f.summary()).toHaveLength(2);
+    expect(f.summary()[0]).toBe(`mq-failure-recovery: #42 evidence head=${identity.head} class=real complete=true failureProven=false claim=won failed=1 runs=701:failure:1 jobs=unit`);
+    expect(f.summary()[1]).toBe(`mq-failure-recovery: #${nextPr} evidence head=${nextHead} class=real complete=true failureProven=false claim=refused failed=1 runs=702:failure:1 jobs=unit`);
+    expect(f.writes()).toHaveLength(2);
+  });
 });

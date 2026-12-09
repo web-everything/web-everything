@@ -675,3 +675,249 @@ describe('mq failure evidence: pathological log lines are bounded', () => {
     expect(await one(' FAIL  tests/a.test.mjs [ tests/a.test.mjs ]\nAssertionError: x\n')).toMatchObject({ complete: true });
   });
 });
+
+
+// Cancelled reruns are a second evidence phase; failure runs retain the original contract.
+function rerunJobs(counterpart = 'cancelled', names = ['A']) {
+  return [1, 2].flatMap(attempt => names.map((name, i) => ({
+    id: 1000 + attempt * 100 + i, name, run_attempt: attempt,
+    conclusion: attempt === 1 ? 'failure' : counterpart,
+  })));
+}
+function cancelledFixture(jobs = rerunJobs(), { base = false, siblings = [] } = {}) {
+  const io = fixture();
+  const cancelled = { ...run, id: 702, conclusion: 'cancelled' };
+  io.listRuns.mockResolvedValue({ runs: [...(base ? [run] : []), cancelled, ...siblings], complete: true, nextPage: null });
+  io.listJobs.mockImplementation(async ({ runId }) => ({ jobs: runId === run.id ? [failed]
+    : runId === cancelled.id ? jobs : [], complete: true, nextPage: null }));
+  return io;
+}
+function expectUnknown(evidence, empty = true) {
+  expect(evidence.complete).toBe(false);
+  expect(evidence.failureProven).not.toBe(true);
+  expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
+  if (empty) expect(evidence).toMatchObject({ failedJobs: [], testFiles: [], assertions: [] });
+}
+function intakeAction(evidence, files = ['src/unrelated.mjs']) {
+  return classifyMqFailureIntake({ ...removal, route: { ...removal, ...evidence, stale: false },
+    changedFiles: { ...removal, complete: true, files } });
+}
+function expectDegradedReal(evidence) {
+  expect(evidence).toMatchObject({ complete: false, failureProven: true });
+  expect(evidence.failedJobs).toContain(failed.name);
+  expect(evidence.assertions).toContain('AssertionError: expected 2 to be 3');
+  expect(classifyMqFailureEvidence(evidence)).toBe('real');
+  expect(intakeAction(evidence)).toBe('fix');
+}
+
+describe('cancelled rerun evidence red-first contract', () => {
+  it('T2 positive_cancelled_latest_attempt1_failed', async () => {
+    const names = ['soak\u0001 shard (1)', ...Array.from({ length: 5 }, (_, i) => `soak shard (${i + 2})`), 'daemon-soak'];
+    const jobs = rerunJobs('cancelled', names);
+    for (const attempt of [1, 2]) for (let i = 0; i < 26; i++) jobs.push({
+      id: 2000 + attempt * 100 + i, name: `passing ${i}`, run_attempt: attempt,
+      conclusion: i === 25 ? 'skipped' : 'success',
+    });
+    expect(jobs).toHaveLength(66);
+    const io = cancelledFixture(jobs);
+    const evidence = await collect(io);
+    expect(evidence).toMatchObject({ failedJobs: names.map(name => name.replace('\u0001', '')),
+      testFiles: ['scripts/lib/__tests__/widget.test.mjs'], complete: true });
+    expect(evidence.assertions).toContain('AssertionError: expected 2 to be 3');
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual(jobs.filter(j => j.conclusion === 'failure').map(j => j.id));
+  });
+  it('T3 cancelled_no_failed_job_in_any_attempt', async () => {
+    expectUnknown(await collect(cancelledFixture(rerunJobs().map(j => ({ ...j, conclusion: j.run_attempt === 1 ? 'success' : 'cancelled' })))));
+  });
+  it('T4 success_latest_not_read', async () => {
+    const io = cancelledFixture();
+    io.listRuns.mockResolvedValue({ runs: [{ ...run, conclusion: 'success' }], complete: true, nextPage: null });
+    expectUnknown(await collect(io)); expect(io.listJobs).not.toHaveBeenCalled();
+  });
+  it.each(['false', 'unreadable'])('T5 ancestry_fails %s', async mode => {
+    const io = cancelledFixture();
+    if (mode === 'false') io.isAncestor.mockResolvedValue(false);
+    else io.isAncestor.mockRejectedValue(Error('compare unavailable'));
+    expectUnknown(await collect(io)); expect(io.listJobs).not.toHaveBeenCalled();
+  });
+  it('T6 failure_latest_no_failed_job', async () => {
+    const io = cancelledFixture(rerunJobs(), { base: true });
+    const jobs = io.listJobs.getMockImplementation();
+    io.listJobs.mockImplementation(async args => args.runId === 701 ? { jobs: [], complete: true, nextPage: null } : jobs(args));
+    expectUnknown(await collect(io));
+    expect(io.listJobs.mock.calls.map(([a]) => a.runId)).toEqual([701]);
+  });
+  it('T7 filter_latest_only_data', async () => {
+    expectUnknown(await collect(cancelledFixture(rerunJobs().filter(j => j.run_attempt === 2))));
+  });
+  it('T8 failure_latest_single_attempt_unchanged', async () => {
+    const evidence = await collect(fixture());
+    expect(evidence).toMatchObject({ complete: true, failedJobs: [failed.name] });
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+  });
+  it('T9 phase_b_counts_only_unsuperseded_failures', async () => {
+    const jobs = rerunJobs('cancelled', ['A', 'B']);
+    jobs.find(j => j.name === 'B' && j.run_attempt === 2).conclusion = 'success';
+    const io = cancelledFixture(jobs.reverse());
+    const evidence = await collect(io);
+    expect(evidence).toMatchObject({ failedJobs: ['A'], complete: true });
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual([1100]);
+  });
+  it.each(['timed_out', 'startup_failure', 'action_required'])('T16 other_conclusions_not_candidates %s', async conclusion => {
+    const io = fixture(); io.listRuns.mockResolvedValue({ runs: [{ ...run, conclusion }], complete: true, nextPage: null });
+    expectUnknown(await collect(io)); expect(io.listJobs).not.toHaveBeenCalled();
+  });
+  it.each(['a', 'b', 'c'])('T17 cancelled_sibling_does_not_hide_real_run %s', async mode => {
+    const sibling = { ...run, id: 703, conclusion: 'cancelled' };
+    const io = cancelledFixture(mode === 'b' ? rerunJobs() : [], { base: mode === 'a', siblings: [sibling] });
+    // A no-failure sibling comes first: continue must not become return.
+    const rows = (await io.listRuns()).runs; io.listRuns.mockResolvedValue({ runs: [sibling, ...rows.filter(r => r.id !== 703)], complete: true, nextPage: null });
+    const evidence = await collect(io);
+    if (mode === 'c') expectUnknown(evidence);
+    else {
+      expect(evidence).toMatchObject({ complete: true, failedJobs: [mode === 'a' ? failed.name : 'A'] });
+      expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    }
+  });
+  it('T19 two_runs_second_failure_run_has_no_failed_job', async () => {
+    const io = fixture(); io.listRuns.mockResolvedValue({ runs: [run, { ...run, id: 702 }, { ...run, id: 703, conclusion: 'cancelled' }], complete: true, nextPage: null });
+    io.listJobs.mockImplementation(async ({ runId }) => ({ jobs: runId === 701 ? [failed] : runId === 703 ? rerunJobs() : [], complete: true, nextPage: null }));
+    const evidence = await collect(io); expectUnknown(evidence, false);
+    expect(evidence.failedJobs).toEqual([failed.name]);
+    expect(io.listJobs.mock.calls.map(([a]) => a.runId)).toEqual([701, 702]);
+  });
+  it.each(['success', 'skipped', 'neutral'])('T22 counterpart_table_cancelled_run %s', async counterpart => {
+    const io = cancelledFixture(rerunJobs(counterpart)); const evidence = await collect(io);
+    if (counterpart === 'skipped') {
+      expect(evidence).toMatchObject({ complete: true, failedJobs: ['A'] });
+      expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    } else { expectUnknown(evidence); expect(io.readJobLog).not.toHaveBeenCalled(); }
+  });
+  it('T23 stale_failure_dropped_infra_remains', async () => {
+    // The default latest-attempt reader supplies B only; A's old assertion must not leak.
+    const io = fixture();
+    const jobs = [{ ...failed, name: 'A', run_attempt: 1 }, { ...failed, id: 902, name: 'A', run_attempt: 2, conclusion: 'success' },
+      { ...failed, id: 903, name: 'B', run_attempt: 2 }];
+    io.listJobs.mockImplementation(async ({ filter }) => ({ jobs: filter === 'all' ? jobs : jobs.filter(j => j.run_attempt === 2), complete: true, nextPage: null }));
+    io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === 901 ? log : 'The runner has lost communication with the server.', complete: true }));
+    const evidence = await collect(io); expect(evidence.failedJobs).toEqual(['B']);
+    expect(classifyMqFailureEvidence(evidence)).toBe('infra');
+  });
+  const malformed = ['missing', 'string', 'float', 'null', 'zero', 'duplicate failure', 'duplicate counterpart', 'duplicate success in attempt 1', 'duplicate success in attempt 2'];
+  it.each(malformed.flatMap(mode => [false, true].map(afterEvidence => [mode, afterEvidence])))(
+    'T24 malformed_attempt_data_never_null_or_empty %s afterEvidence=%s', async (mode, base) => {
+      const jobs = rerunJobs();
+      if (mode === 'missing') delete jobs[0].run_attempt;
+      if (mode === 'string') jobs[0].run_attempt = '1';
+      if (mode === 'float') jobs[0].run_attempt = 1.5;
+      if (mode === 'null') jobs[0].run_attempt = null;
+      if (mode === 'zero') jobs[0].run_attempt = 0;
+      if (mode.startsWith('duplicate')) {
+        const attempt = mode === 'duplicate failure' || mode.endsWith('1') ? 1 : 2;
+        jobs.push({ ...jobs.find(j => j.run_attempt === attempt), id: 9999,
+          ...(mode.includes('success') ? { conclusion: 'success' } : {}) });
+      }
+      const evidence = await collect(cancelledFixture(jobs, { base }));
+      expect(evidence).not.toBeNull();
+      if (base) { expectDegradedReal(evidence); expect(evidence.failedJobs).toEqual([failed.name]); }
+      else expectUnknown(evidence);
+    });
+  it('T26 fail_success_cancelled_three_attempts_adds_nothing', async () => {
+    expectUnknown(await collect(cancelledFixture([...rerunJobs('success'), { id: 1300, name: 'A', run_attempt: 3, conclusion: 'cancelled' }])));
+  });
+  it('T27 failure_then_skipped_no_mechanical_refresh', async () => {
+    const evidence = await collect(cancelledFixture(rerunJobs('skipped')));
+    expect(evidence.failedJobs).toEqual(['A']); expect(evidence.testFiles).toEqual(['scripts/lib/__tests__/widget.test.mjs']);
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    expect(intakeAction(evidence, ['scripts/lib/__tests__/widget.test.mjs'])).toBe('fix');
+  });
+  it.each(['ancestry false', 'ancestry unreadable', 'log unreadable', 'ambiguous path'])(
+    'T29 phase_b_degrade_sets_failure_proven_no_refresh %s', async mode => {
+      const io = cancelledFixture(rerunJobs(), { base: true }); let ancestry = 0;
+      io.isAncestor.mockImplementation(async () => {
+        if (++ancestry === 1) return true;
+        if (mode === 'ancestry unreadable') throw Error('compare unavailable');
+        return mode !== 'ancestry false';
+      });
+      io.readJobLog.mockImplementation(async ({ jobId }) => {
+        if (jobId !== failed.id && mode === 'log unreadable') throw Error('expired');
+        return { text: jobId !== failed.id && mode === 'ambiguous path'
+          ? `${log}\nFAIL /unknown-root/tests/inside.test.mjs > ambiguous\nAssertionError: expected false` : log, complete: true };
+      });
+      const evidence = await collect(io);
+      if (mode === 'ancestry false') { expect(evidence.complete).toBe(true); expect(evidence.failedJobs).toEqual([failed.name]); }
+      else expectDegradedReal(evidence);
+    });
+  it.each(['single', 'three', 'attempt2 failure', 'neutral', 'timed_out', 'missing counterpart', 'repeated counterpart'])(
+    'T30 other_shapes_add_nothing_complete_false %s', async mode => {
+      let jobs = rerunJobs();
+      if (mode === 'single') jobs = jobs.slice(0, 1);
+      if (mode === 'three') { jobs[1].conclusion = 'failure'; jobs.push({ ...jobs[1], id: 1300, run_attempt: 3, conclusion: 'cancelled' }); }
+      if (mode === 'attempt2 failure') jobs[1].conclusion = 'failure';
+      if (['neutral', 'timed_out'].includes(mode)) jobs[1].conclusion = mode;
+      if (mode === 'missing counterpart') jobs[1].name = 'other';
+      if (mode === 'repeated counterpart') jobs.push({ ...jobs[1], id: 9999 });
+      const io = cancelledFixture(jobs, { base: true }); const evidence = await collect(io);
+      expectDegradedReal(evidence); expect(evidence.failedJobs).toEqual([failed.name]);
+      expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual([failed.id]);
+    });
+  it.each([['A', 'B'], ['B', 'A']])('T32 mixed_counterparts_keep_valid_evidence_both_orders %s %s', async (first, second) => {
+    const jobs = rerunJobs('cancelled', [first, second]);
+    jobs.find(j => j.run_attempt === 2 && j.name === 'B').conclusion = 'neutral';
+    const io = cancelledFixture(jobs, { siblings: [{ ...run, id: 703, conclusion: 'cancelled' }] });
+    const evidence = await collect(io);
+    expect(evidence).toMatchObject({ failedJobs: ['A'], complete: false, failureProven: true });
+    expect(classifyMqFailureEvidence(evidence)).toBe('real'); expect(intakeAction(evidence)).toBe('fix');
+    expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual([jobs.find(j => j.name === 'A' && j.run_attempt === 1).id]);
+    expect(io.listJobs.mock.calls.map(([a]) => a.runId)).toEqual([702]);
+  });
+});
+
+
+describe('phase B preserves phase A across reader bounds', () => {
+  it.each(['incomplete page', 'unreadable page', 'unreadable log', 'unparsed log', 'nameless row', 'derived without assertions', 'budget'])(
+    'T28 base_real_stays_head_real_parity collector %s', async mode => {
+      const jobs = rerunJobs('cancelled', mode === 'derived without assertions' ? ['test'] : ['A']);
+      if (mode === 'nameless row') jobs[0].name = '';
+      const io = cancelledFixture(jobs, { base: true });
+      const listJobs = io.listJobs.getMockImplementation();
+      io.listJobs.mockImplementation(async args => {
+        if (args.runId === 701) return listJobs(args);
+        if (mode === 'unreadable page') throw Error('page unavailable');
+        if (mode === 'incomplete page') return { jobs, complete: false, nextPage: null };
+        return listJobs(args);
+      });
+      io.readJobLog.mockImplementation(async ({ jobId }) => {
+        if (jobId === failed.id) return { text: log, complete: true };
+        if (mode === 'unreadable log') throw Error('expired');
+        return { text: mode === 'unparsed log' ? 'process exited 1' : mode === 'derived without assertions'
+          ? 'Unit shards did not all succeed; coverage merge is skipped.' : log, complete: true };
+      });
+      if (mode === 'budget') {
+        // Reuse assertion text so this reaches the call bound rather than the 100-assertion cap.
+        const baseRuns = Array.from({ length: 40 }, (_, i) => ({ ...run, id: 800 + i }));
+        const cancelled = Array.from({ length: 20 }, (_, i) => ({ ...run, id: 900 + i, conclusion: 'cancelled' }));
+        io.listRuns.mockResolvedValue({ runs: [...baseRuns, ...cancelled], complete: true, nextPage: null });
+        io.listJobs.mockImplementation(async ({ runId }) => ({ jobs: runId < 900 ? [failed] : jobs, complete: true, nextPage: null }));
+      }
+      const evidence = await collect(io);
+      expect(evidence.failedJobs).toContain(failed.name); expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    });
+  it.each(['incomplete page', 'unreadable page', 'unparsed log', 'nameless row', 'derived without assertions'])(
+    'T29 phase_b_degrade_sets_failure_proven_no_refresh %s', async mode => {
+      const jobs = rerunJobs('cancelled', mode === 'derived without assertions' ? ['test'] : ['A']);
+      if (mode === 'nameless row') jobs[0].name = '';
+      const io = cancelledFixture(jobs, { base: true }); const listJobs = io.listJobs.getMockImplementation();
+      io.listJobs.mockImplementation(async args => {
+        if (args.runId !== 701 && mode === 'unreadable page') throw Error('page unavailable');
+        if (args.runId !== 701 && mode === 'incomplete page') return { jobs, complete: false, nextPage: null };
+        return listJobs(args);
+      });
+      io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === failed.id ? log
+        : mode === 'unparsed log' ? 'process exited 1'
+        : mode === 'derived without assertions' ? 'Unit shards did not all succeed; coverage merge is skipped.' : log, complete: true }));
+      expectDegradedReal(await collect(io));
+    });
+});
