@@ -68,6 +68,242 @@ describe('merge-queue same-head failure admission', () => {
   const withQueue = read => vi.fn((command, args) => args.some(arg => arg.includes('isInMergeQueue'))
     ? queueResponse() : read(command, args));
 
+  describe('checks_timed_out acceptance decisions', () => {
+    const timeout = (testedHead = head) => ({ ...removed('checks_timed_out', testedHead), createdAt: '2026-12-02T18:08:15Z' });
+    const queueAdd = { ...added, createdAt: '2026-12-02T17:00:00Z' };
+    const suffix = ` (raw reason "checks_timed_out"; removed 2026-12-02 13:08 ET; merge_group commit ${'b'.repeat(12)}: runs 0; check runs 0; statuses 0; batch window runs 0; required checks: green 2/2)`;
+    it('T2 timed_out_zero_runs_retry_1_of_2', () => {
+      const event = timeout(), nodes = [queueAdd, event];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const ev = removalEvidence.byEvent.get(event);
+      for (const combinedState of ['failure', 'error', undefined, 'pending']) {
+        if (combinedState === undefined) delete ev.checks.combinedState;
+        else ev.checks.combinedState = combinedState;
+        const result = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence });
+        expect(result.hold).toBe(combinedState !== 'pending');
+        if (combinedState === 'failure' || combinedState === 'error') expect(result.line).toContain(`statuses 0 (combined ${combinedState})`);
+        if (combinedState === 'pending') expect(result.line).toBe(`mq-same-head-retry: #${pr} head ${head} — checks_timed_out infra retry 1/2${suffix}`);
+      }
+    });
+    it('T3 timed_out_cap', () => {
+      const nodes = [queueAdd, timeout(), queueAdd, timeout(), queueAdd, timeout()];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const second = decideMqSameHead({ pr, head, timeline: timeline(...nodes.slice(0, 4)), removalEvidence });
+      expect(second.hold).toBe(false); expect(second.line).toContain('infra retry 2/2');
+      const third = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence });
+      expect(third.hold).toBe(true);
+      expect(third.line).toBe(`mq-same-head-failed: #${pr} head ${head} — checks_timed_out (3 removals on this head; retry bound 2/2 reached)${suffix}`);
+      expect(third.line).not.toContain('operator must inspect');
+    });
+    it('T4 non_clean_run_never_retries', () => {
+      const event = timeout(), nodes = [queueAdd, event];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      for (const conclusion of ['failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required', 'stale', 'other', 'in_progress']) {
+        removalEvidence.byEvent.get(event).runs = { state: 'read', count: 1, byConclusion: { [conclusion]: 1 } };
+        expect(decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence }).hold).toBe(true);
+      }
+    });
+    it('T6 timed_out_no_commit_binding', () => {
+      for (const beforeCommit of [null, { parents: { nodes: [] } }, { parents: { nodes: [{ oid: head }] } }]) {
+        const event = { ...timeout(), beforeCommit };
+        expectHold(decideMqSameHead({ pr, head, timeline: timeline(queueAdd, event) }), /no commit binding/i);
+      }
+    });
+    it('T7b older_head_timeout_with_failed_checks_holds', () => {
+      const nodes = [timeout(prior), removed()];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      for (const reason of ['failed_checks', 'ci_failure', 'merge_conflict']) for (const infra of ['infra', 'rerun-green', 'main-red', 'quarantined', 'flaky-test', 'cancelled-regroup']) {
+        nodes[1] = removed(reason);
+        for (const events of [nodes, [...nodes].reverse()]) {
+          const result = decideMqSameHead({ pr, head, timeline: timeline(...events), removalEvidence,
+            retryEvidence: { infra, mainGreen: true, mergeState: 'CLEAN', cancelledNames: [], derivedNames: [] }, mergeState: 'CLEAN' });
+          expect(result.hold).toBe(true);
+        }
+      }
+    });
+    it('T7c older_head_timeout_hold_text', () => {
+      const nodes = [timeout(prior), removed()];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      for (const reason of ['failed_checks', 'ci_failure', 'merge_conflict']) for (const infra of ['infra', 'rerun-green', 'main-red', 'quarantined', 'flaky-test', 'cancelled-regroup']) {
+        nodes[1] = removed(reason);
+        for (const events of [nodes, [...nodes].reverse()]) {
+          const result = decideMqSameHead({ pr, head, timeline: timeline(...events), removalEvidence,
+            retryEvidence: { infra, mainGreen: true, mergeState: 'CLEAN', cancelledNames: [], derivedNames: [] }, mergeState: 'CLEAN' });
+          expect(result.hold).toBe(true);
+          expect(result.line).toContain('checks_timed_out on an older head with other removals present; held');
+          expect(result.line).toContain(suffix);
+        }
+      }
+    });
+    it('T8 timed_out_without_evidence_holds', () => {
+      const event = timeout(), nodes = [queueAdd, event];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      for (const state of ['unreadable', 'unbound', 'not read (bound 4)']) {
+        removalEvidence.byEvent.get(event).runs.state = state;
+        expect(decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence }).hold).toBe(true);
+      }
+      for (const evidence of [undefined, {}, { byEvent: { get: 1 } }, { byEvent: {} }]) {
+        let result;
+        expect(() => { result = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence: evidence }); }).not.toThrow();
+        expect(result.hold).toBe(true);
+      }
+    });
+    it('T9a retries_spent_holds', () => {
+      const nodes = [queueAdd, timeout(), queueAdd, queueAdd];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const result = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence });
+      expect(result.hold).toBe(true);
+
+    });
+    it('T9b retries_spent_text', () => {
+      const nodes = [queueAdd, timeout(), queueAdd, queueAdd];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const result = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence });
+      expect(result.hold).toBe(true);
+      expect(result.line).toContain('the two infrastructure retries were already spent');
+      expect(result.line).toContain(suffix);
+    });
+    it('T10a mixed_with_failed_checks_holds', () => {
+      const nodes = [queueAdd, timeout(), removed()];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      for (const events of [nodes, [queueAdd, nodes[2], nodes[1]]]) {
+        const result = decideMqSameHead({ pr, head, timeline: timeline(...events), removalEvidence,
+          retryEvidence: { infra: 'infra', mainGreen: true, mergeState: 'CLEAN' } });
+        expect(result.hold).toBe(true);
+      }
+    });
+    it('T10b mixed_with_failed_checks_text', () => {
+      const nodes = [queueAdd, timeout(), removed()];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      for (const events of [nodes, [queueAdd, nodes[2], nodes[1]]]) {
+        const result = decideMqSameHead({ pr, head, timeline: timeline(...events), removalEvidence,
+          retryEvidence: { infra: 'infra', mainGreen: true, mergeState: 'CLEAN' } });
+        expect(result.hold).toBe(true);
+        expect(result.line).toContain('checks_timed_out and failed_checks removals on one head');
+      }
+    });
+    it('T21a near_miss_reasons_hold', () => {
+      const nodes = [queueAdd, { ...timeout(), reason: ' CHECKS_TIMED_OUT ' }];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      for (const reason of ['checks_timed_out_x', 'timed_out', 'CHECKS_TIMEOUT']) {
+        const result = decideMqSameHead({ pr, head, timeline: timeline(removed(reason)), removalEvidence });
+        expect(result.hold).toBe(true);
+      }
+
+    });
+    it('T21b near_miss_reasons_text', () => {
+      const nodes = [queueAdd, { ...timeout(), reason: ' CHECKS_TIMED_OUT ' }];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      for (const reason of ['checks_timed_out_x', 'timed_out', 'CHECKS_TIMEOUT']) {
+        const result = decideMqSameHead({ pr, head, timeline: timeline(removed(reason)), removalEvidence });
+        expect(result.hold).toBe(true);
+        expect(result.line).toContain(`unknown removal reason "${reason}"`);
+      }
+      const result = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence });
+      expect(result.hold).toBe(false); expect(result.line).toContain('infra retry 1/2');
+      expect(result.line).toContain('raw reason " CHECKS_TIMED_OUT "');
+    });
+    it('T23a merge_conflict_rule_holds', () => {
+      const nodes = [queueAdd, timeout(), removed('merge_conflict')];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const result = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence, mergeState: 'UNSTABLE' });
+      expect(result.hold).toBe(true);
+
+    });
+    it('T23b merge_conflict_rule_text', () => {
+      const nodes = [queueAdd, timeout(), removed('merge_conflict')];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const result = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence, mergeState: 'UNSTABLE' });
+      expect(result.hold).toBe(true);
+      expect(result.line).toContain('merge_conflict removal and the PR is not CLEAN (UNSTABLE); not re-enqueuing');
+    });
+    it('T26 k_from_reenqueues', () => {
+      const nodes = [queueAdd, timeout(), queueAdd, removed('manual'), timeout(), queueAdd, removed('manual')];
+      const removalEvidence = { byEvent: new Map(nodes.filter(e => e?.reason === 'checks_timed_out' || e?.reason === ' CHECKS_TIMED_OUT ').map(e => [e, {
+        rawReason: JSON.stringify(e.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }])), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const second = decideMqSameHead({ pr, head, timeline: timeline(...nodes.slice(0, 4)), removalEvidence });
+      expect(second.hold).toBe(false); expect(second.line).toContain('infra retry 2/2');
+      const spent = decideMqSameHead({ pr, head, timeline: timeline(...nodes), removalEvidence });
+      expect(spent.hold).toBe(true); expect(spent.line).toContain('already spent');
+      const first = decideMqSameHead({ pr, head, timeline: timeline(...nodes.slice(0, 2)), removalEvidence });
+      expect(first.hold).toBe(false); expect(first.line).toContain('infra retry 1/2');
+    });
+  });
+
   describe('once-per-head refresh', () => {
     function fixture(test) {
       const dir = mkdtempSync(join(process.env.TMPDIR, 'mq-refresh-'));
@@ -100,6 +336,12 @@ describe('merge-queue same-head failure admission', () => {
         if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return JSON.stringify(f.live);
         if (args.some(arg => arg.includes('isInMergeQueue'))) return queueResponse(false, f.guardHead ?? head);
         if (args.includes('mergeStateStatus,headRefOid')) return JSON.stringify({ mergeStateStatus: f.live.mergeStateStatus, headRefOid: head });
+        if (f.removalReads) {
+          const endpoint = args.find(a => a.startsWith(`repos/${repo}/`)) ?? '';
+          if (endpoint.includes('/actions/runs?event=merge_group')) return JSON.stringify({ total_count: 0, workflow_runs: [] });
+          if (endpoint.includes('/check-runs')) return JSON.stringify({ total_count: 0, check_runs: [] });
+          if (endpoint.includes('/status?')) return JSON.stringify({ sha: 'b'.repeat(40), state: 'pending', total_count: 0, statuses: [] });
+        }
         return response(f.timeline ?? timeline(removed('failed_checks', f.guardHead ?? head)));
       });
       f.run = (selectedStore = store, identity = {}) => {
@@ -237,9 +479,17 @@ describe('merge-queue same-head failure admission', () => {
           rmSync(memoDir, { recursive: true, force: true });
         }
       }));
-    it.each([undefined, null, '', '   ', 'future_failure', 'ALREADY_MERGED'])(
-      'unconfirmed removal reason %s stays operator-only without refresh or ledger spend', reason => fixture(f => {
+    it('T11 unknown_reason_names_raw_reason_with_evidence', () => {
+      for (const reason of [undefined, null, '', '   ', 'future_failure', ' Weird_Value ', 'ALREADY_MERGED']) fixture(f => {
+        f.removalReads = true;
         const event = { ...removed(), reason };
+        const raw = reason == null || !reason.trim() ? '(missing)' : reason;
+        const removalEvidence = { byEvent: new Map([[event, {
+          rawReason: raw === '(missing)' ? raw : JSON.stringify(raw), removedEt: '2026-11-01 07:00 ET',
+          runs: { state: 'read', count: 0, byConclusion: {} },
+          checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        }]]), required: { state: 'green', passed: 1, total: 1 } };
+        const pure = decideMqSameHead({ pr, head, timeline: timeline(event), removalEvidence });
         for (const nodes of [[event], [event, removed()], [removed(), event]]) {
           f.timeline = timeline(...nodes);
           expect(f.run().hold).toBe(true);
@@ -247,8 +497,16 @@ describe('merge-queue same-head failure admission', () => {
         expect(f.requests()).toHaveLength(0);
         expect(existsSync(f.path)).toBe(false);
         expect(f.approvedHeadHold).not.toHaveBeenCalled();
-        expect(f.log).toHaveBeenCalledWith(expect.stringMatching(/operator.*inspect/i));
-      }));
+        expect(pure.hold).toBe(true);
+        for (const line of [pure.line, f.log.mock.calls[0][0]]) {
+          expect(line).toContain(`unknown removal reason ${raw === '(missing)' ? raw : JSON.stringify(raw)}`);
+          expect(line).toContain('2026-11-01 07:00 ET');
+          expect(line).toContain('runs 0');
+          expect(line).toContain('required checks: green 1/1');
+          expect(line).not.toMatch(/operator.*inspect/i);
+        }
+      });
+    });
     it.each(['CI_FAILURE', 'FAILED_CHECKS', 'BRANCH_PROTECTION_FAILURE', 'INVALID_MERGE_COMMIT'])(
       'explicit failure %s bound to the current head permits one refresh', reason => fixture(f => {
         f.timeline = timeline(removed(reason));
@@ -662,6 +920,24 @@ describe('merge-queue same-head failure admission', () => {
       f.live.mergeStateStatus = 'UNSTABLE';
       arrange(f); f.run();
       expect(f.requests()).toHaveLength(0);
+    }));
+    it('T24 refresh_required_reader_unchanged', () => {
+      for (const bucket of ['pass', 'skipping', 'pending', 'fail']) fixture(f => {
+        f.live.mergeStateStatus = 'UNSTABLE';
+        f.required = [{ name: 'test', bucket }];
+        f.run();
+        expect(f.requests()).toHaveLength(['pass', 'skipping'].includes(bucket) ? 1 : 0);
+        expect(f.exec.mock.calls.filter(([, args]) => args.includes('--required')).map(([, args]) => args))
+          .toEqual([['pr', 'checks', String(pr), '--repo', repo, '--required', '--json', 'name,bucket']]);
+      });
+    });
+    it('T30 refresh_keeps_rollup_rule', () => fixture(f => {
+      f.live.mergeStateStatus = 'UNSTABLE';
+      f.required = [{ name: 'test', bucket: 'pass' }];
+      f.live.statusCheckRollup = [{ name: 'test', status: 'IN_PROGRESS' }];
+      f.run(f.store, { pr: 752630 });
+      expect(f.requests()).toHaveLength(0);
+      expect(f.log.mock.calls.some(([line]) => line.includes('checks not green'))).toBe(true);
     }));
     it('UNSTABLE (only non-required checks failing) still refreshes once (#6774)', () => fixture(f => {
       f.live.mergeStateStatus = 'UNSTABLE';

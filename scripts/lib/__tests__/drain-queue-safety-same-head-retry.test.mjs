@@ -1,11 +1,11 @@
 // @vitest-environment node
 /** @repo-scanning-test scope=files — the CI producer pin scans an injected temporary workflow tree. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
-import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
+import { mqSameHeadGuard, decideMqSameHead, createMqSameHeadRefreshStore } from '../drain-queue-safety.mjs';
 import * as mqReruns from '../drain-mq-flake-rerun.mjs';
 import * as policyCascade from '../policy-cascade.mjs';
 import * as settingsFiles from '../settings-files.mjs';
@@ -1783,4 +1783,507 @@ describe('first real failure route offer', () => {
     expect(exec.mock.calls.some(([, args]) => args.includes('mergeStateStatus,headRefOid,statusCheckRollup'))).toBe(false);
     expect(store.has).toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
   })));
+});
+
+// The timeout fixtures keep all IO in the injected exec. No real GitHub call is made.
+describe('checks_timed_out acceptance guard', () => {
+  const timeoutPr = 7526, timeoutEntry = 'c'.repeat(40), failedEntry = 'd'.repeat(40);
+  const queueAdd = { ...added, createdAt: '2026-12-02T17:00:00Z' };
+  const timeout = (testedHead = head, reason = 'checks_timed_out') => ({ ...removed(), reason,
+    createdAt: '2026-12-02T18:08:15Z',
+    beforeCommit: { oid: timeoutEntry, parents: { nodes: [{ oid: prior }, { oid: testedHead }] } },
+  });
+  const run = (conclusion = 'success', extra = {}) => ({ id: 71, event: 'merge_group', head_sha: timeoutEntry,
+    head_branch: `gh-readonly-queue/main/pr-${timeoutPr}-${prior}`, status: 'completed', conclusion, ...extra });
+  const check = (conclusion = 'success', extra = {}) => ({ id: 81, head_sha: timeoutEntry,
+    name: 'external', app: { slug: 'external', id: 99 }, status: 'completed', conclusion, ...extra });
+  const suffix = ` (raw reason "checks_timed_out"; removed 2026-12-02 13:08 ET; merge_group commit ${timeoutEntry.slice(0, 12)}: runs 0; check runs 0; statuses 0; batch window runs 0; required checks: green 2/2)`;
+  const nonClean = ['failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required', 'stale', undefined, 'in_progress'];
+  function timeoutFixture(test) {
+    fixture(f => {
+      Object.assign(f, { events: [queueAdd, timeout()], queued: false, queueHead: head, previousPage: false,
+        runs: { total_count: 0, workflow_runs: [] }, entryChecks: { total_count: 0, check_runs: [] },
+        status: { sha: timeoutEntry, state: 'pending', total_count: 0, statuses: [] },
+        required: [{ name: 'test', bucket: 'pass' }, { name: 'merge-gate', bucket: 'pass' }],
+        window: { total_count: 0, workflow_runs: [] }, compare: { status: 'ahead' }, calls: [],
+        live: { headRefOid: head, mergeStateStatus: 'UNSTABLE', statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] },
+      });
+      const base = f.exec;
+      const answer = value => { if (value instanceof Error) throw value; return typeof value === 'string' ? value : JSON.stringify(value); };
+      f.exec = vi.fn((command, args, opts) => {
+        f.calls.push({ command, args, opts });
+        if (command !== 'gh') throw new Error('unexpected non-GitHub IO');
+        if (args.some(a => a.includes('isInMergeQueue'))) return answer({ data: { repository: { pullRequest: { isInMergeQueue: f.queued, headRefOid: f.queueHead } } } });
+        if (args.some(a => a.includes('timelineItems'))) return f.timelineReply === undefined
+          ? answer({ data: { repository: { pullRequest: { timelineItems: { nodes: f.events, pageInfo: { hasPreviousPage: f.previousPage } } } } } }) : answer(f.timelineReply);
+        const endpoint = args.find(a => a.startsWith(`repos/${repo}/`)) ?? '';
+        if (f.throwAt?.(args, endpoint)) throw new Error('fixture evidence unavailable');
+        if (endpoint.includes('actions/runs?event=merge_group&head_sha=')) return answer(f.runs);
+        if (endpoint.includes('actions/runs?event=merge_group&created=')) return answer(f.window);
+        if (endpoint.includes(`/commits/${timeoutEntry}/check-runs`)) return answer(f.entryChecks);
+        if (endpoint.includes(`/commits/${timeoutEntry}/status`)) return answer(f.status);
+        if (endpoint.includes('/compare/')) return answer(f.compare);
+        if (args.includes('--required')) return answer(f.required);
+        if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return answer(f.live);
+        if (args.includes('labels,headRefOid')) return answer({ labels: [{ name: 'ready-to-merge' }], headRefOid: head });
+        if (endpoint.endsWith('/update-branch') || endpoint.endsWith('/rerun-failed-jobs')) return '{}';
+        if (endpoint.includes('/actions/workflows/ci.yml/runs?')) return answer({ total_count: 1, workflow_runs: [{ id: 901,
+          event: 'push', head_branch: 'main', head_sha: prior, status: 'completed', conclusion: 'success', created_at: '2026-12-02T18:09:00Z' }] });
+        return base(command, args, opts);
+      });
+      f.guard = (options = {}) => mqSameHeadGuard({ repo, pr: timeoutPr, head, exec: f.exec, log: f.log,
+        now: Date.parse('2026-12-02T20:00:00Z'), readFreeze: () => ({ frozen: false, source: 'fixture' }),
+        quarantine: { readList: () => f.list, now: () => NOW }, ...options });
+      test(f);
+    });
+  }
+  function retryJobs(f, commit = timeoutEntry) {
+    f.checks = [{ id: 131, name: 'test-shard (5)', status: 'completed', conclusion: 'failure', head_sha: commit,
+      app: { slug: 'github-actions', id: 15368 }, details_url: `https://github.com/${repo}/actions/runs/800/job/31`,
+      started_at: '2026-12-02T18:00:00Z', completed_at: '2026-12-02T18:01:00Z', output: { title: '', summary: '' } }];
+    f.logs = { 31: 'AssertionError: fixture failure\n' };
+    f.list = { ok: false, error: 'no quarantine' };
+  }
+  const reads = f => f.calls.filter(({ args }) => args.includes('--required') || args.some(a =>
+    /actions\/runs\?event=merge_group|\/commits\/.*\/(check-runs|status)|\/compare\//.test(a)));
+  const writes = f => f.calls.filter(({ args }) => args.some(a => ['POST', 'PUT'].includes(a) || a.includes('rerun-failed-jobs')));
+  const expectNoWrite = (f, result) => {
+    expect(writes(f)).toEqual([]);
+    expect(result.routeOffered).toBe(false);
+    expect(result.refreshAfterDecline).toBeUndefined();
+  };
+  function permissive(f, test) {
+    const dir = mkdtempSync(join(tmpdir(), 'timeout-refresh-'));
+    const path = join(dir, 'state.json');
+    const store = createMqSameHeadRefreshStore({ path });
+    const allow = vi.fn(() => true);
+    try { test({ refresh: { store, allow }, routeFirstFailure: true }, path, allow); }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  it('T1 timed_out_guard_reads_exact_evidence', () => timeoutFixture(f => {
+    const previous = process.env.WE_GH_READ_MEMO_DIR;
+    process.env.WE_GH_READ_MEMO_DIR = join(tmpdir(), 'timeout-memo');
+    try {
+      const result = f.guard();
+      const expected = [
+        ['api', `repos/${repo}/actions/runs?event=merge_group&head_sha=${timeoutEntry}&per_page=100`],
+        ['api', `repos/${repo}/commits/${timeoutEntry}/check-runs?filter=all&per_page=100&page=1`],
+        ['api', `repos/${repo}/commits/${timeoutEntry}/status?per_page=100`],
+        ['api', `repos/${repo}/actions/runs?event=merge_group&created=2026-12-02T17:00:00.000Z..2026-12-02T18:08:15.000Z&per_page=100`],
+        ['pr', 'checks', String(timeoutPr), '--repo', repo, '--required', '--json', 'name,bucket'],
+      ];
+      expect(reads(f).map(c => c.args)).toEqual(expected);
+      for (const { opts } of reads(f)) {
+        expect(opts.env).toBeDefined(); expect(opts.throttle.env).toBeDefined();
+        expect(opts.env).not.toHaveProperty('WE_GH_READ_MEMO_DIR');
+        expect(opts.throttle.env).not.toHaveProperty('WE_GH_READ_MEMO_DIR');
+      }
+      expect(f.calls).toHaveLength(7); // live queue, timeline, five evidence reads
+      expect(f.calls.some(({ args }) => args.includes('mergeStateStatus,headRefOid,statusCheckRollup') || args.some(a => /actions\/jobs|\/logs|\/compare\//.test(a)))).toBe(false);
+      expectNoWrite(f, result);
+      // T2 reader half: pending with no rows is clean even while the PR is UNSTABLE.
+      expect(result.hold).toBe(false);
+      expect(result.line).toBe(`mq-same-head-retry: #${timeoutPr} head ${head} — checks_timed_out infra retry 1/2${suffix}`);
+      for (const state of ['failure', 'error']) {
+        f.status.state = state;
+        const held = f.guard(); expect(held.hold).toBe(true);
+        expect(held.line).toContain(`statuses 0 (combined ${state})`);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.WE_GH_READ_MEMO_DIR;
+      else process.env.WE_GH_READ_MEMO_DIR = previous;
+    }
+  }));
+
+  it('T5 non_clean_run_hold_only', () => {
+    for (const conclusion of nonClean) timeoutFixture(f => {
+      f.live.mergeStateStatus = 'CLEAN';
+      retryJobs(f);
+      f.logs[31] = 'The runner has received a shutdown signal.\n';
+      f.runs = { total_count: 1, workflow_runs: [run(conclusion, conclusion === 'in_progress' ? { status: 'in_progress', conclusion: null } : conclusion === undefined ? { conclusion: undefined } : {})] };
+      const result = f.guard({ routeFirstFailure: true });
+      expect(result.hold).toBe(true); expect(result.cause).toBe('unknown'); expectNoWrite(f, result);
+      expect(f.calls.some(({ args }) => args.some(a => /actions\/jobs\/|actions\/workflows/.test(a)))).toBe(false);
+      expect(result.line).toContain('hold only, not retried');
+      expect(result.line).toContain('raw reason "checks_timed_out"');
+      expect(result.line.endsWith(' — failed_checks')).toBe(false);
+    });
+  });
+
+  it('T7a timed_out_older_head_alone_released', () => {
+    for (const reason of [undefined, 'manual', 'merged']) timeoutFixture(f => {
+      const event = timeout(prior);
+      f.events = [queueAdd, event, ...(reason ? [timeout(head, reason)] : [])];
+      const removalEvidence = { byEvent: new Map([[event, {
+        rawReason: '"checks_timed_out"', removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+      }]]), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const audit = `mq-same-head-retry: #${timeoutPr} head ${head} — checks_timed_out on an older head only; not retried, not counted (1 older-head removals)`;
+      const result = decideMqSameHead({ pr: timeoutPr, head, timeline: { nodes: f.events, hasPreviousPage: false }, removalEvidence });
+      expect(result.hold).toBe(false); expect(result.line).toContain(audit);
+      expect(result.line).toContain('raw reason "checks_timed_out"');
+      const guarded = f.guard(); expect(guarded.hold).toBe(false);
+      expect(guarded.line).toContain(audit); expect(guarded.line).not.toContain('infra retry');
+      expect(f.log.mock.calls.map(([line]) => line)).toEqual([guarded.line]);
+    });
+  });
+
+  it('T12 ci_failure_bound_hold_carries_evidence', () => timeoutFixture(f => {
+    const event = timeout(head, 'ci_failure'); f.events = [queueAdd, event];
+    expect(decideMqSameHead({ pr: timeoutPr, head, timeline: { nodes: f.events, hasPreviousPage: false } }).line)
+      .toBe(`mq-same-head-failed: #${timeoutPr} head ${head} — ci_failure`);
+    const result = f.guard(); expect(result.hold).toBe(true);
+    expect(result.line).toContain('— ci_failure (raw reason "ci_failure"; removed 2026-12-02 13:08 ET;');
+    expect(result.line).toContain('runs 0; check runs 0; statuses 0; required checks: green 2/2');
+  }));
+
+  it('T13 required_not_green_holds', () => {
+    for (const required of [[], [{ name: 'test', bucket: 'pass' }, { name: 'merge-gate', bucket: 'pending' }],
+      [{ name: 'test', bucket: 'fail' }], [{ name: 'test', bucket: 'cancel' }], new Error('offline'), 'not json']) timeoutFixture(f => {
+      f.required = required;
+      const result = f.guard(); expect(result.hold).toBe(true);
+      const state = required instanceof Error || typeof required === 'string' ? 'unreadable' : 'not green';
+      const pending = Array.isArray(required) && required.some(c => c.bucket === 'pending');
+      const removalEvidence = { byEvent: new Map([[f.events[1], {
+        rawReason: '"checks_timed_out"', removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: 0, byConclusion: {} },
+        checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }]]), queued: false, required: { state, passed: pending ? 1 : 0, total: Array.isArray(required) ? required.length : 0,
+        pending: pending ? ['merge-gate'] : [], failing: Array.isArray(required) ? required.filter(c => ['fail', 'cancel'].includes(c.bucket)).map(c => c.name) : [] } };
+      const direct = decideMqSameHead({ pr: timeoutPr, head, timeline: { nodes: f.events, hasPreviousPage: false }, removalEvidence });
+      for (const held of [result, direct]) {
+        expect(held.hold).toBe(true);
+        expect(held.line).toContain(`required checks ${state}`); expect(held.line).toContain(`required checks: ${state}`);
+        if (pending) expect(held.line).toContain('checks_timed_out; required checks not green' + suffix.replace('green 2/2)', 'not green 1/2 (pending merge-gate))'));
+        if (Array.isArray(required) && required.some(c => c.bucket === 'cancel')) expect(held.line).toContain('failing "test"');
+      }
+    });
+  });
+
+  it('T14 failed_checks_only_history_unchanged', () => {
+    for (const quarantined of [true, false]) fixture(f => {
+      if (!quarantined) { f.list = { ok: false, error: 'no quarantine' }; f.checks = []; }
+      const result = f.guard();
+      const calls = f.exec.mock.calls.map(([, args]) => args);
+      expect(calls).toEqual([
+        ['api', 'graphql', '-f', expect.stringContaining('isInMergeQueue'), '-f', 'owner=fixture', '-f', 'name=drain', '-F', `pr=${pr}`],
+        ['api', 'graphql', '-f', expect.stringContaining('timelineItems'), '-f', 'owner=fixture', '-f', 'name=drain', '-F', `number=${pr}`],
+        ['api', `repos/${repo}/commits/${mergeCommit}/check-runs?filter=all&per_page=100&page=1`],
+        ...(quarantined ? [
+          ['api', `repos/${repo}/actions/jobs/31`],
+          ['api', '--allow-escape-sequences', `repos/${repo}/actions/jobs/31/logs`],
+          ['api', `repos/${repo}/actions/jobs/32`], ['api', '--allow-escape-sequences', `repos/${repo}/actions/jobs/32/logs`],
+          ['api', `repos/${repo}/actions/jobs/33`], ['api', '--allow-escape-sequences', `repos/${repo}/actions/jobs/33/logs`],
+          ['pr', 'view', String(pr), '--repo', repo, '--json', 'mergeStateStatus,headRefOid'],
+        ] : []),
+      ]);
+      expect(f.log.mock.calls.map(([line]) => line)).toEqual(quarantined
+        ? [`mq-same-head-retry: #${pr} head ${head} — failed_checks quarantine retry 1/1 (every failing test quarantined, PR CLEAN); failed check(s): test-shard (5), test, coverage-merge`]
+        : [`mq-same-head-failed: #${pr} head ${head} — failed_checks`, `mq-same-head-retry-declined: #${pr} head ${head} — retry evidence unreadable or incomplete`]);
+      expect(result.hold).toBe(!quarantined);
+    });
+  });
+
+  it('T15 cause_and_route_for_timed_out_hold', () => timeoutFixture(f => permissive(f, (options, path) => {
+    f.required[1].bucket = 'pending';
+    const result = f.guard(options);
+    expect(result.hold).toBe(true); expect(result.cause).toBe('unknown'); expectNoWrite(f, result);
+    expect(existsSync(path)).toBe(false); expect(result.line).toContain('raw reason "checks_timed_out"');
+    expect(result.line).toContain('required checks: not green 1/2');
+  })));
+
+  it('T16 admission_recheck_reads_again', () => timeoutFixture(f => {
+    const first = f.guard(); const firstReads = reads(f).length;
+    f.required[1].bucket = 'pending';
+    const second = f.guard({ allowAlreadyQueued: false });
+    expect(second.hold).toBe(true); expect(reads(f)).toHaveLength(firstReads * 2);
+    expect(firstReads).toBe(5); expect(first.hold).toBe(false);
+    expect(second.line).toContain('required checks not green');
+  }));
+
+  it('T17 queue_head_mismatch_reads_nothing', () => timeoutFixture(f => {
+    f.queueHead = prior;
+    const result = f.guard(); expect(result.hold).toBe(true);
+    expect(result.line).toContain('unreadable or mismatched live merge-queue state'); expect(reads(f)).toEqual([]);
+  }));
+
+  function shapeFaults() {
+    const validRun = run(), validCheck = check();
+    const pages = (row, key) => [
+      { total_count: 101, [key]: [row] }, { [key]: [row] }, { total_count: 2, [key]: [row] },
+      { total_count: 2, [key]: [row, row] },
+    ];
+    return [
+      ...pages(validRun, 'workflow_runs').map(runs => ({ runs })),
+      ...[{ event: 'push' }, { head_sha: prior }, { head_branch: `gh-readonly-queue/main/pr-42-${prior}` },
+        { head_branch: null }, { head_branch: `gh-readonly-queue/main/pr-75260-${prior}` }]
+        .map(extra => ({ runs: { total_count: 1, workflow_runs: [run('success', extra)] } })),
+      ...pages(validCheck, 'check_runs').map(entryChecks => ({ entryChecks })),
+      { entryChecks: { total_count: 1, check_runs: [check('success', { head_sha: prior })] } },
+      ...[101, undefined, 1].map(total_count => ({ status: { sha: timeoutEntry, state: 'pending', total_count, statuses: [] } })),
+      { status: { sha: prior, state: 'pending', total_count: 0, statuses: [] } },
+      { status: { sha: timeoutEntry, state: 'pending', total_count: 0 } },
+    ];
+  }
+  it('T18a run_list_shape_refused_holds', () => {
+    for (const fault of shapeFaults()) timeoutFixture(f => {
+      Object.assign(f, fault); const result = f.guard(); expect(result.hold).toBe(true); expectNoWrite(f, result);
+    });
+  });
+  it('T18b run_list_shape_refused_text', () => {
+    for (const fault of shapeFaults()) timeoutFixture(f => {
+      Object.assign(f, fault); expect(f.guard().line).toContain('entry evidence unreadable');
+    });
+  });
+
+  const throwSteps = [args => args.some(a => a.includes('head_sha=')), args => args.some(a => a.includes('/check-runs')),
+    args => args.some(a => a.includes('/status?')), args => args.includes('--required')];
+  it('T19a gather_throws_holds', () => {
+    for (const step of throwSteps) timeoutFixture(f => permissive(f, (options, path) => {
+      f.throwAt = step; let result;
+      expect(() => { result = f.guard(options); }).not.toThrow();
+      expect(result.hold).toBe(true); expectNoWrite(f, result); expect(existsSync(path)).toBe(false);
+    }));
+    timeoutFixture(f => {
+      const event = f.events[1], copy = structuredClone(event);
+      const removalEvidence = { byEvent: new Map([[copy, {
+        runs: { state: 'read', count: 0, byConclusion: {} }, checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }]]), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      expect(decideMqSameHead({ pr: timeoutPr, head, timeline: { nodes: f.events, hasPreviousPage: false }, removalEvidence }).hold).toBe(true);
+    });
+  });
+  it('T19b gather_throws_text', () => {
+    for (const step of throwSteps) timeoutFixture(f => { f.throwAt = step; expect(f.guard().line).toContain('unreadable'); });
+  });
+
+  it('T20 evidence_text_bounded', () => {
+    timeoutFixture(f => {
+      const reason = 'x'.repeat(20) + '\n' + 'x'.repeat(479);
+      f.events[1].reason = reason;
+      const result = f.guard();
+      expect(f.log).toHaveBeenCalledTimes(1); expect(result.line).not.toMatch(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/);
+      expect(result.line).toContain(JSON.stringify(reason.slice(0, 64))); expect(result.line).not.toContain('x'.repeat(65));
+    });
+    timeoutFixture(f => {
+      f.required = Array.from({ length: 12 }, (_, i) => ({ name: `check${i}`, bucket: 'pending' }));
+      const result = f.guard(); expect(result.line).toContain('+7 more');
+      for (let i = 0; i < 5; i++) expect(result.line).toContain(`"check${i}"`);
+      for (let i = 5; i < 12; i++) expect(result.line).not.toContain(`"check${i}"`);
+    });
+    timeoutFixture(f => {
+      f.required = ['already spent', 'unreadable ; failed_checks', 'mq-same-head x', 'infra retry 1/2', 'checks_timed_out']
+        .map(name => ({ name, bucket: 'pending' }));
+      const result = f.guard(), required = result.line.split('required checks:')[1];
+      expect(required).toBeDefined();
+      for (const count of [13, 26, 14, 15, 16]) expect(required).toContain(`"<withheld: ${count} chars>"`);
+      expect(required).not.toMatch(/already spent|unreadable|incomplete|failed_checks|mq-same-head|infra retry|checks_timed_out/i);
+      expect(result.line.endsWith(' — failed_checks')).toBe(false);
+    });
+    timeoutFixture(f => {
+      f.required = [{ name: 'a' + String.fromCodePoint(0x202E) + 'b' + String.fromCodePoint(0x200B) + 'c', bucket: 'pending' }];
+      const result = f.guard(); expect(result.line).toContain('"a\\u202eb\\u200bc"');
+      expect(result.line).not.toMatch(/[\u202e\u200b]/u);
+    });
+  });
+
+  it('T22a read_bound_four_holds', () => timeoutFixture(f => {
+    f.events = Array.from({ length: 6 }, () => timeout());
+    const result = f.guard(); expect(result.hold).toBe(true);
+    expect(f.calls.filter(({ args }) => args.some(a => a.includes('head_sha='))).length).toBeLessThanOrEqual(4);
+  }));
+  it('T22b read_bound_four_text', () => {
+    // Newest-first slots: make either the fifth or sixth event the first one decided.
+    for (const count of [5, 6]) for (const unbound of [false, true]) timeoutFixture(f => {
+      f.events = Array.from({ length: count }, (_, i) => timeout(head, i === 0 ? 'future_failure' : 'checks_timed_out'));
+      if (unbound) for (const event of f.events.slice(2)) event.beforeCommit = null;
+      expect(f.guard().line).toContain('not read (bound 4)');
+    });
+  });
+
+  it('T25 clean_completed_runs_release', () => timeoutFixture(f => {
+    f.runs = { total_count: 3, workflow_runs: ['success', 'skipped', 'neutral'].map((c, i) => run(c, { id: 71 + i })) };
+    f.entryChecks = { total_count: 2, check_runs: [check('success'), check('neutral', { id: 82 })] };
+    f.status = { sha: timeoutEntry, state: 'success', total_count: 1, statuses: [{ id: 91, context: 'external', state: 'success' }] };
+      const event = f.events[1];
+      const tally = (rows, key) => rows.reduce((out, row) => {
+        const value = key === 'state' ? row.state : row.status === 'completed' ? row.conclusion ?? 'other' : 'in_progress';
+        out[value] = (out[value] ?? 0) + 1; return out;
+      }, {});
+      const removalEvidence = { byEvent: new Map([[event, {
+        rawReason: JSON.stringify(event.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: f.runs.workflow_runs.length, byConclusion: tally(f.runs.workflow_runs, 'conclusion') },
+        checks: { state: 'read', checkRuns: tally(f.entryChecks.check_runs, 'conclusion'), statuses: tally(f.status.statuses, 'state'), combinedState: f.status.state },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }]]), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const direct = decideMqSameHead({ pr: timeoutPr, head, timeline: { nodes: f.events, hasPreviousPage: false }, removalEvidence });
+    for (const result of [direct, f.guard()]) {
+      expect(result.hold).toBe(false); expect(result.line).toContain('infra retry 1/2');
+      expect(result.line).toContain('runs 3 [success 1, skipped 1, neutral 1]');
+    }
+  }));
+
+  it('T27 no_rerun_post_for_timed_out', () => timeoutFixture(f => {
+    retryJobs(f);
+    f.runs = { total_count: 1, workflow_runs: [run('failure')] };
+    const result = f.guard(); expect(result.hold).toBe(true); expect(writes(f)).toEqual([]);
+  }));
+  it('T28 no_refresh_put_for_timed_out', () => {
+    for (const nonCleanEntry of [false, true]) timeoutFixture(f => permissive(f, (options, path) => {
+      if (nonCleanEntry) { retryJobs(f); f.runs = { total_count: 1, workflow_runs: [run('failure')] }; }
+      else f.required[1].bucket = 'pending';
+      const result = f.guard(options); expect(result.hold).toBe(true); expectNoWrite(f, result); expect(existsSync(path)).toBe(false);
+    }));
+  });
+  it('T29 no_route_for_timed_out', () => {
+    for (const nonCleanEntry of [false, true]) timeoutFixture(f => permissive(f, (options) => {
+      if (nonCleanEntry) { retryJobs(f); f.events = [timeout()]; f.runs = { total_count: 1, workflow_runs: [run('failure')] }; }
+      else f.required[1].bucket = 'pending';
+      const result = f.guard(options); expect(result.hold).toBe(true); expect(result.cause).toBe('unknown'); expectNoWrite(f, result);
+    }));
+  });
+
+  it('T31 entry_check_runs_or_status_not_clean', () => {
+    for (const mode of ['in_progress', 'failure', 'pending', 'status-failure', 'error', 'clean-run-pending-check']) timeoutFixture(f => {
+      let detail;
+      if (['in_progress', 'failure', 'clean-run-pending-check'].includes(mode)) {
+        const progress = mode !== 'failure';
+        f.entryChecks = { total_count: 1, check_runs: [check(progress ? null : 'failure', { status: progress ? 'in_progress' : 'completed' })] };
+        detail = `check runs 1 [${progress ? 'in_progress' : 'failure'} 1]`;
+        if (mode === 'clean-run-pending-check') f.runs = { total_count: 1, workflow_runs: [run('success')] };
+      } else {
+        const state = mode === 'status-failure' ? 'failure' : mode;
+        f.status.statuses = [{ id: 91, context: 'external', state }]; f.status.total_count = 1;
+        detail = `statuses 1 [${state} 1]`;
+      }
+        const event = f.events[1];
+      const tally = (rows, key) => rows.reduce((out, row) => {
+        const value = key === 'state' ? row.state : row.status === 'completed' ? row.conclusion ?? 'other' : 'in_progress';
+        out[value] = (out[value] ?? 0) + 1; return out;
+      }, {});
+      const removalEvidence = { byEvent: new Map([[event, {
+        rawReason: JSON.stringify(event.reason), removedEt: '2026-12-02 13:08 ET',
+        runs: { state: 'read', count: f.runs.workflow_runs.length, byConclusion: tally(f.runs.workflow_runs, 'conclusion') },
+        checks: { state: 'read', checkRuns: tally(f.entryChecks.check_runs, 'conclusion'), statuses: tally(f.status.statuses, 'state'), combinedState: f.status.state },
+        coverage: { state: 'shown', windowRuns: 0 },
+      }]]), required: { state: 'green', passed: 2, total: 2 }, queued: false };
+      const direct = decideMqSameHead({ pr: timeoutPr, head, timeline: { nodes: f.events, hasPreviousPage: false }, removalEvidence });
+    for (const result of [direct, f.guard()]) {
+        expect(result.hold).toBe(true); expect(result.line).toContain('hold only, not retried');
+        expect(result.line).toContain(detail); expect(result.line).not.toContain('external');
+      }
+    });
+  });
+
+  it('T32 mixed_history_no_evidence_read_no_post', () => {
+    const setup = (f, mode) => {
+      const failed = { ...removed(), createdAt: '2026-12-02T18:08:15Z', beforeCommit: { oid: failedEntry, parents: { nodes: [{ oid: prior }, { oid: head }] } } };
+      f.events = mode === 'control' ? [failed] : [queueAdd, timeout(mode === 'prior' ? prior : head), failed];
+      f.live.mergeStateStatus = 'CLEAN'; f.list = { ok: false, error: 'no quarantine' };
+      if (mode === 'non-clean') f.runs = { total_count: 1, workflow_runs: [run('failure')] };
+      retryJobs(f, failedEntry);
+    };
+    timeoutFixture(f => {
+      setup(f, 'control'); f.guard();
+      expect(f.calls.filter(({ args }) => args.includes('POST') && args.some(a => a.endsWith('/rerun-failed-jobs'))).length).toBeGreaterThan(0);
+    });
+    for (const mode of ['clean', 'non-clean', 'prior']) timeoutFixture(f => {
+      setup(f, mode); const result = f.guard({ routeFirstFailure: true });
+      expect(result.hold).toBe(true); expectNoWrite(f, result);
+      expect(f.calls.some(({ args }) => args.some(a => a.includes(`/commits/${failedEntry}/check-runs`) || a.includes('/actions/jobs/')))).toBe(false);
+      expect(result.reason).toContain('retry evidence not read: the history has a checks_timed_out removal (hold only)');
+      expect(f.log.mock.calls.map(([line]) => line).join('\n')).toContain('retry evidence not read: the history has a checks_timed_out removal (hold only)');
+    });
+  });
+
+  it('T33 timeline_unreadable_holds_no_throw', () => {
+    for (const reply of [{ errors: [{ message: 'x' }] }, 'not json', new Error('offline'), 'null-node']) timeoutFixture(f => permissive(f, (options, path) => {
+      if (reply === 'null-node') f.events.unshift(null); else f.timelineReply = reply;
+      let result; expect(() => { result = f.guard(options); }).not.toThrow();
+      expect(result.hold).toBe(true); expect(result.line).toContain(reply === 'null-node' ? 'unreadable merge-queue event' : 'unreadable merge-queue timeline');
+      expect(reads(f)).toEqual([]); expectNoWrite(f, result); expect(existsSync(path)).toBe(false);
+    }));
+    const removalEvidence = { byEvent: new Map([[timeout(), { runs: { state: 'read', count: 0 } }]]), required: { state: 'green' } };
+    let result; expect(() => { result = decideMqSameHead({ pr: timeoutPr, head, timeline: { error: 'unreadable merge-queue timeline' }, removalEvidence }); }).not.toThrow();
+    expect(result.hold).toBe(true); expect(result.line).toContain('unreadable merge-queue timeline');
+  });
+
+  it('T34 conclusion_enum_only', () => timeoutFixture(f => {
+    f.runs = { total_count: 1, workflow_runs: [run('failed_checks')] };
+    f.entryChecks = { total_count: 1, check_runs: [check('unreadable')] };
+    f.status.statuses = [{ id: 91, context: 'external', state: 'already_spent' }]; f.status.total_count = 1;
+    const result = f.guard(); expect(result.hold).toBe(true);
+    for (const part of ['runs 1 [other 1]', 'check runs 1 [other 1]', 'statuses 1 [other 1]']) expect(result.line).toContain(part);
+    const counts = result.line.slice(result.line.indexOf(': runs '), result.line.indexOf('; required checks:'));
+    expect(counts).not.toMatch(/failed_checks|unreadable|already spent|already_spent/);
+  }));
+
+  it('T35 truncated_history_no_gather', () => timeoutFixture(f => {
+    f.previousPage = true;
+    const result = f.guard(); expect(result.hold).toBe(true); expect(result.line).toContain('incomplete timeline at 100-event cap');
+    expect(reads(f)).toEqual([]);
+  }));
+
+  it('T36 serialized_second_decision_holds', async () => {
+    for (const visibility of ['timeline', 'queue', 'both']) {
+      let finish;
+      timeoutFixture(f => { finish = (async () => {
+        let lock = Promise.resolve(), adds = 0;
+        const withLock = fn => { const next = lock.then(fn); lock = next.catch(() => {}); return next; };
+        const admission = () => withLock(() => {
+          const result = f.guard({ allowAlreadyQueued: false });
+          if (!result.hold) {
+            adds++;
+            if (visibility !== 'queue') f.events.push({ ...queueAdd, createdAt: '2026-12-02T18:10:00Z' });
+            if (visibility !== 'timeline') f.queued = true;
+          }
+          return result;
+        });
+        const decisions = await Promise.all([admission(), admission()]);
+        expect(decisions.filter(d => !d.hold)).toHaveLength(1); expect(adds).toBe(1);
+        expect(decisions[0].line).toContain('checks_timed_out infra retry 1/2');
+        expect(decisions[1].hold).toBe(true); expect(decisions[1].line).toContain('already re-enqueued after the timed-out removal');
+      })(); });
+      await finish;
+    }
+  });
+
+  const batchArms = ['covering', 'window-throw', 'window-malformed', 'window-oversize', 'no-add', 'bad-time', 'reversed',
+    'compare-throw', 'compare-malformed', 'compare-unknown', 'four-runs'];
+  function batch(f, mode) {
+    f.window = { total_count: 1, workflow_runs: [run('failure', { head_sha: failedEntry, head_branch: `gh-readonly-queue/main/pr-42-${prior}` })] };
+    if (mode === 'window-throw') f.window = new Error('offline');
+    if (mode === 'window-malformed') f.window = 'not json';
+    if (mode === 'window-oversize') f.window.total_count = 101;
+    if (mode === 'no-add') f.events.shift();
+    if (mode === 'bad-time' || mode === 'reversed') f.events[0] = { ...queueAdd, createdAt: mode === 'bad-time' ? 'not time' : '2026-12-03T17:00:00Z' };
+    if (mode === 'compare-throw') f.compare = new Error('offline');
+    if (mode === 'compare-malformed') f.compare = 'not json';
+    if (mode === 'compare-unknown') f.compare = { status: 'unknown' };
+    if (mode === 'four-runs') {
+      f.window = { total_count: 4, workflow_runs: Array.from({ length: 4 }, (_, i) => run('failure', { id: 71 + i, head_sha: failedEntry })) };
+      f.compare = { status: 'diverged' };
+    }
+  }
+  it('T37a failed_batch_zero_entry_results_holds', () => {
+    for (const mode of batchArms) timeoutFixture(f => {
+      batch(f, mode); const enqueue = vi.fn(); const result = f.guard();
+      if (!result.hold) enqueue();
+      expect(result.hold).toBe(true); expect(writes(f)).toEqual([]); expect(enqueue).not.toHaveBeenCalled();
+    });
+  });
+  it('T37b unrelated_window_failure_releases', () => {
+    for (const status of ['diverged', 'behind']) timeoutFixture(f => {
+      batch(f, 'covering'); f.compare = { status };
+      const result = f.guard(); expect(result.hold).toBe(false); expect(result.line).toContain('infra retry 1/2');
+      expect(result.line).toContain('batch window runs 1 [failure 1]');
+    });
+  });
+  it('T37c failed_batch_coverage_text', () => {
+    for (const mode of batchArms) timeoutFixture(f => {
+      batch(f, mode); expect(f.guard().line).toContain(mode === 'covering' ? 'non-clean covering merge_group batch run' : 'entry-to-batch coverage not shown');
+    });
+  });
 });
