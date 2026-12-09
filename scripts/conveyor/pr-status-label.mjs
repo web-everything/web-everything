@@ -6,6 +6,7 @@
 import { PR_STATUS_SETTING_DEFAULTS } from './pr-status-settings.mjs';
 import { rulingNeeded } from '../lib/ruling-ledger.mjs';
 import { latestAdvisory, parseAdvisories, advisoryCoversHead, trustedAdvisoryComments, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
+import { parseReviewedSha, parseReviewedShaMarker, acceptanceCoversHead } from '../lib/review-escalation.mjs';
 import { takeoverEpisodes, takeoverProgress } from './takeover-budget.mjs';
 // The queue's stand-down CLI lazily reaches the tagger; load the queue dynamically too.
 // Its import-time dependencies have no path back here (including its ruling-ledger load).
@@ -128,6 +129,25 @@ export function deriveReviewBlockStatus(labels) {
   return null;
 }
 
+/** PURE: a trusted accept for this exact head comes after every non-accept advisory covering it. */
+export function acceptSupersedesHeadAdvisory({ labels, comments, head } = {}) {
+  if (typeof head !== 'string' || head.length !== 40) return false;
+  head = head.toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(head) || !names(labels).includes('review:accepted')) return false;
+  const trusted = trustedAdvisoryComments(comments);
+  const acceptedSha = parseReviewedSha(trusted);
+  if (acceptedSha?.toLowerCase() !== head || !acceptanceCoversHead({ acceptedSha, headSha: head }).covers) return false;
+  let acceptAt = -1;
+  for (let i = 0; i < trusted.length; i++) {
+    const sha = parseReviewedShaMarker(trusted[i].body);
+    if (sha.toLowerCase() === head && acceptanceCoversHead({ acceptedSha: sha, headSha: head }).covers) acceptAt = i;
+  }
+  const blockAt = parseAdvisories(trusted).reduce((latest, advisory) =>
+    advisory.outcome !== ADVISORY_OUTCOMES.ACCEPT && advisoryCoversHead(advisory, head)
+      ? Math.max(latest, advisory.index) : latest, -1);
+  return acceptAt > blockAt;
+}
+
 /**
  * PURE: the ONE `status:*` state for a PR, or null when none applies.
  * @param {{pr?:object, labels?:Array, reviewStatus?:{role?:string,state?:string}|null, rows?:Array<object>, defaultBranch?:string, humanAt?:number, requiredChecks?:string[]|null, settings?:object}} o
@@ -143,10 +163,14 @@ export function derivePrStatusLabel({ pr = {}, labels, reviewStatus = null, rows
   const comments = Array.isArray(pr?.comments) ? pr.comments : [];
   // Invariant: readiness is bound to the CURRENT head. Only trusted advisories covering this head count (newest
   // first); another head's accept never clears it, and anything but an explicit accept here is not ready.
+  // A non-accept advisory is superseded only by a later trusted accept for that exact head in comment sequence
+  // (the drain's acceptanceCoversHead SHA test on parseReviewedSha, with review:accepted present); a later
+  // non-accept advisory, another head, an untrusted author or a missing label leaves it a send-back.
   const headOnly = parseAdvisories(trustedAdvisoryComments(comments))
     .find((a) => advisoryCoversHead(a, String(pr?.headRefOid ?? '').toLowerCase()));
   const reviewBlock = deriveReviewBlockStatus(l)
-    ?? (headOnly && headOnly.outcome !== ADVISORY_OUTCOMES.ACCEPT ? 'sent-back-review' : null);
+    ?? (headOnly && headOnly.outcome !== ADVISORY_OUTCOMES.ACCEPT
+      && !acceptSupersedesHeadAdvisory({ labels: l, comments, head: pr?.headRefOid }) ? 'sent-back-review' : null);
   const rs = reviewStatus?.state ?? null;
   const list = Array.isArray(rows) ? rows : [];
   const subject = { ...pr, labels: l.map((name) => ({ name })) };
