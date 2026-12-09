@@ -899,7 +899,8 @@ describe('cancelled MQ rerun evidence contract T2-T34', () => {
     expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual([1001]); noRefresh(e);
   });
   const refusals = ['i same-run unreadable log', 'ii later ancestry', 'iii later page', 'iv call budget',
-    'v shape then refusal', 'v refusal then shape', 'vi empty failure name', 'vi missing failure name', 'vi non-string failure name'];
+    'v shape then refusal', 'v refusal then shape', 'v prior evidence shape then refusal', 'v prior evidence refusal then shape',
+    'vi empty failure name', 'vi missing failure name', 'vi non-string failure name'];
   it.each(refusals)('T33 phase_b_refusal_never_proves_alone %s', async mode => {
     let rows = pair();
     if (mode.startsWith('i ')) rows = [...rows, ...pair('C', 'cancelled', 1021)];
@@ -909,11 +910,19 @@ describe('cancelled MQ rerun evidence contract T2-T34', () => {
     }
     // Distinct run ids consume ancestry, jobs and log calls until the collector's 128-call cap.
     const runs = mode.startsWith('iv ') ? Array.from({ length: 60 }, (_, i) => ({ ...rerun, id: 701 + i }))
+      : mode.includes('prior evidence') ? [rerun, { ...rerun, id: 702 }]
       : mode.startsWith('i ') || mode.startsWith('v ') ? [rerun] : [rerun, { ...rerun, id: 702, head_sha: 'e'.repeat(40) }];
     const io = rerunFixture(rows, { runs });
     io.isAncestor.mockResolvedValue(true); // Both runs are proven; case (ii) overrides this with its refusal.
+    if (mode.includes('prior evidence')) io.listJobs.mockImplementation(async ({ runId }) => ({
+      jobs: runId === 701 ? pair('X', 'cancelled', 1101) : rows, complete: true, nextPage: null,
+    }));
     if (mode.startsWith('i ') || mode.startsWith('v ')) io.readJobLog.mockImplementation(async ({ jobId }) => {
-      if (jobId === 1021) throw Error('410'); return { text: log, complete: true };
+      if (jobId === 1021) {
+        if (mode.includes('prior evidence')) return { text: log, complete: false };
+        throw Error('410');
+      }
+      return { text: log, complete: true };
     });
     if (mode.startsWith('ii ')) io.isAncestor.mockImplementation(async ({ descendant }) => { if (descendant !== mergeHead) throw Error('ancestry'); return true; });
     if (mode.startsWith('iii ')) io.listJobs.mockImplementation(async ({ runId, page }) => {
@@ -930,6 +939,10 @@ describe('cancelled MQ rerun evidence contract T2-T34', () => {
     expect(e.failedJobs).toContain('A'); expect(e.assertions).toContain('AssertionError: expected 2 to be 3');
     expect(e.complete).toBe(false); expect(e.failureProven).not.toBe(true);
     expect(classifyMqFailureEvidence(e)).toBe('unknown'); await noPublication(e);
+    if (mode.includes('prior evidence')) {
+      expect(e.failedJobs).toContain('X');
+      expect(io.listJobs.mock.calls.map(([args]) => args.runId)).toEqual([701, 702]);
+    }
     if (mode.startsWith('iv ')) {
       expect(io.listJobs.mock.calls.length).toBeGreaterThan(1);
       expect(io.listRuns.mock.calls.length + io.isAncestor.mock.calls.length + io.listJobs.mock.calls.length + io.readJobLog.mock.calls.length).toBe(128);
