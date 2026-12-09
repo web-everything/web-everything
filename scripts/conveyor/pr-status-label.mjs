@@ -26,6 +26,8 @@ const ACCEPT_HEADINGS = Object.freeze([
   '📌 review — acceptance re-stamped after a rebase (no new review)',
   '📌 review — human clearance carried forward (equivalent change after a mechanical refresh, no new review)',
 ]);
+// The two headings that record a fresh review (accepted, clear-human); a subset of the four, module-private.
+const FRESH_HEADINGS = new Set([ACCEPT_HEADINGS[0], ACCEPT_HEADINGS[1]]);
 /** True only for an exact producer accept heading (no prefix match). */
 export const isAcceptHeading = (line) => ACCEPT_HEADINGS.includes(line);
 /** A fresh copy of the four headings; mutating it never changes `isAcceptHeading`. */
@@ -162,17 +164,21 @@ export function headVerdictState({ labels, comments, head } = {}) {
   // Fail closed: the raw first line must equal one of the four producer headings.
   const firstLine = String(trusted[acceptIndex]?.body ?? '').split('\n', 1)[0].replace('\r', '');
   if (!isAcceptHeading(firstLine)) return 'block';
-  const acceptAt = timeOf(trusted[acceptIndex]);
+  // r10: only a FRESH review accept (accepted or clear-human) anchors ordering; "no new review" restamps and
+  // carries do not move the anchor, so they can never clear a blocker the earlier approval did not outlive.
+  const anchor = trusted.findLastIndex(c => FRESH_HEADINGS.has(String(c?.body ?? '').split('\n', 1)[0].replace('\r', ''))
+    && reviewedHeadVerdicts([c]).at(-1)?.accept === true);
+  const anchorAt = anchor < 0 ? NaN : timeOf(trusted[anchor]);
   // Any later trusted canonical changes-requested comment blocks, with or without advisory fields.
   const isChanges = c => isReviewVerdictComment(c) && verdictKind(c) === 'changes';
   const laterChanges = trusted.some((c, i) => isChanges(c)
-    && (i > acceptIndex || (Number.isFinite(acceptAt) && Number.isFinite(timeOf(c)) && timeOf(c) > acceptAt)));
+    && (i > anchor || (Number.isFinite(anchorAt) && Number.isFinite(timeOf(c)) && timeOf(c) > anchorAt)));
   if (laterChanges) return 'block';
   const blocked = parseAdvisories(trusted).some(a => {
     if (a.outcome === ADVISORY_OUTCOMES.ACCEPT || !advisoryCoversHead(a, head)) return false;
     const blockingAt = timeOf(trusted[a.index]);
-    return a.index >= acceptIndex
-      || (Number.isFinite(acceptAt) && Number.isFinite(blockingAt) && blockingAt > acceptAt);
+    return a.index >= anchor
+      || (Number.isFinite(anchorAt) && Number.isFinite(blockingAt) && blockingAt > anchorAt);
   });
   return blocked ? 'block' : 'accept';
 }

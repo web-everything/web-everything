@@ -401,6 +401,37 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
     for (const heading of produced) expect(status.isAcceptHeading(heading)).toBe(true);
     expect(status.isAcceptHeading('✅ review — accepted? No')).toBe(false);
   });
+  describe('r10: only a fresh review accept anchors ordering', () => {
+    const stamp = (name, hour) => comment(producerBodies().find(([kind]) => kind === name)[1], hour);
+    const stampNames = ['restamp', 'carried restamp', 'human carry', 'numbering restamp'];
+    it.each(stampNames)('RED->GREEN: [ACC(H0), ADV(changes,H1), %s(H1)] stays sent-back-review', name => {
+      expect(derive([acc(OTHER, 7), adv('changes', H, 8), stamp(name, 9)])).toBe('sent-back-review');
+      expect(state([acc(OTHER, 7), adv('changes', H, 8), stamp(name, 9)])).toBe('block');
+    });
+    it('RED->GREEN: [ACC(H0), Z, RESTAMP(H1)] stays sent-back-review', () => {
+      expect(derive([acc(OTHER, 7), { ...comment(`${producer.CHANGES_VERDICT_PREFIX}\nStill blocked.`, 8) }, stamp('restamp', 9)]))
+        .toBe('sent-back-review');
+    });
+    it('RED->GREEN: a blocker indexed before ACC(H0) but later by finite time still blocks', () => {
+      expect(derive([adv('changes', H, 12), acc(OTHER, 7), stamp('restamp', 13)])).toBe('sent-back-review');
+    });
+    it.each(['restamp', 'human carry'])('GREEN both: [ADV(changes,H0), ACC(H0), %s(H1)] is ready', name => {
+      expect(derive([adv('changes', OTHER, 7), acc(OTHER, 8), stamp(name, 9)])).toBe('ready-to-merge');
+    });
+    it('GREEN both: a fresh clear-human clears a same-head changes advisory', () => {
+      expect(derive([adv('changes', H, 8), stamp('clear-human', 9)])).toBe('ready-to-merge');
+    });
+    it('GREEN both: a restamp alone is ready', () => {
+      expect(derive([stamp('restamp', 9)])).toBe('ready-to-merge');
+    });
+    it('the fresh set is a subset of the four headings (only accepted and clear-human anchor)', () => {
+      const four = status.acceptHeadings();
+      const anchors = ['accepted', 'clear-human', ...stampNames].filter(name =>
+        state([adv('changes', H, 8), stamp(name, 9)]) === 'accept');
+      expect(anchors).toEqual(['accepted', 'clear-human']);
+      for (const name of anchors) expect(four).toContain(producerBodies().find(([kind]) => kind === name)[1].split('\n', 1)[0]);
+    });
+  });
   it('fixture IO guard: an undeclared JSON read throws and lands in io.unexpected (no empty-config fallback)', async () => {
     const guardedFs = await import('node:fs');
     const path = '/nonexistent-host/undeclared-config.json';
@@ -427,7 +458,8 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
       to: 'accepted', actor: 'fixture', headSha: H, body: adv('accept').body,
     }))], 'ready-to-merge'],
     ...['accepted', 'clear-human', 'restamp', 'carried restamp', 'human carry', 'numbering restamp'].map(name =>
-      [`B1 producer ${name}`, () => [adv('changes'), comment(producerBodies().find(([kind]) => kind === name)[1])], 'ready-to-merge']),
+      [`B1 producer ${name}`, () => [adv('changes'), comment(producerBodies().find(([kind]) => kind === name)[1])],
+        ['accepted', 'clear-human'].includes(name) ? 'ready-to-merge' : 'sent-back-review']), // r10: no-new-review stamps never clear a same-head blocker
     ['N1 later advisory', () => [acc(), adv('changes', H, 10)], 'sent-back-review'],
     ['N1 replay then advisory', () => [...replay(), adv('changes', H, 10)], 'sent-back-review'],
     ['F3 replay then changes', () => [...replay(), changes()], 'sent-back-review'],
