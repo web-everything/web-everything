@@ -6,6 +6,7 @@
  * IO is injected so cost, freshness, fallback and ordering can be exercised without GitHub.
  */
 import { readFileSync, statSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { writeJsonAtomic } from './atomic-json-file.mjs';
 import { withFastDrainRoundLock, roundSnapshotTtl } from './fast-drain-scope.mjs';
 import { mapWithConcurrency } from './drain-concurrency.mjs';
@@ -16,6 +17,39 @@ import { queueFileOverlap, completeListedFiles } from './queue-file-overlap.mjs'
 
 export const LEAN_OPEN_PR_FIELDS = 'number,headRefOid,updatedAt,baseRefName,isDraft,state';
 export const fastDrainPrKey = (repo, number) => `${repo}#${number}`;
+
+/** Budget one child's synchronous strict refreshes across all repositories and stages.
+ * Measures lock wait, transport and hydration; it detects overruns after return, not in-flight cancellation.
+ * A lock-wait null keeps its existing refusal route, but still consumes cumulative time. Equality passes
+ * for a finished stage; zero remaining budget refuses the next invocation. Retry on the next pass.
+ * Successful source reads also assert the budget so a discarded pre-clock null cannot hide an overrun.
+ * Library readers stay unbudgeted unless their caller supplies this wrapper.
+ */
+export function budgetSnapshotRefresh(refresh, { stageMs, cumulativeMs, now = () => performance.now() }) {
+  if (typeof refresh !== 'function' || typeof now !== 'function'
+    || !Number.isFinite(stageMs) || stageMs <= 0 || !Number.isFinite(cumulativeMs) || cumulativeMs <= 0) {
+    throw new Error('snapshot refresh budget unreadable — retry next pass');
+  }
+  let elapsed = 0, deferredOverrun = null;
+  const overBudget = kind => new Error(`snapshot refresh over budget (${kind}) — retry next pass`);
+  return Object.assign(repo => {
+    const remainingMs = cumulativeMs - elapsed;
+    if (remainingMs <= 0) throw overBudget('cumulative');
+    const started = now();
+    if (!Number.isFinite(started)) throw new Error('snapshot refresh clock unreadable — retry next pass');
+    let result, failure;
+    try { result = refresh(repo, { remainingMs, lockWaitMs: Math.min(stageMs, remainingMs) }); }
+    catch (error) { failure = { error }; }
+    const stageElapsed = now() - started;
+    if (!Number.isFinite(stageElapsed) || stageElapsed < 0) throw new Error('snapshot refresh clock unreadable — retry next pass');
+    elapsed += stageElapsed;
+    const exceeded = stageElapsed > stageMs ? 'stage' : elapsed > cumulativeMs ? 'cumulative' : null;
+    if (!failure && result === null) { deferredOverrun ??= exceeded; return null; }
+    if (exceeded) throw overBudget(exceeded);
+    if (failure) throw failure.error;
+    return result;
+  }, { assertWithinBudget() { if (deferredOverrun) throw overBudget(deferredOverrun); } });
+}
 
 export function useFastDrainContext({ onlyPr, fromGreenEvent, fromCatchUp, listingSnapshot, onlyRepo, localSlug, listing, context }) {
   return onlyPr != null && (!!fromGreenEvent || (!!fromCatchUp && !!listingSnapshot)) && (!onlyRepo || onlyRepo === localSlug) && !!localSlug
@@ -153,14 +187,19 @@ export async function readFastDrainPassInventory({ path, repos, targetRepo, snap
     return Number.isFinite(age) && age >= 0 && age < ttlSec * 1000;
   };
   if (ttlSec === 0) throw new Error('pass snapshot disabled — use live listing or enable snapshot TTL');
-  // `refresh` is only used while BUILDING a new round (never when reusing a published one): a stale
-  // cache-only source is refreshed through the shared single-flight reader; any failure stays fail-closed.
-  const readSources = ({ refresh = false } = {}) => new Map(repos.map(repo => {
-    let rows = readSnapshot(repo);
-    if (!Array.isArray(rows) && refresh && typeof refreshSnapshot === 'function') rows = refreshSnapshot(repo);
-    if (!Array.isArray(rows)) throw new Error('snapshot unavailable/disabled/stale/dirty — retry next pass');
-    return [repo, rows];
-  }));
+  // Build and reuse refresh a refused source through the shared single-flight reader when supplied.
+  // The final cache-only read still decides whether evidence can be served; failures stay fail-closed.
+  const readSources = ({ refresh = false } = {}) => {
+    const sources = new Map(repos.map(repo => {
+      let rows = readSnapshot(repo);
+      if (!Array.isArray(rows) && refresh && typeof refreshSnapshot === 'function') rows = refreshSnapshot(repo);
+      if (!Array.isArray(rows)) throw new Error('snapshot unavailable/disabled/stale/dirty — retry next pass');
+      return [repo, rows];
+    }));
+    // Unavailable sources keep their refusal diagnostic; available sources cannot erase time spent on nulls.
+    refreshSnapshot?.assertWithinBudget?.();
+    return sources;
+  };
   const readHeads = async () => Object.fromEntries(await readFastDrainFacts(repos, concurrency, async repo => {
     const head = await readMain(repo);
     if (!/^[a-f0-9]{40}$/i.test(head?.sha ?? '') || typeof head.defaultBranch !== 'string' || !head.defaultBranch.trim()) {
@@ -202,22 +241,22 @@ export async function readFastDrainPassInventory({ path, repos, targetRepo, snap
     return [repo, inventory];
   }));
   const revalidateAfterMembership = async (writtenAt, { refresh = false } = {}) => {
-    // Building a round: EVERY repo's source is re-read here (refreshing only the ones that went stale or dirty), and the
-    // main-head and TTL checks run after that last, possibly slow, source read.
-    const sources = refresh ? readSources({ refresh }) : null; // refresh off: the original check order is preserved
+    // Build and reuse refresh refused sources before checking main heads and the unchanged round TTL.
+    if (refresh) readSources({ refresh });
     const currentHeads = await readHeads();
     if (repos.some(repo => currentHeads[repo].sha !== heads[repo].sha
       || currentHeads[repo].defaultBranch !== heads[repo].defaultBranch)) {
       throw new Error('pass main changed while reading — use live listing or retry next pass');
     }
     if (!fresh(writtenAt)) throw new Error('pass inventory expired while reading — retry next pass');
-    return sources ?? readSources();
+    // Awaiting heads can invalidate a source too. Always finish with strict cache-only evidence.
+    return readSources();
   };
   // The pass shares base row facts, never membership authority. Fresh head/updatedAt identities
   // also force hydration of new/changed PRs before dependency, couple or overlap gates run.
   const revalidateMembership = async base => {
     const inventories = await readInventories();
-    const snapshots = await revalidateAfterMembership(base.writtenAt);
+    const snapshots = await revalidateAfterMembership(base.writtenAt, { refresh: typeof refreshSnapshot === 'function' });
     return { ...base, inventories, snapshots };
   };
   const hit = cached();
@@ -306,7 +345,7 @@ export async function readFastDrainContext({ repos, targetRepo, onlyPr, readSnap
       }));
       return { snapshots };
     };
-    // Pass reuse is cache-only and must retain the source snapshot's freshness checks.
+    // Pass build/reuse may refresh strictly; the final source read retains cache-only freshness checks.
     const readTarget = () => time('listing.target', async () => requireFullPr(await readFull(targetRepo, Number(onlyPr)), Number(onlyPr)));
     let base, target, targetReadAt;
     const readTargetStamped = async () => { const t = await readTarget(); targetReadAt = now(); return t; };

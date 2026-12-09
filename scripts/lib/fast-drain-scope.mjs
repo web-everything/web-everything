@@ -49,8 +49,8 @@ export function resolveFastDrainListingSetting({ env = process.env, tool, platfo
   const listing = c.value.listing, source = c.sources.listing;
   const context = c.value.context, contextSource = c.sources.context;
   const line = `fast-drain: mergeQueue.fastDrain.listing=${listing} (${source}), context=${context} (${contextSource})${c.invalid.length ? ` · ignored invalid: ${c.invalid.join('; ')}` : ''}`;
-  // mergeQueue.fastDrain.selfRefresh (on|off, standard off, settings only, no env override): catch-up children may refresh a
-  // stale base snapshot themselves. Off, the fast drain refuses on a stale source exactly as before.
+  // mergeQueue.fastDrain.selfRefresh (on|off, standard off, settings only, no env override): OFF catch-up children
+  // refresh refused sources only through the strict shared reader. ON retains the looser dirty/age read mode.
   const selfRefresh = c.value.selfRefresh === 'on';
   return { listing, source, context, contextSource, selfRefresh, line };
 }
