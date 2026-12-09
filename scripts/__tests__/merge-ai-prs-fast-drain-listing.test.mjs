@@ -348,6 +348,29 @@ describe('DRAIN-SNAPSHOT shared refresh budget', () => {
     expect(calls).toBe(1);
   });
 
+  it('an over-budget pre-clock null cannot publish or admit after another reader repairs the source', async () => {
+    const outcomes = [];
+    for (const [stageMs, cumulativeMs, kind] of [[50, 80, 'stage'], [50, 100, 'stage'], [100, 80, 'cumulative'], [90, 90, null]]) {
+      const f = refreshPass();
+      try {
+        rmSync(f.sourcePath);
+        let clock = 0, refreshes = 0, admissions = 0;
+        f.options.refreshSnapshot = fastDrainContext.budgetSnapshotRefresh(() => {
+          refreshes++; clock += 90; return null;
+        }, { stageMs, cumulativeMs, now: () => clock });
+        // Another reader publishes after the discarded pre-clock null, so no later refresh is invoked.
+        f.options.readMain = async () => { f.seed(); return head; };
+        const error = await f.context().then(() => { admissions++; return null; }, failure => failure);
+        outcomes.push({ kind, refreshes, elapsed: clock, admissions, published: existsSync(f.options.path),
+          diagnostic: error?.message ?? null, classification: error ? classifyChildFailure(error.message) : null });
+      } finally { f.close(); }
+    }
+    expect(outcomes).toEqual(['stage', 'stage', 'cumulative', null].map(kind => ({
+      kind, refreshes: 1, elapsed: 90, admissions: kind ? 0 : 1, published: !kind,
+      diagnostic: kind ? incomplete(overBudget(kind)) : null, classification: kind ? 'incomplete-context' : null,
+    })));
+  });
+
   it('T8e: an under-budget error propagates unchanged and its time is counted', () => {
     let clock = 0, calls = 0;
     const error = Error('fixture transport');

@@ -22,6 +22,7 @@ export const fastDrainPrKey = (repo, number) => `${repo}#${number}`;
  * Measures lock wait, transport and hydration; it detects overruns after return, not in-flight cancellation.
  * A lock-wait null keeps its existing refusal route, but still consumes cumulative time. Equality passes
  * for a finished stage; zero remaining budget refuses the next invocation. Retry on the next pass.
+ * Successful source reads also assert the budget so a discarded pre-clock null cannot hide an overrun.
  * Library readers stay unbudgeted unless their caller supplies this wrapper.
  */
 export function budgetSnapshotRefresh(refresh, { stageMs, cumulativeMs, now = () => performance.now() }) {
@@ -29,9 +30,9 @@ export function budgetSnapshotRefresh(refresh, { stageMs, cumulativeMs, now = ()
     || !Number.isFinite(stageMs) || stageMs <= 0 || !Number.isFinite(cumulativeMs) || cumulativeMs <= 0) {
     throw new Error('snapshot refresh budget unreadable — retry next pass');
   }
-  let elapsed = 0;
+  let elapsed = 0, deferredOverrun = null;
   const overBudget = kind => new Error(`snapshot refresh over budget (${kind}) — retry next pass`);
-  return repo => {
+  return Object.assign(repo => {
     const remainingMs = cumulativeMs - elapsed;
     if (remainingMs <= 0) throw overBudget('cumulative');
     const started = now();
@@ -42,12 +43,12 @@ export function budgetSnapshotRefresh(refresh, { stageMs, cumulativeMs, now = ()
     const stageElapsed = now() - started;
     if (!Number.isFinite(stageElapsed) || stageElapsed < 0) throw new Error('snapshot refresh clock unreadable — retry next pass');
     elapsed += stageElapsed;
-    if (!failure && result === null) return null;
-    if (stageElapsed > stageMs) throw overBudget('stage');
-    if (elapsed > cumulativeMs) throw overBudget('cumulative');
+    const exceeded = stageElapsed > stageMs ? 'stage' : elapsed > cumulativeMs ? 'cumulative' : null;
+    if (!failure && result === null) { deferredOverrun ??= exceeded; return null; }
+    if (exceeded) throw overBudget(exceeded);
     if (failure) throw failure.error;
     return result;
-  };
+  }, { assertWithinBudget() { if (deferredOverrun) throw overBudget(deferredOverrun); } });
 }
 
 export function useFastDrainContext({ onlyPr, fromGreenEvent, fromCatchUp, listingSnapshot, onlyRepo, localSlug, listing, context }) {
@@ -188,12 +189,17 @@ export async function readFastDrainPassInventory({ path, repos, targetRepo, snap
   if (ttlSec === 0) throw new Error('pass snapshot disabled — use live listing or enable snapshot TTL');
   // Build and reuse refresh a refused source through the shared single-flight reader when supplied.
   // The final cache-only read still decides whether evidence can be served; failures stay fail-closed.
-  const readSources = ({ refresh = false } = {}) => new Map(repos.map(repo => {
-    let rows = readSnapshot(repo);
-    if (!Array.isArray(rows) && refresh && typeof refreshSnapshot === 'function') rows = refreshSnapshot(repo);
-    if (!Array.isArray(rows)) throw new Error('snapshot unavailable/disabled/stale/dirty — retry next pass');
-    return [repo, rows];
-  }));
+  const readSources = ({ refresh = false } = {}) => {
+    const sources = new Map(repos.map(repo => {
+      let rows = readSnapshot(repo);
+      if (!Array.isArray(rows) && refresh && typeof refreshSnapshot === 'function') rows = refreshSnapshot(repo);
+      if (!Array.isArray(rows)) throw new Error('snapshot unavailable/disabled/stale/dirty — retry next pass');
+      return [repo, rows];
+    }));
+    // Unavailable sources keep their refusal diagnostic; available sources cannot erase time spent on nulls.
+    refreshSnapshot?.assertWithinBudget?.();
+    return sources;
+  };
   const readHeads = async () => Object.fromEntries(await readFastDrainFacts(repos, concurrency, async repo => {
     const head = await readMain(repo);
     if (!/^[a-f0-9]{40}$/i.test(head?.sha ?? '') || typeof head.defaultBranch !== 'string' || !head.defaultBranch.trim()) {
