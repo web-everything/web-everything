@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, URL as NodeURL } from 'node:url';
 
 const DEFAULT_RECORD_PATH = '~/workspace/.operations/coordination/audits.jsonl';
+const MAX_DESIGNED_BYTES = 128 * 1024;
 /**
  * The one settings file the audit writer reads: beside THIS script, never the audited checkout's own.
  * node:url's URL, not the global (a DOM test environment replaces the global with a non-file URL).
@@ -72,6 +73,21 @@ export function createAuditDeps({ cwd = process.cwd(), home = homedir(),
       return { sha: match[1], branch: match[2].slice('refs/heads/'.length) };
     });
   return {
+    readDesigned(path) {
+      const fd = fs.openSync(resolve(cwd, path), realFs.constants.O_RDONLY | realFs.constants.O_NONBLOCK);
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile() || stat.size > MAX_DESIGNED_BYTES) {
+          throw new Error('designed changes must be a regular file of at most 128 KiB; shorten the file and retry');
+        }
+        const bytes = Buffer.alloc(MAX_DESIGNED_BYTES + 1);
+        const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+        if (length > MAX_DESIGNED_BYTES || length !== stat.size) {
+          throw new Error('designed changes incomplete or changed while reading; shorten or stabilize the file and retry');
+        }
+        return bytes.subarray(0, length).toString('utf8');
+      } finally { fs.closeSync(fd); }
+    },
     branchTip(branch) {
       const name = branch.replace(/^refs\/heads\//, '');
       const matches = remoteHeads(`refs/heads/${name}`).filter(entry => entry.branch === name);
