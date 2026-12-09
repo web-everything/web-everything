@@ -25,6 +25,20 @@
  * admits that as `real`, and drain-mq-failure-recovery.mjs may then route it for a normal fix
  * (never a mechanical refresh). This exception is preserved unchanged.
  */
+/** Rule F7.1: per job name, the latest NON-CANCELLED row (highest run_attempt) decides; only a `failure` there counts.
+ * Returns null (fail closed) when any row lacks an integer run_attempt or a name repeats within one attempt. */
+export function decidingFailedJobs(jobs) {
+  const attemptsByName = new Map(), decidingByName = new Map();
+  for (const job of jobs) {
+    const attempts = attemptsByName.get(job?.name) ?? new Set();
+    if (!Number.isInteger(job?.run_attempt) || attempts.has(job.run_attempt)) return null;
+    attempts.add(job.run_attempt);
+    attemptsByName.set(job.name, attempts);
+    const deciding = decidingByName.get(job.name);
+    if (job.conclusion !== 'cancelled' && (!deciding || job.run_attempt > deciding.run_attempt)) decidingByName.set(job.name, job);
+  }
+  return [...decidingByName.values()].filter(job => job.conclusion === 'failure');
+}
 const clean = text => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 const infra = /runner has lost communication|runner.*(?:offline|disconnected)|infrastructure failure/i;
 const assertion = /^(?:FAIL\b|AssertionError\b|Error: expect\b|Expected:|Received:|❯(?=\s))/;
@@ -205,21 +219,9 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
     let pathsComplete = true, contributed = false;
     for (const run of runs) {
       const jobs = await pages('listJobs', 'jobs', { runId: run.id });
-      const attemptsByName = new Map(), decidingByName = new Map();
-      for (const job of jobs) {
-        const attempts = attemptsByName.get(job?.name) ?? new Set();
-        if (!Number.isInteger(job?.run_attempt) || attempts.has(job.run_attempt)) {
-          // Malformed rows invalidate evidence from every run, including earlier ones.
-          return { failedJobs: [], testFiles: [], assertions: [], complete: false };
-        }
-        attempts.add(job.run_attempt);
-        attemptsByName.set(job.name, attempts);
-        const deciding = decidingByName.get(job.name);
-        if (job.conclusion !== 'cancelled' && (!deciding || job.run_attempt > deciding.run_attempt)) {
-          decidingByName.set(job.name, job);
-        }
-      }
-      const failed = [...decidingByName.values()].filter(job => job.conclusion === 'failure');
+      const failed = decidingFailedJobs(jobs);
+      // Malformed rows invalidate evidence from every run, including earlier ones.
+      if (failed === null) return { failedJobs: [], testFiles: [], assertions: [], complete: false };
       if (!failed.length) {
         if (run.conclusion === 'cancelled') continue;
         return result;
