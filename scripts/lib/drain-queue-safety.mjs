@@ -1693,7 +1693,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
       && !['manual', 'merged', 'merge_conflict', 'failed_checks'].includes(mqRemovalReason(e))) : [];
     if (removalsForEvidence.length && timeline.hasPreviousPage === false
       && timeline.nodes.every(e => e !== null && typeof e === 'object'))
-      removalEvidence = readMqRemovalEvidence({ removals: removalsForEvidence, timeline, repo, pr, head: currentHead, exec, queued: queue.inQueue === true });
+      removalEvidence = readMqRemovalEvidence({ removals: removalsForEvidence, timeline, repo, pr, head: currentHead, exec, queued: typeof queue.inQueue === 'boolean' ? queue.inQueue : undefined });
     if (timelineHasFailedChecks(timeline, currentHead) && !hasTimedOut) {
       const removals = timeline.nodes.filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
         && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);

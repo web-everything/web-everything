@@ -1837,6 +1837,29 @@ describe('checks_timed_out acceptance guard', () => {
       test(f);
     });
   }
+  it('timed_out_queue_membership_unreadable_holds', () => {
+    for (const queued of [null, undefined]) timeoutFixture(f => {
+      f.queued = queued; // isInMergeQueue null, then missing; the head still matches
+      const result = f.guard({ allowAlreadyQueued: false });
+      expect(result.hold).toBe(true);
+      // The real queue reader reports an error for a non-boolean isInMergeQueue, so the guard holds before any enqueue.
+      expect(result.line).toContain('unreadable or mismatched live merge-queue state');
+      expect(writes(f)).toEqual([]);
+      expect(f.calls.some(({ args }) => args.some(a => a.includes('enqueuePullRequest')))).toBe(false);
+      // And the decision itself never releases on a non-false queued value (the guard now passes undefined, not false).
+      for (const missing of [undefined, null]) {
+        const removalEvidence = { byEvent: new Map([[f.events[1], {
+          rawReason: '"checks_timed_out"', removedEt: '2026-12-02 13:08 ET',
+          runs: { state: 'read', count: 0, byConclusion: {} },
+          checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+          coverage: { state: 'shown', windowRuns: 0 },
+        }]]), queued: missing, required: { state: 'green', passed: 2, total: 2 } };
+        const direct = decideMqSameHead({ pr: timeoutPr, head, timeline: { nodes: f.events, hasPreviousPage: false }, removalEvidence });
+        expect(direct.hold).toBe(true);
+        expect(direct.line).toContain('awaiting the queue outcome');
+      }
+    });
+  });
   function retryJobs(f, commit = timeoutEntry) {
     f.checks = [{ id: 131, name: 'test-shard (5)', status: 'completed', conclusion: 'failure', head_sha: commit,
       app: { slug: 'github-actions', id: 15368 }, details_url: `https://github.com/${repo}/actions/runs/800/job/31`,
