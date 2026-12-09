@@ -27,6 +27,33 @@ function recordingGit(ctx, trace = null) {
     calls: () => readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line)) };
 }
 
+describe('codex-audit designed input forwarding', () => {
+  it.each([undefined, 'run-output/designed-changes.txt', ''])('forwards only a supplied designed input (%j)', async designed => {
+    const auditMain = vi.fn(async () => 2);
+    const sink = createCodexAuditSink({ auditMain, makeDeps: () => ({}) });
+    const input = { base: 'origin/main', head: 'b'.repeat(40), ...(designed === undefined ? {} : { designed }) };
+    expect(await sink(input)).toEqual({ ok: false, code: 2, stdout: '', stderr: '' });
+    expect(auditMain).toHaveBeenCalledWith([
+      '--base=origin/main', `--head=${input.head}`,
+      ...(designed === undefined ? [] : [`--designed=${designed}`]),
+    ], expect.any(Object));
+  });
+
+  it('the registered CLI accepts designed and declares its effect read', async () => {
+    const auditMain = vi.fn(async () => 0);
+    const binding = resolveOperation('codex-audit');
+    const outcome = await runOperationCli({ ...binding,
+      sinks: { 'codex-audit.run': createCodexAuditSink({ auditMain, makeDeps: () => ({}) }) },
+      argv: ['--base=origin/main', `--head=${'b'.repeat(40)}`, '--designed=run-output/designed-changes.txt', '--json'],
+      store: createMemoryRunStore(), newRunId: () => 'designed-forwarding',
+    });
+    expect(outcome.code).toBe(0);
+    expect(auditMain).toHaveBeenCalledWith([
+      '--base=origin/main', `--head=${'b'.repeat(40)}`, '--designed=run-output/designed-changes.txt',
+    ], expect.any(Object));
+  });
+});
+
 function fixture(options = {}) {
   const calls = [], writes = [], diagnostics = [];
   const declaration = resolveOperation(options.name ?? 'verify').declaration;

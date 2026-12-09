@@ -231,10 +231,11 @@ import { createItemActivityReader } from './item-activity-io.mjs';
 // Capture both audit streams as the operation result. The CLI adapter owns the JSON envelope;
 // plain mode prints the captured verdict/findings or refusal diagnostic, preserving the audit exit code.
 export function createCodexAuditSink({ auditMain = codexAuditMain, makeDeps } = {}) {
-  return async ({ base, head }) => {
+  return async ({ base, head, designed }) => {
     let stdout = '', stderr = '';
     const deps = makeDeps ? makeDeps() : (await import('./codex-audit-io.mjs')).createAuditDeps();
-    const code = await auditMain([`--base=${base}`, `--head=${head}`], {
+    const code = await auditMain([`--base=${base}`, `--head=${head}`,
+      ...(designed === undefined ? [] : [`--designed=${designed}`])], {
       ...deps,
       stdout: text => { stdout += text; },
       stderr: text => { stderr += text; },
@@ -693,9 +694,9 @@ export const OPERATIONS = Object.freeze({
   }),
   'codex-audit': () => ({
     declaration: op('codex-audit', {
-      input: { base: { type: 'string' }, head: { type: 'string' } },
+      input: { base: { type: 'string' }, head: { type: 'string' }, designed: { type: 'string', optional: true } },
       verdictFrom: 'assess',
-      audit: effect({ reads: ['input.base', 'input.head'], effects: ({ input }) => [{
+      audit: effect({ reads: ['input.base', 'input.head', 'input.designed'], effects: ({ input }) => [{
         type: 'codex-audit.run', payload: input, idempotent: false,
       }] }),
       assess: compute({ reads: ['findings.audit'], fn: ({ findings }) => {
