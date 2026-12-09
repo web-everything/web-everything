@@ -14,6 +14,8 @@ import { FALLBACK_REQUIRED_STATUS_CHECKS, withoutImpliedRequiredChecks } from '.
 import { redTeamQueueReason } from '../lib/red-team-gate.mjs';
 import { standDownComments } from './stand-down.mjs';
 import { latestUnresolvedStandDown } from './stand-down-answer-core.mjs';
+import { reviewedHeadVerdicts } from './review-churn.mjs';
+import { parseReviewedSha, acceptanceCoversHead } from '../lib/review-escalation.mjs';
 
 export const PR_STATUS_PREFIX = 'status:';
 export const PR_STATUS_STATES = Object.freeze([
@@ -128,6 +130,24 @@ export function deriveReviewBlockStatus(labels) {
   return null;
 }
 
+/** PURE: the last trusted verdict decides; supersession also needs exact-head agreement with the drain. */
+export function headVerdictState({ labels, comments, head }) {
+  head = String(head ?? '').toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(head) || !names(labels).includes('review:accepted')) return 'none';
+  const trusted = trustedAdvisoryComments(comments);
+  const last = reviewedHeadVerdicts(trusted).at(-1);
+  if (!last) return 'none';
+  if (!last.accept || last.head !== head) return 'block';
+  const acceptedSha = parseReviewedSha(trusted);
+  if (acceptedSha?.toLowerCase() !== head || !acceptanceCoversHead({ acceptedSha, headSha: head }).covers) return 'block';
+  const acceptIndex = trusted.findLastIndex(c => reviewedHeadVerdicts([c]).some(v => v.accept && v.head === head));
+  if (acceptIndex < 0) return 'block';
+  // Advisory notes are skipped by the verdict reader; a blocker in the same comment also wins.
+  if (parseAdvisories(trusted).some(a => a.index >= acceptIndex
+    && advisoryCoversHead(a, head) && a.outcome !== ADVISORY_OUTCOMES.ACCEPT)) return 'block';
+  return 'accept';
+}
+
 /**
  * PURE: the ONE `status:*` state for a PR, or null when none applies.
  * @param {{pr?:object, labels?:Array, reviewStatus?:{role?:string,state?:string}|null, rows?:Array<object>, defaultBranch?:string, humanAt?:number, requiredChecks?:string[]|null, settings?:object}} o
@@ -142,11 +162,12 @@ export function derivePrStatusLabel({ pr = {}, labels, reviewStatus = null, rows
   const l = names(labels ?? pr?.labels);
   const comments = Array.isArray(pr?.comments) ? pr.comments : [];
   // Invariant: readiness is bound to the CURRENT head. Only trusted advisories covering this head count (newest
-  // first); another head's accept never clears it, and anything but an explicit accept here is not ready.
+  // first); only the latest trusted exact-head accept, with no later blocker, supersedes an older advisory.
   const headOnly = parseAdvisories(trustedAdvisoryComments(comments))
     .find((a) => advisoryCoversHead(a, String(pr?.headRefOid ?? '').toLowerCase()));
+  const hv = headVerdictState({ labels: l, comments, head: pr?.headRefOid });
   const reviewBlock = deriveReviewBlockStatus(l)
-    ?? (headOnly && headOnly.outcome !== ADVISORY_OUTCOMES.ACCEPT ? 'sent-back-review' : null);
+    ?? (hv === 'block' || (headOnly && headOnly.outcome !== ADVISORY_OUTCOMES.ACCEPT && hv !== 'accept') ? 'sent-back-review' : null);
   const rs = reviewStatus?.state ?? null;
   const list = Array.isArray(rows) ? rows : [];
   const subject = { ...pr, labels: l.map((name) => ({ name })) };
