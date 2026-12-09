@@ -155,8 +155,10 @@ describe('merge-queue same-head failure admission', () => {
           const result = decideMqSameHead({ pr, head, timeline: timeline(...events), removalEvidence,
             retryEvidence: { infra, mainGreen: true, mergeState: 'CLEAN', cancelledNames: [], derivedNames: [] }, mergeState: 'CLEAN' });
           expect(result.hold).toBe(true);
+          // A same-head ci_failure met first in the loop holds at its own (evidence-bearing) line before the older-head timeout is reached.
+          if (reason === 'ci_failure' && events[0] === nodes[1]) { expect(result.line).toContain('ci_failure (raw reason'); continue; }
           expect(result.line).toContain('checks_timed_out on an older head with other removals present; held');
-          expect(result.line).toContain(suffix);
+          expect(result.line).toContain(suffix.replace('; batch window runs 0', '')); // the batch window is read for same-head removals only (Change 5)
         }
       }
     });

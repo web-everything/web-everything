@@ -1956,7 +1956,7 @@ describe('checks_timed_out acceptance guard', () => {
       for (const held of [result, direct]) {
         expect(held.hold).toBe(true);
         expect(held.line).toContain(`required checks ${state}`); expect(held.line).toContain(`required checks: ${state}`);
-        if (pending) expect(held.line).toContain('checks_timed_out; required checks not green' + suffix.replace('green 2/2)', 'not green 1/2 (pending merge-gate))'));
+        if (pending) expect(held.line).toContain('checks_timed_out; required checks not green' + suffix.replace('green 2/2)', 'not green 1/2 (pending "merge-gate"))')); // names print JSON-quoted (Change 5)
         if (Array.isArray(required) && required.some(c => c.bucket === 'cancel')) expect(held.line).toContain('failing "test"');
       }
     });

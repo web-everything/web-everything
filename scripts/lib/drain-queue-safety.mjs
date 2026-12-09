@@ -20,7 +20,10 @@ import { activeEntries, parseVitestFailures, QUARANTINE_SAFETY_NET_DEFAULTS } fr
 export const MQ_SAME_HEAD_CAUSES = Object.freeze(['head-failed', 'unknown']);
 
 const mqOid = value => typeof value === 'string' && /^[a-f0-9]{40}(?![\s\S])/i.test(value) ? value.toLowerCase() : null;
-// Explicit failure reasons only; future enum values require operator inspection.
+// Explicit failure reasons only. checks_timed_out has its own bounded branch;
+// any other unlisted value holds with gathered evidence.
+const MQ_TIMED_OUT_RETRY_CAP = 2;
+const MQ_REMOVAL_EVIDENCE_MAX = 4;
 const MQ_MERGE_CONFLICT_RETRY_CAP = 3;
 const MQ_MAIN_GREEN_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 const MQ_INFRA_MAX_JOBS = 10;
@@ -138,8 +141,188 @@ function mqSameHeadHold({ pr, head }, reason) {
   return { hold: true, line: `mq-same-head-failed: #${safe(pr)} head ${safe(head)} — ${safe(reason)}` };
 }
 
-/** Only the merge-group commit's second parent identifies the tested PR head. */
-export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence } = {}) {
+// Lifted from the deciding-commit lookup: incomplete or ambiguous lists never authorize a retry.
+function mqRunListValid(list, head) {
+  return Number.isSafeInteger(list?.total_count) && list.total_count >= 0 && list.total_count <= 100
+    && Array.isArray(list.workflow_runs) && list.workflow_runs.length === list.total_count
+    && !list.workflow_runs.some(run => !Number.isSafeInteger(run?.id) || run.id <= 0)
+    && new Set(list.workflow_runs.map(run => run.id)).size === list.workflow_runs.length
+    && !list.workflow_runs.some(run => run.event !== 'merge_group' || !mqOid(head)
+      || mqOid(run.head_sha) !== mqOid(head));
+}
+
+function readRequiredChecks({ repo, pr, exec, opts }) {
+  try {
+    const req = JSON.parse(exec('gh', ['pr', 'checks', String(pr), '--repo', repo, '--required', '--json', 'name,bucket'], opts));
+    if (!Array.isArray(req) || req.some(c => !c || typeof c.name !== 'string' || typeof c.bucket !== 'string'))
+      return { state: 'unreadable' };
+    const passed = req.filter(c => ['pass', 'skipping'].includes(c.bucket)).length;
+    return { state: req.length > 0 && passed === req.length ? 'green' : 'not green', passed, total: req.length,
+      pending: req.filter(c => c.bucket === 'pending').map(c => c.name),
+      failing: req.filter(c => !['pass', 'skipping', 'pending'].includes(c.bucket)).map(c => c.name) };
+  } catch { return { state: 'unreadable' }; }
+}
+
+const mqCleanConclusions = ['success', 'skipped', 'neutral'];
+const mqConclusions = [...mqCleanConclusions, 'failure', 'cancelled', 'timed_out', 'action_required', 'stale', 'startup_failure'];
+const mqStatusStates = ['success', 'pending', 'failure', 'error'];
+const mqConclusion = row => row.status !== 'completed' ? 'in_progress'
+  : mqConclusions.includes(row.conclusion) ? row.conclusion : 'other';
+function mqTally(rows, key = mqConclusion) {
+  const counts = {};
+  for (const row of rows) { const value = key(row); counts[value] = (counts[value] ?? 0) + 1; }
+  return counts;
+}
+function mqCountsClean(counts, allowed) {
+  return counts && typeof counts === 'object' && !Array.isArray(counts)
+    && Object.entries(counts).every(([key, n]) => allowed.includes(key) && Number.isSafeInteger(n) && n > 0);
+}
+function mqQuote(value, name = false) {
+  if (typeof value !== 'string' || !value.trim()) return '(missing)';
+  const chars = Array.from(value);
+  const printed = JSON.stringify(chars.slice(0, name ? 80 : 64).join(''))
+    .replace(/[^\x20-\x7e]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return /already spent|removals on this head|unreadable|incomplete|failed_checks|same-head|same head/i.test(printed)
+    || name && /mq-same-head|infra retry|checks_timed_out/i.test(printed)
+    ? JSON.stringify(`<withheld: ${chars.length} chars>`) : printed;
+}
+function mqRemovedEt(event) {
+  const time = Date.parse(event?.createdAt);
+  if (!Number.isFinite(time)) return 'time unreadable';
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(time).map(p => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} ET`;
+}
+function mqEvidenceSuffix(event, evidence, head, absent = ' (evidence not gathered)') {
+  if (!evidence) return absent;
+  const ev = evidence.byEvent instanceof Map ? evidence.byEvent.get(event) : undefined;
+  const counts = (count, tally, allowed) => {
+    const rows = Object.entries(tally ?? {}).map(([key, n]) => `${allowed.includes(key) ? key : 'other'} ${n}`);
+    return `${count}${rows.length ? ` [${rows.join(', ')}]` : ''}`;
+  };
+  const total = tally => Object.values(tally ?? {}).reduce((n, v) => n + v, 0);
+  let entry = ev?.runs?.state === 'read'
+    ? `runs ${counts(ev.runs.count, ev.runs.byConclusion, [...mqConclusions, 'in_progress'])}`
+    : ev?.runs?.state === 'unbound' ? 'not read (no commit binding)'
+    : ev?.runs?.state === 'not read (bound 4)' ? 'not read (bound 4)' : 'unreadable';
+  if (ev?.checks?.state === 'read') {
+    entry += `; check runs ${counts(total(ev.checks.checkRuns), ev.checks.checkRuns, [...mqConclusions, 'in_progress'])}`
+      + `; statuses ${counts(total(ev.checks.statuses), ev.checks.statuses, mqStatusStates)}`
+      + (['failure', 'error'].includes(ev.checks.combinedState) ? ` (combined ${ev.checks.combinedState})` : '');
+  } else if (ev?.runs?.state === 'read') entry += '; check runs unreadable; statuses unreadable';
+  if (mqRemovalReason(event) === 'checks_timed_out' && mqOid(event?.beforeCommit?.parents?.nodes?.[1]?.oid) === head) {
+    entry += Number.isSafeInteger(ev?.coverage?.windowRuns)
+      ? `; batch window runs ${counts(ev.coverage.windowRuns, ev.coverage.byConclusion, [...mqConclusions, 'in_progress'])}`
+        + (ev.coverage.state === 'covering-non-clean' ? ', covering non-clean 1' : '')
+      : '; batch window not shown';
+  }
+  const req = evidence.required;
+  const names = list => (list ?? []).slice(0, 5).map(n => mqQuote(n, true)).join(', ')
+    + ((list?.length ?? 0) > 5 ? ` +${list.length - 5} more` : '');
+  const lists = [req?.pending?.length ? `pending ${names(req.pending)}` : '', req?.failing?.length ? `failing ${names(req.failing)}` : ''].filter(Boolean);
+  const required = ['green', 'not green'].includes(req?.state)
+    ? `${req.state} ${req.passed}/${req.total}${lists.length ? ` (${lists.join(', ')})` : ''}` : 'unreadable';
+  return ` (raw reason ${mqQuote(event?.reason)}; removed ${mqRemovedEt(event)}; merge_group commit ${mqOid(event?.beforeCommit?.oid)?.slice(0, 12) ?? 'unbound'}: ${entry}; required checks: ${required})`;
+}
+
+function readMqBatchCoverage({ event, timeline, repo, head, read }) {
+  try {
+    const add = timeline.nodes.slice(0, timeline.nodes.indexOf(event)).findLast(e => e?.__typename === 'AddedToMergeQueueEvent');
+    const start = Date.parse(add?.createdAt), end = Date.parse(event.createdAt);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return { state: 'not shown' };
+    const list = read(`repos/${repo}/actions/runs?event=merge_group&created=${new Date(start).toISOString()}..${new Date(end).toISOString()}&per_page=100`);
+    // Window rows can belong to other PRs and commits; retain the same completeness and identity bounds.
+    if (!Number.isSafeInteger(list?.total_count) || list.total_count < 0 || list.total_count > 100
+      || !Array.isArray(list.workflow_runs) || list.workflow_runs.length !== list.total_count
+      || list.workflow_runs.some(r => !Number.isSafeInteger(r?.id) || r.id <= 0 || r.event !== 'merge_group' || !mqOid(r.head_sha))
+      || new Set(list.workflow_runs.map(r => r.id)).size !== list.workflow_runs.length) return { state: 'not shown' };
+    const detail = { windowRuns: list.total_count, byConclusion: mqTally(list.workflow_runs) };
+    const nonClean = list.workflow_runs.filter(r => !mqCleanConclusions.includes(mqConclusion(r)));
+    if (nonClean.length > 3) return { state: 'not shown', ...detail };
+    for (const run of nonClean) {
+      const comparison = read(`repos/${repo}/compare/${head}...${mqOid(run.head_sha)}`);
+      if (['ahead', 'identical'].includes(comparison?.status)) return { state: 'covering-non-clean', ...detail };
+      if (!['behind', 'diverged'].includes(comparison?.status)) return { state: 'not shown', ...detail };
+    }
+    return { state: 'shown', ...detail };
+  } catch { return { state: 'not shown' }; }
+}
+
+function readMqRemovalEvidence({ removals, timeline, repo, pr, head, exec, queued }) {
+  const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } };
+  const read = endpoint => JSON.parse(exec('gh', ['api', endpoint], opts));
+  try {
+    const byEvent = new Map();
+    for (const [i, event] of [...removals].reverse().entries()) {
+      const entry = mqOid(event.beforeCommit?.oid);
+      const ev = { rawReason: mqQuote(event.reason), removedEt: mqRemovedEt(event) };
+      byEvent.set(event, ev);
+      if (i >= MQ_REMOVAL_EVIDENCE_MAX) { ev.runs = { state: 'not read (bound 4)' }; continue; }
+      if (!entry) { ev.runs = { state: 'unbound' }; continue; }
+      try {
+        const list = read(`repos/${repo}/actions/runs?event=merge_group&head_sha=${entry}&per_page=100`);
+        const branch = new RegExp('^gh-readonly-queue/main/pr-' + Number(pr) + '-[0-9a-f]{40}$');
+        if (!mqRunListValid(list, entry) || list.workflow_runs.some(r => typeof r.head_branch !== 'string' || !branch.test(r.head_branch)))
+          throw new Error('entry runs unreadable');
+        ev.runs = { state: 'read', count: list.total_count, byConclusion: mqTally(list.workflow_runs) };
+      } catch { ev.runs = { state: 'unreadable' }; }
+      try {
+        const checks = read(`repos/${repo}/commits/${entry}/check-runs?filter=all&per_page=100&page=1`);
+        const status = read(`repos/${repo}/commits/${entry}/status?per_page=100`);
+        const validRows = (body, key) => Number.isSafeInteger(body?.total_count) && body.total_count >= 0 && body.total_count <= 100
+          && Array.isArray(body[key]) && body[key].length === body.total_count
+          && body[key].every(r => Number.isSafeInteger(r?.id) && r.id > 0)
+          && new Set(body[key].map(r => r.id)).size === body[key].length;
+        if (!validRows(checks, 'check_runs') || checks.check_runs.some(r => mqOid(r.head_sha) !== entry)
+          || !validRows(status, 'statuses') || mqOid(status.sha) !== entry || !mqStatusStates.includes(status.state))
+          throw new Error('entry checks unreadable');
+        ev.checks = { state: 'read', checkRuns: mqTally(checks.check_runs),
+          statuses: mqTally(status.statuses, r => mqStatusStates.includes(r.state) ? r.state : 'other'), combinedState: status.state };
+      } catch { ev.checks = { state: 'unreadable' }; }
+      if (mqRemovalReason(event) === 'checks_timed_out' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === head
+        && ev.runs.state === 'read' && ev.checks.state === 'read')
+        ev.coverage = readMqBatchCoverage({ event, timeline, repo, head, read });
+    }
+    return { byEvent, required: readRequiredChecks({ repo, pr, exec, opts }), queued };
+  } catch { return { byEvent: new Map(), required: { state: 'unreadable' } }; }
+}
+
+/** Only the merge-group commit's second parent identifies the tested PR head.
+ * A checks_timed_out removal is infrastructure evidence only when bound to this head by that
+ * parent, with fully read merge_group runs on the entry head_sha and this PR's queue branch.
+ * There must be zero runs or every run completed success, skipped or neutral; every entry check
+ * run must meet the same rule and every commit status row must be success. The combined status
+ * is kept explicitly: only success or pending permits release; failure, error or missing holds.
+ * Live REQUIRED checks (the required list only) must all pass or skip. At most two retries per
+ * head are allowed: k = re-enqueues after a timed-out removal + 1. Timed-out and failed_checks
+ * removals on one head never combine into a retry. Any non-clean entry is hold-only, never
+ * released by a failed_checks retry rule and never confirmed. Hold-only covers the whole guard
+ * call: any visible timeout skips failed_checks evidence and rerun requests, with no rerun,
+ * branch refresh or recovery route regardless of other removals. An older-head timeout is
+ * ignored only when all other removals are timeouts, manual or merged; that release is audited.
+ * Validate unreadable timelines before every new scan; every scan reads nodes null-safely.
+ * Every new read uses the live reader, never the rerun scope. Print states from fixed GitHub
+ * enums, otherwise other. Holds outside the failed_checks family carry the raw reason, ET
+ * removal time, entry run/check/status counts and states, and required state. Untrusted text
+ * is cut, JSON-escaped and withheld when it could steer a line consumer (mqQuote).
+ * Same-head timeout releases also require shown entry-to-batch coverage: every non-clean
+ * merge_group run in the add-to-removal window must be proven not to contain this PR head.
+ * Missing, unreadable or reversed windows hold; covering non-clean batches are hold-only.
+ * Decisions run inside the caller's land-write mutex. The newest queue event must be a removal
+ * and the live queue must report not queued, so only the first serialized decision releases.
+ * Failed_checks-only histories retain their calls and lines. This step writes nothing.
+ * Boundary coverage in scripts/lib/__tests__/drain-queue-safety.test.mjs:
+ * T2 timed_out_zero_runs_retry_1_of_2, T3 timed_out_cap, T6 timed_out_no_commit_binding.
+ * Coverage in scripts/lib/__tests__/drain-queue-safety-same-head-retry.test.mjs:
+ * T15 cause_and_route_for_timed_out_hold, T16 admission_recheck_reads_again,
+ * T27 no_rerun_post_for_timed_out, T28 no_refresh_put_for_timed_out,
+ * T29 no_route_for_timed_out, T32 mixed_history_no_evidence_read_no_post,
+ * T36 serialized_second_decision_holds, T37a failed_batch_zero_entry_results_holds,
+ * T37b unrelated_window_failure_releases, T37c failed_batch_coverage_text.
+ */
+export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence, removalEvidence } = {}) {
   const hold = reason => mqSameHeadHold({ pr, head }, reason);
   const currentHead = mqOid(head);
   if (!currentHead) return hold('missing or invalid head');
@@ -150,11 +333,17 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
   // Force-push events omit fast-forwards: a push TO this SHA can be a restoration of a failed head.
   // Neither those events nor commit dates can bind an otherwise unbound removal to an older head.
   // Retain the operator-visible hold; a live operator re-enqueue can still reach bookkeeping below.
+  const onlyTimeoutsOrReleases = timeline.nodes.every(e => e?.__typename !== 'RemovedFromMergeQueueEvent'
+    || ['checks_timed_out', 'manual', 'merged'].includes(mqRemovalReason(e)));
+  const suffix = (event, absent) => mqEvidenceSuffix(event, removalEvidence, currentHead, absent);
+  let timedOutRemovals = 0, olderHeadTimedOut = 0, reenqueuedAfterTimedOut = 0;
+  let newestTimedOut, newestOlderTimedOut;
   let mergeConflictRemovals = 0;
   let failedChecksRemovals = 0;
   let reenqueuedAfterFailure = 0;
   for (const event of timeline.nodes) {
     // Each retry is spent when queued after a failed removal, including manual withdrawal.
+    if (event?.__typename === 'AddedToMergeQueueEvent' && timedOutRemovals > 0) reenqueuedAfterTimedOut++;
     if (event?.__typename === 'AddedToMergeQueueEvent' && failedChecksRemovals > 0) reenqueuedAfterFailure++;
     if (event?.__typename === 'AddedToMergeQueueEvent' || event?.__typename === 'HeadRefForcePushedEvent') continue;
     if (event?.__typename !== 'RemovedFromMergeQueueEvent') return hold('unreadable merge-queue event');
@@ -166,17 +355,49 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
       mergeConflictRemovals++;
       continue;
     }
+    if (reason === 'checks_timed_out') {
+      const testedHead = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
+      if (!testedHead) return hold('checks_timed_out: no commit binding for merge-queue removal' + suffix(event));
+      if (testedHead !== currentHead) {
+        if (!onlyTimeoutsOrReleases) return hold('checks_timed_out on an older head with other removals present; held' + suffix(event));
+        olderHeadTimedOut++; newestOlderTimedOut = event; continue;
+      }
+      const ev = removalEvidence?.byEvent instanceof Map ? removalEvidence.byEvent.get(event) : undefined;
+      if (ev?.runs?.state !== 'read' || ev?.checks?.state !== 'read')
+        return hold('checks_timed_out: entry evidence unreadable' + suffix(event));
+      if (!mqCountsClean(ev.runs.byConclusion, mqCleanConclusions)
+        || !Number.isSafeInteger(ev.runs.count) || ev.runs.count < 0
+        || Object.values(ev.runs.byConclusion).reduce((n, v) => n + v, 0) !== ev.runs.count
+        || !mqCountsClean(ev.checks.checkRuns, mqCleanConclusions) || !mqCountsClean(ev.checks.statuses, ['success'])
+        || !['success', 'pending'].includes(ev.checks.combinedState))
+        return hold('checks_timed_out with a non-clean merge_group run, check run or status on the entry; hold only, not retried' + suffix(event));
+      if (ev.coverage?.state === 'covering-non-clean')
+        return hold('checks_timed_out with a non-clean covering merge_group batch run; hold only, not retried' + suffix(event));
+      if (ev.coverage?.state !== 'shown') return hold('checks_timed_out: entry-to-batch coverage not shown; held' + suffix(event));
+      timedOutRemovals++; newestTimedOut = event; continue;
+    }
     if (!mqFailureReasons.has(reason))
-      return hold('unknown removal reason; operator must inspect history and enqueue manually');
+      return hold('unknown removal reason ' + mqQuote(event.reason) + suffix(event) + '; not re-enqueued');
     const testedHead = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
     if (!testedHead) {
-      return hold('no commit binding for merge-queue removal; operator must inspect history and enqueue manually');
+      return hold('no commit binding for merge-queue removal; operator must inspect history and enqueue manually' + suffix(event, ''));
     }
     if (testedHead === currentHead) {
       if (reason === 'failed_checks') failedChecksRemovals++;
-      else return hold(reason || 'unknown removal reason');
+      else return hold((reason || 'unknown removal reason') + suffix(event, ''));
     }
   }
+  if (timedOutRemovals > 0 && failedChecksRemovals > 0)
+    return hold('checks_timed_out and failed_checks removals on one head; the timed-out retry does not apply' + suffix(newestTimedOut));
+  if (timedOutRemovals > MQ_TIMED_OUT_RETRY_CAP)
+    return hold(`checks_timed_out (${timedOutRemovals} removals on this head; retry bound 2/2 reached)` + suffix(newestTimedOut));
+  if (timedOutRemovals > 0 && reenqueuedAfterTimedOut >= MQ_TIMED_OUT_RETRY_CAP)
+    return hold('checks_timed_out (the two infrastructure retries were already spent)' + suffix(newestTimedOut));
+  if (timedOutRemovals > 0 && removalEvidence?.required?.state !== 'green')
+    return hold('checks_timed_out; required checks ' + (removalEvidence?.required?.state === 'not green' ? 'not green' : 'unreadable') + suffix(newestTimedOut));
+  if (timedOutRemovals > 0 && (removalEvidence?.queued !== false
+    || timeline.nodes.findLast(e => ['AddedToMergeQueueEvent', 'RemovedFromMergeQueueEvent'].includes(e?.__typename))?.__typename !== 'RemovedFromMergeQueueEvent'))
+    return hold('checks_timed_out: already re-enqueued after the timed-out removal; awaiting the queue outcome' + suffix(newestTimedOut));
   const cancelledRegroup = retryEvidence?.infra === 'cancelled-regroup';
   const cancelledMax = retryEvidence?.mqCancelledRetryMax ?? 2;
   const cancelledRetry = cancelledRegroup && retryEvidence.mergeState === 'CLEAN'
@@ -217,7 +438,11 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
       : exactTestRetry ? 'failed_checks exact-test retry 2/2 (sole failing test passed on the PR head CI, same head, PR CLEAN, main green)'
       : `failed_checks infra retry ${failedChecksRemovals}/2 (main green, PR CLEAN, ${retryEvidence.infra}${retryEvidence.infra === 'rerun-green' ? ' — rerun-confirmed flake' : ''})`) + retryDetails).line
       .replace(/^mq-same-head-failed:/, 'mq-same-head-retry:')
-    : null };
+    : timedOutRemovals > 0
+      ? hold(`checks_timed_out infra retry ${reenqueuedAfterTimedOut + 1}/${MQ_TIMED_OUT_RETRY_CAP}` + suffix(newestTimedOut)).line.replace(/^mq-same-head-failed:/, 'mq-same-head-retry:')
+      : olderHeadTimedOut > 0
+        ? hold(`checks_timed_out on an older head only; not retried, not counted (${olderHeadTimedOut} older-head removals)` + suffix(newestOlderTimedOut)).line.replace(/^mq-same-head-failed:/, 'mq-same-head-retry:')
+        : null };
 }
 
 /** One bounded read: incomplete history is evidence to hold, never to paginate or guess. */
@@ -398,8 +623,7 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     if (live.mergeStateStatus !== 'CLEAN' && !unstable) { skip('not CLEAN'); return; }
     // Fail closed: UNSTABLE still needs a readable, non-empty REQUIRED-check list that is entirely passing.
     const requiredGreen = () => {
-      const req = JSON.parse(exec('gh', ['pr', 'checks', String(pr), '--repo', repo, '--required', '--json', 'name,bucket'], opts));
-      if (!(Array.isArray(req) && req.length > 0 && req.every(c => c && ['pass', 'skipping'].includes(c.bucket)))) return false;
+      if (readRequiredChecks({ repo, pr, exec, opts }).state !== 'green') return false;
       // Only COMPLETED advisory gates (their truth lives in drain-scan labels, rechecked below) may be red; anything
       // else failing or still running keeps blocking, exactly as before.
       const advisory = new Set(['red-team', 'review-gate']);
@@ -1307,12 +1531,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
                   stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } });
               let list;
               try { list = JSON.parse(raw); } catch { throw new Error('merge-queue run list malformed or incomplete'); }
-              if (!Number.isSafeInteger(list?.total_count) || list.total_count < 0 || list.total_count > 100
-                || !Array.isArray(list.workflow_runs) || list.workflow_runs.length !== list.total_count
-                || list.workflow_runs.some(run => !Number.isSafeInteger(run?.id) || run.id <= 0)
-                || new Set(list.workflow_runs.map(run => run.id)).size !== list.workflow_runs.length
-                || list.workflow_runs.some(run => run.event !== 'merge_group' || !mqOid(deciding.head_sha)
-                  || mqOid(run.head_sha) !== mqOid(deciding.head_sha)))
+              if (!mqRunListValid(list, deciding.head_sha))
                 throw new Error('merge-queue run list malformed or incomplete');
               const ci = list.workflow_runs.filter(run => run.path === '.github/workflows/ci.yml');
               if (ci.length === 0) throw new Error('no merge-queue CI run for the deciding commit');
@@ -1429,11 +1648,12 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
 }
 
 /** Why a same-head failed_checks retry was declined, so a held PR is never silent. */
-function mqRetryDeclineReason(evidence, holdLine) {
-  const base = mqRetryDeclineReasonBase(evidence, holdLine);
+function mqRetryDeclineReason(evidence, holdLine, timedOutHoldOnly) {
+  const base = mqRetryDeclineReasonBase(evidence, holdLine, timedOutHoldOnly);
   return (evidence?.flakeReason ? `${base}; flake evidence: ${evidence.flakeReason}` : base) + (evidence?.shadow ?? '');
 }
-function mqRetryDeclineReasonBase(evidence, holdLine) {
+function mqRetryDeclineReasonBase(evidence, holdLine, timedOutHoldOnly) {
+  if (timedOutHoldOnly) return 'retry evidence not read: the history has a checks_timed_out removal (hold only)';
   if (evidence?.infra === 'cancelled-regroup' && /already spent/.test(holdLine ?? ''))
     return 'cancelled/regroup retry bound reached; operator must inspect history and enqueue manually';
   if (/removals on this head|already spent/.test(holdLine ?? '')) return 'retry bound reached (this head already had its single retry)';
@@ -1460,13 +1680,21 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   const queue = readMergeQueueState({ repo, pr, readJson: args => JSON.parse(exec('gh', args,
     { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })) });
   const currentHead = mqOid(head);
-  let timeline, retryEvidence, rerunState, decision;
+  let timeline, retryEvidence, rerunState, decision, removalEvidence;
+  let hasTimedOut = false;
   if (queue.error || !currentHead || mqOid(queue.head) !== currentHead)
     decision = mqSameHeadHold({ pr, head }, 'unreadable or mismatched live merge-queue state; inspect queue before retrying');
   else if (allowAlreadyQueued && queue.inQueue === true) decision = { hold: false, line: null };
   else {
     timeline = readMqTimeline({ repo, pr, exec });
-    if (timelineHasFailedChecks(timeline, currentHead)) {
+    const timelineOk = !timeline?.error && Array.isArray(timeline?.nodes) && typeof timeline?.hasPreviousPage === 'boolean';
+    hasTimedOut = timelineOk && timeline.nodes.some(e => e?.__typename === 'RemovedFromMergeQueueEvent' && mqRemovalReason(e) === 'checks_timed_out');
+    const removalsForEvidence = timelineOk ? timeline.nodes.filter(e => e?.__typename === 'RemovedFromMergeQueueEvent'
+      && !['manual', 'merged', 'merge_conflict', 'failed_checks'].includes(mqRemovalReason(e))) : [];
+    if (removalsForEvidence.length && timeline.hasPreviousPage === false
+      && timeline.nodes.every(e => e !== null && typeof e === 'object'))
+      removalEvidence = readMqRemovalEvidence({ removals: removalsForEvidence, timeline, repo, pr, head: currentHead, exec, queued: queue.inQueue === true });
+    if (timelineHasFailedChecks(timeline, currentHead) && !hasTimedOut) {
       const removals = timeline.nodes.filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
         && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
       rerunState = { requested: false, checksState: 'unread', inFlight: false, activeStartedAt: null,
@@ -1474,7 +1702,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
       retryEvidence = readMqRetryEvidence({ repo, pr, head: currentHead, timeline, exec, rerunScope, rerunState,
         dryRun, quarantine, now, readFreeze, retryPolicy: readDrainQueueSafety().value });
     }
-    decision = decideMqSameHead({ pr, head, timeline, retryEvidence,
+    decision = decideMqSameHead({ pr, head, timeline, retryEvidence, removalEvidence,
       mergeState: timelineHasConflict(timeline) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
   }
   // Unknown/incomplete history cannot authorize recovery. Require a failed removal bound to H.
@@ -1494,7 +1722,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   if (decision.hold) {
     log(decision.line);
     if (timelineHasFailedChecks(timeline, currentHead))
-      log(`mq-same-head-retry-declined: #${String(pr).replace(/\D/g, '')} head ${currentHead} — ${mqRetryDeclineReason(retryEvidence, decision.line)}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.derivedNames?.length && retryEvidence.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`);
+      log(`mq-same-head-retry-declined: #${String(pr).replace(/\D/g, '')} head ${currentHead} — ${mqRetryDeclineReason(retryEvidence, decision.line, hasTimedOut)}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.derivedNames?.length && retryEvidence.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`);
     const failures = (Array.isArray(timeline?.nodes) ? timeline.nodes : []).filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
       && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
     const routeShape = routeFirstFailure && confirmed && decision.line?.endsWith(' — failed_checks')
@@ -1506,7 +1734,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   // Keep the historical enumerable hold/line shape for existing callers. Outcome producers
   // explicitly forward reason so catch-up logs retain the explanation and deciding main run.
   const reason = decision.hold && timelineHasFailedChecks(timeline, currentHead)
-    ? `${decision.line}; ${mqRetryDeclineReason(retryEvidence, decision.line)}${mqDerivedDetails(retryEvidence)}${retryEvidence?.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`
+    ? `${decision.line}; ${mqRetryDeclineReason(retryEvidence, decision.line, hasTimedOut)}${mqDerivedDetails(retryEvidence)}${retryEvidence?.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}`
     : decision.line;
   Object.defineProperties(decision, {
     cause: { value: decision.hold ? (confirmed ? 'head-failed' : 'unknown') : null },
