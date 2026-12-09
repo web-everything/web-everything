@@ -112,6 +112,9 @@ function world() {
       if (f.mainError) throw new Error('main history unavailable');
       return JSON.stringify({ total_count: f.mainRuns?.length ?? 0, workflow_runs: f.mainRuns ?? [] });
     }
+    // MQ-CHECKS-TIMED-OUT-RETRY: entry-evidence reads for non-failed_checks removals answer unreadable (the hold stays a hold).
+    if (/^repos\/[^/]+\/[^/]+\/actions\/runs\?event=merge_group&head_sha=/.test(endpoint)
+      || /^repos\/[^/]+\/[^/]+\/commits\/[0-9a-f]{40}\/status\?per_page=100$/.test(endpoint)) throw new Error('fixture: entry evidence unreadable');
     f.unexpected.push(args); throw new Error(`Unported fixture IO: ${args.join(' ')}`);
   });
   f.collect = vi.fn(async () => { f.collectorCalls++; if (f.evidenceError) throw f.evidenceError; return f.evidence; });
