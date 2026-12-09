@@ -21,7 +21,7 @@ export const REVIEW_AUTH_FLOOR = Object.freeze([
   'scripts/review-set-label.mjs', 'scripts/**/*verdict-carry*', 'scripts/**/*clear-human*', 'scripts/lib/operator-identity.mjs',
   'scripts/lib/delegation-marker.mjs', 'scripts/lib/verdict-ledger*', 'scripts/lib/ruling-ledger.mjs', 'scripts/lib/jury-core.mjs',
   // Each operation with its -io and -cli halves: the I/O half performs the write the pure half decides.
-  'scripts/operations/record-verdict*', 'scripts/operations/record-referral-ruling*', 'scripts/operations/land-human-only*',
+  'scripts/operations/record-verdict*', 'scripts/operations/record-referral-ruling*', 'scripts/operations/land-human-only*', 'scripts/operations/mq-requeue-timed-out*',
   'scripts/conveyor/hiccup-approve.mjs', 'scripts/settings/delivery-identity.json', 'scripts/lib/review-escalation.mjs',
   'scripts/lib/identical-net-patch.mjs', 'scripts/lib/carry-equivalence.mjs', 'scripts/lib/numbering-carry.mjs',
   // Landed on main since: the mixed numbering+merge chain prover (imported by numbering-carry) and the carried-acceptance

@@ -283,7 +283,8 @@ describe('mq-requeue-timed-out — authorization, declaration and output', () =>
       ['read', 'compute'], ['plan', 'compute'], ['write', 'effect']]);
     const steps = Object.fromEntries(op.steps.map(({ name, step }) => [name, step]));
     expect(steps.read.fn({ input: input() })).toEqual(read());
-    expect(reader).toHaveBeenCalledExactlyOnceWith({ repo, pr: 7526 });
+    expect(reader).toHaveBeenCalledTimes(1);
+    expect(reader).toHaveBeenCalledWith({ repo, pr: 7526 });
     const v = steps.plan.fn({ input: input(), findings: { read: read() } });
     expect(v).toEqual(plan());
     expect(steps.write.effects({ verdict: plan({}, { 'dry-run': true }) })).toEqual([]);
