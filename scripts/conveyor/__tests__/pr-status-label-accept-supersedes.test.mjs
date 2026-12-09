@@ -2,7 +2,7 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'acorn';
+import ts from 'typescript';
 import { scanRoot, scopedScanFiles } from '../../lib/repo-scan-tests.mjs';
 import source from '../pr-status-label.mjs?raw';
 import * as land from '../../pr-land.mjs';
@@ -73,6 +73,10 @@ vi.mock('node:fs', async original => {
   for (const method of ['readdirSync', 'statSync', 'lstatSync', 'openSync', 'opendirSync', 'readlinkSync']) {
     guarded[method] = (path, ...args) => inFixture(path) ? fs[method](path, ...args) : refuse(path);
   }
+  // The settings layer loader lists the settings directory at import; an empty listing is the
+  // explicit empty configuration (never a host read), like the empty-JSON rule in readFileSync.
+  const listDir = guarded.readdirSync;
+  guarded.readdirSync = (path, ...args) => nameOf(path).endsWith('/scripts/settings') ? [] : listDir(path, ...args);
   return { ...guarded, default: guarded };
 });
 vi.mock('node:os', async original => {
@@ -350,21 +354,19 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
       const root = scanRoot(io.root, env);
       // A scan root is an explicit injected port; the default is always the temporary fixture.
       const text = fs.readFileSync(join(root, entry), 'utf8');
-      const ast = parse(text, { ecmaVersion: 'latest', sourceType: 'module' });
-      const functions = ast.body.map(node => node.declaration ?? node).filter(node => node.type === 'FunctionDeclaration');
-      expect(functions.map(node => node.id.name).filter(name => /parseVerdict|classifyVerdict|verdictKind/.test(name))).toEqual([]);
-      const helper = functions.find(node => node.id.name === 'headVerdictState');
+      // TypeScript compiler API: acorn 7 never terminates on ecmaVersion 'latest'.
+      const sf = ts.createSourceFile(entry, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+      const functions = sf.statements.filter(node => ts.isFunctionDeclaration(node) && node.name);
+      expect(functions.map(node => node.name.text).filter(name => /parseVerdict|classifyVerdict|verdictKind/.test(name))).toEqual([]);
+      const helper = functions.find(node => node.name.text === 'headVerdictState');
       expect(helper).toBeDefined();
       const nodes = [];
-      const walk = node => {
-        if (!node || typeof node !== 'object') return;
-        if (node.type) nodes.push(node);
-        for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(walk); else if (value && typeof value === 'object') walk(value);
-      };
+      const walk = node => { nodes.push(node); ts.forEachChild(node, walk); };
       walk(helper);
-      expect(nodes.filter(node => node.regex)).toEqual([]);
-      expect(nodes.some(node => node.type === 'CallExpression' && node.callee.name === 'reviewedHeadVerdicts')).toBe(true);
-      expect(nodes.filter(node => typeof node.value === 'string' && (node.value.includes('<!--') || node.value.includes('✅ review')))).toEqual([]);
+      expect(nodes.filter(node => ts.isRegularExpressionLiteral(node))).toEqual([]);
+      expect(nodes.some(node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'reviewedHeadVerdicts')).toBe(true);
+      const strings = nodes.filter(node => ts.isStringLiteralLike(node)).map(node => node.text);
+      expect(strings.filter(value => value.includes('<!--') || value.includes('✅ review'))).toEqual([]);
     }
   });
 });
