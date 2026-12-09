@@ -6,7 +6,7 @@ import yaml from 'js-yaml';
 import { collectMqFailureEvidence, classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
 import { drainMqFailureRecovery } from '../drain-mq-failure-recovery.mjs';
 import { createDrainMqFailureRecoveryIo } from '../drain-mq-failure-recovery-io.mjs';
-import { classifyMqFailureIntake } from '../../conveyor/mq-failure-intake.mjs';
+import { classifyMqFailureIntake, admitMqFailureRoute } from '../../conveyor/mq-failure-intake.mjs';
 
 // Load the current producer as raw fixture data through Vitest: 1.6's related walker strips
 // static ?raw queries and would parse YAML as JavaScript. Runtime fs reads stay in the temp repo.
@@ -795,19 +795,32 @@ describe('mq cancelled rerun acceptance', () => {
     await unpublished(evidence);
   });
 
-  it.each(['success', 'skipped', 'neutral'])(
-    'cancelled_latest_earlier_failure_latest_success (%s)', async conclusion => {
+  it('cancelled_latest_earlier_failure_latest_success', async () => {
+    const { io } = attempts();
+    io.listJobs.mockResolvedValue({ jobs: [failed,
+      { ...failed, id: 902, conclusion: 'success', run_attempt: 2 }], complete: true, nextPage: null });
+    const evidence = await collect(io);
+    empty(evidence);
+    expect(io.readJobLog).not.toHaveBeenCalled();
+    await unpublished(evidence);
+  });
+
+  // T22: cancelled runs are required here; skipped/neutral never decide under F7.4.
+  it.each(['skipped', 'neutral'])(
+    'cancelled_latest_earlier_failure_retained (%s)', async conclusion => {
       const { io } = attempts();
       io.listJobs.mockResolvedValue({ jobs: [failed,
         { ...failed, id: 902, conclusion, run_attempt: 2 }], complete: true, nextPage: null });
       const evidence = await collect(io);
-      empty(evidence);
-      expect(io.readJobLog).not.toHaveBeenCalled();
-      await unpublished(evidence);
+      expect(evidence).toEqual({ complete: true, failedJobs: [failed.name],
+        testFiles: ['tests/attempt-901.test.mjs'], assertions: [
+          'FAIL tests/attempt-901.test.mjs > attempt one', 'AssertionError: expected 901 to pass'] });
+      expect(classifyMqFailureEvidence(evidence)).toBe('real');
+      expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual([901]);
     });
 
   it.each(['success', 'skipped', 'neutral'])(
-    'stale_failure_dropped_infra_remains (%s)', async conclusion => {
+    'latest_success_or_failure_decides_with_infra_remaining (%s)', async conclusion => {
       const latest = [{ ...failed, id: 902, conclusion, run_attempt: 2 },
         { ...failed, id: 903, name: 'B', run_attempt: 2 }];
       const readJobLog = vi.fn(jobId => jobId === 903 ? 'The runner has lost communication with the server.' : log);
@@ -829,11 +842,39 @@ describe('mq cancelled rerun acceptance', () => {
       });
       const io = createDrainMqFailureRecoveryIo({ exec });
       const evidence = await io.collectEvidence({ removal: { ...removal, mergeGroupHead: mergeHead } });
-      expect(evidence).toEqual({ failedJobs: ['B'], testFiles: [], assertions: ['The runner has lost communication with the server.'], complete: true });
-      expect(classifyMqFailureEvidence(evidence)).toBe('infra');
-      expect(readJobLog.mock.calls.map(([jobId]) => jobId)).toEqual([903]);
-      await unpublished(evidence);
+      if (conclusion === 'success') {
+        expect(evidence).toEqual({ failedJobs: ['B'], testFiles: [], assertions: ['The runner has lost communication with the server.'], complete: true });
+        expect(classifyMqFailureEvidence(evidence)).toBe('infra');
+        expect(readJobLog.mock.calls.map(([jobId]) => jobId)).toEqual([903]);
+        await unpublished(evidence);
+      } else {
+        // T23 stays a non-cancelled failure run: B fails in attempt 2.
+        expect(evidence).toEqual({ failedJobs: [failed.name, 'B'],
+          testFiles: ['scripts/lib/__tests__/widget.test.mjs'], assertions: [
+            'FAIL  scripts/lib/__tests__/widget.test.mjs > widget > preserves state',
+            'AssertionError: expected 2 to be 3', 'The runner has lost communication with the server.'], complete: true });
+        expect(classifyMqFailureEvidence(evidence)).toBe('real');
+        expect(readJobLog.mock.calls.map(([jobId]) => jobId)).toEqual([901, 903]);
+      }
     });
+
+  it('failure_then_skipped_no_mechanical_refresh', async () => {
+    const { io } = attempts('cancelled');
+    io.listJobs.mockResolvedValue({ jobs: [failed,
+      { ...failed, id: 902, conclusion: 'skipped', run_attempt: 2 }], complete: true, nextPage: null });
+    const evidence = await collect(io);
+    expect(evidence).toEqual({ complete: true, failedJobs: [failed.name],
+      testFiles: ['tests/attempt-901.test.mjs'], assertions: [
+        'FAIL tests/attempt-901.test.mjs > attempt one', 'AssertionError: expected 901 to pass'] });
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual([901]);
+    const input = { ...removal, route: { ...removal, ...evidence, version: 1, stale: false },
+      changedFiles: { ...removal, complete: true, files: ['tests/attempt-901.test.mjs'] } };
+    expect(classifyMqFailureIntake(input)).toBe('fix');
+    const admitted = admitMqFailureRoute(input);
+    expect(admitted).toEqual({ kind: 'fix', ...removal, recoveryAction: 'fix', evidence });
+    expect(admitted.recoveryAction).not.toBe('refresh');
+  });
 
   it.each([
     ['missing', undefined], ['string', '2'], ['float', 1.5], ['null', null], ['duplicate name', 1],

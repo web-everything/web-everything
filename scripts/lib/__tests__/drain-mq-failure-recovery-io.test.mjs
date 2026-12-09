@@ -499,6 +499,7 @@ describe('drain all-attempt acceptance', () => {
   });
 
   function assertionThenInfra() {
+    // T25: the latest success-or-failure row decides; attempt 2 replaces the assertion failure.
     const assertion = job(901, 'A'), infra = job(902, 'A', 'failure', 2);
     return attempts({ runs: [{ id: 701, conclusion: 'failure' }],
       jobs: (_id, query) => query.get('filter') === 'all' ? [assertion, infra] : [infra],
