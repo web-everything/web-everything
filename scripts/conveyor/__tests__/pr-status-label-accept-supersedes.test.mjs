@@ -345,6 +345,18 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
     expect(land.isAcceptedAtHead(LABELS, comments, H)).toBe(true);
     expect(state(comments)).not.toBe('accept');
   });
+  it('exact heading: negated accept prose with a head marker stays blocked', () => {
+    const negated = comment(`✅ review — accepted? No, still blocked\n${escalation.buildReviewedShaMarker(H)}`);
+    expect(state([adv('changes'), negated])).not.toBe('accept');
+    expect(derive([adv('changes'), negated])).toBe('sent-back-review');
+  });
+  it('any later canonical changes-requested blocks, even without advisory fields, in either order', () => {
+    const bare = at10 => ({ ...comment(`${producer.CHANGES_VERDICT_PREFIX}\nStill blocked.`, at10) });
+    expect(state([adv('changes'), acc(), bare(10)])).not.toBe('accept');
+    expect(state([adv('changes'), bare(10), acc(H, 9)])).not.toBe('accept');
+    expect(derive([adv('changes'), bare(10), acc(H, 9)])).toBe('sent-back-review');
+    expect(derive([adv('changes'), acc(), bare(10)])).toBe('sent-back-review');
+  });
   it('no-new-parsing guard: maps canonical verdicts without adding comment parsers', () => {
     const file = 'scripts/conveyor/pr-status-label.mjs';
     const path = join(io.root, file);

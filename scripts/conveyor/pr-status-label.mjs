@@ -16,7 +16,7 @@ import { standDownComments } from './stand-down.mjs';
 import { latestUnresolvedStandDown } from './stand-down-answer-core.mjs';
 import { reviewedHeadVerdicts } from './review-churn.mjs';
 import { parseReviewedSha, acceptanceCoversHead } from '../lib/review-escalation.mjs';
-import { ACCEPT_VERDICT_PREFIX } from '../review-set-label.mjs';
+import { ACCEPT_VERDICT_PREFIX, CHANGES_VERDICT_PREFIX } from '../review-set-label.mjs';
 
 export const PR_STATUS_PREFIX = 'status:';
 export const PR_STATUS_STATES = Object.freeze([
@@ -146,8 +146,17 @@ export function headVerdictState({ labels, comments, head } = {}) {
     const verdict = reviewedHeadVerdicts([c]).at(-1);
     return verdict?.accept && verdict.head === head;
   });
-  if (!trusted[acceptIndex]?.body.startsWith(ACCEPT_VERDICT_PREFIX)) return 'block';
+  // Fail closed: the FIRST LINE must equal the producer's accept heading exactly (no prefix match).
+  const firstLine = (c) => String(c?.body ?? '').split('\n', 1)[0].replace('\r', '');
+  if (firstLine(trusted[acceptIndex]) !== ACCEPT_VERDICT_PREFIX) return 'block';
   const acceptAt = timeOf(trusted[acceptIndex]);
+  // Any later trusted canonical changes-requested comment blocks, with or without advisory fields.
+  const laterChanges = trusted.some((c, i) => {
+    if (firstLine(c) !== CHANGES_VERDICT_PREFIX) return false;
+    const at = timeOf(c);
+    return i > acceptIndex || (Number.isFinite(acceptAt) && Number.isFinite(at) && at > acceptAt);
+  });
+  if (laterChanges) return 'block';
   const blocked = parseAdvisories(trusted).some(a => {
     if (a.outcome === ADVISORY_OUTCOMES.ACCEPT || !advisoryCoversHead(a, head)) return false;
     const blockingAt = timeOf(trusted[a.index]);
