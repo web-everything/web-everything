@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
 import { collectMqFailureEvidence, classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
+import { drainMqFailureRecovery } from '../drain-mq-failure-recovery.mjs';
 import { classifyMqFailureIntake } from '../../conveyor/mq-failure-intake.mjs';
 
 // Load the current producer as raw fixture data through Vitest: 1.6's related walker strips
@@ -673,5 +674,123 @@ describe('mq failure evidence: pathological log lines are bounded', () => {
   });
   it('a normal trailing "[ file ]" suffix is still cut (the linear strip keeps the old behaviour)', async () => {
     expect(await one(' FAIL  tests/a.test.mjs [ tests/a.test.mjs ]\nAssertionError: x\n')).toMatchObject({ complete: true });
+  });
+});
+
+
+// All-attempt acceptance fixtures retain the existing run/job/log builders above.
+describe('mq cancelled rerun acceptance', () => {
+  function attempts(conclusion = 'cancelled') {
+    const io = fixture();
+    const failures = Array.from({ length: 7 }, (_, i) => ({ ...failed, id: 901 + i,
+      name: i === 6 ? 'daemon-soak' : `soak-shard (${i + 1})`, run_attempt: 1 }));
+    const jobs = [...failures,
+      ...Array.from({ length: 25 }, (_, i) => ({ id: 1000 + i, name: `passing ${i}`, conclusion: 'success', run_attempt: 1 })),
+      { id: 1100, name: 'skipped', conclusion: 'skipped', run_attempt: 1 },
+      ...failures.map((job, i) => ({ ...job, id: 1200 + i, conclusion: 'cancelled', run_attempt: 2 }))];
+    io.listRuns.mockResolvedValue({ runs: [{ ...run, conclusion }], complete: true, nextPage: null });
+    io.listJobs.mockResolvedValue({ jobs, complete: true, nextPage: null });
+    io.readJobLog.mockImplementation(async ({ jobId }) => ({
+      text: `FAIL tests/attempt-${jobId}.test.mjs > attempt one\nAssertionError: expected ${jobId} to pass`, complete: true }));
+    return { io, failures, jobs };
+  }
+  function empty(evidence) {
+    expect(evidence).toEqual({ failedJobs: [], testFiles: [], assertions: [], complete: false });
+    expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
+  }
+  async function unpublished(evidence) {
+    const claim = vi.fn(), postComment = vi.fn(), addLabel = vi.fn();
+    expect(await drainMqFailureRecovery({ removal, dryRun: false,
+      hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
+      ledger: { claim }, io: { collectEvidence: async () => evidence,
+        readLabels: async () => ({ complete: true, labels: [] }), postComment, addLabel } })).toMatchObject({ action: 'skip' });
+    expect(claim).not.toHaveBeenCalled();
+    expect(postComment).not.toHaveBeenCalled(); expect(addLabel).not.toHaveBeenCalled();
+  }
+
+  it('positive_cancelled_latest_attempt1_failed', async () => {
+    const { io, failures, jobs } = attempts();
+    expect(jobs).toHaveLength(40);
+    const evidence = await collect(io);
+    expect(evidence).toEqual({ complete: true, failedJobs: failures.map(job => job.name),
+      testFiles: failures.map(job => `tests/attempt-${job.id}.test.mjs`),
+      assertions: failures.flatMap(job => [`FAIL tests/attempt-${job.id}.test.mjs > attempt one`,
+        `AssertionError: expected ${job.id} to pass`]) });
+    expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual(failures.map(job => job.id));
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+  });
+  it('cancelled_no_failed_job_in_any_attempt', async () => {
+    const { io, jobs } = attempts();
+    io.listJobs.mockResolvedValue({ jobs: jobs.filter(job => job.conclusion !== 'failure'), complete: true, nextPage: null });
+    empty(await collect(io)); expect(io.readJobLog).not.toHaveBeenCalled();
+  });
+  it('success_latest_not_read', async () => {
+    const { io } = attempts('success');
+    empty(await collect(io)); expect(io.listJobs).not.toHaveBeenCalled(); expect(io.readJobLog).not.toHaveBeenCalled();
+  });
+  it.each(['false', 'unreadable'])('ancestry_fails (%s)', async mode => {
+    const { io } = attempts();
+    if (mode === 'false') io.isAncestor.mockResolvedValue(false);
+    else io.isAncestor.mockRejectedValue(new Error('compare unreadable'));
+    empty(await collect(io)); expect(io.listJobs).not.toHaveBeenCalled(); expect(io.readJobLog).not.toHaveBeenCalled();
+  });
+  it('failure_latest_no_failed_job', async () => {
+    const { io } = attempts('failure');
+    io.listJobs.mockResolvedValue({ jobs: [{ ...failed, conclusion: 'success' }], complete: true, nextPage: null });
+    empty(await collect(io)); expect(io.readJobLog).not.toHaveBeenCalled();
+  });
+  it('filter_latest_only_data', async () => {
+    const { io, jobs } = attempts();
+    io.listJobs.mockResolvedValue({ jobs: jobs.filter(job => job.run_attempt === 2), complete: true, nextPage: null });
+    empty(await collect(io)); expect(io.readJobLog).not.toHaveBeenCalled();
+  });
+  it('failure_latest_single_attempt_unchanged', async () => {
+    const io = fixture(), evidence = await collect(io);
+    expect(evidence).toEqual({ complete: true, failedJobs: [failed.name],
+      testFiles: ['scripts/lib/__tests__/widget.test.mjs'], assertions: [
+        'FAIL  scripts/lib/__tests__/widget.test.mjs > widget > preserves state', 'AssertionError: expected 2 to be 3'] });
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+  });
+  it('union_across_attempts', async () => {
+    const { io } = attempts();
+    // Deliberately reverse attempt order: the union is independent of timestamps/order.
+    io.listJobs.mockResolvedValue({ jobs: [{ ...failed, id: 902, name: 'shard B', run_attempt: 2 },
+      { ...failed, name: 'shard\u0001 A', run_attempt: 1 }], complete: true, nextPage: null });
+    const evidence = await collect(io);
+    expect(evidence).toMatchObject({ complete: true, failedJobs: ['shard B', 'shard A'],
+      testFiles: ['tests/attempt-902.test.mjs', 'tests/attempt-901.test.mjs'],
+      assertions: ['FAIL tests/attempt-902.test.mjs > attempt one', 'AssertionError: expected 902 to pass',
+        'FAIL tests/attempt-901.test.mjs > attempt one', 'AssertionError: expected 901 to pass'] });
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+  });
+  it.each(['timed_out', 'startup_failure', 'action_required'])('other_conclusions_not_candidates (%s)', async conclusion => {
+    const { io } = attempts(conclusion);
+    empty(await collect(io)); expect(io.listJobs).not.toHaveBeenCalled(); expect(io.readJobLog).not.toHaveBeenCalled();
+  });
+  it.each(['a', 'b', 'c'])('cancelled_sibling_does_not_hide_real_run (%s)', async shape => {
+    const { io, failures, jobs } = attempts(shape === 'a' ? 'failure' : 'cancelled');
+    const primary = { ...run, conclusion: shape === 'a' ? 'failure' : 'cancelled' };
+    const sibling = { ...run, id: 702, conclusion: 'cancelled' };
+    io.listRuns.mockResolvedValue({ runs: [primary, sibling], complete: true, nextPage: null });
+    const noFailures = jobs.filter(job => job.conclusion !== 'failure');
+    io.listJobs.mockImplementation(async ({ runId }) => ({ jobs: runId === 701 && shape !== 'c' ? jobs : noFailures,
+      complete: true, nextPage: null }));
+    const evidence = await collect(io);
+    if (shape === 'c') empty(evidence);
+    else {
+      expect(evidence).toMatchObject({ complete: true, failedJobs: failures.map(job => job.name) });
+      expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    }
+  });
+  it('two_runs_second_failure_run_has_no_failed_job', async () => {
+    const io = fixture();
+    io.listRuns.mockResolvedValue({ runs: [run, { ...run, id: 702 }], complete: true, nextPage: null });
+    io.listJobs.mockImplementation(async ({ runId }) => ({ jobs: runId === 701 ? [failed] : [{ ...failed, conclusion: 'success' }],
+      complete: true, nextPage: null }));
+    const evidence = await collect(io);
+    expect(evidence).toMatchObject({ complete: false, failedJobs: [failed.name] });
+    expect(evidence.failureProven).not.toBe(true);
+    expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
+    await unpublished(evidence);
   });
 });

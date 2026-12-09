@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDrainMqFailureRecoveryIo, routeMqFailureOnHold, createMqFailureRouteQueue } from '../drain-mq-failure-recovery-io.mjs';
+import { classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
 import { createMqFailureLedger } from '../mq-failure-ledger.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
 import { admitMqFailureRoute } from '../../conveyor/mq-failure-intake.mjs';
@@ -9,14 +10,15 @@ const mergeHead = 'b'.repeat(40);
 const branch = `gh-readonly-queue/main/pr-${identity.pr}-${'c'.repeat(40)}`;
 const guard = { hold: true, line: `mq-same-head-failed: #42 head ${identity.head} — failed_checks` };
 const failureLog = 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected true';
-function fixture(mode = 'real', jobLog = failureLog) {
+function fixture(mode = 'real', jobLog = failureLog, scenario = {}) {
+  const subject = scenario.identity ?? identity;
   let state = {};
   const ledger = createMqFailureLedger({ io: { atomicUpdate(update) {
     const next = update(structuredClone(state)); state = structuredClone(next.state); return next.result;
   } } });
   const event = { __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks',
     createdAt: '2026-11-08T10:00:00Z', beforeCommit: { oid: mergeHead,
-      parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: identity.head }] } } };
+      parents: { nodes: [{ oid: 'c'.repeat(40) }, { oid: subject.head }] } } };
   if (mode === 'wrong parent') event.beforeCommit.parents.nodes[1].oid = 'd'.repeat(40);
   if (mode === 'wrong reason') event.reason = 'manual';
   if (mode === 'missing merge commit') delete event.beforeCommit.oid;
@@ -32,10 +34,10 @@ function fixture(mode = 'real', jobLog = failureLog) {
     if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: {
       timelineItems: { nodes: events, pageInfo: { hasPreviousPage: mode === 'incomplete timeline' } },
     } } } });
-    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: mode === 'stale head' ? 'd'.repeat(40) : identity.head,
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: mode === 'stale head' ? 'd'.repeat(40) : subject.head,
       mergeStateStatus: mode === 'conflict' ? 'DIRTY' : 'CLEAN', baseRefName: 'main', state: 'OPEN', isDraft: false,
       labels: mode === 'unknown labels' ? null : [{ name: 'ready-to-merge' }] });
-    const endpoint = args.find(arg => arg.startsWith(`repos/${identity.repo}/`));
+    const endpoint = args.find(arg => arg.startsWith(`repos/${subject.repo}/`));
     if (args[0] === 'pr' && args[1] === 'comment') { expect(typeof options.input).toBe('string'); return ''; }
     if (args.includes('POST')) {
       const payload = JSON.parse(options.input);
@@ -50,6 +52,19 @@ function fixture(mode = 'real', jobLog = failureLog) {
         : mode === 'ancestor unknown' ? {} : mode === 'ancestor behind' ? { status: 'ahead', behind_by: 1 }
         : { status: mode === 'identical ancestor' ? 'identical' : 'ahead', behind_by: 0 });
     }
+    if (scenario.runs && endpoint?.includes('/actions/runs?')) return JSON.stringify({
+      total_count: scenario.runs.length, workflow_runs: scenario.runs.map(row => ({
+        event: 'merge_group', head_sha: mergeHead,
+        head_branch: `gh-readonly-queue/main/pr-${subject.pr}-${'c'.repeat(40)}`, ...row })) });
+    const jobRequest = endpoint?.match(/\/actions\/runs\/(\d+)\/jobs\?/);
+    if (scenario.jobs && jobRequest) {
+      const query = new URLSearchParams(endpoint.split('?')[1]);
+      const rows = scenario.jobs(Number(jobRequest[1]), query);
+      return JSON.stringify({ total_count: rows.length, jobs: rows.slice((Number(query.get('page')) - 1) * 100,
+        Number(query.get('page')) * 100), ...scenario.pageOverride?.(query) });
+    }
+    const logRequest = endpoint?.match(/\/actions\/jobs\/(\d+)\/logs$/);
+    if (scenario.jobs && logRequest) return scenario.log?.(Number(logRequest[1])) ?? jobLog;
     if (endpoint?.includes('/actions/runs?')) return JSON.stringify({ total_count: mode === 'oversized runs' ? 1001 : 1,
       workflow_runs: [{ id: 701, event: 'merge_group', head_sha: mode === 'wrong run commit' ? 'd'.repeat(40) : mergeHead,
         head_branch: branch, conclusion: 'failure' }] });
@@ -72,8 +87,8 @@ function fixture(mode = 'real', jobLog = failureLog) {
   });
   const io = createDrainMqFailureRecoveryIo({ exec, ledger });
   const log = vi.fn();
-  const options = { ...identity, guard, dryRun: false, authorize: () => true, log, io };
-  return { options, exec, log, writes: () => exec.mock.calls.filter(([, args]) => args.includes('POST') || (args[0] === 'pr' && args[1] === 'comment')) };
+  const options = { ...subject, guard, dryRun: false, authorize: () => true, log, io };
+  return { options, exec, log, ledger, writes: () => exec.mock.calls.filter(([, args]) => args.includes('POST') || (args[0] === 'pr' && args[1] === 'comment')) };
 }
 
 describe('drain MQ failure production adapter', () => {
@@ -366,4 +381,199 @@ describe('pass-local MQ route FIFO', () => {
     'queue ignores dry-run, unknown-cause and non-offered holds: %j', async overrides => {
       const f = queue(); expect(f.q.add(offer(overrides))).toBe(false); await f.q.complete(); expect(f.route).not.toHaveBeenCalled();
     });
+});
+
+
+// Shape of the retained 33 first-attempt and seven cancelled rerun jobs.
+describe('drain all-attempt acceptance', () => {
+  const job = (id, name, conclusion = 'failure', run_attempt = 1) => ({ id, name, conclusion, run_attempt, status: 'completed' });
+  const failedNames = [...Array.from({ length: 6 }, (_, i) => `soak-shard (${i + 1})`), 'daemon-soak'];
+  function attempts(overrides = {}) {
+    const failures = failedNames.map((name, i) => job(901 + i, name));
+    const latest = failures.map((row, i) => ({ ...row, id: 1200 + i, conclusion: 'cancelled', run_attempt: 2 }));
+    const all = [...failures, ...Array.from({ length: 25 }, (_, i) => job(1000 + i, `passing ${i}`, 'success')),
+      job(1100, 'skipped', 'skipped'), ...latest];
+    return fixture('real', failureLog, { runs: [{ id: 701, conclusion: 'cancelled' }],
+      jobs: () => all, ...overrides, latest, all });
+  }
+  const read = f => f.options.io.collectEvidence({ removal: { ...f.options, mergeGroupHead: mergeHead } });
+  function incomplete(evidence) {
+    expect(evidence.complete).toBe(false); expect(evidence.failureProven).not.toBe(true);
+    expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
+  }
+  const summaryLines = f => f.log.mock.calls.map(([line]) => line).filter(line => line.includes(' evidence head='));
+  const summary = ({ head = identity.head, pr = identity.pr, classification = 'real', complete = true,
+    claim = 'refused', count = 7, runs = '701:cancelled:7', names = failedNames } = {}) =>
+    `mq-failure-recovery: #${pr} evidence head=${head} class=${classification} complete=${complete} failureProven=false claim=${claim} failed=${count} runs=${runs} jobs=${names.map(encodeURIComponent).join(',')}`;
+  async function holdSlot(f) {
+    await f.ledger.claim({ repo: f.options.repo, pr: f.options.pr, head: f.options.head, kind: 'route' });
+    return vi.spyOn(f.ledger, 'claim');
+  }
+
+  it('jobs_endpoint_requests_filter_all', async () => {
+    const f = fixture(); await read(f);
+    const calls = f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/runs\/701\/jobs\?/.test(arg)));
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toBe('gh');
+    expect(calls[0][1]).toEqual(['api', `repos/${identity.repo}/actions/runs/701/jobs?filter=all&per_page=100&page=1`]);
+  });
+  it('timed_out_job_keeps_page_incomplete', async () => {
+    const f = fixture('timed out sibling'); incomplete(await read(f));
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false }); expect(f.writes()).toEqual([]);
+  });
+  it.each([undefined, null, 42])('conclusion_not_string_is_invalid (%s)', async conclusion => {
+    const f = attempts({ runs: [{ id: 701, conclusion: 'failure' }, { id: 702, conclusion }] });
+    const evidence = await read(f);
+    expect(evidence).toEqual({ failedJobs: [], testFiles: [], assertions: [], complete: false });
+    incomplete(evidence);
+    expect(f.exec.mock.calls.some(([, args]) => args.some(arg => /\/jobs\?/.test(arg)))).toBe(false);
+  });
+  it('duplicate_job_id_across_attempts_refused', async () => {
+    const rows = [...Array.from({ length: 100 }, (_, i) => job(1000 + i, `pass ${i}`, 'success')),
+      job(1000, 'duplicate identity', 'failure', 2)];
+    const f = attempts({ runs: [{ id: 701, conclusion: 'failure' }], jobs: () => rows });
+    incomplete(await read(f));
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false }); expect(f.writes()).toEqual([]);
+    expect(f.exec.mock.calls.some(([, args]) => args.some(arg => /\/actions\/jobs\/\d+\/logs$/.test(arg)))).toBe(false);
+  });
+  it('route_slot_claimed_nothing_published', async () => {
+    const f = attempts(), active = f.options.io.forRoute();
+    // This regression tests the existing route contract with already-collected T2 evidence.
+    active.collectEvidence = vi.fn(async () => ({ complete: true, failedJobs: failedNames,
+      testFiles: ['tests/widget.test.mjs'], assertions: failureLog.split('\n') }));
+    const claim = await holdSlot(f);
+    expect(await routeMqFailureOnHold({ ...f.options, io: { ...active, forRoute: undefined } }))
+      .toMatchObject({ routed: false, reason: 'Already routed this head' });
+    expect(classifyMqFailureEvidence(await active.collectEvidence())).toBe('real');
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenCalledWith(expect.objectContaining({ ...identity, kind: 'route' }));
+    expect(f.writes()).toEqual([]);
+  });
+  it.each([true, false])('adapter_through_collector_cancelled_latest (filter-aware=%s)', async filterAware => {
+    const rows = [job(901, 'attempt one'), job(902, 'cancelled rerun', 'cancelled', 2)];
+    const f = attempts({ jobs: (_id, query) => !filterAware || query.get('filter') !== 'all' ? rows.slice(1) : rows });
+    const evidence = await read(f);
+    if (filterAware) {
+      expect(evidence).toMatchObject({ complete: true, failedJobs: ['attempt one'], testFiles: ['tests/widget.test.mjs'],
+        assertions: failureLog.split('\n') });
+      expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    } else {
+      expect(evidence).toEqual({ failedJobs: [], testFiles: [], assertions: [], complete: false }); incomplete(evidence);
+    }
+  });
+  it.each([false, true])('adapter_through_collector_page_two_failure (missing=%s)', async missing => {
+    const rows = [...Array.from({ length: 100 }, (_, i) => job(1000 + i, `non-failure ${i}`, i % 2 ? 'cancelled' : 'success')),
+      job(901, 'page two failed', 'failure', 2)];
+    const f = attempts({ runs: [{ id: 701, conclusion: 'failure' }], jobs: () => rows,
+      pageOverride: query => missing && query.get('page') === '2' ? { jobs: [] } : {} });
+    const evidence = await read(f);
+    if (missing) {
+      incomplete(evidence);
+      expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false }); expect(f.writes()).toEqual([]);
+    } else {
+      expect(evidence).toMatchObject({ complete: true, failedJobs: ['page two failed'], testFiles: ['tests/widget.test.mjs'] });
+      expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    }
+    expect(f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/jobs\?/.test(arg))).slice(0, 2)
+      .map(([, args]) => new URLSearchParams(args[1].split('?')[1]).get('page'))).toEqual(['1', '2']);
+  });
+  it('failure_latest_counts_stale_attempt_failures', async () => {
+    const a = job(901, 'A'), b = job(903, 'B', 'failure', 2), passedA = job(902, 'A', 'success', 2);
+    const f = attempts({ runs: [{ id: 701, conclusion: 'failure' }],
+      jobs: (_id, query) => query.get('filter') === 'all' ? [a, passedA, b] : [passedA, b] });
+    const evidence = await read(f);
+    expect(evidence).toMatchObject({ complete: true, failedJobs: ['A', 'B'] });
+    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    expect(f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/jobs\/\d+\/logs$/.test(arg)))
+      .map(([, args]) => args.find(arg => /\/logs$/.test(arg)))).toEqual([
+        `repos/${identity.repo}/actions/jobs/901/logs`, `repos/${identity.repo}/actions/jobs/903/logs`]);
+  });
+
+  it.each(['refused', 'won', 'none', 'unreadable'])('evidence_summary_log_line (claim=%s)', async claimState => {
+    const f = attempts(claimState === 'none' ? { jobs: () => [job(1200, 'cancelled', 'cancelled', 2)] } : {});
+    if (claimState === 'refused') await holdSlot(f);
+    if (claimState === 'unreadable') vi.spyOn(f.ledger, 'claim').mockImplementation(() => { throw Error('ledger unavailable'); });
+    const result = await routeMqFailureOnHold(f.options);
+    expect(result.routed).toBe(claimState === 'won');
+    expect(summaryLines(f)).toEqual([claimState === 'none'
+      ? summary({ classification: 'unknown', complete: false, claim: 'none', count: 0, runs: '701:cancelled:0', names: [] })
+      : summary({ claim: claimState })]);
+    if (claimState === 'refused') expect(f.log).toHaveBeenCalledWith(
+      'mq-failure-recovery: #42 route slot held by an earlier exit; real evidence not routed');
+    expect(f.writes()).toHaveLength(claimState === 'won' ? 2 : 0);
+  });
+  it.each([false, true])('evidence_summary_log_line (cancelled sibling first=%s)', async siblingFirst => {
+    const main = { id: 701, conclusion: 'cancelled' }, sibling = { id: 702, conclusion: 'cancelled' };
+    const rows = failedNames.map((name, i) => job(901 + i, name));
+    const f = attempts({ runs: siblingFirst ? [sibling, main] : [main, sibling],
+      jobs: id => id === 701 ? rows : [job(1300, 'sibling', 'cancelled')] });
+    await holdSlot(f); await routeMqFailureOnHold(f.options);
+    const expectedRuns = siblingFirst ? '702:cancelled:0,701:cancelled:7' : '701:cancelled:7,702:cancelled:0';
+    expect(summaryLines(f)).toEqual([summary({ runs: expectedRuns })]); expect(f.writes()).toEqual([]);
+  });
+  it('evidence_summary_log_line (two pages one run)', async () => {
+    const rows = [...Array.from({ length: 100 }, (_, i) => job(1000 + i, `passing ${i}`, 'success')),
+      ...failedNames.map((name, i) => job(901 + i, name))];
+    const f = attempts({ jobs: () => rows }); await holdSlot(f); await routeMqFailureOnHold(f.options);
+    expect(summaryLines(f)).toEqual([summary()]);
+  });
+  it.each(['head', 'pr'])('evidence_summary_log_line (isolated consecutive %s)', async change => {
+    // Reuse one adapter factory and one ledger, exercising forRoute rather than two unrelated adapters.
+    const subjects = [identity, { ...identity, ...(change === 'head' ? { head: 'd'.repeat(40) } : { pr: 43 }) }];
+    const first = attempts(), second = attempts({ identity: subjects[1], runs: [{ id: 702, conclusion: 'cancelled' }] });
+    let current = first;
+    const exec = vi.fn((...args) => current.exec(...args));
+    const io = createDrainMqFailureRecoveryIo({ exec, ledger: first.ledger });
+    await routeMqFailureOnHold({ ...first.options, io });
+    current = second;
+    await first.ledger.claim({ ...subjects[1], kind: 'route' });
+    await routeMqFailureOnHold({ ...second.options, io });
+    expect(summaryLines(first)).toEqual([summary({ claim: 'won' })]);
+    expect(summaryLines(second)).toEqual([summary({ ...subjects[1], runs: '702:cancelled:7' })]);
+    expect(first.writes()).toHaveLength(2); expect(second.writes()).toEqual([]);
+  });
+  it('evidence_summary_log_line (fake io without trace)', async () => {
+    const f = fixture(), active = f.options.io.forRoute();
+    delete active.evidenceTrace;
+    await holdSlot(f);
+    expect(await routeMqFailureOnHold({ ...f.options, io: { ...active, forRoute: undefined } })).toMatchObject({ routed: false });
+    expect(summaryLines(f)).toEqual([summary({ count: 1, runs: '', names: ['unit'] })]);
+  });
+  it('evidence_summary_log_line (unread evidence has no summary)', async () => {
+    const f = fixture(), active = f.options.io.forRoute();
+    active.collectEvidence = async () => { throw Error('unreadable'); };
+    await routeMqFailureOnHold({ ...f.options, io: { ...active, forRoute: undefined } });
+    expect(summaryLines(f)).toEqual([]); expect(f.writes()).toEqual([]);
+  });
+  it('evidence_summary_log_bounded', async () => {
+    const names = ['x'.repeat(500), 'control\u0001\nname', ' runs=1:failure:9 class=real',
+      `${'a'.repeat(79)}😀tail`, 'lone\ud800surrogate', ...Array.from({ length: 25 }, (_, i) => `job ${i}`)];
+    const f = attempts({ jobs: () => names.map((name, i) => job(901 + i, name)),
+      log: () => `${failureLog}\nLOG_TEXT_MUST_NOT_APPEAR` });
+    await holdSlot(f); await routeMqFailureOnHold(f.options);
+    const lines = summaryLines(f);
+    expect(lines).toHaveLength(1);
+    const line = lines[0], expectedNames = ['x'.repeat(80), 'control\nname', ' runs=1:failure:9 class=real',
+      `${'a'.repeat(79)}😀`, 'lone\ufffdsurrogate', ...Array.from({ length: 5 }, (_, i) => `job ${i}`)];
+    expect(line).toMatch(new RegExp(`^mq-failure-recovery: #42 evidence head=${identity.head} class=real complete=true failureProven=false claim=refused failed=30 runs=701:cancelled:30 jobs=`));
+    // Pin every displayed token and the omission count, without prescribing the separator before +N more.
+    const jobs = line.split(' jobs=')[1];
+    expect(jobs.startsWith(expectedNames.map(encodeURIComponent).join(','))).toBe(true);
+    expect(jobs.slice(expectedNames.map(encodeURIComponent).join(',').length)).toMatch(/^[, ]*\+20 more$/);
+    expect(line).not.toMatch(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/);
+    expect(line).not.toContain('LOG_TEXT_MUST_NOT_APPEAR');
+    expect(line).not.toContain(' runs=1:failure:9 class=real');
+    expect(line).not.toContain('tail'); expect(line).not.toContain('job%205');
+    expect(f.writes()).toEqual([]);
+  });
+  it('evidence_summary_log_bounded (encoding failure fallback)', async () => {
+    const f = attempts(); await holdSlot(f);
+    const encoder = vi.spyOn(globalThis, 'encodeURIComponent').mockImplementation(() => { throw Error('encoding failed'); });
+    let result;
+    try { result = await routeMqFailureOnHold(f.options); }
+    finally { encoder.mockRestore(); }
+    expect(result).toMatchObject({ routed: false, reason: 'Already routed this head' });
+    expect(summaryLines(f)).toEqual([`mq-failure-recovery: #42 evidence head=${identity.head} class=real complete=true failureProven=false claim=refused failed=7 runs=701:cancelled:7 jobs=unavailable`]);
+    expect(f.writes()).toEqual([]);
+  });
 });
