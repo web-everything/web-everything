@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { URL as NodeURL } from 'node:url';
 import { main, CANONICAL_QUESTION, EXHAUSTIVE_INSTRUCTION, DESIGNED_INSTRUCTION,
-  DESIGNED_INSTRUCTION_HASH, QUESTION_HASH } from '../codex-audit.mjs';
+  DESIGNED_INSTRUCTION_HASH, QUESTION_HASH, resolveEfficiencySettings } from '../codex-audit.mjs';
 import { createAuditDeps } from '../codex-audit-io.mjs';
 
 const settingsOverride = vi.hoisted(() => ({ text: null }));
@@ -15,7 +15,8 @@ vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal();
   const readFileSync = (path, ...rest) => String(path).endsWith('settings/codex-audit.json') && settingsOverride.text !== null
     ? settingsOverride.text : actual.readFileSync(path, ...rest);
-  return { ...actual, readFileSync };
+  // Keep Vite's default-export interop on the same reader as named imports.
+  return { ...actual, readFileSync, default: { ...actual.default, readFileSync } };
 });
 
 const BASE = 'a'.repeat(40), HEAD = 'b'.repeat(40);
@@ -30,6 +31,7 @@ function enableDelta() {
   const policy = JSON.parse(realFs.readFileSync(new NodeURL('../../settings/codex-audit.json', import.meta.url), 'utf8'));
   policy.audit.delta = { maxFiles: 5 };
   settingsOverride.text = JSON.stringify(policy);
+  expect(resolveEfficiencySettings().maxFiles).toBe(5);
 }
 function fixture(text = document()) {
   return {
