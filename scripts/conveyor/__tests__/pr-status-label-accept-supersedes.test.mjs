@@ -53,6 +53,36 @@ describe('a trusted accept supersedes only an earlier advisory on the exact head
     expect(supersedes(comments, pr(comments).labels)).toBe(true);
   });
 
+  it('audit: a trusted marker-only comment cannot clear an advisory beside stale review:accepted', () => {
+    const comments = [ADV(), { author: BOT, body: escalation.buildReviewedShaMarker(H) }];
+    expect(derive(comments)).toBe('sent-back-review');
+    expect(supersedes(comments)).toBe(false);
+  });
+
+  it.each([
+    ['blockquote', body => body.split('\n').map(line => `> ${line}`).join('\n')],
+    ['code fence', body => `\`\`\`text\n${body}\n\`\`\``],
+    ['inline code', body => `\`${body}\``],
+  ])('audit: a trusted comment quoting an accept and its marker in %s cannot clear an advisory', (_name, quote) => {
+    const comments = [ADV(), { author: BOT, body: `Earlier review, quoted for reference:\n\n${quote(ACC().body)}` }];
+    expect(derive(comments)).toBe('sent-back-review');
+    expect(supersedes(comments)).toBe(false);
+  });
+
+  it('audit: a trusted non-accept verdict with an exact-head marker cannot clear an advisory', () => {
+    const body = buildVerdictComment({ to: 'changes', actor: 'fixture-reviewer', headSha: H });
+    const comments = [ADV(), { author: BOT, body: `${body}\n\n${escalation.buildReviewedShaMarker(H)}` }];
+    expect(derive(comments)).toBe('sent-back-review');
+    expect(supersedes(comments)).toBe(false);
+  });
+
+  it('audit: a genuine trusted accept with an exact-head marker still clears an advisory', () => {
+    const body = buildVerdictComment({ to: 'accepted', actor: 'fixture-reviewer', headSha: H });
+    const comments = [ADV(), { author: BOT, body }];
+    expect(derive(comments)).toBe('ready-to-merge');
+    expect(supersedes(comments)).toBe(true);
+  });
+
   it('P2: the tagger replaces the stale status and signals readiness through its provider', () => {
     const comments = [ADV(), ACC()];
     const provider = { ensureLabel: vi.fn(), setLabels: vi.fn(),

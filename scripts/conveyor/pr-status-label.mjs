@@ -7,6 +7,7 @@ import { PR_STATUS_SETTING_DEFAULTS } from './pr-status-settings.mjs';
 import { rulingNeeded } from '../lib/ruling-ledger.mjs';
 import { latestAdvisory, parseAdvisories, advisoryCoversHead, trustedAdvisoryComments, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
 import { parseReviewedSha, parseReviewedShaMarker, acceptanceCoversHead } from '../lib/review-escalation.mjs';
+import { parseVerdictComment } from '../lib/review-log-claims.mjs';
 import { takeoverEpisodes, takeoverProgress } from './takeover-budget.mjs';
 // The queue's stand-down CLI lazily reaches the tagger; load the queue dynamically too.
 // Its import-time dependencies have no path back here (including its ruling-ledger load).
@@ -139,6 +140,7 @@ export function acceptSupersedesHeadAdvisory({ labels, comments, head } = {}) {
   if (acceptedSha?.toLowerCase() !== head || !acceptanceCoversHead({ acceptedSha, headSha: head }).covers) return false;
   let acceptAt = -1;
   for (let i = 0; i < trusted.length; i++) {
+    if (parseVerdictComment(trusted[i])?.decision !== 'accept') continue;
     const sha = parseReviewedShaMarker(trusted[i].body);
     if (sha.toLowerCase() === head && acceptanceCoversHead({ acceptedSha: sha, headSha: head }).covers) acceptAt = i;
   }
@@ -163,7 +165,7 @@ export function derivePrStatusLabel({ pr = {}, labels, reviewStatus = null, rows
   const comments = Array.isArray(pr?.comments) ? pr.comments : [];
   // Invariant: readiness is bound to the CURRENT head. Only trusted advisories covering this head count (newest
   // first); another head's accept never clears it, and anything but an explicit accept here is not ready.
-  // A non-accept advisory is superseded only by a later trusted accept for that exact head in comment sequence
+  // A non-accept advisory is superseded only by a later trusted accept verdict for that exact head in comment sequence
   // (the drain's acceptanceCoversHead SHA test on parseReviewedSha, with review:accepted present); a later
   // non-accept advisory, another head, an untrusted author or a missing label leaves it a send-back.
   const headOnly = parseAdvisories(trustedAdvisoryComments(comments))
